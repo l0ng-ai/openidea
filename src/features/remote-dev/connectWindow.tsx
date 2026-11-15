@@ -8,7 +8,15 @@ import { emitTo } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { Window } from "@tauri-apps/api/window";
 import { logError } from "@/platform/errorLog";
-import { call, commands, isCancelled, isTauri, type RemoteProgress, type RemoteTarget } from "@/platform/ipc";
+import {
+  call,
+  commands,
+  isCancelled,
+  isTauri,
+  nativeWindows,
+  type RemoteProgress,
+  type RemoteTarget,
+} from "@/platform/ipc";
 import { isRemoteWindow, useRemoteProgress } from "@/platform/remote";
 import { closeDialogWindow, useDialogWindow } from "@/workbench/dialogWindow";
 import { showError } from "@/workbench/messages";
@@ -38,7 +46,7 @@ interface ConnectResult {
 
 /** File › Remote Development…: its own window in the desktop app, else a dialog in this page. */
 export function showConnect() {
-  if (!isTauri() || isRemoteWindow()) return openConnectDialog();
+  if (!nativeWindows() || isRemoteWindow()) return openConnectDialog();
   void call(commands.windowOpenConnect(windowBackgroundHex())).catch((e: unknown) => {
     logError("cannot open the Remote Development window", e);
     openConnectDialog();

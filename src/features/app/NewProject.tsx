@@ -17,6 +17,7 @@ import {
   commands,
   isCancelled,
   isTauri,
+  nativeWindows,
   nextRequestId,
   type Field,
   type GeneratorInfo,
@@ -65,7 +66,7 @@ export const NEW_PROJECT_CREATED = "openidea://new-project/created";
 
 /** File › New Project…: its own window in the desktop app, else a dialog in this page. */
 export function showNewProject() {
-  if (!isTauri() || isRemoteWindow()) return showInPage();
+  if (!nativeWindows() || isRemoteWindow()) return showInPage();
   void call(commands.windowOpenNewProject(windowBackgroundHex())).catch((e: unknown) => {
     logError("cannot open the New Project window", e);
     showInPage();

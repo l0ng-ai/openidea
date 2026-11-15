@@ -14,5 +14,6 @@
     "clone-*",
     "connect-*"
   ],
+  "platforms": ["linux", "macOS", "windows"],
   "permissions": ["mcp-bridge:default"]
 }

@@ -5364,5 +5364,7 @@
   "Select Service Item": "Select Service Item",
   "Tomcat did not confirm the deployment change for {name}.": "Tomcat did not confirm the deployment change for {name}.",
   "Next line / next suggestion": "Next line / next suggestion",
-  "Previous line / previous suggestion": "Previous line / previous suggestion"
+  "Previous line / previous suggestion": "Previous line / previous suggestion",
+  "Set up Termux once: copy these commands, paste them into Termux, then press Open again.": "Set up Termux once: copy these commands, paste them into Termux, then press Open again.",
+  "Termux setup commands": "Termux setup commands"
 }

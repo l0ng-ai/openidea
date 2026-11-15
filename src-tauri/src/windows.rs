@@ -16,6 +16,8 @@ mod single_instance;
 #[cfg(windows)]
 pub use single_instance::allow_external_launches;
 
+#[cfg(mobile)]
+use crate::mobile_compat::WindowCompat;
 use crate::remote_dev::RemoteTarget;
 use crate::state::AppState;
 use crate::theme_frame::builtin_frame;
@@ -1079,6 +1081,15 @@ fn hex_color(hex: &str) -> Option<Color> {
     serde_json::from_value(serde_json::Value::String(hex.to_owned())).ok()
 }
 
+/// Android shows one window: tao gives a second one the first one's Activity, whose page its WebView
+/// replaces, and closing it leaves a blank screen. Callers fall back to their in-page dialogs.
+fn ensure_window_slot(app: &AppHandle) -> IdeResult<()> {
+    if cfg!(mobile) && !app.webview_windows().is_empty() {
+        return Err(IdeError::unavailable("Android shows one window at a time"));
+    }
+    Ok(())
+}
+
 /// Builds a project window painted in the saved theme's frame colour, so it
 /// doesn't flash the light default before its page (and splash) loads.
 fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<WebviewWindow> {
@@ -1230,6 +1241,7 @@ fn create_window_for(
     launch: Launch,
     _restoring: bool,
 ) -> IdeResult<WebviewWindow> {
+    ensure_window_slot(app)?;
     #[cfg(target_os = "macos")]
     let tab_target = if _restoring { None } else { crate::macos::new_project_tab_target(app, &launch)? };
     // The label is free only until the window exists, so concurrent opens take turns.
@@ -1904,6 +1916,7 @@ impl Drop for CreatingWindow<'_> {
 }
 
 pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWindow) -> IdeResult<()> {
+    ensure_window_slot(app)?;
     // Asked from an auxiliary window itself: open it for that window's parent.
     let parent_label = auxiliary_parent(caller.label()).unwrap_or(caller.label()).to_owned();
     if aux.kind.needs_project() {

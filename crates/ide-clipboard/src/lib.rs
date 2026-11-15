@@ -60,15 +60,14 @@ pub fn set_text(text: &str, owner: usize) -> std::io::Result<()> {
 
 /// The clipboard's plain text. None when macOS holds none, or when Windows cannot
 /// open the clipboard; empty when Windows holds none. Call on the main thread on
-/// macOS; Linux reads it asynchronously through GTK in the app.
-#[cfg(any(windows, target_os = "macos"))]
+/// macOS; Linux reads it asynchronously through GTK in the app. None on Android.
+#[cfg(not(target_os = "linux"))]
 pub fn text() -> Option<String> {
     imp::text()
 }
 
 /// The clipboard's image as PNG bytes, None when it holds none. Call on the main
 /// thread on macOS.
-#[cfg(any(windows, target_os = "macos"))]
 pub fn png() -> Option<Vec<u8>> {
     imp::png()
 }
@@ -871,6 +870,11 @@ mod imp {
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
+    pub fn text() -> Option<String> {
+        None
+    }
+
     pub fn has_image() -> bool {
         #[cfg(target_os = "linux")]
         {
@@ -915,6 +919,10 @@ mod imp {
     #[cfg(not(target_os = "linux"))]
     pub fn set_files(_paths: &[PathBuf]) -> bool {
         false
+    }
+
+    pub fn png() -> Option<Vec<u8>> {
+        None
     }
 }
 

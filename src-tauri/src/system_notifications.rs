@@ -6,6 +6,8 @@
 //! in the IDE. On macOS a click only activates the app: tracking clicks there costs
 //! a waiting thread per toast.
 
+#[cfg(mobile)]
+use crate::mobile_compat::WindowCompat;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::LazyLock;

@@ -8,7 +8,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { logError } from "@/platform/errorLog";
 import { tx } from "@/platform/i18n";
-import { call, callDesktop, commands, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
+import { call, callDesktop, commands, isCancelled, isTauri, nativeWindows, nextRequestId } from "@/platform/ipc";
 import { openProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import {
@@ -145,7 +145,7 @@ export function showCloneDialog(initialUrl = "") {
     return;
   }
   const inPage = () => openDialog((close) => <CloneDialog onClose={close} initialUrl={initialUrl} />);
-  if (isRemoteWindow()) {
+  if (isRemoteWindow() || !nativeWindows()) {
     inPage();
     return;
   }

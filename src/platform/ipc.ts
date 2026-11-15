@@ -132,3 +132,8 @@ export function emitLocalIdeEvent(event: IdeEvent) {
 export function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
+
+/** The app can open more native windows: not on Android, where it shows one (`ensure_window_slot`). */
+export function nativeWindows(): boolean {
+  return isTauri() && !/Android/i.test(navigator.userAgent);
+}

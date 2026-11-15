@@ -1,6 +1,8 @@
 //! Desktop shell: project windows, native menu, quit flow, logs, updates.
 
 use crate::menu::{self, MenuConfig, MenuState};
+#[cfg(mobile)]
+use crate::mobile_compat::WindowCompat;
 use crate::state::AppState;
 use crate::windows::{self, Launch, OpenOutcome, WindowsState};
 use ide_command::desktop_command;
@@ -611,6 +613,7 @@ pub fn app_build_info(app: AppHandle) -> BuildInfo {
     }
 }
 
+#[cfg(desktop)]
 use ide_core::updates::UpdateInfo;
 pub use ide_core::updates::{UpdateCheck, UpdateSource, UpdateStatus};
 
@@ -671,6 +674,7 @@ fn configure_updater_client(
     ide_http::client::with_proxy(builder, proxy).connect_timeout(UPDATER_CONNECT_TIMEOUT)
 }
 
+#[cfg(desktop)]
 pub(crate) fn updater(app: &AppHandle, source: UpdateSource) -> IdeResult<Option<tauri_plugin_updater::Updater>> {
     use tauri_plugin_updater::UpdaterExt;
     if !updates_configured(app) {
@@ -709,6 +713,13 @@ pub async fn app_check_update(app: AppHandle, source: UpdateSource) -> IdeResult
     crate::updates::check(&app, Some(source)).await
 }
 
+/// The updater plugin is desktop-only: mobile builds report updates as not configured.
+#[cfg(not(desktop))]
+pub(crate) async fn check_update(_: &AppHandle, _: UpdateSource) -> IdeResult<UpdateCheck> {
+    Ok(UpdateCheck { enabled: false, update: None })
+}
+
+#[cfg(desktop)]
 pub(crate) async fn check_update(app: &AppHandle, source: UpdateSource) -> IdeResult<UpdateCheck> {
     let Some(updater) = updater(app, source)? else {
         return Ok(UpdateCheck { enabled: false, update: None });
@@ -822,38 +833,7 @@ pub async fn app_install_update(
     let _guard =
         InstallingGuard::acquire().ok_or_else(|| IdeError::unavailable("an update is already being installed"))?;
     let token = state.host.begin_request(request);
-    let result = async {
-        let mut throttle = ProgressThrottle::default();
-        let progress = on_progress.clone();
-        let downloaded = tokio::select! {
-            result = crate::updates::download_update(&app, source, &token, move |done, total| {
-                if let Some(p) = throttle.report(done, total) {
-                    let _ = progress.send(p);
-                }
-            }) => result?,
-            _ = token.cancelled() => return Err(IdeError::cancelled()),
-        };
-        let crate::updates::DownloadedUpdate { update, bytes, path } = downloaded;
-        if token.is_cancelled() {
-            return Err(IdeError::cancelled());
-        }
-        let _ = on_progress.send(UpdateProgress::Installing);
-        let installed = tauri::async_runtime::spawn_blocking(move || {
-            #[cfg(windows)]
-            if update.target.ends_with("-portable") {
-                let exe = tauri::utils::platform::current_exe()?;
-                return ide_tools::portable_update::install(&exe, &bytes);
-            }
-            update.install(bytes).map_err(|e| IdeError::internal(e.to_string()))
-        })
-        .await
-        .map_err(|e| IdeError::internal(e.to_string()))?;
-        if installed.is_ok() {
-            let _ = tokio::fs::remove_file(path).await;
-        }
-        installed
-    }
-    .await;
+    let result = install_update(&app, source, &token, &on_progress).await;
     state.host.end_request(request);
     result
 }
@@ -925,6 +905,54 @@ fn notes_for(manifest: &str, version: &str) -> Option<BTreeMap<String, String>> 
         }
     }
     (!notes.is_empty()).then_some(notes)
+}
+
+#[cfg(not(desktop))]
+async fn install_update(
+    _: &AppHandle,
+    _: UpdateSource,
+    _: &ide_core::CancellationToken,
+    _: &Channel<UpdateProgress>,
+) -> IdeResult<()> {
+    Err(IdeError::unavailable("updates are not supported on this platform"))
+}
+
+#[cfg(desktop)]
+async fn install_update(
+    app: &AppHandle,
+    source: UpdateSource,
+    token: &ide_core::CancellationToken,
+    on_progress: &Channel<UpdateProgress>,
+) -> IdeResult<()> {
+    let mut throttle = ProgressThrottle::default();
+    let progress = on_progress.clone();
+    let downloaded = tokio::select! {
+        result = crate::updates::download_update(app, source, token, move |done, total| {
+            if let Some(p) = throttle.report(done, total) {
+                let _ = progress.send(p);
+            }
+        }) => result?,
+        _ = token.cancelled() => return Err(IdeError::cancelled()),
+    };
+    let crate::updates::DownloadedUpdate { update, bytes, path } = downloaded;
+    if token.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    let _ = on_progress.send(UpdateProgress::Installing);
+    let installed = tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        if update.target.ends_with("-portable") {
+            let exe = tauri::utils::platform::current_exe()?;
+            return ide_tools::portable_update::install(&exe, &bytes);
+        }
+        update.install(bytes).map_err(|e| IdeError::internal(e.to_string()))
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))?;
+    if installed.is_ok() {
+        let _ = tokio::fs::remove_file(path).await;
+    }
+    installed
 }
 
 #[cfg(test)]

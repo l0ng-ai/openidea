@@ -13,7 +13,7 @@ import { tx } from "@/platform/i18n";
 import { AUX_CLOSED, type AuxCloseResult } from "@/platform/auxWindow";
 import { setContext } from "@/platform/context";
 import { isImeKey } from "@/platform/ime";
-import { call, commands, isTauri, type DiffLaunch } from "@/platform/ipc";
+import { call, commands, isTauri, nativeWindows, type DiffLaunch } from "@/platform/ipc";
 import { projectFolder, useProject } from "@/platform/project";
 import { installDiffWindowSave } from "./diffWindowSave";
 import { restoreRemote } from "@/platform/remote";
@@ -303,9 +303,9 @@ export function installDiffEditorHost(): () => void {
   };
 }
 
-/** Opens one diff in a window of this project window (falls back to an editor tab outside Tauri). */
+/** Opens one diff in a window of this project window (an editor tab outside Tauri and on Android). */
 export function showDiffWindow(data: DiffData, fallback: () => void) {
-  if (!isTauri()) {
+  if (!nativeWindows()) {
     fallback();
     return;
   }

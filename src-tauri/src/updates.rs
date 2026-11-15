@@ -2,7 +2,9 @@
 
 mod download;
 
-use crate::commands::window::{UpdateSource, check_update, update_endpoint_env, updater, updates_configured};
+#[cfg(desktop)]
+use crate::commands::window::updater;
+use crate::commands::window::{UpdateSource, check_update, update_endpoint_env, updates_configured};
 use crate::state::AppState;
 use ide_core::updates::{UpdateCheck, UpdatePolicy};
 use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult};
@@ -13,10 +15,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
+#[cfg(desktop)]
 use tauri_plugin_updater::Update;
 use tokio::sync::Notify;
 
 /// One verified download, kept on disk until its installer has finished.
+#[cfg(desktop)]
 pub(crate) struct DownloadedUpdate {
     pub update: Update,
     pub bytes: Vec<u8>,
@@ -146,6 +150,7 @@ pub async fn check(app: &AppHandle, source: Option<UpdateSource>) -> IdeResult<U
 
 /// Downloads an update to a signature-keyed `.part` file, resuming from bytes
 /// kept by a previous attempt or process, and verifies the completed package.
+#[cfg(desktop)]
 pub(crate) async fn download_update(
     app: &AppHandle,
     source: UpdateSource,
@@ -209,6 +214,7 @@ fn cache_key(version: &str, target: &str, signature: &str) -> String {
 }
 
 /// Reads and verifies a completed checkpoint on the blocking pool.
+#[cfg(desktop)]
 async fn verify_file(update: Update, path: PathBuf) -> IdeResult<Vec<u8>> {
     tauri::async_runtime::spawn_blocking(move || {
         let bytes = std::fs::read(path)?;

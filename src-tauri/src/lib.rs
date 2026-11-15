@@ -5,6 +5,8 @@
 //! domain logic lives here.
 // `commands::catalogue!` recurses once per command, so the limit grows with the command count.
 #![recursion_limit = "1024"]
+// Desktop-only window and menu code is compiled but unused on mobile.
+#![cfg_attr(mobile, allow(dead_code))]
 
 mod application_focus;
 #[cfg(target_os = "macos")]
@@ -23,6 +25,8 @@ mod logging;
 #[cfg(target_os = "macos")]
 mod macos;
 mod menu;
+#[cfg(mobile)]
+mod mobile_compat;
 #[cfg(target_os = "macos")]
 mod page_swipe;
 mod plugin_web;
@@ -135,12 +139,14 @@ pub fn run() {
     }
 
     let builder = specta_builder();
-    #[cfg(debug_assertions)]
+    // Writes into the source tree: meaningless (and fatal) on a phone.
+    #[cfg(all(debug_assertions, desktop))]
     export_bindings(&builder);
 
     let app = tauri::Builder::default().manage(WindowsState::default());
     // Single instance first: a second launch focuses this one and opens its path argument.
     // Debug builds have a separate identifier per worktree.
+    #[cfg(desktop)]
     let app = app.plugin(tauri_plugin_single_instance::init(windows::on_second_instance));
     // Install before window-state restores maximized geometry during window creation.
     #[cfg(windows)]
@@ -149,6 +155,16 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init());
+    // Folder picker for folder requests on Android (see src/platform/dialog.ts).
+    #[cfg(target_os = "android")]
+    let app = app.plugin(
+        tauri::plugin::Builder::<tauri::Wry>::new("folder-picker")
+            .setup(|_, api| {
+                api.register_android_plugin("ai.l0ng.openidea", "FolderPickerPlugin")?;
+                Ok(())
+            })
+            .build(),
+    );
     #[cfg(windows)]
     let app = app.plugin(windows_webview_keys::init());
     #[cfg(windows)]
@@ -157,29 +173,29 @@ pub fn run() {
     let app = app.plugin(linux_window_state::plugin());
     #[cfg(target_os = "linux")]
     let app = app.plugin(linux_webkit::smooth_scrolling_plugin());
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(desktop, not(target_os = "linux")))]
     let window_state = tauri_plugin_window_state::Builder::default()
         .with_state_flags(window_state_flags())
         // One remembered geometry per kind of auxiliary window (all projects' settings windows share one).
         .map_label(windows::state_key);
     // The plugin stores its file in the OS configuration directory; an absolute name follows
     // `OPENIDEA_CONFIG_DIR` instead.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(desktop, not(target_os = "linux")))]
     let window_state = match ide_host::data_dirs::config_dir(&context.config().identifier) {
         Ok(dir) => window_state.with_filename(dir.join(tauri_plugin_window_state::DEFAULT_FILENAME).to_string_lossy()),
         Err(_) => window_state,
     };
     #[cfg(target_os = "macos")]
     let window_state = window_state.with_filter(windows::keeps_window_state);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(desktop, not(target_os = "linux")))]
     let app = app.plugin(window_state.build());
-    let app = app
-        // Inert until an endpoint is configured (see `commands::window::app_check_update`).
-        .plugin(tauri_plugin_updater::Builder::new().build());
+    // Inert until an endpoint is configured (see `commands::window::app_check_update`).
+    #[cfg(desktop)]
+    let app = app.plugin(tauri_plugin_updater::Builder::new().build());
     // Files of plugins' web views, for their sandboxed frames.
     let app = app.register_asynchronous_uri_scheme_protocol(plugin_web::SCHEME, plugin_web::handle);
     // E2E automation bridge (Tauri MCP), debug builds only, localhost only.
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, desktop))]
     let app = app.plugin(tauri_plugin_mcp_bridge::Builder::new().bind_address("127.0.0.1").build());
 
     // Paths macOS asked to open (Finder's Open With, the Dock) before setup ran: the first window takes them.
@@ -214,6 +230,10 @@ pub fn run() {
     })
     .setup(move |app| {
         builder.mount_events(app);
+        #[cfg(target_os = "android")]
+        if let Err(e) = init_android_tls() {
+            tracing::warn!("HTTPS from the backend will fail: {e}");
+        }
         #[cfg(windows)]
         tauri::async_runtime::spawn_blocking(|| {
             if let Ok(exe) = tauri::utils::platform::current_exe() {
@@ -275,6 +295,7 @@ pub fn run() {
         if let Some(paths) = setup_opens.lock().take() {
             windows::open_paths_at_launch(app.handle(), paths);
         }
+        #[cfg(desktop)]
         app.on_menu_event(on_menu_event);
         windows::create_main_window(app.handle())?;
         windows::ready_for_cli(app.handle());
@@ -423,7 +444,7 @@ pub fn run() {
     });
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(desktop, not(target_os = "linux")))]
 fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
     use tauri_plugin_window_state::StateFlags;
     #[cfg(target_os = "windows")]
@@ -441,7 +462,23 @@ fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
     }
 }
 
+/// Android: HTTPS from Rust checks certificates with Android's verifier (rustls-platform-verifier's
+/// Kotlin half, app/build.gradle.kts), which needs the JVM and the app's class loader before the
+/// first connection; without them every request panics.
+#[cfg(target_os = "android")]
+fn init_android_tls() -> Result<(), jni::errors::Error> {
+    let android = ndk_context::android_context();
+    // SAFETY: tao stored the process's JavaVM and a global reference to the Application before `run`.
+    let vm = unsafe { jni::JavaVM::from_raw(android.vm().cast()) };
+    vm.attach_current_thread(|env| {
+        // SAFETY: a global reference is valid on every thread, and the verifier keeps its own.
+        let application = unsafe { jni::objects::JObject::from_raw(env, android.context().cast()) };
+        rustls_platform_verifier::android::init_with_env(env, application)
+    })
+}
+
 /// Routes IDE menu items to the focused window's frontend (`executeAction`).
+#[cfg(desktop)]
 fn on_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
     let id = event.id().as_ref();
     menu::restore_check(app, &app.state::<menu::MenuState>(), id);

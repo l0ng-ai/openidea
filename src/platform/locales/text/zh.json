@@ -12258,5 +12258,7 @@
   "Select Service Item": "选择服务项",
   "Tomcat did not confirm the deployment change for {name}.": "Tomcat 未确认 {name} 的部署变更。",
   "Next line / next suggestion": "下一行 / 下一个建议",
-  "Previous line / previous suggestion": "上一行 / 上一个建议"
+  "Previous line / previous suggestion": "上一行 / 上一个建议",
+  "Set up Termux once: copy these commands, paste them into Termux, then press Open again.": "只需设置一次 Termux：复制这些命令，粘贴到 Termux 中，然后再次点击“打开”。",
+  "Termux setup commands": "Termux 设置命令"
 }

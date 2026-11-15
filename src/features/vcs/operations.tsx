@@ -15,7 +15,7 @@ import type {
   ResetMode,
 } from "@/bindings";
 import { executeAction } from "@/platform/actions";
-import { call, commands, IpcError, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
+import { call, commands, IpcError, isCancelled, nativeWindows, nextRequestId } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { Button, Checkbox, Dialog, Icon, Input, Radio, Select, Spinner, T, Toolbar } from "@/ui";
@@ -1067,7 +1067,7 @@ export function showPathComparison(paths: string[], rev: string, repositories: s
 }
 
 function showComparison(from: Revision, to: Revision | null, scope?: ScopedComparison, repo = currentRepo()) {
-  if (!isTauri()) {
+  if (!nativeWindows()) {
     openDialog((close) => <ChangesBetweenDialog from={from} to={to} scope={scope} repo={repo} onClose={close} />);
     return;
   }
