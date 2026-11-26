@@ -555,7 +555,7 @@ describe("workbench shell", () => {
       const opening = container.querySelector<HTMLElement>("[data-project-opening]")!;
       expect(opening).not.toBeNull();
       expect(within(opening).queryByText("Welcome to OpenIDEA")).toBeNull();
-      expect(screen.getByText("Welcome to OpenIDEA").closest("[inert]")).not.toBeNull();
+      expect(screen.getAllByText("OpenIDEA Home").some((el) => el.closest("[inert]"))).toBe(true);
       expect(within(opening).getByRole("status", { name: "Opening idea…" })).toBeVisible();
       expect(within(opening).getByRole("button", { name: "idea" })).toBeInTheDocument();
       expect(within(opening).getByRole("tab", { name: "opengui" })).toBeInTheDocument();
@@ -666,7 +666,7 @@ describe("workbench shell", () => {
     });
     useProject.setState({ project: null });
     const { unmount } = render(<Workbench />);
-    expect(screen.getByRole("button", { name: /Open/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open…" })).toBeInTheDocument();
     act(() =>
       useProject.setState({
         project: { root: "/shell", name: "shell-demo", trusted: true, isGit: false, settings: {} },

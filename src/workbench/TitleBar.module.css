@@ -101,6 +101,10 @@
   margin-inline-start: calc(var(--toolbar-dropdown-chevron-gap) - var(--toolbar-dropdown-gap));
   color: var(--fg-muted);
 }
+.homeIcon {
+  flex: none;
+  color: var(--fg-secondary);
+}
 .avatar {
   flex: none;
   width: 20px;
