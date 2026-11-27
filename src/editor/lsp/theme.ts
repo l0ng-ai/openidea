@@ -616,6 +616,8 @@ export const lspTheme = EditorView.theme({
     WebkitTextDecoration: "underline wavy var(--wave-error)",
   },
   ".cm-sem-python-format": semanticStyle("python-format", "escape"),
+  // gopls's `format` modifier on printf directives such as `%s` and `%[1]d`.
+  ".cm-sem-format": semanticStyle("format", "escape"),
   ".cm-sem-python-keyword-arg": semanticStyle("keyword-arg", "param"),
   // --- semantic tokens -----------------------------------------------------
   ".cm-sem-type, .cm-sem-typeParameter": semanticStyle("type", "type"),

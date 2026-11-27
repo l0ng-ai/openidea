@@ -183,6 +183,7 @@ html[data-os="windows"] {
   --syn-python-nested-function: var(--syn-function);
   --syn-python-method-call: var(--syn-function-call);
   --syn-python-annotation: var(--syn-type);
+  --syn-format: var(--syn-escape);
   --syn-python-format: var(--syn-escape);
   --syn-python-builtin: var(--syn-builtin);
   --syn-python-predefined-definition: var(--syn-predefined);
@@ -670,6 +671,7 @@ html[data-os="windows"] {
   --syn-python-nested-function: var(--syn-function);
   --syn-python-method-call: var(--syn-function-call);
   --syn-python-annotation: var(--syn-type);
+  --syn-format: var(--syn-escape);
   --syn-python-format: var(--syn-escape);
   --syn-python-builtin: var(--syn-builtin);
   --syn-python-predefined-definition: var(--syn-predefined);
@@ -973,6 +975,7 @@ html[data-os="windows"] {
   --syn-python-nested-function: var(--syn-function);
   --syn-python-method-call: var(--syn-function-call);
   --syn-python-annotation: var(--syn-type);
+  --syn-format: var(--syn-escape);
   --syn-python-format: var(--syn-escape);
   --syn-python-builtin: var(--syn-builtin);
   --syn-python-predefined-definition: var(--syn-predefined);
@@ -1365,6 +1368,7 @@ html[data-os="windows"] {
   --syn-python-nested-function: var(--syn-function);
   --syn-python-method-call: var(--syn-function-call);
   --syn-python-annotation: var(--syn-type);
+  --syn-format: var(--syn-escape);
   --syn-python-format: var(--syn-escape);
   --syn-python-builtin: var(--syn-builtin);
   --syn-python-predefined-definition: var(--syn-predefined);

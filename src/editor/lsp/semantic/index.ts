@@ -82,6 +82,8 @@ const MODIFIER_CLASS: Record<string, string> = {
   selfParameter: "self",
   byteString: "python-bytes",
   escapeSequence: "python-escape",
+  // gopls tags printf directives (%s, %d) as `string` tokens with this modifier.
+  format: "format",
   formatSpecifier: "python-format",
   formatPlaceholder: "python-format",
 };

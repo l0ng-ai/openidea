@@ -148,10 +148,11 @@ pub fn client_capabilities() -> Value {
                     "macro", "keyword", "modifier", "comment", "string", "number", "regexp",
                     "operator", "decorator"
                 ],
-                // The native TypeScript server only sends modifiers the client advertises.
+                // Servers only send modifiers the client advertises.
+                // gopls needs `format` to tag %s in printf-like strings.
                 "tokenModifiers": [
                     "declaration", "definition", "readonly", "static", "deprecated", "abstract",
-                    "async", "modification", "documentation", "defaultLibrary", "local"
+                    "async", "modification", "documentation", "defaultLibrary", "local", "format"
                 ],
                 "formats": ["relative"],
                 "overlappingTokenSupport": false,
@@ -578,6 +579,16 @@ fn sync_kind(n: Option<u64>) -> SyncKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advertises_the_gopls_format_modifier() {
+        let caps = client_capabilities();
+        let mods =
+            caps["textDocument"]["semanticTokens"]["tokenModifiers"].as_array().expect("semantic token modifiers");
+        // gopls only sends modifiers the client asked for. Without this, %s
+        // in a printf-like string arrives as a plain string token.
+        assert!(mods.iter().any(|m| m.as_str() == Some("format")));
+    }
 
     #[test]
     fn parses_sync_and_features() {

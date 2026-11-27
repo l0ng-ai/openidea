@@ -373,6 +373,7 @@ const BASE_ATTRIBUTES: readonly AttributeDef[] = [
   syn("number", "Number", [LD], "number"),
   syn("string", "String › String text", [LD], "string"),
   syn("escape", "String › Valid escape sequence", [LD], "escape"),
+  syn("formatString", "String › Format string", [LD], "format"),
   syn("lineComment", "Comments › Line comment", [LD], "comment"),
   syn("docComment", "Comments › Doc comment › Text", [LD], "doc-comment", { defaultItalic: true }),
   syn("docCommentTag", "Comments › Doc comment › Tag", [LD], "doc-comment-tag"),

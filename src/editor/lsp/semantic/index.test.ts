@@ -8,7 +8,7 @@ import { setSyntaxHighlights, syntaxHighlightField } from "../../core/cm/syntaxH
 // One `property` token over the whole word, as jdtls reports an instance field.
 const lspSemanticTokens = vi.fn(async () => ({
   status: "ok" as const,
-  data: { data: [0, 0, 13, 0, 0], tokenTypes: ["property"], tokenModifiers: [] },
+  data: { data: [0, 0, 13, 0, 0], tokenTypes: ["property"], tokenModifiers: [] as string[] },
 }));
 
 vi.mock("@/platform/ipc", async (orig) => {
@@ -45,6 +45,30 @@ async function editor(extensions: Extension[]) {
   await vi.advanceTimersByTimeAsync(1000);
   return view;
 }
+
+describe("format string directives", () => {
+  it("styles a gopls string token carrying the format modifier", async () => {
+    vi.useFakeTimers();
+    lspSemanticTokens.mockResolvedValueOnce({
+      status: "ok",
+      data: { data: [0, 0, 13, 0, 1], tokenTypes: ["string"], tokenModifiers: ["format"] },
+    });
+    const view = await editor([syntaxMark("tok-string"), semanticExtension()]);
+    const sem = view.contentDOM.querySelector(".cm-sem-format")!;
+    expect(sem).not.toBeNull();
+    expect(sem.textContent).toBe("nasProperties");
+  });
+
+  it("leaves a plain string token unstyled", async () => {
+    vi.useFakeTimers();
+    lspSemanticTokens.mockResolvedValueOnce({
+      status: "ok",
+      data: { data: [0, 0, 13, 0, 0], tokenTypes: ["string"], tokenModifiers: [] },
+    });
+    const view = await editor([semanticExtension()]);
+    expect(view.contentDOM.querySelector(".cm-sem-format")).toBeNull();
+  });
+});
 
 describe("semantic decorations vs the syntax highlighter", () => {
   it("keeps semantic roles inside supplemental backend syntax marks", async () => {

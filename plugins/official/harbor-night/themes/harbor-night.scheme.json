@@ -42,6 +42,7 @@
     "--syn-python-nested-function": "#f2d07a",
     "--syn-python-method-call": "#d9dfe8",
     "--syn-python-annotation": "#8fd4c9",
+    "--syn-format": "#7fd1c4",
     "--syn-python-format": "#7fd1c4",
     "--syn-python-builtin": "#6fc3df",
     "--syn-python-predefined-definition": "#c4a0f2",

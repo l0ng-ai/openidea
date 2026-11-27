@@ -89,6 +89,20 @@ describe("color schemes", () => {
     expect(css).toContain("--syn-constant: #224466 !important");
   });
 
+  it("offers an overridable Format string attribute for printf directives", () => {
+    const attr = ATTRIBUTES.find((a) => a.id === "formatString")!;
+    expect(attr.path).toEqual(["Language Defaults"]);
+    expect(attr.name).toBe("String › Format string");
+    expect(attr.fg).toBe("--syn-format");
+    // Default follows the escape colour in every built-in scheme.
+    const css = readFileSync("src/styles/tokens.css", "utf8");
+    expect(css.match(/--syn-format: var\(--syn-escape\)/g)).toHaveLength(4);
+    // A user override writes to the same token the editor style reads.
+    const overrides = { dark: { formatString: { foreground: "#224466" } } };
+    expect(schemeCss("dark", overrides)).toContain("--syn-format: #224466 !important");
+    expect(overrideDeclarations(overrides.dark)).toContainEqual(["--syn-format", "#224466"]);
+  });
+
   it("offers a JavaScript and TypeScript page whose Decorator leaves other languages' Metadata alone (#4059)", () => {
     const page = ATTRIBUTES.filter((a) => a.path[0] === "JavaScript and TypeScript").map((a) => a.id);
     expect(page).toEqual(
