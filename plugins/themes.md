@@ -333,7 +333,7 @@ a token.
 
 <!-- BEGIN GENERATED TOKEN REFERENCE: pnpm gen:theme-docs -->
 
-272 themeable tokens: 126 in the UI theme file, 146 in the editor colour scheme file.
+277 themeable tokens: 126 in the UI theme file, 151 in the editor colour scheme file.
 
 ### Surfaces (UI theme)
 
@@ -494,6 +494,11 @@ a token.
 | `--syn-rainbow-3` | `#9fbf6b` | `#9c6a2c` |
 | `--syn-rainbow-4` | `#c98bc6` | `#005910` |
 | `--syn-rainbow-5` | `#8e9cf0` | `#bc5150` |
+| `--syn-go-type` | `#6fafbd` | `var(--syn-type)` |
+| `--syn-go-property` | `#bcbec4` | `var(--syn-property)` |
+| `--syn-go-function-call` | `#b09d79` | `var(--syn-function-call)` |
+| `--syn-go-namespace` | `#afbf7e` | `var(--syn-namespace)` |
+| `--syn-go-builtin` | `#cc7832` | `var(--syn-builtin)` |
 | `--syn-bracket-1` | `#e8c25b` | `#0431fa` |
 | `--syn-bracket-2` | `#d78bd6` | `#319331` |
 | `--syn-bracket-3` | `#4ea7f0` | `#7b3814` |

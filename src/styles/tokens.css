@@ -214,6 +214,12 @@ html[data-os="windows"] {
   --syn-rainbow-3: #9fbf6b;
   --syn-rainbow-4: #c98bc6;
   --syn-rainbow-5: #8e9cf0;
+  /* GoLand colours Go symbols differently from the shared Islands tokens. Editors map --syn-* to these. */
+  --syn-go-type: #6fafbd;
+  --syn-go-property: #bcbec4;
+  --syn-go-function-call: #b09d79;
+  --syn-go-namespace: #afbf7e;
+  --syn-go-builtin: #cc7832;
   --syn-bracket-1: #e8c25b;
   --syn-bracket-2: #d78bd6;
   --syn-bracket-3: #4ea7f0;
@@ -700,6 +706,11 @@ html[data-os="windows"] {
   --syn-rainbow-3: #9c6a2c;
   --syn-rainbow-4: #005910;
   --syn-rainbow-5: #bc5150;
+  --syn-go-type: var(--syn-type);
+  --syn-go-property: var(--syn-property);
+  --syn-go-function-call: var(--syn-function-call);
+  --syn-go-namespace: var(--syn-namespace);
+  --syn-go-builtin: var(--syn-builtin);
   --syn-bracket-1: #0431fa;
   --syn-bracket-2: #319331;
   --syn-bracket-3: #7b3814;
@@ -1003,6 +1014,11 @@ html[data-os="windows"] {
   --syn-rainbow-3: #bedc8a;
   --syn-rainbow-4: #e8a8e4;
   --syn-rainbow-5: #b0bcff;
+  --syn-go-type: var(--syn-type);
+  --syn-go-property: var(--syn-property);
+  --syn-go-function-call: var(--syn-function-call);
+  --syn-go-namespace: var(--syn-namespace);
+  --syn-go-builtin: var(--syn-builtin);
   --syn-bracket-1: #ffd700;
   --syn-bracket-2: #ee90ee;
   --syn-bracket-3: #87cefa;
@@ -1393,6 +1409,11 @@ html[data-os="windows"] {
   --syn-rainbow-3: var(--palette-green);
   --syn-rainbow-4: var(--palette-magenta);
   --syn-rainbow-5: var(--palette-blue);
+  --syn-go-type: var(--syn-type);
+  --syn-go-property: var(--syn-property);
+  --syn-go-function-call: var(--syn-function-call);
+  --syn-go-namespace: var(--syn-namespace);
+  --syn-go-builtin: var(--syn-builtin);
   --syn-bracket-1: var(--palette-yellow);
   --syn-bracket-2: var(--palette-magenta);
   --syn-bracket-3: var(--palette-blue);
@@ -1627,6 +1648,8 @@ html[data-os="windows"] {
   --syn-number: #66a6ff;
   --syn-constant: #828eba;
   --syn-property: #828eba;
+  /* Keep Go fields on this variant, not on GoLand's default field colour. */
+  --syn-go-property: var(--syn-property);
   --syn-function: #d9af6c;
   --syn-annotation: #66a6ff;
   --syn-decorator: #66a6ff;
@@ -1671,4 +1694,18 @@ html[data-os="windows"] {
 .cm-editor [data-language="PHP"] {
   --syn-variable: var(--syn-php-variable);
   --syn-function-call: var(--syn-php-function-call);
+}
+/*
+ * Map the shared --syn-* tokens onto GoLand's Go colours in Go editors and Go code blocks.
+ * Both the parser and gopls read the shared tokens, so one mapping colours both.
+ * !important keeps the mapping ahead of a scheme's :root values.
+ * A user override replaces --syn-go-*, and var() picks up the new value here.
+ */
+.cm-editor[data-language="Go"],
+.cm-editor [data-language="Go"] {
+  --syn-type: var(--syn-go-type) !important;
+  --syn-property: var(--syn-go-property) !important;
+  --syn-function-call: var(--syn-go-function-call) !important;
+  --syn-namespace: var(--syn-go-namespace) !important;
+  --syn-builtin: var(--syn-go-builtin) !important;
 }

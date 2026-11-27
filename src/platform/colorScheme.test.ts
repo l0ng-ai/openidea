@@ -89,6 +89,30 @@ describe("color schemes", () => {
     expect(css).toContain("--syn-constant: #224466 !important");
   });
 
+  it("gives Go GoLand's default colours, overridable per attribute", () => {
+    // The scheme UI and preview read the Go-specific tokens, so they show GoLand's colours too.
+    expect(ATTRIBUTES.find((a) => a.id === "go.className")?.fg).toBe("--syn-go-type");
+    expect(resolvedAttribute("dark", "go.className").foreground).toBe("#6fafbd");
+    expect(resolvedAttribute("dark", "go.packageReference").foreground).toBe("#afbf7e");
+    expect(resolvedAttribute("dark", "go.predefined").foreground).toBe("#cc7832");
+    // Light has no GoLand values yet: it keeps the shared tokens.
+    expect(schemeTokens("light").get("--syn-go-type")).toBe(schemeTokens("light").get("--syn-type"));
+
+    const css = readFileSync("src/styles/tokens.css", "utf8");
+    expect(css).toMatch(
+      /\.cm-editor\[data-language="Go"\],\s*\.cm-editor \[data-language="Go"\] \{[\s\S]*?--syn-type: var\(--syn-go-type\) !important;/,
+    );
+    // The Go block pins --syn-property with !important; point its source at the colour-blind value.
+    const darkStart = css.indexOf(":root[data-red-green]:not(");
+    const redGreen = css.slice(darkStart, css.indexOf(':root[data-theme="light"][data-red-green]', darkStart + 1));
+    expect(redGreen).toContain("--syn-go-property: var(--syn-property)");
+
+    // A user override writes to the Go token, which the editor's Go block reads through var().
+    const overrides = { dark: { "go.className": { foreground: "#224466" } } };
+    expect(schemeCss("dark", overrides)).toContain("--syn-go-type: #224466 !important");
+    expect(overrideDeclarations(overrides.dark, "Go")).toContainEqual(["--syn-go-type", "#224466"]);
+  });
+
   it("offers a JavaScript and TypeScript page whose Decorator leaves other languages' Metadata alone (#4059)", () => {
     const page = ATTRIBUTES.filter((a) => a.path[0] === "JavaScript and TypeScript").map((a) => a.id);
     expect(page).toEqual(

@@ -460,6 +460,15 @@ const SCHEME_EDITORS: Record<string, readonly string[]> = {
   "C/C++": ["C", "C++"],
 };
 
+/** Go symbols use GoLand colours, held in --syn-go-* so the scheme UI, preview and editor agree. */
+const GO_TOKEN_FG: Record<string, string> = {
+  className: "--syn-go-type",
+  field: "--syn-go-property",
+  functionCall: "--syn-go-function-call",
+  packageReference: "--syn-go-namespace",
+  predefined: "--syn-go-builtin",
+};
+
 export const ATTRIBUTES: readonly AttributeDef[] = [
   ...BASE_ATTRIBUTES,
   ...Object.entries(SCHEME_LANGUAGES).flatMap(([id, language]) =>
@@ -471,6 +480,7 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
       id: `${id}.${a.id}`,
       path: [language, ...a.path.slice(1)],
       language,
+      ...(id === "go" && GO_TOKEN_FG[a.id] ? { fg: GO_TOKEN_FG[a.id] } : {}),
     })),
   ),
   // WebStorm's JavaScript / TypeScript page: the whole `@Name` of a decorator, and module-level functions.
