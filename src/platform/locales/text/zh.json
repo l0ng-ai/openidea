@@ -10971,5 +10971,19 @@
   "SQLite cannot drop the index of a primary key or unique constraint.": "SQLite 无法删除主键或唯一约束的索引。",
   "Cannot list the manage.py commands": "无法列出 manage.py 命令",
   "Install django-types into this project's virtual environment to complete Django model fields and managers": "将 django-types 安装到此项目的虚拟环境，以补全 Django 模型字段和管理器",
-  "No local changes in {path}": "{path} 中没有本地更改"
+  "No local changes in {path}": "{path} 中没有本地更改",
+  "Flask server": "Flask 服务器",
+  "Run a Flask application with flask run": "使用 flask run 运行 Flask 应用",
+  "Passed as --app: a module or file, optionally with the app or factory (hello:create_app()); empty finds app.py or wsgi.py": "作为 --app 传入：模块或文件，可附带应用或工厂函数（hello:create_app()）；留空时查找 app.py 或 wsgi.py",
+  "Debug mode": "调试模式",
+  "flask --debug: reload on code changes and show the interactive debugger in the browser": "flask --debug：代码变更时重新加载，并在浏览器中显示交互式调试器",
+  "Additional options": "附加选项",
+  "e.g. --cert adhoc --extra-files config.toml": "例如 --cert adhoc --extra-files config.toml",
+  "FastAPI": "FastAPI",
+  "Run a FastAPI application with uvicorn": "使用 uvicorn 运行 FastAPI 应用",
+  "main:app": "main:app",
+  "The module and the FastAPI instance in it, module:attribute": "模块及其中的 FastAPI 实例，格式为 module:attribute",
+  "Reload on code changes": "代码变更时重新加载",
+  "uvicorn --reload": "uvicorn --reload",
+  "e.g. --reload-dir app --log-level debug": "例如 --reload-dir app --log-level debug"
 }
