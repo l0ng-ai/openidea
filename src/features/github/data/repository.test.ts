@@ -200,3 +200,28 @@ describe("GitHub Enterprise Server hosts beside github.com", () => {
     ]);
   });
 });
+
+describe("switching projects", () => {
+  it("does not leave the reset state checking when a check of the old project was running", async () => {
+    let answer!: () => void;
+    ghAvailability.mockReturnValue(
+      new Promise((r) => {
+        answer = () =>
+          r({
+            status: "ok",
+            data: {
+              kind: "ready",
+              repo: { nameWithOwner: "org/android", url: "https://github.com/org/android" },
+              login: "me",
+            },
+          });
+      }),
+    );
+    const stale = refreshConnection();
+    await vi.waitFor(() => expect(ghAvailability).toHaveBeenCalled());
+    resetConnection();
+    answer();
+    await stale;
+    expect(useGhRepository.getState()).toMatchObject({ availability: null, checking: false, connection: null });
+  });
+});

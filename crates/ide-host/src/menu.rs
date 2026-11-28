@@ -739,6 +739,8 @@ pub fn spec(os: Os) -> Vec<Entry> {
                     act("github.createPullRequest", "Create Pull Request…"),
                     act("github.checkoutPullRequest", "Checkout Pull Request…"),
                     act("github.openInBrowser", "Open on GitHub"),
+                    SEP,
+                    act("github.actions.show", "GitHub Actions"),
                 ],
             ),
             act("vcs.manageRemotes", "Manage Remotes…"),

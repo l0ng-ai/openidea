@@ -435,6 +435,7 @@
   "menu.github.createPullRequest": "Create Pull Request…",
   "menu.github.checkoutPullRequest": "Checkout Pull Request…",
   "menu.github.openInBrowser": "Open on GitHub",
+  "menu.github.actions.show": "GitHub Actions",
   "menu.file.newProject": "Project…",
   "menu.file.renameProject": "Rename Project…",
   "menu.file.reloadAllFromDisk": "Reload All from Disk",
