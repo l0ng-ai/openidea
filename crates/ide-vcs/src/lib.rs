@@ -1082,6 +1082,8 @@ pub struct Repo {
     ignored: std::sync::RwLock<IgnoredNames>,
     /// Working-tree status from `git status` instead of gitoxide.
     cli_status: std::sync::atomic::AtomicBool,
+    /// Set once the worktree or its git directory is no longer valid so callers stop retrying it.
+    stale: std::sync::atomic::AtomicBool,
     automatic_shelf: std::sync::RwLock<Option<shelf::AutomaticShelf>>,
     log_index: std::sync::Mutex<log_index::LogIndex>,
     ref_decorations: std::sync::Mutex<ref_decorations::RefDecorations>,
@@ -1113,6 +1115,10 @@ impl Repo {
     pub fn root(&self) -> &Path {
         let _scope = self.execution_scope();
         &self.root
+    }
+    /// Whether this repository's worktree or git directory has been detected as missing/invalid.
+    pub fn is_stale(&self) -> bool {
+        self.stale.load(std::sync::atomic::Ordering::Acquire)
     }
     /// git's own folders for this worktree: its git dir and the common one (they differ for a
     /// linked worktree, whose `.git` file points into the main repository).
