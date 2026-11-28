@@ -80,3 +80,63 @@ async fn two_machines_sync_through_a_bare_repository() {
     sync_now(&a, &macros, None).unwrap();
     assert_eq!(a.global_settings.effective().editor.font_size, 17.0);
 }
+
+/// Commits `contents` over `name` in the repository (`None` deletes it), as another tool would.
+fn edit_remote(remote: &Path, work: &Path, name: &str, contents: Option<&str>) {
+    let git = |dir: &Path, args: &[&str]| {
+        let mut command = std::process::Command::new("git");
+        command.current_dir(dir).args(["-c", "user.name=t", "-c", "user.email=t@example.test"]).args(args);
+        assert!(command.status().unwrap().success(), "{args:?}");
+    };
+    let _ = std::fs::remove_dir_all(work);
+    git(remote.parent().unwrap(), &["clone", "-q", remote.to_str().unwrap(), work.to_str().unwrap()]);
+    match contents {
+        Some(text) => std::fs::write(work.join(name), text).unwrap(),
+        None => std::fs::remove_file(work.join(name)).unwrap(),
+    }
+    git(work, &["commit", "-qam", "edit"]);
+    git(work, &["push", "-q", "origin", "HEAD:main"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_broken_or_missing_file_never_clears_this_computers_settings() {
+    use_memory_store();
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = tmp.path().join("settings.git");
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "--bare", "-q", "-b", "main"])
+            .arg(&remote)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let a = machine(&tmp.path().join("a"), &remote, "[editor]\nfontSize = 15\n");
+    let macros = storage(&[("macros", "openidea.macros.v1", "[\"a\"]")]);
+    sync_now(&a, &macros, None).unwrap();
+    let show = |name: &str| {
+        let spec = format!("main:{name}");
+        let out = std::process::Command::new("git").current_dir(&remote).args(["show", &spec]).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    // Conflict markers or another shape: the sync stops, naming the file, and changes nothing.
+    for (name, broken) in [("editor.json", "<<<<<<< theirs\n{}\n"), ("macros.json", "[]\n")] {
+        let good = show(name);
+        edit_remote(&remote, &tmp.path().join("work"), name, Some(broken));
+        let error = sync_now(&a, &macros, None).unwrap_err();
+        assert!(error.message.contains(name), "{}", error.message);
+        assert_eq!(a.global_settings.effective().editor.font_size, 15.0, "{name}");
+        assert_eq!(show(name), broken, "{name} is left for the user to repair");
+        edit_remote(&remote, &tmp.path().join("work"), name, Some(&good));
+        let repaired = sync_now(&a, &macros, None).unwrap();
+        assert!(!repaired.settings_changed && repaired.storage.is_empty(), "{repaired:?}");
+    }
+
+    // A deleted file is written again from this computer's settings.
+    edit_remote(&remote, &tmp.path().join("work"), "editor.json", None);
+    let result = sync_now(&a, &macros, None).unwrap();
+    assert!(!result.settings_changed, "{result:?}");
+    assert_eq!(a.global_settings.effective().editor.font_size, 15.0);
+    assert!(show("editor.json").contains("\"fontSize\": 15"));
+}

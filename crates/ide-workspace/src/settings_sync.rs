@@ -271,7 +271,7 @@ pub fn to_file(value: &Json) -> String {
 
 pub fn from_files(files: &BTreeMap<String, String>, category: &str) -> Option<Json> {
     let value: Json = serde_json::from_str(files.get(&file_name(category))?).ok()?;
-    Some(clean(category, &value))
+    value.is_object().then(|| clean(category, &value))
 }
 
 #[cfg(test)]

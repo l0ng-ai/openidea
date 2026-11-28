@@ -89,11 +89,20 @@ fn sync_once(
             sync::clean(category, &layer)
         };
         let remote = sync::from_files(&remote_files, category);
+        let name = sync::file_name(category);
+        // A file that can't be read says nothing about the settings: only this computer's
+        // replacing the repository's may overwrite it.
+        if remote.is_none() && remote_files.contains_key(&name) && mode != Some(SettingsSyncMode::ReplaceRemote) {
+            return Err(IdeError::invalid(format!(
+                "{name} in the settings repository is not valid; fix or delete it, then sync again"
+            )));
+        }
         let merged = match mode {
             Some(SettingsSyncMode::ReplaceLocal) => remote.unwrap_or_else(|| local.clone()),
             Some(SettingsSyncMode::ReplaceRemote) => local.clone(),
             Some(SettingsSyncMode::Merge) | None => {
-                let base = base_files.as_ref().and_then(|files| sync::from_files(files, category));
+                // A deleted file is not a removal of every setting: without it there is no base.
+                let base = remote.as_ref().and(base_files.as_ref()).and_then(|files| sync::from_files(files, category));
                 sync::merge3(base.as_ref(), Some(&local), remote.as_ref(), &mut Vec::new(), &mut result.overwritten)
                     .unwrap_or_else(|| Json::Object(Default::default()))
             }
