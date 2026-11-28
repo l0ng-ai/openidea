@@ -25,6 +25,14 @@ export function remoteNameProblem(name: string, existing: readonly string[]): st
   return null;
 }
 
+/** The repository holding `dir`: the root among `roots` that is `dir` or the closest folder above it. */
+export function containingRoot(dir: string, roots: readonly string[]): string | null {
+  const trim = (p: string) => p.replace(/[\\/]+$/, "");
+  const d = trim(dir);
+  const holds = (r: string) => d === r || d.startsWith(`${r}/`) || d.startsWith(`${r}\\`);
+  return roots.filter((r) => holds(trim(r))).sort((a, b) => b.length - a.length)[0] ?? null;
+}
+
 /** Host of a Git remote URL (`https://h/o/r`, `ssh://git@h:22/o/r`, `git@h:o/r`), lower-cased; null for local paths. */
 export function remoteHost(url: string): string | null {
   const u = url.trim();

@@ -11003,5 +11003,7 @@
   "Check out a branch first": "请先签出一个分支",
   "Shared project on GitHub": "已在 GitHub 上分享项目",
   "Couldn't share the project on GitHub": "无法在 GitHub 上分享项目",
-  "Description:": "描述："
+  "Description:": "描述：",
+  "…and older commits": "……以及更早的提交",
+  "Repository {url} was created, but: {error}": "已创建仓库 {url}，但：{error}"
 }

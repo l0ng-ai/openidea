@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  containingRoot,
   defaultRepositoryName,
   githubRemote,
   remoteHost,
@@ -51,5 +52,15 @@ describe("remote matching", () => {
     expect(githubRemote(remotes, "ghe.example.com")).toBeNull();
     expect(remotePath("git@github.com:octo/demo.git")).toBe("octo/demo");
     expect(remotePath("https://github.com/octo/demo/")).toBe("octo/demo");
+  });
+});
+
+describe("containingRoot", () => {
+  it("finds the repository the project folder lies in, the closest one first", () => {
+    const roots = ["/w/mono", "/w/mono/tools", "/w/other"];
+    expect(containingRoot("/w/mono/tools/cli", roots)).toBe("/w/mono/tools");
+    expect(containingRoot("/w/mono/web/", roots)).toBe("/w/mono");
+    expect(containingRoot("/w/monorepo", roots)).toBeNull();
+    expect(containingRoot("C:\\w\\app\\sub", ["C:\\w\\app"])).toBe("C:\\w\\app");
   });
 });

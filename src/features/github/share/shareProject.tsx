@@ -14,9 +14,17 @@ import { basename, useProject } from "@/platform/project";
 import { Checkbox, Dialog, Input, T } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import { errorMessage, rest } from "../api/client";
+import { refreshConnection, useGhRepository } from "../data/repository";
 import { openDialog } from "../ui/dialogs";
 import styles from "../ui/ui.module.css";
-import { defaultRepositoryName, githubRemote, remoteNameProblem, remotePath, repositoryNameProblem } from "./model";
+import {
+  containingRoot,
+  defaultRepositoryName,
+  githubRemote,
+  remoteNameProblem,
+  remotePath,
+  repositoryNameProblem,
+} from "./model";
 
 interface ShareForm {
   name: string;
@@ -34,7 +42,8 @@ interface CreatedRepository {
 const notify = (n: Parameters<ReturnType<typeof notifications>["notify"]>[0]) =>
   notifications().notify({ group: "vcs", key: "github-share", userInitiated: true, ...n });
 
-const sameDir = (a: string, b: string) => a.replace(/[\\/]+$/, "") === b.replace(/[\\/]+$/, "");
+/** The commits the confirmation lists; the push takes the whole branch. */
+const SHOWN_COMMITS = 50;
 
 function ShareDialog(props: {
   folder: string;
@@ -155,11 +164,16 @@ function ConfirmDialog(props: { target: string; form: ShareForm; push: Push; onD
               {tx`Branch ${props.push.branch} will be pushed with these commits:`}
             </div>
             <ul className={styles.shareList} aria-label={tx("Commits to push")}>
-              {props.push.commits.map((c) => (
+              {props.push.commits.slice(0, SHOWN_COMMITS).map((c) => (
                 <li key={c.id}>
                   <code>{c.shortId}</code> {c.summary}
                 </li>
               ))}
+              {props.push.commits.length > SHOWN_COMMITS && (
+                <li>
+                  <T>…and older commits</T>
+                </li>
+              )}
             </ul>
           </>
         ) : (
@@ -191,10 +205,13 @@ function ConfirmDialog(props: { target: string; form: ShareForm; push: Push; onD
   );
 }
 
-/** The project folder's repository root, once it is one. */
+/** The repository holding the project folder (the folder itself or one above it), once there is one. */
 async function projectRepository(root: string): Promise<string | null> {
   const roots = await call(commands.vcsRoots()).catch(() => []);
-  return roots.find((r) => sameDir(r.root, root))?.root ?? null;
+  return containingRoot(
+    root,
+    roots.map((r) => r.root),
+  );
 }
 
 export async function shareProject(): Promise<void> {
@@ -202,6 +219,8 @@ export async function shareProject(): Promise<void> {
   if (!project) return;
   let user: { login: string; html_url: string };
   try {
+    // A GitHub Enterprise project shares to its server: find the project's repository first.
+    if (!useGhRepository.getState().availability) await refreshConnection();
     user = await rest<{ login: string; html_url: string }>("GET", "user");
   } catch (e) {
     notify({ level: "error", title: "Couldn't reach GitHub", body: errorMessage(e) });
@@ -236,6 +255,7 @@ export async function shareProject(): Promise<void> {
   const name = form.name.trim();
   const remote = form.remote.trim();
 
+  let created: CreatedRepository | null = null;
   try {
     if (!repo) {
       await call(commands.vcsInit(project.root));
@@ -250,7 +270,14 @@ export async function shareProject(): Promise<void> {
           kind: "commits",
           branch: branch.head,
           commits: await call(
-            commands.vcsLog(repo, { branch: branch.head, path: null, author: null, text: null, skip: 0, limit: 50 }),
+            commands.vcsLog(repo, {
+              branch: branch.head,
+              path: null,
+              author: null,
+              text: null,
+              skip: 0,
+              limit: SHOWN_COMMITS + 1,
+            }),
           ),
         }
       : {
@@ -272,16 +299,19 @@ export async function shareProject(): Promise<void> {
           signOff: false,
           author: null,
           runHooks: true,
+          // Only the checked files: whatever else is staged (or hidden from the list) stays out.
+          exclude: [repo],
           stage: confirmed.files,
         }),
       );
     }
-    const created = await rest<CreatedRepository>("POST", "user/repos", {
+    const made = await rest<CreatedRepository>("POST", "user/repos", {
       name,
       description: form.description.trim(),
       private: form.private,
     });
-    await call(commands.vcsEditRemote(repo, { op: "add", name: remote, url: created.clone_url }));
+    created = made;
+    await call(commands.vcsEditRemote(repo, { op: "add", name: remote, url: made.clone_url }));
     const pushed = await runRemote(
       {
         op: "pushBranch",
@@ -299,10 +329,17 @@ export async function shareProject(): Promise<void> {
     notify({
       level: "info",
       title: "Shared project on GitHub",
-      body: created.html_url,
-      actions: [{ label: "Open on GitHub", run: () => void openExternalUrl(created.html_url) }],
+      body: made.html_url,
+      actions: [{ label: "Open on GitHub", run: () => void openExternalUrl(made.html_url) }],
     });
   } catch (e) {
-    notify({ level: "error", title: "Couldn't share the project on GitHub", body: errorMessage(e) });
+    const url = created?.html_url;
+    const error = errorMessage(e);
+    notify({
+      level: "error",
+      title: "Couldn't share the project on GitHub",
+      body: url ? tx`Repository ${url} was created, but: ${error}` : error,
+      actions: url ? [{ label: "Open on GitHub", run: () => void openExternalUrl(url) }] : [],
+    });
   }
 }

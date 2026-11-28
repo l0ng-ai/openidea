@@ -4471,5 +4471,7 @@
   "Check out a branch first": "Check out a branch first",
   "Shared project on GitHub": "Shared project on GitHub",
   "Couldn't share the project on GitHub": "Couldn't share the project on GitHub",
-  "Description:": "Description:"
+  "Description:": "Description:",
+  "…and older commits": "…and older commits",
+  "Repository {url} was created, but: {error}": "Repository {url} was created, but: {error}"
 }
