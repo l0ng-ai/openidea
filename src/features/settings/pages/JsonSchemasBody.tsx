@@ -20,6 +20,10 @@ import styles from "./Workflow.module.css";
 import own from "./Scopes.module.css";
 import sdk from "../languages/Sdk.module.css";
 
+/** Examples, the same in every language. */
+const SCHEMA_EXAMPLE = "schemas/app.schema.json";
+const FILES_EXAMPLE = "config/*.json";
+
 /** A name not taken yet: `Mapping`, `Mapping 2`, … */
 function freshSchemaName(taken: readonly string[]): string {
   const base = tx("Mapping");
@@ -117,7 +121,7 @@ export function JsonSchemasEditor() {
                 className={sdk.pathInput}
                 value={current.schema}
                 invalid={!current.schema.trim()}
-                placeholder="schemas/app.schema.json"
+                placeholder={SCHEMA_EXAMPLE}
                 onChange={(e) => update({ schema: e.target.value })}
               />
               <IconButton
@@ -149,7 +153,7 @@ export function JsonSchemasEditor() {
             <GlobListEditor
               value={current.files}
               onChange={(files) => update({ files })}
-              placeholder="config/*.json"
+              placeholder={FILES_EXAMPLE}
               emptyText="No files"
               itemLabel="File or pattern"
               aria-label="Files"

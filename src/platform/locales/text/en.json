@@ -4445,9 +4445,7 @@
   "No schema mappings. Click + to add one.": "No schema mappings. Click + to add one.",
   "Schema file or URL": "Schema file or URL",
   "A URL, or a path relative to the project. The schema's own $schema picks the JSON Schema version.": "A URL, or a path relative to the project. The schema's own $schema picks the JSON Schema version.",
-  "schemas/app.schema.json": "schemas/app.schema.json",
   "Select Schema File": "Select Schema File",
-  "config/*.json": "config/*.json",
   "Mapping": "Mapping",
   "{catchAll} matches every file of its type: the built-in mappings no longer apply to them.": "{catchAll} matches every file of its type: the built-in mappings no longer apply to them.",
   "Paths or glob patterns, relative to the project: config/*.json, **/*.app.yaml; !pattern leaves files out. Wins over the built-in mapping for the same files.": "Paths or glob patterns, relative to the project: config/*.json, **/*.app.yaml; !pattern leaves files out. Wins over the built-in mapping for the same files."
