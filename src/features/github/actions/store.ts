@@ -22,22 +22,19 @@ interface ActionsState {
   error: string | null;
   /** `run:<id>` or `job:<id>`. */
   selected: string | null;
-  /** Bumped on refresh so an open log loads again. */
-  revision: number;
 }
 
-export const useGhActions = create<ActionsState>(() => ({
-  branchOnly: true,
-  branch: null,
-  runs: [],
-  jobs: {},
-  loading: false,
-  error: null,
-  selected: null,
-  revision: 0,
-}));
+const EMPTY = { branch: null, runs: [], jobs: {}, loading: false, error: null, selected: null };
+
+export const useGhActions = create<ActionsState>(() => ({ branchOnly: true, ...EMPTY }));
 
 let seq = 0;
+
+/** Another repository (or none): forget the runs shown and drop the answers still on their way. */
+export function resetActions() {
+  seq++;
+  useGhActions.setState(EMPTY);
+}
 
 export async function loadJobs(runId: number): Promise<void> {
   try {
@@ -67,7 +64,6 @@ export async function refreshRuns(): Promise<void> {
       jobs: Object.fromEntries(Object.entries(s.jobs).filter(([id]) => ids.has(Number(id)))),
       loading: false,
       error: null,
-      revision: s.revision + 1,
     }));
     await Promise.all(loaded.filter((id) => ids.has(id)).map(loadJobs));
   } catch (e) {

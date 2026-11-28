@@ -3,6 +3,7 @@
  * default) with their jobs, and the selected job's log.
  */
 import { useEffect } from "react";
+import { useVcs } from "@/features/vcs/store";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { Button, IconButton, LogPane, SplitGroup, SplitHandle, SplitPanel, T, Toolbar, Tree } from "@/ui";
@@ -11,7 +12,16 @@ import { refreshConnection, useGhRepository } from "../data/repository";
 import { prettyDate } from "../ui/prettyDate";
 import { Placeholder } from "../ui/Placeholder";
 import { canRerun, canRerunFailed, duration, logLines, statusIcon, type WorkflowJob, type WorkflowRun } from "./model";
-import { anyActive, jobLog, loadJobs, refreshRuns, selection, setBranchOnly, useGhActions } from "./store";
+import {
+  anyActive,
+  jobLog,
+  loadJobs,
+  refreshRuns,
+  resetActions,
+  selection,
+  setBranchOnly,
+  useGhActions,
+} from "./store";
 import styles from "./Actions.module.css";
 
 type Node = { kind: "run"; run: WorkflowRun } | { kind: "job"; job: WorkflowJob };
@@ -33,10 +43,10 @@ function runDetail(run: WorkflowRun) {
 }
 
 function JobLog({ job }: { job: WorkflowJob }) {
-  const revision = useGhActions((s) => s.revision);
   return (
     <LogPane
-      sourceKey={`${job.id}:${job.status}:${revision}`}
+      // Loads again when the job changes (finishes), not on every refresh of the list.
+      sourceKey={`${job.id}:${job.status}:${job.completed_at ?? ""}`}
       live={false}
       ariaLabel={tx`Log of ${job.name}`}
       start={(onLine, onError) => {
@@ -65,6 +75,11 @@ function JobLog({ job }: { job: WorkflowJob }) {
 
 export function ActionsToolWindow() {
   const connected = useGhRepository((s) => !!s.connection);
+  const repository = useGhRepository((s) => {
+    const c = s.connection;
+    return c ? `${c.coordinates.host}/${c.coordinates.owner}/${c.coordinates.name}@${c.root ?? ""}` : null;
+  });
+  const head = useVcs((s) => s.branch?.head ?? null);
   // Not checked yet, or reset by a project switch: check (again).
   const unchecked = useGhRepository((s) => !s.availability && !s.checking);
   const state = useGhActions();
@@ -72,9 +87,16 @@ export function ActionsToolWindow() {
   const active = anyActive(state);
 
   useEffect(() => {
-    if (connected) void refreshRuns();
-    else if (unchecked) void refreshConnection();
+    resetActions();
+    if (repository) void refreshRuns();
+  }, [repository]);
+  useEffect(() => {
+    if (!connected && unchecked) void refreshConnection();
   }, [connected, unchecked]);
+  // Another branch checked out: its runs.
+  useEffect(() => {
+    if (useGhRepository.getState().connection && useGhActions.getState().branchOnly) void refreshRuns();
+  }, [head]);
   useEffect(() => {
     if (!connected || !active) return;
     const t = setInterval(() => void refreshRuns(), POLL_MS);
