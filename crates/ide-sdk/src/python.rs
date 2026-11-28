@@ -679,8 +679,8 @@ def fmt(v):
     return s if v.releaselevel == "final" else s + v.releaselevel[0] + str(v.serial)
 installed = {}
 for d in metadata.distributions():
-    # A broken install can lack its name or version.
-    name, version = d.metadata["Name"], d.version
+    # A broken install can lack its name or version; Python 3.15 raises KeyError for a missing field.
+    name, version = d.metadata.get("Name"), d.metadata.get("Version")
     if name and version:
         installed.setdefault(re.sub(r"[-_.]+", "-", name).lower(), version)
 env = {

@@ -3713,12 +3713,15 @@ fn requirements_are_judged_by_pep_440_and_pep_508() {
     let found = crate::python::Environment { installed, env };
     let old = |v: &str| Some(crate::python::Unsatisfied { installed: Some(v.into()) });
     let missing = Some(crate::python::Unsatisfied { installed: None });
-    let cases: [(&str, Option<crate::python::Unsatisfied>); 11] = [
+    let cases: [(&str, Option<crate::python::Unsatisfied>); 13] = [
         ("Django>=5", old("4.2")),
         ("django~=4.1", None),
         ("Django==4.*", None),
         ("django!=4.2", old("4.2")),
         ("numpy>=2.0.0rc1", None),
+        // An installed prerelease counts, as pip judges it; PEP 440 still keeps 2.0 prereleases out of <2.
+        ("numpy>=1.0", None),
+        ("numpy<2", old("2.0.0rc1")),
         ("missing-pkg; sys_platform == 'darwin'", missing),
         ("missing-pkg; python_version < '3.8'", None),
         ("missing-pkg; extra == 'docs'", None),

@@ -196,10 +196,18 @@ fn is_local(value: &str) -> bool {
     !value.contains("://")
 }
 
-/// An option line made independent of the file's folder: local paths of `-c` / `-f` absolute,
+/// An option line made independent of the folder pip runs in: local paths of `-c`, `-f` and
+/// the index options absolute against the file's folder,
 /// quoted for pip and with forward slashes (pip's splitting eats Windows backslashes).
 fn absolute_option(line: &str, dir: &Path) -> String {
-    for (short, long) in [("-c", "--constraint"), ("-f", "--find-links")] {
+    const PATHS: [(&str, &str); 4] = [
+        ("-c", "--constraint"),
+        ("-f", "--find-links"),
+        ("-i", "--index-url"),
+        // No short form.
+        ("--extra-index-url", "--extra-index-url"),
+    ];
+    for (short, long) in PATHS {
         if let Some(value) = option_value(line, short, long).filter(|v| is_local(v) && Path::new(v).is_relative()) {
             let path = dir.join(value).to_string_lossy().into_owned();
             let path = if cfg!(windows) { path.replace('\\', "/") } else { path };
@@ -416,6 +424,8 @@ mod tests {
             -c constraints.txt\n\
             --find-links=wheels\n\
             -f https://example.com/links\n\
+            -i ./simple\n\
+            --extra-index-url=mirror/simple\n\
             --require-hashes\n\
             -r base/common.txt\n\
             -e .\n\
@@ -433,6 +443,8 @@ mod tests {
                 "--constraint /p/constraints.txt",
                 "--find-links /p/wheels",
                 "-f https://example.com/links",
+                "--index-url /p/./simple",
+                "--extra-index-url /p/mirror/simple",
                 "--require-hashes",
                 "--trusted-host private.example",
                 "--constraint /p/base/pins.txt",
