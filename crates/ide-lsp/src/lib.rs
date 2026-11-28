@@ -2711,6 +2711,34 @@ impl LspManager {
         self.goto(doc, pos, GotoKind::Definition).await
     }
 
+    /// Answers Find Usages inside a Git revision's text the way
+    /// [`Self::revision_definition`] answers a jump: the revision's content is
+    /// swapped onto the working document for the search. Hits in the file
+    /// itself come back in the revision's coordinates; the caller maps them for
+    /// display.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn revision_references(
+        &self,
+        doc: DocId,
+        text: &str,
+        pos: Pos,
+        include_declaration: bool,
+        project_wide: bool,
+        libraries: bool,
+        cancel: CancellationToken,
+        partial: PartialReferences<'_>,
+    ) -> IdeResult<References> {
+        let path = {
+            let docs = self.docs.lock();
+            let Some(d) = docs.get(&doc) else { return Err(IdeError::not_found(format!("{doc} is not open"))) };
+            d.path.clone()
+        };
+        *self.revision_busy.lock().entry(path.clone()).or_insert(0) += 1;
+        let _busy = RevisionBusy { lsp: self, path };
+        self.swap_revision_text(doc, text);
+        self.references_streaming(doc, pos, include_declaration, project_wide, libraries, cancel, partial).await
+    }
+
     /// The version to send for a change the editor makes at `client`: the
     /// editor's own, unless a swap already moved the servers' counter on.
     fn send_version(&self, path: &Path, client: i32) -> i32 {
