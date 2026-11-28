@@ -11470,5 +11470,14 @@
   "WSL targets run in the chosen distribution through wsl.exe, with the project read through /mnt. Debugging, coverage and profiling stay on this machine.": "WSL 目标通过 wsl.exe 在所选发行版中运行，项目通过 /mnt 读取。调试、覆盖率和性能分析仍在本机进行。",
   "Choose the distribution to run in.": "请选择要在其中运行的发行版。",
   "WSL distributions could not be listed: {error}": "无法列出 WSL 发行版：{error}",
-  "Debugging is not supported on WSL": "WSL 中不支持调试"
+  "Debugging is not supported on WSL": "WSL 中不支持调试",
+  "Distribution:": "发行版：",
+  "Python interpreter:": "Python 解释器：",
+  "Looking for Python…": "正在查找 Python…",
+  "No Python found in this distribution. Install python3 there, or type the path of one.": "此发行版中未找到 Python。请在其中安装 python3，或输入 Python 的路径。",
+  "Adds a WSL run target with this Python and makes it the project interpreter. The language server reads its libraries in place in the distribution; install packages there, in WSL.": "添加使用此 Python 的 WSL 运行目标，并将其设为项目解释器。语言服务器直接读取发行版中的库；请在 WSL 中安装软件包。",
+  "Reading the libraries in WSL…": "正在读取 WSL 中的库…",
+  "The WSL Python's libraries have not been read yet.": "尚未读取 WSL Python 的库。",
+  "Packages come from the Python in WSL and are read-only here. To change them, install them there (for example with pip in the distribution), then reload the list.": "软件包来自 WSL 中的 Python，此处只读。如需更改，请在 WSL 中安装（例如在发行版中使用 pip），然后重新加载列表。",
+  "{python} in WSL {distro}": "WSL {distro} 中的 {python}"
 }

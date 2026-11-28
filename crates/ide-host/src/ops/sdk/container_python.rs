@@ -4,6 +4,9 @@
 //! A snapshot runs the target's Python once in a new container (the image's entrypoint
 //! and the service's dependencies skipped), then copies its `sys.path` folders out of
 //! the stopped container with `docker cp`. Nothing is installed in the container.
+//!
+//! A WSL run target's snapshot only records its Python's `sys.path`: the folders are read
+//! in place through `\\wsl.localhost\<distro>`.
 
 use crate::Host;
 use crate::project::Project;
@@ -23,6 +26,8 @@ use std::time::Duration;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const COPY_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const QUICK: Duration = Duration::from_secs(30);
+/// Starting the distribution may come first.
+const WSL_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
 /// The project interpreter when it is a run target's.
 #[derive(Clone, Debug, serde::Serialize, specta::Type)]
@@ -34,8 +39,10 @@ pub struct ContainerPython {
     pub name: String,
     /// The Python version of the snapshot in use; `None`: no snapshot yet.
     pub version: Option<String>,
-    /// The image the snapshot was copied from.
+    /// The image the snapshot was copied from; `None` for WSL.
     pub image: Option<String>,
+    /// The interpreter's path in the container or distribution.
+    pub executable: Option<String>,
     /// The copied library folders on this machine.
     pub folders: Vec<IpcPath>,
     /// Packages of the snapshot (read-only).
@@ -124,6 +131,7 @@ fn describe(host: &Host, root: &Path, settings: &Settings) -> Option<ContainerPy
         name,
         version: None,
         image: None,
+        executable: None,
         folders: Vec::new(),
         packages: Vec::new(),
         updating: updating(&dir),
@@ -132,7 +140,8 @@ fn describe(host: &Host, root: &Path, settings: &Settings) -> Option<ContainerPy
         out.folders = snapshots::local_folders(&dir, &snapshot).into_iter().map(Into::into).collect();
         out.packages = snapshots::packages(&dir, &snapshot);
         out.version = Some(snapshot.probe.version);
-        out.image = Some(snapshot.image);
+        out.executable = Some(snapshot.probe.executable);
+        out.image = snapshot.mount.is_none().then_some(snapshot.image);
     }
     Some(out)
 }
@@ -171,9 +180,9 @@ async fn update(dirs: Dirs, project: &Arc<Project>, force: bool) -> IdeResult<()
     let settings = project.settings.effective();
     let Some(id) = settings.languages.python.run_target() else { return Ok(()) };
     let target = ide_remote::service::run_target(&settings, id)?;
-    if !matches!(target.kind, RunTargetKind::Docker | RunTargetKind::Compose) {
+    if target.kind == RunTargetKind::Ssh {
         return Err(IdeError::invalid(format!(
-            "Run target '{}' is not a container: only a Docker or Compose run target can be the project interpreter",
+            "Run target '{}' is an SSH host: only a Docker, Compose or WSL run target can be the project interpreter",
             target.name
         )));
     }
@@ -182,7 +191,10 @@ async fn update(dirs: Dirs, project: &Arc<Project>, force: bool) -> IdeResult<()
         return Ok(());
     }
     let _done = Updating(dir.clone());
-    let endpoint = crate::ops::run::container::endpoint(&dirs.data, &target)?;
+    let endpoint = match target.kind {
+        RunTargetKind::Wsl => None,
+        _ => Some(crate::ops::run::container::endpoint(&dirs.data, &target)?),
+    };
     let task = TaskId::next();
     let title = format!("Python libraries of {}", target.name);
     let (root, sink) = (project.root.clone(), project.sink.clone());
@@ -198,7 +210,11 @@ async fn update(dirs: Dirs, project: &Arc<Project>, force: bool) -> IdeResult<()
     };
     let report = progress.clone();
     let result = tokio::task::spawn_blocking(move || {
-        take(&endpoint, &root, &target, &dir, &dirs.cache, force, &|message| report(message, false))
+        let report = |message: &str| report(message, false);
+        match endpoint {
+            Some(endpoint) => take(&endpoint, &root, &target, &dir, &dirs.cache, force, &report),
+            None => take_wsl(&root, &target, &dir, &dirs.cache, &report),
+        }
     })
     .await
     .map_err(|e| IdeError::internal(e.to_string()))
@@ -288,6 +304,7 @@ fn take(
         image: image.clone(),
         probe,
         folders,
+        mount: None,
     };
     snapshots::write(&partial, &snapshot)?;
     if dir.exists() {
@@ -298,6 +315,60 @@ fn take(
     Ok(true)
 }
 
+/// Records where the WSL target's Python finds its libraries and makes that the snapshot in
+/// use; `false` when nothing changed. Nothing is copied, so packages installed later show up.
+fn take_wsl(
+    root: &Path,
+    target: &RunTarget,
+    target_dir: &Path,
+    cache: &Path,
+    progress: &dyn Fn(&str),
+) -> IdeResult<bool> {
+    if !cfg!(windows) {
+        return Err(IdeError::invalid(format!(
+            "Run target '{}' is a WSL distribution: WSL needs Windows",
+            target.name
+        )));
+    }
+    let linux_root = ide_remote::wsl::project_root(target, root)?;
+    let distro = target.distro.trim();
+    progress("Starting the WSL Python");
+    let out = ide_core::wsl::exec(distro, &[ide_remote::wsl::python(target), "-c", snapshots::PROBE], WSL_TIMEOUT)?;
+    let probe = snapshots::parse_probe(&out)?;
+    let id = format!("wsl-{}-{}", probe.executable, probe.version);
+    let snapshot = Snapshot {
+        image: id.clone(),
+        folders: snapshots::folders_to_copy(&probe, &linux_root),
+        neutral_python: snapshots::neutral_python(cache, &probe.version),
+        mount: Some(ide_core::wsl::share_root(distro)),
+        probe,
+    };
+    let changed = snapshots::current(target_dir).map(|(_, s)| s).as_ref() != Some(&snapshot);
+    let dir = target_dir.join(snapshots::dir_name(&id));
+    std::fs::create_dir_all(&dir)?;
+    snapshots::write(&dir, &snapshot)?;
+    snapshots::make_current(target_dir, &id)?;
+    Ok(changed)
+}
+
+/// The Pythons found in a WSL distribution, for Add Python Interpreter: the ones on its
+/// `PATH`, in `/usr/bin` and `/usr/local/bin`, pyenv's, and the project's virtualenv. Empty off Windows.
+#[command(trust = trusted)]
+pub async fn sdk_wsl_pythons(host: &Host, window: &str, distro: String) -> IdeResult<Vec<String>> {
+    host.require_trust(window)?;
+    if !cfg!(windows) {
+        return Ok(Vec::new());
+    }
+    let root = host.project(window)?.root.clone();
+    host.blocking(move || {
+        let distro = distro.trim();
+        let linux_root = ide_core::wsl::linux_path(&root, distro).unwrap_or_default();
+        let script = ["sh", "-c", ide_remote::wsl::FIND_PYTHONS, "sh", &linux_root];
+        Ok(ide_remote::wsl::parse_pythons(&ide_core::wsl::exec(distro, &script, WSL_TIMEOUT)?))
+    })
+    .await
+}
+
 /// Distinguishes probe containers.
 fn unique() -> String {
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -306,4 +377,4 @@ fn unique() -> String {
     format!("{:x}-{}-{}", secs & 0xff_ffff, std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed))
 }
 
-ide_command::domain!(sdk_container_python: sdk_container_python, sdk_container_python_refresh);
+ide_command::domain!(sdk_container_python: sdk_container_python, sdk_container_python_refresh, sdk_wsl_pythons);

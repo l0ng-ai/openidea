@@ -1972,8 +1972,10 @@ export const commands = {
 	name: string,
 	/**  The Python version of the snapshot in use; `None`: no snapshot yet. */
 	version: string | null,
-	/**  The image the snapshot was copied from. */
+	/**  The image the snapshot was copied from; `None` for WSL. */
 	image: string | null,
+	/**  The interpreter's path in the container or distribution. */
+	executable: string | null,
 	/**  The copied library folders on this machine. */
 	folders: IpcPath[],
 	/**  Packages of the snapshot (read-only). */
@@ -1989,8 +1991,10 @@ export const commands = {
 	name: string,
 	/**  The Python version of the snapshot in use; `None`: no snapshot yet. */
 	version: string | null,
-	/**  The image the snapshot was copied from. */
+	/**  The image the snapshot was copied from; `None` for WSL. */
 	image: string | null,
+	/**  The interpreter's path in the container or distribution. */
+	executable: string | null,
 	/**  The copied library folders on this machine. */
 	folders: IpcPath[],
 	/**  Packages of the snapshot (read-only). */
@@ -2099,6 +2103,11 @@ export const commands = {
 	 *  (`None`: it is used). The folders may not be saved yet.
 	 */
 	sdkPythonUserPathProblems: (paths: string[]) => typedError<(UserPathProblem | null)[], IdeError>(__TAURI_INVOKE("sdk_python_user_path_problems", { paths })),
+	/**
+	 *  The Pythons found in a WSL distribution, for Add Python Interpreter: the ones on its
+	 *  `PATH`, in `/usr/bin` and `/usr/local/bin`, pyenv's, and the project's virtualenv. Empty off Windows.
+	 */
+	sdkWslPythons: (distro: string) => typedError<string[], IdeError>(__TAURI_INVOKE("sdk_wsl_pythons", { distro })),
 	/**
 	 *  Find in Files. Results stream through `on_event`; ends with `Done`.
 	 *  Cancel with `cancel_request(request)`.
@@ -5765,8 +5774,10 @@ export type ContainerPython = {
 	name: string,
 	/**  The Python version of the snapshot in use; `None`: no snapshot yet. */
 	version: string | null,
-	/**  The image the snapshot was copied from. */
+	/**  The image the snapshot was copied from; `None` for WSL. */
 	image: string | null,
+	/**  The interpreter's path in the container or distribution. */
+	executable: string | null,
 	/**  The copied library folders on this machine. */
 	folders: IpcPath[],
 	/**  Packages of the snapshot (read-only). */

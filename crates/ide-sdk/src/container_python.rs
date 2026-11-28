@@ -81,7 +81,11 @@ pub fn folders_to_copy(probe: &Probe, container_root: &str) -> Vec<String> {
 
 /// Where a snapshot in `dir` keeps its copy of the container folder `container`.
 pub fn local_folder(dir: &Path, container: &str) -> PathBuf {
-    container.split('/').filter(|c| !c.is_empty() && *c != "." && *c != "..").fold(dir.join("fs"), |p, c| p.join(c))
+    below(dir.join("fs"), container)
+}
+
+fn below(base: PathBuf, path: &str) -> PathBuf {
+    path.split('/').filter(|c| !c.is_empty() && *c != "." && *c != "..").fold(base, |p, c| p.join(c))
 }
 
 /// Where a snapshot in `dir` keeps the file `container_path` of its container (a
@@ -91,7 +95,7 @@ pub fn snapshot_file(dir: &Path, snapshot: &Snapshot, container_path: &str) -> O
         .folders
         .iter()
         .any(|f| container_path.strip_prefix(f.trim_end_matches('/')).is_some_and(|rest| rest.starts_with('/')));
-    (copied && !container_path.split('/').any(|c| c == "..")).then(|| local_folder(dir, container_path))
+    (copied && !container_path.split('/').any(|c| c == "..")).then(|| snapshot.local(dir, container_path))
 }
 
 /// `snapshot.json` of a snapshot folder.
@@ -105,6 +109,20 @@ pub struct Snapshot {
     pub folders: Vec<String>,
     /// The neutral interpreter given to the language server; `None` without a local Python.
     pub neutral_python: Option<PathBuf>,
+    /// A WSL interpreter's: the distribution's root on this machine (`\\wsl.localhost\<distro>`).
+    /// Its folders are read there in place, not copied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mount: Option<PathBuf>,
+}
+
+impl Snapshot {
+    /// Where this machine reads the interpreter's folder or file `path`.
+    pub fn local(&self, dir: &Path, path: &str) -> PathBuf {
+        match &self.mount {
+            Some(mount) => below(mount.clone(), path),
+            None => local_folder(dir, path),
+        }
+    }
 }
 
 const SNAPSHOT_FILE: &str = "snapshot.json";
@@ -161,7 +179,7 @@ pub fn make_current(target_dir: &Path, image: &str) -> IdeResult<()> {
 
 /// The local folders of a snapshot that exist.
 pub fn local_folders(dir: &Path, snapshot: &Snapshot) -> Vec<PathBuf> {
-    snapshot.folders.iter().map(|f| local_folder(dir, f)).filter(|p| p.is_dir()).collect()
+    snapshot.folders.iter().map(|f| snapshot.local(dir, f)).filter(|p| p.is_dir()).collect()
 }
 
 /// basedpyright / pyright: the neutral interpreter and the snapshot's folders as
@@ -189,7 +207,7 @@ pub fn library_group(target_name: &str, dir: &Path, snapshot: &Snapshot) -> Opti
     let roots: Vec<LibraryRoot> = snapshot
         .folders
         .iter()
-        .map(|f| (f, local_folder(dir, f)))
+        .map(|f| (f, snapshot.local(dir, f)))
         .filter(|(_, p)| p.is_dir())
         .map(|(f, p)| LibraryRoot { name: f.rsplit('/').next().unwrap_or(f).to_owned(), path: p.into() })
         .collect();
@@ -318,6 +336,12 @@ mod tests {
             local_folder(dir, "/usr/local/lib/../site-packages"),
             Path::new("snap").join("fs").join("usr").join("local").join("lib").join("site-packages")
         );
+        let wsl = Snapshot { mount: Some(PathBuf::from("wsl-root")), ..Snapshot::default() };
+        assert_eq!(
+            wsl.local(dir, "/usr/lib/python3/dist-packages"),
+            Path::new("wsl-root").join("usr").join("lib").join("python3").join("dist-packages"),
+            "a WSL snapshot reads the distribution in place"
+        );
         assert_eq!(dir_name("sha256:0123456789abcdef0123"), "0123456789abcdef");
         assert_eq!(dir_name("target/../x y"), "target____x_y");
     }
@@ -344,6 +368,7 @@ mod tests {
             probe: probe(),
             folders: vec!["/usr/local/lib/python3.12/site-packages".into(), "/gone".into()],
             neutral_python: neutral,
+            mount: None,
         };
         let site = local_folder(dir, &snapshot.folders[0]);
         std::fs::create_dir_all(site.join("Django-5.1.3.dist-info")).unwrap();

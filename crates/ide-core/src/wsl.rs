@@ -142,6 +142,24 @@ pub fn windows_path(linux: &str, distro: &str) -> Option<std::path::PathBuf> {
     Some(parts.iter().fold(share_root(distro), |p, c| p.join(c)))
 }
 
+/// Runs `args` in `distro` without its shell and returns the standard output; a failed
+/// run is an error with its output. `wsl.exe`'s own messages are UTF-16: their NULs go.
+pub fn exec(distro: &str, args: &[&str], timeout: std::time::Duration) -> crate::IdeResult<String> {
+    use crate::cli_process::{CliTool, Decoding};
+    if !is_valid_distro(distro) {
+        return Err(crate::IdeError::invalid(format!("'{distro}' is not a WSL distribution name")));
+    }
+    let mut cmd = std::process::Command::new(EXE);
+    cmd.args(["-d", distro, "--exec"]).args(args);
+    let out = CliTool::new(EXE, Decoding::Utf8Lossy).run(cmd, timeout, None)?;
+    let (stdout, stderr) = (out.stdout.replace('\0', ""), out.stderr.replace('\0', ""));
+    if out.success {
+        return Ok(stdout);
+    }
+    let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
+    Err(crate::IdeError::internal(format!("{EXE} -d {distro} --exec {}: {detail}", args.first().unwrap_or(&""))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

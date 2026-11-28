@@ -2,8 +2,9 @@
  * Settings › Python › Dependencies (PyCharm's "Python Interpreter" page): the
  * project interpreter and its packages (pip / uv pip). The interpreter feeds
  * run configurations, basedpyright / pyright (`python.pythonPath`) and the
- * terminal's virtualenv activation. A Docker or Compose run target can be the
- * interpreter (`target:<id>`): its libraries are a read-only snapshot of the image.
+ * terminal's virtualenv activation. A Docker, Compose or WSL run target can be the
+ * interpreter (`target:<id>`): its libraries are a read-only snapshot of the image, or
+ * read in place in the WSL distribution.
  */
 import { isCancelled } from "@/platform/ipc";
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
@@ -22,7 +23,7 @@ import {
   type ContainerPython,
   type PythonPackage,
 } from "./api";
-import { validateRunTargets, type RunTargetValid } from "@/platform/remoteSettings";
+import { newRemoteId, validateRunTargets, type RunTargetValid } from "@/platform/remoteSettings";
 import { AddInterpreterDialog } from "./AddInterpreterDialog";
 import { useAppliedSetting, useSetting } from "../components/context";
 import { SdkField, tildify } from "./components";
@@ -113,9 +114,10 @@ export function PythonInterpreterPage() {
         })),
     [rows, detected],
   );
-  const [rawTargets] = useSetting<RunTargetValid[] | undefined>("runTargets");
+  const [rawTargets, setRawTargets] = useSetting<RunTargetValid[] | undefined>("runTargets");
   const targets = useMemo(() => targetChoices(validateRunTargets(rawTargets)), [rawTargets]);
   const target = interpreterTarget(interpreter);
+  const onWsl = !!target && validateRunTargets(rawTargets).find((t) => t.id === target)?.kind === "wsl";
   const container = useContainerPython(target);
 
   useEffect(() => {
@@ -222,12 +224,16 @@ export function PythonInterpreterPage() {
   const containerDetail = !target
     ? null
     : container.info?.version
-      ? `${container.info.name || target} — Python ${container.info.version}${container.info.image ? ` · ${container.info.image.replace(/^sha256:/, "").slice(0, 12)}` : ""}`
+      ? `${container.info.name || target} — Python ${container.info.version}${container.info.image ? ` · ${container.info.image.replace(/^sha256:/, "").slice(0, 12)}` : onWsl && container.info.executable ? ` · ${container.info.executable}` : ""}`
       : container.busy
-        ? tx("Copying the libraries from the container…")
+        ? onWsl
+          ? tx("Reading the libraries in WSL…")
+          : tx("Copying the libraries from the container…")
         : container.info && !container.info.name
           ? tx("No run target has this id: choose another interpreter.")
-          : tx("The container's libraries have not been copied yet.");
+          : onWsl
+            ? tx("The WSL Python's libraries have not been read yet.")
+            : tx("The container's libraries have not been copied yet.");
 
   return (
     <div className={styles.page}>
@@ -408,7 +414,15 @@ export function PythonInterpreterPage() {
           <T>Could not check for newer versions of the packages.</T>
         </div>
       )}
-      {target && (
+      {target && onWsl && (
+        <div className={styles.note}>
+          <T>
+            Packages come from the Python in WSL and are read-only here. To change them, install them there (for example
+            with pip in the distribution), then reload the list.
+          </T>
+        </div>
+      )}
+      {target && !onWsl && (
         <div className={styles.note}>
           <T>
             Packages come from the container image and are read-only here. To change them, edit the image or its
@@ -464,6 +478,12 @@ export function PythonInterpreterPage() {
             setInterpreter(path);
             setCreated((n) => n + 1);
             reload();
+            setAdding(false);
+          }}
+          onAddedTarget={(added) => {
+            const id = newRemoteId("target");
+            setRawTargets([...validateRunTargets(rawTargets), { ...added, id }]);
+            setInterpreter(`target:${id}`);
             setAdding(false);
           }}
         />

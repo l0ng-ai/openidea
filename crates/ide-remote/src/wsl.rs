@@ -97,6 +97,29 @@ fn linux_path_lists(args: &[String], root: &Path, distro: &str) -> Vec<String> {
     out
 }
 
+/// The target's Python: its own, or `python3` on the distribution's `PATH`.
+pub fn python(target: &RunTarget) -> &str {
+    match target.python.trim() {
+        "" => "python3",
+        python => python,
+    }
+}
+
+/// Run with `sh -c` in a distribution, the project's Linux folder as `$1`: prints the
+/// Pythons found there, one path a line.
+pub const FIND_PYTHONS: &str = r#"for p in "$(command -v python3)" "$(command -v python)" /usr/bin/python3* /usr/local/bin/python3* "$HOME"/.pyenv/versions/*/bin/python "$1/.venv/bin/python" "$1/venv/bin/python"; do case "$p" in *-config) continue ;; esac; [ -f "$p" ] && [ -x "$p" ] && echo "$p"; done; true"#;
+
+/// The paths [`FIND_PYTHONS`] printed, without repeats.
+pub fn parse_pythons(out: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for line in out.lines().map(str::trim).filter(|l| l.starts_with('/')) {
+        if !found.iter().any(|f| f == line) {
+            found.push(line.to_owned());
+        }
+    }
+    found
+}
+
 /// `config` as a local run of `wsl_exe` that runs it in the target's distribution.
 /// `file_env` holds the variables of the configuration's `.env` files, already read;
 /// `inherited_wslenv` is this machine's `WSLENV`. `wsl.exe` reads only the run's `WSLENV`,
@@ -351,6 +374,32 @@ mod tests {
         );
         assert_eq!(local_file("main.py", &t, root), None);
         assert_eq!(local_file("/mnt/c/work/proj/app/../lib/a.py", &t, root), Some(root.join("lib").join("a.py")));
+    }
+
+    #[test]
+    fn pythons_are_listed_once_and_python3_is_the_default() {
+        let out =
+            "/usr/bin/python3\n\n/usr/bin/python3\n/usr/bin/python3.12\nsh: 1: bad\n/mnt/c/p/.venv/bin/python\r\n";
+        assert_eq!(parse_pythons(out), ["/usr/bin/python3", "/usr/bin/python3.12", "/mnt/c/p/.venv/bin/python"]);
+        assert_eq!(python(&target()), "python3");
+        assert_eq!(python(&RunTarget { python: " /opt/py/bin/python ".into(), ..target() }), "/opt/py/bin/python");
+    }
+
+    // The script itself, in this machine's `sh`.
+    #[cfg(unix)]
+    #[test]
+    fn the_python_finder_lists_a_venv_of_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join(".venv/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let python = bin.join("python");
+        std::fs::write(&python, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&python, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new("sh").args(["-c", FIND_PYTHONS, "sh"]).arg(dir.path()).output().unwrap();
+        assert!(out.status.success());
+        let found = parse_pythons(&String::from_utf8_lossy(&out.stdout));
+        assert!(found.contains(&python.to_string_lossy().into_owned()), "{found:?}");
+        assert!(found.iter().all(|p| !p.ends_with("-config")), "{found:?}");
     }
 
     #[test]

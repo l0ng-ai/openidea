@@ -38,6 +38,7 @@ const SNAPSHOT: ContainerPython = {
   target: "web",
   name: "Compose web",
   version: "3.12.7",
+  executable: "/usr/local/bin/python",
   image: "sha256:0123456789abcdef",
   folders: ["/cache/web/0123/fs/usr/local/lib/python3.12/site-packages"],
   packages: [
