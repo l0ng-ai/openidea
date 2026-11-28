@@ -277,6 +277,11 @@ export async function installFromMarket(id: string, options: InstallOptions = {}
   return installed;
 }
 
+/** `plugins.installFromMarket`: the ids in `ids`, one install page after another. */
+export async function installAllFromMarket(ids: unknown, install = installFromMarket): Promise<void> {
+  for (const id of Array.isArray(ids) ? ids : []) if (typeof id === "string") await install(id);
+}
+
 /**
  * Installs every update the marketplace offers, one after another. Updates
  * that need nothing confirmed install right away; the others show their

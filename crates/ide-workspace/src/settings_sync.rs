@@ -21,10 +21,14 @@ fn is_plugin_id(id: &str) -> bool {
 }
 
 /// Puts this computer's plugins under `machine` in the repository's list (`remote`, the
-/// file's text). Returns the new text and the plugins only other computers have (`id → name`).
-pub fn merge_plugins(remote: Option<&str>, machine: &str, local: &PluginList) -> (String, PluginList) {
-    let mut lists: BTreeMap<String, PluginList> =
-        remote.and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
+/// file's text). Returns the new text and the plugins only other computers have (`id → name`),
+/// or `None` when `remote` can't be read (conflict markers, another format): writing it again
+/// would drop the other computers' lists.
+pub fn merge_plugins(remote: Option<&str>, machine: &str, local: &PluginList) -> Option<(String, PluginList)> {
+    let mut lists: BTreeMap<String, PluginList> = match remote {
+        Some(text) => serde_json::from_str(text).ok()?,
+        None => BTreeMap::new(),
+    };
     let valid = |list: &PluginList| -> PluginList {
         list.iter().filter(|(id, _)| is_plugin_id(id)).map(|(id, name)| (id.clone(), name.clone())).collect()
     };
@@ -36,7 +40,7 @@ pub fn merge_plugins(remote: Option<&str>, machine: &str, local: &PluginList) ->
     }
     lists.insert(machine.to_owned(), valid(local));
     let text = serde_json::to_string_pretty(&lists).unwrap_or_else(|_| "{}".into()) + "\n";
-    (text, elsewhere)
+    Some((text, elsewhere))
 }
 
 /// Global settings that never sync: Settings Sync's own, what this machine serves or reaches
@@ -414,20 +418,27 @@ mod tests {
     #[test]
     fn each_computer_lists_its_own_plugins() {
         let local = PluginList::from([("a.one".into(), "One".into()), ("a.two".into(), "Two".into())]);
-        let (text, elsewhere) = merge_plugins(None, "pc-a", &local);
+        let (text, elsewhere) = merge_plugins(None, "pc-a", &local).unwrap();
         assert!(elsewhere.is_empty());
         let other = PluginList::from([("a.two".into(), "Two".into()), ("b.three".into(), "Three".into())]);
-        let (text, elsewhere) = merge_plugins(Some(&text), "pc-b", &other);
+        let (text, elsewhere) = merge_plugins(Some(&text), "pc-b", &other).unwrap();
         assert_eq!(elsewhere, PluginList::from([("a.one".into(), "One".into())]));
         // A uninstalls `a.one`: it leaves A's list, and B no longer hears of it.
-        let (text, elsewhere) = merge_plugins(Some(&text), "pc-a", &PluginList::from([("a.two".into(), "Two".into())]));
+        let (text, elsewhere) =
+            merge_plugins(Some(&text), "pc-a", &PluginList::from([("a.two".into(), "Two".into())])).unwrap();
         assert_eq!(elsewhere, PluginList::from([("b.three".into(), "Three".into())]));
-        let (_, elsewhere) = merge_plugins(Some(&text), "pc-b", &other);
+        let (_, elsewhere) = merge_plugins(Some(&text), "pc-b", &other).unwrap();
         assert!(elsewhere.is_empty());
-        // Ids that are not marketplace ids are dropped, and a broken file starts over.
+        // Ids that are not marketplace ids are dropped.
         let odd = r#"{"pc-c": {"../x": "X", "https://e/x": "Y", "ok.id": "Z"}}"#;
-        assert_eq!(merge_plugins(Some(odd), "pc-a", &local).1, PluginList::from([("ok.id".into(), "Z".into())]));
-        assert_eq!(merge_plugins(Some("not json"), "pc-a", &local).1, PluginList::new());
+        assert_eq!(
+            merge_plugins(Some(odd), "pc-a", &local).unwrap().1,
+            PluginList::from([("ok.id".into(), "Z".into())])
+        );
+        // A file that can't be read is not rewritten.
+        for broken in ["<<<<<<< theirs\n{}", r#"{"pc-c": {"a.one": 1}}"#, r#"{"version": 2}"#] {
+            assert_eq!(merge_plugins(Some(broken), "pc-a", &local), None, "{broken}");
+        }
     }
 
     #[test]

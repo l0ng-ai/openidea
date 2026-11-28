@@ -74,60 +74,83 @@ async function installedPlugins(): Promise<Record<string, string>> {
 }
 
 async function syncRequest() {
-  return { ...syncedStorage(), plugins: await installedPlugins() };
+  const plugins = await installedPlugins();
+  markPluginsHandled(Object.keys(plugins));
+  return { ...syncedStorage(), plugins };
 }
 
-const OFFERED_PLUGINS = "openidea.settingsSync.offeredPlugins";
+/** Plugins the user answered an offer for, or had installed here: never offered again. */
+const HANDLED_PLUGINS = "openidea.settingsSync.handledPlugins";
 
-/** The plugins of `elsewhere` not offered before; `mark` records them as offered. */
-export function newlyOffered(
-  elsewhere: Record<string, string>,
-  mark = true,
-  storage: Storage = localStorage,
-): string[] {
-  let offered: string[] = [];
+function handledPlugins(storage: Storage): string[] {
   try {
-    const saved: unknown = JSON.parse(storage.getItem(OFFERED_PLUGINS) ?? "[]");
-    if (Array.isArray(saved)) offered = saved.filter((id): id is string => typeof id === "string");
+    const saved: unknown = JSON.parse(storage.getItem(HANDLED_PLUGINS) ?? "[]");
+    return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === "string") : [];
   } catch {
-    /* start over */
+    return [];
   }
-  const fresh = Object.keys(elsewhere).filter((id) => !offered.includes(id));
-  if (mark && fresh.length) storage.setItem(OFFERED_PLUGINS, JSON.stringify([...offered, ...fresh]));
-  return fresh;
 }
 
-/** Offers the plugins other computers have that the marketplace has, once each. */
-async function offerPlugins(elsewhere: Record<string, string>) {
-  // Each plugin is looked up once: the marketplace index is fetched only for new ones, and a
-  // failed fetch leaves them for the next sync.
-  if (!newlyOffered(elsewhere, false).length) return;
-  let market: Set<string>;
+export function pendingPlugins(ids: string[], storage: Storage = localStorage): string[] {
+  const handled = handledPlugins(storage);
+  return ids.filter((id) => !handled.includes(id));
+}
+
+export function markPluginsHandled(ids: string[], storage: Storage = localStorage) {
+  const fresh = pendingPlugins(ids, storage);
+  if (fresh.length) storage.setItem(HANDLED_PLUGINS, JSON.stringify([...handledPlugins(storage), ...fresh]));
+}
+
+/** What the last offer of this run listed, so automatic syncs don't repeat it. */
+let lastOffer = "";
+
+/**
+ * Offers every pending plugin of `elsewhere` that the marketplace can install here, named as
+ * the marketplace names it (the repository's names are not trusted). One stays pending until
+ * the user answers: closing the notification, or losing it, does not count.
+ */
+export async function offerPlugins(elsewhere: string[], auto: boolean) {
+  const pending = pendingPlugins(elsewhere);
+  if (!pending.length) return;
+  let listing;
   try {
-    const listing = await call(commands.pluginMarket(true)).catch(() => call(commands.pluginMarket(false)));
-    market = new Set(listing.map((p) => p.id));
+    listing = await call(commands.pluginMarket(true)).catch(() => call(commands.pluginMarket(false)));
   } catch {
     return;
   }
-  const fresh = newlyOffered(elsewhere);
-  const available = fresh.filter((id) => market.has(id));
-  if (!available.length) return;
+  const available = listing.filter((p) => pending.includes(p.id) && p.compatible && !p.installed);
+  // What can't be installed now (a stale or empty listing, another version) stays pending.
+  const ids = available.map((p) => p.id).sort();
+  if (!ids.length || (auto && ids.join() === lastOffer)) return;
+  lastOffer = ids.join();
   const install = async () => {
     const picked = await pickItems({
       title: tx("Install Plugins from Other Computers"),
-      items: available.map((id) => ({ key: id, label: elsewhere[id] || id })),
+      items: available.map((p) => ({ key: p.id, label: `${p.name} (${p.id})` })),
       multiple: true,
     });
-    if (picked?.length) void executeAction("plugins.installFromMarket", picked);
+    if (!picked) return;
+    // The unpicked are declined; a picked one stays pending until it is installed.
+    markPluginsHandled(ids.filter((id) => !picked.includes(id)));
+    if (picked.length) void executeAction("plugins.installFromMarket", picked);
   };
-  const pluginNames = available.map((id) => elsewhere[id] || id).join(", ");
+  const pluginNames = available.map((p) => p.name).join(", ");
   notifications().notify({
     level: "info",
     title: "Plugins from your other computers",
     body: tx`Not installed here: ${pluginNames}`,
     key: "app.settingsSyncPlugins",
     sticky: true,
-    actions: [{ label: tx("Install…"), run: () => void install() }],
+    actions: [
+      { label: tx("Install…"), run: () => void install() },
+      {
+        label: tx("Ignore These Plugins"),
+        run: () => {
+          markPluginsHandled(ids);
+          notifications().expire?.("app.settingsSyncPlugins");
+        },
+      },
+    ],
   });
 }
 
@@ -167,7 +190,7 @@ async function syncSettings({ auto }: { auto: boolean }) {
     if (settings) useProject.setState({ settings });
     const storageChanged = Object.keys(result.storage).length > 0;
     if (storageChanged) writeSyncedStorage(result.storage, sent, localStorage);
-    void offerPlugins(result.pluginsElsewhere);
+    void offerPlugins(Object.keys(result.pluginsElsewhere), auto);
     if (auto && !settings && !storageChanged && !result.overwritten.length) return;
     const settingsList = result.overwritten.join(", ");
     const notes = [
@@ -230,7 +253,8 @@ async function autoSync(within: number, changedOnly: boolean) {
     changedWhileRunning ||= changedOnly;
     return;
   }
-  if (changedOnly && !(await call(commands.settingsSyncHasLocalChanges(syncedStorage())).catch(() => true))) return;
+  const changed = async () => call(commands.settingsSyncHasLocalChanges(await syncRequest()));
+  if (changedOnly && !(await changed().catch(() => true))) return;
   if (running) {
     changedWhileRunning ||= changedOnly;
     return;

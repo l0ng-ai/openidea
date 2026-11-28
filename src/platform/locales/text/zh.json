@@ -11001,5 +11001,6 @@
   "Not installed here: {pluginNames}": "这台电脑上未安装：{pluginNames}",
   "Install…": "安装…",
   "Install Plugins from Marketplace": "从插件市场安装插件",
-  "Plugins installed on your other computers are offered here; nothing is installed or uninstalled without asking.": "会在这里提示安装其他电脑上已安装的插件；不经你同意，不会安装或卸载任何插件。"
+  "Plugins installed on your other computers are offered here; nothing is installed or uninstalled without asking.": "会在这里提示安装其他电脑上已安装的插件；不经你同意，不会安装或卸载任何插件。",
+  "Ignore These Plugins": "忽略这些插件"
 }

@@ -76,6 +76,7 @@ async fn two_machines_sync_through_a_bare_repository() {
 
     // Nothing changed since: the check after a settings change stays off the network.
     assert!(!has_local_changes(&a, &macros).unwrap());
+    assert!(has_local_changes(&a, &a_storage).unwrap(), "a newly installed plugin counts");
     a.global_settings
         .set(ide_workspace::settings::SettingsScope::Global, "languages.python.interpreter", "/a/py2".into())
         .unwrap();
@@ -143,6 +144,14 @@ async fn a_broken_or_missing_file_never_clears_this_computers_settings() {
         let repaired = sync_now(&a, &macros, None, false).unwrap();
         assert!(!repaired.settings_changed && repaired.storage.is_empty(), "{repaired:?}");
     }
+
+    // An unreadable plugin list is left alone; the rest still syncs.
+    let good = show("plugins.json");
+    edit_remote(&remote, &tmp.path().join("work"), "plugins.json", Some("<<<<<<< theirs\n"));
+    let with_plugin = storage(&[("macros", "openidea.macros.v1", "[\"a\"]"), ("plugins", "acme.minimap", "Minimap")]);
+    assert!(sync_now(&a, &with_plugin, None, false).unwrap().plugins_elsewhere.is_empty());
+    assert_eq!(show("plugins.json"), "<<<<<<< theirs\n");
+    edit_remote(&remote, &tmp.path().join("work"), "plugins.json", Some(&good));
 
     // A deleted file is written again from this computer's settings.
     edit_remote(&remote, &tmp.path().join("work"), "editor.json", None);

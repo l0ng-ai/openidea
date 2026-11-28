@@ -63,15 +63,22 @@ fn local_value(category: &str, layer: &Json, storage: &Storage) -> Json {
     }
 }
 
-/// Whether this computer's settings differ from what it last synced. Reads only the local
+/// Whether this computer's settings or plugin list differ from what it last synced. Reads only the local
 /// clone, so an automatic sync after a change that does not sync (a project setting) stays off
 /// the network.
 pub fn has_local_changes(host: &Host, storage: &Storage) -> IdeResult<bool> {
     let _running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     let Some((repo, enabled)) = repository(host, false)? else { return Ok(false) };
     let Some(synced) = repo.synced() else { return Ok(true) };
-    let names: Vec<String> = enabled.iter().map(|c| sync::file_name(c)).collect();
+    let mut names: Vec<String> = enabled.iter().map(|c| sync::file_name(c)).collect();
+    names.push(sync::PLUGINS_FILE.into());
     let files = repo.files(&synced, &names)?;
+    if host.global_settings.effective().settings_sync.plugins
+        && let Some((text, _)) = merge_plugins(&files, &machine_id(host)?, storage)
+        && files.get(sync::PLUGINS_FILE) != Some(&text)
+    {
+        return Ok(true);
+    }
     let layer = host.global_settings.global_layer()?;
     let empty = Json::Object(Default::default());
     Ok(enabled.iter().any(|c| local_value(c, &layer, storage) != sync::from_files(&files, c).unwrap_or(empty.clone())))
@@ -98,6 +105,16 @@ pub fn sync_now(
         Err(e) if e.kind == ErrorKind::OutOfSync => sync(mode),
         result => result,
     }
+}
+
+/// [`sync::merge_plugins`] of the plugin list in `files` with this computer's from `storage`.
+fn merge_plugins(
+    files: &BTreeMap<String, String>,
+    machine: &str,
+    storage: &Storage,
+) -> Option<(String, BTreeMap<String, String>)> {
+    let local = storage.get("plugins").cloned().unwrap_or_default();
+    sync::merge_plugins(files.get(sync::PLUGINS_FILE).map(String::as_str), machine, &local)
 }
 
 /// This computer's id in the repository's plugin list: random, kept in the data directory.
@@ -170,11 +187,15 @@ fn sync_once(
         }
     }
     if let Some(machine) = machine {
-        let local = storage.get("plugins").cloned().unwrap_or_default();
-        let remote = remote_files.get(sync::PLUGINS_FILE).map(String::as_str);
-        let (text, elsewhere) = sync::merge_plugins(remote, machine, &local);
-        files.insert(sync::PLUGINS_FILE.into(), text);
-        result.plugins_elsewhere = elsewhere;
+        match merge_plugins(&remote_files, machine, storage) {
+            Some((text, elsewhere)) => {
+                files.insert(sync::PLUGINS_FILE.into(), text);
+                result.plugins_elsewhere = elsewhere;
+            }
+            None => {
+                tracing::warn!("{} in the settings repository can't be read: plugins don't sync", sync::PLUGINS_FILE)
+            }
+        }
     }
     // Check before anything leaves this machine that the merged settings load here.
     host.global_settings.apply_global_changes(&layer_changes, false)?;
