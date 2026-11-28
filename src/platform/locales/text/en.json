@@ -4438,5 +4438,19 @@
   "Keep Index": "Keep Index",
   "SQLite cannot drop the index of a primary key or unique constraint.": "SQLite cannot drop the index of a primary key or unique constraint.",
   "Cannot list the manage.py commands": "Cannot list the manage.py commands",
-  "Install django-types into this project's virtual environment to complete Django model fields and managers": "Install django-types into this project's virtual environment to complete Django model fields and managers"
+  "Install django-types into this project's virtual environment to complete Django model fields and managers": "Install django-types into this project's virtual environment to complete Django model fields and managers",
+  "Create Gist": "Create Gist",
+  "Filename:": "Filename:",
+  "Filename": "Filename",
+  "Description:": "Description:",
+  "Secret": "Secret",
+  "Open in browser": "Open in browser",
+  "Copy URL": "Copy URL",
+  "Nothing to put in a gist": "Nothing to put in a gist",
+  "Select some text or a non-empty file.": "Select some text or a non-empty file.",
+  "Couldn't create the gist": "Couldn't create the gist",
+  "Secret gist created": "Secret gist created",
+  "Public gist created": "Public gist created",
+  "Create Gist…": "Create Gist…",
+  "Shares the selection, the file or the selected files as a GitHub gist.": "Shares the selection, the file or the selected files as a GitHub gist."
 }

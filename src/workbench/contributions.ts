@@ -1662,6 +1662,8 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     action("github.createPullRequest"),
     action("github.checkoutPullRequest"),
     action("github.openInBrowser"),
+    // The editor menu shares its selection (no argument); the others, their files.
+    editorSelection ? action("github.createGist") : act("github.createGist"),
   ]);
   const items: (MenuItem | null)[] = [
     single && !dirs?.[0] ? act("vcs.commit", "Commit File…") : act("vcs.commit", "Commit…"),

@@ -10971,5 +10971,18 @@
   "SQLite cannot drop the index of a primary key or unique constraint.": "SQLite 无法删除主键或唯一约束的索引。",
   "Cannot list the manage.py commands": "无法列出 manage.py 命令",
   "Install django-types into this project's virtual environment to complete Django model fields and managers": "将 django-types 安装到此项目的虚拟环境，以补全 Django 模型字段和管理器",
-  "No local changes in {path}": "{path} 中没有本地更改"
+  "No local changes in {path}": "{path} 中没有本地更改",
+  "Create Gist": "创建 Gist",
+  "Filename:": "文件名：",
+  "Filename": "文件名",
+  "Description:": "描述：",
+  "Secret": "私密",
+  "Copy URL": "复制 URL",
+  "Nothing to put in a gist": "没有可放入 Gist 的内容",
+  "Select some text or a non-empty file.": "请选择一段文本或一个非空文件。",
+  "Couldn't create the gist": "无法创建 Gist",
+  "Secret gist created": "已创建私密 Gist",
+  "Public gist created": "已创建公开 Gist",
+  "Create Gist…": "创建 Gist…",
+  "Shares the selection, the file or the selected files as a GitHub gist.": "将选区、当前文件或所选文件分享为 GitHub Gist。"
 }
