@@ -12,6 +12,7 @@ import { basename } from "@/platform/project";
 import { Checkbox, Dialog, Input, T } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import { errorMessage, rest } from "../api/client";
+import { refreshConnection, useGhRepository } from "../data/repository";
 import { openDialog } from "../ui/dialogs";
 import styles from "../ui/ui.module.css";
 import { gistBody, loadGistOptions, saveGistOptions, type GistFile, type GistOptions } from "./model";
@@ -114,6 +115,8 @@ export async function createGist(arg: unknown): Promise<void> {
   const named = single === null ? files : [{ ...files[0]!, name: fileName }];
   let url: string;
   try {
+    // A GitHub Enterprise project's gists go to its server: find the project's repository first.
+    if (!useGhRepository.getState().availability) await refreshConnection();
     url = (await rest<{ html_url: string }>("POST", "gists", gistBody(named, description, opts.secret))).html_url;
   } catch (e) {
     notify({ level: "error", title: "Couldn't create the gist", body: errorMessage(e) });
