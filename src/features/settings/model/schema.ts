@@ -75,6 +75,15 @@ export function validateJsonSchemas(raw: unknown): JsonSchemaMappingValid[] {
   });
 }
 
+/** A mapping pattern that takes every JSON or YAML file in the project, such as `*.json`. */
+export function matchesEveryFile(pattern: string): boolean {
+  const p = pattern
+    .trim()
+    .replaceAll("\\", "/")
+    .replace(/^(?:\.\/|\/|\*\*\/)+/, "");
+  return ["*", "**", "*.*", "*.json", "*.jsonc", "*.yaml", "*.yml"].includes(p);
+}
+
 export interface ValidSettings extends WorkflowSettings {
   plugins: Record<string, Record<string, unknown>>;
   scopes: NamedScope[];

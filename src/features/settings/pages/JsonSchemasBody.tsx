@@ -10,7 +10,11 @@ import { relativePath, useProject } from "@/platform/project";
 import { IconButton, Input, List, T } from "@/ui";
 import { GlobListEditor, Row, Section } from "../components/Form";
 import { useSetting } from "../components/context";
-import { validateJsonSchemas, type JsonSchemaMappingValid as JsonSchemaMapping } from "../model/schema";
+import {
+  matchesEveryFile,
+  validateJsonSchemas,
+  type JsonSchemaMappingValid as JsonSchemaMapping,
+} from "../model/schema";
 import { ListToolbar, moved } from "./ScopesBody";
 import styles from "./Workflow.module.css";
 import own from "./Scopes.module.css";
@@ -47,6 +51,7 @@ export function JsonSchemasEditor() {
     set(mappings.map((m, i) => (i === index ? { ...m, ...patch } : m)));
   const names = mappings.map((m) => m.name);
   const nameClash = !!current && names.filter((n) => n === current.name).length > 1;
+  const catchAll = current?.files.find(matchesEveryFile);
 
   return (
     <div className={own.scopeLayout}>
@@ -121,7 +126,9 @@ export function JsonSchemasEditor() {
                 title="Browse…"
                 onClick={async () => {
                   const p = await choosePath({ directory: false, title: tx("Select Schema File"), defaultPath: root });
-                  if (p) update({ schema: root ? relativePath(root, p) : p });
+                  // Windows choosers return `\` separators; project paths use `/`.
+                  const picked = p?.replaceAll("\\", "/");
+                  if (picked) update({ schema: root ? relativePath(root.replaceAll("\\", "/"), picked) : picked });
                 }}
               />
             </span>
@@ -129,7 +136,15 @@ export function JsonSchemasEditor() {
           <Row
             label="Files"
             stacked
-            hint="Paths or glob patterns, relative to the project: config/*.json, **/*.app.yaml. Wins over the built-in mapping for the same files."
+            hint={
+              catchAll ? (
+                <span className={own.error} role="alert">
+                  {tx`${catchAll} matches every file of its type: the built-in mappings no longer apply to them.`}
+                </span>
+              ) : (
+                "Paths or glob patterns, relative to the project: config/*.json, **/*.app.yaml; !pattern leaves files out. Wins over the built-in mapping for the same files."
+              )
+            }
           >
             <GlobListEditor
               value={current.files}

@@ -492,8 +492,11 @@ pub fn set_settings(
         || key.starts_with("inspections.")
         || key == "files"
         || key == "files.composeFileOverrides"
-        || key.starts_with("files.composeFileOverrides.");
-    let toolchain = ["languages", "tools", "languageServers", "projectStructure", "jsonSchemas"]
+        || key.starts_with("files.composeFileOverrides.")
+        // JSON Schema Mappings reach the JSON and YAML servers as settings.
+        || key == "jsonSchemas"
+        || key.starts_with("jsonSchemas.");
+    let toolchain = ["languages", "tools", "languageServers", "projectStructure"]
         .iter()
         .any(|k| key == *k || key.starts_with(&format!("{k}.")));
     // A run target chosen as the Python interpreter (or changed) needs a snapshot of its libraries.
