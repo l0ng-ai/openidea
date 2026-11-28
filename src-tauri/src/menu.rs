@@ -1364,6 +1364,7 @@ mod tests {
                 "vcs.pull",
                 "vcs.fetch",
                 "vcs.unshallow",
+                "vcs.lfsPull",
                 "|",
                 "vcs.merge",
                 "vcs.merge.abort",

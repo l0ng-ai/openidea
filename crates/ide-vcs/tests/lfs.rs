@@ -41,6 +41,6 @@ fn lists_lfs_files_still_checked_out_as_pointers() {
     // A pointer-like file outside the LFS patterns is ordinary content.
     assert_eq!(repo.lfs_status(&cancel).unwrap().pointers, ["assets/model.bin"]);
 
-    fs::write(root.join(".gitattributes"), "*.txt text\n").unwrap();
+    fs::write(root.join(".gitattributes"), "# *.bin filter=lfs\n*.txt text\n").unwrap();
     assert!(!repo.uses_lfs());
 }

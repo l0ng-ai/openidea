@@ -195,14 +195,18 @@ function conflictsBody(names: string[]): string {
 
 /** Once per repository and session, names the LFS files still checked out as pointer files. */
 function installLfsNotice(): () => void {
+  // A repository counts as checked once it answered; a failed check runs again on the next update.
   const checked = new Set<string>();
+  const running = new Set<string>();
   return useVcs.subscribe(({ heads }) => {
     if (!useProject.getState().project?.trusted) return;
     for (const [root, head] of Object.entries(heads)) {
-      if (!head.lfs || checked.has(root)) continue;
-      checked.add(root);
+      if (!head.lfs || checked.has(root) || running.has(root)) continue;
+      running.add(root);
       void call(commands.vcsLfsStatus(root, nextRequestId())).then(
         ({ installed, pointers }) => {
+          running.delete(root);
+          checked.add(root);
           if (!pointers.length) return;
           const name = repoName(root);
           const shown = pointers.slice(0, 10).join("\n") + (pointers.length > 10 ? "\n…" : "");
@@ -217,7 +221,7 @@ function installLfsNotice(): () => void {
               : [{ label: "Install Git LFS…", run: () => void openExternalUrl("https://git-lfs.com") }],
           });
         },
-        () => undefined,
+        () => running.delete(root),
       );
     }
   });
