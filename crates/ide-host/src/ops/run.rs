@@ -448,13 +448,17 @@ async fn start_inner(
         }
         let target = ide_remote::service::run_target(&settings, id)?;
         if target.kind != RunTargetKind::Ssh {
-            // A local run of the docker CLI: the command is resolved in the container, and
-            // this machine's toolchains and `PYTHONPATH` don't apply.
+            // A local run of the docker CLI or `wsl.exe`: the command is resolved in the
+            // container or distribution, and this machine's toolchains and `PYTHONPATH` don't apply.
             let mut config = config;
             if ide_run::is_python_kind(&config.kind) {
                 container_python_path(&mut config.env, &super::python::paths(&project), &project.root);
             }
-            let (config, note) = container::prepare(host, &project.root, target, config).await?;
+            let (config, note) = if target.kind == RunTargetKind::Wsl {
+                (container::prepare_wsl(host, &project.root, target, config).await?, None)
+            } else {
+                container::prepare(host, &project.root, target, config).await?
+            };
             if let Some(note) = note {
                 on_output(OutputChunk::System { text: format!("{note}\n") });
             }
@@ -462,7 +466,7 @@ async fn start_inner(
             let options = StartOptions {
                 encoding: Some(encoding).filter(|e| !e.trim().is_empty()),
                 python_paths: Vec::new(),
-                // A folder on this machine: not in the container.
+                // A folder on this machine: not in the container or distribution.
                 ruby_reporter: None,
                 plots: None,
                 capture_junit_reports: false,
@@ -1073,9 +1077,9 @@ pub async fn run_container_path(
     .await
 }
 
-/// The project's source roots on `PYTHONPATH` in a container, as a local run gets them:
-/// they are mounted with the project, and `container::prepare` maps their paths. The
-/// container's separator is `:`, whatever this machine's is.
+/// The project's source roots on `PYTHONPATH` in a container or WSL distribution, as a local
+/// run gets them: they are mounted with the project, and `container::prepare` /
+/// `prepare_wsl` map their paths. The separator there is `:`, whatever this machine's is.
 fn container_python_path(env: &mut std::collections::BTreeMap<String, String>, roots: &[PathBuf], root: &Path) {
     let mut paths: Vec<String> =
         roots.iter().filter(|p| p.starts_with(root)).map(|p| p.to_string_lossy().into_owned()).collect();

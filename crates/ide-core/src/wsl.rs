@@ -35,6 +35,24 @@ pub fn parse(path: &Path) -> Option<WslPath> {
     Some(WslPath { distro: distro.to_owned(), path: format!("/{}", tail.trim_end_matches('/')) })
 }
 
+/// The Linux path of a Windows path seen from `distro`: `C:\a` → `/mnt/c/a` (WSL's default
+/// automount root), `\\wsl.localhost\<distro>\a` → `/a`. `None` for another distro's share,
+/// other network shares and relative paths.
+pub fn linux_path(path: &Path, distro: &str) -> Option<String> {
+    if let Some(w) = parse(path) {
+        return w.distro.eq_ignore_ascii_case(distro).then_some(w.path);
+    }
+    let s = path.to_string_lossy().replace('\\', "/");
+    let s = s.strip_prefix("//?/").unwrap_or(&s);
+    let mut chars = s.chars();
+    let drive = chars.next().filter(char::is_ascii_alphabetic)?;
+    let rest = chars.as_str().strip_prefix(':')?;
+    if !(rest.is_empty() || rest.starts_with('/')) {
+        return None;
+    }
+    Some(format!("/mnt/{}{}", drive.to_ascii_lowercase(), rest.trim_end_matches('/')))
+}
+
 /// A distro name `wsl.exe -d` can be given safely: Windows creates them from letters, digits,
 /// `.`, `_` and `-`. A leading `-` would be read as an option, so it is refused too.
 pub fn is_valid_distro(name: &str) -> bool {
@@ -101,6 +119,21 @@ mod tests {
         assert_eq!(p("//wsl.localhost/Ubuntu-24.04/home/me/app"), want);
         assert_eq!(p(r"\\wsl$\Ubuntu-24.04\home\me\app\"), want);
         assert_eq!(p(r"\\?\UNC\WSL.LOCALHOST\Ubuntu-24.04\home\me\app"), want);
+    }
+
+    #[test]
+    fn windows_paths_map_onto_the_distro() {
+        let l = |s: &str| linux_path(Path::new(s), "Ubuntu");
+        assert_eq!(l(r"C:\Users\me\app"), Some("/mnt/c/Users/me/app".into()));
+        assert_eq!(l(r"D:\"), Some("/mnt/d".into()));
+        assert_eq!(l("e:/work/x/"), Some("/mnt/e/work/x".into()));
+        assert_eq!(l(r"\\?\C:\proj"), Some("/mnt/c/proj".into()));
+        assert_eq!(l(r"\\wsl.localhost\ubuntu\home\me"), Some("/home/me".into()));
+        assert_eq!(l(r"\\wsl$\Debian\home\me"), None);
+        assert_eq!(l(r"\\server\share\a"), None);
+        assert_eq!(l(r"C:relative"), None);
+        assert_eq!(l("app"), None);
+        assert_eq!(l("/home/me"), None);
     }
 
     #[test]

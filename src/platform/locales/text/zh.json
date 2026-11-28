@@ -11462,5 +11462,10 @@
   "{count} files aren't in the Xcode project": "{count} 个文件不在 Xcode 项目中",
   "xcodebuild doesn't compile it until it's in a target of {name}. Add it in Xcode or convert the group to a folder.": "在加入 {name} 的某个 target 之前，xcodebuild 不会编译它。请在 Xcode 中添加，或把该组转换为文件夹。",
   "xcodebuild doesn't compile {files} until they're in a target of {name}. Add them in Xcode or convert the group to a folder.": "在加入 {name} 的某个 target 之前，xcodebuild 不会编译 {files}。请在 Xcode 中添加，或把该组转换为文件夹。",
-  "Open in Xcode": "在 Xcode 中打开"
+  "Open in Xcode": "在 Xcode 中打开",
+  "Coverage and profiling are not supported on WSL": "WSL 中不支持覆盖率和性能分析",
+  "'{name}' runs in WSL on {where}. Run it, or choose “Local machine” under “Run on”.": "'{name}' 在 {where} 的 WSL 中运行。请直接运行，或在“运行于”中选择“本地计算机”。",
+  "Project folder in WSL": "WSL 中的项目文件夹",
+  "Empty: the project's path under /mnt, such as /mnt/c/work/app.": "留空：使用项目在 /mnt 下的路径，例如 /mnt/c/work/app。",
+  "WSL targets run in the chosen distribution through wsl.exe, with the project read through /mnt. Debugging, coverage and profiling stay on this machine.": "WSL 目标通过 wsl.exe 在所选发行版中运行，项目通过 /mnt 读取。调试、覆盖率和性能分析仍在本机进行。"
 }

@@ -1,6 +1,6 @@
 /**
  * Run targets (Settings › Run Targets): configurations with a `target` run over
- * SSH or in a Docker / Compose container. Labels, the debug and executor guards,
+ * SSH, in a Docker / Compose container or in a WSL distribution. Labels, the debug and executor guards,
  * and the connection remedies of `runStart`.
  */
 import { withRunTarget } from "@/platform/runTargetSelection";
@@ -121,23 +121,28 @@ export function remoteDebugBlocked(config: RunConfig, targets: readonly RuntimeR
 
 /**
  * Coverage and profiling read their results on this machine: tells so (offering
- * Run) and returns true when `config` runs in a container.
+ * Run) and returns true when `config` runs in a container or a WSL distribution.
  */
 export function containerExecutorBlocked(
   config: RunConfig,
   targets: readonly RuntimeRunTarget[] = allRunTargets(),
 ): boolean {
   const target = targetOf(config, targets);
-  if (!target || !inContainer(target)) return false;
+  if (!target || !(inContainer(target) || target.kind === "wsl")) return false;
   const where = target.name.trim() || target.id;
+  const wsl = target.kind === "wsl";
   notifications().notify({
     group: "run",
     level: "warning",
     key: "run.containerExecutor",
-    title: "Coverage and profiling are not supported in containers",
-    body: txTemplate(
-      `'${config.name}' runs in a container on ${where}. Run it, or choose “Local machine” under “Run on”.`,
-    ),
+    title: wsl
+      ? "Coverage and profiling are not supported on WSL"
+      : "Coverage and profiling are not supported in containers",
+    body: wsl
+      ? txTemplate(`'${config.name}' runs in WSL on ${where}. Run it, or choose “Local machine” under “Run on”.`)
+      : txTemplate(
+          `'${config.name}' runs in a container on ${where}. Run it, or choose “Local machine” under “Run on”.`,
+        ),
     actions: [
       { label: "Run", run: () => void executeAction("run.runConfig", config.id) },
       { label: "Edit Configuration…", run: () => void executeAction("run.editConfigs", config.id) },

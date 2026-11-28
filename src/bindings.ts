@@ -14321,7 +14321,10 @@ export type RunTarget = {
 	name?: string,
 	/**  [`SshConfiguration::id`] (SSH). */
 	sshConfig?: string,
-	/**  Remote folder the project is synchronised to and run from (SSH). */
+	/**
+	 *  Remote folder the project is synchronised to and run from (SSH); the project's Linux
+	 *  path, empty = its `/mnt/<drive>` path (WSL).
+	 */
 	projectRoot?: string,
 	/**  Upload changed project files before each run (SSH). */
 	syncBeforeRun?: boolean,
@@ -14351,6 +14354,8 @@ export type RunTarget = {
 	runOptions?: string,
 	/**  Run as the image's user instead of the project folder's owner (Linux). */
 	imageUser?: boolean,
+	/**  Distribution name, as `wsl.exe -l -q` lists it (WSL). */
+	distro?: string,
 };
 
 /**  Where a run target runs configurations. */
@@ -14360,7 +14365,12 @@ export type RunTargetKind =
 /**  A new container of an image (`docker run --rm`), the project bind-mounted. */
 "docker" | 
 /**  A new container of a Compose service (`docker compose run --rm`). */
-"compose";
+"compose" | 
+/**
+ *  A WSL distribution on this Windows machine (`wsl.exe -d <distro>`), the project read
+ *  through `/mnt/<drive>`.
+ */
+"wsl";
 
 export type RustSettings = {
 	/**  Directory holding `cargo` / `rustc`; empty = `PATH` / rustup default. */
