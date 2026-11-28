@@ -972,6 +972,7 @@ export function ProjectView() {
       )}
       <Tree<ProjectNode>
         horizontalScroll={options.horizontalScroll}
+        overlayHorizontalScrollbar
         speedSearchAbove
         aria-label="Project"
         focusContext="projectViewFocus"
