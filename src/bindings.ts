@@ -2263,7 +2263,8 @@ export const commands = {
 	vcsImageAt: (path: string, rev: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("vcs_image_at", { path, rev })),
 	/**
 	 *  `git init` in `dir` (VCS › Create Git Repository…): with the git of the window's project when
-	 *  it is trusted, the default one in a window without a project.
+	 *  it is trusted, the default one in a window without a project. The project's repositories are
+	 *  detected again before it returns, so the new one is known to the next command.
 	 */
 	vcsInit: (dir: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_init", { dir })),
 	/**  Reads the selected push target without prompting for remote credentials. */
