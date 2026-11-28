@@ -200,13 +200,17 @@ export async function refreshConnection(): Promise<void> {
   const legacy = stored && !stored.host ? { ...stored, host: "github.com" } : null;
   const savedIn = (list: readonly GHRemote[]) =>
     legacy && !list.some((r) => sameRepository(r, legacy)) ? stored : (legacy ?? stored);
-  // gh resolves its repository in a local one; ask in the one likely to be connected.
-  const probe =
-    (
-      found.remotes.find((r) => sameRepository(r, current)) ??
-      found.remotes.find((r) => sameRepository(r, savedIn(found.remotes))) ??
-      found.remotes[0]
-    )?.root ?? null;
+  // gh resolves its repository in a local one; ask in the one likely to be connected. Before gh
+  // names the Enterprise host only github.com remotes are known: find an Enterprise repository by
+  // its remote's path, as `remoteOfRepository` does for SSH host aliases.
+  const rootWith = (repo: GHRepositoryCoordinates | null) =>
+    repo ? [...found.all].find(([, list]) => remoteOfRepository(list, repo))?.[0] : undefined;
+  const known =
+    found.remotes.find((r) => sameRepository(r, current)) ??
+    found.remotes.find((r) => sameRepository(r, savedIn(found.remotes)));
+  const probe = known
+    ? (known.root ?? null)
+    : (rootWith(current) ?? rootWith(stored) ?? found.remotes[0]?.root ?? null);
   try {
     availability = await call(commands.ghAvailability(probe));
   } catch (e) {

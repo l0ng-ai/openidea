@@ -194,6 +194,28 @@ describe("GitHub Enterprise Server hosts beside github.com", () => {
     expect(connected).toMatchObject({ owner: "acme", name: "app", host: "ghe.example.com" });
   });
 
+  it("asks gh in the repository holding the Enterprise choice when github.com's remotes don't have it", async () => {
+    layout = {
+      "/w/tools": [{ name: "origin", url: "https://github.com/acme/tools.git" }],
+      "/w/app": [{ name: "origin", url: "git@ghe.example.com:acme/app.git" }],
+    };
+    useProject.setState({ project: { root: "/w" } as never });
+    localStorage.setItem("openidea.github.repository.v1:/w", "acme/app");
+    ghAvailability.mockImplementation((root: string | null) =>
+      root === "/w/app"
+        ? ready("https://ghe.example.com/acme/app")
+        : ok({
+            kind: "ready",
+            repo: { nameWithOwner: "acme/tools", url: "https://github.com/acme/tools" },
+            login: "al",
+          }),
+    );
+    ghApi.mockImplementation(answer);
+    await refreshConnection();
+    expect(ghAvailability).toHaveBeenCalledWith("/w/app");
+    expect(useGhRepository.getState().connection?.coordinates).toMatchObject({ host: "ghe.example.com" });
+  });
+
   it("recognises SSH remotes of a server whose web address has a port", async () => {
     layout = {
       "/w/app": [
