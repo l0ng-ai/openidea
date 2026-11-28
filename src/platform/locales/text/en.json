@@ -4438,5 +4438,10 @@
   "Keep Index": "Keep Index",
   "SQLite cannot drop the index of a primary key or unique constraint.": "SQLite cannot drop the index of a primary key or unique constraint.",
   "Cannot list the manage.py commands": "Cannot list the manage.py commands",
-  "Install django-types into this project's virtual environment to complete Django model fields and managers": "Install django-types into this project's virtual environment to complete Django model fields and managers"
+  "Install django-types into this project's virtual environment to complete Django model fields and managers": "Install django-types into this project's virtual environment to complete Django model fields and managers",
+  "reStructuredText editor layout": "reStructuredText editor layout",
+  "Resize reStructuredText preview": "Resize reStructuredText preview",
+  "reStructuredText preview": "reStructuredText preview",
+  "Cannot preview reStructuredText": "Cannot preview reStructuredText",
+  "Remote images are not loaded": "Remote images are not loaded"
 }
