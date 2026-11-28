@@ -297,6 +297,7 @@
   "menu.navigate.nextMethod": "Sonraki Metot",
   "menu.navigate.previousMethod": "Önceki Metot",
   "menu.openRecent": "Son Kullanılanları Aç",
+  "menu.recent.local": "Yerel",
   "menu.recent.none": "Son Kullanılan Proje Yok",
   "menu.refactor": "Yeniden Düzenle",
   "menu.refactor.changeSignature": "İmzayı Değiştir…",

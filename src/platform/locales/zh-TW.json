@@ -297,6 +297,7 @@
   "menu.navigate.nextMethod": "下一個方法",
   "menu.navigate.previousMethod": "上一個方法",
   "menu.openRecent": "最近開啟",
+  "menu.recent.local": "本機",
   "menu.recent.none": "沒有最近的專案",
   "menu.refactor": "重構",
   "menu.refactor.changeSignature": "更改簽名…",

@@ -235,6 +235,7 @@
   "menu.navigate.nextMethod": "Siguiente método",
   "menu.navigate.previousMethod": "Método anterior",
   "menu.openRecent": "Abrir reciente",
+  "menu.recent.local": "Local",
   "menu.recent.none": "No hay proyectos recientes",
   "menu.refactor": "Refactorizar",
   "menu.refactor.changeSignature": "Cambiar firma…",
