@@ -310,6 +310,9 @@ describe("catalogs", () => {
     "Java",
     "Python",
     "Python {short}",
+    "FastAPI",
+    // The FastAPI configuration's Application placeholder.
+    "main:app",
     "Flutter {framework}",
     "Dart {dart}",
     "C/C++",

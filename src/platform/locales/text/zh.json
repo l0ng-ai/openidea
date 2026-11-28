@@ -10984,6 +10984,6 @@
   "main:app": "main:app",
   "The module and the FastAPI instance in it, module:attribute": "模块及其中的 FastAPI 实例，格式为 module:attribute",
   "Reload on code changes": "代码变更时重新加载",
-  "uvicorn --reload": "uvicorn --reload",
+  "uvicorn --reload. Debugging stops at breakpoints in the reloaded process while Attach to subprocess automatically while debugging is on (the default); with it off, debugging runs without the reloader": "uvicorn --reload。调试时，只要开启「调试时自动附加到子进程」（默认开启），重新加载后的进程中的断点就会生效；关闭时调试不使用自动重新加载",
   "e.g. --reload-dir app --log-level debug": "例如 --reload-dir app --log-level debug"
 }

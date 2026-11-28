@@ -143,7 +143,12 @@ export const fastapiType: RunConfigTypeContribution = {
       placeholder: "main:app",
       hint: "The module and the FastAPI instance in it, module:attribute",
     },
-    { key: "reload", label: "Reload on code changes", control: "checkbox", hint: "uvicorn --reload" },
+    {
+      key: "reload",
+      label: "Reload on code changes",
+      control: "checkbox",
+      hint: "uvicorn --reload. Debugging stops at breakpoints in the reloaded process while Attach to subprocess automatically while debugging is on (the default); with it off, debugging runs without the reloader",
+    },
     ...serverFields("8000"),
     { key: "options", label: "Additional options", mono: true, placeholder: "e.g. --reload-dir app --log-level debug" },
   ],

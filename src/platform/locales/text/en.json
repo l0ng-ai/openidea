@@ -4451,6 +4451,6 @@
   "main:app": "main:app",
   "The module and the FastAPI instance in it, module:attribute": "The module and the FastAPI instance in it, module:attribute",
   "Reload on code changes": "Reload on code changes",
-  "uvicorn --reload": "uvicorn --reload",
+  "uvicorn --reload. Debugging stops at breakpoints in the reloaded process while Attach to subprocess automatically while debugging is on (the default); with it off, debugging runs without the reloader": "uvicorn --reload. Debugging stops at breakpoints in the reloaded process while Attach to subprocess automatically while debugging is on (the default); with it off, debugging runs without the reloader",
   "e.g. --reload-dir app --log-level debug": "e.g. --reload-dir app --log-level debug"
 }
