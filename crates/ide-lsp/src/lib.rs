@@ -1884,6 +1884,32 @@ impl LspManager {
         result
     }
 
+    /// Answers Find Usages inside a Git revision's text the way
+    /// [`Self::revision_definition`] answers a jump: the revision's content is
+    /// swapped onto the working document for the search, and the working copy
+    /// returns once the request ends. Hits in the file itself come back in the
+    /// revision's coordinates; the caller maps them for display.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn revision_references(
+        &self,
+        doc: DocId,
+        text: &str,
+        pos: Pos,
+        include_declaration: bool,
+        project_wide: bool,
+        libraries: bool,
+        cancel: CancellationToken,
+        partial: PartialReferences<'_>,
+    ) -> IdeResult<References> {
+        self.revision_busy.lock().insert(doc);
+        let _busy = RevisionBusy { lsp: self, doc };
+        self.swap_revision_text(doc, text);
+        let result =
+            self.references_streaming(doc, pos, include_declaration, project_wide, libraries, cancel, partial).await;
+        self.arm_revision_restore(doc);
+        result
+    }
+
     /// The version to send the server for `path`: above both the editor's own
     /// counter and anything already sent, since two documents can share a file.
     fn next_version(&self, path: &Path, client: i32) -> i32 {

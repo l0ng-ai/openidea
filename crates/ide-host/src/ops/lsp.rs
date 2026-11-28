@@ -513,6 +513,76 @@ async fn revision_targets(
     Ok(Some(targets))
 }
 
+/// A revision's hits in the file itself carry the revision's line numbers,
+/// while the editor opens the working copy: translate them through the file's
+/// own diff, as [`revision_targets`] does for a jump.
+fn map_revision_references(refs: &mut References, revision: &str, working: &str, path: &Path) {
+    fn one(location: &mut Location, revision: &str, working: &str, path: &Path) {
+        if location.path.as_ref() != path {
+            return;
+        }
+        let line = map_line(revision, working, location.range.start.line);
+        let delta = i64::from(line) - i64::from(location.range.start.line);
+        location.range.start.line = line;
+        location.range.end.line = (i64::from(location.range.end.line) + delta).max(0) as u32;
+    }
+    for location in &mut refs.locations {
+        one(location, revision, working, path);
+    }
+    for hit in &mut refs.classified {
+        one(&mut hit.location, revision, working, path);
+    }
+}
+
+/// Find Usages inside a Git revision's blob: the blob's text is swapped onto
+/// the working document (see [`revision_targets`]), so the servers answer as if
+/// the file already read that way. The working document not being open leaves
+/// nothing to swap and no results; the ordinary path would only ask the servers
+/// with a URI they reject.
+async fn revision_references(
+    host: &Host,
+    window: &str,
+    uri: &str,
+    pos: Pos,
+    include_declaration: bool,
+    project_wide: bool,
+    libraries: bool,
+    cancel: CancellationToken,
+    on_partial: &super::Channel<References>,
+) -> IdeResult<References> {
+    let project = host.project(window)?;
+    let vd = crate::ops::vcs::revision_virtual_document(host, window, uri, None).await?;
+    let path = crate::ops::vcs::revision_blob_path(uri)?;
+    let Some(target) = project.documents.by_path(&path) else {
+        return Ok(References::default());
+    };
+    let revision = vd.text;
+    let working = working_text(&project, &path);
+    let partial = |mut refs: References| {
+        if let Some(working) = &working {
+            map_revision_references(&mut refs, &revision, working, &path);
+        }
+        let _ = on_partial.send(refs);
+    };
+    let mut result = project
+        .lsp
+        .revision_references(
+            target,
+            &revision,
+            pos,
+            include_declaration,
+            project_wide,
+            libraries,
+            cancel,
+            Some(&partial),
+        )
+        .await?;
+    if let Some(working) = &working {
+        map_revision_references(&mut result, &revision, working, &path);
+    }
+    Ok(result)
+}
+
 #[command(trust = trusted)]
 pub async fn lsp_goto(host: &Host, window: &str, doc: DocId, pos: Pos, kind: GotoKind) -> IdeResult<Vec<Location>> {
     if kind == GotoKind::Definition
@@ -950,6 +1020,26 @@ pub async fn lsp_references(
     libraries: bool,
     on_partial: super::Channel<References>,
 ) -> IdeResult<References> {
+    // The revision pane's document: its `git-revision:` URI never reaches the
+    // servers (they reject it), so the search runs through the working copy
+    // swapped to the blob's text instead — the same isolation as a jump.
+    if let Some(uri) = is_revision_document(host, window, doc) {
+        let cancel = host.begin_request(request);
+        let result = revision_references(
+            host,
+            window,
+            &uri,
+            pos,
+            include_declaration,
+            project_wide,
+            libraries,
+            cancel,
+            &on_partial,
+        )
+        .await;
+        host.end_request(request);
+        return result;
+    }
     // Java: without `libraries`, the dependencies and the JDK are not searched.
     let project = host.project(window)?;
     let lsp = project.lsp.clone();
@@ -3354,6 +3444,30 @@ mod revision_tests {
     fn unchanged_files_keep_their_lines() {
         let text = "a\nb\nc\n";
         assert_eq!(super::map_line(text, text, 2), 2);
+    }
+
+    #[test]
+    fn revision_hits_map_onto_the_working_copy() {
+        use super::*;
+        let revision = "a\nb\nc\n";
+        let working = "a\nX\nb\nc\n";
+        let path = std::path::PathBuf::from("C:/repo/src/Main.java");
+        let mut refs = References::default();
+        refs.locations.push(Location {
+            path: path.clone().into(),
+            range: Range { start: Pos::new(1, 0), end: Pos::new(1, 3) },
+            uri: None,
+        });
+        refs.locations.push(Location {
+            path: std::path::PathBuf::from("C:/repo/src/Other.java").into(),
+            range: Range { start: Pos::new(1, 0), end: Pos::new(1, 3) },
+            uri: None,
+        });
+        map_revision_references(&mut refs, revision, working, &path);
+        // Line 1 ("b") moved down by the inserted line; the other file's hit stands.
+        assert_eq!(refs.locations[0].range.start.line, 2);
+        assert_eq!(refs.locations[0].range.end.line, 4);
+        assert_eq!(refs.locations[1].range.start.line, 1);
     }
 }
 
