@@ -99,6 +99,20 @@ pub struct AgentSettings {
     pub smooth_text: bool,
     /// Conversations and the composer expand to the full width of the pane instead of staying in a centred column.
     pub fit_window_width: bool,
+    /// Chat text follows the interface font (Appearance › Use custom font).
+    pub chat_use_ui_font: bool,
+    /// Chat text family when it does not follow the interface font.
+    pub chat_font_family: String,
+    /// Covers characters the chat font lacks.
+    pub chat_font_fallback: String,
+    pub chat_font_size: u32,
+    /// Code in chat follows the built-in code font.
+    pub code_use_default_font: bool,
+    /// Code family when it does not follow the built-in code font.
+    pub code_font_family: String,
+    /// Covers characters the code font lacks.
+    pub code_font_fallback: String,
+    pub code_font_size: u32,
     #[serde(deserialize_with = "or_default")]
     #[specta(type = ThinkingDisplay)]
     pub thinking: ThinkingDisplay,
@@ -145,6 +159,14 @@ impl Default for AgentSettings {
             show_cost: false,
             smooth_text: true,
             fit_window_width: false,
+            chat_use_ui_font: true,
+            chat_font_family: "Inter".into(),
+            chat_font_fallback: String::new(),
+            chat_font_size: 13,
+            code_use_default_font: true,
+            code_font_family: "JetBrains Mono".into(),
+            code_font_fallback: String::new(),
+            code_font_size: 13,
             thinking: ThinkingDisplay::Auto,
             tool_calls: ToolCallDisplay::Grouped,
             expand_tool_output: false,
@@ -840,6 +862,8 @@ pub struct AppearanceSettings {
     pub smooth_scrolling: bool,
     pub full_path_in_title: bool,
     pub project_colors_in_toolbar: bool,
+    /// Strength of the project colour tint in the window header, in percent (10–70).
+    pub project_color_strength: u8,
     pub dnd_with_alt_only: bool,
     pub menu_icons: bool,
     /// `hamburger` | `merged` | `toolbar` (a separate row): main menu presentation in the frameless title bar.
@@ -979,6 +1003,7 @@ impl Default for AppearanceSettings {
             smooth_scrolling: true,
             full_path_in_title: false,
             project_colors_in_toolbar: true,
+            project_color_strength: 22,
             dnd_with_alt_only: false,
             menu_icons: true,
             main_menu_style: "hamburger".into(),
@@ -1373,6 +1398,8 @@ pub struct ExternalFormatterSettings {
     /// Prefer this formatter even when a language server offers formatting.
     pub prefer: bool,
     pub run_on_save: bool,
+    /// Ruff only: apply safe lint fixes (`ruff check --fix-only`) on save, independently of formatting.
+    pub fix_on_save: bool,
 }
 
 impl Default for ExternalFormatterSettings {
@@ -1401,6 +1428,7 @@ impl Default for ExternalFormatterSettings {
             .collect(),
             prefer: false,
             run_on_save: false,
+            fix_on_save: false,
         }
     }
 }
@@ -1426,6 +1454,15 @@ pub struct PythonSettings {
     /// Folders the user added to an interpreter's `sys.path` (All Interpreters › Show Paths),
     /// by interpreter executable; absolute or `~/`.
     pub interpreter_paths: BTreeMap<String, Vec<String>>,
+    /// Default test runner (Settings › Python › Testing): `auto` (pytest when the project uses
+    /// it, else unittest), `pytest` or `unittest`.
+    pub test_runner: String,
+    /// What Profile runs Python under (Settings › Python › Profiler): `auto` (py-spy where it
+    /// is installed and samples without root, else cProfile), `cprofile` or `py-spy`.
+    pub profiler: String,
+    /// Show matplotlib figures of Python runs in the Plots tool window (the IDE sets `MPLBACKEND`
+    /// unless the run sets it); off: matplotlib's own window.
+    pub show_plots_in_tool_window: bool,
 }
 
 impl Default for PythonSettings {
@@ -1438,6 +1475,9 @@ impl Default for PythonSettings {
             hide_other_project_interpreters: false,
             show_interpreter_paths: true,
             interpreter_paths: BTreeMap::new(),
+            test_runner: "auto".into(),
+            profiler: "auto".into(),
+            show_plots_in_tool_window: true,
         }
     }
 }
@@ -1920,6 +1960,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ruff_safe_fixes_on_save_default_off_and_round_trip() {
+        let old: Settings = serde_json::from_str(r#"{"languages":{"ruff":{"runOnSave":true}}}"#).unwrap();
+        assert!(old.languages.ruff.run_on_save);
+        assert!(!old.languages.ruff.fix_on_save);
+        let on: Settings = serde_json::from_str(r#"{"languages":{"ruff":{"fixOnSave":true}}}"#).unwrap();
+        assert!(on.languages.ruff.fix_on_save);
+        assert_eq!(serde_json::to_value(&on).unwrap()["languages"]["ruff"]["fixOnSave"], true);
+    }
+
+    #[test]
     fn python_interpreter_may_name_a_run_target() {
         let python = |interpreter: &str| PythonSettings { interpreter: interpreter.into(), ..Default::default() };
         assert_eq!(python("target:web").run_target(), Some("web"));
@@ -1950,6 +2000,19 @@ mod tests {
         assert!(!off.appearance.smooth_scrolling);
         let json = serde_json::to_value(&off).unwrap();
         assert_eq!(json["appearance"]["smoothScrolling"], false);
+    }
+
+    #[test]
+    fn database_output_destination_defaults_and_round_trips() {
+        let old: Settings = serde_json::from_str(r#"{"database":{"inEditorResults":true}}"#).unwrap();
+        assert_eq!(old.database.output_destination, DatabaseOutputDestination::DatabaseOutput);
+        assert!(old.database.in_editor_results);
+
+        let services: Settings = serde_json::from_str(r#"{"database":{"outputDestination":"services"}}"#).unwrap();
+        assert_eq!(services.database.output_destination, DatabaseOutputDestination::Services);
+        let saved = serde_json::to_value(&services).unwrap();
+        assert_eq!(saved["database"]["outputDestination"], "services");
+        assert_eq!(serde_json::from_value::<Settings>(saved).unwrap().database, services.database);
     }
 
     #[test]

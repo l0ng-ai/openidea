@@ -1,17 +1,29 @@
 import type { NotebookSnapshot } from "@/bindings";
 import { registerPendingEdits } from "@/editor/api";
+import { registerActions } from "@/platform/actions";
 import { basename } from "@/platform/project";
 import { lazyComponent } from "@/ui";
 import {
   editorService,
+  maybeEditorService,
   registerEditorKind,
   registerFileEditorProvider,
+  registerToolWindow,
   registerUriOpener,
+  toolWindowService,
   type EditorDocumentLifecycle,
 } from "@/workbench/contributions";
 import { isTauri } from "@/platform/ipc";
 import { ProviderAcquisitions } from "@/workbench/providerAcquisition";
-import { closeNotebook, existingNotebookSession, notebookBackend, notebookSession, notebookSessions } from "./session";
+import { registerConversions } from "./convert";
+import {
+  closeNotebook,
+  existingNotebookSession,
+  markNotebookActive,
+  notebookBackend,
+  notebookSession,
+  notebookSessions,
+} from "./session";
 
 const acquisitions = new ProviderAcquisitions<NotebookSnapshot>(
   (snapshot) => existingNotebookSession(snapshot.path)?.getState().snapshot?.id === snapshot.id,
@@ -47,8 +59,30 @@ const document: EditorDocumentLifecycle = {
   },
 };
 
+const VARIABLES = "jupyterVariables";
+
 export function activate(): () => void {
   const disposers = [
+    registerConversions(),
+    registerToolWindow({
+      id: VARIABLES,
+      title: "Jupyter Variables",
+      icon: "file-jupyter",
+      anchor: "bottom",
+      // Listed under the stripe's "…" until first opened: most projects have no notebooks.
+      stripe: "onUse",
+      order: 28,
+      component: lazyComponent(() => import("./VariablesView").then((m) => m.VariablesView)),
+    }),
+    registerActions([
+      {
+        id: "notebook.variables.show",
+        title: "Jupyter Variables",
+        category: "Tools",
+        when: "projectOpen",
+        run: () => toolWindowService().show(VARIABLES, true),
+      },
+    ]),
     registerEditorKind({
       kind: "notebook",
       restorable: true,
@@ -103,6 +137,8 @@ export function activate(): () => void {
         }
       },
     }),
+    // Jupyter Variables falls back to the notebook active last.
+    maybeEditorService()?.onActiveInputChange?.((input) => input?.path && markNotebookActive(input.path)) ?? (() => {}),
   ];
   return () => disposers.reverse().forEach((dispose) => dispose());
 }

@@ -33,6 +33,10 @@ pub struct EditorGeneralSettings {
     pub remove_trailing_blank_lines: bool,
     /// Copy as rich text (HTML with syntax colours) by default.
     pub rich_text_copy: bool,
+    /// Gutter › Highlight modified lines in the gutter: the VCS change bars next to the line numbers.
+    pub highlight_modified_lines: bool,
+    /// Gutter › Highlight modified lines in error stripe on the scrollbar (with `highlight_modified_lines`).
+    pub highlight_modified_lines_in_scrollbar: bool,
 }
 
 impl Default for EditorGeneralSettings {
@@ -51,6 +55,8 @@ impl Default for EditorGeneralSettings {
             keep_trailing_on_caret_line: true,
             remove_trailing_blank_lines: false,
             rich_text_copy: true,
+            highlight_modified_lines: true,
+            highlight_modified_lines_in_scrollbar: true,
         }
     }
 }
@@ -505,6 +511,19 @@ pub struct LanguageCodeStyle {
     /// JavaScript / TypeScript › Spaces, by tsserver format option (`insertSpaceAfterCommaDelimiter`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub spaces: BTreeMap<String, bool>,
+    /// JavaScript / TypeScript › Imports › Import paths:
+    /// `shortest` | `relative` | `non-relative` | `project-relative`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub import_module_specifier: Option<String>,
+    /// JavaScript / TypeScript › Imports › Import path ending: `auto` | `minimal` | `index` | `js`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub import_module_specifier_ending: Option<String>,
+    /// JavaScript / TypeScript › Imports › Do not auto-import from (globs).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub auto_import_file_exclude_patterns: Vec<String>,
+    /// JavaScript / TypeScript › Imports › Do not auto-import specifiers matching (regexes).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub auto_import_specifier_exclude_regexes: Vec<String>,
 }
 
 /// Editor › Code Style (General tab + per-language overrides).

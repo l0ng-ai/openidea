@@ -93,6 +93,10 @@ describe("Debug console links", () => {
         line: 15,
       }),
       "/repo/demo-app",
+      true,
+      undefined,
+      // Not a run in a container.
+      null,
     );
   });
 

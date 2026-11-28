@@ -1574,6 +1574,9 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
     {
         cfg.command = bin.to_string_lossy().into_owned();
     }
+    if name == crate::mdx::SERVER {
+        crate::mdx::configure(cfg, root, server_root, s);
+    }
     if name == crate::arduino::SERVER {
         crate::arduino::configure(cfg, root, server_root, s);
     }
@@ -1628,6 +1631,37 @@ pub fn configure_path_aliases(cfg: &mut LanguageServerConfig, server_root: &Path
     let Some(plugin) = crate::path_aliases::tsserver_plugin(data_dir, server_root, &packages) else {
         return false;
     };
+    push_global_plugin(cfg, plugin);
+    true
+}
+
+/// Registers CSS Modules Kit (`@css-modules-kit/ts-plugin`, installed under `location`) as a
+/// vtsls global plugin when a tsconfig.json at, above or below `server_root` sets
+/// `cmkOptions.enabled` (#6071). No-op elsewhere, and without the plugin (`None`).
+pub fn configure_css_modules(cfg: &mut LanguageServerConfig, server_root: &Path, location: Option<&Path>) -> bool {
+    if cfg.name != "vtsls" || !cfg.tsserver_project {
+        return false;
+    }
+    let Some(location) = location.filter(|_| crate::css_modules::enabled(server_root)) else {
+        return false;
+    };
+    // Both are Volar plugins sharing the tools' one `@volar/typescript`, which decorates a
+    // tsserver project once: only the first of them to load works. Outside a Vue project
+    // CSS Modules Kit goes first; a Vue project keeps Vue's (`<style module>` is Vue's own).
+    // ponytail: a monorepo whose root isn't the Vue package gives CSS Modules Kit the project.
+    let before = (!vue::vue_project(server_root)).then_some(vue::PLUGIN);
+    insert_global_plugin(cfg, crate::css_modules::tsserver_plugin(location), before);
+    true
+}
+
+/// Adds `plugin` to vtsls' `globalPlugins`, replacing an entry of the same name.
+fn push_global_plugin(cfg: &mut LanguageServerConfig, plugin: Value) {
+    insert_global_plugin(cfg, plugin, None);
+}
+
+/// Adds `plugin` to vtsls' `globalPlugins` (replacing an entry of the same name), in front of
+/// the plugin named `before` when that one is there, else last.
+fn insert_global_plugin(cfg: &mut LanguageServerConfig, plugin: Value, before: Option<&str>) {
     let mut current =
         cfg.initialization_options.as_ref().and_then(|v| serde_json::to_value(v).ok()).unwrap_or_else(|| json!({}));
     let mut node = &mut current;
@@ -1640,12 +1674,46 @@ pub fn configure_path_aliases(cfg: &mut LanguageServerConfig, server_root: &Path
         *plugins = json!([]);
     }
     let plugins = plugins.as_array_mut().expect("made an array above");
-    plugins.retain(|p| p.get("name").and_then(Value::as_str) != Some(crate::path_aliases::PLUGIN));
-    plugins.push(plugin);
+    plugins.retain(|p| p.get("name") != plugin.get("name"));
+    let at = before
+        .and_then(|name| plugins.iter().position(|p| p.get("name").and_then(Value::as_str) == Some(name)))
+        .unwrap_or(plugins.len());
+    plugins.insert(at, plugin);
     match toml::Value::try_from(current) {
         Ok(v) => cfg.initialization_options = Some(v),
         Err(e) => tracing::warn!("{}: cannot apply settings to initialization options: {e}", cfg.name),
     }
+}
+
+/// Leaves out CSS's vtsls route (`languages/css.toml`) while the CSS Modules Kit plugin is not
+/// installed: without it vtsls has nothing for CSS files.
+pub fn drop_css_modules_route(servers: &mut Vec<LanguageServerConfig>) {
+    servers.retain(|c| c.name != "vtsls" || !c.root_markers.iter().any(|m| m == crate::css_modules::MARKER));
+}
+
+/// Lets vtsls load the tsserver plugins that the project's tsconfig.json / jsconfig.json
+/// declare (Next.js) with any TypeScript version, from a plugin probe location under
+/// `data_dir` that loads the project's packages (#6336). A plugin the IDE registers globally
+/// keeps the IDE's copy, also when a tsconfig names it, so call this after those are
+/// registered. No-op without declared plugins, and for TypeScript 7's native server.
+pub fn configure_tsconfig_plugins(cfg: &mut LanguageServerConfig, server_root: &Path, data_dir: &Path) -> bool {
+    if cfg.name != "vtsls" || !cfg.tsserver_project {
+        return false;
+    }
+    let options = cfg.initialization_options.as_ref().and_then(|v| serde_json::to_value(v).ok());
+    let global: Vec<String> = options
+        .as_ref()
+        .and_then(|v| v.pointer("/vtsls/tsserver/globalPlugins")?.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|p| p.get("name")?.as_str().map(str::to_owned))
+        .collect();
+    let mut declared = crate::tsconfig_plugins::declared(server_root);
+    declared.packages.retain(|name, _| !global.contains(name));
+    let Some(location) = crate::tsconfig_plugins::probe_location(data_dir, server_root, &declared) else {
+        return false;
+    };
+    merge_init_options(cfg, json!({ "typescript": { "tsserver": { "pluginPaths": [location] } } }));
     true
 }
 
@@ -1925,7 +1993,8 @@ pub fn run_target<'a>(config: &RunConfig, settings: &'a Settings) -> Option<&'a 
 }
 
 fn is_python_config(config: &RunConfig, program: &str) -> bool {
-    matches!(config.kind.as_str(), "python" | "pytest" | "django-test") || is_python_command(program)
+    matches!(config.kind.as_str(), "python" | "pytest" | "unittest" | "doctest" | "django-test")
+        || is_python_command(program)
 }
 
 /// Whether the configuration's `JAVA_HOME` is the one Settings choose (the Maven runner JRE,
@@ -2038,7 +2107,7 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
         resolve_run_command(c, root, s);
         let mut path_dirs: Vec<PathBuf> = Vec::new();
         match c.kind.as_str() {
-            "python" | "pytest" | "django-test" => {
+            "python" | "pytest" | "unittest" | "doctest" | "django-test" => {
                 let command = Path::new(&c.command);
                 let own = !c.detected && command.components().count() > 1 && is_python_command(&c.command);
                 let python = if own {
@@ -2056,7 +2125,7 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
                     let runner_options = runner
                         && c.args.first().map(String::as_str) == Some("run")
                         && c.args.get(1).is_some_and(|a| a.starts_with('-'));
-                    if (c.kind == "python" || c.kind == "django-test")
+                    if matches!(c.kind.as_str(), "python" | "unittest" | "doctest" | "django-test")
                         && !runner_options
                         && (runner || is_python_command(&c.command))
                     {
@@ -2318,7 +2387,12 @@ pub fn terminal_activation(root: &Path, s: &Settings, shell: &str) -> Option<Str
     let name = shell.rsplit(['/', '\\']).next().unwrap_or(shell);
     let name = Path::new(name).file_stem().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
     let Some(venv) = venv_of(&python) else {
-        return conda_activation(&python, &name, std::env::var_os("CONDA_EXE").map(PathBuf::from), which("conda"));
+        return conda_activation(
+            &python,
+            &name,
+            std::env::var_os("CONDA_EXE").map(PathBuf::from),
+            crate::discover::conda_exe(),
+        );
     };
     if std::env::var_os("VIRTUAL_ENV").is_some_and(|v| Path::new(&v) == venv) {
         return None;
@@ -2687,6 +2761,47 @@ mod maven_linkage_tests {
         configure_server(&mut cfg, root, root, &s);
         let options = serde_json::to_value(cfg.initialization_options).unwrap();
         assert_eq!(options.pointer("/typescript/tsserver/maxTsServerMemory"), Some(&json!(6144)));
+    }
+
+    #[test]
+    fn vtsls_probes_the_tsconfig_plugins_but_not_its_global_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, data) = (tmp.path().join("app"), tmp.path().join("data"));
+        std::fs::create_dir_all(root.join("node_modules/next")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/@vue/typescript-plugin")).unwrap();
+        let vtsls = || {
+            let mut cfg = custom_server("vtsls", &LanguageServerSettings::default());
+            cfg.tsserver_project = true;
+            merge_init_options(
+                &mut cfg,
+                json!({ "vtsls": { "tsserver": { "globalPlugins": [{ "name": vue::PLUGIN }] } } }),
+            );
+            cfg
+        };
+        let probed = |cfg: &LanguageServerConfig| {
+            serde_json::to_value(&cfg.initialization_options)
+                .unwrap()
+                .pointer("/typescript/tsserver/pluginPaths")
+                .cloned()
+        };
+        std::fs::write(root.join("tsconfig.json"), r#"{"compilerOptions":{"strict":true}}"#).unwrap();
+        let mut cfg = vtsls();
+        assert!(!configure_tsconfig_plugins(&mut cfg, &root, &data));
+        assert_eq!(probed(&cfg), None);
+
+        let plugins = format!(r#"[{{"name":"next"}},{{"name":"{}"}}]"#, vue::PLUGIN);
+        std::fs::write(root.join("tsconfig.json"), format!(r#"{{"compilerOptions":{{"plugins":{plugins}}}}}"#))
+            .unwrap();
+        let mut cfg = vtsls();
+        assert!(configure_tsconfig_plugins(&mut cfg, &root, &data));
+        let location = PathBuf::from(probed(&cfg).unwrap()[0].as_str().unwrap());
+        assert!(location.starts_with(&data) && location.join("node_modules/next/index.js").is_file());
+        // The IDE's Vue plugin is not replaced by the project's.
+        assert!(!location.join("node_modules").join(vue::PLUGIN).exists());
+        // TypeScript 7's native server hosts no plugins.
+        let mut native = vtsls();
+        native.tsserver_project = false;
+        assert!(!configure_tsconfig_plugins(&mut native, &root, &data));
     }
 
     #[test]

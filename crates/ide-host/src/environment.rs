@@ -82,6 +82,11 @@ impl Environment {
         }
     }
 
+    /// True on `openidea-server`, where the backend runs on a remote/headless host rather than the desktop shell.
+    pub fn is_remote(&self) -> bool {
+        self.project_env
+    }
+
     /// A trusted project at `root` opened or became trusted: loads its direnv environment in
     /// the background, unless another window of it already did. Its language servers wait.
     pub(crate) fn direnv_opened(&self, root: &Path, sink: &SharedSink) {
@@ -415,12 +420,11 @@ pub(crate) fn run_command(
         }
         // A process it started in the background may keep the pipes open: the command is done.
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            // Read what it wrote until the pipes close, for at most a second: a busy machine may
+            // deliver its last lines (often the error) well after the exit.
             let deadline = Instant::now() + Duration::from_secs(1);
-            while let Ok(line) = rx.recv_timeout(Duration::from_millis(100)) {
+            while let Ok(line) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 on_line(line);
-                if Instant::now() > deadline {
-                    break;
-                }
             }
             break status;
         }

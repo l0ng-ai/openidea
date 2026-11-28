@@ -2,6 +2,7 @@ import { clearContext, setContext } from "@/platform/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { useProjectRoots } from "@/platform/projectRoots";
 import { useRemote } from "@/platform/remote";
 import { resolveMenuItems, type MenuItem } from "@/ui";
 import { registerMenuGroup } from "@/workbench/contributions";
@@ -53,6 +54,7 @@ const OTHER_ACTIONS = [
   "diff.compareWith",
   "diff.compareFiles",
   "diff.compareDirectories",
+  "diff.compareFileWithEditor",
   "vcs.commit",
   "vcs.addToVcs",
   "vcs.annotate",
@@ -88,6 +90,7 @@ afterEach(() => {
   disposers.forEach((d) => d());
   useProject.setState({ project: null, settings: null });
   useProjectTree.setState({ root: null });
+  useProjectRoots.setState({ root: null, detected: [] });
   useRemote.setState({ session: null });
 });
 
@@ -98,6 +101,23 @@ describe("project view context menu", () => {
     const mixed = labels(contextMenuItems([node("/p/left", true), node("/p/a.txt")]));
     for (const label of ["Compare Directories", "Compare Files", "Compare With…"]) expect(mixed).not.toContain(label);
     expect(labels(contextMenuItems([node("/p/a.txt"), node("/p/b.txt")]))).toContain("Compare Files");
+  });
+
+  it("offers Compare File with Editor for a single file other than the editor's", () => {
+    const label = "Compare File with Editor";
+    expect(labels(contextMenuItems([node("/p/a.txt")]))).not.toContain(label);
+    setContext("editorPath", "/p/b.txt");
+    try {
+      const items = labels(contextMenuItems([node("/p/a.txt")]));
+      expect(items.indexOf(label)).toBe(items.indexOf("Compare With…") + 1);
+      expect(labels(contextMenuItems([node("/p/b.txt")]))).not.toContain(label);
+      expect(labels(contextMenuItems([node("/p/left", true)]))).not.toContain(label);
+      expect(labels(contextMenuItems([node("/p/a.txt"), node("/p/c.txt")]))).not.toContain(label);
+      setContext("editorPath", "git-revision:7b22/a.txt");
+      expect(labels(contextMenuItems([node("/p/a.txt")]))).not.toContain(label);
+    } finally {
+      clearContext("editorPath");
+    }
   });
 
   it("shows Compare With…'s shortcut on every comparison it runs (#3806)", () => {
@@ -187,6 +207,37 @@ describe("project view context menu", () => {
       "Link: /p/src,/p/src/a.ts true,false",
     ]);
     expect(useLspPopup.getState().popup).toMatchObject({ layout: "copyPath", anchor: { x: 10, y: 20 } });
+  });
+
+  it("offers the fully qualified name of Java classes and packages in Copy Path/Reference…", () => {
+    useProjectRoots.setState({
+      root: ROOT,
+      detected: [
+        { path: "src/main/java", kind: "source", detectedFrom: "pom.xml" },
+        { path: "src/test/java", kind: "test", detectedFrom: "pom.xml" },
+        { path: "web/src", kind: "source", detectedFrom: "web/package.json" },
+      ],
+    });
+    const reference = (nodes: ProjectNode[]) =>
+      chooser(contextMenuItems(nodes))?.filter((r) => r.startsWith("Reference:"));
+    expect(
+      reference([node("/p/src/main/java/com/example/App.java"), node("/p/src/main/java/com/example", true)]),
+    ).toEqual(["Reference: com.example.App\ncom.example"]);
+    expect(reference([node("/p/src/main/java/Main.java")])).toEqual(["Reference: Main"]);
+    expect(reference([node("/p/src/test/java/com/example/AppTest.java")])).toEqual(["Reference: com.example.AppTest"]);
+    // Not a Java class or package: the source root itself, other files, non-JVM roots, a mixed selection.
+    for (const nodes of [
+      [node("/p/src/main/java", true)],
+      [node("/p/src/main/java/com/example/app.properties")],
+      [node("/p/src/main/java/com/example/package-info.java")],
+      [node("/p/src/main/java/module-info.java")],
+      [node("/p/src/main/java/com/my-app", true)],
+      [node("/p/src/main/java/com/my-app/App.java")],
+      [node("/p/web/src/App.java")],
+      [node("/p/web/src/lib", true)],
+      [node("/p/src/main/java/com/example/App.java"), node("/p/README.md")],
+    ])
+      expect(reference(nodes)).toEqual([]);
   });
 
   it("offers no content root paths for library files in Copy Path/Reference…", () => {

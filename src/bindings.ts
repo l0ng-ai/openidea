@@ -58,8 +58,9 @@ export const commands = {
 	agentCustomSave: (input: CustomAgentInput) => typedError<null, IdeError>(__TAURI_INVOKE("agent_custom_save", { input })),
 	agentDelete: (task: string, removeWorktree: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("agent_delete", { task, removeWorktree })),
 	/**
-	 *  Entries of `task`'s conversation, or of its subagent `subagent`'s. Async so a long
-	 *  conversation is cloned and serialised off the main thread.
+	 *  Entries of `task`'s conversation, or of its subagent `subagent`'s. On the blocking pool:
+	 *  the first read of a saved conversation parses its task file, and a long one is cloned
+	 *  and serialised.
 	 */
 	agentEntries: (task: string, subagent: string | null) => typedError<AgentEntry[], IdeError>(__TAURI_INVOKE("agent_entries", { task, subagent })),
 	/**  Sessions of the project on this machine that no task holds yet, newest first. */
@@ -105,6 +106,8 @@ export const commands = {
 	agentMcpSetEnabled: (id: string, enabled: boolean) => typedError<McpServer[], IdeError>(__TAURI_INVOKE("agent_mcp_set_enabled", { id, enabled })),
 	/**  Tests an MCP server by connecting (`initialize`) and listing its tools (`tools/list`). */
 	agentMcpTest: (id: string) => typedError<McpProbeResult, IdeError>(__TAURI_INVOKE("agent_mcp_test", { id })),
+	/**  Probes Copilot's model catalog for a staged GitHub account without persisting until Apply. */
+	agentPreviewCopilotModels: (account: string, model: string | null) => typedError<AgentModelCatalog, IdeError>(__TAURI_INVOKE("agent_preview_copilot_models", { account, model })),
 	/**
 	 *  What the agent reports about itself when it starts (no session: no MCP servers, hooks
 	 *  or sign-in run). Remembered until `refresh`.
@@ -349,12 +352,16 @@ export const commands = {
 	/**  Records the exact helper and destination reviewed in the local data-source dialog. */
 	dbApproveExternalTunnel: (source: DataSource_Deserialize) => typedError<null, IdeError>(__TAURI_INVOKE("db_approve_external_tunnel", { source })),
 	dbApproveJdbcSource: (source: DataSource_Deserialize) => typedError<null, IdeError>(__TAURI_INVOKE("db_approve_jdbc_source", { source })),
+	dbCatalogTableDetails: (id: string, catalog: string, schema: string, table: string) => typedError<DbTableDetails, IdeError>(__TAURI_INVOKE("db_catalog_table_details", { id, catalog, schema, table })),
+	dbCatalogTablePage: (request: RequestId, id: string, catalog: string, schema: string, table: string, filter: string | null, sort: DbSortKey[], offset: number, limit: number) => typedError<DbTablePage, IdeError>(__TAURI_INVOKE("db_catalog_table_page", { request, id, catalog, schema, table, filter, sort, offset, limit })),
 	dbCompletion: (id: string) => typedError<DbCompletion, IdeError>(__TAURI_INVOKE("db_completion", { id })),
 	dbConnect: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_connect", { id })),
 	dbConnected: () => typedError<string[], IdeError>(__TAURI_INVOKE("db_connected")),
 	dbConsolePath: (id: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("db_console_path", { id })),
 	/**  The query consoles of data source `id`; `create` adds the next one first. */
 	dbConsoles: (id: string, create: boolean) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("db_consoles", { id, create })),
+	/**  The project view root for every data source's query consoles (`<dataDir>/consoles/db`). */
+	dbConsolesDir: () => typedError<IpcPath, IdeError>(__TAURI_INVOKE("db_consoles_dir")),
 	dbCreateDatabase: (id: string, template: string, statement: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_create_database", { id, template, statement })),
 	dbDatabaseCatalog: (id: string, database: string) => typedError<DbCatalogSchema[], IdeError>(__TAURI_INVOKE("db_database_catalog", { id, database })),
 	dbDatabases: (id: string) => typedError<DbDatabases, IdeError>(__TAURI_INVOKE("db_databases", { id })),
@@ -363,29 +370,31 @@ export const commands = {
 	dbDropDatabase: (id: string, database: string, statement: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_drop_database", { id, database, statement })),
 	/**  What made the dump at `path` and whether it creates its own database (from its first bytes). */
 	dbDumpInfo: (path: string) => typedError<DbDumpInfo, IdeError>(__TAURI_INVOKE("db_dump_info", { path })),
-	dbExecute: (request: RequestId, id: string, statements: SqlStatement[], skip: number, maxRows: number, schema: string | null, cellLimit: number | null) => typedError<DbStatementOutcome[], IdeError>(__TAURI_INVOKE("db_execute", { request, id, statements, skip, maxRows, schema, cellLimit })),
-	dbExecuteStream: (request: RequestId, id: string, statements: SqlStatement[], maxRows: number, schema: string | null, cellLimit: number | null, onProgress: Channel<ExecutionEvent>) => typedError<null, IdeError>(__TAURI_INVOKE("db_execute_stream", { request, id, statements, maxRows, schema, cellLimit, onProgress })),
-	dbExplain: (request: RequestId, id: string, statement: string, schema: string | null) => typedError<DbPlanNode[], IdeError>(__TAURI_INVOKE("db_explain", { request, id, statement, schema })),
+	dbExecute: (request: RequestId, id: string, statements: SqlStatement[], skip: number, maxRows: number, schema: string | null, cellLimit: number | null, console: string | null, consoleManual: boolean | null) => typedError<DbStatementOutcome[], IdeError>(__TAURI_INVOKE("db_execute", { request, id, statements, skip, maxRows, schema, cellLimit, console, consoleManual })),
+	dbExecuteStream: (request: RequestId, id: string, statements: SqlStatement[], maxRows: number, schema: string | null, cellLimit: number | null, onProgress: Channel<ExecutionEvent>, console: string | null, consoleManual: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("db_execute_stream", { request, id, statements, maxRows, schema, cellLimit, onProgress, console, consoleManual })),
+	dbExplain: (request: RequestId, id: string, statement: string, schema: string | null, console: string | null, consoleManual: boolean | null) => typedError<DbPlanNode[], IdeError>(__TAURI_INVOKE("db_explain", { request, id, statement, schema, console, consoleManual })),
 	/**
 	 *  Writes exported result data (CSV, JSON, SQL…) to `path`. Stays in the
 	 *  desktop shell: the path comes from a local save dialog, and a remote
 	 *  window exports through its local fs commands instead.
 	 */
 	dbExportFile: (path: string, text: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_export_file", { path, text })),
+	dbFinishConsoleTransaction: (id: string, console: string, commit: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_finish_console_transaction", { id, console, commit })),
 	dbFinishTransaction: (id: string, commit: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_finish_transaction", { id, commit })),
 	dbHistory: (id: string) => typedError<DbHistoryEntry[], IdeError>(__TAURI_INVOKE("db_history", { id })),
 	dbJdbcDriverClasses: (jars: string[]) => typedError<string[], IdeError>(__TAURI_INVOKE("db_jdbc_driver_classes", { jars })),
 	dbJdbcDrivers: () => typedError<DbJdbcDriver_Serialize[], IdeError>(__TAURI_INVOKE("db_jdbc_drivers")),
 	dbObjectDdl: (id: string, schema: string, kind: DbObjectKind, name: string) => typedError<string, IdeError>(__TAURI_INVOKE("db_object_ddl", { id, schema, kind, name })),
+	dbReleaseConsole: (console: string, id: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("db_release_console", { console, id })),
 	/**  Closes what the pages of a result keep open on the server (its result tab was closed). */
-	dbReleaseResult: (id: string, statement: string, schema: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("db_release_result", { id, statement, schema })),
+	dbReleaseResult: (id: string, statement: string, schema: string | null, console: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("db_release_result", { id, statement, schema, console })),
 	dbRemoveHistory: (id: string, texts: string[] | null) => typedError<null, IdeError>(__TAURI_INVOKE("db_remove_history", { id, texts })),
 	dbRemoveJdbcDriver: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_remove_jdbc_driver", { id })),
 	/**
 	 *  Row `row` (from 0) of the result of `statement`, whole: what a page of a run with a
 	 *  `cell_limit` shows cut short.
 	 */
-	dbResultRow: (request: RequestId, id: string, statement: SqlStatement, row: number, schema: string | null) => typedError<DbQueryResult, IdeError>(__TAURI_INVOKE("db_result_row", { request, id, statement, row, schema })),
+	dbResultRow: (request: RequestId, id: string, statement: SqlStatement, row: number, schema: string | null, console: string | null, consoleManual: boolean | null) => typedError<DbQueryResult, IdeError>(__TAURI_INVOKE("db_result_row", { request, id, statement, row, schema, console, consoleManual })),
 	dbRetainCatalog: (id: string, databases: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("db_retain_catalog", { id, databases })),
 	/**
 	 *  Runs `job` against target `id` and streams the tool's output; returns its exit code. Stays
@@ -393,6 +402,7 @@ export const commands = {
 	 */
 	dbRunTool: (request: RequestId, id: string, executable: string, job: DbToolJob, onOutput: Channel<DbToolLine[]>) => typedError<number | null, IdeError>(__TAURI_INVOKE("db_run_tool", { request, id, executable, job, onOutput })),
 	dbSaveJdbcDriver: (driver: DbJdbcDriver_Deserialize) => typedError<null, IdeError>(__TAURI_INVOKE("db_save_jdbc_driver", { driver })),
+	dbSaveSourceFolders: (folders: DbSourceFolder_Deserialize[]) => typedError<null, IdeError>(__TAURI_INVOKE("db_save_source_folders", { folders })),
 	dbSaveSourceVisibility: (id: string, available: string[], change: DbVisibilityChange) => typedError<null, IdeError>(__TAURI_INVOKE("db_save_source_visibility", { id, available, change })),
 	dbSaveSources: (sources: DataSource_Deserialize[]) => typedError<null, IdeError>(__TAURI_INVOKE("db_save_sources", { sources })),
 	dbSavedCatalog: (id: string) => typedError<{
@@ -403,9 +413,11 @@ export const commands = {
 	/**  `server_version_num` of the PostgreSQL server of target `id` (connects first). */
 	dbServerVersion: (id: string) => typedError<number, IdeError>(__TAURI_INVOKE("db_server_version", { id })),
 	dbSessionContext: (id: string) => typedError<DbSessionContext, IdeError>(__TAURI_INVOKE("db_session_context", { id })),
+	dbSetConsoleManualCommit: (id: string, console: string, manual: boolean) => typedError<boolean, IdeError>(__TAURI_INVOKE("db_set_console_manual_commit", { id, console, manual })),
 	dbSetManualCommit: (id: string, manual: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_manual_commit", { id, manual })),
 	dbSetPassword: (id: string, password: string | null, save: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_password", { id, password, save })),
 	dbSetSshSecret: (id: string, secret: string | null, save: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_ssh_secret", { id, secret, save })),
+	dbSourceFolders: () => typedError<DbSourceFolder_Serialize[], IdeError>(__TAURI_INVOKE("db_source_folders")),
 	dbSources: () => typedError<DataSource_Serialize[], IdeError>(__TAURI_INVOKE("db_sources")),
 	dbStatements: (id: string, text: string, from: number, to: number) => typedError<SqlStatement[], IdeError>(__TAURI_INVOKE("db_statements", { id, text, from, to })),
 	dbTableDetails: (id: string, schema: string, table: string) => typedError<DbTableDetails, IdeError>(__TAURI_INVOKE("db_table_details", { id, schema, table })),
@@ -682,7 +694,7 @@ export const commands = {
 	dockerSaveSettings: (settings: DockerSettings) => typedError<null, IdeError>(__TAURI_INVOKE("docker_save_settings", { settings })),
 	/**  Saves (`None`: forgets) a registry's password. */
 	dockerSetRegistryPassword: (id: string, password: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("docker_set_registry_password", { id, password })),
-	/**  Docker connections and registries (app-wide). */
+	/**  Docker connections and registries of the project host. */
 	dockerSettings: () => typedError<DockerSettings, IdeError>(__TAURI_INVOKE("docker_settings")),
 	/**  Availability plus containers, images, volumes and networks. */
 	dockerSnapshot: (endpoint: DockerEndpoint) => typedError<DockerSnapshot, IdeError>(__TAURI_INVOKE("docker_snapshot", { endpoint })),
@@ -835,6 +847,16 @@ export const commands = {
 	 *  file and its folders); an open editor updates in place.
 	 */
 	historyRestore: (path: string, id: string) => typedError<null, IdeError>(__TAURI_INVOKE("history_restore", { path, id })),
+	/**
+	 *  Ends a child process started by this OpenIDEA host (language server, run, terminal,
+	 *  debug adapter or agent) and its descendants; refuses processes outside this host's tree.
+	 */
+	hostEndProcess: (pid: number) => typedError<boolean, IdeError>(__TAURI_INVOKE("host_end_process", { pid })),
+	/**
+	 *  Snapshot of host-wide resource counters (CPU, memory, network, disk) and, when
+	 *  `include_processes` is true, the process breakdown of OpenIDEA and top host processes.
+	 */
+	hostMetrics: (includeProcesses: boolean) => typedError<HostMetrics, IdeError>(__TAURI_INVOKE("host_metrics", { includeProcesses })),
 	/**
 	 *  Convert to cURL and Copy: request `index` of `text` (the editor buffer of `path`), with
 	 *  the variables of `env` substituted, as a cURL command.
@@ -1090,6 +1112,7 @@ export const commands = {
 	activeParameter: number,
 } | null, IdeError>(__TAURI_INVOKE("lsp_signature_help", { doc, pos })),
 	lspSignatureInfo: (request: RequestId, doc: DocId, pos: Pos) => typedError<MethodSignature, IdeError>(__TAURI_INVOKE("lsp_signature_info", { request, doc, pos })),
+	lspSnapshotCompletion: (path: string, text: string, pos: Pos, request: RequestId) => typedError<CompletionItem[], IdeError>(__TAURI_INVOKE("lsp_snapshot_completion", { path, text, pos, request })),
 	lspSnapshotDiagnostics: (path: string, text: string, request: RequestId) => typedError<Diagnostic[], IdeError>(__TAURI_INVOKE("lsp_snapshot_diagnostics", { path, text, request })),
 	lspSourceActionText: (path: string, text: string, kind: string, request: RequestId) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("lsp_source_action_text", { path, text, kind, request })),
 	lspTypeHierarchy: (doc: DocId, pos: Pos, direction: HierarchyDirection) => typedError<HierarchyItem[], IdeError>(__TAURI_INVOKE("lsp_type_hierarchy", { doc, pos, direction })),
@@ -1205,6 +1228,46 @@ export const commands = {
 	 */
 	navInheritance: () => typedError<ClassInheritance[], IdeError>(__TAURI_INVOKE("nav_inheritance")),
 	/**
+	 *  Rename of the pytest fixture at `pos`: its definition, every place that gets it and the
+	 *  reads of those parameters in their functions; or the parameter or fixture the new name
+	 *  would clash with. Cancellable.
+	 */
+	navPytestFixtureRename: (doc: DocId, pos: Pos, newName: string, request: RequestId) => typedError<PytestFixtureRename, IdeError>(__TAURI_INVOKE("nav_pytest_fixture_rename", { doc, pos, newName, request })),
+	/**
+	 *  The pytest fixture at `pos` (its definition, a place asking for it, or a read of such a
+	 *  parameter in a function body), without searching the project: what Rename renames.
+	 */
+	navPytestFixtureTarget: (doc: DocId, pos: Pos) => typedError<{
+	name: string,
+	/**
+	 *  The name at the position: a definition, a place asking for the fixture, or a read of
+	 *  such a parameter in a function body.
+	 */
+	range: Range,
+	definition: Location,
+	/**  Defined in the project (not by a plugin or pytest): it may be renamed. */
+	inProject: boolean,
+	/**  Named by its function (no `name=`): Python code may refer to the function too. */
+	functionName: boolean,
+} | null, IdeError>(__TAURI_INVOKE("nav_pytest_fixture_target", { doc, pos })),
+	/**
+	 *  Find Usages of the pytest fixture at `pos` (its definition, or a place asking for it): every
+	 *  test and fixture parameter, `usefixtures` and `getfixturevalue` string that gets it.
+	 *  None when `pos` names no fixture. Cancellable.
+	 */
+	navPytestFixtureUsages: (doc: DocId, pos: Pos, request: RequestId) => typedError<{
+	name: string,
+	definition: Location,
+	/**  Every place that gets this fixture: parameters, `usefixtures` and `getfixturevalue` strings. */
+	usages: Location[],
+} | null, IdeError>(__TAURI_INVOKE("nav_pytest_fixture_usages", { doc, pos, request })),
+	/**
+	 *  pytest fixtures at `pos` of a Python document: the definition pytest uses for the fixture
+	 *  named there (a test's parameter, a `usefixtures` / `getfixturevalue` string), and the
+	 *  fixtures visible where a fixture name goes, for completion.
+	 */
+	navPytestFixtures: (doc: DocId, pos: Pos) => typedError<PytestFixtureAt, IdeError>(__TAURI_INVOKE("nav_pytest_fixtures", { doc, pos })),
+	/**
 	 *  The stub (`.pyi`) of a Python document, or the implementation of a stub, and the
 	 *  functions and classes declared in both: PyCharm's stub gutter markers.
 	 */
@@ -1226,9 +1289,12 @@ export const commands = {
 	notebookRestart: (id: string) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_restart", { id })),
 	notebookSave: (id: string) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_save", { id })),
 	notebookUndo: (id: string) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_undo", { id })),
+	notebookVariables: (id: string) => typedError<NotebookVariable[] | null, IdeError>(__TAURI_INVOKE("notebook_variables", { id })),
 	openProject: (path: string) => typedError<ProjectInfo_Serialize, IdeError>(__TAURI_INVOKE("open_project", { path })),
 	/**  Files and folders that continue `prefix`, a path being typed in `from`. */
 	pathCompletions: (from: IpcPath, prefix: string) => typedError<PathCompletion[], IdeError>(__TAURI_INVOKE("path_completions", { from, prefix })),
+	/**  Deletes figures the Plots tool window dropped; only figures in this project's plots folder. */
+	plotsDelete: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("plots_delete", { paths })),
 	/**  An activation event from the UI: `kind` is `language`, `file` (project-relative path) or `view`. */
 	pluginActivationEvent: (kind: string, value: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_activation_event", { kind, value })),
 	/**
@@ -1474,7 +1540,7 @@ export const commands = {
 	 *  run that is gone, remote, or has no JVM with an attach listener.
 	 */
 	profilerGcBeforeStop: (run: RunId) => typedError<number, IdeError>(__TAURI_INVOKE("profiler_gc_before_stop", { run })),
-	/**  How to run `config` under a sampling profiler, or which profiler is missing. */
+	/**  How to run `config` under a profiler, or which profiler is missing. */
 	profilerPrepare: (config: RunConfig_Deserialize, mode: ProfileMode) => typedError<ProfilePrepared_Serialize, IdeError>(__TAURI_INVOKE("profiler_prepare", { config, mode })),
 	/**  The project open in this window (a settings window: its parent's), if any. */
 	projectCurrent: () => __TAURI_INVOKE<{
@@ -1530,6 +1596,12 @@ export const commands = {
 	latest: string,
 	/**  Releases with files to install, most recently uploaded first; yanked ones left out. */
 	versions: string[],
+	/**  The project's long description (usually its README). */
+	description: string,
+	/**  Whether `description` is Markdown; otherwise reStructuredText or plain text. */
+	markdown: boolean,
+	/**  The project's web links (Homepage, Documentation, Source, …); `http(s)` only. */
+	links: PypiLink[],
 } | null, IdeError>(__TAURI_INVOKE("pypi_package", { name, request })),
 	/**
 	 *  PyPI project names containing `query`, best match first, 51 at most (50 are shown). Answers from a cached copy of
@@ -1555,7 +1627,10 @@ export const commands = {
 	redoWorkspaceEdit: (id: number) => typedError<null, IdeError>(__TAURI_INVOKE("redo_workspace_edit", { id })),
 	/**  Whether the file move `id` can still be undone. */
 	refactorCanUndoFileMove: (id: number) => typedError<boolean, IdeError>(__TAURI_INVOKE("refactor_can_undo_file_move", { id })),
-	/**  `workspace/willRenameFiles` on every interested server (before the move). Cancellable. */
+	/**
+	 *  `workspace/willRenameFiles` on every interested server (before the move), plus the
+	 *  Python import updates the IDE makes itself. Cancellable.
+	 */
 	refactorFileMoveEdits: (request: RequestId, moves: FileMove[]) => typedError<FileRenameEdits, IdeError>(__TAURI_INVOKE("refactor_file_move_edits", { request, moves })),
 	/**
 	 *  "Search in comments and strings": textual occurrences of the moved files'
@@ -1654,6 +1729,10 @@ export const commands = {
 	replaceInFiles: (request: RequestId, query: SearchQuery, replacement: string, preserveCase: boolean, targets: ReplaceTarget[], allInScope: boolean, onEvent: Channel<ReplaceEvent>) => typedError<null, IdeError>(__TAURI_INVOKE("replace_in_files", { request, query, replacement, preserveCase, targets, allInScope, onEvent })),
 	/**  Before / after text of `path` for Replace › Preview (unsaved buffer included). */
 	replacePreview: (query: SearchQuery, replacement: string, preserveCase: boolean, path: string, only: Pos[] | null) => typedError<ReplacePreview, IdeError>(__TAURI_INVOKE("replace_preview", { query, replacement, preserveCase, path, only })),
+	/**  Apply Ruff's safe lint fixes (`ruff check --fix-only`) to the current unsaved Python document. */
+	ruffFix: (doc: DocId) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("ruff_fix", { doc })),
+	/**  Apply Ruff's safe lint fixes to a Python text snapshot without writing the file. */
+	ruffFixText: (path: string, text: string) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("ruff_fix_text", { path, text })),
 	runApplicationBuild: (config: RunConfig_Deserialize, module: string) => typedError<RunConfig_Serialize, IdeError>(__TAURI_INVOKE("run_application_build", { config, module })),
 	runApplicationPublish: (config: RunConfig_Deserialize, classPaths: string[], mainClass: string) => typedError<null, IdeError>(__TAURI_INVOKE("run_application_publish", { config, classPaths, mainClass })),
 	/**  Kept temporary configurations with the current settings applied. */
@@ -1666,6 +1745,13 @@ export const commands = {
 	runCloseStdin: (id: RunId) => typedError<null, IdeError>(__TAURI_INVOKE("run_close_stdin", { id })),
 	/**  Detected configs followed by user-defined ones (user ids win on conflict). */
 	runConfigs: () => typedError<RunConfig_Serialize[], IdeError>(__TAURI_INVOKE("run_configs")),
+	/**
+	 *  The file here of a path a run in a container of `target` printed (`/app/main.py`, a
+	 *  `site-packages` module in a traceback): in a folder of the project the container mounts,
+	 *  or, when `target` is the project interpreter's, in the copy of its libraries. `None`: no
+	 *  such file.
+	 */
+	runContainerPath: (path: string, target: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("run_container_path", { path, target })),
 	runDotnetResolve: (config: RunConfig_Deserialize, debug: boolean) => typedError<RunConfig_Serialize, IdeError>(__TAURI_INVOKE("run_dotnet_resolve", { config, debug })),
 	/**  Variables of the `.env` files a debug launch names, for the debugger to start with. */
 	runEnvFiles: (files: string[]) => typedError<{ [key in string]: string }, IdeError>(__TAURI_INVOKE("run_env_files", { files })),
@@ -1695,10 +1781,10 @@ export const commands = {
 	/**  Configuration templates: per-type defaults applied to new configurations. */
 	runTemplates: () => typedError<RunConfig_Serialize[], IdeError>(__TAURI_INVOKE("run_templates")),
 	/**
-	 *  Results from the JUnit XML reports (Surefire, Failsafe, Gradle) of the module at
-	 *  `module` (relative to the project root) written since `since_ms` (Unix epoch, ms).
+	 *  Results from the JUnit XML reports (Surefire, Failsafe, Gradle) changed by `run`.
+	 *  Without a run id, read reports in `module` written since `since_ms` (Unix epoch, ms).
 	 */
-	runTestReports: (module: string | null, sinceMs: number | null) => typedError<TestCaseReport[], IdeError>(__TAURI_INVOKE("run_test_reports", { module, sinceMs })),
+	runTestReports: (module: string | null, sinceMs: number | null, run: number | null) => typedError<TestCaseReport[], IdeError>(__TAURI_INVOKE("run_test_reports", { module, sinceMs, run })),
 	runTomcatArtifacts: () => typedError<WebArtifact[], IdeError>(__TAURI_INVOKE("run_tomcat_artifacts")),
 	runTomcatBuild: (config: RunConfig_Deserialize) => typedError<({
 	/**  Stable id, e.g. `npm:dev`, `cargo:run:app`, or a uuid for user-defined. */
@@ -1869,8 +1955,11 @@ export const commands = {
 	/**  A package index other than PyPI that installing from `python` uses; `None` for PyPI. */
 	sdkPythonPackageIndex: (python: string, request: RequestId) => typedError<string | null, IdeError>(__TAURI_INVOKE("sdk_python_package_index", { python, request })),
 	sdkPythonPackages: (python: string, outdated: boolean, request: RequestId) => typedError<PythonPackage[], IdeError>(__TAURI_INVOKE("sdk_python_packages", { python, outdated, request })),
-	/**  Installs (`uninstall = false`) or removes a package; output streams through `on_output`. */
-	sdkPythonPip: (python: string, requirement: string, uninstall: boolean, upgrade: boolean, request: RequestId, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("sdk_python_pip", { python, requirement, uninstall, upgrade, request, onOutput })),
+	/**
+	 *  Installs (`uninstall = false`, in editable mode with `editable`) or removes a package; output
+	 *  streams through `on_output`.
+	 */
+	sdkPythonPip: (python: string, requirement: string, uninstall: boolean, upgrade: boolean, editable: boolean, request: RequestId, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("sdk_python_pip", { python, requirement, uninstall, upgrade, editable, request, onOutput })),
 	/**  The Python interpreters of the recently opened projects, each with its project. */
 	sdkPythonProjectInterpreters: () => typedError<ProjectInterpreter[], IdeError>(__TAURI_INVOKE("sdk_python_project_interpreters")),
 	/**  `sys.path` of the interpreter `python`, for All Interpreters › Show Paths. */
@@ -2390,7 +2479,7 @@ export const commands = {
 	windowGroupClose: (label: string) => typedError<null, IdeError>(__TAURI_INVOKE("window_group_close", { label })),
 	/**  Closes several project tabs one by one (each asks about its own unsaved changes), then selects `keep`. */
 	windowGroupCloseTabs: (keep: string, labels: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("window_group_close_tabs", { keep, labels })),
-	windowGroupCurrent: () => typedError<WindowTab[], IdeError>(__TAURI_INVOKE("window_group_current")),
+	windowGroupCurrent: () => typedError<WindowTab_Serialize[], IdeError>(__TAURI_INVOKE("window_group_current")),
 	windowGroupDetach: (label: string) => typedError<null, IdeError>(__TAURI_INVOKE("window_group_detach", { label })),
 	/**
 	 *  Adds window `label` to this window's group as a new project tab and selects it. Unlike
@@ -2690,6 +2779,13 @@ export type AgentCommand = {
 	/**  What to type after the command, when it takes input. */
 	hint: string | null,
 	source?: AgentCommandSource,
+	/**  Fixed subcommand/argument choices advertised by the agent (e.g. `list`, `info` for `/skills`). */
+	choices?: AgentCommandChoice[],
+};
+
+export type AgentCommandChoice = {
+	name: string,
+	description?: string,
 };
 
 /**  Why the executable cannot be changed in built-in agent settings. */
@@ -2755,6 +2851,8 @@ export type AgentContextCategory = {
 	name: string,
 	tokens: number,
 	kind: string | null,
+	/**  Visual section group (e.g. `"System"`, `"User Context"`). */
+	group?: string | null,
 };
 
 export type AgentContextUsage = {
@@ -2764,11 +2862,13 @@ export type AgentContextUsage = {
 	model: string,
 	isAutoCompactEnabled: boolean | null,
 	autoCompactThreshold: number | null,
+	/**  Tokens reserved for model response / output buffer, when the agent reports it. */
+	reservedTokens?: number | null,
 };
 
 export type AgentCost = {
 	amount: number | null,
-	/**  ISO 4217 code, e.g. `USD`. */
+	/**  ISO 4217 code (e.g. `USD`), or `"credits"` for AI-credit billing. */
 	currency: string,
 };
 
@@ -2797,7 +2897,9 @@ images?: AgentImage[];
 /**  Text the tool reported (command output…), truncated. */
 output: string | null; diffs: AgentToolDiff[]; 
 /**  When the call started and ended (ms since the epoch); `None` in tasks saved before. */
-startedMs?: number | null; endedMs?: number | null } | { type: "plan"; items: AgentPlanItem[] } | 
+startedMs?: number | null; endedMs?: number | null; 
+/**  The command an `execute` call runs, from its structured input; `None` when the agent gave none. */
+command?: string | null } | { type: "plan"; items: AgentPlanItem[] } | 
 /**  A subagent the agent started: its own session, whose entries are listed separately. */
 { type: "subagent"; 
 /**  The subagent's session id. */
@@ -3176,6 +3278,20 @@ export type AgentSettings_Deserialize = {
 	smoothText?: boolean,
 	/**  Conversations and the composer expand to the full width of the pane instead of staying in a centred column. */
 	fitWindowWidth?: boolean,
+	/**  Chat text follows the interface font (Appearance › Use custom font). */
+	chatUseUiFont?: boolean,
+	/**  Chat text family when it does not follow the interface font. */
+	chatFontFamily?: string,
+	/**  Covers characters the chat font lacks. */
+	chatFontFallback?: string,
+	chatFontSize?: number,
+	/**  Code in chat follows the built-in code font. */
+	codeUseDefaultFont?: boolean,
+	/**  Code family when it does not follow the built-in code font. */
+	codeFontFamily?: string,
+	/**  Covers characters the code font lacks. */
+	codeFontFallback?: string,
+	codeFontSize?: number,
 	thinking?: ThinkingDisplay,
 	toolCalls?: ToolCallDisplay,
 	/**  A tool call's output (a command's, a diff) is shown without opening it. */
@@ -3219,6 +3335,20 @@ export type AgentSettings_Serialize = {
 	smoothText: boolean,
 	/**  Conversations and the composer expand to the full width of the pane instead of staying in a centred column. */
 	fitWindowWidth: boolean,
+	/**  Chat text follows the interface font (Appearance › Use custom font). */
+	chatUseUiFont: boolean,
+	/**  Chat text family when it does not follow the interface font. */
+	chatFontFamily: string,
+	/**  Covers characters the chat font lacks. */
+	chatFontFallback: string,
+	chatFontSize: number,
+	/**  Code in chat follows the built-in code font. */
+	codeUseDefaultFont: boolean,
+	/**  Code family when it does not follow the built-in code font. */
+	codeFontFamily: string,
+	/**  Covers characters the code font lacks. */
+	codeFontFallback: string,
+	codeFontSize: number,
 	thinking: ThinkingDisplay,
 	toolCalls: ToolCallDisplay,
 	/**  A tool call's output (a command's, a diff) is shown without opening it. */
@@ -3651,6 +3781,8 @@ export type AppearanceSettings_Deserialize = {
 	smoothScrolling?: boolean,
 	fullPathInTitle?: boolean,
 	projectColorsInToolbar?: boolean,
+	/**  Strength of the project colour tint in the window header, in percent (10–70). */
+	projectColorStrength?: number,
 	dndWithAltOnly?: boolean,
 	menuIcons?: boolean,
 	/**  `hamburger` | `merged` | `toolbar` (a separate row): main menu presentation in the frameless title bar. */
@@ -3728,6 +3860,8 @@ export type AppearanceSettings_Serialize = {
 	smoothScrolling: boolean,
 	fullPathInTitle: boolean,
 	projectColorsInToolbar: boolean,
+	/**  Strength of the project colour tint in the window header, in percent (10–70). */
+	projectColorStrength: number,
 	dndWithAltOnly: boolean,
 	menuIcons: boolean,
 	/**  `hamburger` | `merged` | `toolbar` (a separate row): main menu presentation in the frameless title bar. */
@@ -4178,6 +4312,23 @@ export type CMakeSettings_Deserialize = {
 /**  Absent profiles retain automatic discovery for existing projects. */
 export type CMakeSettings_Serialize = {
 	profiles?: CMakeProfile[] | null,
+};
+
+/**
+ *  What one function spent when called from another, as a call-graph profiler (cProfile)
+ *  records it. Sampling profilers leave [`Profile::calls`] empty; their callers and callees
+ *  come from the call tree.
+ */
+export type CallEdge = {
+	/**  Index into [`Profile::frames`]. */
+	caller: number,
+	callee: number,
+	/**  Weight spent in the callee itself on these calls. */
+	selfWeight: number | null,
+	/**  Weight of these calls, including what the callee called. */
+	total: number | null,
+	calls: number | null,
+	primitiveCalls: number | null,
 };
 
 export type CallHierarchy = {
@@ -4708,6 +4859,8 @@ export type CommitSettings = {
 	reformat?: boolean,
 	optimizeImports?: boolean,
 	cleanup?: boolean,
+	/**  Apply Ruff's safe lint fixes before composing the commit, independently of formatting. */
+	fixOnCommit?: boolean,
 	blankLineAfterSubject?: boolean,
 	limitSubject?: boolean,
 	subjectLimit?: number,
@@ -5264,13 +5417,18 @@ export type DataSource_Serialize = {
 	pluginSourceId?: string | null,
 };
 
+/**  Database › Query Output: where SQL results open. */
+export type DatabaseOutputDestination = "databaseOutput" | "services";
+
 /**  Database settings: Query Execution and SQL Resolution Scopes. */
 export type DatabaseSettings = {
 	/**
 	 *  A console's result sets show under the statements that produced them, in the editor,
-	 *  instead of in the Services view's result tabs.
+	 *  instead of in the output window's result tabs.
 	 */
 	inEditorResults?: boolean,
+	/**  The tool window that receives SQL query output and plans. */
+	outputDestination?: DatabaseOutputDestination,
 	/**
 	 *  Languages & Frameworks › SQL Resolution Scopes: the data source SQL in a file or folder
 	 *  resolves against (completion, inspections, navigation), most specific path first.
@@ -5336,6 +5494,8 @@ export type DbCompletionColumn = {
 	primaryKey: boolean,
 	/**  Has a default (or is generated): optional in INSERT. */
 	hasDefault: boolean,
+	/**  The column's comment; `None` when it has none, or the engine keeps no comments. */
+	comment?: string | null,
 };
 
 export type DbCompletionTable = {
@@ -5414,6 +5574,11 @@ export type DbIndexInfo = {
 	name: string,
 	unique: boolean,
 	columns: string[],
+	/**
+	 *  The key this index enforces; such an index is dropped with its constraint, not `drop index`.
+	 *  `None` for a plain index, and on engines that don't tell.
+	 */
+	key?: DbKeyKind | null,
 };
 
 /**  Schemas tab: the databases / schemas the tree shows. Names may use `*` and `?`. */
@@ -5478,6 +5643,9 @@ export type DbJdbcDriver_Serialize = {
 	className: string,
 	urlTemplate: string,
 };
+
+/**  A table key backed by an index. */
+export type DbKeyKind = "primary" | "unique";
 
 export type DbMysqlOptions = {
 	/**  Empty: the databases the dump names. */
@@ -5711,6 +5879,29 @@ export type DbSourceCatalog = {
 	databases?: DbCatalogDatabase[],
 };
 
+/**  A user folder grouping data sources in one project's Database tree. */
+export type DbSourceFolder = DbSourceFolder_Serialize | DbSourceFolder_Deserialize;
+
+/**  A user folder grouping data sources in one project's Database tree. */
+export type DbSourceFolder_Deserialize = {
+	id: string,
+	name: string,
+	/**  Reserved for nested folders; the first UI version only creates root folders. */
+	parent?: string | null,
+	order: number,
+	sources: string[],
+};
+
+/**  A user folder grouping data sources in one project's Database tree. */
+export type DbSourceFolder_Serialize = {
+	id: string,
+	name: string,
+	/**  Reserved for nested folders; the first UI version only creates root folders. */
+	parent?: string | null,
+	order: number,
+	sources: string[],
+};
+
 /**  Connect through an SSH tunnel: the database host and port are reached from `host`. */
 export type DbSsh = {
 	enabled?: boolean,
@@ -5763,6 +5954,8 @@ export type DbTableGrant = {
 export type DbTableInfo = {
 	name: string,
 	kind: DbTableKind,
+	/**  The table's or view's comment; `None` when it has none, or the engine keeps no comments. */
+	comment?: string | null,
 };
 
 export type DbTableKind = "table" | "view" | "materializedView";
@@ -6783,6 +6976,10 @@ export type EditorGeneralSettings = {
 	removeTrailingBlankLines?: boolean,
 	/**  Copy as rich text (HTML with syntax colours) by default. */
 	richTextCopy?: boolean,
+	/**  Gutter › Highlight modified lines in the gutter: the VCS change bars next to the line numbers. */
+	highlightModifiedLines?: boolean,
+	/**  Gutter › Highlight modified lines in error stripe on the scrollbar (with `highlight_modified_lines`). */
+	highlightModifiedLinesInScrollbar?: boolean,
 };
 
 /**
@@ -7174,6 +7371,8 @@ export type ExternalFormatterSettings = {
 	/**  Prefer this formatter even when a language server offers formatting. */
 	prefer?: boolean,
 	runOnSave?: boolean,
+	/**  Ruff only: apply safe lint fixes (`ruff check --fix-only`) on save, independently of formatting. */
+	fixOnSave?: boolean,
 };
 
 /**  A session on this machine that no task holds yet. */
@@ -7763,6 +7962,11 @@ export type GhApiRequest = {
 	body: string | null,
 	/**  Follow REST `Link` pages; the result is the array of all pages (`--slurp`). */
 	paginate: boolean,
+	/**
+	 *  The repository's GitHub host (`ghe.example.com`); none: gh's default host. `gh api`
+	 *  doesn't take the host from the remote as `gh pr` does.
+	 */
+	host?: string | null,
 };
 
 /**  An authenticated `github.com` account stored in GitHub CLI (`gh`). */
@@ -8334,6 +8538,46 @@ export type HistoryTip = {
 	commit: string,
 };
 
+/**  Snapshot of host-wide CPU, memory, network, disk and process usage. */
+export type HostMetrics = {
+	/**  Overall CPU utilization across all logical cores (`0..=100`); `null` on the first sample. */
+	cpuPercent: number | null,
+	/**  Logical CPU cores available to this host or container. */
+	cpuCores: number,
+	/**  Unix 1m, 5m, 15m load averages; `null` on Windows. */
+	loadAverage: [(number | null), (number | null), (number | null)] | null,
+	/**  Host or container memory in use, in bytes. */
+	memoryUsedBytes: number | null,
+	/**  Total physical (or container limit) memory, in bytes. */
+	memoryTotalBytes: number | null,
+	/**  Bytes/s received across non-loopback network interfaces; `null` on the first sample or unsupported OS. */
+	netRxBytesPerSec: number | null,
+	/**  Bytes/s sent across non-loopback network interfaces; `null` on the first sample or unsupported OS. */
+	netTxBytesPerSec: number | null,
+	/**  Bytes/s read from block storage; `null` on the first sample or unsupported OS. */
+	diskReadBytesPerSec: number | null,
+	/**  Bytes/s written to block storage; `null` on the first sample or unsupported OS. */
+	diskWriteBytesPerSec: number | null,
+	/**  Free bytes available to the user on the project volume (or `$HOME` fallback). */
+	diskAvailableBytes: number | null,
+	/**  Total capacity in bytes of the project volume (or `$HOME` fallback). */
+	diskTotalBytes: number | null,
+	/**  Uptime of the backend process in milliseconds. */
+	uptimeMs: number | null,
+	/**  OpenIDEA backend, language servers, runs, terminals, debug adapters and agents (`includeProcesses = true`). */
+	processes: ProcessMemory[],
+	/**  Highest-usage processes on the host outside OpenIDEA's own process tree (`includeProcesses = true`). */
+	externalProcesses: HostProcess[],
+};
+
+/**  One process outside OpenIDEA's own process tree on the host (read-only in the UI). */
+export type HostProcess = {
+	pid: number,
+	name: string,
+	cpuPercent: number | null,
+	memoryBytes: number | null,
+};
+
 /**  What triggered a hot reload; `flutter debug_adapter` takes it as `reason`. */
 export type HotReloadReason = "manual" | "save";
 
@@ -8448,7 +8692,9 @@ export type IdeError = {
 
 export type IdeEvent = 
 /**  Project data source settings changed; reload the Database tree. */
-{ type: "dbSourcesChanged" } | { type: "mcpRequest"; id: number; request: McpUiRequest } | { type: "mcpRequestClosed"; id: number } | 
+{ type: "dbSourcesChanged" } | 
+/**  A Python run saved a matplotlib figure for the Plots tool window (a PNG file). */
+{ type: "plotAdded"; path: string } | { type: "mcpRequest"; id: number; request: McpUiRequest } | { type: "mcpRequestClosed"; id: number } | 
 /**  Project window membership or selection changed. */
 { type: "windowGroupsChanged" } | 
 /**  A project was loaded or unloaded for the MCP server without a window of its own. */
@@ -9046,7 +9292,7 @@ export type JetBrainsSettings = {
 	entries: string[],
 	/**
 	 *  Entry name → text, for the files OpenIDEA reads: `colors/*.icls`, `keymaps/*.xml`,
-	 *  `codestyles/*.xml` and some of `options/`.
+	 *  `codestyles/*.xml`, `templates/*.xml` and some of `options/`.
 	 */
 	files: { [key in string]: string },
 };
@@ -9298,6 +9544,17 @@ export type LanguageCodeStyle_Deserialize = {
 	quotes?: string | null,
 	/**  JavaScript / TypeScript › Spaces, by tsserver format option (`insertSpaceAfterCommaDelimiter`). */
 	spaces?: { [key in string]: boolean },
+	/**
+	 *  JavaScript / TypeScript › Imports › Import paths:
+	 *  `shortest` | `relative` | `non-relative` | `project-relative`.
+	 */
+	importModuleSpecifier?: string | null,
+	/**  JavaScript / TypeScript › Imports › Import path ending: `auto` | `minimal` | `index` | `js`. */
+	importModuleSpecifierEnding?: string | null,
+	/**  JavaScript / TypeScript › Imports › Do not auto-import from (globs). */
+	autoImportFileExcludePatterns?: string[],
+	/**  JavaScript / TypeScript › Imports › Do not auto-import specifiers matching (regexes). */
+	autoImportSpecifierExcludeRegexes?: string[],
 };
 
 /**  Editor › Code Style › <Language> › Tabs and Indents (unset fields inherit). */
@@ -9340,6 +9597,17 @@ export type LanguageCodeStyle_Serialize = {
 	quotes?: string | null,
 	/**  JavaScript / TypeScript › Spaces, by tsserver format option (`insertSpaceAfterCommaDelimiter`). */
 	spaces?: { [key in string]: boolean },
+	/**
+	 *  JavaScript / TypeScript › Imports › Import paths:
+	 *  `shortest` | `relative` | `non-relative` | `project-relative`.
+	 */
+	importModuleSpecifier?: string | null,
+	/**  JavaScript / TypeScript › Imports › Import path ending: `auto` | `minimal` | `index` | `js`. */
+	importModuleSpecifierEnding?: string | null,
+	/**  JavaScript / TypeScript › Imports › Do not auto-import from (globs). */
+	autoImportFileExcludePatterns?: string[],
+	/**  JavaScript / TypeScript › Imports › Do not auto-import specifiers matching (regexes). */
+	autoImportSpecifierExcludeRegexes?: string[],
 };
 
 /**  Language identifier, e.g. `rust`, `typescript`, `kotlin`. Matches LSP `languageId`. */
@@ -10338,9 +10606,11 @@ export type McpTransport = "stdio" | "http" | "sse";
 /**
  *  What a built-in MCP tool asks the project window for. `AgentRun` runs `command` (a shell
  *  line) in the Run tool window's agent tab `name`, on pipes, answered once the process
- *  started or failed to.
+ *  started or failed to. `RunConfiguration` starts a run configuration (a serialized
+ *  `RunConfig`, its before launch tasks already done) in the Run tool window as the user's
+ *  Run would, answered the same way.
  */
-export type McpUiRequest = { type: "confirm"; client: string; tool: string; subject: string; project: string; detail: string | null } | { type: "openFile"; path: IpcPath; line: number | null; column: number | null } | { type: "agentRun"; name: string; command: string; cwd: IpcPath; env: { [key in string]: string } };
+export type McpUiRequest = { type: "confirm"; client: string; tool: string; subject: string; project: string; detail: string | null } | { type: "openFile"; path: IpcPath; line: number | null; column: number | null } | { type: "agentRun"; name: string; command: string; cwd: IpcPath; env: { [key in string]: string } } | { type: "runConfiguration"; config: unknown };
 
 export type MemoryCategory = 
 /**  The backend and its WebView processes. */
@@ -10486,6 +10756,10 @@ export type MethodStat = {
 	frame: number,
 	selfWeight: number | null,
 	total: number | null,
+	/**  Calls, when the profiler counts them (cProfile); sampling profilers don't. */
+	calls: number | null,
+	/**  Calls that were not recursive (`pstats`' primitive calls). */
+	primitiveCalls: number | null,
 };
 
 /**  Dependency entry of a module (Project Structure › Modules › Dependencies). */
@@ -10658,6 +10932,13 @@ export type NotebookSnapshot = {
 	nbformatMinor: number,
 	metadata: unknown,
 	cells: NotebookCell[],
+};
+
+/**  One row of the Jupyter Variables tool window. */
+export type NotebookVariable = {
+	name: string,
+	type: string,
+	value: string,
 };
 
 /**  A notification button that runs one of the publishing plugin's commands. */
@@ -11682,6 +11963,11 @@ export type Profile = {
 	nodes: ProfileNode[],
 	/**  Sorted by self weight, heaviest first. */
 	methods: MethodStat[],
+	/**
+	 *  Exact caller → callee totals of a call-graph profile; its call tree is then rebuilt
+	 *  from them, so below the first level it is an estimate. Empty for sampled profiles.
+	 */
+	calls: CallEdge[],
 };
 
 export type ProfileFrame = {
@@ -11733,8 +12019,17 @@ export type ProfileSpec =
  *  out when another one did.
  */
 { kind: "cpuProfiles"; dir: IpcPath; root: IpcPath } | 
-/**  One `.cpuprofile` the user opened (saved by `node --cpu-prof`, Chrome DevTools, CI). */
-{ kind: "cpuProfileFile"; path: IpcPath } | 
+/**
+ *  A snapshot file the user opened: a V8 `.cpuprofile` (`node --cpu-prof`, Chrome
+ *  DevTools, CI) or a `pstats` file (cProfile, profile, yappi), told apart by content.
+ *  Relative source files of a `pstats` file resolve against `root`, then its directory.
+ */
+{ kind: "snapshotFile"; path: IpcPath; root: IpcPath | null } | 
+/**
+ *  What `python_profile.py` wrote in `dir` for a profiled Python run: `profile.pstats`.
+ *  Relative source files resolve against `root`.
+ */
+{ kind: "pythonRun"; profiler: string; dir: IpcPath; root: IpcPath } | 
 /**
  *  Collapsed-stack files with extension `ext` in `dir`; relative frame files resolve
  *  against `base`. `jvm_root`: map JVM class frames to sources below it. For the
@@ -12010,6 +12305,11 @@ export type PushTargetChoices = {
 
 export type PushTargetState = "ready" | "diverged" | "fetchRequired";
 
+export type PypiLink = {
+	label: string,
+	url: string,
+};
+
 export type PypiPackage = {
 	/**  The name as PyPI spells it. */
 	name: string,
@@ -12018,6 +12318,69 @@ export type PypiPackage = {
 	latest: string,
 	/**  Releases with files to install, most recently uploaded first; yanked ones left out. */
 	versions: string[],
+	/**  The project's long description (usually its README). */
+	description: string,
+	/**  Whether `description` is Markdown; otherwise reStructuredText or plain text. */
+	markdown: boolean,
+	/**  The project's web links (Homepage, Documentation, Source, …); `http(s)` only. */
+	links: PypiLink[],
+};
+
+export type PytestFixtureAt = {
+	/**  The fixture name at the position, and the definition pytest uses for it. */
+	reference: PytestFixtureReference | null,
+	/**
+	 *  At a place a fixture name goes (a test's parameters, a `usefixtures` string): the
+	 *  fixtures visible there, nearest first.
+	 */
+	completions: PytestFixtureItem[] | null,
+};
+
+export type PytestFixtureItem = {
+	name: string,
+	/**  The file defining it. */
+	path: IpcPath,
+};
+
+export type PytestFixtureReference = {
+	name: string,
+	range: Range,
+	/**  None when no visible module defines it (`request`, a fixture from a hook). */
+	definition: Location | null,
+};
+
+export type PytestFixtureRename = {
+	edit: WorkspaceEdit,
+	/**
+	 *  A parameter or fixture that already has the new name, which the rename would clash with
+	 *  (the edit is empty then).
+	 */
+	clash: Location | null,
+};
+
+/**
+ *  The pytest fixture at a position, found without searching the project (for Rename to
+ *  decide what it renames before asking for the new name).
+ */
+export type PytestFixtureTarget = {
+	name: string,
+	/**
+	 *  The name at the position: a definition, a place asking for the fixture, or a read of
+	 *  such a parameter in a function body.
+	 */
+	range: Range,
+	definition: Location,
+	/**  Defined in the project (not by a plugin or pytest): it may be renamed. */
+	inProject: boolean,
+	/**  Named by its function (no `name=`): Python code may refer to the function too. */
+	functionName: boolean,
+};
+
+export type PytestFixtureUsages = {
+	name: string,
+	definition: Location,
+	/**  Every place that gets this fixture: parameters, `usefixtures` and `getfixturevalue` strings. */
+	usages: Location[],
 };
 
 /**  A class definition and the methods it declares. */
@@ -12113,6 +12476,21 @@ export type PythonSettings = {
 	 *  by interpreter executable; absolute or `~/`.
 	 */
 	interpreterPaths?: { [key in string]: string[] },
+	/**
+	 *  Default test runner (Settings › Python › Testing): `auto` (pytest when the project uses
+	 *  it, else unittest), `pytest` or `unittest`.
+	 */
+	testRunner?: string,
+	/**
+	 *  What Profile runs Python under (Settings › Python › Profiler): `auto` (py-spy where it
+	 *  is installed and samples without root, else cProfile), `cprofile` or `py-spy`.
+	 */
+	profiler?: string,
+	/**
+	 *  Show matplotlib figures of Python runs in the Plots tool window (the IDE sets `MPLBACKEND`
+	 *  unless the run sets it); off: matplotlib's own window.
+	 */
+	showPlotsInToolWindow?: boolean,
 };
 
 export type PythonStubLinks = {
@@ -14692,7 +15070,10 @@ export type VenvTool =
 "uv" | 
 /**  `poetry env use <base>` in the project, then `poetry env info --path`. */
 "poetry" | 
-/**  `conda create -n <name> -y` for a bare name, else `-p <location>` (conda must be on PATH). */
+/**
+ *  `conda create -n <name> -y` for a bare name, else `-p <location>`, with the conda of the
+ *  base interpreter's installation, else the one on PATH, `CONDA_EXE` or a default install.
+ */
 "conda" | 
 /**  `pipenv --python <base>` in the project (pipenv must be on PATH). */
 "pipenv" | 
@@ -14884,11 +15265,22 @@ export type WindowRequest_Serialize =
 /**  Open and acknowledge validation by the shared content editor. */
 ({ kind: "contentTab"; tab: ContentTab }) & { args?: never; config?: never; cwd?: never; debug?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; title?: never } | ({ kind: "run"; operation: string; config: RunConfig_Serialize; debug: boolean }) & { args?: never; cwd?: never; env?: never; id?: never; key?: never; program?: never; tab?: never; title?: never } | ({ kind: "terminal"; operation: string; key: string; title: string; program: IpcPath; args: string[]; env: { [key in string]: string }; cwd: IpcPath }) & { config?: never; debug?: never; id?: never; tab?: never };
 
-export type WindowTab = {
+export type WindowTab = WindowTab_Serialize | WindowTab_Deserialize;
+
+export type WindowTab_Deserialize = {
 	label: string,
 	name: string,
 	root: IpcPath | null,
 	current: boolean,
+	remoteHost?: string | null,
+};
+
+export type WindowTab_Serialize = {
+	label: string,
+	name: string,
+	root: IpcPath | null,
+	current: boolean,
+	remoteHost?: string | null,
 };
 
 /**  A workbench event delivered to plugins. */

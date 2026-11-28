@@ -36,7 +36,7 @@ import {
 import { markdownImages } from "./markdownImages";
 import { selectionMarks } from "./selectionMarks";
 import { seamlessSelection } from "./selectionLayer";
-import { useEditorRegistry } from "@/editor/api";
+import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
 import { editorPrefs, type EditorExtras } from "@/platform/editorSettings";
 import { openideaHighlightStyle } from "./highlight";
 import {
@@ -69,6 +69,7 @@ import { stringClipboard } from "./stringClipboard";
 import { filterCopiedText } from "./clipboard";
 import { LINE_INSET } from "./lineInset";
 import { codeLensPositions } from "./codeLens";
+import { stickyMove } from "./stickySelection";
 import { wheelZoomStep } from "@/platform/wheelZoom";
 
 // --- soft wraps ---------------------------------------------------------------
@@ -474,10 +475,15 @@ export function stepAllEditorsFontZoom(origin: EditorView, delta: number): void 
   if (current === undefined) return;
   const next = Math.max(-6, Math.min(36, current + delta));
   if (next === current) return;
-  sharedFontZoom = next;
+  setEveryEditorFontZoom(next);
+}
+
+/** Sets the font zoom of every open editor, and the value new editors start from. */
+function setEveryEditorFontZoom(zoom: number): void {
+  sharedFontZoom = zoom;
   for (const ed of useEditorRegistry.getState().editors) {
     if (ed.view.state.field(fontZoom, false) === undefined) continue;
-    if (ed.view.state.field(fontZoom) !== next) ed.view.dispatch({ effects: setFontZoom.of(next) });
+    if (ed.view.state.field(fontZoom) !== zoom) ed.view.dispatch({ effects: setFontZoom.of(zoom) });
   }
 }
 
@@ -502,6 +508,29 @@ export function stepConfiguredEditorsFontZoom(origin: EditorView, delta: number)
   const before = origin.state.field(fontZoom, false);
   if (editorPrefs().general.wheelZoomScope === "all") stepAllEditorsFontZoom(origin, delta);
   else stepFontZoom(origin, delta);
+  showFontZoom(origin, before);
+}
+
+/**
+ * Increase / Decrease Font Size in All Editors: sets every open editor, whatever `wheelZoomScope`
+ * says, to `origin`'s zoom stepped by `delta`, or to the zoom new editors start with stepped by
+ * `delta` when `origin` has none.
+ */
+export function stepEveryEditorFontZoom(origin: EditorView | null, delta: number): void {
+  const before = origin?.state.field(fontZoom, false);
+  const next = Math.max(-6, Math.min(36, (before ?? sharedFontZoom) + delta));
+  // A notebook cell is not in the registry.
+  if (before !== undefined && before !== next) origin!.dispatch({ effects: setFontZoom.of(next) });
+  setEveryEditorFontZoom(next);
+  if (origin && before !== undefined && fontZoomListeners.has(origin)) showFontZoom(origin, before);
+  else {
+    activeFontZoomListener?.(null);
+    activeFontZoomListener = undefined;
+  }
+}
+
+/** Shows `origin`'s zoom in its indicator after a step from `before`, hiding the one shown elsewhere. */
+function showFontZoom(origin: EditorView, before: number | undefined): void {
   const zoom = origin.state.field(fontZoom, false);
   const listener = fontZoomListeners.get(origin);
   if (zoom === undefined || zoom === before || !listener) return;
@@ -789,6 +818,13 @@ export function prefsExtension(o: PrefsOptions): Extension {
   out.push(g.dragAndDrop ? textDrag : noTextDrag);
   if (g.caretScroll === "center") out.push(centerCaret);
   out.push(g.richTextCopy ? richCopyByDefault : plainCopyByDefault);
+  if (!g.highlightModifiedLines || !g.highlightModifiedLinesInScrollbar)
+    out.push(
+      changeMarkerDisplay.of({
+        gutter: g.highlightModifiedLines,
+        scrollbar: g.highlightModifiedLines && g.highlightModifiedLinesInScrollbar,
+      }),
+    );
   if (k.escapeOnPaste) out.push(stringClipboard(o.language));
   if (!o.readOnly && (k.reformatOnPaste === "indentBlock" || k.reformatOnPaste === "indentEachLine"))
     out.push(pasteReindentFilter(k.reformatOnPaste));
@@ -845,6 +881,6 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!k.smartIndent) keys.push({ key: "Enter", run: insertNewlineKeepIndent });
   if (k.backspaceUnindent === "none") keys.push({ key: "Backspace", run: deleteCharBackwardStrict });
   else if (smartBackspaceApplies(k.backspaceUnindent, o.language)) keys.push({ key: "Backspace", run: smartBackspace });
-  if (keys.length) out.push(Prec.high(keymap.of(keys)));
+  if (keys.length) out.push(Prec.high(keymap.of(keys.map(stickyMove))));
   return out;
 }

@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 pub struct Project {
     pub(crate) trusted: Arc<AtomicBool>,
     pub(crate) files_events_active: Arc<AtomicBool>,
+    /// Cancelled synchronously when this project incarnation begins closing.
+    pub(crate) closed: CancellationToken,
     pub root: PathBuf,
     /// Window-scoped event sink, for commands that emit project events.
     pub sink: SharedSink,
@@ -85,6 +87,8 @@ pub struct Project {
     pub(crate) git_metadata: Option<Arc<ide_vcs::MetadataWatch>>,
     /// Picks up data sources edited on disk outside the Database tool window.
     _db_sources_watch: Option<ide_db::SourcesWatch>,
+    /// The Plots tool window's folder watch, started by the first Python run ([`crate::ops::plots`]).
+    pub(crate) plots_watch: Mutex<Option<notify::RecommendedWatcher>>,
     /// A LightEdit window's loose files ([`Host::open_light`]): global settings only,
     /// nothing indexed, no language servers, repositories or project services.
     pub light: bool,
@@ -211,6 +215,10 @@ impl Host {
                 crate::ts_code_style::configure(cfg, server_root, &effective);
                 ide_sdk::apply::configure_vue_module_resolution(cfg, &data_dir);
                 ide_sdk::apply::configure_path_aliases(cfg, server_root, &data_dir);
+                let css_modules = ide_tools::managed_npm_plugin(&data_dir, "css-modules-kit");
+                ide_sdk::apply::configure_css_modules(cfg, server_root, css_modules.as_deref());
+                // After the global plugins: they keep the IDE's copies.
+                ide_sdk::apply::configure_tsconfig_plugins(cfg, server_root, &data_dir);
                 let container_python = effective.languages.python.run_target().is_some();
                 crate::ops::sdk::container_python::configure_server(cfg, &data_dir, root, &effective);
                 // Attached dependency projects are source, so basedpyright/Pyright should
@@ -360,8 +368,13 @@ impl Host {
         }
         {
             let settings = settings.clone();
+            let data_dir = self.local_data_dir.clone();
             lsp.set_servers_hook(Box::new(move |language, defined| {
-                ide_sdk::apply::language_servers(language.as_str(), defined, &settings.effective())
+                let mut servers = ide_sdk::apply::language_servers(language.as_str(), defined, &settings.effective());
+                if language.as_str() == "css" && ide_tools::managed_npm_plugin(&data_dir, "css-modules-kit").is_none() {
+                    ide_sdk::apply::drop_css_modules_route(&mut servers);
+                }
+                servers
             }));
         }
         {
@@ -452,7 +465,9 @@ impl Host {
                     phpstan.files_removed(batch.removed.iter());
                     lsp.project_files_changed(batch.created.iter().chain(&batch.removed));
                     lsp.watched_files_changed(&batch.created, &batch.modified, &batch.removed, &batch.excluded_dirs);
-                    if composer_changed(&root, changed.iter().chain(&batch.removed)) {
+                    if composer_changed(&root, changed.iter().chain(&batch.removed))
+                        || ts_config_changed(changed.iter().chain(&batch.removed))
+                    {
                         lsp.reconfigure_soon();
                     }
                     // Not while loading: a first `use flake` may write `flake.lock` itself.
@@ -660,6 +675,7 @@ impl Host {
         let project = Arc::new(Project {
             plugin_diagnostics,
             trusted,
+            closed: CancellationToken::new(),
             flutter: ide_flutter::FlutterDaemon::new(
                 root.clone(),
                 sink.clone(),
@@ -702,6 +718,7 @@ impl Host {
             _scratch_watcher: scratch_watcher,
             git_metadata,
             _db_sources_watch: db_sources_watch,
+            plots_watch: Mutex::default(),
             files_events_active,
             light: false,
         });
@@ -931,6 +948,7 @@ impl Host {
         let project = Arc::new(Project {
             plugin_diagnostics,
             trusted: Arc::new(AtomicBool::new(false)),
+            closed: CancellationToken::new(),
             flutter: ide_flutter::FlutterDaemon::new(
                 dir.clone(),
                 sink.clone(),
@@ -972,6 +990,7 @@ impl Host {
             _scratch_watcher: None,
             git_metadata: None,
             _db_sources_watch: None,
+            plots_watch: Mutex::default(),
             files_events_active: Arc::new(AtomicBool::new(false)),
             light: true,
             root: dir,
@@ -1040,9 +1059,8 @@ fn db_sources_watch(
         let Some(db) = weak.upgrade() else { return };
         let sink = sink.clone();
         runtime.spawn(async move {
-            if db.reconcile_sources().await {
-                sink.emit(IdeEvent::DbSourcesChanged);
-            }
+            db.reconcile_sources().await;
+            sink.emit(IdeEvent::DbSourcesChanged);
         });
     }))
     .inspect_err(|e| tracing::warn!("{}", e.message))
@@ -1889,7 +1907,9 @@ fn content_root_watcher(
             index.ignore_rules_changed(&batch.ignore_rules);
             index.update(&[&changed[..], &ignored].concat(), &[&batch.removed[..], &ignored_gone].concat());
             // A workspace member's PHP language level follows its own composer.json.
-            if composer_changed(&root, changed.iter().chain(&batch.removed)) {
+            if composer_changed(&root, changed.iter().chain(&batch.removed))
+                || ts_config_changed(changed.iter().chain(&batch.removed))
+            {
                 lsp.reconfigure_soon();
             }
             if let Some(bridge) = &kotlin_bridge {
@@ -1909,6 +1929,17 @@ fn content_root_watcher(
     )
     .map_err(|e| tracing::warn!("content root watcher {}: {e}", dir.display()))
     .ok()
+}
+
+/// A tsconfig.json / jsconfig.json (or a `tsconfig.*.json` one extends) changed: the tsserver
+/// plugins it declares are part of vtsls' configuration.
+fn ts_config_changed<'a>(mut paths: impl Iterator<Item = &'a PathBuf>) -> bool {
+    paths.any(|p| {
+        let name = p.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+        !p.components().any(|c| c.as_os_str() == "node_modules")
+            && (name.starts_with("tsconfig") || name.starts_with("jsconfig"))
+            && name.ends_with(".json")
+    })
 }
 
 /// Whether the `composer.json` of `root` is among `paths`: the PHP language level follows it
@@ -2736,8 +2767,19 @@ mod agent_worktree_tests {
 
 #[cfg(test)]
 mod composer_tests {
-    use super::composer_changed;
+    use super::{composer_changed, ts_config_changed};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn tsconfig_and_jsconfig_files_count_outside_node_modules() {
+        let changed = |p: &str| ts_config_changed([PathBuf::from(p)].iter());
+        for yes in ["/p/tsconfig.json", "/p/apps/web/jsconfig.json", "/p/tsconfig.base.json"] {
+            assert!(changed(yes), "{yes}");
+        }
+        for no in ["/p/package.json", "/p/tsconfig.ts", "/p/node_modules/x/tsconfig.json"] {
+            assert!(!changed(no), "{no}");
+        }
+    }
 
     #[test]
     fn only_the_roots_own_composer_json_counts() {

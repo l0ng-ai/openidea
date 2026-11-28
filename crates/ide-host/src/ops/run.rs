@@ -4,7 +4,7 @@ use ide_command::command;
 use ide_core::remote_settings::RunTargetKind;
 use ide_core::{IdeError, IdeResult, RunId};
 use ide_run::{OutputChunk, RunAttach, RunConfig, RunInfo, StartOptions};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -334,9 +334,18 @@ pub async fn run_start(
         Some(agent) => agent.wrap_output(on_output),
         None => on_output,
     };
+    // `execute_run_configuration` asked the Run tool window to start it.
+    let mcp = crate::mcp::run::configs::config_run_launch(&config);
+    let on_output = match &mcp {
+        Some(mcp) => mcp.wrap_output(on_output),
+        None => on_output,
+    };
     let result = start_inner(host, window, config, on_output, agent.as_ref(), &cancel).await;
     if let Some(agent) = &agent {
         agent.started(&result);
+    }
+    if let Some(mcp) = &mcp {
+        mcp.started(&result);
     }
     if let Some(id) = request {
         host.end_request(id);
@@ -429,6 +438,8 @@ async fn start_inner(
                     encoding: Some(settings.console.encoding).filter(|e| !e.trim().is_empty()),
                     python_paths: Vec::new(),
                     ruby_reporter: None,
+                    plots: None,
+                    capture_junit_reports: false,
                 },
                 sink,
                 Box::new(move |c| on_output(c)),
@@ -438,6 +449,10 @@ async fn start_inner(
         if target.kind != RunTargetKind::Ssh {
             // A local run of the docker CLI: the command is resolved in the container, and
             // this machine's toolchains and `PYTHONPATH` don't apply.
+            let mut config = config;
+            if matches!(config.kind.as_str(), "python" | "pytest" | "unittest" | "doctest" | "django-test") {
+                container_python_path(&mut config.env, &super::python::paths(&project), &project.root);
+            }
             let config = container::prepare(host, &project.root, target, config).await?;
             let encoding = settings.console.encoding;
             let options = StartOptions {
@@ -445,6 +460,8 @@ async fn start_inner(
                 python_paths: Vec::new(),
                 // A folder on this machine: not in the container.
                 ruby_reporter: None,
+                plots: None,
+                capture_junit_reports: false,
             };
             project.require_trust()?;
             return host.processes.start(
@@ -493,7 +510,7 @@ async fn start_inner(
     }
     // A Python configuration pointing at a missing interpreter fails in the depth of
     // process spawn otherwise; name the cause and the fix like PyCharm's "Invalid SDK".
-    let is_python = matches!(config.kind.as_str(), "python" | "pytest" | "django-test");
+    let is_python = matches!(config.kind.as_str(), "python" | "pytest" | "unittest" | "doctest" | "django-test");
     if is_python && Path::new(&config.command).components().count() > 1 {
         let cwd = project.root.join(config.cwd.as_deref().unwrap_or(Path::new("")));
         let executable = ide_core::project_roots::resolve(&cwd, Path::new(&config.command));
@@ -542,6 +559,8 @@ async fn start_inner(
         encoding: Some(encoding).filter(|e| !e.trim().is_empty()),
         python_paths,
         ruby_reporter: ruby_reporter_dir(host, &config),
+        plots: if is_python { super::plots::prepare(host, &project).await } else { None },
+        capture_junit_reports: config.is_test && config.extras.test_runner.as_deref() == Some("jvm"),
     };
     project.require_trust()?;
     if config.kind == "go" && matches!(config.args.first().map(String::as_str), Some("mod" | "work")) {
@@ -680,6 +699,18 @@ pub use commands::*;
 #[cfg(test)]
 mod ownership_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn source_roots_go_on_the_container_pythonpath() {
+        let root = Path::new("/p");
+        let mut env = std::collections::BTreeMap::from([("PYTHONPATH".to_owned(), "/opt/extra".to_owned())]);
+        container_python_path(&mut env, &[root.into(), root.join("src"), "/home/u/lib".into()], root);
+        assert_eq!(env["PYTHONPATH"], "/p:/p/src:/opt/extra", "outside the project: not mounted");
+        let mut none = std::collections::BTreeMap::new();
+        container_python_path(&mut none, &["/elsewhere".into()], root);
+        assert!(none.is_empty());
+    }
     #[test]
     fn unlinked_builds_do_not_reappear_as_detected_application_configs() {
         let temp = tempfile::tempdir().unwrap();
@@ -842,12 +873,63 @@ mod ownership_tests {
     }
 }
 
+/// The file here of a path a run in a container of `target` printed (`/app/main.py`, a
+/// `site-packages` module in a traceback): in a folder of the project the container mounts,
+/// or, when `target` is the project interpreter's, in the copy of its libraries. `None`: no
+/// such file.
+#[command(trust = trusted)]
+pub async fn run_container_path(
+    host: &Host,
+    window: &str,
+    path: String,
+    target: String,
+) -> IdeResult<Option<ide_core::IpcPath>> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let settings = project.settings.effective();
+    let Some(run_target) =
+        settings.run_targets.iter().find(|t| t.id == target && t.kind != RunTargetKind::Ssh).cloned()
+    else {
+        return Ok(None);
+    };
+    let snapshots = crate::ops::sdk::container_python::snapshots_of(host, &project.root, &settings, &target);
+    let (root, data_dir) = (project.root.clone(), host.data_dir.clone());
+    host.blocking(move || {
+        if !path.starts_with('/') {
+            return Ok(None);
+        }
+        let library = snapshots
+            .and_then(|dir| ide_sdk::container_python::current(&dir))
+            .and_then(|(dir, snapshot)| ide_sdk::container_python::snapshot_file(&dir, &snapshot, &path));
+        let file = library.filter(|f| f.is_file()).or_else(|| {
+            let mounts = container::mounts(&data_dir, &root, &run_target).ok()?;
+            ide_remote::docker::mounted_file(&path, &mounts).filter(|f| f.is_file())
+        });
+        Ok(file.map(Into::into))
+    })
+    .await
+}
+
+/// The project's source roots on `PYTHONPATH` in a container, as a local run gets them:
+/// they are mounted with the project, and `container::prepare` maps their paths. The
+/// container's separator is `:`, whatever this machine's is.
+fn container_python_path(env: &mut std::collections::BTreeMap<String, String>, roots: &[PathBuf], root: &Path) {
+    let mut paths: Vec<String> =
+        roots.iter().filter(|p| p.starts_with(root)).map(|p| p.to_string_lossy().into_owned()).collect();
+    if paths.is_empty() {
+        return;
+    }
+    paths.extend(env.get("PYTHONPATH").cloned());
+    env.insert("PYTHONPATH".into(), paths.join(":"));
+}
+
 ide_command::domain!(
     run:
     run_apply_settings,
     run_attach,
     run_close_stdin,
     run_configs,
+    run_container_path,
     run_list,
     run_resize,
     run_save_configs,

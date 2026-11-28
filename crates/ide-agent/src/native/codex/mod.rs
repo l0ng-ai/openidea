@@ -14,7 +14,7 @@ mod tests;
 use super::Shim;
 use crate::acp::AUTH_REQUIRED;
 use crate::provider::ProviderSpec;
-use crate::{AgentCommand, AgentCommandSource};
+use crate::{AgentCommand, AgentCommandChoice, AgentCommandSource};
 use commands::{BuiltinCommand, ParsedCommand};
 use ide_jsonrpc::{Framing, Handler, Peer, RpcError, codes};
 use parking_lot::Mutex;
@@ -47,6 +47,14 @@ pub(crate) fn builtin_commands() -> Vec<AgentCommand> {
             description: command.description.to_owned(),
             hint: command.hint.map(str::to_owned),
             source: AgentCommandSource::Command,
+            choices: command
+                .choices
+                .iter()
+                .map(|(name, description)| AgentCommandChoice {
+                    name: (*name).to_owned(),
+                    description: (*description).to_owned(),
+                })
+                .collect(),
         })
         .collect()
 }
@@ -1481,14 +1489,13 @@ fn stop_reason(turn: &Value, last_error: Option<Value>, rate_limits: Option<&Val
             let e = turn.get("error").filter(|e| !e.is_null()).cloned().or(last_error).unwrap_or(json!({}));
             let message = translate::error_message(&e);
             return match translate::classify(&e, rate_limits) {
-                Failure::Refusal => Ok(json!({ "stopReason": "refusal" })),
                 Failure::UsageLimit(resets) => Err(ResponseError {
                     code: codes::INTERNAL_ERROR,
                     message,
                     data: Some(json!({ "openidea": { "usageLimit": { "resetsAtMs": resets } } })),
                 }),
                 Failure::Auth => Err(error(AUTH_REQUIRED, format!("Codex authentication failed: {message}"))),
-                Failure::Other => Err(error(codes::INTERNAL_ERROR, message)),
+                Failure::Refusal | Failure::Other => Err(error(codes::INTERNAL_ERROR, message)),
             };
         }
         _ => "end_turn",

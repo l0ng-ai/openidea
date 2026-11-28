@@ -3,6 +3,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import { call, commands, onIdeEvent, type OutputChunk, type RunConfig, type RunId } from "@/platform/ipc";
 import { windowLabel } from "@/platform/auxWindow";
+import { findManage } from "@/platform/django";
 import { dirname, useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
 import { AnsiStream, appendSpans, type Span } from "@/ui/ansi";
@@ -75,8 +76,9 @@ function next() {
 
 function onMessage(message: ConsoleMessage) {
   if ("ready" in message) {
-    const { version, ipython } = message.ready;
-    useConsole.setState({ header: ipython ? `Python ${version} (${ipython})` : `Python ${version}`, status: "idle" });
+    const { version, ipython, django } = message.ready;
+    const extras = [ipython, django && `Django ${django}`].filter(Boolean).join(", ");
+    useConsole.setState({ header: extras ? `Python ${version} (${extras})` : `Python ${version}`, status: "idle" });
   } else {
     useConsole.setState({ variables: message.done.variables, status: "idle" });
   }
@@ -86,7 +88,20 @@ function onMessage(message: ConsoleMessage) {
 /** Run ids of this window's consoles: a reloaded page finds the ones its previous load left running. */
 const PREFIX = `python-console:${windowLabel()}:`;
 
-function config(python: string, cwd: string): RunConfig {
+/** The settings module `manage.py` sets as DJANGO_SETTINGS_MODULE (`setdefault(…)` or `os.environ[…] =`). */
+export const settingsModule = (manage: string) =>
+  /^[^#\n]*DJANGO_SETTINGS_MODULE["']\s*(?:,|\]\s*=)\s*["']([\w.]+)["']/m.exec(manage)?.[1] ?? null;
+
+/** Environment that has the driver set Django up (PyCharm's Django Console), in a project with a manage.py. */
+async function djangoEnv(near: string | null): Promise<Record<string, string>> {
+  const manage = await findManage(near).catch(() => null);
+  if (!manage) return {};
+  const settings = settingsModule((await call(commands.fsReadText(manage)).catch(() => null)) ?? "");
+  // Without a literal settings module, Django is set up only if the environment names one.
+  return { OPENIDEA_DJANGO_DIR: dirname(manage), ...(settings && { OPENIDEA_DJANGO_SETTINGS: settings }) };
+}
+
+function config(python: string, cwd: string, env: Record<string, string>): RunConfig {
   return {
     id: `${PREFIX}${crypto.randomUUID()}`,
     name: "Python Console",
@@ -95,7 +110,7 @@ function config(python: string, cwd: string): RunConfig {
     command: python,
     args: ["-u", "-c", DRIVER],
     cwd,
-    env: {},
+    env,
     detected: true,
     isTest: false,
     debugAdapter: null,
@@ -113,7 +128,10 @@ export async function startConsole() {
   try {
     // The interpreter the status bar shows: in a workspace, the one of the member the active file is in.
     const active = editorService().activePath();
-    const python = await call(commands.sdkPythonEffective(active ? dirname(active) : null));
+    const python =
+      (await call(commands.sdkPythonEffective(active ? dirname(active) : null))) ??
+      // A Docker / Compose interpreter: Run swaps `python` for the target's and starts the container.
+      ((await call(commands.sdkContainerPython()).catch(() => null)) ? "python" : null);
     if (mine !== generation) return;
     if (!python) {
       queue.length = 0;
@@ -135,7 +153,9 @@ export async function startConsole() {
       }
       // "system" chunks echo the command line, which is the driver's source here.
     };
-    const info = await call(commands.runStart(config(python, root), channel, null));
+    const env = await djangoEnv(active);
+    if (mine !== generation) return;
+    const info = await call(commands.runStart(config(python, root, env), channel, null));
     if (mine !== generation) void call(commands.runStop(info.id)).catch(() => {});
     else {
       runId = info.id;

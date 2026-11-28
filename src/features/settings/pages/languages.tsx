@@ -26,6 +26,12 @@ const PrettierPage = lazyPage("languages.prettier", () =>
 const OxfmtPage = lazyPage("languages.oxfmt", () => import("../languages/FormatterPage").then((m) => m.OxfmtPage));
 const BiomePage = lazyPage("languages.biome", () => import("../languages/FormatterPage").then((m) => m.BiomePage));
 const DprintPage = lazyPage("languages.dprint", () => import("../languages/FormatterPage").then((m) => m.DprintPage));
+const PythonTestingPage = lazyPage("python.testing", () =>
+  import("../languages/PythonTestingPage").then((m) => m.PythonTestingPage),
+);
+const PythonProfilerPage = lazyPage("python.profiler", () =>
+  import("../languages/PythonProfilerPage").then((m) => m.PythonProfilerPage),
+);
 const DocstringsPage = lazyPage("python.docstrings", () =>
   import("../languages/DocstringsPage").then((m) => m.DocstringsPage),
 );
@@ -69,6 +75,9 @@ export const LANGUAGE_PAGES: PageSpec[] = [
       "venv",
       "conda",
       "pyenv",
+      "plots",
+      "matplotlib",
+      "sciview",
       "dependencies",
       "packages",
       "pip",
@@ -255,6 +264,25 @@ export const LANGUAGE_PAGES: PageSpec[] = [
     component: DocstringsPage,
   },
   {
+    id: "python.testing",
+    projectScope: true,
+    defaultScope: "project",
+    title: "Testing",
+    group: LANGUAGES_GROUP,
+    order: 403.25,
+    keywords: ["default test runner", "test runner", "pytest", "unittest", "testing", "integrated tools"],
+    component: PythonTestingPage,
+  },
+  {
+    id: "python.profiler",
+    projectScope: true,
+    title: "Profiler",
+    group: LANGUAGES_GROUP,
+    order: 403.27,
+    keywords: ["profiler", "profile", "cprofile", "py-spy", "performance"],
+    component: PythonProfilerPage,
+  },
+  {
     id: "python.ruff",
     projectScope: true,
     defaultScope: "project",
@@ -269,6 +297,8 @@ export const LANGUAGE_PAGES: PageSpec[] = [
       "pyproject.toml",
       "ruff.toml",
       "format on save",
+      "fix on save",
+      "safe lint fixes",
     ],
     component: RuffPage,
   },

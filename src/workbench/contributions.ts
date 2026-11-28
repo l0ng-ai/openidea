@@ -1015,7 +1015,7 @@ function need<T>(s: T | undefined, name: string): T {
   return s;
 }
 
-export const provideEditorService = (s: EditorService) => void (services.editor = s);
+export const provideEditorService = (s: EditorService | undefined) => void (services.editor = s);
 export const provideToolWindowService = (s: ToolWindowService) => void (services.toolWindows = s);
 export const provideNotificationService = (s: NotificationService) => void (services.notifications = s);
 export const provideEmbeddedTerminal = (f: EmbeddedTerminalFactory | undefined) => void (services.embeddedTerminal = f);
@@ -1238,6 +1238,9 @@ export interface FileDecoration {
   /** Display name and icon for a specialized file tab. The path still identifies the document. */
   tabTitle?: string;
   tabIcon?: string;
+  /** Display name and icon for a Project view row. The path still identifies the file or folder. */
+  label?: string;
+  icon?: string;
   /** Short badge text, e.g. a problem count. */
   badge?: string;
   tooltip?: string;
@@ -1470,6 +1473,8 @@ export interface ProjectViewRootEntry {
   icon: string;
   /** Folder whose contents the node lists (outside the project); omitted for a group of `children`. */
   path?: string;
+  /** `path` is a file: shown as a leaf (a project file under a solution group), not a folder listing. */
+  file?: boolean;
   /** Child nodes of a group node (one per SDK, then its library folders). */
   children?: readonly ProjectViewRootEntry[];
   /** Grey text after the label ("library root"). */
@@ -1842,14 +1847,22 @@ export interface RunConfigTypeField {
   rows?: number;
   placeholder?: string;
   options?: ReadonlyArray<{ value: string; label: string; detail?: string }>;
-  /** A `select`'s further options, read when the form shows it (installed JDKs, build modules). */
-  loadOptions?(): Promise<ReadonlyArray<{ value: string; label: string; detail?: string }>>;
+  /**
+   * A `select`'s further options, read when the form shows it and when its value changes
+   * (installed JDKs, build modules); `value` is the current one.
+   */
+  loadOptions?(value: string): Promise<ReadonlyArray<{ value: string; label: string; detail?: string }>>;
   /** Values offered while typing (e.g. the scripts of detected configurations). */
   suggestions?(configs: readonly RunConfig[], params: Readonly<Record<string, string>>): string[];
   required?: boolean;
   visible?(params: Readonly<Record<string, string>>): boolean;
-  /** An `output` field's text. */
+  /**
+   * An `output` field's text; for a `select`, the value it shows when that is worked out
+   * from other params (with `set` writing them back).
+   */
   value?(params: Readonly<Record<string, string>>): string;
+  /** The params after choosing `value`, for a field that stands for other params (see `value`). */
+  set?(value: string, params: Readonly<Record<string, string>>): Record<string, string>;
   /** Why a non-empty value is invalid, or null. */
   validate?(value: string, params: Readonly<Record<string, string>>): string | null;
   /** Shown under the control. */
@@ -1884,6 +1897,12 @@ export interface RunConfigTypeContribution {
   terminal?: boolean;
   /** Adjusts what is launched right before it starts (e.g. the environment selecting a Docker daemon). */
   prepareLaunch?(config: RunConfig): Promise<RunConfig>;
+  /**
+   * Completes a configuration imported from another IDE's files (e.g. a server name resolved
+   * to this machine's connection); `unmapped`: what it could not carry over, reported with the
+   * import's ignored settings.
+   */
+  prepareImport?(config: RunConfig): Promise<{ config: RunConfig; unmapped?: string[] }>;
   /**
    * Only Debug applies: the configuration attaches a debugger and launches no process
    * (Remote JVM Debug, Go Remote). `commandLine` returns null.

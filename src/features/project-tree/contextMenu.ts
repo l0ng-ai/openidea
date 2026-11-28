@@ -7,6 +7,7 @@ import { canOpenWithSystemApp, canRevealInFileManager, fileManagerName } from "@
 import { formatBinding, hostBinding, isMacHost, shortcutLabel } from "@/platform/keymap";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
 import { attachedProjectOf, currentDetectedRoots, currentRoots } from "@/platform/projectRoots";
+import { isVirtualUri } from "@/platform/virtualDocs";
 import type { MenuItem } from "@/ui";
 import { menuGroupItems, gitMenuItems, toolWindowService, type MenuGroupContext } from "@/workbench/contributions";
 import type { FolderRole } from "@/platform/languageSettings";
@@ -20,7 +21,9 @@ import {
   canPaste,
   copyPaths,
   copySelection,
+  copyReferences,
   pathsFor,
+  referencesFor,
   delegate,
   deleteSelection,
   findFileUsages,
@@ -403,6 +406,17 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
         shortcut: keyLabel("project.compareWith"),
       }),
     );
+  const editorPath = getContext().editorPath;
+  if (
+    single &&
+    !single.dir &&
+    !single.placeholder &&
+    typeof editorPath === "string" &&
+    editorPath &&
+    !isVirtualUri(editorPath) &&
+    editorPath !== single.path
+  )
+    push(delegated("diff.compareFileWithEditor", single.path, "Compare File with Editor", { icon: "diff" }));
 
   push({ kind: "separator" });
 
@@ -505,16 +519,15 @@ export function revealLabel() {
  * content or source root.
  */
 function copyPathItem(nodes: ProjectNode[], at: MenuPoint, library: boolean): Entry {
-  const row = (kind: PathKind, id: string, label: string) => {
-    const paths = pathsFor(kind, nodes);
-    return {
-      id,
-      label,
-      // A selection only partly under a source root has no source-root path.
-      preview: paths.length && paths.length === nodes.length ? paths.join("\n") : null,
-      run: () => void copyPaths(kind, nodes),
-    };
-  };
+  const show = (id: string, label: string, values: string[], run: () => void) => ({
+    id,
+    label,
+    // A selection only partly under a source root has no source-root path.
+    preview: values.length && values.length === nodes.length ? values.join("\n") : null,
+    run,
+  });
+  const row = (kind: PathKind, id: string, label: string) =>
+    show(id, label, pathsFor(kind, nodes), () => void copyPaths(kind, nodes));
   return {
     id: "copyPath",
     label: "Copy Path/Reference…",
@@ -529,6 +542,7 @@ function copyPathItem(nodes: ProjectNode[], at: MenuPoint, library: boolean): En
             : [
                 row("relative", "project.copyRelativePath", "Path From Content Root"),
                 row("source", "project.copySourceRootPath", "Path From Source Root"),
+                show("project.copyReference", "Reference", referencesFor(nodes), () => void copyReferences(nodes)),
               ]),
         ],
         menuGroupContext(nodes),

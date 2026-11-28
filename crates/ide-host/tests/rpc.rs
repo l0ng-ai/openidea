@@ -80,14 +80,23 @@ async fn serves_projects_files_documents_search_and_runs() {
     assert_eq!(opened["name"], "demo");
     assert_eq!(opened["trusted"], false);
     invoke(&peer, "index_status", json!({})).await.unwrap();
+    let metrics = invoke(&peer, "host_metrics", json!({ "includeProcesses": true })).await.unwrap();
+    assert!(metrics["cpuCores"].as_u64().unwrap() >= 1);
+    assert_eq!(metrics["processes"][0]["label"], "Backend");
     assert_eq!(invoke(&peer, "lsp_servers", json!({})).await.unwrap(), json!([]));
     invoke(&peer, "lsp_resend_diagnostics", json!({})).await.unwrap();
     let files = invoke(&peer, "find_files", json!({"query": "main", "limit": 10})).await.unwrap();
     assert!(files.is_array());
-    for command in
-        ["build_sync", "run_start", "sdk_locate_tools", "notebook_execute", "debug_start", "agent_refresh_models"]
-    {
-        let error = invoke(&peer, command, json!({})).await.unwrap_err();
+    for (command, args) in [
+        ("build_sync", json!({})),
+        ("run_start", json!({})),
+        ("sdk_locate_tools", json!({})),
+        ("notebook_execute", json!({})),
+        ("debug_start", json!({})),
+        ("agent_refresh_models", json!({})),
+        ("host_end_process", json!({ "pid": 1 })),
+    ] {
+        let error = invoke(&peer, command, args).await.unwrap_err();
         assert!(error.message.contains("Restricted Mode"), "{command}: {error:?}");
     }
     let call = Invoke { window: "unknown".into(), cmd: "coverage_collect".into(), args: json!({}) };
@@ -271,6 +280,9 @@ async fn serves_projects_files_documents_search_and_runs() {
             .await
             .unwrap();
     assert_eq!(env["DOCKER_HOST"], "unix:///run/user/1/docker.sock");
+    // Services › Docker commands are served by the project host too.
+    assert!(Dispatcher::standard().commands().contains(&"docker_snapshot"));
+    assert_eq!(invoke(&peer, "docker_settings", json!({})).await.unwrap()["connections"], json!([]));
 
     // Real project-host ignore writes travel through the remote command dispatcher.
     assert!(Dispatcher::standard().commands().contains(&"vcs_add_to_ignore"));
@@ -391,6 +403,8 @@ async fn local_deployment_runs_on_the_project_host() {
         "http_curl",
         "http_environment_file",
         "http_variable_definitions",
+        "db_source_folders",
+        "db_save_source_folders",
         "db_sources",
         "db_save_sources",
         "db_set_password",
@@ -420,6 +434,7 @@ async fn local_deployment_runs_on_the_project_host() {
         "db_table_page",
         "db_apply_edits",
         "db_console_path",
+        "db_consoles_dir",
         "db_consoles",
         "ssh_test",
         "ssh_set_secret",

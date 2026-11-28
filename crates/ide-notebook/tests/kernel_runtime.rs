@@ -320,3 +320,107 @@ async fn changing_selected_python_recreates_kernel_instead_of_reusing_old_enviro
     );
     manager.shutdown().await;
 }
+
+#[tokio::test]
+#[ignore = "requires OPENIDEA_TEST_PYTHON with real ipykernel"]
+async fn inspection_is_silent_and_never_starts_a_kernel() {
+    let root = tempfile::tempdir().unwrap();
+    let notebook = root.path().join("inspect.ipynb");
+    let python = python();
+    let manager = manager(root.path());
+    let expressions = || std::collections::HashMap::from([("v".to_owned(), "answer * 2".to_owned())]);
+    assert!(manager.inspect(&notebook, "", expressions()).await.unwrap().is_none());
+    let (result, _) = run(&manager, &notebook, &python, "answer = 21").await;
+    assert_eq!(result.unwrap().execution_count, Some(1));
+    let reply = manager.inspect(&notebook, "print('hidden')", expressions()).await.unwrap().unwrap();
+    assert_eq!(reply["v"]["status"], "ok");
+    assert_eq!(reply["v"]["data"]["text/plain"], "42");
+    let (result, outputs) = run(&manager, &notebook, &python, "answer").await;
+    assert_eq!(result.unwrap().execution_count, Some(2), "a silent request must not take an execution count");
+    assert!(outputs.iter().all(|o| o.content["text"].as_str().is_none_or(|text| !text.contains("hidden"))));
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "requires OPENIDEA_TEST_PYTHON with real ipykernel"]
+async fn a_run_waits_for_a_slow_inspection_and_keeps_the_kernel() {
+    let root = tempfile::tempdir().unwrap();
+    let notebook = root.path().join("slow.ipynb");
+    let python = python();
+    let manager = manager(root.path());
+    let (result, _) = run(&manager, &notebook, &python,
+        "import time\nclass Slow:\n    def __repr__(self):\n        time.sleep(2)\n        return 'slow'\nslow = Slow()\nkept = 1").await;
+    assert_eq!(result.unwrap().status, "ok");
+    let expressions = std::collections::HashMap::from([("v".to_owned(), "repr(slow)".to_owned())]);
+    let inspecting = {
+        let (manager, notebook) = (manager.clone(), notebook.clone());
+        tokio::spawn(async move { manager.inspect(&notebook, "", expressions).await })
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Arrives during the inspection: waits for it instead of failing as busy.
+    let (result, outputs) = run(&manager, &notebook, &python, "kept + 1").await;
+    assert_eq!(result.unwrap().status, "ok");
+    assert!(outputs.iter().any(|o| o.kind == "execute_result" && o.content["data"]["text/plain"] == "2"));
+    assert_eq!(inspecting.await.unwrap().unwrap().unwrap()["v"]["data"]["text/plain"], "'slow'");
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "requires OPENIDEA_TEST_PYTHON with real ipykernel"]
+async fn a_stuck_inspection_is_interrupted_at_its_limit_and_the_waiting_run_goes_on() {
+    let root = tempfile::tempdir().unwrap();
+    let notebook = root.path().join("hung.ipynb");
+    let python = python();
+    let manager = manager(root.path());
+    let (result, _) = run(
+        &manager,
+        &notebook,
+        &python,
+        "import time\nclass Hung:\n    def __repr__(self):\n        time.sleep(600)\nhung = Hung()\nkept = 1",
+    )
+    .await;
+    assert_eq!(result.unwrap().status, "ok");
+    let expressions = std::collections::HashMap::from([("v".to_owned(), "repr(hung)".to_owned())]);
+    let inspecting = {
+        let (manager, notebook) = (manager.clone(), notebook.clone());
+        tokio::spawn(async move { manager.inspect(&notebook, "", expressions).await })
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let started = std::time::Instant::now();
+    let (result, outputs) =
+        tokio::time::timeout(Duration::from_secs(15), run(&manager, &notebook, &python, "kept + 1")).await.unwrap();
+    assert_eq!(result.unwrap().status, "ok", "the run waits for the read, not fails");
+    assert!(outputs.iter().any(|o| o.kind == "execute_result" && o.content["data"]["text/plain"] == "2"));
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(inspecting.await.unwrap().unwrap_err().kind, ErrorKind::Cancelled);
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "requires OPENIDEA_TEST_PYTHON with real ipykernel"]
+async fn interrupt_stops_a_stuck_inspection_and_keeps_state() {
+    let root = tempfile::tempdir().unwrap();
+    let notebook = root.path().join("stuck.ipynb");
+    let python = python();
+    let manager = manager(root.path());
+    let (result, _) = run(
+        &manager,
+        &notebook,
+        &python,
+        "import time\nclass Stuck:\n    def __repr__(self):\n        time.sleep(600)\nstuck = Stuck()\nkept = 1",
+    )
+    .await;
+    assert_eq!(result.unwrap().status, "ok");
+    let expressions = std::collections::HashMap::from([("v".to_owned(), "repr(stuck)".to_owned())]);
+    let inspecting = {
+        let (manager, notebook) = (manager.clone(), notebook.clone());
+        tokio::spawn(async move { manager.inspect(&notebook, "", expressions).await })
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    tokio::time::timeout(Duration::from_secs(10), manager.interrupt(&notebook)).await.unwrap().unwrap();
+    let inspected = tokio::time::timeout(Duration::from_secs(10), inspecting).await.unwrap().unwrap();
+    assert_eq!(inspected.unwrap_err().kind, ErrorKind::Cancelled);
+    let (result, _) = run(&manager, &notebook, &python, "kept").await;
+    assert_eq!(result.unwrap().status, "ok", "the kernel and its state survive");
+    manager.shutdown().await;
+}

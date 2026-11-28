@@ -284,6 +284,8 @@ describe("catalogs", () => {
   /** Product names intentionally kept as written in every locale. */
   const SAME_AS_ENGLISH = new Set([
     "Flutter DevTools",
+    // The package index's name, as a project link in the Python Packages tool window.
+    "PyPI",
     // Pub / Flutter command names on the pubspec.yaml banner.
     "Pub get",
     "Pub upgrade",
@@ -331,6 +333,17 @@ describe("catalogs", () => {
     "psql",
     "JavaScript",
     "TypeScript",
+    "Vue Router",
+    // Python profilers (Settings › Python › Profiler).
+    "cProfile",
+    "py-spy",
+    // Python unittest: the runner's name and a dotted module placeholder.
+    "unittest",
+    "tests.test_models",
+    "calc.py",
+    "Pinia",
+    "Vitest",
+    "ESLint",
     "HTML",
     "CSS",
     "JSON",

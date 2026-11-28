@@ -507,6 +507,8 @@ export function nodeMenu(
         ]
       : []),
   ];
+  // Group By Staging State hides the lists, but its files still belong to one (#6422).
+  const inChangelist = !staging && nodes.some((n) => n.changelist || n.group === "staged" || n.group === "unstaged");
   // The staging menu operates on the index. A change list can commit or move individual files.
   const primary: MenuItem[] = staging
     ? [...stageActions, stash, ...rollback, ...fileActions]
@@ -518,7 +520,8 @@ export function nodeMenu(
           run: () => commitFiles(paths),
         },
         ...rollback,
-        ...(nodes.some((n) => n.changelist)
+        // Group By Staging State hides the lists, but its files still belong to one, as in IDEA (#6422).
+        ...(inChangelist
           ? [
               {
                 kind: "action" as const,
@@ -588,6 +591,7 @@ export function nodeMenu(
     { label: "Copy File Name", icon: "copy", run: () => copyChangePaths(nodes, "name") },
     ...(staging ? [] : [{ kind: "separator" as const }, ...fileActions, ...stageActions]),
     { kind: "separator" },
+    ...(inChangelist ? [{ kind: "action" as const, action: "vcs.changelist.new" }] : []),
     ...(canExportPatch ? [{ kind: "action" as const, action: "vcs.createPatch", arg: patchSelection }] : []),
     ...(canExportPatch ? [{ kind: "action" as const, action: "vcs.copyPatch", arg: patchSelection }] : []),
     { kind: "action", action: "vcs.shelve", arg: paths },
@@ -1225,10 +1229,12 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
               </span>
             );
             // Pointer-driven (HTML5 drag and drop never reaches the Tauri webview):
-            // file, folder and change-list rows drag (unversioned ones onto a
-            // changelist, which adds them to Git); any changelist takes dropped
-            // files into it. Dragging a change-list header moves all its files,
-            // as in PyCharm's Commit view.
+            // file, folder, change-list and Unversioned Files rows drag
+            // (unversioned ones onto a changelist, which adds them to Git); any
+            // changelist takes dropped files into it. Dragging a change-list
+            // header moves all its files, and dragging the Unversioned Files
+            // header adds all of them to Git and into the list, as in PyCharm's
+            // Commit view.
             const list = n.changelist;
             const dnd = {
               ...(list !== undefined && {
@@ -1245,7 +1251,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                       })
                     : undefined,
               }),
-              ...((n.type !== "group" || list !== undefined) &&
+              ...((n.type !== "group" || list !== undefined || n.group === "unversioned") &&
                 n.group !== "ignored" &&
                 n.files.length > 0 && {
                   onPointerDown: (e: PointerEvent<HTMLSpanElement>) => {

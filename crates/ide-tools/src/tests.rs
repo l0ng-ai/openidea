@@ -181,6 +181,9 @@ fn everything_missing_on_an_empty_system() {
     assert!(find(&list, "solargraph").unavailable_reason.as_deref().unwrap().contains("Ruby"));
     // Shared npm package: each server is its own row.
     assert_eq!(find(&list, "vscode-css-language-server").install_method.as_deref(), Some("npm"));
+    let sass = find(&list, "some-sass-language-server");
+    assert_eq!(sass.install_method.as_deref(), Some("npm"));
+    assert_eq!(sass.languages, ["Sass"]);
     assert!(find(&list, "delve").kind == ToolKind::Debugger);
 }
 
@@ -652,6 +655,7 @@ for a in "$@"; do case "$a" in
   typescript-language-server@latest) n=typescript-language-server;;
   @vue/language-server@latest) n=vue-language-server; d=@vue/language-server;;
   @astrojs/language-server@latest) n=astro-ls; d=@astrojs/language-server;;
+  @mdx-js/language-server@latest) n=mdx-language-server; d=@mdx-js/language-server;;
   *) continue;;
 esac
 d="${{d:-$n}}"; /bin/mkdir -p "$prefix/node_modules/$d"
@@ -662,7 +666,7 @@ done"#,
         ),
     );
     let tools = env.tools();
-    for name in ["vue-language-server", "typescript-language-server", "astro-ls"] {
+    for name in ["vue-language-server", "typescript-language-server", "astro-ls", "mdx-language-server"] {
         assert_eq!(
             tools.install(name, &langs(), &CancellationToken::new(), &|_| {}).unwrap().status,
             ToolStatus::Installed
@@ -674,6 +678,7 @@ done"#,
     }
     assert!(installs.contains("@vue/language-server@latest"), "{installs}");
     assert!(installs.contains("@astrojs/language-server@latest"), "{installs}");
+    assert!(installs.contains("@mdx-js/language-server@latest"), "{installs}");
 
     fs::write(&log, "").unwrap();
     tools.uninstall("vue-language-server", &langs()).unwrap();
@@ -1451,4 +1456,28 @@ fn managed_gh_is_detected_on_tools_bin_dirs_and_available_to_http() {
 
     let http = env.tools().http().unwrap();
     assert_eq!(http.gh_path(), Some(gh_bin.join("gh").as_path()));
+}
+
+#[test]
+fn an_npm_tsserver_plugin_is_installed_at_its_pinned_version_only() {
+    let env = Env::new();
+    let app_data = env.root.parent().unwrap();
+    let pkg = env.root.join("node_modules/@css-modules-kit/ts-plugin");
+    let status = || env.tools().info("css-modules-kit", &langs()).unwrap();
+    assert_eq!(status().status, ToolStatus::Missing);
+    assert_eq!(managed_npm_plugin(app_data, "css-modules-kit"), None);
+
+    fs::create_dir_all(&pkg).unwrap();
+    let pinned = registry::CSS_MODULES_KIT.rsplit_once('@').unwrap().1;
+    fs::write(pkg.join("package.json"), format!(r#"{{"version":"{pinned}"}}"#)).unwrap();
+    let info = status();
+    assert_eq!((info.status, info.version.as_deref()), (ToolStatus::Installed, Some(pinned)));
+    assert_eq!(info.kind, ToolKind::Plugin);
+    assert!(info.can_uninstall);
+    assert_eq!(managed_npm_plugin(app_data, "css-modules-kit"), Some(env.root.clone()));
+
+    // An older pin's copy is offered again, as the new pin.
+    fs::write(pkg.join("package.json"), r#"{"version":"0.0.1"}"#).unwrap();
+    assert_eq!(status().status, ToolStatus::Missing);
+    assert_eq!(managed_npm_plugin(app_data, "css-modules-kit"), None);
 }

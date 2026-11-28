@@ -68,7 +68,11 @@ export interface ValidSettings extends WorkflowSettings {
   scopes: NamedScope[];
   fileColors: FileColorSettings;
   /** Database › Query Execution. */
-  database: { inEditorResults: boolean; resolutionScopes: Array<{ path: string; dataSource: string; schema: string }> };
+  database: {
+    inEditorResults: boolean;
+    outputDestination: "databaseOutput" | "services";
+    resolutionScopes: Array<{ path: string; dataSource: string; schema: string }>;
+  };
   general: {
     reopenLastProject: boolean;
     confirmExit: boolean;
@@ -185,7 +189,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   plugins: {},
   scopes: [],
   fileColors: DEFAULT_FILE_COLORS,
-  database: { inEditorResults: false, resolutionScopes: [] },
+  database: { inEditorResults: false, outputDestination: "databaseOutput", resolutionScopes: [] },
   general: {
     reopenLastProject: true,
     confirmExit: true,
@@ -242,6 +246,14 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     showCost: false,
     smoothText: true,
     fitWindowWidth: false,
+    chatUseUiFont: true,
+    chatFontFamily: "Inter",
+    chatFontFallback: "",
+    chatFontSize: 13,
+    codeUseDefaultFont: true,
+    codeFontFamily: "JetBrains Mono",
+    codeFontFallback: "",
+    codeFontSize: 13,
     thinking: "auto",
     toolCalls: "grouped",
     expandToolOutput: false,
@@ -366,6 +378,8 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
     fileColors: validateFileColors(root.fileColors),
     database: {
       inEditorResults: bool(obj(root.database).inEditorResults, d.database.inEditorResults),
+      outputDestination:
+        obj(root.database).outputDestination === "services" ? "services" : d.database.outputDestination,
       resolutionScopes: (Array.isArray(obj(root.database).resolutionScopes)
         ? (obj(root.database).resolutionScopes as unknown[])
         : []
@@ -458,6 +472,14 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       showCost: bool(agents.showCost, d.agents.showCost),
       smoothText: bool(agents.smoothText, d.agents.smoothText),
       fitWindowWidth: bool(agents.fitWindowWidth, d.agents.fitWindowWidth),
+      chatUseUiFont: bool(agents.chatUseUiFont, d.agents.chatUseUiFont),
+      chatFontFamily: str(agents.chatFontFamily, d.agents.chatFontFamily),
+      chatFontFallback: str(agents.chatFontFallback, d.agents.chatFontFallback),
+      chatFontSize: num(agents.chatFontSize, d.agents.chatFontSize, LIMITS.fontSize, true),
+      codeUseDefaultFont: bool(agents.codeUseDefaultFont, d.agents.codeUseDefaultFont),
+      codeFontFamily: str(agents.codeFontFamily, d.agents.codeFontFamily),
+      codeFontFallback: str(agents.codeFontFallback, d.agents.codeFontFallback),
+      codeFontSize: num(agents.codeFontSize, d.agents.codeFontSize, LIMITS.fontSize, true),
       thinking: oneOf(agents.thinking, ["auto", "expanded", "collapsed"] as const, d.agents.thinking),
       toolCalls: oneOf(agents.toolCalls, ["grouped", "each"] as const, d.agents.toolCalls),
       expandToolOutput: bool(agents.expandToolOutput, d.agents.expandToolOutput),

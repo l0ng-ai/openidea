@@ -11,6 +11,7 @@ import type {
   HotSwapPolicy,
   StashDiffTarget,
 } from "@/bindings";
+import { call, commands } from "./ipc";
 import { useProject } from "./project";
 import { DEFAULT_REMOTE, validateRemote, type RemoteSettings } from "./remoteSettings";
 
@@ -69,6 +70,8 @@ export interface CommitSettingsValid {
   reformat: boolean;
   optimizeImports: boolean;
   cleanup: boolean;
+  /** Apply Ruff's safe lint fixes before composing the commit, independently of formatting. */
+  fixOnCommit: boolean;
   blankLineAfterSubject: boolean;
   limitSubject: boolean;
   subjectLimit: number;
@@ -278,6 +281,8 @@ export const WORKFLOW_LIMITS = {
   terminalFontSize: { min: 6, max: 72 },
   terminalLineHeight: { min: 0.5, max: 3 },
   terminalColumnWidth: { min: 0.5, max: 2 },
+  agentChatFontSize: { min: 6, max: 72 },
+  agentCodeFontSize: { min: 6, max: 72 },
 } as const;
 
 export const DEFAULT_EXTERNAL_TOOL: ExternalToolValid = {
@@ -342,6 +347,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
       reformat: false,
       optimizeImports: false,
       cleanup: false,
+      fixOnCommit: false,
       blankLineAfterSubject: true,
       limitSubject: true,
       subjectLimit: 72,
@@ -533,6 +539,7 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
       reformat: bool(c.reformat, d.commit.reformat),
       optimizeImports: bool(c.optimizeImports, d.commit.optimizeImports),
       cleanup: bool(c.cleanup, d.commit.cleanup),
+      fixOnCommit: bool(c.fixOnCommit, d.commit.fixOnCommit),
       blankLineAfterSubject: bool(c.blankLineAfterSubject, d.commit.blankLineAfterSubject),
       limitSubject: bool(c.limitSubject, d.commit.limitSubject),
       subjectLimit: num(c.subjectLimit, d.commit.subjectLimit, L.messageLimit, true),
@@ -777,6 +784,13 @@ export function workflowSettings(): WorkflowSettings {
     cached = validateWorkflow(raw);
   }
   return cached;
+}
+
+/** Settings › Console › Use soft wraps in console, written by the consoles' toolbar toggle. */
+export async function setConsoleSoftWrap(softWrap: boolean): Promise<void> {
+  useProject.setState({
+    settings: await call(commands.settingsSet("global", "console.softWrap", JSON.stringify(softWrap))),
+  });
 }
 
 /** React hook over one section, e.g. `useWorkflowSettings((s) => s.terminal)`. */

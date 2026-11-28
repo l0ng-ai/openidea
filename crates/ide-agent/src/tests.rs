@@ -198,7 +198,11 @@ impl Handler for FakeAgent {
             }
             "session/new" => {
                 if self.hold_session_new.load(Ordering::Acquire) {
-                    std::thread::sleep(Duration::from_secs(5));
+                    let peer = self.latest();
+                    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                    while !peer.is_closed() && std::time::Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                 }
                 if self.empty_config.load(Ordering::Acquire) {
                     return Ok(json!({"sessionId": "s1"}));
@@ -457,8 +461,9 @@ impl Handler for FakeAgent {
                     return Ok(json!({ "stopReason": "end_turn" }));
                 }
                 if text == "wait" {
-                    // Works until cancelled.
-                    while !self.calls.lock().iter().any(|c| c == "session/cancel") {
+                    // Works until cancelled or the client closes the connection.
+                    let peer = self.latest();
+                    while !peer.is_closed() && !self.calls.lock().iter().any(|c| c == "session/cancel") {
                         std::thread::sleep(Duration::from_millis(5));
                     }
                     return Ok(json!({"stopReason": "cancelled"}));
@@ -642,13 +647,156 @@ async fn saved_conversation_reads_do_not_start_or_load_the_agent() {
     mgr.shutdown();
     let restored_agent = Arc::new(FakeAgent::default());
     let restored = manager(tmp.path(), restored_agent.clone());
+    // Listing the tasks leaves the conversation on disk until something asks for it.
+    assert_eq!(restored.subscribe_as("view", Arc::new(|_| {})).len(), 1);
+    assert!(!restored.task(&task.id).unwrap().state.lock().history.is_loaded());
     assert!(!restored.entries(&task.id, None).unwrap().is_empty());
+    assert!(restored.task(&task.id).unwrap().state.lock().history.is_loaded());
     assert!(restored_agent.calls.lock().is_empty());
     assert!(restored.entries("missing-task", None).is_err());
     assert!(restored.entries(&task.id, Some("missing-subagent".into())).is_err());
-    restored.task(&task.id).unwrap().state.lock().conversation = Conversation::default();
+    restored.task(&task.id).unwrap().state.lock().history.conversation = Conversation::default();
     assert!(restored.entries(&task.id, None).unwrap().is_empty());
     restored.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_archived_task_keeps_no_command_list_and_completes_the_known_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let task = mgr
+        .create(NewAgentTask {
+            project_root: None,
+            prompt: text("hello"),
+            provider: "claude".into(),
+            config: Vec::new(),
+            isolation: Isolation::Local,
+            base: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+    let names = |list: Vec<AgentCommand>| list.into_iter().map(|c| c.name).collect::<Vec<_>>();
+    let snapshot = |mgr: &AgentManager| mgr.task(&task.id).unwrap().state.lock().snapshot();
+    assert!(names(snapshot(&mgr).commands).contains(&"review".to_owned()));
+
+    mgr.archive(&task.id).unwrap();
+    assert!(snapshot(&mgr).commands.is_empty());
+    assert!(names(mgr.commands("claude", Some(&task.id)).await.unwrap()).contains(&"review".to_owned()));
+    mgr.shutdown();
+
+    // A list saved with an archived task (by an earlier version) isn't read back.
+    let other = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(other.path().join("store")).unwrap();
+    let name = format!("{}.json", task.id);
+    let mut file: Value =
+        serde_json::from_slice(&std::fs::read(tmp.path().join("store").join(&name)).unwrap()).unwrap();
+    assert_eq!(file["task"]["status"], json!("archived"));
+    file["task"]["commands"] = json!([{"name": "old", "description": "Old", "hint": null}]);
+    std::fs::write(other.path().join("store").join(&name), serde_json::to_vec(&file).unwrap()).unwrap();
+    let restored = manager(other.path(), Arc::new(FakeAgent::default()));
+    assert!(snapshot(&restored).commands.is_empty());
+    restored.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn archiving_a_task_keeps_the_permission_answer_that_is_settling() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let shut_down = ShutDown(&mgr);
+    let (published, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    mgr.subscribe_as(
+        "",
+        Arc::new(move |event| {
+            if let AgentEvent::Entry { task, entry: AgentEntry::Permission { id, chosen: None, .. }, .. } = event {
+                let _ = published.send((task, id));
+            }
+        }),
+    );
+    let task = mgr
+        .create(NewAgentTask { prompt: text("hello"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    // The status becomes visible before the request has enqueued its initial delivery.
+    let (owner, permission) = tokio::time::timeout(Duration::from_secs(5), requests.recv())
+        .await
+        .expect("permission request was never published")
+        .unwrap();
+    assert_eq!(owner, task.id);
+    let handle = mgr.task(&task.id).unwrap();
+    let answered = |e: &AgentEntry| matches!(e, AgentEntry::Permission { chosen: Some(name), .. } if name == "Allow");
+
+    let status_at_answer = tokio::task::block_in_place(|| {
+        // Pause delivery of the changed entry so archive runs before the reply handler returns.
+        let _delivery = handle.dirty.lock();
+        mgr.respond(&task.id, permission, Some("yes".into())).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            let s = handle.state.lock();
+            if s.history.conversation.main.entries.iter().any(answered) {
+                break s.task.status;
+            }
+            drop(s);
+            assert!(std::time::Instant::now() < deadline, "permission answer was never recorded");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        mgr.archive(&task.id).unwrap();
+        status
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handle.state.lock().busy {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the archived turn did not finish");
+    drop(shut_down);
+
+    let restored = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    assert_eq!(restored.task(&task.id).unwrap().state.lock().task.status, AgentStatus::Archived);
+    assert!(restored.entries(&task.id, None).unwrap().iter().any(answered));
+    assert_eq!(status_at_answer, AgentStatus::Running, "the recorded answer must finish the wait for input");
+    restored.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_that_cannot_be_read_is_never_saved_over() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            project_root: None,
+            prompt: text("Keep this"),
+            provider: "claude".into(),
+            config: Vec::new(),
+            isolation: Isolation::Local,
+            base: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+    mgr.shutdown();
+    // In a store of its own: a late save of the first manager can't touch it.
+    let name = format!("{}.json", task.id);
+    let mut file: Value =
+        serde_json::from_slice(&std::fs::read(tmp.path().join("store").join(&name)).unwrap()).unwrap();
+    file["entries"].as_array_mut().unwrap().push(json!({"type": "no-such-entry"}));
+    let damaged = serde_json::to_vec(&file).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(other.path().join("store")).unwrap();
+    let path = other.path().join("store").join(&name);
+    std::fs::write(&path, &damaged).unwrap();
+
+    let restored = manager(other.path(), Arc::new(FakeAgent::default()));
+    // The task is listed from its own fields; its conversation shows empty.
+    assert_eq!(restored.subscribe_as("view", Arc::new(|_| {})).len(), 1);
+    assert!(restored.entries(&task.id, None).unwrap().is_empty());
+    restored.rename(&task.id, "Renamed").unwrap();
+    restored.shutdown();
+    assert_eq!(std::fs::read(&path).unwrap(), damaged);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1198,6 +1346,7 @@ async fn builtin_commands_only_fill_verified_gaps_and_preserve_advertised_metada
         description: "Agent supplied description".into(),
         hint: Some("instructions".into()),
         source: AgentCommandSource::Command,
+        choices: Vec::new(),
     };
     mgr.task(&task.id).unwrap().state.lock().task.commands = vec![advertised.clone()];
     // The task's provider wins over the caller's provider; metadata is not replaced.
@@ -1479,9 +1628,9 @@ async fn saving_a_large_task_does_not_hold_up_readers() {
     let path = task_file(tmp.path(), &task.id);
     for i in 0..24 {
         let text = format!("output {i}: \"quoted\"\n").repeat(40_000);
-        handle.state.lock().conversation.main.push(AgentEntry::Agent { text });
+        handle.state.lock().history.conversation.main.push(AgentEntry::Agent { text });
     }
-    let entries = handle.state.lock().conversation.main.entries.clone();
+    let entries = handle.state.lock().history.conversation.main.entries.clone();
     let started = std::time::Instant::now();
     let json = serde_json::to_vec(&entries).unwrap();
     let serialising = started.elapsed();
@@ -1574,7 +1723,7 @@ async fn concurrent_saves_keep_the_newest_state_of_each_task() {
         let task = idle_task(&mgr, name).await;
         let handle = mgr.task(&task.id).unwrap();
         // Long enough that a save takes a while between the copy and the write.
-        handle.state.lock().conversation.main.push(AgentEntry::Agent { text: "text ".repeat(60_000) });
+        handle.state.lock().history.conversation.main.push(AgentEntry::Agent { text: "text ".repeat(60_000) });
         tasks.push((name, handle, task_file(tmp.path(), &task.id)));
     }
     // "<name> <n>", n growing with every change made under the state lock.
@@ -1706,6 +1855,184 @@ async fn shutdown_skips_rewriting_untouched_restored_tasks() {
         "pending persist_soon task must still be flushed on shutdown"
     );
     assert_eq!(saved_title(&dirty_path).as_deref(), Some("updated"));
+}
+
+/// Closing a project while a turn is in flight must not let the killed turn wake up and
+/// mark the persisted task as `Failed` with "The agent process exited.".
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_during_running_turn_does_not_mark_task_failed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("wait"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Running).await;
+    for _ in 0..500 {
+        if agent.calls.lock().iter().any(|c| c == "session/prompt") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(agent.calls.lock().iter().any(|c| c == "session/prompt"));
+
+    mgr.shutdown();
+    // Wait past TURN_GRACE so any unguarded Task::run continuation would have settled and failed.
+    tokio::time::sleep(TURN_GRACE * 3).await;
+
+    let path = task_file(tmp.path(), &task.id);
+    assert_eq!(saved_task(&path).map(|(status, _)| status), Some(serde_json::to_value(AgentStatus::Ready).unwrap()));
+
+    let restored = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let restored_task = restored.task(&task.id).unwrap();
+    assert_eq!(restored_task.state.lock().task.status, AgentStatus::Ready);
+    assert_eq!(restored_task.state.lock().task.error, None);
+    let entries = restored.entries(&task.id, None).unwrap();
+    assert!(
+        !entries.iter().any(|e| matches!(e, AgentEntry::Error { .. })),
+        "shutdown must not append an exit error entry: {entries:?}"
+    );
+    assert!(
+        entries.iter().any(|e| matches!(e, AgentEntry::User { text, done_ms: None, .. } if text == "wait")),
+        "interrupted turn must not stamp a bogus completion timestamp: {entries:?}"
+    );
+
+    restored.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&restored, &task.id, AgentStatus::Ready).await;
+    restored.shutdown();
+}
+
+/// Shutting down while `open_session` is still mid-handshake kills the connecting peer
+/// immediately and leaves the task `Ready` rather than failing or leaking the process.
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_during_session_open_kills_connecting_peer_without_failing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    agent.hold_session_new.store(true, Ordering::Release);
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    for _ in 0..500 {
+        if agent.calls.lock().iter().any(|c| c == "session/new") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(agent.calls.lock().iter().any(|c| c == "session/new"));
+
+    mgr.shutdown();
+    tokio::time::sleep(TURN_GRACE * 3).await;
+
+    assert!(agent.latest().is_closed(), "shutdown must kill the in-flight connecting peer");
+    let handle = mgr.task(&task.id).unwrap();
+    assert!(handle.live.lock().is_none(), "opening peer must not be published after shutdown");
+    assert_eq!(handle.state.lock().task.status, AgentStatus::Ready);
+    assert_eq!(handle.state.lock().task.error, None);
+
+    let restored = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let restored_task = restored.task(&task.id).unwrap();
+    assert_eq!(restored_task.state.lock().task.status, AgentStatus::Ready);
+    assert_eq!(restored_task.state.lock().task.error, None);
+    let entries = restored.entries(&task.id, None).unwrap();
+    assert!(
+        !entries.iter().any(|e| matches!(e, AgentEntry::Error { .. })),
+        "shutdown during session open must not record an error: {entries:?}"
+    );
+    restored.shutdown();
+}
+
+/// Shutting down while the agent is blocked on a permission prompt settles the pending
+/// permission as Cancelled and leaves the task `Ready` without an exit error.
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_during_permission_request_settles_without_failing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("decide"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+
+    mgr.shutdown();
+    tokio::time::sleep(TURN_GRACE * 3).await;
+
+    let restored = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let restored_task = restored.task(&task.id).unwrap();
+    assert_eq!(restored_task.state.lock().task.status, AgentStatus::Ready);
+    assert_eq!(restored_task.state.lock().task.error, None);
+    let entries = restored.entries(&task.id, None).unwrap();
+    assert!(
+        !entries.iter().any(|e| matches!(e, AgentEntry::Error { .. })),
+        "shutdown during permission prompt must not append an exit error: {entries:?}"
+    );
+    assert!(
+        entries.iter().any(|e| matches!(e, AgentEntry::Permission { chosen: Some(c), .. } if c == "Cancelled")),
+        "unanswered permission should be settled as Cancelled: {entries:?}"
+    );
+    restored.shutdown();
+}
+
+/// Revoking and restoring project trust calls `shutdown()` on a manager that stays in use;
+/// interrupting a running turn must leave the manager ready to accept later prompts.
+#[tokio::test(flavor = "multi_thread")]
+async fn manager_can_run_new_turns_after_shutdown_replaces_an_interrupted_turn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("wait"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Running).await;
+    for _ in 0..500 {
+        if agent.calls.lock().iter().any(|c| c == "session/prompt") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    mgr.shutdown();
+    tokio::time::sleep(TURN_GRACE * 3).await;
+
+    let handle = mgr.task(&task.id).unwrap();
+    assert_eq!(handle.state.lock().task.status, AgentStatus::Ready);
+    assert!(!handle.state.lock().busy);
+
+    mgr.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let entries = mgr.entries(&task.id, None).unwrap();
+    assert!(
+        entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == "second turn")),
+        "follow-up turn on the same manager after shutdown should succeed: {entries:?}"
+    );
+    assert!(
+        !entries.iter().any(|e| matches!(e, AgentEntry::Error { .. })),
+        "no stale shutdown error should appear: {entries:?}"
+    );
+    mgr.shutdown();
 }
 
 /// Archiving saves the task as it is, including changes nobody asked to be saved.
@@ -2684,7 +3011,7 @@ async fn startup_warnings_survive_replay_and_restart_without_failing_the_task() 
     let handle = mgr.task(&task.id).unwrap();
     handle.replaying.store(true, Ordering::Release);
     handle.turn_started.store(false, Ordering::Release);
-    let client = Client::new(&handle, None);
+    let client = Client::new(&handle, handle.shared.shutdown_epoch(), None);
     client.on_notification(WARNING_NOTIFICATION, json!({"message": "Project MCP config is disabled until trusted."}));
     client.on_notification(WARNING_NOTIFICATION, json!({"message": "  "}));
     client.on_notification(WARNING_NOTIFICATION, json!({}));
@@ -2693,7 +3020,7 @@ async fn startup_warnings_survive_replay_and_restart_without_failing_the_task() 
     mgr.shutdown();
     let restored = manager(tmp.path(), agent);
     let handle = restored.task(&task.id).unwrap();
-    assert_eq!(handle.state.lock().conversation.main.entries.iter().filter(|entry| matches!(entry, AgentEntry::Error {message} if message == "Project MCP config is disabled until trusted.")).count(), 1);
+    assert_eq!(handle.state.lock().history.conversation.main.entries.iter().filter(|entry| matches!(entry, AgentEntry::Error {message} if message == "Project MCP config is disabled until trusted.")).count(), 1);
     restored.shutdown();
 }
 
@@ -2720,7 +3047,8 @@ async fn persistent_project_trust_needs_confirmation_even_with_bypass() {
     let asking = {
         let handle = handle.clone();
         let params = params.clone();
-        tokio::task::spawn_blocking(move || handle.ask_permission(&params))
+        let epoch = handle.shared.shutdown_epoch();
+        tokio::task::spawn_blocking(move || handle.ask_permission(&params, epoch))
     };
     wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
     assert!(!asking.is_finished());
@@ -2789,13 +3117,13 @@ async fn forks_rollbacks_and_steering() {
             "state": {"state": "idle", "stopReason": "end_turn"}}),
         );
     }
-    handle.state.lock().conversation.main.entries.insert(0, AgentEntry::Agent { text: "Welcome".into() });
+    handle.state.lock().history.conversation.main.entries.insert(0, AgentEntry::Agent { text: "Welcome".into() });
     let rewinds = agent.calls.lock().iter().filter(|c| c.starts_with("_openidea/rollback")).count();
     let first = mgr.rollback(&task.id, 0, false).await.unwrap().unwrap();
     assert_eq!(first.text, "again");
     assert!(mgr.entries(&task.id, None).unwrap().is_empty());
     assert!(mgr.task(&task.id).unwrap().state.lock().session_id.is_none());
-    assert!(handle.state.lock().conversation.saved_subagents().is_empty());
+    assert!(handle.state.lock().history.conversation.saved_subagents().is_empty());
     assert!(handle.state.lock().task.usage.is_none());
     assert_eq!(agent.calls.lock().iter().filter(|c| c.starts_with("_openidea/rollback")).count(), rewinds);
     mgr.shutdown();
@@ -4369,6 +4697,7 @@ fn a_running_tools_output_is_sent_as_appends() {
         diffs: Vec::new(),
         started_ms: Some(1.0),
         ended_ms: None,
+        command: None,
     };
     let running = |output| call(AgentToolStatus::Running, output);
     let event = |streamed: &mut Streamed, session: Session, i, entry: &AgentEntry| {
@@ -4950,7 +5279,7 @@ async fn rolling_back_to_a_message_puts_back_the_files_as_it_was_sent() {
             Isolation::Worktree => None,
         };
         assert_eq!(read("later.txt").as_deref(), later, "{case}");
-        assert_eq!(mgr.task(&task.id).unwrap().state.lock().turns.len(), 1, "{case}");
+        assert_eq!(mgr.task(&task.id).unwrap().state.lock().history.turns.len(), 1, "{case}");
 
         // Without `files` they stay; the first message takes the task back to its start.
         one_turn(&mgr, &task.id, Some("retry"), || write("a.txt", "again\n")).await;
@@ -4958,7 +5287,7 @@ async fn rolling_back_to_a_message_puts_back_the_files_as_it_was_sent() {
         assert_eq!(read("a.txt").as_deref(), Some("again\n"), "{case}");
         mgr.rollback(&task.id, 0, true).await.unwrap();
         assert_eq!(read("a.txt").as_deref(), Some("base\n"), "{case}");
-        assert!(mgr.task(&task.id).unwrap().state.lock().turns.is_empty(), "{case}");
+        assert!(mgr.task(&task.id).unwrap().state.lock().history.turns.is_empty(), "{case}");
         let left = std::fs::read_dir(repo.dir.join("store").join(format!("{}.turn", task.id)));
         assert!(left.map_or(true, |mut d| d.next().is_none()), "{case}: no copies left");
         mgr.delete(&task.id, true).await.unwrap();
@@ -4979,7 +5308,7 @@ async fn a_message_sent_before_turns_were_recorded_cannot_take_the_files_back() 
     one_turn(&mgr, &task.id, Some("more"), || repo.write("a.txt", "base\nturn 1\nturn 2\n")).await;
     one_turn(&mgr, &task.id, Some("last"), || repo.write("a.txt", "base\nturn 1\nturn 2\nturn 3\n")).await;
     // As a task saved with its last turn's record only.
-    mgr.task(&task.id).unwrap().state.lock().turns[1] = None;
+    mgr.task(&task.id).unwrap().state.lock().history.turns[1] = None;
     assert!(mgr.rollback(&task.id, 1, true).await.is_err());
     assert_eq!(turn_starts(&mgr.entries(&task.id, None).unwrap()).len(), 3, "nothing changed");
     assert_eq!(repo.read("a.txt"), "base\nturn 1\nturn 2\nturn 3\n");
@@ -5007,7 +5336,7 @@ async fn rolling_back_to_first_message_without_turn_record_checks_before_changin
     {
         let handle = mgr.task(&task.id).unwrap();
         let mut s = handle.state.lock();
-        s.turns[0] = None;
+        s.history.turns[0] = None;
         s.saved = None;
     }
     assert!(mgr.rollback(&task.id, 0, true).await.is_err());
