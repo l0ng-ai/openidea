@@ -6011,8 +6011,6 @@ async fn per_session_memory_overrides_deliver_across_claude_codex_copilot_acp_cu
     let root = tmp.path();
     std::fs::write(root.join("AGENTS.md"), "# Workspace Rules\nRun vitest first.\n").unwrap();
     std::fs::write(root.join("CLAUDE.local.md"), "Noisy local draft\n").unwrap();
-    std::fs::create_dir_all(root.join(".openidea/memory")).unwrap();
-    std::fs::write(root.join(".openidea/memory/shared.md"), "Shared portable note.\n").unwrap();
 
     let agent = Arc::new(FakeAgent::default());
     let mgr = manager(root, agent.clone());

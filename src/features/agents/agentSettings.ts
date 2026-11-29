@@ -34,7 +34,6 @@ export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
   skills: {},
   memory: {
     autoMemory: "inherit",
-    crossAgentSync: false,
     providers: {},
     entries: {},
   },

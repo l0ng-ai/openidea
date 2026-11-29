@@ -25,14 +25,12 @@ export const EMPTY_MEMORY_CATALOG: AgentMemoryCatalog = {
   providers: [],
   autoMemory: "inherit",
   autoMemoryOrigin: "none",
-  crossAgentSync: false,
 };
 
 export interface MemoryBackend {
   list(): Promise<AgentMemoryCatalog>;
   setMode(id: string, scope: McpScope, mode: AgentMemoryMode, agents?: string[]): Promise<AgentMemoryCatalog>;
   setAuto(scope: McpScope, provider: string | null, mode: AutoMemoryMode): Promise<AgentMemoryCatalog>;
-  setCrossSync(scope: McpScope, enabled: boolean): Promise<AgentMemoryCatalog>;
   create?(input: CreateAgentMemoryInput): Promise<AgentMemoryCatalog>;
   promote?(input: PromoteAgentMemoryInput): Promise<AgentMemoryCatalog>;
   remove?(id: string): Promise<AgentMemoryCatalog>;
@@ -46,7 +44,6 @@ export const defaultMemoryBackend: MemoryBackend = {
       : Promise.resolve(useMemoryCatalog.getState().catalog),
   setMode: (id, scope, mode, agents = []) => call(commands.agentMemorySetMode(id, scope, mode, agents)),
   setAuto: (scope, provider, mode) => call(commands.agentMemorySetAuto(scope, provider, mode)),
-  setCrossSync: (scope, enabled) => call(commands.agentMemorySetCrossSync(scope, enabled)),
   create: (input) => call(commands.agentMemoryCreate(input)),
   promote: (input) => call(commands.agentMemoryPromote(input)),
   remove: (id) => call(commands.agentMemoryDelete(id)),
@@ -59,13 +56,7 @@ export const MEMORY_SOURCE_GROUPS: Record<
 > = {
   workspace: {
     label: "Workspace",
-    paths: "AGENTS.md · .agents/memory · .openidea/memory",
-    agent: null,
-    isAuto: false,
-  },
-  user: {
-    label: "User",
-    paths: "~/.agents/memory",
+    paths: "AGENTS.md · AGENTS.override.md",
     agent: null,
     isAuto: false,
   },
@@ -143,7 +134,7 @@ export function normalizeMemoryProvider(provider: string): string {
 }
 
 export function isDiscoveredMemorySource(source: AgentMemorySource): boolean {
-  return source !== "workspace" && source !== "user";
+  return source !== "workspace";
 }
 
 /** Whether `entry` applies to a session running `provider` unless explicitly forced on. */

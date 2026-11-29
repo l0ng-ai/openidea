@@ -1607,7 +1607,7 @@ fn memory_settings_layers(
 }
 
 fn is_default_memory_settings(s: &AgentMemorySettings) -> bool {
-    s.auto_memory == AutoMemoryMode::Inherit && !s.cross_agent_sync && s.providers.is_empty() && s.entries.is_empty()
+    s.auto_memory == AutoMemoryMode::Inherit && s.providers.is_empty() && s.entries.is_empty()
 }
 
 fn persist_memory_settings(
@@ -1755,37 +1755,7 @@ pub async fn agent_memory_set_auto(
     current_memory_catalog(host, project.as_deref()).await
 }
 
-/// Toggles the built-in `openidea` MCP shared memory bridge (`agents.memory.crossAgentSync`).
-#[command(trust = always)]
-pub async fn agent_memory_set_cross_sync(
-    host: &Host,
-    window: &str,
-    scope: McpScope,
-    enabled: bool,
-) -> IdeResult<AgentMemoryCatalog> {
-    let project = host.project(window).ok().filter(|p| !p.light);
-    let (mut user, mut workspace) = memory_settings_layers(host, project.as_ref());
-    match scope {
-        McpScope::User => {
-            if user.cross_agent_sync != enabled {
-                user.cross_agent_sync = enabled;
-                persist_memory_settings(host, None, scope, &user)?;
-            }
-        }
-        McpScope::Workspace => {
-            let ws =
-                workspace.as_mut().ok_or_else(|| IdeError::invalid("Open a project to configure workspace memory"))?;
-            if ws.cross_agent_sync != enabled {
-                ws.cross_agent_sync = enabled;
-                let updated = ws.clone();
-                persist_memory_settings(host, project.as_ref(), scope, &updated)?;
-            }
-        }
-    }
-    current_memory_catalog(host, project.as_deref()).await
-}
-
-/// Creates a new instruction, path-scoped rule, or shared memory file on disk.
+/// Creates a new instruction or path-scoped rule file on disk.
 #[command(trust = always)]
 pub async fn agent_memory_create(
     host: &Host,
@@ -1810,7 +1780,7 @@ pub async fn agent_memory_create(
     current_memory_catalog(host, project.as_deref()).await
 }
 
-/// Promotes a learned auto-memory note into `<workspace>/AGENTS.md` or `.agents/memory/<slug>.md`.
+/// Promotes a learned auto-memory note into `<workspace>/AGENTS.md`.
 #[command(trust = trusted)]
 pub async fn agent_memory_promote(
     host: &Host,
@@ -2059,7 +2029,6 @@ ide_command::domain!(
     agent_memory_promote,
     agent_memory_reset_provider,
     agent_memory_set_auto,
-    agent_memory_set_cross_sync,
     agent_memory_set_mode,
     agent_poke_network,
     agent_preview_copilot_models,

@@ -348,9 +348,6 @@ pub struct AgentMemorySettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AutoMemoryMode)]
     pub auto_memory: AutoMemoryMode,
-    /// Expose OpenIDEA shared memories (`~/.agents/memory` and `.openidea/memory`) via the
-    /// built-in `openidea` MCP server so every MCP-capable agent can read and write portable notes.
-    pub cross_agent_sync: bool,
     /// Optional per-provider auto-memory overrides (`[agents.memory.providers.<provider>]`).
     #[serde(deserialize_with = "or_default", skip_serializing_if = "BTreeMap::is_empty")]
     #[specta(type = BTreeMap<String, AgentProviderMemoryPolicy>)]

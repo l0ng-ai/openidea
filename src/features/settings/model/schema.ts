@@ -309,7 +309,6 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     skills: {},
     memory: {
       autoMemory: "inherit",
-      crossAgentSync: false,
       providers: {},
       entries: {},
     },
@@ -412,7 +411,6 @@ function agentMemorySettings(v: unknown): Required<AgentSettings>["memory"] {
   }
   return {
     autoMemory: oneOf(m.autoMemory, autoModes, "inherit"),
-    crossAgentSync: bool(m.crossAgentSync, false),
     providers,
     entries,
   };

@@ -108,7 +108,7 @@ pub struct Host {
     pub data_dir: PathBuf,
     /// Machine-local tools and rebuildable caches.
     pub local_data_dir: PathBuf,
-    home_dir: RwLock<Option<PathBuf>>,
+    home_dir: Option<PathBuf>,
     pub languages: Arc<LanguageRegistry>,
     syntax: Arc<OnceLock<Arc<Syntax>>>,
     pub global_settings: SettingsStore,
@@ -207,13 +207,9 @@ impl Host {
         self
     }
 
-    /// User home directory used by agent skill and memory discovery (overridable in hermetic tests).
+    /// User home directory used by agent memory discovery.
     pub fn home_dir(&self) -> Option<PathBuf> {
-        self.home_dir.read().clone()
-    }
-
-    pub fn set_home_dir(&self, home: Option<PathBuf>) {
-        *self.home_dir.write() = home;
+        self.home_dir.clone()
     }
 
     pub fn new(config: HostConfig) -> Self {
@@ -278,7 +274,7 @@ impl Host {
             config_dir,
             data_dir,
             local_data_dir,
-            home_dir: RwLock::new(dirs::home_dir()),
+            home_dir: dirs::home_dir(),
             sink_for,
             owner,
             runtime,

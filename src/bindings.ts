@@ -110,7 +110,7 @@ export const commands = {
 	agentMcpSetEnabled: (id: string, enabled: boolean) => typedError<McpServer[], IdeError>(__TAURI_INVOKE("agent_mcp_set_enabled", { id, enabled })),
 	/**  Tests an MCP server by connecting (`initialize`) and listing its tools (`tools/list`). */
 	agentMcpTest: (id: string) => typedError<McpProbeResult, IdeError>(__TAURI_INVOKE("agent_mcp_test", { id })),
-	/**  Creates a new instruction, path-scoped rule, or shared memory file on disk. */
+	/**  Creates a new instruction or path-scoped rule file on disk. */
 	agentMemoryCreate: (input: CreateAgentMemoryInput) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_create", { input })),
 	/**  Deletes a writable memory entry (learned auto-memory note or OpenIDEA shared memory file). */
 	agentMemoryDelete: (id: string) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_delete", { id })),
@@ -119,7 +119,7 @@ export const commands = {
 	 *  with resolved modes and per-provider auto-memory statuses.
 	 */
 	agentMemoryList: () => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_list")),
-	/**  Promotes a learned auto-memory note into `<workspace>/AGENTS.md` or `.agents/memory/<slug>.md`. */
+	/**  Promotes a learned auto-memory note into `<workspace>/AGENTS.md`. */
 	agentMemoryPromote: (input: PromoteAgentMemoryInput) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_promote", { input })),
 	/**  Clears local auto-memory files for `provider` (`claude`, `codex`, or `hermes`). */
 	agentMemoryResetProvider: (provider: string) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_reset_provider", { provider })),
@@ -128,8 +128,6 @@ export const commands = {
 	 *  globally or for one `provider` in `scope`.
 	 */
 	agentMemorySetAuto: (scope: McpScope, provider: string | null, mode: AutoMemoryMode) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_set_auto", { scope, provider, mode })),
-	/**  Toggles the built-in `openidea` MCP shared memory bridge (`agents.memory.crossAgentSync`). */
-	agentMemorySetCrossSync: (scope: McpScope, enabled: boolean) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_set_cross_sync", { scope, enabled })),
 	/**
 	 *  Sets how memory entry `id` runs in `scope` (`settings.toml` vs `.openidea/settings.toml`),
 	 *  never modifying the file on disk.
@@ -3306,7 +3304,6 @@ export type AgentMemoryCatalog_Deserialize = {
 	providers: AgentAutoMemoryStatus_Deserialize[],
 	autoMemory: AutoMemoryMode,
 	autoMemoryOrigin: AgentMemoryOrigin,
-	crossAgentSync: boolean,
 };
 
 /**  Full catalog returned to Settings › Agents › Memory and the Composer `MemoryPicker`. */
@@ -3315,15 +3312,12 @@ export type AgentMemoryCatalog_Serialize = {
 	providers: AgentAutoMemoryStatus_Serialize[],
 	autoMemory: AutoMemoryMode,
 	autoMemoryOrigin: AgentMemoryOrigin,
-	crossAgentSync: boolean,
 };
 
 /**  Target format when creating a new memory or instruction file from Settings › Agents › Memory. */
 export type AgentMemoryCreateTarget = 
 /**  `<workspace>/AGENTS.md` (or `~/.codex/AGENTS.md` in User scope). */
 "agentsMd" | 
-/**  `<workspace>/.agents/memory/<slug>.md` or `~/.agents/memory/<slug>.md`. */
-"sharedMemory" | 
 /**  `<workspace>/.claude/rules/<slug>.md` or `~/.claude/rules/<slug>.md`. */
 "claudeRule" | 
 /**  `<workspace>/.github/instructions/<slug>.instructions.md` or `~/.copilot/instructions/<slug>.instructions.md`. */
@@ -3372,7 +3366,7 @@ export type AgentMemoryEntry_Deserialize = {
 	lineCount: number,
 	byteLen: number,
 	modifiedMs?: number | null,
-	/**  True when OpenIDEA allows deleting or promoting-and-removing this file (auto-memory notes and `.agents/memory` / `.openidea/memory` files). */
+	/**  True when OpenIDEA allows deleting or promoting-and-removing this file (auto-memory notes). */
 	writable: boolean,
 	valid: boolean,
 	warnings?: string[],
@@ -3399,7 +3393,7 @@ export type AgentMemoryEntry_Serialize = {
 	lineCount: number,
 	byteLen: number,
 	modifiedMs?: number | null,
-	/**  True when OpenIDEA allows deleting or promoting-and-removing this file (auto-memory notes and `.agents/memory` / `.openidea/memory` files). */
+	/**  True when OpenIDEA allows deleting or promoting-and-removing this file (auto-memory notes). */
 	writable: boolean,
 	valid: boolean,
 	warnings?: string[],
@@ -3450,11 +3444,6 @@ export type AgentMemorySettings = AgentMemorySettings_Serialize | AgentMemorySet
 export type AgentMemorySettings_Deserialize = {
 	/**  Default cross-session auto-memory policy across agents. */
 	autoMemory?: AutoMemoryMode,
-	/**
-	 *  Expose OpenIDEA shared memories (`~/.agents/memory` and `.openidea/memory`) via the
-	 *  built-in `openidea` MCP server so every MCP-capable agent can read and write portable notes.
-	 */
-	crossAgentSync?: boolean,
 	/**  Optional per-provider auto-memory overrides (`[agents.memory.providers.<provider>]`). */
 	providers?: { [key in string]: AgentProviderMemoryPolicy_Deserialize },
 	/**  Per-entry modes (`[agents.memory.entries.<id>]`). */
@@ -3465,11 +3454,6 @@ export type AgentMemorySettings_Deserialize = {
 export type AgentMemorySettings_Serialize = {
 	/**  Default cross-session auto-memory policy across agents. */
 	autoMemory: AutoMemoryMode,
-	/**
-	 *  Expose OpenIDEA shared memories (`~/.agents/memory` and `.openidea/memory`) via the
-	 *  built-in `openidea` MCP server so every MCP-capable agent can read and write portable notes.
-	 */
-	crossAgentSync: boolean,
 	/**  Optional per-provider auto-memory overrides (`[agents.memory.providers.<provider>]`). */
 	providers?: { [key in string]: AgentProviderMemoryPolicy_Serialize },
 	/**  Per-entry modes (`[agents.memory.entries.<id>]`). */
@@ -3478,10 +3462,8 @@ export type AgentMemorySettings_Serialize = {
 
 /**  Which workspace, user, or CLI store a memory entry was discovered in. */
 export type AgentMemorySource = 
-/**  Portable workspace files: `AGENTS.md`, `AGENTS.override.md`, `.agents/memory`, `.openidea/memory`. */
+/**  Portable workspace instructions: `AGENTS.md`, `AGENTS.override.md`. */
 "workspace" | 
-/**  Portable user files: `~/.agents/memory`. */
-"user" | 
 /**  `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules/**`. */
 "claudeWorkspace" | 
 /**  `~/.claude/CLAUDE.md`, `~/.claude/rules/**`. */
@@ -5862,7 +5844,7 @@ export type CoverageSuite = {
 	files: FileCoverage[],
 };
 
-/**  Payload for creating a new instruction, rule, or shared memory file. */
+/**  Payload for creating a new instruction or rule file. */
 export type CreateAgentMemoryInput = {
 	scope: McpScope,
 	target: AgentMemoryCreateTarget,
@@ -13115,22 +13097,12 @@ export type ProjectUpdateTarget = {
 	detachedSubmodule: boolean,
 };
 
-/**  Payload for promoting an auto-memory note into `AGENTS.md` or `.agents/memory/<slug>.md`. */
+/**  Payload for promoting an auto-memory note into `AGENTS.md`. */
 export type PromoteAgentMemoryInput = {
 	sourceId: string,
-	target: PromoteMemoryTarget,
-	ruleName?: string | null,
-	paths?: string[],
 	heading?: string | null,
 	removeSource?: boolean,
 };
-
-/**  Destination when promoting a learned auto-memory note into curated instructions. */
-export type PromoteMemoryTarget = 
-/**  Append under a Markdown heading in `<workspace>/AGENTS.md`. */
-"agentsMd" | 
-/**  Save as `<workspace>/.agents/memory/<slug>.md` (optional `paths:` frontmatter). */
-"sharedRule";
 
 /**
  *  What a plugin asks the user (`ui.pick`, `ui.pick-many`, `ui.input`,

@@ -126,7 +126,6 @@ beforeEach(() => {
       providers: [],
       autoMemory: "inherit",
       autoMemoryOrigin: "none",
-      crossAgentSync: false,
     },
   });
   clipboardImage.mockReset().mockResolvedValue({

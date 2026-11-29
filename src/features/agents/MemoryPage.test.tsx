@@ -36,7 +36,7 @@ function makeEntry(
       approxTokens: 120,
       lineCount: 40,
       byteLen: 480,
-      writable: kind === "autoNote" || source === "user",
+      writable: kind === "autoNote",
       valid: true,
       ...extra,
     },
@@ -48,7 +48,6 @@ function makeEntry(
 const INITIAL_CATALOG: AgentMemoryCatalog = {
   autoMemory: "inherit",
   autoMemoryOrigin: "none",
-  crossAgentSync: false,
   providers: [
     {
       provider: "claude",
@@ -119,7 +118,6 @@ function createBackend() {
   let state: AgentMemoryCatalog = structuredClone(INITIAL_CATALOG);
   const setModeCalls: Array<{ id: string; scope: McpScope; mode: AgentMemoryMode }> = [];
   const setAutoCalls: Array<{ scope: McpScope; provider: string | null; mode: AutoMemoryMode }> = [];
-  const setCrossSyncCalls: Array<{ scope: McpScope; enabled: boolean }> = [];
   const createCalls: CreateAgentMemoryInput[] = [];
   const promoteCalls: PromoteAgentMemoryInput[] = [];
   const resetCalls: string[] = [];
@@ -137,11 +135,6 @@ function createBackend() {
     setAuto: vi.fn(async (scope, provider, mode) => {
       setAutoCalls.push({ scope, provider, mode });
       state = { ...state, autoMemory: mode };
-      return state;
-    }),
-    setCrossSync: vi.fn(async (scope, enabled) => {
-      setCrossSyncCalls.push({ scope, enabled });
-      state = { ...state, crossAgentSync: enabled };
       return state;
     }),
     create: vi.fn(async (input) => {
@@ -170,7 +163,7 @@ function createBackend() {
     }),
   };
 
-  return { backend, setModeCalls, setAutoCalls, setCrossSyncCalls, createCalls, promoteCalls, resetCalls };
+  return { backend, setModeCalls, setAutoCalls, createCalls, promoteCalls, resetCalls };
 }
 
 function pick(triggerLabel: string, option: string) {
@@ -209,7 +202,7 @@ describe("MemoryPage", () => {
     expect(screen.queryByText("AGENTS.md")).not.toBeInTheDocument();
   });
 
-  it("updates auto-memory policy, built-in MCP sync, provider reset, and entry modes", async () => {
+  it("updates auto-memory policy, provider reset, and entry modes", async () => {
     useProject.setState({
       project: { name: "openidea", root: "/repo", trusted: true, workspace: false } as unknown as ProjectInfo,
     });
@@ -221,9 +214,6 @@ describe("MemoryPage", () => {
     pick("Auto-memory mode", "Read Only");
     await waitFor(() => expect(spy.setAutoCalls).toEqual([{ scope: "workspace", provider: null, mode: "readOnly" }]));
 
-    fireEvent.click(screen.getByRole("switch", { name: "Share OpenIDEA memories via built-in MCP server" }));
-    await waitFor(() => expect(spy.setCrossSyncCalls).toEqual([{ scope: "workspace", enabled: true }]));
-
     const resetButtons = screen.getAllByRole("button", { name: "Reset" });
     fireEvent.click(resetButtons[0]!);
     await waitFor(() => expect(spy.resetCalls).toEqual(["claude"]));
@@ -232,7 +222,7 @@ describe("MemoryPage", () => {
     await waitFor(() => expect(spy.setModeCalls).toEqual([{ id: "workspace::AGENTS.md", scope: "user", mode: "off" }]));
   });
 
-  it("creates new shared memories and promotes auto-memory notes into AGENTS.md", async () => {
+  it("creates new rules and promotes auto-memory notes into AGENTS.md", async () => {
     useProject.setState({
       project: { name: "openidea", root: "/repo", trusted: true, workspace: false } as unknown as ProjectInfo,
     });
@@ -243,6 +233,7 @@ describe("MemoryPage", () => {
 
     // 1. Add Memory dialog
     fireEvent.click(screen.getByRole("button", { name: "Add Memory…" }));
+    pick("Format", "Claude Rule (.claude/rules)");
     fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "ipc-rules" } });
     fireEvent.change(screen.getByRole("textbox", { name: "Paths" }), { target: { value: "crates/**/*.rs" } });
     fireEvent.change(screen.getByRole("textbox", { name: "Content" }), { target: { value: "Keep disk I/O async." } });
@@ -251,7 +242,7 @@ describe("MemoryPage", () => {
     await waitFor(() => expect(spy.createCalls).toHaveLength(1));
     expect(spy.createCalls[0]).toMatchObject({
       scope: "workspace",
-      target: "sharedMemory",
+      target: "claudeRule",
       name: "ipc-rules",
       paths: ["crates/**/*.rs"],
       content: "Keep disk I/O async.",
@@ -260,7 +251,7 @@ describe("MemoryPage", () => {
 
     // 2. Expand auto-memory note and promote to AGENTS.md
     fireEvent.click(screen.getByText("feedback_tests.md"));
-    fireEvent.click(await screen.findByRole("button", { name: "Promote to Instructions…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Promote to AGENTS.md…" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Section heading (optional)" }), {
       target: { value: "Testing" },
     });
@@ -269,7 +260,6 @@ describe("MemoryPage", () => {
     await waitFor(() => expect(spy.promoteCalls).toHaveLength(1));
     expect(spy.promoteCalls[0]).toMatchObject({
       sourceId: "claudeAuto::feedback_tests.md",
-      target: "agentsMd",
       heading: "Testing",
       removeSource: true,
     });

@@ -3,14 +3,12 @@
 //! `codex`, `copilot`, `cursor`, `gemini`, `hermes`, `opencode`, and custom ACP agents),
 //! deduplicates symlinks and `@AGENTS.md` imports, resolves `[agents.memory]` policies
 //! under Workspace Trust without mutating tracked repository files, stages per-session
-//! `_meta.openidea.memory` delivery for each driver, and manages OpenIDEA's portable
-//! shared memory folders (`~/.agents/memory` and `.openidea/memory`).
+//! `_meta.openidea.memory` delivery for each driver.
 
 use crate::{
     AgentAutoMemoryStatus, AgentMemoryCatalog, AgentMemoryCreateTarget, AgentMemoryEntry, AgentMemoryEntryPolicy,
     AgentMemoryKind, AgentMemoryMode, AgentMemoryOrigin, AgentMemoryOverrides, AgentMemorySettings, AgentMemorySource,
-    AgentMemoryState, AutoMemoryMode, CreateAgentMemoryInput, McpScope, PromoteAgentMemoryInput, PromoteMemoryTarget,
-    hermes,
+    AgentMemoryState, AutoMemoryMode, CreateAgentMemoryInput, McpScope, PromoteAgentMemoryInput, hermes,
 };
 use ide_core::output_encoding::strip_ansi;
 use serde::{Deserialize, Serialize};
@@ -103,7 +101,6 @@ pub fn matches_agent_filter(agents: &[String], provider: &str) -> bool {
 fn source_key(source: AgentMemorySource) -> &'static str {
     match source {
         AgentMemorySource::Workspace => "workspace",
-        AgentMemorySource::User => "user",
         AgentMemorySource::ClaudeWorkspace => "claudeWorkspace",
         AgentMemorySource::ClaudeUser => "claudeUser",
         AgentMemorySource::ClaudeAuto => "claudeAuto",
@@ -203,7 +200,7 @@ pub fn discover_memories(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Age
             None => rel.to_owned(),
         };
 
-        // 1. Portable Workspace instructions & OpenIDEA shared memory
+        // 1. Portable Workspace instructions
         for file in ["AGENTS.md", "AGENTS.override.md"] {
             let p = ws.join(file);
             if p.is_file()
@@ -217,15 +214,6 @@ pub fn discover_memories(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Age
                 )
             {
                 push(e);
-            }
-        }
-        for (dir_rel, writable) in [(".agents/memory", true), (".openidea/memory", true)] {
-            for p in markdown_files(&ws.join(dir_rel), 3) {
-                let rel = rel_from(ws, &p);
-                if let Some(e) = parse_entry(&p, &qualify(&rel), AgentMemorySource::Workspace, None, writable, Some(ws))
-                {
-                    push(e);
-                }
             }
         }
 
@@ -319,15 +307,6 @@ pub fn discover_memories(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Age
     }
 
     if let Some(home) = home {
-        // Portable User shared memories (`~/.agents/memory`)
-        let user_shared = home.join(".agents/memory");
-        for p in markdown_files(&user_shared, 3) {
-            let rel = rel_from(&user_shared, &p);
-            if let Some(e) = parse_entry(&p, &rel, AgentMemorySource::User, None, true, Some(home)) {
-                push(e);
-            }
-        }
-
         // Claude User (`~/.claude/CLAUDE.md`, `~/.claude/rules/**`)
         let claude_home = home.join(".claude");
         let claude_user_md = claude_home.join("CLAUDE.md");
@@ -484,10 +463,8 @@ pub fn resolve_catalog(
 ) -> AgentMemoryCatalog {
     let resolved_entries = resolve_entries(entries, session_overrides, policy);
     let (auto_memory, auto_memory_origin) = resolve_global_auto_memory(session_overrides, policy);
-    let cross_agent_sync =
-        (policy.workspace_trusted && policy.workspace.cross_agent_sync) || policy.user.cross_agent_sync;
     let providers = build_provider_statuses(&resolved_entries, session_overrides, policy, home);
-    AgentMemoryCatalog { entries: resolved_entries, providers, auto_memory, auto_memory_origin, cross_agent_sync }
+    AgentMemoryCatalog { entries: resolved_entries, providers, auto_memory, auto_memory_origin }
 }
 
 /// Resolves every discovered memory entry's effective [`AgentMemoryMode`] with precedence:
@@ -692,7 +669,7 @@ fn build_provider_statuses(
             note_count: 0,
             rollout_count: 0,
             approx_tokens: 0,
-            storage_path: home.map(|h| h.join(".agents/memory").into()),
+            storage_path: None,
             supports_auto_control: false,
             supports_file_exclusion: false,
             supports_reset: false,
@@ -769,14 +746,11 @@ pub fn stage(
                     continue;
                 }
 
-                // Stage portable `.agents/memory`, `.openidea/memory`, `~/.agents/memory`,
-                // `Always` rules, or `ReadOnly` `ClaudeAuto` `MEMORY.md` into `<farm>/.claude/rules/`.
-                let stage_into_claude = matches!(state.entry.source, AgentMemorySource::User)
-                    || (matches!(state.entry.source, AgentMemorySource::Workspace)
-                        && !matches!(fname.as_str(), "AGENTS.md" | "AGENTS.override.md"))
-                    || (auto_memory == AutoMemoryMode::ReadOnly
-                        && state.entry.source == AgentMemorySource::ClaudeAuto
-                        && fname == "MEMORY.md")
+                // Stage `Always` rules from other agents, or a `ReadOnly` `ClaudeAuto` `MEMORY.md`,
+                // into `<farm>/.claude/rules/`.
+                let stage_into_claude = (auto_memory == AutoMemoryMode::ReadOnly
+                    && state.entry.source == AgentMemorySource::ClaudeAuto
+                    && fname == "MEMORY.md")
                     || (state.mode == AgentMemoryMode::Always
                         && !matches!(
                             state.entry.source,
@@ -816,11 +790,8 @@ pub fn stage(
                 }
             }
             let extra = collect_staged_text(states, provider, cwd, home, |s| {
-                matches!(s.entry.source, AgentMemorySource::User)
-                    || (matches!(s.entry.source, AgentMemorySource::Workspace)
-                        && !matches!(file_name(&s.entry.path.0).as_deref(), Some("AGENTS.md" | "AGENTS.override.md")))
-                    || (s.mode == AgentMemoryMode::Always
-                        && !matches!(s.entry.source, AgentMemorySource::CodexUser | AgentMemorySource::CodexAuto))
+                s.mode == AgentMemoryMode::Always
+                    && !matches!(s.entry.source, AgentMemorySource::CodexUser | AgentMemorySource::CodexAuto)
             });
             if !extra.is_empty() {
                 out.codex_developer_instructions = Some(extra);
@@ -850,7 +821,7 @@ pub fn stage(
                             | AgentMemorySource::ClaudeWorkspace
                             | AgentMemorySource::GithubWorkspace
                             | AgentMemorySource::CopilotUser
-                    ) && !is_openidea_shared_memory(&s.entry.path.0)
+                    )
                 })
                 .collect();
             if !native_instructions.is_empty()
@@ -861,12 +832,8 @@ pub fn stage(
                 out.copilot_disable_custom_instructions = true;
             }
             let extra = collect_staged_text(states, provider, cwd, home, |s| {
-                is_openidea_shared_memory(&s.entry.path.0)
-                    || (s.mode == AgentMemoryMode::Always
-                        && !matches!(
-                            s.entry.source,
-                            AgentMemorySource::GithubWorkspace | AgentMemorySource::CopilotUser
-                        ))
+                s.mode == AgentMemoryMode::Always
+                    && !matches!(s.entry.source, AgentMemorySource::GithubWorkspace | AgentMemorySource::CopilotUser)
             });
             if !extra.is_empty() {
                 out.copilot_system_message = Some(extra);
@@ -884,11 +851,6 @@ pub fn stage(
     }
 
     Ok(out)
-}
-
-fn is_openidea_shared_memory(path: &Path) -> bool {
-    let s = path.to_string_lossy().replace('\\', "/");
-    s.contains("/.agents/memory/") || s.contains("/.openidea/memory/")
 }
 
 fn stage_claude_rule(rules_dir: &Path, state: &AgentMemoryState) -> std::io::Result<()> {
@@ -956,9 +918,9 @@ where
     buf.trim().to_owned()
 }
 
-// ─── File Operations: Create, Promote, Delete, Reset & Shared MCP Bridge ─────────────
+// ─── File Operations: Create, Promote, Delete & Reset ───────────────────────────────
 
-/// Creates a new instruction, rule, or shared memory file on disk and returns its path.
+/// Creates a new instruction or rule file on disk and returns its path.
 pub fn create_memory(
     input: &CreateAgentMemoryInput,
     workspace_root: Option<&Path>,
@@ -1001,10 +963,6 @@ pub fn create_memory(
                 McpScope::User => home.ok_or("Home directory is unavailable")?,
             };
             match target {
-                AgentMemoryCreateTarget::SharedMemory => {
-                    let dest = base.join(".agents/memory").join(format!("{slug}.md"));
-                    (dest, format_markdown_with_frontmatter(desc, "paths", &clean_paths, None, body))
-                }
                 AgentMemoryCreateTarget::ClaudeRule => {
                     let dest = base.join(".claude/rules").join(format!("{slug}.md"));
                     (dest, format_markdown_with_frontmatter(desc, "paths", &clean_paths, None, body))
@@ -1039,8 +997,8 @@ pub fn create_memory(
     Ok(dest)
 }
 
-/// Promotes a learned auto-memory note (or user memory) into `<workspace>/AGENTS.md` or
-/// `<workspace>/.agents/memory/<slug>.md`, optionally removing the source note afterwards.
+/// Promotes a learned auto-memory note into `<workspace>/AGENTS.md`, optionally removing the
+/// source note afterwards.
 pub fn promote_memory(
     input: &PromoteAgentMemoryInput,
     entries: &[AgentMemoryEntry],
@@ -1057,52 +1015,24 @@ pub fn promote_memory(
         return Err("Source memory note is empty".into());
     }
 
-    let dest = match input.target {
-        PromoteMemoryTarget::AgentsMd => {
-            let dest = workspace_root.join("AGENTS.md");
-            let heading = input
-                .heading
-                .as_deref()
-                .map(str::trim)
-                .filter(|h| !h.is_empty())
-                .map(|h| if h.starts_with('#') { h.to_owned() } else { format!("## {h}") });
-            let block = match heading {
-                Some(h) => format!("{h}\n\n{body}\n"),
-                None => format!("{body}\n"),
-            };
-            let next = if dest.is_file() {
-                let existing = std::fs::read_to_string(&dest).map_err(|e| e.to_string())?;
-                if existing.trim().is_empty() { block } else { format!("{}\n\n{block}", existing.trim_end()) }
-            } else {
-                block
-            };
-            std::fs::write(&dest, next).map_err(|e| e.to_string())?;
-            dest
-        }
-        PromoteMemoryTarget::SharedRule => {
-            let default_slug = source
-                .path
-                .0
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .map(sanitize_slug)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "promoted-note".into());
-            let slug = match input.rule_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                Some(raw_name) => validate_slug(raw_name)?,
-                None => default_slug,
-            };
-            let clean_paths: Vec<String> =
-                input.paths.iter().map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()).collect();
-            let dir = workspace_root.join(".agents/memory");
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let dest = dir.join(format!("{slug}.md"));
-            let desc = (!source.description.is_empty()).then_some(source.description.as_str());
-            let formatted = format_markdown_with_frontmatter(desc, "paths", &clean_paths, None, body);
-            std::fs::write(&dest, formatted).map_err(|e| e.to_string())?;
-            dest
-        }
+    let dest = workspace_root.join("AGENTS.md");
+    let heading = input
+        .heading
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .map(|h| if h.starts_with('#') { h.to_owned() } else { format!("## {h}") });
+    let block = match heading {
+        Some(h) => format!("{h}\n\n{body}\n"),
+        None => format!("{body}\n"),
     };
+    let next = if dest.is_file() {
+        let existing = std::fs::read_to_string(&dest).map_err(|e| e.to_string())?;
+        if existing.trim().is_empty() { block } else { format!("{}\n\n{block}", existing.trim_end()) }
+    } else {
+        block
+    };
+    std::fs::write(&dest, next).map_err(|e| e.to_string())?;
 
     if input.remove_source && source.writable {
         let _ = std::fs::remove_file(&source.path.0);
@@ -1110,7 +1040,7 @@ pub fn promote_memory(
     Ok(dest)
 }
 
-/// Deletes a writable memory entry (learned auto-memory notes and `.agents/memory` / `.openidea/memory` files).
+/// Deletes a writable memory entry (learned auto-memory notes).
 pub fn delete_memory(id: &str, entries: &[AgentMemoryEntry]) -> Result<(), String> {
     let entry = entries.iter().find(|e| e.id == id).ok_or_else(|| format!("Memory entry `{id}` was not found"))?;
     if !entry.writable {
@@ -1164,177 +1094,6 @@ pub fn reset_provider_memory(provider: &str, workspaces: &[PathBuf], home: Optio
             }
         }
         other => return Err(format!("Local auto-memory reset is not supported for `{other}`")),
-    }
-    Ok(removed)
-}
-
-// ─── Shared Portable Memory Store (Phase 3 Built-In `openidea` MCP Bridge) ───────────
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SharedMemorySummary {
-    pub name: String,
-    pub scope: McpScope,
-    pub description: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub category: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub paths: Vec<String>,
-    pub approx_tokens: u32,
-}
-
-fn shared_memory_roots(
-    workspace_root: Option<&Path>,
-    home: Option<&Path>,
-    workspace_trusted: bool,
-) -> Vec<(McpScope, PathBuf)> {
-    let mut roots = Vec::new();
-    if workspace_trusted && let Some(ws) = workspace_root {
-        roots.push((McpScope::Workspace, ws.join(".openidea/memory")));
-        roots.push((McpScope::Workspace, ws.join(".agents/memory")));
-    }
-    if let Some(h) = home {
-        roots.push((McpScope::User, h.join(".agents/memory")));
-    }
-    roots
-}
-
-pub fn shared_mcp_list(
-    workspace_root: Option<&Path>,
-    home: Option<&Path>,
-    workspace_trusted: bool,
-    scope_filter: Option<McpScope>,
-) -> Vec<SharedMemorySummary> {
-    let mut seen: HashSet<(McpScope, String)> = HashSet::new();
-    let mut out = Vec::new();
-    for (scope, root) in shared_memory_roots(workspace_root, home, workspace_trusted) {
-        if scope_filter.is_some_and(|wanted| wanted != scope) {
-            continue;
-        }
-        for path in markdown_files(&root, 2) {
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned) else {
-                continue;
-            };
-            if !seen.insert((scope, stem.clone())) {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let fm = Frontmatter::parse(&text);
-            let desc = fm.description(&text);
-            let category = fm
-                .get("type")
-                .or_else(|| fm.get("category"))
-                .map(|s| strip_ansi(s).trim().to_owned())
-                .filter(|s| !s.is_empty());
-            let paths = parse_globs(&fm);
-            out.push(SharedMemorySummary {
-                name: stem,
-                scope,
-                description: desc,
-                category,
-                paths,
-                approx_tokens: estimate_tokens(&text),
-            });
-        }
-    }
-    out
-}
-
-pub fn shared_mcp_read(
-    name: &str,
-    scope: Option<McpScope>,
-    workspace_root: Option<&Path>,
-    home: Option<&Path>,
-    workspace_trusted: bool,
-) -> Result<(McpScope, PathBuf, String), String> {
-    let slug = validate_slug(name)?;
-    for (s, root) in shared_memory_roots(workspace_root, home, workspace_trusted) {
-        if scope.is_some_and(|wanted| wanted != s) {
-            continue;
-        }
-        let candidate = root.join(format!("{slug}.md"));
-        if candidate.is_file() {
-            let text = std::fs::read_to_string(&candidate).map_err(|e| e.to_string())?;
-            return Ok((s, candidate, text));
-        }
-    }
-    Err(format!("Shared memory `{slug}` not found"))
-}
-
-pub struct SharedMcpWrite<'a> {
-    pub name: &'a str,
-    pub scope: McpScope,
-    pub description: Option<&'a str>,
-    pub category: Option<&'a str>,
-    pub paths: &'a [String],
-    pub content: &'a str,
-}
-
-pub fn shared_mcp_write(
-    input: SharedMcpWrite<'_>,
-    workspace_root: Option<&Path>,
-    home: Option<&Path>,
-    workspace_trusted: bool,
-) -> Result<PathBuf, String> {
-    if !workspace_trusted {
-        return Err("Writing shared memories requires a trusted workspace".into());
-    }
-    let slug = validate_slug(input.name)?;
-    let body = input.content.trim();
-    if body.is_empty() {
-        return Err("Memory content cannot be empty".into());
-    }
-    let dir = match input.scope {
-        McpScope::Workspace => {
-            let ws = workspace_root.ok_or("Workspace root is unavailable")?;
-            ws.join(".openidea/memory")
-        }
-        McpScope::User => {
-            let h = home.ok_or("Home directory is unavailable")?;
-            h.join(".agents/memory")
-        }
-    };
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let dest = dir.join(format!("{slug}.md"));
-    let clean_paths: Vec<String> = input.paths.iter().map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()).collect();
-    let desc = input.description.map(str::trim).filter(|d| !d.is_empty());
-    let cat = input.category.map(str::trim).filter(|c| !c.is_empty());
-    let formatted = format_markdown_with_frontmatter(desc, "paths", &clean_paths, cat, body);
-    std::fs::write(&dest, formatted).map_err(|e| e.to_string())?;
-    Ok(dest)
-}
-
-pub fn shared_mcp_delete(
-    name: &str,
-    scope: McpScope,
-    workspace_root: Option<&Path>,
-    home: Option<&Path>,
-    workspace_trusted: bool,
-) -> Result<bool, String> {
-    if !workspace_trusted {
-        return Err("Deleting shared memories requires a trusted workspace".into());
-    }
-    let slug = validate_slug(name)?;
-    let candidates: Vec<PathBuf> = match scope {
-        McpScope::Workspace => {
-            let ws = workspace_root.ok_or("Workspace root is unavailable")?;
-            vec![
-                ws.join(".openidea/memory").join(format!("{slug}.md")),
-                ws.join(".agents/memory").join(format!("{slug}.md")),
-            ]
-        }
-        McpScope::User => {
-            let h = home.ok_or("Home directory is unavailable")?;
-            vec![h.join(".agents/memory").join(format!("{slug}.md"))]
-        }
-    };
-    let mut removed = false;
-    for path in candidates {
-        if path.is_file() && std::fs::remove_file(&path).is_ok() {
-            removed = true;
-        }
     }
     Ok(removed)
 }
@@ -1828,8 +1587,7 @@ fn monorepo_subdirs(root: &Path, max_depth: usize) -> Vec<PathBuf> {
             || dir.join("CLAUDE.md").is_file()
             || dir.join("GEMINI.md").is_file()
             || dir.join(".claude/rules").is_dir()
-            || dir.join(".cursor/rules").is_dir()
-            || dir.join(".agents/memory").is_dir();
+            || dir.join(".cursor/rules").is_dir();
         if has_memory {
             out.push(dir.clone());
         }
@@ -2053,13 +1811,13 @@ mod tests {
             "---\ntype: feedback\ndescription: Run targeted vitest first\n---\nAvoid running full suite on single-file edits.\n",
         );
 
-        // Codex auto-memory + Hermes profile memory + User shared memory
+        // Codex auto-memory + Hermes profile memory + Gemini user instructions
         write(&home.join(".codex/memories/MEMORY.md"), "Codex consolidated index\n");
         write(&home.join(".codex/memories/rollout_summaries/r1.md"), "Rollout 1 summary\n");
         write(&home.join(".hermes/profile.yaml"), "display_name: default\n");
         write(&home.join(".hermes/memories/MEMORY.md"), "Hermes agent note\n");
         write(&home.join(".hermes/memories/USER.md"), "Hermes user profile\n");
-        write(&home.join(".agents/memory/personal.md"), "\x1b[31mPrefer dark mode mocks\x1b[0m\n");
+        write(&home.join(".gemini/GEMINI.md"), "\x1b[31mPrefer dark mode mocks\x1b[0m\n");
 
         let found = discover_memories(std::slice::from_ref(&ws), Some(&home));
 
@@ -2093,8 +1851,8 @@ mod tests {
         assert_eq!(feedback.category.as_deref(), Some("feedback"));
         assert!(feedback.writable);
 
-        // ANSI stripped on personal note
-        let personal = found.iter().find(|e| e.id == "user::personal.md").unwrap();
+        // ANSI stripped on the user's Gemini instructions
+        let personal = found.iter().find(|e| e.id == "geminiUser::GEMINI.md").unwrap();
         assert_eq!(personal.description, "Prefer dark mode mocks");
 
         // Codex & Hermes discovered
@@ -2122,18 +1880,14 @@ mod tests {
         let ws = tmp.path().join("ws");
         let home = tmp.path().join("home");
         write(&ws.join("AGENTS.md"), "Workspace instructions\n");
-        write(&home.join(".agents/memory/global.md"), "User memory\n");
+        write(&home.join(".claude/CLAUDE.md"), "User memory\n");
 
         let entries = discover_memories(std::slice::from_ref(&ws), Some(&home));
 
-        let mut ws_settings = AgentMemorySettings {
-            auto_memory: AutoMemoryMode::ReadWrite,
-            cross_agent_sync: true,
-            ..Default::default()
-        };
+        let mut ws_settings = AgentMemorySettings { auto_memory: AutoMemoryMode::ReadWrite, ..Default::default() };
         // Untrusted workspace tries to turn user memory `Always` on (ignored!) and another `Off` (honored).
         ws_settings.entries.insert(
-            "user::global.md".into(),
+            "claudeUser::CLAUDE.md".into(),
             AgentMemoryEntryPolicy { mode: AgentMemoryMode::Always, agents: Vec::new() },
         );
 
@@ -2147,11 +1901,10 @@ mod tests {
         // Workspace entry locked `Off` by Trust
         let ws_state = cat.entries.iter().find(|s| s.entry.id == "workspace::AGENTS.md").unwrap();
         assert_eq!((ws_state.mode, ws_state.origin), (AgentMemoryMode::Off, AgentMemoryOrigin::Trust));
-        // Untrusted workspace could NOT escalate `user::global.md` or `autoMemory` or `crossAgentSync`
-        let user_state = cat.entries.iter().find(|s| s.entry.id == "user::global.md").unwrap();
+        // Untrusted workspace could NOT escalate `claudeUser::CLAUDE.md` or `autoMemory`
+        let user_state = cat.entries.iter().find(|s| s.entry.id == "claudeUser::CLAUDE.md").unwrap();
         assert_eq!((user_state.mode, user_state.origin), (AgentMemoryMode::Auto, AgentMemoryOrigin::None));
         assert_eq!(cat.auto_memory, AutoMemoryMode::Inherit);
-        assert!(!cat.cross_agent_sync);
 
         // Session override wins in a trusted workspace
         let trusted = MemoryPolicy { workspace_trusted: true, ..untrusted };
@@ -2161,7 +1914,6 @@ mod tests {
         };
         let cat2 = resolve_catalog(entries, Some(&session), &trusted, Some(&home));
         assert_eq!((cat2.auto_memory, cat2.auto_memory_origin), (AutoMemoryMode::ReadOnly, AgentMemoryOrigin::Session));
-        assert!(cat2.cross_agent_sync);
         let ws_state2 = cat2.entries.iter().find(|s| s.entry.id == "workspace::AGENTS.md").unwrap();
         assert_eq!((ws_state2.mode, ws_state2.origin), (AgentMemoryMode::Off, AgentMemoryOrigin::Session));
     }
@@ -2177,16 +1929,21 @@ mod tests {
         write(&ws.join("CLAUDE.md"), "Claude-specific rule\n");
         write(&ws.join("CLAUDE.local.md"), "Noisy local note\n");
         write(
-            &ws.join(".agents/memory/ipc.md"),
-            "---\npaths:\n  - \"crates/**/*.rs\"\n---\nUse async IPC for disk ops.\n",
+            &ws.join(".github/instructions/ipc.instructions.md"),
+            "---\napplyTo: \"crates/**/*.rs\"\n---\nUse async IPC for disk ops.\n",
         );
-        write(&home.join(".agents/memory/style.md"), "Keep PRs focused.\n");
+        write(&home.join(".gemini/GEMINI.md"), "Keep PRs focused.\n");
         write(&home.join(".hermes/profile.yaml"), "display_name: default\n");
 
         let entries = discover_memories(std::slice::from_ref(&ws), Some(&home));
         let session = AgentMemoryOverrides {
             auto_memory: Some(AutoMemoryMode::ReadOnly),
-            entries: BTreeMap::from([("claudeWorkspace::CLAUDE.local.md".into(), AgentMemoryMode::Off)]),
+            entries: BTreeMap::from([
+                ("claudeWorkspace::CLAUDE.local.md".into(), AgentMemoryMode::Off),
+                // `Always` delivers another agent's files to every agent, path scope dropped.
+                ("githubWorkspace::.github/instructions/ipc.instructions.md".into(), AgentMemoryMode::Always),
+                ("geminiUser::GEMINI.md".into(), AgentMemoryMode::Always),
+            ]),
         };
         let policy = MemoryPolicy { workspace_roots: vec![ws.clone()], workspace_trusted: true, ..Default::default() };
         let cat = resolve_catalog(entries, Some(&session), &policy, Some(&home));
@@ -2198,9 +1955,12 @@ mod tests {
         assert!(claude.claude_md_excludes.iter().any(|p| p.ends_with("CLAUDE.local.md")));
         assert!(claude.claude_add_dir.is_some());
         assert!(claude.claude_additional_dirs_claude_md);
-        let staged_rule =
-            std::fs::read_to_string(farm.join(".claude/rules/workspace-agents-memory-ipc-md.md")).unwrap();
-        assert!(staged_rule.contains("paths:\n  - \"crates/**/*.rs\""));
+        let staged_rule = std::fs::read_to_string(
+            farm.join(".claude/rules/githubworkspace-github-instructions-ipc-instructions-md.md"),
+        )
+        .unwrap();
+        assert_eq!(staged_rule, "Use async IPC for disk ops.\n");
+        assert!(farm.join(".claude/rules/geminiuser-gemini-md.md").is_file());
 
         // 2. Codex delivery
         let codex = stage(&farm, "codex", &cat.entries, AutoMemoryMode::ReadOnly, &ws, Some(&home)).unwrap();
@@ -2212,7 +1972,10 @@ mod tests {
         let copilot = stage(&farm, "copilot", &cat.entries, AutoMemoryMode::ReadOnly, &ws, Some(&home)).unwrap();
         assert_eq!(copilot.copilot_enable_memory, Some(true));
         assert!(copilot.copilot_exclude_store_memory);
-        assert!(copilot.copilot_system_message.as_deref().unwrap().contains("Keep PRs focused."));
+        let copilot_message = copilot.copilot_system_message.as_deref().unwrap();
+        assert!(copilot_message.contains("Keep PRs focused."));
+        // Copilot reads `.github/instructions` natively: not repeated in the system message.
+        assert!(!copilot_message.contains("Use async IPC"));
 
         // 4. Hermes delivery updates config.yaml
         let _ = stage(&farm, "hermes", &cat.entries, AutoMemoryMode::Off, &ws, Some(&home)).unwrap();
@@ -2220,18 +1983,18 @@ mod tests {
     }
 
     #[test]
-    fn create_promote_delete_reset_and_shared_mcp_bridge_roundtrip() {
+    fn create_promote_delete_and_reset_roundtrip() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = tmp.path().join("ws");
         let home = tmp.path().join("home");
         std::fs::create_dir_all(&ws).unwrap();
 
-        // Create shared memory + reject path traversal
+        // Reject path traversal in a new rule's name
         assert!(
             create_memory(
                 &CreateAgentMemoryInput {
                     scope: McpScope::Workspace,
-                    target: AgentMemoryCreateTarget::SharedMemory,
+                    target: AgentMemoryCreateTarget::ClaudeRule,
                     name: "../evil".into(),
                     description: None,
                     paths: Vec::new(),
@@ -2252,9 +2015,6 @@ mod tests {
         let promoted = promote_memory(
             &PromoteAgentMemoryInput {
                 source_id: "claudeAuto::feedback_lint.md".into(),
-                target: PromoteMemoryTarget::AgentsMd,
-                rule_name: None,
-                paths: Vec::new(),
                 heading: Some("Verification".into()),
                 remove_source: true,
             },
@@ -2270,45 +2030,6 @@ mod tests {
         // Curated `AGENTS.md` refuses `delete_memory`
         let found2 = discover_memories(std::slice::from_ref(&ws), Some(&home));
         assert!(delete_memory("workspace::AGENTS.md", &found2).is_err());
-
-        // Shared MCP bridge round-trip + untrusted rejection
-        assert!(
-            shared_mcp_write(
-                SharedMcpWrite {
-                    name: "db-quirk",
-                    scope: McpScope::Workspace,
-                    description: Some("Pool tip"),
-                    category: None,
-                    paths: &[],
-                    content: "Max 8 conns",
-                },
-                Some(&ws),
-                Some(&home),
-                false,
-            )
-            .is_err()
-        );
-        shared_mcp_write(
-            SharedMcpWrite {
-                name: "db-quirk",
-                scope: McpScope::Workspace,
-                description: Some("Pool tip"),
-                category: Some("project"),
-                paths: &["crates/ide-db/**".into()],
-                content: "Keep max pool size <= 8 in tests.",
-            },
-            Some(&ws),
-            Some(&home),
-            true,
-        )
-        .unwrap();
-        let listed = shared_mcp_list(Some(&ws), Some(&home), true, None);
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].name, "db-quirk");
-        let (_, _, content) = shared_mcp_read("db-quirk", None, Some(&ws), Some(&home), true).unwrap();
-        assert!(content.contains("Keep max pool size <= 8 in tests."));
-        assert!(shared_mcp_delete("db-quirk", McpScope::Workspace, Some(&ws), Some(&home), true).unwrap());
-        assert!(shared_mcp_list(Some(&ws), Some(&home), true, None).is_empty());
 
         // Provider reset clears Codex memories
         write(&home.join(".codex/memories/MEMORY.md"), "stale\n");

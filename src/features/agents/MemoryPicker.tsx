@@ -107,7 +107,7 @@ export function MemoryPicker({
           )}
           {!resolved.supportsAutoControl && (
             <span>
-              <T>This agent manages its own memory; enable built-in MCP sharing in Settings to bridge shared notes.</T>
+              <T>This agent manages its own memory. Set a file to Always in Settings to pass it to this agent.</T>
             </span>
           )}
         </>

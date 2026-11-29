@@ -115,17 +115,6 @@
   text-decoration: underline;
 }
 
-.syncToggleRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding-top: 6px;
-  border-top: 1px solid var(--border);
-  font-size: var(--fs-small);
-  color: var(--fg-secondary);
-}
-
 .dialogBody {
   display: flex;
   flex-direction: column;

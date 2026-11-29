@@ -35,7 +35,6 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 const CATALOG: AgentMemoryCatalog = {
   autoMemory: "inherit",
   autoMemoryOrigin: "none",
-  crossAgentSync: false,
   providers: [
     {
       provider: "claude",
@@ -163,7 +162,7 @@ const CATALOG: AgentMemoryCatalog = {
         description: "Locked by workspace trust",
         kind: "instruction",
         source: "workspace",
-        path: "/repo/.openidea/memory/untrusted.md",
+        path: "/repo/untrusted.md",
         approxTokens: 50,
         lineCount: 10,
         byteLen: 200,
@@ -225,9 +224,7 @@ describe("MemoryPicker", () => {
     expect(screen.queryByText("CLAUDE.local.md")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Session auto-memory mode" })).not.toBeInTheDocument();
     expect(
-      screen.getByText(
-        "This agent manages its own memory; enable built-in MCP sharing in Settings to bridge shared notes.",
-      ),
+      screen.getByText("This agent manages its own memory. Set a file to Always in Settings to pass it to this agent."),
     ).toBeInTheDocument();
   });
 

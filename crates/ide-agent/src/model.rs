@@ -1072,11 +1072,9 @@ pub enum AgentMemoryKind {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentMemorySource {
-    /// Portable workspace files: `AGENTS.md`, `AGENTS.override.md`, `.agents/memory`, `.openidea/memory`.
+    /// Portable workspace instructions: `AGENTS.md`, `AGENTS.override.md`.
     #[default]
     Workspace,
-    /// Portable user files: `~/.agents/memory`.
-    User,
     /// `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules/**`.
     ClaudeWorkspace,
     /// `~/.claude/CLAUDE.md`, `~/.claude/rules/**`.
@@ -1162,7 +1160,7 @@ pub struct AgentMemoryEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub modified_ms: Option<f64>,
-    /// True when OpenIDEA allows deleting or promoting-and-removing this file (auto-memory notes and `.agents/memory` / `.openidea/memory` files).
+    /// True when OpenIDEA allows deleting or promoting-and-removing this file (auto-memory notes).
     pub writable: bool,
     pub valid: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1208,7 +1206,6 @@ pub struct AgentMemoryCatalog {
     pub providers: Vec<AgentAutoMemoryStatus>,
     pub auto_memory: AutoMemoryMode,
     pub auto_memory_origin: AgentMemoryOrigin,
-    pub cross_agent_sync: bool,
 }
 
 /// Per-session memory overrides stored on an [`AgentTask`].
@@ -1235,8 +1232,6 @@ pub enum AgentMemoryCreateTarget {
     /// `<workspace>/AGENTS.md` (or `~/.codex/AGENTS.md` in User scope).
     #[default]
     AgentsMd,
-    /// `<workspace>/.agents/memory/<slug>.md` or `~/.agents/memory/<slug>.md`.
-    SharedMemory,
     /// `<workspace>/.claude/rules/<slug>.md` or `~/.claude/rules/<slug>.md`.
     ClaudeRule,
     /// `<workspace>/.github/instructions/<slug>.instructions.md` or `~/.copilot/instructions/<slug>.instructions.md`.
@@ -1245,7 +1240,7 @@ pub enum AgentMemoryCreateTarget {
     CursorRule,
 }
 
-/// Payload for creating a new instruction, rule, or shared memory file.
+/// Payload for creating a new instruction or rule file.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateAgentMemoryInput {
@@ -1261,28 +1256,11 @@ pub struct CreateAgentMemoryInput {
     pub content: String,
 }
 
-/// Destination when promoting a learned auto-memory note into curated instructions.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub enum PromoteMemoryTarget {
-    /// Append under a Markdown heading in `<workspace>/AGENTS.md`.
-    #[default]
-    AgentsMd,
-    /// Save as `<workspace>/.agents/memory/<slug>.md` (optional `paths:` frontmatter).
-    SharedRule,
-}
-
-/// Payload for promoting an auto-memory note into `AGENTS.md` or `.agents/memory/<slug>.md`.
+/// Payload for promoting an auto-memory note into `AGENTS.md`.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PromoteAgentMemoryInput {
     pub source_id: String,
-    pub target: PromoteMemoryTarget,
-    #[serde(default)]
-    #[specta(optional)]
-    pub rule_name: Option<String>,
-    #[serde(default)]
-    pub paths: Vec<String>,
     #[serde(default)]
     #[specta(optional)]
     pub heading: Option<String>,

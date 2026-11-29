@@ -155,10 +155,11 @@ In the composer, `/skills` (or the **Add Context** menu) opens the per-session p
 
 ### Agent memory
 
-**Settings › Agents › Memory** brings together instruction files (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, `GEMINI.md`), path-scoped rules (`.claude/rules`, `.github/instructions`, `.cursor/rules`, `.agents/memory`) and cross-session auto-memories (Claude Code's `~/.claude/projects/…/memory`, Codex's `~/.codex/memories`, Hermes' `MEMORY.md` and `USER.md`), deduplicating symlinks and `@AGENTS.md` wrapper imports without modifying tracked repository files.
+**Settings › Agents › Memory** brings together instruction files (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, `GEMINI.md`), path-scoped rules (`.claude/rules`, `.github/instructions`, `.cursor/rules`) and cross-session auto-memories (Claude Code's `~/.claude/projects/…/memory`, Codex's `~/.codex/memories`, Hermes' `MEMORY.md` and `USER.md`), deduplicating symlinks and `@AGENTS.md` wrapper imports without modifying tracked repository files.
 
 - **Auto-Memory policy (`Inherit`, `Read & Write`, `Read Only`, `Off`)**: set globally or per workspace, or overridden per task in the composer's **Memory** picker (`/memory` or `/memories` in the composer, or **Memory…** in the **+** menu). **Read Only** recalls past notes without saving new ones from exploratory conversations.
-- **Promote & shared MCP bridge**: promote a learned auto-memory note directly into `AGENTS.md` or `.agents/memory/`, and optionally turn on **Share OpenIDEA memories via built-in MCP server** so MCP-capable agents (including Cursor, Gemini CLI, OpenCode and custom ACP agents) can list, read, write and delete portable notes in `~/.agents/memory` and `.openidea/memory`.
+- **Per-file modes (`Auto`, `Always`, `Off`)**: `Off` keeps a file out of new sessions; `Always` also passes another agent's file to every agent (for example a Cursor rule to Claude Code).
+- **Promote to AGENTS.md**: move a learned auto-memory note into `AGENTS.md`, under a heading of your choice, so every agent reads it.
 
 While the agent works, the line under the conversation says what it is doing: thinking, reading, editing, running a command, writing its reply.
 

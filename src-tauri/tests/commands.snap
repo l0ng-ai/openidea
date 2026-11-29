@@ -42,7 +42,6 @@ agent_memory_list                            always             project_host bin
 agent_memory_promote                         trusted            project_host bindings async
 agent_memory_reset_provider                  always             project_host bindings async
 agent_memory_set_auto                        always             project_host bindings async
-agent_memory_set_cross_sync                  always             project_host bindings async
 agent_memory_set_mode                        always             project_host bindings async
 agent_poke_network                           always             project_host bindings sync
 agent_preview_copilot_models                 trusted            project_host bindings async

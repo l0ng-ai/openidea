@@ -32,7 +32,6 @@ describe("agent chat settings", () => {
       skills: {},
       memory: {
         autoMemory: "inherit",
-        crossAgentSync: false,
         providers: {},
         entries: {},
       },

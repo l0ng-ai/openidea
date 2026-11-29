@@ -186,7 +186,6 @@ test("/memory opens Session Memory and navigates to Settings › Agents › Memo
       catalog: {
         autoMemory: "readWrite",
         autoMemoryOrigin: "workspace",
-        crossAgentSync: true,
         providers: [
           {
             provider: "codex",

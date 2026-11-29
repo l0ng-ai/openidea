@@ -14,7 +14,6 @@ import type {
   AgentMemoryState,
   AutoMemoryMode,
   McpScope,
-  PromoteMemoryTarget,
 } from "@/bindings";
 import { closeSettings, pendingChanges, useSettingsDialog } from "@/features/settings/model/staging";
 import { settingsWindowParent } from "@/features/settings/window/bridge";
@@ -23,7 +22,7 @@ import { revealInFileManager, revealInFileManagerLabel } from "@/platform/fileMa
 import { formatMessage, useTx } from "@/platform/i18n";
 import { isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { Button, Checkbox, Dialog, Icon, IconButton, Input, SearchField, Select, Tabs, Toggle, T } from "@/ui";
+import { Button, Checkbox, Dialog, Icon, IconButton, Input, SearchField, Select, Tabs, T } from "@/ui";
 import { editorService } from "@/workbench/contributions";
 import { providerIcon } from "./model";
 import {
@@ -72,13 +71,7 @@ function matchesTab(state: AgentMemoryState, tab: SourceTab): boolean {
         source === "geminiWorkspace"
       );
     case "user":
-      return (
-        source === "user" ||
-        source === "claudeUser" ||
-        source === "copilotUser" ||
-        source === "codexUser" ||
-        source === "geminiUser"
-      );
+      return source === "claudeUser" || source === "copilotUser" || source === "codexUser" || source === "geminiUser";
     case "cli":
       return isDiscoveredMemorySource(source);
   }
@@ -270,18 +263,6 @@ export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: Memor
             </div>
           </div>
         )}
-
-        <div className={styles.syncToggleRow}>
-          <span>
-            <T>Share OpenIDEA memories (~/.agents/memory and .openidea/memory) via built-in MCP server</T>
-          </span>
-          <Toggle
-            checked={catalog.crossAgentSync}
-            disabled={busyKey === "sync" || (effectivePolicyScope === "workspace" && !hasTrustedProject)}
-            aria-label={tx("Share OpenIDEA memories via built-in MCP server")}
-            onChange={(on) => void runMutation("sync", () => backend.setCrossSync(effectivePolicyScope, on))}
-          />
-        </div>
       </div>
 
       <div className={page.topControls}>
@@ -486,7 +467,11 @@ function MemoryCard({
           <Icon name={isExpanded ? "chevron-down" : "chevron-right"} size={13} className={page.chevron} />
           <span className={styles.entryTitle}>{entry.title}</span>
           <span className={page.tag}>{kindLabel}</span>
-          {(entry.paths?.length ?? 0) > 0 && <span className={page.tag}>paths</span>}
+          {(entry.paths?.length ?? 0) > 0 && (
+            <span className={page.tag} title={entry.paths?.join(", ")}>
+              paths
+            </span>
+          )}
           {entry.description && (
             <span className={styles.subtitle} title={entry.description}>
               {entry.description}
@@ -593,7 +578,7 @@ function MemoryCard({
               </Button>
               {canPromote && (
                 <Button size="small" onClick={onPromote}>
-                  <T>Promote to Instructions…</T>
+                  <T>Promote to AGENTS.md…</T>
                 </Button>
               )}
               {canDelete && (
@@ -629,7 +614,7 @@ function CreateMemoryDialog({
 }) {
   const tx = useTx();
   const [scope, setScope] = useState<McpScope>(hasTrustedProject ? "workspace" : "user");
-  const [target, setTarget] = useState<AgentMemoryCreateTarget>("sharedMemory");
+  const [target, setTarget] = useState<AgentMemoryCreateTarget>("agentsMd");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [pathsRaw, setPathsRaw] = useState("");
@@ -696,7 +681,7 @@ function CreateMemoryDialog({
               ]}
               onChange={(nextScope) => {
                 setScope(nextScope);
-                if (nextScope === "user" && target === "cursorRule") setTarget("sharedMemory");
+                if (nextScope === "user" && target === "cursorRule") setTarget("agentsMd");
               }}
             />
           </div>
@@ -708,8 +693,7 @@ function CreateMemoryDialog({
               aria-label={tx("Format")}
               value={target}
               options={[
-                { value: "sharedMemory", label: tx("Shared Memory (.agents/memory)") },
-                { value: "agentsMd", label: "AGENTS.md" },
+                { value: "agentsMd", label: scope === "user" ? "~/.codex/AGENTS.md" : "AGENTS.md" },
                 { value: "claudeRule", label: tx("Claude Rule (.claude/rules)") },
                 { value: "copilotInstruction", label: tx("Copilot Instruction (*.instructions.md)") },
                 ...(scope === "workspace"
@@ -797,10 +781,7 @@ function PromoteMemoryDialog({
   onClose: () => void;
 }) {
   const tx = useTx();
-  const [target, setTarget] = useState<PromoteMemoryTarget>("agentsMd");
   const [heading, setHeading] = useState("");
-  const [ruleName, setRuleName] = useState(() => state.entry.title.replace(/\.[^.]+$/, ""));
-  const [pathsRaw, setPathsRaw] = useState("");
   const [removeSource, setRemoveSource] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -810,16 +791,9 @@ function PromoteMemoryDialog({
     setSaving(true);
     setError(null);
     try {
-      const paths = pathsRaw
-        .split(",")
-        .map((p) => p.trim())
-        .filter(Boolean);
       const next = await backend.promote({
         sourceId: state.entry.id,
-        target,
-        ruleName: target === "sharedRule" ? ruleName.trim() || null : null,
-        paths: target === "sharedRule" ? paths : [],
-        heading: target === "agentsMd" ? heading.trim() || null : null,
+        heading: heading.trim() || null,
         removeSource,
       });
       onPromoted(next);
@@ -833,7 +807,7 @@ function PromoteMemoryDialog({
   return (
     <Dialog
       open
-      title="Promote Memory to Instructions"
+      title="Promote Memory to AGENTS.md"
       onClose={onClose}
       footer={
         <>
@@ -849,52 +823,15 @@ function PromoteMemoryDialog({
       <div className={styles.dialogBody}>
         <div className={styles.field}>
           <span className={styles.fieldLabel}>
-            <T>Destination</T>
+            <T>Section heading (optional)</T>
           </span>
-          <Select
-            aria-label={tx("Destination")}
-            value={target}
-            options={[
-              { value: "agentsMd", label: "AGENTS.md" },
-              { value: "sharedRule", label: tx("Shared Memory (.agents/memory)") },
-            ]}
-            onChange={setTarget}
+          <Input
+            value={heading}
+            onChange={(e) => setHeading(e.target.value)}
+            placeholder={tx("Conventions")}
+            aria-label={tx("Section heading (optional)")}
           />
         </div>
-
-        {target === "agentsMd" ? (
-          <div className={styles.field}>
-            <span className={styles.fieldLabel}>
-              <T>Section heading (optional)</T>
-            </span>
-            <Input
-              value={heading}
-              onChange={(e) => setHeading(e.target.value)}
-              placeholder={tx("Conventions")}
-              aria-label={tx("Section heading (optional)")}
-            />
-          </div>
-        ) : (
-          <div className={styles.fieldRow}>
-            <div className={styles.field}>
-              <span className={styles.fieldLabel}>
-                <T>Name</T>
-              </span>
-              <Input value={ruleName} onChange={(e) => setRuleName(e.target.value)} aria-label={tx("Name")} />
-            </div>
-            <div className={styles.field}>
-              <span className={styles.fieldLabel}>
-                <T>Paths</T>
-              </span>
-              <Input
-                value={pathsRaw}
-                onChange={(e) => setPathsRaw(e.target.value)}
-                placeholder="src/**/*.tsx"
-                aria-label={tx("Paths")}
-              />
-            </div>
-          </div>
-        )}
 
         {state.entry.writable && (
           <Checkbox
