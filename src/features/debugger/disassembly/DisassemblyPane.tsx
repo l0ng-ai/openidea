@@ -11,9 +11,17 @@ import styles from "./DisassemblyPane.module.css";
 
 const NONE: Instruction[] = [];
 
-/** `488b45d8` as `48 8B 45 D8`. */
-function spacedBytes(hex: string | null | undefined): string {
-  return (hex ?? "").toUpperCase().match(/../g)?.join(" ") ?? "";
+/** `488b45d8` (GDB) or `48 8b 45 d8` (lldb-dap) as `48 8B 45 D8`. */
+export function spacedBytes(hex: string | null | undefined): string {
+  return (hex ?? "").replace(/\s+/g, "").toUpperCase().match(/../g)?.join(" ") ?? "";
+}
+
+/**
+ * The instruction with its mnemonic padded to one width: lldb-dap pads the mnemonic and operands
+ * of each instruction differently (`   ldur x1, …`, `    mov       x9, sp`).
+ */
+export function instructionText(text: string): string {
+  return text.trim().replace(/^(\S+)\s+/, (_, mnemonic: string) => `${mnemonic.padEnd(7)} `);
 }
 
 /** The instruction's address in the address column (the adapter's text when it is not a number). */
@@ -143,7 +151,7 @@ export function DisassemblyPane({ session }: { session: DebugSession }) {
                     {spacedBytes(i.bytes)}
                   </span>
                   <span role="gridcell" className={styles.instruction}>
-                    {i.instruction}
+                    {instructionText(i.instruction)}
                   </span>
                 </div>
               </Fragment>

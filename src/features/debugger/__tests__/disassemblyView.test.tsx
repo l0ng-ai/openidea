@@ -19,6 +19,7 @@ import { hideContextMenu, useContextMenuStore } from "@/ui/Menu";
 import { useDebug, type DebugSession } from "../state";
 import { DebugToolWindow } from "../ui/DebugToolWindow";
 import { revealDisassembly, useDisassembly } from "../disassembly/disassemblyState";
+import { instructionText, spacedBytes } from "../disassembly/DisassemblyPane";
 
 const ok = <T,>(data: T) => Promise.resolve({ status: "ok" as const, data });
 const fail = (message: string) =>
@@ -119,7 +120,7 @@ describe("Disassembly view", () => {
     const row = currentRow()!;
     const [bytes, instruction] = within(row).getAllByRole("gridcell");
     expect(bytes!.textContent).toBe("48 8B 45 D8");
-    expect(instruction!.textContent).toBe("insn 64");
+    expect(instruction!.textContent).toBe("insn    64");
     expect(screen.getByRole("grid", { name: "Disassembly" })).toBeTruthy();
   });
 
@@ -224,5 +225,21 @@ describe("Disassembly view", () => {
     act(() => revealDisassembly());
     expect(screen.getByRole("tab", { name: "Disassembly" }).getAttribute("aria-selected")).toBe("true");
     expect(useDisassembly.getState().revealPending).toBe(false);
+  });
+});
+
+describe("instruction text", () => {
+  it("spaces the bytes whether or not the adapter already did", () => {
+    expect(spacedBytes("488b45d8")).toBe("48 8B 45 D8");
+    expect(spacedBytes("a1 03 5f f8")).toBe("A1 03 5F F8");
+    expect(spacedBytes(null)).toBe("");
+  });
+
+  it("pads lldb-dap's mnemonics to one width", () => {
+    expect(instructionText("   ldur x1, [x29, #-0x10]")).toBe("ldur    x1, [x29, #-0x10]");
+    expect(instructionText("    mov       x9, sp")).toBe("mov     x9, sp");
+    expect(instructionText("     bl  0x10000062c ; hash at main.c:13")).toBe("bl      0x10000062c ; hash at main.c:13");
+    expect(instructionText("mov    -0x2c(%rbp),%eax")).toBe("mov     -0x2c(%rbp),%eax");
+    expect(instructionText("  ret")).toBe("ret");
   });
 });
