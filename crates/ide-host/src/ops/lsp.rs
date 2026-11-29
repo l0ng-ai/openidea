@@ -2097,6 +2097,12 @@ pub async fn lsp_restart(host: &Host, window: &str, server: ServerId) -> IdeResu
     Ok(())
 }
 
+/// Stops a language server; it starts again when a file it serves is opened.
+#[command(trust = trusted)]
+pub async fn lsp_stop(host: &Host, window: &str, server: ServerId) -> IdeResult<()> {
+    host.project(window)?.lsp.stop(server).await
+}
+
 /// Restarts the language servers named `name` in every open project, so a tool installed or
 /// updated from one window is what all of them run (not only that window's project).
 pub async fn lsp_restart_named(host: &Host, name: &str) -> IdeResult<()> {
@@ -3306,6 +3312,7 @@ ide_command::domain!(
     lsp_resolve_command,
     lsp_resolve_completion,
     lsp_restart,
+    lsp_stop,
     lsp_semantic_tokens,
     lsp_servers,
     lsp_signature_help,

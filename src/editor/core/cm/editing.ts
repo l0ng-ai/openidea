@@ -1248,10 +1248,9 @@ export const swapSelectionBoundaries: Command = (view) => {
 export const selectLineAtCaret: Command = (view) => {
   const { state } = view;
   const ranges = state.selection.ranges.map((r) => {
-    const end = r.to > r.from && state.doc.lineAt(r.to).from === r.to ? r.to - 1 : r.to;
-    const span = visualLineSpan(state, r.from, end);
+    const span = visualLineSpan(state, r.from, r.to);
     const to = Math.min(span.to + 1, state.doc.length);
-    return r.head < r.anchor ? EditorSelection.range(to, span.from) : EditorSelection.range(span.from, to);
+    return EditorSelection.range(span.from, to);
   });
   view.dispatch({
     selection: EditorSelection.create(ranges, state.selection.mainIndex),

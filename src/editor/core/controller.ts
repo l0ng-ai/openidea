@@ -1355,17 +1355,20 @@ export class EditorController implements SlotHost {
     await this.projectTransition;
     this.checkOpening(generation);
     // Files opened with another application, then images/binary/huge files in a
-    // contributed viewer, unless already open as text.
+    // contributed viewer, unless already open as text: in a tab, or kept without one for its
+    // unsaved changes, which a viewer without its own document would hide while Save writes them.
     if (!o.asText && !findTab(useTabs.getState(), fileKey(path))) {
-      if (o.external === false ? opensExternally(path) : await openFileExternally(path)) return;
+      const kept = this.manager.get(path)?.getMeta().dirty;
+      if (!kept && (o.external === false ? opensExternally(path) : await openFileExternally(path))) return;
       const viewer = await resolveFileEditor(path);
       if (viewer) {
+        const hides = kept && !documentLifecycle(viewer.input, useContributions.getState().editorKinds);
         try {
-          await this.admitInput(viewer.input, o, generation, viewer);
+          if (!hides) await this.admitInput(viewer.input, o, generation, viewer);
         } finally {
           await viewer.rollback();
         }
-        return;
+        if (!hides) return;
       }
     }
     await this.admitInput(fileInput(path), o, generation);
@@ -1991,8 +1994,9 @@ export class EditorController implements SlotHost {
   }
   /** Reload from Disk: re-reads the open, unmodified documents of `paths`. */
   /**
-   * A file changed on disk while its buffer had unsaved changes: the buffer keeps them (autosave
-   * leaves the file alone) until the user loads the disk version or saves over it.
+   * A file changed on disk while its buffer had unsaved changes, or turned binary under a clean
+   * one: the buffer keeps its text (autosave leaves the file alone) until the user loads the disk
+   * version or saves over it.
    */
   private onDiskConflict(path: string) {
     const key = `disk-conflict:${path}`;
@@ -2001,9 +2005,13 @@ export class EditorController implements SlotHost {
       key,
       sticky: true,
       title: tx`${basename(path)} changed on disk`,
-      body: tx(
-        "The file was changed outside the IDE while it has unsaved changes in the editor. Saving keeps the editor's version and overwrites the file.",
-      ),
+      body: this.manager.get(path)?.getMeta().dirty
+        ? tx(
+            "The file was changed outside the IDE while it has unsaved changes in the editor. Saving keeps the editor's version and overwrites the file.",
+          )
+        : tx(
+            "The file was replaced outside the IDE with content that can't be shown as text. Saving keeps the editor's version and overwrites the file.",
+          ),
       actions: [
         {
           label: tx("Load Changes from Disk"),
