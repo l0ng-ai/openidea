@@ -59,6 +59,8 @@ export interface DocEntry {
   file?: string;
   /** Declaration of the documented element (Edit Source), resolved on demand. */
   source?: () => Promise<Location | null>;
+  /** Trusted external documentation supplied by the language, never parsed from Markdown. */
+  externalUrl?: string;
 }
 
 export interface DefinitionTarget {
@@ -89,6 +91,12 @@ export type LspPopup =
       entries: DocEntry[];
       index: number;
       themeClasses: string;
+    }
+  | {
+      /** Read-only file contents shown without creating an editor tab (Project Quick Preview). */
+      kind: "filePreview";
+      path: string;
+      anchor: PopupPoint;
     }
   | {
       kind: "definition";
@@ -200,6 +208,11 @@ export function closePopup() {
   const previous = useLspPopup.getState().popup;
   useLspPopup.setState({ popup: null });
   disposed(previous);
+}
+
+/** Dismiss Project Quick Preview without closing an unrelated editor popup. */
+export function closeFilePreview() {
+  if (useLspPopup.getState().popup?.kind === "filePreview") closePopup();
 }
 
 /** Replaces the open popup's state without remounting it (doc history, definition switching). */

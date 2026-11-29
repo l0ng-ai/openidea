@@ -366,6 +366,9 @@
   flex: 1;
   min-height: 0;
 }
+.treeHost[data-empty] > :first-child {
+  flex: 0 0 32px;
+}
 .nodeRow {
   display: flex;
   align-items: center;
@@ -1053,6 +1056,22 @@
 .modifyProps .formLabel {
   text-align: left;
   overflow-wrap: anywhere;
+}
+.propertiesPanel {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 22%) minmax(0, 1fr);
+  align-content: start;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  min-height: 0;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+}
+.propertiesPanel .formLabel {
+  text-align: left;
 }
 .grantsPanel {
   flex: 1;

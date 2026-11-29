@@ -118,6 +118,41 @@ for (const { width, split } of [{ width: 220 }, { width: 280 }, { width: 520 }, 
   });
 }
 
+test("Paste on right click pastes on a plain right-click and keeps the menu on Shift+right-click", async ({
+  workbench: page,
+}) => {
+  const terminal = page.getByRole("region", { name: "Terminal", exact: true });
+  await page.evaluate(async () => {
+    const layout = await import("/src/workbench/toolwindows/store.ts" as string);
+    layout.showToolWindow("terminal", true);
+  });
+  const output = terminal.getByRole("tabpanel").locator(".xterm");
+  await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
+  await page.evaluate(async () => {
+    const { useProject } = await import("/src/platform/project.ts" as string);
+    const settings = useProject.getState().settings ?? {};
+    useProject.setState({
+      settings: { ...settings, terminal: { ...settings.terminal, rightClickPaste: true } },
+    });
+    const { activeSession } = await import("/src/features/terminal/store.ts" as string);
+    const session = activeSession();
+    const w = window as unknown as { __pastes: number };
+    w.__pastes = 0;
+    session.pasteClipboard = () => {
+      w.__pastes += 1;
+      return Promise.resolve();
+    };
+  });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  await output.click({ button: "right", position: { x: 25, y: 50 } });
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __pastes: number }).__pastes)).toBe(1);
+  await expect(menu).toBeHidden();
+  await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
+  await output.click({ button: "right", modifiers: ["Shift"], position: { x: 25, y: 50 } });
+  await expect(menu.getByRole("menuitem", { name: /^Paste/ })).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { __pastes: number }).__pastes)).toBe(1);
+});
+
 test("wide terminal search leaves the grid in place and avoids covering the active match", async ({
   workbench: page,
 }) => {

@@ -4523,6 +4523,21 @@ impl LspManager {
         }
     }
 
+    /// Stops `server` on request. It stays down until a document it serves is opened again,
+    /// which starts it like any first start.
+    pub async fn stop(&self, server: ide_core::ServerId) -> IdeResult<()> {
+        let _reconfigure = self.reconfigure_lock.lock().await;
+        let s = self
+            .servers
+            .lock()
+            .iter()
+            .find(|s| s.id == server)
+            .cloned()
+            .ok_or_else(|| IdeError::not_found(format!("unknown language server {server}")))?;
+        self.stop_instance(&s, true).await;
+        Ok(())
+    }
+
     /// Gracefully stops the current instance (`shutdown` + `exit`, then kill).
     async fn stop_instance(&self, server: &Arc<Server>, final_stop: bool) {
         let Some(run) = server.begin_stop(&self.sink, final_stop) else {

@@ -1091,6 +1091,14 @@ mod imp {
         wit::settings::get(key)
     }
 
+    pub fn open_settings(page: Option<&str>) -> Result<(), Error> {
+        wit::settings::open(page).map_err(error)
+    }
+
+    pub fn open_permissions() -> Result<(), Error> {
+        wit::settings::open_permissions().map_err(error)
+    }
+
     pub fn extension_contributions(point: &str) -> Result<Vec<crate::Contribution>, Error> {
         let list = wit::extensions::contributions(point).map_err(error)?;
         Ok(list.into_iter().map(|c| crate::Contribution { plugin: c.plugin, data: c.data }).collect())
@@ -1551,6 +1559,23 @@ pub fn open_location(path: &str, line: u32, column: u32) -> Result<(), Error> {
 /// user's value (project over global) or the schema's default.
 pub fn setting(key: &str) -> Option<String> {
     imp::setting(key)
+}
+
+/// Opens Settings at one of the plugin's own pages in the window the current
+/// command or event came from (API 1.19): `page` is the `id` of a
+/// `[[contributes.settings.pages]]` entry, `None` for the plugin's settings
+/// node itself. Lets a notice say "change it in Settings" with a button that
+/// goes there. `Invalid` outside a command or event; `NotFound` for an
+/// undeclared page.
+pub fn open_settings(page: Option<&str>) -> Result<(), Error> {
+    imp::open_settings(page)
+}
+
+/// Opens Settings › Plugins at this plugin's permissions (API 1.19), where the
+/// user can grant an optional capability that was refused. `Invalid` outside
+/// a command or event.
+pub fn open_permissions() -> Result<(), Error> {
+    imp::open_permissions()
 }
 
 /// A boolean setting.

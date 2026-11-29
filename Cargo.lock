@@ -4198,6 +4198,7 @@ version = "0.1.55"
 dependencies = [
  "ide-core",
  "serde",
+ "serde_json",
  "specta",
  "tempfile",
  "which",
@@ -4490,6 +4491,7 @@ dependencies = [
  "ide-docker",
  "ide-extension",
  "ide-flutter",
+ "ide-github",
  "ide-heap",
  "ide-http",
  "ide-index",
@@ -4547,9 +4549,13 @@ dependencies = [
 name = "ide-http"
 version = "0.1.55"
 dependencies = [
+ "base64 0.22.1",
+ "http",
  "hyper-util",
  "ide-core",
  "ide-vfs",
+ "objc2-cf-network",
+ "objc2-core-foundation",
  "parking_lot 0.12.5",
  "reqwest",
  "rustls",
@@ -4745,18 +4751,22 @@ dependencies = [
 name = "ide-notebook"
 version = "0.1.55"
 dependencies = [
+ "futures",
  "ide-core",
+ "ide-http",
  "ide-vfs",
  "jupyter-protocol",
  "jupyter-zmq-client",
  "libc",
  "parking_lot 0.12.5",
+ "reqwest",
  "serde",
  "serde_json",
  "specta",
  "specta-typescript",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "uuid",
  "windows-sys 0.61.2",
  "zeromq",
@@ -4822,6 +4832,7 @@ dependencies = [
 name = "ide-run"
 version = "0.1.55"
 dependencies = [
+ "blake3",
  "dunce",
  "encoding_rs",
  "ide-build",
@@ -6322,6 +6333,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-cf-network"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4b4c9e30e636e2cd7d7414f320af2e0aa86f686adfc6f1bbe50b92366e4309c8"
+dependencies = [
+ "objc2-core-foundation",
+]
+
+[[package]]
 name = "objc2-cloud-kit"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6749,7 +6769,6 @@ dependencies = [
  "ide-drag-out",
  "ide-extension",
  "ide-fonts",
- "ide-github",
  "ide-host",
  "ide-http",
  "ide-jsonrpc",

@@ -27,7 +27,7 @@ import { observeElementOffset, observeElementRect, useVirtualizer } from "@tanst
 import { Icon, type IconName } from "./icons";
 import { HighlightedText } from "./HighlightedText";
 import { Spinner } from "./Feedback";
-import { Scrollbar, hideNativeScrollbar, scrollNow } from "./Scrollbar";
+import { Scrollbar, hideNativeHorizontalScrollbar, hideNativeScrollbar, scrollNow } from "./Scrollbar";
 import { IconButton } from "./Button";
 import { fuzzyMatch } from "./match";
 import { acquirePopup } from "./popupState";
@@ -156,6 +156,8 @@ export interface TreeProps<T> {
   empty?: ReactNode;
   /** Rows wider than the pane scroll horizontally instead of clipping. */
   horizontalScroll?: boolean;
+  /** Use a fading horizontal overlay and follow the dominant wheel axis. */
+  overlayHorizontalScrollbar?: boolean;
   /** Optional display reordering between siblings; the caller owns the order. */
   reorder?: TreeReorder<T>;
   /** Rows can be dragged to other components: what dragging `nodes` (the pressed row, or the
@@ -371,6 +373,7 @@ export function Tree<T>(props: TreeProps<T>) {
   const byKey = useMemo(() => new Map(allRows.map((r) => [r.key, r])), [allRows]);
   const emptyState = !rows.length && !!empty && !query;
   const contentWidth = useContentWidth(scrollRef, rows, !!props.horizontalScroll);
+  const horizontalOverlay = !!props.horizontalScroll && !!props.overlayHorizontalScrollbar;
   const reordering = useTreeReorder(scrollRef, rows, emptyState ? undefined : props.reorder);
   // aria-posinset / aria-setsize among visible siblings (rows are virtualised).
   const positions = useMemo(() => siblingPositions(rows), [rows]);
@@ -398,6 +401,8 @@ export function Tree<T>(props: TreeProps<T>) {
     const wrap = tree?.parentElement;
     if (!tree || !wrap) return;
 
+    let recentWheel: { time: number; x: number; y: number }[] = [];
+
     // A compositor wheel scroll can paint beyond the mounted rows before the scroll event.
     const onWheel = (event: WheelEvent) => {
       if (!event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -405,16 +410,26 @@ export function Tree<T>(props: TreeProps<T>) {
       const dy =
         event.deltaY *
         (mode === WheelEvent.DOM_DELTA_PAGE ? tree.clientHeight : mode === WheelEvent.DOM_DELTA_LINE ? rowHeight : 1);
-      const top = tree.scrollTop;
-      if (!dy || (dy < 0 ? top <= 0 : top >= tree.scrollHeight - tree.clientHeight - 1)) return;
       const dx =
         event.deltaX *
         (mode === WheelEvent.DOM_DELTA_PAGE ? tree.clientWidth : mode === WheelEvent.DOM_DELTA_LINE ? rowHeight : 1);
-      if (scrollNow(tree, top + dy, tree.scrollLeft + dx)) event.preventDefault();
+      const { scrollTop, scrollLeft } = tree;
+      if (horizontalOverlay && tree.scrollWidth - tree.clientWidth > 1) {
+        // Match the dominant axis over the recent gesture, including its momentum events.
+        const time = event.timeStamp;
+        recentWheel = recentWheel.filter((input) => time - input.time <= 200);
+        recentWheel.push({ time, x: Math.abs(event.deltaX), y: Math.abs(event.deltaY) });
+        const horizontal = recentWheel.reduce((sum, input) => sum + input.x - input.y, 0) > 0;
+        const moved = scrollNow(tree, scrollTop + (horizontal ? 0 : dy), scrollLeft + (horizontal ? dx : 0));
+        if (moved || (horizontal ? dy : dx)) event.preventDefault();
+        return;
+      }
+      if (!dy || (dy < 0 ? scrollTop <= 0 : scrollTop >= tree.scrollHeight - tree.clientHeight - 1)) return;
+      if (scrollNow(tree, scrollTop + dy, scrollLeft + dx)) event.preventDefault();
     };
     wrap.addEventListener("wheel", onWheel, { passive: false });
     return () => wrap.removeEventListener("wheel", onWheel);
-  }, [emptyState, rowHeight]);
+  }, [emptyState, horizontalOverlay, rowHeight]);
 
   // Keep the keyboard lead in view when the lead changes — not when its index
   // shifts because expanding or collapsing elsewhere inserted rows above it:
@@ -785,7 +800,7 @@ export function Tree<T>(props: TreeProps<T>) {
             : undefined
         }
         tabIndex={0}
-        className={clsx(styles.tree, hideNativeScrollbar)}
+        className={clsx(styles.tree, hideNativeScrollbar, horizontalOverlay && hideNativeHorizontalScrollbar)}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
         onBlur={(e) => {
@@ -931,6 +946,7 @@ export function Tree<T>(props: TreeProps<T>) {
         </div>
       </div>
       <Scrollbar target={scrollRef} contentHeight={contentHeight} />
+      {horizontalOverlay && <Scrollbar target={scrollRef} contentWidth={contentWidth} horizontal />}
       {searching &&
         (speedSearchField ? (
           // Typing stays in the tree: a press here must not take its focus, which would end the search.

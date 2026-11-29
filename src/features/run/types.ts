@@ -23,12 +23,15 @@ import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 
 import { flutterType } from "./flutterType";
+import { xcodeType } from "./xcodeType";
 import { tomcatType } from "./tomcat";
 import { goBuildType, goTestType } from "./goTypes";
 
 import { dotnetProjectType, dotnetTestType } from "./dotnetTypes";
 import { rakeType, rspecType, rubyScriptType } from "./rubyTypes";
+import { celeryType } from "./celeryTypes";
 import { djangoTestType } from "./djangoTypes";
+import { fastapiType, flaskType } from "./pythonWebTypes";
 import { doctestType, pythonType, unittestType } from "./pythonTypes";
 import { phpunitType } from "./phpunitTypes";
 import { cypressType } from "./cypressType";
@@ -617,6 +620,7 @@ export const BUILTIN_TYPES: readonly RunConfigTypeContribution[] = [
   maven,
   godot,
   flutterType,
+  xcodeType,
   unreal,
   pythonType,
   pytest,
@@ -626,6 +630,9 @@ export const BUILTIN_TYPES: readonly RunConfigTypeContribution[] = [
   rakeType,
   rspecType,
   djangoTestType,
+  flaskType,
+  fastapiType,
+  celeryType,
   phpunitType,
   dotnetProjectType,
   dotnetTestType,
@@ -706,7 +713,17 @@ export function withParams(config: RunConfig, params: Record<string, string>, ty
         : {}),
     ...(type?.ownsWorkingDirectory ? { cwd: line.cwd ?? null } : {}),
     ...(line.stop ? { stopCommand: line.stop } : {}),
+    ...(line.setEnv ? { env: withEnv(config.env, line.setEnv) } : {}),
   };
+}
+
+function withEnv(env: Readonly<Record<string, string>>, set: Readonly<Record<string, string | null>>) {
+  const out = { ...env };
+  for (const [key, value] of Object.entries(set)) {
+    if (value === null) delete out[key];
+    else out[key] = value;
+  }
+  return out;
 }
 
 /** Whether "Emulate terminal in output console" applies to `config`. */

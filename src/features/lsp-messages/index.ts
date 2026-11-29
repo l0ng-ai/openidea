@@ -2,8 +2,13 @@
  * Language-server questions with action buttons (`window/showMessageRequest`).
  * Dart uses this to ask "Rename Anyway" when a rename would be invisible in
  * another file; answering null makes the server cancel the rename.
+ *
+ * Also the documents a server asks to show (`window/showDocument`), e.g. the
+ * expansion file of sourcekit-lsp's Expand Macro, or a web link for the browser.
  */
+import { openCodeLocation } from "@/editor/api";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
+import { openExternalUrl } from "@/platform/openUrl";
 import { ask } from "@/workbench/messages";
 
 const pending = new Map<number, AbortController>();
@@ -32,6 +37,18 @@ export function activate(): () => void {
     onIdeEvent("lspMessageRequestDone", (event) => {
       pending.get(event.id)?.abort();
       pending.delete(event.id);
+    }),
+    onIdeEvent("lspShowDocument", async ({ uri, path, selection, takeFocus }) => {
+      if (!path) return openExternalUrl(uri);
+      const range = selection
+        ? {
+            line: selection.start.line,
+            col: selection.start.col,
+            endLine: selection.end.line,
+            endCol: selection.end.col,
+          }
+        : undefined;
+      await openCodeLocation(path, range, { focus: takeFocus });
     }),
   ];
   return () => {

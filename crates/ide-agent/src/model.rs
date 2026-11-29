@@ -49,6 +49,74 @@ pub struct AgentCapabilities {
     pub context_usage: bool,
 }
 
+/// Why `AgentManager` is shutting down its live tasks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentShutdownReason {
+    WindowClose,
+    #[default]
+    Quit,
+    Restart,
+    BackendUpgrade,
+    BackendStop,
+}
+
+/// Why an in-flight turn stopped before completing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum InterruptionReason {
+    WindowClose,
+    Quit,
+    Restart,
+    BackendUpgrade,
+    BackendStop,
+    UnexpectedExit,
+    NetworkTimeout,
+}
+
+impl From<AgentShutdownReason> for InterruptionReason {
+    fn from(reason: AgentShutdownReason) -> Self {
+        match reason {
+            AgentShutdownReason::WindowClose => Self::WindowClose,
+            AgentShutdownReason::Quit => Self::Quit,
+            AgentShutdownReason::Restart => Self::Restart,
+            AgentShutdownReason::BackendUpgrade => Self::BackendUpgrade,
+            AgentShutdownReason::BackendStop => Self::BackendStop,
+        }
+    }
+}
+
+/// Recovery metadata recorded when an active turn was interrupted before finishing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentInterrupted {
+    pub reason: InterruptionReason,
+    pub at_ms: f64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub was_waiting_for_input: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_resume_once: bool,
+}
+
+/// Summary returned when reconciling interrupted tasks for a connected project window.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRecoveryReport {
+    /// Unique identifier of this `AgentManager` process incarnation.
+    pub instance_id: String,
+    /// `true` on the first reconciliation of this `AgentManager` incarnation.
+    pub first_reconcile: bool,
+    /// Task IDs automatically resumed during this reconciliation.
+    pub auto_resumed: Vec<String>,
+    /// Task IDs remaining in `Interrupted` (`Ask to resume`).
+    pub interrupted: Vec<String>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum Isolation {
@@ -117,6 +185,16 @@ pub struct AgentTask {
     // Boxed so that `AgentEvent::Task` stays within clippy's `large_enum_variant` bound on Windows.
     #[serde(default)]
     pub stats: Box<AgentSessionStats>,
+    /// Set when the task's last active turn was interrupted (window close, restart, crash, or
+    /// expired network retry window) and has not been resumed or dismissed yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted: Option<Box<AgentInterrupted>>,
+    /// Persisted unseen reply / input / failure state across window closes and remote reattaches.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unread: bool,
+    /// Per-session recovery / network auto-retry window override in minutes (`0` = Off; `None` = inherit global).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_window_mins: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -159,6 +237,9 @@ pub struct AgentRetry {
     /// When the next attempt starts (ms since the epoch).
     pub retry_at_ms: f64,
     pub error: Option<String>,
+    /// Set when OpenIDEA holds an active turn in `Waiting for network` until `deadline_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ms: Option<f64>,
 }
 
 /// Token pricing (Credits per 1M tokens) and context window capacity for one tier.
@@ -528,6 +609,9 @@ pub enum AgentEntry {
         /// Sent into a running turn rather than starting one.
         #[serde(default)]
         steered: bool,
+        /// Set when this turn was started automatically or via 1-click Resume to recover an interrupted turn.
+        #[serde(default)]
+        recovery: Option<InterruptionReason>,
     },
     Agent {
         text: String,
