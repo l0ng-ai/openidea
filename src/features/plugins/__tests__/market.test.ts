@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MarketPlugin } from "@/bindings";
 import { formatDownloads, groupMarket, monogram, suggestedFor, suggestionPaths } from "../market";
+import { installAllFromMarket } from "../store";
 
 const plugin = (id: string, more: Partial<MarketPlugin> = {}): MarketPlugin => ({
   id,
@@ -71,5 +72,21 @@ describe("helpers", () => {
   it("gives a plugin without an icon a stable initial and tone", () => {
     expect(monogram("acme.tool", ".env files").letter).toBe("E");
     expect(monogram("acme.tool", "x").tone).toBe(monogram("acme.tool", "renamed").tone);
+  });
+});
+
+describe("plugins.installFromMarket", () => {
+  it("installs the id or ids it is given one after another and ignores anything else", async () => {
+    const calls: string[] = [];
+    const install = async (id: string) => {
+      calls.push(`start ${id}`);
+      await Promise.resolve();
+      calls.push(`end ${id}`);
+      return null;
+    };
+    await installAllFromMarket(["a.one", 3, "a.two"], install);
+    await installAllFromMarket("a.three", install);
+    await installAllFromMarket(null, install);
+    expect(calls).toEqual(["start a.one", "end a.one", "start a.two", "end a.two", "start a.three", "end a.three"]);
   });
 });

@@ -11,6 +11,7 @@ interface ProjectTypeDefinition {
 
 // Add project types here: icons, detection, sorting and refresh all use this registry.
 // The first match wins; put specific SDK/build markers before their generic fallback.
+// Directories are listed with a trailing `/`, so only a pattern allowing it matches one (an Xcode bundle).
 export const PROJECT_TYPES = {
   flutter: { name: "Flutter", icon: "project-flutter", markers: ["pubspec.yaml"], requires: [".metadata"] },
   dart: { name: "Dart", icon: "file-dart", markers: ["pubspec.yaml"] },
@@ -31,7 +32,7 @@ export const PROJECT_TYPES = {
   node: { name: "Node.js", icon: "file-npm", markers: ["package.json"] },
   php: { name: "PHP", icon: "file-php", markers: ["composer.json"] },
   ruby: { name: "Ruby", icon: "file-ruby", markers: ["Gemfile"] },
-  swift: { name: "Swift", icon: "file-swift", markers: ["Package.swift"] },
+  swift: { name: "Swift", icon: "file-swift", markers: ["Package.swift", /^[^/]+\.(?:xcodeproj|xcworkspace)\/?$/i] },
   zig: { name: "Zig", icon: "file-zig", markers: ["build.zig"] },
   godot: { name: "Godot", icon: "file-godot", markers: ["project.godot"] },
   cmake: { name: "CMake", icon: "file-cmake", markers: ["CMakeLists.txt"] },
