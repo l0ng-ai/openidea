@@ -4525,5 +4525,10 @@
   "Select Schema File": "Select Schema File",
   "Mapping": "Mapping",
   "{catchAll} matches every file of its type: the built-in mappings no longer apply to them.": "{catchAll} matches every file of its type: the built-in mappings no longer apply to them.",
-  "Paths or glob patterns, relative to the project: config/*.json, **/*.app.yaml; !pattern leaves files out. Wins over the built-in mapping for the same files.": "Paths or glob patterns, relative to the project: config/*.json, **/*.app.yaml; !pattern leaves files out. Wins over the built-in mapping for the same files."
+  "Paths or glob patterns, relative to the project: config/*.json, **/*.app.yaml; !pattern leaves files out. Wins over the built-in mapping for the same files.": "Paths or glob patterns, relative to the project: config/*.json, **/*.app.yaml; !pattern leaves files out. Wins over the built-in mapping for the same files.",
+  "reStructuredText editor layout": "reStructuredText editor layout",
+  "Resize reStructuredText preview": "Resize reStructuredText preview",
+  "reStructuredText preview": "reStructuredText preview",
+  "Cannot preview reStructuredText": "Cannot preview reStructuredText",
+  "Remote images are not loaded": "Remote images are not loaded"
 }

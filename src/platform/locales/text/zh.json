@@ -11056,5 +11056,10 @@
   "Select Schema File": "选择 Schema 文件",
   "Mapping": "映射",
   "{catchAll} matches every file of its type: the built-in mappings no longer apply to them.": "{catchAll} 匹配该类型的所有文件：内置映射不再作用于它们。",
-  "Paths or glob patterns, relative to the project: config/*.json, **/*.app.yaml; !pattern leaves files out. Wins over the built-in mapping for the same files.": "相对于项目的路径或 glob 模式：config/*.json、**/*.app.yaml；!pattern 排除文件。对相同的文件优先于内置映射。"
+  "Paths or glob patterns, relative to the project: config/*.json, **/*.app.yaml; !pattern leaves files out. Wins over the built-in mapping for the same files.": "相对于项目的路径或 glob 模式：config/*.json、**/*.app.yaml；!pattern 排除文件。对相同的文件优先于内置映射。",
+  "reStructuredText editor layout": "reStructuredText 编辑器布局",
+  "Resize reStructuredText preview": "调整 reStructuredText 预览大小",
+  "reStructuredText preview": "reStructuredText 预览",
+  "Cannot preview reStructuredText": "无法预览 reStructuredText",
+  "Remote images are not loaded": "不加载远程图片"
 }
