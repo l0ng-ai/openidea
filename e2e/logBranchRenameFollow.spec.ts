@@ -129,7 +129,7 @@ test("Maximize Commit Message opens one or several full messages and closes with
   await expect(single).toBeHidden();
 
   await first.click();
-  await second.click({ modifiers: ["Control"] });
+  await second.click({ modifiers: ["ControlOrMeta"] });
   await first.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Maximize Commit Message", exact: true }).click();
   const multiple = page.getByRole("dialog", { name: "Commit Messages", exact: true });
