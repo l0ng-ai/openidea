@@ -65,7 +65,7 @@ optional = ["net:127.0.0.1", "clipboard.read"]
 | `clipboard.read`    | 中   | `host::read_clipboard`：读取剪贴板的文本和图片，仅限用户运行的命令和视图操作（事件处理器等无人值守的调用会被拒绝）             | 1.11                       |
 | `agents`            | 中   | `host::fork_agent_session`：把录制的原生 agent 会话（`claude` 或 `codex`）派生为当前窗口项目中的新任务；仅限受信任项目         | 1.18                       |
 | `secrets`           | 中   | 请求头中的 `{{secret:<name>}}`、`secret_is_set`、`secret_set`、`secret_delete`                                                 | 1.0                        |
-| `net:<host>`        | 中   | `host::fetch` 通过 HTTPS（以及回环地址的 HTTP）访问该主机；`*.example.com` 匹配子域名                                          | 1.0                        |
+| `net:<host>`        | 中   | `host::fetch` / `host::fetch_stream` 通过 HTTPS（以及回环地址的 HTTP）访问该主机；`*.example.com` 匹配子域名                   | 1.0                        |
 | `net:ask`           | 中   | 第一次请求未声明的 HTTPS 主机时询问用户                                                                                        | 1.5                        |
 | `net.http:<host>`   | 中   | 通过未加密的 HTTP 访问该主机                                                                                                   | 1.4                        |
 | `database.sources`  | 中   | 只管理插件自己的项目数据源并写入其凭据；仅限受信任项目                                                                         | 1.4                        |

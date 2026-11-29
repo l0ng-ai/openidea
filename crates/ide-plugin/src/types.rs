@@ -574,6 +574,15 @@ pub struct HttpResponse {
     pub body: Vec<u8>,
 }
 
+/// A response whose body is still arriving (WIT `net.response-stream`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HttpStreamHead {
+    /// Owned by this plugin instance; read with [`crate::HostApi::http_stream_read`].
+    pub id: u64,
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+}
+
 /// What a one-off process printed (WIT `process.output`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProcessOutput {
