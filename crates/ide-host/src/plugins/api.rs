@@ -2043,8 +2043,14 @@ impl HostApi for PluginApi {
     fn open_editors(&self, client: &str) -> Result<Vec<ide_plugin::OpenEditor>, HostError> {
         self.shared.workspace().ok_or_else(|| HostError::NotFound("window project".into()))?.open_editors(client)
     }
-    fn editor_open(&self, client: &str, path: &Path, selection: Option<ide_core::Range>) -> Result<(), HostError> {
-        self.shared.sink.emit(Some(client), PluginEvent::EditorOpen { path: path.into(), selection });
+    fn editor_open(
+        &self,
+        client: &str,
+        path: &Path,
+        selection: Option<ide_core::Range>,
+        as_text: bool,
+    ) -> Result<(), HostError> {
+        self.shared.sink.emit(Some(client), PluginEvent::EditorOpen { path: path.into(), selection, as_text });
         Ok(())
     }
     fn editor_ranges(

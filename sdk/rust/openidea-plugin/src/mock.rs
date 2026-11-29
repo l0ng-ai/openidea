@@ -155,6 +155,7 @@ struct State {
     revealed_views: Vec<String>,
     opened_settings: Vec<Option<String>>,
     opened_permissions: usize,
+    opened_as_text: Vec<String>,
     diagnostics: BTreeMap<String, Vec<Diagnostic>>,
     provider_diagnostics: BTreeMap<String, Vec<Diagnostic>>,
     secrets: BTreeMap<String, String>,
@@ -602,6 +603,11 @@ impl MockHost {
     /// How often [`crate::host::open_permissions`] was called.
     pub fn opened_permissions(&self) -> usize {
         self.state.borrow().opened_permissions
+    }
+
+    /// Paths opened with [`crate::host::open_editor_as_text`], in order.
+    pub fn opened_as_text(&self) -> Vec<String> {
+        self.state.borrow().opened_as_text.clone()
     }
 
     /// The commit being prepared that [`crate::host::pending_commit`] returns
@@ -1847,6 +1853,12 @@ pub mod current {
                 selections: selection.into_iter().collect(),
             });
         });
+        Ok(())
+    }
+    /// The mock has no custom editors: the text editor opens as with [`editor_open`].
+    pub fn editor_open_as_text(path: &str, selection: Option<Range>) -> Result<(), Error> {
+        editor_open(path, selection)?;
+        with(|s| s.opened_as_text.push(path.to_owned()));
         Ok(())
     }
     fn valid_ranges(text: &str, ranges: &[Range]) -> bool {

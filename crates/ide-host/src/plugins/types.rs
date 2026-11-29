@@ -277,8 +277,9 @@ pub enum PluginEvent {
     /// Complete replacement of one plugin's console highlight rules (empty: none).
     #[serde(rename_all = "camelCase")]
     ConsoleRulesChanged { plugin_id: String, rules: Vec<ide_plugin::ConsoleRule> },
-    /// Open a file in the invoking window.
-    EditorOpen { path: ide_core::IpcPath, selection: Option<ide_core::Range> },
+    /// Open a file in the invoking window; `as_text` in the text editor even when a custom editor claims it.
+    #[serde(rename_all = "camelCase")]
+    EditorOpen { path: ide_core::IpcPath, selection: Option<ide_core::Range>, as_text: bool },
     /// Change selection or scrolling only in this window's already open editor.
     EditorRanges { path: ide_core::IpcPath, ranges: Vec<ide_core::Range>, reveal: bool },
     /// A bounded output channel snapshot, or withdrawal when the plugin stops.
