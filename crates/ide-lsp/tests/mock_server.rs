@@ -4991,6 +4991,29 @@ async fn features_limit_what_a_server_is_used_for() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_server_starts_again_when_a_file_it_serves_opens() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (_, a) = h.open("a.mk", "x");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    let id = h.mgr.servers()[0].id;
+    tokio::time::timeout(Duration::from_secs(5), h.mgr.stop(id)).await.unwrap().unwrap();
+    assert_eq!(s.requested("shutdown").len(), 1);
+    assert_eq!(s.notified("exit").len(), 1);
+    assert_eq!(h.statuses("mock").last(), Some(&ServerStatus::Stopped));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(s.launches.load(Ordering::SeqCst), 1, "stays down until needed");
+
+    let (_, b) = h.open("b.mk", "y");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    assert_eq!(s.launches.load(Ordering::SeqCst), 2);
+    let opened: Vec<Value> =
+        s.notified("textDocument/didOpen").iter().map(|p| p["textDocument"]["uri"].clone()).collect();
+    assert!(opened.contains(&json!(uri_of(&a))) && opened.contains(&json!(uri_of(&b))), "{opened:?}");
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn shutdown_all_stops_gracefully() {
     let h = harness(&[("mock", incremental_caps())]);
     h.open("a.mk", "x");
