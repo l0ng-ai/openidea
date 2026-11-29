@@ -59,6 +59,69 @@ test("Search Everywhere keeps line numbers visible beside long Text result filen
   await search.press("ArrowDown");
   await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true");
 });
+
+test("Text match options use buttons and Alt mnemonics and reach the backend", async ({ workbench: page }) => {
+  const storageKey = "openidea.search.textOptions.v1";
+  await stubDesktop(page);
+  await page.evaluate((key) => {
+    localStorage.removeItem(key);
+    const queries: Array<{ pattern: string; caseSensitive: boolean; wholeWord: boolean; isRegex: boolean }> = [];
+    Object.assign(window, { __seTextQueries: queries });
+    window.__ipc.handlers.search_start = ({ query, onEvent }) => {
+      queries.push(query);
+      setTimeout(() => {
+        window.__ipc.send(onEvent, {
+          type: "done",
+          summary: { files: 0, matches: 0, limitHit: false, cancelled: false, elapsedMs: 1 },
+        });
+      }, 0);
+      return null;
+    };
+  }, storageKey);
+
+  await doubleShift(page);
+  const dialog = page.getByRole("dialog", { name: "Search Everywhere" });
+  await dialog.getByRole("tab", { name: "Text", exact: true }).click();
+  const search = dialog.getByRole("combobox", { name: "Search query" });
+  await search.fill("needle");
+  const matchCase = dialog.getByRole("button", { name: "Match Case", exact: true });
+  const words = dialog.getByRole("button", { name: "Words", exact: true });
+  const regex = dialog.getByRole("button", { name: "Regex", exact: true });
+  await expect(matchCase).toHaveAttribute("aria-pressed", "false");
+  await expect(words).toHaveAttribute("aria-pressed", "false");
+  await expect(regex).toHaveAttribute("aria-pressed", "false");
+
+  await matchCase.click();
+  await expect(search).toBeFocused();
+  await search.press("Alt+w");
+  await search.press("Alt+x");
+  await expect(matchCase).toHaveAttribute("aria-pressed", "true");
+  await expect(words).toHaveAttribute("aria-pressed", "true");
+  await expect(regex).toHaveAttribute("aria-pressed", "true");
+  const lastQuery = () =>
+    page.evaluate((key) => {
+      const queries = (
+        window as unknown as {
+          __seTextQueries: Array<{ pattern: string; caseSensitive: boolean; wholeWord: boolean; isRegex: boolean }>;
+        }
+      ).__seTextQueries;
+      return {
+        query: queries.filter((q) => q.pattern === "needle").at(-1),
+        stored: JSON.parse(localStorage.getItem(key)!),
+      };
+    }, storageKey);
+  await expect.poll(lastQuery).toMatchObject({
+    query: { pattern: "needle", caseSensitive: true, wholeWord: true, isRegex: true },
+    stored: { caseSensitive: true, wholeWord: true, isRegex: true },
+  });
+
+  await search.press("Alt+c");
+  await expect(matchCase).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(lastQuery).toMatchObject({
+    query: { caseSensitive: false, wholeWord: true, isRegex: true },
+    stored: { caseSensitive: false, wholeWord: true, isRegex: true },
+  });
+});
 import type { Page } from "@playwright/test";
 
 test("action names stay readable beside shortcuts and categories", async ({ workbench: page }) => {
