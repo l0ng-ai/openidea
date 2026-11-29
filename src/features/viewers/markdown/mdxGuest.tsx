@@ -7,12 +7,12 @@
  */
 import { MDXProvider } from "@mdx-js/react";
 import * as MDXReact from "@mdx-js/react";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useSyncExternalStore } from "react";
 import * as ReactDOM from "react-dom";
 import * as ReactDOMClient from "react-dom/client";
 import * as JsxDevRuntime from "react/jsx-dev-runtime";
 import * as JsxRuntime from "react/jsx-runtime";
-import type { MdxBundlePayload, MdxPreviewError } from "./mdxTypes";
+import type { MdxBundlePayload, MdxMediaPayload, MdxMermaidResult, MdxPreviewError } from "./mdxTypes";
 import { MDX_FRAME_TAG } from "./mdxTypes";
 
 type ModuleFactory = (
@@ -142,19 +142,78 @@ const reactDomCompat = {
   },
 };
 
-const jsxDevCompat = {
+const INTERCEPTED_HTML_TAGS = new Set(["a", "img", "video", "audio", "pre"]);
+const guestHtmlProxies = new Map<string, React.FC<Record<string, unknown>>>();
+
+function getGuestHtmlProxy(tag: string): React.FC<Record<string, unknown>> {
+  let proxy = guestHtmlProxies.get(tag);
+  if (!proxy) {
+    proxy = function GuestHtmlTagProxy(props: Record<string, unknown>) {
+      const mdxComponents = MDXReactUnwrapped.useMDXComponents() as Record<
+        string,
+        React.ComponentType<Record<string, unknown>> | undefined
+      >;
+      const Override = mdxComponents?.[tag];
+      if (Override) return <Override {...props} />;
+      return ReactUnwrapped.createElement(tag, props);
+    };
+    guestHtmlProxies.set(tag, proxy);
+  }
+  return proxy;
+}
+
+function mapGuestElementType(type: unknown): React.ElementType {
+  if (typeof type === "string" && INTERCEPTED_HTML_TAGS.has(type)) {
+    return getGuestHtmlProxy(type);
+  }
+  return type as React.ElementType;
+}
+
+const guestCreateElement = (type: unknown, props?: unknown, ...children: React.ReactNode[]) =>
+  ReactUnwrapped.createElement(
+    mapGuestElementType(type),
+    (props ?? null) as Record<string, unknown> | null,
+    ...children,
+  );
+
+const guestReact = {
+  ...ReactUnwrapped,
+  createElement: guestCreateElement,
+};
+
+const guestJsxRuntime = {
   ...JsxRuntimeUnwrapped,
+  jsx: (type: unknown, props: unknown, key?: React.Key) =>
+    JsxRuntimeUnwrapped.jsx(mapGuestElementType(type), props, key),
+  jsxs: (type: unknown, props: unknown, key?: React.Key) =>
+    JsxRuntimeUnwrapped.jsxs(mapGuestElementType(type), props, key),
+};
+
+const jsxDevCompat = {
+  ...guestJsxRuntime,
   ...JsxDevRuntimeUnwrapped,
   Fragment: JsxRuntimeUnwrapped.Fragment ?? ReactUnwrapped.Fragment,
+  jsx: guestJsxRuntime.jsx,
+  jsxs: guestJsxRuntime.jsxs,
   jsxDEV:
     typeof JsxDevRuntimeUnwrapped.jsxDEV === "function"
-      ? JsxDevRuntimeUnwrapped.jsxDEV
-      : (type: React.ElementType, props: unknown, key?: React.Key) => JsxRuntimeUnwrapped.jsx(type, props, key),
+      ? (type: unknown, props: unknown, key?: React.Key, isStatic?: boolean, source?: unknown, self?: unknown) =>
+          (
+            JsxDevRuntimeUnwrapped.jsxDEV as (
+              t: React.ElementType,
+              p: unknown,
+              k?: React.Key,
+              s?: boolean,
+              src?: unknown,
+              sf?: unknown,
+            ) => React.ReactElement
+          )(mapGuestElementType(type), props, key, isStatic, source, self)
+      : (type: unknown, props: unknown, key?: React.Key) => guestJsxRuntime.jsx(type, props, key),
 };
 
 const BUILTIN_MODULES: Record<string, unknown> = {
-  react: { ...ReactUnwrapped, default: ReactUnwrapped, __esModule: true },
-  "react/jsx-runtime": { ...JsxRuntimeUnwrapped, default: JsxRuntimeUnwrapped, __esModule: true },
+  react: { ...guestReact, default: guestReact, __esModule: true },
+  "react/jsx-runtime": { ...guestJsxRuntime, default: guestJsxRuntime, __esModule: true },
   "react/jsx-dev-runtime": { ...jsxDevCompat, default: jsxDevCompat, __esModule: true },
   "react-dom": { ...reactDomCompat, default: reactDomCompat, __esModule: true },
   "react-dom/client": {
@@ -216,8 +275,8 @@ export function compileGuestCjsFactory(cjsCode: string, filePath: string, doc: D
   if (typeof scriptEl.__mdxOuterFactory !== "function") {
     throw new Error(`Failed to instantiate module ${filePath}`);
   }
-  const reactScope: Record<string, unknown> = { React: ReactUnwrapped };
-  const reactRecord = ReactUnwrapped as unknown as Record<string, unknown>;
+  const reactScope: Record<string, unknown> = { React: guestReact };
+  const reactRecord = guestReact as unknown as Record<string, unknown>;
   for (const key of AMBIENT_REACT_EXPORTS) {
     reactScope[key] = reactRecord[key];
   }
@@ -396,9 +455,81 @@ function TabsGuest({ children }: { children?: React.ReactNode }) {
   );
 }
 
+let guestThemeRevision = 0;
+let lastThemeSignature = "";
+const guestThemeListeners = new Set<() => void>();
+
+function subscribeGuestTheme(cb: () => void): () => void {
+  guestThemeListeners.add(cb);
+  return () => {
+    guestThemeListeners.delete(cb);
+  };
+}
+
+const guestMediaBlobUrls = new Map<string, string>();
+let guestMediaRevision = 0;
+const guestMediaListeners = new Set<() => void>();
+
+function subscribeGuestMedia(cb: () => void): () => void {
+  guestMediaListeners.add(cb);
+  return () => {
+    guestMediaListeners.delete(cb);
+  };
+}
+
+function clearGuestMediaBlobs(): void {
+  for (const url of guestMediaBlobUrls.values()) {
+    URL.revokeObjectURL(url);
+  }
+  guestMediaBlobUrls.clear();
+  guestMediaRevision++;
+  for (const fn of guestMediaListeners) fn();
+}
+
+function flattenNodeText(node: React.ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(flattenNodeText).join("");
+  if (React.isValidElement<{ children?: React.ReactNode }>(node)) return flattenNodeText(node.props.children);
+  return "";
+}
+
+function extractMermaidCode(children: React.ReactNode): string | null {
+  const items = React.Children.toArray(children);
+  if (items.length !== 1 || !React.isValidElement<{ className?: unknown; children?: React.ReactNode }>(items[0])) {
+    return null;
+  }
+  const cls = typeof items[0].props.className === "string" ? items[0].props.className : "";
+  if (!/(?:^|\s)language-mermaid(?:\s|$)/i.test(cls)) return null;
+  const text = flattenNodeText(items[0].props.children);
+  return text.trim() ? text : null;
+}
+
+function extractChildSourceAttr(children: React.ReactNode): {
+  childSrc: string | null;
+  keptChildren: React.ReactNode[];
+} {
+  let childSrc: string | null = null;
+  const keptChildren: React.ReactNode[] = [];
+  for (const child of React.Children.toArray(children)) {
+    if (
+      React.isValidElement<{ src?: unknown }>(child) &&
+      child.type === "source" &&
+      typeof child.props.src === "string" &&
+      child.props.src.trim()
+    ) {
+      if (!childSrc) childSrc = child.props.src;
+      continue;
+    }
+    keptChildren.push(child);
+  }
+  return { childSrc, keptChildren };
+}
+
 export function createGuestDocsComponents(options: {
   onOpenLink: (href: string) => void;
   resolveImage?: (src: string) => Promise<string | null>;
+  resolveMedia?: (src: string) => Promise<MdxMediaPayload | null>;
+  renderMermaid?: (source: string) => Promise<MdxMermaidResult | null>;
 }): NonNullable<React.ComponentProps<typeof MDXProvider>["components"]> {
   const GuestImg = ({
     src,
@@ -408,7 +539,7 @@ export function createGuestDocsComponents(options: {
   }: React.ImgHTMLAttributes<HTMLImageElement> & { noZoom?: boolean }) => {
     const [resolvedPair, setResolvedPair] = useState<{ forSrc: string; url: string } | null>(null);
     const resolveImage = options.resolveImage;
-    const isDirect = Boolean(src && /^data:/i.test(src));
+    const isDirect = Boolean(src && /^(?:data|blob):/i.test(src));
 
     useEffect(() => {
       let live = true;
@@ -425,6 +556,178 @@ export function createGuestDocsComponents(options: {
 
     const effectiveSrc = isDirect ? src : resolvedPair && resolvedPair.forSrc === src ? resolvedPair.url : undefined;
     return <img src={effectiveSrc} alt={alt ?? ""} {...rest} />;
+  };
+
+  const GuestVideo = ({
+    src,
+    poster,
+    preload,
+    playsInline,
+    children,
+    ...rest
+  }: React.VideoHTMLAttributes<HTMLVideoElement>) => {
+    const mediaRev = useSyncExternalStore(
+      subscribeGuestMedia,
+      () => guestMediaRevision,
+      () => 0,
+    );
+    const { childSrc, keptChildren } = extractChildSourceAttr(children);
+    const rawSrc = typeof src === "string" && src.trim() ? src : (childSrc ?? undefined);
+    const isDirect = Boolean(rawSrc && /^(?:data|blob):/i.test(rawSrc));
+    const cachedUrl = rawSrc && !isDirect ? guestMediaBlobUrls.get(rawSrc) : undefined;
+    const [resolvedMedia, setResolvedMedia] = useState<{ key: string; url: string } | null>(null);
+    const [resolvedPoster, setResolvedPoster] = useState<{ forPoster: string; url: string } | null>(null);
+    const resolveMedia = options.resolveMedia;
+    const resolveImage = options.resolveImage;
+
+    useEffect(() => {
+      let live = true;
+      if (!rawSrc || isDirect || !resolveMedia || guestMediaBlobUrls.has(rawSrc)) return;
+      void resolveMedia(rawSrc).then((payload) => {
+        if (!live || !payload) return;
+        let blobUrl = guestMediaBlobUrls.get(rawSrc);
+        if (!blobUrl) {
+          blobUrl = URL.createObjectURL(new Blob([payload.bytes as Uint8Array<ArrayBuffer>], { type: payload.mime }));
+          guestMediaBlobUrls.set(rawSrc, blobUrl);
+        }
+        setResolvedMedia({ key: `${mediaRev}:${rawSrc}`, url: blobUrl });
+      });
+      return () => {
+        live = false;
+      };
+    }, [isDirect, mediaRev, rawSrc, resolveMedia]);
+
+    const isDirectPoster = Boolean(poster && /^(?:data|blob):/i.test(poster));
+    useEffect(() => {
+      let live = true;
+      if (!poster || isDirectPoster || !resolveImage) return;
+      void resolveImage(poster).then((url) => {
+        if (live && url) setResolvedPoster({ forPoster: poster, url });
+      });
+      return () => {
+        live = false;
+      };
+    }, [isDirectPoster, poster, resolveImage]);
+
+    const effectiveSrc = isDirect
+      ? rawSrc
+      : (cachedUrl ?? (rawSrc && resolvedMedia?.key === `${mediaRev}:${rawSrc}` ? resolvedMedia.url : undefined));
+    const effectivePoster = isDirectPoster
+      ? poster
+      : resolvedPoster && resolvedPoster.forPoster === poster
+        ? resolvedPoster.url
+        : undefined;
+
+    return (
+      <video
+        src={effectiveSrc}
+        poster={effectivePoster}
+        preload={preload ?? "metadata"}
+        playsInline={playsInline ?? true}
+        {...rest}
+      >
+        {keptChildren.length > 0 ? keptChildren : null}
+      </video>
+    );
+  };
+
+  const GuestAudio = ({ src, preload, children, ...rest }: React.AudioHTMLAttributes<HTMLAudioElement>) => {
+    const mediaRev = useSyncExternalStore(
+      subscribeGuestMedia,
+      () => guestMediaRevision,
+      () => 0,
+    );
+    const { childSrc, keptChildren } = extractChildSourceAttr(children);
+    const rawSrc = typeof src === "string" && src.trim() ? src : (childSrc ?? undefined);
+    const isDirect = Boolean(rawSrc && /^(?:data|blob):/i.test(rawSrc));
+    const cachedUrl = rawSrc && !isDirect ? guestMediaBlobUrls.get(rawSrc) : undefined;
+    const [resolvedMedia, setResolvedMedia] = useState<{ key: string; url: string } | null>(null);
+    const resolveMedia = options.resolveMedia;
+
+    useEffect(() => {
+      let live = true;
+      if (!rawSrc || isDirect || !resolveMedia || guestMediaBlobUrls.has(rawSrc)) return;
+      void resolveMedia(rawSrc).then((payload) => {
+        if (!live || !payload) return;
+        let blobUrl = guestMediaBlobUrls.get(rawSrc);
+        if (!blobUrl) {
+          blobUrl = URL.createObjectURL(new Blob([payload.bytes as Uint8Array<ArrayBuffer>], { type: payload.mime }));
+          guestMediaBlobUrls.set(rawSrc, blobUrl);
+        }
+        setResolvedMedia({ key: `${mediaRev}:${rawSrc}`, url: blobUrl });
+      });
+      return () => {
+        live = false;
+      };
+    }, [isDirect, mediaRev, rawSrc, resolveMedia]);
+
+    const effectiveSrc = isDirect
+      ? rawSrc
+      : (cachedUrl ?? (rawSrc && resolvedMedia?.key === `${mediaRev}:${rawSrc}` ? resolvedMedia.url : undefined));
+
+    return (
+      <audio src={effectiveSrc} preload={preload ?? "metadata"} {...rest}>
+        {keptChildren.length > 0 ? keptChildren : null}
+      </audio>
+    );
+  };
+
+  const GuestMermaid = ({ source }: { source: string }) => {
+    const themeRev = useSyncExternalStore(
+      subscribeGuestTheme,
+      () => guestThemeRevision,
+      () => 0,
+    );
+    const renderMermaid = options.renderMermaid;
+    const [drawn, setDrawn] = useState<MdxMermaidResult | null>(null);
+
+    useEffect(() => {
+      let live = true;
+      if (!renderMermaid || !source.trim()) return;
+      void renderMermaid(source).then((res) => {
+        if (live && res) setDrawn(res);
+      });
+      return () => {
+        live = false;
+      };
+    }, [renderMermaid, source, themeRev]);
+
+    if (drawn && "svg" in drawn) {
+      return (
+        <div
+          data-mdx-mermaid="ok"
+          className="mdx-mermaid-output"
+          style={drawn.width ? ({ "--diagram-width": `${drawn.width}px` } as React.CSSProperties) : undefined}
+          // oxlint-disable-next-line react/no-danger -- sanitized by localSvg(reid(...)) on the host
+          dangerouslySetInnerHTML={{ __html: drawn.svg }}
+        />
+      );
+    }
+    if (drawn && "error" in drawn) {
+      return (
+        <div data-mdx-mermaid="error">
+          <pre>
+            <code className="language-mermaid">{source}</code>
+          </pre>
+          <div role="alert" className="mdx-mermaid-error">
+            {drawn.error}
+          </div>
+        </div>
+      );
+    }
+    return (
+      <pre data-mdx-mermaid="pending">
+        <code className="language-mermaid">{source}</code>
+      </pre>
+    );
+  };
+
+  const GuestPre = ({ children, ...rest }: React.HTMLAttributes<HTMLPreElement>) => {
+    const mermaidSource = extractMermaidCode(children);
+    if (mermaidSource !== null) {
+      return <GuestMermaid source={mermaidSource} />;
+    }
+    return <pre {...rest}>{children}</pre>;
   };
 
   const makeCallout =
@@ -458,6 +761,12 @@ export function createGuestDocsComponents(options: {
       </a>
     ),
     img: GuestImg,
+    video: GuestVideo,
+    audio: GuestAudio,
+    pre: GuestPre,
+    Mermaid: ({ chart, children }: { chart?: string; children?: React.ReactNode }) => (
+      <GuestMermaid source={typeof chart === "string" ? chart : flattenNodeText(children)} />
+    ),
     Note: makeCallout("note", "Note"),
     Tip: makeCallout("tip", "Tip"),
     Info: makeCallout("info", "Info"),
@@ -649,11 +958,21 @@ function applyGuestTheme(theme: { dark: boolean; vars: Record<string, string> },
   root.dataset.theme = theme.dark ? "dark" : "light";
   root.classList.toggle("dark", theme.dark);
   root.style.colorScheme = theme.dark ? "dark" : "light";
+  const pairs: string[] = [];
   for (const [k, v] of Object.entries(theme.vars)) {
-    if (k.startsWith("--openidea-")) root.style.setProperty(k, v);
+    if (k.startsWith("--openidea-")) {
+      root.style.setProperty(k, v);
+      pairs.push(`${k}=${v}`);
+    }
   }
   if (fontSizePx && Number.isFinite(fontSizePx)) {
     root.style.setProperty("--mdx-preview-font-size", `${fontSizePx}px`);
+  }
+  const sig = `${theme.dark}:${pairs.join(";")}`;
+  if (sig !== lastThemeSignature) {
+    lastThemeSignature = sig;
+    guestThemeRevision++;
+    for (const fn of guestThemeListeners) fn();
   }
 }
 
@@ -662,8 +981,10 @@ function startSandboxGuest(): void {
   if (!mountEl) return;
   const reactRoot = ReactDOMClient.createRoot(mountEl);
   let seq = 0;
-  let imgReqSeq = 1;
+  let reqSeq = 1;
   const pendingImgs = new Map<number, (dataUrl: string | null) => void>();
+  const pendingMedia = new Map<number, (media: MdxMediaPayload | null) => void>();
+  const pendingMermaid = new Map<number, (res: MdxMermaidResult | null) => void>();
 
   const postToHost = (payload: Record<string, unknown>) => {
     window.parent.postMessage({ tag: MDX_FRAME_TAG, ...payload }, "*");
@@ -673,9 +994,21 @@ function startSandboxGuest(): void {
     onOpenLink: (href) => postToHost({ op: "openLink", href }),
     resolveImage: (src) =>
       new Promise((resolve) => {
-        const reqId = imgReqSeq++;
+        const reqId = reqSeq++;
         pendingImgs.set(reqId, resolve);
         postToHost({ op: "resolveImage", reqId, src });
+      }),
+    resolveMedia: (src) =>
+      new Promise((resolve) => {
+        const reqId = reqSeq++;
+        pendingMedia.set(reqId, resolve);
+        postToHost({ op: "resolveMedia", reqId, src });
+      }),
+    renderMermaid: (source) =>
+      new Promise((resolve) => {
+        const reqId = reqSeq++;
+        pendingMermaid.set(reqId, resolve);
+        postToHost({ op: "renderMermaid", reqId, source });
       }),
   });
 
@@ -689,6 +1022,9 @@ function startSandboxGuest(): void {
       bundle?: MdxBundlePayload;
       reqId?: number;
       dataUrl?: string | null;
+      bytes?: Uint8Array | ArrayBuffer | null;
+      mime?: string | null;
+      result?: MdxMermaidResult | null;
     } | null;
     if (!data || data.tag !== MDX_FRAME_TAG) return;
 
@@ -702,10 +1038,34 @@ function startSandboxGuest(): void {
       return;
     }
 
+    if (data.op === "invalidateMedia") {
+      clearGuestMediaBlobs();
+      return;
+    }
+
     if (data.op === "imageResolved" && typeof data.reqId === "number") {
       const cb = pendingImgs.get(data.reqId);
       pendingImgs.delete(data.reqId);
       cb?.(data.dataUrl ?? null);
+      return;
+    }
+
+    if (data.op === "mediaResolved" && typeof data.reqId === "number") {
+      const cb = pendingMedia.get(data.reqId);
+      pendingMedia.delete(data.reqId);
+      if (data.bytes && typeof data.mime === "string") {
+        const arr = data.bytes instanceof Uint8Array ? data.bytes : new Uint8Array(data.bytes);
+        cb?.({ bytes: arr, mime: data.mime });
+      } else {
+        cb?.(null);
+      }
+      return;
+    }
+
+    if (data.op === "mermaidRendered" && typeof data.reqId === "number") {
+      const cb = pendingMermaid.get(data.reqId);
+      pendingMermaid.delete(data.reqId);
+      cb?.(data.result ?? null);
       return;
     }
 

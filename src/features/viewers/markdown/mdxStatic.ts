@@ -270,6 +270,36 @@ function processNonFenceChunk(chunk: string): { out: string; executable: boolean
     },
   );
 
+  // 5. Normalize JSX HTML media/container attributes (`className`, `playsInline`, `autoPlay`,
+  // `<video ... />` self-closing tags, and `<video><source src="..." /></video>`) for HTML5 + DOMPurify.
+  text = text.replace(
+    /<(video|audio)\b([^/>]*)>([\s\S]*?)<\/\1>/g,
+    (full, tag: string, attrs: string, inner: string) => {
+      if (/\bsrc\s*=/.test(attrs)) return full;
+      const srcMatch = /<source\b[^>]*\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(inner);
+      const foundSrc = srcMatch?.[1] ?? srcMatch?.[2];
+      if (!foundSrc) return full;
+      const cleanedInner = inner.replace(/<source\b[^>]*\/?>(?:<\/source>)?/g, (m) => sameNewlines(m));
+      return padNewlines(`<${tag}${attrs} src="${escapeHtml(foundSrc)}">${cleanedInner}</${tag}>`, full);
+    },
+  );
+
+  text = text.replace(
+    /<(video|audio|img|div|span|figure)\b((?:\s+[A-Za-z_][\w:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|\{[^{}]*\}|[^\s"'=<>`]+))?)*\s*)(\/?)>/g,
+    (full, tag: string, rawAttrs: string, selfSlash: string) => {
+      const normalizedAttrs = (rawAttrs ?? "")
+        .replace(/\bclassName(?=\s*=)/g, "class")
+        .replace(/\bautoPlay(?=\s|\/|>|=)/g, "autoplay")
+        .replace(/\bplaysInline(?=\s|\/|>|=)/g, "playsinline")
+        .replace(/\b(controls|autoplay|loop|muted|playsinline)\s*=\s*\{true\}/g, "$1")
+        .replace(/\s+\b(?:controls|autoplay|loop|muted|playsinline)\s*=\s*\{false\}/g, "");
+      if (selfSlash === "/" && (tag === "video" || tag === "audio")) {
+        return padNewlines(`<${tag}${normalizedAttrs}></${tag}>`, full);
+      }
+      return padNewlines(`<${tag}${normalizedAttrs}${selfSlash}>`, full);
+    },
+  );
+
   return { out: text, executable };
 }
 

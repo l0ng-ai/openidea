@@ -251,6 +251,35 @@
 .preview :global(img) {
   max-width: calc(100% * var(--markdown-zoom-scale, 1));
 }
+.preview :global(video) {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 0 1em;
+  border-radius: var(--radius-control);
+  background: #000;
+}
+.preview :global(audio) {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  margin: 0 0 1em;
+}
+.preview :global(.w-full) {
+  width: 100%;
+}
+.preview :global(.aspect-video) {
+  aspect-ratio: 16 / 9;
+}
+.preview :global(.rounded-xl) {
+  border-radius: 12px;
+}
+.preview :global(.rounded-lg) {
+  border-radius: 8px;
+}
+.preview :global(.rounded-md) {
+  border-radius: 6px;
+}
 .preview :global(img[data-natural-width]) {
   width: calc(min(var(--image-width), 100%) * var(--markdown-zoom-scale, 1));
   height: auto;

@@ -278,6 +278,34 @@ function show(block: HTMLElement, result: Result | null, stale?: Node) {
 
 export const hasMermaid = (root: ParentNode) => root.querySelector(MERMAID_SELECTOR) !== null;
 
+export type MermaidSvgResult = { svg: string; width?: number } | { error: string };
+
+/**
+ * Renders a single Mermaid diagram source to a sanitized SVG string (using the
+ * active IDE theme and shared diagram cache) for sandboxed MDX previews.
+ */
+export async function renderMermaidSvg(
+  source: string,
+  isLive: () => boolean = () => true,
+): Promise<MermaidSvgResult | null> {
+  const trimmed = source.replace(/\n+$/, "");
+  const result = await enqueue(trimmed, themeKey(), isLive);
+  if (!result) return null;
+  if ("error" in result) return result;
+  const frag = localSvg(reid(result.svg));
+  for (const label of frag.querySelectorAll<HTMLElement>("foreignObject .katex:has(> math)")) {
+    label.style.position = "static";
+  }
+  const svgEl = frag.querySelector("svg");
+  const size = svgEl ? svgElementSize(svgEl) : null;
+  const box = document.createElement("div");
+  box.append(frag);
+  return {
+    svg: box.innerHTML,
+    ...(size ? { width: Number(size.w.toFixed(2)) } : {}),
+  };
+}
+
 export interface MermaidPass {
   /** Whether some diagram renders asynchronously (it changes the layout when `done`). */
   async: boolean;

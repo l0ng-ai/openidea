@@ -13,8 +13,9 @@ import { editorsFor } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { imageUrl } from "../previewImages";
+import { isMediaPath, MDX_MEDIA_SENTINEL_PREFIX, readMediaBytes } from "../previewMedia";
 import { ANCHOR_PREFIX, frontMatter, joinPath, slugify } from "./render";
-import type { MdxBundlePayload, MdxPreviewError, MdxSerializedModule } from "./mdxTypes";
+import type { MdxBundlePayload, MdxMediaPayload, MdxPreviewError, MdxSerializedModule } from "./mdxTypes";
 
 const CODE_EXTENSIONS = [
   ".tsx",
@@ -106,6 +107,7 @@ export interface MdxFsAdapter {
   existsFile(absPath: string): Promise<boolean>;
   readText(absPath: string): Promise<string>;
   readImageDataUrl(absPath: string): Promise<string>;
+  readMediaBytes?(absPath: string): Promise<MdxMediaPayload>;
   listDirCss?(dirPath: string): Promise<string[]>;
 }
 
@@ -199,6 +201,12 @@ export function createDefaultMdxFs(allowedRoots: readonly string[]): MdxFsAdapte
         throw new Error(`Asset path escapes project root: ${absPath}`);
       }
       return imageUrl(absPath);
+    },
+    readMediaBytes: async (absPath) => {
+      if (!withinAllowedRoots(absPath, allowedRoots)) {
+        throw new Error(`Media path escapes project root: ${absPath}`);
+      }
+      return readMediaBytes(absPath);
     },
     listDirCss: async (dirPath) => {
       const normDir = normalizePosix(dirPath).replace(/\/+$/, "");
@@ -991,6 +999,10 @@ export async function resolveAndBundleMdx(options: {
         modules[id] = { id, kind: "asset", dataUrl, deps: {} };
         return;
       }
+      if (isMediaPath(id)) {
+        modules[id] = { id, kind: "asset", dataUrl: `${MDX_MEDIA_SENTINEL_PREFIX}${id}`, deps: {} };
+        return;
+      }
 
       const rawText = await fs.readText(id);
       if (ext === ".css") {
@@ -1110,6 +1122,40 @@ export async function resolveMdxImageDataUrl(fs: MdxFsAdapter, entryPath: string
     if (await fs.existsFile(cand)) {
       // oxlint-disable-next-line no-await-in-loop -- reads matched image
       return fs.readImageDataUrl(cand).catch(() => null);
+    }
+  }
+  return null;
+}
+
+export async function resolveMdxMediaBytes(
+  fs: MdxFsAdapter,
+  entryPath: string,
+  src: string,
+): Promise<MdxMediaPayload | null> {
+  const trimmed = src.trim();
+  if (!trimmed) return null;
+  const load = fs.readMediaBytes ?? readMediaBytes;
+
+  if (trimmed.startsWith(MDX_MEDIA_SENTINEL_PREFIX)) {
+    const abs = normalizePosix(trimmed.slice(MDX_MEDIA_SENTINEL_PREFIX.length));
+    if (!withinAllowedRoots(abs, fs.allowedRoots) || !(await fs.existsFile(abs))) return null;
+    return load(abs).catch(() => null);
+  }
+
+  const clean = stripResourceQuery(trimmed);
+  if (!clean || /^[a-z][a-z0-9+.-]*:/i.test(clean) || clean.startsWith("//")) return null;
+  const normEntry = normalizePosix(entryPath);
+  const entryDir = dirnamePosix(normEntry);
+  const candidates = clean.startsWith("/")
+    ? await resolveRootRelativeCandidates(fs, clean, entryDir, entryDir)
+    : [joinPath(entryDir, clean)];
+
+  for (const cand of candidates) {
+    if (!withinAllowedRoots(cand, fs.allowedRoots) || !isMediaPath(cand)) continue;
+    // oxlint-disable-next-line no-await-in-loop -- tries docs root before workspace root
+    if (await fs.existsFile(cand)) {
+      // oxlint-disable-next-line no-await-in-loop -- loads matched media file
+      return load(cand).catch(() => null);
     }
   }
   return null;

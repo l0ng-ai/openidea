@@ -24,13 +24,16 @@ import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { Button, IconButton, T } from "@/ui";
 import { maybeEditorService } from "@/workbench/contributions";
 import { imageUrl } from "../previewImages";
+import { invalidateMediaCache, readMediaBytes } from "../previewMedia";
 import {
   createDefaultMdxFs,
   resolveAndBundleMdx,
   resolveMdxImageDataUrl,
+  resolveMdxMediaBytes,
   resolveMdxWorkspaceLink,
 } from "./mdxCompiler";
 import { MDX_FRAME_TAG, type MdxBundlePayload, type MdxPreviewError } from "./mdxTypes";
+import { renderMermaidSvg } from "./mermaid";
 import { resolveLink } from "./render";
 import styles from "./Markdown.module.css";
 
@@ -55,7 +58,18 @@ blockquote{margin:0 0 1em;padding:0.2em 1em;border-left:3px solid var(--openidea
 table{border-collapse:collapse;width:100%}
 th,td{border:1px solid var(--openidea-border);padding:6px 12px;text-align:left}
 th{background:var(--openidea-bg-elevated);font-weight:600}
-img,svg{max-width:100%}
+img,svg,video{max-width:100%}
+video{display:block;height:auto;margin:0 0 1em;border-radius:6px;background:#000}
+audio{display:block;width:100%;max-width:100%;margin:0 0 1em}
+.w-full{width:100%}
+.aspect-video{aspect-ratio:16/9}
+.rounded-xl{border-radius:12px}
+.rounded-lg{border-radius:8px}
+.rounded-md{border-radius:6px}
+.mdx-mermaid-output{margin:0 0 1em;overflow-x:auto;overflow-y:hidden;text-align:center}
+.mdx-mermaid-output svg{display:block;margin:0 auto;max-width:100%;height:auto}
+.mdx-mermaid-output[style*="--diagram-width"] svg{width:min(var(--diagram-width),100%)}
+.mdx-mermaid-error{margin:-0.5em 0 1em;padding:6px 10px;border-left:3px solid var(--openidea-danger);border-radius:4px;background:var(--openidea-bg-elevated);color:var(--openidea-danger);font-family:var(--openidea-font-mono,monospace);font-size:0.88em;white-space:pre-wrap;text-align:left}
 aside[data-mdx-callout]{margin:0 0 1em;padding:10px 14px;border:1px solid var(--openidea-border);border-left-width:4px;border-radius:6px;background:var(--openidea-bg-elevated)}
 aside[data-mdx-callout="note"],aside[data-mdx-callout="info"]{border-left-color:var(--openidea-info)}
 aside[data-mdx-callout="tip"],aside[data-mdx-callout="check"]{border-left-color:var(--openidea-success)}
@@ -151,13 +165,17 @@ export function MdxLivePreview({
   }, [themeSnap, fontSize, postToGuest]);
 
   useEffect(() => {
-    const offFs = onIdeEvent("fsChanged", () => setRefreshTick((n) => n + 1));
+    const offFs = onIdeEvent("fsChanged", () => {
+      invalidateMediaCache();
+      postToGuest({ op: "invalidateMedia" });
+      setRefreshTick((n) => n + 1);
+    });
     const offPatched = onIdeEvent("docPatched", () => setRefreshTick((n) => n + 1));
     return () => {
       offFs();
       offPatched();
     };
-  }, []);
+  }, [postToGuest]);
 
   useEffect(() => {
     const seq = ++evalSeqRef.current;
@@ -196,6 +214,7 @@ export function MdxLivePreview({
         href?: unknown;
         reqId?: unknown;
         src?: unknown;
+        source?: unknown;
         error?: MdxPreviewError;
       } | null;
       if (!d) return;
@@ -256,6 +275,36 @@ export function MdxLivePreview({
             postToGuest({ op: "imageResolved", reqId, dataUrl: null });
           }
         });
+      } else if (d.op === "resolveMedia" && typeof d.reqId === "number" && typeof d.src === "string") {
+        const reqId = d.reqId;
+        const src = d.src;
+        const fs = createDefaultMdxFs(allowedRoots);
+        void resolveMdxMediaBytes(fs, path, src).then((resolved) => {
+          if (resolved) {
+            postToGuest({ op: "mediaResolved", reqId, bytes: resolved.bytes, mime: resolved.mime });
+            return;
+          }
+          const target = resolveLink(path, src);
+          if (target?.kind === "file") {
+            void readMediaBytes(target.path).then(
+              (loaded) => postToGuest({ op: "mediaResolved", reqId, bytes: loaded.bytes, mime: loaded.mime }),
+              () => postToGuest({ op: "mediaResolved", reqId, bytes: null, mime: null }),
+            );
+          } else {
+            postToGuest({ op: "mediaResolved", reqId, bytes: null, mime: null });
+          }
+        });
+      } else if (d.op === "renderMermaid" && typeof d.reqId === "number" && typeof d.source === "string") {
+        const reqId = d.reqId;
+        void renderMermaidSvg(d.source).then(
+          (result) => postToGuest({ op: "mermaidRendered", reqId, result }),
+          (err: unknown) =>
+            postToGuest({
+              op: "mermaidRendered",
+              reqId,
+              result: { error: err instanceof Error ? err.message : String(err) },
+            }),
+        );
       }
     };
     window.addEventListener("message", onMessage);
@@ -281,7 +330,11 @@ export function MdxLivePreview({
             iconSize={14}
             size="small"
             title="Refresh MDX preview"
-            onClick={() => setRefreshTick((n) => n + 1)}
+            onClick={() => {
+              invalidateMediaCache();
+              postToGuest({ op: "invalidateMedia" });
+              setRefreshTick((n) => n + 1);
+            }}
           />
           <Button size="small" onClick={onExitLive}>
             <T>Safe Mode</T>

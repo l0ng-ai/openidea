@@ -74,6 +74,15 @@ function purify(): ReturnType<typeof DOMPurify> {
       const src = node.getAttribute("src");
       node.removeAttribute("src");
       if (src) node.setAttribute("data-src", src);
+    } else if (node.tagName === "VIDEO" || node.tagName === "AUDIO") {
+      const src = node.getAttribute("src");
+      node.removeAttribute("src");
+      if (src) node.setAttribute("data-src", src);
+      if (node.tagName === "VIDEO") {
+        const poster = node.getAttribute("poster");
+        node.removeAttribute("poster");
+        if (poster) node.setAttribute("data-poster", poster);
+      }
     }
     if (node.tagName === "A" && node.getAttribute("href")) node.setAttribute("rel", "noopener noreferrer");
   });
@@ -245,6 +254,8 @@ const SANITIZE = {
   USE_PROFILES: { html: true },
   ADD_ATTR: [
     "data-src",
+    "data-poster",
+    "playsinline",
     "data-line",
     "data-end-line",
     "data-markdown-table",

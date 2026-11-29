@@ -159,3 +159,61 @@ test("renders OpenIDEA docs/en/introduction.mdx with Run JSX and docs/plugins.md
   await searchInput.fill("Graphviz");
   await expect(marketFrame.getByRole("heading", { name: "Graphviz" })).toBeVisible();
 });
+
+test("renders Mermaid diagrams and docs-root <video> elements in both Safe Mode and sandboxed Run JSX mode", async ({
+  workbench: page,
+}) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(servicePath);
+
+    docBackend().files.set("/dev/acme-api/docs/docs.json", "{}");
+    // Minimal ftyp box bytes encoded as a data URL in the in-memory workspace
+    docBackend().files.set(
+      "/dev/acme-api/docs/videos/agent-resources-lifecycle.mp4",
+      "data:video/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAGlzb21tcDQy",
+    );
+    docBackend().files.set(
+      "/dev/acme-api/docs/en/guide/agent-resources.mdx",
+      [
+        "---",
+        'title: "Agent resources and lifecycle"',
+        "---",
+        "",
+        '<video controls className="w-full aspect-video rounded-xl" src="/videos/agent-resources-lifecycle.mp4" />',
+        "",
+        "## Architecture and data flow",
+        "",
+        "```mermaid",
+        "flowchart LR",
+        '  Host["OpenIDEA Host"] --> MCP["Built-in MCP Server"]',
+        "```",
+        "",
+        "<Steps>",
+        '  <Step title="Phase 1">',
+        "    Host startup.",
+        "  </Step>",
+        "</Steps>",
+      ].join("\n"),
+    );
+
+    await editorService().openFile("/dev/acme-api/docs/en/guide/agent-resources.mdx");
+  });
+
+  // 1. Safe Static Mode renders the Mermaid diagram as SVG and resolves the docs-root <video> to a blob: URL.
+  const staticPreview = page.getByRole("document", { name: "Markdown preview" });
+  await expect(staticPreview.locator('[data-mermaid-state="ok"] .mermaid-output svg')).toBeVisible();
+  await expect(staticPreview.locator("video")).toHaveAttribute("src", /^blob:/);
+
+  // 2. Clicking Run JSX renders both the Mermaid SVG and the <video> blob: URL inside the sandboxed frame.
+  await page.getByRole("button", { name: "Run JSX", exact: true }).click();
+  await expect(page.getByText("Running JSX in sandbox")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+
+  const liveFrame = page.frameLocator('iframe[data-mdx-path="/dev/acme-api/docs/en/guide/agent-resources.mdx"]');
+  await expect(liveFrame.getByRole("heading", { name: "Architecture and data flow" })).toBeVisible();
+  await expect(liveFrame.locator('[data-mdx-mermaid="ok"] svg')).toBeVisible();
+  await expect(liveFrame.locator("video")).toHaveAttribute("src", /^blob:/);
+});

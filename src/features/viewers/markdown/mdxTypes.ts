@@ -30,3 +30,10 @@ export interface MdxPreviewError {
   codeFrame?: string;
   stack?: string;
 }
+
+export type MdxMermaidResult = { svg: string; width?: number } | { error: string };
+
+export interface MdxMediaPayload {
+  bytes: Uint8Array;
+  mime: string;
+}

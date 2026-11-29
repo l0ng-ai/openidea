@@ -14,7 +14,7 @@ import { resolveTokenColor, toRgb } from "@/platform/cssColor";
 import BRIDGE_SOURCE from "./frame-bridge.js?raw";
 
 export const FRAME_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:";
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:";
 
 /** Marks frame ↔ workbench messages. */
 export const FRAME_TAG = "openidea-view";

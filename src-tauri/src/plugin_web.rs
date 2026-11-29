@@ -44,7 +44,7 @@ pub const FRAME_HOST_PATH: &str = ".frame";
 
 /// The policy of rendered `html` bodies (`FRAME_CSP` in frame.ts), sandboxed as their frame is.
 const FRAME_HOST_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; \
-    style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:";
+    style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:";
 
 const FRAME_HOST: &str = r#"<!doctype html><meta charset="utf-8"><script>
 addEventListener("message", (e) => {

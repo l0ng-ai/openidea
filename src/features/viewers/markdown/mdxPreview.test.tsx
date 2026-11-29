@@ -10,20 +10,24 @@ import type { ProjectInfo, Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { MarkdownEditor, useMdxTabExecution } from "./MarkdownEditor";
 import { useLiveMarkdown } from "./live";
-import { type MdxFsAdapter, resolveAndBundleMdx } from "./mdxCompiler";
+import { type MdxFsAdapter, resolveAndBundleMdx, resolveMdxMediaBytes } from "./mdxCompiler";
 import { createGuestDocsComponents, evaluateMdxBundle } from "./mdxGuest";
 import { analyzeAndPreprocessMdx } from "./mdxStatic";
+import type { MdxMediaPayload } from "./mdxTypes";
 import { renderMarkdown } from "./render";
 
 function createMemMdxFs(
   allowedRoots: readonly string[],
   files: Record<string, string>,
   images: Record<string, string> = {},
+  media: Record<string, MdxMediaPayload> = {},
 ): MdxFsAdapter {
   return {
     allowedRoots,
     existsFile: async (p) =>
-      Object.prototype.hasOwnProperty.call(files, p) || Object.prototype.hasOwnProperty.call(images, p),
+      Object.prototype.hasOwnProperty.call(files, p) ||
+      Object.prototype.hasOwnProperty.call(images, p) ||
+      Object.prototype.hasOwnProperty.call(media, p),
     readText: async (p) => {
       if (!Object.prototype.hasOwnProperty.call(files, p)) throw new Error(`Missing ${p}`);
       return files[p]!;
@@ -31,6 +35,10 @@ function createMemMdxFs(
     readImageDataUrl: async (p) => {
       if (!Object.prototype.hasOwnProperty.call(images, p)) throw new Error(`Missing image ${p}`);
       return images[p]!;
+    },
+    readMediaBytes: async (p) => {
+      if (!Object.prototype.hasOwnProperty.call(media, p)) throw new Error(`Missing media ${p}`);
+      return media[p]!;
     },
   };
 }
@@ -105,6 +113,30 @@ describe("Static MDX safe preprocessor", () => {
     ].join("\n");
 
     expect(analyzeAndPreprocessMdx(pureProse).hasExecutableCode).toBe(false);
+  });
+
+  it("normalizes self-closing JSX <video> tags and className attributes while keeping line counts intact", () => {
+    const src = [
+      "---",
+      'title: "Agent resources"',
+      "---",
+      "",
+      '<video controls className="w-full aspect-video rounded-xl" src="/videos/agent-resources-lifecycle.mp4" />',
+      "",
+      "## Mental model",
+    ].join("\n");
+
+    const { markdownText } = analyzeAndPreprocessMdx(src);
+    expect(markdownText.split("\n").length).toBe(src.split("\n").length);
+
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown(markdownText);
+    const video = root.querySelector("video")!;
+    expect(video).not.toBeNull();
+    expect(video.getAttribute("src")).toBeNull();
+    expect(video.dataset.src).toBe("/videos/agent-resources-lifecycle.mp4");
+    expect(video.getAttribute("class")).toBe("w-full aspect-video rounded-xl");
+    expect(root.querySelector("h2")?.textContent).toBe("Mental model");
   });
 });
 
@@ -265,6 +297,76 @@ describe("Sandboxed MDX bundler and guest evaluation", () => {
     });
 
     expect(hostDiv.querySelector('[data-testid="marketplace"]')?.textContent).toBe("ready-en");
+    act(() => root.unmount());
+    hostDiv.remove();
+  });
+
+  it("renders fenced mermaid diagrams and resolves docs-root <video> and imported media in the sandbox guest", async () => {
+    const mp4Bytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
+    const fs = createMemMdxFs(
+      ["/repo"],
+      { "/repo/docs/docs.json": "{}" },
+      {},
+      {
+        "/repo/docs/videos/agent-resources-lifecycle.mp4": { bytes: mp4Bytes, mime: "video/mp4" },
+        "/repo/docs/en/guide/clip.webm": { bytes: mp4Bytes, mime: "video/webm" },
+      },
+    );
+
+    const entryPath = "/repo/docs/en/guide/agent-resources.mdx";
+    const bundle = await resolveAndBundleMdx({
+      sourceText: [
+        'import clip from "./clip.webm";',
+        "",
+        '<video data-testid="hero-video" controls className="w-full aspect-video rounded-xl" src="/videos/agent-resources-lifecycle.mp4" />',
+        '<video data-testid="imported-video" controls src={clip} />',
+        "",
+        "```mermaid",
+        "flowchart LR",
+        "  Host --> MCP",
+        "```",
+      ].join("\n"),
+      entryPath,
+      fs,
+    });
+
+    const evaluated = evaluateMdxBundle(bundle, document);
+    const guestComponents = createGuestDocsComponents({
+      onOpenLink: () => {},
+      resolveMedia: (src) => resolveMdxMediaBytes(fs, entryPath, src),
+      renderMermaid: async (source) => ({
+        svg: `<svg data-testid="mermaid-svg"><text>${source.includes("Host --> MCP") ? "Host-MCP" : "other"}</text></svg>`,
+        width: 420,
+      }),
+    });
+
+    const Comp = evaluated.Component!;
+    const hostDiv = document.createElement("div");
+    document.body.appendChild(hostDiv);
+    const root = createRoot(hostDiv);
+    await act(async () => {
+      root.render(
+        <MDXProvider components={guestComponents}>
+          <Comp components={guestComponents} />
+        </MDXProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const heroVideo = hostDiv.querySelector<HTMLVideoElement>('[data-testid="hero-video"]');
+    expect(heroVideo).not.toBeNull();
+    expect(heroVideo?.getAttribute("src")).toMatch(/^blob:/);
+    expect(heroVideo?.getAttribute("preload")).toBe("metadata");
+
+    const importedVideo = hostDiv.querySelector<HTMLVideoElement>('[data-testid="imported-video"]');
+    expect(importedVideo?.getAttribute("src")).toMatch(/^blob:/);
+
+    const mermaidOut = hostDiv.querySelector('[data-mdx-mermaid="ok"]');
+    expect(mermaidOut).not.toBeNull();
+    expect(mermaidOut?.querySelector('[data-testid="mermaid-svg"]')?.textContent).toBe("Host-MCP");
+
     act(() => root.unmount());
     hostDiv.remove();
   });

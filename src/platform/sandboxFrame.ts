@@ -5,7 +5,7 @@
 import { resolveTokenColor, toRgb } from "./cssColor";
 
 export const SANDBOX_FRAME_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:";
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:";
 
 export const SANDBOX_FRAME_TAG = "openidea-view";
 

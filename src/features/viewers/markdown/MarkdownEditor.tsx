@@ -97,7 +97,8 @@ import { iconNode } from "@/ui/iconNode";
 import { create } from "zustand";
 import { isMarkdownPath, isMdxPath } from "../fileKinds";
 import { attachPanZoom } from "../panZoom";
-import { createPreviewImageLoader } from "../previewImages";
+import { createPreviewImageLoader, imageUrl } from "../previewImages";
+import { mediaBlobUrl, resolveDocsRootAssetPath, resolveDocsRootDocLink } from "../previewMedia";
 import { usePreviewSourcePath } from "../usePreviewSourcePath";
 import { patchPreviewBlocks, hasPreviewBlocks } from "./previewBlocks";
 import { createPreviewWorker } from "./previewWorker";
@@ -529,6 +530,17 @@ function MarkdownPreview({
   overrideSource?: Text;
 }) {
   const shown = useEditorShown();
+  const project = useProject((s) => s.project);
+  const allowedRoots = useMemo(() => {
+    if (!project) return [path.slice(0, Math.max(0, path.lastIndexOf("/"))) || "/"];
+    const roots = [project.root];
+    if (project.workspace?.projects) {
+      for (const member of project.workspace.projects) {
+        if (!roots.includes(member)) roots.push(member);
+      }
+    }
+    return roots;
+  }, [path, project]);
   const liveText = useLiveMarkdown((s) => s[path]?.text);
   const edit = useLiveMarkdown((s) => s[path]?.edit ?? null);
   const text = overrideSource ?? liveText;
@@ -755,6 +767,19 @@ function MarkdownPreview({
         bindImageUrl(img, src, false);
         return;
       }
+      if (isMdxPath(filePath) && src.trim().startsWith("/")) {
+        void resolveDocsRootAssetPath(filePath, src, allowedRoots).then((resolved) => {
+          if (!live) return;
+          if (resolved) {
+            images.load(img, resolved);
+            return;
+          }
+          const target = resolveLink(filePath, src);
+          if (target?.kind === "file") images.load(img, target.path);
+          else img.classList.add(styles.blocked!);
+        });
+        return;
+      }
       const target = resolveLink(filePath, src);
       if (target?.kind !== "file") {
         img.classList.add(styles.blocked!);
@@ -762,6 +787,71 @@ function MarkdownPreview({
         return;
       }
       images.load(img, target.path);
+    });
+    const mediaEls = [...root.querySelectorAll<HTMLMediaElement>("video[data-src], audio[data-src]")];
+    mediaEls.forEach((media) => {
+      const src = media.dataset.src ?? "";
+      if (/^data:(?:video|audio)\//i.test(src)) {
+        if (!media.getAttribute("preload")) media.preload = "metadata";
+        if (media.getAttribute("src") !== src) media.src = src;
+        return;
+      }
+      const loadMediaPath = (targetPath: string) => {
+        mediaBlobUrl(targetPath).then(
+          (blobUrl) => {
+            if (!live) return;
+            if (!media.getAttribute("preload")) media.preload = "metadata";
+            if (media.getAttribute("src") !== blobUrl) {
+              media.src = blobUrl;
+              setDiagramsDrawn((n) => n + 1);
+            }
+          },
+          () => live && media.classList.add(styles.blocked!),
+        );
+      };
+      if (isMdxPath(path) && src.trim().startsWith("/")) {
+        void resolveDocsRootAssetPath(path, src, allowedRoots).then((resolved) => {
+          if (!live) return;
+          if (resolved) {
+            loadMediaPath(resolved);
+            return;
+          }
+          const target = resolveLink(path, src);
+          if (target?.kind === "file") loadMediaPath(target.path);
+          else media.classList.add(styles.blocked!);
+        });
+        return;
+      }
+      const target = resolveLink(path, src);
+      if (target?.kind !== "file") {
+        media.classList.add(styles.blocked!);
+        media.title = "Remote media is not loaded";
+        return;
+      }
+      loadMediaPath(target.path);
+    });
+    root.querySelectorAll<HTMLVideoElement>("video[data-poster]").forEach((video) => {
+      const poster = video.dataset.poster ?? "";
+      if (/^data:image\//i.test(poster)) {
+        video.poster = poster;
+        return;
+      }
+      if (isMdxPath(path) && poster.trim().startsWith("/")) {
+        void resolveDocsRootAssetPath(path, poster, allowedRoots).then((resolved) => {
+          if (live && resolved) {
+            void imageUrl(resolved).then((url) => {
+              if (live) video.poster = url;
+            });
+          }
+        });
+        return;
+      }
+      const target = resolveLink(path, poster);
+      if (target?.kind === "file") {
+        void imageUrl(target.path).then((url) => {
+          if (live) video.poster = url;
+        });
+      }
     });
     root.querySelectorAll<HTMLElement>("pre > code").forEach((code) => {
       const pre = code.parentElement!;
@@ -778,7 +868,7 @@ function MarkdownPreview({
       images.dispose();
       for (const img of imgs) img.onload = null;
     };
-  }, [markup, filePath, shown]);
+  }, [allowedRoots, filePath, markup, shown]);
 
   useLayoutEffect(() => {
     const root = ref.current;
@@ -1193,7 +1283,8 @@ function MarkdownPreview({
       return;
     }
     e.preventDefault();
-    const target = resolveLink(filePath, a.getAttribute("href") ?? "");
+    const rawHref = a.getAttribute("href") ?? "";
+    const target = resolveLink(filePath, rawHref);
     if (!target) return;
     const request = ++linkRequest.current;
     const scrollTo = (id: string) => {
@@ -1209,9 +1300,14 @@ function MarkdownPreview({
     else if (target.path === filePath && target.anchor) scrollTo(target.anchor);
     else
       void (async () => {
-        const line = target.line ?? (target.anchor ? await anchorLine(target.path, target.anchor) : undefined);
+        const docsTarget =
+          isMdxPath(filePath) && rawHref.trim().startsWith("/")
+            ? await resolveDocsRootDocLink(filePath, rawHref, allowedRoots)
+            : null;
+        const dest = docsTarget ?? target;
+        const line = dest.line ?? (dest.anchor ? await anchorLine(dest.path, dest.anchor) : undefined);
         if (request !== linkRequest.current) return;
-        await maybeEditorService()?.openFile(target.path, {
+        await maybeEditorService()?.openFile(dest.path, {
           focus: true,
           ...(line !== undefined ? { selection: { line, col: 0 } } : {}),
         });
