@@ -968,7 +968,8 @@ test("visible Markdown reflows during a tool window drag and distant blocks catc
 });
 
 test("Select Line at Caret extends an existing selection on each invocation", async ({ workbench: page }) => {
-  await openFromTree(page, "README.md");
+  const editor = await openFromTree(page, "README.md");
+  await expect(editor.locator(".cm-content")).toBeVisible();
   const selections = await page.evaluate(async () => {
     const [{ editorController }, { executeAction }] = await Promise.all([
       import("/src/editor/core/controller.ts" as string),
