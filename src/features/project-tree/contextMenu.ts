@@ -419,6 +419,16 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
   )
     push(delegated("diff.compareFileWithEditor", single.path, "Compare File with Editor", { icon: "diff" }));
 
+  // IDEA: Open Module Settings (F4 / ⌘↓ on a module) under Compare With, above Mark Directory as.
+  if (inProject && single && !single.placeholder && !single.group)
+    push(
+      delegated("project.openModuleSettings", single.path, "Open Module Settings", {
+        icon: "project-structure",
+        // F4 / ⌘↓ (Jump to Source) opens it only on a module root, as in IDEA.
+        shortcut: single.root ? keyLabel("project.open") : undefined,
+      }),
+    );
+
   push({ kind: "separator" });
 
   // An attached project keeps its own excluded folders; its other roles aren't applied yet.

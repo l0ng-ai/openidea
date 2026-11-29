@@ -322,7 +322,13 @@ export function registerProjectActions(): () => void {
       title: "Jump to Source",
       category: "Project View",
       when: FOCUS,
-      run: openSelection,
+      run: () => {
+        // IDEA: F4 / ⌘↓ on a module opens its settings instead.
+        const nodes = selectedNodes();
+        const only = nodes.length === 1 ? nodes[0]! : null;
+        if (only?.root && !only.placeholder) void executeAction("project.openModuleSettings", only.path);
+        else openSelection();
+      },
     },
     {
       id: "project.quickPreview",

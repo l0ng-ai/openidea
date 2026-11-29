@@ -130,6 +130,30 @@ describe("project view context menu", () => {
     expect(shortcut([node("/p/left", true)], "Compare With…")).toBe(expected);
   });
 
+  it("offers IDEA's Open Module Settings above Mark Directory as, with F4 / ⌘↓ only on a module", () => {
+    const opened: unknown[] = [];
+    const dispose = registerActions([
+      { id: "project.openModuleSettings", title: "Open Module Settings", run: ({ arg }) => void opened.push(arg) },
+    ]);
+    try {
+      const find = (n: ProjectNode) =>
+        resolveMenuItems(contextMenuItems([n])).find((r) => r.label === "Open Module Settings");
+      const rootItems = labels(contextMenuItems([node("/p", true, true)]));
+      expect(rootItems).toContain("Open Module Settings");
+      const dirItems = labels(contextMenuItems([node("/p/src", true)]));
+      expect(dirItems.indexOf("Open Module Settings")).toBeLessThan(dirItems.indexOf("Mark Directory as"));
+      expect(find(node("/p", true, true))?.shortcut).toBe(keyLabel("project.open"));
+      expect(find(node("/p/src", true))?.shortcut).toBeUndefined();
+      find(node("/p/src/A.java"))?.run?.();
+      expect(opened).toEqual(["/p/src/A.java"]);
+      // Not for several nodes or outside the project.
+      expect(labels(contextMenuItems([node("/p/a", true), node("/p/b", true)]))).not.toContain("Open Module Settings");
+      expect(labels(contextMenuItems([node(`${SCRATCHES}/s.txt`)]))).not.toContain("Open Module Settings");
+    } finally {
+      dispose();
+    }
+  });
+
   it("offers Git for repositories found below a non-Git project root", () => {
     useProject.setState({ project: { name: "p", root: ROOT, trusted: true, isGit: false, settings: {} } as never });
     expect(sub(contextMenuItems([node("/p/a.py")]), "Git")).toBeUndefined();

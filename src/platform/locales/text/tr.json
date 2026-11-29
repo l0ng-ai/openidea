@@ -774,7 +774,7 @@
   "Platform Settings": "Platform Ayarları",
   "Project Structure sections": "Proje Yapısı bölümleri",
   "Custom test output paths are not supported yet. Maven and Gradle manage their own test output.": "Özel test çıktı yolları henüz desteklenmiyor. Maven ve Gradle kendi test çıktılarını yönetir.",
-  "Custom artifact packaging is not supported yet. Build and deploy artifacts defined by Maven or Gradle.": "Özel çıktı paketi oluşturma henüz desteklenmiyor. Maven veya Gradle tarafından tanımlanan çıktı paketlerini derleyip dağıtın.",
+  "This project is built by Maven or Gradle: build and deploy the artifacts they define.": "Bu proje Maven veya Gradle ile derleniyor: onların tanımladığı çıktı paketlerini derleyip dağıtın.",
   "Add Module Overrides…": "Modül Geçersiz Kılmaları Ekle…",
   "Import Module from Existing Sources": "Mevcut Kaynaklardan Modül İçe Aktar",
   "Module overrides only apply to a directory inside the opened project. To import an existing module from outside it, use Import Module from Existing Sources.": "Modül geçersiz kılmaları yalnızca açık projenin içindeki dizinlere uygulanır. Proje dışındaki mevcut modülleri içe aktarmak için Mevcut Kaynaklardan Modül İçe Aktar seçeneğini kullanın.",
@@ -8879,5 +8879,6 @@
   "Cross-file code insight for {container} needs buildServer.json. Generate it with {tool}?": "{container} için dosyalar arası kod zekâsı buildServer.json gerektirir. {tool} ile oluşturulsun mu?",
   "Cross-file code insight for {container} needs a Build Server Protocol config. Install xcode-build-server (brew install xcode-build-server) to generate one.": "{container} için dosyalar arası kod zekâsı bir Build Server Protocol yapılandırması gerektirir. Oluşturmak için xcode-build-server'ı yükleyin (brew install xcode-build-server).",
   "Check Again": "Yeniden Denetle",
-  "Running {tool}…": "{tool} çalıştırılıyor…"
+  "Running {tool}…": "{tool} çalıştırılıyor…",
+  "Open Module Settings": "Modül Ayarlarını Aç"
 }

@@ -5862,5 +5862,6 @@
   "Cross-file code insight for {container} needs buildServer.json. Generate it with {tool}?": "L’assistance au code entre fichiers pour {container} nécessite buildServer.json. Le générer avec {tool} ?",
   "Cross-file code insight for {container} needs a Build Server Protocol config. Install xcode-build-server (brew install xcode-build-server) to generate one.": "L’assistance au code entre fichiers pour {container} nécessite une configuration Build Server Protocol. Installez xcode-build-server (brew install xcode-build-server) pour en générer une.",
   "Check Again": "Vérifier à nouveau",
-  "Running {tool}…": "Exécution de {tool}…"
+  "Running {tool}…": "Exécution de {tool}…",
+  "Open Module Settings": "Ouvrir les paramètres du module"
 }

@@ -7368,7 +7368,7 @@
   "Cannot copy the value": "無法複製該值",
   "The check could not run: {reason}": "檢查無法執行：{reason}",
   "Custom test output paths are not supported yet. Maven and Gradle manage their own test output.": "暫不支援自訂測試輸出路徑。測試輸出由 Maven 和 Gradle 管理。",
-  "Custom artifact packaging is not supported yet. Build and deploy artifacts defined by Maven or Gradle.": "暫不支援自訂製品打包。請建置和部署 Maven 或 Gradle 定義的製品。",
+  "This project is built by Maven or Gradle: build and deploy the artifacts they define.": "此專案由 Maven 或 Gradle 建置：請建置和部署它們定義的構件。",
   "Add Module Overrides…": "新增模組覆蓋設定…",
   "Module overrides only apply to a directory inside the opened project. To import an existing module from outside it, use Import Module from Existing Sources.": "模組覆蓋設定只適用於目前開啟專案內的目錄。要從外部匯入已有模組，請使用「匯入已有模組」。",
   "Directory for production classes, relative to the project root and inside this module.": "生產類別檔案目錄，相對於專案根目錄，且必須位於目前模組內。",
@@ -9510,5 +9510,6 @@
   "Cross-file code insight for {container} needs buildServer.json. Generate it with {tool}?": "{container} 的跨檔案程式碼智慧需要 buildServer.json。要用 {tool} 產生嗎？",
   "Cross-file code insight for {container} needs a Build Server Protocol config. Install xcode-build-server (brew install xcode-build-server) to generate one.": "{container} 的跨檔案程式碼智慧需要 Build Server Protocol 設定。安裝 xcode-build-server（brew install xcode-build-server）即可產生。",
   "Check Again": "重新檢查",
-  "Running {tool}…": "正在執行 {tool}…"
+  "Running {tool}…": "正在執行 {tool}…",
+  "Open Module Settings": "開啟模組設定"
 }
