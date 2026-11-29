@@ -498,9 +498,11 @@ export function projectSettings(pluginId: string, decl: SettingsDecl): () => voi
       keywords: ["plugin", pluginId, ...keywords(decl)],
       component: pages.length ? undefined : settingsPage(pluginId, decl),
     },
-    ...pages.map((p) => ({
+    // In the manifest's order, not alphabetically by title.
+    ...pages.map((p, i) => ({
       id: `${id}.settings:${p.id}`,
       title: p.title,
+      order: i,
       projectScope: true,
       keywords: [pluginId, decl.title, ...keywords(p)],
       component: settingsPage(pluginId, p),
