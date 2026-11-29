@@ -23,6 +23,7 @@ import { changeRepository, headerMenu } from "./toolwindow/PullRequestsToolWindo
 import { contextPullRequest, resetTabs } from "./toolwindow/store";
 import { activeTimelinePullRequest, openTimeline, timelineIcon, timelineTitle } from "./toolwindow/timelineInput";
 import { createGist } from "./gist/createGist";
+import { shareProject } from "./share/shareProject";
 import { numberDialog } from "./ui/dialogs";
 import { activateWorktreeReviews } from "./worktreeReviews";
 
@@ -59,6 +60,7 @@ export const runs: Record<string, Run> = {
     if (url) await openInBrowser(url);
   },
   "github.createGist": ({ arg }) => createGist(arg),
+  "github.shareProject": () => shareProject(),
   "github.refresh": async () => {
     await refreshConnection();
     if (useGhRepository.getState().connection) await reloadList();

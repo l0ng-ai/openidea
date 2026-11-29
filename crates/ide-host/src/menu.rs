@@ -761,6 +761,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                     act("github.openInBrowser", "Open on GitHub"),
                     SEP,
                     act("github.createGist", "Create Gist…"),
+                    act("github.shareProject", "Share Project on GitHub"),
                 ],
             ),
             act("vcs.manageRemotes", "Manage Remotes…"),

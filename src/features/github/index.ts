@@ -103,6 +103,15 @@ function actions(): ActionSpec[] {
       when: WHEN,
     },
     {
+      // Github.Share
+      id: "github.shareProject",
+      title: "Share Project on GitHub",
+      description: "Creates a GitHub repository for the project, adds it as a remote and pushes.",
+      category: "GitHub",
+      keywords: ["github", "share", "publish", "create repository", "new repository", "push"],
+      when: WHEN,
+    },
+    {
       // Github.PullRequest.List.Reload
       id: "github.refresh",
       title: "Refresh Pull Requests List",
