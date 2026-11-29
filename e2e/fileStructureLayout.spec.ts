@@ -201,3 +201,40 @@ test("File Structure prefers matches inside the caret symbol", async ({ workbenc
   await expect(tree.getByRole("treeitem", { name: "loadChild", selected: true })).toBeVisible();
   await expect(tree.getByRole("treeitem", { name: "load", exact: true })).toHaveAttribute("aria-selected", "false");
 });
+
+test("F4 jumps to the filtered File Structure symbol", async ({ workbench: page }) => {
+  await openFromTree(page, "build.gradle.kts");
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const range = { start: { line: 6, col: 4 }, end: { line: 6, col: 13 } };
+    window.__ipc.handlers.doc_outline = () => [
+      {
+        name: "separate",
+        kind: "method",
+        range,
+        selection_range: range,
+        children: [],
+      },
+    ];
+    window.__ipc.handlers.lsp_type_hierarchy = () => [];
+    const path = "/src/platform/actions.ts";
+    const { executeAction } = await import(/* @vite-ignore */ path);
+    await executeAction("navigate.fileStructure");
+  });
+
+  const dialog = page.getByRole("dialog", { name: "File Structure" });
+  const filter = dialog.getByRole("textbox", { name: "Filter symbols" });
+  await filter.fill("separate");
+  await expect(dialog.getByRole("treeitem", { name: "separate", selected: true })).toBeVisible();
+  await filter.press("F4");
+  await expect(dialog).toBeHidden();
+  await expect
+    .poll(async () =>
+      page.evaluate(async () => {
+        const path = "/src/features/search/common/tracking.ts";
+        const { useTracking } = await import(/* @vite-ignore */ path);
+        return useTracking.getState().caret;
+      }),
+    )
+    .toMatchObject({ line: 6, col: 4 });
+});
