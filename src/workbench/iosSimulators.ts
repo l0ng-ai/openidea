@@ -57,7 +57,10 @@ export async function refreshIosSimulators() {
     const list = await call(commands.iosSimulators());
     if (useIosSimulators.getState().root === root) useIosSimulators.setState({ list, error: null });
   } catch (err) {
-    if (useIosSimulators.getState().root === root)
+    // Shown only once a listing has confirmed an Xcode project: before that the call also fails
+    // in Restricted Mode, on remote hosts and wherever the command is missing.
+    const state = useIosSimulators.getState();
+    if (state.root === root && state.list !== null)
       useIosSimulators.setState({ error: err instanceof Error ? err.message : String(err) });
   }
 }
