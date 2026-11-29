@@ -104,6 +104,11 @@ pub fn list_distros() -> Vec<String> {
     Vec::new()
 }
 
+/// Where this machine reads `distro`'s file system.
+pub fn share_root(distro: &str) -> std::path::PathBuf {
+    format!(r"\\wsl.localhost\{distro}").into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8,7 +8,7 @@ use ide_core::remote_settings::RunTarget;
 use ide_core::{IdeError, IdeResult};
 use ide_run::RunConfig;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Where the project is inside the target's distribution.
 pub fn project_root(target: &RunTarget, root: &Path) -> IdeResult<String> {
@@ -23,6 +23,63 @@ pub fn project_root(target: &RunTarget, root: &Path) -> IdeResult<String> {
         }),
         folder => Ok(folder.to_owned()),
     }
+}
+
+/// The file on this machine of a path a run in the target's distribution printed (a
+/// traceback line): in the project, on a drive under `/mnt/<drive>`, else in the
+/// distribution's own file system (`\\wsl.localhost\<distro>`).
+pub fn local_file(path: &str, target: &RunTarget, root: &Path) -> Option<PathBuf> {
+    let parts = |rest: &str| {
+        rest.split('/').filter(|c| !c.is_empty() && *c != "." && *c != "..").map(String::from).collect::<Vec<_>>()
+    };
+    let below = |base: PathBuf, rest: &str| parts(rest).into_iter().fold(base, |p, c| p.join(c));
+    if !path.starts_with('/') {
+        return None;
+    }
+    if let Ok(linux_root) = project_root(target, root) {
+        let linux_root = linux_root.trim_end_matches('/');
+        if let Some(rest) =
+            path.strip_prefix(linux_root).filter(|r| r.is_empty() || r.starts_with('/') || linux_root.is_empty())
+        {
+            return Some(below(root.to_path_buf(), rest));
+        }
+    }
+    if let Some((drive, rest)) = path.strip_prefix("/mnt/").map(|p| p.split_once('/').unwrap_or((p, "")))
+        && drive.len() == 1
+        && drive.chars().all(|c| c.is_ascii_alphabetic())
+    {
+        return Some(below(PathBuf::from(format!("{}:\\", drive.to_ascii_uppercase())), rest));
+    }
+    Some(below(ide_core::wsl::share_root(target.distro.trim()), path))
+}
+
+fn is_java(command: &str) -> bool {
+    let name = command.trim().rsplit(['/', '\\']).next().unwrap_or("");
+    name.to_ascii_lowercase().trim_end_matches(".exe") == "java"
+}
+
+/// The `-cp` / `--module-path` values of `java` arguments as the distribution reads them:
+/// each absolute entry through its `/mnt` path, joined with `:`.
+fn linux_path_lists(args: &[String], distro: &str) -> Vec<String> {
+    let mut out = args.to_vec();
+    for i in 1..out.len() {
+        if !crate::target::PATH_LIST_FLAGS.contains(&out[i - 1].as_str()) || out[i].contains("${") {
+            continue;
+        }
+        let entries: Vec<String> = out[i]
+            .split(crate::target::classpath_separator())
+            .filter(|e| !e.is_empty())
+            .map(|e| {
+                let path = Path::new(e);
+                match path.is_absolute().then(|| ide_core::wsl::linux_path(path, distro)).flatten() {
+                    Some(linux) => linux,
+                    None => e.replace('\\', "/"),
+                }
+            })
+            .collect();
+        out[i] = entries.join(":");
+    }
+    out
 }
 
 /// `config` as a local run of `wsl_exe` that runs it in the target's distribution.
@@ -44,7 +101,25 @@ pub fn wsl_config(
             target.name
         )));
     }
-    let command = remote_command(config, target, root, linux_root);
+    let mut command = if is_java(&config.command) {
+        let mut java = config.clone();
+        java.args = linux_path_lists(&config.args, distro);
+        remote_command(&java, target, root, linux_root)
+    } else {
+        remote_command(config, target, root, linux_root)
+    };
+    // Outside the project `remote_command` falls back to the project folder: a folder of
+    // this machine is reached through its own `/mnt` path instead.
+    if let Some(dir) = config.cwd.as_ref().map(|d| d.to_path_buf()).filter(|d| d.is_absolute() && !d.starts_with(root))
+    {
+        command.cwd = ide_core::wsl::linux_path(&dir, distro).ok_or_else(|| {
+            IdeError::invalid(format!(
+                "Run target '{}' can't reach the working folder {} from WSL",
+                target.name,
+                dir.display()
+            ))
+        })?;
+    }
     let mut env = file_env.clone();
     if ide_run::is_python_kind(&config.kind) && !command.env.contains_key("PYTHONUNBUFFERED") {
         env.insert("PYTHONUNBUFFERED".into(), "1".into());
@@ -59,13 +134,21 @@ pub fn wsl_config(
         }
     }
     // Values cross into the distribution through the environment (`WSLENV` lists the
-    // names), so they stay out of the command line echoed in the console.
-    let wslenv: Vec<&str> = inherited_wslenv
+    // names), so they stay out of the command line echoed in the console. The configuration's
+    // own `WSLENV` entries (`FOO/p`) are kept with their flags.
+    let own = env.remove("WSLENV");
+    let mut wslenv: Vec<&str> = inherited_wslenv
         .into_iter()
+        .chain(own.as_deref())
         .flat_map(|v| v.split(':'))
         .filter(|n| !n.is_empty())
-        .chain(env.keys().map(String::as_str))
         .collect();
+    let listed = |name: &str, list: &[&str]| list.iter().any(|n| n.split('/').next() == Some(name));
+    for name in env.keys() {
+        if !listed(name, &wslenv) {
+            wslenv.push(name);
+        }
+    }
     let wslenv = wslenv.join(":");
     if !wslenv.is_empty() {
         env.insert("WSLENV".into(), wslenv);
@@ -167,6 +250,57 @@ mod tests {
     }
 
     #[test]
+    fn a_configurations_wslenv_keeps_its_flags_and_an_outside_folder_is_refused() {
+        let mut c = config("python", &[]);
+        c.env.insert("WSLENV".into(), "DATA/p".into());
+        c.env.insert("DATA".into(), "x".into());
+        let out = wsl_config(&c, &target(), Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), Some("A/u")).unwrap();
+        assert_eq!(out.env["WSLENV"], "A/u:DATA/p:PYTHONUNBUFFERED");
+        // An absolute folder of this machine outside the project (`/elsewhere` has no `/mnt` path).
+        let outside = if cfg!(windows) { r"\\server\share\x" } else { "/elsewhere" };
+        c.cwd = Some(Path::new(outside).to_path_buf().into());
+        let root = if cfg!(windows) { r"C:\proj" } else { "/proj" };
+        let err = wsl_config(&c, &target(), Path::new(root), "/p", "wsl.exe", &BTreeMap::new(), None).unwrap_err();
+        assert!(err.message.contains("can't reach the working folder"), "{}", err.message);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn java_path_lists_are_joined_with_colons() {
+        let args: Vec<String> = ["-cp", "out:lib/*", "-p", "/opt/mods", "Main"].map(String::from).to_vec();
+        assert_eq!(linux_path_lists(&args, "Ubuntu"), ["-cp", "out:lib/*", "-p", "/opt/mods", "Main"]);
+        assert!(is_java("/usr/lib/jvm/bin/java") && is_java(r"C:\jdk\bin\JAVA.EXE") && !is_java("javac"));
+    }
+
+    #[test]
+    fn printed_paths_lead_back_to_files_here() {
+        let t = RunTarget { project_root: "/mnt/c/work/proj".into(), ..target() };
+        let root = Path::new("proj-here");
+        assert_eq!(local_file("/mnt/c/work/proj/app/main.py", &t, root), Some(root.join("app").join("main.py")));
+        assert_eq!(
+            local_file("/mnt/d/lib/x.py", &t, root),
+            Some(PathBuf::from("D:\\").join("lib").join("x.py")),
+            "another drive"
+        );
+        assert_eq!(
+            local_file("/usr/lib/python3/dist-packages/a.py", &t, root),
+            Some(
+                ide_core::wsl::share_root("Ubuntu-24.04")
+                    .join("usr")
+                    .join("lib")
+                    .join("python3")
+                    .join("dist-packages")
+                    .join("a.py")
+            )
+        );
+        assert_eq!(
+            local_file("/mnt/c/work/proj2/a.py", &t, root),
+            Some(PathBuf::from("C:\\").join("work").join("proj2").join("a.py"))
+        );
+        assert_eq!(local_file("main.py", &t, root), None);
+    }
+
+    #[test]
     fn a_target_without_a_valid_distribution_is_refused() {
         for distro in ["", " ", "-u root", "a;b"] {
             let t = RunTarget { distro: distro.into(), ..target() };
@@ -188,5 +322,25 @@ mod tests {
             out.args,
             ["-d", "Ubuntu-24.04", "--cd", "/mnt/c/work/proj/app", "--exec", "python3", "/mnt/c/work/proj/app/main.py"]
         );
+        let java = config(
+            r"C:\jdk\bin\java.exe",
+            &["-cp", r"C:\work\proj\out;D:\m2\a.jar;lib\*", "--module-path", r"C:\work\proj\mods", "app.Main"],
+        );
+        let out = wsl_config(&java, &target(), root, &linux, "wsl.exe", &BTreeMap::new(), None).unwrap();
+        assert_eq!(
+            &out.args[4..],
+            [
+                "--exec",
+                "java",
+                "-cp",
+                "/mnt/c/work/proj/out:/mnt/d/m2/a.jar:lib/*",
+                "--module-path",
+                "/mnt/c/work/proj/mods",
+                "app.Main"
+            ]
+        );
+        c.cwd = Some(Path::new(r"D:\data").to_path_buf().into());
+        let out = wsl_config(&c, &target(), root, &linux, "wsl.exe", &BTreeMap::new(), None).unwrap();
+        assert_eq!(out.args[3], "/mnt/d/data", "a folder outside the project, through its /mnt path");
     }
 }

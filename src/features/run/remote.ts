@@ -59,8 +59,9 @@ export function withTarget(config: RunConfig, target: string): RunConfig {
 const PYTHON_KINDS = new Set(["python", "pytest", "unittest", "doctest", "django-test", "celery"]);
 
 /**
- * The id of the Docker / Compose run target `config` runs in: its own target, else, for a Python
- * configuration, the project interpreter's (`target:<id>`, as ide-sdk's `run_target` picks it).
+ * The id of the Docker / Compose / WSL run target `config` runs in: its own target, else, for a
+ * Python configuration, the project interpreter's (`target:<id>`, as ide-sdk's `run_target` picks
+ * it). The paths such a run prints are looked up through `runContainerPath`.
  */
 export function containerTarget(
   config: RunConfig | null | undefined,
@@ -75,7 +76,7 @@ export function containerTarget(
     (python && interpreter.startsWith("target:") ? interpreter.slice("target:".length).trim() : null) ??
     withRunTarget(config).target;
   const target = id ? targetOf({ target: id }, targets) : undefined;
-  return target && inContainer(target) ? target.id : null;
+  return target && (inContainer(target) || target.kind === "wsl") ? target.id : null;
 }
 
 /**

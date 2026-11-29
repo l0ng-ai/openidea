@@ -450,10 +450,7 @@ async fn start_inner(
         if target.kind != RunTargetKind::Ssh {
             // A local run of the docker CLI or `wsl.exe`: the command is resolved in the
             // container or distribution, and this machine's toolchains and `PYTHONPATH` don't apply.
-            let mut config = config;
-            if ide_run::is_python_kind(&config.kind) {
-                container_python_path(&mut config.env, &super::python::paths(&project), &project.root);
-            }
+            let config = remote_config(&config, &project.root, &settings, &super::python::paths(&project));
             let (config, note) = if target.kind == RunTargetKind::Wsl {
                 (container::prepare_wsl(host, &project.root, target, config).await?, None)
             } else {
@@ -869,6 +866,40 @@ mod ownership_tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_remote_run_gets_none_of_this_machines_derived_values() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let venv = root.join(".venv");
+        std::fs::create_dir_all(venv.join("bin")).unwrap();
+        std::fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        std::fs::write(venv.join("bin/python"), "").unwrap();
+        let mut settings = ide_core::settings::Settings::default();
+        settings.languages.python.interpreter = venv.join("bin/python").to_string_lossy().into_owned();
+        let mut config = RunConfig {
+            id: "app".into(),
+            name: "app".into(),
+            kind: "python".into(),
+            command: "python".into(),
+            args: vec!["main.py".into()],
+            cwd: None,
+            env: [("FOO".to_owned(), "bar".to_owned())].into(),
+            detected: false,
+            is_test: false,
+            debug_adapter: None,
+            allow_parallel: false,
+            extras: Default::default(),
+        };
+        config.extras.target = Some("wsl".into());
+        ide_sdk::apply::apply_to_run_configs(std::slice::from_mut(&mut config), root, &settings);
+        assert!(config.env.contains_key("VIRTUAL_ENV") && config.env.contains_key("PATH"), "{:?}", config.env);
+        let out = remote_config(&config, root, &settings, &[root.to_path_buf()]);
+        assert_eq!(out.env.keys().collect::<Vec<_>>(), ["FOO", "PYTHONPATH"], "{:?}", out.env);
+        assert_eq!(out.command, "python", "the interpreter is the target's");
+        assert_eq!(out.extras.target.as_deref(), Some("wsl"));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn source_roots_go_on_the_container_pythonpath() {
         let root = Path::new("/p");
         let mut env = std::collections::BTreeMap::from([("PYTHONPATH".to_owned(), "/opt/extra".to_owned())]);
@@ -1065,6 +1096,9 @@ pub async fn run_container_path(
         if !path.starts_with('/') {
             return Ok(None);
         }
+        if run_target.kind == RunTargetKind::Wsl {
+            return Ok(ide_remote::wsl::local_file(&path, &run_target, &root).filter(|f| f.is_file()).map(Into::into));
+        }
         let library = snapshots
             .and_then(|dir| ide_sdk::container_python::current(&dir))
             .and_then(|(dir, snapshot)| ide_sdk::container_python::snapshot_file(&dir, &snapshot, &path));
@@ -1075,6 +1109,24 @@ pub async fn run_container_path(
         Ok(file.map(Into::into))
     })
     .await
+}
+
+/// `config` for a container or WSL distribution: without what settings derived from this
+/// machine (its `PATH`, `VIRTUAL_ENV`, toolchain homes, resolved interpreter paths), which
+/// would replace the values there, and with the project's source roots on `PYTHONPATH`.
+fn remote_config(
+    config: &RunConfig,
+    root: &Path,
+    settings: &ide_core::settings::Settings,
+    python_roots: &[PathBuf],
+) -> RunConfig {
+    let mut out = ide_sdk::apply::without_derived(config, root, settings);
+    // The target was chosen already; the run goes to it whatever settings would pick.
+    out.extras.target = config.extras.target.clone();
+    if ide_run::is_python_kind(&out.kind) {
+        container_python_path(&mut out.env, python_roots, root);
+    }
+    out
 }
 
 /// The project's source roots on `PYTHONPATH` in a container or WSL distribution, as a local

@@ -606,6 +606,12 @@ describe("the container a run is in", () => {
     expect(containerTarget(cfg("a", { kind: "python" }), targets)).toBeNull();
     expect(containerTarget(cfg("a", { target: "web" }), targets)).toBe("web");
   });
+
+  it("is a WSL target too: its printed paths are looked up there", () => {
+    const wsl: RunTargetValid = { ...DEFAULT_RUN_TARGET, kind: "wsl", id: "w", name: "w", distro: "Ubuntu" };
+    settings(".venv/bin/python");
+    expect(containerTarget(cfg("a", { target: "w" }), [box, wsl])).toBe("w");
+  });
 });
 
 describe("SSH remedies when starting", () => {
