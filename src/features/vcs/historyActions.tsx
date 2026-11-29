@@ -83,6 +83,7 @@ import {
   unshelveSilently,
 } from "./shelf";
 import { currentRepo, currentRepoRoot, focusRepo, useVcs } from "./store";
+import { refreshLogView } from "./logRefresh";
 import type { PatchDiffRequest } from "./patchDiff";
 
 const VCS = "vcsAvailable";
@@ -405,6 +406,14 @@ export function registerHistoryActions(): () => void {
       },
     },
 
+    {
+      id: "vcs.log.refresh",
+      title: "Refresh",
+      category: "Git Log",
+      when: "vcsAvailable || projectOpen || vcsLogFocus",
+      keyWhen: IN_GIT_LOG,
+      run: () => refreshLogView(),
+    },
     {
       id: "vcs.log.focusTextFilter",
       title: "Focus Text Filter",
