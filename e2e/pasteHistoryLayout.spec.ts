@@ -57,3 +57,28 @@ test("Paste from History keeps the list and preview usable in a short dialog", a
   await expect(divider).toHaveAttribute("aria-valuenow", resized!);
   await page.keyboard.press("Escape");
 });
+
+test("Paste from History pastes the chosen entry as plain text", async ({ workbench: page }) => {
+  const editor = await openFromTree(page, "App.tsx");
+  const content = editor.locator(".cm-content");
+  await content.focus();
+  await page.evaluate(async () => {
+    const source = await (await fetch("/src/editor/core/extras.ts")).text();
+    const imports = [...source.matchAll(/["'](\/src\/[^"']+)["']/g)].map((match) => match[1]!);
+    const activePath = (path: string) => imports.find((url) => url.split("?")[0] === path) ?? path;
+    const historyPath = activePath("/src/editor/core/clipboardHistory.ts");
+    const actionsPath = activePath("/src/platform/actions.ts");
+    const { recordClipboard } = await import(/* @vite-ignore */ historyPath);
+    const { executeAction } = await import(/* @vite-ignore */ actionsPath);
+    recordClipboard("const plainFromHistory = true;");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async () => {} } });
+    await executeAction("code.pasteFromHistory");
+  });
+
+  const dialog = page.getByRole("dialog", { name: "Choose Content to Paste" });
+  const plain = dialog.getByRole("button", { name: "Paste as Plain Text" });
+  await expect(plain).toBeEnabled();
+  await plain.click();
+  await expect(dialog).toBeHidden();
+  await expect(content).toContainText("const plainFromHistory = true;");
+});
