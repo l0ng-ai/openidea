@@ -574,7 +574,7 @@ profiler_gc_before_stop                      trusted            desktop      bin
 profiler_prepare                             trusted            desktop      bindings async
 project_current                              always             project_host bindings sync
 project_rename                               always             desktop      bindings sync
-project_roots                                always             project_host bindings sync
+project_roots                                always             project_host bindings spawn
 project_trust_add_location                   always             desktop      bindings async
 project_trust_list                           always             project_host bindings sync
 project_trust_remove_location                always             project_host bindings async
