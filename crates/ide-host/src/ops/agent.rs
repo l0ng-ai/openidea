@@ -7,10 +7,10 @@ use ide_agent::registry::{AgentRegistry, RegistryPaths};
 use ide_agent::{
     AcpImportOutcome, AgentAcceptOutcome, AgentChange, AgentChanges, AgentChangesView, AgentCliOffer,
     AgentCliUpdateResult, AgentCommand, AgentContextUsage, AgentEntry, AgentEvent, AgentLoginEvent, AgentModelCatalog,
-    AgentProbe, AgentPrompt, AgentProvider, AgentQueued, AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentTask,
-    CopilotAuthStatus, CustomAgentInput, ExternalSession, InstallRemoteSkillRequest, LoginLaunch, McpExternalSource,
-    McpImportSelection, McpProbeResult, McpScope, McpServer, McpServerInput, McpTransport, NewAgentTask,
-    RemoteSkillBrowseResult, RemoteSkillPreview, SkillsPolicy,
+    AgentProbe, AgentPrompt, AgentProvider, AgentQueued, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy,
+    AgentSkillState, AgentTask, CopilotAuthStatus, CustomAgentInput, ExternalSession, InstallRemoteSkillRequest,
+    LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult, McpScope, McpServer, McpServerInput,
+    McpTransport, NewAgentTask, RemoteSkillBrowseResult, RemoteSkillPreview, SkillsPolicy,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -614,6 +614,74 @@ pub async fn agent_context_usage(host: &Host, window: &str, task: String) -> Ide
 #[command(trust = always)]
 pub fn agent_cancel(host: &Host, window: &str, task: String, subagent: Option<String>) -> IdeResult<()> {
     host.project(window)?.agents.cancel(&task, subagent)
+}
+
+/// Resumes an interrupted task with a continuation turn (or immediately wakes a task waiting
+/// in the transient network outage retry loop).
+#[command(trust = trusted)]
+pub async fn agent_resume_task(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.resume(&task)).await
+}
+
+/// Resumes all interrupted tasks in the project and returns their IDs.
+#[command(trust = trusted)]
+pub async fn agent_resume_all_interrupted(host: &Host, window: &str) -> IdeResult<Vec<String>> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.resume_all_interrupted()).await
+}
+
+/// Clears a task's interrupted state without sending a continuation prompt.
+#[command(trust = always)]
+pub async fn agent_dismiss_interrupted(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.dismiss_interrupted(&task)).await
+}
+
+/// Marks a task as read (`unread = false`) when viewed by the user.
+#[command(trust = always)]
+pub async fn agent_mark_read(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.mark_read(&task)).await
+}
+
+/// Overrides the recovery / network auto-retry window (`None` = global default,
+/// `Some(0)` = Off / Ask, `Some(minutes)` = override) for `task`.
+#[command(trust = trusted)]
+pub async fn agent_set_recovery_window(host: &Host, window: &str, task: String, minutes: Option<u32>) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.set_recovery_window(&task, minutes)).await
+}
+
+/// Arms or clears the one-shot auto-resume flag on active/interrupted tasks before window close.
+#[command(trust = trusted)]
+pub async fn agent_set_auto_resume_once(host: &Host, window: &str, tasks: Vec<String>, enabled: bool) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || {
+        agents.set_auto_resume_once(&tasks, enabled);
+        Ok(())
+    })
+    .await
+}
+
+/// Wakes any task waiting in the transient network outage loop so reachability is probed now.
+#[command(trust = always)]
+pub fn agent_poke_network(host: &Host, window: &str) -> IdeResult<()> {
+    host.project(window)?.agents.poke_network();
+    Ok(())
+}
+
+/// Reconciles interrupted tasks once per `AgentManager` incarnation according to the user's
+/// recovery policy and safety guardrails.
+#[command(trust = trusted)]
+pub async fn agent_reconcile_interrupted(host: &Host, window: &str) -> IdeResult<AgentRecoveryReport> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || Ok(agents.reconcile_interrupted())).await
 }
 
 /// Stops one of the task's background tasks.
@@ -1656,6 +1724,7 @@ ide_command::domain!(
     agent_copilot_auth_status,
     agent_create,
     agent_delete,
+    agent_dismiss_interrupted,
     agent_entries,
     agent_external_sessions,
     agent_fork,
@@ -1665,6 +1734,7 @@ ide_command::domain!(
     agent_hermes_profiles,
     agent_import_session,
     agent_login_spawn,
+    agent_mark_read,
     agent_mcp_discover_sources,
     agent_mcp_import,
     agent_mcp_import_selected,
@@ -1674,25 +1744,31 @@ ide_command::domain!(
     agent_mcp_save_json,
     agent_mcp_set_enabled,
     agent_mcp_test,
+    agent_poke_network,
     agent_preview_copilot_models,
     agent_probe,
     agent_prompt,
     agent_providers,
+    agent_reconcile_interrupted,
     agent_refresh_models,
     agent_registry_install,
     agent_registry_list,
     agent_registry_remove,
     agent_rename,
     agent_respond,
+    agent_resume_all_interrupted,
+    agent_resume_task,
     agent_rollback,
     agent_rollback_changes,
     agent_send_queued_now,
     agent_set_additional_args,
+    agent_set_auto_resume_once,
     agent_set_command,
     agent_shell,
     agent_set_config,
     agent_set_env,
     agent_set_mcp_overrides,
+    agent_set_recovery_window,
     agent_set_skill_overrides,
     agent_skills_browse,
     agent_skills_install,

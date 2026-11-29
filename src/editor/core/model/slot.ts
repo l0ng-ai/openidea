@@ -315,7 +315,8 @@ export class EditorSlot {
   // --- transactions ---------------------------------------------------------
 
   private onTransactions(trs: readonly Transaction[], view: EditorView) {
-    view.update(trs);
+    if (view === this.kept) updateDetached(view, trs);
+    else view.update(trs);
     let selection = false;
     let reindented = false;
     let navigatedFrom: { line: number; col: number } | undefined;
@@ -442,6 +443,35 @@ export class EditorSlot {
     const head = s.selection.main.head;
     const line = s.doc.lineAt(head);
     return { line: line.number - 1, col: head - line.from, offset: head };
+  }
+}
+
+/** Lines a kept view may draw for changes before it is fitted to its (empty) visible range instead. */
+const DETACHED_LINES = 1000;
+
+/**
+ * Updates a kept view. Measured while detached, it is out of view, and CodeMirror then maps
+ * its viewport through changes instead of fitting it: a reload that replaces most of the text
+ * (a checkout) would draw every new line. When the mapped viewport would be that large, the
+ * update runs as if in view so CodeMirror fits the viewport; showing the view re-measures it.
+ */
+function updateDetached(view: EditorView, trs: readonly Transaction[]) {
+  // Private CodeMirror state, checked against @codemirror/view 6.43.14: no public API sets it.
+  // If an upgrade renames it, this falls back to a plain update (keptView.test.ts flags it).
+  const viewState = (view as unknown as { viewState?: { inView?: unknown } }).viewState;
+  const doc = trs[trs.length - 1]?.state.doc;
+  if (view.inView || !doc || typeof viewState?.inView !== "boolean") return view.update(trs);
+  // Compose first: CodeMirror maps the viewport through all changes of a batch at once.
+  const changes = trs.map((tr) => tr.changes).reduce((a, b) => a.compose(b));
+  const from = changes.mapPos(view.viewport.from, -1);
+  const to = changes.mapPos(view.viewport.to, 1);
+  if (doc.lineAt(to).number - doc.lineAt(from).number <= DETACHED_LINES) return view.update(trs);
+  const was = viewState.inView;
+  viewState.inView = true;
+  try {
+    view.update(trs);
+  } finally {
+    viewState.inView = was;
   }
 }
 

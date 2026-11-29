@@ -22,6 +22,8 @@ describe("project types", () => {
     ["composer.json", "php"],
     ["Gemfile", "ruby"],
     ["Package.swift", "swift"],
+    ["App.xcodeproj/", "swift"],
+    ["App.xcworkspace/", "swift"],
     ["build.zig", "zig"],
     ["project.godot", "godot"],
     ["CMakeLists.txt", "cmake"],
@@ -35,6 +37,9 @@ describe("project types", () => {
   ])("recognizes %s without reading its contents", (marker, expected) => {
     expect(isProjectMarker(marker)).toBe(true);
     expect(detectProjectType(new Set([marker]))).toBe(expected);
+  });
+  it("matches file markers against files only", () => {
+    expect(detectProjectType(new Set(["Makefile/", "Package.swift/"]))).toBeNull();
   });
   it("distinguishes Flutter SDK projects from Dart packages", () => {
     expect(detectProjectType(new Set(["pubspec.yaml", ".metadata"]))).toBe("flutter");
