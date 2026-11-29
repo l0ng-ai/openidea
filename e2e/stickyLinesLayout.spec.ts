@@ -126,4 +126,17 @@ test("Sticky Lines follows editor text, line numbers and the viewport below Find
   await find.press("Escape");
   await pinned.locator(".cm-openidea-stickyText").click({ position: { x: 32, y: 4 } });
   await expect(content.locator(".cm-activeLine")).toContainText(header);
+
+  await page.evaluate(async () => {
+    const actionsModule = "/src/platform/actions.ts";
+    const { executeAction } = await import(/* @vite-ignore */ actionsModule);
+    await executeAction("editor.disableStickyLinesForLanguage");
+  });
+  await expect(sticky).toHaveCount(0);
+  const disabled = await page.evaluate(async () => {
+    const projectModule = "/src/platform/project.ts";
+    const { useProject } = await import(/* @vite-ignore */ projectModule);
+    return useProject.getState().settings?.editor?.codeEditing?.stickyLinesDisabledLanguages;
+  });
+  expect(disabled).toContain("typescript");
 });
