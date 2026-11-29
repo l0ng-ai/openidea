@@ -992,7 +992,7 @@ test("Cut Line Backward cuts from the previous line start to the primary caret",
     content.cmTile.view.focus();
     await executeAction("code.cutLineBackward");
   });
-  await expect(editor.locator(".cm-content")).toHaveText("first\nird");
+  await expect(editor.locator(".cm-line")).toHaveText(["first", "ird"]);
   const history = await page.evaluate(async () => {
     const historyModule = "/src/editor/core/clipboardHistory.ts";
     const { clipboardHistory } = await import(/* @vite-ignore */ historyModule);
