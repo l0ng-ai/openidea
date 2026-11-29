@@ -855,6 +855,23 @@ mod tests {
     }
 
     #[test]
+    fn sourcekit_lsp_serves_xcode_projects() {
+        let reg = reg();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["App/App.xcodeproj", "Suite/Suite.xcworkspace", "Bsp/.bsp", "Plain/Sources"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let cfg = reg.get(&LanguageId::new("swift")).unwrap();
+        let sourcekit = cfg.language_servers.iter().find(|s| s.name == "sourcekit-lsp").unwrap();
+        let served = |file: &str| crate::marked_root(Some(root), &root.join(file), &sourcekit.root_markers);
+        assert_eq!(served("App/Sources/View.swift"), Some(root.join("App")));
+        assert_eq!(served("Suite/Sources/View.swift"), Some(root.join("Suite")));
+        assert_eq!(served("Bsp/View.swift"), Some(root.join("Bsp")));
+        assert_eq!(served("Plain/Sources/View.swift"), None);
+    }
+
+    #[test]
     fn stylelint_serves_style_sheets_only_below_its_config() {
         let reg = reg();
         let tmp = tempfile::tempdir().unwrap();

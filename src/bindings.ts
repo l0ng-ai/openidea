@@ -2641,6 +2641,21 @@ export const commands = {
 	target: RemoteTarget,
 	path: string,
 } | null>("wsl_resolve", { path }),
+	/**
+	 *  Writes the BSP config at the project root with `tool`, then restarts the project's
+	 *  sourcekit-lsp so it reads it.
+	 */
+	xcodeBspGenerate: (tool: string, container: string) => typedError<null, IdeError>(__TAURI_INVOKE("xcode_bsp_generate", { tool, container })),
+	/**
+	 *  What the project root needs for code insight in its Xcode project; `None` when it has no
+	 *  Xcode project, or already has a BSP config.
+	 */
+	xcodeBspSetup: () => typedError<{
+	/**  The `.xcworkspace` (preferred) or `.xcodeproj` the config is generated for. */
+	container: string,
+	/**  The generator found on `PATH`; `None`: neither is installed. */
+	tool: string | null,
+} | null, IdeError>(__TAURI_INVOKE("xcode_bsp_setup")),
 };
 
 /* Types */
@@ -15442,6 +15457,14 @@ export type WorktreeInclude = {
 export type WorktreeSetup = {
 	script: string,
 	request: RequestId,
+};
+
+/**  An Xcode project without a BSP config, at the project root. */
+export type XcodeBspSetup = {
+	/**  The `.xcworkspace` (preferred) or `.xcodeproj` the config is generated for. */
+	container: string,
+	/**  The generator found on `PATH`; `None`: neither is installed. */
+	tool: string | null,
 };
 
 export type ZigSettings = {
