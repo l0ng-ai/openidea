@@ -137,6 +137,10 @@ interface editor {
     /// the plugin's install directory, selecting a range. Only from
     /// commands/events of a window. Paths follow views.open-location.
     open: func(path: string, selection: option<range>) -> result<_, error>;
+    /// `open` in the built-in text editor even when a custom editor claims
+    /// the file, as the IDE's own "Open as Text" does: the same document,
+    /// undo history and Save (API 1.19).
+    open-as-text: func(path: string, selection: option<range>) -> result<_, error>;
 
     /// Current version and text of an open project document. Unlike
     /// `text-editor.document`, this is available to background events.

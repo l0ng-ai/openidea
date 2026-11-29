@@ -117,6 +117,7 @@ describe("IDEA keymap parity", () => {
     // Vcs.Log.GoToRef: Find in the Git Log table.
     ["vcs.log.goToRef", ["Meta+F"], ["Ctrl+F"]],
     ["vcs.log.maximizeCommitMessage", [], []],
+    ["vcs.log.refresh", ["Meta+R"], ["Ctrl+F5"]],
     ["vcs.log.focusTextFilter", ["Ctrl+L"], ["Ctrl+L"]],
     // Back / Forward also carry the mouse side buttons (`<mouse-shortcut keystroke="button4"/>`).
     ["editor.codeBlockStartWithSelection", ["Meta+Alt+Shift+["], ["Ctrl+Shift+["]],

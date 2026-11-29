@@ -380,6 +380,9 @@ mod imp {
     pub fn editor_open(path: &str, selection: Option<Range>) -> Result<(), Error> {
         wit::editor::open(path, selection.map(range_out)).map_err(error)
     }
+    pub fn editor_open_as_text(path: &str, selection: Option<Range>) -> Result<(), Error> {
+        wit::editor::open_as_text(path, selection.map(range_out)).map_err(error)
+    }
     pub fn editor_set_selections(e: &EditorRes, ranges: &[Range]) -> Result<(), Error> {
         e.set_selections(&ranges.iter().copied().map(range_out).collect::<Vec<_>>()).map_err(error)
     }
@@ -2287,6 +2290,11 @@ pub fn open_editors() -> Result<Vec<OpenEditor>, Error> {
 /// Only available in commands/events of a window.
 pub fn open_editor(path: &str, selection: Option<Range>) -> Result<(), Error> {
     imp::editor_open(path, selection)
+}
+/// [`open_editor`] in the built-in text editor even when a custom editor claims
+/// the file, as the IDE's own "Open as Text" does (API 1.19).
+pub fn open_editor_as_text(path: &str, selection: Option<Range>) -> Result<(), Error> {
+    imp::editor_open_as_text(path, selection)
 }
 /// The invoking window's project Problems view. Requires project.read. Empty for remote projects.
 pub fn problems(path: Option<&str>) -> Result<Vec<FileProblems>, Error> {

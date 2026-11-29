@@ -6,7 +6,8 @@
 //! ```toml
 //! [[contributes.menus]]
 //! menu = "editor.context"          # projectView.context, editorTab.context, tools, viewItem.context, commit.message,
-//!                                  # services.context / services.toolbar (API 1.18: the Services tree's own nodes)
+//!                                  # services.context / services.toolbar (API 1.18: the Services tree's own nodes),
+//!                                  # openIn (API 1.19: the Open In › submenu of the editor, its tab and the project view)
 //! command = "check"
 //! when = "editorLang == java"
 //! # view = "<view id>"             # required for (only allowed on) viewItem.context
@@ -116,7 +117,9 @@ const COMMIT_MESSAGE_MENU: &str = "commit.message";
 /// The Services tool window's context menu and toolbar for the IDE's own nodes (run
 /// configurations, Docker containers…): the command gets the selected services.
 const SERVICES_MENUS: [&str; 2] = ["services.context", "services.toolbar"];
-const MENU_IDS: [&str; 12] = [
+/// The Open In › submenu of the editor, editor tab and project view menus: the command gets the file.
+const OPEN_IN_MENU: &str = "openIn";
+const MENU_IDS: [&str; 13] = [
     "editor.context",
     "projectView.context",
     "editorTab.context",
@@ -129,6 +132,7 @@ const MENU_IDS: [&str; 12] = [
     "searchResults.context",
     SERVICES_MENUS[0],
     SERVICES_MENUS[1],
+    OPEN_IN_MENU,
 ];
 const MAX_TITLE: usize = 256;
 const MAX_SETTINGS: usize = 200;
@@ -195,6 +199,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     }
     if SERVICES_MENUS.contains(&d.menu.as_str()) {
         pkg.manifest.needs_api(&format!("contributes.menus: {}", d.menu), 18)?;
+    }
+    if d.menu == OPEN_IN_MENU {
+        pkg.manifest.needs_api(&format!("contributes.menus: {OPEN_IN_MENU}"), 19)?;
     }
     if let Some(w) = &d.when {
         validate_when(w).map_err(|e| format!("contributes.menus: {e}"))?;
@@ -1400,6 +1407,22 @@ mod tests {
         assert!(menu(&pkg, grouped).is_ok());
         let toolbar = toml::from_str("menu='services.toolbar'\ncommand='reload'\nsubmenu='Hot Reload'").unwrap();
         assert!(menu(&pkg, toolbar).unwrap_err().contains("only for context menus"));
+    }
+
+    #[test]
+    fn open_in_menu_requires_api_1_19_and_takes_no_submenu() {
+        let pkg = |api: &str| {
+            let manifest = ide_extension::Manifest::parse(&format!(
+                "id='test'\nname='Test'\nversion='1.0.0'\nengines.openidea='{api}'\n[[contributes.commands]]\nid='show'\ntitle='Show'"
+            ))
+            .unwrap();
+            Package::new(manifest, std::path::PathBuf::from("/unused"))
+        };
+        let decl = || toml::from_str("menu='openIn'\ncommand='show'\nwhen='editorLang == xml'").unwrap();
+        assert!(menu(&pkg("^1.18"), decl()).unwrap_err().contains("1.19"));
+        assert!(menu(&pkg("^1.19"), decl()).is_ok());
+        let grouped = toml::from_str("menu='openIn'\ncommand='show'\nsubmenu='BPMN'").unwrap();
+        assert!(menu(&pkg("^1.19"), grouped).unwrap_err().contains("only for context menus"));
     }
 
     #[test]

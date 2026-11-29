@@ -139,6 +139,39 @@ test("Maximize Commit Message opens one or several full messages and closes with
   await expect(multiple).toBeHidden();
 });
 
+test("Refresh (Cmd+R) refreshes the visible Git Log and File History repositories", async ({ workbench: page }) => {
+  await openLogOnSd(page);
+  const commits = page.getByRole("listbox", { name: "Commits" });
+  const first = commits.getByRole("option").first();
+  const logCalls = await ipcCalls(page, "vcs_log");
+  const signatureCalls = await ipcCalls(page, "vcs_invalidate_log_signatures");
+
+  await commits.focus();
+  await page.keyboard.press("Meta+R");
+  await expect.poll(async () => (await ipcCalls(page, "vcs_log")).length).toBeGreaterThan(logCalls.length);
+  await expect
+    .poll(async () => (await ipcCalls(page, "vcs_invalidate_log_signatures")).length)
+    .toBeGreaterThan(signatureCalls.length);
+  await expect(first).toBeVisible();
+
+  await page.getByRole("treeitem", { name: "README.md", exact: true }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Git", exact: true }).hover();
+  await page.getByRole("menuitem", { name: "Show History", exact: true }).click();
+  const historyTab = page.getByRole("tablist", { name: "Git" }).getByRole("tab", { name: /History: README.md/ });
+  await expect(historyTab).toHaveAttribute("aria-selected", "true");
+  await expect(first).toBeVisible();
+  const historyLogCalls = (await ipcCalls(page, "vcs_log")).length;
+  const historySignatureCalls = (await ipcCalls(page, "vcs_invalidate_log_signatures")).length;
+
+  await commits.focus();
+  await page.keyboard.press("Meta+R");
+  await expect.poll(async () => (await ipcCalls(page, "vcs_log")).length).toBeGreaterThan(historyLogCalls);
+  await expect
+    .poll(async () => (await ipcCalls(page, "vcs_invalidate_log_signatures")).length)
+    .toBeGreaterThan(historySignatureCalls);
+  await expect(first).toBeVisible();
+});
+
 test("Ctrl+L toggles focus between Git Log filters and commits, including File History", async ({
   workbench: page,
 }) => {

@@ -110,3 +110,24 @@
   margin-left: auto;
   color: var(--fg-faint);
 }
+.query {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: min(480px, calc(100vw - 14px));
+  height: calc(var(--h-list-row) + var(--space-1));
+  padding: 0 var(--space-2);
+  border-bottom: 1px solid var(--border-popup);
+  color: var(--fg-muted);
+}
+.queryText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  color: var(--fg-strong);
+}
+.noMatch .queryText {
+  color: var(--danger);
+}
