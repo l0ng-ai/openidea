@@ -22,7 +22,7 @@ import clsx from "clsx";
 import type { FileEntry } from "@/bindings";
 import { revealRange, useEditorRegistry } from "@/editor/api";
 import { executeAction } from "@/platform/actions";
-import { formatDay } from "@/platform/dateFormat";
+import { formatDateTime } from "@/platform/dateFormat";
 import { tx, useTxTemplate } from "@/platform/i18n";
 import { isTauri } from "@/platform/ipc";
 import { canDragOut, dragOut, isDraggingOut } from "@/platform/dragOut";
@@ -280,12 +280,12 @@ function formatFileSize(bytes: number): string {
   return `${unit === 0 ? value : Number(value.toFixed(1))} ${FILE_SIZE_UNITS[unit]}`;
 }
 
-/** Concise metadata for the detail slot; zero means the backend has no modification time. */
+/** IDEA's File Details: modification date and time, then size; zero means the backend has no modification time. */
 export function formatFileDetails(entry: Pick<FileEntry, "size" | "mtimeMs"> | null): string | null {
   if (!entry) return null;
   const size = formatFileSize(entry.size);
-  const modified = entry.mtimeMs ? formatDay(new Date(entry.mtimeMs), undefined, true) : null;
-  return modified ? `${size} · ${modified}` : size;
+  const modified = entry.mtimeMs ? formatDateTime(new Date(entry.mtimeMs)) : null;
+  return modified ? `${modified}, ${size}` : size;
 }
 
 interface RowProps {

@@ -1186,7 +1186,7 @@ it("hides the path beside workspace roots when Show Root Paths is off, keeping i
 
 describe("File Details", () => {
   const modifiedAt = new Date(2026, 10, 28, 12).getTime();
-  const modifiedDate = "28.11.2026";
+  const modified = "28.11.2026 12:00";
 
   beforeEach(() => {
     useProject.setState({
@@ -1200,11 +1200,11 @@ describe("File Details", () => {
 
   it("formats concise sizes and the configured modification date", () => {
     expect(formatFileDetails(null)).toBeNull();
-    expect(formatFileDetails({ size: 0, mtimeMs: modifiedAt })).toBe(`0 B · ${modifiedDate}`);
-    expect(formatFileDetails({ size: 1023, mtimeMs: modifiedAt })).toBe(`1023 B · ${modifiedDate}`);
-    expect(formatFileDetails({ size: 1024, mtimeMs: modifiedAt })).toBe(`1 KB · ${modifiedDate}`);
-    expect(formatFileDetails({ size: 1536, mtimeMs: modifiedAt })).toBe(`1.5 KB · ${modifiedDate}`);
-    expect(formatFileDetails({ size: 1_048_575, mtimeMs: modifiedAt })).toBe(`1 MB · ${modifiedDate}`);
+    expect(formatFileDetails({ size: 0, mtimeMs: modifiedAt })).toBe(`${modified}, 0 B`);
+    expect(formatFileDetails({ size: 1023, mtimeMs: modifiedAt })).toBe(`${modified}, 1023 B`);
+    expect(formatFileDetails({ size: 1024, mtimeMs: modifiedAt })).toBe(`${modified}, 1 KB`);
+    expect(formatFileDetails({ size: 1536, mtimeMs: modifiedAt })).toBe(`${modified}, 1.5 KB`);
+    expect(formatFileDetails({ size: 1_048_575, mtimeMs: modifiedAt })).toBe(`${modified}, 1 MB`);
   });
 
   it.each([null, 0])("shows only the size when mtimeMs is %s", (mtimeMs) => {
@@ -1247,7 +1247,7 @@ describe("File Details", () => {
     expect(row("build").textContent).toBe("build");
 
     act(() => setViewOption("showFileDetails", true));
-    const detail = `1.5 KB · ${modifiedDate}`;
+    const detail = `${modified}, 1.5 KB`;
     expect(row("README.md").textContent).toBe(`README.md${detail}`);
     expect(within(row("README.md")).getByTitle(detail)).toBeInTheDocument();
     expect(row("acme").textContent).toBe("acme/w/acme");
