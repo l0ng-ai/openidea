@@ -60,6 +60,7 @@ import { imeSyllableSpaces } from "./imeCommit";
 import { stickySelectionField } from "./stickySelection";
 import { relativeLineNumbers } from "./relativeLineNumbers";
 import { clipboardDocumentPath, clipboardFilesExtension } from "./clipboard";
+import { primarySelectionYield } from "./primarySelection";
 import type { LanguageInfo } from "../backend";
 import { tx } from "@/platform/i18n";
 
@@ -406,6 +407,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     gutterLineDrag,
     clipboardDocumentPath.of(o.ctx.path),
     clipboardFilesExtension,
+    primarySelectionYield,
     indentOnInput(),
     syntaxHighlightField,
     syntaxHighlighting(openideaHighlightStyle),
