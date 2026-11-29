@@ -199,6 +199,7 @@ describe(":action ids", () => {
     const known = new Set([
       ...Object.values(PRESETS).flatMap((k) => Object.keys(k)),
       "editor.closeAllTabs",
+      "editor.disableStickyLinesForLanguage",
       "editor.unsplit",
       "editor.splitDown",
       "vcs.update",
