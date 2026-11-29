@@ -2,6 +2,8 @@
  * Logcat filter expressions in the shape Android Studio accepts:
  *
  *   tag:glide            the tag contains "glide"
+ *   process:MyApp        the same, for iOS Simulator lines (tag is "process (subsystem:category)")
+ *   subsystem:com.apple  the same again
  *   message:boom         the message contains "boom"
  *   pid:4242             the process (or thread) id is 4242
  *   level:error          the level is error (or `level:warn,error`, names or letters)
@@ -43,6 +45,9 @@ const MESSAGE_FIELD: QueryField = "message";
 
 const FIELD_ALIASES: Record<string, QueryField> = {
   tag: "tag",
+  // iOS Simulator lines put process, subsystem and category in the tag.
+  process: "tag",
+  subsystem: "tag",
   message: MESSAGE_FIELD,
   msg: MESSAGE_FIELD,
   pid: "pid",

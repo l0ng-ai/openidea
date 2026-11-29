@@ -3,8 +3,16 @@
  * and the filters over them. The stream itself lives in the view (one per window).
  */
 import { create } from "zustand";
-import type { AndroidDevice, LogcatLevel, LogcatLine } from "@/platform/ipc";
+import type { AndroidDevice, IosSimulator, LogcatLevel, LogcatLine } from "@/platform/ipc";
 import { loadFilters } from "./history";
+
+/** Picker value of a simulator; an Android serial never starts with it. */
+export const IOS_PREFIX = "ios:";
+
+/** The simulator UDID a picker value names, or `null` for an Android serial. */
+export function simulatorUdid(serial: string): string | null {
+  return serial.startsWith(IOS_PREFIX) ? serial.slice(IOS_PREFIX.length) : null;
+}
 
 /** Kept lines; a chatty device must not grow the buffer without bound. */
 export const MAX_LINES = 20_000;
@@ -19,9 +27,11 @@ export interface LogcatRow extends LogcatLine {
 
 interface LogcatState {
   devices: AndroidDevice[];
+  /** Booted iOS Simulators (macOS only; always empty elsewhere). */
+  simulators: IosSimulator[];
   devicesError: string | null;
   loadingDevices: boolean;
-  /** `adb -s` value of the device being watched. */
+  /** `adb -s` value of the device being watched, or `ios:<udid>` for a simulator. */
   serial: string | null;
   /** Drop lines below this level. */
   level: LogcatLevel;
@@ -40,6 +50,7 @@ interface LogcatState {
 
 export const useLogcat = create<LogcatState>(() => ({
   devices: [],
+  simulators: [],
   devicesError: null,
   loadingDevices: false,
   serial: null,
@@ -94,16 +105,19 @@ export function clearLines() {
   useLogcat.setState({ lines: [] });
 }
 
-/** Takes a fresh device list, keeping the watched device while it is still there. */
-export function setDevices(devices: AndroidDevice[]) {
+/** Takes fresh device lists, keeping the watched device while it is still there. */
+export function setDevices(devices: AndroidDevice[], simulators: IosSimulator[] = []) {
   const { serial } = useLogcat.getState();
-  const usable = (d: AndroidDevice) => d.state === "device";
-  const keep = serial !== null && devices.some((d) => d.serial === serial && usable(d));
+  const usable = [
+    ...devices.filter((d) => d.state === "device").map((d) => d.serial),
+    ...simulators.map((s) => IOS_PREFIX + s.udid),
+  ];
   useLogcat.setState({
     devices,
+    simulators,
     devicesError: null,
     loadingDevices: false,
-    serial: keep ? serial : (devices.find(usable)?.serial ?? null),
+    serial: serial !== null && usable.includes(serial) ? serial : (usable[0] ?? null),
   });
 }
 
@@ -119,6 +133,7 @@ export function resetLogcat() {
   pending = [];
   useLogcat.setState({
     devices: [],
+    simulators: [],
     devicesError: null,
     loadingDevices: false,
     serial: null,

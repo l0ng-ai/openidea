@@ -935,6 +935,10 @@ export const commands = {
 	 *  serves. Files stream through `on_event` as they finish; ends with `Done`.
 	 */
 	inspectCode: (request: RequestId, scope: SearchScope, onEvent: Channel<InspectEvent>) => typedError<null, IdeError>(__TAURI_INVOKE("inspect_code", { request, scope, onEvent })),
+	/**  Booted iOS Simulators; always empty off macOS. */
+	iosBootedSimulators: () => typedError<IosSimulator[], IdeError>(__TAURI_INVOKE("ios_booted_simulators")),
+	/**  Follows simulator `udid`'s unified log until the request is cancelled or it shuts down. */
+	iosSimulatorLog: (request: RequestId, udid: string, onLines: Channel<LogcatLine[]>) => typedError<null, IdeError>(__TAURI_INVOKE("ios_simulator_log", { request, udid, onLines })),
 	/**  Incremental build of the jdtls workspace serving `module` (e.g. before HotSwap). */
 	javaBuildWorkspace: (module: string, request: number | null) => typedError<JavaBuildStatus, IdeError>(__TAURI_INVOKE("java_build_workspace", { module, request })),
 	/**
@@ -9620,6 +9624,14 @@ export type InvalidateCachesOptions = {
 	languageServers?: boolean,
 	/**  Build tool sync results (Maven / Gradle) and other per-project caches. */
 	buildCaches?: boolean,
+};
+
+/**  A booted simulator, as `simctl list devices booted -j` reports it. */
+export type IosSimulator = {
+	udid: string,
+	name: string,
+	/**  e.g. `iOS 27.0`. */
+	runtime: string,
 };
 
 /**  A binary argument or result of an IPC command. */
