@@ -4515,5 +4515,15 @@
   "Task kwargs": "Task kwargs",
   "e.g. --loglevel INFO": "e.g. --loglevel INFO",
   "Enter a JSON list of arguments": "Enter a JSON list of arguments",
-  "Enter a JSON object of keyword arguments": "Enter a JSON object of keyword arguments"
+  "Enter a JSON object of keyword arguments": "Enter a JSON object of keyword arguments",
+  "JSON Schema Mappings": "JSON Schema Mappings",
+  "JSON schema mappings actions": "JSON schema mappings actions",
+  "JSON schema mappings": "JSON schema mappings",
+  "No schema mappings. Click + to add one.": "No schema mappings. Click + to add one.",
+  "Schema file or URL": "Schema file or URL",
+  "A URL, or a path relative to the project. The schema's own $schema picks the JSON Schema version.": "A URL, or a path relative to the project. The schema's own $schema picks the JSON Schema version.",
+  "Select Schema File": "Select Schema File",
+  "Mapping": "Mapping",
+  "{catchAll} matches every file of its type: the built-in mappings no longer apply to them.": "{catchAll} matches every file of its type: the built-in mappings no longer apply to them.",
+  "Paths or glob patterns, relative to the project: config/*.json, **/*.app.yaml; !pattern leaves files out. Wins over the built-in mapping for the same files.": "Paths or glob patterns, relative to the project: config/*.json, **/*.app.yaml; !pattern leaves files out. Wins over the built-in mapping for the same files."
 }

@@ -11046,5 +11046,15 @@
   "Task kwargs": "任务 kwargs",
   "e.g. --loglevel INFO": "例如 --loglevel INFO",
   "Enter a JSON list of arguments": "请输入参数的 JSON 列表",
-  "Enter a JSON object of keyword arguments": "请输入关键字参数的 JSON 对象"
+  "Enter a JSON object of keyword arguments": "请输入关键字参数的 JSON 对象",
+  "JSON Schema Mappings": "JSON Schema 映射",
+  "JSON schema mappings actions": "JSON Schema 映射操作",
+  "JSON schema mappings": "JSON Schema 映射",
+  "No schema mappings. Click + to add one.": "没有 Schema 映射。点击 + 添加。",
+  "Schema file or URL": "Schema 文件或 URL",
+  "A URL, or a path relative to the project. The schema's own $schema picks the JSON Schema version.": "URL，或相对于项目的路径。JSON Schema 版本由 Schema 自身的 $schema 决定。",
+  "Select Schema File": "选择 Schema 文件",
+  "Mapping": "映射",
+  "{catchAll} matches every file of its type: the built-in mappings no longer apply to them.": "{catchAll} 匹配该类型的所有文件：内置映射不再作用于它们。",
+  "Paths or glob patterns, relative to the project: config/*.json, **/*.app.yaml; !pattern leaves files out. Wins over the built-in mapping for the same files.": "相对于项目的路径或 glob 模式：config/*.json、**/*.app.yaml；!pattern 排除文件。对相同的文件优先于内置映射。"
 }
