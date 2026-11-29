@@ -13,10 +13,13 @@ import { recordsParser } from "./records";
 import { phpunitParser, withTeamcity } from "./phpunit";
 import { playwrightParser } from "./playwright";
 import { pytestParser } from "./pytest";
+import { withDoctestReporter } from "./pythonDoctest";
 import { withUnittestReporter } from "./pythonUnittest";
 import { rubyParser } from "./ruby";
 import { unittestParser } from "./unittest";
+import { swiftParser, withSwiftEventStream } from "./swift";
 import { zigParser } from "./zig";
+import { isWindows } from "../jvmTypes";
 import type { TestEvent, TestOutputParser } from "./types";
 import { appendScriptArgs } from "../scriptArgs";
 
@@ -33,6 +36,7 @@ export {
   pytestParser,
   recordsParser,
   rubyParser,
+  swiftParser,
   unittestParser,
   zigParser,
 };
@@ -58,12 +62,17 @@ export type Framework =
   | "unittest"
   /** `python -m unittest`: the IDE's reporter. */
   | "python-unittest"
+  /** `python -m doctest`: the IDE's reporter. */
+  | "python-doctest"
   | "phpunit"
   | "go"
   | "jvm"
   | "ruby"
   | "dotnet"
   | "zig"
+  /** `swift test`: XCTest and Swift Testing. */
+  | "swift"
+  | "xcode"
   | "auto";
 
 type FrameworkConfig = Pick<RunConfig, "kind" | "command" | "args"> &
@@ -78,7 +87,7 @@ export function frameworkFor(config: FrameworkConfig): Framework {
     return "node-test";
   if (config.testRunner === "mocha" || /(^|[\s/\\])_?mocha(\.cmd|\.js)?(\s|$)/.test(cmd)) return "mocha";
   if (config.testRunner === "jasmine" || /(^|[\s/\\])jasmine(\.cmd|\.js)?(\s|$)/.test(cmd)) return "jasmine";
-  if (isJunitRunner(config)) return "jvm";
+  if (config.testRunner === "jvm" || isJunitRunner(config)) return "jvm";
   switch (config.kind) {
     case "dotnet-test":
       return "dotnet";
@@ -92,9 +101,12 @@ export function frameworkFor(config: FrameworkConfig): Framework {
       return "pytest";
     case "unittest":
       return "python-unittest";
+    case "doctest":
+      return "python-doctest";
     case "python":
       // `manage.py test` made as a Python configuration before the Django tests type existed.
       if (/\bmanage\.py test\b/.test(cmd)) return "unittest";
+      if (/(^|\s)-m doctest(\s|$)/.test(cmd)) return "python-doctest";
       return /(^|\s)-m unittest(\s|$)/.test(cmd) ? "python-unittest" : "pytest";
     case "django-test":
       return "unittest";
@@ -111,6 +123,8 @@ export function frameworkFor(config: FrameworkConfig): Framework {
       return "ruby";
     case "zig":
       return "zig";
+    case "xcode-test":
+      return "xcode";
   }
   if (/(^|[/\\])dotnet(?:\.exe)?$/i.test(config.command) && config.args[0] === "test") return "dotnet";
   if (/\bcargo\b/.test(cmd)) return "cargo";
@@ -119,6 +133,7 @@ export function frameworkFor(config: FrameworkConfig): Framework {
   if (/\bmanage\.py test\b/.test(cmd)) return "unittest";
   if (/(^|[/\\\s])(phpunit|pest)(\.phar|\.bat)?(\s|$)/.test(cmd)) return "phpunit";
   if (/\bgo\s+test\b/.test(cmd)) return "go";
+  if (/(^|[/\\\s])swift(\.exe)?\s+test(\s|$)/.test(cmd)) return "swift";
   if (/\b(gradlew?|mvnw?)\b/.test(cmd)) return "jvm";
   return "auto";
 }
@@ -149,6 +164,7 @@ export function withTestReporting<T extends FrameworkConfig>(config: T): T {
   if (frameworkFor(config) === "mocha") return { ...config, env: withMochaHook(config.env ?? {}) };
   if (frameworkFor(config) === "jasmine") return { ...config, env: withJasmineHook(config.env ?? {}) };
   if (frameworkFor(config) === "python-unittest") return withUnittestReporter(config);
+  if (frameworkFor(config) === "python-doctest") return withDoctestReporter(config);
   if (frameworkFor(config) === "playwright") {
     // The list reporter prints a line per test; a project's own (`html`, `dot` on CI) may print none.
     const chosen = config.args.some((a) => a === "--reporter" || a.startsWith("--reporter="));
@@ -175,6 +191,7 @@ export function withTestReporting<T extends FrameworkConfig>(config: T): T {
     // `zig build test` prints nothing for a passing (or cached) run; the summary reports the counts.
     return config.args.includes("--summary") ? config : { ...config, args: [...config.args, "--summary", "all"] };
   }
+  if (frameworkFor(config) === "swift") return { ...config, args: withSwiftEventStream(config.args, isWindows()) };
   if (frameworkFor(config) === "unittest") {
     const chosen = config.args.some((a) => /^(-v|--verbosity)(=?\d)?$/.test(a));
     return chosen ? config : { ...config, args: [...config.args, "-v", "2"] };
@@ -191,6 +208,7 @@ export function withTestReporting<T extends FrameworkConfig>(config: T): T {
 export function createTestParser(config: FrameworkConfig): TestOutputParser {
   switch (frameworkFor(config)) {
     case "dotnet":
+    case "xcode":
       return { feed: () => [] };
     case "cargo":
       return cargoParser();
@@ -204,6 +222,7 @@ export function createTestParser(config: FrameworkConfig): TestOutputParser {
     case "mocha":
     case "jasmine":
     case "python-unittest":
+    case "python-doctest":
       return recordsParser();
     case "pytest":
       return pytestParser();
@@ -219,6 +238,8 @@ export function createTestParser(config: FrameworkConfig): TestOutputParser {
       return rubyParser();
     case "zig":
       return zigParser();
+    case "swift":
+      return swiftParser();
     default:
       return combinedParser([
         cargoParser(),

@@ -319,8 +319,13 @@ pub fn run() {
                         let settings = ide_host::ops::project::settings_get(&state.host, window.label());
                         w.keep_alive.store(settings.general.close_without_welcome, std::sync::atomic::Ordering::SeqCst);
                     }
+                    let reason = match window.try_state::<WindowsState>() {
+                        Some(w) if w.restart_requested() => ide_agent::AgentShutdownReason::Restart,
+                        Some(w) if w.quitting() => ide_agent::AgentShutdownReason::Quit,
+                        _ => ide_agent::AgentShutdownReason::WindowClose,
+                    };
                     state.updates.forget_window(window.label());
-                    state.close_project(window.label());
+                    state.close_project_with(window.label(), reason);
                     state.plugins.forget_client(window.label());
                 }
             }
@@ -365,15 +370,21 @@ pub fn run() {
         if let tauri::RunEvent::Exit = event {
             #[cfg(target_os = "macos")]
             windows::flush_auxiliary_geometry(app);
+            let restart = app.try_state::<WindowsState>().is_some_and(|w| w.restart_requested());
             if let Some(state) = app.try_state::<AppState>() {
+                let reason = if restart {
+                    ide_agent::AgentShutdownReason::Restart
+                } else {
+                    ide_agent::AgentShutdownReason::Quit
+                };
                 ide_db::stop_external_tunnels_on_exit();
                 state.host.stop_processes_on_exit();
                 state.host.mcp.stop(&state.host);
                 state.host.clear_workspace_edit_history_on_exit();
-                state.host.shutdown_notebooks_on_exit();
+                state.host.shutdown_notebooks_on_exit_with(reason);
             }
             // Cleanup must finish before update/restart replaces this process.
-            if app.try_state::<WindowsState>().is_some_and(|w| w.restart_requested()) {
+            if restart {
                 #[cfg(target_os = "macos")]
                 relaunch::restart(&app.env());
                 #[cfg(not(target_os = "macos"))]
@@ -394,7 +405,10 @@ fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED | StateFlags::FULLSCREEN
+        // No FULLSCREEN on macOS: state is kept per window label, and `project-N` labels are reused
+        // by other projects, so a stale flag put later windows into full screen, each claiming a
+        // Space, some while still hidden and blank. A full-screen window comes back maximized.
+        StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED
     }
 }
 

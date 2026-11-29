@@ -1,14 +1,19 @@
 import type { Branch, Commit } from "@/bindings";
+import { getAction } from "@/platform/actions";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const vcsCommitFiles = vi.fn();
 const vcsDiffNumstat = vi.fn();
 const vcsTags = vi.fn();
-const { deleteBranches } = vi.hoisted(() => ({ deleteBranches: vi.fn() }));
+const { deleteBranches, openRevisionFile } = vi.hoisted(() => ({ deleteBranches: vi.fn(), openRevisionFile: vi.fn() }));
 vi.mock("../branchOps", async (original) => ({
   ...(await original<typeof import("../branchOps")>()),
   deleteBranches,
+}));
+vi.mock("../revisionInput", async (original) => ({
+  ...(await original<typeof import("../revisionInput")>()),
+  openRevisionFile,
 }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -45,7 +50,7 @@ import {
   useLogChanges,
 } from "../logChanges";
 import { DEFAULT_LOG_OPTIONS, useLogOptions } from "../logOptions";
-import { canUpdateBranch, useBranchesPane } from "../logPaneActions";
+import { canUpdateBranch, registerLogPaneActions, useBranchesPane } from "../logPaneActions";
 import { emptyFilters, useGitLog } from "../logStore";
 import { renameFrom } from "../model";
 import { useVcs } from "../store";
@@ -85,6 +90,8 @@ afterEach(() => {
   vcsDiffNumstat.mockReset();
   vcsTags.mockReset();
   deleteBranches.mockReset();
+  openRevisionFile.mockReset();
+  useLogChanges.setState({ commits: [], all: [], selected: [] });
 });
 
 describe("changed files model", () => {
@@ -155,6 +162,72 @@ describe("changed files model", () => {
     const [del] = toLogChanges([{ path: "c.ts", kind: "deleted", oldPath: null }], commit);
     const item = changesMenu([del!]).find((i) => "action" in i && i.action === "vcs.log.changes.compareWithLocal");
     expect(item).toMatchObject({ disabled: true });
+  });
+
+  it("enables Open Repository Version for any file with an after revision, including read-only files", () => {
+    const [deleted, directory, readOnly] = toLogChanges(
+      [
+        { path: "deleted.ts", kind: "deleted", oldPath: null },
+        { path: "directory-link", kind: "added", oldPath: null, link: "dir" },
+        { path: "read-only.ts", kind: "modified", oldPath: null },
+      ],
+      commit,
+      "/repo",
+      true,
+    );
+    const id = "vcs.log.changes.openRepositoryVersion";
+    const item = (changes: ReturnType<typeof toLogChanges>) =>
+      changesMenu(changes).find((entry) => "action" in entry && entry.action === id);
+    expect(item([])).toMatchObject({ disabled: true });
+    expect(item([deleted!])).toMatchObject({ disabled: true });
+    expect(item([directory!])).toMatchObject({ disabled: true });
+    expect(item([readOnly!])).toMatchObject({ arg: [readOnly], disabled: false });
+    expect(item([deleted!, readOnly!])).toMatchObject({ disabled: false });
+
+    const dispose = registerLogPaneActions();
+    try {
+      const action = getAction(id)!;
+      expect(action).toMatchObject({
+        title: "Open Repository Version",
+        hidden: true,
+        when: "vcsAvailable || projectOpen || vcsLogFocus",
+        keyWhen: "vcsLogChangesFocus",
+      });
+      expect(action.enabled!({ ctx: {}, arg: [] })).toBe(false);
+      expect(action.enabled!({ ctx: {}, arg: [deleted!] })).toBe(false);
+      expect(action.enabled!({ ctx: {}, arg: [directory!] })).toBe(false);
+      expect(action.enabled!({ ctx: {}, arg: [readOnly!] })).toBe(true);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("opens every valid after revision under selected directories and skips missing revisions", async () => {
+    const before = "1".repeat(40);
+    const firstAfter = "a".repeat(40);
+    const files = toLogChanges(
+      [
+        { path: "src/a.ts", kind: "modified", oldPath: null, before, after: firstAfter },
+        { path: "src/deleted.ts", kind: "deleted", oldPath: null, before, after: null },
+        { path: "src/dir-link", kind: "added", oldPath: null, before: null, after: "b".repeat(40), link: "dir" },
+        { path: "src/invalid.ts", kind: "modified", oldPath: null, before, after: null },
+      ],
+      null,
+      "/repo",
+      true,
+    );
+    // A grouped directory contributes its files, never a directory entry of its own.
+    const selected = filesUnder(
+      buildFileTree(files, (change) => change.path),
+      new Set(["d:src"]),
+    );
+    const dispose = registerLogPaneActions();
+    try {
+      await getAction("vcs.log.changes.openRepositoryVersion")!.run({ ctx: {}, arg: selected });
+    } finally {
+      dispose();
+    }
+    expect(openRevisionFile.mock.calls).toEqual([["/repo", firstAfter, "src/a.ts"]]);
   });
 
   it("offers file history edits only for part of one editable commit", () => {

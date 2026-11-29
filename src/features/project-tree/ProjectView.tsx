@@ -19,8 +19,11 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
+import type { FileEntry } from "@/bindings";
 import { revealRange, useEditorRegistry } from "@/editor/api";
+import { closeFilePreview, openPopup } from "@/editor/lsp/popupStore";
 import { executeAction } from "@/platform/actions";
+import { formatDateTime } from "@/platform/dateFormat";
 import { tx, useTxTemplate } from "@/platform/i18n";
 import { isTauri } from "@/platform/ipc";
 import { canDragOut, dragOut, isDraggingOut } from "@/platform/dragOut";
@@ -30,8 +33,10 @@ import { useDetectedRoots, useEffectiveRoots } from "@/platform/projectRoots";
 import { macStroke, strokeOf } from "@/platform/keymap";
 import {
   OWNS_FILE_DROP,
+  getFileDecoration,
   prepareMenuGroups,
   useFileDecoration,
+  useFileDecorations,
   type DecorationSegment,
 } from "@/workbench/contributions";
 import { useFileColors } from "@/workbench/fileColors";
@@ -71,13 +76,22 @@ import { relativePath } from "@/platform/project";
 import { folderKind } from "./folderKind";
 import { PROJECT_TYPES } from "@/ui/projectType";
 import { useHomeDir } from "./home";
-import { keyLike, memberNodes, nodeKeyFor, visibleInfo, type ProjectNode } from "./model";
+import {
+  compareNames,
+  keyLike,
+  memberNodes,
+  nodeKeyFor,
+  PLACEHOLDER_SUFFIX,
+  visibleInfo,
+  type ProjectNode,
+} from "./model";
 import {
   cancelEditing,
   checkEditingName,
   commitEditing,
   dropPaths,
   importExternal,
+  leadNode,
   openFile,
   refreshOsClipboard,
   targetFolder,
@@ -126,8 +140,27 @@ export function showNewPopup(): boolean {
   return true;
 }
 
+/** Space in the Project tree: read one selected file without opening an editor tab. */
+export function showQuickPreview(path?: string): boolean {
+  const state = useProjectTree.getState();
+  const model = selectModel(state);
+  const key = path ? model.keyOfPath.get(path) : state.lead;
+  const node = key ? model.byKey.get(key) : path ? null : leadNode();
+  if (!node || node.dir || node.placeholder || node.member || (!path && state.selected.size !== 1)) return false;
+  const row = [...document.querySelectorAll<HTMLElement>("[data-project-view] [data-project-key]")].find(
+    (el) => el.dataset.projectKey === node.key,
+  );
+  const rect = (
+    row ?? document.querySelector<HTMLElement>('[data-project-view] [role="tree"]')
+  )?.getBoundingClientRect();
+  if (!rect) return false;
+  openPopup({ kind: "filePreview", path: node.path, anchor: { x: rect.right + 4, y: rect.top } });
+  return true;
+}
+
 const getKey = (n: ProjectNode) => n.key;
-const getLabel = (n: ProjectNode) => n.label;
+const getLabel = (n: ProjectNode) =>
+  n.placeholder || n.member ? n.label : (getFileDecoration(n.path)?.label ?? n.label);
 
 function iconFor(
   node: ProjectNode,
@@ -254,6 +287,27 @@ function InlineEditor({ editing, initial, onDone }: { editing: Editing; initial:
 // ---------------------------------------------------------------------------
 // Rows
 
+const FILE_SIZE_UNITS = ["B", "KB", "MB", "GB", "TB"];
+
+function formatFileSize(bytes: number): string {
+  let value = bytes;
+  let unit = 0;
+  // Promote values that round to 1024 so the next unit starts cleanly.
+  while (unit < FILE_SIZE_UNITS.length - 1 && Number(value.toFixed(1)) >= 1024) {
+    value /= 1024;
+    unit++;
+  }
+  return `${unit === 0 ? value : Number(value.toFixed(1))} ${FILE_SIZE_UNITS[unit]}`;
+}
+
+/** IDEA's File Details: modification date and time, then size; zero means the backend has no modification time. */
+export function formatFileDetails(entry: Pick<FileEntry, "size" | "mtimeMs"> | null): string | null {
+  if (!entry) return null;
+  const size = formatFileSize(entry.size);
+  const modified = entry.mtimeMs ? formatDateTime(new Date(entry.mtimeMs)) : null;
+  return modified ? `${modified}, ${size}` : size;
+}
+
 interface RowProps {
   node: ProjectNode;
   matches: number[] | null;
@@ -298,11 +352,13 @@ const Row = memo(function Row({
   const file = useJvmPresentation(node.dir || node.placeholder ? "" : node.path, node.entry?.mtimeMs);
   const expanded = useProjectTree((s) => node.dir && s.expanded.has(node.key));
   const holdsOpen = useProjectTree((s) => node.dir && holdsOpenFile(node.path, s.openFiles));
-  const icon = projectType
-    ? PROJECT_TYPES[projectType].icon
-    : node.dir || node.placeholder || node.icon
-      ? iconFor(node, roots, root, build, detected, expanded, holdsOpen)
-      : presentationIcon(node.path, file, roots, root, build.spring);
+  const icon =
+    deco.icon ??
+    (projectType
+      ? PROJECT_TYPES[projectType].icon
+      : node.dir || node.placeholder || node.icon
+        ? iconFor(node, roots, root, build, detected, expanded, holdsOpen)
+        : presentationIcon(node.path, file, roots, root, build.spring));
   const moduleFolder =
     node.dir && !node.placeholder && !!root && isModuleFolder(relativePath(root, node.path), node.root, build.modules);
   const isEditing =
@@ -310,6 +366,7 @@ const Row = memo(function Row({
   const faded = node.ignored || deco.faded;
   // IDEA dims the icon of excluded folders only; git-ignored ones just get the ignored colour.
   const dimIcon = node.excluded;
+  const label = deco.label ?? node.label;
   return (
     <span
       className={clsx(styles.content, cut && styles.cut, dropTarget && styles.dropTarget)}
@@ -354,7 +411,7 @@ const Row = memo(function Row({
                 deco.error && styles.error,
               )}
               style={deco.color ? { color: deco.color } : undefined}
-              text={node.label}
+              text={label}
               indices={matches}
               tone="accent"
             />
@@ -479,11 +536,14 @@ export function ProjectView() {
   const txTemplate = useTxTemplate();
   // Rows compute their file icons while rendering: redraw when the icon theme changes.
   useFileIconRevision();
+  // Display aliases (data source names for console folders) also decide sibling order.
+  const decorationProviders = useFileDecorations((s) => s.providers);
   const root = useProjectTree((s) => s.root);
   const model = useProjectTree(selectModel);
   const fileColors = useFileColors("projectView");
   const expanded = useProjectTree((s) => s.expanded);
   const selected = useProjectTree((s) => s.selected);
+  const lead = useProjectTree((s) => s.lead);
   const editing = useProjectTree((s) => s.editing);
   const clipboard = useProjectTree((s) => s.clipboard);
   const dropTarget = useProjectTree((s) => s.dropTarget);
@@ -510,6 +570,9 @@ export function ProjectView() {
 
   // Open Files / All Changed Files: show new files' folders expanded.
   useEffect(() => autoExpand(model), [model]);
+
+  // Quick Preview belongs to this selection and project only; also releases it when the view unmounts.
+  useEffect(() => () => closeFilePreview(), [root, selected, lead]);
 
   // Load folders that are expanded (restored state, reveal, chains) but not read yet.
   useEffect(() => {
@@ -549,6 +612,12 @@ export function ProjectView() {
     if (explain && !exact && shown) explainHiddenPath(path, shown);
   }, [revealRequest, model, info]);
 
+  // Rows outside the virtual window are not mounted: scroll the inline editor's row in so its input exists.
+  useEffect(() => {
+    if (editing)
+      handle.current?.scrollIntoView(editing.kind === "new" ? editing.parent + PLACEHOLDER_SUFFIX : editing.key);
+  }, [editing]);
+
   // Autoscroll from source: follow the active editor.
   const activePath = useEditorRegistry((s) => s.active?.ctx.path ?? null);
   useEffect(() => {
@@ -572,9 +641,25 @@ export function ProjectView() {
   );
 
   const getChildren = useCallback(
-    (n: ProjectNode) =>
-      n.member ? memberNodes(n.path, n.member.children) : n.dir ? model.children.get(n.key) : outlineRows.get(n.path),
-    [model, outlineRows],
+    (n: ProjectNode) => {
+      if (n.member) return memberNodes(n.path, n.member.children);
+      if (!n.dir) return outlineRows.get(n.path);
+      const children = model.children.get(n.key);
+      if (
+        !children ||
+        !decorationProviders.size ||
+        options.sortBy !== "name" ||
+        !children.some((child) => getLabel(child) !== child.label)
+      )
+        return children;
+      const labels = new Map(children.map((child) => [child, getLabel(child)]));
+      return [...children].sort((a, b) => {
+        if (!!a.placeholder !== !!b.placeholder) return a.placeholder ? -1 : 1;
+        if (options.foldersFirst && a.dir !== b.dir) return a.dir ? -1 : 1;
+        return compareNames(labels.get(a)!, labels.get(b)!);
+      });
+    },
+    [decorationProviders, model, options.foldersFirst, options.sortBy, outlineRows],
   );
 
   const onExpandedChange = useCallback((next: Set<string>, node: ProjectNode, open: boolean) => {
@@ -844,11 +929,12 @@ export function ProjectView() {
     return () => window.removeEventListener("focus", refresh);
   }, []);
 
-  // The keymap owns the action keys (Delete, Shift+F6, F6, F4, copy/paste, New …):
-  // the global dispatcher runs them from the presets in the capture phase, so a
-  // cleared binding stays cleared and a rebound one follows the user (issue #2801).
-  // Only the strokes no preset binds stay local: ⌘Z undoing the last file
-  // refactoring (`project.undoMove` is unbound) and ⌃Enter's New popup on macOS.
+  // The keymap owns the action keys (Delete, Shift+F6, F6, F4, Space Quick Preview,
+  // copy/paste, New …): the global dispatcher runs them from the presets in the
+  // capture phase, so a cleared binding stays cleared and a rebound one follows
+  // the user (issue #2801). Only the strokes no preset binds stay local: ⌘Z
+  // undoing the last file refactoring (`project.undoMove` is unbound) and ⌃Enter's
+  // New popup on macOS.
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).tagName === "INPUT") return;
     const stroke = strokeOf(e.nativeEvent);
@@ -887,7 +973,11 @@ export function ProjectView() {
           editing={editing}
           cut={cutPaths.has(node.path)}
           dropTarget={dropTarget === node.key}
-          detail={node.detail ?? (rootPath(node) && options.showRootPaths ? rootPath(node) : null)}
+          detail={
+            node.detail ??
+            (rootPath(node) && options.showRootPaths ? rootPath(node) : null) ??
+            (options.showFileDetails && !node.dir ? formatFileDetails(node.entry) : null)
+          }
           hint={rootPath(node)}
           onEditDone={focusTree}
           onClick={onRowClick}
@@ -900,6 +990,7 @@ export function ProjectView() {
       cutPaths,
       dropTarget,
       options.showRootPaths,
+      options.showFileDetails,
       rootPath,
       focusTree,
       onRowClick,
@@ -917,6 +1008,14 @@ export function ProjectView() {
       data-project-view=""
       {...OWNS_FILE_DROP}
       onKeyDown={onKeyDown}
+      onBlur={(e) => {
+        const next = e.relatedTarget;
+        if (
+          (e.target as HTMLElement).getAttribute("role") === "tree" &&
+          !(next instanceof Element && next.closest('[role="dialog"]'))
+        )
+          closeFilePreview();
+      }}
       // The native Edit menu may take ⌘C/⌘X/⌘V before the keymap sees them; it then sends DOM clipboard events.
       onCopy={(e) => onClipboard(e, "project.copy")}
       onCut={(e) => onClipboard(e, "project.cut")}
@@ -934,6 +1033,7 @@ export function ProjectView() {
       )}
       <Tree<ProjectNode>
         horizontalScroll={options.horizontalScroll}
+        overlayHorizontalScrollbar
         speedSearchAbove
         aria-label="Project"
         focusContext="projectViewFocus"

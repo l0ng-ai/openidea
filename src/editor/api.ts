@@ -27,12 +27,13 @@ import {
   type EditorState,
   type Extension,
   type RangeSet,
+  type Text,
   type Transaction,
 } from "@codemirror/state";
 import { GutterMarker, ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 import type { LanguageDescription } from "@codemirror/language";
 import type { HunkKind } from "@/bindings";
-import type { LineEnding } from "@/platform/ipc";
+import type { CodeAction, LineEnding } from "@/platform/ipc";
 import { create } from "zustand";
 import { maybeEditorService, type EditorInput, type MenuGroupContext } from "@/workbench/contributions";
 import { isSameOrInside } from "@/platform/paths";
@@ -49,6 +50,13 @@ export {
   type NavigationMatch,
 } from "@/editor/navigationProviders";
 export { registerRelatedProvider, type RelatedContext, type RelatedItem } from "@/editor/relatedProviders";
+export {
+  contributedUsages,
+  registerRenameProvider,
+  registerUsageProvider,
+  type ContributedRename,
+  type UsageQuery,
+} from "@/editor/refactorProviders";
 export { offsetsToRange, offsetToPos, posToOffset, rangeToOffsets, textEditsToChanges } from "@/editor/lsp/positions";
 
 /** Documents above this size (UTF-16 units) skip per-line decorations. */
@@ -434,6 +442,19 @@ export const lineChanges = Facet.define<readonly LineChange[], readonly LineChan
   combine: (values) => values[0] ?? [],
 });
 
+/**
+ * Settings › Editor › General › Gutter: where the VCS change markers show. Set from the
+ * editor settings; the scrollbar marks follow the gutter setting, as in IDEA.
+ */
+export interface ChangeMarkerDisplay {
+  gutter: boolean;
+  scrollbar: boolean;
+}
+
+export const changeMarkerDisplay = Facet.define<ChangeMarkerDisplay, ChangeMarkerDisplay>({
+  combine: (values) => values[0] ?? { gutter: true, scrollbar: true },
+});
+
 /** Marker for `gutterLaneMarkers`: a solid 3px bar (or a small wedge for `deleted`). */
 export class LaneMarker extends GutterMarker {
   constructor(
@@ -577,7 +598,11 @@ export interface ContributedIntention {
   label: string;
   icon?: string;
   quickFix?: boolean;
+  /** The preferred fix: bold, and first among the fixes. */
+  emphasis?: boolean;
   run: () => void | Promise<void>;
+  /** A fallback for what the language server may offer itself: left out of ⌥↵ when one of its actions matches. */
+  supersededBy?: (action: CodeAction) => boolean;
 }
 
 /** A background provider has new context actions for the current document. */
@@ -604,6 +629,7 @@ export function contributedQuickFixes(view: EditorView, from: number, to: number
 /**
  * Extra rows for the ⌥↵ submenu of inspection `inspectionId` at the caret (after Edit
  * inspection profile setting and Disable inspection), such as Suppress for statement.
+ * The producer's suppressed-rule list is part of `intentionControls` itself.
  */
 export const inspectionControlProviders =
   Facet.define<(view: EditorView, inspectionId: string) => readonly ContributedIntention[]>();
@@ -900,7 +926,7 @@ const navigatedLibraryFiles = new Set<string>();
  */
 export async function openCodeLocation(
   path: string,
-  selection?: { line: number; col: number },
+  selection?: { line: number; col: number; endLine?: number; endCol?: number },
   options: { focus?: boolean } = {},
 ): Promise<void> {
   if (!isVirtualUri(path) && outsideProject(path)) navigatedLibraryFiles.add(path);
@@ -1104,3 +1130,23 @@ export function onWorkspaceEditHistory(listener: (state: WorkspaceEditHistorySta
 export function _emitWorkspaceEditHistory(state: WorkspaceEditHistoryState) {
   for (const listener of workspaceHistoryListeners) listener(state);
 }
+
+/** On the transaction that puts refactoring `id`'s history marker into an editor. */
+export const workspaceEditMarker = Annotation.define<number>();
+
+/**
+ * Local edits that finished a refactoring in one editor (its reformatting, the in-place rename
+ * of an introduced name), kept out of the undo history. Undoing the refactoring reverts them
+ * first, while the text is still `end`; redoing it applies `changes` again.
+ */
+export interface WorkspaceEditFollowUp {
+  changes: ChangeSet;
+  revert: ChangeSet;
+  end: Text;
+}
+
+/** Looks up the follow-up edits of refactoring `id` recorded in an editor state. */
+export const workspaceEditFollowUps = Facet.define<(state: EditorState, id: number) => WorkspaceEditFollowUp | null>();
+
+/** Asks an editor to finish an interactive edit (an in-place rename) before refactoring `id` is undone. */
+export const settleWorkspaceEdit = StateEffect.define<number>();

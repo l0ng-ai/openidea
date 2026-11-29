@@ -56,10 +56,11 @@ import { editorBaseKeymap } from "./baseKeymap";
 import { occurrenceSearch } from "./editing";
 import { gutterLineDrag } from "./gutterDrag";
 import { overwriteField } from "./overwrite";
+import { imeSyllableSpaces } from "./imeCommit";
 import { stickySelectionField } from "./stickySelection";
 import { relativeLineNumbers } from "./relativeLineNumbers";
 import { clipboardDocumentPath, clipboardFilesExtension } from "./clipboard";
-import { clipboardHistoryExtension } from "../clipboardHistory";
+import { primarySelectionYield } from "./primarySelection";
 import type { LanguageInfo } from "../backend";
 import { tx } from "@/platform/i18n";
 
@@ -401,11 +402,12 @@ export function baseExtensions(o: SetupOptions): Extension {
     visibleGoalColumns,
     occurrenceSearch,
     overwriteField,
+    imeSyllableSpaces,
     stickySelectionField,
     gutterLineDrag,
-    clipboardHistoryExtension,
     clipboardDocumentPath.of(o.ctx.path),
     clipboardFilesExtension,
+    primarySelectionYield,
     indentOnInput(),
     syntaxHighlightField,
     syntaxHighlighting(openideaHighlightStyle),

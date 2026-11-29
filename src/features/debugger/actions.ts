@@ -22,7 +22,7 @@ import type { EditorView } from "@codemirror/view";
 import { maybeEditorService, notifications, showStatusInfo, toolWindowService } from "@/workbench/contributions";
 import { classFileBreakpointReason } from "@/platform/classFiles";
 import { lineHasCode } from "./breakpoints/codeLines";
-import { canPlaceBreakpoint } from "./breakpoints/languages";
+import { canPlaceBreakpoint, templateBreakpoints } from "./breakpoints/languages";
 import {
   breakpointsOf,
   removeAllBreakpoints,
@@ -55,6 +55,8 @@ import { cancelHotSwapBuild, reloadChangedClasses } from "./hotswap";
 import { refreshMemory, useMemory } from "./memory/memoryState";
 import { closeInstances, instancesOutdated, showInstances, showReferrers, useInstances } from "./memory/instancesState";
 import { jumpToClass } from "./memory/jumpToClass";
+import { revealMemoryView, showMemoryAt } from "./memoryView/memoryViewState";
+import { revealDisassembly } from "./disassembly/disassemblyState";
 import { captureHeap } from "./heap/heapState";
 import { stopRecording, traceStreamChain } from "./streams/streamState";
 import { isTracing, useStreamTrace } from "./streams/streamStore";
@@ -79,11 +81,13 @@ import {
   evaluate,
   isLive,
   justDetached,
+  markInstructionStep,
   pausedThread,
   rerunSession,
   revealFrame,
   rootOf,
   selectedFrame,
+  selectFrame,
   sessionSupports,
   showExecutionPoint,
   startBrowserSession,
@@ -183,6 +187,34 @@ function notSupported(what: string, s: DebugSession) {
     key: "debug.unsupported",
     title: `${what} is not supported by ${s.adapter || "this debugger"}`,
   });
+}
+
+/**
+ * View Memory: the Memory View, at `reference` (a variable's or watch's memory reference) when given.
+ * Adapters without `readMemory` (most besides the native ones) say so instead.
+ */
+function viewMemory(reference: unknown) {
+  const s = activeSession();
+  if (!s || !isLive(s)) return;
+  if (!sessionSupports("readMemory", s)) return notSupported("View Memory", s);
+  // The address field shows the address itself: entered again, it reads the same memory.
+  if (typeof reference === "string") void showMemoryAt(s.id, reference, reference);
+  revealMemoryView();
+  toolWindowService().show("debug", true);
+}
+
+/**
+ * Show Disassembly: the Disassembly view, at the frame `frameId` (from the Frames list) when given,
+ * otherwise at the selected frame. Adapters without `disassemble` say so instead.
+ */
+function showDisassembly(frameId: unknown) {
+  const s = activeSession();
+  if (!s || !isLive(s)) return;
+  if (!sessionSupports("disassemble", s)) return notSupported("Disassembly", s);
+  if (typeof frameId === "number" && s.status === "paused" && s.frames.some((f) => f.id === frameId))
+    selectFrame(s.id, frameId, false);
+  revealDisassembly();
+  toolWindowService().show("debug", true);
 }
 
 /**
@@ -448,7 +480,8 @@ async function startConfig(arg: unknown) {
   // php-debug starts the PHP chosen in Settings unless the command names one.
   const php =
     config.debugAdapter === "php-debug" && isTauri() ? await call(commands.sdkPhpEffective()).catch(() => null) : null;
-  const launch = launchConfigFor(await withEnvFiles(prepared, root), root, php);
+  const templates = prepared.debugAdapter === "debugpy" ? await templateBreakpoints() : undefined;
+  const launch = launchConfigFor(await withEnvFiles(prepared, root), root, php, templates);
   if (!launch) {
     notifications().notify({
       group: "run",
@@ -508,6 +541,30 @@ export function registerDebugActions(): () => void {
     },
   });
 
+  // Its stop selects the frame that holds the program counter, also one without source.
+  const stepInstruction = (id: string, title: string, kind: "over" | "into", icon: string): Action => ({
+    id,
+    title,
+    category: "Debug",
+    icon,
+    keywords: ["instruction", "assembly", "disassembly", "machine code"],
+    when: paused,
+    run: () => {
+      const t = pausedTarget();
+      if (!t) return;
+      if (!sessionSupports("instructionStepping", t.s)) return notSupported(title, t.s);
+      markInstructionStep(t.s.id, true);
+      const sent = resumeExecution(t.s.id, () => call(commands.debugStepInstruction(t.s.id, t.thread, kind)));
+      void report(
+        title,
+        sent.catch((e: unknown) => {
+          markInstructionStep(t.s.id, false);
+          throw e;
+        }),
+      );
+    },
+  });
+
   return registerActions([
     {
       id: "debug.pluginStart",
@@ -520,7 +577,8 @@ export function registerDebugActions(): () => void {
         const config = await call(commands.pluginPrepareDebugRun(a.config));
         const root = useProject.getState().project?.root;
         if (!root) throw new Error("No project");
-        const launch = launchConfigFor(await withEnvFiles(config, root), root);
+        const templates = config.debugAdapter === "debugpy" ? await templateBreakpoints() : undefined;
+        const launch = launchConfigFor(await withEnvFiles(config, root), root, null, templates);
         if (!launch) throw new Error("This configuration has no debugger");
         let id: number | null = null;
         let stopped = false;
@@ -903,6 +961,17 @@ export function registerDebugActions(): () => void {
     step("debug.stepOver", "Step Over", "over", "step-over"),
     step("debug.stepInto", "Step Into", "into", "step-into"),
     step("debug.stepOut", "Step Out", "out", "step-out"),
+    stepInstruction("debug.stepOverInstruction", "Step Over Instruction", "over", "step-over"),
+    stepInstruction("debug.stepIntoInstruction", "Step Into Instruction", "into", "step-into"),
+    {
+      // The Frames list passes the frame; without one, the selected frame.
+      id: "debug.showDisassembly",
+      title: "Show Disassembly",
+      category: "Debug",
+      keywords: ["assembly", "instructions", "machine code", "asm", "program counter"],
+      when: "debugSessionActive",
+      run: ({ arg }) => showDisassembly(arg),
+    },
     {
       id: "debug.forceStepOver",
       title: "Force Step Over",
@@ -1073,7 +1142,7 @@ export function registerDebugActions(): () => void {
         if (!c || !breakpointPathAllowed(c.path)) return;
         const exists = useBreakpoints.getState().byFile[c.path]?.some((b) => b.line === c.line);
         const language = activeEditor()?.ctx.language ?? "";
-        if (!exists && !canPlaceBreakpoint(language)) {
+        if (!exists && !canPlaceBreakpoint(language, c.path)) {
           notifications().notify({
             level: "info",
             key: "debug.breakpointNotAllowed",
@@ -1207,6 +1276,15 @@ export function registerDebugActions(): () => void {
         removeFileBreakpoints(path);
         removeSpecialIn(path);
       },
+    },
+    {
+      // Variables and watches pass their memory reference; without one the Memory View opens on its address field.
+      id: "debug.viewMemory",
+      title: "View Memory",
+      category: "Debug",
+      keywords: ["memory", "hex", "bytes", "address", "pointer", "dump"],
+      when: "debugSessionActive",
+      run: ({ arg }) => viewMemory(arg),
     },
     {
       id: "debug.evaluate",

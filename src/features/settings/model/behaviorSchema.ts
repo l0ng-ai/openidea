@@ -81,6 +81,7 @@ export interface AppearanceExtras {
   smoothScrolling: boolean;
   fullPathInTitle: boolean;
   projectColorsInToolbar: boolean;
+  projectColorStrength: number;
   dndWithAltOnly: boolean;
   menuIcons: boolean;
   mainMenuStyle: "hamburger" | "merged" | "toolbar";
@@ -95,6 +96,7 @@ export interface AppearanceExtras {
   showToolWindowBadges: boolean;
   widescreenToolWindows: boolean;
   rememberToolWindowSizes: boolean;
+  toggleToolWindowsOnShortcut: boolean;
   /** View › Appearance › Toolbar; hidden leaves IDEA's compact window header. */
   showMainToolbar: boolean;
   showStatusBar: boolean;
@@ -149,6 +151,7 @@ export interface NotificationsValid {
 }
 
 export const IDLE_LIMITS = { min: 1, max: 3600 } as const;
+export const PROJECT_COLOR_STRENGTH = { min: 10, max: 70 } as const;
 
 export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   syncWithOs: false,
@@ -169,6 +172,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   smoothScrolling: true,
   fullPathInTitle: false,
   projectColorsInToolbar: true,
+  projectColorStrength: 22,
   dndWithAltOnly: false,
   menuIcons: true,
   mainMenuStyle: "hamburger",
@@ -181,6 +185,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   showToolWindowBadges: true,
   widescreenToolWindows: false,
   rememberToolWindowSizes: false,
+  toggleToolWindowsOnShortcut: false,
   showMainToolbar: true,
   showStatusBar: true,
   navigationBar: "statusBar",
@@ -255,6 +260,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     smoothScrolling: b("smoothScrolling"),
     fullPathInTitle: b("fullPathInTitle"),
     projectColorsInToolbar: b("projectColorsInToolbar"),
+    projectColorStrength: int(a.projectColorStrength, d.projectColorStrength, PROJECT_COLOR_STRENGTH),
     dndWithAltOnly: b("dndWithAltOnly"),
     menuIcons: b("menuIcons"),
     mainMenuStyle: oneOf(a.mainMenuStyle, ["hamburger", "merged", "toolbar"], d.mainMenuStyle),
@@ -267,6 +273,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     showToolWindowBadges: b("showToolWindowBadges"),
     widescreenToolWindows: b("widescreenToolWindows"),
     rememberToolWindowSizes: b("rememberToolWindowSizes"),
+    toggleToolWindowsOnShortcut: b("toggleToolWindowsOnShortcut"),
     showMainToolbar: b("showMainToolbar"),
     showStatusBar: b("showStatusBar"),
     // Legacy settings stored this as `showNavigationBar: bool` (`true` = shown,

@@ -2,7 +2,7 @@
 import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
 import type { ClassifiedReference, ReferenceAccess, ReferenceKind, Location, References, RequestId } from "@/bindings";
-import { editorsFor } from "@/editor/api";
+import { contributedUsages, editorsFor } from "@/editor/api";
 import { clearLineTokens } from "@/editor/lineTokens";
 import { showPendingHint } from "@/editor/lsp/hint";
 import { incompleteNote } from "@/editor/lsp/lsp";
@@ -139,10 +139,37 @@ export const activeUsageSearch = (s: UsagesState): UsageSearch | null =>
 
 const MAX_TABS = 8;
 
-/** Shows `search` in a new tab, or in place of the selected one unless that is pinned. */
+// ---------------------------------------------------------------------------
+// View options (persisted toggle in the tool window's ⋮ menu).
+
+const OPTIONS_KEY = "openidea.usages.view.v1";
+
+export const useUsagesOptions = create<{ preview: boolean; openInNewTab: boolean }>(() => {
+  try {
+    return {
+      preview: true,
+      openInNewTab: false,
+      ...JSON.parse(globalThis.localStorage?.getItem(OPTIONS_KEY) ?? "{}"),
+    };
+  } catch {
+    return { preview: true, openInNewTab: false };
+  }
+});
+
+useUsagesOptions.subscribe((s) => {
+  try {
+    globalThis.localStorage?.setItem(OPTIONS_KEY, JSON.stringify(s));
+  } catch {
+    /* storage unavailable */
+  }
+});
+
+/** Shows `search` in a new tab, or in place of the selected one unless that is pinned
+ * (or "Open Results in New Tab" is on). */
 export function openUsageTab(search: UsageSearch) {
+  const alwaysNew = useUsagesOptions.getState().openInNewTab;
   useUsages.setState((s) => {
-    const reused = s.tabs.find((t) => t.id === s.active && !t.pinned);
+    const reused = alwaysNew ? undefined : s.tabs.find((t) => t.id === s.active && !t.pinned);
     const tabs = reused ? s.tabs.map((t) => (t === reused ? search : t)) : [...s.tabs, search];
     return { tabs: tabs.slice(-MAX_TABS), active: search.id };
   });
@@ -245,6 +272,12 @@ export async function fetchUsages(
   await caretSynced(c);
   const indexed = await synchronizeDocumentIndexes(c.path, "usages");
   if (c.view && c.view.state.doc !== before) throw new IpcError({ kind: "cancelled", message: "", data: null });
+  // Names the server doesn't connect (pytest fixtures): their provider answers instead.
+  const contributed = await contributedUsages({ doc: c.doc, path: c.path, pos: { line: c.line, col: c.col } }, request);
+  if (contributed) {
+    const lines = await readManyFileLines(contributed.map((l) => l.path));
+    return { groups: groupUsages(contributed, lines, []), note: null, librariesSkipped: false };
+  }
   let settled = false;
   const channel = new Channel<References>();
   channel.onmessage = (refs) => {

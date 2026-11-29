@@ -32,7 +32,7 @@ import { targetLanguage, type RunTarget } from "./targets";
 import { onTestStatesChanged, testState, testStatesVersion, type StateQuery, type TestState } from "./testing/states";
 
 /** Languages with gutter run targets (C / C++ `main` included). */
-const hasGutterTargets = (path: string) => !!targetLanguage(path) || /\.(c|cpp|cc|cxx|zig)$/.test(path);
+const hasGutterTargets = (path: string) => !!targetLanguage(path) || /\.(c|cpp|cc|cxx|zig|swift)$/.test(path);
 import styles from "./Run.module.css";
 import { tx } from "@/platform/i18n";
 
@@ -87,6 +87,7 @@ async function launch(target: RunTarget, path: string, debug: boolean, content: 
 export function targetTitle(t: RunTarget): string {
   if (t.kind === "generate") return tx`Run Go Generate`;
   if (t.kind === "main") return "Run";
+  if (t.doctest) return "Run doctests";
   if (t.kind === "suite") return "Run tests";
   return "Run test";
 }

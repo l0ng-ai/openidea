@@ -23,6 +23,10 @@ A scratch file is a throwaway file in any language: a place to try a snippet, ke
   </Step>
 </Steps>
 
+### Create a scratch from a selection
+
+Select text in the editor and choose **Create new scratch file from selection** from **Show Context Actions** (`⌥↵` on macOS, `Alt+Enter` on Windows / Linux). OpenIDEA copies the selection exactly as it is, without the language template, and opens it in a new numbered scratch file. It recognises the fragment's language when possible; otherwise it uses the source file's language or extension. There is no language chooser.
+
 Scratch files are saved in a `scratches` folder in OpenIDEA's application data directory, not in the project, so they are shared by all projects and are not seen by Git:
 
 | OS      | Folder                                                     |
@@ -34,6 +38,12 @@ Scratch files are saved in a `scratches` folder in OpenIDEA's application data d
 They are listed under **Scratches** in the Project view, where you can open, rename and delete them like other files. To hide that node, turn off **Show Scratches and Consoles** in the Project view's **Options › Appearance** menu; the **Scratches and Consoles** view still lists them.
 
 Because a scratch file is outside every project, some language servers give it only syntax checks; completion and navigation may be limited. A banner at the top of the editor says so when the server reports it.
+
+### Scratch buffers
+
+Run **New Scratch Buffer** from **Find Action** (`⇧⌘A` / `Ctrl+Shift+A`). It has no default shortcut. The action cycles through five plain-text files, `buffer1.txt` through `buffer5.txt`, then returns to `buffer1.txt`. It creates a file only when that buffer is missing; an existing buffer opens again with its contents unchanged. There is no language chooser.
+
+Scratch buffers use the same `scratches` folder described above, are shared by all projects, and never create files in the project.
 
 ## TODO
 

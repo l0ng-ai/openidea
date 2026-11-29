@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 pub struct Project {
     pub(crate) trusted: Arc<AtomicBool>,
     pub(crate) files_events_active: Arc<AtomicBool>,
+    /// Cancelled synchronously when this project incarnation begins closing.
+    pub(crate) closed: CancellationToken,
     pub root: PathBuf,
     /// Window-scoped event sink, for commands that emit project events.
     pub sink: SharedSink,
@@ -55,6 +57,8 @@ pub struct Project {
     pub(crate) java_launches: crate::ops::java::cache::Sessions,
     /// Reasons this window was already told why Kotlin is debugged with kotlin-debug-adapter.
     pub(crate) kotlin_debug_notices: Mutex<HashSet<&'static str>>,
+    /// Files each Xcode configuration's last `xcodebuild` reported problems in, by configuration id.
+    pub(crate) xcodebuild_problems: Arc<Mutex<HashMap<String, Vec<PathBuf>>>>,
     /// The completion only some plugins asked to complete again ([`crate::ops::lsp::lsp_completion`]).
     pub(crate) completion_session: Mutex<Option<crate::ops::lsp::CompletionSession>>,
     /// Database tool window: data sources and their connections.
@@ -85,6 +89,8 @@ pub struct Project {
     pub(crate) git_metadata: Option<Arc<ide_vcs::MetadataWatch>>,
     /// Picks up data sources edited on disk outside the Database tool window.
     _db_sources_watch: Option<ide_db::SourcesWatch>,
+    /// The Plots tool window's folder watch, started by the first Python run ([`crate::ops::plots`]).
+    pub(crate) plots_watch: Mutex<Option<notify::RecommendedWatcher>>,
     /// A LightEdit window's loose files ([`Host::open_light`]): global settings only,
     /// nothing indexed, no language servers, repositories or project services.
     pub light: bool,
@@ -137,6 +143,8 @@ impl Host {
             self.environment.direnv_opened(&root, &sink);
         }
         let settings = SettingsStore::load(&self.config_dir, Some(&root));
+        // Builds may have changed while no watcher was looking.
+        ide_build::gradle::forget_build_dirs(&root);
         let detected_roots = Arc::new(RwLock::new(ide_workspace::roots::detect(&root)));
         let member_excludes: MemberExcludes = Arc::new(RwLock::new(member_excludes(&settings, &root)));
         let excludes = exclude_globs(&root, &settings.effective(), &detected_roots.read(), &member_excludes.read());
@@ -208,9 +216,12 @@ impl Host {
                 let root = member.as_ref().unwrap_or(window_root);
                 ide_sdk::apply::server_launch_overrides(cfg, &effective);
                 ide_sdk::apply::configure_server(cfg, root, server_root, &effective);
+                ide_sdk::json_schemas::configure(cfg, root, &effective.json_schemas);
                 crate::ts_code_style::configure(cfg, server_root, &effective);
                 ide_sdk::apply::configure_vue_module_resolution(cfg, &data_dir);
                 ide_sdk::apply::configure_path_aliases(cfg, server_root, &data_dir);
+                let css_modules = ide_tools::managed_npm_plugin(&data_dir, "css-modules-kit");
+                ide_sdk::apply::configure_css_modules(cfg, server_root, css_modules.as_deref());
                 // After the global plugins: they keep the IDE's copies.
                 ide_sdk::apply::configure_tsconfig_plugins(cfg, server_root, &data_dir);
                 let container_python = effective.languages.python.run_target().is_some();
@@ -362,8 +373,13 @@ impl Host {
         }
         {
             let settings = settings.clone();
+            let data_dir = self.local_data_dir.clone();
             lsp.set_servers_hook(Box::new(move |language, defined| {
-                ide_sdk::apply::language_servers(language.as_str(), defined, &settings.effective())
+                let mut servers = ide_sdk::apply::language_servers(language.as_str(), defined, &settings.effective());
+                if language.as_str() == "css" && ide_tools::managed_npm_plugin(&data_dir, "css-modules-kit").is_none() {
+                    ide_sdk::apply::drop_css_modules_route(&mut servers);
+                }
+                servers
             }));
         }
         {
@@ -493,6 +509,7 @@ impl Host {
                     // Build files / conventional folders changed: re-detect roots.
                     let touched = changed.iter().chain(&batch.removed).filter_map(|p| p.strip_prefix(&root).ok());
                     if touched.into_iter().any(ide_workspace::roots::affects_roots) {
+                        ide_build::gradle::forget_build_dirs(&root);
                         let fresh = ide_workspace::roots::detect(&root);
                         if *detected_roots.read() != fresh {
                             // Detected excluded folders (`target`, `build`) leave the index too.
@@ -664,6 +681,7 @@ impl Host {
         let project = Arc::new(Project {
             plugin_diagnostics,
             trusted,
+            closed: CancellationToken::new(),
             flutter: ide_flutter::FlutterDaemon::new(
                 root.clone(),
                 sink.clone(),
@@ -692,6 +710,7 @@ impl Host {
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
             java_launches: Default::default(),
             kotlin_debug_notices: Mutex::default(),
+            xcodebuild_problems: Arc::default(),
             completion_session: Mutex::default(),
             db,
             http_history,
@@ -706,6 +725,7 @@ impl Host {
             _scratch_watcher: scratch_watcher,
             git_metadata,
             _db_sources_watch: db_sources_watch,
+            plots_watch: Mutex::default(),
             files_events_active,
             light: false,
         });
@@ -748,6 +768,8 @@ impl Host {
         {
             let weak = Arc::downgrade(&project);
             project.agents.set_git_executable_hook(Arc::new(move || weak.upgrade()?.git_executable()));
+            let weak = Arc::downgrade(&project);
+            project.agents.set_git_enabled_hook(Arc::new(move || weak.upgrade().is_some_and(|p| p.git_enabled())));
         }
         self.insert_project(window, project.clone());
         for (key, text, dirty) in &carried {
@@ -823,6 +845,13 @@ impl Host {
         {
             let settings = settings.clone();
             agents.set_new_task_approvals_hook(Arc::new(move || settings.effective().agents.new_task_approvals));
+        }
+        {
+            let settings = settings.clone();
+            agents.set_recovery_settings_hook(Arc::new(move || {
+                let effective = settings.effective();
+                (effective.agents.network_retry_window, effective.agents.resume_interrupted)
+            }));
         }
         let approvals = self.mcp_approvals.clone();
         let secrets = self.agent_secrets.clone();
@@ -935,6 +964,7 @@ impl Host {
         let project = Arc::new(Project {
             plugin_diagnostics,
             trusted: Arc::new(AtomicBool::new(false)),
+            closed: CancellationToken::new(),
             flutter: ide_flutter::FlutterDaemon::new(
                 dir.clone(),
                 sink.clone(),
@@ -962,6 +992,7 @@ impl Host {
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
             java_launches: Default::default(),
             kotlin_debug_notices: Mutex::default(),
+            xcodebuild_problems: Arc::default(),
             completion_session: Mutex::default(),
             db,
             http_history,
@@ -976,6 +1007,7 @@ impl Host {
             _scratch_watcher: None,
             git_metadata: None,
             _db_sources_watch: None,
+            plots_watch: Mutex::default(),
             files_events_active: Arc::new(AtomicBool::new(false)),
             light: true,
             root: dir,
@@ -1044,9 +1076,8 @@ fn db_sources_watch(
         let Some(db) = weak.upgrade() else { return };
         let sink = sink.clone();
         runtime.spawn(async move {
-            if db.reconcile_sources().await {
-                sink.emit(IdeEvent::DbSourcesChanged);
-            }
+            db.reconcile_sources().await;
+            sink.emit(IdeEvent::DbSourcesChanged);
         });
     }))
     .inspect_err(|e| tracing::warn!("{}", e.message))
@@ -1109,6 +1140,10 @@ fn scan_repositories(
 /// The project-open scan and the watcher's rescan share these skip rules.
 fn discover_repositories(root: &Path, settings: &SettingsStore, build_cache: &Path, trusted: bool) -> IdeResult<Repos> {
     let settings = settings.effective();
+    // Git integration off: the project has no repositories, so nothing runs git for it.
+    if !settings.vcs.git.enabled {
+        return Ok(Repos::default());
+    }
     let found = detect_repositories(root, &settings, build_cache, trusted)?;
     let mappings = &settings.vcs.mappings;
     if mappings.is_empty() {
@@ -1155,6 +1190,11 @@ impl Project {
             &self.build_cache_dir(),
             self.is_trusted(),
         );
+    }
+
+    /// Settings › Version Control › Git › Enable Git integration (effective value).
+    pub fn git_enabled(&self) -> bool {
+        self.settings.read_effective(|s| s.vcs.git.enabled)
     }
 
     /// Settings › Version Control › Git › Path to Git executable, this project's value (its own

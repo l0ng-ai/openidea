@@ -2,7 +2,7 @@
 //! types and the implementation of every import. Capabilities are checked
 //! here; a missing one returns `error::denied` (the plugin can degrade).
 
-use crate::runtime::{MAX_TITLE, StoreData, clip};
+use crate::runtime::{MAX_TITLE, SettingsTarget, StoreData, clip};
 use crate::sandbox;
 use crate::types::{
     EditorContext, EventKind, HostError, HttpRequest, NotificationLevel, PickItem, ProcessChunk, ProcessCommand,
@@ -2376,6 +2376,24 @@ impl settings::Host for StoreData {
     fn get(&mut self, key: String) -> wasmtime::Result<Option<String>> {
         let root = if self.invocation.global_settings { None } else { self.invocation.workspace_root.clone() };
         Ok(self.host.setting(root.as_deref(), &clip(key, 128)))
+    }
+
+    fn open(&mut self, page: Option<String>) -> Fallible<()> {
+        self.open_settings(SettingsTarget::Page(page.map(|p| clip(p, 128))))
+    }
+
+    fn open_permissions(&mut self) -> Fallible<()> {
+        self.open_settings(SettingsTarget::Permissions)
+    }
+}
+
+impl StoreData {
+    fn open_settings(&mut self, target: SettingsTarget) -> Fallible<()> {
+        if let Err(e) = self.require_interactive() {
+            return Ok(Err(e));
+        }
+        let client = self.invocation.client.clone();
+        Ok(self.host.open_settings(client.as_deref(), target).map_err(to_wit))
     }
 }
 

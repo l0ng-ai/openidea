@@ -12,7 +12,9 @@ use std::path::PathBuf;
 /// Starts a session owned by this window: its events (and those of child sessions) go here only.
 #[command(trust = trusted)]
 pub async fn debug_start(host: &Host, window: &str, config: LaunchConfig) -> IdeResult<DebugSessionId> {
-    host.require_trust(window)?;
+    let project = host.project(window)?;
+    project.require_trust()?;
+    let cancel = project.closed.child_token();
     let unity_pid = if config.adapter == "unity" {
         if config.request != "attach" {
             return Err(ide_core::IdeError::invalid("Unity debugging only supports attachment to a running Editor"));
@@ -60,7 +62,16 @@ pub async fn debug_start(host: &Host, window: &str, config: LaunchConfig) -> Ide
             python.as_deref(),
             config.cwd.as_deref(),
         );
-        super::python::prepare_debug(&mut config, &paths)?;
+        let conda = super::python::conda_prefix(&host.config_dir, &project, python.as_deref(), config.cwd.as_deref());
+        let plots = super::plots::prepare(host, &project).await;
+        // The debuggee inherits the IDE's environment as a run started in its folder does.
+        let dir = config.cwd.as_deref().map(|c| c.to_path_buf()).unwrap_or_else(|| project.root.clone());
+        super::python::prepare_debug(
+            &mut config,
+            &paths,
+            plots.as_ref().map(|p| (p, dir.as_path())),
+            conda.as_deref(),
+        )?;
     }
     let label = window;
     let (sink, flush_output) = output::coalescing_sink(host.window_sink(label));
@@ -149,10 +160,13 @@ pub async fn debug_start(host: &Host, window: &str, config: LaunchConfig) -> Ide
             .or_else(|| ruby_tools.into_iter().find(|(name, _)| *name == command).map(|(_, path)| path))?;
         Some(path.to_string_lossy().into_owned())
     };
+    if cancel.is_cancelled() {
+        return Err(ide_core::IdeError::cancelled());
+    }
     host.require_trust(window)?;
     let server_port = debug_server_port(&config);
     let exception_classes = server_port.and_then(|port| exception_class_backend(host, window, port));
-    let result = host.debugger.start_with_exception_classes(config, owner, custom, exception_classes).await;
+    let result = host.debugger.start_with_cancel(config, owner, custom, exception_classes, cancel).await;
     flush_output();
     if let Ok(id) = &result {
         let sink = host.window_sink(label);
@@ -501,6 +515,17 @@ pub async fn debug_step(host: &Host, session: DebugSessionId, thread_id: i64, ki
     host.debugger.step(session, thread_id, kind).await
 }
 
+/// Step Over / Into Instruction: a step by one machine instruction.
+#[command(trust = trusted)]
+pub async fn debug_step_instruction(
+    host: &Host,
+    session: DebugSessionId,
+    thread_id: i64,
+    kind: StepKind,
+) -> IdeResult<()> {
+    host.debugger.step_instruction(session, thread_id, kind).await
+}
+
 #[command(trust = trusted)]
 pub async fn debug_run_to(
     host: &Host,
@@ -541,6 +566,32 @@ pub async fn debug_evaluate_in(
     context: Option<String>,
 ) -> IdeResult<Variable> {
     host.debugger.evaluate_in(session, frame_id, expression, context).await
+}
+
+/// Memory View: `count` bytes from `offset` bytes after `memory_reference` (a variable's,
+/// an evaluation result's or an earlier read's address).
+#[command(trust = trusted)]
+pub async fn debug_read_memory(
+    host: &Host,
+    session: DebugSessionId,
+    memory_reference: String,
+    offset: i64,
+    count: u32,
+) -> IdeResult<ide_dap::MemoryBlock> {
+    host.debugger.read_memory(session, memory_reference, offset, count).await
+}
+
+/// Disassembly view: `count` instructions from `before` instructions ahead of `memory_reference`
+/// (a frame's instruction pointer or an instruction's address).
+#[command(trust = trusted)]
+pub async fn debug_disassemble(
+    host: &Host,
+    session: DebugSessionId,
+    memory_reference: String,
+    before: u32,
+    count: u32,
+) -> IdeResult<Vec<ide_dap::Instruction>> {
+    host.debugger.disassemble(session, memory_reference, before, count).await
 }
 
 /// Last known verification states of a file's breakpoints (refetch on `breakpointsChanged`).
@@ -1052,6 +1103,7 @@ ide_command::domain!(
     debug_capabilities,
     debug_completions,
     debug_data_breakpoint_info,
+    debug_disassemble,
     debug_evaluate,
     debug_evaluate_in,
     debug_exception_filters,
@@ -1069,6 +1121,7 @@ ide_command::domain!(
     debug_jvm_thread_dump,
     debug_listen_for_jvm,
     debug_pause,
+    debug_read_memory,
     debug_redefine_classes,
     debug_replace_breakpoints,
     debug_resolve_variable,
@@ -1089,6 +1142,7 @@ ide_command::domain!(
     debug_step,
     debug_step_in_target,
     debug_step_in_targets,
+    debug_step_instruction,
     debug_stop,
     debug_threads,
     debug_unity_processes,

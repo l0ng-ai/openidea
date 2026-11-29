@@ -54,6 +54,8 @@ export const CLIENT_SETTINGS_KEYS = [
   "editor.general.softWrapIndent",
   "editor.general.scrollPastEnd",
   "editor.general.richTextCopy",
+  "editor.general.highlightModifiedLines",
+  "editor.general.highlightModifiedLinesInScrollbar",
   "editor.codeStyle.visualGuides",
   "terminal.tabName",
   "terminal.appTitleAsTabName",
@@ -62,8 +64,10 @@ export const CLIENT_SETTINGS_KEYS = [
   "terminal.mouseReporting",
   "terminal.copyOnSelection",
   "terminal.pasteOnMiddleClick",
+  "terminal.rightClickPaste",
   "terminal.overrideIdeShortcuts",
   "terminal.highlightHyperlinks",
+  "terminal.runCommandsUsingIde",
   "terminal.optionAsMeta",
   "terminal.escapeToEditor",
   "terminal.cursorShape",
@@ -121,6 +125,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "agents.expandToolOutput",
   "agents.sendWith",
   "agents.whileRunning",
+  "agents.confirmTerminateOnClose",
 ] as const;
 
 export function isClientSetting(key: string): boolean {

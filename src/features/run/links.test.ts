@@ -31,6 +31,17 @@ describe("findOutputLinks", () => {
     expect(files("    at Object.<anonymous> (/abs/dir/x.js:1:2)")[0]).toMatchObject({ path: "/abs/dir/x.js" });
   });
 
+  it("xcodebuild diagnostics", () => {
+    expect(files("/p/Demo/Warn.swift:9:5: error: switch must be exhaustive")).toEqual([
+      { path: "/p/Demo/Warn.swift", line: 9, col: 5, resolve: "path", text: "/p/Demo/Warn.swift:9:5" },
+    ]);
+    expect(files("/p/Demo/Legacy.m:3:6: note: previous definition is here")[0]).toMatchObject({
+      path: "/p/Demo/Legacy.m",
+      line: 3,
+      col: 6,
+    });
+  });
+
   it("python tracebacks", () => {
     const [link] = files('  File "app/main.py", line 3, in <module>');
     expect(link).toEqual({ path: "app/main.py", line: 3, resolve: "path", text: 'File "app/main.py", line 3' });

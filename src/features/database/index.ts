@@ -6,8 +6,9 @@
  */
 import { lazyComponent, lazyWhen, type MenuItem } from "@/ui";
 import { activeEditor, lazyEditorExtension, registerEditorContribution } from "@/editor/api";
+import { onFileOperation } from "@/platform/fileOps";
 import { tx } from "@/platform/i18n";
-import { call, commands, onIdeEvent } from "@/platform/ipc";
+import { call, commands, emitLocalIdeEvent, onIdeEvent } from "@/platform/ipc";
 import { registerActions, type ActionContext } from "@/platform/actions";
 import { activeCellGrid } from "./cellActions";
 import {
@@ -18,43 +19,98 @@ import {
   type TableCommandTarget,
 } from "./tableEditorFocus";
 import { useProject } from "@/platform/project";
+import { projectLocation, useRemote } from "@/platform/remote";
 import {
+  editorService,
   registerEditorKind,
   registerOverlay,
+  registerProjectViewRoot,
   registerServiceView,
+  registerTextEditorWrapper,
   registerToolWindow,
+  SERVICES_WINDOW,
+  useActiveServiceView,
   setFileDecorations,
   toolWindowService,
 } from "@/workbench/contributions";
 import { installCellActions } from "./cellActions";
 import { installValueEditorActions } from "./valueEditorActions";
 import { registerResultTabActions } from "./resultTabActions";
+import { supportsExplain } from "./model";
 import { SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, tableTitle } from "./tableInput";
 import { DIAGRAM_KIND, diagramTitle } from "./erDiagram";
+import { isCsvPath } from "./csv";
+import { registerCsvLiveSource, useCsvSourceHidden } from "./csvModes";
 import { databaseRequest, projectRequest } from "./requests";
 import { nodeSchema, nodeTarget, type DbNode } from "./nodes";
 import { registerDatabaseTreeActions } from "./treeActions";
 import {
   DB_TOOL_WINDOW,
-  RESULTS_VIEW,
   consoleSource,
   consoleDecorations,
   inEditorResults,
   setInEditorResults,
   loadSources,
+  loadSourceFolders,
   connect,
   loadSchemas,
   loadDatabases,
-  listsDatabases,
+  listsTreeDatabases,
   sourceById,
   newConsole,
   openConsole,
   openHistory,
   openSourceDialog,
   useDatabase,
+  watchConsoleSessions,
   watchIdleConnections,
 } from "./store";
+
+import { DB_OUTPUT_WINDOW, outputDestination, RESULTS_VIEW, revealDatabaseResults } from "./outputDestination";
+
+function registerResultsDestination() {
+  const registerOutput = () =>
+    registerToolWindow({
+      id: DB_OUTPUT_WINDOW,
+      title: "Database Output",
+      icon: "db-console",
+      anchor: "bottom",
+      stripe: "onUse",
+      sessionContent: true,
+      order: 9,
+      component: lazyComponent(() => import("./DatabaseOutput").then((m) => m.DatabaseOutput)),
+    });
+  const disposeServices = registerServiceView({
+    id: RESULTS_VIEW,
+    title: "Database",
+    icon: "database",
+    order: 20,
+    onUse: true,
+    component: lazyComponent(() => import("./ResultsView").then((m) => m.ResultsView)),
+  });
+  let destination = outputDestination();
+  let disposeOutput = destination === "databaseOutput" ? registerOutput() : undefined;
+  const off = useProject.subscribe((s) => {
+    const next = outputDestination(s.settings);
+    if (destination === next) return;
+    const windows = toolWindowService();
+    const previous = destination === "databaseOutput" ? DB_OUTPUT_WINDOW : SERVICES_WINDOW;
+    const reopen =
+      windows.isVisible(previous) &&
+      (destination === "databaseOutput" || useActiveServiceView.getState().active === RESULTS_VIEW);
+    if (reopen) windows.hide(previous);
+    disposeOutput?.();
+    destination = next;
+    disposeOutput = destination === "databaseOutput" ? registerOutput() : undefined;
+    if (reopen) revealDatabaseResults();
+  });
+  return () => {
+    off();
+    disposeOutput?.();
+    disposeServices();
+  };
+}
 
 /**
  * The schema a console opened for `id` starts in: the invoking node's, else the selected tree
@@ -71,7 +127,11 @@ function consoleStartSchema(arg: unknown, id: string): string | undefined {
 
 function useDatabaseHeaderMenu(): MenuItem[] {
   const separate = useDatabase((s) => s.separateProceduresAndFunctions);
-  return [{ kind: "action", action: "db.separateProceduresAndFunctions", checked: separate }];
+  const comments = useDatabase((s) => s.showTableComments);
+  return [
+    { kind: "action", action: "db.separateProceduresAndFunctions", checked: separate },
+    { kind: "action", action: "db.showTableComments", checked: comments },
+  ];
 }
 
 const useDialogOpen = () => useDatabase((s) => !!s.dialog);
@@ -87,6 +147,7 @@ const TABLE_COMMANDS: Array<[TableCommand, string, string, string[]]> = [
   ["exportData", "db.exportData", "Export Data", ["export", "save as"]],
   ["deleteRows", "db.deleteRows", "Delete Rows", ["remove rows"]],
   ["restoreRows", "db.restoreRows", "Restore Rows", ["undelete rows"]],
+  ["revertRows", "db.revertSelected", "Revert Selected", ["revert rows", "discard row changes", "undo"]],
 ];
 
 /** The editor and rows a menu passed (focus has moved to the menu), else the focused grid's. */
@@ -121,14 +182,16 @@ function registerDatabaseWindow(): () => void {
     const seq = ++probe;
     sync(false);
     if (!useProject.getState().project) return;
-    call(commands.dbSources()).then(
-      (sources) => seq === probe && !useDatabase.getState().loaded && sync(sources.length > 0),
-      () => {},
-    );
+    Promise.resolve()
+      .then(() => call(commands.dbSources()))
+      .then(
+        (sources) => seq === probe && !useDatabase.getState().loaded && sync(sources.length > 0),
+        () => {},
+      );
   };
   check();
   const offSources = useDatabase.subscribe((s) => {
-    if (s.loaded) sync(s.sources.length > 0);
+    if (s.loaded) sync(s.sources.length > 0 || (s.foldersLoaded && s.folders.length > 0));
   });
   const offProject = useProject.subscribe((s, prev) => {
     if (s.project?.root !== prev.project?.root) check();
@@ -142,18 +205,55 @@ function registerDatabaseWindow(): () => void {
 }
 
 export function activate(): () => void {
+  let disposed = false;
+  let unregisterConsolesRoot = () => {};
+  let consolesDir: string | null = null;
+  let consolesRootGeneration = 0;
+  const registerConsolesRoot = () => {
+    const current = ++consolesRootGeneration;
+    unregisterConsolesRoot();
+    unregisterConsolesRoot = () => {};
+    consolesDir = null;
+    void call(commands.dbConsolesDir())
+      .then((path) => {
+        if (disposed || current !== consolesRootGeneration) return;
+        consolesDir = path;
+        unregisterConsolesRoot = registerProjectViewRoot({
+          id: "db-consoles",
+          label: tx("Database Consoles"),
+          icon: "db-folder",
+          path,
+          order: 20,
+          scope: "scratches",
+        });
+      })
+      .catch((e: unknown) => console.warn("database consoles: no consoles folder", e));
+  };
+  registerConsolesRoot();
   const disposers = [
+    useRemote.subscribe((state, previous) => {
+      if (state.session !== previous.session) registerConsolesRoot();
+    }),
+    onFileOperation((op) => {
+      const removed =
+        consolesDir && op.kind === "deleted"
+          ? op.paths.filter((path) => path === consolesDir || path.startsWith(`${consolesDir}/`))
+          : [];
+      if (removed.length) emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed });
+    }),
     onIdeEvent("dbSourcesChanged", () => {
       void loadSources();
+      void loadSourceFolders();
     }),
     registerDatabaseWindow(),
-    registerServiceView({
-      id: RESULTS_VIEW,
-      title: "Database",
-      icon: "database",
-      order: 20,
-      onUse: true,
-      component: lazyComponent(() => import("./ResultsView").then((m) => m.ResultsView)),
+    registerResultsDestination(),
+    registerEditorKind({
+      kind: "db-workspace",
+      singleton: true,
+      component: lazyComponent(() => import("./WorkspaceEditor").then((m) => m.WorkspaceEditor)),
+      title: () => tx("Query Workspace"),
+      icon: () => "database",
+      keepAlive: true,
     }),
     registerEditorKind({
       kind: TABLE_KIND,
@@ -163,6 +263,13 @@ export function activate(): () => void {
       // Switching tabs keeps the rows, filters, page and unsubmitted edits without querying again.
       keepAlive: true,
     }),
+    registerTextEditorWrapper({
+      id: "database.csv",
+      matches: isCsvPath,
+      component: lazyComponent(() => import("./CsvEditor").then((m) => m.CsvEditor)),
+      useSourceHidden: useCsvSourceHidden,
+    }),
+    registerCsvLiveSource(),
     registerEditorKind({
       kind: DIAGRAM_KIND,
       component: lazyComponent(() => import("./DiagramView").then((m) => m.DiagramEditor)),
@@ -194,7 +301,9 @@ export function activate(): () => void {
       if (s.project?.root === prev.project?.root) return;
       useDatabase.setState({
         sources: [],
+        folders: [],
         loaded: false,
+        foldersLoaded: false,
         connected: new Set(),
         databases: {},
         catalogs: {},
@@ -207,6 +316,7 @@ export function activate(): () => void {
         inline: [],
         output: [],
         activeResult: null,
+        activeClientResults: {},
         selectedSource: null,
         selectedNode: null,
         selectedNodes: [],
@@ -214,10 +324,13 @@ export function activate(): () => void {
         treeReveal: null,
         manualCommit: new Set(),
         pendingTx: new Set(),
+        consoleModes: new Map(),
+        consolePendingTx: new Set(),
         running: {},
         executions: {},
         dialog: null,
         newMenuOpen: false,
+        workspaceSettingsRequest: null,
       });
     }),
     useDatabase.subscribe((s, prev) => {
@@ -225,6 +338,7 @@ export function activate(): () => void {
         setFileDecorations("database", consoleDecorations(s));
     }),
     () => setFileDecorations("database", new Map()),
+    watchConsoleSessions(),
     watchIdleConnections(),
     installTableEditorFocus(),
     installValueEditorActions(),
@@ -250,7 +364,7 @@ export function activate(): () => void {
           const connected = await connect(id);
           if (!current()) return;
           if (!connected) throw new Error(tx("Database connection failed"));
-          if (listsDatabases(sourceById(id))) await loadDatabases(id);
+          if (listsTreeDatabases(sourceById(id))) await loadDatabases(id);
           else await loadSchemas(id);
         },
       },
@@ -262,6 +376,22 @@ export function activate(): () => void {
         keywords: ["data sources", "sql", "tables"],
         when: "projectOpen",
         run: () => toolWindowService().show(DB_TOOL_WINDOW, true),
+      },
+      {
+        id: "db.queryWorkspace",
+        title: "Query Workspace",
+        category: "Tools",
+        icon: "database",
+        keywords: ["cross-database", "join", "workspace"],
+        when: "projectOpen",
+        run: async ({ arg }) => {
+          const location = projectLocation(useProject.getState().project?.root);
+          if (!location) return;
+          const key = "db-workspace:" + location;
+          const current = projectRequest();
+          await editorService().openInput({ kind: "db-workspace", key }, { focus: true });
+          if (arg === "configure" && current()) useDatabase.setState({ workspaceSettingsRequest: key });
+        },
       },
       {
         id: "db.newDataSource",
@@ -412,7 +542,7 @@ export function activate(): () => void {
         icon: "db-plan",
         keywords: ["query plan", "explain", "sql"],
         when: `editorTextFocus && editorLangId == ${SQL_LANGUAGE}`,
-        enabled: () => sourceById(consoleSource(activeEditor()?.ctx.path ?? ""))?.driver !== "jdbc",
+        enabled: () => supportsExplain(sourceById(consoleSource(activeEditor()?.ctx.path ?? ""))),
         run: async () => {
           const current = projectRequest();
           const e = activeEditor();
@@ -443,5 +573,10 @@ export function activate(): () => void {
       },
     ]),
   ];
-  return () => disposers.reverse().forEach((d) => d());
+  return () => {
+    disposed = true;
+    consolesRootGeneration++;
+    unregisterConsolesRoot();
+    disposers.reverse().forEach((d) => d());
+  };
 }

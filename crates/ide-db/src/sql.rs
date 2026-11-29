@@ -95,46 +95,52 @@ pub fn schemas(driver: DbDriver, system: bool) -> &'static str {
     }
 }
 
-/// Rows: `name, kind` where kind is `table`, `view` or `materialized view`.
+/// Rows: `name, kind, comment` where kind is `table`, `view` or `materialized view`.
 pub fn tables(driver: DbDriver, schema: &str) -> String {
     match driver {
         DbDriver::Jdbc => unreachable!("JDBC introspection uses DatabaseMetaData"),
         DbDriver::Clickhouse => format!(
             "SELECT name, CASE engine WHEN 'View' THEN 'view' WHEN 'MaterializedView' THEN 'materialized view' \
-             WHEN 'WindowView' THEN 'view' ELSE 'table' END FROM system.tables \
+             WHEN 'WindowView' THEN 'view' ELSE 'table' END, comment FROM system.tables \
              WHERE database = {} AND is_temporary = 0 ORDER BY name",
             quote_literal(driver, schema)
         ),
         DbDriver::Sqlite => format!(
-            "SELECT name, type FROM {}.sqlite_master WHERE type IN ('table', 'view') \
+            "SELECT name, type, NULL FROM {}.sqlite_master WHERE type IN ('table', 'view') \
              AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
             quote_ident(driver, schema)
         ),
         DbDriver::Snowflake => format!(
             "SELECT table_name, CASE table_type WHEN 'VIEW' THEN 'view' WHEN 'MATERIALIZED VIEW' THEN 'materialized view' \
-             ELSE 'table' END FROM information_schema.tables WHERE table_schema = {} ORDER BY 1",
+             ELSE 'table' END, comment FROM information_schema.tables WHERE table_schema = {} ORDER BY 1",
             quote_literal(driver, schema)
         ),
         DbDriver::Oracle => format!(
-            "SELECT table_name, 'table' FROM all_tables WHERE owner = {} \
-             UNION ALL SELECT view_name, 'view' FROM all_views WHERE owner = {} ORDER BY 1",
-            quote_literal(driver, schema),
+            "SELECT table_name, CASE WHEN table_type = 'VIEW' THEN 'view' ELSE 'table' END, comments \
+             FROM all_tab_comments WHERE owner = {} ORDER BY 1",
             quote_literal(driver, schema)
         ),
         DbDriver::Postgres => format!(
-            "SELECT c.relname, CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' ELSE 'table' END \
+            "SELECT c.relname, CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' ELSE 'table' END, \
+             obj_description(c.oid, 'pg_class') \
              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
              WHERE n.nspname = {} AND c.relkind IN ('r', 'v', 'm', 'p', 'f') ORDER BY 1",
             quote_literal(driver, schema)
         ),
         DbDriver::Mysql => format!(
-            "SELECT table_name, CASE WHEN table_type LIKE '%VIEW%' THEN 'view' ELSE 'table' END \
+            "SELECT table_name, CASE WHEN table_type LIKE '%VIEW%' THEN 'view' ELSE 'table' END, \
+             CASE WHEN table_type LIKE '%VIEW%' THEN NULL ELSE NULLIF(table_comment, '') END \
              FROM information_schema.tables WHERE table_schema = {} ORDER BY 1",
             quote_literal(driver, schema)
         ),
         DbDriver::SqlServer => format!(
-            "SELECT TABLE_NAME, CASE WHEN TABLE_TYPE LIKE '%VIEW%' THEN 'view' ELSE 'table' END \
-             FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = {} ORDER BY 1",
+            "SELECT t.TABLE_NAME, CASE WHEN t.TABLE_TYPE LIKE '%VIEW%' THEN 'view' ELSE 'table' END, \
+             CAST(ep.value AS nvarchar(max)) \
+             FROM INFORMATION_SCHEMA.TABLES t \
+             LEFT JOIN sys.extended_properties ep \
+               ON ep.major_id = OBJECT_ID(QUOTENAME(t.TABLE_SCHEMA) + '.' + QUOTENAME(t.TABLE_NAME)) \
+               AND ep.minor_id = 0 AND ep.name = 'MS_Description' \
+             WHERE t.TABLE_SCHEMA = {} ORDER BY 1",
             quote_literal(driver, schema)
         ),
     }
@@ -230,7 +236,31 @@ pub fn table_comment(driver: DbDriver, schema: &str, table: &str) -> Option<Stri
     }
 }
 
-/// Rows: `index name, unique (0/1), column` (one row per indexed column, in order).
+/// One row: `owner, tablespace, access method, storage options (name=value per line),
+/// partition key, persistence (p/u/t)` of a table. `None` for the engines whose tables have none
+/// of these the IDE reads (all but PostgreSQL).
+pub fn table_properties(driver: DbDriver, schema: &str, table: &str) -> Option<String> {
+    let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
+    match driver {
+        // `reltablespace` 0 is the database's default tablespace; the TOAST table's options are
+        // set as `toast.name`.
+        DbDriver::Postgres => Some(format!(
+            "SELECT pg_get_userbyid(c.relowner), COALESCE(ts.spcname, (SELECT dt.spcname FROM pg_database d \
+             JOIN pg_tablespace dt ON dt.oid = d.dattablespace WHERE d.datname = current_database())), \
+             am.amname, array_to_string(array_cat(c.reloptions, \
+             (SELECT array_agg('toast.' || o) FROM unnest(tc.reloptions) o)), chr(10)), \
+             pg_get_partkeydef(c.oid), c.relpersistence \
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+             LEFT JOIN pg_class tc ON tc.oid = c.reltoastrelid \
+             LEFT JOIN pg_tablespace ts ON ts.oid = c.reltablespace LEFT JOIN pg_am am ON am.oid = c.relam \
+             WHERE n.nspname = {s} AND c.relname = {t} AND c.relkind IN ('r', 'p')"
+        )),
+        _ => None,
+    }
+}
+
+/// Rows: `index name, unique (0/1), column, key` (one row per indexed column, in order); `key` is
+/// `p` for the primary key's index, `u` for a unique constraint's, NULL otherwise (ClickHouse: absent).
 // Key columns are paired from one series up to `max_index_keys` (the server's INDEX_MAX_KEYS, the
 // most columns an index or key has): unlike a series per catalog row, it lets the planner find the
 // table's rows through the catalog's index first.
@@ -245,11 +275,14 @@ pub fn indexes(driver: DbDriver, schema: &str, table: &str) -> String {
              WHERE database = {s} AND table = {t}) ORDER BY index_name"
         ),
         DbDriver::Sqlite => format!(
-            "SELECT il.name, il.\"unique\", ii.name FROM pragma_index_list({t}, {s}) il \
+            "SELECT il.name, il.\"unique\", ii.name, CASE il.origin WHEN 'pk' THEN 'p' WHEN 'u' THEN 'u' END \
+             FROM pragma_index_list({t}, {s}) il \
              JOIN pragma_index_info(il.name, {s}) ii ORDER BY il.name, ii.seqno"
         ),
         DbDriver::Postgres => format!(
-            "SELECT i.relname, CASE WHEN ix.indisunique THEN 1 ELSE 0 END, a.attname \
+            "SELECT i.relname, CASE WHEN ix.indisunique THEN 1 ELSE 0 END, a.attname, \
+             CASE WHEN ix.indisprimary THEN 'p' WHEN EXISTS (SELECT 1 FROM pg_constraint con \
+             WHERE con.conindid = ix.indexrelid AND con.conrelid = ix.indrelid AND con.contype = 'u') THEN 'u' END \
              FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_class i ON i.oid = ix.indexrelid \
              JOIN pg_namespace n ON n.oid = t.relnamespace \
              JOIN generate_series(0, current_setting('max_index_keys')::int - 1) AS k(ord) ON k.ord < ix.indnatts \
@@ -257,12 +290,14 @@ pub fn indexes(driver: DbDriver, schema: &str, table: &str) -> String {
              WHERE n.nspname = {s} AND t.relname = {t} ORDER BY i.relname, k.ord"
         ),
         DbDriver::Mysql => format!(
-            "SELECT index_name, CASE WHEN non_unique = 0 THEN 1 ELSE 0 END, column_name \
+            "SELECT index_name, CASE WHEN non_unique = 0 THEN 1 ELSE 0 END, column_name, \
+             CASE WHEN index_name = 'PRIMARY' THEN 'p' WHEN non_unique = 0 THEN 'u' END \
              FROM information_schema.statistics WHERE table_schema = {s} AND table_name = {t} \
              ORDER BY index_name, seq_in_index"
         ),
         DbDriver::SqlServer => format!(
-            "SELECT i.name, CASE WHEN i.is_unique = 1 THEN 1 ELSE 0 END, c.name \
+            "SELECT i.name, CASE WHEN i.is_unique = 1 THEN 1 ELSE 0 END, c.name, \
+             CASE WHEN i.is_primary_key = 1 THEN 'p' WHEN i.is_unique_constraint = 1 THEN 'u' END \
              FROM sys.indexes i JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
              JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id \
              WHERE OBJECT_SCHEMA_NAME(i.object_id) = {s} AND OBJECT_NAME(i.object_id) = {t} AND i.name IS NOT NULL \
@@ -270,7 +305,9 @@ pub fn indexes(driver: DbDriver, schema: &str, table: &str) -> String {
         ),
         DbDriver::Snowflake => "SELECT '', 0, '' WHERE 1 = 0".to_owned(),
         DbDriver::Oracle => format!(
-            "SELECT i.index_name, CASE WHEN i.uniqueness = 'UNIQUE' THEN 1 ELSE 0 END, ic.column_name \
+            "SELECT i.index_name, CASE WHEN i.uniqueness = 'UNIQUE' THEN 1 ELSE 0 END, ic.column_name, \
+             (SELECT MIN(LOWER(con.constraint_type)) FROM all_constraints con WHERE con.owner = i.table_owner \
+             AND con.table_name = i.table_name AND con.index_name = i.index_name AND con.constraint_type IN ('P', 'U')) \
              FROM all_indexes i JOIN all_ind_columns ic \
              ON ic.index_owner = i.owner AND ic.index_name = i.index_name \
              WHERE i.owner = {s} AND i.table_name = {t} ORDER BY i.index_name, ic.column_position"
@@ -660,21 +697,22 @@ pub fn sqlite_ddl(schema: &str, name: &str) -> String {
     )
 }
 
-/// Rows: `oid, relkind` of a PostgreSQL relation.
+/// Rows: `oid, relkind, owner, comment` of a PostgreSQL relation.
 pub fn postgres_relation(schema: &str, name: &str) -> String {
     format!(
-        "SELECT c.oid::text, c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+        "SELECT c.oid::text, c.relkind::text, pg_get_userbyid(c.relowner), obj_description(c.oid, 'pg_class') \
+         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
          WHERE n.nspname = {} AND c.relname = {}",
         quote_literal(DbDriver::Postgres, schema),
         quote_literal(DbDriver::Postgres, name)
     )
 }
 
-/// Rows: `name, type, not null (0/1), default` of relation `oid`.
+/// Rows: `name, type, not null (0/1), default, comment` of relation `oid`.
 pub fn postgres_ddl_columns(oid: u32) -> String {
     format!(
         "SELECT a.attname, format_type(a.atttypid, a.atttypmod), CASE WHEN a.attnotnull THEN 1 ELSE 0 END, \
-         pg_get_expr(d.adbin, d.adrelid) FROM pg_attribute a \
+         pg_get_expr(d.adbin, d.adrelid), col_description(a.attrelid, a.attnum) FROM pg_attribute a \
          LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
          WHERE a.attrelid = {oid} AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum"
     )
@@ -694,6 +732,27 @@ pub fn postgres_ddl_indexes(oid: u32) -> String {
         "SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i WHERE i.indrelid = {oid} \
          AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid AND c.conrelid = i.indrelid) \
          ORDER BY 1"
+    )
+}
+
+/// Rows: `grantee` (`PUBLIC` for everyone), privileges (`insert, select`), grantable (0/1) of
+/// the privileges relation `oid` grants beyond its owner's. A relation whose ACL was never
+/// changed (`relacl` null) grants none.
+pub fn postgres_ddl_grants(oid: u32) -> String {
+    format!(
+        "SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END, \
+         string_agg(lower(a.privilege_type), ', ' ORDER BY a.privilege_type), \
+         CASE WHEN a.is_grantable THEN 1 ELSE 0 END \
+         FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a \
+         WHERE c.oid = {oid} AND a.grantee <> c.relowner GROUP BY 1, 3 ORDER BY 1, 3"
+    )
+}
+
+/// Rows: `CREATE TRIGGER …` of the user triggers of relation `oid`.
+pub fn postgres_ddl_triggers(oid: u32) -> String {
+    format!(
+        "SELECT pg_get_triggerdef(oid, true) FROM pg_trigger WHERE tgrelid = {oid} AND NOT tgisinternal \
+         ORDER BY tgname"
     )
 }
 
@@ -776,7 +835,12 @@ pub fn sqlite_trigger_event(sql: &str) -> (String, String) {
 pub fn postgres_legacy(sql: &str) -> Option<String> {
     let legacy = sql
         .replace("CASE WHEN p.prokind = 'p' THEN 'procedure' ELSE 'function' END", "'function'")
-        .replace("p.prokind IN ('f', 'p')", "NOT p.proisagg AND NOT p.proiswindow");
+        .replace("p.prokind IN ('f', 'p')", "NOT p.proisagg AND NOT p.proiswindow")
+        // Table access methods (PostgreSQL 12) and partitioned tables (10).
+        .replace(" LEFT JOIN pg_am am ON am.oid = c.relam", "")
+        .replace("am.amname", "NULL")
+        .replace("pg_get_partkeydef(c.oid)", "NULL")
+        .replace("c.relkind IN ('r', 'p')", "c.relkind = 'r'");
     (legacy != sql).then_some(legacy)
 }
 
@@ -936,6 +1000,18 @@ pub struct DdlColumn {
     pub data_type: String,
     pub not_null: bool,
     pub default: Option<String>,
+    pub comment: Option<String>,
+}
+
+/// What [`postgres_table_ddl`] adds after `create table` so the script rebuilds the table.
+#[derive(Default)]
+pub struct DdlExtras {
+    pub comment: Option<String>,
+    pub owner: Option<String>,
+    /// `grantee` (`PUBLIC` for everyone), privileges (`insert, select`), with grant option.
+    pub grants: Vec<(String, String, bool)>,
+    /// `CREATE TRIGGER …` statements.
+    pub triggers: Vec<String>,
 }
 
 /// `create table` of a PostgreSQL table from its catalog (the server has no `SHOW CREATE`).
@@ -945,6 +1021,7 @@ pub fn postgres_table_ddl(
     columns: &[DdlColumn],
     constraints: &[(String, String)],
     indexes: &[String],
+    extras: &DdlExtras,
 ) -> String {
     let d = DbDriver::Postgres;
     let mut items: Vec<String> = columns
@@ -961,9 +1038,31 @@ pub fn postgres_table_ddl(
         })
         .collect();
     items.extend(constraints.iter().map(|(name, def)| format!("    constraint {} {def}", quote_ident(d, name))));
-    let mut out = format!("create table {}\n(\n{}\n);\n", qualified(d, schema, table), items.join(",\n"));
-    for i in indexes {
-        out.push_str(&format!("\n{i};\n"));
+    let target = qualified(d, schema, table);
+    let mut out = format!("create table {target}\n(\n{}\n);\n", items.join(",\n"));
+    // The order a script runs in: comments, owner and privileges, then indexes and triggers.
+    if let Some(comment) = &extras.comment {
+        out.push_str(&format!("\ncomment on table {target} is {};\n", quote_literal(d, comment)));
+    }
+    for c in columns {
+        if let Some(comment) = &c.comment {
+            let column = format!("{target}.{}", quote_ident(d, &c.name));
+            out.push_str(&format!("\ncomment on column {column} is {};\n", quote_literal(d, comment)));
+        }
+    }
+    if let Some(owner) = &extras.owner {
+        out.push_str(&format!("\nalter table {target}\n    owner to {};\n", quote_ident(d, owner)));
+    }
+    if !extras.grants.is_empty() {
+        out.push('\n');
+    }
+    for (grantee, privileges, grantable) in &extras.grants {
+        let to = if grantee == "PUBLIC" { "public".to_owned() } else { quote_ident(d, grantee) };
+        let option = if *grantable { " with grant option" } else { "" };
+        out.push_str(&format!("grant {privileges} on {target} to {to}{option};\n"));
+    }
+    for statement in indexes.iter().chain(&extras.triggers) {
+        out.push_str(&format!("\n{};\n", statement.trim_end().trim_end_matches(';')));
     }
     out
 }
@@ -990,6 +1089,11 @@ mod tests {
         assert!(columns(DbDriver::Mysql, "db", "t").contains("column_comment"));
         assert!(columns(DbDriver::Oracle, "S", "T").contains("all_col_comments"));
         assert!(columns(DbDriver::Clickhouse, "db", "t").contains("is_in_primary_key, comment"));
+        assert!(tables(DbDriver::Postgres, "public").contains("obj_description(c.oid, 'pg_class')"));
+        assert!(tables(DbDriver::Mysql, "db").contains("table_comment"));
+        assert!(tables(DbDriver::Oracle, "S").contains("all_tab_comments"));
+        assert!(tables(DbDriver::Clickhouse, "db").contains("END, comment FROM system.tables"));
+        assert!(tables(DbDriver::SqlServer, "dbo").contains("sys.extended_properties"));
         // Completion (the hover card of a table or column) carries them too, as the ninth field.
         let completion = |driver| completion_columns(driver, CompletionScope::All);
         assert!(completion(DbDriver::Postgres).contains("col_description(c.oid, a.attnum)"));
@@ -1030,6 +1134,7 @@ mod tests {
         assert_eq!(current_schema(driver), Some("SELECT currentDatabase()"));
         let relations = tables(driver, "event's\\db");
         assert!(relations.contains("WHEN 'MaterializedView' THEN 'materialized view'"));
+        assert!(relations.contains(r"END, comment FROM system.tables"));
         assert!(relations.contains(r"WHERE database = 'event''s\\db' AND is_temporary = 0"));
         let fields = columns(driver, "default", "events");
         assert!(fields.starts_with("SELECT name, type, CASE WHEN startsWith(type, 'Nullable(')"));
@@ -1145,6 +1250,7 @@ mod tests {
     #[test]
     fn sqlserver_introspection_queries() {
         assert!(tables(DbDriver::SqlServer, "dbo").contains("INFORMATION_SCHEMA.TABLES"));
+        assert!(tables(DbDriver::SqlServer, "dbo").contains("sys.extended_properties"));
         assert!(columns(DbDriver::SqlServer, "dbo", "t").contains("INFORMATION_SCHEMA.COLUMNS"));
         assert!(indexes(DbDriver::SqlServer, "dbo", "t").contains("sys.indexes"));
         assert!(foreign_keys(DbDriver::SqlServer).contains("sys.foreign_key_columns"));
@@ -1221,8 +1327,10 @@ mod tests {
         assert_eq!(DbDriver::Oracle.default_port(), Some(1521));
         assert!(schemas(DbDriver::Oracle, true).contains("all_users"));
         assert!(schemas(DbDriver::Oracle, false).contains("'MDSYS'"));
-        assert!(tables(DbDriver::Oracle, "hr").contains("all_tables"));
-        assert!(tables(DbDriver::Oracle, "hr").contains("all_views"));
+        let relations = tables(DbDriver::Oracle, "hr");
+        assert!(relations.contains("all_tab_comments"));
+        assert!(relations.contains("table_type = 'VIEW'"));
+        assert!(relations.contains("comments"));
         let cols = columns(DbDriver::Oracle, "hr", "employees");
         assert!(cols.contains("all_tab_columns"));
         assert!(cols.contains("DECODE(c.nullable, 'Y', 'YES', 'NO')"));
@@ -1311,12 +1419,13 @@ mod tests {
     #[test]
     fn postgres_ddl() {
         let cols = [
-            DdlColumn { name: "id".into(), data_type: "integer".into(), not_null: true, default: None },
+            DdlColumn { name: "id".into(), data_type: "integer".into(), not_null: true, default: None, comment: None },
             DdlColumn {
                 name: "name".into(),
                 data_type: "character varying(40)".into(),
                 not_null: false,
                 default: Some("'x'::character varying".into()),
+                comment: None,
             },
         ];
         assert_eq!(
@@ -1325,9 +1434,50 @@ mod tests {
                 "t",
                 &cols,
                 &[("t_pkey".into(), "PRIMARY KEY (id)".into())],
-                &["CREATE INDEX t_name ON public.t USING btree (name)".into()]
+                &["CREATE INDEX t_name ON public.t USING btree (name)".into()],
+                &DdlExtras::default(),
             ),
             "create table \"public\".\"t\"\n(\n    \"id\" integer not null,\n    \"name\" character varying(40) default 'x'::character varying,\n    constraint \"t_pkey\" PRIMARY KEY (id)\n);\n\nCREATE INDEX t_name ON public.t USING btree (name);\n"
+        );
+    }
+
+    #[test]
+    fn postgres_ddl_rebuilds_comments_owner_grants_and_triggers() {
+        let cols = [
+            DdlColumn { name: "id".into(), data_type: "integer".into(), not_null: true, default: None, comment: None },
+            DdlColumn {
+                name: "note".into(),
+                data_type: "text".into(),
+                not_null: false,
+                default: None,
+                comment: Some("what's this".into()),
+            },
+        ];
+        let extras = DdlExtras {
+            comment: Some("Orders".into()),
+            owner: Some("app owner".into()),
+            grants: vec![("PUBLIC".into(), "select".into(), false), ("reader".into(), "insert, select".into(), true)],
+            triggers: vec![
+                "CREATE TRIGGER t_audit AFTER INSERT ON public.t FOR EACH ROW EXECUTE FUNCTION audit()".into(),
+            ],
+        };
+        assert_eq!(
+            postgres_table_ddl(
+                "public",
+                "t",
+                &cols,
+                &[],
+                &["CREATE INDEX t_note ON public.t USING btree (note)".into()],
+                &extras
+            ),
+            "create table \"public\".\"t\"\n(\n    \"id\" integer not null,\n    \"note\" text\n);\n\
+             \ncomment on table \"public\".\"t\" is 'Orders';\n\
+             \ncomment on column \"public\".\"t\".\"note\" is 'what''s this';\n\
+             \nalter table \"public\".\"t\"\n    owner to \"app owner\";\n\
+             \ngrant select on \"public\".\"t\" to public;\n\
+             grant insert, select on \"public\".\"t\" to \"reader\" with grant option;\n\
+             \nCREATE INDEX t_note ON public.t USING btree (note);\n\
+             \nCREATE TRIGGER t_audit AFTER INSERT ON public.t FOR EACH ROW EXECUTE FUNCTION audit();\n"
         );
     }
 
@@ -1412,5 +1562,7 @@ mod tests {
         let routines = postgres_legacy(&routines(pg, "s").unwrap()).unwrap();
         assert!(!routines.contains("prokind") && routines.contains("NOT p.proisagg"));
         assert_eq!(postgres_legacy(&indexes(pg, "s", "t")), None);
+        let properties = postgres_legacy(&table_properties(pg, "s", "t").unwrap()).unwrap();
+        assert!(!properties.contains("relam") && !properties.contains("partkeydef"), "{properties}");
     }
 }

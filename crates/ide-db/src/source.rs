@@ -1,15 +1,18 @@
 //! Data sources: per-project connection settings in `.openidea/data-sources.toml`, and
 //! global ones (IDEA's Make Global: listed in every project) in `data-sources.toml` of the
-//! app data directory. Passwords never go there: saved ones live in [`crate::secrets`],
+//! app data directory. Project folder grouping is in `.openidea/data-source-folders.toml`.
+//! Passwords never go there: saved ones live in [`crate::secrets`],
 //! the others only in memory for the session.
 
 use ide_core::{IdeError, IdeResult, IpcPath, project_dir};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 pub(crate) const FILE: &str = "data-sources.toml";
+pub(crate) const DUCKDB_URL: &str = "jdbc:duckdb:";
+pub(crate) const FOLDERS_FILE: &str = "data-source-folders.toml";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -304,6 +307,25 @@ pub struct DbExternalTunnel {
     pub arguments: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DbDuckLakeKind {
+    File,
+    Secret,
+}
+
+/// How to open an existing DuckLake catalog read-only through DuckDB.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DbDuckLake {
+    pub kind: DbDuckLakeKind,
+    /// A local catalog file or an existing DuckDB secret name.
+    pub value: String,
+    /// An existing local data directory overriding the catalog's data path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_path: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DataSource {
@@ -344,6 +366,8 @@ pub struct DataSource {
     pub properties: Vec<DbProperty>,
     /// Snowflake settings (`None`: not a Snowflake data source, or all defaults).
     pub snowflake: Option<DbSnowflake>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duck_lake: Option<DbDuckLake>,
     /// Stored app-wide and listed in every project. Implied by the file it is read from,
     /// so not written to it.
     pub global: bool,
@@ -384,6 +408,7 @@ impl Default for DataSource {
             introspection: DbIntrospection::default(),
             properties: Vec::new(),
             snowflake: None,
+            duck_lake: None,
             global: false,
             plugin_owner: None,
             plugin_source_id: None,
@@ -511,7 +536,69 @@ pub fn parse_url(raw: &str) -> IdeResult<ParsedUrl> {
     Ok(parsed)
 }
 
+pub(crate) fn duck_lake_path(value: &str, relative: bool) -> IdeResult<&Path> {
+    let path = Path::new(value);
+    if value.trim().is_empty()
+        || value.contains(['\0', '\r', '\n'])
+        || value.starts_with("//")
+        || value.starts_with('\\')
+        || (!path.is_absolute() && (!relative || value.starts_with('/') || value.contains(':')))
+    {
+        return Err(IdeError::invalid("Choose a local DuckLake path on the database host"));
+    }
+    Ok(path)
+}
+
 impl DataSource {
+    pub(crate) fn validate_duck_lake(&self) -> IdeResult<()> {
+        let Some(lake) = &self.duck_lake else { return Ok(()) };
+        if self.driver != DbDriver::Jdbc
+            || self.vendor != "duckdb"
+            || self.url != DUCKDB_URL
+            || self.url_only
+            || !self.read_only
+            || self.plugin_owner.is_some()
+        {
+            return Err(IdeError::invalid("Existing DuckLake catalogs require a read-only DuckDB JDBC data source"));
+        }
+        if !self.user.is_empty()
+            || self.save_password
+            || self.ssh.is_some()
+            || self.external_tunnel.is_some()
+            || !self.properties.is_empty()
+        {
+            return Err(IdeError::invalid(
+                "DuckLake uses its catalog file or named secret without JDBC credentials, properties or tunnels",
+            ));
+        }
+        if self.options.transaction != DbTxMode::Auto
+            || !self.options.default_schema.is_empty()
+            || !self.options.time_zone.is_empty()
+            || !self.options.startup_script.is_empty()
+        {
+            return Err(IdeError::invalid("DuckLake does not use JDBC session overrides"));
+        }
+        match lake.kind {
+            DbDuckLakeKind::File => {
+                duck_lake_path(&lake.value, true)?;
+            }
+            DbDuckLakeKind::Secret => {
+                let mut chars = lake.value.bytes();
+                if !chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+                    || !chars.all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                {
+                    return Err(IdeError::invalid(
+                        "Enter an existing DuckLake secret name using letters, digits or underscores",
+                    ));
+                }
+            }
+        }
+        if let Some(path) = lake.data_path.as_deref().filter(|path| !path.is_empty()) {
+            duck_lake_path(path, false)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn select_database(&mut self, database: Option<&str>) {
         if let Some(db) = database {
             // The configured schema belongs to the configured database.
@@ -534,6 +621,7 @@ impl DataSource {
     /// database, user, SSL and driver properties come from the URL (properties
     /// of the Advanced tab still apply after the URL's).
     pub fn resolved(&self) -> IdeResult<DataSource> {
+        self.validate_duck_lake()?;
         if self.driver == DbDriver::Jdbc {
             if !self.url.starts_with("jdbc:") {
                 return Err(IdeError::invalid("Enter a JDBC URL starting with jdbc:"));
@@ -697,6 +785,108 @@ fn write(path: &Path, sources: &[DataSource]) -> IdeResult<()> {
     Ok(())
 }
 
+/// A user folder grouping data sources in one project's Database tree.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DbSourceFolder {
+    pub id: String,
+    pub name: String,
+    /// Reserved for nested folders; the first UI version only creates root folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    pub order: i32,
+    pub sources: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SourceFoldersFile {
+    #[serde(default = "folders_version")]
+    version: u32,
+    #[serde(default, rename = "folder")]
+    folders: Vec<DbSourceFolder>,
+}
+
+fn folders_version() -> u32 {
+    1
+}
+
+/// The project's data source folders and their members.
+pub fn load_folders(root: &Path) -> IdeResult<Vec<DbSourceFolder>> {
+    let path = project_dir::path(root, FOLDERS_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let file: SourceFoldersFile =
+        toml::from_str(&text).map_err(|e| IdeError::invalid(format!("{}: {e}", path.display())))?;
+    if file.version > 1 {
+        return Err(IdeError::invalid(format!(
+            "{}: folder format version {} is newer than this OpenIDEA",
+            path.display(),
+            file.version
+        )));
+    }
+    Ok(file.folders)
+}
+
+/// Replaces the project's data source folders after validating ids, parents and memberships.
+pub fn save_folders(root: &Path, folders: &[DbSourceFolder]) -> IdeResult<()> {
+    validate_folders(folders)?;
+    let path = project_dir::path(root, FOLDERS_FILE);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let file = SourceFoldersFile { version: folders_version(), folders: folders.to_vec() };
+    let text = toml::to_string_pretty(&file).map_err(|e| IdeError::internal(e.to_string()))?;
+    let tmp = path.with_file_name(format!(".{FOLDERS_FILE}.{}.tmp", uuid::Uuid::new_v4()));
+    std::fs::write(&tmp, text)?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+fn validate_folders(folders: &[DbSourceFolder]) -> IdeResult<()> {
+    let mut ids = HashSet::new();
+    let mut members = HashSet::new();
+    for folder in folders {
+        if folder.id.trim().is_empty() || folder.name.trim().is_empty() {
+            return Err(IdeError::invalid("every data source folder needs an id and a name"));
+        }
+        if !ids.insert(folder.id.as_str()) {
+            return Err(IdeError::invalid(format!("duplicate data source folder id '{}'", folder.id)));
+        }
+        for source in &folder.sources {
+            if source.is_empty() {
+                return Err(IdeError::invalid(format!("folder '{}' has an empty data source id", folder.name)));
+            }
+            if !members.insert(source.as_str()) {
+                return Err(IdeError::invalid(format!("data source '{source}' belongs to more than one folder")));
+            }
+        }
+    }
+    for folder in folders {
+        let mut seen = HashSet::new();
+        let mut parent = folder.parent.as_deref();
+        while let Some(id) = parent {
+            if id == folder.id || !seen.insert(id) {
+                return Err(IdeError::invalid(format!("data source folder '{}' has a parent cycle", folder.name)));
+            }
+            parent =
+                folders.iter().find(|candidate| candidate.id == id).and_then(|candidate| candidate.parent.as_deref());
+            if parent.is_none() && !folders.iter().any(|candidate| candidate.id == id) {
+                return Err(IdeError::invalid(format!(
+                    "data source folder '{}' has an unknown parent '{id}'",
+                    folder.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Credential store access. Blocking (may show an OS prompt): call off the async runtime.
 /// Keys are data source ids; [`secrets::ssh_key`] names the SSH password / passphrase.
 #[cfg(test)]
@@ -722,6 +912,38 @@ mod tests {
         assert!(!text.contains("password ="), "{text}");
         assert_eq!(load(tmp.path()).unwrap(), vec![s]);
         assert!(save(tmp.path(), &[DataSource::default()]).is_err());
+    }
+
+    #[test]
+    fn source_folders_round_trip_and_reject_invalid_memberships() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folders = vec![
+            DbSourceFolder {
+                id: "prod".into(),
+                name: "Production".into(),
+                parent: None,
+                order: 0,
+                sources: vec!["pg".into(), "mysql".into()],
+            },
+            DbSourceFolder { id: "empty".into(), name: "Empty".into(), parent: None, order: 1, sources: vec![] },
+        ];
+        save_folders(tmp.path(), &folders).unwrap();
+        assert_eq!(load_folders(tmp.path()).unwrap(), folders);
+
+        let duplicate = vec![
+            DbSourceFolder { sources: vec!["pg".into()], ..folders[0].clone() },
+            DbSourceFolder { id: "other".into(), sources: vec!["pg".into()], ..folders[1].clone() },
+        ];
+        assert!(save_folders(tmp.path(), &duplicate).is_err());
+
+        let cycle = vec![
+            DbSourceFolder { parent: Some("b".into()), ..folders[0].clone() },
+            DbSourceFolder { id: "b".into(), parent: Some("prod".into()), ..folders[1].clone() },
+        ];
+        assert!(save_folders(tmp.path(), &cycle).is_err());
+
+        let missing = vec![DbSourceFolder { parent: Some("missing".into()), ..folders[0].clone() }];
+        assert!(save_folders(tmp.path(), &missing).is_err());
     }
 
     #[test]

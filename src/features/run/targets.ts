@@ -12,7 +12,7 @@ import { formatArgs } from "./configs";
 import type { RunConfig } from "@/platform/ipc";
 import { applicationConfig, junitRunnerConfig, jvmTestConfig, runsJunitInIde } from "./application";
 import { goTestParts, withoutGoSelection } from "./goArguments";
-import { contextConfig, relToCwd, testConfigFor } from "./context";
+import { contextConfig, doctestConfig, relToCwd, testConfigFor } from "./context";
 import { djangoLabel, djangoTestsOf } from "./djangoTypes";
 import { scanJvmTargets, simpleClassName } from "./jvmTargets";
 import { escapeRegExp } from "./testing/rerun";
@@ -39,6 +39,8 @@ export interface RunTarget {
   spring?: boolean;
   /** Python: a unittest `TestCase` subclass or one of its methods (what Django's runner can run). */
   unittest?: boolean;
+  /** Python: the docstring examples of a module, class or function (run with doctest). */
+  doctest?: boolean;
   /** Ruby: a `module` suite, which runs the tests of every class declared inside it. */
   rubyModule?: boolean;
   pest?: boolean;
@@ -249,6 +251,83 @@ function pythonTargets(lines: string[]): RunTarget[] {
   return out;
 }
 
+/** Whether the docstring starting at or after line `from` holds `>>>` examples. */
+function docstringHasExamples(lines: readonly string[], from: number): boolean {
+  let i = from;
+  while (i < lines.length && (!lines[i]!.trim() || /^\s*#/.test(lines[i]!))) i++;
+  const open = /^\s*[rRuU]?("""|''')/.exec(lines[i] ?? "");
+  if (!open) return false;
+  const quote = open[1]!;
+  for (let j = i; j < lines.length; j++) {
+    const body = j === i ? lines[j]!.slice(open[0].length) : lines[j]!;
+    if (/^\s*>>>(\s|$)/.test(body)) return true;
+    if (body.includes(quote)) return false;
+  }
+  return false;
+}
+
+/** Whether each line starts inside a triple-quoted string. */
+function inTripleQuotes(lines: readonly string[]): boolean[] {
+  let open: string | null = null;
+  return lines.map((line) => {
+    const inside = open !== null;
+    // Only triple quotes are tracked; one in a one-line string or a comment throws it off.
+    for (const [quote] of line.matchAll(/"""|'''/g)) open = open === null ? quote : open === quote ? null : open;
+    return inside;
+  });
+}
+
+/** The line after a `def` / `class` header at `from` (which may span lines), or -1 when its body is on the header's line. */
+function bodyLine(lines: readonly string[], from: number): number {
+  let depth = 0;
+  for (let i = from; i < lines.length; i++) {
+    // A `#` in a string of the header is taken as a comment.
+    const code = lines[i]!.replace(/#.*$/, "");
+    for (let k = 0; k < code.length; k++) {
+      const c = code[k]!;
+      if ("([{".includes(c)) depth++;
+      else if (")]}".includes(c)) depth--;
+      else if (c === ":" && depth === 0) return code.slice(k + 1).trim() ? -1 : i + 1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Docstrings with `>>>` examples, as doctest finds them: the module's, and those of classes and
+ * functions at module level or in classes (not in functions). The path is the qualified name.
+ */
+function pythonDoctestTargets(lines: string[]): RunTarget[] {
+  const out: RunTarget[] = [];
+  const first = lines.findIndex((l) => l.trim() && !/^\s*#/.test(l));
+  if (first >= 0 && docstringHasExamples(lines, first))
+    out.push({ line: first, kind: "suite", name: "module", path: [], doctest: true });
+  const strings = inTripleQuotes(lines);
+  const scopes: Array<{ indent: number; name: string; cls: boolean }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    // Lines of a string (a docstring, SQL…) are neither headers nor the end of a scope.
+    if (strings[i] || !line.trim() || /^\s*#/.test(line)) continue;
+    const indent = indentOf(line);
+    while (scopes.length && scopes[scopes.length - 1]!.indent >= indent) scopes.pop();
+    const m = /^\s*(?:async\s+)?(def|class)\s+(\w+)/.exec(line);
+    if (!m) continue;
+    const cls = m[1] === "class";
+    const reachable = scopes.every((s) => s.cls);
+    scopes.push({ indent, name: m[2]!, cls });
+    const body = bodyLine(lines, i);
+    if (reachable && body >= 0 && docstringHasExamples(lines, body)) {
+      // One segment, as the results name the object (`[file, "Stock.take", example]`), so the icon shows its state.
+      const name = scopes.map((s) => s.name).join(".");
+      out.push({ line: i, kind: cls ? "suite" : "test", name, path: [name], doctest: true });
+    }
+  }
+  return out;
+}
+
+/** Whether a Python module has docstrings with examples that doctest runs. */
+export const hasDoctests = (content: string) => pythonDoctestTargets(content.split("\n")).length > 0;
+
 /** A class that holds Minitest / Test::Unit tests: by its superclass or its name. */
 const isRubyTestClass = (name: string, superclass: string | undefined) =>
   /(Test|TestCase|Spec)$/.test(superclass ?? "") || /Tests?(Case)?$/.test(name.split("::").pop()!);
@@ -372,6 +451,68 @@ export function zigTargets(content: string): RunTarget[] {
   return out;
 }
 
+/**
+ * The package directory of a SwiftPM test file (`Tests/<target>/…`, SwiftPM's layout): `""` for the
+ * project root, null for files outside a test target.
+ */
+export function swiftPackageDir(relPath: string): string | null {
+  const m = /^(?:(.*)\/)?Tests\/[^/]+\/.+\.swift$/.exec(relPath);
+  return m ? (m[1] ?? "") : null;
+}
+
+/**
+ * Swift tests: `func test…()` methods of `XCTestCase` subclasses, Swift Testing `@Test` functions
+ * (free or in a type), and the types holding them or marked `@Suite`. Paths are the enclosing types
+ * and the function (`[TallySuite, addsPrices]`), as `swift test --filter` and the results name them.
+ */
+export function swiftTargets(content: string): RunTarget[] {
+  if (content.length > MAX_SCAN || !/^\s*import\s+(XCTest|Testing)\b/m.test(content)) return [];
+  const out: RunTarget[] = [];
+  const types: { name: string; depth: number; line: number; xctest: boolean; suite: boolean; tests: number }[] = [];
+  let depth = 0;
+  let testAttr = false;
+  let suiteAttr = false;
+  content.split("\n").forEach((raw, i) => {
+    // Braces outside string literals and line comments decide nesting.
+    const line = raw.replace(/"(?:[^"\\]|\\.)*"/g, '""').replace(/\/\/.*$/, "");
+    if (/@Test\b/.test(line)) testAttr = true;
+    if (/@Suite\b/.test(line)) suiteAttr = true;
+    const type =
+      /\b(class|struct|actor|enum|extension)\s+(?!func\b|var\b|let\b|subscript\b)(\w+)(?:\s*:\s*([^{]*))?/.exec(line);
+    const func = /\bfunc\s+(\w+)\s*\(/.exec(line);
+    if (type) {
+      const xctest = type[1] === "class" && /\bXCTestCase\b/.test(type[3] ?? "");
+      types.push({ name: type[2]!, depth, line: i, xctest, suite: suiteAttr, tests: 0 });
+      testAttr = suiteAttr = false;
+    } else if (func) {
+      const owner = types[types.length - 1];
+      const direct = owner ? depth === owner.depth + 1 : depth === 0;
+      const xctest = !!owner?.xctest && direct && /^test/.test(func[1]!) && /\(\s*\)/.test(line);
+      if (direct && (testAttr || xctest)) {
+        const path = [...types.map((t) => t.name), func[1]!];
+        out.push({ line: i, kind: "test", name: path.join("."), path });
+        types.forEach((t) => t.tests++);
+      }
+      testAttr = suiteAttr = false;
+    }
+    for (const ch of line) {
+      if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        const t = types[types.length - 1];
+        if (t && depth === t.depth) {
+          types.pop();
+          if (t.tests || t.suite) {
+            const path = [...types.map((o) => o.name), t.name];
+            out.push({ line: t.line, kind: "suite", name: path.join("."), path });
+          }
+        }
+      }
+    }
+  });
+  return out.sort((a, b) => a.line - b.line);
+}
+
 /** Whether the project tests with Mocha or `node --test`, which look in `test/` by default, whatever a file's name. */
 export function testsInTestDirectory(configs: readonly RunConfig[]): boolean {
   return configs.some((c) => c.isTest && ["mocha", "node-test"].includes(frameworkFor(c)));
@@ -408,13 +549,20 @@ export function detectRunTargets(
         (testDirectory && /(^|\/)test\//.test(relPath))
         ? jsTargets(lines)
         : [];
-    case "python":
-      return pythonTargets(lines).filter(
+    case "python": {
+      const targets = pythonTargets(lines).filter(
         (t) =>
           t.kind === "main" ||
           /(^|\/)(test_[^/]*|[^/]*_test)\.py$|(^|\/)tests?\//.test(relPath) ||
           (django && /(^|\/)tests\.py$/.test(relPath)),
       );
+      // Docstring examples in any module; a line that is a test already keeps its test.
+      const module = (relPath.split("/").pop() ?? relPath).replace(/\.py$/, "");
+      const doctests = pythonDoctestTargets(lines)
+        .filter((d) => !targets.some((t) => t.line === d.line))
+        .map((d) => (d.path.length ? d : { ...d, name: module }));
+      return [...targets, ...doctests].sort((a, b) => a.line - b.line);
+    }
     case "php":
       return /Test\.php$|(^|\/)tests?\//.test(relPath)
         ? [...phpTargets(lines), ...pestTargets(lines)].sort((a, b) => a.line - b.line)
@@ -481,6 +629,7 @@ export function targetConfig(
       return applicationConfig({ className: target.className, spring: target.spring }, relPath, configs);
     return contextConfig(relPath, configs, content);
   }
+  if (target.doctest) return doctestConfig(relPath, configs, target.path.join("."));
   const file = testConfigFor(relPath, configs, base, content);
   if (!file) return null;
   if (target.className && (file.kind === "maven" || file.kind === "gradle")) {

@@ -21,7 +21,7 @@ basedpyright 以 `standard` 类型检查模式启动，而不是它自带的更�
 
 Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`，或包含 `[tool.ruff]` 表的 `pyproject.toml`。basedpyright 本身不提供格式化，格式化由 Ruff 负责。
 
-移动或重命名模块、包时（项目视图中，勾选 **搜索引用**），引用它的 `import` 和 `from … import` 语句（包括相对导入）会一起更新，和移动操作显示在同一个预览里。basedpyright 不支持文件移动，所以这些导入由 IDE 根据语法树自己查找。如果重命名改变了导入绑定的名字，导入会用别名保留原名：`from pkg import models` 变成 `from pkg import domain as models`。
+移动或重命名模块、包时（项目视图中，勾选 **搜索引用**），引用它的 `import` 和 `from … import` 语句（包括相对导入）会一起更新，和移动操作显示在同一个预览里。basedpyright 不支持文件移动，所以这些导入由 IDE 根据语法树自己查找。如果重命名改变了导入绑定的名字，导入会用别名保留原名：`from pkg import models` 变成 `from pkg import domain as models`。字符串里的模块名（`importlib.import_module("pkg.models")`、`mock.patch("pkg.models.Task")`）不会更新。
 
 想手动指定类型检查器，打开 **设置 › 语言和框架 › 语言服务器**，选中这四个服务器中的任意一个，修改 **Python 语言服务器**。**自动** 会按上表顺序使用第一个已安装的服务器；也可以固定选一个，或选 **无**。
 
@@ -87,14 +87,20 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 **Python 软件包** 工具窗口（**视图 | 工具窗口**，或通过查找操作打开）可以在代码旁边管理同一批软件包。它会列出已安装的软件包并标出可升级的。在搜索框中输入文本可筛选列表；名称包含该文本且尚未安装的 PyPI 项目会显示在 **PyPI** 分组下，名称完全相同的排在最前，其次是以该文本开头的名称。选中软件包可查看摘要和版本，然后 **安装**（适合该解释器的最新版本，或您选择的版本）、**升级** 或 **卸载**。该窗口管理的是运行当前文件时使用的解释器（在工作区中为其所属成员的虚拟环境），并显示其路径。PyPI 没有搜索接口，因此搜索在 PyPI 项目名称列表的本地副本上进行：第一次搜索时会把它下载到 IDE 的缓存中（约 10 MB），一天之后的搜索会刷新它；在本地副本中搜索不会发送任何内容。在列表下载完成之前，或者无法下载时，仍然可以按精确名称找到项目。只搜索 pypi.org，不会查询为 pip 配置的私有索引，但安装时仍使用 pip 的配置。按精确名称查询时，输入的文本会发送到 pypi.org；已安装软件包的名称只有在点击 **显示 PyPI 详情** 时才会发送。如果 pip 或 uv 配置了从其他索引安装，按精确名称查询和搜索结果都要等到点击 **在 PyPI 中搜索 …** 之后才会出现，因为私有软件包可能在 PyPI 上有同名的公开项目。
 
+取得 PyPI 上的软件包信息后，详情面板还会列出项目链接（PyPI 页面、主页、文档、源码等）和 PyPI 上的项目说明：Markdown 格式会渲染显示，其他格式按纯文本显示。链接在浏览器中打开。
+
+工具栏中的 **+** 按钮可以从其他来源安装软件包：**从版本控制安装…** 接受仓库 URL（`git+https://…`；普通的 `https://`、`ssh://` 或 `git@host:path` URL 会按 Git 安装），**从磁盘安装…** 接受项目目录或 wheel、源码归档文件；相对路径相对于项目，只写一个名称时也按文件夹处理，不会当作 PyPI 软件包。勾选 **以可编辑模式安装 (-e)** 后，项目目录以可编辑模式安装，修改源码后无需重新安装即可生效。只有本地目录可以以可编辑模式安装：要修改仓库中的代码，请先克隆仓库，再从磁盘安装克隆的目录。
+
 页面上的其他选项：
 
 - **激活 virtualenv**（**终端** 分组）：新的终端会话会运行虚拟环境的激活脚本。
-- **文档字符串格式**（**文档字符串** 分组）：纯文本、reStructuredText、Epytext、NumPy 或 Google。在 `def` 或 `class` 下输入 `"""` 并按 Enter，会按该格式插入文档字符串存根（参数、返回值、抛出的异常），文档字符串里的标签和关键字也按该格式高亮。
+- **文档字符串格式**（**文档字符串** 分组）：纯文本、reStructuredText、Epytext、NumPy 或 Google。在 `def` 或 `class` 下输入 `"""` 并按 Enter，会按该格式插入文档字符串存根（参数、返回值、抛出的异常），文档字符串里的标签和关键字也按该格式高亮。将光标放在函数名上，按 **Alt+Enter**（macOS：**⌥↵**）并选择 **插入文档字符串存根**，会在函数头之后立即插入相同格式的存根，光标停在摘要行。函数已有文档字符串时不会提供该意图操作。
 
 ### 格式化
 
-**重新格式化代码**（`⌘⌥L` / `Ctrl+Alt+L`）使用 Ruff。在 **设置 › 语言和框架 › Ruff** 中可以设置 Ruff 路径、配置目录、**格式化工具**（**自动（优先语言服务器）** 或 Ruff）以及 **保存时运行**。不指定配置目录时，Ruff 读取最近的 `pyproject.toml`（`[tool.ruff]`）、`ruff.toml` 或 `.ruff.toml`。项目和用户配置里都没有时，Ruff 按编辑器使用的缩进和行宽格式化：先看文件的 `.editorconfig`（`indent_size`、`indent_style`、`max_line_length`），再看 **设置 › 编辑器 › 代码样式 › Python** 中设置的缩进、制表符和硬换行。两处都没设置的值不会传给 Ruff，Ruff 仍用自己的默认值（4 个空格、88 列）。
+**重新格式化代码**（`⌘⌥L` / `Ctrl+Alt+L`）使用 Ruff。在 **设置 › 语言和框架 › Ruff** 中可以设置 Ruff 路径、配置目录、**格式化工具**（**自动（优先语言服务器）** 或 Ruff）以及 **保存时格式化**。不指定配置目录时，Ruff 读取最近的 `pyproject.toml`（`[tool.ruff]`）、`ruff.toml` 或 `.ruff.toml`。项目和用户配置里都没有时，Ruff 按编辑器使用的缩进和行宽格式化：先看文件的 `.editorconfig`（`indent_size`、`indent_style`、`max_line_length`），再看 **设置 › 编辑器 › 代码样式 › Python** 中设置的缩进、制表符和硬换行。两处都没设置的值不会传给 Ruff，Ruff 仍用自己的默认值（4 个空格、88 列）。
+
+**保存时修复安全的 lint 问题**默认关闭，会在写入前对当前未保存的 Python 文本运行 `ruff check --fix-only`。它只应用 Ruff 的安全修复，不执行格式化，遵循项目的排除配置，并且不依赖所选格式化工具或任一保存时格式化选项。在 **设置 › 版本控制 › 提交 › 提交检查**（或 **提交选项**）中开启 **修复 Ruff 安全的 lint 问题**，会在组成提交前对每个提交的 Python 文件执行相同修复。部分提交不会带入未选择的更改。
 
 在含 `[tool.black]` 表的 `pyproject.toml` 所在目录及其子目录中，或在 **设置 › 语言和框架 › Black 格式化工具** 中把 **格式化工具** 设为 Black 后，由 Black 代替 Ruff 格式化。Black 自己读取 `[tool.black]` 中的选项。IDE 优先使用项目解释器环境中的 `black`，其次是工具文件夹或 `PATH` 中的；都没有安装时，重新格式化代码会提示安装。在查找操作中运行 **使用 Black 重新格式化**，无论项目用什么格式化工具，都会用 Black 格式化。Black 自己的 **保存时运行** 或编辑器的 **保存时格式化** 打开时，保存文件会运行 Black。没有 `[tool.black]`（按 Black 的方式查找：跳过不含它的 `pyproject.toml`，一直到仓库根目录）或用户配置时，Black 也使用这个行宽。Black 配置排除的文件（`force-exclude`）保持不变；23.11 之前的 Black 不能格式化选区，会格式化整个文件。
 
@@ -115,6 +121,8 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 工具会通过项目的包管理器运行：有 `uv.lock` 时用 `uv run`，有 `poetry.lock` 时用 `poetry run`，有 `pdm.lock` 时用 `pdm run`，否则用 `.venv` 或 `venv` 中的工具，pixi 环境则用 `pixi run`。如果在设置中选了解释器，运行配置会直接使用它。
 
+如果这个解释器属于某个 conda 环境，运行、测试和调试时会设置 `conda activate` 会设的变量：`CONDA_PREFIX`、`CONDA_DEFAULT_ENV`，并把环境的目录放在 `PATH` 最前面（Windows 上还包括 `Library\bin`，numpy 等包要加载的 DLL 就在这里）。环境里 `etc/conda/activate.d` 下的脚本不会执行，它们设置的变量（例如 `GDAL_DATA`、`JAVA_HOME`）不会出现；需要时请把它们加到运行配置的环境变量里。
+
 编辑器左侧栏的图标可以运行或调试：
 
 - 文件中的 `if __name__ == "__main__":` 代码块；
@@ -134,14 +142,24 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 Jupyter Notebook（`.ipynb`）在 Python 解释器上运行，见 [Notebook](/zh/guide/notebook)。
 
+### 绘图
+
+运行、调试会话和 Python 控制台中的 matplotlib 图形会显示在右侧的 **绘图** 工具窗口，而不是 matplotlib 自己的窗口：`plt.show()` 添加所有打开的图形，`Figure.show()` 添加该图形。窗口保留最新的 100 张图，可以另存为 PNG、复制到剪贴板或删除。
+
+- 运行自行设置了 `MPLBACKEND` 时保留它的后端，包括从登录 shell 或项目 `.envrc` 继承的值。`matplotlibrc` 中的 `backend:` 会被覆盖。
+- IDE 的后端通过 `PYTHONPATH` 找到。子进程去掉 `PYTHONPATH` 却保留 `MPLBACKEND` 时（`python -I`，或 `subprocess` 传入替换过的 `env`）无法导入它；请为该进程取消设置 `MPLBACKEND`。
+- 在 **设置 › 语言和框架 › Python 解释器** 中关闭 **在工具窗口中显示绘图**。
+
 ## 调试
 
 Python 调试使用 debugpy。开始调试时如果缺少 debugpy，OpenIDEA 会提示安装。IDE 在自己的工具文件夹里保存一份 debugpy，并把它加载到运行程序的解释器中，所以项目环境里不需要安装 debugpy。
 
 - 可以调试脚本、`python -m` 模块，以及 `pytest`、`uvicorn` 这类命令行入口。通过 `uv run`、`poetry run`、`pdm run`、`pipenv run`、`hatch run` 或 `rye run` 启动的程序会在对应管理器的环境中运行。
 - 调试 `manage.py` 时会开启 debugpy 的 Django 支持。
+- 在 SSH、Docker 或 Compose 运行目标上运行的配置，会在目标上调试：程序在目标上以 debugpy 启动，调试器附加时把项目文件夹映射到目标上的文件夹。在 SSH 主机上，debugpy 只监听主机的回环地址，IDE 通过 SSH 连接访问它。主机的解释器没有 debugpy 时，IDE 会把自己的那份上传到主机的 `~/.openidea/debug`（每个 debugpy 版本上传一次）。和 `debugpy --listen` 一样，在调试器附加之前，主机上的其他用户也能连接这个端口。
 - **附加到进程…**（`⌥⇧F5` / `Ctrl+Alt+F5`）会在 **Python (debugpy)** 分组下列出本机的 Python 进程。
 - **Python 远程调试 (debugpy)** 配置可以附加到用 `python -m debugpy --listen` 启动的进程，本机或远程机器都可以，并支持本地与远程根目录映射。
+- **Python 调试服务器** 配置方向相反：由 IDE 监听，程序用 `import debugpy; debugpy.connect(("localhost", 5678)); debugpy.wait_for_client()` 连接进来，也可以从容器或其他机器连接。程序所在环境要安装与 IDE 调试器相同版本的 debugpy，版本不同时调试控制台会给出警告。VS Code 里带 `"listen"` 的 `attach` 会导入成这种配置；其中 `listen.host` 的 `0.0.0.0` 是 VS Code 的绑定地址，所以导入成 `localhost`。程序在容器或其他机器上时，要把 IDE 主机名改成程序能访问到的地址，例如 `host.docker.internal`。
 
 相关选项：
 
@@ -152,7 +170,15 @@ Python 调试使用 debugpy。开始调试时如果缺少 debugpy，OpenIDEA 会
 
 ## 框架支持
 
-目前只有 Django 有专门支持：`manage.py runserver` 和 `manage.py test` 运行配置、**Django 测试** 配置类型（目标、settings 模块、选项）、在左侧栏运行单个 `TestCase` 测试，以及调试器的 Django 模式。Flask、FastAPI 等其他框架按普通脚本或命令行入口运行。
+Django 有 `manage.py runserver` 和 `manage.py test` 运行配置、**Django 测试** 配置类型（目标、settings 模块、选项）、在左侧栏运行单个 `TestCase` 测试，以及调试器的 Django 模式。除下文的 Flask 和 FastAPI 外，其他框架按普通脚本或命令行入口运行。
+
+### Flask 和 FastAPI
+
+**Flask 服务器** 配置运行 `python -m flask run`，并设置所有 Flask 版本都能识别的 `FLASK_APP` 和 `FLASK_DEBUG`：**应用程序** 即 `FLASK_APP` 的值（模块或文件，可附带应用或工厂函数，如 `hello:create_app()`；留空时查找 `app.py` 或 `wsgi.py`），**调试模式** 设置 `FLASK_DEBUG=1`（自动重新加载和浏览器内调试器），**主机**、**端口** 和 **附加选项** 传给 `flask run`。**FastAPI** 配置运行 `python -m uvicorn <module:app>`，可设 **代码变更时重新加载**（`--reload`）、**主机**、**端口** 和其他 uvicorn 选项。两者都使用 Python 配置的解释器选择，并用 debugpy 调试；在 Flask 下 Jinja2 模板断点可用。
+
+在调试器下，Flask 以 `--no-debugger` 运行，异常交给 debugpy 而不是浏览器内调试器。启用自动重新加载时，请求由子进程处理：**调试时自动附加到子进程**（默认开启，位于 **设置 › 构建、执行、部署 › Python 调试器**）开启时断点在子进程中生效；关闭时调试会去掉自动重新加载（`--no-reload`，不加 `--reload`）。
+
+顶层（或 `src/` 下）的 `app.py`、`wsgi.py`、`main.py` 或 `app/main.py` 若把 `Flask(...)` 或 `FastAPI(...)`（或 `flask.Flask(...)`、`fastapi.FastAPI(...)`）赋给模块级变量，会自动检测出对应配置（`FLASK_APP=app` 的 `flask run`、`uvicorn app.main:app --reload`）。在工厂函数里创建的应用不会被检测到，需要手动添加配置。检测不会检查 Flask 或 uvicorn 是否已安装。
 
 ### Django 模板
 
@@ -161,6 +187,18 @@ Django 项目（上层目录有 `manage.py`）中 `templates` 目录里的 HTML 
 安装 **Django Template LSP**（`djlsp`，在 **设置 › 语言和框架 › 语言服务器** 中安装）后，项目的模板标签、过滤器、模板名（`{% extends %}`、`{% include %}`）、静态文件和 URL 名可以补全、悬停查看文档，**转到声明** 会打开对应模板或标签的 Python 源码。它通过项目解释器运行 Django 读取这些信息，因此解释器中需要装有 Django。
 
 其他位置含有 Django 标签的 HTML 文件会显示一个横幅，可以切换为 Django Template 或保留为 HTML；两种选择都会成为该文件的 **覆盖文件类型**。
+
+### Jinja2 模板
+
+`.jinja`、`.jinja2` 和 `.j2` 文件以 Jinja2 模板打开，标签之间是什么由前面的扩展名决定：`page.html.j2`、`base.html.jinja` 以及其他 `.html.*` / `.htm.*` 文件是 **Jinja2 HTML**，其他文件（`nginx.conf.j2`、`values.yaml.jinja2`、`base.jinja`）是纯文本的 **Jinja2 Template**。标签、表达式、过滤器和注释会高亮，块语句（`{% block %}`、`{% if %}`、`{% for %}`、`{% macro %}` 等）可以折叠并缩进内容，Jinja 的标签、过滤器和测试可以补全。在花括号之间输入 `%` 会变成 `{% %}`。**使用行注释** 和 **使用块注释** 都用 `{# … #}`。在 Jinja2 HTML 中，标记也会高亮，标签成对闭合、成对重命名，HTML 语言服务器和 Emmet 在模板标签之间照常工作。两种模板中的断点都会让 Python 调试配置暂停。要把其他文件当作 Jinja2 模板打开（例如内容是 HTML 的 `base.jinja`），使用该文件的 **覆盖文件类型**。
+
+### Celery
+
+**Celery** 配置类型（**运行 › 编辑配置…**）用来运行 worker：`python -m celery -A <应用> worker`，勾选 **运行 Beat 调度器** 时同时运行 Celery Beat（`-B`）。切到 **发送任务到队列** 模式时，它用 `celery call` 向 broker 发送一个任务：填写任务所在的模块和任务名，位置参数写成 JSON 列表，关键字参数写成 JSON 对象。**参数** 加在命令末尾（`--loglevel INFO`、`-P solo`）。两种模式都用项目解释器运行，也都可以调试；开启 **调试时自动附加到子进程** 后，任务里的断点会在 worker 的子进程中命中。
+
+- **Celery 应用** 留空时，发送任务会把任务所在的模块当作应用（`-A proj.tasks`）。如果任务用 `@shared_task` 声明，而所在模块没有导入应用，就需要填写 **Celery 应用**（`proj`）。
+- Windows 上默认的 prefork 进程池不能用，请在 **参数** 里加上 `-P solo`。Celery 在 Windows 上也不接受 `-B`，所以不要勾选 **运行 Beat 调度器**，改为单独运行 Beat（`celery -A proj beat`）。
+- 调试器附加到的每个进程池子进程都会显示为一个单独的调试会话。用 `-P solo` 时任务直接在 worker 进程里运行，只有一个会话。
 
 ## 限制
 

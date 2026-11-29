@@ -104,6 +104,7 @@ export const intellijWindows: Record<string, string[]> = {
   "code.duplicateLine": ["Ctrl+D"],
   "code.duplicateEntireLines": [],
   "code.deleteLine": ["Ctrl+Y"],
+  "code.transpose": [],
   "code.deleteToLineStart": [],
   "code.deleteToLineEnd": [],
   "code.cutLineEnd": [],
@@ -229,11 +230,13 @@ export const intellijWindows: Record<string, string[]> = {
   "refactor.pushMembersDown": [],
 
   // File / editor tabs
+  "file.saveAs": ["Ctrl+Shift+S"],
   "file.save": ["Ctrl+S"],
   "file.settings": ["Ctrl+Alt+S"],
   "file.projectStructure": ["Ctrl+Alt+Shift+S"],
   "file.openProject": [],
   "file.newScratchFile": ["Ctrl+Alt+Shift+Insert"],
+  "file.newScratchBuffer": [],
   "editor.closeTab": ["Ctrl+F4"],
   "toolwindow.closeContent": ["Ctrl+F4", "Ctrl+Shift+F4"],
   "editor.reopenClosedTab": [],
@@ -272,6 +275,7 @@ export const intellijWindows: Record<string, string[]> = {
   "project.paste": ["Ctrl+V", "Shift+Insert"],
   "project.copyAbsolutePath": ["Ctrl+Shift+C"],
   "project.open": ["F4"],
+  "project.quickPreview": ["Space"],
   "project.openInRightSplit": ["Shift+Enter"],
   "project.findUsages": ["Alt+F7"],
   "project.reformatCode": ["Ctrl+Alt+L"],
@@ -468,6 +472,9 @@ export const intellijWindows: Record<string, string[]> = {
   "db.addRow": ["Alt+Insert"],
   "db.deleteRows": ["Ctrl+Y", "Alt+Delete"],
   "db.restoreRows": [],
+  // Revert Selected takes ⌥⌘Z while the selected rows have changes; Revert (everything) otherwise.
+  "db.revertSelected": ["Ctrl+Alt+Z"],
+  "db.copyAggregationResult": ["Ctrl+Shift+C"],
   "db.exportData": [],
   "db.editCell": [],
   "db.showToolWindow": [],
@@ -516,6 +523,7 @@ export const intellijWindows: Record<string, string[]> = {
   "db.collapseAll": [],
   // Terminal (keyWhen: terminalFocus); after VCS Update / Go to Test so it wins there.
   "terminal.new": ["Ctrl+Shift+T"],
+  "terminal.runHighlightedCommand": ["Ctrl+Enter"],
   // Last: later bindings win, so Alt+Insert is Generate in editors with Generate actions (keyWhen)
   // and New elsewhere (the project view, other editors: the New popup for the file).
   "code.generate": ["Alt+Insert"],

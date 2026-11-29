@@ -846,7 +846,7 @@ pub async fn lsp_library_sources(
 
 #[command(trust = trusted)]
 pub async fn lsp_resolve_class_file(host: &Host, window: &str, path: std::path::PathBuf) -> IdeResult<String> {
-    // Opens compiled classes through JDT, with project source taking priority on disk.
+    // Opens compiled classes through JDT as decompiled class documents.
     let archive = ide_vfs::split_archive_path(&path);
     host.project(window)?.lsp.java_class_file(&path, archive).await
 }
@@ -1836,6 +1836,23 @@ pub async fn lsp_format_text(
     crate::formatter::format_text(host, window, path, text, options).await
 }
 
+/// Apply Ruff's safe lint fixes (`ruff check --fix-only`) to the current unsaved Python document.
+#[command(trust = trusted)]
+pub async fn ruff_fix(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<TextEdit>> {
+    crate::formatter::ruff_fix(host, window, doc).await
+}
+
+/// Apply Ruff's safe lint fixes to a Python text snapshot without writing the file.
+#[command(trust = trusted)]
+pub async fn ruff_fix_text(
+    host: &Host,
+    window: &str,
+    path: std::path::PathBuf,
+    text: String,
+) -> IdeResult<Vec<TextEdit>> {
+    crate::formatter::ruff_fix_text(host, window, path, text).await
+}
+
 #[command(trust = trusted)]
 pub async fn lsp_source_action_text(
     host: &Host,
@@ -1877,6 +1894,29 @@ pub async fn lsp_snapshot_diagnostics(
     let language = project.documents.language_of(&path, text.lines().next()).language;
     let cancel = host.begin_project_read_request(window, request);
     let result = project.lsp.snapshot_diagnostics(&path, &language, &text, &cancel).await;
+    host.end_request(request);
+    result
+}
+
+#[command(trust = trusted)]
+pub async fn lsp_snapshot_completion(
+    host: &Host,
+    window: &str,
+    path: std::path::PathBuf,
+    text: String,
+    pos: Pos,
+    request: RequestId,
+) -> IdeResult<Vec<CompletionItem>> {
+    let project = host.project(window)?;
+    if !path.is_absolute() || path.file_name().is_none() {
+        return Err(IdeError::invalid("a text snapshot requires a file path"));
+    }
+    if text.len() as u64 > ide_vfs::LARGE_FILE_THRESHOLD {
+        return Ok(Vec::new());
+    }
+    let language = project.documents.language_of(&path, text.lines().next()).language;
+    let cancel = host.begin_project_read_request(window, request);
+    let result = project.lsp.snapshot_completion(&path, &language, &text, pos, &cancel).await;
     host.end_request(request);
     result
 }
@@ -2055,6 +2095,12 @@ pub async fn lsp_restart(host: &Host, window: &str, server: ServerId) -> IdeResu
         bridge.schedule();
     }
     Ok(())
+}
+
+/// Stops a language server; it starts again when a file it serves is opened.
+#[command(trust = trusted)]
+pub async fn lsp_stop(host: &Host, window: &str, server: ServerId) -> IdeResult<()> {
+    host.project(window)?.lsp.stop(server).await
 }
 
 /// Restarts the language servers named `name` in every open project, so a tool installed or
@@ -3236,6 +3282,9 @@ ide_command::domain!(
     lsp_extract_interface_info,
     lsp_format,
     lsp_format_text,
+    ruff_fix,
+    ruff_fix_text,
+    lsp_snapshot_completion,
     lsp_snapshot_diagnostics,
     lsp_source_action_text,
     lsp_goto,
@@ -3263,6 +3312,7 @@ ide_command::domain!(
     lsp_resolve_command,
     lsp_resolve_completion,
     lsp_restart,
+    lsp_stop,
     lsp_semantic_tokens,
     lsp_servers,
     lsp_signature_help,

@@ -4,8 +4,25 @@ import { executeAction, useActions } from "@/platform/actions";
 import { call, commands, isTauri, type OpenProject, type RecentProject } from "@/platform/ipc";
 import { HighlightedText, Icon, Popup, showContextMenu, type IconName, T } from "@/ui";
 import type { ProjectPopupProps } from "@/workbench/contributions";
-import { askRemoveRecent, ProjectBadge, projectAppearanceMenu, recentMenu, unavailableTitle } from "./RecentList";
-import { filterRecent, loadRecent, openRecent, recentRows, useRecent, type RecentMatch } from "./recent";
+import {
+  askRemoveRecent,
+  HostGroupTitle,
+  ProjectBadge,
+  projectAppearanceMenu,
+  recentMenu,
+  RemoteHostPill,
+  splitRemoteMatch,
+  unavailableTitle,
+} from "./RecentList";
+import {
+  filterRecent,
+  loadRecent,
+  openRecent,
+  recentRows,
+  useRecent,
+  type HostGroup,
+  type RecentMatch,
+} from "./recent";
 import styles from "./ProjectPopup.module.css";
 import { tx } from "@/platform/i18n";
 import { parseRemoteLocation, remoteLocation } from "@/platform/remote";
@@ -13,7 +30,7 @@ import { projectWindowOverride, type ProjectWindowOverride } from "@/workbench/p
 
 type Entry =
   | { kind: "action"; id: string; label: string; icon: IconName }
-  | { kind: "project"; open: boolean; m: RecentMatch; group?: string | null };
+  | { kind: "project"; open: boolean; m: RecentMatch; group?: string | null; hostGroup?: HostGroup | null };
 
 const ACTIONS: { id: string; label: string; icon: IconName }[] = [
   { id: "file.newProject", label: "New Project…", icon: "plus" },
@@ -72,7 +89,12 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
       expanded,
       query,
       home,
-    ).flatMap((r) => (r.kind === "project" ? [{ kind: "project" as const, open: false, m: r.m, group: r.group }] : []));
+      [],
+    ).flatMap((r) =>
+      r.kind === "project"
+        ? [{ kind: "project" as const, open: false, m: r.m, group: r.group, hostGroup: r.hostGroup ?? null }]
+        : [],
+    );
     const acts = query ? [] : ACTIONS.filter((a) => actions.has(a.id)).map((a) => ({ kind: "action" as const, ...a }));
     return [...acts, ...open, ...rest];
   }, [actions, recent, groups, home, openProjects, query]);
@@ -186,7 +208,7 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
                   <span className={styles.label}>{tx(e.label)}</span>
                 </>
               ) : (
-                <ProjectRow m={e.m} active={i === current} />
+                <ProjectRow m={e.m} active={i === current} hideHost={!e.open && e.hostGroup != null} />
               )}
             </div>
           </div>
@@ -210,7 +232,14 @@ function Header({ first, children }: { first: boolean; children: ReactNode }) {
   );
 }
 
-/** A project group's name above its first project; a separator where the ungrouped projects start. */
+function sectionKey(entry: Entry | undefined): string | null {
+  if (entry?.kind !== "project" || entry.open) return null;
+  if (entry.group) return `group:${entry.group}`;
+  if (entry.hostGroup) return `host:${entry.hostGroup.id}`;
+  return null;
+}
+
+/** A project or host group's name above its first project; a separator where sections change. */
 function GroupBoundary({
   entry,
   previous,
@@ -218,24 +247,30 @@ function GroupBoundary({
   entry: Extract<Entry, { kind: "project" }>;
   previous: Entry | undefined;
 }) {
-  const before = previous?.kind === "project" && !previous.open ? (previous.group ?? null) : null;
-  const group = entry.group ?? null;
-  if (group === before) return null;
-  if (group === null) return <div className={styles.separator} role="separator" />;
+  const prevRecent = previous?.kind === "project" && !previous.open;
+  const before = sectionKey(previous);
+  const current = sectionKey(entry);
+  if (current === before) return null;
+  if (current === null) return <div className={styles.separator} role="separator" />;
   return (
-    <div className={styles.groupHeader}>
-      <Icon name="folder" size={14} />
-      <span className={styles.label}>{group}</span>
-    </div>
+    <>
+      {prevRecent && <div className={styles.separator} role="separator" />}
+      <div className={styles.groupHeader}>
+        {entry.group ? (
+          <>
+            <Icon name="folder" size={14} />
+            <span className={styles.label}>{entry.group}</span>
+          </>
+        ) : (
+          entry.hostGroup && <HostGroupTitle host={entry.hostGroup} iconSize={14} />
+        )}
+      </div>
+    </>
   );
 }
 
-function ProjectRow({ m, active }: { m: RecentMatch; active: boolean }) {
-  const { remote, pathMatch } = m;
-  const pathStart = remote ? remote.host.length + 1 : 0;
-  const hostMatch = remote && pathMatch ? pathMatch.filter((i) => i < remote.host.length) : null;
-  const locationMatch =
-    remote && pathMatch ? pathMatch.filter((i) => i >= pathStart).map((i) => i - pathStart) : pathMatch;
+function ProjectRow({ m, active, hideHost }: { m: RecentMatch; active: boolean; hideHost?: boolean }) {
+  const { hostMatch, locationMatch, locationText } = splitRemoteMatch(m);
 
   return (
     <>
@@ -252,13 +287,8 @@ function ProjectRow({ m, active }: { m: RecentMatch; active: boolean }) {
           indices={m.nameMatch}
           tone={active ? "accent" : "strong"}
         />
-        {remote && (
-          <span className={styles.metadata}>
-            <Icon name="terminal" size={12} />
-            <HighlightedText className={styles.ellipsis} text={remote.host} indices={hostMatch} />
-          </span>
-        )}
-        <HighlightedText className={styles.path} text={remote?.path ?? m.displayPath} indices={locationMatch} />
+        {!hideHost && m.remote && <RemoteHostPill remote={m.remote} hostMatch={hostMatch} />}
+        <HighlightedText className={styles.path} text={locationText} indices={locationMatch} />
         {m.project.branch && (
           <span className={styles.metadata}>
             <Icon name="branch" size={12} />

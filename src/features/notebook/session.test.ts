@@ -1,10 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as TauriCore from "@tauri-apps/api/core";
 import { EditorState } from "@codemirror/state";
-import type { IdeEvent, NotebookSnapshot } from "@/bindings";
+import type { IdeEvent, JupyterServer, NotebookSnapshot } from "@/bindings";
 import { IpcError } from "@/platform/ipc";
 import type * as Ipc from "@/platform/ipc";
-import { caretAfterHistory, NotebookSession, notebookBackend } from "./session";
+import {
+  caretAfterHistory,
+  closeNotebook,
+  markNotebookActive,
+  NotebookSession,
+  notebookBackend,
+  notebookSession,
+  notebookSessions,
+} from "./session";
 
 type KernelEvent = Extract<IdeEvent, { type: "notebookKernel" }>;
 const kernelListeners = vi.hoisted(() => new Set<(event: KernelEvent) => void>());
@@ -71,6 +79,7 @@ function model() {
     open: async () => structuredClone(document),
     get: async () => structuredClone(document),
     environments: async () => [[], null],
+    servers: async () => [],
     close: async () => null,
     interrupt: async () => null,
     cancel: async () => {},
@@ -109,6 +118,20 @@ function model() {
 }
 
 describe("shared notebook mutation session", () => {
+  it("lists local interpreters without waiting for saved Jupyter servers", async () => {
+    const m = model();
+    let answer: (servers: JupyterServer[]) => void = () => {};
+    m.backend.environments = async () => [[{ name: "Python 3.12", path: "/py" } as never], "/py"];
+    m.backend.servers = () => new Promise((resolve) => (answer = resolve));
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    await vi.waitFor(() => expect(session.getState().environments).toHaveLength(1));
+    expect(session.getState().servers).toEqual([]);
+    answer([{ url: "http://h/", kernels: [{ name: "python3", displayName: "Python 3" }] }]);
+    await vi.waitFor(() => expect(session.getState().servers).toHaveLength(1));
+    await session.close();
+  });
+
   it("fetches the code cells' language-server documents when the code cells change", async () => {
     const m = model();
     const cellDocs = vi.fn(m.backend.cellDocs);
@@ -119,18 +142,40 @@ describe("shared notebook mutation session", () => {
     expect(session.cellOfUri("vscode-notebook-cell:/p/a.ipynb#cell-a")).toBe("cell-a");
     expect(session.cellOfUri("vscode-notebook-cell:/p/a.ipynb#other")).toBeNull();
 
-    // Typing keeps the same cells: no refetch.
+    // Typing keeps the same cells and the same documents: nothing is republished.
     session.edit({ type: "setSource", cell: "cell-a", source: "changed" });
     await session.settled();
     expect(m.read().cells[0]!.source).toBe("changed");
-    expect(cellDocs).toHaveBeenCalledTimes(1);
+    expect(session.getState().cellDocs.get("cell-a")?.doc).toBe(100);
 
     const added = { ...m.read().cells[0]!, id: "cell-b", source: "" };
     m.replace({ ...m.read(), version: m.read().version + 1, cells: [...m.read().cells, added] });
     session.edit({ type: "setSource", cell: "cell-a", source: "again" });
     await session.settled();
     await vi.waitFor(() => expect(session.getState().cellDocs.get("cell-b")?.doc).toBe(101));
-    expect(cellDocs).toHaveBeenCalledTimes(2);
+  });
+
+  it("picks up a new DocId the backend hands the same cell", async () => {
+    // A restarted language server, or a reopened notebook, gives a cell a new DocId while its
+    // id and source stay the same. Keeping the old one made formatting answer
+    // "DocId#N is not open".
+    const m = model();
+    let base = 100;
+    const cellDocs = vi.fn(async () =>
+      m
+        .read()
+        .cells.filter((cell) => cell.cellType === "code")
+        .map((cell) => ({ cell: cell.id, doc: base, uri: `vscode-notebook-cell:/p/a.ipynb#${cell.id}` })),
+    );
+    m.backend.cellDocs = cellDocs;
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    await vi.waitFor(() => expect(session.getState().cellDocs.get("cell-a")?.doc).toBe(100));
+
+    base = 200;
+    session.edit({ type: "setSource", cell: "cell-a", source: "changed" });
+    await session.settled();
+    await vi.waitFor(() => expect(session.getState().cellDocs.get("cell-a")?.doc).toBe(200));
   });
 
   it("asks the editor to show a revealed location", () => {
@@ -657,5 +702,17 @@ describe("undo and redo keep the focused cell's caret", () => {
     await session.undo();
     expect(session.getState().reveal).toBeNull();
     await session.close();
+  });
+});
+
+describe("notebookSessions", () => {
+  it("ends with the notebook made active last", async () => {
+    const [a, b] = ["/p/a.ipynb", "/p/b.ipynb"];
+    notebookSession(a);
+    notebookSession(b);
+    markNotebookActive(a);
+    markNotebookActive("/p/unopened.ipynb");
+    expect([...notebookSessions()].map((s) => s.path)).toEqual([b, a]);
+    await Promise.all([closeNotebook(a), closeNotebook(b)]);
   });
 });

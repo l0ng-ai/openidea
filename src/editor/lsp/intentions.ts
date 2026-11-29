@@ -3,6 +3,7 @@
  * intentions popup (quick fixes first, preferred in bold), Optimize Imports and
  * Generate. Refactor This and the Refactor menu live in `@/editor/refactor`.
  */
+import { beginHistoryGroup, endHistoryGroup } from "./historyGroup";
 import { StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
 import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { forEachDiagnostic } from "@codemirror/lint";
@@ -19,6 +20,7 @@ import {
   quickFixProviders,
   intentionsChanged,
   whenSynced,
+  type ContributedIntention,
 } from "@/editor/api";
 import { shortcutLabel } from "@/platform/keymap";
 import { debounce, docOf, isUnavailable, lspRequest, reportLspError } from "./lsp";
@@ -38,6 +40,7 @@ import {
 } from "./popupStore";
 import { editPreviewLines } from "./workspaceEdit";
 import { featureBackoff } from "./availability";
+import { foreground } from "./foreground";
 import { iconNode } from "@/ui/iconNode";
 import { editorPrefs } from "@/platform/editorSettings";
 import { spellingIntentions } from "./spelling";
@@ -218,7 +221,7 @@ export async function applyQuickFix(view: EditorView) {
   try {
     for (const p of problems) {
       // oxlint-disable-next-line no-await-in-loop -- applies the first available fix, then stops; later fixes are not requested
-      const fix = (await quickFixesAt(view, p.from, p.to, p.problem))[0];
+      const fix = (await foreground(() => quickFixesAt(view, p.from, p.to, p.problem)))[0];
       if (view.state.doc !== state.doc) return;
       if (fix) return applyCodeAction(view, fix);
     }
@@ -262,14 +265,20 @@ export async function applyCodeAction(view: EditorView, action: EditorQuickFix) 
   const client = !action.edit && action.command ? clientCommands.get(action.command.command) : undefined;
   if (client && (await client(view, action.command!.arguments.map(parseArgument)))) return;
   const before = view.state.doc;
+  // The server's edit and its reformatting undo as one step (with the refactoring's own Undo).
+  const grouped = beginHistoryGroup(view);
   try {
-    if (!(await runInteractiveCodeAction(doc.doc, action))) return;
-  } catch (e) {
-    reportLspError(view, e, true);
-    return;
+    try {
+      if (!(await runInteractiveCodeAction(doc.doc, action))) return;
+    } catch (e) {
+      reportLspError(view, e, true);
+      return;
+    }
+    if (!action.kind?.startsWith("source.organizeImports") && !action.kind?.startsWith("source.fixAll"))
+      await reformatGenerated(view, before);
+  } finally {
+    if (grouped) endHistoryGroup(view, "quickfix");
   }
-  if (!action.kind?.startsWith("source.organizeImports") && !action.kind?.startsWith("source.fixAll"))
-    await reformatGenerated(view, before);
 }
 
 /**
@@ -533,6 +542,14 @@ export function withInspectionControls(view: EditorView, items: ListPopupItem[])
   ];
 }
 
+/** `intentions` without the fallbacks the server's `actions` make redundant. */
+export function withoutSuperseded(
+  intentions: readonly ContributedIntention[],
+  actions: readonly CodeAction[],
+): ContributedIntention[] {
+  return intentions.filter((i) => !i.supersededBy || !actions.some((a) => !a.disabledReason && i.supersededBy!(a)));
+}
+
 /**
  * How long ⌥↵ waits for the server's actions before showing the popup with a
  * progress row: the answer that arrives sooner appears at once (no flash), a
@@ -599,14 +616,15 @@ export async function showIntentions(view: EditorView) {
   try {
     let failure: unknown = null;
     // Like IDEA, only applicable intentions are listed (servers also report disabled refactorings).
+    // The user waits for this answer: background requests to the same server give way.
     const [actions, found] = await Promise.all([
-      fetchIntentions(view).catch((e: unknown) => {
+      foreground(() => fetchIntentions(view)).catch((e: unknown) => {
         failure = e;
         return null;
       }),
       contributedIntentionsAsync(view, asked.signal),
     ]);
-    local.push(...found);
+    local.push(...withoutSuperseded(found, actions ?? []));
     clearTimeout(timer);
     const items = actions ? itemsFor(actions) : withInspectionControls(view, listedIntentions(view, local));
     if (!items.length) {
@@ -653,7 +671,7 @@ export async function runKindAction(
   let actions: CodeAction[];
   try {
     // An empty kind asks for every action (filtered by title only).
-    actions = await fetchActions(view, kind ? [kind] : [], opts.whole);
+    actions = await foreground(() => fetchActions(view, kind ? [kind] : [], opts.whole));
   } catch (e) {
     if (!isCancelled(e) && opts.fallback && (await opts.fallback(isUnavailable(e) ? "notReady" : "error"))) return;
     reportLspError(view, e, true);

@@ -3,6 +3,13 @@ import { splitCommandLine } from "./commandLine";
 import { DEFAULT_WORKFLOW, validateWorkflow } from "./workflowSettings";
 
 describe("validateWorkflow", () => {
+  it("keeps Git enabled unless switched off", () => {
+    const enabled = (value: unknown) => validateWorkflow({ vcs: { git: { enabled: value } } }).vcs.git.enabled;
+    expect(enabled(undefined)).toBe(true);
+    expect(enabled(false)).toBe(false);
+    expect(enabled("off")).toBe(true);
+  });
+
   it("recurses into submodules when cloning unless switched off", () => {
     const recurse = (cloneSubmodules: unknown) =>
       validateWorkflow({ vcs: { git: { cloneSubmodules } } }).vcs.git.cloneSubmodules;
@@ -80,6 +87,17 @@ describe("validateWorkflow", () => {
     expect(inclusion(true)).toBe(true);
     expect(inclusion(false)).toBe(false);
     expect(inclusion("false")).toBe(true);
+  });
+
+  it("keeps Ruff safe fixes on commit opt-in and separate from reformatting", () => {
+    expect(DEFAULT_WORKFLOW.vcs.commit.fixOnCommit).toBe(false);
+    expect(validateWorkflow({ vcs: { commit: { reformat: true } } }).vcs.commit.fixOnCommit).toBe(false);
+    expect(validateWorkflow({ vcs: { commit: { fixOnCommit: true } } }).vcs.commit).toMatchObject({
+      fixOnCommit: true,
+      reformat: false,
+      optimizeImports: false,
+    });
+    expect(validateWorkflow({ vcs: { commit: { fixOnCommit: "true" } } }).vcs.commit.fixOnCommit).toBe(false);
   });
 
   it("keeps the double-click choice unset until it is made", () => {

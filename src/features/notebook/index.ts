@@ -1,17 +1,31 @@
 import type { NotebookSnapshot } from "@/bindings";
 import { registerPendingEdits } from "@/editor/api";
+import { registerActions } from "@/platform/actions";
 import { basename } from "@/platform/project";
 import { lazyComponent } from "@/ui";
 import {
   editorService,
+  maybeEditorService,
   registerEditorKind,
   registerFileEditorProvider,
+  registerOverlay,
+  registerToolWindow,
   registerUriOpener,
+  toolWindowService,
   type EditorDocumentLifecycle,
 } from "@/workbench/contributions";
 import { isTauri } from "@/platform/ipc";
 import { ProviderAcquisitions } from "@/workbench/providerAcquisition";
-import { closeNotebook, existingNotebookSession, notebookBackend, notebookSession, notebookSessions } from "./session";
+import { registerConversions } from "./convert";
+import { connectJupyterServer, JupyterServerDialog, removeJupyterServer } from "./jupyterServer";
+import {
+  closeNotebook,
+  existingNotebookSession,
+  markNotebookActive,
+  notebookBackend,
+  notebookSession,
+  notebookSessions,
+} from "./session";
 
 const acquisitions = new ProviderAcquisitions<NotebookSnapshot>(
   (snapshot) => existingNotebookSession(snapshot.path)?.getState().snapshot?.id === snapshot.id,
@@ -47,8 +61,63 @@ const document: EditorDocumentLifecycle = {
   },
 };
 
+const VARIABLES = "jupyterVariables";
+
 export function activate(): () => void {
   const disposers = [
+    registerConversions(),
+    registerToolWindow({
+      id: VARIABLES,
+      title: "Jupyter Variables",
+      icon: "file-jupyter",
+      anchor: "bottom",
+      // Listed under the stripe's "…" until first opened: most projects have no notebooks.
+      stripe: "onUse",
+      order: 28,
+      component: lazyComponent(() => import("./VariablesView").then((m) => m.VariablesView)),
+    }),
+    registerOverlay({ id: "notebook.jupyterServer", component: JupyterServerDialog }),
+    registerActions([
+      {
+        id: "notebook.variables.show",
+        title: "Jupyter Variables",
+        category: "Tools",
+        when: "projectOpen",
+        run: () => toolWindowService().show(VARIABLES, true),
+      },
+      {
+        id: "notebook.connectJupyterServer",
+        title: "Connect to Jupyter Server…",
+        category: "Tools",
+        when: "projectOpen",
+        run: () => connectJupyterServer(),
+      },
+      {
+        id: "notebook.debugCell",
+        title: "Debug Cell",
+        category: "Run",
+        when: "projectOpen",
+        run: () => {
+          const path = editorService().activePath();
+          const session = path ? existingNotebookSession(path) : undefined;
+          const cells = session?.cells() ?? [];
+          // The selected cell when it is code, else the first code cell.
+          const cell = (
+            cells.find((c) => c.id === session?.selectedCell && c.cellType === "code") ??
+            cells.find((c) => c.cellType === "code")
+          )?.id;
+          if (session && cell)
+            void import("./debugCell").then((m) => m.debugCell(session, cell)).catch((e) => session.report(e));
+        },
+      },
+      {
+        id: "notebook.removeJupyterServer",
+        title: "Remove Jupyter Server…",
+        category: "Tools",
+        when: "projectOpen",
+        run: () => void removeJupyterServer(),
+      },
+    ]),
     registerEditorKind({
       kind: "notebook",
       restorable: true,
@@ -103,6 +172,8 @@ export function activate(): () => void {
         }
       },
     }),
+    // Jupyter Variables falls back to the notebook active last.
+    maybeEditorService()?.onActiveInputChange?.((input) => input?.path && markNotebookActive(input.path)) ?? (() => {}),
   ];
   return () => disposers.reverse().forEach((dispose) => dispose());
 }

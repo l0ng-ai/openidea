@@ -113,7 +113,11 @@ pub(crate) async fn tables(pool: &SnowflakePool, schema: &str) -> IdeResult<Vec<
     Ok(shown
         .records()
         .filter_map(|r| {
-            Some(TableInfo { name: r.get("name")?.to_owned(), kind: table_kind(r.get("kind").unwrap_or("TABLE")) })
+            Some(TableInfo {
+                name: r.get("name")?.to_owned(),
+                kind: table_kind(r.get("kind").unwrap_or("TABLE")),
+                comment: r.get("comment").filter(|comment| !comment.is_empty()).map(str::to_owned),
+            })
         })
         .collect())
 }
@@ -150,7 +154,7 @@ pub(crate) async fn table_details(pool: &SnowflakePool, schema: &str, table: &st
             .and_then(|r| r.get("comment").filter(|c| !c.is_empty()).map(str::to_owned)),
         Err(_) => None,
     };
-    Ok(TableDetails { comment, columns, indexes: Vec::new(), foreign_keys, triggers: Vec::new() })
+    Ok(TableDetails { comment, columns, foreign_keys, ..Default::default() })
 }
 
 fn foreign_keys(shown: &Shown) -> Vec<ForeignKey> {
@@ -238,7 +242,11 @@ pub(crate) async fn catalog(pool: &SnowflakePool, database: &str) -> IdeResult<V
         let (Some(&index), Some(name)) = (at.get(r.get("schema_name").unwrap_or_default()), r.get("name")) else {
             continue;
         };
-        out[index].tables.push(TableInfo { name: name.to_owned(), kind: table_kind(r.get("kind").unwrap_or("TABLE")) });
+        out[index].tables.push(TableInfo {
+            name: name.to_owned(),
+            kind: table_kind(r.get("kind").unwrap_or("TABLE")),
+            comment: r.get("comment").filter(|comment| !comment.is_empty()).map(str::to_owned),
+        });
     }
     for schema in &mut out {
         schema.tables.sort_by(|a, b| a.name.cmp(&b.name));

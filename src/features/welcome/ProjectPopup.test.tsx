@@ -73,6 +73,32 @@ describe("ProjectPopup", () => {
     expect(text.indexOf("datahub-front")).toBeLessThan(text.indexOf("Recent Projects"));
     expect(text.indexOf("Recent Projects")).toBeLessThan(text.indexOf("other"));
     expect(within(list).getAllByText("FastAPIProject")).toHaveLength(1);
+    const remoteRow = within(list).getByText("FastAPIProject").closest('[role="option"]')!;
+    expect(remoteRow.querySelector("[data-remote-badge]")).not.toBeNull();
+    expect(remoteRow.querySelector('[data-remote-kind="wsl"]')?.textContent).toContain("WSL");
+  });
+
+  it("leaves local project avatars and rows free of remote badges", async () => {
+    open = [
+      { name: "same-name", root: "/home/me/same-name", current: false, remote: { kind: "ssh", config: "devbox" } },
+      { name: "same-name", root: "/Users/me/same-name", current: true, remote: null },
+    ];
+    groups = [];
+    recent = [];
+    const anchor = createRef<HTMLButtonElement>();
+    render(
+      <>
+        <button ref={anchor} />
+        <ProjectPopup anchor={anchor} onClose={() => {}} />
+      </>,
+    );
+    await screen.findByText("Open Projects");
+    const rows = screen.getAllByRole("option").filter((r) => r.textContent?.includes("same-name"));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.querySelector("[data-remote-badge]")).not.toBeNull();
+    expect(rows[0]!.querySelector('[data-remote-kind="ssh"]')?.textContent).toContain("SSH");
+    expect(rows[1]!.querySelector("[data-remote-badge]")).toBeNull();
+    expect(rows[1]!.querySelector("[data-remote-kind]")).toBeNull();
   });
 
   it("lists recent projects under the Welcome screen's groups, collapsed or not, then the ungrouped ones", async () => {
@@ -145,5 +171,49 @@ describe("ProjectPopup", () => {
     expect(openRecent).toHaveBeenLastCalledWith(exampleWeb, "same");
     fireEvent.keyDown(list, { key: "Enter" });
     expect(openRecent).toHaveBeenLastCalledWith(exampleWeb, null);
+  });
+
+  it("groups Recent Projects by host in MRU order while keeping Open Projects flat", async () => {
+    const sshA = { kind: "ssh", config: "devbox" } as const;
+    const sshB = { kind: "ssh", config: "mbp" } as const;
+    open = [{ name: "openidea_all", root: "/Users/me/git/openidea_all", current: true, remote: null }];
+    groups = [];
+    recent = [
+      { path: remoteLocation(sshA, "/srv/openidea_all"), name: "openidea_all", openedAtMs: 90, branch: null },
+      { path: "/Users/me/git/gocommon", name: "gocommon", openedAtMs: 80, branch: "main" },
+      { path: remoteLocation(sshB, "/Users/dev/gocommon"), name: "gocommon", openedAtMs: 70, branch: null },
+      { path: remoteLocation(sshA, "/srv/gocommon"), name: "gocommon", openedAtMs: 60, branch: null },
+      { path: "/Users/me/git/superpowers", name: "superpowers", openedAtMs: 50, branch: null },
+    ];
+    const anchor = createRef<HTMLButtonElement>();
+    render(
+      <>
+        <button ref={anchor} />
+        <ProjectPopup anchor={anchor} onClose={() => {}} />
+      </>,
+    );
+    await screen.findByText("Recent Projects");
+    const list = screen.getByRole("listbox");
+    const text = list.textContent ?? "";
+    const order = [
+      "Open Projects",
+      "Recent Projects",
+      "SSH·devbox",
+      "/srv/openidea_all",
+      "/srv/gocommon",
+      "Local",
+      "~/git/gocommon",
+      "~/git/superpowers",
+      "SSH·mbp",
+      "/Users/dev/gocommon",
+    ];
+    expect(order.every((t) => text.includes(t))).toBe(true);
+    expect(order.map((t) => text.indexOf(t))).toEqual([...order.map((t) => text.indexOf(t))].sort((a, b) => a - b));
+    // Rows inside a host group omit the duplicate per-row host pill; typing to filter flattens and restores it.
+    const groupedRemote = within(list).getByText("/srv/openidea_all").closest('[role="option"]')!;
+    expect(groupedRemote.querySelector('[data-remote-kind="ssh"]')).toBeNull();
+    fireEvent.keyDown(list, { key: "g" });
+    const searchedRemote = within(list).getByText("/srv/gocommon").closest('[role="option"]')!;
+    expect(searchedRemote.querySelector('[data-remote-kind="ssh"]')?.textContent).toContain("devbox");
   });
 });

@@ -50,7 +50,9 @@ import {
 import { PluginTestOutput } from "./testing/plugin";
 import { GoTestOutput } from "./testing/go";
 import { RecordsOutput } from "./testing/records";
+import { SwiftTestOutput } from "./testing/swift";
 import { DotnetReports } from "./testing/dotnet";
+import { XcodeReports, xcresultEvents } from "./testing/xcode";
 import { moveToReportedClasses } from "./testing/jvm";
 import { RubyTestOutput } from "./testing/ruby";
 import { TeamcityOutput } from "./testing/teamcity";
@@ -120,6 +122,7 @@ export interface RunSession {
 
 interface SessionRuntime {
   dotnetReports?: DotnetReports;
+  xcodeReports?: XcodeReports;
   resolveRequest?: { id: RequestId; controller: AbortController };
   console: ConsoleModel;
   tests: TestResults | null;
@@ -809,7 +812,7 @@ function newRuntime(config: RunConfig): SessionRuntime {
   };
   const framework = tests && parser ? frameworkFor(config) : null;
   // PHPUnit `--teamcity` and Gradle's test init script report through service messages, Minitest,
-  // node:test, Mocha, Jasmine and Python's unittest through the IDE's own reporters (RSpec has none: its progress dots must show as they come).
+  // node:test, Mocha, Jasmine and Python's unittest and doctest through the IDE's own reporters (RSpec has none: its progress dots must show as they come).
   const stdout =
     framework === "go"
       ? new GoTestOutput(feed)
@@ -820,9 +823,12 @@ function newRuntime(config: RunConfig): SessionRuntime {
           : framework === "node-test" ||
               framework === "mocha" ||
               framework === "jasmine" ||
-              framework === "python-unittest"
+              framework === "python-unittest" ||
+              framework === "python-doctest"
             ? new RecordsOutput(feed)
-            : null;
+            : framework === "swift" // Swift Testing's event stream
+              ? new SwiftTestOutput(feed)
+              : null;
   const runtime: SessionRuntime = {
     stdout,
     tests,
@@ -835,6 +841,7 @@ function newRuntime(config: RunConfig): SessionRuntime {
         if (parser && tests && kind !== "system" && !(kind === "stdout" && stdout)) applyTests(parser.feed(text));
         if (kind !== "system") for (const l of runtime.lineListeners) l(text);
         if (kind !== "system") runtime.dotnetReports?.feed(text);
+        if (kind !== "system") runtime.xcodeReports?.feed(text);
       },
     }),
     queue: [],
@@ -1191,10 +1198,20 @@ async function startRunIn(
         : launch.isTest
           ? await gradleTestLaunch(withTestReporting(launch))
           : await gradleBootLaunch(launch);
+    if (
+      started.isTest &&
+      !started.target &&
+      started.testRunner == null &&
+      started.params?.framework !== "plugin" &&
+      frameworkFor(config) === "jvm"
+    ) {
+      started = { ...started, testRunner: "jvm" };
+    }
     if (launch.isTest && frameworkFor(launch) === "dotnet" && launch.params?.framework !== "plugin") {
       rt.dotnetReports = new DotnetReports();
       started = rt.dotnetReports.launch(started);
     }
+    if (launch.isTest && frameworkFor(launch) === "xcode") rt.xcodeReports = new XcodeReports();
     if (runtimes.get(sessionId)?.generation !== generation) return getSession(sessionId) ?? null;
     const agentNote = await remoteJavaAgentNote(started);
     if (runtimes.get(sessionId)?.generation !== generation || getSession(sessionId)?.stopped)
@@ -1356,6 +1373,15 @@ function finishSession(sessionId: string, code: number | null) {
             rt.console.append({ kind: "system", text: tx`Could not read .NET test results: ${String(e)}\n` });
           }
         }
+        if (rt.xcodeReports?.bundle) {
+          try {
+            const events = xcresultEvents(await call(commands.runXcodeTestResults(rt.xcodeReports.bundle)));
+            if (runtimes.get(sessionId) !== rt) return;
+            rt.tests.apply(events);
+          } catch (e) {
+            rt.console.append({ kind: "system", text: tx`Could not read Xcode test results: ${String(e)}\n` });
+          }
+        }
         // Surefire / Gradle print only failures and class totals: per-test results come from the XML reports.
         if (frameworkFor(session.config) === "jvm") {
           const reports = await jvmReports(session);
@@ -1393,8 +1419,10 @@ function finishSession(sessionId: string, code: number | null) {
 async function jvmReports(session: RunSession): Promise<TestCaseReport[]> {
   if (!isTauri()) return [];
   try {
-    // Report files are written during the run; allow for coarse file-system timestamps.
-    return await call(commands.runTestReports(session.config.cwd ?? null, session.startedAt - 2000));
+    const { target, cwd } = session.config;
+    const run = target ? null : session.runId;
+    // Older hosts and runs without a snapshot use the existing coarse timestamp allowance.
+    return await call(commands.runTestReports(cwd ?? null, session.startedAt - 2000, run));
   } catch {
     return [];
   }

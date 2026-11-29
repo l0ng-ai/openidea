@@ -48,6 +48,19 @@ const NEW_TASK_APPROVAL_OPTIONS = [
   { value: "bypass", label: "Without asking for approval" },
   { value: "ask", label: "Asking for approval" },
 ];
+const NETWORK_RETRY_WINDOW_OPTIONS = [
+  { value: "off", label: "Off (ask to resume)" },
+  { value: "15m", label: "15 minutes" },
+  { value: "1h", label: "1 hour" },
+  { value: "4h", label: "4 hours" },
+  { value: "24h", label: "24 hours" },
+];
+const RESUME_INTERRUPTED_OPTIONS = [
+  { value: "ask", label: "Ask to resume" },
+  { value: "restart", label: "Auto-resume after IDE update or restart" },
+  { value: "window", label: "Auto-resume within recovery window" },
+  { value: "off", label: "Never auto-resume" },
+];
 const TOOL_CALL_OPTIONS = [
   { value: "grouped", label: "Grouped by what they did" },
   { value: "each", label: "One per line" },
@@ -241,6 +254,7 @@ function TerminalOptions() {
               <BoundToggle k="terminal.mouseReporting" label="Mouse reporting" />
               <BoundToggle k="terminal.copyOnSelection" label="Copy to clipboard on selection" />
               <BoundToggle k="terminal.pasteOnMiddleClick" label="Paste on middle mouse button click" />
+              <BoundToggle k="terminal.rightClickPaste" label="Paste on right click" />
               <BoundToggle
                 k="terminal.escapeToEditor"
                 label="Move focus to the Editor with Escape"
@@ -258,6 +272,11 @@ function TerminalOptions() {
               <BoundToggle k="terminal.shellIntegration" label="Shell integration" />
               <BoundToggle k="terminal.highlightHyperlinks" label="Highlight hyperlinks" />
               <BoundToggle k="terminal.highlightSelection" label="Highlight occurrences of selected text" />
+              <BoundToggle
+                k="terminal.runCommandsUsingIde"
+                label="Run commands using IDE"
+                hint="Highlights typed commands the IDE recognises (pytest, npm run, Gradle tasks…), so Run Highlighted Command Using IDE runs them in the Run tool window."
+              />
               {isMac && <BoundToggle k="terminal.optionAsMeta" label="Use Option as Meta key" />}
             </>
           }
@@ -346,6 +365,113 @@ function TerminalFont() {
             {...L.terminalColumnWidth}
             step={0.1}
             aria-label="Terminal column width"
+          />
+        </Row>
+      </div>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Agents › Chat
+
+function ChatTextFont() {
+  const [useUi, setUseUi] = useSetting<boolean>("agents.chatUseUiFont");
+  const [family, setFamily] = useSetting<string>("agents.chatFontFamily");
+  const [fallback, setFallback] = useSetting<string>("agents.chatFontFallback");
+  const [size, setSize] = useSetting<number>("agents.chatFontSize");
+  const matched = useLabelMatch("Use interface font");
+  return (
+    <>
+      <div className={clsx(styles.inlineRow, matched && styles.matched)}>
+        <Checkbox checked={useUi} onChange={setUseUi} label={<SearchLabel text="Use interface font" />} />
+        <span className={styles.note}>
+          <T>configured in</T>{" "}
+          <PageLink page="appearance">
+            <T>Appearance</T>
+          </PageLink>
+        </span>
+      </div>
+      <div className={terminalStyles.families}>
+        <Row label="Font" stacked disabled={useUi}>
+          <FontPicker value={family} onChange={setFamily} disabled={useUi} label="Chat font" />
+        </Row>
+        <Row label="Fallback font" stacked hint="Used for characters the main font lacks." disabled={useUi}>
+          <FontPicker value={fallback} onChange={setFallback} allowEmpty disabled={useUi} label="Chat fallback font" />
+        </Row>
+      </div>
+      <div className={terminalStyles.metrics}>
+        <Row label="Size" disabled={useUi}>
+          <NumberInput
+            value={size}
+            onChange={setSize}
+            {...L.agentChatFontSize}
+            step={1}
+            unit="px"
+            disabled={useUi}
+            aria-label="Chat font size"
+          />
+        </Row>
+      </div>
+    </>
+  );
+}
+
+function ChatCodeFont() {
+  const [useDefault, setUseDefault] = useSetting<boolean>("agents.codeUseDefaultFont");
+  const [family, setFamily] = useSetting<string>("agents.codeFontFamily");
+  const [fallback, setFallback] = useSetting<string>("agents.codeFontFallback");
+  const [size, setSize] = useSetting<number>("agents.codeFontSize");
+  const matched = useLabelMatch("Use default code font");
+  const monoMatched = useLabelMatch("Show only monospaced fonts");
+  const [monoSetting, setMonoOnly] = useSetting<boolean>("editor.onlyMonospacedFonts");
+  const monoOnly = monoSetting !== false;
+  return (
+    <>
+      <div className={clsx(styles.inlineRow, matched && styles.matched)}>
+        <Checkbox checked={useDefault} onChange={setUseDefault} label={<SearchLabel text="Use default code font" />} />
+        <span className={styles.note}>JetBrains Mono</span>
+      </div>
+      <div className={terminalStyles.families}>
+        <Row label="Font" stacked disabled={useDefault}>
+          <span className={terminalStyles.fontPicker}>
+            <FontPicker
+              value={family}
+              onChange={setFamily}
+              monoOnly={monoOnly}
+              disabled={useDefault}
+              label="Chat code font"
+            />
+            <span className={monoMatched ? styles.matched : undefined}>
+              <Checkbox
+                checked={monoOnly}
+                onChange={setMonoOnly}
+                disabled={useDefault}
+                label={<SearchLabel text="Show only monospaced fonts" />}
+              />
+            </span>
+          </span>
+        </Row>
+        <Row label="Fallback font" stacked hint="Used for characters the main font lacks." disabled={useDefault}>
+          <FontPicker
+            value={fallback}
+            onChange={setFallback}
+            allowEmpty
+            disabled={useDefault}
+            label="Chat code fallback font"
+          />
+        </Row>
+      </div>
+      <div className={terminalStyles.metrics}>
+        <Row label="Size" disabled={useDefault}>
+          <NumberInput
+            value={size}
+            onChange={setSize}
+            {...L.agentCodeFontSize}
+            step={1}
+            unit="px"
+            disabled={useDefault}
+            aria-label="Chat code font size"
           />
         </Row>
       </div>
@@ -651,6 +777,28 @@ function ExternalToolsEditor() {
 
 export const TOOLS_PAGES: PageSpec[] = [
   {
+    id: "tools.database",
+    title: "Database",
+    group: TOOLS_GROUP,
+    order: 603,
+    sections: [
+      {
+        title: "Query Output",
+        options: [
+          {
+            kind: "select",
+            key: "database.outputDestination",
+            label: "Show query results in",
+            options: [
+              { value: "databaseOutput", label: "Database Output" },
+              { value: "services", label: "Services" },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+  {
     id: "tools.terminal",
     title: "Terminal",
     group: TOOLS_GROUP,
@@ -782,7 +930,13 @@ export const TOOLS_PAGES: PageSpec[] = [
       "approval",
       "permission",
       "bypass",
+      "resume",
+      "interrupted",
+      "recovery",
+      "network",
+      "offline",
       "width",
+      "font",
     ],
     sections: [
       {
@@ -794,6 +948,30 @@ export const TOOLS_PAGES: PageSpec[] = [
             label: "New tasks start",
             options: NEW_TASK_APPROVAL_OPTIONS,
             hint: "Without asking uses the agent's bypass or full-access mode, which skips Command Rules.",
+          },
+        ],
+      },
+      {
+        title: "Session Recovery",
+        options: [
+          {
+            kind: "select",
+            key: "agents.networkRetryWindow",
+            label: "Auto-retry window on network drop",
+            options: NETWORK_RETRY_WINDOW_OPTIONS,
+            hint: "While offline, active turns pause and automatically resume once connectivity returns within this window.",
+          },
+          {
+            kind: "select",
+            key: "agents.resumeInterrupted",
+            label: "When reopening a project with interrupted tasks",
+            options: RESUME_INTERRUPTED_OPTIONS,
+            hint: "Tasks waiting for tool permission or sharing a local checkout always ask before resuming.",
+          },
+          {
+            kind: "toggle",
+            key: "agents.confirmTerminateOnClose",
+            label: "Confirm before closing window with running agent tasks",
           },
         ],
       },
@@ -854,6 +1032,28 @@ export const TOOLS_PAGES: PageSpec[] = [
             key: "agents.showCost",
             label: "Session cost",
             hint: "As the agent reports it, at API pricing.",
+          },
+        ],
+      },
+      {
+        title: "Font",
+        options: [
+          {
+            kind: "custom",
+            label: "Use interface font",
+            keywords: ["Chat text", "Font", "Fallback font", "Size"],
+            component: ChatTextFont,
+          },
+        ],
+      },
+      {
+        title: "Code Font",
+        options: [
+          {
+            kind: "custom",
+            label: "Use default code font",
+            keywords: ["Code", "Font", "Fallback font", "Size", "Show only monospaced fonts", "monospace"],
+            component: ChatCodeFont,
           },
         ],
       },

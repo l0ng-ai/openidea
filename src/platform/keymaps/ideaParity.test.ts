@@ -31,6 +31,7 @@ describe("IDEA keymap parity", () => {
     ["code.quickDefinition", ["Alt+Space", "Meta+Y"], ["Ctrl+Shift+I"]],
     ["editor.copyPathReference", ["Meta+Shift+C"], ["Ctrl+Shift+C"]],
     ["project.open", ["F4", "Meta+Down"], ["F4"]],
+    ["project.quickPreview", ["Space"], ["Space"]],
     ["diff.compareFileWithEditor", [], []],
     // Diff.OpenInEditor copies EditSource's shortcuts.
     ["diff.jumpToSource", ["F4", "Meta+Down"], ["F4"]],
@@ -93,6 +94,8 @@ describe("IDEA keymap parity", () => {
     // EditorKillToWordStart / End: only the Emacs keymap binds them.
     ["code.killToWordStart", [], []],
     ["code.killToWordEnd", [], []],
+    // EditorTranspose has no shortcut.
+    ["code.transpose", [], []],
     // EditorSwapSelectionBoundaries has no shortcut.
     ["editor.swapSelectionBoundaries", [], []],
     // EditorToggleStickySelection has no shortcut.
@@ -149,6 +152,7 @@ describe("IDEA keymap parity", () => {
     ["workbench.stopBackgroundProcesses", ["Meta+Shift+F2"], ["Ctrl+Shift+F2"]],
     ["navigate.back", ["Meta+[", "Meta+Alt+Left", "Button4", "SwipeRight"], ["Ctrl+Alt+Left", "Button4"]],
     ["navigate.forward", ["Meta+]", "Meta+Alt+Right", "Button5", "SwipeLeft"], ["Ctrl+Alt+Right", "Button5"]],
+    ["file.saveAs", ["Meta+Shift+S"], ["Ctrl+Shift+S"]],
     ["file.projectStructure", ["Meta+;"], ["Ctrl+Alt+Shift+S"]],
     ["build.compileFile", ["Meta+Shift+F9"], ["Ctrl+Shift+F9"]],
     ["build.buildModule", [], []],

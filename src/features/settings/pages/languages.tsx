@@ -29,6 +29,9 @@ const DprintPage = lazyPage("languages.dprint", () => import("../languages/Forma
 const PythonTestingPage = lazyPage("python.testing", () =>
   import("../languages/PythonTestingPage").then((m) => m.PythonTestingPage),
 );
+const PythonProfilerPage = lazyPage("python.profiler", () =>
+  import("../languages/PythonProfilerPage").then((m) => m.PythonProfilerPage),
+);
 const DocstringsPage = lazyPage("python.docstrings", () =>
   import("../languages/DocstringsPage").then((m) => m.DocstringsPage),
 );
@@ -42,6 +45,9 @@ const TypeScriptPage = lazyPage("languages.typescript", () =>
 );
 const FlutterPage = lazyPage("languages.flutter", () =>
   import("../languages/LanguagePages").then((m) => m.FlutterPage),
+);
+const JsonSchemasEditor = lazyPage("languages.jsonSchemas", () =>
+  import("./JsonSchemasBody").then((m) => m.JsonSchemasEditor),
 );
 const ZigPage = lazyPage("languages.zig", () => import("../languages/LanguagePages").then((m) => m.ZigPage));
 
@@ -72,6 +78,9 @@ export const LANGUAGE_PAGES: PageSpec[] = [
       "venv",
       "conda",
       "pyenv",
+      "plots",
+      "matplotlib",
+      "sciview",
       "dependencies",
       "packages",
       "pip",
@@ -201,6 +210,28 @@ export const LANGUAGE_PAGES: PageSpec[] = [
     component: MarkdownPage,
   },
   {
+    // IDEA's Schemas and DTDs › JSON Schema Mappings; project settings, so they can be shared.
+    id: "languages.jsonSchemas",
+    projectScope: true,
+    defaultScope: "project",
+    title: "JSON Schema Mappings",
+    group: LANGUAGES_GROUP,
+    order: 400.5,
+    keywords: ["json", "yaml", "schema", "schemastore", "validation", "completion", "file match", "dtd"],
+    sections: [
+      {
+        options: [
+          {
+            kind: "custom",
+            label: "JSON Schema Mappings",
+            keywords: ["Name", "Schema file or URL", "Files"],
+            component: JsonSchemasEditor,
+          },
+        ],
+      },
+    ],
+  },
+  {
     id: "languages.prettier",
     projectScope: true,
     defaultScope: "project",
@@ -268,6 +299,15 @@ export const LANGUAGE_PAGES: PageSpec[] = [
     component: PythonTestingPage,
   },
   {
+    id: "python.profiler",
+    projectScope: true,
+    title: "Profiler",
+    group: LANGUAGES_GROUP,
+    order: 403.27,
+    keywords: ["profiler", "profile", "cprofile", "py-spy", "performance"],
+    component: PythonProfilerPage,
+  },
+  {
     id: "python.ruff",
     projectScope: true,
     defaultScope: "project",
@@ -282,6 +322,8 @@ export const LANGUAGE_PAGES: PageSpec[] = [
       "pyproject.toml",
       "ruff.toml",
       "format on save",
+      "fix on save",
+      "safe lint fixes",
     ],
     component: RuffPage,
   },

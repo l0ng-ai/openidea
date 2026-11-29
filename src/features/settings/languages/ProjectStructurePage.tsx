@@ -617,6 +617,16 @@ interface DiscoveredModule {
   buildTool: "maven" | "gradle" | "custom";
 }
 
+/** The innermost module holding project-relative `rel` (`""` = project folder), else the root module. */
+export function moduleOfPath(modules: readonly { key: string }[], rel: string): string {
+  let best = ".";
+  for (const { key } of modules) {
+    if (key === "." || !(rel === key || rel.startsWith(`${key}/`))) continue;
+    if (best === "." || key.length > best.length) best = key;
+  }
+  return best;
+}
+
 /** One row of the Project Structure › Dependencies checklist. */
 export interface DependencyCandidate {
   path: string;
@@ -840,7 +850,20 @@ function ModulesSection() {
     return list;
   }, [projectName, model, modulesMap]);
 
-  const activeKey = modules.some((m) => m.key === selectedModule) ? selectedModule : ".";
+  // Open Module Settings: the innermost module holding the target path. The target stays
+  // until the user picks a module, so Maven / Gradle modules found later still win.
+  const moduleTarget = useSettingsDialog((s) => s.projectStructureModule);
+  const pickModule = (key: string) => {
+    if (moduleTarget !== null) useSettingsDialog.setState({ projectStructureModule: null });
+    setSelectedModule(key);
+  };
+
+  const activeKey =
+    moduleTarget !== null
+      ? moduleOfPath(modules, moduleTarget)
+      : modules.some((m) => m.key === selectedModule)
+        ? selectedModule
+        : ".";
   const currentModuleCfg: ModuleStructureValid = modulesMap?.[activeKey] ?? {
     jdk: "",
     languageLevel: "",
@@ -873,7 +896,7 @@ function ModulesSection() {
         [rel]: { jdk: "", languageLevel: "", compilerOutput: "", testCompilerOutput: "", dependencies: [] },
       });
     }
-    setSelectedModule(rel);
+    pickModule(rel);
   };
 
   const removeModule = () => {
@@ -881,7 +904,7 @@ function ModulesSection() {
     const next = { ...modulesMap };
     delete next[activeKey];
     setModulesMap(next);
-    setSelectedModule(".");
+    pickModule(".");
   };
 
   const activeMod = modules.find((m) => m.key === activeKey) ?? modules[0];
@@ -929,7 +952,7 @@ function ModulesSection() {
                 key={m.key}
                 type="button"
                 className={clsx(styles.sideItem, m.key === activeKey && styles.sideItemActive)}
-                onClick={() => setSelectedModule(m.key)}
+                onClick={() => pickModule(m.key)}
               >
                 <Icon name="module" size={14} />
                 <span className={styles.sideItemLabel}>{m.name}</span>
@@ -1633,6 +1656,10 @@ function ArtifactsSection() {
   const artifacts = rawArtifacts ?? [];
   const [selectedIdx, setSelectedIdx] = useState<number>(0);
   const [webArtifacts, setWebArtifacts] = useState<WebArtifact[]>([]);
+  // Maven and Gradle package their own archives; the IDE builds these only without a build tool
+  // (Build › Build Artifacts, and Tomcat's "Deploy at the server startup").
+  const model = useBuildModelData(root);
+  const byBuildTool = !!model && (!!model.maven || (model.gradle?.length ?? 0) > 0);
   const nameId = useId();
   const outId = useId();
   const mainClassId = useId();
@@ -1684,10 +1711,12 @@ function ArtifactsSection() {
 
   return (
     <div className={styles.page}>
-      <div className={styles.note}>
-        <T>Custom artifact packaging is not supported yet. Build and deploy artifacts defined by Maven or Gradle.</T>
-      </div>
-      <fieldset disabled className={styles.pendingFeature}>
+      {byBuildTool && (
+        <div className={styles.note}>
+          <T>This project is built by Maven or Gradle: build and deploy the artifacts they define.</T>
+        </div>
+      )}
+      <fieldset disabled={byBuildTool} className={styles.pendingFeature}>
         <div className={styles.splitLayout}>
           <div className={styles.sideList}>
             <div className={styles.tableToolbar}>

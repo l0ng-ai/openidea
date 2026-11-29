@@ -6,6 +6,7 @@ import { getContext } from "@/platform/context";
 import { canOpenWithSystemApp, canRevealInFileManager, fileManagerName } from "@/platform/fileManager";
 import { formatBinding, hostBinding, isMacHost, shortcutLabel } from "@/platform/keymap";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
+import { useBuildPresentation } from "@/platform/projectPresentation";
 import { attachedProjectOf, currentDetectedRoots, currentRoots } from "@/platform/projectRoots";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import type { MenuItem } from "@/ui";
@@ -21,7 +22,9 @@ import {
   canPaste,
   copyPaths,
   copySelection,
+  copyReferences,
   pathsFor,
+  referencesFor,
   delegate,
   deleteSelection,
   findFileUsages,
@@ -41,6 +44,7 @@ import { canDownload } from "./download";
 import { isSameOrInside } from "./paths";
 import { useProjectTree } from "./store";
 import { tx, txPart } from "@/platform/i18n";
+import { gitEnabled } from "@/platform/gitEnabled";
 
 /** Keys handled by the project view itself (the default keymap has no entries for them). */
 export const LOCAL_KEYS: Record<string, string> = {
@@ -166,6 +170,24 @@ function submenu(id: string, label: string, entries: Entry[], icon?: string): Me
 }
 
 /** Project view actions available for the selected files and directories. */
+/** The project folder or a Maven / Gradle / Project Structure module folder below it. */
+export function isModuleNode(node: ProjectNode): boolean {
+  if (!node.dir || node.placeholder || node.group) return false;
+  if (node.root) return true;
+  const root = useProject.getState().project?.root;
+  if (!root || !isSameOrInside(node.path, root) || node.path === root) return false;
+  const rel = relativePath(root, node.path);
+  const custom = useProject.getState().settings?.projectStructure?.modules ?? {};
+  return useBuildPresentation.getState().modules.has(rel) || Object.hasOwn(custom, rel);
+}
+
+/** A sources, tests or resources root (not an excluded folder). */
+function isSourceRootNode(node: ProjectNode): boolean {
+  if (!node.dir || node.placeholder || node.group) return false;
+  const role = directoryRole(node.path);
+  return !!role && role !== "excluded";
+}
+
 /** `at`: where the menu opens, for the popups its items open (Copy Path/Reference…). */
 export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center"): MenuItem[] {
   if (nodes.some((n) => n.readOnly))
@@ -365,7 +387,7 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
   );
 
   // Git › (`vcsAvailable` also covers repositories nested below a non-Git project root)
-  if (inWorkspace && (project?.isGit || getContext().vcsAvailable === true)) {
+  if (inWorkspace && gitEnabled() && (project?.isGit || getContext().vcsAvailable === true)) {
     const dirs = nodes.map((n) => n.dir);
     push(
       submenu(
@@ -415,6 +437,16 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
     editorPath !== single.path
   )
     push(delegated("diff.compareFileWithEditor", single.path, "Compare File with Editor", { icon: "diff" }));
+
+  // Open Module Settings under Compare With, above Mark Directory as: on a module folder or a
+  // sources / resources root, where F4 / ⌘↓ (Jump to Source) opens it on a module folder.
+  if (inProject && single && (isModuleNode(single) || isSourceRootNode(single)))
+    push(
+      delegated("project.openModuleSettings", single.path, "Open Module Settings", {
+        icon: "project-structure",
+        shortcut: isModuleNode(single) ? keyLabel("project.open") : undefined,
+      }),
+    );
 
   push({ kind: "separator" });
 
@@ -517,16 +549,15 @@ export function revealLabel() {
  * content or source root.
  */
 function copyPathItem(nodes: ProjectNode[], at: MenuPoint, library: boolean): Entry {
-  const row = (kind: PathKind, id: string, label: string) => {
-    const paths = pathsFor(kind, nodes);
-    return {
-      id,
-      label,
-      // A selection only partly under a source root has no source-root path.
-      preview: paths.length && paths.length === nodes.length ? paths.join("\n") : null,
-      run: () => void copyPaths(kind, nodes),
-    };
-  };
+  const show = (id: string, label: string, values: string[], run: () => void) => ({
+    id,
+    label,
+    // A selection only partly under a source root has no source-root path.
+    preview: values.length && values.length === nodes.length ? values.join("\n") : null,
+    run,
+  });
+  const row = (kind: PathKind, id: string, label: string) =>
+    show(id, label, pathsFor(kind, nodes), () => void copyPaths(kind, nodes));
   return {
     id: "copyPath",
     label: "Copy Path/Reference…",
@@ -541,6 +572,7 @@ function copyPathItem(nodes: ProjectNode[], at: MenuPoint, library: boolean): En
             : [
                 row("relative", "project.copyRelativePath", "Path From Content Root"),
                 row("source", "project.copySourceRootPath", "Path From Source Root"),
+                show("project.copyReference", "Reference", referencesFor(nodes), () => void copyReferences(nodes)),
               ]),
         ],
         menuGroupContext(nodes),

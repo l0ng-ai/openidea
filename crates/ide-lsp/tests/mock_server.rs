@@ -4437,6 +4437,45 @@ async fn snapshot_diagnostics_collect_pull_and_push_without_publishing_problems(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn snapshot_completion_asks_a_transient_copy_and_leaves_the_live_document() {
+    let caps = json!({
+        "positionEncoding": "utf-8",
+        "textDocumentSync": { "openClose": true, "change": 2 },
+        "completionProvider": {},
+    });
+    let h = harness(&[("mock", caps)]);
+    let (_, path) = h.open("a.mk", "the live editor\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    let uri = uri_of(&path);
+    let live = uri.clone();
+    *s.responder.lock() = Some(Arc::new(move |_, method, params| {
+        (method == "textDocument/completion").then(|| {
+            assert_ne!(params["textDocument"]["uri"], live);
+            // UTF-16 column 4 after the emoji is UTF-8 byte 6.
+            assert_eq!(params["position"], json!({ "line": 1, "character": 6 }));
+            json!([{ "label": "total", "kind": 5 }])
+        })
+    }));
+    let items = h
+        .mgr
+        .snapshot_completion(&path, &LanguageId("mock".into()), "a\n🙂o.\nb", Pos::new(1, 4), &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        items.iter().map(|i| (i.label.as_str(), i.kind)).collect::<Vec<_>>(),
+        [("total", Some(CompletionKind::Field))]
+    );
+    assert!(s.notified("textDocument/didChange").is_empty());
+    eventually(|| s.notified("textDocument/didClose").len() == 1).await;
+    let opened: Vec<_> =
+        s.notified("textDocument/didOpen").into_iter().filter(|notice| notice["textDocument"]["uri"] != uri).collect();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0]["textDocument"]["text"], "a\n🙂o.\nb");
+    assert!(s.docs.lock().contains_key(&uri));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn source_actions_use_snapshot_text_and_accept_only_its_passive_edits() {
     let caps = json!({
         "positionEncoding": "utf-8",
@@ -4769,6 +4808,57 @@ async fn angular_references_leave_out_the_declaration_unless_asked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn css_references_leave_out_the_selector_where_css_modules_kit_defines_it() {
+    let servers = [("vscode-css-language-server", incremental_caps()), ("vtsls", incremental_caps())];
+    let h = harness_for("css", "css", &servers, &[]);
+    let (doc, path) = h.open("a.module.css", ".button { color: red; }\n");
+    h.wait_status("vscode-css-language-server", ServerStatus::Ready).await;
+    h.wait_status("vtsls", ServerStatus::Ready).await;
+    let tsx = h.root.join("a.tsx");
+    let at = |uri: &str, line: u32, from: u32, to: u32| json!({ "uri": uri, "range": {"start":{"line":line,"character":from},"end":{"line":line,"character":to}} });
+    let (css, tsx_uri) = (uri_of(&path), uri_of(&tsx));
+    // The CSS server lists the rule itself (`.button`) whatever `includeDeclaration` says;
+    // CSS Modules Kit (vtsls) defines the class at `button` and lists the TSX use.
+    h.launcher.state("vscode-css-language-server").respond("textDocument/references", json!([at(&css, 0, 0, 7)]));
+    let vtsls = h.launcher.state("vtsls");
+    vtsls.respond("textDocument/references", json!([at(&tsx_uri, 4, 30, 36)]));
+    vtsls.respond("textDocument/definition", json!([at(&css, 0, 1, 7)]));
+    let mgr = &h.mgr;
+    let found = |include_declaration: bool| async move {
+        let refs =
+            mgr.references_streaming(doc, Pos::new(0, 3), include_declaration, false, true, Default::default(), None);
+        let mut v: Vec<(PathBuf, Range)> =
+            refs.await.unwrap().locations.iter().map(|l| (l.path.to_path_buf(), l.range)).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(found(false).await, [(tsx.clone(), rng(4, 30, 4, 36))]);
+    // Asked for the declaration, vtsls lists it once, as the class name.
+    vtsls.respond("textDocument/references", json!([at(&css, 0, 1, 7), at(&tsx_uri, 4, 30, 36)]));
+    assert_eq!(found(true).await, [(path.clone(), rng(0, 1, 0, 7)), (tsx, rng(4, 30, 4, 36))]);
+
+    // Rename: CSS Modules Kit's edit, not the CSS server's, which would replace `.button`.
+    let css_server = h.launcher.state("vscode-css-language-server");
+    let range = |from: u32, to: u32| json!({"start":{"line":0,"character":from},"end":{"line":0,"character":to}});
+    css_server.respond("textDocument/prepareRename", range(0, 7));
+    css_server.respond(
+        "textDocument/rename",
+        json!({ "changes": { css.clone(): [{ "range": range(0, 7), "newText": "primary" }] } }),
+    );
+    vtsls.respond("textDocument/prepareRename", range(1, 7));
+    vtsls.respond(
+        "textDocument/rename",
+        json!({ "changes": { css.clone(): [{ "range": range(1, 7), "newText": "primary" }] } }),
+    );
+    let edit = h.mgr.rename(doc, Pos::new(0, 3), "primary".into(), Default::default()).await.unwrap().edit;
+    assert!(
+        matches!(&edit.files[..], [FileEdit::Edit { edits, .. }] if edits.len() == 1 && edits[0].range == rng(0, 1, 0, 7)),
+        "{edit:?}"
+    );
+    assert!(css_server.requested("textDocument/rename").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn utf8_server_positions_are_converted() {
     let h = harness(&[(
         "u8",
@@ -4898,6 +4988,29 @@ async fn features_limit_what_a_server_is_used_for() {
     .await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!h.events.lock().iter().any(|e| matches!(e, IdeEvent::Diagnostics { source, .. } if source == "rope")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_server_starts_again_when_a_file_it_serves_opens() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (_, a) = h.open("a.mk", "x");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    let id = h.mgr.servers()[0].id;
+    tokio::time::timeout(Duration::from_secs(5), h.mgr.stop(id)).await.unwrap().unwrap();
+    assert_eq!(s.requested("shutdown").len(), 1);
+    assert_eq!(s.notified("exit").len(), 1);
+    assert_eq!(h.statuses("mock").last(), Some(&ServerStatus::Stopped));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(s.launches.load(Ordering::SeqCst), 1, "stays down until needed");
+
+    let (_, b) = h.open("b.mk", "y");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    assert_eq!(s.launches.load(Ordering::SeqCst), 2);
+    let opened: Vec<Value> =
+        s.notified("textDocument/didOpen").iter().map(|p| p["textDocument"]["uri"].clone()).collect();
+    assert!(opened.contains(&json!(uri_of(&a))) && opened.contains(&json!(uri_of(&b))), "{opened:?}");
+    h.mgr.shutdown_all().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5468,7 +5581,7 @@ async fn jar_library_sources_reload_with_another_encoding() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn class_file_opening_routes_sources_and_binary_documents() {
+async fn class_file_opening_routes_archive_and_output_classes() {
     let mut caps = incremental_caps();
     caps["workspaceSymbolProvider"] = json!(true);
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
@@ -5491,18 +5604,14 @@ async fn class_file_opening_routes_sources_and_binary_documents() {
             .is_err()
     );
 
+    // An output class opens as its decompiled class document even when the project source exists.
     let sources = h.root.join("src/main/java");
     std::fs::create_dir_all(sources.join("p")).unwrap();
-    let source = sources.join("p/Outer.java");
-    std::fs::write(&source, "package p; class Outer {} ").unwrap();
+    std::fs::write(sources.join("p/Outer.java"), "package p; class Outer {} ").unwrap();
     s.respond("java/classFileContents", json!("// Source code is decompiled from a .class file using FernFlower decompiler (from Intellij IDEA).\npackage p;\npublic class Outer {}"));
-    s.respond("workspace/executeCommand", json!({ "org.eclipse.jdt.ls.core.sourcePaths": [sources] }));
     for class in ["Outer", "Outer$Nested", "Outer$1"] {
         let path = h.root.join(format!("target/classes/p/{class}.class"));
-        let resolved = h.mgr.java_class_file(&path, None).await.unwrap();
-        // Compare as paths: the manager joins the relative source path with std::path, so
-        // separators can differ from the literal "p/Outer.java" used to build `source` on Windows.
-        assert_eq!(Path::new(&resolved), source.as_path());
+        assert_eq!(h.mgr.java_class_file(&path, None).await.unwrap(), uri_of(&path));
     }
     let path = h.root.join("build/classes/java/main/p/Missing.class");
     let uri = uri_of(&path);
@@ -6076,12 +6185,23 @@ async fn references_open_unopened_files_that_mention_the_name() {
     h.wait_status("mock", ServerStatus::Ready).await;
     eventually(|| s.docs.lock().len() == 2).await;
 
-    let refs =
-        h.mgr.references_streaming(doc, Pos::new(0, 5), true, true, true, Default::default(), None).await.unwrap();
+    let partial = Mutex::new(Vec::new());
+    let shown = |found: ide_lsp::types::References| {
+        let mut paths: Vec<PathBuf> = found.locations.iter().map(|l| l.path.to_path_buf()).collect();
+        paths.sort();
+        partial.lock().push(paths);
+    };
+    let refs = h
+        .mgr
+        .references_streaming(doc, Pos::new(0, 5), true, true, true, Default::default(), Some(&shown))
+        .await
+        .unwrap();
     let mut paths: Vec<PathBuf> = refs.locations.iter().map(|l| l.path.to_path_buf()).collect();
     paths.sort();
     assert_eq!(paths, vec![a.clone(), b.clone(), d.clone()]);
     assert_eq!(refs.incomplete, None);
+    // What the server found in the open files is shown before the candidate files are searched.
+    assert_eq!(*partial.lock(), vec![vec![a.clone(), d.clone()]]);
 
     let q = seen.lock()[0].clone();
     assert_eq!((q.word.as_str(), q.root.as_path(), q.limit), (WORD, h.root.as_path(), ide_lsp::MAX_CANDIDATES));
@@ -6477,13 +6597,15 @@ async fn java_usages_in_the_sources_arrive_before_the_dependencies() {
         .await
         .unwrap();
     let partials = partials.into_inner();
-    assert_eq!(partials.len(), 1);
+    assert_eq!(partials.len(), 2);
     let paths =
         |r: &References| r.locations.iter().map(|l| (l.path.to_path_buf(), l.uri.is_some())).collect::<Vec<_>>();
-    let mut shown = paths(&partials[0]);
+    // The open file's usages, then the sources' once the candidate files were searched.
+    assert_eq!(paths(&partials[0]), [(a.clone(), false)]);
+    let mut shown = paths(&partials[1]);
     shown.sort();
     assert_eq!(shown, [(a.clone(), false), (b.clone(), false)]);
-    assert_eq!(partials[0].classified.len(), 2);
+    assert_eq!(partials[1].classified.len(), 2);
     // All of them, those in the sources first.
     assert_eq!(refs.locations.len(), 3);
     assert!(refs.locations[..2].iter().all(|l| l.uri.is_none()));
@@ -6495,7 +6617,7 @@ async fn java_usages_in_the_sources_arrive_before_the_dependencies() {
     let scopes: Vec<_> =
         s.requested("workspace/executeCommand").iter().map(|p| p["arguments"].get(4).cloned()).collect();
     assert_eq!(scopes, [Some(json!("sources")), Some(json!("sources")), None]);
-    // Without the libraries: the sources alone, widened, and no partial answer.
+    // Without the libraries: the sources alone, widened, the open file's shown first.
     let partials = Mutex::new(Vec::new());
     let project = h
         .mgr
@@ -6510,7 +6632,8 @@ async fn java_usages_in_the_sources_arrive_before_the_dependencies() {
         )
         .await
         .unwrap();
-    assert!(partials.into_inner().is_empty());
+    let partials = partials.into_inner();
+    assert_eq!(partials.iter().map(paths).collect::<Vec<_>>(), [[(a.clone(), false)]]);
     assert!(project.libraries_skipped);
     assert_eq!(project.locations.len(), 2);
     assert!(project.locations.iter().all(|l| l.uri.is_none()));

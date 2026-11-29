@@ -18,7 +18,8 @@ import type {
 } from "@/bindings";
 import { setContext } from "@/platform/context";
 import { shortcutLabel } from "@/platform/keymap";
-import { openDiff, openVcsDiff, withChain, type DiffData } from "./diffInput";
+import { openDiff, openVcsDiff, withChain, workingDiffData, type DiffData } from "./diffInput";
+import { useDiffSource } from "./diffSource";
 import { showCreatePatchForShelf } from "./patches";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
@@ -174,7 +175,9 @@ function filesBelow<F>(node: FileTreeNode<F>, out: F[] = []): F[] {
 /**
  * A checkable tree of changed files under the repository's node, grouped by directory (Shelve,
  * Unshelve, Create Patch), as IDEA's changes tree: a directory's box checks or clears every file
- * below it and shows a dash when only some are included.
+ * below it and shows a dash when only some are included. With `diffOf`, double-click, Enter and
+ * Show Diff open a file's diff (the tree's files as the chain) and Space toggles the selected rows,
+ * as in IDEA's changes browsers.
  */
 function ChangeChecklist<F>({
   files,
@@ -187,6 +190,7 @@ function ChangeChecklist<F>({
   onChange,
   label,
   className,
+  diffOf,
 }: {
   files: readonly F[];
   keyOf: (f: F) => string;
@@ -199,13 +203,54 @@ function ChangeChecklist<F>({
   onChange: (next: Set<string>) => void;
   label: string;
   className?: string;
+  diffOf?: (file: F) => DiffData;
 }) {
   const tree: FileTreeNode<F>[] = [
     { key: "r:", name: rootName, file: null, children: buildFileTree(files, relPath), count: files.length },
   ];
   const [expanded, setExpanded] = useState<ReadonlySet<string> | null>(null);
-  const toggle = (node: FileTreeNode<F>) => {
-    const below = filesBelow(node);
+  const [rows, setRows] = useState<ReadonlySet<string>>(new Set());
+  const content = useRef<HTMLDivElement>(null);
+  const showDiff =
+    diffOf &&
+    ((file: F) => {
+      const chain = filesBelow(tree[0]!);
+      const items = chain.map(diffOf);
+      void import("./diffDialog").then(({ openDiffDialog }) => {
+        if (content.current?.isConnected) openDiffDialog(withChain(items, chain.indexOf(file)));
+      });
+    });
+  const selectedNodes = () => {
+    const out: FileTreeNode<F>[] = [];
+    const walk = (list: readonly FileTreeNode<F>[]) => {
+      for (const n of list) {
+        if (rows.has(n.key)) out.push(n);
+        walk(n.children);
+      }
+    };
+    walk(tree);
+    return out;
+  };
+  const lead = () => [...selectedNodes(), tree[0]!].flatMap((n) => filesBelow(n))[0];
+  useDiffSource(
+    content,
+    diffOf
+      ? {
+          diff: () => {
+            const file = lead();
+            if (!file) return null;
+            const chain = filesBelow(tree[0]!);
+            return withChain(chain.map(diffOf), chain.indexOf(file));
+          },
+          show: () => {
+            const file = lead();
+            if (file) showDiff?.(file);
+          },
+        }
+      : null,
+  );
+  const toggle = (...nodes: FileTreeNode<F>[]) => {
+    const below = nodes.flatMap((n) => filesBelow(n));
     const include = !below.every((f) => selected.has(keyOf(f)));
     const next = new Set(selected);
     for (const f of below) {
@@ -215,7 +260,18 @@ function ChangeChecklist<F>({
     onChange(next);
   };
   return (
-    <div className={clsx(styles.fileTree, className)}>
+    <div
+      ref={content}
+      className={clsx(styles.fileTree, className)}
+      onKeyDownCapture={(e) => {
+        if (!showDiff || e.key !== " " || e.metaKey || e.ctrlKey || e.altKey) return;
+        const nodes = selectedNodes();
+        if (!nodes.length) return;
+        e.preventDefault();
+        e.stopPropagation();
+        toggle(...nodes);
+      }}
+    >
       <Tree<FileTreeNode<F>>
         roots={tree}
         getKey={(n) => n.key}
@@ -224,7 +280,13 @@ function ChangeChecklist<F>({
         isExpandable={(n) => !n.file}
         expanded={expanded ?? new Set(dirKeys(tree))}
         onExpandedChange={setExpanded}
-        onActivate={toggle}
+        selected={rows}
+        onSelectionChange={setRows}
+        onActivate={(n, e) => {
+          if (!showDiff) toggle(n);
+          // A double-click on the box only toggles it, through its own clicks.
+          else if (n.file && !(e.target instanceof Element && e.target.closest("label"))) showDiff(n.file);
+        }}
         aria-label={label}
         className={styles.fileTreeView}
         renderNode={(n) => {
@@ -260,12 +322,15 @@ export function FileChecklist({
   onChange,
   label,
   className,
+  diffSide,
 }: {
   files: readonly FileStatus[];
   selected: ReadonlySet<string>;
   onChange: (next: Set<string>) => void;
   label: string;
   className?: string;
+  /** The side a file's diff shows: Rollback Unstaged Changes compares the index with the working copy. */
+  diffSide?: "unstaged";
 }) {
   const root = useVcs((s) => s.root) ?? "";
   return (
@@ -279,6 +344,7 @@ export function FileChecklist({
       onChange={onChange}
       label={label}
       className={className}
+      diffOf={(f) => workingDiffData(f.path, undefined, diffSide, f)}
     />
   );
 }
@@ -551,13 +617,14 @@ export function shelfDiffs(target: ShelfTarget, local = false): DiffData[] {
     }));
 }
 
-export async function showShelfDiff(arg?: unknown, local = false, newTab = false) {
+/** The shelved diff of `arg` (the shelf's selection when omitted), its files as the chain. */
+async function shelfDiffData(arg?: unknown, local = false): Promise<DiffData | null> {
   const target = shelfTarget(arg);
-  if (!target) return;
+  if (!target) return null;
   if (!useShelf.getState().diffs[target.entry.id]) {
     const root = useVcs.getState().root;
     const files = await call(commands.vcsShelfDiff(target.entry.id));
-    if (useVcs.getState().root !== root) return;
+    if (useVcs.getState().root !== root) return null;
     useShelf.setState((s) => ({ diffs: { ...s.diffs, [target.entry.id]: files } }));
   }
   let items = shelfDiffs({ id: target.entry.id, path: target.path }, local);
@@ -574,10 +641,15 @@ export async function showShelfDiff(arg?: unknown, local = false, newTab = false
     );
     items = items.filter((_, i) => supported[i]);
   }
-  if (!items.length) return;
+  return items.length ? withChain(items, 0) : null;
+}
+
+export async function showShelfDiff(arg?: unknown, local = false, newTab = false) {
+  const data = await shelfDiffData(arg, local);
+  if (!data) return;
   // "Show Diff in a New Tab" asks for an editor tab whatever the commit interface.
-  if (newTab) await openDiff(withChain(items, 0), { preview: false });
-  else await openVcsDiff(withChain(items, 0), { preview: true });
+  if (newTab) await openDiff(data, { preview: false });
+  else await openVcsDiff(data, { preview: true });
 }
 
 export async function importShelfPatches(paths?: string[]) {
@@ -732,6 +804,7 @@ export function ShelfPanel() {
     void loadShelves().catch(() => undefined);
     return () => setContext("shelfFocus", false);
   }, [root]);
+  useDiffSource(panelRef, { diff: () => shelfDiffData(), show: () => showShelfDiff() });
   const selectedId = selectedShelf?.split("\u0000", 1)[0];
   const entry = shelves.find((s) => s.id === selectedId);
   const patches = useMemo<ShelfNode[]>(() => shelves.map((s) => ({ key: s.id, entry: s })), [shelves]);

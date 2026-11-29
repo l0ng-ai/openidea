@@ -32,6 +32,8 @@ interface RecentState {
   projects: RecentProject[];
   /** Project groups (New Project Group…), shown above the ungrouped projects. */
   groups: RecentProjectGroup[];
+  /** Host group ids (`local`, `ssh:…`, `wsl:…`) folded by the user. */
+  collapsedHosts: string[];
   loaded: boolean;
   home: string | null;
   version: string | null;
@@ -39,9 +41,30 @@ interface RecentState {
   opening: string | null;
 }
 
+const COLLAPSED_HOSTS_KEY = "openidea.recent.collapsedHosts";
+
+function readCollapsedHosts(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(COLLAPSED_HOSTS_KEY) ?? "[]") as unknown;
+    return Array.isArray(raw) ? raw.filter((v): v is string => typeof v === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCollapsedHosts(ids: string[]) {
+  try {
+    if (ids.length) localStorage.setItem(COLLAPSED_HOSTS_KEY, JSON.stringify(ids));
+    else localStorage.removeItem(COLLAPSED_HOSTS_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 export const useRecent = create<RecentState>(() => ({
   projects: [],
   groups: [],
+  collapsedHosts: readCollapsedHosts(),
   loaded: false,
   home: null,
   version: null,
@@ -62,7 +85,13 @@ const SAMPLE: RecentProject[] = [
 
 export async function loadRecent() {
   if (!isTauri()) {
-    useRecent.setState({ projects: SAMPLE, loaded: true, home: "/Users/dev", version: "0.1.0-dev" });
+    useRecent.setState({
+      projects: SAMPLE,
+      collapsedHosts: readCollapsedHosts(),
+      loaded: true,
+      home: "/Users/dev",
+      version: "0.1.0-dev",
+    });
     return;
   }
   const [projects, groups, info, home] = await Promise.all([
@@ -74,6 +103,7 @@ export async function loadRecent() {
   useRecent.setState({
     projects: withRemotes(projects),
     groups,
+    collapsedHosts: readCollapsedHosts(),
     loaded: true,
     version: info?.version ?? useRecent.getState().version,
     home: home ? home.replace(/\/+$/, "") : useRecent.getState().home,
@@ -92,12 +122,20 @@ function withRemotes(local: RecentProject[]): RecentProject[] {
   return [...local, ...remote].sort((a, b) => (b.openedAtMs ?? 0) - (a.openedAtMs ?? 0));
 }
 
-function remoteDetails(location: string): { host: string; path: string } | null {
+const REMOTE_KIND_LABEL: Record<RemoteTarget["kind"], string> = {
+  ssh: "SSH",
+  wsl: "WSL",
+  devContainer: "Dev Container",
+};
+
+function remoteDetails(
+  location: string,
+): { kind: RemoteTarget["kind"]; kindLabel: string; host: string; path: string } | null {
   const r = parseRemoteLocation(location);
   if (!r) return null;
   const host =
     recentRemotes().find((x) => sameTarget(x.target, r.target) && x.path === r.path)?.host || targetName(r.target);
-  return { host, path: r.path };
+  return { kind: r.target.kind, kindLabel: REMOTE_KIND_LABEL[r.target.kind], host, path: r.path };
 }
 
 export async function removeRecent(path: string) {
@@ -340,30 +378,83 @@ export function setGroupExpanded(name: string, expanded: boolean) {
   return saveGroups(groups().map((g) => (g.name === name ? { ...g, expanded } : g)));
 }
 
+export function setHostGroupExpanded(id: string, expanded: boolean) {
+  const current = useRecent.getState().collapsedHosts;
+  const next = expanded ? current.filter((h) => h !== id) : current.includes(id) ? current : [...current, id];
+  useRecent.setState({ collapsedHosts: next });
+  writeCollapsedHosts(next);
+}
+
+export type HostGroup =
+  | { id: "local"; kind: "local"; expanded: boolean }
+  | {
+      id: string;
+      kind: RemoteTarget["kind"];
+      kindLabel: string;
+      host: string;
+      expanded: boolean;
+    };
+
 export type RecentRow =
   | { kind: "group"; group: RecentProjectGroup; count: number }
-  | { kind: "project"; m: RecentMatch; group: string | null };
+  | { kind: "host"; host: HostGroup; count: number }
+  | { kind: "project"; m: RecentMatch; group: string | null; hostGroup?: HostGroup | null };
 
 /**
- * The rows of the list: without a query, groups first (their projects under the expanded
- * ones, most recent first), then the ungrouped projects; while searching, the matches only.
+ * The rows of the list: without a query, custom groups first (their projects under the expanded
+ * ones, most recent first), then the remaining projects grouped by host (`Local` and each remote
+ * host in MRU order) when any remote project exists, or flat when all projects are local; while
+ * searching, the matches only.
  */
 export function recentRows(
   projects: readonly RecentProject[],
   groupList: readonly RecentProjectGroup[],
   query: string,
   home?: string | null,
+  collapsedHosts: readonly string[] = [],
 ): RecentRow[] {
   const matches = filterRecent(projects, query, home);
-  if (query.trim() || groupList.length === 0) return matches.map((m) => ({ kind: "project", m, group: null }));
+  if (query.trim()) return matches.map((m) => ({ kind: "project", m, group: null, hostGroup: null }));
   const rows: RecentRow[] = [];
   const grouped = new Set<string>();
   for (const group of groupList) {
     const members = matches.filter((m) => group.paths.includes(m.project.path));
     members.forEach((m) => grouped.add(m.project.path));
     rows.push({ kind: "group", group, count: members.length });
-    if (group.expanded) rows.push(...members.map((m): RecentRow => ({ kind: "project", m, group: group.name })));
+    if (group.expanded) {
+      rows.push(...members.map((m): RecentRow => ({ kind: "project", m, group: group.name, hostGroup: null })));
+    }
   }
-  for (const m of matches) if (!grouped.has(m.project.path)) rows.push({ kind: "project", m, group: null });
+  const rest = matches.filter((m) => !grouped.has(m.project.path));
+  if (!rest.some((m) => m.remote !== null)) {
+    for (const m of rest) rows.push({ kind: "project", m, group: null, hostGroup: null });
+    return rows;
+  }
+  const collapsed = new Set(collapsedHosts);
+  const buckets = new Map<string, { host: HostGroup; members: RecentMatch[] }>();
+  for (const m of rest) {
+    const id = m.remote ? `${m.remote.kind}:${m.remote.host}` : "local";
+    let bucket = buckets.get(id);
+    if (!bucket) {
+      const host: HostGroup = m.remote
+        ? {
+            id,
+            kind: m.remote.kind,
+            kindLabel: m.remote.kindLabel,
+            host: m.remote.host,
+            expanded: !collapsed.has(id),
+          }
+        : { id: "local", kind: "local", expanded: !collapsed.has("local") };
+      bucket = { host, members: [] };
+      buckets.set(id, bucket);
+    }
+    bucket.members.push(m);
+  }
+  for (const { host, members } of buckets.values()) {
+    rows.push({ kind: "host", host, count: members.length });
+    if (host.expanded) {
+      rows.push(...members.map((m): RecentRow => ({ kind: "project", m, group: null, hostGroup: host })));
+    }
+  }
   return rows;
 }

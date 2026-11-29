@@ -17,6 +17,14 @@ After expansion, the caret is in the first field. `⇥` / `Tab` moves to the nex
 
 Built-in templates exist for Rust, JavaScript / TypeScript, Python, Go, Java, Kotlin, PHP and SQL, plus a few general ones (`todo`, `fixme`, `hack`, `date`). **Insert Live Template…** lists the templates that apply at the caret. By default templates expand only in code, not in comments or strings.
 
+### Import from JetBrains
+
+Choose **File › Manage IDE Settings › Import Settings from JetBrains IDE…** to use an IDE's settings directory on this computer, or **Import Settings…** to select an exported `settings.zip`. The importer reads `templates/*.xml` and lists the imported and skipped counts before writing. Cancel leaves existing templates unchanged.
+
+Template groups, abbreviations, descriptions, `$VAR$` bodies, variable expressions/defaults and language contexts are preserved. JetBrains `alwaysStopAt="false"` becomes **Skip if defined**. Imports use stable `jetbrains.*` ids, so importing again updates the same templates without replacing built-ins or unrelated custom templates.
+
+Unknown or ambiguous contexts are skipped, not treated as global. Macro expressions OpenIDEA cannot evaluate are preserved as expression text and listed in the confirmation; imported defaults still apply, otherwise the field stays editable. Malformed XML is reported and none of that file's templates are imported.
+
 ### Surround With
 
 Select code and press `⌥⌘T` / `Ctrl+Alt+T`. The list starts with the language's wrappers (`if`, `while`, `try` and so on), followed by live templates that use `$SELECTION$`. **Surround with Live Template…** shows only the latter.
@@ -71,11 +79,19 @@ Abbreviation:  logv
 Body:          console.log("$EXPR$ =", $EXPR$);$END$
 ```
 
-The page also has **Expand abbreviations with Tab** and **Show live templates in code completion**. A built-in template you changed can be reset with **Restore Default**. Templates contributed by plugins are shown read-only.
+The page also has **Expand abbreviations with Tab** and **Show live templates in code completion**. A built-in template you changed can be reset with **Restore Default**.
+
+Select a template and click **Duplicate Template** to create an editable user copy in the same group. The copy keeps the body, variables and defaults, applicability contexts and other settings; only its abbreviation resets to `ABBREVIATION`. Templates contributed by plugins are shown read-only, but can be duplicated.
 
 Live templates, postfix settings and macros are stored per user on this machine, not in the project.
 
 For new-file templates (what **File › New › File…** creates), see **Settings › Editor › File and Code Templates**.
+
+## File templates
+
+To reuse a whole file, open it and choose **File › Save File as Template…**. The dialog starts with the file's name and extension and the active editor's current text, including unsaved edits. Edit the **Name**, **Extension** or **Template body**, then choose **Save**.
+
+This is different from **Tools › Save as Live Template…**, which saves a selection as an abbreviation-expanded code snippet. **Save File as Template…** always writes to the global **Default** scheme, even when **Settings › Editor › File and Code Templates** currently shows **Project**. Open that settings page and select **Default** to edit the saved template. A **Project** scheme is separate and starts as a copy of **Default** when first selected.
 
 ## Macros
 

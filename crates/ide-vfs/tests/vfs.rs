@@ -312,6 +312,66 @@ fn wait_for(events: &Mutex<Vec<FsBatch>>, pred: impl Fn(&[FsBatch]) -> bool) -> 
 }
 
 #[test]
+fn watcher_read_dir_reuses_its_ignore_rules() {
+    let (_t, r) = root();
+    write(&r.join(".git/HEAD"), "ref: refs/heads/main\n");
+    write(&r.join(".gitignore"), "*.log\n");
+    write(&r.join("sub/a.log"), "x");
+    write(&r.join("sub/b.txt"), "x");
+    let sink: SharedSink = Arc::new(|_| {});
+    let watcher = Watcher::start(&r, vec![], sink, Box::new(|_| {})).unwrap();
+    assert_eq!(watcher.root(), r);
+    assert_eq!(watcher.repo_root(), Some(r.as_path()));
+    let ignored = |entries: Vec<FileEntry>| -> BTreeSet<String> {
+        entries.into_iter().filter(|e| e.ignored).map(|e| e.name).collect()
+    };
+    let listed = watcher.read_dir(&r.join("sub"), &[]).unwrap();
+    assert_eq!(ignored(listed.clone()), BTreeSet::from(["a.log".to_string()]));
+    let plain = read_dir(&r.join("sub"), &[]).unwrap();
+    assert_eq!(
+        listed.iter().map(|e| (&e.name, e.kind, e.size, e.ignored)).collect::<Vec<_>>(),
+        plain.iter().map(|e| (&e.name, e.kind, e.size, e.ignored)).collect::<Vec<_>>(),
+    );
+    // The watcher's events keep the shared rules current.
+    std::thread::sleep(Duration::from_millis(300));
+    write(&r.join(".gitignore"), "*.txt\n");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let now = ignored(watcher.read_dir(&r.join("sub"), &[]).unwrap());
+        if now == BTreeSet::from(["b.txt".to_string()]) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "still ignored: {now:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Outside the watched folder: rules of its own.
+    let (_o, other) = root();
+    write(&other.join("x.log"), "x");
+    assert!(watcher.read_dir(&other, &[]).unwrap().iter().all(|e| !e.ignored));
+}
+
+/// A repository made after the watch started (`git init` in an open project) and the ignore
+/// entries written into it are seen by the next listing once the rules are reloaded.
+#[test]
+fn watcher_read_dir_sees_a_repository_made_after_it_started() {
+    let (_t, r) = root();
+    write(&r.join("shared.ignore-me"), "x");
+    write(&r.join("private.ignore-me"), "x");
+    let sink: SharedSink = Arc::new(|_| {});
+    let watcher = Watcher::start(&r, vec![], sink, Box::new(|_| {})).unwrap();
+    assert_eq!(watcher.repo_root(), None);
+    // Listed once before `git init`: the rules remember that no repository encloses the folder.
+    assert!(watcher.read_dir(&r, &[]).unwrap().iter().all(|e| !e.ignored));
+    write(&r.join(".git/HEAD"), "ref: refs/heads/main\n");
+    write(&r.join(".gitignore"), "/shared.ignore-me\n");
+    write(&r.join(".git/info/exclude"), "/private.ignore-me\n");
+    watcher.reload_ignore_rules();
+    let ignored: BTreeSet<String> =
+        watcher.read_dir(&r, &[]).unwrap().into_iter().filter(|e| e.ignored).map(|e| e.name).collect();
+    assert_eq!(ignored, BTreeSet::from(["private.ignore-me".to_string(), "shared.ignore-me".to_string()]));
+}
+
+#[test]
 fn watcher_reports_changes() {
     let (_t, r) = root();
     write(&r.join(".gitignore"), "*.log\n");

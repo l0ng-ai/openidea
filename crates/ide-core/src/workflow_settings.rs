@@ -143,6 +143,9 @@ impl Default for GitAnnotateSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GitSettings {
+    /// Git integration on: off, the IDE finds no repositories and runs no git at all
+    /// (no status, log, blame, fetch, clone or agent worktrees), and hides its Git UI.
+    pub enabled: bool,
     pub annotate: GitAnnotateSettings,
     /// Show blame after the current editor line.
     pub inline_blame: bool,
@@ -201,6 +204,7 @@ pub struct GitSettings {
 impl Default for GitSettings {
     fn default() -> Self {
         Self {
+            enabled: true,
             annotate: GitAnnotateSettings::default(),
             inline_blame: false,
             inline_blame_clickable: true,
@@ -250,6 +254,8 @@ pub struct CommitSettings {
     pub reformat: bool,
     pub optimize_imports: bool,
     pub cleanup: bool,
+    /// Apply Ruff's safe lint fixes before composing the commit, independently of formatting.
+    pub fix_on_commit: bool,
     pub blank_line_after_subject: bool,
     pub limit_subject: bool,
     pub subject_limit: u32,
@@ -291,6 +297,7 @@ impl Default for CommitSettings {
             reformat: false,
             optimize_imports: false,
             cleanup: false,
+            fix_on_commit: false,
             blank_line_after_subject: true,
             limit_subject: true,
             subject_limit: 72,
@@ -402,11 +409,22 @@ impl Default for LogLevelColors {
 #[serde(default, rename_all = "camelCase")]
 pub struct DatabaseSettings {
     /// A console's result sets show under the statements that produced them, in the editor,
-    /// instead of in the Services view's result tabs.
+    /// instead of in the output window's result tabs.
     pub in_editor_results: bool,
+    /// The tool window that receives SQL query output and plans.
+    pub output_destination: DatabaseOutputDestination,
     /// Languages & Frameworks › SQL Resolution Scopes: the data source SQL in a file or folder
     /// resolves against (completion, inspections, navigation), most specific path first.
     pub resolution_scopes: Vec<SqlResolutionScope>,
+}
+
+/// Database › Query Output: where SQL results open.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DatabaseOutputDestination {
+    #[default]
+    DatabaseOutput,
+    Services,
 }
 
 /// One row of SQL Resolution Scopes.
@@ -599,10 +617,14 @@ pub struct TerminalSettings {
     pub mouse_reporting: bool,
     pub copy_on_selection: bool,
     pub paste_on_middle_click: bool,
+    /// Right-click pastes instead of opening the context menu (Ctrl or Shift + right-click still opens it).
+    pub right_click_paste: bool,
     pub override_ide_shortcuts: bool,
     pub shell_integration: bool,
     pub highlight_hyperlinks: bool,
     pub highlight_selection: bool,
+    /// Highlights typed commands the IDE recognises; Run Highlighted Command runs them with it.
+    pub run_commands_using_ide: bool,
     pub option_as_meta: bool,
     /// Escape moves focus to the editor instead of reaching the shell.
     pub escape_to_editor: bool,
@@ -635,10 +657,12 @@ impl Default for TerminalSettings {
             mouse_reporting: true,
             copy_on_selection: false,
             paste_on_middle_click: true,
+            right_click_paste: false,
             override_ide_shortcuts: true,
             shell_integration: true,
             highlight_hyperlinks: true,
             highlight_selection: true,
+            run_commands_using_ide: true,
             option_as_meta: false,
             escape_to_editor: false,
             cursor_shape: "block".into(),
@@ -727,6 +751,24 @@ impl Default for AgentSecuritySettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ruff_safe_fixes_on_commit_default_off_and_round_trip() {
+        let old: CommitSettings = serde_json::from_str(r#"{"reformat":true}"#).unwrap();
+        assert!(old.reformat);
+        assert!(!old.fix_on_commit);
+        let on: CommitSettings = serde_json::from_str(r#"{"fixOnCommit":true}"#).unwrap();
+        assert!(on.fix_on_commit);
+        assert_eq!(serde_json::to_value(&on).unwrap()["fixOnCommit"], true);
+    }
+
+    #[test]
+    fn git_defaults_enabled_and_can_be_disabled() {
+        let missing: GitSettings = serde_json::from_str("{}").unwrap();
+        let off: GitSettings = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+        assert!(missing.enabled);
+        assert!(!off.enabled);
+    }
 
     #[test]
     fn clone_submodules_defaults_on_and_can_be_disabled() {

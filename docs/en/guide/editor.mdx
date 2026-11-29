@@ -42,6 +42,7 @@ The editor follows IntelliJ IDEA's behaviour and default keymap. Shortcuts below
 | **Comment with Block Comment**                  | `⌥⌘/`           | `Ctrl+Shift+/`                                 |
 | **Join Lines**                                  | `⌃⇧J`           | `Ctrl+Shift+J`                                 |
 | **Toggle Case**                                 | `⇧⌘U`           | `Ctrl+Shift+U`                                 |
+| **Transpose**                                   | —               | —                                              |
 | **Start New Line**                              | `⇧↵`            | `Shift+Enter`                                  |
 | **Start New Line Before Current**               | `⌥⌘↵`           | `Ctrl+Alt+Enter`                               |
 | **Split Line**                                  | `⌘↵`            | `Ctrl+Enter`                                   |
@@ -51,6 +52,8 @@ The editor follows IntelliJ IDEA's behaviour and default keymap. Shortcuts below
 | **Move Caret to Code Block Start** / **End**    | `⌥⌘[` / `⌥⌘]`   | `Ctrl+[` / `Ctrl+]`                            |
 | **Move Caret to Page Top** / **Bottom**         | `⌘⇞` / `⌘⇟`     | `Ctrl+PageUp` / `Ctrl+PageDown`                |
 | **Toggle Insert/Overwrite**                     | `Insert`        | `Insert`                                       |
+
+**Transpose** swaps the Unicode code points immediately before and after each caret and moves the caret after the swapped pair; at line end it swaps the line's last two code points and leaves the caret there. With multiple selections it cycles their texts (the rightmost text moves to the leftmost selection) and keeps each replacement selected. Mixed carets and selections do nothing. It has no default shortcut.
 
 **Move Caret to Page Top** / **Bottom** put the caret on the first / last line the editor shows in full, in the same column, without scrolling; with `⇧` / `Shift` added they select up to it.
 
@@ -86,6 +89,10 @@ Brackets and quotes are paired as you type, and typing a quote or bracket over a
 **Paste from History…** lists the last 30 pieces of text you copied or cut in the window, newest first. Pick one with `↵` / `Enter`; `⌫` / `Delete` removes the selected entries. The history lives in memory and is cleared when the window closes.
 
 Copying from the editor puts rich text (with syntax colours) on the clipboard as well; turn this off in **Settings › Editor › General › Rich-Text Copy**. **Copy as Plain Text** and **Copy as Rich Text** copy the selection once in the other format without changing the setting; the editor's **Copy / Paste Special** menu shows the one the setting does not already give. They have no default shortcut.
+
+With no selection, `⌘C` / `Ctrl+C` copies the whole line at each distinct caret, and `⌘X` / `Ctrl+X` cuts those lines. Copy also selects the copied lines. Change these defaults in **Settings › Editor › General › Smart Keys**, section **Line Copy and Paste**: turn off line copying or turn off selection after copying.
+
+A line copied without a selection is pasted above the caret line by default, keeping the caret on its original text. **When pasting a line copied with no selection** can instead paste at the caret, or trim leading and trailing whitespace from the copied text when pasting in the middle of a line. At the start or end of a line, the trim mode still pastes above the line. With several carets, linewise paste inserts above each distinct caret line; at-caret and mid-line modes keep the usual one clipboard line per caret behavior.
 
 ## Folding
 
@@ -178,6 +185,8 @@ With tabs placed left or right, the tab column is as wide as its longest name, u
 ## Saving
 
 As in IntelliJ IDEA, there is no per-file save: files are saved when you switch to another application or to the built-in terminal, and **File › Save All** (`⌘S` / `Ctrl+S`) saves everything at once. **Settings › Appearance & Behavior › System Settings**, section **Autosave**, can also save after the IDE has been idle for a while.
+
+**File › Save As…** (`⇧⌘S` / `Ctrl+Shift+S`) opens the Copy dialog for the current file. The copy includes unsaved edits; the copy operation itself does not save or retarget the original tab, buffer or file. Choose a destination and optionally select **Open copy in editor** to open the copy in a new active tab.
 
 If you keep typing during a save, edits not included in that write stay marked as unsaved.
 

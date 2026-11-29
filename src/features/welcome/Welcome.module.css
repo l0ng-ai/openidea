@@ -215,6 +215,58 @@
   height: 32px;
   margin-top: var(--space-0-5);
   font-size: var(--fs-ui);
+  --remote-badge-ring: var(--bg-island);
+}
+.tileRemote {
+  position: relative;
+  overflow: visible;
+}
+.remoteCorner {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 3.5px;
+  background: var(--accent);
+  color: var(--fg-on-accent);
+  --icon-color: currentColor;
+  border: 1.5px solid var(--remote-badge-ring, var(--bg-popup));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-style: normal;
+  pointer-events: none;
+}
+.projectBadge .remoteCorner {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+}
+.remoteHostPill {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: var(--space-1);
+  max-width: 100%;
+  min-width: 0;
+  color: var(--fg-secondary);
+  --icon-color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.remoteKind {
+  flex: none;
+  font-weight: normal;
+}
+.remoteDot {
+  flex: none;
+  opacity: 0.65;
+}
+.remoteHostText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* A project group: one line, folds its projects. */
 .group {
@@ -230,6 +282,27 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.hostTitle {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--fg-strong);
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.hostKind {
+  flex: none;
+  color: var(--fg-muted);
+  font-weight: 500;
+}
+.hostName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .groupCount {
   color: var(--fg-faint);
@@ -529,9 +602,34 @@
   align-items: center;
   gap: 10px;
 }
-.list {
+.recentScroll {
   flex: 1;
   min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  outline: none;
+}
+.recentItem {
+  display: flex;
+  align-items: center;
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-selection, 5px);
+  cursor: default;
+}
+.recentItem:hover {
+  background: var(--bg-tree-hover);
+}
+.recentSelected,
+.recentSelected:hover {
+  background: var(--bg-tree-selected);
+}
+.recentGroup {
+  gap: var(--space-1-5);
+  --icon-color: var(--fg-muted);
+}
+.recentNested {
+  padding-left: 28px;
 }
 .recent {
   flex: 1;
@@ -545,6 +643,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
+  gap: var(--space-0-5);
 }
 .recentTop {
   display: flex;
@@ -591,7 +690,8 @@
   flex: none;
   opacity: 0;
 }
-.recent:hover .rowMore,
+.recentItem:hover .rowMore,
+.recentSelected .rowMore,
 .rowMore:focus-visible {
   opacity: 1;
 }

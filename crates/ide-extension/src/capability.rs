@@ -423,11 +423,25 @@ pub struct CapabilityInfo {
     pub optional: bool,
     /// Currently granted.
     pub granted: bool,
+    /// The plugin's own explanation (`[capabilities.reasons]`), shown below `description`.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// `reason` translated by the plugin's `locales/<tag>.json`, by language tag.
+    #[serde(default)]
+    pub reason_locales: std::collections::BTreeMap<String, String>,
 }
 
 impl CapabilityInfo {
     pub fn new(cap: &Capability, optional: bool, granted: bool) -> Self {
-        Self { id: cap.to_string(), risk: cap.risk(), description: cap.describe(), optional, granted }
+        Self {
+            id: cap.to_string(),
+            risk: cap.risk(),
+            description: cap.describe(),
+            optional,
+            granted,
+            reason: None,
+            reason_locales: Default::default(),
+        }
     }
 }
 

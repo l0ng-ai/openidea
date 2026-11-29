@@ -322,7 +322,15 @@ function FileStructureDialog() {
   const tree = useRef<TreeHandle>(null);
   const optionsButton = useRef<HTMLButtonElement>(null);
 
-  const filter = useMemo(() => filterOutline(nodes, query, narrowDown), [nodes, query, narrowDown]);
+  const caretPath = useMemo(
+    () => (caret && caret.path === path ? symbolPathAt(nodes, { line: caret.line, col: caret.col }) : []),
+    [caret, path, nodes],
+  );
+  const caretKey = caretPath[caretPath.length - 1] ?? null;
+  const filter = useMemo(
+    () => filterOutline(nodes, query, narrowDown, caretPath),
+    [nodes, query, narrowDown, caretPath],
+  );
   const parents = useMemo(() => parentKeys(filter.nodes), [filter.nodes]);
   const byKey = useMemo(() => {
     const m = new Map<string, OutlineNode>();
@@ -335,18 +343,13 @@ function FileStructureDialog() {
     [filter.nodes, collapsed],
   );
 
-  // Preselect the symbol at the caret, then the best match while filtering.
-  const caretKey = useMemo(
-    () =>
-      caret && caret.path === path ? (symbolPathAt(nodes, { line: caret.line, col: caret.col }).pop() ?? null) : null,
-    [caret, path, nodes],
-  );
+  // Preselect the symbol at the caret, then the caret-aware best match while filtering.
   const hasQuery = !!query.trim();
   useLayoutEffect(() => {
-    const key = query.trim() ? filter.best : (caretKey ?? filter.nodes[0]?.key);
+    const key = hasQuery ? filter.preferred : (caretKey ?? filter.nodes[0]?.key);
     if (key) tree.current?.reveal(key);
     else tree.current?.clearSelection();
-  }, [query, caretKey, filter.best, filter.nodes]);
+  }, [query, hasQuery, caretKey, filter.preferred, filter.nodes]);
 
   const close = () => useFileStructurePopup.setState({ open: false });
   const choose = (node: OutlineNode | undefined) => {
@@ -367,6 +370,7 @@ function FileStructureDialog() {
     const node = lead ? byKey.get(lead) : undefined;
     switch (e.key) {
       case "Enter":
+      case "F4":
         choose(node);
         break;
       case "Escape":

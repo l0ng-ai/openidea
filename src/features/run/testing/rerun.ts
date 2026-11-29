@@ -14,10 +14,12 @@ import { goTestParts, withoutGoSelection } from "../goArguments";
 import { withMavenTests } from "../mavenTests";
 import { frameworkFor } from "./index";
 import { dotnetFilter } from "./dotnet";
+import { xcodeOnlyTesting } from "./xcode";
 import { pytestNodeId } from "./pytest";
 import { cypressSelection } from "./cypress";
 import { playwrightProject, playwrightTitles } from "./playwright";
 import { withNodeTestNamePattern } from "./nodeTest";
+import { doctestRerunArgs } from "./pythonDoctest";
 import { unittestRerunArgs } from "./pythonUnittest";
 import { nodeStatus, type TestNode, type TestResults } from "./results";
 
@@ -323,6 +325,9 @@ function builtinTestsConfig(config: RunConfig, paths: string[][], name: string):
     case "python-unittest":
       args = unittestRerunArgs(config.args, paths);
       break;
+    case "python-doctest":
+      args = doctestRerunArgs(config.args, paths);
+      break;
     case "phpunit":
       args = phpunitArgs(config.args, { filter: phpunitFilter(paths) });
       break;
@@ -343,8 +348,20 @@ function builtinTestsConfig(config: RunConfig, paths: string[][], name: string):
       args = ["test", file, ...rest, ...names.flatMap((n) => ["--test-filter", n])];
       break;
     }
+    case "swift": {
+      // `--filter` per test: a regular expression over `Module.Type/test()` (XCTest on Linux names
+      // no module), so the path's parts may be joined by either separator.
+      const filters = unique(
+        paths.map((p) => String.raw`\b${p.map((n) => escapeRegExp(n.replace(/\(.*\)$/, ""))).join("[./]")}\b`),
+      );
+      args = [...dropFlag(config.args, ["--filter"]), ...filters.flatMap((f) => ["--filter", f])];
+      break;
+    }
     case "jvm":
       args = jvmArgs(config, paths);
+      break;
+    case "xcode":
+      args = [...config.args.filter((a) => !a.startsWith("-only-testing:")), ...xcodeOnlyTesting(paths)];
       break;
     default:
       args = null;

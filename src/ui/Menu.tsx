@@ -25,7 +25,7 @@ import { isSubmenuAim, type MenuPointer } from "./menuAim";
 
 export type MenuItem =
   | { kind: "separator" }
-  | { kind: "header"; label: string; asTitle?: boolean }
+  | { kind: "header"; label: string; asTitle?: boolean; verbatim?: boolean }
   | {
       kind: "action";
       action: string;
@@ -95,7 +95,11 @@ export function resolveMenuItems(items: MenuItem[]): Resolved[] {
       return;
     }
     if (item.kind === "header") {
-      out.push({ kind: item.asTitle ? "title" : "header", key: `h${i}`, label: tx(item.label) });
+      out.push({
+        kind: item.asTitle ? "title" : "header",
+        key: `h${i}`,
+        label: item.verbatim ? item.label : tx(item.label),
+      });
       return;
     }
     if (item.kind === "action") {
@@ -121,6 +125,14 @@ export function resolveMenuItems(items: MenuItem[]): Resolved[] {
     });
   });
   while (out.length && out[out.length - 1]!.kind === "separator") out.pop();
+  // One action can appear several times with object args (Run with Coverage, Profile… all run
+  // `run.withExecutor`): suffix repeats so React keys stay unique.
+  const seen = new Map<string, number>();
+  for (const r of out) {
+    const n = seen.get(r.key) ?? 0;
+    seen.set(r.key, n + 1);
+    if (n) r.key = `${r.key}#${n}`;
+  }
   return out;
 }
 
@@ -593,8 +605,12 @@ function textSelection(): Range[] | null {
   if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
   const node = sel.anchorNode;
   const el = node instanceof Element ? node : node?.parentElement;
-  if (!el || el.closest("input, textarea, [contenteditable]:not([contenteditable='false'])")) return null;
+  if (!el || isEditable(el)) return null;
   return Array.from({ length: sel.rangeCount }, (_, i) => sel.getRangeAt(i).cloneRange());
+}
+
+function isEditable(el: Element | null): boolean {
+  return !!el?.closest("input, textarea, [contenteditable]:not([contenteditable='false'])");
 }
 
 /**
@@ -605,6 +621,8 @@ function textSelection(): Range[] | null {
 function restoreSelection(ranges: readonly Range[]) {
   const sel = document.getSelection();
   if (!sel || !sel.isCollapsed) return;
+  // The chosen item moved focus into a field (Quote focuses the composer): its caret wins.
+  if (isEditable(document.activeElement)) return;
   if (!ranges.every((r) => r.startContainer.isConnected && r.endContainer.isConnected)) return;
   sel.removeAllRanges();
   for (const r of ranges) sel.addRange(r);

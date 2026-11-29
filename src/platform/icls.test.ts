@@ -39,6 +39,7 @@ describe(".icls schemes", () => {
   it("round trips Diff & Merge change types, error stripes and the separator wave", () => {
     const { scheme } = parseIcls(`<scheme name="Diff" parent_scheme="Darcula"><colors>
       <option name="DIFF_SEPARATOR_WAVE" value="555555"/>
+      <option name="ANNOTATIONS_LAST_COMMIT_COLOR" value="ced0d6"/>
     </colors><attributes>
       <option name="DIFF_MODIFIED"><value>
         <option name="BACKGROUND" value="385570"/><option name="ERROR_STRIPE_COLOR" value="43698d"/>
@@ -54,9 +55,11 @@ describe(".icls schemes", () => {
     expect(scheme.attributes.diffChanged).toEqual({ background: "#385570", errorStripeColor: "#43698d" });
     expect(scheme.attributes.diffConflict).toEqual({ errorStripeColor: "#8f5247" });
     expect(scheme.attributes.diffSeparatorWave).toEqual({ foreground: "#555555" });
+    expect(scheme.attributes.gitAnnotationsLastCommit).toEqual({ foreground: "#ced0d6" });
     const { id, customs } = importScheme({}, scheme);
     const xml = exportIcls(id, customs);
     expect(xml).toContain('<option name="DIFF_SEPARATOR_WAVE" value="555555" />');
+    expect(xml).toContain('<option name="ANNOTATIONS_LAST_COMMIT_COLOR" value="ced0d6" />');
     expect(xml).toContain('name="DIFF_MODIFIED"');
     expect(xml).toContain('<option name="ERROR_STRIPE_COLOR" value="43698d" />');
     expect(parseIcls(xml).scheme.attributes).toMatchObject(scheme.attributes);
@@ -295,6 +298,29 @@ describe(".icls schemes", () => {
     // An explicit interface key still wins over the default.
     const explicit = parse(opt("DEFAULT_INTERFACE_NAME", "ebcb8b"), opt("TS.INTERFACE", "4ec9b0"));
     expect(explicit["javascript.interface"]?.foreground).toBe("#4ec9b0");
+  });
+
+  it("maps IntelliJ's Java interface, abstract class, enum and type parameter keys (#6415)", () => {
+    const opt = (name: string, value: string) =>
+      `<option name="${name}"><value><option name="FOREGROUND" value="${value}"/></value></option>`;
+    const parse = (...options: string[]) =>
+      parseIcls(`<scheme name="J"><attributes>${options.join("")}</attributes></scheme>`).scheme.attributes;
+    const all = parse(
+      opt("CLASS_NAME_ATTRIBUTES", "000000"),
+      opt("INTERFACE_NAME_ATTRIBUTES", "111111"),
+      opt("ABSTRACT_CLASS_NAME_ATTRIBUTES", "222222"),
+      opt("ENUM_NAME_ATTRIBUTES", "333333"),
+      opt("TYPE_PARAMETER_NAME_ATTRIBUTES", "20999d"),
+    );
+    expect(all["java.interface"]?.foreground).toBe("#111111");
+    expect(all["java.abstractClass"]?.foreground).toBe("#222222");
+    expect(all["java.enum"]?.foreground).toBe("#333333");
+    expect(all["java.typeParameter"]?.foreground).toBe("#20999d");
+    // The default Interface name colours Java's interface until INTERFACE_NAME_ATTRIBUTES does, listed first or not.
+    expect(parse(opt("DEFAULT_INTERFACE_NAME", "ebcb8b"))["java.interface"]?.foreground).toBe("#ebcb8b");
+    const explicit = parse(opt("INTERFACE_NAME_ATTRIBUTES", "111111"), opt("DEFAULT_INTERFACE_NAME", "ebcb8b"));
+    expect(explicit["java.interface"]?.foreground).toBe("#111111");
+    expect(explicit.className?.foreground).toBe("#ebcb8b");
   });
 
   it("maps punctuation only from keys that do not spread one colour to other punctuation", () => {
