@@ -241,6 +241,7 @@ deploy_upload                                trusted            project_host bin
 diff_external_tool                           always             desktop      bindings async
 doc_autosave                                 always             project_host bindings async
 doc_close                                    always             project_host bindings async
+doc_copy_as                                  always             project_host bindings async
 doc_edit                                     always             project_host bindings async
 doc_flutter_outline                          always             project_host bindings async
 doc_folding                                  always             project_host bindings async
@@ -515,7 +516,7 @@ plugin_navigation_invalidate                 trusted            project_host bin
 plugin_navigation_markers                    trusted            project_host bindings async
 plugin_net_setting_host                      always             desktop      bindings async
 plugin_parse_test_results                    trusted            project_host bindings async
-plugin_post_events                           trusted            project_host bindings sync
+plugin_post_events                           trusted            project_host bindings async
 plugin_prepare_debug_run                     trusted            project_host bindings async
 plugin_preview_install                       always             desktop      bindings async
 plugin_program                               outside_restricted project_host bindings async
@@ -533,7 +534,7 @@ plugin_secrets                               trusted            desktop      bin
 plugin_select_tests                          trusted            project_host bindings async
 plugin_service_detail                        trusted            project_host bindings async
 plugin_service_log                           trusted            project_host bindings async
-plugin_set_active_file                       always             project_host bindings sync
+plugin_set_active_file                       always             project_host bindings async
 plugin_set_capability                        outside_restricted desktop      bindings async
 plugin_set_enabled                           outside_restricted desktop      bindings async
 plugin_set_market_url                        always             desktop      bindings sync
@@ -573,6 +574,7 @@ proxy_check_connection                       always             desktop      bin
 pypi_package                                 outside_restricted project_host bindings async
 pypi_search                                  outside_restricted project_host bindings async
 python_requirements                          trusted            project_host bindings async
+python_route_sources                         trusted            desktop      bindings async
 recent_files                                 always             project_host bindings sync
 recent_project_groups                        always             desktop      bindings sync
 recent_projects                              always             desktop      bindings async
@@ -733,6 +735,9 @@ vcs_apply_patch                              trusted            project_host bin
 vcs_apply_project_patch                      trusted            project_host bindings async
 vcs_blame                                    always             project_host bindings async
 vcs_block_history                            always             project_host bindings async
+vcs_block_history_revisions                  always             project_host bindings async
+vcs_block_history_revisions_at               always             project_host bindings async
+vcs_block_history_summary                    always             project_host bindings async
 vcs_branch_info                              always             project_host bindings async
 vcs_branches                                 always             project_host bindings async
 vcs_changelists_load                         always             project_host bindings async
@@ -788,6 +793,7 @@ vcs_init                                     always             project_host bin
 vcs_inspect_push                             trusted            project_host bindings async
 vcs_invalidate_log_signatures                always             project_host bindings async
 vcs_keep_amend_commit                        trusted            project_host bindings async
+vcs_lfs_status                               trusted            project_host bindings async
 vcs_line_hunks                               always             project_host bindings async
 vcs_log                                      always             project_host bindings async
 vcs_log_details                              always             project_host bindings async
