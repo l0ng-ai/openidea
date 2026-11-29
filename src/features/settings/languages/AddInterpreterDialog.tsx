@@ -198,6 +198,11 @@ export function AddInterpreterDialog({
     if (busy) return;
     setError(null);
     if (wsl) {
+      // Run with `wsl.exe --exec`: no shell expands `~`, and a relative path has no folder to start from.
+      if (wslPythonValue.includes("/") && !wslPythonValue.startsWith("/")) {
+        setError(tx("Type the absolute path of the Python in WSL, such as /home/me/.venv/bin/python."));
+        return;
+      }
       if (distroValue && wslPythonValue && onAddedTarget)
         onAddedTarget({
           ...DEFAULT_RUN_TARGET,
@@ -280,8 +285,8 @@ export function AddInterpreterDialog({
       <Input
         id={ids.wslPython}
         list={`${ids.wslPython}-found`}
-        value={wslPython ?? wslPythonsFound?.[0] ?? ""}
-        placeholder={wslPythonsFound ? "python3" : tx("Looking for Python…")}
+        value={wslPython ?? ""}
+        placeholder={wslPythonsFound ? (wslPythonsFound[0] ?? "python3") : tx("Looking for Python…")}
         onChange={(e) => setWslPython(e.target.value)}
       />
       <datalist id={`${ids.wslPython}-found`}>

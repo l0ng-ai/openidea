@@ -1964,7 +1964,10 @@ export const commands = {
 	 */
 	scaffoldTargetTaken: (location: string, name: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("scaffold_target_taken", { location, name })),
 	scopeFiles: (pattern: string, limit: number) => typedError<ScopeFiles, IdeError>(__TAURI_INVOKE("scope_files", { pattern, limit })),
-	/**  The project interpreter when it is a Docker or Compose run target's, with its snapshot. */
+	/**
+	 *  The project interpreter when it is a Docker or Compose run target's, with its snapshot.
+	 *  Off the calling thread: a WSL interpreter's packages are read over `\\wsl.localhost`.
+	 */
 	sdkContainerPython: () => typedError<{
 	/**  The run target's id. */
 	target: string,

@@ -4827,5 +4827,6 @@
   "Reading the libraries in WSL…": "Reading the libraries in WSL…",
   "The WSL Python's libraries have not been read yet.": "The WSL Python's libraries have not been read yet.",
   "Packages come from the Python in WSL and are read-only here. To change them, install them there (for example with pip in the distribution), then reload the list.": "Packages come from the Python in WSL and are read-only here. To change them, install them there (for example with pip in the distribution), then reload the list.",
-  "{python} in WSL {distro}": "{python} in WSL {distro}"
+  "{python} in WSL {distro}": "{python} in WSL {distro}",
+  "Type the absolute path of the Python in WSL, such as /home/me/.venv/bin/python.": "Type the absolute path of the Python in WSL, such as /home/me/.venv/bin/python."
 }

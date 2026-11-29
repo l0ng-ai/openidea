@@ -115,17 +115,19 @@ pub(crate) fn library_group(host: &Host, root: &Path, settings: &Settings) -> Op
 }
 
 /// The project interpreter when it is a Docker or Compose run target's, with its snapshot.
+/// Off the calling thread: a WSL interpreter's packages are read over `\\wsl.localhost`.
 #[command(trust = trusted)]
-pub fn sdk_container_python(host: &Host, window: &str) -> IdeResult<Option<ContainerPython>> {
+pub async fn sdk_container_python(host: &Host, window: &str) -> IdeResult<Option<ContainerPython>> {
     host.require_trust(window)?;
     let project = host.project(window)?;
-    Ok(describe(host, &project.root, &project.settings.effective()))
+    let (dirs, root, settings) = (Dirs::of(host), project.root.clone(), project.settings.effective());
+    host.blocking(move || Ok(describe(&dirs, &root, &settings))).await
 }
 
-fn describe(host: &Host, root: &Path, settings: &Settings) -> Option<ContainerPython> {
+fn describe(dirs: &Dirs, root: &Path, settings: &Settings) -> Option<ContainerPython> {
     let target = settings.languages.python.run_target()?;
     let name = settings.run_targets.iter().find(|t| t.id == target).map(|t| t.name.clone()).unwrap_or_default();
-    let dir = Dirs::of(host).target(root, target);
+    let dir = dirs.target(root, target);
     let mut out = ContainerPython {
         target: target.to_owned(),
         name,
@@ -141,7 +143,7 @@ fn describe(host: &Host, root: &Path, settings: &Settings) -> Option<ContainerPy
         out.packages = snapshots::packages(&dir, &snapshot);
         out.version = Some(snapshot.probe.version);
         out.executable = Some(snapshot.probe.executable);
-        out.image = snapshot.mount.is_none().then_some(snapshot.image);
+        out.image = snapshot.distro.is_none().then_some(snapshot.image);
     }
     Some(out)
 }
@@ -153,7 +155,8 @@ pub async fn sdk_container_python_refresh(host: &Host, window: &str) -> IdeResul
     host.require_trust(window)?;
     let project = host.project(window)?;
     update(Dirs::of(host), &project, true).await?;
-    Ok(describe(host, &project.root, &project.settings.effective()))
+    let (dirs, root, settings) = (Dirs::of(host), project.root.clone(), project.settings.effective());
+    host.blocking(move || Ok(describe(&dirs, &root, &settings))).await
 }
 
 /// Takes a snapshot when the project interpreter is a run target's and the current image
@@ -163,13 +166,22 @@ pub(crate) fn ensure(host: &Host, project: &Arc<Project>) {
         return;
     }
     let (dirs, project) = (Dirs::of(host), project.clone());
+    let settings = project.settings.effective();
+    let wsl = settings
+        .languages
+        .python
+        .run_target()
+        .and_then(|id| settings.run_targets.iter().find(|t| t.id == id))
+        .is_some_and(|t| t.kind == RunTargetKind::Wsl);
+    let title =
+        if wsl { "Cannot read the WSL Python's libraries" } else { "Cannot copy the container's Python libraries" };
     host.runtime.spawn(async move {
         if let Err(e) = update(dirs, &project, false).await
             && e.kind != ide_core::error::ErrorKind::Cancelled
         {
             project.sink.emit(IdeEvent::Notify {
                 level: NotifyLevel::Warning,
-                title: "Cannot copy the container's Python libraries".into(),
+                title: title.into(),
                 body: Some(e.message),
             });
         }
@@ -304,7 +316,7 @@ fn take(
         image: image.clone(),
         probe,
         folders,
-        mount: None,
+        distro: None,
     };
     snapshots::write(&partial, &snapshot)?;
     if dir.exists() {
@@ -338,9 +350,9 @@ fn take_wsl(
     let id = format!("wsl-{}-{}", probe.executable, probe.version);
     let snapshot = Snapshot {
         image: id.clone(),
-        folders: snapshots::folders_to_copy(&probe, &linux_root),
+        folders: wsl_folders(&probe, &linux_root),
         neutral_python: snapshots::neutral_python(cache, &probe.version),
-        mount: Some(ide_core::wsl::share_root(distro)),
+        distro: Some(distro.to_owned()),
         probe,
     };
     let changed = snapshots::current(target_dir).map(|(_, s)| s).as_ref() != Some(&snapshot);
@@ -349,6 +361,15 @@ fn take_wsl(
     snapshots::write(&dir, &snapshot)?;
     snapshots::make_current(target_dir, &id)?;
     Ok(changed)
+}
+
+/// The library folders of a WSL Python: as a container's, plus a virtualenv's in the project
+/// (`.venv/lib/python3.12/site-packages`), which a container mount would hold anyway.
+fn wsl_folders(probe: &snapshots::Probe, linux_root: &str) -> Vec<String> {
+    let root = linux_root.trim_end_matches('/');
+    let in_project = |f: &str| root.is_empty() || f == root || f.starts_with(&format!("{root}/"));
+    let packages = |f: &str| f.split('/').any(|c| c == "site-packages" || c == "dist-packages");
+    snapshots::folders_to_copy(probe, "").into_iter().filter(|f| !in_project(f) || packages(f)).collect()
 }
 
 /// The Pythons found in a WSL distribution, for Add Python Interpreter: the ones on its
@@ -375,6 +396,25 @@ fn unique() -> String {
     static COUNT: AtomicU32 = AtomicU32::new(0);
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     format!("{:x}-{}-{}", secs & 0xff_ffff, std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed))
+}
+
+#[cfg(test)]
+mod wsl_tests {
+    #[test]
+    fn a_virtualenv_in_the_project_is_read_and_its_sources_are_not() {
+        let probe = super::snapshots::Probe {
+            version: "3.12.3".into(),
+            executable: "/mnt/c/p/.venv/bin/python".into(),
+            stdlib: vec![Some("/usr/lib/python3.12".into())],
+            path: ["/mnt/c/p/src", "/usr/lib/python3.12", "/mnt/c/p/.venv/lib/python3.12/site-packages", "/opt/extra"]
+                .map(String::from)
+                .to_vec(),
+        };
+        assert_eq!(
+            super::wsl_folders(&probe, "/mnt/c/p"),
+            ["/mnt/c/p/.venv/lib/python3.12/site-packages", "/opt/extra"]
+        );
+    }
 }
 
 ide_command::domain!(sdk_container_python: sdk_container_python, sdk_container_python_refresh, sdk_wsl_pythons);

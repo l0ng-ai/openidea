@@ -109,10 +109,16 @@ pub fn python(target: &RunTarget) -> &str {
 /// Pythons found there, one path a line.
 pub const FIND_PYTHONS: &str = r#"for p in "$(command -v python3)" "$(command -v python)" /usr/bin/python3* /usr/local/bin/python3* "$HOME"/.pyenv/versions/*/bin/python "$1/.venv/bin/python" "$1/venv/bin/python"; do case "$p" in *-config) continue ;; esac; [ -f "$p" ] && [ -x "$p" ] && echo "$p"; done; true"#;
 
-/// The paths [`FIND_PYTHONS`] printed, without repeats.
+/// The paths [`FIND_PYTHONS`] printed, without repeats and without the tools named after
+/// Python (`python3-pytest`, `python3.12-config`).
 pub fn parse_pythons(out: &str) -> Vec<String> {
+    let interpreter = |path: &str| {
+        let name = path.rsplit('/').next().unwrap_or("");
+        let version = name.strip_prefix("python").unwrap_or("-");
+        version.chars().all(|c| c.is_ascii_digit() || c == '.')
+    };
     let mut found: Vec<String> = Vec::new();
-    for line in out.lines().map(str::trim).filter(|l| l.starts_with('/')) {
+    for line in out.lines().map(str::trim).filter(|l| l.starts_with('/') && interpreter(l)) {
         if !found.iter().any(|f| f == line) {
             found.push(line.to_owned());
         }
@@ -378,8 +384,8 @@ mod tests {
 
     #[test]
     fn pythons_are_listed_once_and_python3_is_the_default() {
-        let out =
-            "/usr/bin/python3\n\n/usr/bin/python3\n/usr/bin/python3.12\nsh: 1: bad\n/mnt/c/p/.venv/bin/python\r\n";
+        let out = "/usr/bin/python3\n\n/usr/bin/python3\n/usr/bin/python3.12\nsh: 1: bad\n/usr/bin/python3-pytest\n\
+                   /usr/bin/python3.12-config\n/mnt/c/p/.venv/bin/python\r\n";
         assert_eq!(parse_pythons(out), ["/usr/bin/python3", "/usr/bin/python3.12", "/mnt/c/p/.venv/bin/python"]);
         assert_eq!(python(&target()), "python3");
         assert_eq!(python(&RunTarget { python: " /opt/py/bin/python ".into(), ..target() }), "/opt/py/bin/python");

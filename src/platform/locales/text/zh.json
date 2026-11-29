@@ -11479,5 +11479,6 @@
   "Reading the libraries in WSL…": "正在读取 WSL 中的库…",
   "The WSL Python's libraries have not been read yet.": "尚未读取 WSL Python 的库。",
   "Packages come from the Python in WSL and are read-only here. To change them, install them there (for example with pip in the distribution), then reload the list.": "软件包来自 WSL 中的 Python，此处只读。如需更改，请在 WSL 中安装（例如在发行版中使用 pip），然后重新加载列表。",
-  "{python} in WSL {distro}": "WSL {distro} 中的 {python}"
+  "{python} in WSL {distro}": "WSL {distro} 中的 {python}",
+  "Type the absolute path of the Python in WSL, such as /home/me/.venv/bin/python.": "请输入 WSL 中 Python 的绝对路径，例如 /home/me/.venv/bin/python。"
 }

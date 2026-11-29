@@ -115,6 +115,9 @@ export function PythonInterpreterPage() {
     [rows, detected],
   );
   const [rawTargets, setRawTargets] = useSetting<RunTargetValid[] | undefined>("runTargets");
+  // A new run target joins the IDE-wide list, where Settings › Run Targets opens; the project
+  // keeps inheriting it rather than a copy of the whole list.
+  const [globalTargets, setGlobalTargets] = useSetting<RunTargetValid[] | undefined>("runTargets", "global");
   const targets = useMemo(() => targetChoices(validateRunTargets(rawTargets)), [rawTargets]);
   const target = interpreterTarget(interpreter);
   const onWsl = !!target && validateRunTargets(rawTargets).find((t) => t.id === target)?.kind === "wsl";
@@ -482,7 +485,21 @@ export function PythonInterpreterPage() {
           }}
           onAddedTarget={(added) => {
             const id = newRemoteId("target");
-            setRawTargets([...validateRunTargets(rawTargets), { ...added, id }]);
+            const project = validateRunTargets(rawTargets);
+            // The same Python chosen again: its run target already exists.
+            const same = project.find(
+              (t) => t.kind === "wsl" && t.distro === added.distro && t.python === added.python,
+            );
+            if (same) {
+              setInterpreter(`target:${same.id}`);
+              setAdding(false);
+              return;
+            }
+            const target = { ...added, id };
+            const global = validateRunTargets(globalTargets);
+            // A project with a list of its own (it doesn't inherit the global one) gets it too.
+            if (JSON.stringify(project) !== JSON.stringify(global)) setRawTargets([...project, target]);
+            setGlobalTargets([...global, target]);
             setInterpreter(`target:${id}`);
             setAdding(false);
           }}

@@ -53,11 +53,14 @@ describe("Add Python Interpreter › WSL", () => {
     const added = vi.fn();
     dialog(added);
     fireEvent.click(await screen.findByRole("button", { name: "WSL" }));
-    expect(await screen.findByDisplayValue("/usr/bin/python3")).toBeTruthy();
+    // The first one found is the default; the input stays empty so every choice is offered.
+    const input = await screen.findByPlaceholderText("/usr/bin/python3");
     expect(mocks.pythons).toHaveBeenCalledWith("Ubuntu-24.04");
-    fireEvent.change(screen.getByDisplayValue("/usr/bin/python3"), {
-      target: { value: "/mnt/c/p/.venv/bin/python" },
-    });
+    fireEvent.change(input, { target: { value: "~/venv/bin/python" } });
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/absolute path/);
+    expect(added).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: "/mnt/c/p/.venv/bin/python" } });
     fireEvent.click(screen.getByRole("button", { name: "OK" }));
     expect(added).toHaveBeenCalledWith(
       expect.objectContaining({
