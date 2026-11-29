@@ -41,24 +41,26 @@ mac = "Meta+Alt+C"
 
 ## 顶层字段
 
-| 字段               | 必填 | 说明                                                                                                                                                                          |
-| ------------------ | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`               | 是   | 由 `.` 连接的若干段，每段匹配 `[a-z0-9][a-z0-9_-]*`，总长不超过 64。第一个 `.` 之前是发布者命名空间（`acme.word-tools` 中的 `acme`）；签名的包必须使用其发布者的前缀。        |
-| `name`             | 是   | 显示名称，不能为空。                                                                                                                                                          |
-| `version`          | 是   | 语义化版本，如 `1.2.0`。                                                                                                                                                      |
-| `description`      | 否   | 一两句话，显示在 设置 › 插件 和插件市场中。                                                                                                                                   |
-| `authors`          | 否   | 字符串列表。                                                                                                                                                                  |
-| `homepage`         | 否   | 显示在插件详情中的 URL。                                                                                                                                                      |
-| `license`          | 否   | 许可证名称，例如 SPDX 标识。                                                                                                                                                  |
-| `change-notes`     | 否   | 发布说明，显示在插件详情的 **新功能** 中。                                                                                                                                    |
-| `categories`       | 否   | 最多 3 个插件市场分类（见下文）。                                                                                                                                             |
-| `icon`             | 否   | 插件包的 SVG 图标，用于 设置 › 插件 和插件市场。不超过 16 KiB，会被净化（不允许脚本、外部引用和 `foreignObject`）；图标无效时整个包被拒绝。需要 `engines.openidea = "^1.2"`。 |
-| `icon-dark`        | 否   | 深色主题下使用的图标变体，需要同时有 `icon`。                                                                                                                                 |
-| `engines.openidea` | 是   | 对插件 API 的 semver 版本要求，例如 `"^1.4"`。要求与 IDE 的 API 不匹配时，IDE 拒绝这个包。见 [API 版本与兼容](/zh/plugins/versioning)。                                       |
-| `wasm`             | 否   | 组件路径。纯数据插件不写。                                                                                                                                                    |
-| `activation`       | 否   | 触发加载代码的事件（见下文），需要有 `wasm`。                                                                                                                                 |
-| `[capabilities]`   | 否   | `required` 和 `optional` 两个能力字符串列表。见 [权限与能力](/zh/plugins/capabilities)。                                                                                      |
-| `[contributes]`    | 否   | 贡献点（见下文）。                                                                                                                                                            |
+| 字段                | 必填 | 说明                                                                                                                                                                                           |
+| ------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                | 是   | 由 `.` 连接的若干段，每段匹配 `[a-z0-9][a-z0-9_-]*`，总长不超过 64。第一个 `.` 之前是发布者命名空间（`acme.word-tools` 中的 `acme`）；签名的包必须使用其发布者的前缀。                         |
+| `name`              | 是   | 显示名称，不能为空。                                                                                                                                                                           |
+| `version`           | 是   | 语义化版本，如 `1.2.0`。                                                                                                                                                                       |
+| `description`       | 否   | 纯文本或 Markdown，显示在 设置 › 插件 的 **概览** 和插件市场中。                                                                                                                               |
+| `description-file`  | 否   | 包内 Markdown 文件（`.md` / `.markdown`，不超过 256 KiB），用于 **概览**。同目录的 `<stem>.<tag>.<ext>` 文件（如 `description.zh-CN.md`）提供对应语言版本。需要 `engines.openidea = "^1.18"`。 |
+| `authors`           | 否   | 字符串列表。                                                                                                                                                                                   |
+| `homepage`          | 否   | 显示在插件详情中的 URL。                                                                                                                                                                       |
+| `license`           | 否   | 许可证名称，例如 SPDX 标识。                                                                                                                                                                   |
+| `change-notes`      | 否   | 纯文本或 Markdown 发布说明，显示在插件详情的 **新功能** 中。                                                                                                                                   |
+| `change-notes-file` | 否   | 包内 Markdown 文件（`.md` / `.markdown`，不超过 256 KiB），用于 **新功能**。同目录的 `<stem>.<tag>.<ext>` 文件（如 `CHANGELOG.zh-CN.md`）提供对应语言版本。需要 `engines.openidea = "^1.18"`。 |
+| `categories`        | 否   | 最多 3 个插件市场分类（见下文）。                                                                                                                                                              |
+| `icon`              | 否   | 插件包的 SVG 图标，用于 设置 › 插件 和插件市场。不超过 16 KiB，会被净化（不允许脚本、外部引用和 `foreignObject`）；图标无效时整个包被拒绝。需要 `engines.openidea = "^1.2"`。                  |
+| `icon-dark`         | 否   | 深色主题下使用的图标变体，需要同时有 `icon`。                                                                                                                                                  |
+| `engines.openidea`  | 是   | 对插件 API 的 semver 版本要求，例如 `"^1.4"`。要求与 IDE 的 API 不匹配时，IDE 拒绝这个包。见 [API 版本与兼容](/zh/plugins/versioning)。                                                        |
+| `wasm`              | 否   | 组件路径。纯数据插件不写。                                                                                                                                                                     |
+| `activation`        | 否   | 触发加载代码的事件（见下文），需要有 `wasm`。                                                                                                                                                  |
+| `[capabilities]`    | 否   | `required` 和 `optional` 两个能力字符串列表。见 [权限与能力](/zh/plugins/capabilities)。                                                                                                       |
+| `[contributes]`     | 否   | 贡献点（见下文）。                                                                                                                                                                             |
 
 未知的顶层字段会报错。
 
@@ -143,7 +145,7 @@ optional = ["net:api.openai.com", "secrets"]
 { "Count Words": "Compter les mots", "Refresh": "Actualiser" }
 ```
 
-IDE 根据当前界面语言选用目录（先精确匹配 tag，再匹配语言，再匹配变体，例如 `zh` 可以用 `zh-TW`），应用到清单声明的标题、分类、标签、提示，以及视图显示的文本。插件自己拼出来的文本（通知、错误信息、`html` 内容）不会被翻译：生成这些文本时读取 `host::locale()`。如果目录不是“字符串到字符串”的 JSON 对象，`openidea-plugin check` 会拒绝它。
+IDE 根据当前界面语言选用目录（先精确匹配 tag，再匹配语言，再匹配变体，例如 `zh` 可以用 `zh-TW`），应用到 `description`、`change-notes`、清单声明的标题、分类、标签、提示，以及视图显示的文本。对于通过 `description-file` 或 `change-notes-file` 引用的长文档，可在英文文件同目录放置对应语言的 Markdown 文件（如 `description.zh-CN.md`、`CHANGELOG.zh-CN.md`）。插件自己拼出来的文本（通知、错误信息、`html` 内容）不会被翻译：生成这些文本时读取 `host::locale()`。如果目录不是“字符串到字符串”的 JSON 对象，`openidea-plugin check` 会拒绝它。
 
 ## 0.1 格式
 

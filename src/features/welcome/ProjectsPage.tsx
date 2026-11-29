@@ -24,13 +24,23 @@ import {
 import {
   askRemoveRecent,
   groupMenu,
+  HostGroupTitle,
   ProjectBadge,
   recentMenu,
   RemoteHostPill,
   splitRemoteMatch,
   unavailableTitle,
 } from "./RecentList";
-import { openRecent, recentRows, setGroupExpanded, useRecent, type RecentMatch, type RecentRow } from "./recent";
+import {
+  openRecent,
+  recentRows,
+  setGroupExpanded,
+  setHostGroupExpanded,
+  useRecent,
+  type HostGroup,
+  type RecentMatch,
+  type RecentRow,
+} from "./recent";
 import { projectWindowOverride } from "@/workbench/projectWindow";
 import type { RecentProjectGroup } from "@/platform/ipc";
 import styles from "./Welcome.module.css";
@@ -248,11 +258,51 @@ function GroupRow({
   );
 }
 
+/** A host group (`Local` or a remote target): click or Enter folds its projects. */
+function HostGroupRow({
+  host,
+  count,
+  id,
+  selected,
+  onSelect,
+}: {
+  host: HostGroup;
+  count: number;
+  id: string;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (selected) ref.current?.scrollIntoView?.({ block: "nearest" });
+  }, [selected]);
+  return (
+    <div
+      ref={ref}
+      id={id}
+      role="option"
+      aria-selected={selected}
+      aria-expanded={host.expanded}
+      className={clsx(styles.project, styles.group, selected && styles.projectSelected)}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => {
+        onSelect();
+        setHostGroupExpanded(host.id, !host.expanded);
+      }}
+    >
+      <Icon name={host.expanded ? "chevron-down" : "chevron-right"} size={16} />
+      <HostGroupTitle host={host} iconSize={16} />
+      <span className={styles.groupCount}>{count}</span>
+    </div>
+  );
+}
+
 function ProjectRow({
   m,
   id,
   selected,
   nested,
+  hideHost,
   onSelect,
   onOpen,
 }: {
@@ -261,6 +311,8 @@ function ProjectRow({
   selected: boolean;
   /** Listed under a group. */
   nested?: boolean;
+  /** Listed under a host group header that already names the remote host. */
+  hideHost?: boolean;
   onSelect: () => void;
   /** Its modifier keys pick the window ({@link projectWindowOverride}). */
   onOpen: (e: MouseEvent<HTMLDivElement>) => void;
@@ -314,7 +366,7 @@ function ProjectRow({
           </span>
         ) : (
           <>
-            {m.remote && <RemoteHostPill remote={m.remote} hostMatch={hostMatch} />}
+            {!hideHost && m.remote && <RemoteHostPill remote={m.remote} hostMatch={hostMatch} />}
             <HighlightedText className={styles.projectPath} text={locationText} indices={locationMatch} />
           </>
         )}
@@ -364,13 +416,17 @@ export function handleListKey<T>(
 export function ProjectsPage() {
   const projects = useRecent((s) => s.projects);
   const groups = useRecent((s) => s.groups);
+  const collapsedHosts = useRecent((s) => s.collapsedHosts);
   const loaded = useRecent((s) => s.loaded);
   const home = useRecent((s) => s.home);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const search = useRef<HTMLInputElement>(null);
   const baseId = useId();
-  const items = useMemo(() => recentRows(projects, groups, query, home), [projects, groups, query, home]);
+  const items = useMemo(
+    () => recentRows(projects, groups, query, home, collapsedHosts),
+    [projects, groups, query, home, collapsedHosts],
+  );
   const current = Math.max(0, Math.min(active, items.length - 1));
 
   if (!loaded) return null;
@@ -384,10 +440,17 @@ export function ProjectsPage() {
       !input || (input.selectionStart === input.value.length && input.selectionEnd === input.value.length);
     const row = items[current];
     // A group folds with ← / → (and Enter, below), like a tree node.
-    if (row?.kind === "group" && !input && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
-      e.preventDefault();
-      void setGroupExpanded(row.group.name, e.key === "ArrowRight");
-      return;
+    if ((!input || !input.value) && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      if (row?.kind === "group") {
+        e.preventDefault();
+        void setGroupExpanded(row.group.name, e.key === "ArrowRight");
+        return;
+      }
+      if (row?.kind === "host") {
+        e.preventDefault();
+        setHostGroupExpanded(row.host.id, e.key === "ArrowRight");
+        return;
+      }
     }
     const r = handleListKey(e, { items, current, caretAtEnd });
     if (!r) {
@@ -412,6 +475,10 @@ export function ProjectsPage() {
         const el = document.getElementById(optionId(current))?.getBoundingClientRect();
         showContextMenu({ x: (el?.right ?? 0) - 40, y: (el?.top ?? 0) + 24 }, groupMenu(match.group));
       }
+      return;
+    }
+    if (match.kind === "host") {
+      if (r.kind === "open") setHostGroupExpanded(match.host.id, !match.host.expanded);
       return;
     }
     if (r.kind === "open") void openRecent(match.m.project, projectWindowOverride(e));
@@ -462,13 +529,23 @@ export function ProjectsPage() {
               selected={i === current}
               onSelect={() => setActive(i)}
             />
+          ) : row.kind === "host" ? (
+            <HostGroupRow
+              key={`host:${row.host.id}`}
+              host={row.host}
+              count={row.count}
+              id={optionId(i)}
+              selected={i === current}
+              onSelect={() => setActive(i)}
+            />
           ) : (
             <ProjectRow
               key={row.m.project.path}
               m={row.m}
               id={optionId(i)}
               selected={i === current}
-              nested={row.group !== null}
+              nested={row.group !== null || row.hostGroup != null}
+              hideHost={row.hostGroup != null}
               onSelect={() => setActive(i)}
               onOpen={(e) => void openRecent(row.m.project, projectWindowOverride(e))}
             />
