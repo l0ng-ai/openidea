@@ -472,6 +472,24 @@ describe("the pull request of the current branch", () => {
     await waitFor(() => expect(useReviewBranch.getState()).toMatchObject({ number: N, branch: "feature" }));
   });
 
+  it("looks the pull request up again when the connected repository's upstream changes under the same HEAD", async () => {
+    connectNestedRepository();
+    deactivate = activateReviewMode();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(useReviewBranch.getState().number).toBeNull();
+    // `git branch --set-upstream-to origin/feature` in /b, then the VCS store's refresh rebuilds `heads`.
+    config["branch.feature.remote"] = "origin";
+    config["branch.feature.merge"] = "refs/heads/feature";
+    const refresh = () => act(() => useVcs.setState((s) => ({ heads: { ...s.heads } })));
+    refresh();
+    await waitFor(() => expect(useReviewBranch.getState()).toMatchObject({ number: N, branch: "feature" }));
+    // Refreshes that change nothing cost no GitHub request.
+    const requests = calls(/pulls\?/).length;
+    refresh();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls(/pulls\?/)).toHaveLength(requests);
+  });
+
   it("presents the pull request only in the branch widget of the connected repository", async () => {
     connectNestedRepository();
     config["branch.feature.remote"] = "origin";

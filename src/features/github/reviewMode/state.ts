@@ -37,16 +37,23 @@ export interface ReviewBranchState {
 export const useReviewBranch = create<ReviewBranchState>(() => ({ number: null, branch: null, updateRequired: false }));
 
 let lookupSeq = 0;
+/** The branch and its two tracking settings as the last lookup read them. */
+let lookedUp: string | null = null;
 
 /**
  * The current branch of the review repository (`reviewRoot`): `branch` while it is the one the
  * VCS store read it for (as `useWidgetBranch` decides), else its entry in `heads`, which has no upstream.
  */
+function otherReviewRoot(s: VcsState): string | null {
+  const root = reviewRoot(s);
+  return root && s.roots.length > 1 && root !== s.branchRoot ? root : null;
+}
+
 function connectedBranch(
   s: VcsState,
 ): { head: string | null; headCommit: string | null; upstream: string | null } | null {
-  const root = reviewRoot(s);
-  if (!root || s.roots.length < 2 || root === s.branchRoot) return s.branch;
+  const root = otherReviewRoot(s);
+  if (!root) return s.branch;
   const head = s.heads[root];
   return head ? { head: head.head, headCommit: head.headCommit, upstream: null } : null;
 }
@@ -62,6 +69,7 @@ async function findPullRequestForCurrentBranch(): Promise<{ number: number; bran
     call(commands.vcsConfigGet(repo, `branch.${head}.merge`)),
     call(commands.vcsRemotes(repo)),
   ]);
+  lookedUp = `${head}\n${remote}\n${merge}`;
   const tracked = trackedBranch(remote, merge, remotes, connection.coordinates);
   if (!tracked) return null;
   if (tracked.pullRequest !== null) return { number: tracked.pullRequest, branch: head };
@@ -70,6 +78,26 @@ async function findPullRequestForCurrentBranch(): Promise<{ number: number; bran
   const found = await rest<Array<{ number: number }> | null>("GET", query);
   const number = found?.[0]?.number;
   return typeof number === "number" ? { number, branch: head } : null;
+}
+
+/**
+ * The VCS store reads the upstream only of its own branch root, so a change of the review
+ * repository's upstream under the same HEAD shows up only in its git config: reads that, and
+ * looks the pull request up again when it differs from the last lookup.
+ */
+async function refreshIfTrackingChanged(head: string): Promise<void> {
+  const repo = reviewRoot();
+  try {
+    const [remote, merge] = await Promise.all([
+      call(commands.vcsConfigGet(repo, `branch.${head}.remote`)),
+      call(commands.vcsConfigGet(repo, `branch.${head}.merge`)),
+    ]);
+    if (lookedUp !== `${head}\n${remote}\n${merge}` && connectedBranch(useVcs.getState())?.head === head) {
+      void refreshCurrentBranchPullRequest();
+    }
+  } catch {
+    // The next refresh reads it again.
+  }
 }
 
 /** Looks up the pull request of the current branch again (`prOnCurrentBranch`). */
@@ -157,7 +185,10 @@ export function trackCurrentBranchPullRequest(): () => void {
       const a = connectedBranch(s);
       const b = connectedBranch(prev);
       if (a?.head !== b?.head || a?.upstream !== b?.upstream) void refreshCurrentBranchPullRequest();
-      else if (a?.headCommit !== b?.headCommit) void refreshSyncState();
+      else {
+        if (a?.headCommit !== b?.headCommit) void refreshSyncState();
+        if (a?.head && otherReviewRoot(s) && s.heads !== prev.heads) void refreshIfTrackingChanged(a.head);
+      }
     }),
     useGhRepository.subscribe((s, prev) => {
       if (s.connection !== prev.connection) void refreshCurrentBranchPullRequest();
