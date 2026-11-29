@@ -4682,5 +4682,16 @@
   "Instructions are shown while the program is paused.": "Instructions are shown while the program is paused.",
   "The debugger gives no instruction address for this frame.": "The debugger gives no instruction address for this frame.",
   "Bytes": "Bytes",
-  "No instructions at this address.": "No instructions at this address."
+  "No instructions at this address.": "No instructions at this address.",
+  "Properties": "Properties",
+  "Owner": "Owner",
+  "Tablespace": "Tablespace",
+  "Persistence": "Persistence",
+  "Logged": "Logged",
+  "Unlogged": "Unlogged",
+  "Temporary": "Temporary",
+  "Storage options": "Storage options",
+  "Access method": "Access method",
+  "Partitioning": "Partitioning",
+  "fillfactor=70, autovacuum_enabled=false": "fillfactor=70, autovacuum_enabled=false"
 }

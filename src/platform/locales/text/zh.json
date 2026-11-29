@@ -11272,5 +11272,15 @@
   "Instructions are shown while the program is paused.": "程序暂停时才会显示指令。",
   "The debugger gives no instruction address for this frame.": "调试器没有提供此帧的指令地址。",
   "Bytes": "字节",
-  "No instructions at this address.": "此地址没有指令。"
+  "No instructions at this address.": "此地址没有指令。",
+  "Owner": "所有者",
+  "Tablespace": "表空间",
+  "Persistence": "持久性",
+  "Logged": "记录日志",
+  "Unlogged": "不记录日志",
+  "Temporary": "临时",
+  "Storage options": "存储选项",
+  "Access method": "访问方法",
+  "Partitioning": "分区",
+  "fillfactor=70, autovacuum_enabled=false": "fillfactor=70, autovacuum_enabled=false"
 }
