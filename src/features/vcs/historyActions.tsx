@@ -410,7 +410,7 @@ export function registerHistoryActions(): () => void {
       title: "Focus Text Filter",
       category: "Git Log",
       when: "vcsAvailable || projectOpen || vcsLogFocus",
-      keyWhen: IN_GIT_LOG,
+      keyWhen: `${IN_GIT_LOG} && !popupOpen`,
       run: focusLogTextFilter,
     },
 

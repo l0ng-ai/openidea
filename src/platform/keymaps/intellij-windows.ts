@@ -479,6 +479,8 @@ export const intellijWindows: Record<string, string[]> = {
   "db.editCell": [],
   "db.showToolWindow": [],
   "agents.newTask": ["Ctrl+Alt+Shift+I"],
+  // Git Log / File History (outside popups): before the Agents input, which yields to a panel claiming Ctrl+L.
+  "vcs.log.focusTextFilter": ["Ctrl+L"],
   "agents.focusInput": ["Ctrl+L"],
   "agents.cycleEffort": ["Alt+T"],
   "agents.showToolWindow": [],
@@ -539,6 +541,4 @@ export const intellijWindows: Record<string, string[]> = {
   "find.field.recentSearches": ["Alt+Down"],
   "editor.pasteHistory.paste": ["Enter"],
   "editor.pasteHistory.remove": ["Delete", "Backspace"],
-  // Git Log / File History: after Find Next, Agents input and the Find popup's shared Ctrl+L.
-  "vcs.log.focusTextFilter": ["Ctrl+L"],
 };

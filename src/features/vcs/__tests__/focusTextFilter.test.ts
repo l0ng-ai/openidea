@@ -45,6 +45,8 @@ describe("Focus Text Filter", () => {
     expect(isActionKeyEnabled(action, { vcsAvailable: true, activeToolWindow: "editor", editorTextFocus: true })).toBe(
       false,
     );
+    // A popup over the log (Find, a filter menu) keeps its own Ctrl+L.
+    expect(isActionKeyEnabled(action, { vcsAvailable: true, activeToolWindow: "git", popupOpen: true })).toBe(false);
   });
 
   it("focuses the active log's message filter from outside its toolbar", async () => {

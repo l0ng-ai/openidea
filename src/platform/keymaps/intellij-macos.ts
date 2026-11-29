@@ -481,6 +481,8 @@ export const intellijMacos: Record<string, string[]> = {
   "db.editCell": [],
   "db.showToolWindow": [],
   "agents.newTask": ["Meta+Shift+I"],
+  // Git Log / File History, outside popups.
+  "vcs.log.focusTextFilter": ["Ctrl+L"],
   "agents.focusInput": ["Meta+L"],
   "agents.cycleEffort": ["Alt+T"],
   "agents.showToolWindow": [],
@@ -541,6 +543,4 @@ export const intellijMacos: Record<string, string[]> = {
   "find.field.recentSearches": ["Alt+Down"],
   "editor.pasteHistory.paste": ["Enter"],
   "editor.pasteHistory.remove": ["Delete", "Backspace"],
-  // Git Log / File History: after Scroll to Center, Agents input and the Find popup's shared Ctrl+L.
-  "vcs.log.focusTextFilter": ["Ctrl+L"],
 };
