@@ -1,6 +1,6 @@
 import type { EditorView } from "@codemirror/view";
 import type { Locator } from "@playwright/test";
-import { expect, test } from "./fixtures";
+import { expect, stubSettingsWrites, test } from "./fixtures";
 
 function codeStart(line: Locator) {
   return line.evaluate((element) => {
@@ -19,6 +19,7 @@ function codeStart(line: Locator) {
 }
 
 test("Sticky Lines follows editor text, line numbers and the viewport below Find", async ({ workbench: page }) => {
+  await stubSettingsWrites(page);
   await page.setViewportSize({ width: 1200, height: 760 });
   const header = "for (const value of entries)";
   const path = "/dev/acme-api/sticky-layout.ts";
