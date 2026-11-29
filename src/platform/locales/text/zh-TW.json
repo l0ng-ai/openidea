@@ -5836,6 +5836,8 @@
   "Show commit time rather than author time": "顯示提交時間而非作者時間",
   "Show references on the left": "在左側顯示引用",
   "Visible columns": "可見欄",
+  "Open Repository Version": "開啟存放庫版本",
+  "Open the selected files as they exist after the change": "開啟所選檔案在該變更之後的版本",
   "Get from Revision": "從修訂取得",
   "Replace '{path}' with its content from the revision? Local changes to it are lost.": "用修訂中的內容取代「{path}」？其本機更改將遺失。",
   "Replace {length} files with their content from the revision? Local changes to them are lost.": "用修訂中的內容取代 {length} 個檔案？它們的本機更改將遺失。",
