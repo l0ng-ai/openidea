@@ -400,6 +400,7 @@ export const intellijMacos: Record<string, string[]> = {
   "vcs.unshelveSilently": ["Meta+Alt+U"],
   "vcs.changelist.edit": ["F2", "Shift+F6"],
   "vcs.log.copyRevision": ["Meta+Alt+Shift+C"],
+  "vcs.log.maximizeCommitMessage": [],
   "vcs.log.copyCommitSubject": [],
   "vcs.log.goToRef": ["Meta+F"],
   "vcs.log.editMessage": ["F2", "Shift+F6"],
@@ -481,6 +482,8 @@ export const intellijMacos: Record<string, string[]> = {
   "db.editCell": [],
   "db.showToolWindow": [],
   "agents.newTask": ["Meta+Shift+I"],
+  // Git Log / File History, outside popups.
+  "vcs.log.focusTextFilter": ["Ctrl+L"],
   "agents.focusInput": ["Meta+L"],
   "agents.cycleEffort": ["Alt+T"],
   "agents.showToolWindow": [],

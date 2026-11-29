@@ -370,7 +370,13 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   ];
 
   return (
-    <div className={styles.filters} role="toolbar" aria-label={tx("Log filters")}>
+    <div
+      className={styles.filters}
+      role="toolbar"
+      aria-label={tx("Log filters")}
+      data-vcs-log-filters
+      data-active={active ? "" : undefined}
+    >
       <div className={styles.filterControls}>
         {!fileHistory && !comparison && !showBranches && (
           <IconButton icon="chevron-right" title="Show Branches" size="small" action="vcs.log.showBranches" />

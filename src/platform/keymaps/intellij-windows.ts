@@ -398,6 +398,7 @@ export const intellijWindows: Record<string, string[]> = {
   "vcs.unshelveSilently": ["Ctrl+Alt+U"],
   "vcs.changelist.edit": ["F2", "Shift+F6"],
   "vcs.log.copyRevision": ["Ctrl+Alt+Shift+C"],
+  "vcs.log.maximizeCommitMessage": [],
   "vcs.log.copyCommitSubject": [],
   "vcs.log.goToRef": ["Ctrl+F"],
   "vcs.log.editMessage": ["F2", "Shift+F6"],
@@ -479,6 +480,8 @@ export const intellijWindows: Record<string, string[]> = {
   "db.editCell": [],
   "db.showToolWindow": [],
   "agents.newTask": ["Ctrl+Alt+Shift+I"],
+  // Git Log / File History (outside popups): before the Agents input, which yields to a panel claiming Ctrl+L.
+  "vcs.log.focusTextFilter": ["Ctrl+L"],
   "agents.focusInput": ["Ctrl+L"],
   "agents.cycleEffort": ["Alt+T"],
   "agents.showToolWindow": [],
