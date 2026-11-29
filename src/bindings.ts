@@ -1619,6 +1619,8 @@ export const commands = {
 	python: IpcPath,
 	unsatisfied: UnsatisfiedRequirement[],
 } | null, IdeError>(__TAURI_INVOKE("python_requirements", { doc, request })),
+	/**  Flask and FastAPI sources for the request-path index of Search Everywhere. */
+	pythonRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("python_route_sources")),
 	/**  Recently opened files, most recent first (⌘E). */
 	recentFiles: () => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("recent_files")),
 	/**  The welcome screen's project groups. */
@@ -1729,6 +1731,12 @@ export const commands = {
 	replaceInFiles: (request: RequestId, query: SearchQuery, replacement: string, preserveCase: boolean, targets: ReplaceTarget[], allInScope: boolean, onEvent: Channel<ReplaceEvent>) => typedError<null, IdeError>(__TAURI_INVOKE("replace_in_files", { request, query, replacement, preserveCase, targets, allInScope, onEvent })),
 	/**  Before / after text of `path` for Replace › Preview (unsaved buffer included). */
 	replacePreview: (query: SearchQuery, replacement: string, preserveCase: boolean, path: string, only: Pos[] | null) => typedError<ReplacePreview, IdeError>(__TAURI_INVOKE("replace_preview", { query, replacement, preserveCase, path, only })),
+	/**
+	 *  `text`, the reStructuredText file `path` as edited, as the HTML body of its preview, with
+	 *  docutils' problems inline. Runs the project's Python interpreter, so needs a trusted project.
+	 *  Cancelling `request` (the text changed again) stops the interpreter.
+	 */
+	rstPreview: (request: RequestId, path: string, text: string) => typedError<string, IdeError>(__TAURI_INVOKE("rst_preview", { request, path, text })),
 	/**  Apply Ruff's safe lint fixes (`ruff check --fix-only`) to the current unsaved Python document. */
 	ruffFix: (doc: DocId) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("ruff_fix", { doc })),
 	/**  Apply Ruff's safe lint fixes to a Python text snapshot without writing the file. */
@@ -4442,9 +4450,11 @@ export type CatalogPlugin = {
 	name: string,
 	version: string,
 	description: string,
+	descriptionLocales?: { [key in string]: string },
 	authors: string[],
 	homepage: string | null,
 	changeNotes: string | null,
+	changeNotesLocales?: { [key in string]: string },
 	icon: PluginIcon | null,
 	/**  Package directory; install with `install_from_dir(path)`. */
 	path: IpcPath,
@@ -8937,6 +8947,8 @@ export type IndexEntry = {
 	name: string,
 	version: string,
 	description?: string,
+	/**  Localized descriptions keyed by BCP 47 language tag (e.g. `zh-CN`). */
+	descriptionLocales?: { [key in string]: string },
 	authors?: string[],
 	publisher: string,
 	/**  The package, relative to the index (or an absolute URL). */
@@ -8961,6 +8973,8 @@ export type IndexEntry = {
 	homepage?: string | null,
 	/**  This version's release notes (the manifest's `change-notes`). */
 	notes?: string | null,
+	/**  Localized release notes keyed by BCP 47 language tag (e.g. `zh-CN`). */
+	notesLocales?: { [key in string]: string },
 	/**  Downloads of the plugin's packages, as counted by whoever serves them. */
 	downloads?: number | null,
 	/**  Picked by the marketplace's maintainers. */
@@ -9420,6 +9434,15 @@ export type JsResponseRule = {
 	status: number,
 	contentType: string,
 	body: string,
+};
+
+/**  A schema for the JSON and YAML files matching `files`; wins over a built-in SchemaStore mapping. */
+export type JsonSchemaMapping = {
+	name?: string,
+	/**  A URL, or a file path relative to the project. */
+	schema?: string,
+	/**  Project-relative paths or glob patterns (`config/*.json`, `**\/*.app.yaml`). */
+	files?: string[],
 };
 
 /**  The test JVM of OpenIDEA's JUnit runner. */
@@ -11593,9 +11616,11 @@ export type PluginInfo = {
 	name: string,
 	version: string,
 	description: string,
+	descriptionLocales?: { [key in string]: string },
 	authors: string[],
 	homepage: string | null,
 	changeNotes: string | null,
+	changeNotesLocales?: { [key in string]: string },
 	icon: PluginIcon | null,
 	/**  The Java agent this plugin declares, and whether it is still approved. */
 	javaAgent: PluginJavaAgent | null,
@@ -13756,6 +13781,8 @@ export type Settings_Deserialize = {
 	 *  options on top of the language definition, or a server defined here.
 	 */
 	languageServers?: { [key in string]: LanguageServerSettings_Deserialize },
+	/**  Languages & Frameworks › JSON Schema Mappings: schemas for JSON and YAML files. */
+	jsonSchemas?: JsonSchemaMapping[],
 	/**  Tools › Download sources: a mirror prefix for the release archives the installer fetches. */
 	toolDownloads?: ToolDownloadSettings,
 	/**  Editor › Inspections profiles. */
@@ -13833,6 +13860,8 @@ export type Settings_Serialize = {
 	 *  options on top of the language definition, or a server defined here.
 	 */
 	languageServers: { [key in string]: LanguageServerSettings_Serialize },
+	/**  Languages & Frameworks › JSON Schema Mappings: schemas for JSON and YAML files. */
+	jsonSchemas: JsonSchemaMapping[],
 	/**  Tools › Download sources: a mirror prefix for the release archives the installer fetches. */
 	toolDownloads: ToolDownloadSettings,
 	/**  Editor › Inspections profiles. */
@@ -14588,6 +14617,8 @@ export type TerminalSettings = {
 	shellIntegration?: boolean,
 	highlightHyperlinks?: boolean,
 	highlightSelection?: boolean,
+	/**  Highlights typed commands the IDE recognises; Run Highlighted Command runs them with it. */
+	runCommandsUsingIde?: boolean,
 	optionAsMeta?: boolean,
 	/**  Escape moves focus to the editor instead of reaching the shell. */
 	escapeToEditor?: boolean,

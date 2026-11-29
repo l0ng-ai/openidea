@@ -313,6 +313,9 @@ describe("catalogs", () => {
     "Java",
     "Python",
     "Python {short}",
+    "FastAPI",
+    // The FastAPI configuration's Application placeholder.
+    "main:app",
     "Flutter {framework}",
     "Dart {dart}",
     "C/C++",
@@ -375,6 +378,12 @@ describe("catalogs", () => {
     // Unreal Engine projects: the product name and the .uproject path placeholder.
     "Unreal Engine",
     "…/Game.uproject",
+    // Celery run configuration: the product and its worker, and the module / task placeholders.
+    "Celery",
+    "Worker",
+    "proj",
+    "proj.tasks",
+    "add",
   ]);
   const translated = SUPPORTED_LOCALES.filter((locale) => locale !== "en").sort();
 

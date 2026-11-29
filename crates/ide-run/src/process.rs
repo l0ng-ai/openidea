@@ -434,7 +434,7 @@ impl ProcessManager {
             return Err(IdeError::invalid("input cannot be redirected from a file when emulating a terminal"));
         }
         let mut env = launch_env(root, config)?;
-        if matches!(config.kind.as_str(), "python" | "pytest" | "unittest" | "doctest" | "django-test") {
+        if crate::is_python_kind(&config.kind) {
             crate::python_path::extend(&mut env.vars, &options.python_paths, !env.clear)?;
             if let Some(prefix) = &options.conda_prefix {
                 let user_set = |key: &str| config.env.contains_key(key);
@@ -1124,7 +1124,7 @@ fn launch_env(root: &Path, config: &RunConfig) -> IdeResult<LaunchEnv> {
         let paths: Vec<PathBuf> = extras.env_files.iter().map(|f| resolve_cwd(root, Some(Path::new(f)))).collect();
         crate::envfile::load(&paths, &base).map_err(|e| IdeError::not_found(format!("cannot read .env file: {e}")))?
     };
-    if matches!(config.kind.as_str(), "python" | "pytest" | "unittest" | "doctest" | "django-test")
+    if crate::is_python_kind(&config.kind)
         && !config.env.contains_key("PYTHONUNBUFFERED")
         && !vars.contains_key("PYTHONUNBUFFERED")
     {
