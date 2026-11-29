@@ -926,7 +926,7 @@ const navigatedLibraryFiles = new Set<string>();
  */
 export async function openCodeLocation(
   path: string,
-  selection?: { line: number; col: number },
+  selection?: { line: number; col: number; endLine?: number; endCol?: number },
   options: { focus?: boolean } = {},
 ): Promise<void> {
   if (!isVirtualUri(path) && outsideProject(path)) navigatedLibraryFiles.add(path);
