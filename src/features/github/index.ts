@@ -94,6 +94,15 @@ function actions(): ActionSpec[] {
       when: WHEN,
     },
     {
+      // Github.Create.Gist
+      id: "github.createGist",
+      title: "Create Gist…",
+      description: "Shares the selection, the file or the selected files as a GitHub gist.",
+      category: "GitHub",
+      keywords: ["github", "gist", "snippet", "share", "paste"],
+      when: WHEN,
+    },
+    {
       // Github.Share
       id: "github.shareProject",
       title: "Share Project on GitHub",

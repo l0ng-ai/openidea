@@ -276,6 +276,114 @@ describe("Welcome › Projects", () => {
     expect(screen.getByText("Welcome to OpenIDEA")).toBeTruthy();
     expect(screen.queryByLabelText("Search projects")).toBeNull();
   });
+
+  it("groups projects by Local and remote host in MRU order, folds hosts, and flattens on search", async () => {
+    recent = [
+      { name: "gocommon", path: "/Users/me/git/gocommon", branch: "main", openedAtMs: 70 },
+      { name: "openidea_all", path: "/Users/me/git/openidea_all", branch: null, openedAtMs: 40 },
+    ];
+    localStorage.setItem(
+      "openidea.remote.recent",
+      JSON.stringify([
+        {
+          target: { kind: "ssh", config: "devbox" },
+          path: "/home/coder/git/openidea_all",
+          name: "openidea_all",
+          host: "dev@devbox:22",
+          openedAtMs: 100,
+        },
+        {
+          target: { kind: "ssh", config: "devbox" },
+          path: "/home/coder/git/gocommon",
+          name: "gocommon",
+          host: "dev@devbox:22",
+          openedAtMs: 50,
+        },
+        {
+          target: { kind: "wsl", distro: "Ubuntu" },
+          path: "/home/me/git/openidea_all",
+          name: "openidea_all",
+          host: "Ubuntu",
+          openedAtMs: 30,
+        },
+      ]),
+    );
+    await renderWelcome();
+    const options = () => screen.getAllByRole("option");
+    expect(options().map((o) => o.textContent)).toEqual([
+      "SSH·dev@devbox:222",
+      expect.stringContaining("openidea_all/home/coder/git/openidea_all"),
+      expect.stringContaining("gocommon/home/coder/git/gocommon"),
+      "Local2",
+      expect.stringContaining("gocommon~/git/gocommonmain"),
+      expect.stringContaining("openidea_all~/git/openidea_all"),
+      "WSL·Ubuntu1",
+      expect.stringContaining("openidea_all/home/me/git/openidea_all"),
+    ]);
+    // Grouped rows omit the redundant per-row RemoteHostPill while keeping the badge corner.
+    expect(options()[1]!.querySelector("[data-remote-badge]")).not.toBeNull();
+    expect(options()[1]!.querySelector('[data-remote-kind="ssh"]')).toBeNull();
+
+    // Folding SSH · dev@devbox:22 hides its 2 projects and persists across reloads.
+    fireEvent.click(options()[0]!);
+    expect(options()).toHaveLength(6);
+    expect(JSON.parse(localStorage.getItem("openidea.recent.collapsedHosts") ?? "[]")).toEqual(["ssh:dev@devbox:22"]);
+
+    // Searching flattens the list and restores per-row remote host pills even for folded hosts.
+    const search = screen.getByLabelText("Search projects");
+    fireEvent.change(search, { target: { value: "openidea_all" } });
+    expect(options()).toHaveLength(3);
+    expect(options()[0]!.querySelector('[data-remote-kind="ssh"]')?.textContent).toContain("dev@devbox:22");
+  });
+
+  it("excludes only the active remote location in RecentProjectsPopup, not a local folder at the same path", async () => {
+    const { RecentProjectsPopup, showRecentProjectsPopup, useRecentPopup } = await import("./RecentProjectsPopup");
+    recent = [{ name: "openidea_all", path: "/Users/me/git/openidea_all", branch: null, openedAtMs: 50 }];
+    const target: RemoteTarget = { kind: "ssh", config: "mbp" };
+    localStorage.setItem(
+      "openidea.remote.recent",
+      JSON.stringify([
+        {
+          target,
+          path: "/Users/me/git/openidea_all",
+          name: "openidea_all",
+          host: "mbp.local",
+          openedAtMs: 100,
+        },
+        {
+          target,
+          path: "/Users/me/git/gocommon",
+          name: "gocommon",
+          host: "mbp.local",
+          openedAtMs: 80,
+        },
+      ]),
+    );
+    useProject.setState({
+      project: { root: "/Users/me/git/openidea_all", name: "openidea_all", trusted: true, isGit: false, settings: {} },
+    });
+    useRemote.setState({
+      session: { target, root: "/Users/me/git/openidea_all", host: "mbp.local", os: "macos", commands: [] },
+    });
+    try {
+      render(<RecentProjectsPopup />);
+      act(() => showRecentProjectsPopup());
+      await act(async () => {});
+      const list = screen.getByRole("listbox", { name: "Recent projects" });
+      const texts = within(list)
+        .getAllByRole("option")
+        .map((o) => o.textContent);
+      expect(texts).toEqual([
+        "SSH·mbp.local1",
+        expect.stringContaining("gocommon/Users/me/git/gocommon"),
+        "Local1",
+        expect.stringContaining("openidea_all~/git/openidea_all"),
+      ]);
+    } finally {
+      useRecentPopup.setState({ open: false });
+      useRemote.setState({ session: null });
+    }
+  });
 });
 
 describe("Welcome › navigation", () => {
