@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { GradleModel, MavenModel, MavenProject, RunConfig } from "@/platform/ipc";
+import type { GradleModel, MavenModel, MavenPlugin, MavenProject, RunConfig } from "@/platform/ipc";
 import {
   expandableKeys,
   goalCompletions,
