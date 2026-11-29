@@ -73,7 +73,8 @@ import { createPortal } from "react-dom";
 import styles from "./PluginsPage.module.css";
 import { pluginsBackend } from "./backend";
 import { confirm } from "@/workbench/messages";
-import { tx } from "@/platform/i18n";
+import { tx, useI18n } from "@/platform/i18n";
+import { PluginMarkdown, localizePluginText } from "./pluginMarkdown";
 
 const STATUS: Record<
   PluginStatus,
@@ -124,14 +125,26 @@ export function filterPlugins(plugins: readonly PluginInfo[], query: string): Pl
   const q = query.trim().toLowerCase();
   if (!q) return [...plugins];
   return plugins.filter((p) =>
-    matches([p.name, p.id, p.description, ...p.authors, ...p.contributions.map((c) => c.label)], q),
+    matches(
+      [
+        p.name,
+        p.id,
+        p.description,
+        ...Object.values(p.descriptionLocales ?? {}),
+        ...p.authors,
+        ...p.contributions.map((c) => c.label),
+      ],
+      q,
+    ),
   );
 }
 
 export function filterCatalog(catalog: readonly CatalogPlugin[], query: string): CatalogPlugin[] {
   const q = query.trim().toLowerCase();
   if (!q) return [...catalog];
-  return catalog.filter((p) => matches([p.name, p.id, p.description, ...p.authors], q));
+  return catalog.filter((p) =>
+    matches([p.name, p.id, p.description, ...Object.values(p.descriptionLocales ?? {}), ...p.authors], q),
+  );
 }
 
 /** What the Available tab offers for a catalog package given what is installed. */
@@ -441,8 +454,8 @@ function DetailTabs({ notes, overview }: { notes: string | null; overview: React
       />
       {tab === "overview" ? (
         overview
-      ) : notes ? (
-        <pre className={styles.notes}>{notes.trim()}</pre>
+      ) : notes?.trim() ? (
+        <PluginMarkdown text={notes} className={styles.notes} />
       ) : (
         <p className={styles.muted}>
           <T>This version has no release notes.</T>
@@ -775,6 +788,8 @@ function authorContacts(entries: readonly string[]) {
 }
 
 function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
+  const locale = useI18n((s) => s.locale);
+  const t = usePluginT(plugin.id);
   const busy = usePlugins((s) => !!s.busy[plugin.id]);
   const installing = usePlugins((s) => s.installing);
   const update = useMarketUpdate(plugin);
@@ -783,6 +798,10 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
   const [confirmUninstall, setConfirmUninstall] = useState(false);
   const { authors, emails } = authorContacts(plugin.authors);
   const author = vendorOf(authors) || plugin.publisher;
+  const description =
+    localizePluginText(null, plugin.descriptionLocales, locale) ?? (plugin.description ? t(plugin.description) : null);
+  const notes =
+    localizePluginText(null, plugin.changeNotesLocales, locale) ?? (plugin.changeNotes ? t(plugin.changeNotes) : null);
   const toggle = (
     <Button
       variant={plugin.enabled ? "secondary" : "primary"}
@@ -800,7 +819,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
           {plugin.error}
         </div>
       )}
-      {plugin.description && <p className={styles.description}>{plugin.description}</p>}
+      {description && <PluginMarkdown text={description} className={styles.description} />}
 
       <dl className={styles.facts}>
         <dt>
@@ -962,12 +981,15 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
           </div>
         )}
       </header>
-      <DetailTabs notes={plugin.changeNotes} overview={overview} />
+      <DetailTabs notes={notes} overview={overview} />
     </div>
   );
 }
 
 function CatalogDetails({ entry }: { entry: CatalogPlugin }) {
+  const locale = useI18n((s) => s.locale);
+  const description = localizePluginText(entry.description, entry.descriptionLocales, locale);
+  const notes = localizePluginText(entry.changeNotes, entry.changeNotesLocales, locale);
   const contributes = entry.contributions.map((c) => `${pointTitle(c.point)}: ${c.count}`);
   const overview = (
     <>
@@ -976,7 +998,7 @@ function CatalogDetails({ entry }: { entry: CatalogPlugin }) {
           {entry.problem}
         </div>
       )}
-      {entry.description && <p className={styles.description}>{entry.description}</p>}
+      {description && <PluginMarkdown text={description} className={styles.description} />}
       <dl className={styles.facts}>
         <dt>
           <T>ID:</T>
@@ -1030,7 +1052,7 @@ function CatalogDetails({ entry }: { entry: CatalogPlugin }) {
           <span className={styles.version}>{entry.version}</span>
         </div>
       </header>
-      <DetailTabs notes={entry.changeNotes} overview={overview} />
+      <DetailTabs notes={notes} overview={overview} />
     </div>
   );
 }
@@ -1312,11 +1334,14 @@ function MarketDetails({
   suggestedBy: string | undefined;
   onInstalled: (id: string) => void;
 }) {
+  const locale = useI18n((s) => s.locale);
+  const description = localizePluginText(entry.description, entry.descriptionLocales, locale);
+  const notes = localizePluginText(entry.notes, entry.notesLocales, locale);
   const example = isExample(entry);
   const { authors, emails } = authorContacts(entry.authors ?? []);
   const overview = (
     <>
-      {entry.description && <p className={styles.description}>{entry.description}</p>}
+      {description && <PluginMarkdown text={description} className={styles.description} />}
       <dl className={styles.facts}>
         <dt>
           <T>ID:</T>
@@ -1419,7 +1444,7 @@ function MarketDetails({
           <span>{tx`Suggested because this project has ${suggestedBy}.`}</span>
         </p>
       )}
-      <DetailTabs notes={entry.notes ?? null} overview={overview} />
+      <DetailTabs notes={notes} overview={overview} />
     </div>
   );
 }
