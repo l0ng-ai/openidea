@@ -67,6 +67,7 @@ export type Framework =
   | "ruby"
   | "dotnet"
   | "zig"
+  | "xcode"
   | "auto";
 
 type FrameworkConfig = Pick<RunConfig, "kind" | "command" | "args"> &
@@ -117,6 +118,8 @@ export function frameworkFor(config: FrameworkConfig): Framework {
       return "ruby";
     case "zig":
       return "zig";
+    case "xcode-test":
+      return "xcode";
   }
   if (/(^|[/\\])dotnet(?:\.exe)?$/i.test(config.command) && config.args[0] === "test") return "dotnet";
   if (/\bcargo\b/.test(cmd)) return "cargo";
@@ -198,6 +201,7 @@ export function withTestReporting<T extends FrameworkConfig>(config: T): T {
 export function createTestParser(config: FrameworkConfig): TestOutputParser {
   switch (frameworkFor(config)) {
     case "dotnet":
+    case "xcode":
       return { feed: () => [] };
     case "cargo":
       return cargoParser();

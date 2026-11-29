@@ -1800,6 +1800,7 @@
   "Hidden Editor Tabs": "Hidden Editor Tabs",
   "Files left open are not restored the next time that project or a standalone file is opened.": "Files left open are not restored the next time that project or a standalone file is opened.",
   "Could not read .NET test results: {error}\n": "Could not read .NET test results: {error}\n",
+  "Could not read Xcode test results: {error}\n": "Could not read Xcode test results: {error}\n",
   "Invalid TRX report": "Invalid TRX report",
   "Reload .NET Workspace": "Reload .NET Workspace",
   "Cancel .NET Operation": "Cancel .NET Operation",

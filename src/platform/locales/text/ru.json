@@ -8185,6 +8185,7 @@
   "Open Log in Editor": "Открыть журнал в редакторе",
   "Open Container Log in Editor": "Открыть журнал контейнера в редакторе",
   "Could not read .NET test results: {error}\n": "Не удалось прочитать результаты тестов .NET: {error}\n",
+  "Could not read Xcode test results: {error}\n": "Не удалось прочитать результаты тестов Xcode: {error}\n",
   "Invalid TRX report": "Некорректный отчёт TRX",
   "Reload .NET Workspace": "Перезагрузить рабочую область .NET",
   "Cancel .NET Operation": "Отменить операцию .NET",
