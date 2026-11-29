@@ -5014,6 +5014,7 @@ dependencies = [
 name = "ide-tools"
 version = "0.1.55"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "flate2",
  "hex",
@@ -5022,6 +5023,7 @@ dependencies = [
  "ide-core",
  "ide-language",
  "libc",
+ "minisign-verify",
  "parking_lot 0.12.5",
  "serde",
  "serde_json",
