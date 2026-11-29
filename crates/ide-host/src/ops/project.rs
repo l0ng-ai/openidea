@@ -149,7 +149,8 @@ pub fn settings_set(
 
 /// Effective source / test / resource / excluded roots of the window's project:
 /// auto-detected from build files, overridden by Settings › Project Structure.
-#[command(trust = always)]
+/// Off the UI thread: Gradle source roots may walk the project for builds, slow on a share.
+#[command(trust = always, desktop_body = spawn)]
 pub fn project_roots(host: &Host, window: &str) -> IdeResult<ide_workspace::ProjectRoots> {
     Ok(host.project(window)?.roots())
 }
@@ -436,8 +437,13 @@ pub fn set_settings(
             }
         });
     }
-    // Directory Mappings change which repositories the project has.
-    if key == "vcs" || key == "vcs.mappings" || key.starts_with("vcs.mappings.") {
+    // Directory Mappings and Enable Git integration change which repositories the project has.
+    if key == "vcs"
+        || key == "vcs.mappings"
+        || key.starts_with("vcs.mappings.")
+        || key == "vcs.git"
+        || key == "vcs.git.enabled"
+    {
         let affected = affected();
         host.runtime.spawn_blocking(move || {
             for project in affected {
@@ -492,7 +498,10 @@ pub fn set_settings(
         || key.starts_with("inspections.")
         || key == "files"
         || key == "files.composeFileOverrides"
-        || key.starts_with("files.composeFileOverrides.");
+        || key.starts_with("files.composeFileOverrides.")
+        // JSON Schema Mappings reach the JSON and YAML servers as settings.
+        || key == "jsonSchemas"
+        || key.starts_with("jsonSchemas.");
     let toolchain = ["languages", "tools", "languageServers", "projectStructure"]
         .iter()
         .any(|k| key == *k || key.starts_with(&format!("{k}.")));

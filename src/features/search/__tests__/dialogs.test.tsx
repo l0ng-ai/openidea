@@ -562,6 +562,78 @@ describe("Search Everywhere multi-selection", () => {
   });
 });
 
+describe("Search Everywhere preview clicks", () => {
+  afterEach(() => act(() => useSearchEverywhere.setState({ preview: false })));
+
+  async function showFiles(preview: boolean) {
+    act(() => useSearchEverywhere.setState({ preview }));
+    return showDuplicateFiles();
+  }
+
+  it("selects a previewable row on single click without opening it", async () => {
+    await showFiles(true);
+    clickOption(1, { detail: 1 });
+    await tick();
+    expect(selectedOptions()).toEqual([resultOptions()[1]]);
+    expect(screen.getByRole("region", { name: "Preview" })).toBeInTheDocument();
+    expect(openLocation).not.toHaveBeenCalled();
+    expect(useSearchEverywhere.getState().open).toBe(true);
+  });
+
+  it("opens a previewable row on double click", async () => {
+    await showFiles(true);
+    clickOption(0, { detail: 1 });
+    expect(openLocation).not.toHaveBeenCalled();
+    clickOption(0, { detail: 2 });
+    await tick();
+    expect(openLocation).toHaveBeenCalledExactlyOnceWith("/p/one/index.ts", null, { side: false });
+    expect(useSearchEverywhere.getState().open).toBe(false);
+  });
+
+  it("opens a previewable row on single click when preview is off", async () => {
+    await showFiles(false);
+    clickOption(0, { detail: 1 });
+    await tick();
+    expect(openLocation).toHaveBeenCalledExactlyOnceWith("/p/one/index.ts", null, { side: false });
+    expect(useSearchEverywhere.getState().open).toBe(false);
+  });
+
+  it.each([
+    { shiftKey: false, side: false },
+    { shiftKey: true, side: true },
+  ])("opens the inspected result with Enter (shiftKey: $shiftKey)", async ({ shiftKey, side }) => {
+    const input = await showFiles(true);
+    clickOption(1, { detail: 1 });
+    expect(openLocation).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter", shiftKey });
+    await tick();
+    expect(openLocation).toHaveBeenCalledExactlyOnceWith("/p/two/index.ts", null, { side });
+    expect(useSearchEverywhere.getState().open).toBe(false);
+  });
+
+  it("opens a non-preview action row on single click even when preview is active", async () => {
+    const run = vi.fn();
+    const dispose = registerAction({ id: "test.previewClick", title: "Preview Click Action", category: "Test", run });
+    try {
+      render(<SearchEverywhereOverlay />);
+      act(() => {
+        useSearchEverywhere.setState({ preview: true });
+        showSearchEverywhere("actions", { query: "preview click" });
+      });
+      await tick();
+      const row = screen.getByRole("option", { name: /Preview Click Action/ });
+      fireEvent.mouseDown(row, { detail: 1 });
+      fireEvent.click(row, { detail: 1 });
+      await tick();
+      expect(run).toHaveBeenCalledOnce();
+      expect(openLocation).not.toHaveBeenCalled();
+      expect(useSearchEverywhere.getState().open).toBe(false);
+    } finally {
+      dispose();
+    }
+  });
+});
+
 describe("Recent Files multi-selection", () => {
   async function showFiles() {
     vi.spyOn(commands, "recentFiles").mockResolvedValue({ status: "ok", data: duplicateFiles.map((f) => f.path) });

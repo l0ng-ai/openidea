@@ -779,6 +779,37 @@ export async function toggleSchemeSwitch(key: SchemeSwitch, on = !editorPrefs()[
   }
 }
 
+/** IDEA's StickyLinesDisableForLangAction: the active document's known base language, if enabled. */
+function activeStickyLinesLanguage(): string | null {
+  // A notebook cell has no base document: never change the last text tab's language setting.
+  if (!appearanceSwitches.stickyLines.on() || focusedCellEditor()) return null;
+  return activeSlot()?.model.info?.id || null;
+}
+
+async function disableStickyLinesForLanguage(): Promise<void> {
+  const language = activeStickyLinesLanguage();
+  if (!language) return;
+  const disabled = editorPrefs().codeEditing.stickyLinesDisabledLanguages;
+  if (disabled.includes(language)) return;
+  try {
+    useProject.setState({
+      settings: await call(
+        commands.settingsSet(
+          "global",
+          "editor.codeEditing.stickyLinesDisabledLanguages",
+          JSON.stringify([...disabled, language]),
+        ),
+      ),
+    });
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot change the setting",
+      body: e instanceof Error ? e.message : String(e),
+    });
+  }
+}
+
 const appearanceSwitch = (id: string, s: AppearanceSwitch, keywords: string[]): Action => ({
   id,
   title: s.title,
@@ -897,6 +928,16 @@ export function registerEditorActions(): () => void {
     appearanceSwitch("editor.toggleLineNumbers", appearanceSwitches.lineNumbers, ["gutter", "hide line numbers"]),
     appearanceSwitch("editor.toggleIndentGuides", appearanceSwitches.indentGuides, ["indent lines", "indentation"]),
     appearanceSwitch("editor.toggleStickyLines", appearanceSwitches.stickyLines, ["sticky scroll"]),
+    {
+      id: "editor.disableStickyLinesForLanguage",
+      title: "Disable Sticky Lines for Language",
+      description: "Disable sticky lines for the current document's language without changing the global setting.",
+      category: "View",
+      keywords: ["sticky scroll", "language"],
+      when: "textEditorActive",
+      enabled: () => activeStickyLinesLanguage() !== null,
+      run: disableStickyLinesForLanguage,
+    },
     appearanceSwitch("editor.toggleWhitespaces", appearanceSwitches.whitespaces, [
       "render whitespace",
       "spaces",

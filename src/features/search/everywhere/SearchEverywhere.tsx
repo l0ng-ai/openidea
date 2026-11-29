@@ -546,7 +546,11 @@ function SearchEverywhereDialog() {
           activeIndex={active}
           onSelect={select}
           isSelected={(r) => !!sel.keys?.has(r.key)}
-          onActivate={(r, _i, e) => activate(r, (e as MouseEvent).shiftKey)}
+          onActivate={(r, _i, e) => {
+            // IDEA inspects previewable results on the first click; only a double-click opens them.
+            if (preview && previewOf(r) && e.type === "click" && e.detail !== 2) return;
+            activate(r, e.shiftKey);
+          }}
           focusable={false}
           rowHeight={rowHeight}
           sectionHeight={rowHeight}

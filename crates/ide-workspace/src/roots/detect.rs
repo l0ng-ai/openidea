@@ -18,6 +18,30 @@ pub const PYTHON_FILES: &[&str] = &["pyproject.toml", "setup.py", "setup.cfg", "
 const SKIP_DIRS: &[&str] =
     &["node_modules", "target", "build", "dist", "out", "venv", "__pycache__", "vendor", "bower_components"];
 
+/// Skipped folders that are never a virtual environment: not probed for its markers.
+const NEVER_ENV_DIRS: &[&str] = &[
+    ".git",
+    ".hg",
+    ".svn",
+    ".jj",
+    ".idea",
+    ".vscode",
+    ".gradle",
+    ".mvn",
+    ".github",
+    ".cache",
+    ".next",
+    ".nuxt",
+    "node_modules",
+    "target",
+    "build",
+    "dist",
+    "out",
+    "__pycache__",
+    "vendor",
+    "bower_components",
+];
+
 /// A Python virtual environment (`python -m venv`, virtualenv, uv) or conda environment,
 /// whatever it is named: its packages are dependencies, not modules of the project.
 /// Returns the file that marks it.
@@ -99,7 +123,34 @@ pub fn detect(root: &Path) -> Vec<SourceFolder> {
             break;
         }
         let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(&rel) };
-        if crate::unity::is_project(&dir) {
+        // The listing alone decides which markers to probe: on a network share every
+        // probe is a round trip, and most folders have none of them.
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let mut files: Vec<String> = Vec::new();
+        let mut dirs: Vec<String> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            match e.file_type() {
+                Ok(t) if t.is_dir() => dirs.push(name.clone()),
+                Ok(t) if t.is_file() => files.push(name.clone()),
+                _ => {}
+            }
+            names.push(name);
+        }
+        let named = |n: &str| names.iter().any(|x| x == n);
+        // A virtual environment is excluded, not searched (its packages ship build files).
+        if !rel.is_empty()
+            && (named("pyvenv.cfg") || named("conda-meta"))
+            && let Some(marker) = virtual_env_marker(&dir)
+        {
+            if !out.iter().any(|r| r.path == rel) {
+                let from = join(&rel, marker);
+                out.push(SourceFolder { path: rel, kind: RootKind::Excluded, detected_from: Some(from) });
+            }
+            continue;
+        }
+        if named("Assets") && named("ProjectSettings") && crate::unity::is_project(&dir) {
             for (name, kind) in
                 [("Assets", RootKind::Source), ("Packages", RootKind::Source), ("ProjectSettings", RootKind::Resources)]
             {
@@ -122,17 +173,6 @@ pub fn detect(root: &Path) -> Vec<SourceFolder> {
             // Assets and PackageCache may contain arbitrary build files; they aren't nested modules.
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        let mut files: Vec<String> = Vec::new();
-        let mut dirs: Vec<String> = Vec::new();
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            match e.file_type() {
-                Ok(t) if t.is_dir() => dirs.push(name),
-                Ok(t) if t.is_file() => files.push(name),
-                _ => {}
-            }
-        }
         dirs.sort();
         let before = out.len();
         module_roots(root, &rel, &files, &mut out);
@@ -146,16 +186,17 @@ pub fn detect(root: &Path) -> Vec<SourceFolder> {
             if found.iter().any(|f| *f == child || f.is_empty() && name == "src") {
                 continue;
             }
-            if let Some(marker) = virtual_env_marker(&root.join(&child)) {
-                if !out.iter().any(|r| r.path == child) {
+            // Skipping discovery is not an exclusion: marked hidden/conventional
+            // environments (`.venv`, `venv`) still need an explicit root for index and
+            // watcher filtering. Folders searched below are checked once listed.
+            if name.starts_with('.') || SKIP_DIRS.contains(&name.as_str()) {
+                if !NEVER_ENV_DIRS.contains(&name.as_str())
+                    && let Some(marker) = virtual_env_marker(&root.join(&child))
+                    && !out.iter().any(|r| r.path == child)
+                {
                     let from = join(&child, marker);
                     out.push(SourceFolder { path: child, kind: RootKind::Excluded, detected_from: Some(from) });
                 }
-                continue;
-            }
-            // Skipping discovery is not an exclusion: marked hidden/conventional
-            // environments still need an explicit root for index and watcher filtering.
-            if name.starts_with('.') || SKIP_DIRS.contains(&name.as_str()) {
                 continue;
             }
             queue.push_back((child, depth + 1));
@@ -599,6 +640,12 @@ mod tests {
                 "venv=Excluded@venv/pyvenv.cfg",
             ]
         );
+    }
+
+    #[test]
+    fn the_project_folder_itself_is_not_an_excluded_environment() {
+        let dir = tree(&["pyvenv.cfg", "requirements.txt", "pkg/pyvenv.cfg", "pkg/lib/setup.py"]);
+        assert_eq!(summary(&detect(dir.path())), vec!["=Source@requirements.txt", "pkg=Excluded@pkg/pyvenv.cfg"]);
     }
 
     #[test]

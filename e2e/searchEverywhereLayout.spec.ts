@@ -415,3 +415,24 @@ test("multiline symbol names stay inside their Search Everywhere row", async ({ 
     expect(label!.y + label!.height).toBeLessThanOrEqual(bounds!.y + bounds!.height);
   }
 });
+
+test("previewable Search Everywhere results inspect on single click and open on double click", async ({
+  workbench: page,
+}) => {
+  const dialog = await searchFiles(page);
+  const first = dialog.getByRole("option").first();
+  await first.click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("region", { name: "Preview", exact: true })).toBeVisible();
+  await first.dblclick();
+  await expect(dialog).toBeHidden();
+});
+
+test("Search Everywhere opens a previewable result on single click when preview is off", async ({
+  workbench: page,
+}) => {
+  const dialog = await searchFiles(page);
+  await dialog.getByRole("button", { name: "Preview", exact: true }).click();
+  await dialog.getByRole("option").first().click();
+  await expect(dialog).toBeHidden();
+});
