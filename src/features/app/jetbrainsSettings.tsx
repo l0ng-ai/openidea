@@ -1,12 +1,13 @@
 /**
  * Import Settings… with a JetBrains `settings.zip`: maps the archive's colour
- * schemes, keymaps, fonts, tabs and indents, live templates, inspection profiles, and the editor /
+ * schemes, keymaps, fonts, tabs and indents, live templates, inspection profiles, plugins, and the editor /
  * general options OpenIDEA has to settings writes, after a confirmation listing
  * them. Only keys present in the archive are written (JetBrains leaves defaults
  * out). The rest is listed as not imported.
  */
-import { Fragment } from "react";
+import { Fragment, useEffect, useState } from "react";
 import type { CustomKeymap, JetBrainsSettings, LanguageCodeStyle, LanguageInfo } from "@/bindings";
+import { actionToggled, executeAction, getAction } from "@/platform/actions";
 import { customSchemes } from "@/platform/colorScheme";
 import { createFontProbeCanvas, fontsLoaded, monoFontFamily } from "@/platform/fonts";
 import { tx } from "@/platform/i18n";
@@ -21,6 +22,12 @@ import { parseJetBrainsTemplates, type JetBrainsTemplateImport } from "@/feature
 import { saveImportedTemplates } from "@/features/templates/live/store";
 import styles from "./app.module.css";
 import { parseJetBrainsInspections } from "./jetbrainsInspections";
+import {
+  planJetBrainsPlugins,
+  suggestPlugins,
+  type JetBrainsPluginsImport,
+  type PluginSuggestions,
+} from "./jetbrainsPlugins";
 import {
   CODE_INSIGHT_FLAGS,
   CODE_INSIGHT_NUMBERS,
@@ -46,6 +53,8 @@ export interface JetBrainsImportPlan {
   unmappedInspections: string[];
   /** Imported named inspection profiles, offered for the open project after the import. */
   inspectionProfiles?: { id: string; name: string }[];
+  /** Installed plugins: offered for install after the import, or turned into settings. */
+  plugins?: JetBrainsPluginsImport;
   /** Custom live templates are committed once after confirmation, not through settings writes. */
   liveTemplates?: JetBrainsTemplateImport;
 }
@@ -402,15 +411,36 @@ export async function planJetBrainsImport(
 
   const has = (prefix: string) => bundle.entries.some((e) => e.startsWith(prefix));
   if (has("codestyles/")) plan.skipped.push(tx("Code Style options other than Tabs and Indents"));
-  if (has("installed.txt")) plan.skipped.push(tx("Plugins"));
+  if (bundle.files["installed.txt"]) {
+    const plugins = planJetBrainsPlugins(bundle.files["installed.txt"], bundle.files["disabled_plugins.txt"]);
+    plan.plugins = plugins;
+    if (plugins.vim) plan.rows.push({ label: tx("Enable Vim emulation"), value: onOff(true) });
+    if (plugins.builtIn.length) plan.rows.push({ label: tx("Built into OpenIDEA"), value: plugins.builtIn.join(", ") });
+    for (const name of plugins.disabled) plan.skipped.push(tx`${name} (disabled)`);
+  }
   return plan;
 }
 
-function Summary({ plan }: { plan: JetBrainsImportPlan }) {
+/** The marketplace's answer for the plugin candidates: undefined while it loads, null when unreachable. */
+function useSuggestions(pending: Promise<PluginSuggestions | null> | undefined) {
+  const [suggestions, setSuggestions] = useState<PluginSuggestions | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    void pending?.then((s) => live && setSuggestions(s));
+    return () => {
+      live = false;
+    };
+  }, [pending]);
+  return suggestions;
+}
+
+function Summary({ plan, pending }: { plan: JetBrainsImportPlan; pending?: Promise<PluginSuggestions | null> }) {
   const left = [...plan.skipped, ...(plan.liveTemplates?.skipped ?? []), ...plan.invalid];
   const unknown = plan.unknownActions;
   const unsupported = plan.liveTemplates?.unsupported.join(", ") ?? "";
   const unmapped = plan.unmappedInspections;
+  const suggestions = useSuggestions(pending);
+  const plugins = [...(plan.plugins?.unmapped ?? []), ...(suggestions?.unavailable ?? [])];
   return (
     <div className={styles.importSummary}>
       <div>{tx("These settings will be imported:")}</div>
@@ -431,7 +461,21 @@ function Summary({ plan }: { plan: JetBrainsImportPlan }) {
       {unmapped.length > 0 && (
         <div>{tx`Inspections without an equivalent in OpenIDEA (${unmapped.length}): ${unmapped.join(", ")}.`}</div>
       )}
+      {plugins.length > 0 && (
+        <div>{tx`Plugins without a counterpart in OpenIDEA (${plugins.length}): ${plugins.join(", ")}.`}</div>
+      )}
       {unsupported && <div>{tx`Unsupported template expressions (kept as text, not evaluated): ${unsupported}.`}</div>}
+      {pending && (
+        <div>
+          {suggestions === undefined
+            ? tx("Checking the plugin marketplace for counterparts of your JetBrains plugins…")
+            : suggestions === null
+              ? tx("Could not reach the plugin marketplace, so no plugins are suggested.")
+              : suggestions.install.length > 0
+                ? tx`Suggested plugins, offered for install after the import: ${suggestions.install.map((p) => p.name).join(", ")}.`
+                : tx("The marketplace counterparts of your JetBrains plugins are installed already.")}
+        </div>
+      )}
     </div>
   );
 }
@@ -440,7 +484,14 @@ function Summary({ plan }: { plan: JetBrainsImportPlan }) {
 export async function importJetBrainsSettings(path: string) {
   const bundle = await call(commands.settingsReadJetbrains(path));
   const plan = await planJetBrainsImport(bundle, await commands.settingsGetGlobal());
-  if (!plan.writes.length && !plan.liveTemplates?.templates.length) {
+  const plugins = plan.plugins;
+  // Looked up while the confirmation is open; it shows the answer when it comes.
+  const pending = plugins?.candidates.length
+    ? call(commands.pluginMarket(false))
+        .then((market) => suggestPlugins(plugins.candidates, market))
+        .catch(() => null)
+    : undefined;
+  if (!plan.writes.length && !plan.liveTemplates?.templates.length && !pending && !plugins?.vim) {
     const details = [...plan.invalid, ...(plan.liveTemplates?.skipped ?? [])].join(", ");
     notifications().notify({
       level: "warning",
@@ -452,7 +503,7 @@ export async function importJetBrainsSettings(path: string) {
   }
   const { button } = await ask({
     title: tx("Import JetBrains Settings"),
-    body: <Summary plan={plan} />,
+    body: <Summary plan={plan} pending={pending} />,
     buttons: [{ id: "import", label: tx("Import"), primary: true }],
     width: 520,
   });
@@ -463,9 +514,11 @@ export async function importJetBrainsSettings(path: string) {
     settings = await call(commands.settingsSet("global", key, JSON.stringify(value)));
   if (plan.liveTemplates?.templates.length) saveImportedTemplates(plan.liveTemplates.templates);
   useProject.setState({ settings });
+  if (plugins?.vim && !actionToggled(getAction("vim.toggle"))) void executeAction("vim.toggle");
   notifications().notify({ level: "info", title: "Settings imported", body: path, key: "app.settingsImport" });
   if (useProject.getState().project && plan.inspectionProfiles?.length)
     offerInspectionProfiles(plan.inspectionProfiles);
+  void pending?.then((s) => s?.install.length && offerPlugins(s.install));
 }
 
 /** JetBrains keeps the profile in use per project, so the import only offers it for the open one. */
@@ -482,5 +535,25 @@ function offerInspectionProfiles(profiles: { id: string; name: string }[]) {
         useProject.setState({ settings });
       },
     })),
+  });
+}
+
+/** Each plugin shows its own install page (permissions) in turn. */
+function offerPlugins(install: PluginSuggestions["install"]) {
+  notifications().notify({
+    level: "info",
+    sticky: true,
+    key: "app.settingsImport.plugins",
+    title: tx("Install the plugins that replace your JetBrains plugins?"),
+    body: install.map((p) => p.name).join(", "),
+    actions: [
+      {
+        label: tx("Install"),
+        run: async () => {
+          // oxlint-disable-next-line no-await-in-loop -- one install page at a time
+          for (const { id } of install) await executeAction("plugins.installFromMarket", id);
+        },
+      },
+    ],
   });
 }

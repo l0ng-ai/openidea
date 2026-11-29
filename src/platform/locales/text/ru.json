@@ -8184,6 +8184,7 @@
   "Open Log in Editor": "Открыть журнал в редакторе",
   "Open Container Log in Editor": "Открыть журнал контейнера в редакторе",
   "Could not read .NET test results: {error}\n": "Не удалось прочитать результаты тестов .NET: {error}\n",
+  "Could not read Xcode test results: {error}\n": "Не удалось прочитать результаты тестов Xcode: {error}\n",
   "Invalid TRX report": "Некорректный отчёт TRX",
   "Reload .NET Workspace": "Перезагрузить рабочую область .NET",
   "Cancel .NET Operation": "Отменить операцию .NET",
@@ -10210,5 +10211,15 @@
   "Sub-agents": "Субагенты",
   "Last turn": "Последний ход",
   "Compact Conversation": "Сжать диалог",
-  "Premium requests": "Премиум-запросы"
+  "Premium requests": "Премиум-запросы",
+  "Build server config generated": "Конфигурация сервера сборки создана",
+  "sourcekit-lsp now reads the build settings of {container}.": "Теперь sourcekit-lsp читает настройки сборки {container}.",
+  "Could not generate a build server config": "Не удалось создать конфигурацию сервера сборки",
+  "Try Again": "Повторить",
+  "Xcode project needs a build server config": "Проекту Xcode нужна конфигурация сервера сборки",
+  "Cross-file code insight for {container} needs buildServer.json. Generate it with xcode-build-server? It reads the log of the last build, so build the scheme in Xcode once first.": "Для межфайловой поддержки кода в {container} нужен buildServer.json. Создать его с помощью xcode-build-server? Он читает журнал последней сборки, поэтому сначала один раз соберите схему в Xcode.",
+  "Cross-file code insight for {container} needs buildServer.json. Generate it with {tool}?": "Для межфайловой поддержки кода в {container} нужен buildServer.json. Создать его с помощью {tool}?",
+  "Cross-file code insight for {container} needs a Build Server Protocol config. Install xcode-build-server (brew install xcode-build-server) to generate one.": "Для межфайловой поддержки кода в {container} нужна конфигурация Build Server Protocol. Установите xcode-build-server (brew install xcode-build-server), чтобы создать её.",
+  "Check Again": "Проверить снова",
+  "Running {tool}…": "Выполняется {tool}…"
 }

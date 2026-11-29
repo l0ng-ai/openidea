@@ -22,6 +22,8 @@ export interface RepoHead {
   headCommit: string | null;
   shallow?: boolean;
   interactiveRebase?: boolean;
+  /** The root `.gitattributes` tracks files with Git LFS. */
+  lfs?: boolean;
   /** Submodules (repository-relative) whose checkout was never initialized. */
   uninitializedSubmodules?: string[];
 }
@@ -285,6 +287,7 @@ export function refreshNow(): Promise<void> {
         useVcs.setState({ ...initial, root: s.root, version: s.version });
         setContext("vcsAvailable", false);
         setContext("vcsShallowRepositories", "");
+        setContext("vcsLfsRepositories", false);
         setContext("vcsUninitializedSubmodules", false);
         setFileDecorations("vcs", new Map());
         return;
@@ -316,6 +319,7 @@ export function refreshNow(): Promise<void> {
             headCommit: r.headCommit,
             shallow: !!r.shallow,
             interactiveRebase: r.interactiveRebase,
+            lfs: r.lfs,
             uninitializedSubmodules: r.uninitializedSubmodules,
           },
         ]),
@@ -331,6 +335,10 @@ export function refreshNow(): Promise<void> {
         branchRoots: sameBranchRoots ? s.branchRoots : branchRoots,
       });
       if (repo !== s.repo || !sameRoots) useVcs.setState({ roots: sameRoots ? s.roots : roots, repo });
+      setContext(
+        "vcsLfsRepositories",
+        vcsRoots.some((r) => r.lfs),
+      );
       setContext(
         "vcsUninitializedSubmodules",
         vcsRoots.some((r) => r.uninitializedSubmodules?.length),
@@ -524,6 +532,7 @@ export function installVcsStore(): () => void {
     useVcs.setState({ ...initial, available, root, version: useVcs.getState().version + 1 });
     setContext("vcsAvailable", available);
     setContext("vcsShallowRepositories", "");
+    setContext("vcsLfsRepositories", false);
     setContext("vcsUninitializedSubmodules", false);
     setFileDecorations("vcs", new Map());
     if (available && isTauri()) void refreshNow();
@@ -564,6 +573,7 @@ export function installVcsStore(): () => void {
     setContext("vcsAvailable", false);
     setContext("vcsFetchDisabled", false);
     setContext("vcsShallowRepositories", "");
+    setContext("vcsLfsRepositories", false);
     setContext("vcsUninitializedSubmodules", false);
     setFileDecorations("vcs", new Map());
   };

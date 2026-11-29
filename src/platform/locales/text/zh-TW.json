@@ -7708,6 +7708,7 @@
   "Open Log in Editor": "在編輯器中開啟記錄",
   "Open Container Log in Editor": "在編輯器中開啟容器記錄",
   "Could not read .NET test results: {error}\n": "無法讀取 .NET 測試結果：{error}\n",
+  "Could not read Xcode test results: {error}\n": "無法讀取 Xcode 測試結果：{error}\n",
   "Invalid TRX report": "無效的 TRX 報告",
   "Reload .NET Workspace": "重新載入 .NET 工作區",
   "Cancel .NET Operation": "取消 .NET 操作",
@@ -9458,5 +9459,15 @@
   "Premium requests": "進階請求",
   "Find in Documentation": "在文件中查詢",
   "Previous Match": "上一個相符項目",
-  "Next Match": "下一個相符項目"
+  "Next Match": "下一個相符項目",
+  "Build server config generated": "已產生建置伺服器設定",
+  "sourcekit-lsp now reads the build settings of {container}.": "sourcekit-lsp 現在會讀取 {container} 的建置設定。",
+  "Could not generate a build server config": "無法產生建置伺服器設定",
+  "Try Again": "重試",
+  "Xcode project needs a build server config": "Xcode 專案需要建置伺服器設定",
+  "Cross-file code insight for {container} needs buildServer.json. Generate it with xcode-build-server? It reads the log of the last build, so build the scheme in Xcode once first.": "{container} 的跨檔案程式碼智慧需要 buildServer.json。要用 xcode-build-server 產生嗎？它讀取最近一次建置的記錄，請先在 Xcode 中建置一次該 scheme。",
+  "Cross-file code insight for {container} needs buildServer.json. Generate it with {tool}?": "{container} 的跨檔案程式碼智慧需要 buildServer.json。要用 {tool} 產生嗎？",
+  "Cross-file code insight for {container} needs a Build Server Protocol config. Install xcode-build-server (brew install xcode-build-server) to generate one.": "{container} 的跨檔案程式碼智慧需要 Build Server Protocol 設定。安裝 xcode-build-server（brew install xcode-build-server）即可產生。",
+  "Check Again": "重新檢查",
+  "Running {tool}…": "正在執行 {tool}…"
 }

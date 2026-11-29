@@ -262,6 +262,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 act("file.exportSettings", "Export Settings…"),
                 act("file.importSettings", "Import Settings…"),
                 act("file.importJetBrainsSettings", "Import Settings from JetBrains IDE…"),
+                act("file.syncSettings", "Sync Settings Now"),
             ],
         ),
         sub(
@@ -685,6 +686,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             act("vcs.pull", "Pull…"),
             act("vcs.fetch", "Fetch"),
             act("vcs.unshallow", "Fetch Full History"),
+            act("vcs.lfsPull", "Pull LFS Objects"),
             SEP,
             // Operation items (Abort Merge, Continue Rebase…) are enabled only while it is in progress.
             act("vcs.merge", "Merge…"),
@@ -758,6 +760,10 @@ pub fn spec(os: Os) -> Vec<Entry> {
                     act("github.createPullRequest", "Create Pull Request…"),
                     act("github.checkoutPullRequest", "Checkout Pull Request…"),
                     act("github.openInBrowser", "Open on GitHub"),
+                    SEP,
+                    act("github.createGist", "Create Gist…"),
+                    act("github.shareProject", "Share Project on GitHub"),
+                    act("github.actions.show", "GitHub Actions"),
                 ],
             ),
             act("vcs.manageRemotes", "Manage Remotes…"),

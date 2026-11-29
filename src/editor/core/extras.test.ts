@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { EditorState } from "@codemirror/state";
+import { EditorState, Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { indentService, indentUnit } from "@codemirror/language";
 import { openPopup } from "@/editor/lsp/popupStore";
@@ -41,7 +41,7 @@ it("opens the chooser and pastes its result through the existing paste path", ()
   const [target, paste] = vi.mocked(openPasteHistory).mock.calls[0]!;
   expect(target).toBe(view);
   const joined = "newer\nsecond line\nolder";
-  paste(joined, false);
+  paste(joined, false, "normal");
   expect(view.state.doc.toString()).toBe(joined);
   expect(clipboardHistory()[0]).toEqual({ text: joined, linewise: false });
   expect(writeText).toHaveBeenCalledWith(joined);
@@ -55,10 +55,44 @@ it("pastes a chosen line-wise entry above the caret line and keeps its flag", ()
   view.dispatch({ selection: { anchor: 3 } });
   pasteFromHistory(view);
   const [, paste] = vi.mocked(openPasteHistory).mock.calls[0]!;
-  paste("one", true);
+  paste("one", true, "normal");
   expect(view.state.doc.toString()).toBe("one\ntarget");
   expect(view.state.selection.main.head).toBe(7);
   expect(clipboardHistory()[0]).toEqual({ text: "one", linewise: true });
+});
+
+it.each(["normal", "plain"] as const)("dispatches %s history paste with the matching user event", (mode) => {
+  const text = "      a();\n          b();";
+  const readText = vi.fn().mockResolvedValue("unrelated clipboard text");
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText, writeText } });
+  const events: Array<string | undefined> = [];
+  const v = new EditorView({
+    doc: "if {\n  target\n}",
+    selection: { anchor: 10 },
+    extensions: [
+      indentUnit.of("  "),
+      indentService.of((_cx, pos) => (pos === 0 ? 0 : 2)),
+      pasteReindentFilter("indentEachLine"),
+      EditorView.updateListener.of((update) => {
+        events.push(...update.transactions.map((tr) => tr.annotation(Transaction.userEvent)));
+      }),
+    ],
+    parent: document.body,
+  });
+  extra.push(v);
+  recordClipboard(text, true);
+  pasteFromHistory(v);
+  const [, paste] = vi.mocked(openPasteHistory).mock.calls[0]!;
+  paste(text, true, mode);
+  expect(events).toEqual([mode === "plain" ? "input.pastePlain" : "input.paste"]);
+  expect(v.state.doc.toString()).toBe(
+    mode === "plain" ? `if {\n${text}\n  target\n}` : "if {\n  a();\n  b();\n  target\n}",
+  );
+  expect(clipboardHistory()[0]).toEqual({ text, linewise: true });
+  expect(writeText).toHaveBeenCalledWith(text);
+  expect(readText).not.toHaveBeenCalled();
+  expect(v.hasFocus).toBe(true);
 });
 
 it("keeps the existing empty-history hint", () => {

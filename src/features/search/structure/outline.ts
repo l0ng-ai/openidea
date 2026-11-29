@@ -149,20 +149,33 @@ export interface OutlineFilter {
   matches: Map<string, number[]>;
   /** Matching keys in tree order (↑/↓ cycle them when not narrowing). */
   order: string[];
-  /** The best-scoring match (preselected while filtering). */
+  /** The best-scoring match, regardless of the caret. */
   best: string | null;
+  /** The best-scoring match in the first non-empty caret-relative tier, or `best` without a caret. */
+  preferred: string | null;
 }
 
 /** The File Structure popup's speed search: matches keep their ancestors; without `narrow` nothing is hidden. */
-export function filterOutline(nodes: readonly OutlineNode[], query: string, narrow: boolean): OutlineFilter {
+export function filterOutline(
+  nodes: readonly OutlineNode[],
+  query: string,
+  narrow: boolean,
+  caretPath: readonly string[] = [],
+): OutlineFilter {
   const q = query.trim();
   const matches = new Map<string, number[]>();
   const order: string[] = [];
   let best: string | null = null;
   let bestScore = -Infinity;
-  const walk = (list: readonly OutlineNode[]): OutlineNode[] => {
+  const current = caretPath[caretPath.length - 1];
+  const currentParent = caretPath.length > 1 ? caretPath[caretPath.length - 2]! : null;
+  // IDEA's preference tiers: direct child, sibling (including self), descendant (including self).
+  const tierBest: (string | null)[] = [null, null, null];
+  const tierScores = [-Infinity, -Infinity, -Infinity];
+  const walk = (list: readonly OutlineNode[], ancestors: readonly string[] = []): OutlineNode[] => {
     const out: OutlineNode[] = [];
     for (const node of list) {
+      const parent = ancestors[ancestors.length - 1] ?? null;
       const hit = q ? matchText(node.item.name, q, { wordAligned: true }) : null;
       if (hit) {
         matches.set(node.key, hit.indices);
@@ -171,14 +184,29 @@ export function filterOutline(nodes: readonly OutlineNode[], query: string, narr
           best = node.key;
           bestScore = hit.score;
         }
+        const tier =
+          current === undefined
+            ? -1
+            : parent === current
+              ? 0
+              : parent === currentParent
+                ? 1
+                : node.key === current || ancestors.includes(current)
+                  ? 2
+                  : -1;
+        if (tier >= 0 && hit.score > tierScores[tier]!) {
+          tierBest[tier] = node.key;
+          tierScores[tier] = hit.score;
+        }
       }
-      const children = walk(node.children);
+      const children = walk(node.children, [...ancestors, node.key]);
       if (!q || !narrow || hit || children.length) out.push(narrow ? { ...node, children } : node);
     }
     return out;
   };
   const filtered = walk(nodes);
-  return { nodes: q && narrow ? filtered : (nodes as OutlineNode[]), matches, order, best };
+  const preferred = tierBest.find((key) => key !== null) ?? best;
+  return { nodes: q && narrow ? filtered : (nodes as OutlineNode[]), matches, order, best, preferred };
 }
 
 /** Parent key of every node (`null` for top-level ones). */
