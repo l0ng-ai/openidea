@@ -11467,10 +11467,9 @@
   "'{name}' runs in WSL on {where}. Run it, or choose “Local machine” under “Run on”.": "'{name}' 在 {where} 的 WSL 中运行。请直接运行，或在“运行于”中选择“本地计算机”。",
   "Project folder in WSL": "WSL 中的项目文件夹",
   "Empty: the project's path under /mnt, such as /mnt/c/work/app.": "留空：使用项目在 /mnt 下的路径，例如 /mnt/c/work/app。",
-  "WSL targets run in the chosen distribution through wsl.exe, with the project read through /mnt. Debugging, coverage and profiling stay on this machine.": "WSL 目标通过 wsl.exe 在所选发行版中运行，项目通过 /mnt 读取。调试、覆盖率和性能分析仍在本机进行。",
   "Choose the distribution to run in.": "请选择要在其中运行的发行版。",
   "WSL distributions could not be listed: {error}": "无法列出 WSL 发行版：{error}",
-  "Debugging is not supported on WSL": "WSL 中不支持调试",
+  "WSL targets run in the chosen distribution through wsl.exe, with the project read through /mnt. Python can be debugged there; coverage and profiling can't.": "WSL 目标通过 wsl.exe 在所选发行版中运行，项目通过 /mnt 读取。可以在其中调试 Python；不支持覆盖率和性能分析。",
   "Distribution:": "发行版：",
   "Python interpreter:": "Python 解释器：",
   "Looking for Python…": "正在查找 Python…",
@@ -11480,5 +11479,8 @@
   "The WSL Python's libraries have not been read yet.": "尚未读取 WSL Python 的库。",
   "Packages come from the Python in WSL and are read-only here. To change them, install them there (for example with pip in the distribution), then reload the list.": "软件包来自 WSL 中的 Python，此处只读。如需更改，请在 WSL 中安装（例如在发行版中使用 pip），然后重新加载列表。",
   "{python} in WSL {distro}": "WSL {distro} 中的 {python}",
-  "Type the absolute path of the Python in WSL, such as /home/me/.venv/bin/python.": "请输入 WSL 中 Python 的绝对路径，例如 /home/me/.venv/bin/python。"
+  "Type the absolute path of the Python in WSL, such as /home/me/.venv/bin/python.": "请输入 WSL 中 Python 的绝对路径，例如 /home/me/.venv/bin/python。",
+  "Only Python can be debugged in WSL": "在 WSL 中只能调试 Python",
+  "Cannot start debugging in WSL": "无法在 WSL 中开始调试",
+  "debugpy did not become ready within 120 seconds. Check the Run console and the WSL target's Python interpreter.": "debugpy 未在 120 秒内就绪。请检查运行控制台和 WSL 目标的 Python 解释器。"
 }

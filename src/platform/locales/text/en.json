@@ -4815,10 +4815,9 @@
   "'{name}' runs in WSL on {where}. Run it, or choose “Local machine” under “Run on”.": "'{name}' runs in WSL on {where}. Run it, or choose “Local machine” under “Run on”.",
   "Project folder in WSL": "Project folder in WSL",
   "Empty: the project's path under /mnt, such as /mnt/c/work/app.": "Empty: the project's path under /mnt, such as /mnt/c/work/app.",
-  "WSL targets run in the chosen distribution through wsl.exe, with the project read through /mnt. Debugging, coverage and profiling stay on this machine.": "WSL targets run in the chosen distribution through wsl.exe, with the project read through /mnt. Debugging, coverage and profiling stay on this machine.",
   "Choose the distribution to run in.": "Choose the distribution to run in.",
   "WSL distributions could not be listed: {error}": "WSL distributions could not be listed: {error}",
-  "Debugging is not supported on WSL": "Debugging is not supported on WSL",
+  "WSL targets run in the chosen distribution through wsl.exe, with the project read through /mnt. Python can be debugged there; coverage and profiling can't.": "WSL targets run in the chosen distribution through wsl.exe, with the project read through /mnt. Python can be debugged there; coverage and profiling can't.",
   "Distribution:": "Distribution:",
   "Python interpreter:": "Python interpreter:",
   "Looking for Python…": "Looking for Python…",
@@ -4828,5 +4827,8 @@
   "The WSL Python's libraries have not been read yet.": "The WSL Python's libraries have not been read yet.",
   "Packages come from the Python in WSL and are read-only here. To change them, install them there (for example with pip in the distribution), then reload the list.": "Packages come from the Python in WSL and are read-only here. To change them, install them there (for example with pip in the distribution), then reload the list.",
   "{python} in WSL {distro}": "{python} in WSL {distro}",
-  "Type the absolute path of the Python in WSL, such as /home/me/.venv/bin/python.": "Type the absolute path of the Python in WSL, such as /home/me/.venv/bin/python."
+  "Type the absolute path of the Python in WSL, such as /home/me/.venv/bin/python.": "Type the absolute path of the Python in WSL, such as /home/me/.venv/bin/python.",
+  "Only Python can be debugged in WSL": "Only Python can be debugged in WSL",
+  "Cannot start debugging in WSL": "Cannot start debugging in WSL",
+  "debugpy did not become ready within 120 seconds. Check the Run console and the WSL target's Python interpreter.": "debugpy did not become ready within 120 seconds. Check the Run console and the WSL target's Python interpreter."
 }

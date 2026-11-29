@@ -403,7 +403,7 @@ pub(crate) fn node_debug_command(program: &str, args: &[String], host: &str, por
 }
 
 /// The command line that runs `program args` under [`DEBUG_BOOTSTRAP`] (at `bootstrap` in the
-/// container or on the SSH host): `python [options] <bootstrap> <port> <folder> (script | -m module | -c code) args`.
+/// container, on the SSH host or in the WSL distribution): `python [options] <bootstrap> <port> <folder> (script | -m module | -c code) args`.
 /// A console script (`pytest`) runs as a module of the interpreter next to it, or of the
 /// target's; `uv run …` and the like keep the manager in front.
 pub(crate) fn debug_command(

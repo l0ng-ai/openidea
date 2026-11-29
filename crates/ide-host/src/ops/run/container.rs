@@ -92,13 +92,22 @@ pub(super) async fn prepare_wsl(
     target: RunTarget,
     config: RunConfig,
 ) -> IdeResult<RunConfig> {
+    let debug = config.extras.params.get(DEBUG_PARAM).is_some_and(|v| v == "true");
+    if debug && config.debug_adapter.as_deref() != Some("debugpy") {
+        return Err(IdeError::invalid(format!(
+            "'{}' can't be debugged in WSL: only Python run configurations can",
+            config.name
+        )));
+    }
     let root = root.to_path_buf();
+    let data_dir = host.data_dir.clone();
     host.blocking(move || {
         let linux_root = ide_remote::wsl::project_root(&target, &root)?;
         let file_env = env_files(&root, &config)?;
         // `WSLENV` set for every WSL command on this machine (`setx WSLENV …`): the run's own
         // value replaces it for `wsl.exe`, so its names are carried over (see `wsl_config`).
         let inherited = std::env::var("WSLENV").ok();
+        let debugging = if debug { Some(wsl_debug(&data_dir, &target)?) } else { None };
         ide_remote::wsl::wsl_config(
             &config,
             &target,
@@ -107,6 +116,7 @@ pub(super) async fn prepare_wsl(
             ide_core::wsl::EXE,
             &file_env,
             inherited.as_deref(),
+            debugging.as_ref(),
         )
     })
     .await
@@ -231,6 +241,20 @@ pub(super) fn ide_debugpy(data_dir: &Path) -> Option<PathBuf> {
     let tools = ide_dap::adapter::tools_root().unwrap_or_else(|| ide_tools::tools_dir(data_dir));
     let lib = ide_tools::python_lib_dir(&tools, ide_dap::adapter::DEBUGPY_TOOL);
     lib.join("debugpy").join("__init__.py").is_file().then_some(lib)
+}
+
+/// The container debugger's bootstrap and the IDE's debugpy, as `target`'s distribution reads
+/// them (through `/mnt/<drive>`).
+#[cfg(windows)]
+fn wsl_debug(data_dir: &Path, target: &RunTarget) -> IdeResult<ide_remote::wsl::WslDebug> {
+    let d = Debugging::prepare(data_dir)?;
+    let distro = target.distro.trim();
+    let bootstrap = d.bootstrap_dir.join(DEBUG_BOOTSTRAP_NAME);
+    let bootstrap = ide_core::wsl::linux_path(&bootstrap, distro).ok_or_else(|| {
+        IdeError::invalid(format!("WSL can't read the IDE's debugger bootstrap at {}", bootstrap.display()))
+    })?;
+    let debugpy = d.debugpy.as_deref().and_then(|lib| ide_core::wsl::linux_path(lib, distro));
+    Ok(ide_remote::wsl::WslDebug { port: d.port, bootstrap, debugpy })
 }
 
 /// A port nobody listens on here: debugpy listens on the same port in the container,

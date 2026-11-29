@@ -1,12 +1,15 @@
-"""Debugs a run configuration on an OpenIDEA run target: in a Docker or Compose container, or on an SSH host.
+"""Debugs a run configuration on an OpenIDEA run target: in a Docker or Compose container, on an SSH host
+or in a WSL distribution.
 
     openidea_debug.py PORT PROJECT_FOLDER (SCRIPT | -m MODULE | -c CODE) [ARGS...]
 
 debugpy listens on PORT and the IDE attaches once the line below is printed. In a
 container, PORT is published on the host's loopback interface; on an SSH host,
 debugpy listens on its loopback interface (OPENIDEA_DEBUG_HOST) and the IDE connects
-through an SSH port forward. The interpreter's debugpy is used when it has one, else
-the IDE's copy: mounted read-only in a container, uploaded to OPENIDEA_DEBUGPY_LIB on an SSH host.
+through an SSH port forward; in WSL, it listens on the distribution's loopback, which
+WSL forwards to Windows. The interpreter's debugpy is used when it has one, else
+the IDE's copy: mounted read-only in a container, uploaded to OPENIDEA_DEBUGPY_LIB on an SSH host,
+read through /mnt at OPENIDEA_DEBUGPY_LIB in WSL.
 """
 
 import os

@@ -212,7 +212,7 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
   }
   if (!(await prepareLaunch(config, chain, show))) return;
   if (config.kind === UNITY_CONFIG_KIND) return showUnityAttach(config);
-  // Python on an SSH / Docker / Compose target: debugpy there, the debugger attaches.
+  // Python on an SSH / Docker / Compose / WSL target: debugpy there, the debugger attaches.
   if (targetDebuggable(config) && getAction("debug.attach")) {
     await debugOnTarget(config);
     return;

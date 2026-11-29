@@ -671,7 +671,7 @@ export function RunTargetsEditor() {
             {" "}
             <T>
               {
-                "WSL targets run in the chosen distribution through wsl.exe, with the project read through /mnt. Debugging, coverage and profiling stay on this machine."
+                "WSL targets run in the chosen distribution through wsl.exe, with the project read through /mnt. Python can be debugged there; coverage and profiling can't."
               }
             </T>
           </>

@@ -1,10 +1,11 @@
 /**
  * Debugging Python and Node.js on run targets: the run starts the program under debugpy (the
- * bootstrap of `ide_remote::docker`), or Node.js with `--inspect-brk`, in a new container, or on
- * the SSH host with an SSH forward of the port. Once debugpy listens the bootstrap prints the
- * port; Node prints its own `Debugger listening` line, after the IDE's line naming the project
- * folder there. The debugger then attaches like Python Remote Debug or Attach to Node.js, with
- * the project folder mapped. Output stays in the Run tab; stopping the debugger stops the program.
+ * bootstrap of `ide_remote::docker`), or Node.js with `--inspect-brk`, in a new container, in the
+ * WSL distribution (Python only), or on the SSH host with an SSH forward of the port. Once debugpy
+ * listens the bootstrap prints the port; Node prints its own `Debugger listening` line, after the
+ * IDE's line naming the project folder there. The debugger then attaches like Python Remote Debug
+ * or Attach to Node.js, with the project folder mapped. Output stays in the Run tab; stopping the
+ * debugger stops the program.
  */
 import { executeAction } from "@/platform/actions";
 import type { RunConfig } from "@/platform/ipc";
@@ -59,6 +60,7 @@ export async function debugOnTarget(config: RunConfig): Promise<void> {
   const target = targetOf(config);
   const container = !target || inContainer(target);
   const node = config.debugAdapter === "js-debug";
+  const wsl = target?.kind === "wsl";
   let sessionId: string | null = null;
   let ready: Ready | null = null;
   let nodeFolder: string | null = null;
@@ -74,7 +76,11 @@ export async function debugOnTarget(config: RunConfig): Promise<void> {
     notifications().notify({
       group: "run",
       level: "error",
-      title: container ? tx("Cannot start container debugging") : tx("Cannot start debugging on the SSH host"),
+      title: container
+        ? tx("Cannot start container debugging")
+        : wsl
+          ? tx("Cannot start debugging in WSL")
+          : tx("Cannot start debugging on the SSH host"),
       body,
     });
   };
@@ -102,9 +108,13 @@ export async function debugOnTarget(config: RunConfig): Promise<void> {
             ? tx(
                 "debugpy did not become ready within 120 seconds. Check the Run console and the container's Python interpreter.",
               )
-            : tx(
-                "debugpy did not become ready within 120 seconds. Check the Run console and the SSH host's Python interpreter.",
-              ),
+            : wsl
+              ? tx(
+                  "debugpy did not become ready within 120 seconds. Check the Run console and the WSL target's Python interpreter.",
+                )
+              : tx(
+                  "debugpy did not become ready within 120 seconds. Check the Run console and the SSH host's Python interpreter.",
+                ),
       );
       if (sessionId) void stopSession(sessionId);
     }, 120_000);
@@ -149,5 +159,6 @@ export async function debugOnTarget(config: RunConfig): Promise<void> {
   check();
   if (done) return;
   if (ready) return attach(ready);
-  if (container) startTimer();
+  // Nothing is uploaded to a container or WSL distribution: the wait starts now.
+  if (container || wsl) startTimer();
 }

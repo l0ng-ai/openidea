@@ -120,7 +120,7 @@ WSL 窗口中也可以使用**端口**工具窗口。由于发行版与本机的
 **类型**为 **WSL** 的目标（装有发行版时才会出现），并选择 **WSL 发行版**。在**运行于**中选了该目标的配置，会以
 `wsl.exe -d <distribution> --cd <folder> --exec <program> <arguments>` 运行。项目路径换成对应的 `/mnt/<盘符>` 路径
 （`C:\work\app` 对应 `/mnt/c/work/app`）；发行版把磁盘挂载在别处时，请填写 **WSL 中的项目文件夹**。留空的解释器从发行版的
-`PATH` 查找（`python3`、`node`、`java`）。环境变量通过 `WSLENV` 传入发行版，本机 `WSLENV` 中列出的变量也一并传入；`PATH` 使用发行版自己的，配置中设置的 `PATH` 不会生效。Java `@argfile` 文件里的路径不会被转换。WSL 目标不支持调试、覆盖率和性能分析。
+`PATH` 查找（`python3`、`node`、`java`）。环境变量通过 `WSLENV` 传入发行版，本机 `WSLENV` 中列出的变量也一并传入；`PATH` 使用发行版自己的，配置中设置的 `PATH` 不会生效。Java `@argfile` 文件里的路径不会被转换。对 Python 配置点击**调试**时，程序会在发行版中以 debugpy 启动（优先用发行版自己的 debugpy，没有则用 IDE 的副本），监听 `127.0.0.1`，调试器通过 WSL 的 localhost 转发连接，并映射项目文件夹。WSL 目标不支持其他调试器、覆盖率和性能分析。
 
 ## SSH 配置的其他用途
 

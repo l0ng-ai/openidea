@@ -126,11 +126,23 @@ pub fn parse_pythons(out: &str) -> Vec<String> {
     found
 }
 
+/// A debug run in WSL: the Python program starts under the container debugger's bootstrap
+/// ([`crate::docker::DEBUG_BOOTSTRAP`]), which waits for the debugger on `port` on the
+/// distribution's loopback interface; WSL forwards it to this machine's.
+pub struct WslDebug {
+    pub port: u16,
+    /// The bootstrap as the distribution reads it (`/mnt/c/…/openidea_debug.py`).
+    pub bootstrap: String,
+    /// The folder of the IDE's debugpy as the distribution reads it, used when it has none.
+    pub debugpy: Option<String>,
+}
+
 /// `config` as a local run of `wsl_exe` that runs it in the target's distribution.
 /// `file_env` holds the variables of the configuration's `.env` files, already read;
 /// `inherited_wslenv` is this machine's `WSLENV`. `wsl.exe` reads only the run's `WSLENV`,
 /// which replaces that one, so its names are listed first: what a `wsl.exe` typed in a
 /// terminal here passes on, the run passes on too.
+#[allow(clippy::too_many_arguments)]
 pub fn wsl_config(
     config: &RunConfig,
     target: &RunTarget,
@@ -139,6 +151,7 @@ pub fn wsl_config(
     wsl_exe: &str,
     file_env: &BTreeMap<String, String>,
     inherited_wslenv: Option<&str>,
+    debug: Option<&WslDebug>,
 ) -> IdeResult<RunConfig> {
     let distro = target.distro.trim();
     if !ide_core::wsl::is_valid_distro(distro) {
@@ -173,6 +186,28 @@ pub fn wsl_config(
         }
     }
     let mut env = file_env.clone();
+    if let Some(debug) = debug {
+        if command.shell_line.is_some() {
+            return Err(IdeError::invalid(format!(
+                "'{}' is a shell command line: only a Python script, module or console script can be debugged in WSL. Set Command to the Python executable and put the script or -m module in Arguments",
+                config.name
+            )));
+        }
+        let line = crate::docker::debug_command(
+            &command.program,
+            &command.args,
+            target,
+            debug.port,
+            linux_root,
+            &debug.bootstrap,
+        )?;
+        let (program, args) = line.split_first().expect("a debug command line starts with the interpreter");
+        (command.program, command.args) = (program.clone(), args.to_vec());
+        env.insert("OPENIDEA_DEBUG_HOST".into(), "127.0.0.1".into());
+        if let Some(lib) = &debug.debugpy {
+            env.insert("OPENIDEA_DEBUGPY_LIB".into(), lib.clone());
+        }
+    }
     if ide_run::is_python_kind(&config.kind) && !command.env.contains_key("PYTHONUNBUFFERED") {
         env.insert("PYTHONUNBUFFERED".into(), "1".into());
     }
@@ -281,9 +316,17 @@ mod tests {
         c.extras.target = Some("t".into());
         c.extras.env_files = vec![".env".into()];
         let files = BTreeMap::from([("SECRET".to_owned(), "s3".to_owned())]);
-        let out =
-            wsl_config(&c, &target(), Path::new("/work/proj"), "/mnt/c/proj", "wsl.exe", &files, Some("USERPROFILE/p"))
-                .unwrap();
+        let out = wsl_config(
+            &c,
+            &target(),
+            Path::new("/work/proj"),
+            "/mnt/c/proj",
+            "wsl.exe",
+            &files,
+            Some("USERPROFILE/p"),
+            None,
+        )
+        .unwrap();
         assert_eq!(out.command, "wsl.exe");
         assert_eq!(
             out.args,
@@ -304,14 +347,23 @@ mod tests {
         let mut shell = config("npm run dev", &[]);
         shell.kind = "shell".into();
         let out =
-            wsl_config(&shell, &target(), Path::new("proj"), "/mnt/c/proj", "wsl.exe", &BTreeMap::new(), None).unwrap();
+            wsl_config(&shell, &target(), Path::new("proj"), "/mnt/c/proj", "wsl.exe", &BTreeMap::new(), None, None)
+                .unwrap();
         assert_eq!(out.args, ["-d", "Ubuntu-24.04", "--cd", "/mnt/c/proj", "--exec", "sh", "-c", "npm run dev"]);
         assert!(!out.env.contains_key("WSLENV"));
 
         let t = RunTarget { python: "/home/me/.venv/bin/python".into(), ..target() };
-        let out =
-            wsl_config(&config("python.exe", &["-V"]), &t, Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), None)
-                .unwrap();
+        let out = wsl_config(
+            &config("python.exe", &["-V"]),
+            &t,
+            Path::new("proj"),
+            "/p",
+            "wsl.exe",
+            &BTreeMap::new(),
+            None,
+            None,
+        )
+        .unwrap();
         let path_first = r#"PATH="$0:$PATH" exec "$@""#;
         assert_eq!(
             &out.args[4..],
@@ -320,7 +372,7 @@ mod tests {
         );
         let mut pytest = config("pytest", &["tests"]);
         pytest.kind = "pytest".into();
-        let out = wsl_config(&pytest, &t, Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), None).unwrap();
+        let out = wsl_config(&pytest, &t, Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), None, None).unwrap();
         assert_eq!(&out.args[9..], ["pytest", "tests"]);
     }
 
@@ -329,16 +381,18 @@ mod tests {
         let mut c = config("python", &[]);
         c.env.insert("WSLENV".into(), "DATA/p".into());
         c.env.insert("DATA".into(), "x".into());
-        let out = wsl_config(&c, &target(), Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), Some("A/u")).unwrap();
+        let out =
+            wsl_config(&c, &target(), Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), Some("A/u"), None).unwrap();
         assert_eq!(out.env["WSLENV"], "A/u:DATA/p:PYTHONUNBUFFERED");
         c.env.insert("PATH".into(), "/here/bin:/usr/bin".into());
-        let out = wsl_config(&c, &target(), Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), None).unwrap();
+        let out = wsl_config(&c, &target(), Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), None, None).unwrap();
         assert!(!out.env.contains_key("PATH") && !out.env["WSLENV"].contains("PATH"), "{:?}", out.env);
         // An absolute folder of this machine outside the project (`/elsewhere` has no `/mnt` path).
         let outside = if cfg!(windows) { r"\\server\share\x" } else { "/elsewhere" };
         c.cwd = Some(Path::new(outside).to_path_buf().into());
         let root = if cfg!(windows) { r"C:\proj" } else { "/proj" };
-        let err = wsl_config(&c, &target(), Path::new(root), "/p", "wsl.exe", &BTreeMap::new(), None).unwrap_err();
+        let err =
+            wsl_config(&c, &target(), Path::new(root), "/p", "wsl.exe", &BTreeMap::new(), None, None).unwrap_err();
         assert!(err.message.contains("can't reach the working folder"), "{}", err.message);
     }
 
@@ -409,11 +463,41 @@ mod tests {
     }
 
     #[test]
+    fn a_debug_run_starts_the_program_under_the_bootstrap() {
+        let debug = WslDebug {
+            port: 5678,
+            bootstrap: "/mnt/c/data/openidea_debug.py".into(),
+            debugpy: Some("/mnt/c/tools/debugpy".into()),
+        };
+        let run = |c: &RunConfig| {
+            wsl_config(c, &target(), Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), None, Some(&debug))
+        };
+        let out = run(&config("python", &["main.py", "x"])).unwrap();
+        let bootstrap = ["/mnt/c/data/openidea_debug.py", "5678", "/p"];
+        assert_eq!(&out.args[4..6], ["--exec", "python3"]);
+        assert_eq!(&out.args[6..9], bootstrap);
+        assert_eq!(&out.args[9..], ["main.py", "x"]);
+        assert_eq!(out.env["OPENIDEA_DEBUG_HOST"], "127.0.0.1", "the distribution's loopback only");
+        assert_eq!(out.env["OPENIDEA_DEBUGPY_LIB"], "/mnt/c/tools/debugpy");
+        assert!(out.env["WSLENV"].split(':').any(|n| n == "OPENIDEA_DEBUGPY_LIB"));
+
+        let mut pytest = config("pytest", &["tests"]);
+        pytest.kind = "pytest".into();
+        let out = run(&pytest).unwrap();
+        assert_eq!(&out.args[5..], ["python3", bootstrap[0], bootstrap[1], bootstrap[2], "-m", "pytest", "tests"]);
+
+        let mut shell = config("make test", &[]);
+        shell.kind = "shell".into();
+        assert!(run(&shell).unwrap_err().message.contains("shell command line"));
+    }
+
+    #[test]
     fn a_target_without_a_valid_distribution_is_refused() {
         for distro in ["", " ", "-u root", "a;b"] {
             let t = RunTarget { distro: distro.into(), ..target() };
-            let err = wsl_config(&config("python", &[]), &t, Path::new("p"), "/p", "wsl.exe", &BTreeMap::new(), None)
-                .unwrap_err();
+            let err =
+                wsl_config(&config("python", &[]), &t, Path::new("p"), "/p", "wsl.exe", &BTreeMap::new(), None, None)
+                    .unwrap_err();
             assert!(err.message.contains("no WSL distribution"), "{distro}: {}", err.message);
         }
     }
@@ -425,7 +509,7 @@ mod tests {
         let linux = project_root(&target(), root).unwrap();
         let mut c = config(r"C:\work\proj\.venv\Scripts\python.exe", &[r"C:\work\proj\app\main.py"]);
         c.cwd = Some(Path::new(r"C:\work\proj\app").to_path_buf().into());
-        let out = wsl_config(&c, &target(), root, &linux, "wsl.exe", &BTreeMap::new(), None).unwrap();
+        let out = wsl_config(&c, &target(), root, &linux, "wsl.exe", &BTreeMap::new(), None, None).unwrap();
         assert_eq!(
             out.args,
             ["-d", "Ubuntu-24.04", "--cd", "/mnt/c/work/proj/app", "--exec", "python3", "/mnt/c/work/proj/app/main.py"]
@@ -434,7 +518,7 @@ mod tests {
             r"C:\jdk\bin\java.exe",
             &["-cp", r"C:\work\proj\out;D:\m2\a.jar;lib\*", "--module-path", r"C:\work\proj\mods", "app.Main"],
         );
-        let out = wsl_config(&java, &target(), root, &linux, "wsl.exe", &BTreeMap::new(), None).unwrap();
+        let out = wsl_config(&java, &target(), root, &linux, "wsl.exe", &BTreeMap::new(), None, None).unwrap();
         assert_eq!(
             &out.args[4..],
             [
@@ -449,16 +533,16 @@ mod tests {
         );
         let custom = RunTarget { project_root: "/home/me/proj".into(), ..target() };
         let java = config(r"C:\jdk\bin\java.exe", &["-cp", r"C:\work\proj\out;D:\m2\a.jar", "app.Main"]);
-        let out = wsl_config(&java, &custom, root, "/home/me/proj", "wsl.exe", &BTreeMap::new(), None).unwrap();
+        let out = wsl_config(&java, &custom, root, "/home/me/proj", "wsl.exe", &BTreeMap::new(), None, None).unwrap();
         assert_eq!(out.args[7], "/home/me/proj/out:/mnt/d/m2/a.jar", "project entries go to its folder there");
         c.cwd = Some(Path::new(r"D:\data").to_path_buf().into());
-        let out = wsl_config(&c, &target(), root, &linux, "wsl.exe", &BTreeMap::new(), None).unwrap();
+        let out = wsl_config(&c, &target(), root, &linux, "wsl.exe", &BTreeMap::new(), None, None).unwrap();
         assert_eq!(out.args[3], "/mnt/d/data", "a folder outside the project, through its /mnt path");
         c.cwd = Some(Path::new(r"C:\work\proj\app").to_path_buf().into());
-        let out = wsl_config(&c, &custom, root, "/home/me/proj", "wsl.exe", &BTreeMap::new(), None).unwrap();
+        let out = wsl_config(&c, &custom, root, "/home/me/proj", "wsl.exe", &BTreeMap::new(), None, None).unwrap();
         assert_eq!(out.args[3], "/home/me/proj/app", "a folder in the project, in its folder there");
         c.cwd = Some(Path::new(r"C:\work\proj2").to_path_buf().into());
-        let out = wsl_config(&c, &custom, root, "/home/me/proj", "wsl.exe", &BTreeMap::new(), None).unwrap();
+        let out = wsl_config(&c, &custom, root, "/home/me/proj", "wsl.exe", &BTreeMap::new(), None, None).unwrap();
         assert_eq!(out.args[3], "/mnt/c/work/proj2", "a sibling of the project is not in it");
     }
 
@@ -469,7 +553,7 @@ mod tests {
         let mut c = config("python", &[]);
         c.env.insert("DATA".into(), "x".into());
         let run = |inherited| {
-            wsl_config(&c, &target(), Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), inherited).unwrap().env
+            wsl_config(&c, &target(), Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), inherited, None).unwrap().env
         };
         assert_eq!(run(Some("USERPROFILE/p:DATA/u"))["WSLENV"], "USERPROFILE/p:DATA/u:PYTHONUNBUFFERED");
         assert_eq!(run(None)["WSLENV"], "DATA:PYTHONUNBUFFERED");
