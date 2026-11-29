@@ -160,6 +160,8 @@ export interface ComposerProps {
   onOpenMcp?: () => void;
   /** Opens the per-session skills picker when `/skills` is run. */
   onOpenSkills?: () => void;
+  /** Opens the per-session memory picker when `/memory` or `/memories` is run. */
+  onOpenMemory?: () => void;
   disabled?: boolean;
   autoFocus?: boolean;
   /** A request from this host to focus its input without changing the selection. */
@@ -573,6 +575,16 @@ export function Composer(props: ComposerProps) {
         description: tx("Configure skills for this session"),
         hint: null,
         source: "command" as const,
+        choices: [],
+      });
+    }
+    if (props.onOpenMemory && !props.commands.some((c) => c.name === "memory" || c.name === "memories")) {
+      openPickerCommands.push({
+        name: "memory",
+        description: tx("Configure memory and instructions for this session"),
+        hint: null,
+        source: "command" as const,
+        choices: [],
       });
     }
     const availableCommands =
@@ -600,6 +612,7 @@ export function Composer(props: ComposerProps) {
     props.commands,
     props.onOpenMcp,
     props.onOpenSkills,
+    props.onOpenMemory,
     tx,
   ]);
   const activeIndex = items[active] && !isSection(items[active]!) ? active : firstSelectable(items, isSection);
@@ -608,7 +621,8 @@ export function Composer(props: ComposerProps) {
     completion?.kind === "command" &&
     activeItem?.kind === "command" &&
     ((activeItem.command.name === "mcp" && !!props.onOpenMcp) ||
-      (activeItem.command.name === "skills" && !!props.onOpenSkills)) &&
+      (activeItem.command.name === "skills" && !!props.onOpenSkills) ||
+      ((activeItem.command.name === "memory" || activeItem.command.name === "memories") && !!props.onOpenMemory)) &&
     commandChoices(activeItem.command).length > 0;
   const open = !!completion && items.some((item) => !isSection(item));
   const anchorAt = open ? completion.to : null;
@@ -727,6 +741,15 @@ export function Composer(props: ComposerProps) {
       replace(completion.from, completion.to, "");
       setCompletion(null);
       props.onOpenSkills();
+      return;
+    } else if (
+      (item.command.name === "memory" || item.command.name === "memories") &&
+      props.onOpenMemory &&
+      !(descend && commandChoices(item.command).length > 0)
+    ) {
+      replace(completion.from, completion.to, "");
+      setCompletion(null);
+      props.onOpenMemory();
       return;
     } else {
       const next = applyCompletion(current, completion, `/${item.command.name}`);
@@ -1142,6 +1165,13 @@ export function Composer(props: ComposerProps) {
         setText("");
         setCompletion(null);
         props.onOpenSkills();
+        return handled();
+      }
+      const trimmedDoc = view.state.doc.toString().trim();
+      if (props.onOpenMemory && (trimmedDoc === "/memory" || trimmedDoc === "/memories")) {
+        setText("");
+        setCompletion(null);
+        props.onOpenMemory();
         return handled();
       }
       if (!props.disabled) props.onSubmit(send === "now");

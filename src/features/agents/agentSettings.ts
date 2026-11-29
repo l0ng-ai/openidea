@@ -32,6 +32,11 @@ export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
   defaults: {},
   mcpServers: {},
   skills: {},
+  memory: {
+    autoMemory: "inherit",
+    providers: {},
+    entries: {},
+  },
 };
 
 export function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {

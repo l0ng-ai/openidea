@@ -362,6 +362,23 @@ fn apply_thread_config(params: &Value, request: &mut Value) {
     {
         map.insert("skills".into(), json!({ "config": off }));
     }
+    if let Some(mem) = params.pointer("/_meta/openidea/memory")
+        && let Some(map) = config.as_object_mut()
+    {
+        let mut mem_cfg = serde_json::Map::new();
+        if let Some(use_m) = mem.get("codexUseMemories").and_then(Value::as_bool) {
+            mem_cfg.insert("use_memories".into(), json!(use_m));
+        }
+        if let Some(gen_m) = mem.get("codexGenerateMemories").and_then(Value::as_bool) {
+            mem_cfg.insert("generate_memories".into(), json!(gen_m));
+        }
+        if !mem_cfg.is_empty() {
+            map.insert("memories".into(), Value::Object(mem_cfg));
+        }
+        if let Some(dev) = mem.get("codexDeveloperInstructions").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            map.insert("developer_instructions".into(), json!(dev));
+        }
+    }
     if !config.as_object().is_some_and(|m| m.is_empty()) {
         request["config"] = config;
     }
@@ -708,6 +725,7 @@ impl CodexShim {
                 let found = self.call("skills/list", json!({ "cwds": [cwd] })).await?;
                 self.say(session, skills_text(&found));
             }
+            BuiltinCommand::Memories => self.memories_command(session, &command.rest).await?,
             BuiltinCommand::Mcp => match command.rest.as_str() {
                 "" => self.say(session, self.mcp_text(session).await?),
                 rest if rest.eq_ignore_ascii_case("reconnect") => {
@@ -745,6 +763,36 @@ impl CodexShim {
             }
         }
         Ok(json!({ "stopReason": "end_turn" }))
+    }
+
+    async fn memories_command(&self, session: &str, rest: &str) -> Result<(), ResponseError> {
+        let arg = rest.trim().to_ascii_lowercase();
+        match arg.as_str() {
+            "" | "show" => {
+                let res = self.call("thread/memory/read", json!({ "threadId": session })).await?;
+                let summary = res
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("No consolidated memories for this thread yet.");
+                self.say(session, summary);
+            }
+            "on" => {
+                self.call("thread/memoryMode/set", json!({ "threadId": session, "mode": "enabled" })).await?;
+                self.say(session, "Memory generation enabled for this thread.");
+            }
+            "off" => {
+                self.call("thread/memoryMode/set", json!({ "threadId": session, "mode": "disabled" })).await?;
+                self.say(session, "Memory generation disabled for this thread.");
+            }
+            "reset" => {
+                self.call("memory/reset", Value::Null).await?;
+                self.say(session, "Reset local Codex memories.");
+            }
+            _ => self.say(session, command_usage(BuiltinCommand::Memories)),
+        }
+        Ok(())
     }
 
     async fn goal_command(&self, session: &str, rest: &str) -> Result<(), ResponseError> {
@@ -1518,6 +1566,7 @@ fn command_usage(command: BuiltinCommand) -> String {
     match command {
         BuiltinCommand::Plan => "Command \"/plan\" accepts no arguments.".to_owned(),
         BuiltinCommand::Mcp => "Command \"/mcp\" accepts no arguments, or `reconnect`.".to_owned(),
+        BuiltinCommand::Memories => "Command \"/memories\" accepts `[show|on|off|reset]`.".to_owned(),
         BuiltinCommand::ReviewBranch => "Command \"/review-branch\" requires branch name.".to_owned(),
         BuiltinCommand::ReviewCommit => "Command \"/review-commit\" requires commit sha.".to_owned(),
         BuiltinCommand::Goal => "Command \"/goal\" requires [<objective>|clear|pause|resume].".to_owned(),

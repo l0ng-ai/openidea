@@ -15,6 +15,7 @@ import { canSend, emptyDraft } from "./composerModel";
 import { ConfigPickers } from "./ConfigPickers";
 import { HermesProfilePicker } from "./HermesProfilePicker";
 import { McpPicker } from "./McpPicker";
+import { MemoryPicker } from "./MemoryPicker";
 import { SkillsPicker } from "./SkillsPicker";
 import { useEffortFocus } from "./effortFocus";
 import { useAgentFontZoomSurface } from "./fontZoom";
@@ -27,6 +28,7 @@ import {
   refreshProviders,
   refreshModels,
   setDraftMcpOverrides,
+  setDraftMemoryOverrides,
   setDraftSkillOverrides,
   setDraftOption,
   startTask,
@@ -69,6 +71,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const [starting, setStarting] = useState(false);
   const [mcpOpenRequest, setMcpOpenRequest] = useState(0);
   const [skillsOpenRequest, setSkillsOpenRequest] = useState(0);
+  const [memoryOpenRequest, setMemoryOpenRequest] = useState(0);
   // Kept mounted while another tab shows: what changed meanwhile is read again when it shows.
   const shown = useEditorShown();
 
@@ -168,6 +171,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
 
   const openMcp = () => setMcpOpenRequest((n) => n + 1);
   const openSkills = () => setSkillsOpenRequest((n) => n + 1);
+  const openMemory = () => setMemoryOpenRequest((n) => n + 1);
   // The agent shows as its icon; its name and version are in the tooltip.
   const agentTitle = [provider?.name ?? tx("Agent"), probe?.version].filter(Boolean).join(" ");
 
@@ -214,12 +218,14 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           onSubmit={start}
           onOpenMcp={openMcp}
           onOpenSkills={openSkills}
+          onOpenMemory={openMemory}
           disabled={!canStart}
           addMenu={
             provider
               ? [
                   { id: "mcp", label: "MCP Servers…", icon: "plugin", run: openMcp },
                   { id: "skills", label: "Skills…", icon: "bulb", run: openSkills },
+                  { id: "memory", label: "Memory…", icon: "history", run: openMemory },
                 ]
               : undefined
           }
@@ -276,6 +282,15 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                   overrides={draft.skillOverrides}
                   onChange={setDraftSkillOverrides}
                   openRequest={skillsOpenRequest}
+                  hideTrigger
+                />
+              )}
+              {provider && (
+                <MemoryPicker
+                  provider={provider.id}
+                  overrides={draft.memoryOverrides}
+                  onChange={setDraftMemoryOverrides}
+                  openRequest={memoryOpenRequest}
                   hideTrigger
                 />
               )}

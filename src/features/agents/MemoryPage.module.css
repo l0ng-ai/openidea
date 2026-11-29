@@ -1,0 +1,186 @@
+.row {
+  min-height: var(--h-row);
+  padding-block: 2px;
+}
+
+.entryTitle {
+  flex-shrink: 0;
+  color: var(--fg-strong);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.subtitle {
+  flex: 1;
+  min-width: 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modeSelect {
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.modeSelect > span {
+  flex: none;
+}
+
+.scopeSelect {
+  min-width: 120px;
+}
+
+.hint {
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  line-height: 1.4;
+}
+
+.policyBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.policyHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.policyTitleGroup {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+}
+
+.policyTitle {
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.policyControls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.providerRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.providerChips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+}
+
+.providerChip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px 7px;
+  border-radius: var(--radius-small);
+  background: var(--bg-app);
+  box-shadow: inset 0 0 0 1px var(--border);
+  font-size: var(--fs-tiny);
+  color: var(--fg-secondary);
+}
+
+.resetInline {
+  padding: 0 3px;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  cursor: pointer;
+}
+
+.resetInline:hover {
+  text-decoration: underline;
+}
+
+.dialogBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4) 0;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.fieldRow {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+}
+
+.fieldLabel {
+  font-size: var(--fs-small);
+  color: var(--fg-secondary);
+}
+
+.textarea {
+  width: 100%;
+  min-height: 120px;
+  padding: 7px 9px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-input, var(--border));
+  background: var(--bg-input, var(--bg-app));
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.autoRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 6px 10px 7px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.autoInfo {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.autoTitle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-weight: 600;
+  color: var(--fg-strong);
+  font-size: var(--fs-ui);
+}
+
+.autoSub {
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+}

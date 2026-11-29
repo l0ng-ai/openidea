@@ -108,6 +108,7 @@ pub struct Host {
     pub data_dir: PathBuf,
     /// Machine-local tools and rebuildable caches.
     pub local_data_dir: PathBuf,
+    home_dir: Option<PathBuf>,
     pub languages: Arc<LanguageRegistry>,
     syntax: Arc<OnceLock<Arc<Syntax>>>,
     pub global_settings: SettingsStore,
@@ -206,6 +207,11 @@ impl Host {
         self
     }
 
+    /// User home directory used by agent memory discovery.
+    pub fn home_dir(&self) -> Option<PathBuf> {
+        self.home_dir.clone()
+    }
+
     pub fn new(config: HostConfig) -> Self {
         let HostConfig {
             config_dir,
@@ -268,6 +274,7 @@ impl Host {
             config_dir,
             data_dir,
             local_data_dir,
+            home_dir: dirs::home_dir(),
             sink_for,
             owner,
             runtime,

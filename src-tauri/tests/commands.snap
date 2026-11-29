@@ -36,6 +36,13 @@ agent_mcp_save                               always             project_host bin
 agent_mcp_save_json                          always             project_host bindings sync
 agent_mcp_set_enabled                        always             project_host bindings sync
 agent_mcp_test                               trusted            project_host bindings async
+agent_memory_create                          always             project_host bindings async
+agent_memory_delete                          always             project_host bindings async
+agent_memory_list                            always             project_host bindings async
+agent_memory_promote                         trusted            project_host bindings async
+agent_memory_reset_provider                  always             project_host bindings async
+agent_memory_set_auto                        always             project_host bindings async
+agent_memory_set_mode                        always             project_host bindings async
 agent_poke_network                           always             project_host bindings sync
 agent_preview_copilot_models                 trusted            project_host bindings async
 agent_probe                                  trusted            project_host bindings async
@@ -59,6 +66,7 @@ agent_set_command                            trusted            project_host bin
 agent_set_config                             trusted            project_host bindings async
 agent_set_env                                trusted            project_host bindings sync
 agent_set_mcp_overrides                      always             project_host bindings sync
+agent_set_memory_overrides                   always             project_host bindings sync
 agent_set_recovery_window                    trusted            project_host bindings async
 agent_set_skill_overrides                    always             project_host bindings sync
 agent_shell                                  trusted            project_host bindings async
