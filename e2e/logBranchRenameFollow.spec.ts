@@ -74,6 +74,7 @@ async function openLogOnSd(page: Page) {
       operation: null,
     });
     h.vcs_status = () => [];
+    h.fs_entry_kind = ({ path }) => (String(path).endsWith(".ts") ? "file" : "dir");
     h.vcs_branches = () => branches;
     h.vcs_stashes = () => [];
     h.vcs_tags = () => [];
@@ -99,6 +100,9 @@ async function openLogOnSd(page: Page) {
     const storeModule = "/src/features/vcs/store.ts";
     const { useVcs, refreshNow, loadBranches } = await import(/* @vite-ignore */ storeModule);
     useVcs.setState({ available: true, root, repo: root, roots: [root], branchesLoaded: false, stashesLoaded: false });
+    const contextModule = "/src/platform/context.ts";
+    const { setContext } = await import(/* @vite-ignore */ contextModule);
+    setContext("vcsAvailable", true);
     await refreshNow();
     await loadBranches();
     const actionsModule = "/src/platform/actions.ts";
@@ -126,16 +130,8 @@ test("Ctrl+L toggles focus between Git Log filters and commits, including File H
     const actions = "/src/platform/actions.ts";
     await (await import(/* @vite-ignore */ actions)).executeAction("vcs.showHistory", { arg: `${root}/src/a.ts` });
   }, ROOT);
-  await expect
-    .poll(() =>
-      page.evaluate(async () => {
-        const store = "/src/features/vcs/logStore.ts";
-        const { useGitLog } = await import(/* @vite-ignore */ store);
-        const state = useGitLog.getState();
-        return state.logTabs.find((tab: { id: string; kind: string }) => tab.id === state.shownLog)?.kind;
-      }),
-    )
-    .toBe("history");
+  const historyTab = page.getByRole("tablist", { name: "Git" }).getByRole("tab", { name: /History: src\/a.ts/ });
+  await expect(historyTab).toHaveAttribute("aria-selected", "true");
   await expect(filter).toBeVisible();
   await commits.focus();
   await page.keyboard.press("Control+L");
