@@ -3,9 +3,10 @@
  * popup (⌘F3: line, file and folder bookmarks by list + preview; Enter jumps), the Edit Description dialog
  * (F2 / Rename) and the bookmark list name dialog (New List / Rename List).
  */
-import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
+import { registerKeyClaim } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import {
   Dialog,
@@ -246,6 +247,11 @@ function BookmarksPopup() {
   const selectedList = row?.kind === "list" ? row : null;
   const selectedPath = row?.kind === "path" ? row : null;
   const close = () => useBookmarkPopups.setState({ list: false });
+  useEffect(
+    () =>
+      registerKeyClaim((e, stroke) => stroke === "F2" && !!(e.target as Element | null)?.closest?.("#bookmark-list")),
+    [],
+  );
   const jump = (r: Row | undefined) => {
     if (r?.kind !== "mark" && r?.kind !== "path") return;
     close();
