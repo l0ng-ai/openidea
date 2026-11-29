@@ -440,6 +440,7 @@ async fn start_inner(
                     ruby_reporter: None,
                     plots: None,
                     capture_junit_reports: false,
+                    conda_prefix: None,
                 },
                 sink,
                 Box::new(move |c| on_output(c)),
@@ -450,7 +451,7 @@ async fn start_inner(
             // A local run of the docker CLI: the command is resolved in the container, and
             // this machine's toolchains and `PYTHONPATH` don't apply.
             let mut config = config;
-            if matches!(config.kind.as_str(), "python" | "pytest" | "unittest" | "doctest" | "django-test") {
+            if ide_run::is_python_kind(&config.kind) {
                 container_python_path(&mut config.env, &super::python::paths(&project), &project.root);
             }
             let config = container::prepare(host, &project.root, target, config).await?;
@@ -462,6 +463,7 @@ async fn start_inner(
                 ruby_reporter: None,
                 plots: None,
                 capture_junit_reports: false,
+                conda_prefix: None,
             };
             project.require_trust()?;
             return host.processes.start(
@@ -473,7 +475,11 @@ async fn start_inner(
             );
         }
         let out = on_output.clone();
-        return host.remote.run(&settings, &project.root, &config, sink.clone(), Box::new(move |c| out(c))).await;
+        let debugpy = container::ide_debugpy(&host.data_dir);
+        return host
+            .remote
+            .run(&settings, &project.root, &config, debugpy.as_deref(), sink.clone(), Box::new(move |c| out(c)))
+            .await;
     }
     let mut config = config;
     let (root, settings, fallback) = settings_for(host, &project, &mut config)?;
@@ -510,7 +516,7 @@ async fn start_inner(
     }
     // A Python configuration pointing at a missing interpreter fails in the depth of
     // process spawn otherwise; name the cause and the fix like PyCharm's "Invalid SDK".
-    let is_python = matches!(config.kind.as_str(), "python" | "pytest" | "unittest" | "doctest" | "django-test");
+    let is_python = ide_run::is_python_kind(&config.kind);
     if is_python && Path::new(&config.command).components().count() > 1 {
         let cwd = project.root.join(config.cwd.as_deref().unwrap_or(Path::new("")));
         let executable = ide_core::project_roots::resolve(&cwd, Path::new(&config.command));
@@ -544,6 +550,7 @@ async fn start_inner(
             .await?;
     }
     let mut python_paths = if *root != project.root { vec![root.clone()] } else { super::python::paths(&project) };
+    let mut conda_prefix = None;
     if is_python {
         let near = ide_run::scope::owner(&project.root, &config);
         python_paths = super::python::with_user_paths(
@@ -553,6 +560,7 @@ async fn start_inner(
             Some(&config.command),
             Some(&near),
         );
+        conda_prefix = super::python::conda_prefix(&host.config_dir, &project, Some(&config.command), Some(&near));
     }
     let encoding = settings.console.encoding;
     let options = StartOptions {
@@ -561,6 +569,7 @@ async fn start_inner(
         ruby_reporter: ruby_reporter_dir(host, &config),
         plots: if is_python { super::plots::prepare(host, &project).await } else { None },
         capture_junit_reports: config.is_test && config.extras.test_runner.as_deref() == Some("jvm"),
+        conda_prefix,
     };
     project.require_trust()?;
     if config.kind == "go" && matches!(config.args.first().map(String::as_str), Some("mod" | "work")) {
