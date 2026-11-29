@@ -146,6 +146,8 @@ export async function refreshSyncState(): Promise<void> {
 export async function updateReviewBranch(): Promise<void> {
   const n = useReviewBranch.getState().number;
   if (n === null) return;
+  // The repository the sync check ran in, even if the selection changes during the reload.
+  const root = reviewRoot();
   try {
     await reloadPullRequestData(n, "details");
   } catch (e) {
@@ -158,7 +160,7 @@ export async function updateReviewBranch(): Promise<void> {
     });
     return;
   }
-  if (await checkoutPullRequest(n)) await refreshSyncState();
+  if (await checkoutPullRequest(n, root)) await refreshSyncState();
 }
 
 /** Whether the changes of the pull request are loaded, loading or failed (the widget's tooltip). */

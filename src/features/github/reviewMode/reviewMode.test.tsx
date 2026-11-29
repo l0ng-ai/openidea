@@ -578,6 +578,56 @@ describe("the pull request of the current branch", () => {
     expect(checkout).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(useReviewBranch.getState().updateRequired).toBe(false));
   });
+
+  it("Update to Enable Review Mode checks out in the repository the sync check uses", async () => {
+    await selectSecondCheckout();
+    config["branch.feature.remote"] = "origin";
+    config["branch.feature.merge"] = "refs/heads/feature";
+    await refreshCurrentBranchPullRequest();
+    expect(new Set(gitRepos)).toEqual(new Set(["/p/wt"]));
+    ghApi.mockImplementation((req: { endpoint: string; body?: string }) =>
+      Promise.resolve(
+        req.endpoint === "graphql" && /\.\.\.pullRequestInfo/.test((JSON.parse(req.body!) as { query: string }).query)
+          ? {
+              status: "ok",
+              data: JSON.stringify({
+                data: { repository: { pullRequest: { id: "PR1", number: N, headRefOid: "head" } } },
+              }),
+            }
+          : respond(req),
+      ),
+    );
+    await updateReviewBranch();
+    expect(checkout).toHaveBeenCalledTimes(1);
+    expect(checkout.mock.calls[0]![0]).toBe("/p/wt");
+  });
+
+  it("Update to Enable Review Mode keeps the repository it started in when the selection changes during the reload", async () => {
+    await selectSecondCheckout();
+    config["branch.feature.remote"] = "origin";
+    config["branch.feature.merge"] = "refs/heads/feature";
+    await refreshCurrentBranchPullRequest();
+    let release!: () => void;
+    const pending = new Promise<void>((r) => (release = r));
+    ghApi.mockImplementation(async (req: { endpoint: string; body?: string }) => {
+      if (
+        req.endpoint !== "graphql" ||
+        !/\.\.\.pullRequestInfo/.test((JSON.parse(req.body!) as { query: string }).query)
+      )
+        return respond(req);
+      await pending;
+      return {
+        status: "ok",
+        data: JSON.stringify({ data: { repository: { pullRequest: { id: "PR1", number: N, headRefOid: "head" } } } }),
+      };
+    });
+    const update = updateReviewBranch();
+    useVcs.setState({ repo: "/p" });
+    release();
+    await update;
+    expect(checkout).toHaveBeenCalledTimes(1);
+    expect(checkout.mock.calls[0]![0]).toBe("/p/wt");
+  });
 });
 
 // ---------------------------------------------------------------------------
