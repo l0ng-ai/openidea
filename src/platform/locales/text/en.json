@@ -4530,5 +4530,10 @@
   "Resize reStructuredText preview": "Resize reStructuredText preview",
   "reStructuredText preview": "reStructuredText preview",
   "Cannot preview reStructuredText": "Cannot preview reStructuredText",
-  "Remote images are not loaded": "Remote images are not loaded"
+  "Remote images are not loaded": "Remote images are not loaded",
+  "Run Highlighted Command Using IDE": "Run Highlighted Command Using IDE",
+  "Run commands using IDE": "Run commands using IDE",
+  "Highlights typed commands the IDE recognises (pytest, npm run, Gradle tasks…), so Run Highlighted Command Using IDE runs them in the Run tool window.": "Highlights typed commands the IDE recognises (pytest, npm run, Gradle tasks…), so Run Highlighted Command Using IDE runs them in the Run tool window.",
+  "Cannot run the command using the IDE": "Cannot run the command using the IDE",
+  "The shell did not clear its command line.": "The shell did not clear its command line."
 }

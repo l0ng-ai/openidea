@@ -11061,5 +11061,10 @@
   "Resize reStructuredText preview": "调整 reStructuredText 预览大小",
   "reStructuredText preview": "reStructuredText 预览",
   "Cannot preview reStructuredText": "无法预览 reStructuredText",
-  "Remote images are not loaded": "不加载远程图片"
+  "Remote images are not loaded": "不加载远程图片",
+  "Run Highlighted Command Using IDE": "使用 IDE 运行高亮的命令",
+  "Run commands using IDE": "使用 IDE 运行命令",
+  "Highlights typed commands the IDE recognises (pytest, npm run, Gradle tasks…), so Run Highlighted Command Using IDE runs them in the Run tool window.": "高亮 IDE 能识别的已输入命令（pytest、npm run、Gradle 任务等），以便“使用 IDE 运行高亮的命令”在“运行”工具窗口中运行它们。",
+  "Cannot run the command using the IDE": "无法使用 IDE 运行该命令",
+  "The shell did not clear its command line.": "Shell 没有清空命令行。"
 }
