@@ -540,6 +540,9 @@ async fn start_inner(
         .await
         .map_err(|e| IdeError::internal(e.to_string()))??;
     }
+    let xcode_container = matches!(config.kind.as_str(), "xcode" | "xcode-test")
+        .then(|| xcode_container(&config).map(|c| run_dir.join(c)))
+        .flatten();
     if config.kind == "xcode" {
         let (dir, cache) = (run_dir.clone(), project.cache_dir.clone());
         config = host
@@ -600,7 +603,128 @@ async fn start_inner(
             previous.emit(event);
         });
     }
+    let on_output = match xcode_container {
+        Some(container) => {
+            let (output, problems) = xcodebuild_problems(&project, &config.id, &run_dir, container, on_output, sink);
+            sink = problems;
+            output
+        }
+        None => on_output,
+    };
     host.processes.start(&project.root, &config, &options, sink, Box::new(move |c| on_output(c)))
+}
+
+/// The `-project` / `-workspace` an Xcode configuration builds, relative to its folder.
+fn xcode_container(config: &RunConfig) -> Option<String> {
+    config.extras.params.get("container").cloned().or_else(|| {
+        let at = config.args.iter().position(|a| a == "-project" || a == "-workspace")?;
+        config.args.get(at + 1).cloned()
+    })
+}
+
+const XCODEBUILD_SOURCE: &str = "xcodebuild";
+
+/// Sends the compiler messages in an Xcode configuration's `xcodebuild` output to Problems as they
+/// arrive, after clearing the ones its previous run reported. Messages without a location (linker
+/// errors) are listed on the project file (`project.pbxproj` / `contents.xcworkspacedata`).
+fn xcodebuild_problems(
+    project: &crate::project::Project,
+    config_id: &str,
+    cwd: &Path,
+    container: PathBuf,
+    on_output: Emit<OutputChunk>,
+    sink: ide_core::SharedSink,
+) -> (Emit<OutputChunk>, ide_core::SharedSink) {
+    use ide_build::compile::{BuildMessage, XcodebuildMessages, diagnostics_from};
+    use ide_core::IdeEvent;
+    use std::collections::BTreeMap;
+
+    let project_file = container.join(if container.extension().is_some_and(|e| e == "xcworkspace") {
+        "contents.xcworkspacedata"
+    } else {
+        "project.pbxproj"
+    });
+    let reported = project.xcodebuild_problems.clone();
+    let previous = reported.lock().insert(config_id.to_owned(), Vec::new()).unwrap_or_default();
+    for path in previous {
+        sink.emit(IdeEvent::Diagnostics { path: path.into(), source: XCODEBUILD_SOURCE.into(), items: Vec::new() });
+    }
+    struct State {
+        parser: XcodebuildMessages,
+        /// Unfinished lines of stdout and stderr.
+        partial: [String; 2],
+        files: BTreeMap<PathBuf, Vec<BuildMessage>>,
+    }
+    let state = Arc::new(parking_lot::Mutex::new(State {
+        parser: XcodebuildMessages::new(&project.root, cwd),
+        partial: Default::default(),
+        files: BTreeMap::new(),
+    }));
+    let config_id = config_id.to_owned();
+    let publish = {
+        let sink = sink.clone();
+        move |state: &mut State, messages: Vec<BuildMessage>| {
+            let mut changed = Vec::new();
+            for mut m in messages {
+                if m.path.is_none() {
+                    m.path = Some(project_file.clone().into());
+                    m.range = Some(ide_core::Range::default());
+                }
+                let Some(path) = m.path.clone().map(PathBuf::from) else { continue };
+                if !state.files.contains_key(&path) {
+                    reported.lock().entry(config_id.clone()).or_default().push(path.clone());
+                }
+                state.files.entry(path.clone()).or_default().push(m);
+                if !changed.contains(&path) {
+                    changed.push(path);
+                }
+            }
+            for path in changed {
+                let items = diagnostics_from(&state.files[&path], XCODEBUILD_SOURCE).remove(&path).unwrap_or_default();
+                sink.emit(IdeEvent::Diagnostics { path: path.into(), source: XCODEBUILD_SOURCE.into(), items });
+            }
+        }
+    };
+    let publish = Arc::new(publish);
+    let output: Emit<OutputChunk> = {
+        let (state, publish) = (state.clone(), publish.clone());
+        Arc::new(move |chunk: OutputChunk| {
+            let stream = match &chunk {
+                OutputChunk::Stdout { text } => Some((0, text)),
+                OutputChunk::Stderr { text } => Some((1, text)),
+                OutputChunk::System { .. } => None,
+            };
+            if let Some((i, text)) = stream {
+                let mut guard = state.lock();
+                let s = &mut *guard;
+                s.partial[i].push_str(text);
+                let mut messages = Vec::new();
+                while let Some(end) = s.partial[i].find('\n') {
+                    let line: String = s.partial[i].drain(..=end).collect();
+                    messages.extend(s.parser.feed(line.trim_end_matches(['\n', '\r'])));
+                }
+                publish(s, messages);
+            }
+            on_output(chunk);
+        })
+    };
+    let problems: ide_core::SharedSink = Arc::new(move |event: IdeEvent| {
+        if matches!(event, IdeEvent::RunExited { .. }) {
+            let mut guard = state.lock();
+            let s = &mut *guard;
+            let mut messages = Vec::new();
+            for i in 0..2 {
+                let rest = std::mem::take(&mut s.partial[i]);
+                if !rest.is_empty() {
+                    messages.extend(s.parser.feed(rest.trim_end_matches('\r')));
+                }
+            }
+            messages.extend(s.parser.finish());
+            publish(s, messages);
+        }
+        sink.emit(event);
+    });
+    (output, problems)
 }
 
 /// Plugins' Java agents (`[[contributes.javaAgents]]`, granted `java.agent`) for the JVM of an
