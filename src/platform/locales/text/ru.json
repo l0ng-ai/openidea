@@ -7860,7 +7860,7 @@
   "Cannot copy the value": "Не удается скопировать значение",
   "The check could not run: {reason}": "Не удалось выполнить проверку: {reason}",
   "Custom test output paths are not supported yet. Maven and Gradle manage their own test output.": "Пользовательские пути вывода тестов пока не поддерживаются. Maven и Gradle сами управляют выводом тестов.",
-  "Custom artifact packaging is not supported yet. Build and deploy artifacts defined by Maven or Gradle.": "Пользовательская упаковка артефактов пока не поддерживается. Собирайте и развертывайте артефакты, определенные в Maven или Gradle.",
+  "This project is built by Maven or Gradle: build and deploy the artifacts they define.": "Этот проект собирается Maven или Gradle: собирайте и развертывайте определенные в них артефакты.",
   "Add Module Overrides…": "Добавить переопределения модуля…",
   "Module overrides only apply to a directory inside the opened project. To import an existing module from outside it, use Import Module from Existing Sources.": "Переопределения модуля применимы только к каталогу внутри открытого проекта. Чтобы импортировать существующий модуль извне, используйте «Импорт модуля из существующих исходников».",
   "Directory for production classes, relative to the project root and inside this module.": "Каталог для рабочих классов (production) относительно корня проекта и внутри этого модуля.",
@@ -10255,5 +10255,6 @@
   "Cross-file code insight for {container} needs buildServer.json. Generate it with {tool}?": "Для межфайловой поддержки кода в {container} нужен buildServer.json. Создать его с помощью {tool}?",
   "Cross-file code insight for {container} needs a Build Server Protocol config. Install xcode-build-server (brew install xcode-build-server) to generate one.": "Для межфайловой поддержки кода в {container} нужна конфигурация Build Server Protocol. Установите xcode-build-server (brew install xcode-build-server), чтобы создать её.",
   "Check Again": "Проверить снова",
-  "Running {tool}…": "Выполняется {tool}…"
+  "Running {tool}…": "Выполняется {tool}…",
+  "Open Module Settings": "Открыть настройки модуля"
 }

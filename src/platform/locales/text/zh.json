@@ -8259,7 +8259,7 @@
   "Cannot copy the value": "无法复制该值",
   "The check could not run: {reason}": "检查无法运行：{reason}",
   "Custom test output paths are not supported yet. Maven and Gradle manage their own test output.": "暂不支持自定义测试输出路径。测试输出由 Maven 和 Gradle 管理。",
-  "Custom artifact packaging is not supported yet. Build and deploy artifacts defined by Maven or Gradle.": "暂不支持自定义制品打包。请构建和部署 Maven 或 Gradle 定义的制品。",
+  "This project is built by Maven or Gradle: build and deploy the artifacts they define.": "此项目由 Maven 或 Gradle 构建：请构建和部署它们定义的构件。",
   "Add Module Overrides…": "添加模块覆盖设置…",
   "Module overrides only apply to a directory inside the opened project. To import an existing module from outside it, use Import Module from Existing Sources.": "模块覆盖设置只适用于当前打开项目内的目录。要从外部导入已有模块，请使用「导入已有模块」。",
   "Directory for production classes, relative to the project root and inside this module.": "生产类文件目录，相对于项目根目录，且必须位于当前模块内。",
@@ -11370,5 +11370,6 @@
   "Storage options": "存储选项",
   "Access method": "访问方法",
   "Partitioning": "分区",
-  "fillfactor=70, autovacuum_enabled=false": "fillfactor=70, autovacuum_enabled=false"
+  "fillfactor=70, autovacuum_enabled=false": "fillfactor=70, autovacuum_enabled=false",
+  "Open Module Settings": "打开模块设置"
 }

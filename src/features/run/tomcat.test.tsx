@@ -15,6 +15,7 @@ import { TomcatSettings } from "./TomcatSettings";
 import { typeRows } from "./AddConfigPopup";
 import { commands, type RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { registerActions } from "@/platform/actions";
 
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...(await original<typeof import("@tauri-apps/api/core")>()),
@@ -385,5 +386,38 @@ describe("several Tomcat deployments", () => {
     await waitFor(() => expect(change).toHaveBeenCalled());
     const next = change.mock.lastCall![0] as RunConfig;
     expect(tomcatDeployments(next).map((d) => d.artifact)).toEqual(["maven:web/pom.xml", "maven:pom.xml"]);
+  });
+
+  it("opens Project Structure › Artifacts from Fix when nothing can be deployed, then deploys the new artifact", async () => {
+    const opened: unknown[] = [];
+    const dispose = registerActions([
+      { id: "file.projectStructure", title: "Project Structure…", run: ({ arg }) => void opened.push(arg) },
+    ]);
+    const artifacts = vi.mocked(commands.runTomcatArtifacts);
+    artifacts.mockResolvedValueOnce({ status: "ok", data: [] });
+    try {
+      const change = vi.fn();
+      render(<TomcatSettings config={newConfigOfType(tomcatType, [])} onChange={change} />);
+      await waitFor(() => expect(artifacts).toHaveBeenCalledTimes(1));
+      await Promise.resolve();
+      fireEvent.click(screen.getByRole("button", { name: "Fix" }));
+      expect(opened).toEqual(["artifacts"]);
+      // Applying Project Structure lists the IDE-built artifact; it becomes the deployment.
+      artifacts.mockResolvedValueOnce({
+        status: "ok",
+        data: [{ id: "project:legacy:war exploded", name: "legacy", module: "", tool: "project" }],
+      });
+      useProject.setState((s) => ({
+        settings: {
+          ...(s.settings ?? {}),
+          projectStructure: { artifacts: [{ name: "legacy:war exploded", kind: "warExploded" }] },
+        } as never,
+      }));
+      await waitFor(() =>
+        expect(change.mock.calls.at(-1)?.[0].params).toMatchObject({ artifact: "project:legacy:war exploded" }),
+      );
+    } finally {
+      dispose();
+    }
   });
 });

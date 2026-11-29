@@ -171,8 +171,8 @@ export function customizeToolbarItems(
 }
 
 /**
- * IDEA's main toolbar gear: Run Anything, Settings, Plugins, quick switches, toolbar customization, updates.
- * With `preview`, a theme under the pointer shows as in Quick Switch.
+ * IDEA's main toolbar gear: Run Anything, Project Structure, Settings, Plugins, quick switches,
+ * toolbar customization, updates. With `preview`, a theme under the pointer shows as in Quick Switch.
  */
 export function gearMenuItems(
   themeId: string,
@@ -185,6 +185,7 @@ export function gearMenuItems(
   return [
     { kind: "action", action: "runAnything.show" },
     { kind: "separator" },
+    { kind: "action", action: "file.projectStructure" },
     { kind: "action", action: "file.settings" },
     { kind: "action", action: "plugins.settings" },
     { kind: "separator" },

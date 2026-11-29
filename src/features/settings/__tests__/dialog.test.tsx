@@ -795,9 +795,11 @@ describe("Settings dialog", () => {
     // Project dependencies are supported: the checklist is live, no disabled placeholder.
     expect(screen.getByRole("group", { name: "The project depends on these projects" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add Project…" })).toBeEnabled();
+    // Without a build tool the IDE packs artifacts itself (Build Artifacts, Tomcat deployment).
     fireEvent.click(screen.getByRole("button", { name: "Artifacts" }));
-    expect(screen.getByRole("button", { name: "JAR" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "WAR" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "JAR" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "WAR" })).toBeEnabled();
+    expect(screen.queryByText(/built by Maven or Gradle/)).toBeNull();
   });
 
   it("shows the selected module's source tree", async () => {
