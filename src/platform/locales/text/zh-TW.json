@@ -1,4 +1,13 @@
 {
+  "Xcode App": "Xcode 應用程式",
+  "Build an Xcode scheme and run it on the iOS Simulator": "建置 Xcode 方案並在 iOS 模擬器上執行",
+  "Project or workspace": "專案或工作區",
+  "Build configuration": "建置組態",
+  "The scheme's": "方案自身的",
+  "Simulator": "模擬器",
+  "A booted simulator, else the newest iPhone": "已啟動的模擬器，否則為最新的 iPhone",
+  "A simulator UDID (xcrun simctl list devices) pins this configuration to it": "填寫模擬器 UDID（xcrun simctl list devices）可將此組態固定到該模擬器",
+  "Launch arguments": "啟動引數",
   "Quick Preview": "快速預覽",
   "Build and Run": "建置和執行",
   "Gradle runtime": "Gradle 執行環境",
