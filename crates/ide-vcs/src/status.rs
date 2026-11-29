@@ -17,6 +17,7 @@ struct Entry {
 }
 
 pub(crate) fn status(r: &Repo) -> IdeResult<Vec<FileStatus>> {
+    r.check_valid()?;
     let ignored = r.ignored.read().unwrap_or_else(|p| p.into_inner()).clone();
     // gitoxide stops at the first IO error (a directory it may not read), where git warns
     // and lists the rest: git answers then.
@@ -24,6 +25,9 @@ pub(crate) fn status(r: &Repo) -> IdeResult<Vec<FileStatus>> {
         cli_status(r, &ignored)?
     } else {
         gix_status(r, &ignored).or_else(|e| {
+            if r.is_stale() {
+                return Err(e);
+            }
             tracing::debug!("status via gitoxide failed, asking git: {}", e.message);
             cli_status(r, &ignored)
         })?
@@ -33,6 +37,7 @@ pub(crate) fn status(r: &Repo) -> IdeResult<Vec<FileStatus>> {
 
 /// Git-ignored working-tree entries, with ignored directories reported as one entry each.
 pub(crate) fn ignored_files(r: &Repo) -> IdeResult<Vec<FileStatus>> {
+    r.check_valid()?;
     let ignored = r.ignored.read().unwrap_or_else(|p| p.into_inner()).clone();
     let overrides = crate::cli::filter_overrides(r.root(), &ide_core::CancellationToken::new())?;
     let mut args: Vec<&str> = overrides.iter().map(String::as_str).collect();
@@ -67,6 +72,7 @@ pub(crate) fn ignored_files(r: &Repo) -> IdeResult<Vec<FileStatus>> {
 /// pathspec filtering keeps that batch proportional to what changed. An empty list is the
 /// full status, so a caller that lost the paths still gets a correct answer.
 pub(crate) fn status_paths(r: &Repo, paths: &[String]) -> IdeResult<Vec<FileStatus>> {
+    r.check_valid()?;
     // Pathspecs always take `/`, and a path that *is* the repository root names everything: both
     // matter, because `Repo::status_paths` hands over paths as the platform spells them.
     let patterns: Vec<String> =
