@@ -21,6 +21,7 @@ pub mod scope;
 pub mod tomcat;
 mod utf8;
 pub mod wrap;
+pub mod xcode;
 
 pub use detect::cmake::{build_configs as cmake_build_configs, prepare as prepare_cmake};
 pub use process::{DetachedProcessKills, ProcessManager, StartOptions};
