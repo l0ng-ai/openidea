@@ -176,3 +176,82 @@ test("slash command arguments autocomplete subcommands, skills, and inline hints
   await editor.pressSequentially("auth");
   await expect(editor.locator('span[aria-hidden="true"]')).toHaveCount(0);
 });
+
+test("/memory opens Session Memory and navigates to Settings › Agents › Memory", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const memModelPath = "/src/features/agents/memoryModel.ts";
+    const { useMemoryCatalog } = await import(memModelPath);
+    useMemoryCatalog.setState({
+      loaded: true,
+      catalog: {
+        autoMemory: "readWrite",
+        autoMemoryOrigin: "workspace",
+        crossAgentSync: true,
+        providers: [
+          {
+            provider: "codex",
+            label: "Codex",
+            mode: "readWrite",
+            origin: "workspace",
+            noteCount: 2,
+            rolloutCount: 4,
+            approxTokens: 280,
+            storagePath: "/Users/dev/.codex/memories",
+            supportsAutoControl: true,
+            supportsFileExclusion: false,
+            supportsReset: true,
+          },
+        ],
+        entries: [
+          {
+            entry: {
+              id: "workspace::AGENTS.md",
+              title: "AGENTS.md",
+              description: "Shared Rust & TypeScript architecture conventions",
+              kind: "instruction",
+              source: "workspace",
+              alsoIn: ["claudeWorkspace"],
+              path: "/dev/acme-api/AGENTS.md",
+              approxTokens: 540,
+              lineCount: 112,
+              byteLen: 2160,
+              writable: false,
+              valid: true,
+            },
+            mode: "auto",
+            origin: "none",
+          },
+          {
+            entry: {
+              id: "codexAuto::MEMORY.md",
+              title: "MEMORY.md",
+              description: "Consolidated Codex session learnings",
+              kind: "autoNote",
+              source: "codexAuto",
+              path: "/Users/dev/.codex/memories/MEMORY.md",
+              approxTokens: 180,
+              lineCount: 38,
+              byteLen: 720,
+              writable: true,
+              valid: true,
+            },
+            mode: "auto",
+            origin: "none",
+          },
+        ],
+      },
+    });
+  });
+
+  const { editor } = await openTask(page);
+  await editor.pressSequentially("/memory");
+  await editor.press("Enter");
+  await expect(editor).not.toContainText("/memory");
+
+  await expect(page.getByText("Session Memory")).toBeVisible();
+  await expect(page.getByText("AGENTS.md")).toBeVisible();
+  await expect(page.getByText("MEMORY.md")).toBeVisible();
+
+  await page.getByRole("button", { name: "Memory…" }).click();
+  await expect(page.getByText("Cross-Session Auto-Memory")).toBeVisible();
+});

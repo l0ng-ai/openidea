@@ -11,6 +11,7 @@ pub use background::{BackgroundProjects, McpBackgroundHold, McpBackgroundProject
 pub use requests::Requests;
 mod files;
 mod http;
+mod memory;
 mod page;
 pub mod reports;
 mod search;
@@ -108,6 +109,24 @@ impl Registry {
         }
         Err("project is no longer open".into())
     }
+
+    /// Whether `agents.memory.crossAgentSync` is enabled for `root` (workspace setting requires trust).
+    fn cross_agent_sync_enabled(&self, root: &Path) -> bool {
+        use ide_workspace::settings::SettingsScope;
+        let check_project = |project: &crate::Project| {
+            let global = project.settings.layer(SettingsScope::Global).agents.memory.cross_agent_sync;
+            let ws =
+                project.is_trusted() && project.settings.layer(SettingsScope::Project).agents.memory.cross_agent_sync;
+            global || ws
+        };
+        if let Ok(Some((_, project))) = self.window(root) {
+            return check_project(&project);
+        }
+        if let Some(project) = self.0.mcp_background.project(&self.0, root) {
+            return check_project(&project);
+        }
+        self.0.global_settings.effective().agents.memory.cross_agent_sync
+    }
 }
 impl ToolRegistry for Registry {
     fn projects(&self) -> Vec<PathBuf> {
@@ -128,6 +147,9 @@ impl ToolRegistry for Registry {
     fn tools(&self, root: &Path) -> Result<Vec<ide_mcp::Tool>, String> {
         let trusted = self.lists_as_trusted(root)?;
         let mut all: Vec<_> = tools().into_iter().map(|t| t.metadata).collect();
+        if self.cross_agent_sync_enabled(root) {
+            all.extend(memory::tools().into_iter().map(|t| t.metadata));
+        }
         if let Some(plugins) = self.0.plugin_host() {
             all.extend(plugins.mcp_tools(root).into_iter().map(|(_, _, tool)| tool));
         }
@@ -159,7 +181,11 @@ impl ToolRegistry for Registry {
         {
             return self.call_plugin(window, project, plugins, plugin, tool, metadata, arguments, cancel, client);
         }
-        let tool = tools()
+        let mut available = tools();
+        if self.cross_agent_sync_enabled(root) {
+            available.extend(memory::tools());
+        }
+        let tool = available
             .into_iter()
             .find(|t| t.metadata.name == name && allowed(&t.metadata, project.is_trusted()))
             .ok_or_else(|| ToolCallError::UnknownTool(format!("unknown tool: {name}")))?;

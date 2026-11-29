@@ -833,6 +833,56 @@ async fn session_new_and_load_forward_staged_skill_directories_and_disabled_skil
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_new_and_load_apply_copilot_memory_gating_and_system_message() {
+    let server =
+        Arc::new(FakeCopilotServer { peer: OnceLock::new(), calls: Mutex::new(Vec::new()), background_shell: false });
+    let updates = Arc::new(CollectUpdates(Mutex::new(Vec::new())));
+    let server_clone = server.clone();
+    let client = attach(updates, move |events| {
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (ar, aw) = tokio::io::split(a);
+        let (br, bw) = tokio::io::split(b);
+        let srv_peer = Peer::connect_framed(br, bw, server_clone.clone(), Framing::ContentLength);
+        let _ = server_clone.peer.set(srv_peer);
+        Ok(Peer::connect_framed(ar, aw, events, Framing::ContentLength))
+    })
+    .unwrap();
+    let _: Value = client.request("initialize", json!({}), None).await.unwrap();
+    let meta = json!({
+        "openidea": {
+            "memory": {
+                "autoMemory": "readOnly",
+                "copilotExcludeStoreMemory": true,
+                "copilotDisableCustomInstructions": true,
+                "copilotSystemMessage": "## Memory (shared)\nRun targeted tests."
+            }
+        }
+    });
+    let _: Value =
+        client.request("session/new", json!({ "cwd": "/tmp", "mcpServers": [], "_meta": meta }), None).await.unwrap();
+    let _: Value = client
+        .request(
+            "session/load",
+            json!({ "sessionId": "cop-sess-1", "cwd": "/tmp", "mcpServers": [], "_meta": meta }),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let calls = server.calls.lock();
+    for method in ["session.create", "session.resume"] {
+        let params = calls.iter().find_map(|(m, p)| (m == method).then_some(p)).expect(method);
+        assert_eq!(params["excludedTools"], json!(["store_memory"]), "{method}: {params}");
+        assert_eq!(params["customInstructions"], json!(false), "{method}: {params}");
+        assert_eq!(
+            params["systemMessage"],
+            json!({ "mode": "append", "content": "## Memory (shared)\nRun targeted tests." }),
+            "{method}: {params}"
+        );
+    }
+}
+
 #[test]
 fn translates_context_attribution_without_double_counting_parent_rollups() {
     let payload = json!({

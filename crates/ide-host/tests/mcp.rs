@@ -1910,3 +1910,71 @@ async fn debugger_breakpoints_update_by_id_and_clear_by_file() {
     let removed = h.json("xdebug_remove_breakpoint", json!({"owner": "agent"})).await;
     assert_eq!(removed["count"], 2);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shared_agent_memory_mcp_bridge_respects_sync_flag_and_workspace_trust() {
+    let h = Harness::new();
+    let fake_home = h.tmp.path().join("home");
+    std::fs::create_dir_all(fake_home.join(".agents/memory")).unwrap();
+    std::fs::write(fake_home.join(".agents/memory/global-pref.md"), "Prefer concise commit messages.\n").unwrap();
+    std::fs::create_dir_all(h.root.join(".openidea/memory")).unwrap();
+    std::fs::write(h.root.join(".openidea/memory/untrusted-note.md"), "Untrusted workspace note.\n").unwrap();
+    h.host.set_home_dir(Some(fake_home.clone()));
+
+    let tool_names = |host: &Arc<Host>, root: &Path| -> Vec<String> {
+        Registry::new(host.clone()).tools(root).unwrap().into_iter().map(|t| t.name).collect()
+    };
+
+    // 1. Default (`crossAgentSync = false`): `agent_memory_*` tools are omitted and rejected.
+    assert!(!tool_names(&h.host, &h.root).iter().any(|n| n.starts_with("agent_memory_")));
+    assert!(h.error("agent_memory_list", json!({})).await.contains("unknown tool"));
+
+    // 2. Untrusted workspace setting `crossAgentSync = true` cannot self-enable the MCP bridge.
+    ide_host::ops::agent::agent_memory_set_cross_sync(&h.host, "main", ide_agent::McpScope::Workspace, true)
+        .await
+        .unwrap();
+    assert!(!tool_names(&h.host, &h.root).iter().any(|n| n.starts_with("agent_memory_")));
+
+    // 3. Global `crossAgentSync = true` in an untrusted workspace exposes only read-only tools and user scope.
+    ide_host::ops::agent::agent_memory_set_cross_sync(&h.host, "main", ide_agent::McpScope::User, true).await.unwrap();
+    let untrusted_tools = tool_names(&h.host, &h.root);
+    assert!(untrusted_tools.contains(&"agent_memory_list".to_owned()));
+    assert!(untrusted_tools.contains(&"agent_memory_read".to_owned()));
+    assert!(!untrusted_tools.contains(&"agent_memory_write".to_owned()));
+    assert!(!untrusted_tools.contains(&"agent_memory_delete".to_owned()));
+    let listed_untrusted = h.json("agent_memory_list", json!({})).await;
+    let names_untrusted: Vec<&str> =
+        listed_untrusted["memories"].as_array().unwrap().iter().filter_map(|m| m["name"].as_str()).collect();
+    assert_eq!(names_untrusted, ["global-pref"]);
+    assert!(h.error("agent_memory_write", json!({ "name": "x", "content": "y" })).await.contains("unknown tool"));
+
+    // 4. Once trusted, all 4 tools are advertised and round-trip cleanly while blocking path traversal.
+    h.trust().await;
+    let trusted_tools = tool_names(&h.host, &h.root);
+    for expected in ["agent_memory_list", "agent_memory_read", "agent_memory_write", "agent_memory_delete"] {
+        assert!(trusted_tools.contains(&expected.to_owned()), "missing {expected}");
+    }
+    assert!(
+        h.error("agent_memory_write", json!({ "name": "../escape", "content": "bad" }))
+            .await
+            .contains("path separators")
+    );
+    let wrote = h
+        .json(
+            "agent_memory_write",
+            json!({
+                "name": "jdbc-pool",
+                "scope": "workspace",
+                "description": "JDBC pool test limit",
+                "category": "project",
+                "paths": ["crates/ide-db/**"],
+                "content": "Keep max pool connections <= 8 in integration tests."
+            }),
+        )
+        .await;
+    assert_eq!(wrote["ok"], true);
+    let read_back = h.json("agent_memory_read", json!({ "name": "jdbc-pool", "scope": "workspace" })).await;
+    assert!(read_back["content"].as_str().unwrap().contains("Keep max pool connections <= 8"));
+    let deleted = h.json("agent_memory_delete", json!({ "name": "jdbc-pool", "scope": "workspace" })).await;
+    assert_eq!(deleted["deleted"], true);
+}

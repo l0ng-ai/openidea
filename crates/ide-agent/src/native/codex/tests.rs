@@ -1696,6 +1696,57 @@ async fn goal_commands_set_pause_resume_and_clear_through_app_server() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn memories_commands_read_toggle_and_reset_through_app_server() {
+    for (prompt, method, has_thread_id, expected_params, result, expected_text) in [
+        (
+            "/memories",
+            "thread/memory/read",
+            true,
+            json!({ "threadId": "s" }),
+            json!({ "summary": "Remembered: run targeted tests first." }),
+            "Remembered: run targeted tests first.",
+        ),
+        (
+            "/memories show",
+            "thread/memory/read",
+            true,
+            json!({ "threadId": "s" }),
+            json!({ "summary": null }),
+            "No consolidated memories for this thread yet.",
+        ),
+        (
+            "/memories on",
+            "thread/memoryMode/set",
+            true,
+            json!({ "threadId": "s", "mode": "enabled" }),
+            json!({}),
+            "Memory generation enabled for this thread.",
+        ),
+        (
+            "/memories off",
+            "thread/memoryMode/set",
+            true,
+            json!({ "threadId": "s", "mode": "disabled" }),
+            json!({}),
+            "Memory generation disabled for this thread.",
+        ),
+        ("/memories reset", "memory/reset", false, Value::Null, json!({}), "Reset local Codex memories."),
+    ] {
+        let (results, client, frames, _meta, _codex) =
+            replay_transcript(Scenario::Command(prompt), command_transcript(&[(method, result)])).await;
+        let session = session_of(&results, "new");
+        let sent = sent(&frames, method);
+        assert_eq!(sent.len(), 1, "{prompt}");
+        let mut expected = expected_params;
+        if has_thread_id {
+            expected["threadId"] = json!(session);
+            assert_eq!(sent[0]["params"], expected, "{prompt}");
+        }
+        assert_eq!(client.text(&session, "agent_message_chunk"), expected_text, "{prompt}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn missing_review_arguments_print_usage_without_starting_a_turn() {
     for prompt in ["/review-branch", "/review-commit", "/rename", "/goal"] {
         let (results, client, frames, _meta, _codex) =
@@ -2087,6 +2138,8 @@ fn skills_become_commands_with_their_invocation_names() {
     let builtins = builtin_commands();
     let goal = builtins.iter().find(|c| c.name == "goal").unwrap();
     assert_eq!(goal.choices.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["clear", "pause", "resume"]);
+    let memories = builtins.iter().find(|c| c.name == "memories").unwrap();
+    assert_eq!(memories.choices.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["show", "on", "off", "reset"]);
     let mcp = builtins.iter().find(|c| c.name == "mcp").unwrap();
     assert_eq!(mcp.choices.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["reconnect"]);
     assert!(skill_commands(&json!({"data": []})).unwrap()["availableCommands"].as_array().unwrap().is_empty());
@@ -2102,6 +2155,28 @@ fn workspace_roots_join_the_thread_roots() {
     let mut request = json!({});
     apply_thread_config(&json!({ "cwd": "/w/api", "mcpServers": [] }), &mut request);
     assert!(request.get("runtimeWorkspaceRoots").is_none());
+
+    let mut mem_req = json!({});
+    apply_thread_config(
+        &json!({
+            "cwd": "/w/api",
+            "mcpServers": [],
+            "_meta": {
+                "openidea": {
+                    "skills": { "codexOff": [["noisy", "/repo/.agents/skills/noisy/SKILL.md"]] },
+                    "memory": {
+                        "codexUseMemories": true,
+                        "codexGenerateMemories": false,
+                        "codexDeveloperInstructions": "## Memory (style)\nUse targeted selectors."
+                    }
+                }
+            }
+        }),
+        &mut mem_req,
+    );
+    assert_eq!(mem_req["config"]["memories"], json!({ "use_memories": true, "generate_memories": false }));
+    assert_eq!(mem_req["config"]["developer_instructions"], "## Memory (style)\nUse targeted selectors.");
+    assert_eq!(mem_req["config"]["skills"]["config"][0]["enabled"], false);
 }
 
 #[tokio::test(flavor = "multi_thread")]

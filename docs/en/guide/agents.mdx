@@ -153,6 +153,13 @@ Each skill runs in one of three modes, set globally or per workspace without eve
 
 In the composer, `/skills` (or the **Add Context** menu) opens the per-session picker next to the MCP one: turn individual skills off for this task only, or **Reset** to the inherited modes. The `/` menu offers the active skills of every agent, and Claude Code, Copilot and Codex all receive the same set. Agents that only speak ACP keep their own `/` menu, so turning a skill off there stops OpenIDEA from offering it but is otherwise best-effort.
 
+### Agent memory
+
+**Settings › Agents › Memory** brings together instruction files (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, `GEMINI.md`), path-scoped rules (`.claude/rules`, `.github/instructions`, `.cursor/rules`, `.agents/memory`) and cross-session auto-memories (Claude Code's `~/.claude/projects/…/memory`, Codex's `~/.codex/memories`, Hermes' `MEMORY.md` and `USER.md`), deduplicating symlinks and `@AGENTS.md` wrapper imports without modifying tracked repository files.
+
+- **Auto-Memory policy (`Inherit`, `Read & Write`, `Read Only`, `Off`)**: set globally or per workspace, or overridden per task in the composer's **Memory** picker (`/memory` or `/memories` in the composer, or **Memory…** in the **+** menu). **Read Only** recalls past notes without saving new ones from exploratory conversations.
+- **Promote & shared MCP bridge**: promote a learned auto-memory note directly into `AGENTS.md` or `.agents/memory/`, and optionally turn on **Share OpenIDEA memories via built-in MCP server** so MCP-capable agents (including Cursor, Gemini CLI, OpenCode and custom ACP agents) can list, read, write and delete portable notes in `~/.agents/memory` and `.openidea/memory`.
+
 While the agent works, the line under the conversation says what it is doing: thinking, reading, editing, running a command, writing its reply.
 
 ## Add a custom agent

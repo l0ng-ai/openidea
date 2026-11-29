@@ -13,6 +13,7 @@ import type {
   AgentEvent,
   AgentImage,
   AgentLimit,
+  AgentMemoryOverrides,
   AgentModelCatalog,
   AgentPrompt,
   AgentProvider,
@@ -99,6 +100,8 @@ export interface Draft {
   mcpOverrides?: Record<string, boolean>;
   /** Per-session skill modes (`skill name` -> mode) for the next task. */
   skillOverrides?: Record<string, AgentSkillMode>;
+  /** Per-session memory overrides for the next task. */
+  memoryOverrides?: AgentMemoryOverrides;
 }
 
 /** Composer key of the New Task page; sessions use their task id. */
@@ -1353,6 +1356,7 @@ export async function startTask(
         base: isolation === "worktree" ? draft.base : null,
         mcpOverrides: draft.mcpOverrides ?? {},
         skillOverrides: draft.skillOverrides ?? {},
+        memoryOverrides: draft.memoryOverrides ?? null,
         // A `!` command runs in the new task before the agent hears anything.
         idle: command !== null,
       }),
@@ -1891,6 +1895,11 @@ export function setDraftSkillOverrides(skillOverrides: Record<string, AgentSkill
   updateDraft({ skillOverrides });
 }
 
+export function setDraftMemoryOverrides(memoryOverrides: AgentMemoryOverrides) {
+  const isEmpty = memoryOverrides.autoMemory == null && Object.keys(memoryOverrides.entries ?? {}).length === 0;
+  updateDraft({ memoryOverrides: isEmpty ? undefined : memoryOverrides });
+}
+
 export async function setTaskMcpOverrides(task: string, overrides: Record<string, boolean>): Promise<void> {
   const prev = useAgents.getState().tasks.get(task);
   if (prev) {
@@ -1912,6 +1921,20 @@ export async function setTaskSkillOverrides(task: string, overrides: Record<stri
     }));
   }
   const updated = await call(commands.agentSetSkillOverrides(task, overrides));
+  useAgents.setState((s) => ({
+    tasks: new Map(s.tasks).set(task, updated),
+  }));
+}
+
+export async function setTaskMemoryOverrides(task: string, overrides: AgentMemoryOverrides): Promise<void> {
+  const isEmpty = overrides.autoMemory == null && Object.keys(overrides.entries ?? {}).length === 0;
+  const prev = useAgents.getState().tasks.get(task);
+  if (prev) {
+    useAgents.setState((s) => ({
+      tasks: new Map(s.tasks).set(task, { ...prev, memoryOverrides: isEmpty ? null : overrides }),
+    }));
+  }
+  const updated = await call(commands.agentSetMemoryOverrides(task, overrides));
   useAgents.setState((s) => ({
     tasks: new Map(s.tasks).set(task, updated),
   }));

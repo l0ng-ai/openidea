@@ -10,6 +10,7 @@ const agentCreate = vi.fn();
 const agentMcpList = vi.fn();
 const agentMcpDiscoverSources = vi.fn();
 const agentSkillsList = vi.fn();
+const agentMemoryList = vi.fn();
 const vcsBranches = vi.fn();
 const vcsBranchInfo = vi.fn();
 const clipboardImage = vi.fn();
@@ -26,6 +27,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       agentMcpList: () => agentMcpList(),
       agentMcpDiscoverSources: () => agentMcpDiscoverSources(),
       agentSkillsList: () => agentSkillsList(),
+      agentMemoryList: () => agentMemoryList(),
       agentRefreshModels: async (provider: string) => ({
         status: "ok",
         data: {
@@ -117,6 +119,16 @@ beforeEach(() => {
   for (const request of [agentMcpList, agentMcpDiscoverSources, agentSkillsList]) {
     request.mockReset().mockResolvedValue({ status: "ok", data: [] });
   }
+  agentMemoryList.mockReset().mockResolvedValue({
+    status: "ok",
+    data: {
+      entries: [],
+      providers: [],
+      autoMemory: "inherit",
+      autoMemoryOrigin: "none",
+      crossAgentSync: false,
+    },
+  });
   clipboardImage.mockReset().mockResolvedValue({
     status: "ok",
     data: "data:image/png;base64,iVBORw0KGgo=",
@@ -509,6 +521,63 @@ describe("New Task composer commands", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     expect(textOf(box)).toBe("");
     expect(await screen.findByText("Session Skills")).toBeInTheDocument();
+  });
+
+  it("opens Session Memory on /memory or /memories across agents while Tab descends into native subcommands", async () => {
+    // 1. Agent without a native `/memory` command (e.g. Claude / Cursor ACP): `/mem` offers `/memory` and opens Session Memory.
+    agentCommands.mockResolvedValue({ status: "ok", data: [] });
+    const { unmount } = render(<HomeEditor />);
+    await waitFor(() => expect(agentCommands).toHaveBeenCalled());
+    let box = screen.getByRole("textbox");
+    typeIn(box, "/mem");
+    const list1 = await screen.findByRole("listbox", { name: "Commands" });
+    expect(within(list1).getByRole("option", { selected: true })).toHaveTextContent("/memory");
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(textOf(box)).toBe("");
+    expect(await screen.findByText("Session Memory")).toBeInTheDocument();
+    expect(agentMemoryList).toHaveBeenCalledOnce();
+    unmount();
+
+    // 2. Copilot / Codex with native subcommands (`/memory [on|off|show]`): Tab descends into choices while Enter opens Session Memory.
+    agentCommands.mockResolvedValue({
+      status: "ok",
+      data: [
+        {
+          name: "memory",
+          description: "Show memory status, or enable/disable memory across sessions",
+          hint: "[on|off|show]",
+          source: "command",
+          choices: [
+            { name: "on", description: "Enable cross-session memory" },
+            { name: "off", description: "Disable cross-session memory" },
+            { name: "show", description: "Show memory status" },
+          ],
+        },
+      ],
+    });
+    render(<HomeEditor />);
+    await waitFor(() => expect(agentCommands).toHaveBeenCalled());
+    box = screen.getByRole("textbox");
+    typeIn(box, "/mem");
+    await screen.findByRole("listbox", { name: "Commands" });
+    fireEvent.keyDown(box, { key: "Tab" });
+    expect(textOf(box)).toBe("/memory ");
+    const subList = await screen.findByRole("listbox", { name: "Commands" });
+    expect(
+      within(subList)
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual([
+      "/memory onEnable cross-session memory",
+      "/memory offDisable cross-session memory",
+      "/memory showShow memory status",
+    ]);
+
+    // Bare `/memories` submitted with Enter also opens Session Memory.
+    typeIn(box, "/memories");
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(textOf(box)).toBe("");
+    expect(await screen.findByText("Session Memory")).toBeInTheDocument();
   });
 
   it("shows an inline argument hint after /command space without altering the composer text", async () => {

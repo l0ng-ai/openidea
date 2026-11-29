@@ -41,6 +41,7 @@ export function ContextMeter({
   cost,
   turnTokens,
   now,
+  onOpenMemory,
 }: {
   task: AgentTask;
   usage: AgentUsage | null;
@@ -48,6 +49,7 @@ export function ContextMeter({
   cost: AgentCost | null;
   turnTokens: AgentTokens | null;
   now: number;
+  onOpenMemory?: () => void;
 }) {
   const tx = useTx();
   const label = usage ? usageLabel(usage) : null;
@@ -150,6 +152,7 @@ export function ContextMeter({
           turnTokens={turnTokens}
           now={now}
           onClose={close}
+          onOpenMemory={onOpenMemory}
           closing={!open}
         />
       </Popup>
@@ -165,6 +168,7 @@ function SessionInfoDetails({
   turnTokens,
   now,
   onClose,
+  onOpenMemory,
   closing,
 }: {
   task: AgentTask;
@@ -174,6 +178,7 @@ function SessionInfoDetails({
   turnTokens: AgentTokens | null;
   now: number;
   onClose: () => void;
+  onOpenMemory?: () => void;
   closing: boolean;
 }) {
   const canQueryBreakdown = Boolean(usage && task.capabilities?.contextUsage && task.status !== "archived");
@@ -295,7 +300,19 @@ function SessionInfoDetails({
             <BreakdownGroup title="System" items={grouped.system} maxTokens={effectiveMax} />
           )}
           {grouped && grouped.userContext.length > 0 && (
-            <BreakdownGroup title="User Context" items={grouped.userContext} maxTokens={effectiveMax} />
+            <BreakdownGroup
+              title="User Context"
+              items={grouped.userContext}
+              maxTokens={effectiveMax}
+              onSelectMemory={
+                onOpenMemory
+                  ? () => {
+                      onClose();
+                      onOpenMemory();
+                    }
+                  : undefined
+              }
+            />
           )}
           {report?.isAutoCompactEnabled && report.autoCompactThreshold != null && (
             <span className={styles.sessionInfoMuted}>
@@ -363,10 +380,12 @@ function BreakdownGroup({
   title,
   items,
   maxTokens,
+  onSelectMemory,
 }: {
   title: "System" | "User Context";
   items: readonly AgentContextCategory[];
   maxTokens: number;
+  onSelectMemory?: () => void;
 }) {
   const tx = useTx();
   return (
@@ -375,16 +394,25 @@ function BreakdownGroup({
         <T>{title}</T>
       </div>
       <ul className={styles.contextBreakdownList}>
-        {items.map((c) => (
-          <li
-            key={c.name}
-            className={styles.contextBreakdownRow}
-            {...tooltipAttrs(tx("{tokens} tokens").replace("{tokens}", c.tokens.toLocaleString()), undefined, true)}
-          >
-            <span>{tx(c.name)}</span>
-            <span className={styles.contextBreakdownShare}>{contextShareLabel(c.tokens, maxTokens)}</span>
-          </li>
-        ))}
+        {items.map((c) => {
+          const isMemoryLink = c.name === "Memory files" && !!onSelectMemory;
+          return (
+            <li
+              key={c.name}
+              className={styles.contextBreakdownRow}
+              {...tooltipAttrs(tx("{tokens} tokens").replace("{tokens}", c.tokens.toLocaleString()), undefined, true)}
+            >
+              {isMemoryLink ? (
+                <button type="button" className={styles.contextBreakdownLink} onClick={onSelectMemory}>
+                  {tx(c.name)}
+                </button>
+              ) : (
+                <span>{tx(c.name)}</span>
+              )}
+              <span className={styles.contextBreakdownShare}>{contextShareLabel(c.tokens, maxTokens)}</span>
+            </li>
+          );
+        })}
       </ul>
     </div>
   );

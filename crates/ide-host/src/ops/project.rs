@@ -483,8 +483,13 @@ pub fn set_settings(
             project.agents.notify_mcp_servers_changed();
         }
     }
-    // A skill policy change re-resolves the modes; an idle session restarts to pick them up.
-    if key == "agents" || key == "agents.skills" || key.starts_with("agents.skills.") {
+    // A skill or memory policy change re-resolves the modes; an idle session restarts to pick them up.
+    if key == "agents"
+        || key == "agents.skills"
+        || key.starts_with("agents.skills.")
+        || key == "agents.memory"
+        || key.starts_with("agents.memory.")
+    {
         for project in affected() {
             project.agents.notify_mcp_servers_changed();
         }

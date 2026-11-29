@@ -46,7 +46,7 @@ export const commands = {
 	agentContextUsage: (task: string) => typedError<AgentContextUsage, IdeError>(__TAURI_INVOKE("agent_context_usage", { task })),
 	/**  Default Copilot CLI sign-in status alongside authenticated `github.com` accounts in `gh`. */
 	agentCopilotAuthStatus: () => typedError<CopilotAuthStatus, IdeError>(__TAURI_INVOKE("agent_copilot_auth_status")),
-	agentCreate: (request: NewAgentTask) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_create", { request })),
+	agentCreate: (request: NewAgentTask_Deserialize) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_create", { request })),
 	/**  Imports a JetBrains `acp.json` file's `agent_servers` entries as custom agents. */
 	agentCustomImport: (text: string) => typedError<AcpImportOutcome[], IdeError>(__TAURI_INVOKE("agent_custom_import", { text })),
 	/**  Removes a custom agent's file (registry installs go through `agent_registry_remove`). */
@@ -110,6 +110,31 @@ export const commands = {
 	agentMcpSetEnabled: (id: string, enabled: boolean) => typedError<McpServer[], IdeError>(__TAURI_INVOKE("agent_mcp_set_enabled", { id, enabled })),
 	/**  Tests an MCP server by connecting (`initialize`) and listing its tools (`tools/list`). */
 	agentMcpTest: (id: string) => typedError<McpProbeResult, IdeError>(__TAURI_INVOKE("agent_mcp_test", { id })),
+	/**  Creates a new instruction, path-scoped rule, or shared memory file on disk. */
+	agentMemoryCreate: (input: CreateAgentMemoryInput) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_create", { input })),
+	/**  Deletes a writable memory entry (learned auto-memory note or OpenIDEA shared memory file). */
+	agentMemoryDelete: (id: string) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_delete", { id })),
+	/**
+	 *  Discovers every agent instruction file, path-scoped rule, and learned auto-memory note
+	 *  with resolved modes and per-provider auto-memory statuses.
+	 */
+	agentMemoryList: () => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_list")),
+	/**  Promotes a learned auto-memory note into `<workspace>/AGENTS.md` or `.agents/memory/<slug>.md`. */
+	agentMemoryPromote: (input: PromoteAgentMemoryInput) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_promote", { input })),
+	/**  Clears local auto-memory files for `provider` (`claude`, `codex`, or `hermes`). */
+	agentMemoryResetProvider: (provider: string) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_reset_provider", { provider })),
+	/**
+	 *  Sets the cross-session auto-memory policy (`Inherit`, `ReadWrite`, `ReadOnly`, `Off`)
+	 *  globally or for one `provider` in `scope`.
+	 */
+	agentMemorySetAuto: (scope: McpScope, provider: string | null, mode: AutoMemoryMode) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_set_auto", { scope, provider, mode })),
+	/**  Toggles the built-in `openidea` MCP shared memory bridge (`agents.memory.crossAgentSync`). */
+	agentMemorySetCrossSync: (scope: McpScope, enabled: boolean) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_set_cross_sync", { scope, enabled })),
+	/**
+	 *  Sets how memory entry `id` runs in `scope` (`settings.toml` vs `.openidea/settings.toml`),
+	 *  never modifying the file on disk.
+	 */
+	agentMemorySetMode: (id: string, scope: McpScope, mode: AgentMemoryMode, agents: string[]) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_set_mode", { id, scope, mode, agents })),
 	/**  Wakes any task waiting in the transient network outage loop so reachability is probed now. */
 	agentPokeNetwork: () => typedError<null, IdeError>(__TAURI_INVOKE("agent_poke_network")),
 	/**  Probes Copilot's model catalog for a staged GitHub account without persisting until Apply. */
@@ -192,6 +217,8 @@ export const commands = {
 	agentSetEnv: (id: string, env: { [key in string]: string }) => typedError<null, IdeError>(__TAURI_INVOKE("agent_set_env", { id, env })),
 	/**  Updates per-session MCP server enable/disable overrides on `task`. */
 	agentSetMcpOverrides: (task: string, overrides: { [key in string]: boolean }) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_set_mcp_overrides", { task, overrides })),
+	/**  Updates per-session memory overrides (auto-memory mode and per-entry modes) on `task`. */
+	agentSetMemoryOverrides: (task: string, overrides: AgentMemoryOverrides_Deserialize) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_set_memory_overrides", { task, overrides })),
 	/**
 	 *  Overrides the recovery / network auto-retry window (`None` = global default,
 	 *  `Some(0)` = Off / Ask, `Some(minutes)` = override) for `task`.
@@ -2826,6 +2853,39 @@ export type AgentAcceptSkipped = {
 /**  Why a task needs the user's attention (native / in-app notify). */
 export type AgentAttentionReason = "finished" | "input" | "failed";
 
+/**  Live auto-memory status and capability summary for one agent family. */
+export type AgentAutoMemoryStatus = AgentAutoMemoryStatus_Serialize | AgentAutoMemoryStatus_Deserialize;
+
+/**  Live auto-memory status and capability summary for one agent family. */
+export type AgentAutoMemoryStatus_Deserialize = {
+	provider: string,
+	label: string,
+	mode: AutoMemoryMode,
+	origin: AgentMemoryOrigin,
+	noteCount: number,
+	rolloutCount: number,
+	approxTokens: number,
+	storagePath?: IpcPath | null,
+	supportsAutoControl: boolean,
+	supportsFileExclusion: boolean,
+	supportsReset: boolean,
+};
+
+/**  Live auto-memory status and capability summary for one agent family. */
+export type AgentAutoMemoryStatus_Serialize = {
+	provider: string,
+	label: string,
+	mode: AutoMemoryMode,
+	origin: AgentMemoryOrigin,
+	noteCount: number,
+	rolloutCount: number,
+	approxTokens: number,
+	storagePath?: IpcPath | null,
+	supportsAutoControl: boolean,
+	supportsFileExclusion: boolean,
+	supportsReset: boolean,
+};
+
 /**  A task the agent runs in the background while the conversation goes on. */
 export type AgentBackgroundTask = {
 	id: string,
@@ -3237,6 +3297,235 @@ export type AgentMcpServer_Serialize = {
 	agents?: string[],
 };
 
+/**  Full catalog returned to Settings › Agents › Memory and the Composer `MemoryPicker`. */
+export type AgentMemoryCatalog = AgentMemoryCatalog_Serialize | AgentMemoryCatalog_Deserialize;
+
+/**  Full catalog returned to Settings › Agents › Memory and the Composer `MemoryPicker`. */
+export type AgentMemoryCatalog_Deserialize = {
+	entries: AgentMemoryState_Deserialize[],
+	providers: AgentAutoMemoryStatus_Deserialize[],
+	autoMemory: AutoMemoryMode,
+	autoMemoryOrigin: AgentMemoryOrigin,
+	crossAgentSync: boolean,
+};
+
+/**  Full catalog returned to Settings › Agents › Memory and the Composer `MemoryPicker`. */
+export type AgentMemoryCatalog_Serialize = {
+	entries: AgentMemoryState_Serialize[],
+	providers: AgentAutoMemoryStatus_Serialize[],
+	autoMemory: AutoMemoryMode,
+	autoMemoryOrigin: AgentMemoryOrigin,
+	crossAgentSync: boolean,
+};
+
+/**  Target format when creating a new memory or instruction file from Settings › Agents › Memory. */
+export type AgentMemoryCreateTarget = 
+/**  `<workspace>/AGENTS.md` (or `~/.codex/AGENTS.md` in User scope). */
+"agentsMd" | 
+/**  `<workspace>/.agents/memory/<slug>.md` or `~/.agents/memory/<slug>.md`. */
+"sharedMemory" | 
+/**  `<workspace>/.claude/rules/<slug>.md` or `~/.claude/rules/<slug>.md`. */
+"claudeRule" | 
+/**  `<workspace>/.github/instructions/<slug>.instructions.md` or `~/.copilot/instructions/<slug>.instructions.md`. */
+"copilotInstruction" | 
+/**  `<workspace>/.cursor/rules/<slug>.mdc`. */
+"cursorRule";
+
+/**  One discovered instruction file, rule file, or learned auto-memory note. */
+export type AgentMemoryEntry = AgentMemoryEntry_Serialize | AgentMemoryEntry_Deserialize;
+
+/**  One memory or instruction entry's policy in Settings › Agents › Memory. */
+export type AgentMemoryEntryPolicy = AgentMemoryEntryPolicy_Serialize | AgentMemoryEntryPolicy_Deserialize;
+
+/**  One memory or instruction entry's policy in Settings › Agents › Memory. */
+export type AgentMemoryEntryPolicy_Deserialize = {
+	mode?: AgentMemoryMode,
+	/**  Agent provider ids this entry applies to; empty means all agents. */
+	agents?: string[],
+};
+
+/**  One memory or instruction entry's policy in Settings › Agents › Memory. */
+export type AgentMemoryEntryPolicy_Serialize = {
+	mode: AgentMemoryMode,
+	/**  Agent provider ids this entry applies to; empty means all agents. */
+	agents?: string[],
+};
+
+/**  One discovered instruction file, rule file, or learned auto-memory note. */
+export type AgentMemoryEntry_Deserialize = {
+	/**  Stable identifier (`"<source>::<rel_key>"`). */
+	id: string,
+	title: string,
+	description: string,
+	kind: AgentMemoryKind,
+	source: AgentMemorySource,
+	/**  Secondary sources whose symlink or `@AGENTS.md` import resolved to this same canonical file. */
+	alsoIn?: AgentMemorySource[],
+	/**  Canonical file path on disk. */
+	path: IpcPath,
+	/**  Normalized path-scoping globs (`paths:` in Claude, `applyTo:` in Copilot, `globs:` in Cursor). */
+	paths?: string[],
+	/**  Optional memory category (`user`, `feedback`, `project`, `reference`, `profile`). */
+	category?: string | null,
+	/**  Approximate prompt token cost (~4 chars/token). */
+	approxTokens: number,
+	lineCount: number,
+	byteLen: number,
+	modifiedMs?: number | null,
+	/**  True when OpenIDEA allows deleting or promoting-and-removing this file (auto-memory notes and `.agents/memory` / `.openidea/memory` files). */
+	writable: boolean,
+	valid: boolean,
+	warnings?: string[],
+};
+
+/**  One discovered instruction file, rule file, or learned auto-memory note. */
+export type AgentMemoryEntry_Serialize = {
+	/**  Stable identifier (`"<source>::<rel_key>"`). */
+	id: string,
+	title: string,
+	description: string,
+	kind: AgentMemoryKind,
+	source: AgentMemorySource,
+	/**  Secondary sources whose symlink or `@AGENTS.md` import resolved to this same canonical file. */
+	alsoIn?: AgentMemorySource[],
+	/**  Canonical file path on disk. */
+	path: IpcPath,
+	/**  Normalized path-scoping globs (`paths:` in Claude, `applyTo:` in Copilot, `globs:` in Cursor). */
+	paths?: string[],
+	/**  Optional memory category (`user`, `feedback`, `project`, `reference`, `profile`). */
+	category?: string | null,
+	/**  Approximate prompt token cost (~4 chars/token). */
+	approxTokens: number,
+	lineCount: number,
+	byteLen: number,
+	modifiedMs?: number | null,
+	/**  True when OpenIDEA allows deleting or promoting-and-removing this file (auto-memory notes and `.agents/memory` / `.openidea/memory` files). */
+	writable: boolean,
+	valid: boolean,
+	warnings?: string[],
+};
+
+/**  Kind of discovered agent memory entry. */
+export type AgentMemoryKind = 
+/**  Always-loaded instruction document (`AGENTS.md`, `CLAUDE.md`, `copilot-instructions.md`, `GEMINI.md`). */
+"instruction" | 
+/**  Path-scoped or conditional rule (`.claude/rules/*.md`, `*.instructions.md`, `.cursor/rules/*.mdc`). */
+"rule" | 
+/**  Agent-authored cross-session memory note (`MEMORY.md`, Claude topic files, Codex summaries, Hermes `USER.md`). */
+"autoNote";
+
+/**  How an agent instruction, rule, or memory entry may load (`[agents.memory.entries.<id>] mode = …`). */
+export type AgentMemoryMode = 
+/**  Load according to its native rules (always for instructions, matching files for path-scoped rules). */
+"auto" | 
+/**  Force-load into every session regardless of path scoping. */
+"always" | 
+/**  Exclude from sessions where the harness supports it. */
+"off";
+
+/**  Which layer decided an [`AgentMemoryState::mode`] or [`AutoMemoryMode`]. */
+export type AgentMemoryOrigin = "none" | "session" | "workspace" | "user" | 
+/**  Locked `Off` because the workspace is untrusted. */
+"trust";
+
+/**  Per-session memory overrides stored on an [`AgentTask`]. */
+export type AgentMemoryOverrides = AgentMemoryOverrides_Serialize | AgentMemoryOverrides_Deserialize;
+
+/**  Per-session memory overrides stored on an [`AgentTask`]. */
+export type AgentMemoryOverrides_Deserialize = {
+	autoMemory?: AutoMemoryMode | null,
+	entries?: { [key in string]: AgentMemoryMode },
+};
+
+/**  Per-session memory overrides stored on an [`AgentTask`]. */
+export type AgentMemoryOverrides_Serialize = {
+	autoMemory?: AutoMemoryMode | null,
+	entries?: { [key in string]: AgentMemoryMode },
+};
+
+/**  Agent memory settings (`[agents.memory]`). */
+export type AgentMemorySettings = AgentMemorySettings_Serialize | AgentMemorySettings_Deserialize;
+
+/**  Agent memory settings (`[agents.memory]`). */
+export type AgentMemorySettings_Deserialize = {
+	/**  Default cross-session auto-memory policy across agents. */
+	autoMemory?: AutoMemoryMode,
+	/**
+	 *  Expose OpenIDEA shared memories (`~/.agents/memory` and `.openidea/memory`) via the
+	 *  built-in `openidea` MCP server so every MCP-capable agent can read and write portable notes.
+	 */
+	crossAgentSync?: boolean,
+	/**  Optional per-provider auto-memory overrides (`[agents.memory.providers.<provider>]`). */
+	providers?: { [key in string]: AgentProviderMemoryPolicy_Deserialize },
+	/**  Per-entry modes (`[agents.memory.entries.<id>]`). */
+	entries?: { [key in string]: AgentMemoryEntryPolicy_Deserialize },
+};
+
+/**  Agent memory settings (`[agents.memory]`). */
+export type AgentMemorySettings_Serialize = {
+	/**  Default cross-session auto-memory policy across agents. */
+	autoMemory: AutoMemoryMode,
+	/**
+	 *  Expose OpenIDEA shared memories (`~/.agents/memory` and `.openidea/memory`) via the
+	 *  built-in `openidea` MCP server so every MCP-capable agent can read and write portable notes.
+	 */
+	crossAgentSync: boolean,
+	/**  Optional per-provider auto-memory overrides (`[agents.memory.providers.<provider>]`). */
+	providers?: { [key in string]: AgentProviderMemoryPolicy_Serialize },
+	/**  Per-entry modes (`[agents.memory.entries.<id>]`). */
+	entries?: { [key in string]: AgentMemoryEntryPolicy_Serialize },
+};
+
+/**  Which workspace, user, or CLI store a memory entry was discovered in. */
+export type AgentMemorySource = 
+/**  Portable workspace files: `AGENTS.md`, `AGENTS.override.md`, `.agents/memory`, `.openidea/memory`. */
+"workspace" | 
+/**  Portable user files: `~/.agents/memory`. */
+"user" | 
+/**  `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules/**`. */
+"claudeWorkspace" | 
+/**  `~/.claude/CLAUDE.md`, `~/.claude/rules/**`. */
+"claudeUser" | 
+/**  `~/.claude/projects/<repo>/memory/**` (or custom `autoMemoryDirectory`). */
+"claudeAuto" | 
+/**  `.github/copilot-instructions.md`, `.github/instructions/**\/*.instructions.md`. */
+"githubWorkspace" | 
+/**  `~/.copilot/copilot-instructions.md`, `~/.copilot/instructions/**\/*.instructions.md`. */
+"copilotUser" | 
+/**  `~/.codex/AGENTS.md`, `~/.codex/AGENTS.override.md`. */
+"codexUser" | 
+/**  `~/.codex/memories/**` / `~/.codex/memories_v2/**`. */
+"codexAuto" | 
+/**  `.cursor/rules/**\/*.mdc`, `.cursorrules`. */
+"cursorWorkspace" | 
+/**  `GEMINI.md`. */
+"geminiWorkspace" | 
+/**  `~/.gemini/GEMINI.md`. */
+"geminiUser" | 
+/**  `<hermes_profile>/memories/{MEMORY.md,USER.md}`. */
+"hermesAuto";
+
+/**  A discovered memory entry paired with its resolved [`AgentMemoryMode`] and origin. */
+export type AgentMemoryState = AgentMemoryState_Serialize | AgentMemoryState_Deserialize;
+
+/**  A discovered memory entry paired with its resolved [`AgentMemoryMode`] and origin. */
+export type AgentMemoryState_Deserialize = {
+	entry: AgentMemoryEntry_Deserialize,
+	mode: AgentMemoryMode,
+	/**  Optional provider filter from `[agents.memory.entries.<id>]`; empty means all agents. */
+	agents?: string[],
+	origin: AgentMemoryOrigin,
+};
+
+/**  A discovered memory entry paired with its resolved [`AgentMemoryMode`] and origin. */
+export type AgentMemoryState_Serialize = {
+	entry: AgentMemoryEntry_Serialize,
+	mode: AgentMemoryMode,
+	/**  Optional provider filter from `[agents.memory.entries.<id>]`; empty means all agents. */
+	agents?: string[],
+	origin: AgentMemoryOrigin,
+};
+
 /**  Authoritative choices for new tasks, independent of any running session's settings. */
 export type AgentModelCatalog = {
 	provider: string,
@@ -3297,6 +3586,19 @@ export type AgentPrompt = {
 };
 
 export type AgentProvider = AgentProvider_Serialize | AgentProvider_Deserialize;
+
+/**  Per-provider auto-memory policy (`[agents.memory.providers.<id>]`). */
+export type AgentProviderMemoryPolicy = AgentProviderMemoryPolicy_Serialize | AgentProviderMemoryPolicy_Deserialize;
+
+/**  Per-provider auto-memory policy (`[agents.memory.providers.<id>]`). */
+export type AgentProviderMemoryPolicy_Deserialize = {
+	autoMemory?: AutoMemoryMode,
+};
+
+/**  Per-provider auto-memory policy (`[agents.memory.providers.<id>]`). */
+export type AgentProviderMemoryPolicy_Serialize = {
+	autoMemory: AutoMemoryMode,
+};
 
 export type AgentProvider_Deserialize = {
 	id: string,
@@ -3516,6 +3818,11 @@ export type AgentSettings_Deserialize = {
 	 *  files on disk are never modified.
 	 */
 	skills?: { [key in string]: AgentSkillPolicy_Deserialize },
+	/**
+	 *  Agent memory policies (`[agents.memory]`): cross-session auto-memory mode, built-in
+	 *  MCP memory bridge, and per-entry modes; tracked files on disk are never modified.
+	 */
+	memory?: AgentMemorySettings_Deserialize,
 };
 
 /**  Settings › Agents: what the conversation shows and how messages are sent. */
@@ -3588,6 +3895,11 @@ export type AgentSettings_Serialize = {
 	 *  files on disk are never modified.
 	 */
 	skills: { [key in string]: AgentSkillPolicy_Serialize },
+	/**
+	 *  Agent memory policies (`[agents.memory]`): cross-session auto-memory mode, built-in
+	 *  MCP memory bridge, and per-entry modes; tracked files on disk are never modified.
+	 */
+	memory: AgentMemorySettings_Serialize,
 };
 
 /**  One discovered skill: a folder with a `SKILL.md`. */
@@ -3805,6 +4117,8 @@ export type AgentTask_Deserialize = {
 	mcpOverrides?: { [key in string]: boolean },
 	/**  Per-session skill modes (`skill name` -> mode), on top of the settings' policies. */
 	skillOverrides?: { [key in string]: AgentSkillMode },
+	/**  Per-session memory overrides (auto-memory mode and per-entry modes), boxed to keep `AgentEvent::Task` small. */
+	memoryOverrides?: AgentMemoryOverrides_Deserialize | null,
 	/**  Token counts of the last turn and context compressions, when the agent reports them. */
 	stats?: AgentSessionStats,
 	/**
@@ -3866,6 +4180,8 @@ export type AgentTask_Serialize = {
 	mcpOverrides?: { [key in string]: boolean },
 	/**  Per-session skill modes (`skill name` -> mode), on top of the settings' policies. */
 	skillOverrides?: { [key in string]: AgentSkillMode },
+	/**  Per-session memory overrides (auto-memory mode and per-entry modes), boxed to keep `AgentEvent::Task` small. */
+	memoryOverrides?: AgentMemoryOverrides_Serialize | null,
 	/**  Token counts of the last turn and context compressions, when the agent reports them. */
 	stats: AgentSessionStats,
 	/**
@@ -4225,6 +4541,17 @@ export type AutoImportSettings = {
 	optimizeOnTheFly?: boolean,
 	importsOnPaste?: ImportsOnPaste,
 };
+
+/**  How an agent's automatic cross-session memory runs (`[agents.memory] autoMemory = …`). */
+export type AutoMemoryMode = 
+/**  Leave the agent's own configuration untouched. */
+"inherit" | 
+/**  Read past memories and record new ones. */
+"readWrite" | 
+/**  Read past memories without recording new ones. */
+"readOnly" | 
+/**  Neither read nor record cross-session auto-memories. */
+"off";
 
 /**  When local changes are uploaded to the default deployment server. */
 export type AutoUpload = "never" | 
@@ -5533,6 +5860,16 @@ export type CoverageSuite = {
 	hasBranches: boolean,
 	/**  Sorted by path. */
 	files: FileCoverage[],
+};
+
+/**  Payload for creating a new instruction, rule, or shared memory file. */
+export type CreateAgentMemoryInput = {
+	scope: McpScope,
+	target: AgentMemoryCreateTarget,
+	name?: string,
+	description?: string | null,
+	paths?: string[],
+	content: string,
 };
 
 export type CreatePullRequest = {
@@ -11392,7 +11729,9 @@ export type NavigationResult = {
 /**  Default auto-retry window for transient network outages during an active agent turn. */
 export type NetworkRetryWindow = "off" | "15m" | "1h" | "4h" | "24h";
 
-export type NewAgentTask = {
+export type NewAgentTask = NewAgentTask_Serialize | NewAgentTask_Deserialize;
+
+export type NewAgentTask_Deserialize = {
 	/**  Validated by the host; defaults to the window project root. */
 	projectRoot?: IpcPath | null,
 	prompt: AgentPrompt,
@@ -11406,6 +11745,8 @@ export type NewAgentTask = {
 	mcpOverrides?: { [key in string]: boolean },
 	/**  Per-session skill modes (`skill name` -> mode). */
 	skillOverrides?: { [key in string]: AgentSkillMode },
+	/**  Per-session memory overrides (auto-memory mode and per-entry modes). */
+	memoryOverrides?: AgentMemoryOverrides_Deserialize | null,
 	/**
 	 *  Creates the task without sending `prompt` (it only names the task): the composer's
 	 *  `!` command runs in it first.
@@ -11416,6 +11757,34 @@ export type NewAgentTask = {
 	 *  restart, and the agent keeps no session history of its own for it.
 	 */
 	ephemeral?: boolean,
+};
+
+export type NewAgentTask_Serialize = {
+	/**  Validated by the host; defaults to the window project root. */
+	projectRoot: IpcPath | null,
+	prompt: AgentPrompt,
+	provider: string,
+	/**  Settings for the new session (model, mode…). */
+	config: AgentConfigChoice[],
+	isolation: Isolation,
+	/**  Branch to start the worktree from; the current branch when `None`. */
+	base: string | null,
+	/**  Per-session MCP server enable/disable overrides (`server_name` -> `enabled`). */
+	mcpOverrides: { [key in string]: boolean },
+	/**  Per-session skill modes (`skill name` -> mode). */
+	skillOverrides: { [key in string]: AgentSkillMode },
+	/**  Per-session memory overrides (auto-memory mode and per-entry modes). */
+	memoryOverrides?: AgentMemoryOverrides_Serialize | null,
+	/**
+	 *  Creates the task without sending `prompt` (it only names the task): the composer's
+	 *  `!` command runs in it first.
+	 */
+	idle: boolean,
+	/**
+	 *  A throwaway task (Generate Commit Message): it isn't saved, so it doesn't outlive a
+	 *  restart, and the agent keeps no session history of its own for it.
+	 */
+	ephemeral: boolean,
 };
 
 /**  The approvals new agent tasks start with. */
@@ -12745,6 +13114,23 @@ export type ProjectUpdateTarget = {
 	parent: IpcPath | null,
 	detachedSubmodule: boolean,
 };
+
+/**  Payload for promoting an auto-memory note into `AGENTS.md` or `.agents/memory/<slug>.md`. */
+export type PromoteAgentMemoryInput = {
+	sourceId: string,
+	target: PromoteMemoryTarget,
+	ruleName?: string | null,
+	paths?: string[],
+	heading?: string | null,
+	removeSource?: boolean,
+};
+
+/**  Destination when promoting a learned auto-memory note into curated instructions. */
+export type PromoteMemoryTarget = 
+/**  Append under a Markdown heading in `<workspace>/AGENTS.md`. */
+"agentsMd" | 
+/**  Save as `<workspace>/.agents/memory/<slug>.md` (optional `paths:` frontmatter). */
+"sharedRule";
 
 /**
  *  What a plugin asks the user (`ui.pick`, `ui.pick-many`, `ui.input`,

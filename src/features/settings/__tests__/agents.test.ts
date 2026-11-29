@@ -30,6 +30,12 @@ describe("agent chat settings", () => {
       defaults: {},
       mcpServers: {},
       skills: {},
+      memory: {
+        autoMemory: "inherit",
+        crossAgentSync: false,
+        providers: {},
+        entries: {},
+      },
     });
     const stored = validateSettings({
       agents: { showUsageLimits: false, showCost: true, showWorkTime: "no", fitWindowWidth: true },

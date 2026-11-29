@@ -2252,6 +2252,17 @@
   color: var(--fg-secondary);
   font-size: var(--fs-small);
 }
+.contextBreakdownLink {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  cursor: pointer;
+}
+.contextBreakdownLink:hover {
+  text-decoration: underline;
+}
 .contextBreakdownShare {
   color: var(--fg);
 }

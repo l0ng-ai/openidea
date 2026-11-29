@@ -18,6 +18,8 @@ export const AGENTS_GROUP = "Agents";
 export const MCP_PAGE = "agents.mcpServers";
 /** Settings › Agents › Skills: every CLI's SKILL.md folders and their modes. */
 export const SKILLS_PAGE = "agents.skills";
+/** Settings › Agents › Memory: instructions, path-scoped rules, and auto-memories across agents. */
+export const MEMORY_PAGE = "agents.memory";
 /** Settings › Agents › Command Rules. */
 export const POLICY_PAGE = "agents.policy";
 

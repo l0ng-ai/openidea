@@ -6,11 +6,13 @@ use crate::agent_secrets::{AgentSecrets, Kept};
 use ide_agent::registry::{AgentRegistry, RegistryPaths};
 use ide_agent::{
     AcpImportOutcome, AgentAcceptOutcome, AgentChange, AgentChanges, AgentChangesView, AgentCliOffer,
-    AgentCliUpdateResult, AgentCommand, AgentContextUsage, AgentEntry, AgentEvent, AgentLoginEvent, AgentModelCatalog,
-    AgentProbe, AgentPrompt, AgentProvider, AgentQueued, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy,
-    AgentSkillState, AgentTask, CopilotAuthStatus, CustomAgentInput, ExternalSession, InstallRemoteSkillRequest,
-    LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult, McpScope, McpServer, McpServerInput,
-    McpTransport, NewAgentTask, RemoteSkillBrowseResult, RemoteSkillPreview, SkillsPolicy,
+    AgentCliUpdateResult, AgentCommand, AgentContextUsage, AgentEntry, AgentEvent, AgentLoginEvent, AgentMemoryCatalog,
+    AgentMemoryEntryPolicy, AgentMemoryMode, AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog, AgentProbe,
+    AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued, AgentRecoveryReport, AgentSkillMode,
+    AgentSkillPolicy, AgentSkillState, AgentTask, AutoMemoryMode, CopilotAuthStatus, CreateAgentMemoryInput,
+    CustomAgentInput, ExternalSession, InstallRemoteSkillRequest, LoginLaunch, McpExternalSource, McpImportSelection,
+    McpProbeResult, McpScope, McpServer, McpServerInput, McpTransport, NewAgentTask, PromoteAgentMemoryInput,
+    RemoteSkillBrowseResult, RemoteSkillPreview, SkillsPolicy,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -1295,6 +1297,17 @@ pub fn agent_set_skill_overrides(
     host.project(window)?.agents.set_skill_overrides(&task, overrides)
 }
 
+/// Updates per-session memory overrides (auto-memory mode and per-entry modes) on `task`.
+#[command(trust = always)]
+pub fn agent_set_memory_overrides(
+    host: &Host,
+    window: &str,
+    task: String,
+    overrides: AgentMemoryOverrides,
+) -> IdeResult<AgentTask> {
+    host.project(window)?.agents.set_memory_overrides(&task, overrides)
+}
+
 /// Every skill discovered in the project, the user's folders and enabled plugins, with
 /// the mode a session runs it with (without any session's own overrides).
 #[command(trust = always)]
@@ -1566,6 +1579,302 @@ fn host_skills_policy(host: &Host, project: Option<&crate::Project>) -> SkillsPo
     }
 }
 
+fn host_memory_policy(host: &Host, project: Option<&crate::Project>) -> ide_agent::memory::MemoryPolicy {
+    match project {
+        Some(project) => ide_agent::memory::MemoryPolicy {
+            user: project.settings.layer(ide_workspace::settings::SettingsScope::Global).agents.memory.clone(),
+            workspace: project.settings.layer(ide_workspace::settings::SettingsScope::Project).agents.memory.clone(),
+            workspace_trusted: project.trusted.load(std::sync::atomic::Ordering::Acquire),
+            workspace_roots: workspace_skill_roots(&project.root),
+        },
+        None => ide_agent::memory::MemoryPolicy {
+            user: host.global_settings.effective().agents.memory.clone(),
+            workspace: Default::default(),
+            workspace_trusted: true,
+            workspace_roots: Vec::new(),
+        },
+    }
+}
+
+fn memory_settings_layers(
+    host: &Host,
+    project: Option<&std::sync::Arc<crate::Project>>,
+) -> (AgentMemorySettings, Option<AgentMemorySettings>) {
+    let user = host.global_settings.effective().agents.memory.clone();
+    let workspace =
+        project.map(|p| p.settings.layer(ide_workspace::settings::SettingsScope::Project).agents.memory.clone());
+    (user, workspace)
+}
+
+fn is_default_memory_settings(s: &AgentMemorySettings) -> bool {
+    s.auto_memory == AutoMemoryMode::Inherit && !s.cross_agent_sync && s.providers.is_empty() && s.entries.is_empty()
+}
+
+fn persist_memory_settings(
+    host: &Host,
+    project: Option<&std::sync::Arc<crate::Project>>,
+    scope: McpScope,
+    settings: &AgentMemorySettings,
+) -> IdeResult<()> {
+    let value = if is_default_memory_settings(settings) {
+        serde_json::Value::Null
+    } else {
+        serde_json::to_value(settings).map_err(|e| IdeError::invalid(e.to_string()))?
+    };
+    let event = IdeEvent::SettingsChanged { key: "agents.memory".into() };
+    match scope {
+        McpScope::User => {
+            host.global_settings.set(ide_workspace::settings::SettingsScope::Global, "agents.memory", value)?;
+            for p in host.projects() {
+                p.settings.reload();
+                p.agents.notify_mcp_servers_changed();
+                p.sink.emit(event.clone());
+            }
+        }
+        McpScope::Workspace => {
+            let p = project.ok_or_else(|| IdeError::invalid("Open a project to configure workspace memory"))?;
+            p.settings.set(ide_workspace::settings::SettingsScope::Project, "agents.memory", value)?;
+            p.agents.notify_mcp_servers_changed();
+            p.sink.emit(event);
+        }
+    }
+    Ok(())
+}
+
+async fn current_memory_catalog(host: &Host, project: Option<&crate::Project>) -> IdeResult<AgentMemoryCatalog> {
+    let policy = host_memory_policy(host, project);
+    let home = host.home_dir();
+    blocking(move || {
+        let entries = ide_agent::memory::discover_memories(&policy.workspace_roots, home.as_deref());
+        Ok(ide_agent::memory::resolve_catalog(entries, None, &policy, home.as_deref()))
+    })
+    .await
+}
+
+/// Discovers every agent instruction file, path-scoped rule, and learned auto-memory note
+/// with resolved modes and per-provider auto-memory statuses.
+#[command(trust = always)]
+pub async fn agent_memory_list(host: &Host, window: &str) -> IdeResult<AgentMemoryCatalog> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    current_memory_catalog(host, project.as_deref()).await
+}
+
+/// Sets how memory entry `id` runs in `scope` (`settings.toml` vs `.openidea/settings.toml`),
+/// never modifying the file on disk.
+#[command(trust = always)]
+pub async fn agent_memory_set_mode(
+    host: &Host,
+    window: &str,
+    id: String,
+    scope: McpScope,
+    mode: AgentMemoryMode,
+    agents: Vec<String>,
+) -> IdeResult<AgentMemoryCatalog> {
+    let id = id.trim().to_owned();
+    if id.is_empty() {
+        return Err(IdeError::invalid("a memory entry needs an id"));
+    }
+    let clean_agents: Vec<String> = agents.into_iter().map(|a| a.trim().to_owned()).filter(|a| !a.is_empty()).collect();
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let (mut user, mut workspace) = memory_settings_layers(host, project.as_ref());
+    let apply = |layer: &mut AgentMemorySettings| -> bool {
+        if mode == AgentMemoryMode::Auto && clean_agents.is_empty() {
+            layer.entries.remove(&id).is_some()
+        } else {
+            let next = AgentMemoryEntryPolicy { mode, agents: clean_agents.clone() };
+            layer.entries.insert(id.clone(), next.clone()).as_ref() != Some(&next)
+        }
+    };
+    match scope {
+        McpScope::User => {
+            if apply(&mut user) {
+                persist_memory_settings(host, None, scope, &user)?;
+            }
+        }
+        McpScope::Workspace => {
+            let ws =
+                workspace.as_mut().ok_or_else(|| IdeError::invalid("Open a project to configure workspace memory"))?;
+            if apply(ws) {
+                let updated = ws.clone();
+                persist_memory_settings(host, project.as_ref(), scope, &updated)?;
+            }
+        }
+    }
+    current_memory_catalog(host, project.as_deref()).await
+}
+
+/// Sets the cross-session auto-memory policy (`Inherit`, `ReadWrite`, `ReadOnly`, `Off`)
+/// globally or for one `provider` in `scope`.
+#[command(trust = always)]
+pub async fn agent_memory_set_auto(
+    host: &Host,
+    window: &str,
+    scope: McpScope,
+    provider: Option<String>,
+    mode: AutoMemoryMode,
+) -> IdeResult<AgentMemoryCatalog> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let (mut user, mut workspace) = memory_settings_layers(host, project.as_ref());
+    let prov_key = provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| ide_agent::memory::normalize_provider_id(s).to_owned());
+    let apply = |layer: &mut AgentMemorySettings| -> bool {
+        match &prov_key {
+            None => {
+                let changed = layer.auto_memory != mode;
+                layer.auto_memory = mode;
+                changed
+            }
+            Some(key) => {
+                if mode == AutoMemoryMode::Inherit {
+                    layer.providers.remove(key).is_some()
+                } else {
+                    let next = AgentProviderMemoryPolicy { auto_memory: mode };
+                    layer.providers.insert(key.clone(), next.clone()).as_ref() != Some(&next)
+                }
+            }
+        }
+    };
+    match scope {
+        McpScope::User => {
+            if apply(&mut user) {
+                persist_memory_settings(host, None, scope, &user)?;
+            }
+        }
+        McpScope::Workspace => {
+            let ws =
+                workspace.as_mut().ok_or_else(|| IdeError::invalid("Open a project to configure workspace memory"))?;
+            if apply(ws) {
+                let updated = ws.clone();
+                persist_memory_settings(host, project.as_ref(), scope, &updated)?;
+            }
+        }
+    }
+    current_memory_catalog(host, project.as_deref()).await
+}
+
+/// Toggles the built-in `openidea` MCP shared memory bridge (`agents.memory.crossAgentSync`).
+#[command(trust = always)]
+pub async fn agent_memory_set_cross_sync(
+    host: &Host,
+    window: &str,
+    scope: McpScope,
+    enabled: bool,
+) -> IdeResult<AgentMemoryCatalog> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let (mut user, mut workspace) = memory_settings_layers(host, project.as_ref());
+    match scope {
+        McpScope::User => {
+            if user.cross_agent_sync != enabled {
+                user.cross_agent_sync = enabled;
+                persist_memory_settings(host, None, scope, &user)?;
+            }
+        }
+        McpScope::Workspace => {
+            let ws =
+                workspace.as_mut().ok_or_else(|| IdeError::invalid("Open a project to configure workspace memory"))?;
+            if ws.cross_agent_sync != enabled {
+                ws.cross_agent_sync = enabled;
+                let updated = ws.clone();
+                persist_memory_settings(host, project.as_ref(), scope, &updated)?;
+            }
+        }
+    }
+    current_memory_catalog(host, project.as_deref()).await
+}
+
+/// Creates a new instruction, path-scoped rule, or shared memory file on disk.
+#[command(trust = always)]
+pub async fn agent_memory_create(
+    host: &Host,
+    window: &str,
+    input: CreateAgentMemoryInput,
+) -> IdeResult<AgentMemoryCatalog> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    if input.scope == McpScope::Workspace {
+        host.require_trust(window)?;
+    }
+    let ws_root = project.as_ref().map(|p| p.root.clone());
+    let home = host.home_dir();
+    blocking(move || {
+        ide_agent::memory::create_memory(&input, ws_root.as_deref(), home.as_deref()).map_err(IdeError::invalid)
+    })
+    .await?;
+    let event = IdeEvent::SettingsChanged { key: "agents.memory".into() };
+    for p in host.projects() {
+        p.agents.notify_mcp_servers_changed();
+        p.sink.emit(event.clone());
+    }
+    current_memory_catalog(host, project.as_deref()).await
+}
+
+/// Promotes a learned auto-memory note into `<workspace>/AGENTS.md` or `.agents/memory/<slug>.md`.
+#[command(trust = trusted)]
+pub async fn agent_memory_promote(
+    host: &Host,
+    window: &str,
+    input: PromoteAgentMemoryInput,
+) -> IdeResult<AgentMemoryCatalog> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let ws_root = project.root.clone();
+    let roots = workspace_skill_roots(&ws_root);
+    let home = host.home_dir();
+    blocking(move || {
+        let entries = ide_agent::memory::discover_memories(&roots, home.as_deref());
+        ide_agent::memory::promote_memory(&input, &entries, &ws_root).map_err(IdeError::invalid)
+    })
+    .await?;
+    let event = IdeEvent::SettingsChanged { key: "agents.memory".into() };
+    for p in host.projects() {
+        p.agents.notify_mcp_servers_changed();
+        p.sink.emit(event.clone());
+    }
+    current_memory_catalog(host, Some(&project)).await
+}
+
+/// Deletes a writable memory entry (learned auto-memory note or OpenIDEA shared memory file).
+#[command(trust = always)]
+pub async fn agent_memory_delete(host: &Host, window: &str, id: String) -> IdeResult<AgentMemoryCatalog> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    if id.starts_with("workspace::") {
+        host.require_trust(window)?;
+    }
+    let roots = project.as_ref().map(|p| workspace_skill_roots(&p.root)).unwrap_or_default();
+    let home = host.home_dir();
+    blocking(move || {
+        let entries = ide_agent::memory::discover_memories(&roots, home.as_deref());
+        ide_agent::memory::delete_memory(&id, &entries).map_err(IdeError::invalid)
+    })
+    .await?;
+    let event = IdeEvent::SettingsChanged { key: "agents.memory".into() };
+    for p in host.projects() {
+        p.agents.notify_mcp_servers_changed();
+        p.sink.emit(event.clone());
+    }
+    current_memory_catalog(host, project.as_deref()).await
+}
+
+/// Clears local auto-memory files for `provider` (`claude`, `codex`, or `hermes`).
+#[command(trust = always)]
+pub async fn agent_memory_reset_provider(host: &Host, window: &str, provider: String) -> IdeResult<AgentMemoryCatalog> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let roots = project.as_ref().map(|p| workspace_skill_roots(&p.root)).unwrap_or_default();
+    let home = host.home_dir();
+    blocking(move || {
+        ide_agent::memory::reset_provider_memory(&provider, &roots, home.as_deref()).map_err(IdeError::invalid)
+    })
+    .await?;
+    let event = IdeEvent::SettingsChanged { key: "agents.memory".into() };
+    for p in host.projects() {
+        p.agents.notify_mcp_servers_changed();
+        p.sink.emit(event.clone());
+    }
+    current_memory_catalog(host, project.as_deref()).await
+}
+
 fn validate_project_root(root: &std::path::Path, requested: Option<&std::path::Path>) -> IdeResult<std::path::PathBuf> {
     let Some(requested) = requested else {
         return Ok(root.to_path_buf());
@@ -1744,6 +2053,14 @@ ide_command::domain!(
     agent_mcp_save_json,
     agent_mcp_set_enabled,
     agent_mcp_test,
+    agent_memory_create,
+    agent_memory_delete,
+    agent_memory_list,
+    agent_memory_promote,
+    agent_memory_reset_provider,
+    agent_memory_set_auto,
+    agent_memory_set_cross_sync,
+    agent_memory_set_mode,
     agent_poke_network,
     agent_preview_copilot_models,
     agent_probe,
@@ -1768,6 +2085,7 @@ ide_command::domain!(
     agent_set_config,
     agent_set_env,
     agent_set_mcp_overrides,
+    agent_set_memory_overrides,
     agent_set_recovery_window,
     agent_set_skill_overrides,
     agent_skills_browse,

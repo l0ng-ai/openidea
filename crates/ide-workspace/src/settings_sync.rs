@@ -68,6 +68,7 @@ const NEVER: &[&[&str]] = &[
     &["agents", "newTaskApprovals"],
     &["agents", "mcpServers"],
     &["agents", "skills"],
+    &["agents", "memory"],
     &["terminal", "shellPath"],
     &["toolDownloads", "githubMirror"],
     &["notifications", "systemNotifications"],
