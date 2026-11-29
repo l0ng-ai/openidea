@@ -247,6 +247,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
         SEP,
         act("file.saveAs", "Save As…"),
         act("file.save", "Save All"),
+        act("templates.saveFileAsTemplate", "Save File as Template…"),
         act("file.reloadAllFromDisk", "Reload All from Disk"),
         sub("fileProperties", "File Properties", vec![act("file.toggleReadOnly", "Make File Read-only / Writable")]),
         SEP,
@@ -261,6 +262,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 act("file.exportSettings", "Export Settings…"),
                 act("file.importSettings", "Import Settings…"),
                 act("file.importJetBrainsSettings", "Import Settings from JetBrains IDE…"),
+                act("file.syncSettings", "Sync Settings Now"),
             ],
         ),
         sub(
@@ -684,6 +686,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             act("vcs.pull", "Pull…"),
             act("vcs.fetch", "Fetch"),
             act("vcs.unshallow", "Fetch Full History"),
+            act("vcs.lfsPull", "Pull LFS Objects"),
             SEP,
             // Operation items (Abort Merge, Continue Rebase…) are enabled only while it is in progress.
             act("vcs.merge", "Merge…"),
@@ -701,6 +704,14 @@ pub fn spec(os: Os) -> Vec<Entry> {
             SEP,
             act("vcs.newWorktree", "New Worktree…"),
             act("vcs.worktrees", "Worktrees…"),
+            sub(
+                "gitSubmodules",
+                "Submodules",
+                vec![
+                    act("vcs.initSubmodules", "Initialize Submodules"),
+                    act("vcs.syncSubmodules", "Sync Submodule URLs"),
+                ],
+            ),
             SEP,
             act("vcs.showLog", "Show Git Log"),
             sub(
@@ -749,6 +760,10 @@ pub fn spec(os: Os) -> Vec<Entry> {
                     act("github.createPullRequest", "Create Pull Request…"),
                     act("github.checkoutPullRequest", "Checkout Pull Request…"),
                     act("github.openInBrowser", "Open on GitHub"),
+                    SEP,
+                    act("github.createGist", "Create Gist…"),
+                    act("github.shareProject", "Share Project on GitHub"),
+                    act("github.actions.show", "GitHub Actions"),
                 ],
             ),
             act("vcs.manageRemotes", "Manage Remotes…"),
@@ -932,12 +947,27 @@ pub fn route(spec: &[Entry], id: &str) -> Option<MenuRoute> {
 
 /// `entries` without the action `id` (and a separator it leaves doubled or trailing).
 pub fn without_action(entries: Vec<Entry>, id: &str) -> Vec<Entry> {
+    without(entries, &|e| e == id)
+}
+
+/// `entries` without the submenus and actions [`MenuConfig::hidden`] lists.
+pub fn without_hidden(entries: Vec<Entry>, config: &MenuConfig) -> Vec<Entry> {
+    if config.hidden.is_empty() {
+        return entries;
+    }
+    without(entries, &|id| config.hidden.iter().any(|h| h == id))
+}
+
+/// `entries` without the actions and submenus whose id `drop` matches, and the separators
+/// left dangling.
+fn without(entries: Vec<Entry>, drop: &dyn Fn(&str) -> bool) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::with_capacity(entries.len());
     for e in entries {
         match e {
-            Entry::Action { id: a, .. } if a == id => {}
+            Entry::Action { id: a, .. } if drop(a) => {}
+            Entry::Submenu { id: sid, .. } if drop(sid) => {}
             Entry::Submenu { id: sid, label, children } => {
-                out.push(Entry::Submenu { id: sid, label, children: without_action(children, id) })
+                out.push(Entry::Submenu { id: sid, label, children: without(children, drop) })
             }
             Entry::Separator if matches!(out.last(), None | Some(Entry::Separator)) => {}
             e => out.push(e),
@@ -981,6 +1011,9 @@ pub struct MenuConfig {
     /// Ids of the toggle actions currently on.
     #[serde(default)]
     pub checked: Vec<String>,
+    /// Ids of submenus and actions left out of the menu (the Git menu while Git integration is off).
+    #[serde(default)]
+    pub hidden: Vec<String>,
 }
 
 /// An item of a frontend-listed menu slot.

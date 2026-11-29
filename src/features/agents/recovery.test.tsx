@@ -1,0 +1,418 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import type { AgentEntry, AgentEvent, AgentRecoveryReport, AgentTask } from "@/bindings";
+import { disableRemote, enableRemote } from "@/platform/remote";
+import { useProject } from "@/platform/project";
+import { useContributions, type EditorInput, type OpenEditorTab } from "@/workbench/contributions";
+import { AgentsStatus } from "./AgentsStatus";
+import { AgentsView } from "./AgentsView";
+import { TaskStatusMark } from "./TaskStatusMark";
+import { activate } from "./index";
+import { groupTasks, isInterrupted, isWaitingForNetwork, taskGroupStatus } from "./model";
+import { EMPTY_ORGANIZE, groupMembers, sectionOfTask, statusGroups } from "./organize";
+import { SessionComposer } from "./session/SessionComposer";
+import { WorkingRow } from "./session/WorkingRow";
+import { Entry } from "./session/messages";
+import { connect, disconnect, markVisible, resetRecoveryState, trackNetworkOnline, useAgents } from "./store";
+
+const backend = vi.hoisted(() => ({
+  active: null as EditorInput | null,
+  tabs: [] as OpenEditorTab[],
+  channel: null as { onmessage: (event: AgentEvent) => void } | null,
+  tasks: [] as AgentTask[],
+  entries: [] as AgentEntry[],
+  report: {
+    instanceId: "inst-1",
+    firstReconcile: true,
+    autoResumed: [],
+    interrupted: [],
+  } as AgentRecoveryReport,
+  notify: vi.fn(),
+  expire: vi.fn(),
+  openInput: vi.fn(),
+  closeInput: vi.fn(),
+  showToolWindow: vi.fn(),
+  resumeTask: vi.fn(async (_task: string) => ({ status: "ok" as const, data: null })),
+  resumeAll: vi.fn(async () => ({ status: "ok" as const, data: [] as string[] })),
+  dismissInterrupted: vi.fn(async (_task: string) => ({ status: "ok" as const, data: null })),
+  markRead: vi.fn(async (_task: string) => ({ status: "ok" as const, data: null })),
+  setRecoveryWindow: vi.fn(async (_task: string, _minutes: number | null) => ({ status: "ok" as const, data: null })),
+  pokeNetwork: vi.fn(async () => ({ status: "ok" as const, data: null })),
+  cancel: vi.fn(async (_task: string) => ({ status: "ok" as const, data: null })),
+}));
+
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  Channel: class {
+    onmessage = () => {};
+  },
+}));
+
+vi.mock("@tauri-apps/api/webview", () => ({
+  getCurrentWebview: () => ({
+    onDragDropEvent: async () => () => {},
+  }),
+}));
+
+vi.mock("@/platform/ipc", async (original) => {
+  const actual = await original<typeof import("@/platform/ipc")>();
+  return {
+    ...actual,
+    isTauri: () => true,
+    commands: {
+      ...actual.commands,
+      agentSubscribe: async (channel: typeof backend.channel) => {
+        backend.channel = channel;
+        return { status: "ok", data: backend.tasks };
+      },
+      agentProviders: async () => ({ status: "ok", data: [] }),
+      agentChanges: async () => ({ status: "ok", data: [] }),
+      agentGroupedChanges: async () => ({ status: "ok", data: { uncommitted: [], commits: [] } }),
+      agentEntries: async () => ({ status: "ok", data: backend.entries }),
+      agentCommands: async () => ({ status: "ok", data: [] }),
+      vcsRemotes: async () => ({ status: "ok", data: [] }),
+      agentReconcileInterrupted: async () => ({ status: "ok", data: backend.report }),
+      agentResumeTask: (task: string) => backend.resumeTask(task),
+      agentResumeAllInterrupted: () => backend.resumeAll(),
+      agentDismissInterrupted: (task: string) => backend.dismissInterrupted(task),
+      agentMarkRead: (task: string) => backend.markRead(task),
+      agentSetRecoveryWindow: (task: string, minutes: number | null) => backend.setRecoveryWindow(task, minutes),
+      agentPokeNetwork: () => backend.pokeNetwork(),
+      agentCancel: (task: string) => backend.cancel(task),
+    },
+  };
+});
+
+vi.mock("@/workbench/contributions", async (original) => ({
+  ...(await original<typeof import("@/workbench/contributions")>()),
+  editorService: () => ({
+    openInput: backend.openInput,
+    closeInput: backend.closeInput,
+    activeInput: () => backend.active,
+    openTabs: () => backend.tabs,
+  }),
+  toolWindowService: () => ({ show: backend.showToolWindow }),
+  notifications: () => ({ notify: backend.notify, expire: backend.expire }),
+}));
+
+function makeTask(id: string, overrides: Partial<AgentTask> = {}): AgentTask {
+  return {
+    id,
+    title: `Task ${id}`,
+    status: "ready",
+    provider: "claude",
+    isolation: "local",
+    model: null,
+    cwd: "/project",
+    branch: null,
+    base: null,
+    baseCommit: null,
+    error: null,
+    createdMs: 1000,
+    updatedMs: 2000,
+    config: [],
+    commands: [],
+    usage: null,
+    queue: [],
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  disconnect();
+  resetRecoveryState();
+  disableRemote();
+  useProject.setState({ project: { root: "/project", name: "project", trusted: true } } as never);
+  backend.tasks = [];
+  backend.entries = [];
+  backend.report = {
+    instanceId: "inst-1",
+    firstReconcile: true,
+    autoResumed: [],
+    interrupted: [],
+  };
+});
+
+afterEach(() => {
+  disconnect();
+  resetRecoveryState();
+  disableRemote();
+  vi.restoreAllMocks();
+});
+
+describe("interrupted task grouping and organization", () => {
+  it("groups Interrupted above Ready to Review and sorts interrupted tasks ahead inside custom groups", () => {
+    const ready = makeTask("ready-1", { updatedMs: 5000 });
+    const intr = makeTask("intr-1", {
+      updatedMs: 3000,
+      interrupted: { reason: "windowClose", atMs: 3000 },
+    });
+    const running = makeTask("run-1", { status: "running", updatedMs: 1000 });
+
+    expect(isInterrupted(intr)).toBe(true);
+    expect(isInterrupted(ready)).toBe(false);
+    expect(taskGroupStatus(intr)).toBe("interrupted");
+    expect(sectionOfTask(intr, EMPTY_ORGANIZE)).toBe("g:interrupted");
+
+    const groups = groupTasks([ready, intr, running]);
+    expect(groups.map((g) => g.label)).toEqual(["Running", "Interrupted", "Ready to Review"]);
+    expect(statusGroups([ready, intr], EMPTY_ORGANIZE).map((g) => g.status)).toEqual(["interrupted", "ready"]);
+
+    const custom = {
+      groups: [{ id: "g1", name: "Backend" }],
+      groupOf: { "ready-1": "g1", "intr-1": "g1" },
+      pinned: [],
+    };
+    expect(groupMembers([ready, intr], custom, "g1").map((t) => t.id)).toEqual(["intr-1", "ready-1"]);
+  });
+});
+
+describe("sidebar, tab dot, and status bar indicators for closed chat tabs", () => {
+  it("renders Interrupted section, pause mark, hover Resume button, tab warning dot, and status bar count", async () => {
+    const intr = makeTask("t-intr", {
+      title: "Migrate OAuth",
+      unread: true,
+      interrupted: { reason: "windowClose", atMs: Date.now() - 60_000 },
+    });
+    backend.tasks = [intr];
+    backend.report = {
+      instanceId: "inst-1",
+      firstReconcile: false,
+      autoResumed: [],
+      interrupted: ["t-intr"],
+    };
+    await connect();
+    expect(useAgents.getState().unread.has("t-intr")).toBe(true);
+
+    const dispose = activate();
+    try {
+      await vi.waitFor(() => expect(useAgents.getState().loaded).toBe(true));
+      const useBadge = useContributions.getState().toolWindows.get("agents")!.useBadge!;
+      function Badge() {
+        return <span data-testid="sidebar-badge">{useBadge()}</span>;
+      }
+      render(
+        <>
+          <AgentsView />
+          <AgentsStatus />
+          <TaskStatusMark task="t-intr" />
+          <Badge />
+        </>,
+      );
+
+      expect(screen.getAllByText("Interrupted").length).toBeGreaterThanOrEqual(1);
+      expect(screen.getByText("Migrate OAuth")).toBeInTheDocument();
+      expect(screen.getByTestId("sidebar-badge")).toHaveTextContent("1");
+      expect(screen.getByRole("button", { name: /1 interrupted/i })).toBeInTheDocument();
+
+      // Viewing the task clears unread and syncs agentMarkRead, while badge stays 1 until resumed/dismissed.
+      let hide!: () => void;
+      act(() => {
+        hide = markVisible("t-intr");
+      });
+      expect(backend.markRead).toHaveBeenCalledWith("t-intr");
+      expect(screen.getByTestId("sidebar-badge")).toHaveTextContent("1");
+      hide();
+
+      // Clicking hover Resume triggers agentResumeTask.
+      fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+      await vi.waitFor(() => expect(backend.resumeTask).toHaveBeenCalledWith("t-intr"));
+    } finally {
+      act(dispose);
+    }
+  });
+});
+
+describe("reopen balloons, remote daemon restart detection, and browser online wake", () => {
+  it("surfaces interrupted & auto-resumed balloons on first reconcile and suppresses duplicates on client Wi-Fi reconnect", async () => {
+    backend.tasks = [makeTask("t1", { interrupted: { reason: "restart", atMs: 1000 } })];
+    backend.report = {
+      instanceId: "daemon-1",
+      firstReconcile: true,
+      autoResumed: ["t-auto"],
+      interrupted: ["t1"],
+    };
+    await connect();
+    await vi.waitFor(() => expect(backend.notify).toHaveBeenCalledTimes(2));
+    expect(backend.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Resuming 1 interrupted agent task" }),
+    );
+    expect(backend.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "1 agent task was interrupted" }));
+
+    // Reconnecting to the SAME daemon instance (e.g. 30m Wi-Fi drop) shows zero duplicate balloons.
+    backend.notify.mockClear();
+    backend.report = {
+      instanceId: "daemon-1",
+      firstReconcile: false,
+      autoResumed: [],
+      interrupted: ["t1"],
+    };
+    await connect();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(backend.notify).not.toHaveBeenCalled();
+
+    // Remote session: first attach records daemon-1, client Wi-Fi reconnect sees daemon-1 (silent),
+    // then remote host reboot spawns daemon-2 and surfaces the remote restart balloon!
+    enableRemote({
+      target: { kind: "ssh", config: "prod" },
+      root: "/project",
+      host: "prod",
+      os: "linux",
+      commands: [],
+    });
+    backend.notify.mockClear();
+    backend.report = {
+      instanceId: "daemon-1",
+      firstReconcile: false,
+      autoResumed: [],
+      interrupted: ["t1"],
+    };
+    await connect();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(backend.notify).not.toHaveBeenCalled();
+
+    backend.report = {
+      instanceId: "daemon-2",
+      firstReconcile: true,
+      autoResumed: [],
+      interrupted: ["t1"],
+    };
+    await connect();
+    await vi.waitFor(() =>
+      expect(backend.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Remote host restarted — 1 agent task was interrupted" }),
+      ),
+    );
+  });
+
+  it("pokes backend network probe immediately when browser online fires with a Waiting for network task", async () => {
+    const waiting = makeTask("net-1", {
+      status: "running",
+      retry: {
+        attempt: 2,
+        maxRetries: null,
+        retryAtMs: Date.now() + 30_000,
+        error: "offline",
+        deadlineMs: Date.now() + 3_600_000,
+      },
+    });
+    expect(isWaitingForNetwork(waiting)).toBe(true);
+    backend.tasks = [waiting];
+    backend.report = { instanceId: "inst-1", firstReconcile: false, autoResumed: [], interrupted: [] };
+    await connect();
+    const off = trackNetworkOnline();
+    try {
+      window.dispatchEvent(new Event("online"));
+      await vi.waitFor(() => expect(backend.pokeNetwork).toHaveBeenCalledOnce());
+    } finally {
+      off();
+    }
+  });
+});
+
+describe("inline Interrupted banner, Waiting for network banner, and RecoveryTurnDivider pill", () => {
+  it("renders InterruptedBanner with Resume, Dismiss, and per-session recovery window picker", async () => {
+    const intr = makeTask("b1", {
+      interrupted: { reason: "quit", atMs: Date.now() - 120_000 },
+      recoveryWindowMins: 60,
+    });
+    useAgents.setState({ tasks: new Map([["b1", intr]]) });
+    const focusRoot = { current: null };
+    render(
+      <SessionComposer
+        task={intr}
+        focusRequest={0}
+        focusRoot={focusRoot}
+        entries={[]}
+        head={null}
+        changes={null}
+        commits={[]}
+        onOpenChanges={() => {}}
+        onOpenSubagent={() => {}}
+      />,
+    );
+
+    expect(screen.getByText(/Interrupted when OpenIDEA quit\./)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Session recovery window" })).toHaveTextContent("1h window");
+
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    await vi.waitFor(() => expect(backend.resumeTask).toHaveBeenCalledWith("b1"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await vi.waitFor(() => expect(backend.dismissInterrupted).toHaveBeenCalledWith("b1"));
+  });
+
+  it("renders WaitingForNetworkBanner + WorkingRow status and supports Resume Now and Stop", async () => {
+    const now = Date.now();
+    const netTask = makeTask("n1", {
+      status: "running",
+      retry: {
+        attempt: 3,
+        maxRetries: null,
+        retryAtMs: now + 25_000,
+        error: "ENOTFOUND api.anthropic.com",
+        deadlineMs: now + 50 * 60_000,
+      },
+    });
+    useAgents.setState({ tasks: new Map([["n1", netTask]]) });
+    const focusRoot = { current: null };
+    render(
+      <>
+        <WorkingRow task={netTask} entries={[]} subagent={null} />
+        <SessionComposer
+          task={netTask}
+          focusRequest={0}
+          focusRoot={focusRoot}
+          entries={[]}
+          head={null}
+          changes={null}
+          commits={[]}
+          onOpenChanges={() => {}}
+          onOpenSubagent={() => {}}
+        />
+      </>,
+    );
+
+    expect(screen.getByText("Waiting for network connection…")).toBeInTheDocument();
+    expect(screen.getByText(/Connection lost — probing in/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Resume Now" }));
+    await vi.waitFor(() => expect(backend.resumeTask).toHaveBeenCalledWith("n1"));
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Stop" })[0]!);
+    await vi.waitFor(() => expect(backend.cancel).toHaveBeenCalledWith("n1"));
+  });
+
+  it("renders synthetic recovery User entries as a compact separator pill instead of a chat bubble", () => {
+    const t = makeTask("m1");
+    const drafts = { current: new Map() };
+    const recoveryEntry: AgentEntry = {
+      type: "user",
+      text: "The previous turn was interrupted because the project window was closed.",
+      attachments: [],
+      images: [],
+      sentMs: 1_700_000_000_000,
+      doneMs: null,
+      steered: false,
+      recovery: "windowClose",
+    };
+    render(
+      <Entry
+        task={t}
+        entry={recoveryEntry}
+        turn={1}
+        turnCount={2}
+        working={false}
+        drafts={drafts}
+        onOpenSubagent={() => {}}
+        onDiagramDrawn={() => {}}
+      />,
+    );
+
+    expect(screen.getByRole("separator")).toHaveTextContent("Resumed after window close");
+    expect(screen.queryByText(/The previous turn was interrupted because/)).not.toBeInTheDocument();
+  });
+});
