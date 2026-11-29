@@ -58,6 +58,7 @@ import { gutterLineDrag } from "./gutterDrag";
 import { overwriteField } from "./overwrite";
 import { imeSyllableSpaces } from "./imeCommit";
 import { stickySelectionField } from "./stickySelection";
+import { horizontalScrollHold } from "./horizontalScrollHold";
 import { relativeLineNumbers } from "./relativeLineNumbers";
 import { clipboardDocumentPath, clipboardFilesExtension } from "./clipboard";
 import { primarySelectionYield } from "./primarySelection";
@@ -404,6 +405,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     overwriteField,
     imeSyllableSpaces,
     stickySelectionField,
+    horizontalScrollHold,
     gutterLineDrag,
     clipboardDocumentPath.of(o.ctx.path),
     clipboardFilesExtension,
