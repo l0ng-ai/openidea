@@ -648,6 +648,7 @@ run_tomcat_installations                     trusted            project_host bin
 run_tomcat_sync                              trusted            project_host bindings async
 run_tomcat_update                            trusted            project_host bindings async
 run_without_derived                          trusted            project_host bindings async
+run_xcode_test_results                       trusted            project_host bindings async
 scaffold_catalog                             always             project_host bindings sync
 scaffold_create                              always             project_host bindings async
 scaffold_free_name                           always             project_host bindings async
