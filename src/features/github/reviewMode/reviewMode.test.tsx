@@ -11,6 +11,8 @@ let diffHunks: (oldText: string, newText: string) => LineHunk[] = () => [];
 const checkout = vi.fn();
 /** The repository of each git config, remotes and merge-base call. */
 const gitRepos: Array<string | null> = [];
+/** While set, `vcsRemotes` waits for it. */
+let remotesGate: Promise<void> | null = null;
 /** `isTauri()`: on only while a test reads the local repositories' remotes. */
 const ipc = vi.hoisted(() => ({ tauri: false }));
 
@@ -38,8 +40,9 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
         gitRepos.push(repo);
         return ok(config[key] ?? null);
       },
-      vcsRemotes: (repo: string | null) => {
+      vcsRemotes: async (repo: string | null) => {
         gitRepos.push(repo);
+        await remotesGate;
         return ok([
           { name: "origin", url: "git@github.com:o/r.git" },
           { name: "fork", url: "https://github.com/alice/r.git" },
@@ -470,6 +473,45 @@ describe("the pull request of the current branch", () => {
     expect(useReviewBranch.getState().number).toBeNull();
     act(() => useVcs.setState(onB("feature")));
     await waitFor(() => expect(useReviewBranch.getState()).toMatchObject({ number: N, branch: "feature" }));
+  });
+
+  it("looks the pull request up again when the connected repository's upstream changes under the same HEAD", async () => {
+    connectNestedRepository();
+    deactivate = activateReviewMode();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(useReviewBranch.getState().number).toBeNull();
+    // `git branch --set-upstream-to origin/feature` in /b, then the VCS store's refresh rebuilds `heads`.
+    config["branch.feature.remote"] = "origin";
+    config["branch.feature.merge"] = "refs/heads/feature";
+    const refresh = () => act(() => useVcs.setState((s) => ({ heads: { ...s.heads } })));
+    refresh();
+    await waitFor(() => expect(useReviewBranch.getState()).toMatchObject({ number: N, branch: "feature" }));
+    // Refreshes that change nothing cost no GitHub request.
+    const requests = calls(/pulls\?/).length;
+    refresh();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls(/pulls\?/)).toHaveLength(requests);
+  });
+
+  it("drops a lookup that an upstream change under the same HEAD has made stale", async () => {
+    connectNestedRepository();
+    deactivate = activateReviewMode();
+    await new Promise((r) => setTimeout(r, 0));
+    let release!: () => void;
+    remotesGate = new Promise((r) => (release = r));
+    const refresh = () => act(() => useVcs.setState((s) => ({ heads: { ...s.heads } })));
+    config["branch.feature.remote"] = "origin";
+    config["branch.feature.merge"] = "refs/heads/feature";
+    refresh();
+    await new Promise((r) => setTimeout(r, 0));
+    delete config["branch.feature.remote"];
+    delete config["branch.feature.merge"];
+    refresh();
+    await new Promise((r) => setTimeout(r, 0));
+    release();
+    remotesGate = null;
+    await new Promise((r) => setTimeout(r, 10));
+    expect(useReviewBranch.getState().number).toBeNull();
   });
 
   it("presents the pull request only in the branch widget of the connected repository", async () => {
