@@ -2,6 +2,7 @@ import { clearContext, setContext } from "@/platform/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { useBuildPresentation } from "@/platform/projectPresentation";
 import { useProjectRoots } from "@/platform/projectRoots";
 import { useRemote } from "@/platform/remote";
 import { resolveMenuItems, type MenuItem } from "@/ui";
@@ -130,26 +131,35 @@ describe("project view context menu", () => {
     expect(shortcut([node("/p/left", true)], "Compare With…")).toBe(expected);
   });
 
-  it("offers IDEA's Open Module Settings above Mark Directory as, with F4 / ⌘↓ only on a module", () => {
+  it("offers Open Module Settings on modules and source roots, above Mark Directory as, with F4 / ⌘↓ on a module", () => {
     const opened: unknown[] = [];
     const dispose = registerActions([
       { id: "project.openModuleSettings", title: "Open Module Settings", run: ({ arg }) => void opened.push(arg) },
     ]);
+    useProjectRoots.setState({ root: ROOT, detected: [{ path: "app/src", kind: "source", detectedFrom: "maven" }] });
+    useBuildPresentation.setState({ modules: new Map([["app", "maven"]]) });
     try {
       const find = (n: ProjectNode) =>
         resolveMenuItems(contextMenuItems([n])).find((r) => r.label === "Open Module Settings");
-      const rootItems = labels(contextMenuItems([node("/p", true, true)]));
-      expect(rootItems).toContain("Open Module Settings");
-      const dirItems = labels(contextMenuItems([node("/p/src", true)]));
-      expect(dirItems.indexOf("Open Module Settings")).toBeLessThan(dirItems.indexOf("Mark Directory as"));
+      // The project folder and a module folder: F4 / ⌘↓ opens it there.
       expect(find(node("/p", true, true))?.shortcut).toBe(keyLabel("project.open"));
-      expect(find(node("/p/src", true))?.shortcut).toBeUndefined();
-      find(node("/p/src/A.java"))?.run?.();
-      expect(opened).toEqual(["/p/src/A.java"]);
-      // Not for several nodes or outside the project.
-      expect(labels(contextMenuItems([node("/p/a", true), node("/p/b", true)]))).not.toContain("Open Module Settings");
+      expect(find(node("/p/app", true))?.shortcut).toBe(keyLabel("project.open"));
+      // A sources root: listed, without the shortcut, above Mark Directory as.
+      const srcItems = labels(contextMenuItems([node("/p/app/src", true)]));
+      expect(srcItems.indexOf("Open Module Settings")).toBeGreaterThan(-1);
+      expect(srcItems.indexOf("Open Module Settings")).toBeLessThan(srcItems.indexOf("Mark Directory as"));
+      expect(find(node("/p/app/src", true))?.shortcut).toBeUndefined();
+      find(node("/p/app/src", true))?.run?.();
+      expect(opened).toEqual(["/p/app/src"]);
+      // Not for plain folders, files, several nodes or outside the project.
+      expect(find(node("/p/docs", true))).toBeUndefined();
+      expect(find(node("/p/app/src/A.java"))).toBeUndefined();
+      expect(labels(contextMenuItems([node("/p", true, true), node("/p/app", true)]))).not.toContain(
+        "Open Module Settings",
+      );
       expect(labels(contextMenuItems([node(`${SCRATCHES}/s.txt`)]))).not.toContain("Open Module Settings");
     } finally {
+      useBuildPresentation.setState({ modules: new Map() });
       dispose();
     }
   });

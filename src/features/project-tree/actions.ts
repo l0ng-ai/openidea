@@ -9,7 +9,7 @@ import { isUntitledUri } from "@/platform/virtualDocs";
 import { showContextMenu, type MenuItem } from "@/ui";
 import { maybeEditorService, menuGroupItems, toolWindowService } from "@/workbench/contributions";
 import { OPTION_LABELS, SORT_LABELS, flipToggle, isToggled } from "./HeaderActions";
-import { compareTarget, newMenuItems, revealLabel } from "./contextMenu";
+import { compareTarget, isModuleNode, newMenuItems, revealLabel } from "./contextMenu";
 import { LABELS, setFileColor } from "./fileColor";
 import { openNewPopup } from "./newPopupModel";
 import type { ProjectNode } from "./model";
@@ -323,10 +323,10 @@ export function registerProjectActions(): () => void {
       category: "Project View",
       when: FOCUS,
       run: () => {
-        // IDEA: F4 / ⌘↓ on a module opens its settings instead.
+        // F4 / ⌘↓ on a module folder opens its settings instead.
         const nodes = selectedNodes();
         const only = nodes.length === 1 ? nodes[0]! : null;
-        if (only?.root && !only.placeholder) void executeAction("project.openModuleSettings", only.path);
+        if (only && isModuleNode(only)) void executeAction("project.openModuleSettings", only.path);
         else openSelection();
       },
     },

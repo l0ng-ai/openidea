@@ -6,6 +6,7 @@ import { getContext } from "@/platform/context";
 import { canOpenWithSystemApp, canRevealInFileManager, fileManagerName } from "@/platform/fileManager";
 import { formatBinding, hostBinding, isMacHost, shortcutLabel } from "@/platform/keymap";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
+import { useBuildPresentation } from "@/platform/projectPresentation";
 import { attachedProjectOf, currentDetectedRoots, currentRoots } from "@/platform/projectRoots";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import type { MenuItem } from "@/ui";
@@ -169,6 +170,24 @@ function submenu(id: string, label: string, entries: Entry[], icon?: string): Me
 }
 
 /** Project view actions available for the selected files and directories. */
+/** The project folder or a Maven / Gradle / Project Structure module folder below it. */
+export function isModuleNode(node: ProjectNode): boolean {
+  if (!node.dir || node.placeholder || node.group) return false;
+  if (node.root) return true;
+  const root = useProject.getState().project?.root;
+  if (!root || !isSameOrInside(node.path, root) || node.path === root) return false;
+  const rel = relativePath(root, node.path);
+  const custom = useProject.getState().settings?.projectStructure?.modules ?? {};
+  return useBuildPresentation.getState().modules.has(rel) || Object.hasOwn(custom, rel);
+}
+
+/** A sources, tests or resources root (not an excluded folder). */
+function isSourceRootNode(node: ProjectNode): boolean {
+  if (!node.dir || node.placeholder || node.group) return false;
+  const role = directoryRole(node.path);
+  return !!role && role !== "excluded";
+}
+
 /** `at`: where the menu opens, for the popups its items open (Copy Path/Reference…). */
 export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center"): MenuItem[] {
   if (nodes.some((n) => n.readOnly))
@@ -419,13 +438,13 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
   )
     push(delegated("diff.compareFileWithEditor", single.path, "Compare File with Editor", { icon: "diff" }));
 
-  // IDEA: Open Module Settings (F4 / ⌘↓ on a module) under Compare With, above Mark Directory as.
-  if (inProject && single && !single.placeholder && !single.group)
+  // Open Module Settings under Compare With, above Mark Directory as: on a module folder or a
+  // sources / resources root, where F4 / ⌘↓ (Jump to Source) opens it on a module folder.
+  if (inProject && single && (isModuleNode(single) || isSourceRootNode(single)))
     push(
       delegated("project.openModuleSettings", single.path, "Open Module Settings", {
         icon: "project-structure",
-        // F4 / ⌘↓ (Jump to Source) opens it only on a module root, as in IDEA.
-        shortcut: single.root ? keyLabel("project.open") : undefined,
+        shortcut: isModuleNode(single) ? keyLabel("project.open") : undefined,
       }),
     );
 
