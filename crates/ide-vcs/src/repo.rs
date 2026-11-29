@@ -113,43 +113,30 @@ pub(crate) fn absolute(p: &Path) -> IdeResult<PathBuf> {
     Ok(out)
 }
 
-fn is_stale_open_error(e: &impl std::fmt::Display, root: &Path, git_dir: &Path) -> bool {
-    if !git_dir.is_dir() || !root.is_dir() {
-        return true;
-    }
-    e.to_string().contains("does not appear to be a git repository")
-}
-
 impl Repo {
     pub(crate) fn stale_error(&self) -> IdeError {
         IdeError::unavailable(format!("git repository is no longer valid: {}", self.root.display()))
     }
 
-    /// Marks this repository stale on the first failure and logs `reason` once.
-    pub(crate) fn mark_stale(&self, reason: impl std::fmt::Display) -> bool {
-        let first = !self.stale.swap(true, std::sync::atomic::Ordering::AcqRel);
-        if first {
-            tracing::warn!("{reason}");
-        }
-        first
-    }
-
-    /// Verifies that the worktree root and its git directory still exist on disk.
-    /// Marks the repository stale (logging once) and returns an error if either is gone.
+    /// Verifies that the worktree root and its git directory exist on disk. A missing one marks
+    /// the repository stale and is logged once; when both are back (a drive reconnected, `git
+    /// worktree repair`), the mark is cleared, so a stale repository costs two `stat`s per check.
     pub(crate) fn check_valid(&self) -> IdeResult<()> {
-        if self.is_stale() {
-            return Err(self.stale_error());
+        use std::sync::atomic::Ordering;
+        if self.root.is_dir() && self.git_dir.is_dir() {
+            if self.stale.swap(false, Ordering::AcqRel) {
+                tracing::info!("git repository is valid again: {}", self.root.display());
+            }
+            return Ok(());
         }
-        if !self.root.is_dir() || !self.git_dir.is_dir() {
-            let reason = format!(
-                "reopening repository failed: \"{}\" or worktree \"{}\" is no longer a valid directory",
-                self.git_dir.display(),
-                self.root.display()
+        if !self.stale.swap(true, Ordering::AcqRel) {
+            tracing::warn!(
+                "git repository is no longer valid, skipping it until it is back: worktree {}, git dir {}",
+                self.root.display(),
+                self.git_dir.display()
             );
-            self.mark_stale(&reason);
-            return Err(self.stale_error());
         }
-        Ok(())
+        Err(self.stale_error())
     }
 
     /// A thread-local gitoxide handle; reopened when configuration or packed refs change.
@@ -159,12 +146,7 @@ impl Repo {
         self.check_valid()?;
         if !self.execution_allowed.load(std::sync::atomic::Ordering::Acquire) {
             return gix::open_opts(&self.git_dir, gix::open::Options::default().filter_config_section(|_| false))
-                .map_err(|e| {
-                    if is_stale_open_error(&e, &self.root, &self.git_dir) {
-                        self.mark_stale(format!("reopening repository failed: {e}"));
-                    }
-                    gx(e)
-                });
+                .map_err(gx);
         }
         let mut cache = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let now = stamp(&cache.files);
@@ -177,12 +159,10 @@ impl Repo {
                     cache.pack_stamp = pack_now;
                 }
                 Err(e) => {
+                    // Retried on the next change, not on every call (which flooded the log).
                     cache.stamp = now;
                     cache.pack_stamp = pack_now;
-                    if is_stale_open_error(&e, &self.root, &self.git_dir) {
-                        self.mark_stale(format!("reopening repository failed: {e}"));
-                        return Err(gx(e));
-                    }
+                    self.check_valid()?;
                     tracing::warn!("reopening repository failed: {e}");
                 }
             }

@@ -277,7 +277,8 @@ impl Repos {
         let mut first_error = None;
         let mut read = 0;
         for (repo, mine) in groups {
-            if repo.is_stale() {
+            // A worktree deleted under the project: skipped (logged once) until it is back.
+            if repo.check_valid().is_err() {
                 continue;
             }
             let nested: Vec<&Path> = self
@@ -292,8 +293,6 @@ impl Repos {
                     status
                 }
                 Err(e) => {
-                    // Ensure invalid roots are marked stale so subsequent refreshes skip them.
-                    let _ = repo.check_valid();
                     tracing::warn!("git status of {}: {e}", repo.root().display());
                     first_error.get_or_insert(e);
                     continue;
@@ -339,6 +338,16 @@ mod tests {
         std::fs::create_dir_all(dir).unwrap();
         let ok = Command::new("git").args(["init", "-q"]).current_dir(dir).status().is_ok_and(|s| s.success());
         assert!(ok, "git init in {}", dir.display());
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(ok, "git {args:?}");
     }
 
     #[test]
@@ -498,15 +507,6 @@ mod tests {
         git_init(&root);
         std::fs::create_dir_all(root.join("web")).unwrap();
         std::fs::write(root.join("web/page.html"), "v1").unwrap();
-        let git = |dir: &Path, args: &[&str]| {
-            let ok = Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
-                .args(args)
-                .current_dir(dir)
-                .status()
-                .is_ok_and(|s| s.success());
-            assert!(ok, "git {args:?}");
-        };
         git(&root, &["add", "."]);
         git(&root, &["commit", "-qm", "init"]);
         git_init(&root.join("web"));
@@ -539,15 +539,6 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(tmp.path()).unwrap();
         git_init(&root);
-        let git = |dir: &Path, args: &[&str]| {
-            let ok = Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
-                .args(args)
-                .current_dir(dir)
-                .status()
-                .is_ok_and(|s| s.success());
-            assert!(ok, "git {args:?}");
-        };
         std::fs::write(root.join("README.md"), "hello\n").unwrap();
         git(&root, &["add", "."]);
         git(&root, &["commit", "-qm", "init"]);
@@ -564,9 +555,10 @@ mod tests {
         let wt_repo = repos.at_root(&wt).unwrap().clone();
         let main_repo = repos.at_root(&root).unwrap().clone();
 
-        // Remove the worktree's git metadata dir (simulating a stale worktree, #5514).
+        // Move the worktree's git metadata dir away (a stale worktree, #5514).
         let wt_git_dir = wt_repo.metadata_dirs().unwrap()[0].clone();
-        std::fs::remove_dir_all(&wt_git_dir).unwrap();
+        let moved = wt_git_dir.with_extension("moved");
+        std::fs::rename(&wt_git_dir, &moved).unwrap();
         std::fs::write(root.join("dirty.txt"), "changed\n").unwrap();
 
         // First status refresh detects the stale worktree, marks it stale, and still returns healthy repo changes.
@@ -589,6 +581,20 @@ mod tests {
         // Querying paths solely inside the stale worktree also degrades cleanly without erroring or retrying.
         let wt_paths = repos.status_paths(&[wt.join("README.md")]).unwrap();
         assert!(wt_paths.is_empty());
+
+        // Once the metadata is back (`git worktree repair`, a drive reconnected), the worktree is read again.
+        std::fs::rename(&moved, &wt_git_dir).unwrap();
+        std::fs::write(wt.join("wt-dirty.txt"), "changed\n").unwrap();
+        let called_roots = std::cell::RefCell::new(Vec::new());
+        let third = repos
+            .read_status(repos.all_status_groups(), |r, _| {
+                called_roots.borrow_mut().push(r.root().to_path_buf());
+                (r as &dyn Backend).status()
+            })
+            .unwrap();
+        assert!(!wt_repo.is_stale(), "a restored worktree is no longer stale");
+        assert_eq!(called_roots.into_inner(), vec![root.clone(), wt.clone()]);
+        assert!(third.iter().any(|f| f.rel_path.ends_with("wt-dirty.txt")), "{third:?}");
     }
 
     #[test]
@@ -596,15 +602,6 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(tmp.path()).unwrap();
         git_init(&root);
-        let git = |dir: &Path, args: &[&str]| {
-            let ok = Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
-                .args(args)
-                .current_dir(dir)
-                .status()
-                .is_ok_and(|s| s.success());
-            assert!(ok, "git {args:?}");
-        };
         std::fs::write(root.join("a.txt"), "1\n").unwrap();
         git(&root, &["add", "."]);
         git(&root, &["commit", "-qm", "init"]);
