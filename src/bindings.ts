@@ -920,6 +920,17 @@ export const commands = {
 	 *  serves. Files stream through `on_event` as they finish; ends with `Done`.
 	 */
 	inspectCode: (request: RequestId, scope: SearchScope, onEvent: Channel<InspectEvent>) => typedError<null, IdeError>(__TAURI_INVOKE("inspect_code", { request, scope, onEvent })),
+	/**  Boots a simulator; returns once it is booted. */
+	iosSimulatorBoot: (udid: string) => typedError<null, IdeError>(__TAURI_INVOKE("ios_simulator_boot", { udid })),
+	/**  Opens Simulator.app. */
+	iosSimulatorOpenApp: () => typedError<null, IdeError>(__TAURI_INVOKE("ios_simulator_open_app")),
+	iosSimulatorShutdown: (udid: string) => typedError<null, IdeError>(__TAURI_INVOKE("ios_simulator_shutdown", { udid })),
+	/**
+	 *  The available iOS simulators, booted first; `None` outside macOS or when the project has no
+	 *  Xcode project or workspace at its root. Asked again whenever the chooser opens: `simctl` has
+	 *  no change feed, and one listing takes a fraction of a second.
+	 */
+	iosSimulators: () => typedError<IosSimulator[] | null, IdeError>(__TAURI_INVOKE("ios_simulators")),
 	/**  Incremental build of the jdtls workspace serving `module` (e.g. before HotSwap). */
 	javaBuildWorkspace: (module: string, request: number | null) => typedError<JavaBuildStatus, IdeError>(__TAURI_INVOKE("java_build_workspace", { module, request })),
 	/**
@@ -9482,6 +9493,16 @@ export type InvalidateCachesOptions = {
 	languageServers?: boolean,
 	/**  Build tool sync results (Maven / Gradle) and other per-project caches. */
 	buildCaches?: boolean,
+};
+
+/**  One simulator `simctl list devices available` reports. */
+export type IosSimulator = {
+	udid: string,
+	name: string,
+	/**  The runtime, as Xcode shows it: `iOS 27.0`. */
+	runtime: string,
+	/**  `Booted`, `Shutdown`, `Booting`, `Shutting Down`. */
+	state: string,
 };
 
 /**  A binary argument or result of an IPC command. */

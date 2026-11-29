@@ -22,6 +22,7 @@ pub mod heap;
 pub mod history;
 pub mod host_metrics;
 pub mod http;
+pub mod ios;
 pub mod java;
 pub mod jvm_icons;
 pub mod lsp;
@@ -103,6 +104,7 @@ ide_command::domains!(
     history: crate::ops::history,
     host_metrics: crate::ops::host_metrics,
     http: crate::ops::http,
+    ios: crate::ops::ios,
     java: crate::ops::java,
     jvm_icons: crate::ops::jvm_icons,
     lsp: crate::ops::lsp,

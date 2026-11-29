@@ -4660,5 +4660,17 @@
   "Re-run Failed Jobs": "Re-run Failed Jobs",
   "Re-run All Jobs": "Re-run All Jobs",
   "Re-run Job": "Re-run Job",
-  "Open Workflow Run in Browser": "Open Workflow Run in Browser"
+  "Open Workflow Run in Browser": "Open Workflow Run in Browser",
+  "Simulators unavailable": "Simulators unavailable",
+  "No simulators": "No simulators",
+  "Shut Down": "Shut Down",
+  "Boot": "Boot",
+  "Booted": "Booted",
+  "No simulators available": "No simulators available",
+  "Open Simulator": "Open Simulator",
+  "iOS Simulator": "iOS Simulator",
+  "iOS Simulator: {label}": "iOS Simulator: {label}",
+  "Could not boot {name}": "Could not boot {name}",
+  "Could not shut down {name}": "Could not shut down {name}",
+  "Could not open Simulator": "Could not open Simulator"
 }

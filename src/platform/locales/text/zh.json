@@ -11248,5 +11248,17 @@
   "Resumed after backend upgrade": "后端升级后已恢复",
   "Resumed after backend stop": "后端停止后已恢复",
   "Resumed after unexpected exit": "异常退出后已恢复",
-  "Resumed after network drop": "网络恢复后已继续"
+  "Resumed after network drop": "网络恢复后已继续",
+  "Simulators unavailable": "模拟器不可用",
+  "No simulators": "无模拟器",
+  "Shut Down": "关闭",
+  "Boot": "启动",
+  "Booted": "已启动",
+  "No simulators available": "没有可用的模拟器",
+  "Open Simulator": "打开 Simulator",
+  "iOS Simulator": "iOS 模拟器",
+  "iOS Simulator: {label}": "iOS 模拟器：{label}",
+  "Could not boot {name}": "无法启动 {name}",
+  "Could not shut down {name}": "无法关闭 {name}",
+  "Could not open Simulator": "无法打开 Simulator"
 }
