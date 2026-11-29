@@ -10,7 +10,7 @@ use super::python_stubs::{
 use crate::Host;
 use crate::Project;
 use ide_command::command;
-use ide_core::{DocId, IdeResult, IpcPath, LanguageId, Location, Pos, RequestId, WorkspaceEdit};
+use ide_core::{DocId, IdeResult, IpcPath, LanguageId, Location, Pos, RequestId};
 use ide_index::python_library::{PythonImportCandidate, PythonLibraries};
 use ide_index::{ExtensionCount, FileMatch, IndexStatus, SymbolFilter, SymbolMatch};
 use ide_language::{CSS_VARIABLE, FileReference, WebReference};
