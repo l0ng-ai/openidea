@@ -489,3 +489,26 @@ it("shows the plugin's setting titles as the plugin wrote them, keeping the IDE'
     useI18n.setState({ texts: previous });
   }
 });
+
+it("opens Settings at a plugin's node, one of its pages or its permissions", async () => {
+  const { registerActions } = await import("@/platform/actions");
+  const { openPluginSettings } = await import("../settings");
+  const opened: unknown[] = [];
+  const unregister = registerActions([
+    { id: "file.settings", title: "Settings", run: ({ arg }) => void opened.push(arg) },
+  ]);
+  try {
+    openPluginSettings("acme.models", null, false);
+    openPluginSettings("acme.models", "llm", false);
+    openPluginSettings("acme.models", null, true);
+    await waitFor(() => expect(opened).toHaveLength(3));
+    // A separate Settings window gets the plugin to select as the page's focus.
+    expect(opened).toEqual([
+      "plugins.acme-models",
+      "plugins.acme-models.settings:llm",
+      "plugins#permissions:acme.models",
+    ]);
+  } finally {
+    unregister();
+  }
+});

@@ -384,6 +384,10 @@ pub enum PluginEvent {
     /// Bring the tool window of the plugin's view `view` to the front.
     #[serde(rename_all = "camelCase")]
     RevealView { plugin_id: String, view: String },
+    /// Open Settings at the plugin's own page: its settings node (`page` none), the declared
+    /// sub-page `page`, or (`permissions`) Settings › Plugins with its permissions in view.
+    #[serde(rename_all = "camelCase")]
+    OpenSettings { plugin_id: String, page: Option<String>, permissions: bool },
     /// A command needs the window's Commit view: answer with
     /// `plugin_answer_commit(request_id, …)`. Closed like a prompt (`PromptClosed`).
     #[serde(rename_all = "camelCase")]

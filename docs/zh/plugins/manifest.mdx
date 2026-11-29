@@ -59,7 +59,7 @@ mac = "Meta+Alt+C"
 | `engines.openidea`  | 是   | 对插件 API 的 semver 版本要求，例如 `"^1.4"`。要求与 IDE 的 API 不匹配时，IDE 拒绝这个包。见 [API 版本与兼容](/zh/plugins/versioning)。                                                        |
 | `wasm`              | 否   | 组件路径。纯数据插件不写。                                                                                                                                                                     |
 | `activation`        | 否   | 触发加载代码的事件（见下文），需要有 `wasm`。                                                                                                                                                  |
-| `[capabilities]`    | 否   | `required` 和 `optional` 两个能力字符串列表。见 [权限与能力](/zh/plugins/capabilities)。                                                                                                       |
+| `[capabilities]`    | 否   | `required` 和 `optional` 两个能力字符串列表，以及 `reasons`（API 1.19）：说明为什么需要每个能力。见 [权限与能力](/zh/plugins/capabilities)。                                                   |
 | `[contributes]`     | 否   | 贡献点（见下文）。                                                                                                                                                                             |
 
 未知的顶层字段会报错。

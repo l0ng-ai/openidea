@@ -6851,6 +6851,7 @@
   "Allow {id}": "允許 {id}",
   "This version asks for new permissions. It stays off until you allow them.": "此版本請求了新的權限。在你允許之前它保持停用。",
   "Plugins from a project folder run only after you allow them.": "來自專案資料夾的外掛需要你允許後才會執行。",
+  "The plugin says:": "外掛說明：",
   "Review Permissions…": "檢視權限…",
   "Statistics": "統計",
   "Activated {activations}× (last in {toFixed} ms), {calls} calls, {errors} errors, slowest {toFixed} ms": "已啟用 {activations} 次（最近一次 {toFixed} 毫秒），呼叫 {calls} 次，錯誤 {errors} 次，最慢 {toFixed} 毫秒",
