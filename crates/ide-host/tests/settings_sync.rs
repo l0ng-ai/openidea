@@ -3,7 +3,7 @@
 mod common;
 
 use ide_host::Host;
-use ide_host::ops::settings_sync::{SettingsSyncMode, SettingsSyncResult, sync_now};
+use ide_host::ops::settings_sync::{SettingsSyncMode, SettingsSyncResult, has_local_changes, sync_now};
 use ide_ssh::secrets::testing::use_memory_store;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -46,9 +46,9 @@ async fn two_machines_sync_through_a_bare_repository() {
     let macros = storage(&[("macros", "openidea.macros.v1", "[\"a\"]")]);
 
     // A pushes first; B finds settings it never synced with and is asked.
-    assert_eq!(sync_now(&a, &macros, None).unwrap(), SettingsSyncResult::default());
-    assert!(sync_now(&b, &Storage::new(), None).unwrap().needs_choice);
-    let merged = sync_now(&b, &Storage::new(), Some(SettingsSyncMode::Merge)).unwrap();
+    assert_eq!(sync_now(&a, &macros, None, false).unwrap(), SettingsSyncResult::default());
+    assert!(sync_now(&b, &Storage::new(), None, false).unwrap().needs_choice);
+    let merged = sync_now(&b, &Storage::new(), Some(SettingsSyncMode::Merge), false).unwrap();
     assert!(merged.settings_changed);
     assert_eq!(merged.storage, macros);
     let settings = b.global_settings.effective();
@@ -57,7 +57,7 @@ async fn two_machines_sync_through_a_bare_repository() {
     assert_eq!((settings.general.confirm_exit, settings.general.last_run_version.as_str()), (false, "b"));
 
     // A picks up B's change; nothing secret or machine-specific reached the repository.
-    assert!(sync_now(&a, &macros, None).unwrap().settings_changed);
+    assert!(sync_now(&a, &macros, None, false).unwrap().settings_changed);
     assert_eq!(a.global_settings.effective().editor.tab_size, 2);
     assert_eq!(a.global_settings.effective().languages.python.interpreter, "/a/bin/python");
     let log = std::process::Command::new("git").current_dir(&remote).args(["log", "-p", "main"]).output().unwrap();
@@ -71,13 +71,21 @@ async fn two_machines_sync_through_a_bare_repository() {
         "{log}"
     );
 
+    // Nothing changed since: the check after a settings change stays off the network.
+    assert!(!has_local_changes(&a, &macros).unwrap());
+    a.global_settings
+        .set(ide_workspace::settings::SettingsScope::Global, "languages.python.interpreter", "/a/py2".into())
+        .unwrap();
+    assert!(!has_local_changes(&a, &macros).unwrap(), "machine paths do not count");
+
     // Both change the font size: each machine's own value wins where it syncs, and is reported.
     a.global_settings.set(ide_workspace::settings::SettingsScope::Global, "editor.fontSize", 16.into()).unwrap();
+    assert!(has_local_changes(&a, &macros).unwrap());
     b.global_settings.set(ide_workspace::settings::SettingsScope::Global, "editor.fontSize", 17.into()).unwrap();
-    sync_now(&a, &macros, None).unwrap();
-    let late = sync_now(&b, &macros, None).unwrap();
+    sync_now(&a, &macros, None, false).unwrap();
+    let late = sync_now(&b, &macros, None, false).unwrap();
     assert_eq!(late.overwritten, ["editor.fontSize"]);
-    sync_now(&a, &macros, None).unwrap();
+    sync_now(&a, &macros, None, false).unwrap();
     assert_eq!(a.global_settings.effective().editor.font_size, 17.0);
 }
 
@@ -113,7 +121,7 @@ async fn a_broken_or_missing_file_never_clears_this_computers_settings() {
     );
     let a = machine(&tmp.path().join("a"), &remote, "[editor]\nfontSize = 15\n");
     let macros = storage(&[("macros", "openidea.macros.v1", "[\"a\"]")]);
-    sync_now(&a, &macros, None).unwrap();
+    sync_now(&a, &macros, None, false).unwrap();
     let show = |name: &str| {
         let spec = format!("main:{name}");
         let out = std::process::Command::new("git").current_dir(&remote).args(["show", &spec]).output().unwrap();
@@ -124,18 +132,18 @@ async fn a_broken_or_missing_file_never_clears_this_computers_settings() {
     for (name, broken) in [("editor.json", "<<<<<<< theirs\n{}\n"), ("macros.json", "[]\n")] {
         let good = show(name);
         edit_remote(&remote, &tmp.path().join("work"), name, Some(broken));
-        let error = sync_now(&a, &macros, None).unwrap_err();
+        let error = sync_now(&a, &macros, None, false).unwrap_err();
         assert!(error.message.contains(name), "{}", error.message);
         assert_eq!(a.global_settings.effective().editor.font_size, 15.0, "{name}");
         assert_eq!(show(name), broken, "{name} is left for the user to repair");
         edit_remote(&remote, &tmp.path().join("work"), name, Some(&good));
-        let repaired = sync_now(&a, &macros, None).unwrap();
+        let repaired = sync_now(&a, &macros, None, false).unwrap();
         assert!(!repaired.settings_changed && repaired.storage.is_empty(), "{repaired:?}");
     }
 
     // A deleted file is written again from this computer's settings.
     edit_remote(&remote, &tmp.path().join("work"), "editor.json", None);
-    let result = sync_now(&a, &macros, None).unwrap();
+    let result = sync_now(&a, &macros, None, false).unwrap();
     assert!(!result.settings_changed, "{result:?}");
     assert_eq!(a.global_settings.effective().editor.font_size, 15.0);
     assert!(show("editor.json").contains("\"fontSize\": 15"));
