@@ -8,6 +8,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Channel } from "@tauri-apps/api/core";
 import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
 import type { LogcatLevel, LogcatLine } from "@/platform/ipc";
+import { useTx } from "@/platform/i18n";
 import { Input, IconButton, Select, T, EmptyState, showContextMenu, type MenuItem } from "@/ui";
 import { FILTER_LEVELS, LEVEL_CLASS, filterLines, shortTime } from "./model";
 import { compileQuery } from "./query";
@@ -46,6 +47,7 @@ function message(e: unknown): string {
 }
 
 export function LogcatView() {
+  const tx = useTx();
   const devices = useLogcat((s) => s.devices);
   const simulators = useLogcat((s) => s.simulators);
   const devicesError = useLogcat((s) => s.devicesError);
@@ -181,7 +183,7 @@ export function LogcatView() {
     deviceOptions.push({
       value: IOS_PREFIX + sim.udid,
       verbatim: true,
-      label: `${sim.name} (${sim.runtime} Simulator)`,
+      label: tx`${sim.name} (${sim.runtime} Simulator)`,
       // Simulators often share a name ("iPhone 18 Pro Max" twice): the UDID tells them apart.
       detail: sim.udid.slice(0, 8),
       disabled: false,
