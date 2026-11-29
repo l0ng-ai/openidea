@@ -95,6 +95,24 @@ function actions(): ActionSpec[] {
       when: WHEN,
     },
     {
+      // Github.Create.Gist
+      id: "github.createGist",
+      title: "Create Gist…",
+      description: "Shares the selection, the file or the selected files as a GitHub gist.",
+      category: "GitHub",
+      keywords: ["github", "gist", "snippet", "share", "paste"],
+      when: WHEN,
+    },
+    {
+      // Github.Share
+      id: "github.shareProject",
+      title: "Share Project on GitHub",
+      description: "Creates a GitHub repository for the project, adds it as a remote and pushes.",
+      category: "GitHub",
+      keywords: ["github", "share", "publish", "create repository", "new repository", "push"],
+      when: WHEN,
+    },
+    {
       id: "github.actions.show",
       title: "GitHub Actions",
       description: "Workflow runs of the current branch, their job logs and re-runs.",

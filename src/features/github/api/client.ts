@@ -118,6 +118,8 @@ export function setCurrentRepository(
   repo: (GHRepositoryCoordinates & { id: string | null; root?: string | null }) | null,
 ) {
   current = repo;
+  // Disconnected: requests go to gh's default host again, not the last repository's.
+  if (!repo) host = null;
 }
 
 /** The connected repository: `owner`, `name` and its GraphQL node `id` (once loaded). */

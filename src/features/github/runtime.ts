@@ -22,6 +22,8 @@ import { openCreatePullRequest, openPullRequest, selectOpenedPullRequest, showPu
 import { changeRepository, headerMenu } from "./toolwindow/PullRequestsToolWindow";
 import { contextPullRequest, resetTabs } from "./toolwindow/store";
 import { activeTimelinePullRequest, openTimeline, timelineIcon, timelineTitle } from "./toolwindow/timelineInput";
+import { createGist } from "./gist/createGist";
+import { shareProject } from "./share/shareProject";
 import * as ghActions from "./actions/store";
 import { numberDialog } from "./ui/dialogs";
 import { activateWorktreeReviews } from "./worktreeReviews";
@@ -58,6 +60,8 @@ export const runs: Record<string, Run> = {
     const url = n !== null ? await prUrl(n) : useGhRepository.getState().connection?.repository.url;
     if (url) await openInBrowser(url);
   },
+  "github.createGist": ({ arg }) => createGist(arg),
+  "github.shareProject": () => shareProject(),
   "github.actions.show": () => toolWindowService().show("githubActions", true),
   "github.actions.refresh": () => ghActions.refreshRuns(),
   "github.actions.rerunFailedJobs": () => ghActions.rerunFailedJobs(),

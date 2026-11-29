@@ -55,6 +55,7 @@ function Fixture() {
           isExpandable={isExpandable}
           defaultExpanded={["folder"]}
           horizontalScroll={horizontal}
+          overlayHorizontalScrollbar={new URLSearchParams(location.search).has("overlay")}
           indent={indent}
           speedSearchMode="filter"
         />
