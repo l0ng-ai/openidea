@@ -11030,5 +11030,21 @@
   "The module and the FastAPI instance in it, module:attribute": "模块及其中的 FastAPI 实例，格式为 module:attribute",
   "Reload on code changes": "代码变更时重新加载",
   "uvicorn --reload. Debugging stops at breakpoints in the reloaded process while Attach to subprocess automatically while debugging is on (the default); with it off, debugging runs without the reloader": "uvicorn --reload。调试时，只要开启「调试时自动附加到子进程」（默认开启），重新加载后的进程中的断点就会生效；关闭时调试不使用自动重新加载",
-  "e.g. --reload-dir app --log-level debug": "例如 --reload-dir app --log-level debug"
+  "e.g. --reload-dir app --log-level debug": "例如 --reload-dir app --log-level debug",
+  "Celery": "Celery",
+  "Run a Celery worker or send a task to it": "运行 Celery worker，或向它发送任务",
+  "Worker": "Worker",
+  "Enqueue task": "发送任务到队列",
+  "Celery app": "Celery 应用",
+  "proj": "proj",
+  "Module of the Celery app (proj, proj.celery:app), passed as -A; to send a task, empty uses the task's module": "Celery 应用所在的模块（proj、proj.celery:app），作为 -A 传入；发送任务时留空则使用任务所在的模块",
+  "Run Beat scheduler": "运行 Beat 调度器",
+  "proj.tasks": "proj.tasks",
+  "add": "add",
+  "Function name in the module, or the task's full registered name": "模块中的函数名，或任务注册的完整名称",
+  "Task args": "任务 args",
+  "Task kwargs": "任务 kwargs",
+  "e.g. --loglevel INFO": "例如 --loglevel INFO",
+  "Enter a JSON list of arguments": "请输入参数的 JSON 列表",
+  "Enter a JSON object of keyword arguments": "请输入关键字参数的 JSON 对象"
 }

@@ -28,6 +28,7 @@ import { goBuildType, goTestType } from "./goTypes";
 
 import { dotnetProjectType, dotnetTestType } from "./dotnetTypes";
 import { rakeType, rspecType, rubyScriptType } from "./rubyTypes";
+import { celeryType } from "./celeryTypes";
 import { djangoTestType } from "./djangoTypes";
 import { fastapiType, flaskType } from "./pythonWebTypes";
 import { doctestType, pythonType, unittestType } from "./pythonTypes";
@@ -629,6 +630,7 @@ export const BUILTIN_TYPES: readonly RunConfigTypeContribution[] = [
   djangoTestType,
   flaskType,
   fastapiType,
+  celeryType,
   phpunitType,
   dotnetProjectType,
   dotnetTestType,
