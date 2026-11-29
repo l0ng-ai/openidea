@@ -59,7 +59,7 @@
   "Run Configuration for an Agent": "为智能体运行配置",
   "Starts the configuration the MCP server's `execute_run_configuration` prepared (before launch tasks done) in a Run tool window tab; throws when it did not start.": "在运行工具窗口的标签页中启动 MCP 服务器 `execute_run_configuration` 准备好的配置（启动前任务已完成）；未能启动时抛出错误。",
   "Debug Configuration for an Agent": "为智能体调试配置",
-  "Starts the configuration chosen by the MCP server's xdebug_start_debugger_session with the IDE's Debug action; returns the started session id.": "使用 IDE 的 Debug 操作启动 MCP 服务器的 xdebug_start_debugger_session 所选配置；返回启动的会话 ID。",
+  "Starts the configuration chosen by the MCP server's xdebug_start_debugger_session with the IDE's Debug action and reports the session it started.": "使用 IDE 的 Debug 操作启动 MCP 服务器的 xdebug_start_debugger_session 所选配置，并报告启动的会话。",
   "Set a Breakpoint for an Agent": "为智能体设置断点",
   "Applies one breakpoint edit to the editor's current list and mirrors it to the backend.": "在编辑器当前断点列表中应用一次断点修改，并同步到后端。",
   "Remove Breakpoints for an Agent": "为智能体删除断点",

@@ -106,7 +106,6 @@ import {
 } from "./state";
 import { focusedDebugView } from "./ui/focusedView";
 import { browseFocusedConsoleHistory } from "./ui/expressionHistory";
-import { setMcpDebugSession } from "@/features/mcp/session";
 import { expressionAt, showQuickValue } from "./editor/valueTooltip";
 import { mouseEvaluateTarget } from "./editor/quickEvaluate";
 import { showHint } from "@/editor/lsp/hint";
@@ -528,6 +527,9 @@ async function warnWithoutXdebug(launch: LaunchConfig) {
   });
 }
 
+/** How long an agent-started debug configuration may take to attach after its Debug action. */
+const MCP_START_WAIT_MS = 120_000;
+
 export function registerDebugActions(): () => void {
   // A stream trace runs the program from the paused thread, so nothing may move it until the trace ends.
   const paused = "debugSessionPaused && !debugStreamTracing";
@@ -624,22 +626,40 @@ export function registerDebugActions(): () => void {
       id: "debug.mcpStart",
       title: "Debug Configuration for an Agent",
       description:
-        "Starts the configuration chosen by the MCP server's xdebug_start_debugger_session with the IDE's Debug action; returns the started session id.",
+        "Starts the configuration chosen by the MCP server's xdebug_start_debugger_session with the IDE's Debug action and reports the session it started.",
       category: "Debug",
       hidden: true,
       when: "projectOpen",
       run: async ({ arg }) => {
+        const { config, onStarted } = arg as { config: unknown; onStarted?: (id: number) => void };
         const before = new Set(Object.keys(useDebug.getState().sessions));
+        const name = config && typeof config === "object" && "name" in config ? String(config.name) : undefined;
+        const fresh = () =>
+          Object.values(useDebug.getState().sessions).find(
+            (s) => !before.has(String(s.id)) && (name == null || s.name === name),
+          );
         // The Run feature's Debug action runs before-launch tasks and prepares the launch;
         // fall back to the debugger's own start when Run is not loaded.
-        if (getAction("run.debugConfig")) await executeAction("run.debugConfig", arg);
-        else await startConfig(arg);
-        const name = arg && typeof arg === "object" && "name" in arg ? String(arg.name) : undefined;
-        const started = Object.values(useDebug.getState().sessions).find(
-          (s) => !before.has(String(s.id)) && (name == null || s.name === name),
-        );
+        if (getAction("run.debugConfig")) await executeAction("run.debugConfig", config);
+        else await startConfig(config);
+        // A build tool's JVM attaches once it is up, after the action returns.
+        const started =
+          fresh() ??
+          (await new Promise<ReturnType<typeof fresh>>((resolve) => {
+            const timer = setTimeout(() => {
+              off();
+              resolve(undefined);
+            }, MCP_START_WAIT_MS);
+            const off = useDebug.subscribe(() => {
+              const s = fresh();
+              if (!s) return;
+              clearTimeout(timer);
+              off();
+              resolve(s);
+            });
+          }));
         if (!started) throw new Error("The debug session did not start");
-        setMcpDebugSession(started.id);
+        onStarted?.(started.id);
       },
     },
     {

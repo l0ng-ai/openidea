@@ -18,7 +18,6 @@ vi.mock("@/platform/ipc", async (original) => ({
 vi.mock("@/workbench/contributions", () => ({ editorService: () => ({ openFile: mocks.open }) }));
 import { McpConfirmHost } from "./ConfirmDialog";
 import { answerConfirm, denyAll, dropConfirm, handleMcpRequest, useMcpConfirms } from "./requests";
-import { setMcpDebugSession } from "./session";
 
 const confirm = {
   type: "confirm",
@@ -110,9 +109,11 @@ describe("MCP confirmations", () => {
   });
   it("starts an agent's configuration in Debug mode and answers with the session id", async () => {
     const config = { id: "server", name: "Server", kind: "shell", command: "npm run dev" };
-    setMcpDebugSession(42);
+    mocks.execute.mockImplementationOnce(async (_id, arg) =>
+      (arg as { onStarted: (id: number) => void }).onStarted(42),
+    );
     await handleMcpRequest(13, { type: "debugConfiguration", config });
-    expect(mocks.execute).toHaveBeenCalledWith("debug.mcpStart", config);
+    expect(mocks.execute).toHaveBeenCalledWith("debug.mcpStart", { config, onStarted: expect.any(Function) });
     expect(mocks.respondValue).toHaveBeenCalledWith(13, true, null, "42");
     mocks.execute.mockRejectedValueOnce(new Error("The debug session did not start"));
     await handleMcpRequest(14, { type: "debugConfiguration", config });

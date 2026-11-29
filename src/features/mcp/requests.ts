@@ -3,7 +3,6 @@ import { create } from "zustand";
 import { executeActionOrThrow } from "@/platform/actions";
 import { call, commands, type McpUiRequest } from "@/platform/ipc";
 import { editorService } from "@/workbench/contributions";
-import { takeMcpDebugSession } from "./session";
 
 type Confirm = Extract<McpUiRequest, { type: "confirm" }> & { id: number; error?: string };
 export const useMcpConfirms = create<{ queue: Confirm[] }>(() => ({ queue: [] }));
@@ -61,8 +60,12 @@ export async function handleMcpRequest(
   if (request.type === "debugConfiguration") {
     // The IDE's Debug action builds the launch; the answer carries the session it started.
     try {
-      await executeActionOrThrow("debug.mcpStart", request.config);
-      await respondValue(id, true, null, String(takeMcpDebugSession() ?? ""));
+      let session: number | null = null;
+      await executeActionOrThrow("debug.mcpStart", {
+        config: request.config,
+        onStarted: (started: number) => (session = started),
+      });
+      await respondValue(id, true, null, session == null ? null : String(session));
     } catch (error) {
       await respondValue(id, false, error instanceof Error ? error.message : String(error), null).catch(() => {});
     }
