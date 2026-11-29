@@ -4490,6 +4490,7 @@ dependencies = [
  "ide-docker",
  "ide-extension",
  "ide-flutter",
+ "ide-github",
  "ide-heap",
  "ide-http",
  "ide-index",
@@ -4822,6 +4823,7 @@ dependencies = [
 name = "ide-run"
 version = "0.1.55"
 dependencies = [
+ "blake3",
  "dunce",
  "encoding_rs",
  "ide-build",
@@ -6749,7 +6751,6 @@ dependencies = [
  "ide-drag-out",
  "ide-extension",
  "ide-fonts",
- "ide-github",
  "ide-host",
  "ide-http",
  "ide-jsonrpc",
