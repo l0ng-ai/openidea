@@ -1188,6 +1188,7 @@
   "Close all editor tabs when the window closes": "Pencere kapandığında tüm düzenleyici sekmelerini kapat",
   "Files left open are not restored the next time that project or a standalone file is opened.": "Açık bırakılan dosyalar, proje veya bağımsız dosya yeniden açıldığında geri yüklenmez.",
   "Could not read .NET test results: {error}\n": ".NET test sonuçları okunamadı: {error}\n",
+  "Could not read Xcode test results: {error}\n": "Xcode test sonuçları okunamadı: {error}\n",
   "Invalid TRX report": "Geçersiz TRX raporu",
   "Reload .NET Workspace": ".NET Çalışma Alanını Yeniden Yükle",
   "Cancel .NET Operation": ".NET İşlemini İptal Et",
@@ -3824,6 +3825,7 @@
   "Inner": "İç",
   "Insert Live Template…": "Canlı Şablon Ekle…",
   "Save as Live Template…": "Canlı Şablon Olarak Kaydet…",
+  "Save File as Template…": "Dosyayı Şablon Olarak Kaydet…",
   "Insert Macro…": "Makro Ekle…",
   "Insert pair quote": "Eşleşen tırnakları ekle",
   "Insert selected suggestion by pressing space, dot, or other context-dependent keys": "Boşluk, nokta veya bağlama bağlı başka tuşlarla seçili öneriyi ekle",
@@ -8867,5 +8869,15 @@
   "Sub-agents": "Alt aracılar",
   "Last turn": "Son tur",
   "Compact Conversation": "Konuşmayı Sıkıştır",
-  "Premium requests": "Premium istekler"
+  "Premium requests": "Premium istekler",
+  "Build server config generated": "Derleme sunucusu yapılandırması oluşturuldu",
+  "sourcekit-lsp now reads the build settings of {container}.": "sourcekit-lsp artık {container} derleme ayarlarını okuyor.",
+  "Could not generate a build server config": "Derleme sunucusu yapılandırması oluşturulamadı",
+  "Try Again": "Yeniden Dene",
+  "Xcode project needs a build server config": "Xcode projesinin bir derleme sunucusu yapılandırmasına ihtiyacı var",
+  "Cross-file code insight for {container} needs buildServer.json. Generate it with xcode-build-server? It reads the log of the last build, so build the scheme in Xcode once first.": "{container} için dosyalar arası kod zekâsı buildServer.json gerektirir. xcode-build-server ile oluşturulsun mu? Son derlemenin günlüğünü okur, bu yüzden önce şemayı Xcode'da bir kez derleyin.",
+  "Cross-file code insight for {container} needs buildServer.json. Generate it with {tool}?": "{container} için dosyalar arası kod zekâsı buildServer.json gerektirir. {tool} ile oluşturulsun mu?",
+  "Cross-file code insight for {container} needs a Build Server Protocol config. Install xcode-build-server (brew install xcode-build-server) to generate one.": "{container} için dosyalar arası kod zekâsı bir Build Server Protocol yapılandırması gerektirir. Oluşturmak için xcode-build-server'ı yükleyin (brew install xcode-build-server).",
+  "Check Again": "Yeniden Denetle",
+  "Running {tool}…": "{tool} çalıştırılıyor…"
 }

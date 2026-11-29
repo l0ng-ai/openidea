@@ -110,6 +110,25 @@ describe("a GitHub Enterprise Server repository", () => {
     expect(await connect(s.remotes[1]!)).toBe(true);
     expect(ghApi).toHaveBeenLastCalledWith("/w/app", expect.objectContaining({ host: null }));
   });
+
+  it("stops sending requests to the server once disconnected (another project)", async () => {
+    layout = { "/w/app": [{ name: "origin", url: "git@ghe.example.com:acme/app.git" }] };
+    ghAvailability.mockReturnValue(
+      ok({ kind: "ready", repo: { nameWithOwner: "acme/app", url: "https://ghe.example.com/acme/app" }, login: "al" }),
+    );
+    ghApi.mockImplementation((_repo: string | null, req: { endpoint: string }) =>
+      ok(
+        req.endpoint === "user"
+          ? JSON.stringify({ id: 1, node_id: "U1", login: "al", avatar_url: "", html_url: "" })
+          : JSON.stringify({ data: { repository: { id: "R1", owner: { login: "acme" }, name: "app" } } }),
+      ),
+    );
+    await refreshConnection();
+    expect(useGhRepository.getState().connection?.coordinates.host).toBe("ghe.example.com");
+    resetConnection();
+    await rest("POST", "gists", {});
+    expect(ghApi).toHaveBeenLastCalledWith(null, expect.objectContaining({ endpoint: "gists", host: null }));
+  });
 });
 
 describe("GitHub Enterprise Server hosts beside github.com", () => {
@@ -232,5 +251,30 @@ describe("GitHub Enterprise Server hosts beside github.com", () => {
       "fork=ghe.example.com:8443/al/app",
       "mirror=ghe.example.com:8443/acme/app-mirror",
     ]);
+  });
+});
+
+describe("switching projects", () => {
+  it("does not leave the reset state checking when a check of the old project was running", async () => {
+    let answer!: () => void;
+    ghAvailability.mockReturnValue(
+      new Promise((r) => {
+        answer = () =>
+          r({
+            status: "ok",
+            data: {
+              kind: "ready",
+              repo: { nameWithOwner: "org/android", url: "https://github.com/org/android" },
+              login: "me",
+            },
+          });
+      }),
+    );
+    const stale = refreshConnection();
+    await vi.waitFor(() => expect(ghAvailability).toHaveBeenCalled());
+    resetConnection();
+    answer();
+    await stale;
+    expect(useGhRepository.getState()).toMatchObject({ availability: null, checking: false, connection: null });
   });
 });

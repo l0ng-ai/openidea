@@ -18,6 +18,7 @@ import { pythonCreateFixes } from "./createFromUsage";
 import { pythonTypeHintIntentions } from "./typeHints";
 import { pythonStringIntentions } from "./stringFormat";
 import { pythonDocstringIntentions } from "./docstring";
+import { pythonLibraryImports } from "./libraryImports";
 
 /** Server tokens these kinds override: the kind's own classes replace the generic ones. */
 const VARIABLE_KINDS = new Set<PythonSymbolKind>([
@@ -67,7 +68,8 @@ const pythonSemantics: LanguageSemantics = {
     ];
   },
   quickFixes: pythonCreateFixes,
-  asyncIntentions: pythonTypeHintIntentions,
+  asyncIntentions: async (view, signal) =>
+    (await Promise.all([pythonTypeHintIntentions(view, signal), pythonLibraryImports(view, signal)])).flat(),
   implementMethods: implementPythonAbstractMethods,
   overrideMethods: overridePythonMethods,
   generate: pythonGenerateEntries,

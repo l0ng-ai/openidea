@@ -10,7 +10,10 @@ pub mod curl;
 pub mod env;
 pub mod exec;
 pub mod history;
+#[cfg(target_os = "macos")]
+mod pac;
 pub mod parse;
+pub mod tunnel;
 
 pub use env::Environments;
 pub use exec::{HttpResponse, PreparedRequest};

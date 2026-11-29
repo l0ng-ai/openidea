@@ -192,6 +192,7 @@ describe(":action ids", () => {
     expect(resolveActionId("ReformatCode")).toBe("code.reformat");
     expect(resolveActionId("FindInPath")).toBe("find.inPath");
     expect(resolveActionId("SaveAs")).toBe("file.saveAs");
+    expect(resolveActionId("EditorCutLineBackward")).toBe("code.cutLineBackward");
     expect(resolveActionId("code.commentLine")).toBe("code.commentLine");
   });
 
@@ -199,6 +200,8 @@ describe(":action ids", () => {
     const known = new Set([
       ...Object.values(PRESETS).flatMap((k) => Object.keys(k)),
       "editor.closeAllTabs",
+      "code.cutLineBackward",
+      "editor.disableStickyLinesForLanguage",
       "editor.unsplit",
       "editor.splitDown",
       "vcs.update",
