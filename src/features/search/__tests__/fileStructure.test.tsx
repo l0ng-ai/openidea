@@ -87,6 +87,30 @@ describe("File Structure popup", () => {
     expect(rows()).toEqual(["OrderController", "list", "create", "helper"]);
   });
 
+  it.each([true, false])("preselects a caret child over a stronger outside match (narrowDown=%s)", (narrowDown) => {
+    useTracking.setState({ caret: { path: "/p/Caret.kt", doc: 1, line: 2, col: 5, offset: 20 } });
+    const input = open(
+      [
+        {
+          ...item("Container", "class", 0, [
+            {
+              ...item("current", "method", 2, [item("loadChild", "method", 3), item("loadSibling", "method", 6)]),
+              range: { start: { line: 2, col: 0 }, end: { line: 7, col: 1 } },
+            },
+          ]),
+          range: { start: { line: 0, col: 0 }, end: { line: 11, col: 1 } },
+        },
+        item("load", "function", 10),
+      ],
+      "/p/Caret.kt",
+    );
+    if (!narrowDown) disableNarrowing();
+    expect(selected()).toHaveTextContent("current");
+    fireEvent.change(input, { target: { value: "load" } });
+    expect(selected()).toHaveTextContent("loadChild");
+    expect(rows()).toEqual(["Container", "current", "loadChild", "loadSibling", "load"]);
+  });
+
   it("leaves the full tree unselected when the highlight query stops matching", () => {
     const input = openFunctions(false);
     fireEvent.change(input, { target: { value: "separate" } });

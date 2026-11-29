@@ -333,4 +333,70 @@ describe("quitting from outside the window", () => {
     expect(native.order).toEqual([]);
     expect(ipc.commands.appCancelQuit).not.toHaveBeenCalled();
   });
+
+  it("prompts for active local agent tasks, supports Close & Auto-Resume, and rolls back if save is cancelled", async () => {
+    const armAutoResume = vi.fn(async () => {});
+    const disableConfirmAgents = vi.fn(async () => {});
+    deps.runningAgentTasks = async () => [{ id: "t1", title: "Refactor auth" }];
+    deps.armAutoResumeAgents = armAutoResume;
+    deps.disableConfirmTerminateAgents = disableConfirmAgents;
+
+    // 1. Choosing Close & Auto-Resume + Don't ask again, then cancelling Unsaved Changes rolls back armAutoResume!
+    const responses = [
+      { button: "resumeOnReopen", checked: true },
+      { button: "cancel", checked: false },
+    ];
+    deps.ask = vi.fn(async () => responses.shift() ?? { button: "cancel", checked: false });
+    deps.prepareClose = async () => ({ dirty: 1, discard: vi.fn(), commit: vi.fn(), cancel: vi.fn() });
+    const prevented1 = await close({ closeWithoutWelcome: true });
+    expect(prevented1).toHaveBeenCalledOnce();
+    expect(disableConfirmAgents).toHaveBeenCalledOnce();
+    expect(armAutoResume).toHaveBeenNthCalledWith(1, ["t1"], true);
+    expect(armAutoResume).toHaveBeenNthCalledWith(2, ["t1"], false);
+
+    // 2. Clean close with Close & Auto-Resume keeps armAutoResume armed.
+    uninstall?.();
+    armAutoResume.mockClear();
+    deps.prepareClose = undefined;
+    deps.ask = vi.fn(async () => ({ button: "resumeOnReopen", checked: false }));
+    const prevented2 = await close({ closeWithoutWelcome: true });
+    expect(prevented2).not.toHaveBeenCalled();
+    expect(armAutoResume).toHaveBeenCalledTimes(1);
+    expect(armAutoResume).toHaveBeenCalledWith(["t1"], true);
+  });
+
+  it("skips the agent pause prompt when keeping a remote backend running, and prompts when stopping it", async () => {
+    enableRemote({
+      target: { kind: "ssh", config: "devbox" },
+      root: "/srv/app",
+      host: "devbox",
+      os: "linux",
+      commands: [],
+    });
+    const runningAgentTasks = vi.fn(async () => [{ id: "r1", title: "Remote build" }]);
+    deps.runningAgentTasks = runningAgentTasks;
+
+    // Keep Backend Running: remote agents continue on the daemon, so no agent pause dialog is shown.
+    deps.ask = vi.fn(async () => ({ button: "keep", checked: false }));
+    await close({ closeWithoutWelcome: true });
+    expect(runningAgentTasks).not.toHaveBeenCalled();
+
+    // Stop Backend: stopping the remote daemon interrupts remote agents, so the agent pause dialog is shown.
+    uninstall?.();
+    const prompts: PromptRequest[] = [];
+    const answers = [
+      { button: "stop", checked: false },
+      { button: "pause", checked: false },
+    ];
+    deps.ask = vi.fn(async (req) => {
+      prompts.push(req);
+      return answers.shift() ?? { button: "cancel", checked: false };
+    });
+    await close({ closeWithoutWelcome: true });
+    expect(runningAgentTasks).toHaveBeenCalledOnce();
+    expect(prompts.map((p) => p.title)).toEqual([
+      "Close Remote Development Window",
+      "Agent Task 'Remote build' Is Running",
+    ]);
+  });
 });

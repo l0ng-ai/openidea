@@ -319,7 +319,14 @@ export function resetConnection() {
   checkSeq++;
   localRemotes = [];
   disconnect({ forget: false });
-  useGhRepository.setState({ availability: null, remotes: [], defaultRemote: null, connectionError: null });
+  // A check still running belongs to the old project and will not finish this one's.
+  useGhRepository.setState({
+    availability: null,
+    checking: false,
+    remotes: [],
+    defaultRemote: null,
+    connectionError: null,
+  });
 }
 
 /** The connection, or throws (for operations that only run while connected). */
