@@ -60,6 +60,22 @@ fn allowed(tool: &ide_mcp::Tool, trusted: bool) -> bool {
     trusted || tool.read_only
 }
 
+fn tools_for(host: &Host, root: &Path, trusted: bool) -> Vec<ide_mcp::Tool> {
+    let mut all: Vec<_> = tools().into_iter().map(|t| t.metadata).collect();
+    if let Some(plugins) = host.plugin_host() {
+        all.extend(plugins.mcp_tools(root).into_iter().map(|(_, _, tool)| tool));
+    }
+    all.into_iter().filter(|t| allowed(t, trusted)).collect()
+}
+
+/// Lists the built-in IDE and plugin-contributed MCP tools visible to `window`.
+pub(crate) fn list_tools_for_window(host: &Host, window: &str) -> Vec<ide_mcp::Tool> {
+    match host.project(window).ok().filter(|p| !p.light) {
+        Some(project) => tools_for(host, &project.root, project.is_trusted()),
+        None => tools_for(host, Path::new(""), true),
+    }
+}
+
 impl Registry {
     /// The window that answers for `root`: one with the root open, or one it is attached in.
     fn window(&self, root: &Path) -> Result<Option<(String, Arc<crate::Project>)>, String> {
@@ -127,11 +143,7 @@ impl ToolRegistry for Registry {
     }
     fn tools(&self, root: &Path) -> Result<Vec<ide_mcp::Tool>, String> {
         let trusted = self.lists_as_trusted(root)?;
-        let mut all: Vec<_> = tools().into_iter().map(|t| t.metadata).collect();
-        if let Some(plugins) = self.0.plugin_host() {
-            all.extend(plugins.mcp_tools(root).into_iter().map(|(_, _, tool)| tool));
-        }
-        Ok(all.into_iter().filter(|t| allowed(t, trusted)).collect())
+        Ok(tools_for(&self.0, root, trusted))
     }
     fn call(
         &self,

@@ -1281,6 +1281,11 @@ export const commands = {
 	/**  Like `mcp_respond`, with a value for requests that ask for one (the started debug session id). */
 	mcpRespondWith: (id: number, allow: boolean, error: string | null, value: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("mcp_respond_with", { id, allow, error, value })),
 	mcpServerStatus: () => typedError<McpServerStatus, IdeError>(__TAURI_INVOKE("mcp_server_status")),
+	/**
+	 *  Lists the tools advertised by OpenIDEA's built-in MCP server (core IDE tools plus
+	 *  enabled plugin-contributed `mcpTools`) for the window's project.
+	 */
+	mcpServerTools: () => typedError<McpProbeResult, IdeError>(__TAURI_INVOKE("mcp_server_tools")),
 	mcpSetFocusedEditor: (editor: {
 	path: IpcPath,
 	/**  Zero-based lines and UTF-16 columns, end exclusive. */
