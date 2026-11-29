@@ -1282,6 +1282,9 @@ impl DebugManager {
             .await?;
         *s.caps.lock() = if caps.is_object() { caps } else { json!({}) };
 
+        if s.adapter == adapter::JAVA_ANALYZER && s.request == "launch" {
+            session::shorten_java_analyzer_classpath(s, &mut arguments)?;
+        }
         // The Kotlin adapters ignore the resolved classpath and project runtime on launch.
         let request = if kotlin::is_kotlin(&s.adapter) && s.request == "launch" {
             session::start_kotlin_debuggee(s, &mut arguments).await?;
