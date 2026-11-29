@@ -229,6 +229,7 @@ export const intellijMacos: Record<string, string[]> = {
   "refactor.pushMembersDown": [],
 
   // File / editor tabs
+  "file.saveAs": ["Meta+Shift+S"],
   "file.save": ["Meta+S"],
   "file.settings": ["Meta+,"],
   "file.projectStructure": ["Meta+;"],
@@ -273,6 +274,7 @@ export const intellijMacos: Record<string, string[]> = {
   "project.paste": ["Meta+V"],
   "project.copyAbsolutePath": ["Meta+Shift+C"],
   "project.open": ["F4", "Meta+Down"],
+  "project.quickPreview": ["Space"],
   "project.openInRightSplit": ["Shift+Enter"],
   "project.findUsages": ["Alt+F7"],
   "project.reformatCode": ["Meta+Alt+L"],
@@ -523,6 +525,7 @@ export const intellijMacos: Record<string, string[]> = {
   "db.collapseAll": [],
   // Terminal (keyWhen: terminalFocus); after VCS Update / Go to Test so it wins there.
   "terminal.new": ["Meta+T"],
+  "terminal.runHighlightedCommand": ["Meta+Enter"],
   // Last: later bindings win, so ⌘N is Generate in editors with Generate actions (keyWhen)
   // and New elsewhere (the project view, other editors: the New popup for the file).
   "code.generate": ["Meta+N"],

@@ -430,7 +430,7 @@ function debugpyAttach(
   });
 }
 
-/** A Python program debugged in a run target's container, waiting for the debugger (Run's `debugInContainer`). */
+/** A Python program debugged on a run target (SSH host or container), waiting for the debugger (Run's `debugOnTarget`). */
 export interface PythonAttachTarget {
   name: string;
   adapter: "debugpy";
