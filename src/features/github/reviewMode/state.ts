@@ -126,7 +126,7 @@ export async function updateReviewBranch(): Promise<void> {
     });
     return;
   }
-  if (await checkoutPullRequest(n)) await refreshSyncState();
+  if (await checkoutPullRequest(n, reviewRoot())) await refreshSyncState();
 }
 
 /** Whether the changes of the pull request are loaded, loading or failed (the widget's tooltip). */
