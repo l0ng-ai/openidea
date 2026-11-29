@@ -47,11 +47,11 @@ afterEach(() => {
 });
 
 describe("Git Log refresh", () => {
-  it("maps IDEA's action and scopes F5 to Git Log or File History", async () => {
+  it("maps IDEA's action and scopes Refresh's shortcut to Git Log or File History", async () => {
     const action = getAction("vcs.log.refresh")!;
     expect(IDEA_ACTIONS["Vcs.Log.Refresh"]).toBe("vcs.log.refresh");
-    expect(intellijWindows[action.id]).toEqual(["F5"]);
-    expect(intellijMacos[action.id]).toEqual(["F5"]);
+    expect(intellijWindows[action.id]).toEqual(["Ctrl+F5"]);
+    expect(intellijMacos[action.id]).toEqual(["Meta+R"]);
     expect(isActionKeyEnabled(action, { vcsAvailable: true, activeToolWindow: "git" })).toBe(true);
     expect(isActionKeyEnabled(action, { vcsAvailable: true, activeToolWindow: "editor", vcsLogFocus: true })).toBe(
       true,

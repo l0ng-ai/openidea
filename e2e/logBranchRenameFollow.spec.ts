@@ -112,7 +112,7 @@ async function openLogOnSd(page: Page) {
   await expect(page.getByRole("listbox", { name: "Commits" }).getByRole("option").first()).toBeVisible();
 }
 
-test("F5 refreshes the visible Git Log and File History repositories", async ({ workbench: page }) => {
+test("Refresh (Cmd+R) refreshes the visible Git Log and File History repositories", async ({ workbench: page }) => {
   await openLogOnSd(page);
   const commits = page.getByRole("listbox", { name: "Commits" });
   const first = commits.getByRole("option").first();
@@ -120,7 +120,7 @@ test("F5 refreshes the visible Git Log and File History repositories", async ({ 
   const signatureCalls = await ipcCalls(page, "vcs_invalidate_log_signatures");
 
   await commits.focus();
-  await page.keyboard.press("F5");
+  await page.keyboard.press("Meta+R");
   await expect.poll(async () => (await ipcCalls(page, "vcs_log")).length).toBeGreaterThan(logCalls.length);
   await expect
     .poll(async () => (await ipcCalls(page, "vcs_invalidate_log_signatures")).length)
@@ -137,7 +137,7 @@ test("F5 refreshes the visible Git Log and File History repositories", async ({ 
   const historySignatureCalls = (await ipcCalls(page, "vcs_invalidate_log_signatures")).length;
 
   await commits.focus();
-  await page.keyboard.press("F5");
+  await page.keyboard.press("Meta+R");
   await expect.poll(async () => (await ipcCalls(page, "vcs_log")).length).toBeGreaterThan(historyLogCalls);
   await expect
     .poll(async () => (await ipcCalls(page, "vcs_invalidate_log_signatures")).length)

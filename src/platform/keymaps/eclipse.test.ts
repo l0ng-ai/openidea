@@ -64,13 +64,13 @@ const shared = [
   ["editor.nextTab", "db.nextResultTab"],
   ["editor.prevTab", "db.previousResultTab"],
   ["run.rerun", "debug.rerun", "find.rerun", "usages.rerun"],
-  ["debug.stepInto", "vcs.log.refresh"],
   [
     "debug.smartStepInto",
     "db.refresh",
     "github.refresh",
     "github.pullRequest.refresh",
     "github.pullRequest.timeline.refresh",
+    "vcs.log.refresh",
   ],
   [
     "debug.runToCursor",
@@ -78,6 +78,7 @@ const shared = [
     "github.refresh",
     "github.pullRequest.refresh",
     "github.pullRequest.timeline.refresh",
+    "vcs.log.refresh",
   ],
   ["editor.increaseFontSize", "image.zoomIn"],
   ["editor.decreaseFontSize", "image.zoomOut"],

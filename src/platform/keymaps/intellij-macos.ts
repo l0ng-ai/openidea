@@ -499,6 +499,8 @@ export const intellijMacos: Record<string, string[]> = {
   "github.refresh": ["Meta+R"],
   "github.pullRequest.refresh": ["Meta+R"],
   "github.pullRequest.timeline.refresh": ["Meta+R"],
+  // Git Log / File History (IDEA's Vcs.Log.Refresh takes Refresh's shortcut).
+  "vcs.log.refresh": ["Meta+R"],
   "github.pullRequest.toggleViewed": ["Meta+Shift+S"],
   "db.properties": ["Shift+Enter"],
   "db.refresh": ["Meta+R"],
@@ -543,6 +545,4 @@ export const intellijMacos: Record<string, string[]> = {
   "find.field.recentSearches": ["Alt+Down"],
   "editor.pasteHistory.paste": ["Enter"],
   "editor.pasteHistory.remove": ["Delete", "Backspace"],
-  // Git Log / File History: after Project Copy Element's shared F5.
-  "vcs.log.refresh": ["F5"],
 };

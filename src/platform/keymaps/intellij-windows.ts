@@ -497,6 +497,8 @@ export const intellijWindows: Record<string, string[]> = {
   "github.refresh": ["Ctrl+F5"],
   "github.pullRequest.refresh": ["Ctrl+F5"],
   "github.pullRequest.timeline.refresh": ["Ctrl+F5"],
+  // Git Log / File History (IDEA's Vcs.Log.Refresh takes Refresh's shortcut).
+  "vcs.log.refresh": ["Ctrl+F5"],
   "github.pullRequest.toggleViewed": ["Ctrl+Shift+S"],
   "db.properties": ["Shift+Enter"],
   "db.refresh": ["Ctrl+F5"],
@@ -541,6 +543,4 @@ export const intellijWindows: Record<string, string[]> = {
   "find.field.recentSearches": ["Alt+Down"],
   "editor.pasteHistory.paste": ["Enter"],
   "editor.pasteHistory.remove": ["Delete", "Backspace"],
-  // Git Log / File History: after Project Copy Element's shared F5.
-  "vcs.log.refresh": ["F5"],
 };

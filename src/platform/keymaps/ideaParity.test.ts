@@ -116,7 +116,7 @@ describe("IDEA keymap parity", () => {
     ["find.recentUsages", [], []],
     // Vcs.Log.GoToRef: Find in the Git Log table.
     ["vcs.log.goToRef", ["Meta+F"], ["Ctrl+F"]],
-    ["vcs.log.refresh", ["F5"], ["F5"]],
+    ["vcs.log.refresh", ["Meta+R"], ["Ctrl+F5"]],
     ["vcs.log.focusTextFilter", ["Ctrl+L"], ["Ctrl+L"]],
     // Back / Forward also carry the mouse side buttons (`<mouse-shortcut keystroke="button4"/>`).
     ["editor.codeBlockStartWithSelection", ["Meta+Alt+Shift+["], ["Ctrl+Shift+["]],
@@ -184,7 +184,6 @@ describe("IDEA keymap parity", () => {
     order(km, "navigate.nextOccurrence", "navigate.nextHighlightedUsage");
     order(km, "code.moveElementLeft", "toolwindow.resizeLeft");
     order(km, "find.inFile", "vcs.log.goToRef");
-    order(km, "project.copyElement", "vcs.log.refresh");
     order(km, "find.next", "vcs.log.focusTextFilter");
     order(km, "vcs.log.focusTextFilter", "agents.focusInput");
     order(km, "editor.scrollToCenter", "vcs.log.focusTextFilter");
