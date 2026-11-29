@@ -138,6 +138,19 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = NewTaskApprovals)]
     pub new_task_approvals: NewTaskApprovals,
+    /// How long an in-flight turn hit by a transient network outage waits and probes for
+    /// connectivity before degrading to a manual Resume prompt.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = NetworkRetryWindow)]
+    pub network_retry_window: NetworkRetryWindow,
+    /// What opening a project does with tasks interrupted when OpenIDEA closed or restarted.
+    /// User settings only.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = ResumeInterruptedPolicy)]
+    pub resume_interrupted: ResumeInterruptedPolicy,
+    /// Warn before closing a local window whose project still has running agent tasks.
+    /// User settings only.
+    pub confirm_terminate_on_close: bool,
     /// Settings new tasks of an agent start with: agent id → option id → value.
     #[serde(deserialize_with = "agent_defaults")]
     #[specta(type = BTreeMap<String, BTreeMap<String, String>>)]
@@ -177,6 +190,9 @@ impl Default for AgentSettings {
             send_with: SendKey::Enter,
             while_running: WhileRunning::Queue,
             new_task_approvals: NewTaskApprovals::Bypass,
+            network_retry_window: NetworkRetryWindow::Hour1,
+            resume_interrupted: ResumeInterruptedPolicy::Ask,
+            confirm_terminate_on_close: true,
             defaults: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
             skills: BTreeMap::new(),
@@ -362,6 +378,49 @@ pub enum NewTaskApprovals {
     Bypass,
     /// A mode in which the agent asks before edits and commands.
     Ask,
+}
+
+/// Default auto-retry window for transient network outages during an active agent turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum NetworkRetryWindow {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "15m")]
+    Minutes15,
+    #[default]
+    #[serde(rename = "1h")]
+    Hour1,
+    #[serde(rename = "4h")]
+    Hours4,
+    #[serde(rename = "24h")]
+    Hours24,
+}
+
+impl NetworkRetryWindow {
+    pub fn minutes(self) -> u32 {
+        match self {
+            Self::Off => 0,
+            Self::Minutes15 => 15,
+            Self::Hour1 => 60,
+            Self::Hours4 => 240,
+            Self::Hours24 => 1440,
+        }
+    }
+}
+
+/// How interrupted agent tasks are handled when a project reopens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ResumeInterruptedPolicy {
+    /// Show Interrupted markers, banner and balloon; wait for the user to click Resume.
+    #[default]
+    Ask,
+    /// Auto-resume tasks interrupted by an IDE restart or backend upgrade within 15 minutes.
+    Restart,
+    /// Auto-resume tasks interrupted by close, quit or restart within the session recovery window.
+    Window,
+    /// Settle quietly to Ready with no Interrupted markers or balloons.
+    Off,
 }
 
 /// Which folders without an open window the MCP server still serves tools for.

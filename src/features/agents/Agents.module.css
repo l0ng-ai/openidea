@@ -171,6 +171,9 @@
 .ready {
   color: var(--success);
 }
+.interrupted {
+  color: var(--warning);
+}
 .failed {
   color: var(--danger);
 }
