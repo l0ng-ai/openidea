@@ -141,6 +141,8 @@ impl Host {
             self.environment.direnv_opened(&root, &sink);
         }
         let settings = SettingsStore::load(&self.config_dir, Some(&root));
+        // Builds may have changed while no watcher was looking.
+        ide_build::gradle::forget_build_dirs(&root);
         let detected_roots = Arc::new(RwLock::new(ide_workspace::roots::detect(&root)));
         let member_excludes: MemberExcludes = Arc::new(RwLock::new(member_excludes(&settings, &root)));
         let excludes = exclude_globs(&root, &settings.effective(), &detected_roots.read(), &member_excludes.read());
@@ -505,6 +507,7 @@ impl Host {
                     // Build files / conventional folders changed: re-detect roots.
                     let touched = changed.iter().chain(&batch.removed).filter_map(|p| p.strip_prefix(&root).ok());
                     if touched.into_iter().any(ide_workspace::roots::affects_roots) {
+                        ide_build::gradle::forget_build_dirs(&root);
                         let fresh = ide_workspace::roots::detect(&root);
                         if *detected_roots.read() != fresh {
                             // Detected excluded folders (`target`, `build`) leave the index too.
@@ -762,6 +765,8 @@ impl Host {
         {
             let weak = Arc::downgrade(&project);
             project.agents.set_git_executable_hook(Arc::new(move || weak.upgrade()?.git_executable()));
+            let weak = Arc::downgrade(&project);
+            project.agents.set_git_enabled_hook(Arc::new(move || weak.upgrade().is_some_and(|p| p.git_enabled())));
         }
         self.insert_project(window, project.clone());
         for (key, text, dirty) in &carried {
@@ -837,6 +842,13 @@ impl Host {
         {
             let settings = settings.clone();
             agents.set_new_task_approvals_hook(Arc::new(move || settings.effective().agents.new_task_approvals));
+        }
+        {
+            let settings = settings.clone();
+            agents.set_recovery_settings_hook(Arc::new(move || {
+                let effective = settings.effective();
+                (effective.agents.network_retry_window, effective.agents.resume_interrupted)
+            }));
         }
         let approvals = self.mcp_approvals.clone();
         let secrets = self.agent_secrets.clone();
@@ -1124,6 +1136,10 @@ fn scan_repositories(
 /// The project-open scan and the watcher's rescan share these skip rules.
 fn discover_repositories(root: &Path, settings: &SettingsStore, build_cache: &Path, trusted: bool) -> IdeResult<Repos> {
     let settings = settings.effective();
+    // Git integration off: the project has no repositories, so nothing runs git for it.
+    if !settings.vcs.git.enabled {
+        return Ok(Repos::default());
+    }
     let found = detect_repositories(root, &settings, build_cache, trusted)?;
     let mappings = &settings.vcs.mappings;
     if mappings.is_empty() {
@@ -1170,6 +1186,11 @@ impl Project {
             &self.build_cache_dir(),
             self.is_trusted(),
         );
+    }
+
+    /// Settings › Version Control › Git › Enable Git integration (effective value).
+    pub fn git_enabled(&self) -> bool {
+        self.settings.read_effective(|s| s.vcs.git.enabled)
     }
 
     /// Settings › Version Control › Git › Path to Git executable, this project's value (its own

@@ -155,6 +155,8 @@ pub struct Host {
     project_requests: RwLock<HashMap<String, Vec<RequestId>>>,
     /// Shutdowns of projects closed with [`Host::close_project_detached`].
     closing: parking_lot::Mutex<Vec<DetachedClose>>,
+    /// Why this host's agents are shutting down when [`Host::shutdown`] runs.
+    agent_shutdown_reason: parking_lot::Mutex<ide_agent::AgentShutdownReason>,
     /// One open at a time per window (see [`Host::opening`]).
     open_locks: parking_lot::Mutex<HashMap<String, Arc<parking_lot::Mutex<()>>>>,
 }
@@ -170,6 +172,7 @@ struct ShutdownWork {
     lsp: Option<Arc<ide_lsp::LspManager>>,
     debug: Option<(Arc<ide_dap::DebugManager>, String, Option<std::path::PathBuf>)>,
     agents: Vec<Arc<ide_agent::AgentManager>>,
+    agent_reason: ide_agent::AgentShutdownReason,
     terminals: Option<ide_terminal::DetachedTerminals>,
     processes: Option<ide_run::DetachedProcessKills>,
     retired: Option<Arc<Project>>,
@@ -273,6 +276,7 @@ impl Host {
             requests: Default::default(),
             project_requests: RwLock::default(),
             closing: Default::default(),
+            agent_shutdown_reason: parking_lot::Mutex::new(ide_agent::AgentShutdownReason::Quit),
             open_locks: Default::default(),
         };
         host.apply_proxy();
@@ -359,13 +363,18 @@ impl Host {
         }
     }
 
+    /// Records the shutdown reason reported on interrupted agent turns when [`Self::shutdown`] runs.
+    pub fn set_agent_shutdown_reason(&self, reason: ide_agent::AgentShutdownReason) {
+        *self.agent_shutdown_reason.lock() = reason;
+    }
+
     /// Closes `window`'s project and waits until its language servers, kernels and
     /// debug sessions have shut down. Never call this on the UI event-loop thread:
     /// the shutdown runs on the async runtime, whose workers may themselves be
     /// waiting for the event loop (IPC responses, window queries). Use
     /// [`Self::close_project_detached`] there.
     pub fn close_project(&self, window: &str) {
-        if let Some(shutdown) = self.begin_close(window) {
+        if let Some(shutdown) = self.begin_close(window, ide_agent::AgentShutdownReason::WindowClose) {
             self.wait_blocking(shutdown.handle);
         }
     }
@@ -374,7 +383,12 @@ impl Host {
     /// the window; its workers finish shutting down in the background, and
     /// [`Self::shutdown_notebooks_on_exit`] waits for them before the process exits.
     pub fn close_project_detached(&self, window: &str) {
-        if let Some(shutdown) = self.begin_close(window) {
+        self.close_project_detached_with(window, ide_agent::AgentShutdownReason::WindowClose);
+    }
+
+    /// Like [`Self::close_project_detached`], recording `reason` on any interrupted agent turn.
+    pub fn close_project_detached_with(&self, window: &str, reason: ide_agent::AgentShutdownReason) {
+        if let Some(shutdown) = self.begin_close(window, reason) {
             let mut closing = self.closing.lock();
             closing.retain(|entry| !entry.handle.is_finished());
             closing.push(shutdown);
@@ -384,7 +398,7 @@ impl Host {
     /// Detaches the project from `window` synchronously so the caller (including the UI
     /// event-loop thread) never blocks on disk I/O or process shutdown, and returns the
     /// background handle that stops its workers, agents, terminals and processes.
-    fn begin_close(&self, window: &str) -> Option<DetachedClose> {
+    fn begin_close(&self, window: &str, agent_reason: ide_agent::AgentShutdownReason) -> Option<DetachedClose> {
         self.mcp_reports.forget_window(window);
         self.mcp_requests.forget_window(window);
         self.mcp_agent_runs.forget_window(window);
@@ -456,6 +470,7 @@ impl Host {
             // Debug sessions under the root belong to windows: a project served without one starts none.
             debug: Some((self.debugger.clone(), window.to_owned(), (!background).then(|| project.root.clone()))),
             agents: vec![project.agents.clone()],
+            agent_reason,
             terminals: Some(terminals),
             processes: Some(processes),
             retired: Some(project),
@@ -483,9 +498,10 @@ impl Host {
             }
             let agents = (!work.agents.is_empty()).then(|| {
                 let agents = work.agents;
+                let reason = work.agent_reason;
                 std::thread::spawn(move || {
                     for manager in agents {
-                        manager.shutdown();
+                        manager.shutdown_with(reason);
                     }
                 })
             });
@@ -576,6 +592,10 @@ impl Host {
     /// kernels and agents, but no longer than [`EXIT_SHUTDOWN_WAIT`], so a runtime worker
     /// stuck on the event loop cannot keep the process from exiting.
     pub fn shutdown_notebooks_on_exit(&self) {
+        self.shutdown_notebooks_on_exit_with(ide_agent::AgentShutdownReason::Quit);
+    }
+
+    pub fn shutdown_notebooks_on_exit_with(&self, agent_reason: ide_agent::AgentShutdownReason) {
         let projects = self.projects();
         let mut pending: Vec<_> = self.closing.lock().drain(..).map(|entry| entry.handle).collect();
         if !projects.is_empty() {
@@ -585,6 +605,7 @@ impl Host {
                 lsp: None,
                 debug: None,
                 agents: projects.iter().map(|project| project.agents.clone()).collect(),
+                agent_reason,
                 terminals: None,
                 processes: None,
                 retired: None,
@@ -673,7 +694,8 @@ impl Host {
             }
             project.documents.clear_workspace_edit_history();
             project.notebooks.stop_admission();
-            project.agents.shutdown();
+            let reason = *self.agent_shutdown_reason.lock();
+            project.agents.shutdown_with(reason);
         }
         let stop_processes = async {
             for project in &projects {
@@ -768,6 +790,25 @@ impl Host {
     pub fn apply_git_executable(&self) {
         let exe = self.global_settings.read_effective(|s| s.vcs.git.executable.trim().to_owned());
         ide_vcs::set_default_git_executable((!exe.is_empty()).then(|| Path::new(&exe)));
+    }
+
+    /// Settings › Version Control › Git › Enable Git integration, as it applies to `window`
+    /// (its project's effective value, the global one without a project).
+    pub fn git_enabled(&self, window: &str) -> bool {
+        match self.project(window) {
+            Ok(project) => project.git_enabled(),
+            Err(_) => self.global_settings.read_effective(|s| s.vcs.git.enabled),
+        }
+    }
+
+    /// Fails while Git integration is switched off for `window`: commands that start git
+    /// outside the project's repositories (clone, init, an external log) check it first.
+    pub fn ensure_git_enabled(&self, window: &str) -> IdeResult<()> {
+        if self.git_enabled(window) {
+            Ok(())
+        } else {
+            Err(ide_core::IdeError::unavailable("Git integration is disabled in Settings › Version Control › Git"))
+        }
     }
 }
 

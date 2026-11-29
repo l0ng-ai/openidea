@@ -4,15 +4,18 @@ import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
 import { confirm, showError, confirmChecked } from "@/workbench/messages";
 import { promptInput } from "@/workbench/inputDialogs";
-import { isBusy } from "./model";
+import { isBusy, isInterrupted, isWaitingForNetwork } from "./model";
 import { groupNameError, type OrganizeGroup } from "./organize";
 import {
   archiveTask,
   deleteTaskGroup,
+  dismissInterruptedTask,
   moveTasksToGroup,
   newTaskGroup,
   pinTasks,
   renameTaskGroup,
+  resumeAllInterrupted,
+  resumeTask,
   taskGroups,
   unarchiveTask,
   deleteTask,
@@ -330,6 +333,43 @@ export const taskActions: Action[] = [
     },
   },
   {
+    id: "agents.resumeTasks",
+    title: "Resume Interrupted Agent Tasks",
+    category: "Agents",
+    hidden: true,
+    run: ({ arg }) =>
+      runTasks(
+        resolveTasks(arg).filter((task) => isInterrupted(task) || isWaitingForNetwork(task)),
+        (task) => resumeTask(task.id),
+        tx("Couldn't resume agent tasks"),
+      ),
+  },
+  {
+    id: "agents.resumeAllInterrupted",
+    title: "Resume All Interrupted Tasks",
+    category: "Agents",
+    icon: "resume",
+    when: "projectOpen",
+    keywords: ["resume", "continue", "interrupted", "recover"],
+    run: async () => {
+      await resumeAllInterrupted().catch((e: unknown) =>
+        showError(tx("Couldn't resume agent tasks"), e instanceof Error ? e.message : String(e)),
+      );
+    },
+  },
+  {
+    id: "agents.dismissInterrupted",
+    title: "Dismiss Interrupted State",
+    category: "Agents",
+    hidden: true,
+    run: ({ arg }) =>
+      runTasks(
+        resolveTasks(arg).filter(isInterrupted),
+        (task) => dismissInterruptedTask(task.id),
+        tx("Couldn't update agent tasks"),
+      ),
+  },
+  {
     id: "agents.archiveTasks",
     title: "Archive Agent Tasks",
     category: "Agents",
@@ -440,9 +480,29 @@ export function taskMenu(tasks: AgentTask[], below: AgentTask[] = []): MenuItem[
   const task = tasks[0]!;
   const multiple = tasks.length > 1;
   const archived = tasks.filter((task) => task.status === "archived").length;
+  const interrupted = tasks.filter(isInterrupted);
   const archivable = tasks.filter(canArchive).length;
   const archivableBelow = multiple ? [] : below.filter(canArchive);
   return [
+    ...(interrupted.length
+      ? ([
+          {
+            kind: "action",
+            action: "agents.resumeTasks",
+            label: multiple ? tx`Resume (${interrupted.length})` : "Resume",
+            icon: "resume",
+            arg: interrupted.map((t) => t.id),
+          },
+          {
+            kind: "action",
+            action: "agents.dismissInterrupted",
+            label: "Dismiss Interrupted State",
+            icon: "close",
+            arg: interrupted.map((t) => t.id),
+          },
+          { kind: "separator" },
+        ] satisfies MenuItem[])
+      : []),
     ...pinMenu(tasks),
     ...(!multiple
       ? ([

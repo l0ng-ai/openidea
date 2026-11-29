@@ -5,8 +5,10 @@
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 pub const SETTINGS_FILES: &[&str] = &["settings.gradle.kts", "settings.gradle"];
 pub const BUILD_FILES: &[&str] = &["build.gradle.kts", "build.gradle"];
@@ -227,9 +229,41 @@ pub fn build_dir(root: &Path) -> Option<PathBuf> {
     build_dirs(root).into_iter().next()
 }
 
+/// How long [`cached_build_dirs`] reuses a walk. Project roots, content roots and the index
+/// ask for the builds many times while a project opens; on a network share each walk is
+/// thousands of round trips. A build file changing in a project calls [`forget_build_dirs`].
+const BUILD_DIRS_TTL: Duration = Duration::from_secs(30);
+
+type BuildDirsCache = HashMap<PathBuf, (Instant, Vec<PathBuf>)>;
+
+static BUILD_DIRS: Mutex<Option<BuildDirsCache>> = Mutex::new(None);
+
+/// Walks for builds now; the result also refreshes [`cached_build_dirs`].
 fn build_dirs(root: &Path) -> Vec<PathBuf> {
     let markers: Vec<_> = SETTINGS_FILES.iter().chain(BUILD_FILES).copied().collect();
-    ide_core::project_roots::discover(root, &markers)
+    let dirs = ide_core::project_roots::discover(root, &markers);
+    let now = Instant::now();
+    let mut guard = BUILD_DIRS.lock().unwrap_or_else(|e| e.into_inner());
+    let map = guard.get_or_insert_with(HashMap::new);
+    map.retain(|_, (at, _)| now.duration_since(*at) < BUILD_DIRS_TTL);
+    map.insert(root.to_path_buf(), (now, dirs.clone()));
+    dirs
+}
+
+fn cached_build_dirs(root: &Path) -> Vec<PathBuf> {
+    let cached = BUILD_DIRS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(root)).cloned();
+    match cached {
+        Some((at, dirs)) if at.elapsed() < BUILD_DIRS_TTL => dirs,
+        _ => build_dirs(root),
+    }
+}
+
+/// Forgets the discovered Gradle builds of `root`, and of folders above or below it
+/// (after a build or settings script appeared, changed or was removed there).
+pub fn forget_build_dirs(root: &Path) {
+    if let Some(map) = BUILD_DIRS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        map.retain(|dir, _| !dir.starts_with(root) && !root.starts_with(dir));
+    }
 }
 
 fn wrapper(dir: &Path) -> String {
@@ -506,10 +540,23 @@ pub fn linked_project_key(root: &Path, dir: &str) -> String {
     }
 }
 
-/// Linked build identities without reading their scripts (also used by index hot paths).
+/// Linked build identities without reading their scripts, as of now (a sync, a build).
 pub(crate) fn linked_dirs(root: &Path, settings: &ide_core::settings::GradleSettings) -> Vec<String> {
+    linked_dirs_from(root, settings, build_dirs)
+}
+
+/// [`linked_dirs`] for hot paths (project and index roots): discovered builds are reused for a while.
+pub(crate) fn linked_dirs_cached(root: &Path, settings: &ide_core::settings::GradleSettings) -> Vec<String> {
+    linked_dirs_from(root, settings, cached_build_dirs)
+}
+
+fn linked_dirs_from(
+    root: &Path,
+    settings: &ide_core::settings::GradleSettings,
+    discover: fn(&Path) -> Vec<PathBuf>,
+) -> Vec<String> {
     match &settings.linked_projects {
-        None => build_dirs(root).iter().map(|dir| rel(root, dir)).collect(),
+        None => discover(root).iter().map(|dir| rel(root, dir)).collect(),
         Some(dirs) => {
             let mut out = Vec::new();
             for dir in dirs {
@@ -1047,6 +1094,27 @@ pub(crate) fn has_war_plugin(script: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn discovered_builds_are_reused_until_forgotten() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a/settings.gradle"), "").unwrap();
+        assert_eq!(super::cached_build_dirs(root), vec![root.join("a")]);
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        std::fs::write(root.join("b/build.gradle"), "").unwrap();
+        // A walk per call is thousands of round trips on a network share.
+        assert_eq!(super::cached_build_dirs(root), vec![root.join("a")]);
+        super::forget_build_dirs(&root.join("b"));
+        assert_eq!(super::cached_build_dirs(root), vec![root.join("a"), root.join("b")]);
+        // A sync sees a new build at once, and so does every later lookup.
+        std::fs::create_dir_all(root.join("c")).unwrap();
+        std::fs::write(root.join("c/build.gradle"), "").unwrap();
+        let all = vec![root.join("a"), root.join("b"), root.join("c")];
+        assert_eq!(super::build_dirs(root), all);
+        assert_eq!(super::cached_build_dirs(root), all);
+    }
+
     #[test]
     fn default_linkage_discovers_all_shallow_builds() {
         let temp = tempfile::tempdir().unwrap();
