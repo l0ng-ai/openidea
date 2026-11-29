@@ -83,6 +83,7 @@ import {
   unshelveSilently,
 } from "./shelf";
 import { currentRepo, currentRepoRoot, focusRepo, useVcs } from "./store";
+import { refreshLogView } from "./logRefresh";
 import type { PatchDiffRequest } from "./patchDiff";
 
 const VCS = "vcsAvailable";
@@ -394,6 +395,15 @@ export function registerHistoryActions(): () => void {
         if (rev && !(await goToRef(rev)))
           notifications().notify({ group: "vcs", level: "warning", title: `'${rev}' was not found in the log` });
       },
+    },
+
+    {
+      id: "vcs.log.refresh",
+      title: "Refresh",
+      category: "Git Log",
+      when: "vcsAvailable || projectOpen || vcsLogFocus",
+      keyWhen: IN_GIT_LOG,
+      run: () => refreshLogView(),
     },
 
     // --- Git Log commit context menu ---

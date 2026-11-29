@@ -541,4 +541,6 @@ export const intellijMacos: Record<string, string[]> = {
   "find.field.recentSearches": ["Alt+Down"],
   "editor.pasteHistory.paste": ["Enter"],
   "editor.pasteHistory.remove": ["Delete", "Backspace"],
+  // Git Log / File History: after Project Copy Element's shared F5.
+  "vcs.log.refresh": ["F5"],
 };

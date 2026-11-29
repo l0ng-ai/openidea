@@ -74,6 +74,7 @@ async function openLogOnSd(page: Page) {
       operation: null,
     });
     h.vcs_status = () => [];
+    h.fs_entry_kind = ({ path }) => (/\.(ts|md)$/.test(String(path)) ? "file" : "dir");
     h.vcs_branches = () => branches;
     h.vcs_stashes = () => [];
     h.vcs_tags = () => [];
@@ -107,6 +108,39 @@ async function openLogOnSd(page: Page) {
   }, ROOT);
   await expect(page.getByRole("listbox", { name: "Commits" }).getByRole("option").first()).toBeVisible();
 }
+
+test("F5 refreshes the visible Git Log and File History repositories", async ({ workbench: page }) => {
+  await openLogOnSd(page);
+  const commits = page.getByRole("listbox", { name: "Commits" });
+  const first = commits.getByRole("option").first();
+  const logCalls = await ipcCalls(page, "vcs_log");
+  const signatureCalls = await ipcCalls(page, "vcs_invalidate_log_signatures");
+
+  await commits.focus();
+  await page.keyboard.press("F5");
+  await expect.poll(async () => (await ipcCalls(page, "vcs_log")).length).toBeGreaterThan(logCalls.length);
+  await expect
+    .poll(async () => (await ipcCalls(page, "vcs_invalidate_log_signatures")).length)
+    .toBeGreaterThan(signatureCalls.length);
+  await expect(first).toBeVisible();
+
+  await page.getByRole("treeitem", { name: "README.md", exact: true }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Git", exact: true }).hover();
+  await page.getByRole("menuitem", { name: "Show History", exact: true }).click();
+  const historyTab = page.getByRole("tablist", { name: "Git" }).getByRole("tab", { name: /History: README.md/ });
+  await expect(historyTab).toHaveAttribute("aria-selected", "true");
+  await expect(first).toBeVisible();
+  const historyLogCalls = (await ipcCalls(page, "vcs_log")).length;
+  const historySignatureCalls = (await ipcCalls(page, "vcs_invalidate_log_signatures")).length;
+
+  await commits.focus();
+  await page.keyboard.press("F5");
+  await expect.poll(async () => (await ipcCalls(page, "vcs_log")).length).toBeGreaterThan(historyLogCalls);
+  await expect
+    .poll(async () => (await ipcCalls(page, "vcs_invalidate_log_signatures")).length)
+    .toBeGreaterThan(historySignatureCalls);
+  await expect(first).toBeVisible();
+});
 
 test("the log branch filter follows a branch rename from the log's own toolbar", async ({ workbench: page }) => {
   await openLogOnSd(page);
