@@ -9167,6 +9167,12 @@ label?: string | null; status: ServerStatus; message: string | null } |
  *  with `lsp_message_request_answer`; the server cancels if we reply null.
  */
 { type: "lspMessageRequest"; id: number; server: string; message: string; actions: string[] } | 
+/**
+ *  A language server asked to show a document (`window/showDocument`), e.g. the
+ *  expansion file of sourcekit-lsp's Expand Macro. `path` is set for a file to open in
+ *  an editor, at `selection` when given; without it `uri` is a web link for the browser.
+ */
+{ type: "lspShowDocument"; uri: string; path: IpcPath | null; selection: Range | null; takeFocus: boolean } | 
 /**  The request was answered or timed out; every window drops its dialog. */
 { type: "lspMessageRequestDone"; id: number } | { type: "terminalExited"; terminal: TerminalId; code: number | null } | { type: "runExited"; run: RunId; code: number | null } | { type: "debug"; session: DebugSessionId; event: DebugEvent } | { type: "notify"; level: NotifyLevel; title: string; body: string | null } | 
 /**
