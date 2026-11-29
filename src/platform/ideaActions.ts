@@ -60,6 +60,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   EditorDeleteToLineStart: "code.deleteToLineStart",
   EditorDeleteToLineEnd: "code.deleteToLineEnd",
   EditorCutLineEnd: "code.cutLineEnd",
+  EditorCutLineBackward: "code.cutLineBackward",
   EditorKillToWordStart: "code.killToWordStart",
   EditorKillToWordEnd: "code.killToWordEnd",
   EditorHungryBackSpace: "code.hungryBackspace",
