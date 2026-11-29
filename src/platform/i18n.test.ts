@@ -286,6 +286,8 @@ describe("catalogs", () => {
   const SAME_AS_ENGLISH = new Set([
     // PostgreSQL storage parameters, the placeholder of Modify Table's Storage options field.
     "fillfactor=70, autovacuum_enabled=false",
+    // The placeholder of an Xcode run configuration's project or workspace field.
+    "App.xcodeproj",
     // GitHub's product name, the title of its tool window.
     "GitHub Actions",
     "Flutter DevTools",
