@@ -118,6 +118,12 @@ it("registers searchable child pages and removes all of them on unload", () => {
   expect([...useSettingsPages.getState().pages.keys()].some((k) => k.startsWith("plugins.example-helper"))).toBe(false);
 });
 
+it("orders child pages as the manifest lists them, not by title", () => {
+  const pages = useSettingsPages.getState().pages;
+  const order = (page: string) => pages.get(`plugins.example-helper.settings:${page}`)!.order;
+  expect(["templates", "llm", "defaults", "server"].map(order)).toEqual([0, 1, 2, 3]);
+});
+
 it("stages table edits, keeps changes between pages and discards them on Cancel", () => {
   const view = render(<Harness page="llm" />);
   expect(screen.getByRole("heading", { name: "Provider" })).toBeInTheDocument();
