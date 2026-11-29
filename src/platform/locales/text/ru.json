@@ -9666,6 +9666,8 @@
   "VCS of {name}": "VCS для {name}",
   "Remember size for each tool window": "Запоминать размер для каждого окна инструментов",
   "Off, the tool windows of one side share its size": "Выкл., окна инструментов с одной стороны имеют общий размер",
+  "Hide open tool windows on shortcut": "Скрывать открытые окна инструментов по сочетанию клавиш",
+  "Off, a shortcut focuses an unfocused tool window before hiding it": "Выкл., сочетание клавиш сначала переводит фокус в неактивное окно инструментов, а затем скрывает его",
   "The scope {scope} has more than {SCOPE_FILES_LIMIT} files; the Project view shows the first ones": "Область {scope} содержит более {SCOPE_FILES_LIMIT} файлов; в представлении «Проект» показаны первые из них",
   "Cannot show the scope {scope}": "Не удалось отобразить область {scope}",
   "Maximum refresh rate": "Максимальная частота обновления",

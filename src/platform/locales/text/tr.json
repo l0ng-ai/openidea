@@ -2610,6 +2610,8 @@
   "VCS of {name}": "{name} sürüm kontrol sistemi",
   "Remember size for each tool window": "Her araç penceresinin boyutunu hatırla",
   "Off, the tool windows of one side share its size": "Kapalı olduğunda aynı taraftaki araç pencereleri ortak boyut kullanır",
+  "Hide open tool windows on shortcut": "Kısayolla açık araç pencerelerini gizle",
+  "Off, a shortcut focuses an unfocused tool window before hiding it": "Kapalı olduğunda kısayol, odakta olmayan araç penceresini gizlemeden önce ona odaklanır",
   "The scope {scope} has more than {SCOPE_FILES_LIMIT} files; the Project view shows the first ones": "{scope} kapsamı {SCOPE_FILES_LIMIT} dosyadan fazla içeriyor; Proje görünümü ilk dosyaları gösterir",
   "Cannot show the scope {scope}": "{scope} kapsamı gösterilemiyor",
   "Maximum refresh rate": "En yüksek yenileme hızı",

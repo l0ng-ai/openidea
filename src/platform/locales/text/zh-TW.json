@@ -9114,6 +9114,8 @@
   "VCS of {name}": "{name} 的 VCS",
   "Remember size for each tool window": "記住每個工具視窗的大小",
   "Off, the tool windows of one side share its size": "關閉時，同一側的工具視窗共用一個大小",
+  "Hide open tool windows on shortcut": "按快捷鍵時直接隱藏已開啟的工具視窗",
+  "Off, a shortcut focuses an unfocused tool window before hiding it": "關閉時，快捷鍵會先聚焦未獲焦的工具視窗，再次按下才將其隱藏",
   "The scope {scope} has more than {SCOPE_FILES_LIMIT} files; the Project view shows the first ones": "作用域 {scope} 中的檔案超過 {SCOPE_FILES_LIMIT} 個，專案檢視只顯示前面的部分",
   "Cannot show the scope {scope}": "無法顯示作用域 {scope}",
   "Maximum refresh rate": "最大重新整理率",
