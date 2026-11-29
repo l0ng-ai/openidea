@@ -153,7 +153,8 @@ layout = "tab"                  # 或 "split" / "preview"：显示在文本编�
 ```
 
 - `priority = "default"` 时匹配的文件直接用插件编辑器打开；`option` 时可通过 **打开方式** 选择。
-  **作为文本打开** 会打开文本编辑器。
+  **作为文本打开** 会打开文本编辑器；插件自己的“查看源码”可以用 `host::open_editor_as_text(path, selection)`
+  （`editor.open-as-text`，API 1.19）做同样的事：像 `host::open_editor` 一样打开文件，但总是用文本编辑器。
 - `layout = "split"` 或 `"preview"` 时，文件在文本编辑器中打开，插件编辑器显示在旁边，标签栏中出现
   **仅编辑器** / **编辑器和预览** / **仅预览** 切换，和 Markdown 一样；取值决定文件打开时的初始布局。
   `"tab"`（默认）是独立的标签页。

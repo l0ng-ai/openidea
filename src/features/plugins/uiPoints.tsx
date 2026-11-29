@@ -95,7 +95,8 @@ interface MenuDecl {
     | "tools"
     | "commit.message"
     | "services.context"
-    | "services.toolbar";
+    | "services.toolbar"
+    | "openIn";
   view?: string | null;
   command: string;
   when?: string | null;
@@ -111,6 +112,7 @@ const CONTEXT_MENUS: Record<string, ContextMenuId> = {
   "searchResults.context": "searchResults",
   "projectView.context": "projectView",
   "editorTab.context": "editorTab",
+  openIn: "openIn",
 };
 
 const contextItems = new Map<string, { pluginId: string; decl: MenuDecl }>();
@@ -677,7 +679,7 @@ export function startViewUi(openInput: (input: ReturnType<typeof customEditorInp
     registerServiceSelectionItems({ id: "plugins", menu: pluginServiceMenuItems, actions: pluginServiceActions }),
     registerMenuGroup({
       id: "plugins",
-      menus: ["editor", "projectView", "editorTab", "problems", "searchResults"],
+      menus: ["editor", "projectView", "editorTab", "problems", "searchResults", "openIn"],
       order: 90,
       items: (menu, ctx) => {
         const items = pluginMenuItems(

@@ -171,7 +171,10 @@ layout = "tab"                  # or "split" / "preview": beside the text editor
 ```
 
 - `priority = "default"` opens matching files in the plugin's editor; `option` makes it
-  available through **Open With**. **Open as Text** opens the text editor.
+  available through **Open With**. **Open as Text** opens the text editor; the plugin's
+  own "view source" does the same with `host::open_editor_as_text(path, selection)`
+  (`editor.open-as-text`, API 1.19), which opens the file like `host::open_editor` but
+  always in the text editor.
 - `layout = "split"` or `"preview"` opens the file in the text editor with the plugin's
   editor beside it and the **Editor Only** / **Editor and Preview** / **Preview Only**
   switch in the tab strip, as for Markdown; the value is the layout files start in.

@@ -1211,14 +1211,10 @@ impl editor::Host for StoreData {
             .map_err(to_wit))
     }
     fn open(&mut self, path: String, selection: Option<wit::Range>) -> Fallible<()> {
-        if let Err(e) = self.require_window() {
-            return Ok(Err(e));
-        }
-        let real = match self.openable_path(&path) {
-            Ok(p) => p,
-            Err(e) => return Ok(Err(e)),
-        };
-        Ok(self.host.editor_open(self.client().unwrap(), &real, selection.map(core_range)).map_err(to_wit))
+        self.open_editor(path, selection, false)
+    }
+    fn open_as_text(&mut self, path: String, selection: Option<wit::Range>) -> Fallible<()> {
+        self.open_editor(path, selection, true)
     }
 }
 
@@ -1227,6 +1223,16 @@ fn core_range(r: wit::Range) -> ide_core::Range {
 }
 
 impl StoreData {
+    fn open_editor(&mut self, path: String, selection: Option<wit::Range>, as_text: bool) -> Fallible<()> {
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        let real = match self.openable_path(&path) {
+            Ok(p) => p,
+            Err(e) => return Ok(Err(e)),
+        };
+        Ok(self.host.editor_open(self.client().unwrap(), &real, selection.map(core_range), as_text).map_err(to_wit))
+    }
     /// A `project` resource's path: inside the resource's root, or — for a
     /// project window group — inside any of its member roots (as the editor and
     /// LSP resolve them). When no root accepts the path, the resource root's own
