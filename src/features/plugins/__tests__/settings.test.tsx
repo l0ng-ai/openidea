@@ -493,7 +493,6 @@ it("shows the plugin's setting titles as the plugin wrote them, keeping the IDE'
 it("opens Settings at a plugin's node, one of its pages or its permissions", async () => {
   const { registerActions } = await import("@/platform/actions");
   const { openPluginSettings } = await import("../settings");
-  const { usePermissionsRequest } = await import("../store");
   const opened: unknown[] = [];
   const unregister = registerActions([
     { id: "file.settings", title: "Settings", run: ({ arg }) => void opened.push(arg) },
@@ -503,11 +502,13 @@ it("opens Settings at a plugin's node, one of its pages or its permissions", asy
     openPluginSettings("acme.models", "llm", false);
     openPluginSettings("acme.models", null, true);
     await waitFor(() => expect(opened).toHaveLength(3));
-    expect(opened).toEqual(["plugins.acme-models", "plugins.acme-models.settings:llm", "plugins"]);
-    // The Plugins page picks the request up and selects the plugin.
-    expect(usePermissionsRequest.getState().pluginId).toBe("acme.models");
+    // A separate Settings window gets the plugin to select as the page's focus.
+    expect(opened).toEqual([
+      "plugins.acme-models",
+      "plugins.acme-models.settings:llm",
+      "plugins#permissions:acme.models",
+    ]);
   } finally {
     unregister();
-    usePermissionsRequest.setState({ pluginId: null });
   }
 });

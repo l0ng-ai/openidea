@@ -62,8 +62,8 @@ import {
   setPluginEnabled,
   uninstallPlugin,
   updateAllPlugins,
-  usePermissionsRequest,
   usePlugins,
+  PERMISSIONS_FOCUS,
 } from "./store";
 import { useProject } from "@/platform/project";
 import { openExternalUrl } from "@/platform/openUrl";
@@ -1537,16 +1537,16 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
   const selected = shown.find((p) => p.id === selectedId) ?? shown[0] ?? null;
 
   // `settings.open-permissions`: select the plugin, then bring its Permissions into view.
-  const permissionsRequest = usePermissionsRequest((s) => s.pluginId);
   const [revealPermissionsOf, setRevealPermissionsOf] = useState<string | null>(null);
   useEffect(() => {
-    if (!permissionsRequest) return;
-    usePermissionsRequest.setState({ pluginId: null });
+    if (!focus?.startsWith(PERMISSIONS_FOCUS)) return;
+    const id = focus.slice(PERMISSIONS_FOCUS.length);
+    consume();
     setTab("installed");
     setQuery("");
-    setSelectedId(permissionsRequest);
-    setRevealPermissionsOf(permissionsRequest);
-  }, [permissionsRequest]);
+    setSelectedId(id);
+    setRevealPermissionsOf(id);
+  }, [focus, consume]);
   useEffect(() => {
     if (!revealPermissionsOf || selected?.id !== revealPermissionsOf) return;
     const section = pageRef.current?.querySelector('[data-anchor="permissions"]');

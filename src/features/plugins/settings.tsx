@@ -9,7 +9,7 @@ import { pluginsBackend } from "./backend";
 import { localizeContributions, usePluginCatalogs } from "./pluginText";
 import { itemsOf } from "./projection";
 import { SecretsDetails, type SecretDecl } from "./secrets";
-import { SETTINGS_PAGE_ID, usePermissionsRequest, usePlugins } from "./store";
+import { PERMISSIONS_FOCUS, SETTINGS_PAGE_ID, usePlugins } from "./store";
 import styles from "./PluginSettings.module.css";
 
 export interface SettingSchema {
@@ -68,9 +68,9 @@ const pluginSettingsSubPageId = (pluginId: string, page: string) =>
  * declared sub-pages, or the Plugins page with its permissions in view.
  */
 export function openPluginSettings(pluginId: string, page: string | null, permissions: boolean): void {
-  if (permissions) usePermissionsRequest.setState({ pluginId });
+  // Settings may open in its own window: the target travels as `page#focus`.
   const target = permissions
-    ? SETTINGS_PAGE_ID
+    ? `${SETTINGS_PAGE_ID}#${PERMISSIONS_FOCUS}${pluginId}`
     : page
       ? pluginSettingsSubPageId(pluginId, page)
       : pluginSettingsPageId(pluginId);

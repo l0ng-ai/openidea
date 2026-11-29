@@ -18,9 +18,8 @@ import { editorContext } from "./editorContext";
 import { iconThemeKey, selectedIconTheme, selectIconTheme } from "./iconThemes";
 
 export const SETTINGS_PAGE_ID = "plugins";
-
-/** `settings.open-permissions`: the plugin the Plugins page selects, with its permissions in view. */
-export const usePermissionsRequest = create<{ pluginId: string | null }>(() => ({ pluginId: null }));
+/** `plugins#permissions:<id>`: the Plugins page selects that plugin with its permissions in view. */
+export const PERMISSIONS_FOCUS = "permissions:";
 
 interface PluginsState {
   plugins: PluginInfo[];
