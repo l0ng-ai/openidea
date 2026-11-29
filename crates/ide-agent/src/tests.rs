@@ -644,7 +644,7 @@ async fn saved_conversation_reads_do_not_start_or_load_the_agent() {
         .await
         .unwrap();
     wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
-    mgr.shutdown();
+    shut_down(&mgr, &agent).await;
     let restored_agent = Arc::new(FakeAgent::default());
     let restored = manager(tmp.path(), restored_agent.clone());
     // Listing the tasks leaves the conversation on disk until something asks for it.
@@ -663,7 +663,8 @@ async fn saved_conversation_reads_do_not_start_or_load_the_agent() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_archived_task_keeps_no_command_list_and_completes_the_known_one() {
     let tmp = tempfile::tempdir().unwrap();
-    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
     let task = mgr
         .create(NewAgentTask {
             project_root: None,
@@ -684,7 +685,7 @@ async fn an_archived_task_keeps_no_command_list_and_completes_the_known_one() {
     mgr.archive(&task.id).unwrap();
     assert!(snapshot(&mgr).commands.is_empty());
     assert!(names(mgr.commands("claude", Some(&task.id)).await.unwrap()).contains(&"review".to_owned()));
-    mgr.shutdown();
+    shut_down(&mgr, &agent).await;
 
     // A list saved with an archived task (by an earlier version) isn't read back.
     let other = tempfile::tempdir().unwrap();
@@ -778,7 +779,7 @@ async fn a_conversation_that_cannot_be_read_is_never_saved_over() {
         .await
         .unwrap();
     wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
-    mgr.shutdown();
+    shut_down(&mgr, &agent).await;
     // In a store of its own: a late save of the first manager can't touch it.
     let name = format!("{}.json", task.id);
     let mut file: Value =
@@ -817,7 +818,7 @@ async fn an_ephemeral_task_is_not_saved_and_asks_for_an_unsaved_session() {
             .unwrap();
         wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
         assert_eq!(agent.calls.lock().iter().any(|c| c == "ephemeral"), ephemeral);
-        mgr.shutdown();
+        shut_down(&mgr, &agent).await;
         // The caller never deleted it (its window closed): only a saved task comes back.
         let restored = manager(tmp.path(), Arc::new(FakeAgent::default()));
         assert_eq!(restored.task(&task.id).is_ok(), !ephemeral);
@@ -1377,6 +1378,19 @@ async fn wait_for(mgr: &AgentManager, id: &str, status: AgentStatus) {
     }
     let s = mgr.task(id).unwrap().state.lock().task.status;
     panic!("task never reached {status:?} (is {s:?})");
+}
+
+/// Shuts `mgr` down and waits until `agent` has seen each of its connections end. A fake still
+/// waiting for an answer holds a blocking thread until its side reads that end; a test that
+/// returned first would drop the runtime, and the drop waits for that thread forever.
+async fn shut_down(mgr: &AgentManager, agent: &FakeAgent) {
+    mgr.shutdown();
+    let servers = agent.servers.lock().clone();
+    for server in servers {
+        tokio::time::timeout(Duration::from_secs(5), server.closed())
+            .await
+            .expect("the agent's side of the connection closes");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1959,7 +1973,8 @@ async fn shutdown_during_session_open_kills_connecting_peer_without_failing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn shutdown_during_permission_request_settles_without_failing() {
     let tmp = tempfile::tempdir().unwrap();
-    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
     let task = mgr
         .create(NewAgentTask {
             prompt: text("decide"),
@@ -1971,7 +1986,7 @@ async fn shutdown_during_permission_request_settles_without_failing() {
         .unwrap();
     wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
 
-    mgr.shutdown();
+    shut_down(&mgr, &agent).await;
     tokio::time::sleep(TURN_GRACE * 3).await;
 
     let restored = manager(tmp.path(), Arc::new(FakeAgent::default()));
