@@ -516,7 +516,7 @@ plugin_navigation_invalidate                 trusted            project_host bin
 plugin_navigation_markers                    trusted            project_host bindings async
 plugin_net_setting_host                      always             desktop      bindings async
 plugin_parse_test_results                    trusted            project_host bindings async
-plugin_post_events                           trusted            project_host bindings sync
+plugin_post_events                           trusted            project_host bindings async
 plugin_prepare_debug_run                     trusted            project_host bindings async
 plugin_preview_install                       always             desktop      bindings async
 plugin_program                               outside_restricted project_host bindings async
@@ -534,7 +534,7 @@ plugin_secrets                               trusted            desktop      bin
 plugin_select_tests                          trusted            project_host bindings async
 plugin_service_detail                        trusted            project_host bindings async
 plugin_service_log                           trusted            project_host bindings async
-plugin_set_active_file                       always             project_host bindings sync
+plugin_set_active_file                       always             project_host bindings async
 plugin_set_capability                        outside_restricted desktop      bindings async
 plugin_set_enabled                           outside_restricted desktop      bindings async
 plugin_set_market_url                        always             desktop      bindings sync
