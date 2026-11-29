@@ -18,6 +18,8 @@ import { editorContext } from "./editorContext";
 import { iconThemeKey, selectedIconTheme, selectIconTheme } from "./iconThemes";
 
 export const SETTINGS_PAGE_ID = "plugins";
+/** `plugins#permissions:<id>`: the Plugins page selects that plugin with its permissions in view. */
+export const PERMISSIONS_FOCUS = "permissions:";
 
 interface PluginsState {
   plugins: PluginInfo[];

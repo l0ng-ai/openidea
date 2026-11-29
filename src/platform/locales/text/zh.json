@@ -7729,6 +7729,7 @@
   "Allow {id}": "允许 {id}",
   "This version asks for new permissions. It stays off until you allow them.": "此版本请求了新的权限。在你允许之前它保持停用。",
   "Plugins from a project folder run only after you allow them.": "来自项目文件夹的插件需要你允许后才会运行。",
+  "The plugin says:": "插件说明：",
   "Review Permissions…": "查看权限…",
   "Statistics": "统计",
   "Activated {activations}× (last in {toFixed} ms), {calls} calls, {errors} errors, slowest {toFixed} ms": "已激活 {activations} 次（最近一次 {toFixed} 毫秒），调用 {calls} 次，错误 {errors} 次，最慢 {toFixed} 毫秒",

@@ -1,6 +1,7 @@
 /** IDE-rendered plugin settings; every control edits the dialog's staged form. */
 import { useMemo, useRef, useState } from "react";
 import { tx, VerbatimTextContext } from "@/platform/i18n";
+import { executeAction } from "@/platform/actions";
 import { ask } from "@/workbench/messages";
 import { Button, Checkbox, IconButton, Input, Select, T } from "@/ui";
 import { registerSettingsPages, useSettingsForm } from "@/workbench/contributions";
@@ -8,7 +9,7 @@ import { pluginsBackend } from "./backend";
 import { localizeContributions, usePluginCatalogs } from "./pluginText";
 import { itemsOf } from "./projection";
 import { SecretsDetails, type SecretDecl } from "./secrets";
-import { usePlugins } from "./store";
+import { PERMISSIONS_FOCUS, SETTINGS_PAGE_ID, usePlugins } from "./store";
 import styles from "./PluginSettings.module.css";
 
 export interface SettingSchema {
@@ -59,6 +60,22 @@ export function withPluginSetting(
 }
 
 export const pluginSettingsPageId = (pluginId: string) => `plugins.${pluginId.replace(/\./g, "-")}`;
+const pluginSettingsSubPageId = (pluginId: string, page: string) =>
+  `${pluginSettingsPageId(pluginId)}.settings:${page}`;
+
+/**
+ * `settings.open` / `settings.open-permissions`: Settings at the plugin's own node, one of its
+ * declared sub-pages, or the Plugins page with its permissions in view.
+ */
+export function openPluginSettings(pluginId: string, page: string | null, permissions: boolean): void {
+  // Settings may open in its own window: the target travels as `page#focus`.
+  const target = permissions
+    ? `${SETTINGS_PAGE_ID}#${PERMISSIONS_FOCUS}${pluginId}`
+    : page
+      ? pluginSettingsSubPageId(pluginId, page)
+      : pluginSettingsPageId(pluginId);
+  void executeAction("file.settings", target);
+}
 
 function ValueControl({
   s,
@@ -500,7 +517,7 @@ export function projectSettings(pluginId: string, decl: SettingsDecl): () => voi
     },
     // In the manifest's order, not alphabetically by title.
     ...pages.map((p, i) => ({
-      id: `${id}.settings:${p.id}`,
+      id: pluginSettingsSubPageId(pluginId, p.id),
       title: p.title,
       order: i,
       projectScope: true,

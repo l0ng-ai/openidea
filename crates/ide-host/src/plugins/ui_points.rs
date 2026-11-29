@@ -1521,12 +1521,16 @@ mod tests {
     #[test]
     fn settings_pages_validate_manifest_files_commands_and_api() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/settings-pages");
-        let source = std::fs::read_to_string(root.join("plugin.toml")).unwrap();
+        let full = std::fs::read_to_string(root.join("plugin.toml")).unwrap();
         let check = |source: &str| {
             let manifest = ide_extension::Manifest::parse(source)?;
             let decl = manifest.declarations(SETTINGS).into_iter().next().unwrap();
             settings(&Package::new(manifest, root.clone()), decl)
         };
+        check(&full).unwrap();
+        // Pages need API 1.3: without the fixture's 1.19 `[capabilities]`, that is the gate.
+        let (start, end) = (full.find("[capabilities]").unwrap(), full.find("[[contributes.commands]]").unwrap());
+        let source = format!("{}{}", &full[..start], &full[end..]).replace("^1.19", "^1.3");
         let valid = check(&source).unwrap();
         assert_eq!(valid.json["pages"].as_array().unwrap().len(), 2);
         assert_eq!(valid.json["properties"].as_array().unwrap().len(), 3);

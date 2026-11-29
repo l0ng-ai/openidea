@@ -169,6 +169,7 @@ pub fn forwarded(event: &PluginEvent) -> bool {
             | PluginEvent::PromptClosed { .. }
             | PluginEvent::PromptWaiting { .. }
             | PluginEvent::RevealView { .. }
+            | PluginEvent::OpenSettings { .. }
             | PluginEvent::CommitRequested { .. }
             | PluginEvent::ClipboardRequested { .. }
             | PluginEvent::EndpointsChanged { .. }

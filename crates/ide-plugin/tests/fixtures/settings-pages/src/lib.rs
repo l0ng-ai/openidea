@@ -6,9 +6,13 @@ use openidea_plugin::{Error, Invocation, NotificationLevel, Plugin, host, regist
 pub struct Profiles;
 
 impl Plugin for Profiles {
-    fn run_command(&mut self, id: &str, ctx: &Invocation, _arg: Option<&str>) -> Result<Option<String>, Error> {
-        if id != "test" {
-            return Err(Error::Invalid("unknown command".into()));
+    fn run_command(&mut self, id: &str, ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
+        match id {
+            // A notice's "Change in Settings" / "Grant access" buttons go straight there.
+            "open-settings" => return host::open_settings(arg).map(|()| None),
+            "open-permissions" => return host::open_permissions().map(|()| None),
+            "test" => {}
+            _ => return Err(Error::Invalid("unknown command".into())),
         }
         let json = host::setting("profiles").unwrap_or_else(|| "[]".into());
         let profiles: serde_json::Value = serde_json::from_str(&json).map_err(|e| Error::Invalid(e.to_string()))?;

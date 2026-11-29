@@ -10,7 +10,7 @@ use ide_extension::ledger::{Ledger, Subject};
 use ide_language::ProgramPin;
 use ide_plugin::{
     CommitChange, CommitDraft, EventKind, HostApi, HostError, HttpRequest, HttpResponse, NotificationLevel,
-    ProcessChunk, ProcessCommand, ProcessOptions, ProcessOutput, Prompt, RepositoryStatus, StatusItem,
+    ProcessChunk, ProcessCommand, ProcessOptions, ProcessOutput, Prompt, RepositoryStatus, SettingsTarget, StatusItem,
 };
 use parking_lot::{Mutex, RwLock};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -2447,6 +2447,31 @@ impl HostApi for PluginApi {
         self.shared
             .sink
             .emit(Some(client), PluginEvent::RevealView { plugin_id: self.id().to_owned(), view: view.to_owned() });
+        Ok(())
+    }
+
+    fn open_settings(&self, client: Option<&str>, target: SettingsTarget) -> Result<(), HostError> {
+        let client = from_window(client, "open Settings")?;
+        let (page, permissions) = match target {
+            SettingsTarget::Permissions => (None, true),
+            SettingsTarget::Page(page) => {
+                let decls = self.shared.ui.items(super::ui_points::SETTINGS, Some(self.id()));
+                let Some(decl) = decls.first().map(|i| &i.decl) else {
+                    return Err(HostError::NotFound("the plugin declares no [contributes.settings]".into()));
+                };
+                if let Some(page) = &page {
+                    let pages = decl.get("pages").and_then(|p| p.as_array());
+                    if !pages.is_some_and(|ps| ps.iter().any(|p| p.get("id").and_then(|id| id.as_str()) == Some(page)))
+                    {
+                        return Err(HostError::NotFound(format!("the plugin declares no settings page {page:?}")));
+                    }
+                }
+                (page, false)
+            }
+        };
+        self.shared
+            .sink
+            .emit(Some(client), PluginEvent::OpenSettings { plugin_id: self.id().to_owned(), page, permissions });
         Ok(())
     }
 
