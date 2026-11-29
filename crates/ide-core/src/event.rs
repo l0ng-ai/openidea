@@ -174,6 +174,15 @@ pub enum IdeEvent {
         /// See `DocumentInfo::ui_mode`.
         ui_mode: Option<String>,
     },
+    /// A reload from disk changed an open document's encoding, BOM or line ending (the file
+    /// was rewritten by another program), which the editor only learns when it opens.
+    DocEncoding {
+        doc: DocId,
+        encoding: String,
+        has_bom: bool,
+        /// A `LineEnding` in its serialized form: `lf`, `crLf` or `cr`.
+        line_ending: String,
+    },
     /// Full replacement of diagnostics for one file from one producer.
     Diagnostics {
         path: crate::IpcPath,

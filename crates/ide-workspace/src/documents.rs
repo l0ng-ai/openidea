@@ -1603,6 +1603,7 @@ impl Documents {
                     self.disk_conflict(id, st, &meta);
                     return Ok(());
                 }
+                let before = (st.encoding.clone(), st.has_bom, st.doc.line_ending());
                 st.encoding = loaded.encoding;
                 st.has_bom = loaded.has_bom;
                 st.large = loaded.large;
@@ -1610,6 +1611,15 @@ impl Documents {
                 st.doc.set_line_ending(ec_eol.unwrap_or_else(|| LineEnding::detect(&loaded.text)));
                 self.replace_locked(id, st, &loaded.text)?;
                 st.synced(loaded.mtime_ms);
+                // The editor reads these once at open; no reply carries them back here.
+                if before != (st.encoding.clone(), st.has_bom, st.doc.line_ending()) {
+                    self.sink.emit(IdeEvent::DocEncoding {
+                        doc: id,
+                        encoding: st.encoding.clone(),
+                        has_bom: st.has_bom,
+                        line_ending: st.doc.line_ending().name().to_owned(),
+                    });
+                }
                 Ok(())
             });
             if let Err(e) = result {

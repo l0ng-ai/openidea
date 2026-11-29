@@ -36,6 +36,15 @@ impl LineEnding {
         }
     }
 
+    /// The serialized form (`serde(rename_all = "camelCase")`) the frontend's `LineEnding` uses.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Lf => "lf",
+            Self::CrLf => "crLf",
+            Self::Cr => "cr",
+        }
+    }
+
     /// The dominant line ending of `text`; ties and text without any line
     /// break resolve to [`LineEnding::Lf`].
     pub fn detect(text: &str) -> Self {

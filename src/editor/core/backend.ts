@@ -95,6 +95,10 @@ export interface DocBackend {
    * Type), or its own mode (`DocumentInfo.uiMode`).
    */
   onLanguage?(handler: (e: { doc: DocId; language: string; uiMode: string | null }) => void): () => void;
+  /** A reload from disk changed an open document's encoding, BOM or line ending. */
+  onEncoding?(
+    handler: (e: { doc: DocId; encoding: string; hasBom: boolean; lineEnding: LineEnding }) => void,
+  ): () => void;
 }
 
 export const ipcBackend: DocBackend = {
@@ -130,6 +134,7 @@ export const ipcBackend: DocBackend = {
     return () => void listener.then((unlisten) => unlisten());
   },
   onLanguage: (h) => onIdeEvent("docLanguage", (e) => h(e)),
+  onEncoding: (h) => onIdeEvent("docEncoding", (e) => h({ ...e, lineEnding: e.lineEnding as LineEnding })),
 };
 
 // ---------------------------------------------------------------------------
