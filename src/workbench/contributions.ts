@@ -841,6 +841,8 @@ export interface EditorService {
   activeCursor(): { doc: number; path: string; line: number; col: number; offset: number } | null;
   /** Save all dirty documents; rejects with the failures once every save was tried. */
   saveAll(opts?: { skipUntitled?: boolean }): Promise<void>;
+  /** Copies an open file's current buffer to `target`; null when `path` is not open in an editor. */
+  copyAs?(path: string, target: string): Promise<boolean | null>;
   /** Doc ids of untitled buffers with unsaved changes (they follow the window, not a project). */
   untitledDirtyDocumentIds?(): number[];
   /** Includes local edits not yet acknowledged by the backend. */
@@ -1885,10 +1887,15 @@ export interface RunConfigTypeContribution {
   /**
    * What is launched for `params`; null when the type runs no process itself (Compound).
    * `stop`: a shell command line run on Stop before the process is signalled (`docker stop …`).
+   * `setEnv`: environment variables the params set (`FLASK_APP`); `null` removes one they set before.
    */
-  commandLine(
-    params: Readonly<Record<string, string>>,
-  ): { command: string; args: string[]; cwd?: string | null; stop?: string | null } | null;
+  commandLine(params: Readonly<Record<string, string>>): {
+    command: string;
+    args: string[];
+    cwd?: string | null;
+    stop?: string | null;
+    setEnv?: Readonly<Record<string, string | null>>;
+  } | null;
   /** Params that reproduce a configuration made elsewhere (detection, older files); null when it doesn't fit. */
   paramsFrom?(config: RunConfig): Record<string, string> | null;
   /** The type's fields set the working directory (no separate field). */
