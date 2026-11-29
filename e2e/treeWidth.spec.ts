@@ -249,3 +249,51 @@ test("large wheel and thumb jumps keep the viewport covered", async ({ page }) =
   expect(await eventState.evaluate((state) => state.wheel.covered)).toBe(true);
   await expect(tree.getByRole("treeitem", { name: "src", exact: true })).toBeVisible();
 });
+
+test("reveals the Project-style horizontal scrollbar for sideways scrolling and fades it at rest", async ({ page }) => {
+  await page.clock.install();
+  await page.goto("/e2e/treeWidth.html?overlay");
+  const tree = page.getByRole("tree", { name: "Width fixture" });
+  const bar = page.locator("[data-horizontal-scrollbar]");
+  const thumb = bar.locator("div");
+  const active = page.locator("[data-horizontal-scrollbar][data-active]");
+  await expect(tree.getByRole("treeitem", { name: "src", exact: true })).toBeVisible();
+  await tree.hover();
+  await page.mouse.wheel(0, 10000);
+  await expect(tree.getByRole("treeitem", { name: /^z_long/ })).toBeVisible();
+  const initial = await metrics(tree);
+  expect(initial.width).toBeGreaterThan(initial.viewport);
+  await expect(bar).toHaveCSS("opacity", "0");
+  await expect(bar).toHaveCSS("pointer-events", "none");
+
+  const beforeVertical = await tree.evaluate((node) => node.scrollTop);
+  await page.mouse.wheel(35, -120);
+  await expect.poll(() => tree.evaluate((node) => node.scrollTop)).toBe(beforeVertical - 120);
+  expect((await metrics(tree)).left).toBe(0);
+  await expect(active).toHaveCount(0);
+  await page.mouse.wheel(40, 0);
+  expect((await metrics(tree)).left).toBe(0);
+  await expect(active).toHaveCount(0);
+
+  await page.clock.fastForward(201);
+  await page.mouse.wheel(120, -16);
+  await expect.poll(async () => (await metrics(tree)).left).toBe(120);
+  expect(await tree.evaluate((node) => node.scrollTop)).toBe(beforeVertical - 120);
+  await expect(bar).toHaveCSS("opacity", "1");
+  await expect(active).toHaveCount(1);
+
+  const box = (await thumb.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 35, box.y + box.height / 2);
+  await page.mouse.up();
+  expect((await metrics(tree)).left).toBeGreaterThan(120);
+  await page.mouse.move(0, 0);
+  await page.clock.fastForward(800);
+  await expect(active).toHaveCount(1);
+  await page.clock.fastForward(400);
+  await expect(bar).toHaveCSS("opacity", "0");
+
+  await page.getByRole("button", { name: "Resize panel" }).click();
+  await expect(bar).toHaveCSS("display", "none");
+});
