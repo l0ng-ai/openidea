@@ -35,6 +35,7 @@ import {
   unselectOccurrence,
 } from "./cm/editing";
 import {
+  cutLineBackward,
   cutToLineEnd,
   deleteToLogicalLineEnd,
   deleteToLogicalLineStart,
@@ -965,6 +966,10 @@ export function registerEditorActions(): () => void {
       keyWhen: "editorTextFocus || diffEditorFocus",
     }),
     edit("code.cutLineEnd", "Cut up to Line End", (v) => cutToLineEnd(v), {
+      category: "Editor Actions",
+      keyWhen: "editorTextFocus || diffEditorFocus",
+    }),
+    edit("code.cutLineBackward", "Cut Line Backward", (v) => cutLineBackward(v), {
       category: "Editor Actions",
       keyWhen: "editorTextFocus || diffEditorFocus",
     }),
