@@ -1,4 +1,5 @@
 {
+  "{name} ({runtime} Simulator)": "{name}（{runtime} 模拟器）",
   "App.xcodeproj": "App.xcodeproj",
   "Xcode App": "Xcode 应用",
   "Build an Xcode scheme and run it on the iOS Simulator": "构建 Xcode 方案并在 iOS 模拟器上运行",

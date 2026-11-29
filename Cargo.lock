@@ -4198,6 +4198,7 @@ version = "0.1.55"
 dependencies = [
  "ide-core",
  "serde",
+ "serde_json",
  "specta",
  "tempfile",
  "which",
