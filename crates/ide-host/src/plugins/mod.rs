@@ -598,6 +598,7 @@ impl PluginHost {
             self.plugins.write().insert(
                 pending.id,
                 Arc::new(LoadedPlugin {
+                    docs: PluginDocs::from_manifest(&manifest),
                     pkg: Package::new(manifest, dir),
                     icon: None,
                     invalid: false,
