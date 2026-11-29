@@ -350,6 +350,27 @@ fn watcher_read_dir_reuses_its_ignore_rules() {
     assert!(watcher.read_dir(&other, &[]).unwrap().iter().all(|e| !e.ignored));
 }
 
+/// A repository made after the watch started (`git init` in an open project) and the ignore
+/// entries written into it are seen by the next listing once the rules are reloaded.
+#[test]
+fn watcher_read_dir_sees_a_repository_made_after_it_started() {
+    let (_t, r) = root();
+    write(&r.join("shared.ignore-me"), "x");
+    write(&r.join("private.ignore-me"), "x");
+    let sink: SharedSink = Arc::new(|_| {});
+    let watcher = Watcher::start(&r, vec![], sink, Box::new(|_| {})).unwrap();
+    assert_eq!(watcher.repo_root(), None);
+    // Listed once before `git init`: the rules remember that no repository encloses the folder.
+    assert!(watcher.read_dir(&r, &[]).unwrap().iter().all(|e| !e.ignored));
+    write(&r.join(".git/HEAD"), "ref: refs/heads/main\n");
+    write(&r.join(".gitignore"), "/shared.ignore-me\n");
+    write(&r.join(".git/info/exclude"), "/private.ignore-me\n");
+    watcher.reload_ignore_rules();
+    let ignored: BTreeSet<String> =
+        watcher.read_dir(&r, &[]).unwrap().into_iter().filter(|e| e.ignored).map(|e| e.name).collect();
+    assert_eq!(ignored, BTreeSet::from(["private.ignore-me".to_string(), "shared.ignore-me".to_string()]));
+}
+
 #[test]
 fn watcher_reports_changes() {
     let (_t, r) = root();

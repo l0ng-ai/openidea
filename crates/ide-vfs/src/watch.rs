@@ -142,7 +142,11 @@ impl Watcher {
     /// Explicit refresh for writes to Git common metadata outside the watched root.
     pub fn reload_ignore_rules(&self) {
         self.rules.reload_repo_level();
-        self.rules.invalidate_tree(self.rules.repo_root().unwrap_or(Path::new("/")));
+        // Outside a repository, everything cached up to the filesystem root may have probed for a
+        // `.git` that now exists (`git init`). `/` is no ancestor of `C:\…` on Windows, so take
+        // the watch root's own topmost ancestor.
+        let top = self.root.ancestors().last().unwrap_or(&self.root);
+        self.rules.invalidate_tree(self.rules.repo_root().unwrap_or(top));
     }
 
     /// The watched directory (canonical).

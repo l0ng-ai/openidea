@@ -421,8 +421,10 @@ mod tests {
         // `pip install`: a new top-level entry changes the folder's modification time.
         std::thread::sleep(Duration::from_millis(20));
         write(dir.path(), "newpkg/__init__.py", "def installed_later(): pass\n");
-        let file = fs::File::open(dir.path()).unwrap();
-        file.set_modified(SystemTime::now() + Duration::from_secs(5)).ok();
+        // Coarse file system clocks may not move within the test; push it forward. Windows can't
+        // open a directory as a plain file (it needs backup semantics), and NTFS keeps fine times.
+        #[cfg(unix)]
+        fs::File::open(dir.path()).unwrap().set_modified(SystemTime::now() + Duration::from_secs(5)).ok();
         let second = libraries.index(&roots, &syntax, &cancel).unwrap();
         assert!(!Arc::ptr_eq(&first, &second));
         assert_eq!(candidates(&second, "installed_later"), ["from newpkg import installed_later"]);
