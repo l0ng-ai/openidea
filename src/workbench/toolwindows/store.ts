@@ -510,6 +510,11 @@ function rememberEachSize(): boolean {
   return useProject.getState().settings?.appearance?.rememberToolWindowSizes === true;
 }
 
+/** Settings › Appearance › Hide open tool windows on shortcut (off by default, as in IDEA). */
+function toggleOnShortcut(): boolean {
+  return useProject.getState().settings?.appearance?.toggleToolWindowsOnShortcut === true;
+}
+
 /** The windows docked on `anchor`'s areas in `visible`. */
 function windowsOn(anchor: ToolWindowAnchor, visible: SlotRecord): string[] {
   return [visible[anchor], visible[`${anchor}-split` as ToolWindowSlot]].filter((id): id is string => !!id);
@@ -631,12 +636,13 @@ export function toggleToolWindow(id: string) {
 }
 
 /**
- * The `toolwindow.<id>` action: hidden → show + focus; visible but unfocused
- * → focus; visible and focused → hide (IDEA behaviour).
+ * The `toolwindow.<id>` action: hidden → show + focus; visible → hide immediately when
+ * `toggleToolWindowsOnShortcut` is on, otherwise focus first and hide once focused (IDEA).
  */
 export function activateToolWindow(id: string) {
   if (!isToolWindowVisible(id)) showToolWindow(id, true);
-  else if (useToolWindowLayout.getState().focused !== id && !isFocusWithinToolWindow(id)) focusToolWindow(id);
+  else if (!toggleOnShortcut() && useToolWindowLayout.getState().focused !== id && !isFocusWithinToolWindow(id))
+    focusToolWindow(id);
   else hideToolWindow(id);
 }
 

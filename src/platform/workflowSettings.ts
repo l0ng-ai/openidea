@@ -28,6 +28,8 @@ export interface IssueLinkValid {
 }
 
 export interface GitSettingsValid {
+  /** Git integration on; off, no repository is found, no git runs and the Git UI is hidden. */
+  enabled: boolean;
   annotate: { ignoreWhitespace: boolean; movement: GitAnnotateMovement };
   inlineBlame: boolean;
   inlineBlameClickable: boolean;
@@ -207,6 +209,7 @@ export interface TerminalSettingsValid {
   shellIntegration: boolean;
   highlightHyperlinks: boolean;
   highlightSelection: boolean;
+  runCommandsUsingIde: boolean;
   optionAsMeta: boolean;
   escapeToEditor: boolean;
   cursorShape: CursorShape;
@@ -307,6 +310,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     limitHistory: true,
     historyLimit: 1000,
     git: {
+      enabled: true,
       annotate: { ignoreWhitespace: true, movement: "none" },
       inlineBlame: false,
       inlineBlameClickable: true,
@@ -441,6 +445,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     shellIntegration: true,
     highlightHyperlinks: true,
     highlightSelection: true,
+    runCommandsUsingIde: true,
     optionAsMeta: false,
     escapeToEditor: false,
     cursorShape: "block",
@@ -496,6 +501,7 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
     limitHistory: bool(v.limitHistory, d.limitHistory),
     historyLimit: num(v.historyLimit, d.historyLimit, L.historyLimit, true),
     git: {
+      enabled: bool(g.enabled, d.git.enabled),
       annotate: {
         ignoreWhitespace: bool(annotate.ignoreWhitespace, d.git.annotate.ignoreWhitespace),
         movement: oneOf(annotate.movement, ["none", "withinFile", "acrossFiles"], d.git.annotate.movement),
@@ -684,6 +690,7 @@ export function validateTerminal(raw: unknown): TerminalSettingsValid {
     shellIntegration: bool(v.shellIntegration, d.shellIntegration),
     highlightHyperlinks: bool(v.highlightHyperlinks, d.highlightHyperlinks),
     highlightSelection: bool(v.highlightSelection, d.highlightSelection),
+    runCommandsUsingIde: bool(v.runCommandsUsingIde, d.runCommandsUsingIde),
     optionAsMeta: bool(v.optionAsMeta, d.optionAsMeta),
     escapeToEditor: bool(v.escapeToEditor, d.escapeToEditor),
     cursorShape: oneOf(v.cursorShape, ["block", "underline", "bar"] as const, d.cursorShape),
@@ -802,6 +809,11 @@ export function useWorkflowSettings<T>(select: (s: WorkflowSettings) => T): T {
     }
     return select(cached);
   });
+}
+
+/** Main menu entries (submenu and action ids) left out while Settings › Git › Enable Git integration is off. */
+export function hiddenMenuEntries(settings: WorkflowSettings = workflowSettings()): string[] {
+  return settings.vcs.git.enabled ? [] : ["git", "vcs.cloneProject"];
 }
 
 /** Calls `listener` whenever a section changes (deep-compared by JSON), not initially. */
