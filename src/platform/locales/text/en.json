@@ -4781,5 +4781,7 @@
   "Session auto-memory mode": "Session auto-memory mode",
   "No memory files found.": "No memory files found.",
   "No matching memories.": "No matching memories.",
-  "Focus Text Filter": "Focus Text Filter"
+  "Focus Text Filter": "Focus Text Filter",
+  "Maximize Commit Message": "Maximize Commit Message",
+  "Commit Messages": "Commit Messages"
 }

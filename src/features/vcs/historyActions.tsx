@@ -39,6 +39,7 @@ import {
   toggleCommitBookmark,
   useGitLog,
 } from "./logStore";
+import { openCommitMessages } from "./log/CommitMessage";
 import { chooseRevision } from "./RevisionChooser";
 import {
   cherryPick,
@@ -432,6 +433,15 @@ export function registerHistoryActions(): () => void {
       when: "vcsAvailable || projectOpen || vcsLogFocus",
       keyWhen: IN_GIT_LOG,
       run: withCommits((cs) => writeClipboardText(cs.map((c) => c.id).join(" ")), { allowReadOnly: true }),
+    },
+    {
+      id: "vcs.log.maximizeCommitMessage",
+      title: "Maximize Commit Message",
+      category: "Git Log",
+      when: "vcsAvailable || projectOpen || vcsLogFocus",
+      keyWhen: IN_GIT_LOG,
+      enabled: ({ arg }) => commitsArg(arg).length > 0,
+      run: withCommits((cs) => openCommitMessages(cs), { allowReadOnly: true, multipleRepositories: true }),
     },
     {
       id: "vcs.log.copyCommitSubject",

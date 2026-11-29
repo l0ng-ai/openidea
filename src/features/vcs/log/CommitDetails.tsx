@@ -449,6 +449,14 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
             {lineTotals && <LineStats added={lineTotals.added} removed={lineTotals.removed} />}
             <span className={styles.grow} />
             <IconButton
+              icon="maximize"
+              title="Maximize Commit Message"
+              size="small"
+              action="vcs.log.maximizeCommitMessage"
+              actionArg={chosen}
+              disabled={!chosen.length}
+            />
+            <IconButton
               icon="expand-all"
               title="Expand All"
               size="small"

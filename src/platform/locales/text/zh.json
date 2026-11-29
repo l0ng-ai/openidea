@@ -11425,5 +11425,7 @@
   "Session auto-memory mode": "会话自动记忆模式",
   "No memory files found.": "未找到记忆文件。",
   "No matching memories.": "没有匹配的记忆。",
-  "Focus Text Filter": "聚焦文本过滤器"
+  "Focus Text Filter": "聚焦文本过滤器",
+  "Maximize Commit Message": "最大化提交消息",
+  "Commit Messages": "提交消息"
 }
