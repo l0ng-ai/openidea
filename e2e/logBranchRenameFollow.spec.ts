@@ -74,7 +74,7 @@ async function openLogOnSd(page: Page) {
       operation: null,
     });
     h.vcs_status = () => [];
-    h.fs_entry_kind = ({ path }) => (String(path).endsWith(".ts") ? "file" : "dir");
+    h.fs_entry_kind = ({ path }) => (/\.(ts|md)$/.test(String(path)) ? "file" : "dir");
     h.vcs_branches = () => branches;
     h.vcs_stashes = () => [];
     h.vcs_tags = () => [];
@@ -126,12 +126,10 @@ test("Ctrl+L toggles focus between Git Log filters and commits, including File H
   await page.keyboard.press("Control+L");
   await expect(commits).toBeFocused();
 
-  await page.evaluate(async (root) => {
-    const store = "/src/features/vcs/logStore.ts";
-    const { openLogTab } = await import(/* @vite-ignore */ store);
-    openLogTab("history", `${root}/src/a.ts`);
-  }, ROOT);
-  const historyTab = page.getByRole("tablist", { name: "Git" }).getByRole("tab", { name: /History: src\/a.ts/ });
+  await page.getByRole("treeitem", { name: "README.md", exact: true }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Git", exact: true }).hover();
+  await page.getByRole("menuitem", { name: "Show History", exact: true }).click();
+  const historyTab = page.getByRole("tablist", { name: "Git" }).getByRole("tab", { name: /History: README.md/ });
   await expect(historyTab).toHaveAttribute("aria-selected", "true");
   await expect(filter).toBeVisible();
   await commits.focus();
