@@ -3550,6 +3550,8 @@
   "VCS of {name}": "VCS of {name}",
   "Remember size for each tool window": "Remember size for each tool window",
   "Off, the tool windows of one side share its size": "Off, the tool windows of one side share its size",
+  "Hide open tool windows on shortcut": "Hide open tool windows on shortcut",
+  "Off, a shortcut focuses an unfocused tool window before hiding it": "Off, a shortcut focuses an unfocused tool window before hiding it",
   "The scope {scope} has more than {SCOPE_FILES_LIMIT} files; the Project view shows the first ones": "The scope {scope} has more than {SCOPE_FILES_LIMIT} files; the Project view shows the first ones",
   "Cannot show the scope {scope}": "Cannot show the scope {scope}",
   "Maximum refresh rate": "Maximum refresh rate",
