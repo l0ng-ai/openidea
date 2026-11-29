@@ -4541,5 +4541,19 @@
   "Run commands using IDE": "Run commands using IDE",
   "Highlights typed commands the IDE recognises (pytest, npm run, Gradle tasks…), so Run Highlighted Command Using IDE runs them in the Run tool window.": "Highlights typed commands the IDE recognises (pytest, npm run, Gradle tasks…), so Run Highlighted Command Using IDE runs them in the Run tool window.",
   "Cannot run the command using the IDE": "Cannot run the command using the IDE",
-  "The shell did not clear its command line.": "The shell did not clear its command line."
+  "The shell did not clear its command line.": "The shell did not clear its command line.",
+  "Create Gist": "Create Gist",
+  "Filename:": "Filename:",
+  "Filename": "Filename",
+  "Description:": "Description:",
+  "Secret": "Secret",
+  "Open in browser": "Open in browser",
+  "Copy URL": "Copy URL",
+  "Nothing to put in a gist": "Nothing to put in a gist",
+  "Select some text or a non-empty file.": "Select some text or a non-empty file.",
+  "Couldn't create the gist": "Couldn't create the gist",
+  "Secret gist created": "Secret gist created",
+  "Public gist created": "Public gist created",
+  "Create Gist…": "Create Gist…",
+  "Shares the selection, the file or the selected files as a GitHub gist.": "Shares the selection, the file or the selected files as a GitHub gist."
 }

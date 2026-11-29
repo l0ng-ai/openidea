@@ -442,6 +442,7 @@
   "menu.github.createPullRequest": "创建拉取请求…",
   "menu.github.checkoutPullRequest": "签出拉取请求…",
   "menu.github.openInBrowser": "在 GitHub 上打开",
+  "menu.github.createGist": "创建 Gist…",
   "menu.file.newProject": "项目…",
   "menu.file.renameProject": "重命名项目…",
   "menu.file.reloadAllFromDisk": "从磁盘全部重新加载",

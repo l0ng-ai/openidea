@@ -11072,5 +11072,18 @@
   "Run commands using IDE": "使用 IDE 运行命令",
   "Highlights typed commands the IDE recognises (pytest, npm run, Gradle tasks…), so Run Highlighted Command Using IDE runs them in the Run tool window.": "高亮 IDE 能识别的已输入命令（pytest、npm run、Gradle 任务等），以便“使用 IDE 运行高亮的命令”在“运行”工具窗口中运行它们。",
   "Cannot run the command using the IDE": "无法使用 IDE 运行该命令",
-  "The shell did not clear its command line.": "Shell 没有清空命令行。"
+  "The shell did not clear its command line.": "Shell 没有清空命令行。",
+  "Create Gist": "创建 Gist",
+  "Filename:": "文件名：",
+  "Filename": "文件名",
+  "Description:": "描述：",
+  "Secret": "私密",
+  "Copy URL": "复制 URL",
+  "Nothing to put in a gist": "没有可放入 Gist 的内容",
+  "Select some text or a non-empty file.": "请选择一段文本或一个非空文件。",
+  "Couldn't create the gist": "无法创建 Gist",
+  "Secret gist created": "已创建私密 Gist",
+  "Public gist created": "已创建公开 Gist",
+  "Create Gist…": "创建 Gist…",
+  "Shares the selection, the file or the selected files as a GitHub gist.": "将选区、当前文件或所选文件分享为 GitHub Gist。"
 }

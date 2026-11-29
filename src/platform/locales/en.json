@@ -442,6 +442,7 @@
   "menu.github.createPullRequest": "Create Pull Request…",
   "menu.github.checkoutPullRequest": "Checkout Pull Request…",
   "menu.github.openInBrowser": "Open on GitHub",
+  "menu.github.createGist": "Create Gist…",
   "menu.file.newProject": "Project…",
   "menu.file.renameProject": "Rename Project…",
   "menu.file.reloadAllFromDisk": "Reload All from Disk",
