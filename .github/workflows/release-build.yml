@@ -220,6 +220,44 @@ jobs:
           if command -v sha256sum >/dev/null; then sha256sum "$ASSET"; else shasum -a 256 "$ASSET"; fi > "$ASSET.sha256"
           gh release upload "$TAG" "$ASSET" "$ASSET.sha256" --clobber
 
+  # Signs every server archive with the updater key (`<asset>.sig`), so the app verifies a
+  # server from the CNB mirror as it does from GitHub (ide-tools `server::fetch`). Only this job
+  # gets the key; without it the archives keep only their .sha256.
+  server-signatures:
+    permissions:
+      contents: write
+    needs: server
+    runs-on: ubuntu-latest
+    steps:
+      - name: Signing configured
+        id: signing
+        env:
+          UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: echo "updater=$([ -n "$UPDATER_KEY" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: steps.signing.outputs.updater == 'true'
+        with: { ref: "${{ env.TAG }}" }
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        if: steps.signing.outputs.updater == 'true'
+        with: { version: 11 }
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        if: steps.signing.outputs.updater == 'true'
+        with: { node-version: 22, cache: pnpm }
+      - if: steps.signing.outputs.updater == 'true'
+        run: pnpm install --frozen-lockfile
+      - name: Sign server archives
+        if: steps.signing.outputs.updater == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          gh release download "$TAG" -p 'openidea-server-*.gz' -D "$RUNNER_TEMP/server"
+          for asset in "$RUNNER_TEMP"/server/*.gz; do
+            pnpm exec tauri signer sign "$asset"
+          done
+          gh release upload "$TAG" "$RUNNER_TEMP"/server/*.gz.sig --clobber
+
   # The updater manifest (latest.json), built once from the signed bundles every build uploaded.
   # Fails when a platform is missing, so a release never ships a manifest without it.
   updater-manifest:
