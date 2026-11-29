@@ -254,6 +254,7 @@ function TerminalOptions() {
               <BoundToggle k="terminal.mouseReporting" label="Mouse reporting" />
               <BoundToggle k="terminal.copyOnSelection" label="Copy to clipboard on selection" />
               <BoundToggle k="terminal.pasteOnMiddleClick" label="Paste on middle mouse button click" />
+              <BoundToggle k="terminal.rightClickPaste" label="Paste on right click" />
               <BoundToggle
                 k="terminal.escapeToEditor"
                 label="Move focus to the Editor with Escape"

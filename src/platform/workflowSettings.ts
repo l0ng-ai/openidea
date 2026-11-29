@@ -205,6 +205,8 @@ export interface TerminalSettingsValid {
   mouseReporting: boolean;
   copyOnSelection: boolean;
   pasteOnMiddleClick: boolean;
+  /** Right-click pastes instead of opening the context menu (Ctrl or Shift + right-click still opens it). */
+  rightClickPaste: boolean;
   overrideIdeShortcuts: boolean;
   shellIntegration: boolean;
   highlightHyperlinks: boolean;
@@ -441,6 +443,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     mouseReporting: true,
     copyOnSelection: false,
     pasteOnMiddleClick: true,
+    rightClickPaste: false,
     overrideIdeShortcuts: true,
     shellIntegration: true,
     highlightHyperlinks: true,
@@ -686,6 +689,7 @@ export function validateTerminal(raw: unknown): TerminalSettingsValid {
     mouseReporting: bool(v.mouseReporting, d.mouseReporting),
     copyOnSelection: bool(v.copyOnSelection, d.copyOnSelection),
     pasteOnMiddleClick: bool(v.pasteOnMiddleClick, d.pasteOnMiddleClick),
+    rightClickPaste: bool(v.rightClickPaste, d.rightClickPaste),
     overrideIdeShortcuts: bool(v.overrideIdeShortcuts, d.overrideIdeShortcuts),
     shellIntegration: bool(v.shellIntegration, d.shellIntegration),
     highlightHyperlinks: bool(v.highlightHyperlinks, d.highlightHyperlinks),
