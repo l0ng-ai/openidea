@@ -514,51 +514,13 @@ const MAVEN_FLAGS_WITH_VALUE = new Set([
   "--encrypt-password",
 ]);
 
-function effectiveMavenPlugins(project: MavenProject, projects?: readonly MavenProject[]): MavenPlugin[] {
-  const out: MavenPlugin[] = [...project.plugins];
-  if (!projects?.length) return out;
-  const sameRoot = projects.filter((p) => p.projectRoot === project.projectRoot);
-  const visited = new Set<string>([project.pom]);
-  const queue: MavenProject[] = [project];
-  while (queue.length) {
-    const cur = queue.shift()!;
-    if (cur.parent) {
-      const parentParts = cur.parent.split(":");
-      const parentGa = parentParts.length >= 2 ? `${parentParts[0]}:${parentParts[1]}` : null;
-      const parentProj = sameRoot.find(
-        (p) =>
-          !visited.has(p.pom) &&
-          (`${p.groupId}:${p.artifactId}:${p.version}` === cur.parent ||
-            (parentGa !== null && `${p.groupId}:${p.artifactId}` === parentGa)),
-      );
-      if (parentProj) {
-        visited.add(parentProj.pom);
-        out.push(...parentProj.plugins);
-        queue.push(parentProj);
-      }
-    }
-    for (const agg of sameRoot) {
-      if (!visited.has(agg.pom) && agg.modules.includes(cur.pom)) {
-        visited.add(agg.pom);
-        out.push(...agg.plugins);
-        queue.push(agg);
-      }
-    }
-  }
-  return out;
-}
-
 /**
- * Rewrites `prefix:goal` (and `prefix:goal@execution`) tokens to full plugin coordinates
- * (`groupId:artifactId[:version]:goal`) using the project's effective/inherited plugins so
- * non-standard plugin prefixes (e.g. `spring-javaformat:apply`) work like IntelliJ IDEA (#5570).
+ * Rewrites `prefix:goal` (and `prefix:goal@execution`) to the plugin's coordinates
+ * (`groupId:artifactId[:version]:goal`) when the project's effective model (inherited
+ * plugins included) has a plugin with that prefix: Maven itself only finds prefixes of
+ * its default plugin groups when the plugin's metadata isn't in the repositories.
  */
-export function resolveMavenGoals(
-  goals: readonly string[],
-  project: MavenProject,
-  projects?: readonly MavenProject[],
-): string[] {
-  let plugins: MavenPlugin[] | null = null;
+export function resolveMavenGoals(goals: readonly string[], project: MavenProject): string[] {
   let skipNext = false;
   return goals.map((token) => {
     if (skipNext) {
@@ -575,8 +537,7 @@ export function resolveMavenGoals(
     const prefix = token.slice(0, colon);
     const goal = token.slice(colon + 1);
     if (!goal) return token;
-    plugins ??= effectiveMavenPlugins(project, projects);
-    const plugin = plugins.find((p) => p.prefix === prefix && p.groupId && p.artifactId);
+    const plugin = project.plugins.find((p) => p.prefix === prefix && p.groupId && p.artifactId);
     return plugin ? `${pluginCoordinates(plugin)}:${goal}` : token;
   });
 }
@@ -589,12 +550,11 @@ export function mavenConfigName(project: MavenProject, goals: readonly string[])
 export function mavenGoalConfig(
   project: MavenProject,
   goals: readonly string[],
-  model: Pick<MavenModel, "profiles"> & Partial<Pick<MavenModel, "projects">>,
+  model: Pick<MavenModel, "profiles">,
   options: MavenRunOptions,
 ): RunConfig {
-  const resolvedGoals = resolveMavenGoals(goals, project, model.projects);
   const args = mavenArgs(
-    resolvedGoals,
+    resolveMavenGoals(goals, project),
     { profiles: model.profiles.filter((p) => p.projectRoot === project.projectRoot) },
     options,
   );

@@ -287,9 +287,9 @@ describe("Maven runs", () => {
     expect(goal.env).toEqual({});
   });
 
-  // #5570: plugin prefix goals declared in the project or inherited from its parent POM must be
-  // rewritten to full plugin coordinates so non-standard plugin groups succeed like IntelliJ IDEA.
-  it("resolves plugin prefix goals from the project and inherited parent POMs", () => {
+  // #5570: prefix goals of the project's effective plugins (inherited ones included) run under
+  // the plugin's coordinates, so plugins outside Maven's default groups resolve.
+  it("resolves plugin prefix goals from the project's effective plugins", () => {
     const javaformat: MavenPlugin = {
       groupId: "io.spring.javaformat",
       artifactId: "spring-javaformat-maven-plugin",
@@ -324,7 +324,8 @@ describe("Maven runs", () => {
       displayName: "child",
       parent: "com.example:parent:1.0.0-SNAPSHOT",
       aggregated: true,
-      plugins: [],
+      // The effective model lists inherited plugins on the module too.
+      plugins: [javaformat, versionless],
     });
     const multi: MavenModel = { ...maven, projects: [parentProj, childProj] };
     const opts = { offline: false, skipTests: false, profiles: {} };
