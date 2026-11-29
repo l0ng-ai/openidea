@@ -243,7 +243,28 @@ export function parseMarkdownBlocks(text: string, marker = markdownFenceMarker):
 
 const SANITIZE = {
   USE_PROFILES: { html: true },
-  ADD_ATTR: ["data-src", "data-line", "data-end-line", "data-markdown-table", "data-front-matter", "data-math"],
+  ADD_ATTR: [
+    "data-src",
+    "data-line",
+    "data-end-line",
+    "data-markdown-table",
+    "data-front-matter",
+    "data-math",
+    "data-mdx-callout",
+    "data-mdx-callout-title",
+    "data-mdx-cards",
+    "data-mdx-card",
+    "data-mdx-card-title",
+    "data-mdx-steps",
+    "data-mdx-step",
+    "data-mdx-step-title",
+    "data-mdx-tabs",
+    "data-mdx-tab",
+    "data-mdx-tab-title",
+    "data-mdx-accordions",
+    "data-mdx-frame",
+    "data-mdx-badge",
+  ],
   // The preview shares the IDE's document: a `<style>` in a file would restyle the whole IDE.
   // `srcset` and `<source>` would pick an image past the one the preview loads.
   FORBID_TAGS: ["style", "form", "source"],

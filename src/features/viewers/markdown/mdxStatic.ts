@@ -1,0 +1,305 @@
+/**
+ * Line-preserving static preprocessor and executable-construct detector for `.mdx` files.
+ *
+ * Safe mode renders `.mdx` through the sanitized Markdown pipeline without running any
+ * JavaScript, while keeping every newline count intact so source-to-preview scroll sync,
+ * Preview Only caret tracking, and Find in Preview align with exact source lines.
+ */
+
+export interface StaticMdxAnalysis {
+  markdownText: string;
+  hasExecutableCode: boolean;
+}
+
+const CALLOUT_TAGS: Record<string, string> = {
+  Note: "note",
+  Tip: "tip",
+  Info: "info",
+  Warning: "warning",
+  Caution: "danger",
+  Danger: "danger",
+  Check: "check",
+  Callout: "info",
+};
+
+const CALLOUT_DEFAULTS: Record<string, string> = {
+  note: "Note",
+  tip: "Tip",
+  info: "Info",
+  warning: "Warning",
+  danger: "Warning",
+  check: "Check",
+};
+
+const BUILTIN_DOC_TAGS = new Set([
+  ...Object.keys(CALLOUT_TAGS),
+  "Card",
+  "CardGroup",
+  "Cols",
+  "Steps",
+  "Step",
+  "Tabs",
+  "Tab",
+  "CodeGroup",
+  "Accordion",
+  "AccordionGroup",
+  "Expandable",
+  "Frame",
+  "Badge",
+]);
+
+const escapeHtml = (s: string) =>
+  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+const sameNewlines = (s: string) => "\n".repeat((s.match(/\n/g) ?? []).length);
+
+function padNewlines(replacement: string, original: string): string {
+  const want = (original.match(/\n/g) ?? []).length;
+  const have = (replacement.match(/\n/g) ?? []).length;
+  if (have === want) return replacement;
+  if (have < want) return replacement + "\n".repeat(want - have);
+  // Collapse excess newlines if replacement ever had more (should not happen).
+  let extra = have - want;
+  return replacement.replace(/\n/g, (m) => (extra-- > 0 ? " " : m));
+}
+
+function readAttr(attrs: string, name: string): string | null {
+  const dq = new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`).exec(attrs);
+  if (dq) return dq[1]!;
+  const sq = new RegExp(`\\b${name}\\s*=\\s*'([^']*)'`).exec(attrs);
+  if (sq) return sq[1]!;
+  const expr = new RegExp(`\\b${name}\\s*=\\s*\\{([^}]*)\\}`).exec(attrs);
+  if (expr) return expr[1]!.trim().replace(/^["']|["']$/g, "");
+  return null;
+}
+
+function transformDocTag(closing: boolean, tagName: string, attrs: string, selfClosing: boolean): string | null {
+  if (!BUILTIN_DOC_TAGS.has(tagName)) return null;
+
+  if (tagName in CALLOUT_TAGS) {
+    if (closing) return "</aside>";
+    const rawType = readAttr(attrs, "type")?.toLowerCase();
+    const kind =
+      rawType && rawType in CALLOUT_DEFAULTS ? rawType : rawType === "error" ? "danger" : CALLOUT_TAGS[tagName]!;
+    const title = readAttr(attrs, "title") ?? CALLOUT_DEFAULTS[kind] ?? "Note";
+    const head = `<aside data-mdx-callout="${escapeHtml(kind)}"><p data-mdx-callout-title="">${escapeHtml(title)}</p>`;
+    return selfClosing ? `${head}</aside>` : head;
+  }
+
+  switch (tagName) {
+    case "CardGroup":
+    case "Cols": {
+      if (closing) return "</div>";
+      const colsNum = Math.max(1, Math.min(4, Number.parseInt(readAttr(attrs, "cols") ?? "2", 10) || 2));
+      return selfClosing ? `<div data-mdx-cards="${colsNum}"></div>` : `<div data-mdx-cards="${colsNum}">`;
+    }
+    case "Card": {
+      if (closing) return "</div>";
+      const title = readAttr(attrs, "title");
+      const href = readAttr(attrs, "href");
+      const titleMarkup = title
+        ? `<p data-mdx-card-title="">${href ? `<a href="${escapeHtml(href)}">${escapeHtml(title)}</a>` : escapeHtml(title)}</p>`
+        : "";
+      return selfClosing ? `<div data-mdx-card="">${titleMarkup}</div>` : `<div data-mdx-card="">${titleMarkup}`;
+    }
+    case "Steps":
+      return closing ? "</div>" : selfClosing ? '<div data-mdx-steps=""></div>' : '<div data-mdx-steps="">';
+    case "Step": {
+      if (closing) return "</div>";
+      const title = readAttr(attrs, "title");
+      const titleMarkup = title ? `<p data-mdx-step-title="">${escapeHtml(title)}</p>` : "";
+      return selfClosing ? `<div data-mdx-step="">${titleMarkup}</div>` : `<div data-mdx-step="">${titleMarkup}`;
+    }
+    case "Tabs":
+    case "CodeGroup":
+      return closing ? "</div>" : selfClosing ? '<div data-mdx-tabs=""></div>' : '<div data-mdx-tabs="">';
+    case "Tab": {
+      if (closing) return "</section>";
+      const label = readAttr(attrs, "title") ?? readAttr(attrs, "label") ?? readAttr(attrs, "value");
+      const head = `<section data-mdx-tab="">${label ? `<p data-mdx-tab-title="">${escapeHtml(label)}</p>` : ""}`;
+      return selfClosing ? `${head}</section>` : head;
+    }
+    case "AccordionGroup":
+      return closing ? "</div>" : selfClosing ? '<div data-mdx-accordions=""></div>' : '<div data-mdx-accordions="">';
+    case "Accordion":
+    case "Expandable": {
+      if (closing) return "</details>";
+      const title = readAttr(attrs, "title") ?? "Details";
+      const open = /\bdefaultOpen(?:\s*=\s*(?:\{true\}|"true"))?(?=\s|\/|>|$)/.test(attrs) ? " open" : "";
+      const head = `<details${open}><summary>${escapeHtml(title)}</summary>`;
+      return selfClosing ? `${head}</details>` : head;
+    }
+    case "Frame": {
+      if (closing) return "</figure>";
+      const caption = readAttr(attrs, "caption");
+      const cap = caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : "";
+      return selfClosing ? `<figure data-mdx-frame="">${cap}</figure>` : `<figure data-mdx-frame="">${cap}`;
+    }
+    case "Badge":
+      return closing ? "</span>" : selfClosing ? '<span data-mdx-badge=""></span>' : '<span data-mdx-badge="">';
+    default:
+      return null;
+  }
+}
+
+/** Strips inline backtick spans from a prose line so code samples don't trigger JSX detection. */
+function withoutInlineCode(line: string): string {
+  let out = "";
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] === "`") {
+      let ticks = 1;
+      while (i + ticks < line.length && line[i + ticks] === "`") ticks++;
+      const delim = "`".repeat(ticks);
+      const close = line.indexOf(delim, i + ticks);
+      if (close >= 0) {
+        i = close + ticks;
+        continue;
+      }
+    }
+    out += line[i]!;
+    i++;
+  }
+  return out;
+}
+
+function hasCustomJsxOrExpression(segment: string): boolean {
+  const lines = segment.split("\n");
+  for (const rawLine of lines) {
+    const clean = withoutInlineCode(rawLine);
+    // Custom UpperCase JSX component (`<MyWidget` or `<Ns.Widget`) outside built-in static tags
+    const tagMatches = clean.matchAll(/<\/?([A-Z][\w.]*)(?=[\s/>]|$)/g);
+    for (const m of tagMatches) {
+      const tag = m[1]!;
+      if (!BUILTIN_DOC_TAGS.has(tag)) return true;
+    }
+    // Strip known static attribute expressions like `cols={2}` or `defaultOpen={true}` before checking `{...}`
+    const strippedStaticAttrs = clean.replace(/\b(?:cols|defaultOpen|required)\s*=\s*\{[^{}]*\}/g, "");
+    for (let i = 0; i < strippedStaticAttrs.length; i++) {
+      if (strippedStaticAttrs[i] === "{" && (i === 0 || strippedStaticAttrs[i - 1] !== "\\")) {
+        const close = strippedStaticAttrs.indexOf("}", i + 1);
+        if (close > i + 1) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function processNonFenceChunk(chunk: string): { out: string; executable: boolean } {
+  let executable = false;
+
+  // 1. Strip `{/* ... */}` MDX comments while preserving exact line count.
+  let text = chunk.replace(/\{\/\*[\s\S]*?\*\/\}/g, (m) => sameNewlines(m));
+
+  // 2. Strip top-level ESM `import ...` and `export ...` blocks while preserving exact line count.
+  const lines = text.split("\n");
+  let i = 0;
+  while (i < lines.length) {
+    const trimmed = lines[i]!.trim();
+    const isImport = /^import\s+(?:[\w*{]|["'])/.test(trimmed) && !trimmed.startsWith("import(");
+    const isExport = /^export\s+(?:default\b|const\b|let\b|var\b|function\b|class\b|\{)/.test(trimmed);
+
+    if (isImport || isExport) {
+      executable = true;
+      let braceDepth = 0;
+      let parenDepth = 0;
+      let inFromClause = isImport && !/\bfrom\s+["']/.test(trimmed) && !/^import\s+["']/.test(trimmed);
+      while (i < lines.length) {
+        const l = lines[i]!;
+        for (const ch of l) {
+          if (ch === "{") braceDepth++;
+          else if (ch === "}") braceDepth = Math.max(0, braceDepth - 1);
+          else if (ch === "(") parenDepth++;
+          else if (ch === ")") parenDepth = Math.max(0, parenDepth - 1);
+        }
+        if (inFromClause && /\bfrom\s+["'][^"']+["']/.test(l)) {
+          inFromClause = false;
+        }
+        lines[i] = "";
+        i++;
+        if (braceDepth === 0 && parenDepth === 0 && !inFromClause) break;
+      }
+      continue;
+    }
+    i++;
+  }
+  text = lines.join("\n");
+
+  // 3. Check for custom JSX components or `{expr}` expressions before rewriting built-in doc tags.
+  if (hasCustomJsxOrExpression(text)) {
+    executable = true;
+  }
+
+  // 4. Rewrite built-in documentation MDX tags (`<Note>`, `<CardGroup>`, `<Steps>`, `<Tabs>`, etc.)
+  // into sanitized container HTML while keeping exact newline counts.
+  text = text.replace(
+    /([ \t]*)<(\/?)([A-Z][A-Za-z0-9]*)((?:\s+[A-Za-z_][\w:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|\{[^{}]*\}|[^\s"'=<>`]+))?)*\s*)(\/?)>/g,
+    (full, leadSpaces: string, slash: string, tagName: string, attrs: string, selfSlash: string) => {
+      const html = transformDocTag(slash === "/", tagName, attrs ?? "", selfSlash === "/");
+      if (html === null) return full;
+      // Cap leading indentation at 2 spaces so nested tags never become 4-space indented code blocks.
+      const safeIndent = leadSpaces.length > 2 ? "  " : leadSpaces;
+      return padNewlines(`${safeIndent}${html}`, full);
+    },
+  );
+
+  return { out: text, executable };
+}
+
+export function analyzeAndPreprocessMdx(source: string): StaticMdxAnalysis {
+  const lines = source.split("\n");
+  const outParts: string[] = [];
+  let hasExecutableCode = false;
+  let idx = 0;
+
+  // Preserve YAML frontmatter (`--- ... ---`) at the top verbatim.
+  if (lines[0] !== undefined && /^---[ \t]*\r?$/.test(lines[0])) {
+    let end = 1;
+    while (end < lines.length && !/^(?:---|\.\.\.)[ \t]*\r?$/.test(lines[end]!)) {
+      end++;
+    }
+    if (end < lines.length) {
+      outParts.push(lines.slice(0, end + 1).join("\n"));
+      idx = end + 1;
+    }
+  }
+
+  let proseStart = idx;
+  while (idx < lines.length) {
+    const fenceMatch = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(lines[idx]!);
+    if (!fenceMatch) {
+      idx++;
+      continue;
+    }
+
+    if (idx > proseStart) {
+      const processed = processNonFenceChunk(lines.slice(proseStart, idx).join("\n"));
+      if (processed.executable) hasExecutableCode = true;
+      outParts.push(processed.out);
+    }
+
+    const marker = fenceMatch[1]!;
+    const fenceChar = marker[0]!;
+    const fenceLen = marker.length;
+    const closeRe = new RegExp(`^[ \\t]{0,3}${fenceChar}{${fenceLen},}[ \\t]*\\r?$`);
+    const fenceStart = idx;
+    idx++;
+    while (idx < lines.length && !closeRe.test(lines[idx]!)) {
+      idx++;
+    }
+    if (idx < lines.length) idx++;
+    outParts.push(lines.slice(fenceStart, idx).join("\n"));
+    proseStart = idx;
+  }
+
+  if (proseStart < lines.length) {
+    const processed = processNonFenceChunk(lines.slice(proseStart).join("\n"));
+    if (processed.executable) hasExecutableCode = true;
+    outParts.push(processed.out);
+  }
+
+  return {
+    markdownText: outParts.join("\n"),
+    hasExecutableCode,
+  };
+}

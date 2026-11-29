@@ -11283,6 +11283,11 @@ export type MarkdownSettings = {
 	/**  Preview (and notebook Markdown cell) font size in px; unset follows the editor font size. */
 	previewFontSize?: number | null,
 	/**
+	 *  Whether `.mdx` previews ask before running JSX components/imports, run automatically in
+	 *  trusted projects, or stay in static safe mode.
+	 */
+	mdxExecution?: MdxExecutionPolicy,
+	/**
 	 *  "Detect commands that can be run right from Markdown files": gutter run icons on
 	 *  shell code blocks and on command lines in code blocks.
 	 */
@@ -11778,6 +11783,8 @@ background?: boolean } | { type: "openFile"; path: IpcPath; line: number | null;
 { type: "removeBreakpoints"; path: string | null; line: number | null } | 
 /**  Flushes the editor's pending breakpoint syncs before an agent reads the backend list. */
 { type: "flushBreakpoints" };
+
+export type MdxExecutionPolicy = "ask" | "trusted" | "off";
 
 /**  Answer of `readMemory`: `data` starts at `address`; the `unreadable_bytes` after it could not be read. */
 export type MemoryBlock = {

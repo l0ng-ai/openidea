@@ -4861,5 +4861,21 @@
   "Packages come from the Python in WSL and are read-only here. To change them, install them there (for example with pip in the distribution), then reload the list.": "Packages come from the Python in WSL and are read-only here. To change them, install them there (for example with pip in the distribution), then reload the list.",
   "{python} in WSL {distro}": "{python} in WSL {distro}",
   "Type the absolute path of the Python in WSL, such as /home/me/.venv/bin/python.": "Type the absolute path of the Python in WSL, such as /home/me/.venv/bin/python.",
-  "WSL distributions could not be listed: {e}": "WSL distributions could not be listed: {e}"
+  "WSL distributions could not be listed: {e}": "WSL distributions could not be listed: {e}",
+  "MDX component execution": "MDX component execution",
+  "Evaluates JSX expressions and workspace imports inside a sandboxed frame. Disabled in Restricted Mode.": "Evaluates JSX expressions and workspace imports inside a sandboxed frame. Disabled in Restricted Mode.",
+  "Ask before running": "Ask before running",
+  "Run automatically in trusted projects": "Run automatically in trusted projects",
+  "Restricted Mode: trust the project to run JSX components in MDX preview.": "Restricted Mode: trust the project to run JSX components in MDX preview.",
+  "This MDX file contains JSX components or imports.": "This MDX file contains JSX components or imports.",
+  "Run JSX": "Run JSX",
+  "Running JSX in sandbox": "Running JSX in sandbox",
+  "Refresh MDX preview": "Refresh MDX preview",
+  "Safe Mode": "Safe Mode",
+  "MDX Error": "MDX Error",
+  "MDX preview": "MDX preview",
+  "Import \"{rawSpec}\" resolves outside the project root": "Import \"{rawSpec}\" resolves outside the project root",
+  "Cannot find module \"{rawSpec}\" from {importerPath}": "Cannot find module \"{rawSpec}\" from {importerPath}",
+  "Cannot find root-relative module \"{rawSpec}\"": "Cannot find root-relative module \"{rawSpec}\"",
+  "Cannot resolve module \"{rawSpec}\" from {importerPath}": "Cannot resolve module \"{rawSpec}\" from {importerPath}"
 }

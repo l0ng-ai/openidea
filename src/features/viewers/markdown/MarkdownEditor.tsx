@@ -24,19 +24,28 @@ import { editorController } from "@/editor/core/controller";
 import { Direction, EditorView } from "@codemirror/view";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
-import { useMarkdownPreviewFontSize, useMarkdownPreviewLayout } from "@/platform/languageSettings";
+import { executeAction } from "@/platform/actions";
+import {
+  useMarkdownPreviewFontSize,
+  useMarkdownPreviewLayout,
+  useMdxExecutionPolicy,
+} from "@/platform/languageSettings";
+import { useProject } from "@/platform/project";
 import { maybeEditorService, notifications, registerFontZoomSurface, useEditorShown } from "@/workbench/contributions";
 import { useToolWindowLayout, viewModeOf } from "@/workbench/toolwindows/store";
 import { editorsFor, setShownLine } from "@/editor/api";
 import { highlightInto } from "@/editor/lsp/markdown";
 import {
+  Button,
   FloatingToolbar,
   Scrollbar,
   Spinner,
   SplitGroup,
   SplitHandle,
   SplitPanel,
+  T,
   hideNativeScrollbar,
+  lazyComponent,
   selectableText,
 } from "@/ui";
 import {
@@ -85,13 +94,27 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
 import { wheelZoomStep } from "@/platform/wheelZoom";
 import { iconNode } from "@/ui/iconNode";
-import { isMarkdownPath } from "../fileKinds";
+import { create } from "zustand";
+import { isMarkdownPath, isMdxPath } from "../fileKinds";
 import { attachPanZoom } from "../panZoom";
 import { createPreviewImageLoader } from "../previewImages";
 import { usePreviewSourcePath } from "../usePreviewSourcePath";
 import { patchPreviewBlocks, hasPreviewBlocks } from "./previewBlocks";
 import { createPreviewWorker } from "./previewWorker";
 import { markTableMath } from "./tableMath";
+import { analyzeAndPreprocessMdx } from "./mdxStatic";
+
+const LazyMdxLivePreview = lazyComponent(() => import("./MdxLivePreview").then((m) => m.MdxLivePreview));
+
+type MdxTabChoice = "run" | "safe";
+
+export const useMdxTabExecution = create<{ byTab: Record<string, MdxTabChoice> }>(() => ({
+  byTab: {},
+}));
+
+export function setMdxTabExecution(tabId: string, choice: MdxTabChoice): void {
+  useMdxTabExecution.setState((s) => ({ byTab: { ...s.byTab, [tabId]: choice } }));
+}
 
 /**
  * Line of the heading `anchor` in the Markdown file `path`, from an open editor's text (unsaved
@@ -232,7 +255,11 @@ export function MarkdownEditor({
                 </div>
               }
             >
-              <MarkdownPreview path={sourcePath} filePath={path} tabId={tabId} sync={mode === "split"} />
+              {isMdxPath(path) ? (
+                <MdxPreviewPane path={sourcePath} filePath={path} tabId={tabId} sync={mode === "split"} />
+              ) : (
+                <MarkdownPreview path={sourcePath} filePath={path} tabId={tabId} sync={mode === "split"} />
+              )}
             </Suspense>
           </SplitPanel>
         )}
@@ -411,7 +438,7 @@ function attachCodeCopy(pre: HTMLElement, source: string) {
   block.append(pre, button);
 }
 
-function MarkdownPreview({
+function MdxPreviewPane({
   path,
   filePath,
   tabId,
@@ -422,9 +449,83 @@ function MarkdownPreview({
   tabId: string;
   sync: boolean;
 }) {
+  const rawText = useLiveMarkdown((s) => s[path]?.text) ?? Text.empty;
+  const fontZoom = useLiveMarkdown((s) => s[path]?.fontZoom ?? 0);
+  const fontSize = useMarkdownPreviewFontSize();
+  const policy = useMdxExecutionPolicy();
+  const project = useProject((s) => s.project);
+  const tabChoice = useMdxTabExecution((s) => s.byTab[tabId]);
+
+  const rawString = useMemo(() => rawText.toString(), [rawText]);
+  const analysis = useMemo(() => analyzeAndPreprocessMdx(rawString), [rawString]);
+  const staticText = useMemo(() => Text.of(analysis.markdownText.split("\n")), [analysis.markdownText]);
+
+  const restricted = project?.trusted === false;
+  const liveActive =
+    !restricted &&
+    policy !== "off" &&
+    (tabChoice === "run" ||
+      (tabChoice === undefined && policy === "trusted" && project?.trusted === true && analysis.hasExecutableCode));
+
+  if (liveActive) {
+    return (
+      <LazyMdxLivePreview
+        path={filePath}
+        text={rawString}
+        fontSize={Math.max(4, fontSize + fontZoom)}
+        onExitLive={() => setMdxTabExecution(tabId, "safe")}
+      />
+    );
+  }
+
+  const showBanner = analysis.hasExecutableCode && policy !== "off";
+
+  return (
+    <div className={styles.mdxPreviewStack}>
+      {showBanner && (
+        <div className={styles.mdxBanner} role="status">
+          <span className={styles.mdxBannerText}>
+            {restricted ? (
+              <T>Restricted Mode: trust the project to run JSX components in MDX preview.</T>
+            ) : (
+              <T>This MDX file contains JSX components or imports.</T>
+            )}
+          </span>
+          <div className={styles.mdxBannerActions}>
+            {restricted ? (
+              <Button size="small" onClick={() => void executeAction("project.trust")}>
+                <T>Trust Project</T>
+              </Button>
+            ) : (
+              <Button variant="primary" size="small" onClick={() => setMdxTabExecution(tabId, "run")}>
+                <T>Run JSX</T>
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+      <MarkdownPreview path={path} filePath={filePath} tabId={tabId} sync={sync} overrideSource={staticText} />
+    </div>
+  );
+}
+
+function MarkdownPreview({
+  path,
+  filePath,
+  tabId,
+  sync,
+  overrideSource,
+}: {
+  path: string;
+  filePath: string;
+  tabId: string;
+  sync: boolean;
+  overrideSource?: Text;
+}) {
   const shown = useEditorShown();
-  const text = useLiveMarkdown((s) => s[path]?.text);
+  const liveText = useLiveMarkdown((s) => s[path]?.text);
   const edit = useLiveMarkdown((s) => s[path]?.edit ?? null);
+  const text = overrideSource ?? liveText;
   const fontZoom = useLiveMarkdown((s) => s[path]?.fontZoom ?? 0);
   const fontSize = useMarkdownPreviewFontSize();
   const zoomScale = Number((Math.max(4, fontSize + fontZoom) / fontSize).toFixed(4));
@@ -548,7 +649,9 @@ function MarkdownPreview({
       !!editor &&
       editingMarkdown &&
       sync &&
-      (editor.state.doc !== renderedSource || editor.contentDOM.ownerDocument.activeElement === editor.contentDOM);
+      (nextSource !== renderedSource ||
+        (!overrideSource && editor.state.doc !== renderedSource) ||
+        editor.contentDOM.ownerDocument.activeElement === editor.contentDOM);
     const draw = () => {
       pass?.cancel();
       waiting = false;
@@ -577,7 +680,7 @@ function MarkdownPreview({
       off();
       editor?.dom.removeEventListener("focusout", afterBlur);
     };
-  }, [editingMarkdown, markup, path, renderedSource, shown, slot, sync, theme]);
+  }, [editingMarkdown, markup, nextSource, overrideSource, path, renderedSource, shown, slot, sync, theme]);
 
   // Images and code highlighting after each render.
   useEffect(() => {
