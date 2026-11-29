@@ -40,15 +40,16 @@ let lookupSeq = 0;
 /** The branch and its two tracking settings as the last lookup read them. */
 let lookedUp: string | null = null;
 
-/**
- * The current branch of the review repository (`reviewRoot`): `branch` while it is the one the
- * VCS store read it for (as `useWidgetBranch` decides), else its entry in `heads`, which has no upstream.
- */
+/** The review repository when the VCS store reads another repository's branch, else null. */
 function otherReviewRoot(s: VcsState): string | null {
   const root = reviewRoot(s);
   return root && s.roots.length > 1 && root !== s.branchRoot ? root : null;
 }
 
+/**
+ * The current branch of the review repository (`reviewRoot`): `branch` while it is the one the
+ * VCS store read it for (as `useWidgetBranch` decides), else its entry in `heads`, which has no upstream.
+ */
 function connectedBranch(
   s: VcsState,
 ): { head: string | null; headCommit: string | null; upstream: string | null } | null {
