@@ -135,11 +135,14 @@ test("the floating navigation list speed-searches children and clears a miss bef
 
   await page.keyboard.type("zzz");
   await expect(list.getByText("Nothing here")).toBeVisible();
+  const query = page.getByRole("status").filter({ hasText: "zzz" });
+  await expect(query).toBeVisible();
   await expect(list.getByRole("option")).toHaveCount(0);
   await expect(list).toBeFocused();
   expect(await list.getAttribute("aria-activedescendant")).toBeNull();
   await page.keyboard.press("Escape");
   await expect(list.getByRole("option")).toHaveCount(4);
+  await expect(query).toHaveCount(0);
   await expect(list).toBeFocused();
 
   await page.keyboard.type("suz");

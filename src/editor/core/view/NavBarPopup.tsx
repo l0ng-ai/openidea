@@ -78,10 +78,13 @@ function NavChildList({
   onSelect,
   onChoose,
   onKeyDown,
+  query = "",
 }: {
   label: string;
   id: string;
   items: readonly NavChildMatch[] | null;
+  /** The speed-search text, shown above the rows while the user types. */
+  query?: string;
   active: number;
   onSelect: (index: number) => void;
   onChoose: (child: NavChild) => void;
@@ -101,40 +104,48 @@ function NavChildList({
   }, [active, items]);
 
   return (
-    <div
-      ref={ref}
-      id={id}
-      className={styles.list}
-      role="listbox"
-      aria-label={label}
-      aria-activedescendant={items?.[active] ? `${id}-${active}` : undefined}
-      tabIndex={0}
-      data-autofocus
-      onKeyDown={onKeyDown}
-    >
-      {items?.length === 0 && (
-        <div className={styles.empty}>
-          <T>Nothing here</T>
+    <>
+      {query && (
+        <div className={clsx(styles.query, items?.length === 0 && styles.noMatch)} role="status" aria-live="polite">
+          <Icon name="search" size={14} />
+          <span className={styles.queryText}>{query}</span>
         </div>
       )}
-      {items?.map(({ child, indices }, i) => (
-        <div
-          key={`${child.kind}:${child.path}:${child.label}`}
-          id={`${id}-${i}`}
-          role="option"
-          aria-selected={i === active}
-          className={clsx(styles.row, i === active && styles.rowActive)}
-          onMouseEnter={() => onSelect(i)}
-          onClick={() => onChoose(child)}
-        >
-          <Icon name={iconOf(child)} size={16} className={styles.rowIcon} />
-          <span className={styles.rowLabel} title={child.label}>
-            <HighlightedText text={child.label} indices={indices} />
-          </span>
-          {child.kind === "dir" && <Icon name="chevron-right" size={12} className={styles.rowChevron} />}
-        </div>
-      ))}
-    </div>
+      <div
+        ref={ref}
+        id={id}
+        className={styles.list}
+        role="listbox"
+        aria-label={label}
+        aria-activedescendant={items?.[active] ? `${id}-${active}` : undefined}
+        tabIndex={0}
+        data-autofocus
+        onKeyDown={onKeyDown}
+      >
+        {items?.length === 0 && (
+          <div className={styles.empty}>
+            <T>Nothing here</T>
+          </div>
+        )}
+        {items?.map(({ child, indices }, i) => (
+          <div
+            key={`${child.kind}:${child.path}:${child.label}`}
+            id={`${id}-${i}`}
+            role="option"
+            aria-selected={i === active}
+            className={clsx(styles.row, i === active && styles.rowActive)}
+            onMouseEnter={() => onSelect(i)}
+            onClick={() => onChoose(child)}
+          >
+            <Icon name={iconOf(child)} size={16} className={styles.rowIcon} />
+            <span className={styles.rowLabel} title={child.label}>
+              <HighlightedText text={child.label} indices={indices} />
+            </span>
+            {child.kind === "dir" && <Icon name="chevron-right" size={12} className={styles.rowChevron} />}
+          </div>
+        ))}
+      </div>
+    </>
   );
 }
 
@@ -306,6 +317,7 @@ function NavBar({ path, line, col, directory }: { path: string; line: number; co
               id={listId}
               label={tx("Children")}
               items={matches}
+              query={list.query}
               active={listActive}
               onSelect={(i) => setList((current) => (current ? { ...current, active: i } : current))}
               onChoose={choose}
@@ -422,6 +434,7 @@ export function NavChildrenPopup({
         id={listId}
         label={top.label}
         items={items ? matches : null}
+        query={query}
         active={activeIndex}
         onSelect={setActive}
         onChoose={choose}
