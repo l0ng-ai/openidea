@@ -243,10 +243,10 @@ let bindingsCache: {
   extensions: Keymap;
   os: string;
   pairs: Array<[string, string]>;
+  hasWheel: boolean;
 } | null = null;
 
-/** Every (binding, actionId) pair of the effective keymap. */
-export function effectiveBindings(): Array<[string, string]> {
+function cachedBindings() {
   const { preset, overrides, extensions } = useKeymap.getState();
   const { os } = usePlatform.getState();
   // The dispatcher asks for these on every keystroke; merging and normalizing
@@ -258,13 +258,24 @@ export function effectiveBindings(): Array<[string, string]> {
     bindingsCache.overrides === overrides &&
     bindingsCache.extensions === extensions
   )
-    return bindingsCache.pairs;
+    return bindingsCache;
   const merged: Keymap = { ...usableExtensionBindings(extensions), ...platformPreset(preset), ...overrides };
   const pairs = Object.entries(merged).flatMap(([id, keys]) =>
     keys.map((k) => [normalizeBinding(k), id] as [string, string]),
   );
-  bindingsCache = { preset, overrides, extensions, os, pairs };
-  return pairs;
+  const hasWheel = pairs.some(([binding, id]) => isWheelBinding(binding) && supportsWheelShortcut(id));
+  bindingsCache = { preset, overrides, extensions, os, pairs, hasWheel };
+  return bindingsCache;
+}
+
+/** Every (binding, actionId) pair of the effective keymap. */
+export function effectiveBindings(): Array<[string, string]> {
+  return cachedBindings().pairs;
+}
+
+/** Whether any effective keymap binding listens for mouse/trackpad wheel input. */
+function hasWheelBindings(): boolean {
+  return cachedBindings().hasWheel;
 }
 
 let extensionCache: { source: Keymap; preset: string; overrides: Keymap; os: string; usable: Keymap } | null = null;
@@ -994,6 +1005,22 @@ export function installKeyboardDispatcher(
     wheelGesture = null;
   };
 
+  const onWheelPassive = () => {
+    doubleModifier.reset();
+    wheelGesture = null;
+  };
+
+  let activeWheelListener: ((e: WheelEvent) => void) | null = null;
+  const syncWheelListener = () => {
+    const next = hasWheelBindings() ? onWheel : onWheelPassive;
+    if (activeWheelListener === next) return;
+    if (activeWheelListener) target.removeEventListener("wheel", activeWheelListener, true);
+    activeWheelListener = next;
+    // Keep the window-level wheel listener passive whenever no wheel shortcuts are bound so
+    // WebKit's ScrollingTree does not block scroll gestures on a synchronous main-thread round-trip.
+    target.addEventListener("wheel", next, { capture: true, passive: next === onWheelPassive });
+  };
+
   const onSwipe = (event: Event) => {
     const stroke = (event as CustomEvent).detail;
     if (suspended > 0 || !isPageSwipe(stroke)) return;
@@ -1008,17 +1035,21 @@ export function installKeyboardDispatcher(
   target.addEventListener("keydown", onKeyDown, true);
   target.addEventListener("keyup", onKeyUp, true);
   target.addEventListener("mousedown", onMouseDown, true);
-  target.addEventListener("wheel", onWheel, { capture: true, passive: false });
+  syncWheelListener();
+  const unsubKeymap = useKeymap.subscribe(syncWheelListener);
+  const unsubPlatform = usePlatform.subscribe(syncWheelListener);
   target.addEventListener("mouseup", onMouseRelease, true);
   target.addEventListener("auxclick", onMouseRelease, true);
   target.addEventListener("webkitmouseforcewillbegin", onForceWillBegin, true);
   target.addEventListener("blur", onBlur);
   return () => {
+    unsubKeymap();
+    unsubPlatform();
     target.removeEventListener(PAGE_SWIPE_EVENT, onSwipe);
     target.removeEventListener("keydown", onKeyDown, true);
     target.removeEventListener("keyup", onKeyUp, true);
     target.removeEventListener("mousedown", onMouseDown, true);
-    target.removeEventListener("wheel", onWheel, true);
+    if (activeWheelListener) target.removeEventListener("wheel", activeWheelListener, true);
     target.removeEventListener("mouseup", onMouseRelease, true);
     target.removeEventListener("auxclick", onMouseRelease, true);
     target.removeEventListener("webkitmouseforcewillbegin", onForceWillBegin, true);

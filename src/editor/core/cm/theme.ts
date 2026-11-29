@@ -111,12 +111,14 @@ export const overviewStyles = {
   "&.cm-openidea-withOverview .cm-scroller::-webkit-scrollbar:vertical": { width: "0" },
   ".cm-openidea-overviewThumb": {
     position: "absolute",
+    top: "0",
     right: "2px",
     width: "6px",
     borderRadius: "3px",
     background: "var(--scrollbar-thumb)",
     pointerEvents: "auto",
     cursor: "default",
+    willChange: "transform",
   },
   ".cm-openidea-overview-onThumb .cm-openidea-overviewThumb": { background: "var(--scrollbar-thumb-hover)" },
   ".cm-openidea-overviewCaret": {

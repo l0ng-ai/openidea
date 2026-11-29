@@ -12,6 +12,7 @@ export const horizontalScrollHold = [
   ViewPlugin.fromClass(
     class {
       readonly spacer: HTMLElement;
+      private lastX = -1;
       private readonly onScroll = () => this.place();
 
       constructor(readonly view: EditorView) {
@@ -33,6 +34,8 @@ export const horizontalScrollHold = [
       }
 
       private put(x: number) {
+        if (x === this.lastX) return;
+        this.lastX = x;
         this.spacer.style.left = `${x}px`;
       }
 
