@@ -52,81 +52,106 @@ export const defaultMemoryBackend: MemoryBackend = {
 
 export const MEMORY_SOURCE_GROUPS: Record<
   AgentMemorySource,
-  { label: string; paths: string; agent: string | null; isAuto: boolean }
+  {
+    label: string;
+    /** Tells apart groups of one agent: its user-level files and its auto memory. */
+    qualifier: "User" | "Auto Memory" | null;
+    paths: string;
+    agent: string | null;
+    isAuto: boolean;
+  }
 > = {
   workspace: {
     label: "Workspace",
+    qualifier: null,
     paths: "AGENTS.md · AGENTS.override.md",
     agent: null,
     isAuto: false,
   },
   claudeWorkspace: {
     label: "Claude Code",
+    qualifier: null,
     paths: "CLAUDE.md · CLAUDE.local.md · .claude/rules",
     agent: "claude",
     isAuto: false,
   },
   claudeUser: {
     label: "Claude Code",
+    qualifier: "User",
     paths: "~/.claude/CLAUDE.md · ~/.claude/rules",
     agent: "claude",
     isAuto: false,
   },
   claudeAuto: {
     label: "Claude Code",
+    qualifier: "Auto Memory",
     paths: "~/.claude/projects/…/memory",
     agent: "claude",
     isAuto: true,
   },
   githubWorkspace: {
     label: "GitHub Copilot",
+    qualifier: null,
     paths: ".github/copilot-instructions.md · .github/instructions",
     agent: "copilot",
     isAuto: false,
   },
   copilotUser: {
     label: "GitHub Copilot",
+    qualifier: "User",
     paths: "~/.copilot/copilot-instructions.md · ~/.copilot/instructions",
     agent: "copilot",
     isAuto: false,
   },
   codexUser: {
     label: "Codex",
+    qualifier: "User",
     paths: "~/.codex/AGENTS.md",
     agent: "codex",
     isAuto: false,
   },
   codexAuto: {
     label: "Codex",
+    qualifier: "Auto Memory",
     paths: "~/.codex/memories",
     agent: "codex",
     isAuto: true,
   },
   cursorWorkspace: {
     label: "Cursor",
+    qualifier: null,
     paths: ".cursor/rules · .cursorrules",
     agent: "cursor",
     isAuto: false,
   },
   geminiWorkspace: {
     label: "Gemini CLI",
+    qualifier: null,
     paths: "GEMINI.md",
     agent: "gemini",
     isAuto: false,
   },
   geminiUser: {
     label: "Gemini CLI",
+    qualifier: "User",
     paths: "~/.gemini/GEMINI.md",
     agent: "gemini",
     isAuto: false,
   },
   hermesAuto: {
     label: "Hermes Agent",
+    qualifier: "Auto Memory",
     paths: "~/.hermes/memories",
     agent: "hermes",
     isAuto: true,
   },
 };
+
+/** Group heading: the agent, plus "User" / "Auto Memory" when that agent has several groups. */
+export function memoryGroupTitle(source: AgentMemorySource, tx: (text: string) => string): string {
+  const { label, qualifier } = MEMORY_SOURCE_GROUPS[source];
+  return qualifier ? `${tx(label)} (${tx(qualifier)})` : tx(label);
+}
 
 export function normalizeMemoryProvider(provider: string): string {
   const norm = normalizeProviderId(provider);

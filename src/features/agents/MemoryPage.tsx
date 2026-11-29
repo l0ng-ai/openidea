@@ -28,6 +28,7 @@ import { providerIcon } from "./model";
 import {
   EMPTY_MEMORY_CATALOG,
   MEMORY_SOURCE_GROUPS,
+  memoryGroupTitle,
   defaultMemoryBackend,
   isDiscoveredMemorySource,
   useMemoryCatalog,
@@ -342,7 +343,7 @@ export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: Memor
           const group = MEMORY_SOURCE_GROUPS[source];
           const isCollapsed = !!collapsed[source];
           return (
-            <section key={source} className={page.section} aria-label={tx(group.label)}>
+            <section key={source} className={page.section} aria-label={memoryGroupTitle(source, tx)}>
               <div className={page.sectionBar}>
                 <button
                   type="button"
@@ -351,7 +352,7 @@ export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: Memor
                   onClick={() => setCollapsed((prev) => ({ ...prev, [source]: !prev[source] }))}
                 >
                   <Icon name={isCollapsed ? "chevron-right" : "chevron-down"} size={14} className={page.chevron} />
-                  <span className={page.sectionTitle}>{tx(group.label)}</span>
+                  <span className={page.sectionTitle}>{memoryGroupTitle(source, tx)}</span>
                   <span className={page.badge}>{items.length}</span>
                   <span className={page.sectionHint}>{group.paths}</span>
                 </button>
@@ -535,7 +536,7 @@ function MemoryCard({
                 </span>
                 <span className={page.metaValue}>
                   {entry.alsoIn
-                    ?.map((s) => `${tx(MEMORY_SOURCE_GROUPS[s].label)} (${MEMORY_SOURCE_GROUPS[s].paths})`)
+                    ?.map((s) => `${memoryGroupTitle(s, tx)} (${MEMORY_SOURCE_GROUPS[s].paths})`)
                     .join(" · ")}
                 </span>
               </>

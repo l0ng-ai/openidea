@@ -183,9 +183,9 @@ describe("MemoryPage", () => {
 
     await waitFor(() => expect(screen.getByText("AGENTS.md")).toBeInTheDocument());
     expect(screen.getByRole("region", { name: "Workspace" })).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Claude Code" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Claude Code (Auto Memory)" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Cursor" })).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "GitHub Copilot" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "GitHub Copilot (User)" })).toBeInTheDocument();
     expect(screen.getByText("Warning")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: /Auto Memory/ }));

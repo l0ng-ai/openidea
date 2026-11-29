@@ -11,6 +11,7 @@ import { Select, T } from "@/ui";
 import { MEMORY_PAGE } from "./model";
 import {
   MEMORY_SOURCE_GROUPS,
+  memoryGroupTitle,
   defaultMemoryBackend,
   nextAutoMemoryOverride,
   nextMemoryEntryOverrides,
@@ -180,7 +181,7 @@ function MemoryGroupRows({
   const group = MEMORY_SOURCE_GROUPS[source];
   return (
     <>
-      <PickerGroupLabel title={group.paths}>{tx(group.label)}</PickerGroupLabel>
+      <PickerGroupLabel title={group.paths}>{memoryGroupTitle(source, tx)}</PickerGroupLabel>
       {items.map((item) => (
         <SessionMemoryRow key={item.id} item={item} onToggle={(on) => onToggle(item, on)} />
       ))}
