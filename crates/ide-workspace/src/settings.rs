@@ -74,6 +74,8 @@ const USER_ONLY: &[&[&str]] = &[
     &["agentSecurity", "allowedCommands"],
     &["agents", "defaults"],
     &["agents", "newTaskApprovals"],
+    &["agents", "resumeInterrupted"],
+    &["agents", "confirmTerminateOnClose"],
     // OS notification centre: machine-local; projects must not enable/disable.
     &["notifications", "systemNotifications"],
 ];
@@ -1752,5 +1754,36 @@ mod tests {
         std::fs::write(project.join(".openidea/settings.toml"), "[notifications]\nsystemNotifications = true\n")
             .unwrap();
         assert!(!settings.reload().notifications.system_notifications);
+    }
+
+    #[test]
+    fn session_recovery_policies_are_user_settings() {
+        use ide_core::settings::{NetworkRetryWindow, ResumeInterruptedPolicy};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::write(
+            project.join(".openidea/settings.toml"),
+            "[agents]\nresumeInterrupted = \"window\"\nconfirmTerminateOnClose = false\nnetworkRetryWindow = \"4h\"\n",
+        )
+        .unwrap();
+        let settings = SettingsStore::load(&config, Some(&project));
+        assert_eq!(settings.effective().agents.resume_interrupted, ResumeInterruptedPolicy::Ask);
+        assert!(settings.effective().agents.confirm_terminate_on_close);
+        assert_eq!(settings.effective().agents.network_retry_window, NetworkRetryWindow::Hours4);
+
+        // Project scope cannot force auto-resume or disable close warnings.
+        assert!(settings.set(SettingsScope::Project, "agents.resumeInterrupted", json!("window")).is_err());
+        assert!(settings.set(SettingsScope::Project, "agents.confirmTerminateOnClose", json!(false)).is_err());
+
+        // Global user scope updates USER_ONLY settings; project layer still overrides networkRetryWindow until cleared.
+        let s = settings.set(SettingsScope::Global, "agents.resumeInterrupted", json!("restart")).unwrap();
+        assert_eq!(s.agents.resume_interrupted, ResumeInterruptedPolicy::Restart);
+        let s = settings.set(SettingsScope::Global, "agents.confirmTerminateOnClose", json!(false)).unwrap();
+        assert!(!s.agents.confirm_terminate_on_close);
+        let s = settings.set(SettingsScope::Project, "agents.networkRetryWindow", json!("15m")).unwrap();
+        assert_eq!(s.agents.network_retry_window, NetworkRetryWindow::Minutes15);
     }
 }

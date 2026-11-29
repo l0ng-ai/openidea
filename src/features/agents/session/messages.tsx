@@ -17,7 +17,7 @@ import { useAgentSettings } from "../agentSettings";
 import { messageTokens, parseMention } from "../composerModel";
 import { formatDuration, formatSentAt, userMessageText } from "../conversation";
 import { isSignInErrorMessage, useAgentErrorText } from "../loginHint";
-import { isBusy, type ReplyTimes, type ReplyTurn } from "../model";
+import { isBusy, recoveryDividerLabel, type ReplyTimes, type ReplyTurn } from "../model";
 import { useRevealedText } from "../reveal";
 import { forkTask, refreshProviders, rerunFrom, resendMessage, useAgents } from "../store";
 import { PermissionLine, QuestionForm, type QuestionAnswer } from "./QuestionForm";
@@ -285,7 +285,21 @@ function UserMessage({
   turn: number | null;
   turnCount: number;
 }) {
+  const tx = useTx();
   const [editing, setEditing] = useState(false);
+  if (entry.recovery) {
+    return (
+      <div className={styles.recoveryDivider} role="separator">
+        <span className={styles.recoveryRule} aria-hidden="true" />
+        <span className={styles.recoveryPill}>
+          <Icon name="resume" size={12} />
+          <span>{tx(recoveryDividerLabel(entry.recovery))}</span>
+          <MessageTime sentMs={entry.sentMs ?? null} doneMs={null} />
+        </span>
+        <span className={styles.recoveryRule} aria-hidden="true" />
+      </div>
+    );
+  }
   const failed = (title: string) => (e: unknown) => notifications().notify({ level: "error", title, body: String(e) });
   const fail = failed("Couldn't send the message");
   const archived = task.status === "archived";
