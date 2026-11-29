@@ -239,6 +239,9 @@ struct LoadedPlugin {
     /// Project that owns a project plugin.
     dev_root: Option<PathBuf>,
     meta: Mutex<Meta>,
+    /// Serializes starting and stopping this plugin's instance so `runtime`
+    /// stays a leaf lock and never spans Wasm activation or host callbacks.
+    activating: Mutex<()>,
     /// The running instance, on its own thread.
     runtime: Mutex<Option<Arc<Actor>>>,
     /// Event batches handed to the actor and not finished yet.
@@ -601,6 +604,7 @@ impl PluginHost {
                     source: PluginSource::Installed,
                     dev_root: None,
                     meta: Mutex::new(meta),
+                    activating: Mutex::new(()),
                     batches: Arc::default(),
                     runtime: Mutex::new(None),
                 }),
@@ -1423,8 +1427,9 @@ impl PluginHost {
             install::remember_uninstall(&self.plugins_dir, &pending, plugin.dir())?;
         }
         // Retain registration for retry, but prevent concurrent on-demand activation.
+        self.shared.block_prompts(id);
         {
-            let _runtime = plugin.runtime.lock();
+            let _activating = plugin.activating.lock();
             let mut meta = plugin.meta.lock();
             meta.uninstalling = true;
             meta.status = PluginStatus::Disabled;
@@ -2209,8 +2214,9 @@ impl PluginHost {
             return;
         }
         let subs = self.shared.subscriptions.lock().clone();
-        let plugins = self.plugins.read();
-        let mut queues = self.queues.lock();
+        let plugins: HashMap<String, Arc<LoadedPlugin>> =
+            self.plugins.read().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let mut accepted = Vec::new();
         for change in changes {
             let Some(p) = plugins.get(&change.plugin) else { continue };
             if self.shared.project_of(&change.client).as_deref() != Some(change.project.as_path())
@@ -2220,14 +2226,21 @@ impl PluginHost {
             }
             let batch =
                 ide_plugin::FilesChanged { project: Some(ide_core::ipc_path::to_ipc(&change.project)), ..change.batch };
-            let queue = queues.entry((change.plugin, Some(change.client))).or_insert_with(|| EventQueue {
+            accepted.push(((change.plugin, Some(change.client)), WorkbenchEvent::WatchedFilesChanged(batch)));
+        }
+        if accepted.is_empty() {
+            return;
+        }
+        let mut queues = self.queues.lock();
+        for (key, event) in accepted {
+            let queue = queues.entry(key).or_insert_with(|| EventQueue {
                 since: now,
                 last_event: now,
                 events: Vec::new(),
                 files_source: None,
             });
             queue.last_event = now;
-            files_changed::append(&mut queue.events, vec![WorkbenchEvent::WatchedFilesChanged(batch)]);
+            files_changed::append(&mut queue.events, vec![event]);
         }
     }
 
@@ -2241,15 +2254,14 @@ impl PluginHost {
         events: Vec<WorkbenchEvent>,
         source: Option<files_changed::Source>,
     ) {
+        let mut events = events;
+        files_changed::retain_live(&mut events, source.as_ref());
         if events.is_empty() {
             return;
         }
         let subs = self.shared.subscriptions.lock().clone();
         let plugins: Vec<_> = self.plugins.read().values().cloned().collect();
-        let now = Instant::now();
-        let mut queues = self.queues.lock();
-        let mut events = events;
-        files_changed::retain_live(&mut events, source.as_ref());
+        let mut per_plugin = Vec::new();
         for p in plugins {
             let wanted: Vec<WorkbenchEvent> = events
                 .iter()
@@ -2279,10 +2291,21 @@ impl PluginHost {
                 })
                 .collect();
             let wanted = Self::filter_path_events(&self.shared, &p, client, &wanted, &subs);
+            if !wanted.is_empty() {
+                per_plugin.push((p.id().to_owned(), wanted));
+            }
+        }
+        if per_plugin.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut queues = self.queues.lock();
+        for (plugin_id, mut wanted) in per_plugin {
+            files_changed::retain_live(&mut wanted, source.as_ref());
             if wanted.is_empty() {
                 continue;
             }
-            let queue = queues.entry((p.id().to_owned(), client.map(str::to_owned))).or_insert_with(|| EventQueue {
+            let queue = queues.entry((plugin_id, client.map(str::to_owned))).or_insert_with(|| EventQueue {
                 since: now,
                 last_event: now,
                 events: Vec::new(),
@@ -2329,21 +2352,34 @@ impl PluginHost {
     #[doc(hidden)]
     pub fn flush_events_at(&self, now: Instant) {
         self.queue_watched_changes(now);
+        let running: BTreeSet<String> = self
+            .plugins
+            .read()
+            .values()
+            .filter(|p| p.runtime.lock().as_ref().is_some_and(|a| a.is_alive()))
+            .map(|p| p.id().to_owned())
+            .collect();
+        let debounces: HashMap<String, Duration> = self
+            .shared
+            .subscriptions
+            .lock()
+            .paths
+            .iter()
+            .filter_map(|(id, p)| Some((id.clone(), p.get("files-changed")?.debounce?)))
+            .collect();
         let due: Vec<(QueueKey, EventQueue)> = {
             let mut queues = self.queues.lock();
-            let plugins = self.plugins.read();
-            let subs = self.shared.subscriptions.lock();
             let mut due = Vec::new();
             let mut keys_to_remove = Vec::new();
 
             for (key, q) in queues.iter_mut() {
                 let (id, _client) = key;
-                let running = plugins.get(id).is_some_and(|p| p.runtime.lock().as_ref().is_some_and(|a| a.is_alive()));
+                let running = running.contains(id);
                 let has_files = q.events.iter().any(|e| matches!(e, WorkbenchEvent::FilesChanged(_)));
                 let has_scheduled = q.events.iter().any(|e| matches!(e, WorkbenchEvent::Scheduled));
                 // Already debounced by the watcher, like project file changes.
                 let has_watched = q.events.iter().any(|e| matches!(e, WorkbenchEvent::WatchedFilesChanged(_)));
-                let debounce = subs.paths.get(id).and_then(|p| p.get("files-changed")).and_then(|f| f.debounce);
+                let debounce = debounces.get(id).copied();
 
                 let (files_due, files_debouncing) = if has_files {
                     if let Some(debounce) = debounce {
@@ -2683,13 +2719,14 @@ impl PluginHost {
     /// Plugin languages for a remote project's server, with the programs each
     /// plugin was granted ([`remote::RemotePluginLanguages::sync`]).
     pub fn remote_languages(&self) -> Vec<remote::RemoteLanguage> {
-        let plugins = self.plugins.read();
+        let subjects: HashMap<String, Subject> =
+            self.plugins.read().iter().map(|(id, p)| (id.clone(), p.subject())).collect();
         let ledger = self.ledger.lock();
         self.languages
             .with_owners()
             .into_iter()
             .map(|(plugin, language)| {
-                let grant = plugins.get(&plugin).and_then(|p| ledger.get(&p.subject()).cloned());
+                let grant = subjects.get(&plugin).and_then(|subject| ledger.get(subject).cloned());
                 let granted = ide_language::plugin_point::required_capabilities(&language)
                     .into_iter()
                     .filter(|cap| grant.as_ref().is_some_and(|g| g.confirmed && g.has(cap)))
@@ -2755,8 +2792,13 @@ impl PluginHost {
 
     /// Deactivates every plugin (also done on drop).
     pub fn shutdown(&self) {
-        let actors: Vec<_> = self.plugins.read().values().filter_map(|p| p.runtime.lock().take()).collect();
-        for id in self.plugins.read().keys() {
+        let (ids, actors): (Vec<String>, Vec<_>) = {
+            let plugins = self.plugins.read();
+            let ids = plugins.keys().cloned().collect();
+            let actors = plugins.values().filter_map(|p| p.runtime.lock().take()).collect();
+            (ids, actors)
+        };
+        for id in &ids {
             self.shared.block_prompts(id);
             self.stop_web_ptys(id);
         }
@@ -2932,6 +2974,7 @@ impl PluginHost {
             source,
             dev_root,
             meta: Mutex::new(Meta::new()),
+            activating: Mutex::new(()),
             batches: Arc::default(),
             runtime: Mutex::new(None),
         });
@@ -3056,99 +3099,111 @@ impl PluginHost {
     /// The plugin's running instance, instantiating and activating its code
     /// first if needed. Returns whether it was activated now.
     fn ensure_active(&self, plugin: &Arc<LoadedPlugin>, client: Option<&str>) -> IdeResult<(Arc<Actor>, bool)> {
-        let mut runtime = plugin.runtime.lock();
-        self.check_not_uninstalling(plugin)?;
-        if let Some(actor) = runtime.as_ref() {
-            if actor.is_alive() {
-                return Ok((actor.clone(), false));
+        for _ in 0..2 {
+            self.check_not_uninstalling(plugin)?;
+            let current = plugin.runtime.lock().clone();
+            if let Some(actor) = current {
+                if actor.is_alive() {
+                    return Ok((actor, false));
+                }
+                // Crashed while nobody was waiting for it.
+                self.reap(plugin, &actor, client);
             }
-            // Crashed while nobody was waiting for it.
-            let actor = actor.clone();
-            drop(runtime);
-            self.reap(plugin, &actor, client);
-            runtime = plugin.runtime.lock();
-            if let Some(actor) = runtime.as_ref().filter(|a| a.is_alive()) {
-                return Ok((actor.clone(), false));
+            let activating = plugin.activating.lock();
+            self.check_not_uninstalling(plugin)?;
+            if !self.plugins.read().get(plugin.id()).is_some_and(|p| Arc::ptr_eq(p, plugin)) {
+                return Err(IdeError::not_found(format!("no plugin {:?}", plugin.id())));
             }
-        }
-        if plugin.status() != PluginStatus::Inactive {
-            return Err(IdeError::unavailable(format!("plugin {:?} cannot be activated", plugin.id())));
-        }
-        if let Some(wait) = plugin.meta.lock().retry_at.map(|at| at.saturating_duration_since(Instant::now()))
-            && !wait.is_zero()
-        {
-            return Err(IdeError::unavailable(format!(
-                "plugin {:?} crashed and restarts in {:.1}s",
-                plugin.id(),
-                wait.as_secs_f64()
-            )));
-        }
-        let Some(wasm) = plugin.manifest().wasm.clone() else {
-            return Err(IdeError::unavailable(format!("plugin {:?} has no code", plugin.id())));
-        };
-        let started = Instant::now();
-        let granted = plugin.meta.lock().granted.clone();
-        let api: Arc<dyn HostApi> = Arc::new(api::PluginApi { pkg: plugin.pkg.clone(), shared: self.shared.clone() });
-        let setup = RuntimeSetup {
-            plugin_id: plugin.id().to_owned(),
-            version: plugin.manifest().version.clone(),
-            granted,
-            subject: plugin.subject(),
-            host: api,
-            limits: self.limits,
-        };
-        let instance = self
-            .engine
-            .compile_cached(&plugin.dir().join(wasm), &self.component_cache())
-            .and_then(|component| Runtime::instantiate(&self.engine, &component, setup));
-        let mut rt = match instance {
-            Ok(rt) => rt,
-            Err(e) => {
-                drop(runtime);
+            let current = plugin.runtime.lock().clone();
+            if let Some(actor) = current {
+                if actor.is_alive() {
+                    return Ok((actor, false));
+                }
+                drop(activating);
+                self.reap(plugin, &actor, client);
+                continue;
+            }
+            if plugin.status() != PluginStatus::Inactive {
+                return Err(IdeError::unavailable(format!("plugin {:?} cannot be activated", plugin.id())));
+            }
+            if let Some(wait) = plugin.meta.lock().retry_at.map(|at| at.saturating_duration_since(Instant::now()))
+                && !wait.is_zero()
+            {
+                return Err(IdeError::unavailable(format!(
+                    "plugin {:?} crashed and restarts in {:.1}s",
+                    plugin.id(),
+                    wait.as_secs_f64()
+                )));
+            }
+            let Some(wasm) = plugin.manifest().wasm.clone() else {
+                return Err(IdeError::unavailable(format!("plugin {:?} has no code", plugin.id())));
+            };
+            let started = Instant::now();
+            let granted = plugin.meta.lock().granted.clone();
+            let api: Arc<dyn HostApi> =
+                Arc::new(api::PluginApi { pkg: plugin.pkg.clone(), shared: self.shared.clone() });
+            let setup = RuntimeSetup {
+                plugin_id: plugin.id().to_owned(),
+                version: plugin.manifest().version.clone(),
+                granted,
+                subject: plugin.subject(),
+                host: api,
+                limits: self.limits,
+            };
+            let instance = self
+                .engine
+                .compile_cached(&plugin.dir().join(wasm), &self.component_cache())
+                .and_then(|component| Runtime::instantiate(&self.engine, &component, setup));
+            let mut rt = match instance {
+                Ok(rt) => rt,
+                Err(e) => {
+                    drop(activating);
+                    if let Some(message) = self.roll_back_failed_update(plugin, &e, client) {
+                        return Err(IdeError::unavailable(message));
+                    }
+                    self.fail(plugin, &e, client);
+                    return Err(IdeError::internal(format!("plugin {:?} {e}", plugin.id())));
+                }
+            };
+            plugin.meta.lock().has_run_target_validation = rt.has_run_target_validation();
+            let crash = match rt.activate() {
+                Ok(_) => None,
+                Err(CallError::Trap(e)) => Some(format!("activation {e}")),
+                Err(CallError::Guest(e)) => {
+                    drop(activating);
+                    let e = format!("activation failed: {e}");
+                    if let Some(message) = self.roll_back_failed_update(plugin, &e, client) {
+                        return Err(IdeError::unavailable(message));
+                    }
+                    self.fail(plugin, &e, client);
+                    return Err(IdeError::internal(format!("plugin {:?} {e}", plugin.id())));
+                }
+            };
+            if let Some(e) = crash {
+                drop(activating);
                 if let Some(message) = self.roll_back_failed_update(plugin, &e, client) {
                     return Err(IdeError::unavailable(message));
                 }
-                self.fail(plugin, &e, client);
+                self.crashed(plugin, &e, client);
                 return Err(IdeError::internal(format!("plugin {:?} {e}", plugin.id())));
             }
-        };
-        plugin.meta.lock().has_run_target_validation = rt.has_run_target_validation();
-        let crash = match rt.activate() {
-            Ok(_) => None,
-            Err(CallError::Trap(e)) => Some(format!("activation {e}")),
-            Err(CallError::Guest(e)) => {
-                drop(runtime);
-                let e = format!("activation failed: {e}");
-                if let Some(message) = self.roll_back_failed_update(plugin, &e, client) {
-                    return Err(IdeError::unavailable(message));
-                }
-                self.fail(plugin, &e, client);
-                return Err(IdeError::internal(format!("plugin {:?} {e}", plugin.id())));
-            }
-        };
-        if let Some(e) = crash {
-            drop(runtime);
-            if let Some(message) = self.roll_back_failed_update(plugin, &e, client) {
-                return Err(IdeError::unavailable(message));
-            }
-            self.crashed(plugin, &e, client);
-            return Err(IdeError::internal(format!("plugin {:?} {e}", plugin.id())));
+            // An update's first start: confirmed.
+            self.updates.lock().remove(plugin.id());
+            let has_syntax = rt.has_syntax();
+            let actor = match Actor::spawn(plugin.id(), rt) {
+                Ok(a) => Arc::new(a),
+                Err(e) => return Err(IdeError::internal(format!("plugin {:?}: {e}", plugin.id()))),
+            };
+            *plugin.runtime.lock() = Some(actor.clone());
+            self.shared.allow_prompts(plugin.id());
+            let mut meta = plugin.meta.lock();
+            meta.status = PluginStatus::Active;
+            meta.has_syntax = has_syntax;
+            meta.stats.activations += 1;
+            meta.stats.activation_ms = started.elapsed().as_secs_f64() * 1000.0;
+            return Ok((actor, true));
         }
-        // An update's first start: confirmed.
-        self.updates.lock().remove(plugin.id());
-        let has_syntax = rt.has_syntax();
-        let actor = match Actor::spawn(plugin.id(), rt) {
-            Ok(a) => Arc::new(a),
-            Err(e) => return Err(IdeError::internal(format!("plugin {:?}: {e}", plugin.id()))),
-        };
-        *runtime = Some(actor.clone());
-        self.shared.allow_prompts(plugin.id());
-        let mut meta = plugin.meta.lock();
-        meta.status = PluginStatus::Active;
-        meta.has_syntax = has_syntax;
-        meta.stats.activations += 1;
-        meta.stats.activation_ms = started.elapsed().as_secs_f64() * 1000.0;
-        Ok((actor, true))
+        Err(IdeError::unavailable(format!("plugin {:?} stopped while activating; try again", plugin.id())))
     }
 
     fn record_call(&self, plugin: &LoadedPlugin, elapsed: Duration, ok: bool, healthy: bool) {
@@ -3224,6 +3279,9 @@ impl PluginHost {
 
     /// Ends an idle instance; the plugin activates again on its next event.
     fn reclaim(&self, plugin: &LoadedPlugin, actor: &Arc<Actor>) -> bool {
+        let Some(_activating) = plugin.activating.try_lock() else {
+            return false;
+        };
         {
             let mut runtime = plugin.runtime.lock();
             if !runtime.as_ref().is_some_and(|r| Arc::ptr_eq(r, actor)) || actor.is_busy() {
@@ -3249,7 +3307,17 @@ impl PluginHost {
         self.clear_plugin_endpoints(plugin.id());
         // A call waiting on the user would keep the join below waiting.
         self.shared.block_prompts(plugin.id());
-        if let Some(actor) = plugin.runtime.lock().take() {
+        let actor = {
+            let _activating = plugin.activating.lock();
+            self.shared.block_prompts(plugin.id());
+            let mut meta = plugin.meta.lock();
+            if matches!(meta.status, PluginStatus::Active | PluginStatus::Inactive) {
+                meta.status = PluginStatus::Disabled;
+            }
+            drop(meta);
+            plugin.runtime.lock().take()
+        };
+        if let Some(actor) = actor {
             actor.stop(true);
         }
         self.registry.dispose_plugin(plugin.id());
@@ -3857,5 +3925,95 @@ mod tests {
         assert!(glob_match("pom.xml", "pom.xml"));
         assert!(glob_match("src/**", "src/a/b"));
         assert!(glob_match("a?c", "abc") && !glob_match("a?c", "a/c"));
+    }
+
+    #[test]
+    fn event_dispatch_does_not_deadlock_with_concurrent_activation() {
+        struct TestWorkspace(PathBuf);
+        impl PluginWorkspace for TestWorkspace {
+            fn projects(&self) -> Vec<PathBuf> {
+                vec![self.0.clone()]
+            }
+            fn buffer_text(&self, _: &Path) -> Option<String> {
+                None
+            }
+            fn document(&self, _: &Path) -> Option<(u64, String)> {
+                None
+            }
+            fn apply_edits(&self, _: &Path, _: u64, _: &[ide_core::TextEdit], _: bool) -> Result<u64, HostError> {
+                Err(HostError::Failed("unused".into()))
+            }
+            fn trusted(&self, _: &Path) -> bool {
+                true
+            }
+            fn project_of(&self, _: &str) -> Option<PathBuf> {
+                Some(self.0.clone())
+            }
+            fn publish_diagnostics(&self, _: &str, _: &Path, _: Vec<ide_core::Diagnostic>) -> Result<(), HostError> {
+                Ok(())
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        let yaml = root.join("config/app.yaml");
+        std::fs::write(&yaml, "a: 1\n").unwrap();
+
+        let host = Arc::new(
+            PluginHost::new(root.join("plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap(),
+        );
+        host.set_workspace(Some(Arc::new(TestWorkspace(root.clone()))));
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/path-events");
+        host.install_from_dir(&fixture, &Consent::all()).unwrap();
+
+        let plugin = host.get("test.path-events").unwrap();
+        let (actor, _) = host.ensure_active(&plugin, Some("main")).unwrap();
+        assert!(host.reclaim(&plugin, &actor));
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let runner_host = host.clone();
+        std::thread::spawn(move || {
+            let file = ide_core::ipc_path::to_ipc(&yaml);
+            for _ in 0..20 {
+                runner_host.post_window_events("main", vec![WorkbenchEvent::FileOpened(file.clone())], None);
+                let barrier = std::sync::Barrier::new(3);
+                std::thread::scope(|s| {
+                    s.spawn(|| {
+                        barrier.wait();
+                        let (actor, _) = runner_host.ensure_active(&plugin, Some("main")).unwrap();
+                        let _ = actor;
+                    });
+                    s.spawn(|| {
+                        barrier.wait();
+                        for _ in 0..50 {
+                            runner_host.flush_events();
+                            std::thread::yield_now();
+                        }
+                    });
+                    s.spawn(|| {
+                        barrier.wait();
+                        for _ in 0..20 {
+                            runner_host.post_window_events(
+                                "main",
+                                vec![WorkbenchEvent::FileOpened(file.clone())],
+                                None,
+                            );
+                            std::thread::yield_now();
+                        }
+                    });
+                });
+                assert!(runner_host.wait_events(Duration::from_secs(5)));
+                let actor = plugin.runtime.lock().clone();
+                if let Some(actor) = actor {
+                    let _ = runner_host.reclaim(&plugin, &actor);
+                }
+            }
+            let _ = done_tx.send(());
+        });
+
+        done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("concurrent ensure_active, flush_events, and post_window_events deadlocked");
     }
 }
