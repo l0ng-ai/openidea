@@ -576,6 +576,14 @@
   color: var(--fg);
   overflow-wrap: anywhere;
 }
+.capabilityReason {
+  margin: 4px 0 0 26px;
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+.capabilityReasonLabel {
+  font-weight: 600;
+}
 .programPermission {
   display: flex;
   flex-wrap: wrap;

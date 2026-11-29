@@ -19,6 +19,9 @@ import { iconThemeKey, selectedIconTheme, selectIconTheme } from "./iconThemes";
 
 export const SETTINGS_PAGE_ID = "plugins";
 
+/** `settings.open-permissions`: the plugin the Plugins page selects, with its permissions in view. */
+export const usePermissionsRequest = create<{ pluginId: string | null }>(() => ({ pluginId: null }));
+
 interface PluginsState {
   plugins: PluginInfo[];
   /** UI contributions of live plugins, projected by `projection.ts`. */

@@ -36,7 +36,7 @@ import {
   type MenuItem,
   T,
 } from "@/ui";
-import { RISK_LABEL, sortByRisk, capabilityDescription } from "./consent";
+import { CapabilityReason, RISK_LABEL, sortByRisk, capabilityDescription } from "./consent";
 import { pluginIconName } from "./pluginIcon";
 import { formatDownloads, groupMarket, isExample, monogram, suggestedFor, suggestionPaths } from "./market";
 import { projectHas } from "./workspaceContains";
@@ -62,6 +62,7 @@ import {
   setPluginEnabled,
   uninstallPlugin,
   updateAllPlugins,
+  usePermissionsRequest,
   usePlugins,
 } from "./store";
 import { useProject } from "@/platform/project";
@@ -354,9 +355,9 @@ function CatalogRow({ entry, selected, onSelect }: { entry: CatalogPlugin; selec
   );
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+function Section({ title, anchor, children }: { title: string; anchor?: string; children: ReactNode }) {
   return (
-    <section className={styles.section} aria-label={title}>
+    <section className={styles.section} aria-label={title} data-anchor={anchor}>
       <h3 className={styles.sectionTitle}>{title}</h3>
       {children}
     </section>
@@ -504,6 +505,7 @@ function CapabilityRow({ cap, children, program }: { cap: CapabilityInfo; childr
         <Badge tone={RISK_LABEL[cap.risk].tone}>{RISK_LABEL[cap.risk].label}</Badge>
       </div>
       <p className={styles.capabilityDescription}>{capabilityDescription(cap)}</p>
+      <CapabilityReason cap={cap} />
       {program}
     </li>
   );
@@ -883,7 +885,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
 
       <Relations plugin={plugin} />
 
-      <Section title="Permissions">
+      <Section title="Permissions" anchor="permissions">
         <CapabilityList plugin={plugin} busy={busy} />
       </Section>
 
@@ -1533,6 +1535,25 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
   const dev = shown.filter((p) => p.source === "dev");
   const linked = shown.filter((p) => p.source === "linked");
   const selected = shown.find((p) => p.id === selectedId) ?? shown[0] ?? null;
+
+  // `settings.open-permissions`: select the plugin, then bring its Permissions into view.
+  const permissionsRequest = usePermissionsRequest((s) => s.pluginId);
+  const [revealPermissionsOf, setRevealPermissionsOf] = useState<string | null>(null);
+  useEffect(() => {
+    if (!permissionsRequest) return;
+    usePermissionsRequest.setState({ pluginId: null });
+    setTab("installed");
+    setQuery("");
+    setSelectedId(permissionsRequest);
+    setRevealPermissionsOf(permissionsRequest);
+  }, [permissionsRequest]);
+  useEffect(() => {
+    if (!revealPermissionsOf || selected?.id !== revealPermissionsOf) return;
+    const section = pageRef.current?.querySelector('[data-anchor="permissions"]');
+    if (!section) return;
+    section.scrollIntoView({ block: "start" });
+    setRevealPermissionsOf(null);
+  }, [revealPermissionsOf, selected?.id]);
 
   // Local packages have no categories: shown only without a category filter.
   const catalogShown = useMemo(

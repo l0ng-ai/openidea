@@ -150,6 +150,8 @@ struct State {
     opened_projects: Vec<(String, bool)>,
     answers: VecDeque<Option<Vec<String>>>,
     revealed_views: Vec<String>,
+    opened_settings: Vec<Option<String>>,
+    opened_permissions: usize,
     diagnostics: BTreeMap<String, Vec<Diagnostic>>,
     provider_diagnostics: BTreeMap<String, Vec<Diagnostic>>,
     secrets: BTreeMap<String, String>,
@@ -587,6 +589,16 @@ impl MockHost {
     /// Views brought forward with [`crate::host::reveal_view`], in order.
     pub fn revealed_views(&self) -> Vec<String> {
         self.state.borrow().revealed_views.clone()
+    }
+
+    /// Settings pages opened with [`crate::host::open_settings`], in order.
+    pub fn opened_settings(&self) -> Vec<Option<String>> {
+        self.state.borrow().opened_settings.clone()
+    }
+
+    /// How often [`crate::host::open_permissions`] was called.
+    pub fn opened_permissions(&self) -> usize {
+        self.state.borrow().opened_permissions
     }
 
     /// The commit being prepared that [`crate::host::pending_commit`] returns
@@ -2996,6 +3008,16 @@ pub mod current {
 
     pub fn setting(key: &str) -> Option<String> {
         with(|s| s.settings.get(key).cloned())
+    }
+
+    pub fn open_settings(page: Option<&str>) -> Result<(), Error> {
+        with(|s| s.opened_settings.push(page.map(str::to_owned)));
+        Ok(())
+    }
+
+    pub fn open_permissions() -> Result<(), Error> {
+        with(|s| s.opened_permissions += 1);
+        Ok(())
     }
 
     pub fn run_process(

@@ -59,7 +59,7 @@ mac = "Meta+Alt+C"
 | `engines.openidea`  | Yes      | A semver requirement on the plugin API, for example `"^1.4"`. The IDE refuses a package whose requirement doesn't match its API. See [API versions](/en/plugins/versioning).                                      |
 | `wasm`              | No       | Path of the component. Omit it for data-only plugins.                                                                                                                                                             |
 | `activation`        | No       | Events that load the code (see below). Needs `wasm`.                                                                                                                                                              |
-| `[capabilities]`    | No       | `required` and `optional` lists of capability strings. See [Permissions and capabilities](/en/plugins/capabilities).                                                                                              |
+| `[capabilities]`    | No       | `required` and `optional` lists of capability strings, and `reasons` (API 1.19): why the plugin asks for each. See [Permissions and capabilities](/en/plugins/capabilities).                                      |
 | `[contributes]`     | No       | Contribution points (see below).                                                                                                                                                                                  |
 
 Unknown top-level fields are an error.

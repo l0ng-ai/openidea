@@ -6,8 +6,9 @@
 import { useState } from "react";
 import { create } from "zustand";
 import type { CapabilityInfo, Consent } from "@/bindings";
-import { tx, txPart } from "@/platform/i18n";
+import { tx, txPart, useI18n, VerbatimTextContext } from "@/platform/i18n";
 import { Badge, Checkbox, Dialog, T } from "@/ui";
+import { localizePluginText } from "./pluginMarkdown";
 import { setConsentPrompt, type ConsentRequest } from "./store";
 import styles from "./PluginsPage.module.css";
 
@@ -28,6 +29,24 @@ const RISK_ORDER = { high: 0, medium: 1, low: 2 } as const;
 
 export function sortByRisk(caps: readonly CapabilityInfo[]): CapabilityInfo[] {
   return [...caps].sort((a, b) => RISK_ORDER[a.risk] - RISK_ORDER[b.risk] || a.id.localeCompare(b.id));
+}
+
+/**
+ * The plugin's own words on why it asks (`[capabilities.reasons]`), below the host's description
+ * and marked as the plugin's: it explains, it never replaces what the permission allows.
+ */
+export function CapabilityReason({ cap }: { cap: CapabilityInfo }) {
+  const locale = useI18n((s) => s.locale);
+  const reason = localizePluginText(cap.reason, cap.reasonLocales, locale);
+  if (!reason) return null;
+  return (
+    <p className={styles.capabilityReason}>
+      <span className={styles.capabilityReasonLabel}>
+        <T>The plugin says:</T>
+      </span>{" "}
+      <VerbatimTextContext.Provider value={true}>{reason}</VerbatimTextContext.Provider>
+    </p>
+  );
 }
 
 const JVM_OPTIONS = "; JVM options: ";
@@ -162,6 +181,7 @@ function ConsentDialog({ pending, onDone }: { pending: Pending; onDone: () => vo
                     <Badge tone={RISK_LABEL[c.risk].tone}>{RISK_LABEL[c.risk].label}</Badge>
                   </div>
                   <p className={styles.capabilityDescription}>{capabilityDescription(c)}</p>
+                  <CapabilityReason cap={c} />
                 </li>
               ))}
             </ul>
