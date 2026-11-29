@@ -7,7 +7,10 @@ async function detect(root: string) {
   const entries = await call(commands.fsReadDir(root));
   return detectProjectType(
     new Set(
-      entries.filter((e) => e.kind === "file" || (e.kind === "symlink" && e.targetKind === "file")).map((e) => e.name),
+      entries.flatMap((e) => {
+        const kind = e.kind === "symlink" ? e.targetKind : e.kind;
+        return kind === "file" ? [e.name] : kind === "dir" ? [`${e.name}/`] : [];
+      }),
     ),
   );
 }

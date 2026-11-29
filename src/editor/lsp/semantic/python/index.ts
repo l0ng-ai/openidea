@@ -17,6 +17,7 @@ import { pythonGenerateEntries } from "./generate";
 import { pythonCreateFixes } from "./createFromUsage";
 import { pythonTypeHintIntentions } from "./typeHints";
 import { pythonStringIntentions } from "./stringFormat";
+import { pythonDocstringIntentions } from "./docstring";
 import { pythonLibraryImports } from "./libraryImports";
 
 /** Server tokens these kinds override: the kind's own classes replace the generic ones. */
@@ -59,7 +60,12 @@ const pythonSemantics: LanguageSemantics = {
   isLocal: ({ type, kind }) => (kind ? kind === "localVariable" || kind === "parameter" : type === "parameter"),
   intentions: (view) => {
     const { from, to } = view.state.selection.main;
-    return [...pythonCreateFixes(view, from, to), ...pythonMemberIntentions(view), ...pythonStringIntentions(view)];
+    return [
+      ...pythonCreateFixes(view, from, to),
+      ...pythonMemberIntentions(view),
+      ...pythonStringIntentions(view),
+      ...pythonDocstringIntentions(view),
+    ];
   },
   quickFixes: pythonCreateFixes,
   asyncIntentions: async (view, signal) =>
