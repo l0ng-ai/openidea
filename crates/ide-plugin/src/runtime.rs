@@ -8,9 +8,9 @@ use crate::types::{
     PluginHover, PluginInlayHint, ProviderDocument, SemanticToken,
 };
 use crate::types::{
-    EventKind, HostError, HttpRequest, HttpResponse, Invocation, Limits, NotificationLevel, ProcessChunk,
-    ProcessCommand, ProcessOutput, Prompt, RepositoryStatus, StatusItem, SyntaxFold, SyntaxSymbol, SyntaxToken,
-    WorkbenchEvent,
+    EventKind, HostError, HttpRequest, HttpResponse, HttpStreamHead, Invocation, Limits, NotificationLevel,
+    ProcessChunk, ProcessCommand, ProcessOutput, Prompt, RepositoryStatus, StatusItem, SyntaxFold, SyntaxSymbol,
+    SyntaxToken, WorkbenchEvent,
 };
 use crate::types::{
     FieldValue, ServiceLog, ServiceLogToggle, ServicePane, ServiceTab, TableSort, View, ViewBody, ViewButton,
@@ -184,8 +184,14 @@ pub trait HostApi: Send + Sync {
     fn reply_content_tab(&self, client: &str, request: &str, reply: crate::ContentTabReply) -> Result<(), HostError>;
     /// The invoking window's editors.
     fn open_editors(&self, client: &str) -> Result<Vec<crate::OpenEditor>, HostError>;
-    /// Opens a validated file and optionally selects a range.
-    fn editor_open(&self, client: &str, path: &Path, selection: Option<ide_core::Range>) -> Result<(), HostError>;
+    /// Opens a validated file and optionally selects a range; `as_text` skips custom editors.
+    fn editor_open(
+        &self,
+        client: &str,
+        path: &Path,
+        selection: Option<ide_core::Range>,
+        as_text: bool,
+    ) -> Result<(), HostError>;
     /// Changes the selections, or reveals a range, only in an editor of this window.
     fn editor_ranges(
         &self,
@@ -365,6 +371,20 @@ pub trait HostApi: Send + Sync {
     fn publish_diagnostics(&self, path: &Path, items: Vec<ide_core::Diagnostic>) -> Result<(), HostError>;
     /// Performs `request` (its host is granted), filling in secret placeholders.
     fn fetch(&self, request: HttpRequest, cancel: &CancellationToken) -> Result<HttpResponse, HostError>;
+    /// As [`HostApi::fetch`], returning once the headers arrive (`request.timeout`
+    /// bounds only that wait); the body is read with [`HostApi::http_stream_read`].
+    fn fetch_stream(&self, request: HttpRequest, cancel: &CancellationToken) -> Result<HttpStreamHead, HostError>;
+    /// The next body bytes of an owned stream, at most `max`: empty and not done
+    /// when nothing arrived within `timeout`; `true` once the body has ended.
+    fn http_stream_read(
+        &self,
+        id: u64,
+        max: usize,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<(Vec<u8>, bool), HostError>;
+    /// Closes an owned stream, including when its resource is dropped.
+    fn http_stream_close(&self, id: u64);
 
     fn websocket_connect(
         &self,

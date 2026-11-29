@@ -53,6 +53,7 @@ pub mod mock;
 pub mod providers;
 pub mod search;
 pub mod semantic_tokens;
+pub mod sse;
 pub mod syntax;
 pub mod text;
 mod types;

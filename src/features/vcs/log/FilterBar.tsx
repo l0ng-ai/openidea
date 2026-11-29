@@ -10,7 +10,7 @@ import { BranchFilterPopup } from "../BranchFilterPopup";
 import { chooseDateRange, chooseMany } from "../dialogs";
 import styles from "../GitLog.module.css";
 import { LogIdContext } from "../logContext";
-import { refreshLogDetails } from "../logDetails";
+import { refreshLogView } from "../logRefresh";
 import { useLogOptions, type LogOptions } from "../logOptions";
 import {
   ME,
@@ -19,7 +19,6 @@ import {
   openLogTab,
   recentFilterValues,
   recentLogFilters,
-  reloadLog,
   recentFilterKey,
   setLogBranches,
   setLogFilters,
@@ -370,7 +369,13 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   ];
 
   return (
-    <div className={styles.filters} role="toolbar" aria-label={tx("Log filters")}>
+    <div
+      className={styles.filters}
+      role="toolbar"
+      aria-label={tx("Log filters")}
+      data-vcs-log-filters
+      data-active={active ? "" : undefined}
+    >
       <div className={styles.filterControls}>
         {!fileHistory && !comparison && !showBranches && (
           <IconButton icon="chevron-right" title="Show Branches" size="small" action="vcs.log.showBranches" />
@@ -522,15 +527,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
             )
           }
         />
-        <IconButton
-          icon="refresh"
-          title="Refresh"
-          size="small"
-          onClick={() => {
-            void reloadLog({ preserve: true }, scope ?? undefined);
-            void refreshLogDetails(repositories);
-          }}
-        />
+        <IconButton icon="refresh" title="Refresh" size="small" onClick={() => refreshLogView(scope ?? undefined)} />
         {!readOnly && !fileHistory && (
           <IconButton icon="cherry-pick" size="small" action="vcs.log.cherryPick" disabled={!canCherryPick} />
         )}

@@ -6545,6 +6545,58 @@ fn api14_denies_new_privileges_and_requires_an_invoking_window() {
     assert_eq!(f.host.declared_secret("api14", "token"), None);
 }
 
+/// `net.fetch-stream`: the body is read as it arrives, so a plugin gets the
+/// first server-sent event while the server is still sending (here it never
+/// finishes), and a short body ends with `done`. The same grants as `fetch`.
+#[test]
+fn fetch_stream_reads_events_before_the_body_ends() {
+    use std::io::{BufRead, BufReader, Write};
+    let f = fixture(Limits::default());
+    f.host.install_from_dir(&sample("api14"), &Consent::default()).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for (n, stream) in listener.incoming().flatten().enumerate() {
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                    line.clear();
+                }
+                let mut stream = stream;
+                let chunk = |stream: &mut std::net::TcpStream, s: &str| {
+                    write!(stream, "{:x}\r\n{s}\r\n", s.len()).and_then(|()| stream.flush())
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
+                );
+                let _ = chunk(&mut stream, "data: one\n\nevent: delta\ndata: t");
+                if n == 0 {
+                    // Never ends: only streaming lets the plugin see "one" in time.
+                    std::thread::sleep(Duration::from_secs(30));
+                    return;
+                }
+                let _ = chunk(&mut stream, "wo\n\n");
+                let _ = write!(stream, "0\r\n\r\n");
+            });
+        }
+    });
+    let url = format!("http://localhost:{port}/events");
+
+    let err = f.run("api14", "fetch-stream", Some(&format!("1 {url}"))).unwrap_err();
+    assert!(err.contains("net:localhost") && err.contains("not granted"), "{err}");
+    f.host.set_capability("api14", "net:localhost", true).unwrap();
+
+    let started = std::time::Instant::now();
+    let out = f.run("api14", "fetch-stream", Some(&format!("1 {url}"))).unwrap();
+    assert_eq!(out.as_deref(), Some("200|message:one"));
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+
+    let out = f.run("api14", "fetch-stream", Some(&format!("3 {url}"))).unwrap();
+    assert_eq!(out.as_deref(), Some("200|message:one|delta:two|done"));
+}
+
 /// `net:ask`: a first request to a host outside the manifest asks the user
 /// from an invoking window ("once" allows this request, "always" remembers
 /// the host, refusal and dismissal deny). Background calls are denied without

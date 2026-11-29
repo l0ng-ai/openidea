@@ -484,6 +484,64 @@ export function mavenArgs(
   return args;
 }
 
+/** Maven CLI flags whose value is the next argument (never rewritten as a plugin goal). */
+const MAVEN_FLAGS_WITH_VALUE = new Set([
+  "-f",
+  "--file",
+  "-s",
+  "--settings",
+  "-gs",
+  "--global-settings",
+  "-P",
+  "--activate-profiles",
+  "-pl",
+  "--projects",
+  "-rf",
+  "--resume-from",
+  "-l",
+  "--log-file",
+  "-T",
+  "--threads",
+  "-t",
+  "--toolchains",
+  "-gt",
+  "--global-toolchains",
+  "-b",
+  "--builder",
+  "-emp",
+  "--encrypt-master-password",
+  "-ep",
+  "--encrypt-password",
+]);
+
+/**
+ * Rewrites `prefix:goal` (and `prefix:goal@execution`) to the plugin's coordinates
+ * (`groupId:artifactId[:version]:goal`) when the project's effective model (inherited
+ * plugins included) has a plugin with that prefix: Maven itself only finds prefixes of
+ * its default plugin groups when the plugin's metadata isn't in the repositories.
+ */
+export function resolveMavenGoals(goals: readonly string[], project: MavenProject): string[] {
+  let skipNext = false;
+  return goals.map((token) => {
+    if (skipNext) {
+      skipNext = false;
+      return token;
+    }
+    if (MAVEN_FLAGS_WITH_VALUE.has(token)) {
+      skipNext = true;
+      return token;
+    }
+    if (token.startsWith("-") || token.includes("/") || token.includes("\\")) return token;
+    const colon = token.indexOf(":");
+    if (colon <= 0 || colon !== token.lastIndexOf(":")) return token;
+    const prefix = token.slice(0, colon);
+    const goal = token.slice(colon + 1);
+    if (!goal) return token;
+    const plugin = project.plugins.find((p) => p.prefix === prefix && p.groupId && p.artifactId);
+    return plugin ? `${pluginCoordinates(plugin)}:${goal}` : token;
+  });
+}
+
 /** IDEA names Maven configurations `<project> [goal1,goal2]`. */
 export function mavenConfigName(project: MavenProject, goals: readonly string[]): string {
   return `${project.displayName} [${goals.filter((g) => !g.startsWith("-")).join(",")}]`;
@@ -496,7 +554,7 @@ export function mavenGoalConfig(
   options: MavenRunOptions,
 ): RunConfig {
   const args = mavenArgs(
-    goals,
+    resolveMavenGoals(goals, project),
     { profiles: model.profiles.filter((p) => p.projectRoot === project.projectRoot) },
     options,
   );

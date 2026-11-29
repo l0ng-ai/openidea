@@ -4171,6 +4171,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha1 0.10.7",
  "specta",
  "tempfile",
  "tokio",
@@ -4306,6 +4307,7 @@ dependencies = [
  "ide-jvm-attach",
  "ide-jvm-inspect",
  "ide-language",
+ "ide-run",
  "libc",
  "memchr",
  "parking_lot 0.12.5",
@@ -5014,6 +5016,7 @@ dependencies = [
 name = "ide-tools"
 version = "0.1.55"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "flate2",
  "hex",
@@ -5022,6 +5025,7 @@ dependencies = [
  "ide-core",
  "ide-language",
  "libc",
+ "minisign-verify",
  "parking_lot 0.12.5",
  "serde",
  "serde_json",

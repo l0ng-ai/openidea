@@ -25,6 +25,10 @@ id = "fetch"
 title = "fetch"
 
 [[contributes.commands]]
+id = "fetch-stream"
+title = "fetch-stream"
+
+[[contributes.commands]]
 id = "window-status"
 title = "window-status"
 

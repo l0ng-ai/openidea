@@ -380,6 +380,9 @@ mod imp {
     pub fn editor_open(path: &str, selection: Option<Range>) -> Result<(), Error> {
         wit::editor::open(path, selection.map(range_out)).map_err(error)
     }
+    pub fn editor_open_as_text(path: &str, selection: Option<Range>) -> Result<(), Error> {
+        wit::editor::open_as_text(path, selection.map(range_out)).map_err(error)
+    }
     pub fn editor_set_selections(e: &EditorRes, ranges: &[Range]) -> Result<(), Error> {
         e.set_selections(&ranges.iter().copied().map(range_out).collect::<Vec<_>>()).map_err(error)
     }
@@ -770,15 +773,36 @@ mod imp {
         wit::diagnostics::publish(path, &items).map_err(error)
     }
 
-    pub fn fetch(req: &HttpRequest) -> Result<HttpResponse, Error> {
-        let r = wit::net::Request {
+    fn net_request(req: &HttpRequest) -> wit::net::Request {
+        wit::net::Request {
             method: req.method.clone(),
             url: req.url.clone(),
             headers: req.headers.iter().map(|(n, v)| wit::net::Header { name: n.clone(), value: v.clone() }).collect(),
             body: req.body.clone(),
             timeout_ms: req.timeout_ms,
-        };
-        wit::net::fetch(&r)
+        }
+    }
+
+    pub type ResponseStreamRes = wit::net::ResponseStream;
+
+    pub fn fetch_stream(req: &HttpRequest) -> Result<ResponseStreamRes, Error> {
+        wit::net::fetch_stream(&net_request(req)).map_err(error)
+    }
+    pub fn response_stream_status(r: &ResponseStreamRes) -> u16 {
+        r.status()
+    }
+    pub fn response_stream_headers(r: &ResponseStreamRes) -> Vec<(String, String)> {
+        r.headers().into_iter().map(|h| (h.name, h.value)).collect()
+    }
+    pub fn response_stream_read(r: &ResponseStreamRes, max: u32, timeout: u32) -> Result<(Vec<u8>, bool), Error> {
+        r.read(max, timeout).map(|c| (c.bytes, c.done)).map_err(error)
+    }
+    pub fn response_stream_close(r: &ResponseStreamRes) {
+        r.close()
+    }
+
+    pub fn fetch(req: &HttpRequest) -> Result<HttpResponse, Error> {
+        wit::net::fetch(&net_request(req))
             .map(|r| HttpResponse {
                 status: r.status,
                 headers: r.headers.into_iter().map(|h| (h.name, h.value)).collect(),
@@ -1474,6 +1498,52 @@ pub fn publish_diagnostics(path: &str, items: &[Diagnostic]) -> Result<(), Error
 /// `secrets`). `Error::Cancelled` when the call was superseded.
 pub fn fetch(request: &HttpRequest) -> Result<HttpResponse, Error> {
     imp::fetch(request)
+}
+
+/// As [`fetch`], with the same grants, secrets and redirects, but returns as
+/// soon as the response headers arrive; the body is then read as it comes in
+/// with [`ResponseStream::read`], or as server-sent events with
+/// [`ResponseStream::events`] (API 1.19). `timeout_ms` bounds only the wait for
+/// the headers. At most eight streams may be open at once.
+pub fn fetch_stream(request: &HttpRequest) -> Result<ResponseStream, Error> {
+    imp::fetch_stream(request).map(|inner| ResponseStream { inner })
+}
+
+/// A response whose body is still arriving (API 1.19). Dropping it closes the
+/// connection.
+pub struct ResponseStream {
+    inner: imp::ResponseStreamRes,
+}
+
+/// The next piece of a [`ResponseStream`]'s body.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BodyChunk {
+    pub bytes: Vec<u8>,
+    /// The body has ended: later reads return no more bytes.
+    pub done: bool,
+}
+
+impl ResponseStream {
+    pub fn status(&self) -> u16 {
+        imp::response_stream_status(&self.inner)
+    }
+    pub fn headers(&self) -> Vec<(String, String)> {
+        imp::response_stream_headers(&self.inner)
+    }
+    /// The next bytes of the body, at most `max_bytes` (and 1 MiB). Waits up to
+    /// `timeout_ms` within the call's budget; no bytes and `done == false`
+    /// when nothing arrived in time. Zero only takes what already arrived.
+    pub fn read(&self, max_bytes: u32, timeout_ms: u32) -> Result<BodyChunk, Error> {
+        imp::response_stream_read(&self.inner, max_bytes, timeout_ms).map(|(bytes, done)| BodyChunk { bytes, done })
+    }
+    /// Reads the body as `text/event-stream`.
+    pub fn events(self) -> crate::sse::EventStream {
+        crate::sse::EventStream::new(self)
+    }
+    /// Closes the connection; reads then fail. Dropping the stream also closes it.
+    pub fn close(&self) {
+        imp::response_stream_close(&self.inner)
+    }
 }
 
 /// A host-owned background WebSocket. Dropping it closes the connection.
@@ -2220,6 +2290,11 @@ pub fn open_editors() -> Result<Vec<OpenEditor>, Error> {
 /// Only available in commands/events of a window.
 pub fn open_editor(path: &str, selection: Option<Range>) -> Result<(), Error> {
     imp::editor_open(path, selection)
+}
+/// [`open_editor`] in the built-in text editor even when a custom editor claims
+/// the file, as the IDE's own "Open as Text" does (API 1.19).
+pub fn open_editor_as_text(path: &str, selection: Option<Range>) -> Result<(), Error> {
+    imp::editor_open_as_text(path, selection)
 }
 /// The invoking window's project Problems view. Requires project.read. Empty for remote projects.
 pub fn problems(path: Option<&str>) -> Result<Vec<FileProblems>, Error> {

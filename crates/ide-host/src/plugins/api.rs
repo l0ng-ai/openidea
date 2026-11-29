@@ -9,8 +9,9 @@ use ide_extension::Package;
 use ide_extension::ledger::{Ledger, Subject};
 use ide_language::ProgramPin;
 use ide_plugin::{
-    CommitChange, CommitDraft, EventKind, HostApi, HostError, HttpRequest, HttpResponse, NotificationLevel,
-    ProcessChunk, ProcessCommand, ProcessOptions, ProcessOutput, Prompt, RepositoryStatus, SettingsTarget, StatusItem,
+    CommitChange, CommitDraft, EventKind, HostApi, HostError, HttpRequest, HttpResponse, HttpStreamHead,
+    NotificationLevel, ProcessChunk, ProcessCommand, ProcessOptions, ProcessOutput, Prompt, RepositoryStatus,
+    SettingsTarget, StatusItem,
 };
 use parking_lot::{Mutex, RwLock};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -325,6 +326,14 @@ fn network_error(error: reqwest::Error) -> HostError {
         source = e.source();
     }
     HostError::Failed(ide_http::client::describe(&error))
+}
+
+fn response_headers(response: &reqwest::Response) -> Vec<(String, String)> {
+    response
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.as_str().to_owned(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
+        .collect()
 }
 
 fn redirect_capability(from: &reqwest::Url, to: &reqwest::Url) -> Result<Capability, String> {
@@ -737,6 +746,7 @@ pub(super) struct Shared {
     processes: Mutex<HashMap<(String, u64), Arc<Proc>>>,
     next_process: AtomicU64,
     connections: super::ipc::Connections,
+    http_streams: super::http_stream::HttpStreams,
     pub loopbacks: RwLock<Arc<dyn super::auth::Service>>,
     process_shutdowns: Mutex<Vec<std::thread::JoinHandle<()>>>,
     pub(super) prompts: Mutex<HashMap<u64, PromptEntry>>,
@@ -850,6 +860,7 @@ impl Shared {
             processes: Mutex::default(),
             next_process: AtomicU64::new(1),
             connections: super::ipc::Connections::default(),
+            http_streams: super::http_stream::HttpStreams::default(),
             loopbacks: RwLock::new(Arc::new(super::auth::Loopbacks::default())),
             process_shutdowns: Mutex::default(),
             prompts: Mutex::default(),
@@ -1078,6 +1089,7 @@ impl Shared {
 
         self.kill_processes(plugin);
         self.connections.clear(plugin);
+        self.http_streams.clear(plugin);
         self.websockets.disconnect_plugin(plugin);
         self.setting_snapshots.lock().retain(|(_, p), _| p != plugin);
         let channels: Vec<_> = {
@@ -1363,6 +1375,47 @@ impl PluginApi {
     #[cfg(test)]
     fn approved_program(&self, program: &str) -> Result<PathBuf, HostError> {
         self.approved_program_in_project(program, None)
+    }
+
+    /// `request` with its secrets filled in and a redirect policy that checks
+    /// every hop against its grants; the caller sets the timeout.
+    fn http_request(&self, request: HttpRequest) -> Result<reqwest::RequestBuilder, HostError> {
+        let secrets = self.shared.secrets.read().clone();
+        let id = self.id().to_owned();
+        let mut headers = reqwest::header::HeaderMap::new();
+        for (name, value) in &request.headers {
+            let value = fill_secrets(value, |n| secrets.get(&id, n))?;
+            let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+                .map_err(|e| HostError::Invalid(format!("header {name:?}: {e}")))?;
+            let mut value = reqwest::header::HeaderValue::from_str(&value)
+                .map_err(|e| HostError::Invalid(format!("header {name}: {e}")))?;
+            value.set_sensitive(true);
+            headers.append(name, value);
+        }
+        let method = reqwest::Method::from_bytes(request.method.to_ascii_uppercase().as_bytes())
+            .map_err(|_| HostError::Invalid(format!("method {:?}", request.method)))?;
+        let grants = request.grants.clone();
+        let policy = reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= 10 {
+                return attempt.error("too many redirects");
+            }
+            let wanted = attempt.previous().last().map_or_else(
+                || ide_plugin::net_capability(attempt.url().as_str()),
+                |from| redirect_capability(from, attempt.url()),
+            );
+            match wanted {
+                Ok(wanted) if grants.iter().any(|g| g.covers(&wanted)) => attempt.follow(),
+                Ok(wanted) => attempt.error(RedirectDenied(wanted.to_string())),
+                Err(error) => attempt.error(error),
+            }
+        });
+        let client = ide_http::client::build_with_redirect(&ide_core::proxy_settings::proxy(), policy)
+            .map_err(|e| HostError::Failed(e.message))?;
+        let builder = client.request(method, &request.url).headers(headers);
+        Ok(match request.body {
+            Some(body) => builder.body(body),
+            None => builder,
+        })
     }
 
     pub(super) fn approved_program_in_project(&self, program: &str, root: Option<&Path>) -> Result<PathBuf, HostError> {
@@ -1990,8 +2043,14 @@ impl HostApi for PluginApi {
     fn open_editors(&self, client: &str) -> Result<Vec<ide_plugin::OpenEditor>, HostError> {
         self.shared.workspace().ok_or_else(|| HostError::NotFound("window project".into()))?.open_editors(client)
     }
-    fn editor_open(&self, client: &str, path: &Path, selection: Option<ide_core::Range>) -> Result<(), HostError> {
-        self.shared.sink.emit(Some(client), PluginEvent::EditorOpen { path: path.into(), selection });
+    fn editor_open(
+        &self,
+        client: &str,
+        path: &Path,
+        selection: Option<ide_core::Range>,
+        as_text: bool,
+    ) -> Result<(), HostError> {
+        self.shared.sink.emit(Some(client), PluginEvent::EditorOpen { path: path.into(), selection, as_text });
         Ok(())
     }
     fn editor_ranges(
@@ -2838,52 +2897,14 @@ impl HostApi for PluginApi {
     }
 
     fn fetch(&self, request: HttpRequest, cancel: &CancellationToken) -> Result<HttpResponse, HostError> {
-        let secrets = self.shared.secrets.read().clone();
-        let id = self.id().to_owned();
-        let mut headers = reqwest::header::HeaderMap::new();
-        for (name, value) in &request.headers {
-            let value = fill_secrets(value, |n| secrets.get(&id, n))?;
-            let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
-                .map_err(|e| HostError::Invalid(format!("header {name:?}: {e}")))?;
-            let mut value = reqwest::header::HeaderValue::from_str(&value)
-                .map_err(|e| HostError::Invalid(format!("header {name}: {e}")))?;
-            value.set_sensitive(true);
-            headers.append(name, value);
-        }
-        let method = reqwest::Method::from_bytes(request.method.to_ascii_uppercase().as_bytes())
-            .map_err(|_| HostError::Invalid(format!("method {:?}", request.method)))?;
-        let grants = request.grants.clone();
-        let policy = reqwest::redirect::Policy::custom(move |attempt| {
-            if attempt.previous().len() >= 10 {
-                return attempt.error("too many redirects");
-            }
-            let wanted = attempt.previous().last().map_or_else(
-                || ide_plugin::net_capability(attempt.url().as_str()),
-                |from| redirect_capability(from, attempt.url()),
-            );
-            match wanted {
-                Ok(wanted) if grants.iter().any(|g| g.covers(&wanted)) => attempt.follow(),
-                Ok(wanted) => attempt.error(RedirectDenied(wanted.to_string())),
-                Err(error) => attempt.error(error),
-            }
-        });
-        let client = ide_http::client::build_with_redirect(&ide_core::proxy_settings::proxy(), policy)
-            .map_err(|e| HostError::Failed(e.message))?;
-        let builder = client.request(method, &request.url).headers(headers).timeout(request.timeout);
-        let builder = match request.body {
-            Some(body) => builder.body(body),
-            None => builder,
-        };
+        let timeout = request.timeout;
+        let builder = self.http_request(request)?.timeout(timeout);
         let cancel = cancel.clone();
         net_runtime().block_on(async move {
             let send = async {
                 let response = builder.send().await.map_err(network_error)?;
                 let status = response.status().as_u16();
-                let headers = response
-                    .headers()
-                    .iter()
-                    .map(|(k, v)| (k.as_str().to_owned(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
-                    .collect();
+                let headers = response_headers(&response);
                 let mut body = Vec::new();
                 let mut response = response;
                 while let Some(chunk) = response.chunk().await.map_err(|e| HostError::Failed(e.to_string()))? {
@@ -2899,6 +2920,40 @@ impl HostApi for PluginApi {
                 () = cancel.cancelled() => Err(HostError::Cancelled),
             }
         })
+    }
+
+    fn fetch_stream(&self, request: HttpRequest, cancel: &CancellationToken) -> Result<HttpStreamHead, HostError> {
+        self.shared.http_streams.check(self.id())?;
+        // Only the wait for the headers is bounded: the body may keep coming.
+        let timeout = request.timeout;
+        let builder = self.http_request(request)?;
+        let cancel = cancel.clone();
+        let response = net_runtime().block_on(async move {
+            tokio::select! {
+                r = tokio::time::timeout(timeout, builder.send()) => r
+                    .map_err(|_| HostError::Failed("timed out waiting for the response headers".into()))?
+                    .map_err(network_error),
+                () = cancel.cancelled() => Err(HostError::Cancelled),
+            }
+        })?;
+        let status = response.status().as_u16();
+        let headers = response_headers(&response);
+        let id = self.shared.http_streams.insert(self.id(), response)?;
+        Ok(HttpStreamHead { id, status, headers })
+    }
+
+    fn http_stream_read(
+        &self,
+        id: u64,
+        max: usize,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<(Vec<u8>, bool), HostError> {
+        self.shared.http_streams.read(self.id(), id, max, timeout, cancel)
+    }
+
+    fn http_stream_close(&self, id: u64) {
+        self.shared.http_streams.close(self.id(), id);
     }
 
     fn websocket_connect(

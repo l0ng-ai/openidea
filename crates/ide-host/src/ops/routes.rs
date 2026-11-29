@@ -8,12 +8,12 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-/// Files handed out at most, and bytes in total: a project's controllers fit well
-/// inside these, and the UI indexes them once.
-const MAX_FILES: usize = 1024;
-const MAX_BYTES: usize = 48 << 20;
+/// Files handed out at most, and bytes in total: the controllers and HTTP clients of a
+/// large multi-project tree fit well inside these, and the UI indexes them once.
+const MAX_FILES: usize = 8192;
+const MAX_BYTES: usize = 128 << 20;
 /// A single source bigger than this is not a controller.
 const MAX_FILE_BYTES: u64 = 4 << 20;
 
@@ -24,18 +24,27 @@ pub struct RouteSource {
     pub text: String,
 }
 
-/// Which files a framework's routes can live in, and words one of which such a file names.
+/// Which files a framework's routes can live in: a file names one of `words`, and one of
+/// `owners` when there are any.
 #[derive(Clone, Copy)]
 pub(crate) struct RouteFiles {
     extensions: &'static [&'static str],
     words: &'static [&'static str],
+    owners: &'static [&'static str],
 }
 
-/// Spring mappings: Java and Kotlin sources that name a mapping annotation.
-pub(crate) const SPRING: RouteFiles = RouteFiles { extensions: &["java", "kt", "kts"], words: &["Mapping"] };
+/// Spring mappings: Java and Kotlin sources that name a request mapping annotation and a
+/// controller or Feign client, the only classes the UI reads them from. Other `…Mapping`
+/// names (MapStruct's `@Mapping`, mappers, DTOs) would otherwise fill the file budget in a
+/// large tree and push real controllers out.
+pub(crate) const SPRING: RouteFiles = RouteFiles {
+    extensions: &["java", "kt", "kts"],
+    words: &["RequestMapping", "GetMapping", "PostMapping", "PutMapping", "DeleteMapping", "PatchMapping"],
+    owners: &["Controller", "FeignClient"],
+};
 /// Flask and FastAPI routes: Python sources that import either (blueprints, routers and the
 /// modules registering them all do).
-pub(crate) const PYTHON: RouteFiles = RouteFiles { extensions: &["py"], words: &["flask", "fastapi"] };
+pub(crate) const PYTHON: RouteFiles = RouteFiles { extensions: &["py"], words: &["flask", "fastapi"], owners: &[] };
 
 impl RouteFiles {
     fn declares_routes(&self, path: &Path) -> bool {
@@ -50,8 +59,13 @@ impl RouteFiles {
 pub(crate) fn sources_in(root: &Path, excludes: &[String], kind: RouteFiles) -> Vec<RouteSource> {
     let found: Mutex<Vec<RouteSource>> = Mutex::new(Vec::new());
     let bytes = AtomicUsize::new(0);
+    let truncated = AtomicBool::new(false);
     ide_vfs::walk_files(root, excludes, |path| {
-        if !kind.declares_routes(path) || bytes.load(Ordering::Relaxed) >= MAX_BYTES {
+        if !kind.declares_routes(path) {
+            return;
+        }
+        if bytes.load(Ordering::Relaxed) >= MAX_BYTES {
+            truncated.store(true, Ordering::Relaxed);
             return;
         }
         if std::fs::metadata(path).map_or(true, |m| m.len() > MAX_FILE_BYTES) {
@@ -59,17 +73,25 @@ pub(crate) fn sources_in(root: &Path, excludes: &[String], kind: RouteFiles) -> 
         }
         let Ok(text) = std::fs::read_to_string(path) else { return };
         // Only a file that names a mapping annotation (or imports the framework) is worth parsing.
-        if !kind.words.iter().any(|w| text.contains(w)) {
+        if !kind.words.iter().any(|w| text.contains(w))
+            || !(kind.owners.is_empty() || kind.owners.iter().any(|w| text.contains(w)))
+        {
             return;
         }
         let Ok(mut found) = found.lock() else { return };
         if found.len() >= MAX_FILES {
+            truncated.store(true, Ordering::Relaxed);
             return;
         }
         bytes.fetch_add(text.len(), Ordering::Relaxed);
         found.push(RouteSource { path: path.to_path_buf().into(), text });
     });
     let mut files = found.into_inner().unwrap_or_default();
+    if truncated.into_inner() {
+        tracing::warn!(
+            "routes: more than {MAX_FILES} files or {MAX_BYTES} bytes of route sources under {root:?}; the rest is left out"
+        );
+    }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     files
 }
@@ -162,13 +184,29 @@ mod tests {
     fn files_that_name_no_mapping_are_left_out() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("src")).unwrap();
-        std::fs::write(tmp.path().join("src/Ctl.java"), "class Ctl { @GetMapping(\"/a\") void a() {} }").unwrap();
+        std::fs::write(
+            tmp.path().join("src/Ctl.java"),
+            "@RestController class Ctl { @GetMapping(\"/a\") void a() {} }",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("src/Client.java"),
+            "@FeignClient(\"b\") interface Client { @PostMapping(\"/b\") void b(); }",
+        )
+        .unwrap();
         std::fs::write(tmp.path().join("src/Plain.java"), "class Plain { void a() {} }").unwrap();
-        std::fs::write(tmp.path().join("src/Notes.txt"), "@GetMapping(\"/a\")").unwrap();
+        std::fs::write(tmp.path().join("src/Notes.txt"), "@RestController @GetMapping(\"/a\")").unwrap();
+        // MapStruct mappers and other `…Mapping` names declare no route.
+        std::fs::write(
+            tmp.path().join("src/UserMapper.java"),
+            "@Mapper interface UserMapper { @Mapping(target = \"id\") Dto to(User u); }",
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("src/Dto.java"), "class Dto { RequestMapping meta; }").unwrap();
         let files = sources_in(tmp.path(), &[], SPRING);
-        assert_eq!(files.len(), 1, "{:?}", files.iter().map(|f| &f.path).collect::<Vec<_>>());
-        assert!(files[0].path.ends_with("src/Ctl.java"), "{:?}", files[0].path);
-        assert!(files[0].text.contains("@GetMapping"));
+        let names: Vec<_> = files.iter().map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["Client.java", "Ctl.java"]);
+        assert!(files[1].text.contains("@GetMapping"));
     }
 
     #[test]
@@ -176,8 +214,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("module/src")).unwrap();
         std::fs::create_dir_all(tmp.path().join("build")).unwrap();
-        std::fs::write(tmp.path().join("module/src/A.java"), "@RequestMapping(\"/a\")").unwrap();
-        std::fs::write(tmp.path().join("build/B.java"), "@RequestMapping(\"/b\")").unwrap();
+        std::fs::write(tmp.path().join("module/src/A.java"), "@Controller @RequestMapping(\"/a\")").unwrap();
+        std::fs::write(tmp.path().join("build/B.java"), "@Controller @RequestMapping(\"/b\")").unwrap();
         let files = sources_in(tmp.path(), &["build/**".to_owned()], SPRING);
         assert_eq!(files.len(), 1, "{:?}", files.iter().map(|f| &f.path).collect::<Vec<_>>());
         assert!(files[0].path.ends_with("module/src/A.java"), "{:?}", files[0].path);

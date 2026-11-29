@@ -39,6 +39,7 @@ import {
   toggleCommitBookmark,
   useGitLog,
 } from "./logStore";
+import { openCommitMessages } from "./log/CommitMessage";
 import { chooseRevision } from "./RevisionChooser";
 import {
   cherryPick,
@@ -83,6 +84,7 @@ import {
   unshelveSilently,
 } from "./shelf";
 import { currentRepo, currentRepoRoot, focusRepo, useVcs } from "./store";
+import { refreshLogView } from "./logRefresh";
 import type { PatchDiffRequest } from "./patchDiff";
 
 const VCS = "vcsAvailable";
@@ -90,6 +92,15 @@ const IN_GIT_LOG = "(vcsAvailable || projectOpen) && (activeToolWindow == git ||
 const IN_COMMIT = "vcsAvailable && activeToolWindow == commit";
 /** Shortcuts that act on the selected commit: only while the commit list has focus. */
 const IN_COMMITS = "vcsLogCommitsFocus";
+
+function focusLogTextFilter() {
+  const filters = document.querySelector<HTMLElement>("[data-vcs-log-filters][data-active]");
+  const commits = document.querySelector<HTMLElement>("[data-vcs-log-commits][data-active]");
+  const target = filters?.contains(document.activeElement)
+    ? commits
+    : filters?.querySelector<HTMLElement>("[aria-label='Filter by message']");
+  target?.focus({ preventScroll: true });
+}
 
 /** The commit an action refers to: its argument (commit or id), else the Git Log selection. */
 export function commitArg(arg: unknown): Commit | null {
@@ -396,6 +407,23 @@ export function registerHistoryActions(): () => void {
       },
     },
 
+    {
+      id: "vcs.log.refresh",
+      title: "Refresh",
+      category: "Git Log",
+      when: "vcsAvailable || projectOpen || vcsLogFocus",
+      keyWhen: IN_GIT_LOG,
+      run: () => refreshLogView(),
+    },
+    {
+      id: "vcs.log.focusTextFilter",
+      title: "Focus Text Filter",
+      category: "Git Log",
+      when: "vcsAvailable || projectOpen || vcsLogFocus",
+      keyWhen: `${IN_GIT_LOG} && !popupOpen`,
+      run: focusLogTextFilter,
+    },
+
     // --- Git Log commit context menu ---
     {
       id: "vcs.log.copyRevision",
@@ -405,6 +433,15 @@ export function registerHistoryActions(): () => void {
       when: "vcsAvailable || projectOpen || vcsLogFocus",
       keyWhen: IN_GIT_LOG,
       run: withCommits((cs) => writeClipboardText(cs.map((c) => c.id).join(" ")), { allowReadOnly: true }),
+    },
+    {
+      id: "vcs.log.maximizeCommitMessage",
+      title: "Maximize Commit Message",
+      category: "Git Log",
+      when: "vcsAvailable || projectOpen || vcsLogFocus",
+      keyWhen: IN_GIT_LOG,
+      enabled: ({ arg }) => commitsArg(arg).length > 0,
+      run: withCommits((cs) => openCommitMessages(cs), { allowReadOnly: true, multipleRepositories: true }),
     },
     {
       id: "vcs.log.copyCommitSubject",
