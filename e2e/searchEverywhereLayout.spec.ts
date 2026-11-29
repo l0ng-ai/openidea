@@ -68,7 +68,7 @@ test("Text match options use buttons and Alt mnemonics and reach the backend", a
     const queries: Array<{ pattern: string; caseSensitive: boolean; wholeWord: boolean; isRegex: boolean }> = [];
     Object.assign(window, { __seTextQueries: queries });
     window.__ipc.handlers.search_start = ({ query, onEvent }) => {
-      queries.push(query);
+      queries.push(query as (typeof queries)[number]);
       setTimeout(() => {
         window.__ipc.send(onEvent, {
           type: "done",
