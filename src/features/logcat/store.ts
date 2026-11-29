@@ -3,7 +3,7 @@
  * and the filters over them. The stream itself lives in the view (one per window).
  */
 import { create } from "zustand";
-import type { AndroidDevice, IosSimulator, LogcatLevel, LogcatLine } from "@/platform/ipc";
+import type { AndroidDevice, BootedSimulator, LogcatLevel, LogcatLine } from "@/platform/ipc";
 import { loadFilters } from "./history";
 
 /** Picker value of a simulator; an Android serial never starts with it. */
@@ -28,7 +28,7 @@ export interface LogcatRow extends LogcatLine {
 interface LogcatState {
   devices: AndroidDevice[];
   /** Booted iOS Simulators (macOS only; always empty elsewhere). */
-  simulators: IosSimulator[];
+  simulators: BootedSimulator[];
   devicesError: string | null;
   loadingDevices: boolean;
   /** `adb -s` value of the device being watched, or `ios:<udid>` for a simulator. */
@@ -106,7 +106,7 @@ export function clearLines() {
 }
 
 /** Takes fresh device lists, keeping the watched device while it is still there. */
-export function setDevices(devices: AndroidDevice[], simulators: IosSimulator[] = []) {
+export function setDevices(devices: AndroidDevice[], simulators: BootedSimulator[] = []) {
   const { serial } = useLogcat.getState();
   const usable = [
     ...devices.filter((d) => d.state === "device").map((d) => d.serial),

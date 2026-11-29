@@ -11,7 +11,7 @@ mod ios;
 mod model;
 mod process;
 
-pub use ios::{IosSimulator, booted_simulators, parse_ndjson, parse_simulators, simulator_log};
+pub use ios::{BootedSimulator, booted_simulators, parse_ndjson, parse_simulators, simulator_log};
 pub use model::*;
 
 use ide_core::process::{own_group, prepare};

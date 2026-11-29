@@ -19,7 +19,7 @@ const BATCH_MAX: usize = 300;
 /// A booted simulator, as `simctl list devices booted -j` reports it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct IosSimulator {
+pub struct BootedSimulator {
     pub udid: String,
     pub name: String,
     /// e.g. `iOS 27.0`.
@@ -27,7 +27,7 @@ pub struct IosSimulator {
 }
 
 /// Booted simulators; empty off macOS or without Xcode, so nothing iOS-related shows there.
-pub fn booted_simulators() -> IdeResult<Vec<IosSimulator>> {
+pub fn booted_simulators() -> IdeResult<Vec<BootedSimulator>> {
     if !cfg!(target_os = "macos") {
         return Ok(Vec::new());
     }
@@ -41,7 +41,7 @@ pub fn booted_simulators() -> IdeResult<Vec<IosSimulator>> {
 }
 
 /// Parses `simctl list devices -j`, keeping booted devices.
-pub fn parse_simulators(json: &str) -> Vec<IosSimulator> {
+pub fn parse_simulators(json: &str) -> Vec<BootedSimulator> {
     #[derive(Deserialize)]
     struct List {
         devices: std::collections::BTreeMap<String, Vec<Device>>,
@@ -61,7 +61,7 @@ pub fn parse_simulators(json: &str) -> Vec<IosSimulator> {
         let short = runtime.rsplit('.').next().unwrap_or(&runtime);
         let runtime = short.split_once('-').map_or(short.to_owned(), |(os, v)| format!("{os} {}", v.replace('-', ".")));
         for d in devices.into_iter().filter(|d| d.state == "Booted") {
-            out.push(IosSimulator { udid: d.udid, name: d.name, runtime: runtime.clone() });
+            out.push(BootedSimulator { udid: d.udid, name: d.name, runtime: runtime.clone() });
         }
     }
     out
@@ -192,7 +192,7 @@ mod tests {
             {"udid":"B","name":"iPhone 18","state":"Shutdown"}]}}"#;
         assert_eq!(
             parse_simulators(json),
-            vec![IosSimulator { udid: "A".into(), name: "iPhone Air".into(), runtime: "iOS 27.0".into() }]
+            vec![BootedSimulator { udid: "A".into(), name: "iPhone Air".into(), runtime: "iOS 27.0".into() }]
         );
         assert!(parse_simulators("not json").is_empty());
     }

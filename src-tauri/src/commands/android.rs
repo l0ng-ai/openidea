@@ -1,7 +1,7 @@
 //! Logcat tool window: Android devices, iOS Simulators and their logs (`ide-android`).
 
 use crate::state::AppState;
-use ide_android::{AndroidDevice, IosSimulator, LogcatLine};
+use ide_android::{AndroidDevice, BootedSimulator, LogcatLine};
 use ide_command::desktop_command;
 use ide_core::{IdeError, IdeResult, RequestId};
 use tauri::State;
@@ -46,7 +46,7 @@ pub async fn android_logcat(
 #[desktop_command(trust = trusted)]
 #[tauri::command]
 #[specta::specta]
-pub async fn ios_booted_simulators() -> IdeResult<Vec<IosSimulator>> {
+pub async fn ios_booted_simulators() -> IdeResult<Vec<BootedSimulator>> {
     blocking(ide_android::booted_simulators).await
 }
 

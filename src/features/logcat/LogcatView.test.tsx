@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { Channel } from "@tauri-apps/api/core";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { AndroidDevice, IdeError, IosSimulator, LogcatLine, RequestId } from "@/platform/ipc";
+import type { AndroidDevice, IdeError, BootedSimulator, LogcatLine, RequestId } from "@/platform/ipc";
 import { LogcatView } from "./LogcatView";
 import { resetLogcat, useLogcat } from "./store";
 
@@ -32,7 +32,7 @@ const messages = () => useLogcat.getState().lines.map((line) => line.message);
 describe("Logcat streams", () => {
   let streams: Stream[];
   let cancelled: RequestId[];
-  let simulators: IosSimulator[];
+  let simulators: BootedSimulator[];
 
   beforeEach(() => {
     resetLogcat();
