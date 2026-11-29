@@ -1,0 +1,9 @@
+# Keeps the commit SHAs the workflows pin their actions to current (the trailing comment names
+# the release each SHA comes from).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      actions: { patterns: ["*"] }
