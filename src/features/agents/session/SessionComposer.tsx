@@ -3,7 +3,7 @@ import { executeAction } from "@/platform/actions";
 import { tx, useTx } from "@/platform/i18n";
 import { isErrorKind } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { Icon, IconButton, T, type IconName } from "@/ui";
+import { Button, Icon, IconButton, Select, T, type IconName, type SelectOption } from "@/ui";
 import { notifications, useEditorShown } from "@/workbench/contributions";
 import clsx from "clsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
@@ -11,24 +11,30 @@ import { Composer } from "../Composer";
 import { ConfigPickers } from "../ConfigPickers";
 import { HermesProfilePicker } from "../HermesProfilePicker";
 import { McpPicker } from "../McpPicker";
+import { MemoryPicker } from "../MemoryPicker";
 import { SkillsPicker } from "../SkillsPicker";
 import styles from "../Session.module.css";
 import { SessionAssets } from "../SessionAssets";
 import { SubmitButton } from "../SubmitButton";
 import { useAgentSettings } from "../agentSettings";
-import { canSend, emptyDraft } from "../composerModel";
+import { canSend, emptyDraft, retryParts } from "../composerModel";
+import { formatDuration } from "../conversation";
 import { useEffortFocus } from "../effortFocus";
-import { isBusy } from "../model";
+import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork } from "../model";
 import { asksInCard, type PermissionEntry } from "../permission";
 import {
+  dismissInterruptedTask,
   stopTask,
   editQueued,
   refreshTaskModels,
   removeQueued,
+  resumeTask,
   sendMessage,
   sendQueuedNow,
   setTaskConfig,
   setTaskMcpOverrides,
+  setTaskMemoryOverrides,
+  setTaskRecoveryWindow,
   setTaskSkillOverrides,
   stopBackgroundTask,
   useAgentCommands,
@@ -37,7 +43,125 @@ import {
 import { PermissionLine } from "./QuestionForm";
 import { SessionStatus } from "./SessionStatus";
 import { Elapsed } from "./WorkingRow";
+import { useNow } from "./shared";
 import { WorkingSubagents } from "./toolEntries";
+
+const SESSION_WINDOW_OPTIONS: readonly SelectOption<string>[] = [
+  { value: "default", label: "Default window" },
+  { value: "0", label: "Off (ask)" },
+  { value: "15", label: "15m window" },
+  { value: "60", label: "1h window" },
+  { value: "240", label: "4h window" },
+  { value: "1440", label: "24h window" },
+];
+
+function RecoveryWindowPicker({ task }: { task: AgentTask }) {
+  const tx = useTx();
+  const value = task.recoveryWindowMins == null ? "default" : String(task.recoveryWindowMins);
+  return (
+    <Select
+      variant="chip"
+      aria-label={tx("Session recovery window")}
+      title="Auto-retry window on network drop"
+      value={value}
+      options={SESSION_WINDOW_OPTIONS}
+      onChange={(next) => {
+        const mins = next === "default" ? null : Number(next);
+        void setTaskRecoveryWindow(task.id, mins).catch((e: unknown) =>
+          notifications().notify({
+            level: "error",
+            title: tx("Couldn't change the setting"),
+            body: String(e),
+          }),
+        );
+      }}
+    />
+  );
+}
+
+function InterruptedBanner({ task }: { task: AgentTask }) {
+  const tx = useTx();
+  const [resuming, setResuming] = useState(false);
+  const intr = task.interrupted!;
+  return (
+    <div className={styles.banner} role="status">
+      <Icon name="pause" size={14} className={styles.bannerIcon} />
+      <span className={styles.bannerText}>
+        {tx(interruptionBannerText(intr.reason, intr.wasWaitingForInput))}{" "}
+        <span className={styles.bannerMeta}>{age(intr.atMs ?? 0)}</span>
+      </span>
+      <div className={styles.bannerActions}>
+        <RecoveryWindowPicker task={task} />
+        <Button
+          size="small"
+          variant="primary"
+          icon="resume"
+          disabled={resuming}
+          onClick={() => {
+            setResuming(true);
+            void resumeTask(task.id)
+              .catch((e: unknown) =>
+                notifications().notify({
+                  level: "error",
+                  title: tx("Couldn't resume agent tasks"),
+                  body: String(e),
+                }),
+              )
+              .finally(() => setResuming(false));
+          }}
+        >
+          <T>Resume</T>
+        </Button>
+        <IconButton
+          icon="close"
+          size="small"
+          title="Dismiss"
+          onClick={() => void dismissInterruptedTask(task.id).catch(() => {})}
+        />
+      </div>
+    </div>
+  );
+}
+
+function WaitingForNetworkBanner({ task }: { task: AgentTask }) {
+  const tx = useTx();
+  const now = useNow(1000);
+  const retry = task.retry!;
+  const { wait } = retryParts(retry, now);
+  const remaining = formatDuration(Math.max(0, (retry.deadlineMs ?? now) - now));
+  return (
+    <div className={styles.banner} role="status">
+      <Icon name="clock" size={14} className={styles.bannerIcon} />
+      <span className={styles.bannerText} title={retry.error ?? undefined}>
+        {wait > 0
+          ? tx`Connection lost — probing in ${wait}s (auto-retry window: ${remaining})`
+          : tx`Connection lost — checking connectivity (auto-retry window: ${remaining})`}
+      </span>
+      <div className={styles.bannerActions}>
+        <RecoveryWindowPicker task={task} />
+        <Button
+          size="small"
+          variant="primary"
+          icon="resume"
+          onClick={() =>
+            void resumeTask(task.id).catch((e: unknown) =>
+              notifications().notify({
+                level: "error",
+                title: tx("Couldn't resume agent tasks"),
+                body: String(e),
+              }),
+            )
+          }
+        >
+          <T>Resume Now</T>
+        </Button>
+        <Button size="small" icon="stop" onClick={() => void stopTask(task.id).catch(() => {})}>
+          <T>Stop</T>
+        </Button>
+      </div>
+    </div>
+  );
+}
 
 /**
  * What needs the user or tells where the agent is, above the composer: an approval it
@@ -200,13 +324,14 @@ export function SessionComposer({
   const [configuring, setConfiguring] = useState<typeof configChange.current>(null);
   const [mcpOpenRequest, setMcpOpenRequest] = useState(0);
   const [skillsOpenRequest, setSkillsOpenRequest] = useState(0);
+  const [memoryOpenRequest, setMemoryOpenRequest] = useState(0);
   const [assetFocus, setAssetFocus] = useState(0);
   const agentCommands = useAgentCommands(task.provider, task.id, task.commands);
   const busy = isBusy(task.status);
   const shellRunning = useAgents((s) => s.shellRunning.has(task.id));
-  // ↑ recalls this conversation's messages, newest first.
+  // ↑ recalls this conversation's messages, newest first (excluding synthetic recovery turns).
   const history = useMemo(
-    () => (entries ?? []).flatMap((e) => (e.type === "user" && e.text ? [e.text] : [])).reverse(),
+    () => (entries ?? []).flatMap((e) => (e.type === "user" && !e.recovery && e.text ? [e.text] : [])).reverse(),
     [entries],
   );
   // Only a running turn of an agent that takes messages mid-turn can be steered: otherwise
@@ -256,6 +381,7 @@ export function SessionComposer({
   };
   const openMcp = () => setMcpOpenRequest((n) => n + 1);
   const openSkills = () => setSkillsOpenRequest((n) => n + 1);
+  const openMemory = () => setMemoryOpenRequest((n) => n + 1);
   const shown = useEditorShown();
   const effortAnnouncement = useEffortFocus(focusRoot, shown && task.status !== "archived", task.config, setOption);
   return (
@@ -272,6 +398,8 @@ export function SessionComposer({
           />
         </div>
       )}
+      {isInterrupted(task) && <InterruptedBanner task={task} />}
+      {isWaitingForNetwork(task) && <WaitingForNetworkBanner task={task} />}
       <Tray task={task} entries={entries}>
         <WorkingSubagents entries={entries} onOpen={onOpenSubagent} />
         <BackgroundTasks task={task} />
@@ -301,10 +429,12 @@ export function SessionComposer({
         onSubmit={send}
         onOpenMcp={openMcp}
         onOpenSkills={openSkills}
+        onOpenMemory={openMemory}
         disabled={task.status === "archived"}
         addMenu={[
           { id: "mcp", label: "MCP Servers…", icon: "plugin", disabled: task.status === "archived", run: openMcp },
           { id: "skills", label: "Skills…", icon: "bulb", disabled: task.status === "archived", run: openSkills },
+          { id: "memory", label: "Memory…", icon: "history", disabled: task.status === "archived", run: openMemory },
         ]}
         toolbar={
           <>
@@ -359,6 +489,23 @@ export function SessionComposer({
                 )
               }
             />
+            <MemoryPicker
+              provider={task.provider}
+              overrides={task.memoryOverrides}
+              disabled={task.status === "archived"}
+              busy={busy}
+              openRequest={memoryOpenRequest}
+              hideTrigger
+              onChange={(next) =>
+                void setTaskMemoryOverrides(task.id, next).catch((e: unknown) =>
+                  notifications().notify({
+                    level: "error",
+                    title: "Couldn't change the setting",
+                    body: String(e),
+                  }),
+                )
+              }
+            />
           </>
         }
         actions={
@@ -380,6 +527,7 @@ export function SessionComposer({
         changes={changes}
         commits={commits}
         onOpenChanges={onOpenChanges}
+        onOpenMemory={task.status === "archived" ? undefined : openMemory}
         effortAnnouncement={effortAnnouncement}
       />
     </div>

@@ -106,3 +106,20 @@ it("orders levels least severe first, with unknown last so it is never hidden", 
 it("shortens a logcat timestamp to the time of day", () => {
   expect(shortTime("11-04 12:52:39.123")).toBe("12:52:39.123");
 });
+
+describe("iOS Simulator filters", () => {
+  const line = (tag: string): LogcatLine => ({ time: "", pid: 1, tid: 1, level: "info", tag, message: "m" });
+  const lines = [
+    line("MobileSafari (com.apple.defaults:User Defaults)"),
+    line("WebContent (com.apple.mobilesafari:net)"),
+    line("chatty"),
+  ];
+  const tags = (query: string) => filterLines(lines, "verbose", query).map((l) => l.tag);
+
+  it("matches the process and the subsystem separately", () => {
+    expect(tags("process:mobilesafari")).toEqual(["MobileSafari (com.apple.defaults:User Defaults)"]);
+    expect(tags("subsystem:com.apple.mobilesafari")).toEqual(["WebContent (com.apple.mobilesafari:net)"]);
+    expect(tags("process:chatty")).toEqual(["chatty"]);
+    expect(tags("-subsystem:com.apple")).toEqual(["chatty"]);
+  });
+});

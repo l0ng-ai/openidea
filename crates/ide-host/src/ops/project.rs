@@ -149,7 +149,8 @@ pub fn settings_set(
 
 /// Effective source / test / resource / excluded roots of the window's project:
 /// auto-detected from build files, overridden by Settings › Project Structure.
-#[command(trust = always)]
+/// Off the UI thread: Gradle source roots may walk the project for builds, slow on a share.
+#[command(trust = always, desktop_body = spawn)]
 pub fn project_roots(host: &Host, window: &str) -> IdeResult<ide_workspace::ProjectRoots> {
     Ok(host.project(window)?.roots())
 }
@@ -436,8 +437,13 @@ pub fn set_settings(
             }
         });
     }
-    // Directory Mappings change which repositories the project has.
-    if key == "vcs" || key == "vcs.mappings" || key.starts_with("vcs.mappings.") {
+    // Directory Mappings and Enable Git integration change which repositories the project has.
+    if key == "vcs"
+        || key == "vcs.mappings"
+        || key.starts_with("vcs.mappings.")
+        || key == "vcs.git"
+        || key == "vcs.git.enabled"
+    {
         let affected = affected();
         host.runtime.spawn_blocking(move || {
             for project in affected {
@@ -477,8 +483,13 @@ pub fn set_settings(
             project.agents.notify_mcp_servers_changed();
         }
     }
-    // A skill policy change re-resolves the modes; an idle session restarts to pick them up.
-    if key == "agents" || key == "agents.skills" || key.starts_with("agents.skills.") {
+    // A skill or memory policy change re-resolves the modes; an idle session restarts to pick them up.
+    if key == "agents"
+        || key == "agents.skills"
+        || key.starts_with("agents.skills.")
+        || key == "agents.memory"
+        || key.starts_with("agents.memory.")
+    {
         for project in affected() {
             project.agents.notify_mcp_servers_changed();
         }

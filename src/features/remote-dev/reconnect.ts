@@ -11,6 +11,8 @@ import { confirm } from "@/workbench/messages";
 
 /** Waits before each automatic attempt, as VS Code Remote and Gateway retry with back-off. */
 export const RETRY_DELAYS_MS = [2_000, 5_000, 15_000];
+/** Slow background reattach interval after initial fast retries fail (covers sleep / long Wi-Fi outages). */
+export const PASSIVE_RECONNECT_MS = 60_000;
 const KEY = "remote.connection";
 
 let generation = 0;
@@ -86,22 +88,62 @@ async function retry(host: string, run: number, wait: (ms: number) => Promise<vo
 export function installReconnect(
   wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 ): () => void {
+  let passiveTimer: ReturnType<typeof setInterval> | undefined;
+  const clearPassive = () => {
+    if (passiveTimer !== undefined) {
+      clearInterval(passiveTimer);
+      passiveTimer = undefined;
+    }
+  };
+  const tryPassiveReconnect = () => {
+    const { lost, reconnecting, takenOver } = useRemote.getState();
+    if (!lost || reconnecting || takenOver || unsaved() > 0) return;
+    void reconnectRemote().then(
+      () => notifications().expire?.(KEY),
+      () => {},
+    );
+  };
   const offEvent = onIdeEvent("remoteConnectionLost", (e) => {
     const state = useRemote.getState();
     if (state.session?.host !== e.host || state.takenOver) return;
     const takenOver = e.takenOver === true;
-    ++generation;
+    const run = ++generation;
     useRemote.setState({ lost: e.host, takenOver });
-    if (!takenOver) void retry(e.host, generation, wait);
+    if (!takenOver) {
+      void retry(e.host, run, wait).then(() => {
+        if (run === generation && useRemote.getState().lost === e.host && !useRemote.getState().takenOver) {
+          clearPassive();
+          passiveTimer = setInterval(tryPassiveReconnect, PASSIVE_RECONNECT_MS);
+        }
+      });
+    }
   });
   const sync = (s: ReturnType<typeof useRemote.getState>, prev?: ReturnType<typeof useRemote.getState>) => {
-    if (s.lost !== prev?.lost) setContext("remoteConnectionLost", s.lost !== null);
-    if (s.lost && s.takenOver && (!prev?.takenOver || s.lost !== prev.lost)) notifyLost(s.lost, undefined, true);
+    if (s.lost !== prev?.lost) {
+      setContext("remoteConnectionLost", s.lost !== null);
+      if (!s.lost) {
+        clearPassive();
+        notifications().expire?.(KEY);
+      }
+    }
+    if (s.lost && s.takenOver && (!prev?.takenOver || s.lost !== prev.lost)) {
+      clearPassive();
+      notifyLost(s.lost, undefined, true);
+    }
   };
   sync(useRemote.getState());
   const offState = useRemote.subscribe(sync);
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", tryPassiveReconnect);
+    window.addEventListener("focus", tryPassiveReconnect);
+  }
   return () => {
     generation++;
+    clearPassive();
+    if (typeof window !== "undefined") {
+      window.removeEventListener("online", tryPassiveReconnect);
+      window.removeEventListener("focus", tryPassiveReconnect);
+    }
     offEvent();
     offState();
   };

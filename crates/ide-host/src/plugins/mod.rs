@@ -31,6 +31,7 @@ mod execution;
 mod external_watch;
 mod files_changed;
 mod hover;
+mod http_stream;
 mod icon_extensions;
 mod icon_patterns;
 mod icon_settings;
@@ -66,7 +67,7 @@ mod websocket;
 
 pub use api::{CredentialSecretStore, FileSecretStore, HostWorkspace, PluginWorkspace, SecretStore};
 pub use build_graph::{BuildGraph, GradleModule};
-pub use docs::{MAX_PLUGIN_DOC, PluginDocs, plugin_docs};
+pub use docs::{MAX_PLUGIN_DOC, PluginDocs, explain_capabilities, plugin_docs};
 pub(crate) use hover::merge as merge_hover;
 pub use icons::{
     MAX_PLUGIN_ICON, map_asset as icon_theme_map_asset, plugin_icon, sanitize_svg, svg_prefix as icon_theme_svg_prefix,
@@ -950,6 +951,7 @@ impl PluginHost {
             }
         }
         annotate_java_agent_vm_options(&mut capabilities, m);
+        explain_capabilities(&mut capabilities, &pkg);
         capabilities.sort_by(|a, b| b.risk.cmp(&a.risk).then(a.id.cmp(&b.id)));
         let signer_changed = self.signer_changed(&m.id, src);
         let answered = |c: &CapabilityInfo| {
@@ -1811,7 +1813,12 @@ impl PluginHost {
                 client.as_deref(),
                 PluginEvent::ConsentRequested {
                     plugin_id: id.to_owned(),
-                    capabilities: pending.iter().map(|c| CapabilityInfo::new(c, false, false)).collect(),
+                    capabilities: {
+                        let mut caps: Vec<CapabilityInfo> =
+                            pending.iter().map(|c| CapabilityInfo::new(c, false, false)).collect();
+                        explain_capabilities(&mut caps, &plugin.pkg);
+                        caps
+                    },
                 },
             );
             return Err(IdeError::new(
@@ -2765,13 +2772,12 @@ impl PluginHost {
                     .map(|w| format!("{} is missing; build the plugin first", w.display())),
             };
             let docs = plugin_docs(&pkg).unwrap_or_else(|_| PluginDocs::from_manifest(&m));
+            let mut capabilities: Vec<CapabilityInfo> =
+                m.capabilities.all().map(|c| CapabilityInfo::new(c, m.capabilities.is_optional(c), false)).collect();
+            explain_capabilities(&mut capabilities, &pkg);
             out.push(CatalogPlugin {
                 has_code: m.wasm.is_some(),
-                capabilities: m
-                    .capabilities
-                    .all()
-                    .map(|c| CapabilityInfo::new(c, m.capabilities.is_optional(c), false))
-                    .collect(),
+                capabilities,
                 contributions: counts(&m),
                 id: m.id,
                 name: m.name,
@@ -3557,6 +3563,7 @@ impl PluginHost {
             }
         }
         annotate_java_agent_vm_options(&mut capabilities, m);
+        explain_capabilities(&mut capabilities, &p.pkg);
         // Hosts remembered through `net:ask` are grants of their own: listed
         // separately so the user can revoke them one by one.
         let net_hosts = grant

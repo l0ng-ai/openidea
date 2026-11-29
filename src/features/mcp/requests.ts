@@ -10,6 +10,9 @@ export type Respond = (id: number, allow: boolean, error?: string) => Promise<vo
 const respond: Respond = async (id, allow, error) => {
   await call(commands.mcpRespond(id, allow, error ?? null));
 };
+const respondValue = async (id: number, allow: boolean, error: string | null, value: string | null) => {
+  await call(commands.mcpRespondWith(id, allow, error, value));
+};
 const sending = new Set<number>();
 export function dropConfirm(id: number) {
   sending.delete(id);
@@ -48,6 +51,47 @@ export async function handleMcpRequest(
     // A run configuration an agent started: a Run tool window tab, as if the user pressed Run.
     try {
       await executeActionOrThrow("run.mcpStart", request.config);
+      await send(id, true);
+    } catch (error) {
+      await send(id, false, error instanceof Error ? error.message : String(error)).catch(() => {});
+    }
+    return;
+  }
+  if (request.type === "debugConfiguration") {
+    // The IDE's Debug action builds the launch; the answer carries the session it started.
+    try {
+      let session: number | null = null;
+      await executeActionOrThrow("debug.mcpStart", {
+        config: request.config,
+        onStarted: (started: number) => (session = started),
+      });
+      await respondValue(id, true, null, session == null ? null : String(session));
+    } catch (error) {
+      await respondValue(id, false, error instanceof Error ? error.message : String(error), null).catch(() => {});
+    }
+    return;
+  }
+  if (request.type === "setBreakpoint") {
+    try {
+      await executeActionOrThrow("debug.mcpSetBreakpoint", request);
+      await send(id, true);
+    } catch (error) {
+      await send(id, false, error instanceof Error ? error.message : String(error)).catch(() => {});
+    }
+    return;
+  }
+  if (request.type === "removeBreakpoints") {
+    try {
+      await executeActionOrThrow("debug.mcpRemoveBreakpoints", request);
+      await send(id, true);
+    } catch (error) {
+      await send(id, false, error instanceof Error ? error.message : String(error)).catch(() => {});
+    }
+    return;
+  }
+  if (request.type === "flushBreakpoints") {
+    try {
+      await executeActionOrThrow("debug.mcpFlushBreakpoints", undefined);
       await send(id, true);
     } catch (error) {
       await send(id, false, error instanceof Error ? error.message : String(error)).catch(() => {});

@@ -18,9 +18,11 @@ pub mod python_path;
 pub mod ruby_preload;
 pub mod ruby_reporter;
 pub mod scope;
+pub mod simulator;
 pub mod tomcat;
 mod utf8;
 pub mod wrap;
+pub mod xcode;
 
 pub use detect::cmake::{build_configs as cmake_build_configs, prepare as prepare_cmake};
 pub use process::{DetachedProcessKills, ProcessManager, StartOptions};

@@ -1664,6 +1664,10 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     action("github.createPullRequest"),
     action("github.checkoutPullRequest"),
     action("github.openInBrowser"),
+    // The editor menu shares its selection (no argument); the others, their files.
+    editorSelection ? action("github.createGist") : act("github.createGist"),
+    action("github.shareProject"),
+    action("github.actions.show"),
   ]);
   const items: (MenuItem | null)[] = [
     single && !dirs?.[0] ? act("vcs.commit", "Commit File…") : act("vcs.commit", "Commit…"),
@@ -2327,6 +2331,33 @@ export async function runningProcesses(): Promise<RunningProcess[]> {
     seen.add(p.name);
     return true;
   });
+}
+
+export interface RunningAgentTask {
+  id: string;
+  title: string;
+}
+
+export interface RunningAgentTasksProvider {
+  running(): RunningAgentTask[] | Promise<RunningAgentTask[]>;
+  setAutoResumeOnce(ids: string[], enabled: boolean): Promise<void>;
+}
+
+let runningAgentTasksProvider: RunningAgentTasksProvider | null = null;
+
+export function registerRunningAgentTasksProvider(p: RunningAgentTasksProvider): () => void {
+  runningAgentTasksProvider = p;
+  return () => {
+    if (runningAgentTasksProvider === p) runningAgentTasksProvider = null;
+  };
+}
+
+export async function runningAgentTasks(): Promise<RunningAgentTask[]> {
+  return (await runningAgentTasksProvider?.running()) ?? [];
+}
+
+export async function setAgentAutoResumeOnce(ids: string[], enabled: boolean): Promise<void> {
+  await runningAgentTasksProvider?.setAutoResumeOnce(ids, enabled);
 }
 
 // ---------------------------------------------------------------------------

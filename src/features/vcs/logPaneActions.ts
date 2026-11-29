@@ -18,6 +18,7 @@ import {
 import { isFavoriteBranch } from "./branches";
 import {
   applySelectedChanges,
+  canOpenRepositoryVersion,
   changesArg,
   compareChangesWithLocal,
   getFromRevision,
@@ -31,6 +32,7 @@ import { logOptions } from "./logOptions";
 import { goToRef, selectedCommits, toggleCherryHighlight, updateLogOptions, useGitLog } from "./logStore";
 import { commitKey, commitRepo } from "./multiRoot";
 import { dropSelectedChanges, extractSelectedChanges } from "./rebase";
+import { openRevisionFile } from "./revisionInput";
 import { currentRepoRoot, focusRepo } from "./store";
 import { showCompareBranches, type BranchComparisonTarget, type BranchComparisonData } from "./CompareBranches";
 import { showCompareRevisions } from "./operations";
@@ -280,6 +282,23 @@ export function registerLogPaneActions(): () => void {
       hidden: true,
       run: ({ arg }) => {
         for (const c of changesArg(arg)) if (c.after) void openChangeSource(c);
+      },
+    },
+    {
+      id: "vcs.log.changes.openRepositoryVersion",
+      title: "Open Repository Version",
+      description: "Open the selected files as they exist after the change",
+      category: "Git Log",
+      when: LOG,
+      hidden: true,
+      keyWhen: "vcsLogChangesFocus",
+      enabled: ({ arg }) => canOpenRepositoryVersion(changesArg(arg)),
+      run: ({ arg }) => {
+        for (const change of changesArg(arg)) {
+          if (!change.after || change.link === "dir") continue;
+          const repo = change.repo ?? currentRepoRoot();
+          if (repo) openRevisionFile(repo, change.after, change.path);
+        }
       },
     },
     {

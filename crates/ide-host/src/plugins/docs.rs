@@ -144,6 +144,24 @@ fn lookup_translation<'a>(catalog: &'a BTreeMap<String, String>, source: &str) -
     None
 }
 
+/// Adds the plugin's own explanations (`[capabilities.reasons]`) to `capabilities`, with their
+/// translations from the package's `locales/<tag>.json`.
+pub fn explain_capabilities(capabilities: &mut [ide_extension::CapabilityInfo], pkg: &Package) {
+    let reasons = &pkg.manifest.capabilities.reasons;
+    if reasons.is_empty() {
+        return;
+    }
+    let catalogs = read_locale_catalogs(pkg);
+    for cap in capabilities.iter_mut() {
+        let Some(reason) = reasons.get(&cap.id) else { continue };
+        cap.reason_locales = catalogs
+            .iter()
+            .filter_map(|(tag, catalog)| Some((tag.clone(), lookup_translation(catalog, reason)?.to_owned())))
+            .collect();
+        cap.reason = Some(reason.clone());
+    }
+}
+
 /// Reads and validates a plugin package's Overview (`description` / `description-file`)
 /// and What's New (`change-notes` / `change-notes-file`), along with their
 /// per-locale translations from `locales/<tag>.json` and localized Markdown siblings.
@@ -232,6 +250,32 @@ mod tests {
         assert_eq!(docs.description_locales.get("zh-CN").map(String::as_str), Some("纯文本描述。"));
         assert_eq!(docs.change_notes_locales.get("zh-CN").map(String::as_str), Some("0.2.0 — 修复\n0.1.0 — 初始版本"));
         assert!(docs.files.is_empty());
+    }
+
+    #[test]
+    fn capability_reasons_come_with_their_translations() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("locales")).unwrap();
+        std::fs::write(tmp.path().join("locales/zh-CN.json"), r#"{ "Imports a log you copied.": "导入复制的日志。" }"#)
+            .unwrap();
+        let src = "id = \"acme.docs\"\nname = \"Docs\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.19\"\n\
+                   [capabilities]\nrequired = [\"project.read\"]\noptional = [\"clipboard.read\"]\n\
+                   [capabilities.reasons]\n\"clipboard.read\" = \"Imports a log you copied.\"\n";
+        let pkg = Package::new(Manifest::parse(src).unwrap(), tmp.path().to_path_buf());
+        let m = &pkg.manifest;
+        let mut caps: Vec<_> = m
+            .capabilities
+            .all()
+            .map(|c| ide_extension::CapabilityInfo::new(c, m.capabilities.is_optional(c), false))
+            .collect();
+        explain_capabilities(&mut caps, &pkg);
+        let clipboard = caps.iter().find(|c| c.id == "clipboard.read").unwrap();
+        assert_eq!(clipboard.reason.as_deref(), Some("Imports a log you copied."));
+        assert_eq!(clipboard.reason_locales.get("zh-CN").map(String::as_str), Some("导入复制的日志。"));
+        // The host's own description stays.
+        assert_eq!(clipboard.description, ide_extension::Capability::ClipboardRead.describe());
+        let read = caps.iter().find(|c| c.id == "project.read").unwrap();
+        assert_eq!((read.reason.as_deref(), read.reason_locales.len()), (None, 0));
     }
 
     #[test]

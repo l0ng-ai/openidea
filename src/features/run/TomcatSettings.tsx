@@ -2,7 +2,9 @@ import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard
 import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { call, commands, isTauri, type RunConfig, type TomcatInstallation, type WebArtifact } from "@/platform/ipc";
+import { executeAction } from "@/platform/actions";
 import { usePlatform } from "@/platform/platformInfo";
+import { useProject } from "@/platform/project";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { isRemoteWindow } from "@/platform/remote";
 import { Button, Checkbox, Dialog, Icon, IconButton, Input, Menu, Select, Tabs, T, type MenuItem } from "@/ui";
@@ -177,6 +179,15 @@ export function TomcatSettings({ config, onChange }: { config: RunConfig; onChan
         })
         .catch(() => {});
     }
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  // Listed again when Project Structure › Artifacts changes (the warning's Fix opens it).
+  const structureArtifacts = useProject((s) => s.settings?.projectStructure?.artifacts);
+  useEffect(() => {
+    let live = true;
     void call(commands.runTomcatArtifacts())
       .then((items) => {
         if (!live) return;
@@ -190,7 +201,7 @@ export function TomcatSettings({ config, onChange }: { config: RunConfig; onChan
     return () => {
       live = false;
     };
-  }, []);
+  }, [structureArtifacts]);
 
   const home = config.params?.tomcatHome ?? "";
   useEffect(() => {
@@ -1094,7 +1105,9 @@ export function TomcatSettings({ config, onChange }: { config: RunConfig; onChan
             icon="bulb-fix"
             onClick={() => {
               setActiveTab("deployment");
+              // IDEA: with no artifact to deploy, Fix opens Project Structure › Artifacts.
               if (artifacts[0]) select(artifacts[0]);
+              else void executeAction("file.projectStructure", "artifacts");
             }}
           >
             <T>Fix</T>

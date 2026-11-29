@@ -59,6 +59,8 @@ export interface DocEntry {
   file?: string;
   /** Declaration of the documented element (Edit Source), resolved on demand. */
   source?: () => Promise<Location | null>;
+  /** Trusted external documentation supplied by the language, never parsed from Markdown. */
+  externalUrl?: string;
 }
 
 export interface DefinitionTarget {

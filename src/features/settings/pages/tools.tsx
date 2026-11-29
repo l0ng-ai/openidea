@@ -48,6 +48,19 @@ const NEW_TASK_APPROVAL_OPTIONS = [
   { value: "bypass", label: "Without asking for approval" },
   { value: "ask", label: "Asking for approval" },
 ];
+const NETWORK_RETRY_WINDOW_OPTIONS = [
+  { value: "off", label: "Off (ask to resume)" },
+  { value: "15m", label: "15 minutes" },
+  { value: "1h", label: "1 hour" },
+  { value: "4h", label: "4 hours" },
+  { value: "24h", label: "24 hours" },
+];
+const RESUME_INTERRUPTED_OPTIONS = [
+  { value: "ask", label: "Ask to resume" },
+  { value: "restart", label: "Auto-resume after IDE update or restart" },
+  { value: "window", label: "Auto-resume within recovery window" },
+  { value: "off", label: "Never auto-resume" },
+];
 const TOOL_CALL_OPTIONS = [
   { value: "grouped", label: "Grouped by what they did" },
   { value: "each", label: "One per line" },
@@ -241,6 +254,7 @@ function TerminalOptions() {
               <BoundToggle k="terminal.mouseReporting" label="Mouse reporting" />
               <BoundToggle k="terminal.copyOnSelection" label="Copy to clipboard on selection" />
               <BoundToggle k="terminal.pasteOnMiddleClick" label="Paste on middle mouse button click" />
+              <BoundToggle k="terminal.rightClickPaste" label="Paste on right click" />
               <BoundToggle
                 k="terminal.escapeToEditor"
                 label="Move focus to the Editor with Escape"
@@ -916,6 +930,11 @@ export const TOOLS_PAGES: PageSpec[] = [
       "approval",
       "permission",
       "bypass",
+      "resume",
+      "interrupted",
+      "recovery",
+      "network",
+      "offline",
       "width",
       "font",
     ],
@@ -929,6 +948,30 @@ export const TOOLS_PAGES: PageSpec[] = [
             label: "New tasks start",
             options: NEW_TASK_APPROVAL_OPTIONS,
             hint: "Without asking uses the agent's bypass or full-access mode, which skips Command Rules.",
+          },
+        ],
+      },
+      {
+        title: "Session Recovery",
+        options: [
+          {
+            kind: "select",
+            key: "agents.networkRetryWindow",
+            label: "Auto-retry window on network drop",
+            options: NETWORK_RETRY_WINDOW_OPTIONS,
+            hint: "While offline, active turns pause and automatically resume once connectivity returns within this window.",
+          },
+          {
+            kind: "select",
+            key: "agents.resumeInterrupted",
+            label: "When reopening a project with interrupted tasks",
+            options: RESUME_INTERRUPTED_OPTIONS,
+            hint: "Tasks waiting for tool permission or sharing a local checkout always ask before resuming.",
+          },
+          {
+            kind: "toggle",
+            key: "agents.confirmTerminateOnClose",
+            label: "Confirm before closing window with running agent tasks",
           },
         ],
       },

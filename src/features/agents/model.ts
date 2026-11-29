@@ -1,5 +1,5 @@
 /** Pure helpers: task grouping, entry updates, labels. */
-import type { AgentEntry, AgentStatus, AgentSubagentStatus, AgentTask } from "@/bindings";
+import type { AgentEntry, AgentStatus, AgentSubagentStatus, AgentTask, InterruptionReason } from "@/bindings";
 import { isIconName } from "@/ui/icons";
 
 export const SESSION_KIND = "agent-session";
@@ -18,6 +18,8 @@ export const AGENTS_GROUP = "Agents";
 export const MCP_PAGE = "agents.mcpServers";
 /** Settings › Agents › Skills: every CLI's SKILL.md folders and their modes. */
 export const SKILLS_PAGE = "agents.skills";
+/** Settings › Agents › Memory: instructions, path-scoped rules, and auto-memories across agents. */
+export const MEMORY_PAGE = "agents.memory";
 /** Settings › Agents › Command Rules. */
 export const POLICY_PAGE = "agents.policy";
 
@@ -80,8 +82,16 @@ export function providerIcon(provider: string): string {
   return isIconName(`agent-${id}`) ? `agent-${id}` : "toolwindow-agents";
 }
 
+export const isBusy = (s: AgentStatus) => s === "running" || s === "starting" || s === "needsInput";
+
+export const isInterrupted = (t: Pick<AgentTask, "status" | "interrupted"> | null | undefined) =>
+  t?.status === "ready" && !!t.interrupted;
+
+export const isWaitingForNetwork = (t: Pick<AgentTask, "status" | "retry"> | null | undefined) =>
+  !!t && isBusy(t.status) && t.retry?.deadlineMs != null;
+
 export interface TaskGroup {
-  status: "needsInput" | "failed" | "limited" | "running" | "ready" | "archived";
+  status: "needsInput" | "failed" | "limited" | "running" | "interrupted" | "ready" | "archived";
   label: string;
   tasks: AgentTask[];
 }
@@ -92,31 +102,32 @@ const GROUPS: Array<[TaskGroup["status"], string, AgentStatus[]]> = [
   ["failed", "Failed", ["failed"]],
   ["limited", "Usage Limit", ["limited"]],
   ["running", "Running", ["running", "starting"]],
+  ["interrupted", "Interrupted", []],
   ["ready", "Ready to Review", ["ready"]],
   ["archived", "Archived", ["archived"]],
 ];
 
-const ATTENTION_RANK = new Map<AgentStatus, number>(
-  GROUPS.flatMap(([, , members], rank) => members.map((status): [AgentStatus, number] => [status, rank])),
-);
-
-/** Where a task sits in the panel by status: what waits for the user comes first. */
-export const attentionRank = (status: AgentStatus) => ATTENTION_RANK.get(status) ?? GROUPS.length;
+const GROUP_RANK = new Map<TaskGroup["status"], number>(GROUPS.map(([status], rank) => [status, rank]));
 
 /** The group a status is shown in (`starting` runs). */
-export const groupStatus = (status: AgentStatus): TaskGroup["status"] =>
+const groupStatus = (status: AgentStatus): TaskGroup["status"] =>
   GROUPS.find(([, , members]) => members.includes(status))?.[0] ?? "ready";
+
+/** The group a task is shown in (`ready` with `interrupted` goes to `interrupted`). */
+export const taskGroupStatus = (task: Pick<AgentTask, "status" | "interrupted">): TaskGroup["status"] =>
+  isInterrupted(task) ? "interrupted" : groupStatus(task.status);
+
+export const taskAttentionRank = (task: Pick<AgentTask, "status" | "interrupted">): number =>
+  GROUP_RANK.get(taskGroupStatus(task)) ?? GROUPS.length;
 
 export function groupTasks(tasks: Iterable<AgentTask>): TaskGroup[] {
   const sorted = [...tasks].sort((a, b) => (b.updatedMs ?? 0) - (a.updatedMs ?? 0));
-  return GROUPS.map(([status, label, members]) => ({
+  return GROUPS.map(([status, label]) => ({
     status,
     label,
-    tasks: sorted.filter((t) => members.includes(t.status)),
+    tasks: sorted.filter((t) => taskGroupStatus(t) === status),
   })).filter((g) => g.tasks.length > 0);
 }
-
-export const isBusy = (s: AgentStatus) => s === "running" || s === "starting" || s === "needsInput";
 
 /** Whether `task` runs outside the project root (its own worktree, or an imported subfolder). */
 export const hasTaskTerminal = (task: AgentTask, projectRoot?: string | null) =>
@@ -182,6 +193,51 @@ export function statusLabel(s: AgentStatus): string {
       return "Usage limit";
     case "archived":
       return "Archived";
+  }
+}
+
+export function taskStatusLabel(task: Pick<AgentTask, "status" | "interrupted" | "retry">): string {
+  if (isWaitingForNetwork(task)) return "Waiting for network";
+  if (isInterrupted(task)) return "Interrupted";
+  return statusLabel(task.status);
+}
+
+export function interruptionBannerText(reason: InterruptionReason, wasWaitingForInput = false): string {
+  if (wasWaitingForInput) return "Interrupted while waiting for your approval.";
+  switch (reason) {
+    case "windowClose":
+      return "Interrupted when the project window closed.";
+    case "quit":
+      return "Interrupted when OpenIDEA quit.";
+    case "restart":
+      return "Interrupted when OpenIDEA restarted.";
+    case "backendUpgrade":
+      return "Interrupted when the OpenIDEA backend upgraded.";
+    case "backendStop":
+      return "Interrupted when the OpenIDEA backend stopped.";
+    case "unexpectedExit":
+      return "Interrupted when OpenIDEA exited unexpectedly.";
+    case "networkTimeout":
+      return "Paused after the network retry window expired.";
+  }
+}
+
+export function recoveryDividerLabel(reason: InterruptionReason): string {
+  switch (reason) {
+    case "windowClose":
+      return "Resumed after window close";
+    case "quit":
+      return "Resumed after OpenIDEA quit";
+    case "restart":
+      return "Resumed after OpenIDEA restart";
+    case "backendUpgrade":
+      return "Resumed after backend upgrade";
+    case "backendStop":
+      return "Resumed after backend stop";
+    case "unexpectedExit":
+      return "Resumed after unexpected exit";
+    case "networkTimeout":
+      return "Resumed after network drop";
   }
 }
 

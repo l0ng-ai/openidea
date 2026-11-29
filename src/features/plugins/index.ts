@@ -34,7 +34,7 @@ import { startPluginNavigation } from "./navigation";
 import { IntellijThemesDialogHost, registerPluginsPage } from "./settingsPages";
 import {
   installFromDisk,
-  installFromMarket,
+  installAllFromMarket,
   refreshPlugins,
   reloadPlugin,
   SETTINGS_PAGE_ID,
@@ -69,13 +69,14 @@ export function activate(): () => void {
         },
       },
       {
-        // Arg: a marketplace plugin id. Used by Import Settings for the plugins it maps.
         id: "plugins.installFromMarket",
-        title: "Install Plugin from Marketplace",
+        title: "Install Plugins from Marketplace",
         category: "Plugins",
         hidden: true,
+        // Arg: a marketplace plugin id (Import Settings) or a list of them (Settings Sync); each
+        // plugin shows its own install page.
         run: async ({ arg }) => {
-          if (typeof arg === "string") await installFromMarket(arg);
+          await installAllFromMarket(arg);
         },
       },
       {

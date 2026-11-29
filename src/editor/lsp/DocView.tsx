@@ -9,6 +9,7 @@ import clsx from "clsx";
 import { useStore } from "zustand";
 import { IconButton, Menu, selectableText } from "@/ui";
 import { useTx } from "@/platform/i18n";
+import { openExternalUrl } from "@/platform/openUrl";
 import { shortcutLabel, registerKeyClaim } from "@/platform/keymap";
 import {
   docLinkHandler,
@@ -24,6 +25,17 @@ import { DocFindBar } from "./DocFindBar";
 import { activateDocMatch, clearDocSearch, highlightDocSearch, type DocSearchMatch } from "./docSearch";
 import { renderMarkup } from "./markdown";
 import styles from "./Popups.module.css";
+
+/** External documentation is explicit metadata; only absolute web URLs are actionable. */
+function externalDocumentationUrl(url: string | undefined): string | null {
+  if (!url || url !== url.trim()) return null;
+  try {
+    const { protocol } = new URL(url);
+    return protocol === "http:" || protocol === "https:" ? url : null;
+  } catch {
+    return null;
+  }
+}
 
 export function DomContent({
   build,
@@ -67,6 +79,10 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
   const pageKey = `${history.index}:${history.entries.length}`;
   const atStart = history.index === 0;
   const atEnd = history.index >= history.entries.length - 1;
+  const externalUrl = externalDocumentationUrl(entry?.externalUrl);
+  const openExternal = () => {
+    if (externalUrl) void openExternalUrl(externalUrl).catch(() => {});
+  };
   const focusFind = () => {
     findInputRef.current?.focus();
     findInputRef.current?.select();
@@ -236,6 +252,9 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
             onClick={() => void editDocSource(host)}
           />
         )}
+        {host !== "popup" && externalUrl && (
+          <IconButton icon="external-link" size="small" title="External Documentation" onClick={openExternal} />
+        )}
         {host === "window" && (
           <IconButton
             icon="search"
@@ -269,6 +288,7 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
                   shortcut: shortcutLabel("code.quickDocumentation") || undefined,
                   run: () => moveDocPopupToWindow(host),
                 },
+                ...(externalUrl ? [{ label: "External Documentation", icon: "external-link", run: openExternal }] : []),
                 { kind: "separator" },
                 {
                   label: "Back",

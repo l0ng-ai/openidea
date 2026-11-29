@@ -149,18 +149,22 @@
   color: var(--fg-subtle);
 }
 
-/* The archived-task notice: an editor notification banner above the conversation. */
+/* The archived / interrupted / waiting-for-network notice above the conversation. */
 .banner {
   flex: none;
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--space-1) var(--space-2);
   min-height: 36px;
   padding: 9px 12px;
   background: var(--bg-feedback-warning);
   border-bottom: 1px solid var(--border-feedback-warning);
   color: var(--fg-strong);
+}
+.bannerIcon {
+  flex: none;
+  color: var(--warning);
 }
 .bannerText {
   flex: 1 1 240px;
@@ -170,8 +174,41 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.bannerMeta {
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.bannerActions {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+}
 .bannerSpacer {
   flex: 1;
+}
+.recoveryDivider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-2) 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.recoveryRule {
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+.recoveryPill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 2px var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
 }
 
 /* The conversation with its find bar. */
@@ -2214,6 +2251,17 @@
   gap: var(--space-2);
   color: var(--fg-secondary);
   font-size: var(--fs-small);
+}
+.contextBreakdownLink {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  cursor: pointer;
+}
+.contextBreakdownLink:hover {
+  text-decoration: underline;
 }
 .contextBreakdownShare {
   color: var(--fg);

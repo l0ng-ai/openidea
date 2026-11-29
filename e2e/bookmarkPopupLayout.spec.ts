@@ -9,6 +9,15 @@ async function bookmarkAction(page: Page, id: "navigate.toggleBookmark" | "navig
   }, id);
 }
 
+async function defaultBookmarkListName(page: Page) {
+  return page.evaluate(async () => {
+    const path = "/src/features/search/bookmarks/store.ts";
+    const { useBookmarks } = await import(/* @vite-ignore */ path);
+    const { lists, defaultList } = useBookmarks.getState();
+    return lists.find((item: { id: string }) => item.id === defaultList)!.name as string;
+  });
+}
+
 test("Bookmarks remembers its size and keeps the list and preview usable in a narrow window", async ({
   workbench: page,
 }) => {
@@ -32,6 +41,8 @@ test("Bookmarks remembers its size and keeps the list and preview usable in a na
   const divider = dialog.getByRole("separator", { name: "Resize bookmark panes", exact: true });
   await expect(divider).toHaveAttribute("aria-orientation", "vertical");
   await expect(list).toBeFocused();
+  await expect(list.getByRole("option", { selected: true })).toHaveText(await defaultBookmarkListName(page));
+  await list.press("ArrowDown");
   await expect(list.getByRole("option", { selected: true })).toContainText(first);
   await expect(preview.locator(".cm-activeLine")).toContainText(first);
   const lineNumbers = list.getByRole("option").locator(":scope > span > span:last-child");
@@ -76,10 +87,45 @@ test("Bookmarks remembers its size and keeps the list and preview usable in a na
   await expect(dialog).toBeInViewport({ ratio: 1 });
 
   await list.press("ArrowDown");
+  await list.press("ArrowDown");
   await expect(list.getByRole("option", { selected: true })).toContainText(second);
   await expect(preview.locator(".cm-activeLine")).toContainText(second);
   await list.press("Enter");
   await expect(dialog).toBeHidden();
   await expect(editor.locator(".cm-activeLine")).toContainText(second);
   expect(resizeErrors).toEqual([]);
+});
+
+test("Bookmarks selects list headers, skips file sections, and renames a list with F2", async ({ workbench: page }) => {
+  const editor = await openFromTree(page, "build.gradle.kts");
+  const line = "val order: Order = service.create(req)";
+  await editor.locator(".cm-line", { hasText: line }).click();
+  await bookmarkAction(page, "navigate.toggleBookmark");
+  await bookmarkAction(page, "navigate.showBookmarks");
+
+  const dialog = page.getByRole("dialog", { name: "Bookmarks", exact: true });
+  const list = dialog.getByRole("listbox", { name: "Bookmarks" });
+  const originalName = await defaultBookmarkListName(page);
+  await expect(list).toBeFocused();
+  await expect(list.getByRole("option", { selected: true })).toHaveText(originalName);
+  await expect(list.getByRole("option")).toHaveCount(2);
+
+  await list.press("ArrowDown");
+  await expect(list.getByRole("option", { selected: true })).toContainText(line);
+  await list.press("ArrowUp");
+  await expect(list.getByRole("option", { selected: true })).toHaveText(originalName);
+  await list.press("F2");
+
+  const rename = page.getByRole("dialog", { name: "Rename Bookmark List", exact: true });
+  const input = rename.getByLabel("List name");
+  await expect(input).toHaveValue(originalName);
+  await input.fill("Reading list");
+  await input.press("Enter");
+  await expect(rename).toBeHidden();
+  await expect(list.getByRole("option", { selected: true })).toHaveText("Reading list");
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await bookmarkAction(page, "navigate.showBookmarks");
+  await expect(list.getByRole("option", { selected: true })).toHaveText("Reading list");
 });

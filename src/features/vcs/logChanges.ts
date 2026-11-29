@@ -302,6 +302,14 @@ export async function openChangeSource(change: LogChange) {
 }
 
 /**
+ * Open Repository Version: files that exist after the change. Directory rows are flattened
+ * to their files before actions run; readOnly prevents working-tree edits, not revision viewing.
+ */
+export function canOpenRepositoryVersion(changes: readonly LogChange[]): boolean {
+  return changes.some((change) => !!change.after && change.link !== "dir" && !!(change.repo ?? currentRepoRoot()));
+}
+
+/**
  * Get from Revision: the working files take their content after the change; a file the
  * change deleted is deleted.
  */

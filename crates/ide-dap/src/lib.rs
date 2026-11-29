@@ -13,6 +13,7 @@ pub mod attach;
 mod cargo;
 pub mod connection;
 mod debugpy;
+mod disassembly;
 mod exception_classes;
 pub mod jdwp;
 mod js_cdp;
@@ -20,12 +21,14 @@ mod js_debug;
 mod jvm_memory;
 pub mod kotlin;
 pub mod kotlin_lsp;
+mod memory;
 mod session;
 mod stream_trace;
 pub mod unity;
 
-use adapter::{AdapterLauncher, AdapterSpec, ProcessLauncher};
+use adapter::{AdapterIo, AdapterLauncher, AdapterSpec, ProcessLauncher};
 use connection::{Connection, DapError};
+pub use disassembly::{Instruction, MAX_INSTRUCTIONS};
 pub use exception_classes::{ExceptionClassBreakpoint, ExceptionClassSupport};
 use futures::future::join_all;
 use ide_core::{DebugSessionId, IdeError, IdeResult, RunId, SharedSink};
@@ -33,6 +36,7 @@ use ide_language::LanguageRegistry;
 pub use js_cdp::JsResponseRule;
 pub use js_debug::JsResponseBody;
 pub use jvm_memory::*;
+pub use memory::{MAX_READ, MemoryBlock};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -44,6 +48,11 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 pub use stream_trace::{TracePhase, TraceProgress, TraceRun, TraceUnavailable};
+
+/// The adapter name of a notebook kernel's own debugger (see [`DebugManager::start_over`]).
+pub const NOTEBOOK_ADAPTER: &str = "jupyter-kernel";
+/// How a notebook cell's breakpoints are keyed: `vscode-notebook-cell:<notebook>#<cell>`.
+pub const NOTEBOOK_CELL_SCHEME: &str = "vscode-notebook-cell:";
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -154,6 +163,12 @@ pub struct DebugCapabilities {
     /// A stream chain can be traced while the program runs it ([`DebugManager::stream_trace`]).
     /// Can change during the session, like `jvm_instances`.
     pub stream_trace: bool,
+    /// The program's raw memory can be read ([`DebugManager::read_memory`]): the Memory View.
+    pub read_memory: bool,
+    /// The program's machine code can be disassembled ([`DebugManager::disassemble`]): the Disassembly view.
+    pub disassemble: bool,
+    /// Steps can move by one instruction ([`DebugManager::step_instruction`]).
+    pub instruction_stepping: bool,
 }
 
 /// Result of [`DebugManager::redefine_classes`].
@@ -220,6 +235,10 @@ pub struct StackFrame {
     pub column: u32,
     /// `subtle` frames (library/generated) are collapsed in the UI.
     pub presentation_hint: Option<String>,
+    /// The frame's program counter, for [`DebugManager::disassemble`] (DAP `instructionPointerReference`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub instruction_pointer_reference: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -244,6 +263,10 @@ pub struct Variable {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[specta(optional)]
     pub lazy: bool,
+    /// Where the value points to or is stored, for [`DebugManager::read_memory`] (DAP `memoryReference`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub memory_reference: Option<String>,
 }
 
 /// A completion the adapter offers for an expression (DAP `completions`).
@@ -606,6 +629,11 @@ pub(crate) fn frame_from(f: &Value) -> StackFrame {
         line: (f.get("line").and_then(Value::as_u64).unwrap_or(0) as u32).saturating_sub(1),
         column: (f.get("column").and_then(Value::as_u64).unwrap_or(0) as u32).saturating_sub(1),
         presentation_hint: hint,
+        instruction_pointer_reference: f
+            .get("instructionPointerReference")
+            .and_then(Value::as_str)
+            .filter(|r| !r.is_empty())
+            .map(str::to_owned),
     }
 }
 
@@ -682,6 +710,9 @@ pub(crate) fn capabilities_from(caps: &Value) -> DebugCapabilities {
         js_page: false,
         live_evaluate: false,
         stream_trace: false,
+        read_memory: has("supportsReadMemoryRequest"),
+        disassemble: has("supportsDisassembleRequest"),
+        instruction_stepping: has("supportsSteppingGranularity"),
     }
 }
 
@@ -770,7 +801,13 @@ pub(crate) fn variable_from(v: &Value) -> Variable {
         variables_reference: v.get("variablesReference").and_then(Value::as_i64).unwrap_or(0),
         evaluate_name: s("evaluateName"),
         lazy: v.pointer("/presentationHint/lazy").and_then(Value::as_bool).unwrap_or(false),
+        memory_reference: memory_reference(v),
     }
+}
+
+/// A variable's or evaluation result's `memoryReference`.
+fn memory_reference(v: &Value) -> Option<String> {
+    v.get("memoryReference").and_then(Value::as_str).filter(|r| !r.is_empty()).map(str::to_owned)
 }
 
 async fn session_variables(session: &Session, reference: i64) -> IdeResult<Vec<Variable>> {
@@ -796,6 +833,7 @@ async fn resolve_in(session: &Session, variable: Variable) -> IdeResult<Variable
             value: value.value,
             variables_reference: value.variables_reference,
             lazy: value.lazy,
+            memory_reference: value.memory_reference.or(variable.memory_reference),
         },
         _ => variable,
     })
@@ -872,6 +910,30 @@ impl DebugManager {
             .filter(|s| owner.is_none_or(|o| s.owner.key == o))
             .map(|s| SessionInfo { id: s.id, name: s.name.clone(), adapter: s.adapter.clone(), parent: s.parent })
             .collect()
+    }
+
+    /// Whether `s` is live and currently suspended (a breakpoint, step or manual pause).
+    /// `None` when the session has ended.
+    pub fn session_suspended(&self, s: DebugSessionId) -> Option<bool> {
+        self.sessions.lock().get(&s).map(|session| session.suspended.get())
+    }
+
+    /// The thread of `s`'s most recent stop, when the adapter named one.
+    pub fn stopped_thread(&self, s: DebugSessionId) -> Option<i64> {
+        self.sessions.lock().get(&s).and_then(|session| session.suspended.stopped_thread())
+    }
+
+    /// All stored breakpoints of `owner`, for tools that list or edit them. Line breakpoints
+    /// are keyed by file; function and data breakpoints have no file.
+    pub fn breakpoints(
+        &self,
+        owner: &str,
+    ) -> (BTreeMap<PathBuf, Vec<Breakpoint>>, Vec<FunctionBreakpoint>, Vec<DataBreakpoint>) {
+        let store = self.breakpoints.lock();
+        match store.get(owner) {
+            Some(owner) => (owner.lines.clone(), owner.functions.clone(), owner.data.clone()),
+            None => Default::default(),
+        }
     }
 
     /// Starts a session: spawns the adapter, `initialize`, `launch`/`attach`,
@@ -1078,6 +1140,51 @@ impl DebugManager {
             port,
             exception_classes,
             cancel,
+            None,
+        )
+        .await
+    }
+
+    /// Starts an `attach` session named `name` over `io`: a debugger reached without an
+    /// adapter process, such as a notebook kernel's over its control channel
+    /// ([`NOTEBOOK_ADAPTER`]). `arguments` is the `attach` request's. `notebook_cells`, the
+    /// prefix of a notebook's cell URIs, gives the session that notebook's cell breakpoints.
+    pub async fn start_over(
+        &self,
+        io: AdapterIo,
+        name: String,
+        adapter: String,
+        arguments: Value,
+        owner: SessionOwner,
+        notebook_cells: Option<String>,
+    ) -> IdeResult<DebugSessionId> {
+        let spec = AdapterSpec {
+            adapter: adapter.clone(),
+            command: String::new(),
+            args: Vec::new(),
+            transport: adapter::Transport::Stdio,
+            install_hint: None,
+            cwd: PathBuf::new(),
+            env: Vec::new(),
+            server_host: None,
+            connect: None,
+            pinned: None,
+            resolve_lazy_variables: false,
+        };
+        let cancel = ide_core::CancellationToken::new();
+        self.start_session(
+            DebugSessionId::next(),
+            owner,
+            name,
+            adapter,
+            None,
+            "attach".into(),
+            arguments,
+            spec,
+            None,
+            None,
+            cancel,
+            Some((io, notebook_cells)),
         )
         .await
     }
@@ -1113,6 +1220,7 @@ impl DebugManager {
             port,
             None,
             ide_core::CancellationToken::new(),
+            None,
         )
         .await
         .map(|_| ())
@@ -1132,6 +1240,7 @@ impl DebugManager {
         reuse_port: Option<u16>,
         exception_classes: Option<Arc<dyn ide_jvm_inspect::ExceptionClassBreakpoints>>,
         cancel: ide_core::CancellationToken,
+        connected: Option<(AdapterIo, Option<String>)>,
     ) -> IdeResult<DebugSessionId> {
         if request != "launch" && request != "attach" {
             return Err(IdeError::invalid(format!("request must be `launch` or `attach`, got `{request}`")));
@@ -1139,10 +1248,16 @@ impl DebugManager {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
-        let io = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(IdeError::cancelled()),
-            io = self.launcher.launch(spec.clone(), reuse_port) => io?,
+        let (io, notebook_cells) = match connected {
+            Some((io, cells)) => (io, cells),
+            None => (
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(IdeError::cancelled()),
+                    io = self.launcher.launch(spec.clone(), reuse_port) => io?,
+                },
+                None,
+            ),
         };
         let launch_after_configuration = io.launch_after_configuration && request == "launch";
         let stderr = io.stderr.clone();
@@ -1155,6 +1270,7 @@ impl DebugManager {
             .flatten();
         let mut session = Session::new(id, owner, name, adapter_name, parent, request, conn, spec, io.port, io.child);
         session.exception_classes = exception_classes;
+        session.notebook_cells = notebook_cells;
         session.run = take_run_link(&mut arguments);
         let session = Arc::new(session);
         if let Some(launch_type) = arguments.get("type").and_then(Value::as_str) {
@@ -1274,7 +1390,7 @@ impl DebugManager {
                     "supportsProgressReporting": true,
                     // kotlin-lsp sends `invalidated` either way.
                     "supportsInvalidatedEvent": is_kotlin_lsp,
-                    "supportsMemoryReferences": false,
+                    "supportsMemoryReferences": true,
                     "supportsArgsCanBeInterpretedByShell": false,
                 }),
                 INIT_TIMEOUT,
@@ -1378,6 +1494,7 @@ impl DebugManager {
             .map(|b| b.lines.iter().map(|(p, b)| (p.clone(), b.clone())).collect::<Vec<_>>())
             .unwrap_or_default()
             .into_iter()
+            .filter(|(path, _)| s.takes(path))
             .partition(|(_, b)| b.iter().any(|b| b.enabled));
         let sent = join_all(files.iter().map(|(path, bps)| s.send_breakpoints(path, bps, None))).await;
         // Breakpoint states follow the owner's first session.
@@ -1607,7 +1724,7 @@ impl DebugManager {
         breakpoints: Vec<Breakpoint>,
     ) -> IdeResult<Vec<BreakpointState>> {
         let mut result: Option<Vec<BreakpointState>> = None;
-        for s in self.configured_sessions(owner) {
+        for s in self.configured_sessions(owner).into_iter().filter(|s| s.takes(&path)) {
             match s.send_breakpoints(&path, &breakpoints, None).await {
                 Ok(states) => {
                     result.get_or_insert(states);
@@ -1731,6 +1848,7 @@ impl DebugManager {
             variables_reference: body.get("variablesReference").and_then(Value::as_i64).unwrap_or(0),
             evaluate_name: evaluate_name.or(Some(name)),
             lazy: false,
+            memory_reference: memory_reference(&body),
         })
     }
 
@@ -1868,6 +1986,7 @@ impl DebugManager {
             variables_reference: body.get("variablesReference").and_then(Value::as_i64).unwrap_or(0),
             evaluate_name: Some(expression),
             lazy: body.pointer("/presentationHint/lazy").and_then(Value::as_bool).unwrap_or(false),
+            memory_reference: memory_reference(&body),
         };
         if !session.spec.resolve_lazy_variables {
             return Ok(result);
@@ -1959,6 +2078,22 @@ impl DebugManager {
     }
 
     pub async fn step(&self, s: DebugSessionId, thread_id: i64, kind: StepKind) -> IdeResult<()> {
+        self.step_with(s, thread_id, kind, json!({ "threadId": thread_id })).await
+    }
+
+    /// Step Over / Into Instruction: a step by one machine instruction (DAP `granularity`).
+    pub async fn step_instruction(&self, s: DebugSessionId, thread_id: i64, kind: StepKind) -> IdeResult<()> {
+        let session = self.session(s)?;
+        if !session.supports("supportsSteppingGranularity") {
+            return Err(IdeError::unavailable(format!(
+                "debug adapter `{}` cannot step by instruction",
+                session.adapter
+            )));
+        }
+        self.step_with(s, thread_id, kind, json!({ "threadId": thread_id, "granularity": "instruction" })).await
+    }
+
+    async fn step_with(&self, s: DebugSessionId, thread_id: i64, kind: StepKind, args: Value) -> IdeResult<()> {
         let command = match kind {
             StepKind::Over => "next",
             StepKind::Into => "stepIn",
@@ -1970,7 +2105,7 @@ impl DebugManager {
             quirks.step_sent();
         }
         let ticket = session.suspended.ticket();
-        let sent = session.conn.request_timeout(command, json!({ "threadId": thread_id }), REQUEST_TIMEOUT).await;
+        let sent = session.conn.request_timeout(command, args, REQUEST_TIMEOUT).await;
         step_settled(&session, sent)?;
         // A step runs its thread; other threads stopped by their own events stay stopped.
         session.finish_resume(ticket, thread_id, false);
@@ -2122,6 +2257,74 @@ impl DebugManager {
         }
         session.conn.request_timeout("restartFrame", json!({ "frameId": frame_id }), REQUEST_TIMEOUT).await?;
         Ok(())
+    }
+
+    /// `count` bytes (at most [`MAX_READ`]) from `offset` bytes after `memory_reference`, which
+    /// comes from a variable, an evaluation result or an earlier read's address.
+    pub async fn read_memory(
+        &self,
+        s: DebugSessionId,
+        memory_reference: String,
+        offset: i64,
+        count: u32,
+    ) -> IdeResult<MemoryBlock> {
+        let session = self.session(s)?;
+        if !session.supports("supportsReadMemoryRequest") {
+            return Err(IdeError::unavailable(format!("debug adapter `{}` cannot read memory", session.adapter)));
+        }
+        let count = count.min(MAX_READ);
+        let body = session
+            .conn
+            .request_timeout(
+                "readMemory",
+                json!({ "memoryReference": memory_reference, "offset": offset, "count": count }),
+                REQUEST_TIMEOUT,
+            )
+            .await?;
+        memory::memory_block(&body, count)
+    }
+
+    /// `count` instructions (at most [`MAX_INSTRUCTIONS`]) from `before` instructions ahead of
+    /// `memory_reference` (a frame's instruction pointer or an instruction's address). Adapters that
+    /// cannot disassemble backwards start at the reference instead.
+    pub async fn disassemble(
+        &self,
+        s: DebugSessionId,
+        memory_reference: String,
+        before: u32,
+        count: u32,
+    ) -> IdeResult<Vec<Instruction>> {
+        let session = self.session(s)?;
+        if !session.supports("supportsDisassembleRequest") {
+            return Err(IdeError::unavailable(format!("debug adapter `{}` cannot disassemble", session.adapter)));
+        }
+        let count = count.clamp(1, MAX_INSTRUCTIONS);
+        let before = before.min(count - 1);
+        let request = |offset: i64, count: u32| {
+            session.conn.request_timeout(
+                "disassemble",
+                json!({
+                    "memoryReference": memory_reference,
+                    "offset": 0,
+                    "instructionOffset": offset,
+                    "instructionCount": count,
+                    "resolveSymbols": true,
+                }),
+                REQUEST_TIMEOUT,
+            )
+        };
+        if before > 0 {
+            // GDB (up to 17 at least) answers a negative instruction offset with the instructions after
+            // the reference, or fails: only an answer with the reference in its place is used.
+            if let Ok(body) = request(-i64::from(before), count).await {
+                let instructions = disassembly::instructions(&body);
+                if disassembly::at_index(&instructions, &memory_reference, before as usize) {
+                    return Ok(instructions.into_iter().flatten().collect());
+                }
+            }
+        }
+        let body = request(0, count - before).await?;
+        Ok(disassembly::instructions(&body).into_iter().flatten().collect())
     }
 
     pub fn capabilities(&self, s: DebugSessionId) -> IdeResult<DebugCapabilities> {

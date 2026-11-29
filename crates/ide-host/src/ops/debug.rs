@@ -515,6 +515,17 @@ pub async fn debug_step(host: &Host, session: DebugSessionId, thread_id: i64, ki
     host.debugger.step(session, thread_id, kind).await
 }
 
+/// Step Over / Into Instruction: a step by one machine instruction.
+#[command(trust = trusted)]
+pub async fn debug_step_instruction(
+    host: &Host,
+    session: DebugSessionId,
+    thread_id: i64,
+    kind: StepKind,
+) -> IdeResult<()> {
+    host.debugger.step_instruction(session, thread_id, kind).await
+}
+
 #[command(trust = trusted)]
 pub async fn debug_run_to(
     host: &Host,
@@ -557,10 +568,56 @@ pub async fn debug_evaluate_in(
     host.debugger.evaluate_in(session, frame_id, expression, context).await
 }
 
+/// Memory View: `count` bytes from `offset` bytes after `memory_reference` (a variable's,
+/// an evaluation result's or an earlier read's address).
+#[command(trust = trusted)]
+pub async fn debug_read_memory(
+    host: &Host,
+    session: DebugSessionId,
+    memory_reference: String,
+    offset: i64,
+    count: u32,
+) -> IdeResult<ide_dap::MemoryBlock> {
+    host.debugger.read_memory(session, memory_reference, offset, count).await
+}
+
+/// Disassembly view: `count` instructions from `before` instructions ahead of `memory_reference`
+/// (a frame's instruction pointer or an instruction's address).
+#[command(trust = trusted)]
+pub async fn debug_disassemble(
+    host: &Host,
+    session: DebugSessionId,
+    memory_reference: String,
+    before: u32,
+    count: u32,
+) -> IdeResult<Vec<ide_dap::Instruction>> {
+    host.debugger.disassemble(session, memory_reference, before, count).await
+}
+
 /// Last known verification states of a file's breakpoints (refetch on `breakpointsChanged`).
 #[command(trust = trusted)]
 pub fn debug_breakpoint_states(host: &Host, path: PathBuf) -> IdeResult<Vec<BreakpointState>> {
     Ok(host.debugger.breakpoint_states(&path))
+}
+
+/// This window's stored breakpoints, with their full attributes (not just verification states).
+/// Kept as a plain function: the MCP tools list and edit them under the window's owner, so they
+/// are sent to this window's sessions just like breakpoints set in the editor.
+pub fn debug_breakpoints(
+    host: &Host,
+    window: &str,
+) -> (std::collections::BTreeMap<PathBuf, Vec<Breakpoint>>, Vec<FunctionBreakpoint>, Vec<DataBreakpoint>) {
+    host.debugger.breakpoints(host.owner_window(window))
+}
+
+/// Whether a live session is suspended; `None` once it has ended. Used by tools that wait for a pause.
+pub fn debug_session_suspended(host: &Host, session: DebugSessionId) -> Option<bool> {
+    host.debugger.session_suspended(session)
+}
+
+/// The thread the session last stopped in, when the adapter named one. Frame tools default to it.
+pub fn debug_stopped_thread(host: &Host, session: DebugSessionId) -> Option<i64> {
+    host.debugger.stopped_thread(session)
 }
 
 /// This window's live sessions, including adapter-started child sessions.
@@ -1066,6 +1123,7 @@ ide_command::domain!(
     debug_capabilities,
     debug_completions,
     debug_data_breakpoint_info,
+    debug_disassemble,
     debug_evaluate,
     debug_evaluate_in,
     debug_exception_filters,
@@ -1083,6 +1141,7 @@ ide_command::domain!(
     debug_jvm_thread_dump,
     debug_listen_for_jvm,
     debug_pause,
+    debug_read_memory,
     debug_redefine_classes,
     debug_replace_breakpoints,
     debug_resolve_variable,
@@ -1103,6 +1162,7 @@ ide_command::domain!(
     debug_step,
     debug_step_in_target,
     debug_step_in_targets,
+    debug_step_instruction,
     debug_stop,
     debug_threads,
     debug_unity_processes,

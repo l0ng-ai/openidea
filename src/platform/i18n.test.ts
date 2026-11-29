@@ -284,6 +284,12 @@ describe("catalogs", () => {
   const OWN_SCRIPT = new Set(["zh", "ko"]);
   /** Product names intentionally kept as written in every locale. */
   const SAME_AS_ENGLISH = new Set([
+    // PostgreSQL storage parameters, the placeholder of Modify Table's Storage options field.
+    "fillfactor=70, autovacuum_enabled=false",
+    // The placeholder of an Xcode run configuration's project or workspace field.
+    "App.xcodeproj",
+    // GitHub's product name, the title of its tool window.
+    "GitHub Actions",
     "Flutter DevTools",
     // The package index's name, as a project link in the Python Packages tool window.
     "PyPI",
@@ -301,6 +307,8 @@ describe("catalogs", () => {
     // The OpenPGP signing format, in Configure GPG Signature.
     "OpenPGP",
     "URL",
+    // The character set's name, as the Memory View's text column header.
+    "ASCII",
     "ID:",
     "Code Vision",
     "JUnit",
@@ -371,8 +379,9 @@ describe("catalogs", () => {
     "Deno",
     "Node.js",
     "bun-dap (Bun)",
-    // DuckDB data source: the product name, the JDBC URL field and its path placeholder.
+    // DuckDB and DuckLake product names, the JDBC URL field and its path placeholder.
     "DuckDB",
+    "DuckLake",
     "JDBC URL",
     "path/to/database.duckdb",
     // Unreal Engine projects: the product name and the .uproject path placeholder.

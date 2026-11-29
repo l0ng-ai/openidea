@@ -13,6 +13,7 @@ import type {
   AgentEvent,
   AgentImage,
   AgentLimit,
+  AgentMemoryOverrides,
   AgentModelCatalog,
   AgentPrompt,
   AgentProvider,
@@ -29,7 +30,7 @@ import { clearAgentTaskFontZoom, resetAllAgentFontZoom } from "./fontZoom";
 import { clearDismissedAssets } from "./sessionAssetsModel";
 import { useSkillsCatalog, useSkillsCatalogSync } from "./skillsModel";
 import { basename, useProject } from "@/platform/project";
-import { projectLocation } from "@/platform/remote";
+import { isRemoteWindow, projectLocation } from "@/platform/remote";
 import { defaultTaskProject } from "./project";
 import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
 import { editorService, notifications, notifyTabTitlesChanged, toolWindowService } from "@/workbench/contributions";
@@ -76,6 +77,8 @@ import {
   appendEntry,
   entriesKey,
   isBusy,
+  isInterrupted,
+  isWaitingForNetwork,
   sessionKey,
   upsertEntry,
 } from "./model";
@@ -97,6 +100,8 @@ export interface Draft {
   mcpOverrides?: Record<string, boolean>;
   /** Per-session skill modes (`skill name` -> mode) for the next task. */
   skillOverrides?: Record<string, AgentSkillMode>;
+  /** Per-session memory overrides for the next task. */
+  memoryOverrides?: AgentMemoryOverrides;
 }
 
 /** Composer key of the New Task page; sessions use their task id. */
@@ -375,12 +380,15 @@ const visible = new Map<string, number>();
 const windowFocused = () => document.visibilityState !== "hidden" && document.hasFocus();
 const viewing = (task: string) => (visible.has(task) && windowFocused()) || taskWindowFocused(task);
 
-function setUnread(task: string, value: boolean) {
+function setUnread(task: string, value: boolean, syncBackend = true) {
   const s = useAgents.getState();
   if (s.unread.has(task) === value) return;
   const unread = new Set(s.unread);
   if (value) unread.add(task);
-  else unread.delete(task);
+  else {
+    unread.delete(task);
+    if (syncBackend && isTauri()) void commands.agentMarkRead?.(task)?.catch(() => {});
+  }
   useAgents.setState({ unread });
 }
 
@@ -576,10 +584,21 @@ export async function connect(): Promise<void> {
   }
   if (gen !== generation) return;
   const organizeRoot = projectLocation(useProject.getState().project?.root);
+  const initialUnread = new Set<string>();
+  for (const t of tasks) {
+    if (t.unread && t.status !== "archived") {
+      if (viewing(t.id)) {
+        if (isTauri()) void commands.agentMarkRead?.(t.id)?.catch(() => {});
+      } else {
+        initialUnread.add(t.id);
+      }
+    }
+  }
   useAgents.setState({
     loaded: true,
     error: null,
     tasks: new Map(tasks.map((t) => [t.id, t])),
+    unread: initialUnread,
     entries: new Map(),
     entryLoads: new Map(),
     changes: new Map(),
@@ -590,6 +609,13 @@ export async function connect(): Promise<void> {
     organize: pruneOrganize(loadOrganize(organizeRoot), tasks),
   });
   notifyTabTitlesChanged();
+  if (
+    !auxiliaryWindow() &&
+    useProject.getState().project?.trusted !== false &&
+    typeof (commands as Partial<typeof commands>).agentReconcileInterrupted === "function"
+  ) {
+    void reconcileInterruptedOnConnect(gen, organizeRoot);
+  }
   // Restored tabs of tasks deleted meanwhile close, like editors of deleted files.
   const editors = editorService();
   for (const t of editors.openTabs?.() ?? []) {
@@ -784,9 +810,18 @@ function onEvent(e: AgentEvent) {
     case "task": {
       const prev = s.tasks.get(e.task.id);
       useAgents.setState({ tasks: new Map(s.tasks).set(e.task.id, e.task) });
-      if (prev && (prev.title !== e.task.title || prev.status !== e.task.status)) notifyTabTitlesChanged();
+      if (
+        prev &&
+        (prev.title !== e.task.title ||
+          prev.status !== e.task.status ||
+          isInterrupted(prev) !== isInterrupted(e.task) ||
+          isWaitingForNetwork(prev) !== isWaitingForNetwork(e.task))
+      )
+        notifyTabTitlesChanged();
+      if (e.task.unread && !prev?.unread) markUnread(e.task.id);
+      else if (prev?.unread && !e.task.unread && isBusy(e.task.status)) setUnread(e.task.id, false, false);
       if (e.task.status === "archived") {
-        setUnread(e.task.id, false);
+        setUnread(e.task.id, false, false);
         if (prev?.status !== "archived" && !isTaskOpenInUi(e.task.id)) dropTaskCache(e.task.id);
       }
       if (prev?.status !== e.task.status && !isBusy(e.task.status) && e.task.status !== "archived") {
@@ -1321,6 +1356,7 @@ export async function startTask(
         base: isolation === "worktree" ? draft.base : null,
         mcpOverrides: draft.mcpOverrides ?? {},
         skillOverrides: draft.skillOverrides ?? {},
+        memoryOverrides: draft.memoryOverrides ?? null,
         // A `!` command runs in the new task before the agent hears anything.
         idle: command !== null,
       }),
@@ -1567,6 +1603,130 @@ export async function stopTask(task: string): Promise<void> {
   if (isBusy(useAgents.getState().tasks.get(task)?.status ?? "ready")) await cancelTask(task);
 }
 
+/** Resumes an interrupted task (or wakes a task waiting for network connectivity). */
+export async function resumeTask(task: string): Promise<void> {
+  setUnread(task, false, false);
+  await call(commands.agentResumeTask(task));
+}
+
+/** Resumes every interrupted task in the open project. */
+export async function resumeAllInterrupted(): Promise<string[]> {
+  return call(commands.agentResumeAllInterrupted());
+}
+
+/** Dismisses the interrupted notice on `task`, keeping its conversation in Ready. */
+export async function dismissInterruptedTask(task: string): Promise<void> {
+  setUnread(task, false, false);
+  await call(commands.agentDismissInterrupted(task));
+}
+
+/** Sets the per-session recovery / network retry window (`null` = default, `0` = off, `>0` = minutes). */
+export async function setTaskRecoveryWindow(task: string, minutes: number | null): Promise<void> {
+  await call(commands.agentSetRecoveryWindow(task, minutes));
+}
+
+/** Arms or clears the one-shot auto-resume flag on `tasks` before window close. */
+export async function setAutoResumeOnce(tasks: string[], enabled: boolean): Promise<void> {
+  const fn = (commands as Partial<typeof commands>).agentSetAutoResumeOnce;
+  if (!tasks.length || typeof fn !== "function") return;
+  await call(fn(tasks, enabled));
+}
+
+/** Active tasks in this project whose turn is currently in flight. */
+export function activeAgentTasks(): Array<{ id: string; title: string }> {
+  return [...useAgents.getState().tasks.values()]
+    .filter((t) => t.status !== "archived" && isBusy(t.status))
+    .map((t) => ({ id: t.id, title: t.title }));
+}
+
+const lastBackendInstanceByRoot = new Map<string, string>();
+
+/** Test helper to clear cached backend instance ids between test cases. */
+export function resetRecoveryState() {
+  lastBackendInstanceByRoot.clear();
+}
+
+async function reconcileInterruptedOnConnect(gen: number, organizeRoot: string | null) {
+  const report = await call(commands.agentReconcileInterrupted()).catch(() => null);
+  if (!report || gen !== generation) return;
+  const prevInstance = organizeRoot ? lastBackendInstanceByRoot.get(organizeRoot) : undefined;
+  const backendRestarted = prevInstance !== undefined && prevInstance !== report.instanceId;
+  if (organizeRoot) lastBackendInstanceByRoot.set(organizeRoot, report.instanceId);
+  if (!report.firstReconcile && !backendRestarted) return;
+
+  if (report.autoResumed.length > 0) {
+    const count = report.autoResumed.length;
+    notifications().notify({
+      key: "agent:recovery:resumed",
+      group: "tools",
+      level: "info",
+      title: count === 1 ? tx("Resuming 1 interrupted agent task") : tx`Resuming ${count} interrupted agent tasks`,
+      actions: [
+        { label: tx("View"), run: () => openTask(report.autoResumed[0]!) },
+        {
+          label: count === 1 ? tx("Stop") : tx("Stop All"),
+          run: () => {
+            for (const id of report.autoResumed) void stopTask(id).catch(() => {});
+          },
+        },
+      ],
+    });
+  }
+
+  if (report.interrupted.length > 0) {
+    const count = report.interrupted.length;
+    const remoteRestart = backendRestarted && isRemoteWindow();
+    const title = remoteRestart
+      ? count === 1
+        ? tx("Remote host restarted — 1 agent task was interrupted")
+        : tx`Remote host restarted — ${count} agent tasks were interrupted`
+      : count === 1
+        ? tx("1 agent task was interrupted")
+        : tx`${count} agent tasks were interrupted`;
+    notifications().notify({
+      key: "agent:recovery:interrupted",
+      group: "tools",
+      level: "info",
+      sticky: true,
+      title,
+      actions: [
+        {
+          label: count === 1 ? tx("Resume") : tx("Resume All"),
+          run: () => {
+            notifications().expire?.("agent:recovery:interrupted");
+            void resumeAllInterrupted().catch((e: unknown) =>
+              showError(tx("Couldn't resume agent tasks"), e instanceof Error ? e.message : String(e)),
+            );
+          },
+        },
+        {
+          label: tx("Review"),
+          run: () => {
+            notifications().expire?.("agent:recovery:interrupted");
+            openTask(report.interrupted[0]!);
+          },
+        },
+      ],
+    });
+  }
+}
+
+/** Wakes backend network probes immediately when the browser regains connectivity. */
+export function trackNetworkOnline(): () => void {
+  const onOnline = () => {
+    const fn = (commands as Partial<typeof commands>).agentPokeNetwork;
+    if (!isTauri() || typeof fn !== "function") return;
+    for (const t of useAgents.getState().tasks.values()) {
+      if (isWaitingForNetwork(t)) {
+        void fn().catch(() => {});
+        break;
+      }
+    }
+  };
+  window.addEventListener("online", onOnline);
+  return () => window.removeEventListener("online", onOnline);
+}
+
 /** Sends the session composer's message: queued while the agent works, or with `now` interrupting it. */
 export async function sendMessage(task: string, now: boolean): Promise<void> {
   const composer = composerDraft(task);
@@ -1735,6 +1895,11 @@ export function setDraftSkillOverrides(skillOverrides: Record<string, AgentSkill
   updateDraft({ skillOverrides });
 }
 
+export function setDraftMemoryOverrides(memoryOverrides: AgentMemoryOverrides) {
+  const isEmpty = memoryOverrides.autoMemory == null && Object.keys(memoryOverrides.entries ?? {}).length === 0;
+  updateDraft({ memoryOverrides: isEmpty ? undefined : memoryOverrides });
+}
+
 export async function setTaskMcpOverrides(task: string, overrides: Record<string, boolean>): Promise<void> {
   const prev = useAgents.getState().tasks.get(task);
   if (prev) {
@@ -1756,6 +1921,20 @@ export async function setTaskSkillOverrides(task: string, overrides: Record<stri
     }));
   }
   const updated = await call(commands.agentSetSkillOverrides(task, overrides));
+  useAgents.setState((s) => ({
+    tasks: new Map(s.tasks).set(task, updated),
+  }));
+}
+
+export async function setTaskMemoryOverrides(task: string, overrides: AgentMemoryOverrides): Promise<void> {
+  const isEmpty = overrides.autoMemory == null && Object.keys(overrides.entries ?? {}).length === 0;
+  const prev = useAgents.getState().tasks.get(task);
+  if (prev) {
+    useAgents.setState((s) => ({
+      tasks: new Map(s.tasks).set(task, { ...prev, memoryOverrides: isEmpty ? null : overrides }),
+    }));
+  }
+  const updated = await call(commands.agentSetMemoryOverrides(task, overrides));
   useAgents.setState((s) => ({
     tasks: new Map(s.tasks).set(task, updated),
   }));
