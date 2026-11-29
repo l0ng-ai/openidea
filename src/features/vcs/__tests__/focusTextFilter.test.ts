@@ -65,6 +65,7 @@ describe("Focus Text Filter", () => {
 
   it("does nothing when no log view is active", async () => {
     document.body.replaceChildren();
-    await expect(executeAction("vcs.log.focusTextFilter")).resolves.toBeUndefined();
+    await executeAction("vcs.log.focusTextFilter");
+    expect(document.activeElement).toBe(document.body);
   });
 });
