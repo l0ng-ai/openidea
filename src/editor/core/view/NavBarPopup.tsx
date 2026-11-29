@@ -10,17 +10,19 @@ import { create } from "zustand";
 import { call, commands, isTauri, type OutlineItem } from "@/platform/ipc";
 import { projectFolder, useProject } from "@/platform/project";
 import { useProjectViewLead } from "@/workbench/contributions";
-import { Icon, listNavigate, Popup, revealHorizontally, revealVertically, T } from "@/ui";
+import { HighlightedText, Icon, listNavigate, Popup, revealHorizontally, revealVertically, T } from "@/ui";
 import { editorController, useEditorStatus } from "../controller";
 import { useOutline } from "../model/document";
 import { symbolChain } from "./outline";
 import {
   dirChildren,
+  filterNavChildren,
   iconOf,
   navSegments,
   stepSegment,
   symbolChildren,
   type NavChild,
+  type NavChildMatch,
   type NavSegment,
 } from "./navBar";
 import styles from "./NavBarPopup.module.css";
@@ -64,6 +66,10 @@ function anchorPoint(): { x: number; y: number } {
   return r ? { x: r.left + 8, y: r.top + 4 } : { x: 80, y: 80 };
 }
 
+function isPrintableKey(e: KeyboardEvent): boolean {
+  return e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
+}
+
 function NavChildList({
   label,
   id,
@@ -75,7 +81,7 @@ function NavChildList({
 }: {
   label: string;
   id: string;
-  items: readonly NavChild[] | null;
+  items: readonly NavChildMatch[] | null;
   active: number;
   onSelect: (index: number) => void;
   onChoose: (child: NavChild) => void;
@@ -111,7 +117,7 @@ function NavChildList({
           <T>Nothing here</T>
         </div>
       )}
-      {items?.map((child, i) => (
+      {items?.map(({ child, indices }, i) => (
         <div
           key={`${child.kind}:${child.path}:${child.label}`}
           id={`${id}-${i}`}
@@ -123,7 +129,7 @@ function NavChildList({
         >
           <Icon name={iconOf(child)} size={16} className={styles.rowIcon} />
           <span className={styles.rowLabel} title={child.label}>
-            {child.label}
+            <HighlightedText text={child.label} indices={indices} />
           </span>
           {child.kind === "dir" && <Icon name="chevron-right" size={12} className={styles.rowChevron} />}
         </div>
@@ -145,7 +151,7 @@ function NavBar({ path, line, col, directory }: { path: string; line: number; co
   const [active, setActive] = useState(() =>
     Math.max(0, directory ? initial.length - 1 : initial.findIndex((s) => s.kind === "file")),
   );
-  const [list, setList] = useState<{ seg: number; items: NavChild[]; active: number } | null>(null);
+  const [list, setList] = useState<{ seg: number; items: NavChild[]; active: number; query: string } | null>(null);
   const [childAnchor, setChildAnchor] = useState<HTMLButtonElement | null>(null);
   const listId = useId();
   const [anchor] = useState(anchorPoint);
@@ -153,6 +159,12 @@ function NavBar({ path, line, col, directory }: { path: string; line: number; co
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
   const request = useRef(0);
   const listSegment = list?.seg;
+  const matches = useMemo(() => (list ? filterNavChildren(list.items, list.query) : []), [list]);
+  const listActive = list ? Math.min(list.active, Math.max(0, matches.length - 1)) : 0;
+
+  const editQuery = (edit: (query: string) => string) => {
+    setList((current) => (current ? { ...current, query: edit(current.query), active: 0 } : current));
+  };
 
   const closeList = () => {
     request.current++;
@@ -163,12 +175,13 @@ function NavBar({ path, line, col, directory }: { path: string; line: number; co
     const seg = segs[index];
     if (!seg) return;
     const id = ++request.current;
+    setList((current) => (current ? { ...current, query: "", active: 0 } : current));
     const items = await childrenOf(seg, outline).catch((): NavChild[] => []);
     if (id !== request.current) return;
     // Start on the child that leads to the next segment, like IDEA.
     const next = segs[index + 1];
     const at = next ? items.findIndex((c) => c.path === next.path && c.label === next.label) : -1;
-    setList({ seg: index, items, active: Math.max(0, at) });
+    setList({ seg: index, items, active: Math.max(0, at), query: "" });
   };
 
   const choose = (child: NavChild) => {
@@ -198,16 +211,22 @@ function NavBar({ path, line, col, directory }: { path: string; line: number; co
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
     let handled = true;
     if (e.key === "ArrowLeft") move(-1);
     else if (e.key === "ArrowRight") move(1);
     else if (list) {
-      const next = listNavigate(e.key, list);
-      if (next !== null) setList({ ...list, active: next });
-      else if (e.key === "Enter") {
-        const child = list.items[list.active];
-        if (child) choose(child);
-      } else handled = false;
+      if (e.key === "Escape" && list.query) editQuery(() => "");
+      else if (e.key === "Backspace" && !e.ctrlKey && !e.metaKey && !e.altKey) editQuery((query) => query.slice(0, -1));
+      else if (isPrintableKey(e)) editQuery((query) => query + e.key);
+      else {
+        const next = listNavigate(e.key, { items: matches, active: listActive });
+        if (next !== null) setList({ ...list, active: next });
+        else if (e.key === "Enter") {
+          const child = matches[listActive];
+          if (child) choose(child.child);
+        } else handled = false;
+      }
     } else if (e.key === "ArrowDown" || e.key === "Enter") void openList(active);
     else handled = false;
     if (handled) {
@@ -286,9 +305,9 @@ function NavBar({ path, line, col, directory }: { path: string; line: number; co
             <NavChildList
               id={listId}
               label={tx("Children")}
-              items={list.items}
-              active={list.active}
-              onSelect={(i) => setList({ ...list, active: i })}
+              items={matches}
+              active={listActive}
+              onSelect={(i) => setList((current) => (current ? { ...current, active: i } : current))}
               onChoose={choose}
             />
           </Popup>
@@ -321,8 +340,17 @@ export function NavChildrenPopup({
   const outline = useOutline((s) => s[top.path]);
   const [loaded, setLoaded] = useState<{ top: NavSegment; items: NavChild[] } | null>(null);
   const [active, setActive] = useState(0);
+  const [queryState, setQueryState] = useState({ top, query: "" });
   const listId = useId();
   const items = loaded?.top === top ? loaded.items : null;
+  const query = queryState.top === top ? queryState.query : "";
+  const matches = useMemo(() => filterNavChildren(items ?? [], query), [items, query]);
+  const activeIndex = Math.min(active, Math.max(0, matches.length - 1));
+
+  const editQuery = (edit: (query: string) => string) => {
+    setQueryState({ top, query: edit(query) });
+    setActive(0);
+  };
 
   useEffect(() => {
     let alive = true;
@@ -348,14 +376,20 @@ export function NavChildrenPopup({
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
-    const next = items ? listNavigate(e.key, { items, active, wrap: true }) : null;
+    if (e.nativeEvent.isComposing) return;
     let handled = true;
-    if (next !== null) setActive(next);
-    else if (e.key === "Enter" || (e.key === "ArrowRight" && items?.[active]?.kind === "dir")) {
-      const child = items?.[active];
-      if (child) choose(child);
-    } else if (e.key === "ArrowLeft" && stack.length > 1) setStack((s) => s.slice(0, -1));
-    else handled = false;
+    if (e.key === "Escape" && query) editQuery(() => "");
+    else if (e.key === "Backspace" && !e.ctrlKey && !e.metaKey && !e.altKey) editQuery((value) => value.slice(0, -1));
+    else if (isPrintableKey(e)) editQuery((value) => value + e.key);
+    else {
+      const next = listNavigate(e.key, { items: matches, active: activeIndex, wrap: true });
+      if (next !== null) setActive(next);
+      else if (e.key === "Enter" || (e.key === "ArrowRight" && matches[activeIndex]?.child.kind === "dir")) {
+        const child = matches[activeIndex]?.child;
+        if (child) choose(child);
+      } else if (e.key === "ArrowLeft" && stack.length > 1) setStack((s) => s.slice(0, -1));
+      else handled = false;
+    }
     if (handled) {
       e.preventDefault();
       e.stopPropagation();
@@ -382,8 +416,8 @@ export function NavChildrenPopup({
       <NavChildList
         id={listId}
         label={top.label}
-        items={items}
-        active={active}
+        items={items ? matches : null}
+        active={activeIndex}
         onSelect={setActive}
         onChoose={choose}
         onKeyDown={onKeyDown}
