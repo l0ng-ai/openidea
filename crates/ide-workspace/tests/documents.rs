@@ -2125,3 +2125,43 @@ fn a_detected_text_file_replaced_by_binary_content_is_reported_and_not_autosaved
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// A file deleted outside the editor is not recreated by an autosave.
+#[test]
+fn autosave_does_not_recreate_a_deleted_file() {
+    let f = fixture();
+    let path = f.root.join("gone.txt");
+    fs::write(&path, "old\n").unwrap();
+    let id = f.docs.open(&path).unwrap().id;
+    f.docs.edit(id, 0, change(0, 0, "x")).unwrap();
+    fs::remove_file(&path).unwrap();
+    let _ = f.docs.autosave(id);
+    assert!(!path.exists());
+    assert!(f.docs.is_dirty(id).unwrap());
+    // Saving it explicitly recreates it.
+    f.docs.save(id).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "xold\n");
+}
+
+/// The refused autosave reports the same conflict as an external write, and autosave works
+/// again once the user has saved the file back.
+#[test]
+fn a_deleted_file_is_reported_as_a_disk_conflict_until_saved() {
+    let f = fixture();
+    let path = f.root.join("gone.txt");
+    fs::write(&path, "old\n").unwrap();
+    let id = f.docs.open(&path).unwrap().id;
+    f.docs.edit(id, 0, change(0, 0, "x")).unwrap();
+    fs::remove_file(&path).unwrap();
+    assert!(!f.docs.autosave(id).unwrap());
+    assert!(!f.docs.autosave(id).unwrap());
+    assert!(!path.exists());
+    assert_eq!(
+        f.events.lock().iter().filter(|e| matches!(e, IdeEvent::DocDiskConflict { doc, .. } if *doc == id)).count(),
+        1
+    );
+    f.docs.save(id).unwrap();
+    f.docs.edit(id, 1, change(0, 0, "y")).unwrap();
+    assert!(f.docs.autosave(id).unwrap());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "yxold\n");
+}
