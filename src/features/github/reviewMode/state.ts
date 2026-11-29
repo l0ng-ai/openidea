@@ -92,7 +92,10 @@ async function refreshIfTrackingChanged(head: string): Promise<void> {
       call(commands.vcsConfigGet(repo, `branch.${head}.remote`)),
       call(commands.vcsConfigGet(repo, `branch.${head}.merge`)),
     ]);
-    if (lookedUp !== `${head}\n${remote}\n${merge}` && connectedBranch(useVcs.getState())?.head === head) {
+    const read = `${head}\n${remote}\n${merge}`;
+    if (lookedUp !== read && connectedBranch(useVcs.getState())?.head === head) {
+      // Recorded now, not when the lookup finishes: the next refresh must see this change as seen.
+      lookedUp = read;
       void refreshCurrentBranchPullRequest();
     }
   } catch {
