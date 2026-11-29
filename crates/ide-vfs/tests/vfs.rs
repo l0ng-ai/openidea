@@ -314,16 +314,8 @@ fn wait_for(events: &Mutex<Vec<FsBatch>>, pred: impl Fn(&[FsBatch]) -> bool) -> 
 #[test]
 fn watcher_read_dir_reuses_its_ignore_rules() {
     let (_t, r) = root();
-    write(
-        &r.join(".git/HEAD"),
-        "ref: refs/heads/main
-",
-    );
-    write(
-        &r.join(".gitignore"),
-        "*.log
-",
-    );
+    write(&r.join(".git/HEAD"), "ref: refs/heads/main\n");
+    write(&r.join(".gitignore"), "*.log\n");
     write(&r.join("sub/a.log"), "x");
     write(&r.join("sub/b.txt"), "x");
     let sink: SharedSink = Arc::new(|_| {});
@@ -342,11 +334,7 @@ fn watcher_read_dir_reuses_its_ignore_rules() {
     );
     // The watcher's events keep the shared rules current.
     std::thread::sleep(Duration::from_millis(300));
-    write(
-        &r.join(".gitignore"),
-        "*.txt
-",
-    );
+    write(&r.join(".gitignore"), "*.txt\n");
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let now = ignored(watcher.read_dir(&r.join("sub"), &[]).unwrap());
