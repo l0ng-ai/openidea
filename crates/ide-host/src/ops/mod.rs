@@ -22,6 +22,7 @@ pub mod heap;
 pub mod history;
 pub mod host_metrics;
 pub mod http;
+pub mod ios;
 pub mod java;
 pub mod jvm_icons;
 pub mod lsp;
@@ -35,10 +36,12 @@ mod python;
 pub mod python_stubs;
 pub mod refactor;
 pub mod routes;
+pub mod rst;
 pub mod run;
 pub mod scaffold;
 pub mod sdk;
 pub mod search;
+pub mod settings_sync;
 pub mod spell;
 pub mod ssh;
 pub mod stream_trace;
@@ -48,6 +51,7 @@ pub mod thread_dump;
 pub mod tools;
 pub mod vcs;
 pub mod web;
+pub mod xcode_bsp;
 
 use crate::Host;
 use ide_core::{IdeError, IdeResult};
@@ -100,6 +104,7 @@ ide_command::domains!(
     history: crate::ops::history,
     host_metrics: crate::ops::host_metrics,
     http: crate::ops::http,
+    ios: crate::ops::ios,
     java: crate::ops::java,
     jvm_icons: crate::ops::jvm_icons,
     lsp: crate::ops::lsp,
@@ -116,6 +121,7 @@ ide_command::domains!(
     plugins_views: crate::plugins::views,
     project: crate::ops::project,
     refactor: crate::ops::refactor,
+    rst: crate::ops::rst,
     run: crate::ops::run,
     run_commands: crate::ops::run::commands,
     scaffold: crate::ops::scaffold,
@@ -133,6 +139,7 @@ ide_command::domains!(
     vcs: crate::ops::vcs,
     vcs_commands: crate::ops::vcs::commands,
     web: crate::ops::web,
+    xcode_bsp: crate::ops::xcode_bsp,
 );
 
 /// A blocking task that panicked or was cancelled, as the error a command returns.

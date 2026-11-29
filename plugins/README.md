@@ -36,7 +36,7 @@ sdk/rust/openidea-plugin/     # the Rust SDK (host API, Plugin trait, mock host)
 crates/ide-plugin/tests/fixtures/  # test plugins: hello, jobs, language-toy, misbehave, semantic-tokens, hover, commit, inlay-hints, decorations
 ```
 
-The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.18.0`, world
+The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.19.0`, world
 `plugin`).
 
 ## 1. Quick start
@@ -437,9 +437,24 @@ are always available. Calling a gated function without its capability returns
 
 ## 3. Writing code (Rust SDK)
 
+### API 1.19
+
+API 1.19.0 is in development on `main`. Use `engines.openidea = "^1.19"` and the
+matching SDK. Plugins for 1.18 and earlier keep working. New in 1.19:
+
+- **`[capabilities.reasons]`.** One sentence per declared capability on why the
+  plugin asks for it, shown below the IDE's own description in the permission
+  dialog and in Settings › Plugins (never instead of it); 1–500 characters,
+  translated through `locales/<tag>.json`.
+- `host::open_settings(page)` (`settings.open`) opens Settings at the plugin's node
+  (`None`) or one of its `[[contributes.settings.pages]]`, and
+  `host::open_permissions()` (`settings.open-permissions`) at its permissions in
+  Settings › Plugins: a notice's "Change in Settings" or "Grant access" button.
+  From a command or event only.
+
 ### API 1.18
 
-API 1.18.0 is in development on `main`. Use `engines.openidea = "^1.18"` and the
+API 1.18.0 shipped with OpenIDEA 0.1.54. Use `engines.openidea = "^1.18"` and the
 matching SDK. Plugins for 1.17 and earlier keep working. New in 1.18:
 
 - **Overlays (`[[contributes.overlays]]`).** A web page of the package floats over
@@ -992,6 +1007,7 @@ then run `openidea-plugin check`.
 | `TestResults::select_tests(config, tests)`                                                                     | export `test-results.select-tests`           | API 1.4: full replacement argv for test-tree name paths, or `None` when unsupported (the SDK default). Enables rerunning failed tests and running tree selections.                                                                                                                                                                                                                                           |
 | `host::open_location(path, line, column)`                                                                      | `views.open-location`                        | Opens a file inside the project in an editor of the invoking window, the caret at `line`/`column` (0-based, UTF-16): a view's links to code. Needs `project.read`.                                                                                                                                                                                                                                           |
 | `host::setting(key)`, `setting_bool`, `setting_string`, `setting_number`                                       | `settings.get`                               | The user's value (project over global) or the schema's default.                                                                                                                                                                                                                                                                                                                                              |
+| `host::open_settings(page)`, `open_permissions()`                                                              | `settings.open`, `settings.open-permissions` | API 1.19: Settings at the plugin's node (`None`) or one of its pages; at its permissions in Settings › Plugins. Commands and events only.                                                                                                                                                                                                                                                                    |
 | `host::fork_agent_session(agent, session_id, cwd)` → `String`                                                  | `agents.fork-session`                        | API 1.18: fork a recorded native agent session (`claude` or `codex`) into a new task in the invoking window's project, returning the new task id. Requires the `agents` capability and project trust; the session must belong to the project and have been recorded in `cwd`. The host builds the fork invocation; claude forks under a host-chosen id, codex assigns its own. See _Forking agent sessions_. |
 
 `Project::symbols` reads the current in-memory index: results may be partial

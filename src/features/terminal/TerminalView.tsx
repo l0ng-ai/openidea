@@ -7,6 +7,7 @@ import { ToolWindowHeader, useOwnToolWindowHeader } from "@/workbench/toolwindow
 import { usePlatform } from "@/platform/platformInfo";
 import { commands, isTauri } from "@/platform/ipc";
 import { useTx } from "@/platform/i18n";
+import { workflowSettings } from "@/platform/workflowSettings";
 import {
   Badge,
   dropZoneAt,
@@ -102,6 +103,10 @@ function paneMenu(e: MouseEvent, key: string) {
   // Right-clicking focuses the terminal, like IDEA; otherwise the menu closing
   // restores focus to whatever was focused before it, often the editor.
   session.focus();
+  if (rightClickPastes(e, workflowSettings().terminal.rightClickPaste)) {
+    void session.pasteClipboard();
+    return;
+  }
   const exited = session.state.status === "exited" || session.state.status === "error";
   const mac = usePlatform.getState().os === "macos";
   const items: MenuItem[] = [
@@ -139,6 +144,11 @@ function paneMenu(e: MouseEvent, key: string) {
     { kind: "action", action: "terminal.splitDown" },
   ];
   showContextMenu(e, items);
+}
+
+/** With Paste on right click on, a plain right-click pastes; Ctrl or Shift + right-click still opens the menu. */
+export function rightClickPastes(e: { ctrlKey: boolean; shiftKey: boolean }, enabled: boolean): boolean {
+  return enabled && !e.ctrlKey && !e.shiftKey;
 }
 
 /** The groups of a split window whose headers show its title and its buttons. */

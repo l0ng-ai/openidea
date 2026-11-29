@@ -121,19 +121,40 @@ describe("Search Everywhere filters", () => {
     expect(findSymbols).toHaveBeenLastCalledWith("run", "all", 4 * 50 + 1);
   });
 
-  it("passes the Text tab's file mask to the search", async () => {
+  it("always resolves Text matching options, even when its funnel is inactive", () => {
+    expect(filterActive(DEFAULT_FILTERS, "text")).toBe(false);
+    expect(
+      resolveFilter(DEFAULT_FILTERS, "text", undefined, {
+        caseSensitive: false,
+        wholeWord: false,
+        isRegex: false,
+      }),
+    ).toEqual({ mask: "", caseSensitive: false, wholeWord: false, isRegex: false });
+    expect(resolveFilter(DEFAULT_FILTERS, "files", lang)).toBeNull();
+  });
+
+  it("passes the Text tab's file mask and matching options to the search", async () => {
     const searchText = vi.fn(async (_r: number, _q: SearchQuery) => {});
     const { c } = setup({ searchText });
     const filters = { ...DEFAULT_FILTERS, text: { mask: " *.ts, !*.test.* " } };
+    const textOptions = { caseSensitive: true, wholeWord: true, isRegex: true };
+    expect(resolveFilter(filters, "text", undefined, textOptions)).toEqual({
+      mask: "*.ts, !*.test.*",
+      ...textOptions,
+    });
     c.run({
       query: "needle",
       tab: "text",
       includeNonProject: false,
-      filter: resolveFilter(filters, "text", undefined),
+      filter: resolveFilter(filters, "text", undefined, textOptions),
       extra: {},
     });
     await flush();
-    expect(searchText.mock.calls.at(-1)![1].include).toEqual(["*.ts, !*.test.*"]);
+    expect(searchText.mock.calls.at(-1)![1]).toMatchObject({
+      pattern: "needle",
+      include: ["*.ts, !*.test.*"],
+      ...textOptions,
+    });
   });
 
   it("hides disabled actions unless included", async () => {

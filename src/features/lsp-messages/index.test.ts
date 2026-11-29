@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   ask: vi.fn(),
   answer: vi.fn(async () => ({ status: "ok", data: null })),
   call: vi.fn(async () => null),
+  openCodeLocation: vi.fn(async () => {}),
+  openExternalUrl: vi.fn(async () => {}),
 }));
 
 vi.mock("@/platform/ipc", async (original) => ({
@@ -23,6 +25,9 @@ vi.mock("@/workbench/messages", async (original) => ({
   ...(await original<object>()),
   ask: mocks.ask,
 }));
+
+vi.mock("@/editor/api", () => ({ openCodeLocation: mocks.openCodeLocation }));
+vi.mock("@/platform/openUrl", () => ({ openExternalUrl: mocks.openExternalUrl }));
 
 import { activate } from "./index";
 
@@ -62,5 +67,33 @@ describe("language server message requests", () => {
     mocks.ask.mockResolvedValue({ button: "cancel", checked: false });
     await mocks.handlers.lspMessageRequest!(question);
     expect(mocks.answer).toHaveBeenCalledWith(7, null);
+  });
+});
+
+describe("language server show document requests", () => {
+  it("opens a file at the requested selection", async () => {
+    await mocks.handlers.lspShowDocument!({
+      uri: "file:///tmp/Expansion.swift",
+      path: "/tmp/Expansion.swift",
+      selection: { start: { line: 1, col: 2 }, end: { line: 3, col: 4 } },
+      takeFocus: true,
+    } as never);
+    expect(mocks.openCodeLocation).toHaveBeenCalledWith(
+      "/tmp/Expansion.swift",
+      { line: 1, col: 2, endLine: 3, endCol: 4 },
+      { focus: true },
+    );
+    expect(mocks.openExternalUrl).not.toHaveBeenCalled();
+  });
+
+  it("opens a web link in the browser", async () => {
+    await mocks.handlers.lspShowDocument!({
+      uri: "https://example.com/docs",
+      path: null,
+      selection: null,
+      takeFocus: false,
+    } as never);
+    expect(mocks.openExternalUrl).toHaveBeenCalledWith("https://example.com/docs");
+    expect(mocks.openCodeLocation).not.toHaveBeenCalled();
   });
 });

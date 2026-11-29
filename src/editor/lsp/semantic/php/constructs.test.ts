@@ -1,10 +1,10 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { languages } from "@codemirror/language-data";
 import { phpConstructAt, phpConstructDocumentation } from "./constructs";
-import { lspDoc } from "../../lsp";
-import { quickDefinition, requestHover } from "../../hover";
+import * as lsp from "../../lsp";
+import { quickDefinition, quickDocumentation, requestHover } from "../../hover";
 import { gotoTargets } from "../../navigation";
 import { closePopup, useLspPopup } from "../../popupStore";
 
@@ -12,6 +12,7 @@ const php = await languages.find((l) => l.name === "PHP")!.load();
 const views: EditorView[] = [];
 afterEach(() => {
   closePopup();
+  vi.restoreAllMocks();
   for (const view of views.splice(0)) view.destroy();
 });
 
@@ -27,6 +28,7 @@ describe("PHP language constructs", () => {
       expect(doc).toMatchObject({ from: 6, to: 6 + name.length });
       expect(doc?.markdown).toContain("PHP language construct");
       expect(doc?.markdown).toContain(`function.${name.toLowerCase()}.php`);
+      expect(doc?.externalUrl).toBe(`https://www.php.net/manual/en/function.${name.toLowerCase()}.php`);
     }
   });
 
@@ -56,7 +58,7 @@ describe("PHP language constructs", () => {
       state: EditorState.create({
         doc: "<?php empty($value);",
         selection: { anchor: 8 },
-        extensions: [php, lspDoc.of({ doc: 1, path: "/p/a.php", language: "php", uiMode: "PHP", readOnly: false })],
+        extensions: [php, lsp.lspDoc.of({ doc: 1, path: "/p/a.php", language: "php", uiMode: "PHP", readOnly: false })],
       }),
       parent: document.body,
     });
@@ -71,8 +73,61 @@ describe("PHP language constructs", () => {
       await action();
       const popup = useLspPopup.getState().popup;
       expect(popup?.kind).toBe("doc");
-      if (popup?.kind === "doc") expect(popup.entries[0]?.markup.value).toContain("no source declaration");
+      if (popup?.kind === "doc") {
+        expect(popup.entries[0]?.markup.value).toContain("no source declaration");
+        expect(popup.entries[0]?.externalUrl).toBe("https://www.php.net/manual/en/function.empty.php");
+        expect(popup.entries[0]?.source).toBeUndefined();
+      }
       closePopup();
+    }
+  });
+
+  it("carries the trusted PHP manual URL into Quick Documentation", async () => {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "<?php empty($value);",
+        selection: { anchor: 8 },
+        extensions: [php, lsp.lspDoc.of({ doc: 1, path: "/p/a.php", language: "php", uiMode: "PHP", readOnly: false })],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    await quickDocumentation(view);
+    const popup = useLspPopup.getState().popup;
+    expect(popup?.kind).toBe("doc");
+    if (popup?.kind === "doc") {
+      expect(popup.entries[0]).toMatchObject({
+        language: "PHP",
+        file: "/p/a.php",
+        externalUrl: "https://www.php.net/manual/en/function.empty.php",
+      });
+      expect(popup.entries[0]?.markup.value).toContain("empty(mixed $var): bool");
+      expect(popup.entries[0]?.source).toBeUndefined();
+    }
+  });
+
+  it("does not infer external documentation from server Markdown links", async () => {
+    const markdown = "[PHP manual](https://www.php.net/manual/en/function.strlen.php)";
+    vi.spyOn(lsp, "lspRequest").mockResolvedValue({
+      contents: { kind: "markdown", value: markdown },
+      range: null,
+    });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "<?php strlen($value);",
+        selection: { anchor: 8 },
+        extensions: [php, lsp.lspDoc.of({ doc: 1, path: "/p/a.php", language: "php", uiMode: "PHP", readOnly: false })],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    await quickDocumentation(view);
+    const popup = useLspPopup.getState().popup;
+    expect(popup?.kind).toBe("doc");
+    if (popup?.kind === "doc") {
+      expect(popup.entries[0]?.markup).toEqual({ kind: "markdown", value: markdown });
+      expect(popup.entries[0]?.externalUrl).toBeUndefined();
+      expect(popup.entries[0]?.source).toBeTypeOf("function");
     }
   });
 });

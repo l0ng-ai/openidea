@@ -815,6 +815,74 @@ pub fn run(
     })
 }
 
+/// Messages of an `xcodebuild` whose output arrives line by line (an Xcode run configuration),
+/// each reported once: xcodebuild prints a message for every architecture and again on retries.
+pub struct XcodebuildMessages {
+    parser: OutputParser,
+    cwd: PathBuf,
+    paths: PathMap,
+    lines: Lines,
+    seen: HashSet<(Option<PathBuf>, Option<Range>, String)>,
+    /// xcodebuild printed its result (`** BUILD SUCCEEDED **`); what follows is the app's console.
+    done: bool,
+}
+
+impl XcodebuildMessages {
+    /// Relative paths resolve against `cwd`; paths under `root`'s canonical form map back to `root`.
+    pub fn new(root: &Path, cwd: &Path) -> Self {
+        XcodebuildMessages {
+            parser: OutputParser::new(Format::Xcode),
+            cwd: cwd.to_path_buf(),
+            paths: PathMap::new(root),
+            lines: Lines::default(),
+            seen: HashSet::new(),
+            done: false,
+        }
+    }
+
+    /// Messages completed by `line` (without its line break).
+    pub fn feed(&mut self, line: &str) -> Vec<BuildMessage> {
+        if self.done {
+            return Vec::new();
+        }
+        let result = parse::strip_ansi(line);
+        let result = result.trim();
+        if result.len() > 6 && result.starts_with("** ") && result.ends_with(" **") {
+            self.done = true;
+            return self.finish();
+        }
+        let raws = self.parser.feed(line).messages;
+        self.resolve(raws)
+    }
+
+    /// The message still waiting for detail lines.
+    pub fn finish(&mut self) -> Vec<BuildMessage> {
+        let raws = self.parser.finish();
+        self.resolve(raws)
+    }
+
+    fn resolve(&mut self, raws: Vec<RawMessage>) -> Vec<BuildMessage> {
+        raws.into_iter()
+            .map(|raw| {
+                let mut m = resolve(raw, &self.cwd, &self.paths, &mut self.lines);
+                // xcodebuild prints the folder it was started in, which may be a symlink to the project.
+                if let Some(path) = m.path.clone().map(PathBuf::from)
+                    && !path.starts_with(&self.paths.root)
+                    && let Ok(real) = dunce::canonicalize(&path)
+                    && let Some(real) = real.to_str()
+                {
+                    let mapped = self.paths.resolve(real, &self.cwd, None);
+                    if mapped.starts_with(&self.paths.root) {
+                        m.path = Some(mapped.into());
+                    }
+                }
+                m
+            })
+            .filter(|m| self.seen.insert((m.path.clone().map(Into::into), m.range, m.text.clone())))
+            .collect()
+    }
+}
+
 /// Per-file editor / Problems diagnostics of the messages that have a position.
 pub fn diagnostics(messages: &[BuildMessage]) -> BTreeMap<PathBuf, Vec<Diagnostic>> {
     diagnostics_from(messages, DIAGNOSTICS_SOURCE)
@@ -1335,6 +1403,73 @@ mod tests {
         );
     }
     use super::*;
+
+    #[test]
+    fn xcodebuild_messages_once_per_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("Warn.swift");
+        std::fs::write(&file, "func f() -> Int {\n    var count = 1\n    return count\n}\n").unwrap();
+        let mut x = XcodebuildMessages::new(tmp.path(), tmp.path());
+        let warning = format!("{}:2:9: warning: variable 'count' was never mutated", file.display());
+        let mut out = Vec::new();
+        // One copy per architecture, then the linker's per-architecture lists.
+        for line in [
+            warning.as_str(),
+            "SwiftCompile normal arm64 Compiling\\ Warn.swift",
+            warning.as_str(),
+            "Undefined symbols for architecture x86_64:",
+            "  \"_sym\", referenced from:",
+            "ld: symbol(s) not found for architecture x86_64",
+            "Undefined symbols for architecture arm64:",
+            "  \"_sym\", referenced from:",
+        ] {
+            out.extend(x.feed(line));
+        }
+        out.extend(x.finish());
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(out[0].path.clone().map(PathBuf::from), Some(file));
+        // `count`, 0-based, underlined.
+        assert_eq!(out[0].range, Some(Range::new(Pos::new(1, 8), Pos::new(1, 13))));
+        assert_eq!(
+            (out[1].path.is_none(), out[1].text.as_str()),
+            (true, "Undefined symbols\n\"_sym\", referenced from:")
+        );
+    }
+
+    #[test]
+    fn xcodebuild_messages_stop_at_the_build_result() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut x = XcodebuildMessages::new(tmp.path(), tmp.path());
+        let mut out = Vec::new();
+        // An Xcode run configuration's output: the build, then the app's own console.
+        for line in [
+            "/p/Demo/Demo.xcodeproj: Demo: ld: warning: Could not find or use auto-linked framework 'UIUtilities'",
+            "** BUILD SUCCEEDED **",
+            "error: request failed",
+            "warning: low memory",
+            "Demo/ContentView.swift:12: Fatal error: Unexpectedly found nil while unwrapping an Optional value",
+        ] {
+            out.extend(x.feed(line));
+        }
+        out.extend(x.finish());
+        let texts: Vec<_> = out.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(texts, ["Could not find or use auto-linked framework 'UIUtilities'"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn xcodebuild_paths_through_a_symlink_map_to_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap().join("Demo");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("A.swift"), "let x = y\n").unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let mut x = XcodebuildMessages::new(&root, &root);
+        x.feed(&format!("{}/A.swift:1:9: error: cannot find 'y' in scope", link.display()));
+        let out = x.finish();
+        assert_eq!(out[0].path.clone().map(PathBuf::from), Some(root.join("A.swift")));
+    }
 
     /// Launch outputs use the platform separator throughout, so they compare equal to
     /// the same directories as JDT LS reports them.

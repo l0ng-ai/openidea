@@ -1,0 +1,543 @@
+//! Xcode schemes read straight from the `.xcscheme` files of the `.xcodeproj` / `.xcworkspace`
+//! bundles at a project root. `xcodebuild -list` would also know the schemes Xcode autocreates for
+//! projects without any, but it takes a second or two, too slow for detection.
+//!
+//! A scheme's run configuration builds it for the iOS Simulator and launches the app there with
+//! `simctl`; [`prepare`] turns the configuration into that process when it starts.
+
+use ide_core::{IdeError, IdeResult};
+use quick_xml::{Reader, XmlVersion, events::Event};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct XcodeScheme {
+    pub name: String,
+    /// The `.xcodeproj` or `.xcworkspace` the scheme belongs to.
+    pub container: PathBuf,
+    /// False for a scheme only found under `xcuserdata/` (not shared with the team).
+    pub shared: bool,
+    pub launch_configuration: Option<String>,
+    pub test_configuration: Option<String>,
+    /// The `LaunchAction`'s enabled command-line arguments, each as Xcode stores it (one entry may
+    /// hold several shell words).
+    pub arguments: Vec<String>,
+    /// The `LaunchAction`'s enabled environment variables.
+    pub environment: Vec<(String, String)>,
+    /// The `.xctestplan` files the `TestAction` references.
+    pub test_plans: Vec<PathBuf>,
+    pub default_test_plan: Option<PathBuf>,
+    /// The `TestAction` runs something: a test plan, or a testable that is not skipped.
+    pub has_tests: bool,
+}
+
+/// The schemes of every `.xcodeproj` / `.xcworkspace` directly in `root`, sorted by container
+/// and then by name. Unreadable or malformed scheme files are skipped.
+pub fn schemes(root: &Path) -> Vec<XcodeScheme> {
+    let Ok(entries) = fs::read_dir(root) else { return Vec::new() };
+    let mut containers: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir() && p.extension().is_some_and(|ext| ext == "xcodeproj" || ext == "xcworkspace"))
+        .collect();
+    containers.sort();
+    containers.iter().flat_map(|c| container_schemes(c)).collect()
+}
+
+fn container_schemes(container: &Path) -> Vec<XcodeScheme> {
+    let mut out: Vec<XcodeScheme> = Vec::new();
+    let mut add = |dir: PathBuf, shared: bool| {
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        let mut files: Vec<PathBuf> =
+            entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "xcscheme")).collect();
+        files.sort();
+        for file in files {
+            let Some(name) = file.file_stem().and_then(|s| s.to_str()) else { continue };
+            // A shared scheme wins over a personal copy of the same name.
+            if out.iter().any(|s| s.name == name) {
+                continue;
+            }
+            let Some(xml) = fs::read_to_string(&file).ok() else { continue };
+            if let Some(mut scheme) = parse_scheme(&xml, container) {
+                scheme.name = name.to_owned();
+                scheme.shared = shared;
+                out.push(scheme);
+            }
+        }
+    };
+    add(container.join("xcshareddata/xcschemes"), true);
+    if let Ok(users) = fs::read_dir(container.join("xcuserdata")) {
+        let mut users: Vec<PathBuf> = users.flatten().map(|e| e.path()).collect();
+        users.sort();
+        for user in users {
+            add(user.join("xcschemes"), false);
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// Parses one `.xcscheme` file. `name` and `shared` are left for the caller, which knows the file.
+pub fn parse_scheme(xml: &str, container: &Path) -> Option<XcodeScheme> {
+    let mut scheme = XcodeScheme { container: container.to_owned(), ..Default::default() };
+    let mut reader = Reader::from_str(xml);
+    let mut stack: Vec<String> = Vec::new();
+    let mut seen_root = false;
+    loop {
+        let event = reader.read_event().ok()?;
+        let empty = matches!(event, Event::Empty(_));
+        match event {
+            Event::Start(tag) | Event::Empty(tag) => {
+                let name = tag.local_name().as_ref().to_owned();
+                if stack.is_empty() {
+                    if seen_root || name != "Scheme" {
+                        return None;
+                    }
+                    seen_root = true;
+                }
+                let attr = |key: &str| -> Option<String> {
+                    tag.attributes()
+                        .flatten()
+                        .find(|a| a.key.as_ref() == key)
+                        .and_then(|a| a.normalized_value(XmlVersion::Implicit1_0).ok().map(|v| v.into_owned()))
+                };
+                let enabled = || attr("isEnabled").as_deref() == Some("YES");
+                let action = stack.get(1).map(String::as_str);
+                match (action, name.as_str()) {
+                    (None, "LaunchAction") => scheme.launch_configuration = attr("buildConfiguration"),
+                    (None, "TestAction") => scheme.test_configuration = attr("buildConfiguration"),
+                    (Some("LaunchAction"), "CommandLineArgument") if enabled() => {
+                        scheme.arguments.extend(attr("argument"));
+                    }
+                    (Some("LaunchAction"), "EnvironmentVariable") if enabled() => {
+                        if let Some(key) = attr("key") {
+                            scheme.environment.push((key, attr("value").unwrap_or_default()));
+                        }
+                    }
+                    (Some("TestAction"), "TestableReference") if attr("skipped").as_deref() != Some("YES") => {
+                        scheme.has_tests = true;
+                    }
+                    (Some("TestAction"), "TestPlanReference") => {
+                        scheme.has_tests = true;
+                        if let Some(plan) = attr("reference").map(|r| resolve(&r, container)) {
+                            if attr("default").as_deref() == Some("YES") {
+                                scheme.default_test_plan = Some(plan.clone());
+                            }
+                            scheme.test_plans.push(plan);
+                        }
+                    }
+                    _ => {}
+                }
+                if !empty {
+                    stack.push(name);
+                }
+            }
+            Event::End(_) => {
+                stack.pop()?;
+            }
+            Event::Eof => return (seen_root && stack.is_empty()).then_some(scheme),
+            _ => {}
+        }
+    }
+}
+
+/// Resolves a scheme file reference such as `container:Tests/All.xctestplan`, which is relative
+/// to the folder holding the `.xcodeproj` / `.xcworkspace`.
+fn resolve(reference: &str, container: &Path) -> PathBuf {
+    match reference.split_once(':') {
+        Some(("absolute", path)) => PathBuf::from(path),
+        Some((_, path)) => container.parent().unwrap_or(container).join(path),
+        None => container.parent().unwrap_or(container).join(reference),
+    }
+}
+
+/// Completes an `xcodebuild test` launch: a simulator destination unless the configuration names
+/// one, and a fresh `-resultBundlePath` under `bundles` (xcodebuild refuses an existing one). The
+/// bundles of this configuration's earlier runs are removed.
+pub fn prepare_test(config: &mut crate::RunConfig, bundles: &Path) -> std::io::Result<()> {
+    if !config.args.iter().any(|a| a == "-destination")
+        && let Some(udid) = default_simulator()
+    {
+        config.args.extend(["-destination".to_owned(), format!("id={udid}")]);
+    }
+    if let Some(at) = config.args.iter().position(|a| a == "-resultBundlePath") {
+        config.args.drain(at..(at + 2).min(config.args.len()));
+    }
+    let prefix: String = config.id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    fs::create_dir_all(bundles)?;
+    for entry in fs::read_dir(bundles)?.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&format!("{prefix}-")) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+    let bundle = bundles.join(format!("{prefix}-{stamp}.xcresult"));
+    config.args.extend(["-resultBundlePath".to_owned(), bundle.to_string_lossy().into_owned()]);
+    Ok(())
+}
+
+/// The booted iOS simulator, otherwise the first iPhone of the newest iOS runtime.
+pub fn default_simulator() -> Option<String> {
+    let mut cmd = std::process::Command::new("xcrun");
+    cmd.args(["simctl", "list", "devices", "available", "-j"]);
+    let out = ide_core::process::prepare(&mut cmd).output().ok()?;
+    pick_simulator(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn pick_simulator(json: &str) -> Option<String> {
+    let devices: serde_json::Value = serde_json::from_str(json).ok()?;
+    let mut runtimes: Vec<(Vec<u32>, &Vec<serde_json::Value>)> = devices
+        .get("devices")?
+        .as_object()?
+        .iter()
+        .filter_map(|(runtime, list)| {
+            let version = runtime.strip_prefix("com.apple.CoreSimulator.SimRuntime.iOS-")?;
+            Some((version.split('-').filter_map(|n| n.parse().ok()).collect(), list.as_array()?))
+        })
+        .collect();
+    runtimes.sort_by(|a, b| b.0.cmp(&a.0));
+    let all = || runtimes.iter().flat_map(|(_, list)| list.iter());
+    let field = |d: &serde_json::Value, key: &str| d.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+    all()
+        .find(|d| field(d, "state") == "Booted")
+        .or_else(|| all().find(|d| field(d, "name").starts_with("iPhone")))
+        .map(|d| field(d, "udid"))
+        .filter(|udid| !udid.is_empty())
+}
+
+/// The run configuration parameter that holds the simulator's UDID. Empty means
+/// [`default_simulator`]: the one place a device selector can feed its choice into.
+pub const SIMULATOR_PARAM: &str = "simulator";
+
+/// The `xcodebuild` arguments that pick what is built, and where, for a `kind = "xcode"`
+/// configuration: its `container`, `scheme` and `configuration` params and the simulator.
+pub fn build_args(params: &BTreeMap<String, String>, udid: &str, derived_data: &Path) -> Result<Vec<String>, String> {
+    let param = |key: &str| params.get(key).map(|v| v.trim()).filter(|v| !v.is_empty());
+    let container = param("container").ok_or("No Xcode project or workspace is set")?;
+    let scheme = param("scheme").ok_or("No scheme is set")?;
+    let flag = if container.ends_with(".xcworkspace") { "-workspace" } else { "-project" };
+    let mut args = vec![flag.to_owned(), container.to_owned(), "-scheme".to_owned(), scheme.to_owned()];
+    if let Some(configuration) = param("configuration") {
+        args.extend(["-configuration".to_owned(), configuration.to_owned()]);
+    }
+    args.extend([
+        "-destination".to_owned(),
+        format!("id={udid}"),
+        "-derivedDataPath".to_owned(),
+        derived_data.to_string_lossy().into_owned(),
+    ]);
+    Ok(args)
+}
+
+/// The built `.app` and its bundle id, from `xcodebuild -showBuildSettings -json`: the
+/// scheme's first application target.
+pub fn built_app(settings: &str) -> Result<(PathBuf, String), String> {
+    let json: serde_json::Value =
+        serde_json::from_str(settings).map_err(|e| format!("Unreadable build settings: {e}"))?;
+    let targets = json.as_array().map(Vec::as_slice).unwrap_or_default();
+    let apps = || {
+        targets
+            .iter()
+            .map(|t| &t["buildSettings"])
+            .filter(|b| b["PRODUCT_TYPE"] == "com.apple.product-type.application")
+    };
+    let Some(app) = apps().find(|b| b["PLATFORM_NAME"] == "iphonesimulator") else {
+        return Err(match apps().next().and_then(|b| b["PLATFORM_NAME"].as_str()) {
+            Some("macosx") => "Running macOS apps is not supported yet; only iOS apps run on the Simulator".to_owned(),
+            Some(platform) => format!("The scheme builds an app for {platform}, not the iOS Simulator"),
+            None => "The scheme builds no application".to_owned(),
+        });
+    };
+    let get =
+        |key: &str| app[key].as_str().filter(|v| !v.is_empty()).ok_or(format!("The build settings have no {key}"));
+    Ok((Path::new(get("TARGET_BUILD_DIR")?).join(get("WRAPPER_NAME")?), get("PRODUCT_BUNDLE_IDENTIFIER")?.to_owned()))
+}
+
+/// Quotes `s` as one `sh` word.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// The script a run executes: build, boot the simulator and show it (Xcode 27 replaced the
+/// Simulator app with DeviceHub), install, then launch with the app's output on the console.
+/// The app's arguments follow the script as `$@`. `simctl` passes SIGTERM on to the app but not
+/// the SIGINT a Stop sends, so the script turns that into a SIGTERM.
+pub fn launch_script(build_args: &[String], udid: &str, app: &Path, bundle_id: &str) -> String {
+    let build: Vec<String> = build_args.iter().map(|a| sh_quote(a)).collect();
+    let (udid, app, bundle_id) = (sh_quote(udid), sh_quote(&app.to_string_lossy()), sh_quote(bundle_id));
+    format!(
+        "set -e\n\
+         xcodebuild {} build\n\
+         xcrun simctl bootstatus {udid} -b >/dev/null\n\
+         open -a Simulator 2>/dev/null || open -a DeviceHub 2>/dev/null || true\n\
+         xcrun simctl install {udid} {app}\n\
+         set +e\n\
+         xcrun simctl launch --console-pty --terminate-running-process {udid} {bundle_id} \"$@\" &\n\
+         launch=$!\n\
+         trap 'kill -TERM $launch 2>/dev/null' INT TERM\n\
+         wait $launch; status=$?\n\
+         while kill -0 $launch 2>/dev/null; do wait $launch; status=$?; done\n\
+         exit $status\n",
+        build.join(" ")
+    )
+}
+
+/// Turns a `kind = "xcode"` configuration into the process that builds, installs and launches
+/// its scheme on the simulator. `dir` is the run's working directory; DerivedData goes under
+/// `cache_dir`. The configuration's environment reaches the app as `SIMCTL_CHILD_*`.
+pub fn prepare(dir: &Path, cache_dir: &Path, config: &mut crate::RunConfig) -> IdeResult<()> {
+    if !cfg!(target_os = "macos") {
+        return Err(IdeError::unavailable("Xcode schemes run on macOS only"));
+    }
+    let output = |program: &str, args: &[String]| -> IdeResult<String> {
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args).current_dir(dir);
+        let out = ide_core::process::prepare(&mut cmd)
+            .output()
+            .map_err(|e| IdeError::unavailable(format!("Cannot run {program}: {e}")))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(IdeError::invalid(format!("{program} {} failed:\n{}", args.join(" "), err.trim())));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let params = &config.extras.params;
+    let udid = match params.get(SIMULATOR_PARAM).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(udid) => udid.to_owned(),
+        None => default_simulator().ok_or_else(|| IdeError::unavailable("No iOS simulator is available"))?,
+    };
+    let derived_data = cache_dir.join("xcode/DerivedData");
+    let args = build_args(params, &udid, &derived_data).map_err(IdeError::invalid)?;
+    let settings = output("xcodebuild", &[args.as_slice(), &["-showBuildSettings".into(), "-json".into()]].concat())?;
+    let (app, bundle_id) = built_app(&settings).map_err(IdeError::invalid)?;
+    let app_args = crate::import::split_args(params.get("arguments").map_or("", String::as_str));
+    config.command = "/bin/sh".into();
+    config.args = ["-c".to_owned(), launch_script(&args, &udid, &app, &bundle_id), "xcode-run".to_owned()]
+        .into_iter()
+        .chain(app_args)
+        .collect();
+    config.env = std::mem::take(&mut config.env).into_iter().map(|(k, v)| (format!("SIMCTL_CHILD_{k}"), v)).collect();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixtures() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/xcode")
+    }
+
+    #[test]
+    fn reads_shared_and_personal_schemes_of_each_container() {
+        let root = fixtures();
+        let found = schemes(&root);
+        let names: Vec<_> =
+            found.iter().map(|s| (s.container.file_name().unwrap().to_str().unwrap(), &*s.name, s.shared)).collect();
+        // `Broken.xcscheme` is skipped; the personal `App` copy loses to the shared one.
+        assert_eq!(
+            names,
+            [
+                ("App.xcodeproj", "App", true),
+                ("App.xcodeproj", "Scratch", false),
+                ("App.xcworkspace", "Everything", true)
+            ]
+        );
+
+        let app = &found[0];
+        assert_eq!(app.container, root.join("App.xcodeproj"));
+        assert_eq!(app.launch_configuration.as_deref(), Some("Staging"));
+        assert_eq!(app.test_configuration.as_deref(), Some("Debug"));
+        // Disabled entries and the TestAction's own arguments are left out; entities are decoded.
+        assert_eq!(app.arguments, ["-com.apple.CoreData.SQLDebug 1", "--name=\"A & B\""]);
+        assert_eq!(app.environment, [("API_HOST".to_owned(), "localhost:8080".to_owned())]);
+        assert_eq!(app.test_plans, [root.join("Tests/Unit.xctestplan"), root.join("Tests/All.xctestplan")]);
+        assert_eq!(app.default_test_plan, Some(root.join("Tests/All.xctestplan")));
+
+        let scratch = &found[1];
+        assert_eq!(scratch.launch_configuration.as_deref(), Some("Debug"));
+        assert_eq!(scratch.test_configuration, None);
+        assert!(scratch.arguments.is_empty() && scratch.test_plans.is_empty());
+
+        let everything = &found[2];
+        assert_eq!(everything.default_test_plan, Some(PathBuf::from("/tmp/Shared.xctestplan")));
+        assert_eq!(everything.launch_configuration, None);
+    }
+
+    #[test]
+    fn rejects_files_that_are_not_schemes() {
+        let c = Path::new("A.xcodeproj");
+        assert_eq!(parse_scheme("not xml <", c), None);
+        assert_eq!(parse_scheme("<Workspace/>", c), None);
+        assert_eq!(parse_scheme("<Scheme><LaunchAction>", c), None);
+        assert!(parse_scheme("<Scheme/>", c).is_some());
+    }
+
+    #[test]
+    fn a_test_action_has_tests_when_a_testable_is_not_skipped() {
+        let c = Path::new("A.xcodeproj");
+        let scheme = |testables: &str| {
+            parse_scheme(&format!("<Scheme><TestAction><Testables>{testables}</Testables></TestAction></Scheme>"), c)
+                .unwrap()
+                .has_tests
+        };
+        assert!(!scheme(""));
+        assert!(!scheme(r#"<TestableReference skipped = "YES"/>"#));
+        assert!(scheme(r#"<TestableReference skipped = "YES"/><TestableReference skipped = "NO"/>"#));
+    }
+
+    #[test]
+    fn picks_the_booted_simulator_then_the_newest_iphone() {
+        let list = |booted: &str| {
+            format!(
+                r#"{{"devices": {{
+                    "com.apple.CoreSimulator.SimRuntime.iOS-18-2": [{{"name": "iPhone 16", "udid": "OLD", "state": "{booted}"}}],
+                    "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [
+                        {{"name": "iPad Air", "udid": "PAD", "state": "Shutdown"}},
+                        {{"name": "iPhone 18", "udid": "NEW", "state": "Shutdown"}}],
+                    "com.apple.CoreSimulator.SimRuntime.watchOS-12-0": [{{"name": "Watch", "udid": "W", "state": "Booted"}}]
+                }}}}"#
+            )
+        };
+        assert_eq!(pick_simulator(&list("Booted")).as_deref(), Some("OLD"));
+        assert_eq!(pick_simulator(&list("Shutdown")).as_deref(), Some("NEW"));
+        assert_eq!(pick_simulator("{}"), None);
+    }
+
+    #[test]
+    fn a_test_launch_gets_a_fresh_result_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("xcode_test_A-1.xcresult");
+        let other = dir.path().join("xcode_test_B-1.xcresult");
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let mut config = crate::RunConfig {
+            id: "xcode:test:A".into(),
+            name: String::new(),
+            kind: "xcode-test".into(),
+            command: "xcodebuild".into(),
+            args: ["test", "-destination", "id=X", "-resultBundlePath", "/tmp/r.xcresult"].map(String::from).into(),
+            cwd: None,
+            env: Default::default(),
+            detected: true,
+            is_test: true,
+            debug_adapter: None,
+            allow_parallel: false,
+            extras: Default::default(),
+        };
+        prepare_test(&mut config, dir.path()).unwrap();
+        assert_eq!(config.args[..3], ["test", "-destination", "id=X"]);
+        assert_eq!(config.args[3], "-resultBundlePath");
+        assert!(config.args[4].contains("xcode_test_A-") && config.args[4].ends_with(".xcresult"));
+        assert_eq!(config.args.len(), 5);
+        assert!(!old.exists() && other.exists());
+    }
+
+    #[test]
+    fn a_root_without_xcode_projects_has_no_schemes() {
+        assert!(schemes(&fixtures().join("App.xcodeproj")).is_empty());
+        assert!(schemes(Path::new("/nonexistent")).is_empty());
+    }
+
+    #[test]
+    fn build_args_name_the_container_scheme_configuration_and_simulator() {
+        let mut params: BTreeMap<String, String> =
+            [("container", "App.xcworkspace"), ("scheme", "App"), ("configuration", "Staging")]
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .into();
+        let dd = Path::new("/cache/DerivedData");
+        assert_eq!(
+            build_args(&params, "U1", dd).unwrap(),
+            [
+                "-workspace",
+                "App.xcworkspace",
+                "-scheme",
+                "App",
+                "-configuration",
+                "Staging",
+                "-destination",
+                "id=U1",
+                "-derivedDataPath",
+                "/cache/DerivedData"
+            ]
+        );
+        params.insert("container".into(), "App.xcodeproj".into());
+        params.remove("configuration");
+        assert_eq!(
+            build_args(&params, "U1", dd).unwrap()[..5],
+            ["-project", "App.xcodeproj", "-scheme", "App", "-destination"]
+        );
+        params.remove("scheme");
+        assert_eq!(build_args(&params, "U1", dd).unwrap_err(), "No scheme is set");
+    }
+
+    #[test]
+    fn built_app_is_the_schemes_simulator_application() {
+        let settings = |platform: &str| {
+            format!(
+                r#"[
+                {{"target": "AppTests", "buildSettings": {{"PRODUCT_TYPE": "com.apple.product-type.bundle.unit-test", "PLATFORM_NAME": "{platform}"}}}},
+                {{"target": "App", "buildSettings": {{"PRODUCT_TYPE": "com.apple.product-type.application", "PLATFORM_NAME": "{platform}",
+                  "TARGET_BUILD_DIR": "/dd/Build/Products/Debug-iphonesimulator", "WRAPPER_NAME": "App.app",
+                  "PRODUCT_BUNDLE_IDENTIFIER": "dev.example.App"}}}}
+            ]"#
+            )
+        };
+        assert_eq!(
+            built_app(&settings("iphonesimulator")).unwrap(),
+            (PathBuf::from("/dd/Build/Products/Debug-iphonesimulator/App.app"), "dev.example.App".to_owned())
+        );
+        assert!(built_app(&settings("macosx")).unwrap_err().contains("macOS apps is not supported"));
+        assert_eq!(built_app("[]").unwrap_err(), "The scheme builds no application");
+    }
+
+    /// Runs the script against stub `xcodebuild`, `xcrun` and `open` that log their arguments; the
+    /// stub `simctl launch` runs until it gets SIGTERM, which a Stop's SIGINT must turn into.
+    #[cfg(unix)]
+    #[test]
+    fn launch_script_builds_installs_launches_and_stops_the_app() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let stub = |tool: &str, then: &str| {
+            let path = dir.path().join(tool);
+            let body = format!(
+                "#!/bin/sh\nprintf '{tool}' >> \"$LOG\"; printf ' [%s]' \"$@\" >> \"$LOG\"; echo >> \"$LOG\"\n{then}"
+            );
+            fs::write(&path, body).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        stub("xcodebuild", "");
+        stub("open", "");
+        stub(
+            "xcrun",
+            "[ \"$2\" = launch ] || exit 0\ntrap 'echo terminated >> \"$LOG\"; exit 0' TERM\nwhile :; do sleep 0.05; done\n",
+        );
+        let build = ["-project".to_owned(), "My App.xcodeproj".to_owned(), "-scheme".to_owned(), "It's".to_owned()];
+        let script = launch_script(&build, "U1", Path::new("/dd/My App.app"), "dev.example.App");
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", &script, "xcode-run", "--greeting", "hi there"])
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+            .env("LOG", &log)
+            .spawn()
+            .unwrap();
+        let launched = || fs::read_to_string(&log).unwrap_or_default().contains("[launch]");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !launched() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+        assert!(child.wait().unwrap().success());
+        assert_eq!(
+            fs::read_to_string(&log).unwrap(),
+            "xcodebuild [-project] [My App.xcodeproj] [-scheme] [It's] [build]\n\
+             xcrun [simctl] [bootstatus] [U1] [-b]\n\
+             open [-a] [Simulator]\n\
+             xcrun [simctl] [install] [U1] [/dd/My App.app]\n\
+             xcrun [simctl] [launch] [--console-pty] [--terminate-running-process] [U1] [dev.example.App] [--greeting] [hi there]\n\
+             terminated\n"
+        );
+    }
+}

@@ -163,8 +163,32 @@ impl DiskSpelling {
 
 type Entries = (BTreeMap<String, Entry>, HashSet<String>);
 
+/// Stat checks for a work tree on a network share: mtime and size only.
+///
+/// A share's index is usually written by git on the server too, whose inode, owner and change
+/// time never match what Windows reports for the same file (inode 0, creation time). Every
+/// tracked file would then fail the stat check and be read in full to compare its content,
+/// over the network, on each status; and the index written back would fail the same way for
+/// git on the server.
+const NETWORK_STAT_CONFIG: [(&str, &str); 2] = [("core.checkStat", "minimal"), ("core.trustCTime", "false")];
+
+fn on_network(r: &Repo) -> bool {
+    ide_core::network_path::is_network_path(r.root())
+}
+
 fn gix_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
-    let repo = r.gix()?;
+    let mut repo = r.gix()?;
+    if on_network(r) {
+        use gix::config::tree::{Core, Key};
+        let mut config = repo.config_snapshot_mut();
+        let keys: [&'static dyn Key; 2] = [&Core::CHECK_STAT, &Core::TRUST_C_TIME];
+        for (key, (_, value)) in keys.into_iter().zip(NETWORK_STAT_CONFIG) {
+            if let Err(e) = config.set_value(key, value) {
+                tracing::debug!("{}: {e}", key.logical_name());
+            }
+        }
+        config.commit().map_err(gx)?;
+    }
     let mut map: BTreeMap<String, Entry> = BTreeMap::new();
     let mut conflicts: HashSet<String> = HashSet::new();
 
@@ -279,12 +303,22 @@ fn read_only() -> [(&'static str, &'static std::ffi::OsStr); 1] {
     [("GIT_OPTIONAL_LOCKS", std::ffi::OsStr::new("0"))]
 }
 
+/// `-c` options for [`NETWORK_STAT_CONFIG`] when the work tree is on a network share.
+fn network_args(r: &Repo) -> Vec<String> {
+    if !on_network(r) {
+        return Vec::new();
+    }
+    NETWORK_STAT_CONFIG.iter().flat_map(|(key, value)| ["-c".to_owned(), format!("{key}={value}")]).collect()
+}
+
 /// `git status --porcelain=v2`: what git lists, unreadable directories skipped.
 /// In Restricted Mode git compares content without the repository's clean/process
 /// filters and doesn't ask submodules for their own status (which runs their config).
 fn cli_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
     let overrides = crate::cli::filter_overrides(r.root(), &ide_core::CancellationToken::new())?;
     let mut args: Vec<&str> = overrides.iter().map(String::as_str).collect();
+    let network = network_args(r);
+    args.extend(network.iter().map(String::as_str));
     args.extend(["status", "--porcelain=v2", "-z", "--untracked-files=all"]);
     if !crate::execution_allowed() {
         args.push("--ignore-submodules=dirty");
@@ -298,6 +332,8 @@ fn cli_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
 fn cli_status_paths(r: &Repo, ignored: &IgnoredNames, paths: &[String]) -> IdeResult<Entries> {
     let overrides = crate::cli::filter_overrides(r.root(), &ide_core::CancellationToken::new())?;
     let mut args: Vec<&str> = overrides.iter().map(String::as_str).collect();
+    let network = network_args(r);
+    args.extend(network.iter().map(String::as_str));
     args.extend(["--literal-pathspecs", "status", "--porcelain=v2", "-z", "--untracked-files=all"]);
     if !crate::execution_allowed() {
         args.push("--ignore-submodules=dirty");
