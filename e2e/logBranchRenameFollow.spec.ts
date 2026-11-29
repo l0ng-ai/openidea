@@ -132,7 +132,7 @@ test("Ctrl+L toggles focus between Git Log filters and commits, including File H
         const store = "/src/features/vcs/logStore.ts";
         const { useGitLog } = await import(/* @vite-ignore */ store);
         const state = useGitLog.getState();
-        return state.logTabs.find((tab) => tab.id === state.shownLog)?.kind;
+        return state.logTabs.find((tab: { id: string; kind: string }) => tab.id === state.shownLog)?.kind;
       }),
     )
     .toBe("history");
