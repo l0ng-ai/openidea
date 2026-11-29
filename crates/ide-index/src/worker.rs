@@ -335,7 +335,7 @@ impl Shared {
             by_dir.entry(dir).or_default().push(i);
         }
         let by_dir: Vec<(&str, Vec<usize>)> = by_dir.into_iter().collect();
-        let entries: Option<Vec<Vec<(FileEntry, Vec<StoredSymbol>)>>> = INDEX_POOL.install(|| {
+        let entries: Option<Vec<Vec<Indexed>>> = INDEX_POOL.install(|| {
             by_dir
                 .par_iter()
                 .map(|(dir, files)| {
@@ -1148,6 +1148,9 @@ impl Shared {
 }
 
 type ContentHash = [u8; 32];
+
+/// A file validated on a warm start, with its stored symbols.
+type Indexed = (FileEntry, Vec<StoredSymbol>);
 
 /// `Some(prev_hash)` when `f` is missing or stale in `d` (`None` inner hash when
 /// the file must be parsed fresh); `None` when `d` is already current for `f`.
