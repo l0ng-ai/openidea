@@ -842,6 +842,29 @@ fn external_reload_tells_the_editor_the_new_encoding_and_line_ending() {
 }
 
 #[test]
+fn load_changes_from_disk_tells_the_editor_a_new_bom() {
+    let f = fixture();
+    let path = f.root.join("plain.txt");
+    fs::write(&path, "text").unwrap();
+    let info = f.docs.open(&path).unwrap();
+    f.docs.replace_all(info.id, "edited").unwrap();
+    fs::write(&path, b"\xEF\xBB\xBFtext").unwrap();
+    f.docs.discard_and_reload(info.id).unwrap();
+    let seen: Vec<_> = f
+        .events
+        .lock()
+        .iter()
+        .filter_map(|e| match e {
+            IdeEvent::DocEncoding { doc, encoding, has_bom, .. } if *doc == info.id => {
+                Some((encoding.clone(), *has_bom))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(seen, [("utf-8".to_owned(), true)]);
+}
+
+#[test]
 fn utf8_bom_is_added_and_removed_on_save() {
     let f = fixture();
     let path = f.root.join("bom.txt");
