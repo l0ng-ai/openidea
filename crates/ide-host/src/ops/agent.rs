@@ -7,10 +7,10 @@ use ide_agent::registry::{AgentRegistry, RegistryPaths};
 use ide_agent::{
     AcpImportOutcome, AgentAcceptOutcome, AgentChange, AgentChanges, AgentChangesView, AgentCliOffer,
     AgentCliUpdateResult, AgentCommand, AgentContextUsage, AgentEntry, AgentEvent, AgentLoginEvent, AgentModelCatalog,
-    AgentProbe, AgentPrompt, AgentProvider, AgentQueued, AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentTask,
-    CopilotAuthStatus, CustomAgentInput, ExternalSession, InstallRemoteSkillRequest, LoginLaunch, McpExternalSource,
-    McpImportSelection, McpProbeResult, McpScope, McpServer, McpServerInput, McpTransport, NewAgentTask,
-    RemoteSkillBrowseResult, RemoteSkillPreview, SkillsPolicy,
+    AgentProbe, AgentPrompt, AgentProvider, AgentQueued, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy,
+    AgentSkillState, AgentTask, CopilotAuthStatus, CustomAgentInput, ExternalSession, InstallRemoteSkillRequest,
+    LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult, McpScope, McpServer, McpServerInput,
+    McpTransport, NewAgentTask, RemoteSkillBrowseResult, RemoteSkillPreview, SkillsPolicy,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -144,12 +144,18 @@ fn prepare_login_launch_env(
     env: &mut std::collections::BTreeMap<String, String>,
     host_has: impl Fn(&str) -> bool,
 ) {
-    if !is_remote {
-        return;
-    }
     let has_non_empty = |env: &std::collections::BTreeMap<String, String>, key: &str| {
         env.get(key).is_some_and(|v| !v.is_empty()) || host_has(key)
     };
+    // Skip `gh`'s `termenv` OSC 11 background-color probe during interactive login (`gh auth login`
+    // renders no markdown); if an OSC 11 reply arrives late over a PTY or SSH link, `survey` aborts
+    // with `unexpected escape sequence from terminal: ['\x1b' ']']`.
+    if target_is_gh && !has_non_empty(env, "GLAMOUR_STYLE") {
+        env.insert("GLAMOUR_STYLE".into(), "notty".into());
+    }
+    if !is_remote {
+        return;
+    }
     // `openidea-server` spawns sign-in commands in a real PTY even inside WSL, dev containers,
     // and `--web`, where `SSH_*` variables are absent; mark the session remote so CLIs such as
     // `copilot login` choose OAuth device-code sign-in over a remote-only loopback server.
@@ -608,6 +614,74 @@ pub async fn agent_context_usage(host: &Host, window: &str, task: String) -> Ide
 #[command(trust = always)]
 pub fn agent_cancel(host: &Host, window: &str, task: String, subagent: Option<String>) -> IdeResult<()> {
     host.project(window)?.agents.cancel(&task, subagent)
+}
+
+/// Resumes an interrupted task with a continuation turn (or immediately wakes a task waiting
+/// in the transient network outage retry loop).
+#[command(trust = trusted)]
+pub async fn agent_resume_task(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.resume(&task)).await
+}
+
+/// Resumes all interrupted tasks in the project and returns their IDs.
+#[command(trust = trusted)]
+pub async fn agent_resume_all_interrupted(host: &Host, window: &str) -> IdeResult<Vec<String>> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.resume_all_interrupted()).await
+}
+
+/// Clears a task's interrupted state without sending a continuation prompt.
+#[command(trust = always)]
+pub async fn agent_dismiss_interrupted(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.dismiss_interrupted(&task)).await
+}
+
+/// Marks a task as read (`unread = false`) when viewed by the user.
+#[command(trust = always)]
+pub async fn agent_mark_read(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.mark_read(&task)).await
+}
+
+/// Overrides the recovery / network auto-retry window (`None` = global default,
+/// `Some(0)` = Off / Ask, `Some(minutes)` = override) for `task`.
+#[command(trust = trusted)]
+pub async fn agent_set_recovery_window(host: &Host, window: &str, task: String, minutes: Option<u32>) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.set_recovery_window(&task, minutes)).await
+}
+
+/// Arms or clears the one-shot auto-resume flag on active/interrupted tasks before window close.
+#[command(trust = trusted)]
+pub async fn agent_set_auto_resume_once(host: &Host, window: &str, tasks: Vec<String>, enabled: bool) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || {
+        agents.set_auto_resume_once(&tasks, enabled);
+        Ok(())
+    })
+    .await
+}
+
+/// Wakes any task waiting in the transient network outage loop so reachability is probed now.
+#[command(trust = always)]
+pub fn agent_poke_network(host: &Host, window: &str) -> IdeResult<()> {
+    host.project(window)?.agents.poke_network();
+    Ok(())
+}
+
+/// Reconciles interrupted tasks once per `AgentManager` incarnation according to the user's
+/// recovery policy and safety guardrails.
+#[command(trust = trusted)]
+pub async fn agent_reconcile_interrupted(host: &Host, window: &str) -> IdeResult<AgentRecoveryReport> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || Ok(agents.reconcile_interrupted())).await
 }
 
 /// Stops one of the task's background tasks.
@@ -1602,25 +1676,36 @@ mod tests {
 
     #[test]
     fn prepare_login_launch_env_marks_remote_sessions_for_device_code_auth() {
-        let mut desktop_env = std::collections::BTreeMap::new();
-        prepare_login_launch_env(false, true, &mut desktop_env, |_| false);
-        assert!(desktop_env.is_empty());
+        let mut desktop_agent_env = std::collections::BTreeMap::new();
+        prepare_login_launch_env(false, false, &mut desktop_agent_env, |_| false);
+        assert!(desktop_agent_env.is_empty());
+
+        let mut desktop_gh_env = std::collections::BTreeMap::new();
+        prepare_login_launch_env(false, true, &mut desktop_gh_env, |_| false);
+        assert_eq!(desktop_gh_env.get("GLAMOUR_STYLE").map(String::as_str), Some("notty"));
+        assert!(!desktop_gh_env.contains_key("REMOTE_CONTAINERS"));
+        assert!(!desktop_gh_env.contains_key("GH_BROWSER"));
 
         let mut remote_agent_env = std::collections::BTreeMap::new();
         prepare_login_launch_env(true, false, &mut remote_agent_env, |_| false);
         assert_eq!(remote_agent_env.get("REMOTE_CONTAINERS").map(String::as_str), Some("1"));
         assert!(!remote_agent_env.contains_key("GH_BROWSER"));
+        assert!(!remote_agent_env.contains_key("GLAMOUR_STYLE"));
 
         let mut remote_gh_env = std::collections::BTreeMap::new();
         prepare_login_launch_env(true, true, &mut remote_gh_env, |_| false);
         assert_eq!(remote_gh_env.get("REMOTE_CONTAINERS").map(String::as_str), Some("1"));
         assert_eq!(remote_gh_env.get("GH_BROWSER").map(String::as_str), Some("true"));
+        assert_eq!(remote_gh_env.get("GLAMOUR_STYLE").map(String::as_str), Some("notty"));
 
-        // Preserves existing SSH/remote indicators and explicit browser settings.
+        // Preserves existing SSH/remote indicators, browser settings, and GLAMOUR_STYLE.
         let mut ssh_env = std::collections::BTreeMap::new();
-        prepare_login_launch_env(true, true, &mut ssh_env, |k| matches!(k, "SSH_CONNECTION" | "BROWSER"));
+        prepare_login_launch_env(true, true, &mut ssh_env, |k| {
+            matches!(k, "SSH_CONNECTION" | "BROWSER" | "GLAMOUR_STYLE")
+        });
         assert!(!ssh_env.contains_key("REMOTE_CONTAINERS"));
         assert!(!ssh_env.contains_key("GH_BROWSER"));
+        assert!(!ssh_env.contains_key("GLAMOUR_STYLE"));
     }
 }
 
@@ -1639,6 +1724,7 @@ ide_command::domain!(
     agent_copilot_auth_status,
     agent_create,
     agent_delete,
+    agent_dismiss_interrupted,
     agent_entries,
     agent_external_sessions,
     agent_fork,
@@ -1648,6 +1734,7 @@ ide_command::domain!(
     agent_hermes_profiles,
     agent_import_session,
     agent_login_spawn,
+    agent_mark_read,
     agent_mcp_discover_sources,
     agent_mcp_import,
     agent_mcp_import_selected,
@@ -1657,25 +1744,31 @@ ide_command::domain!(
     agent_mcp_save_json,
     agent_mcp_set_enabled,
     agent_mcp_test,
+    agent_poke_network,
     agent_preview_copilot_models,
     agent_probe,
     agent_prompt,
     agent_providers,
+    agent_reconcile_interrupted,
     agent_refresh_models,
     agent_registry_install,
     agent_registry_list,
     agent_registry_remove,
     agent_rename,
     agent_respond,
+    agent_resume_all_interrupted,
+    agent_resume_task,
     agent_rollback,
     agent_rollback_changes,
     agent_send_queued_now,
     agent_set_additional_args,
+    agent_set_auto_resume_once,
     agent_set_command,
     agent_shell,
     agent_set_config,
     agent_set_env,
     agent_set_mcp_overrides,
+    agent_set_recovery_window,
     agent_set_skill_overrides,
     agent_skills_browse,
     agent_skills_install,
