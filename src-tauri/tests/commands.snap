@@ -475,6 +475,7 @@ mcp_report_problems                          trusted            project_host bin
 mcp_respond                                  trusted            project_host bindings sync
 mcp_respond_with                             trusted            project_host bindings sync
 mcp_server_status                            outside_restricted project_host bindings sync
+mcp_server_tools                             always             project_host bindings sync
 mcp_set_focused_editor                       trusted            project_host bindings sync
 mcp_set_open_editors                         trusted            project_host bindings sync
 mcp_ui_ready                                 trusted            project_host bindings sync
