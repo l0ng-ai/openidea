@@ -14,6 +14,65 @@ pub const DATA_ENV: &str = "OPENIDEA_DATA_DIR";
 /// Moves the logs.
 pub const LOG_ENV: &str = "OPENIDEA_LOG_DIR";
 
+/// A portable install's settings file, next to the executable: `NAME=value` lines setting the
+/// variables above (and only those), so the install needs no environment. A variable already set
+/// in the environment wins; a relative value is taken from the file's folder.
+pub const PROPERTIES_FILE: &str = "openidea.properties";
+
+/// The folder `openidea.properties` is read from: the executable's, the AppImage file's when run
+/// from one, the folder holding the `.app` bundle on macOS.
+fn install_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    // `APPIMAGE` is inherited by everything started from inside one; only trust it for the
+    // executable it mounted.
+    let appdir = std::env::var_os("APPDIR").filter(|v| !v.is_empty());
+    if let (Some(image), Some(appdir)) = (std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()), appdir)
+        && exe.starts_with(appdir)
+    {
+        return PathBuf::from(image).parent().map(Path::to_path_buf);
+    }
+    let dir = exe.parent()?;
+    if cfg!(target_os = "macos")
+        && let Some(bundle) = dir.ancestors().nth(2).filter(|b| b.extension().is_some_and(|e| e == "app"))
+    {
+        return bundle.parent().map(Path::to_path_buf);
+    }
+    Some(dir.to_path_buf())
+}
+
+/// The variables an `openidea.properties` in `dir` sets, made absolute, leaving out those
+/// `is_set` reports the environment already has. Unknown keys and comments (`#`, `!`) are ignored.
+fn properties_in(dir: &Path, text: &str, is_set: impl Fn(&str) -> bool) -> Vec<(&'static str, PathBuf)> {
+    let mut out: Vec<(&'static str, PathBuf)> = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.starts_with(['#', '!']) {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let (key, value) = (key.trim(), value.trim());
+        let Some(name) = [CONFIG_ENV, DATA_ENV, LOCAL_DATA_ENV, LOG_ENV].into_iter().find(|n| *n == key) else {
+            continue;
+        };
+        if value.is_empty() || is_set(name) || out.iter().any(|(n, _)| *n == name) {
+            continue;
+        }
+        // An absolute value replaces `dir`.
+        out.push((name, dir.join(value)));
+    }
+    out
+}
+
+/// Applies the install's `openidea.properties` to the environment, so the directories below and
+/// every process the IDE starts see the same locations. Call first thing in `main`.
+pub fn load_properties_file() {
+    let Some(dir) = install_dir() else { return };
+    let Ok(text) = fs::read_to_string(dir.join(PROPERTIES_FILE)) else { return };
+    for (name, value) in properties_in(&dir, &text, |n| std::env::var_os(n).is_some_and(|v| !v.is_empty())) {
+        // SAFETY: called at the start of `main`, before any other thread exists.
+        unsafe { std::env::set_var(name, value) };
+    }
+}
+
 /// `$OPENIDEA_CONFIG_DIR/<identifier>` when set, else the OS configuration directory
 /// (Tauri's `app_config_dir`). Like the local data, the identifier keeps release and
 /// per-worktree debug builds apart under one root; a relative path is an error.
@@ -662,6 +721,23 @@ mod tests {
         copy_profile(&source, &tmp.path().join("copy")).unwrap();
         assert_eq!(fs::read_to_string(tmp.path().join("copy/Default/IndexedDB/db")).unwrap(), "kept");
         assert!(!tmp.path().join("copy/Default/Cache").exists());
+    }
+
+    #[test]
+    fn a_properties_file_sets_the_directory_variables_relative_to_its_folder() {
+        let dir = std::env::temp_dir().join("portable");
+        let abs = std::env::temp_dir().join("elsewhere");
+        let text = format!(
+            "# portable install\n! also a comment\nOPENIDEA_CONFIG_DIR = data\nOPENIDEA_DATA_DIR=data\n\
+             OPENIDEA_LOCAL_DATA_DIR={}\nOPENIDEA_LOG_DIR=\nOPENIDEA_CONFIG_DIR=ignored\nPATH=/bin\nnot a pair\n",
+            abs.display()
+        );
+        let set = properties_in(&dir, &text, |_| false);
+        assert_eq!(set, [(CONFIG_ENV, dir.join("data")), (DATA_ENV, dir.join("data")), (LOCAL_DATA_ENV, abs.clone())]);
+        // The environment wins over the file.
+        let set = properties_in(&dir, &text, |n| n == CONFIG_ENV);
+        assert_eq!(set.iter().map(|(n, _)| *n).collect::<Vec<_>>(), [DATA_ENV, LOCAL_DATA_ENV]);
+        assert!(set.iter().all(|(_, v)| v.is_absolute()));
     }
 
     #[test]
