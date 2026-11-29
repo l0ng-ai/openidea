@@ -58,6 +58,7 @@ type Emit = Arc<dyn Fn(&FsBatch) + Send + Sync>;
 /// `on_change` (used by the index) with the same batch. Stops when dropped;
 /// no callback runs after `drop` returns.
 pub struct Watcher {
+    root: PathBuf,
     inner: Inner,
     excludes: SharedExcludes,
     rules: Arc<GitignoreStack>,
@@ -116,7 +117,7 @@ impl Watcher {
                 (Self::start_polling(&root, filter, emit, mode)?, Some(e.message))
             }
         };
-        Ok(Self { inner, excludes: shared, rules, polling })
+        Ok(Self { root, inner, excludes: shared, rules, polling })
     }
 
     /// Why changes are polled for instead of reported by the OS; `None` when they are.
@@ -142,6 +143,24 @@ impl Watcher {
     pub fn reload_ignore_rules(&self) {
         self.rules.reload_repo_level();
         self.rules.invalidate_tree(self.rules.repo_root().unwrap_or(Path::new("/")));
+    }
+
+    /// The watched directory (canonical).
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Repository enclosing the watched root, if any.
+    pub fn repo_root(&self) -> Option<&Path> {
+        self.rules.repo_root()
+    }
+
+    /// [`crate::read_dir`] reusing this watcher's ignore rules for directories below its root.
+    /// They are invalidated by the watcher's own events, so expanding folder after folder does not
+    /// look for `.git` and re-read every `.gitignore` up to the repository root each time.
+    pub fn read_dir(&self, dir: &Path, excludes: &[String]) -> IdeResult<Vec<crate::FileEntry>> {
+        let shared = dir.starts_with(&self.root).then_some(&*self.rules);
+        crate::read_dir_with(dir, excludes, shared)
     }
 
     /// Number of OS-level watches (1 in recursive and flat mode).
@@ -2224,7 +2243,7 @@ mod tests {
         let (excludes, rules) = (filter.excludes.clone(), filter.gitignore.clone());
         let emit: Emit = Arc::new(move |b: &FsBatch| batches.lock().push(b.clone()));
         let inner = Watcher::start_polling(root, filter, emit, WatchMode::default()).unwrap();
-        Watcher { inner, excludes, rules, polling: Some("cannot start file watcher".into()) }
+        Watcher { root: root.to_path_buf(), inner, excludes, rules, polling: Some("cannot start file watcher".into()) }
     }
 
     #[test]
@@ -2311,7 +2330,7 @@ mod tests {
             notify::Config::default(),
         )
         .unwrap();
-        let watcher = Watcher { inner, excludes, rules, polling: None };
+        let watcher = Watcher { root: root.clone(), inner, excludes, rules, polling: None };
         assert!(watcher.polling().is_none(), "the OS watcher did start");
         let deadline = Instant::now() + Duration::from_secs(10);
         while watcher.unwatched_reason().is_none() && Instant::now() < deadline {

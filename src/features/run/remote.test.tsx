@@ -54,6 +54,7 @@ import { duplicateConfig, upsertConfig, userConfigs } from "./configs";
 import { activate } from "./index";
 import {
   containerExecutorBlocked,
+  containerTarget,
   remoteDebugBlocked,
   remoteLabel,
   startRemedy,
@@ -212,8 +213,69 @@ describe("remote debugging", () => {
     await executeAction("run.debugConfig", remote.id);
     expect(startConfig).not.toHaveBeenCalled();
     expect(notify).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Debugging on run targets is not supported", level: "warning" }),
+      expect.objectContaining({ title: "Only Python can be debugged on SSH run targets", level: "warning" }),
     );
+  });
+
+  it("runs Python on an SSH host under debugpy and attaches through the forwarded port", async () => {
+    const attach = vi.fn();
+    const off = registerActions([{ id: "debug.attach", title: "Attach", run: ({ arg }) => attach(arg) }]);
+    vi.useFakeTimers();
+    try {
+      const py = cfg("app", { target: "box", debugAdapter: "debugpy" });
+      useRun.setState({ configs: [py], loaded: true });
+      ipc.runStart.mockResolvedValueOnce(ok);
+      await executeAction("run.debugConfig", py.id);
+      expect(ipc.runStart).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "app", params: { targetDebug: "true" } }),
+        expect.anything(),
+        expect.any(Number),
+      );
+      // Uploading the project and debugpy may take longer than a container start: no timeout.
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(ipc.runStop).not.toHaveBeenCalled();
+      const channel = ipc.runStart.mock.calls.at(-1)![1] as { onmessage: (m: unknown) => void };
+      channel.onmessage({
+        kind: "stderr",
+        text: "debugpy is waiting for the debugger on port 50123, project folder /home/me/app\n",
+      });
+      await vi.waitFor(() =>
+        expect(attach).toHaveBeenCalledWith(
+          expect.objectContaining({ hostName: "127.0.0.1", port: 50123, remoteRoot: "/home/me/app", process: 3 }),
+        ),
+      );
+      expect(notify).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      off();
+    }
+  });
+
+  it("stops an SSH debug run whose program never announces debugpy", async () => {
+    const off = registerActions([{ id: "debug.attach", title: "Attach", run: () => undefined }]);
+    vi.useFakeTimers();
+    try {
+      const py = cfg("app", { target: "box", debugAdapter: "debugpy" });
+      useRun.setState({ configs: [py], loaded: true });
+      ipc.runStart.mockResolvedValueOnce(ok);
+      await executeAction("run.debugConfig", py.id);
+      const channel = ipc.runStart.mock.calls.at(-1)![1] as { onmessage: (m: unknown) => void };
+      // Uploads take as long as they take; the wait starts with the program.
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(ipc.runStop).not.toHaveBeenCalled();
+      channel.onmessage({ kind: "stderr", text: "debugpy is starting\n" });
+      await vi.advanceTimersByTimeAsync(121_000);
+      expect(ipc.runStop).toHaveBeenCalledWith(3);
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Cannot start debugging on the SSH host",
+          body: expect.stringContaining("SSH host's Python interpreter"),
+        }),
+      );
+    } finally {
+      vi.useRealTimers();
+      off();
+    }
   });
 
   describe("in containers", () => {
@@ -311,7 +373,7 @@ describe("remote debugging", () => {
       await executeAction("run.debugConfig", py.id);
       expect(startConfig).not.toHaveBeenCalled();
       expect(ipc.runStart).toHaveBeenCalledWith(
-        expect.objectContaining({ id: "app", params: { containerDebug: "true" } }),
+        expect.objectContaining({ id: "app", params: { targetDebug: "true" } }),
         expect.anything(),
         expect.any(Number),
       );
@@ -378,6 +440,25 @@ describe("coverage and profiling", () => {
     expect(containerExecutorBlocked(cfg("app"), [box, container])).toBe(false);
     expect(containerExecutorBlocked(cfg("app", { target: "box" }), [box, container])).toBe(false);
     expect(notify).not.toHaveBeenCalled();
+  });
+});
+
+describe("the container a run is in", () => {
+  const web: RunTargetValid = { ...DEFAULT_RUN_TARGET, kind: "compose", id: "web", name: "web", service: "web" };
+  const settings = (interpreter: string) =>
+    useProject.setState({ settings: { runTargets: [box, web], languages: { python: { interpreter } } } as never });
+
+  it("is the configuration's own target, else a Python configuration's interpreter target", () => {
+    settings("target:web");
+    const targets = [box, web];
+    expect(containerTarget(cfg("a", { kind: "pytest" }), targets)).toBe("web");
+    expect(containerTarget(cfg("a", { command: "/usr/bin/python3.12" }), targets)).toBe("web");
+    expect(containerTarget(cfg("a", { command: "npm" }), targets)).toBeNull();
+    expect(containerTarget(cfg("a", { kind: "python", target: "" }), targets)).toBeNull();
+    expect(containerTarget(cfg("a", { kind: "python", target: "box" }), targets)).toBeNull();
+    settings(".venv/bin/python");
+    expect(containerTarget(cfg("a", { kind: "python" }), targets)).toBeNull();
+    expect(containerTarget(cfg("a", { target: "web" }), targets)).toBe("web");
   });
 });
 
