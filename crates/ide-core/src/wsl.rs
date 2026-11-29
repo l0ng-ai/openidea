@@ -142,6 +142,13 @@ pub fn windows_path(linux: &str, distro: &str) -> Option<std::path::PathBuf> {
     Some(parts.iter().fold(share_root(distro), |p, c| p.join(c)))
 }
 
+/// The path in `distro` of `path` on this machine, as the distribution's own `wslpath -u`
+/// gives it (it follows `/etc/wsl.conf`'s automount root); `None` when that fails.
+pub fn wslpath(distro: &str, path: &Path) -> Option<String> {
+    let out = exec(distro, &["wslpath", "-u", &path.to_string_lossy()], std::time::Duration::from_secs(30)).ok()?;
+    Some(out.trim().to_owned()).filter(|p| p.starts_with('/'))
+}
+
 /// Runs `args` in `distro` without its shell and returns the standard output; a failed
 /// run is an error with its output. `wsl.exe`'s own messages are UTF-16: their NULs go.
 pub fn exec(distro: &str, args: &[&str], timeout: std::time::Duration) -> crate::IdeResult<String> {

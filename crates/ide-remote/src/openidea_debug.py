@@ -9,7 +9,7 @@ debugpy listens on its loopback interface (OPENIDEA_DEBUG_HOST) and the IDE conn
 through an SSH port forward; in WSL, it listens on the distribution's loopback, which
 WSL forwards to Windows. The interpreter's debugpy is used when it has one, else
 the IDE's copy: mounted read-only in a container, uploaded to OPENIDEA_DEBUGPY_LIB on an SSH host,
-read through /mnt at OPENIDEA_DEBUGPY_LIB in WSL.
+read from this machine's disk at OPENIDEA_DEBUGPY_LIB in WSL.
 """
 
 import os

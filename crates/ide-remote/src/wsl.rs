@@ -255,6 +255,12 @@ pub fn wsl_config(
         env.insert("WSLENV".into(), wslenv);
     }
     let mut out = config.clone();
+    // Killing `wsl.exe` here may leave the program running in the distribution, holding the
+    // port: Stop first ends the debugged one there, found by its bootstrap and unique port.
+    if let Some(d) = debug {
+        let stop = format!("{wsl_exe} -d {distro} --exec pkill -TERM -f \"openidea_debug[.]py {} \"", d.port);
+        out.extras.stop_command = Some(stop);
+    }
     out.command = wsl_exe.to_owned();
     out.args = args;
     out.cwd = Some(root.to_path_buf().into());
@@ -478,6 +484,11 @@ mod tests {
         assert_eq!(&out.args[6..9], bootstrap);
         assert_eq!(&out.args[9..], ["main.py", "x"]);
         assert_eq!(out.env["OPENIDEA_DEBUG_HOST"], "127.0.0.1", "the distribution's loopback only");
+        assert_eq!(
+            out.extras.stop_command.as_deref(),
+            Some(r#"wsl.exe -d Ubuntu-24.04 --exec pkill -TERM -f "openidea_debug[.]py 5678 ""#),
+            "Stop ends the program in the distribution"
+        );
         assert_eq!(out.env["OPENIDEA_DEBUGPY_LIB"], "/mnt/c/tools/debugpy");
         assert!(out.env["WSLENV"].split(':').any(|n| n == "OPENIDEA_DEBUGPY_LIB"));
 

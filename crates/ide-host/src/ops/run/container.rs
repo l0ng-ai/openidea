@@ -244,16 +244,17 @@ pub(super) fn ide_debugpy(data_dir: &Path) -> Option<PathBuf> {
 }
 
 /// The container debugger's bootstrap and the IDE's debugpy, as `target`'s distribution reads
-/// them (through `/mnt/<drive>`).
+/// them: through its own `wslpath`, which follows a custom automount root, else `/mnt/<drive>`.
 #[cfg(windows)]
 fn wsl_debug(data_dir: &Path, target: &RunTarget) -> IdeResult<ide_remote::wsl::WslDebug> {
     let d = Debugging::prepare(data_dir)?;
     let distro = target.distro.trim();
+    let in_wsl = |path: &Path| ide_core::wsl::wslpath(distro, path).or_else(|| ide_core::wsl::linux_path(path, distro));
     let bootstrap = d.bootstrap_dir.join(DEBUG_BOOTSTRAP_NAME);
-    let bootstrap = ide_core::wsl::linux_path(&bootstrap, distro).ok_or_else(|| {
+    let bootstrap = in_wsl(&bootstrap).ok_or_else(|| {
         IdeError::invalid(format!("WSL can't read the IDE's debugger bootstrap at {}", bootstrap.display()))
     })?;
-    let debugpy = d.debugpy.as_deref().and_then(|lib| ide_core::wsl::linux_path(lib, distro));
+    let debugpy = d.debugpy.as_deref().and_then(in_wsl);
     Ok(ide_remote::wsl::WslDebug { port: d.port, bootstrap, debugpy })
 }
 

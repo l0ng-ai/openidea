@@ -360,9 +360,11 @@ pub fn python_probe_args(target: &RunTarget, root: &Path, name: &str, code: &str
 /// Project managers whose `run` executes in the project's environment (`uv run python …`).
 const PYTHON_RUNNERS: [&str; 6] = ["uv", "poetry", "pdm", "pipenv", "hatch", "rye"];
 
+/// `python`, `python3.12`, `python2.7`, `pypy3`: an interpreter, not a tool named after one.
 fn is_python(program: &str) -> bool {
     let name = program.rsplit('/').next().unwrap_or(program);
-    name == "python" || name == "python2" || name.starts_with("python3")
+    let version = name.strip_prefix("python").or_else(|| name.strip_prefix("pypy"));
+    version.is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))
 }
 
 /// Why tsx can't be debugged on a run target yet: js-debug's attach never lets the program start
@@ -592,6 +594,20 @@ mod tests {
     }
 
     // Unix paths are not absolute on Windows.
+    #[cfg(unix)]
+    #[test]
+    fn interpreters_are_told_from_tools_named_after_them() {
+        for name in ["python", "/usr/bin/python3.12", "python2.7", "/opt/pypy3", "pypy"] {
+            assert!(is_python(name), "{name}");
+        }
+        for name in ["pytest", "python3-coverage", "pythonw.exe", "/usr/bin/pyright"] {
+            assert!(!is_python(name), "{name}");
+        }
+        let line =
+            debug_command("/usr/bin/pypy3", &["app.py".into()], &RunTarget::default(), 1, "/p", "/b.py").unwrap();
+        assert_eq!(line, ["/usr/bin/pypy3", "/b.py", "1", "/p", "app.py"], "pypy runs the script itself");
+    }
+
     #[cfg(unix)]
     #[test]
     fn docker_target_runs_the_program_in_a_new_container() {
