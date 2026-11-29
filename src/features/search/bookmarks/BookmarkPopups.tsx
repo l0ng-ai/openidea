@@ -152,7 +152,7 @@ function MnemonicChooser() {
 // --- Bookmarks popup ------------------------------------------------------------
 
 type Row =
-  | { kind: "list"; key: string; name: string }
+  | { kind: "list"; key: string; listId: string; name: string }
   /** A file with line bookmarks only (a section header). */
   | { kind: "file"; key: string; path: string }
   /** A bookmarked file or folder. */
@@ -191,13 +191,13 @@ export function bookmarkRows(
     const marks = items.filter((b) => b.list === l.id);
     const marked = paths.filter((p) => p.list === l.id);
     if (!marks.length && !marked.length) continue;
-    rows.push({ kind: "list", key: `l:${l.id}`, name: l.name });
+    rows.push({ kind: "list", key: `l:${l.id}`, listId: l.id, name: l.name });
     group(l.id, marks, marked);
   }
   return rows;
 }
 
-const isSectionRow = (r: Row) => r.kind === "file" || r.kind === "list";
+const isSectionRow = (r: Row) => r.kind === "file";
 
 const BOOKMARK_POPUP_SIZE = "openidea.bookmarks.popupSize";
 const MIN_WIDTH = 340;
@@ -243,6 +243,7 @@ function BookmarksPopup() {
   const active = Math.min(index, rows.length - 1);
   const row = rows[active];
   const selected = row?.kind === "mark" ? row.bookmark : null;
+  const selectedList = row?.kind === "list" ? row : null;
   const selectedPath = row?.kind === "path" ? row : null;
   const close = () => useBookmarkPopups.setState({ list: false });
   const jump = (r: Row | undefined) => {
@@ -261,13 +262,17 @@ function BookmarksPopup() {
       updateBookmarkData((d) => ({ ...d, paths: d.paths.filter((p) => p.path !== selectedPath.path) }));
       return;
     }
+    if (e.key === "F2" && (selectedList || selected)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (selectedList) useBookmarkPopups.setState({ naming: { listId: selectedList.listId } });
+      else if (selected) useBookmarkPopups.setState({ editing: { path: selected.path, line: selected.line } });
+      return;
+    }
     if (!selected) return;
     if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
       updateBookmarks((list) => removeBookmarks(list, (b) => b.path === selected.path && b.line === selected.line));
-    } else if (e.key === "F2") {
-      e.preventDefault();
-      useBookmarkPopups.setState({ editing: { path: selected.path, line: selected.line } });
     }
   };
 
@@ -321,15 +326,11 @@ function BookmarksPopup() {
             autoFocus
             rowHeight={rowHeight}
             empty={<span>{items.length || paths.length ? null : <T>No bookmarks</T>}</span>}
-            renderSection={(r) =>
-              r.kind === "file" ? (
-                fileLabel(r.path, false)
-              ) : r.kind === "list" ? (
-                <span className={styles.listRow}>{r.name}</span>
-              ) : null
-            }
+            renderSection={(r) => (r.kind === "file" ? fileLabel(r.path, false) : null)}
             renderItem={(r) =>
-              r.kind === "path" ? (
+              r.kind === "list" ? (
+                <span className={styles.listRow}>{r.name}</span>
+              ) : r.kind === "path" ? (
                 fileLabel(r.path, r.dir)
               ) : r.kind === "mark" ? (
                 <span className={styles.markRow}>
