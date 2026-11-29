@@ -4,6 +4,7 @@ import type { Location } from "@/bindings";
 import { registerAction } from "@/platform/actions";
 import { useI18n } from "@/platform/i18n";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
+import * as openUrl from "@/platform/openUrl";
 import { usePlatform } from "@/platform/platformInfo";
 
 const openFile = vi.fn(async () => undefined);
@@ -38,6 +39,7 @@ afterEach(() => {
     closePopup();
     useDocWindow.setState({ entries: [], index: 0, themeClasses: "" });
   });
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
@@ -265,6 +267,83 @@ describe("documentation", () => {
       expect(openFile).toHaveBeenCalledWith("/p/b.ts", { selection: { line: 3, col: 4 }, focus: true }),
     );
     expect(container).toBeTruthy();
+  });
+
+  it("opens external documentation for the current history entry and hides it without a trusted URL", () => {
+    const openExternal = vi.spyOn(openUrl, "openExternalUrl").mockResolvedValue(undefined);
+    const text = (value: string) => ({ markup: { kind: "plaintext" as const, value }, language: null });
+    const phpUrl = "https://www.php.net/manual/en/function.empty.php";
+    useDocWindow.setState({
+      entries: [
+        { ...text("PHP construct"), externalUrl: phpUrl },
+        text("Server documentation"),
+        { ...text("Other documentation"), externalUrl: "http://example.com/manual" },
+      ],
+      index: 0,
+      themeClasses: "",
+    });
+    render(<DocumentationWindow />);
+    const external = () => screen.getByRole("button", { name: "External Documentation" });
+
+    fireEvent.click(external());
+    expect(openExternal).toHaveBeenLastCalledWith(phpUrl);
+    fireEvent.click(screen.getByRole("button", { name: "Forward" }));
+    expect(screen.queryByRole("button", { name: "External Documentation" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Forward" }));
+    fireEvent.click(external());
+    expect(openExternal).toHaveBeenLastCalledWith("http://example.com/manual");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(screen.queryByRole("button", { name: "External Documentation" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(external()).toBeVisible();
+    expect(openExternal).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    undefined,
+    "",
+    "not a URL",
+    "javascript:alert(1)",
+    "file:///tmp/manual.html",
+    "mailto:docs@example.com",
+    " https://example.com/manual",
+  ])("does not offer external documentation for a missing or untrusted URL: %j", (externalUrl) => {
+    const text = (value: string) => ({ markup: { kind: "plaintext" as const, value }, language: null });
+    useDocWindow.setState({
+      entries: [{ ...text("[PHP manual](https://www.php.net/manual/en/function.empty.php)"), externalUrl }],
+      index: 0,
+      themeClasses: "",
+    });
+    render(<DocumentationWindow />);
+    expect(screen.queryByRole("button", { name: "External Documentation" })).not.toBeInTheDocument();
+  });
+
+  it("offers external documentation in More Actions only on trusted popup history entries", () => {
+    const openExternal = vi.spyOn(openUrl, "openExternalUrl").mockResolvedValue(undefined);
+    const text = (value: string) => ({ markup: { kind: "plaintext" as const, value }, language: null });
+    const phpUrl = "https://www.php.net/manual/en/function.isset.php";
+    openPopup({
+      kind: "doc",
+      anchor: { x: 0, y: 0 },
+      entries: [text("Server documentation"), { ...text("PHP construct"), externalUrl: phpUrl }],
+      index: 0,
+      themeClasses: "",
+    });
+    render(<LspPopups />);
+    const more = screen.getByRole("button", { name: "More Actions" });
+    const external = () => screen.queryByRole("menuitem", { name: "External Documentation" });
+
+    fireEvent.click(more);
+    expect(external()).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Forward/ }));
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole("menuitem", { name: "External Documentation" }));
+    expect(openExternal).toHaveBeenCalledOnce();
+    expect(openExternal).toHaveBeenCalledWith(phpUrl);
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Back/ }));
+    fireEvent.click(more);
+    expect(external()).not.toBeInTheDocument();
   });
 
   it("navigates the popup history from More Actions and moves it to the Documentation tool window", () => {
