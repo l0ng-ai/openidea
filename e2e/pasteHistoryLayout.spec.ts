@@ -41,7 +41,7 @@ test("Paste from History keeps the list and preview usable in a short dialog", a
   await divider.press("ArrowDown");
   await expect.poll(async () => Number(await divider.getAttribute("aria-valuenow"))).toBeGreaterThan(previous);
   const resized = await divider.getAttribute("aria-valuenow");
-  await expect(dialog.getByRole("button", { name: "Paste" })).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByRole("button", { name: "Paste", exact: true })).toBeInViewport({ ratio: 1 });
   await expect(preview).toContainText("// paste marker");
 
   await search.fill("older");
