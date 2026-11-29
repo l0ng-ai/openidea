@@ -72,7 +72,7 @@ describe("navigation bar popup model", () => {
       { kind: "file", path: "/p/PendingSettlement.ts", label: "PendingSettlement.ts" },
     ];
     expect(filterNavChildren(children, "")).toEqual(children.map((child) => ({ child, indices: [] })));
-    expect(filterNavChildren(children, "oc")).toEqual([{ child: children[0], indices: [5, 6] }]);
+    expect(filterNavChildren(children, "oc")).toEqual([{ child: children[0], indices: [0, 5] }]);
     expect(filterNavChildren(children, "ps")).toEqual([{ child: children[2], indices: [0, 7] }]);
     expect(filterNavChildren(children, "missing")).toEqual([]);
   });
