@@ -31,6 +31,7 @@ mod execution;
 mod external_watch;
 mod files_changed;
 mod hover;
+mod http_stream;
 mod icon_extensions;
 mod icon_patterns;
 mod icon_settings;

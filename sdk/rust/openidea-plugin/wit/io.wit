@@ -108,6 +108,32 @@ interface net {
     /// project binding, so resource methods cannot be redirected to another
     /// project.
     websocket-connect: func(project: borrow<project>, req: websocket-request) -> result<websocket, error>;
+
+    record body-chunk {
+        bytes: list<u8>,
+        /// The body has ended: this read and every later one return no more bytes.
+        done: bool,
+    }
+
+    /// A response whose body is read as it arrives: server-sent events, a
+    /// model's streamed reply (API 1.19). At most eight may be open for a
+    /// plugin. Dropping this resource closes the connection, as does stopping
+    /// the plugin.
+    resource response-stream {
+        status: func() -> u16;
+        headers: func() -> list<header>;
+        /// The next bytes of the body, at most `max-bytes` (and 1 MiB). Waits
+        /// up to `timeout-ms` for them within the call's budget and returns
+        /// none, with `done` false, when nothing arrived in time; zero only
+        /// takes what has already arrived.
+        read: func(max-bytes: u32, timeout-ms: u32) -> result<body-chunk, error>;
+        close: func();
+    }
+
+    /// As `fetch`, with the same grants, secrets and redirects, but returns
+    /// once the response headers arrive (API 1.19). `timeout-ms` bounds the
+    /// wait for the headers; the body has no overall limit.
+    fetch-stream: func(req: request) -> result<response-stream, error>;
 }
 
 /// Secrets the user stored for the plugin (Settings › Plugins, kept in the

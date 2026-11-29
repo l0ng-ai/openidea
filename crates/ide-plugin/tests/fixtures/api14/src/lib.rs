@@ -73,6 +73,21 @@ impl Plugin for Api14 {
                 let response = host::fetch(&openidea_plugin::HttpRequest::get(arg))?;
                 Ok(Some(String::from_utf8_lossy(&response.body).into()))
             }
+            "fetch-stream" => {
+                // `<count> <url>`: the first `count` events, then the stream is dropped.
+                let (count, url) = arg.split_once(' ').unwrap_or(("1", arg));
+                let stream = host::fetch_stream(&openidea_plugin::HttpRequest::get(url))?;
+                let mut out = vec![stream.status().to_string()];
+                let mut events = stream.events();
+                for _ in 0..count.parse::<usize>().unwrap_or(1) {
+                    out.push(match events.next(5_000)? {
+                        Some(event) => format!("{}:{}", event.event, event.data),
+                        None if events.is_done() => "done".into(),
+                        None => "timeout".into(),
+                    });
+                }
+                Ok(Some(out.join("|")))
+            }
             "global-status" | "window-status" => {
                 let item = StatusItem { text: arg.into(), tooltip: None, command: Some("events".into()) };
                 if id == "global-status" {
