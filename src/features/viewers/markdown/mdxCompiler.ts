@@ -106,6 +106,7 @@ export interface MdxFsAdapter {
   existsFile(absPath: string): Promise<boolean>;
   readText(absPath: string): Promise<string>;
   readImageDataUrl(absPath: string): Promise<string>;
+  listDirCss?(dirPath: string): Promise<string[]>;
 }
 
 interface HastNode {
@@ -198,6 +199,26 @@ export function createDefaultMdxFs(allowedRoots: readonly string[]): MdxFsAdapte
         throw new Error(`Asset path escapes project root: ${absPath}`);
       }
       return imageUrl(absPath);
+    },
+    listDirCss: async (dirPath) => {
+      const normDir = normalizePosix(dirPath).replace(/\/+$/, "");
+      if (!withinAllowedRoots(normDir, allowedRoots)) return [];
+      if (!isTauri()) {
+        const { docBackend } = await import("@/editor/core/backend");
+        const mem = docBackend() as { files?: Map<string, string> };
+        if (!mem.files) return [];
+        const prefix = `${normDir}/`;
+        return [...mem.files.keys()]
+          .filter(
+            (k) => k.startsWith(prefix) && !k.slice(prefix.length).includes("/") && k.toLowerCase().endsWith(".css"),
+          )
+          .sort();
+      }
+      const entries = await call(commands.fsReadDir(normDir)).catch(() => []);
+      return entries
+        .filter((e) => e.kind === "file" && e.name.toLowerCase().endsWith(".css"))
+        .map((e) => normalizePosix(e.path))
+        .sort();
     },
   };
 }
@@ -1030,6 +1051,38 @@ export async function resolveAndBundleMdx(options: {
     }),
   );
 
+  // Discover docs-root global stylesheets (e.g. Mintlify `docs/home.css` alongside `docs.json` / `mint.json`).
+  const globalStyles: Array<{ id: string; cssText: string }> = [];
+  const ancestorChecks = await Promise.all(
+    ancestorDirs(entryDir, fs.allowedRoots).map(async (dir) => {
+      const [hasDocs, hasMint] = await Promise.all([
+        fs.existsFile(joinPath(dir, "docs.json")),
+        fs.existsFile(joinPath(dir, "mint.json")),
+      ]);
+      return hasDocs || hasMint ? dir : null;
+    }),
+  );
+  const docsRootDir = ancestorChecks.find((d): d is string => d !== null);
+  if (docsRootDir) {
+    let cssFiles: string[];
+    if (fs.listDirCss) {
+      cssFiles = await fs.listDirCss(docsRootDir);
+    } else {
+      const probes = ["home.css", "style.css", "styles.css", "custom.css"].map((name) => joinPath(docsRootDir, name));
+      const checks = await Promise.all(probes.map(async (p) => ((await fs.existsFile(p)) ? p : null)));
+      cssFiles = checks.filter((p): p is string => p !== null);
+    }
+    const loadedCss = await Promise.all(
+      cssFiles.map(async (cssPath) => ({
+        id: cssPath,
+        cssText: await fs.readText(cssPath).catch(() => ""),
+      })),
+    );
+    for (const item of loadedCss) {
+      if (item.cssText) globalStyles.push(item);
+    }
+  }
+
   const dependencyCount = Object.keys(modules).filter(
     (k) => k !== normEntry && !k.startsWith("builtin:") && !k.startsWith("noop:"),
   ).length;
@@ -1037,7 +1090,58 @@ export async function resolveAndBundleMdx(options: {
   return {
     entryId: normEntry,
     modules,
+    globalStyles,
     frontmatter: compiledEntry.frontmatter,
     dependencyCount,
   };
+}
+
+export async function resolveMdxImageDataUrl(fs: MdxFsAdapter, entryPath: string, src: string): Promise<string | null> {
+  const clean = stripResourceQuery(src.trim());
+  if (!clean) return null;
+  const normEntry = normalizePosix(entryPath);
+  const entryDir = dirnamePosix(normEntry);
+  const candidates = clean.startsWith("/")
+    ? await resolveRootRelativeCandidates(fs, clean, entryDir, entryDir)
+    : [joinPath(entryDir, clean)];
+  for (const cand of candidates) {
+    if (!withinAllowedRoots(cand, fs.allowedRoots)) continue;
+    // oxlint-disable-next-line no-await-in-loop -- tries docs root before workspace root
+    if (await fs.existsFile(cand)) {
+      // oxlint-disable-next-line no-await-in-loop -- reads matched image
+      return fs.readImageDataUrl(cand).catch(() => null);
+    }
+  }
+  return null;
+}
+
+export async function resolveMdxWorkspaceLink(
+  fs: MdxFsAdapter,
+  entryPath: string,
+  href: string,
+): Promise<{ path: string; line?: number } | null> {
+  const trimmed = href.trim();
+  if (!trimmed || trimmed.startsWith("#") || /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return null;
+  const [rawPath, frag] = trimmed.split("#", 2);
+  if (!rawPath) return null;
+  const lineMatch = frag ? /^L?(\d+)/i.exec(frag) : null;
+  const line = lineMatch ? Math.max(0, Number.parseInt(lineMatch[1]!, 10) - 1) : undefined;
+
+  const normEntry = normalizePosix(entryPath);
+  const entryDir = dirnamePosix(normEntry);
+  const bases = rawPath.startsWith("/")
+    ? await resolveRootRelativeCandidates(fs, rawPath, entryDir, entryDir)
+    : [joinPath(entryDir, rawPath)];
+
+  for (const base of bases) {
+    for (const suffix of ["", ".mdx", ".md", "/index.mdx", "/index.md"]) {
+      const cand = `${base.replace(/\/+$/, "")}${suffix}`;
+      if (!withinAllowedRoots(cand, fs.allowedRoots)) continue;
+      // oxlint-disable-next-line no-await-in-loop -- deterministic doc link extension order
+      if (await fs.existsFile(cand)) {
+        return { path: cand, ...(line !== undefined ? { line } : {}) };
+      }
+    }
+  }
+  return null;
 }

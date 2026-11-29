@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { expect, test } from "./fixtures";
 
 test("previews MDX safely on open, opts into sandboxed JSX execution, and configures MDX execution in Settings", async ({
@@ -99,4 +101,61 @@ test("previews MDX safely on open, opts into sandboxed JSX execution, and config
   await page.getByRole("option", { name: "Disabled", exact: true }).click();
   await settings.getByRole("button", { name: "OK", exact: true }).click();
   await expect(settings).toBeHidden();
+});
+
+test("renders OpenIDEA docs/en/introduction.mdx with Run JSX and docs/plugins.mdx with ambient React hooks", async ({
+  workbench: page,
+}) => {
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  const docsFiles: Record<string, string> = {
+    "/dev/acme-api/docs/docs.json": readFileSync(path.join(repoRoot, "docs/docs.json"), "utf8"),
+    "/dev/acme-api/docs/home.css": readFileSync(path.join(repoRoot, "docs/home.css"), "utf8"),
+    "/dev/acme-api/docs/plugins.mdx": readFileSync(path.join(repoRoot, "docs/plugins.mdx"), "utf8"),
+    "/dev/acme-api/docs/snippets/marketplace.jsx": readFileSync(
+      path.join(repoRoot, "docs/snippets/marketplace.jsx"),
+      "utf8",
+    ),
+    "/dev/acme-api/docs/snippets/plugin-catalog.jsx": readFileSync(
+      path.join(repoRoot, "docs/snippets/plugin-catalog.jsx"),
+      "utf8",
+    ),
+    "/dev/acme-api/docs/en/introduction.mdx": readFileSync(path.join(repoRoot, "docs/en/introduction.mdx"), "utf8"),
+  };
+
+  await page.evaluate(async (seed) => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(servicePath);
+    for (const [k, v] of Object.entries(seed)) {
+      docBackend().files.set(k, v);
+    }
+    await editorService().openFile("/dev/acme-api/docs/en/introduction.mdx");
+  }, docsFiles);
+
+  // 1. en/introduction.mdx shows the Run JSX button and runs <CardGroup> + <Note> in sandbox.
+  await expect(page.getByRole("button", { name: "Run JSX", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Run JSX", exact: true }).click();
+  const introFrame = page.frameLocator('iframe[title="MDX preview"]');
+  await expect(introFrame.getByRole("heading", { name: "Where to go next" })).toBeVisible();
+  await expect(introFrame.getByRole("link", { name: "Install" })).toBeVisible();
+
+  // 2. docs/plugins.mdx imports /snippets/marketplace.jsx (which uses ambient useState/useEffect without imports)
+  //    and auto-loads docs/home.css.
+  await page.evaluate(async () => {
+    const servicePath = "/src/workbench/contributions.ts";
+    const { editorService } = await import(servicePath);
+    await editorService().openFile("/dev/acme-api/docs/plugins.mdx");
+  });
+
+  await expect(page.getByRole("button", { name: "Run JSX", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Run JSX", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+
+  const marketFrame = page.frameLocator('iframe[data-mdx-path="/dev/acme-api/docs/plugins.mdx"]');
+  await expect(marketFrame.getByRole("heading", { name: "Make OpenIDEA yours." })).toBeVisible();
+  const searchInput = marketFrame.getByRole("searchbox", { name: "Search plugins" });
+  await expect(searchInput).toBeVisible();
+  await searchInput.fill("Graphviz");
+  await expect(marketFrame.getByRole("heading", { name: "Graphviz" })).toBeVisible();
 });

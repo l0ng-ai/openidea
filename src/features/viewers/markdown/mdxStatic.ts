@@ -46,6 +46,10 @@ const BUILTIN_DOC_TAGS = new Set([
   "Expandable",
   "Frame",
   "Badge",
+  "Update",
+  "ParamField",
+  "ResponseField",
+  "Icon",
 ]);
 
 const escapeHtml = (s: string) =>
@@ -137,6 +141,33 @@ function transformDocTag(closing: boolean, tagName: string, attrs: string, selfC
     }
     case "Badge":
       return closing ? "</span>" : selfClosing ? '<span data-mdx-badge=""></span>' : '<span data-mdx-badge="">';
+    case "Update": {
+      if (closing) return "</section>";
+      const label = readAttr(attrs, "label") ?? "";
+      const desc = readAttr(attrs, "description") ?? "";
+      const head =
+        label || desc
+          ? `<p data-mdx-update-head=""><strong>${escapeHtml(label)}</strong>${desc ? ` <span>${escapeHtml(desc)}</span>` : ""}</p>`
+          : "";
+      return selfClosing ? `<section data-mdx-update="">${head}</section>` : `<section data-mdx-update="">${head}`;
+    }
+    case "ParamField":
+    case "ResponseField": {
+      if (closing) return "</div>";
+      const name =
+        readAttr(attrs, "name") ??
+        readAttr(attrs, "path") ??
+        readAttr(attrs, "body") ??
+        readAttr(attrs, "query") ??
+        readAttr(attrs, "header") ??
+        "param";
+      const type = readAttr(attrs, "type");
+      const required = /\brequired(?:\s*=\s*(?:\{true\}|"true"))?(?=\s|\/|>|$)/.test(attrs);
+      const head = `<p data-mdx-param-head=""><code>${escapeHtml(name)}</code>${type ? ` <span>${escapeHtml(type)}</span>` : ""}${required ? ' <strong data-mdx-badge="">required</strong>' : ""}</p>`;
+      return selfClosing ? `<div data-mdx-param="">${head}</div>` : `<div data-mdx-param="">${head}`;
+    }
+    case "Icon":
+      return closing || selfClosing ? "" : "";
     default:
       return null;
   }
@@ -163,21 +194,17 @@ function withoutInlineCode(line: string): string {
   return out;
 }
 
-function hasCustomJsxOrExpression(segment: string): boolean {
+function hasJsxOrExpression(segment: string): boolean {
   const lines = segment.split("\n");
   for (const rawLine of lines) {
     const clean = withoutInlineCode(rawLine);
-    // Custom UpperCase JSX component (`<MyWidget` or `<Ns.Widget`) outside built-in static tags
-    const tagMatches = clean.matchAll(/<\/?([A-Z][\w.]*)(?=[\s/>]|$)/g);
-    for (const m of tagMatches) {
-      const tag = m[1]!;
-      if (!BUILTIN_DOC_TAGS.has(tag)) return true;
+    // Any UpperCase JSX component (`<CardGroup>`, `<Steps>`, `<Note>`, `<MyWidget>`, etc.)
+    if (/<\/?[A-Z][\w.]*(?=[\s/>]|$)/.test(clean)) {
+      return true;
     }
-    // Strip known static attribute expressions like `cols={2}` or `defaultOpen={true}` before checking `{...}`
-    const strippedStaticAttrs = clean.replace(/\b(?:cols|defaultOpen|required)\s*=\s*\{[^{}]*\}/g, "");
-    for (let i = 0; i < strippedStaticAttrs.length; i++) {
-      if (strippedStaticAttrs[i] === "{" && (i === 0 || strippedStaticAttrs[i - 1] !== "\\")) {
-        const close = strippedStaticAttrs.indexOf("}", i + 1);
+    for (let i = 0; i < clean.length; i++) {
+      if (clean[i] === "{" && (i === 0 || clean[i - 1] !== "\\")) {
+        const close = clean.indexOf("}", i + 1);
         if (close > i + 1) return true;
       }
     }
@@ -225,8 +252,8 @@ function processNonFenceChunk(chunk: string): { out: string; executable: boolean
   }
   text = lines.join("\n");
 
-  // 3. Check for custom JSX components or `{expr}` expressions before rewriting built-in doc tags.
-  if (hasCustomJsxOrExpression(text)) {
+  // 3. Detect JSX component tags or `{expr}` expressions before rewriting built-in doc tags for safe preview.
+  if (hasJsxOrExpression(text)) {
     executable = true;
   }
 

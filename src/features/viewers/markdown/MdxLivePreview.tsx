@@ -24,7 +24,12 @@ import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { Button, IconButton, T } from "@/ui";
 import { maybeEditorService } from "@/workbench/contributions";
 import { imageUrl } from "../previewImages";
-import { createDefaultMdxFs, resolveAndBundleMdx } from "./mdxCompiler";
+import {
+  createDefaultMdxFs,
+  resolveAndBundleMdx,
+  resolveMdxImageDataUrl,
+  resolveMdxWorkspaceLink,
+} from "./mdxCompiler";
 import { MDX_FRAME_TAG, type MdxBundlePayload, type MdxPreviewError } from "./mdxTypes";
 import { resolveLink } from "./render";
 import styles from "./Markdown.module.css";
@@ -34,6 +39,7 @@ html[data-theme=light]{color-scheme:light}
 html[data-theme=dark]{color-scheme:dark}
 html,body{margin:0;padding:0;background:transparent;color:var(--openidea-fg);font-family:var(--openidea-font-ui,system-ui,sans-serif);font-size:var(--mdx-preview-font-size,14px);line-height:1.6}
 #mdx-stage{padding:16px 28px 40vh;overflow-wrap:break-word}
+body[data-mdx-mode="custom"] #mdx-stage{padding:0}
 h1,h2,h3,h4,h5,h6{margin:1.2em 0 0.6em;color:var(--openidea-fg-strong);line-height:1.25}
 h1{font-size:1.9em;padding-bottom:0.3em;border-bottom:1px solid var(--openidea-border)}
 h2{font-size:1.5em;padding-bottom:0.3em;border-bottom:1px solid var(--openidea-border)}
@@ -75,6 +81,12 @@ aside[data-mdx-callout="danger"]{border-left-color:var(--openidea-danger)}
 details{margin:0 0 0.75em;border:1px solid var(--openidea-border);border-radius:6px;padding:8px 12px;background:var(--openidea-bg-elevated)}
 summary{font-weight:600;cursor:pointer;color:var(--openidea-fg-strong)}
 [data-mdx-badge]{display:inline-block;padding:1px 7px;border-radius:999px;font-size:0.8em;font-weight:600;border:1px solid var(--openidea-border);background:var(--openidea-bg-elevated)}
+[data-mdx-update]{margin:0 0 1.2em;padding:10px 14px;border-left:2px solid var(--openidea-accent);background:var(--openidea-bg-elevated);border-radius:0 6px 6px 0}
+[data-mdx-update-head]{display:flex;align-items:baseline;gap:8px;margin:0 0 6px}
+[data-mdx-update-head]>span{color:var(--openidea-fg-muted);font-size:0.9em}
+[data-mdx-param]{margin:0 0 0.9em;padding-bottom:0.9em;border-bottom:1px solid var(--openidea-border)}
+[data-mdx-param-head]{display:flex;align-items:center;gap:8px;margin:0 0 4px}
+[data-mdx-param-head]>span{color:var(--openidea-fg-muted);font-size:0.9em}
 `;
 
 function buildGuestHtml(initialTheme: SandboxFrameTheme, fontSize: number): string {
@@ -83,8 +95,9 @@ function buildGuestHtml(initialTheme: SandboxFrameTheme, fontSize: number): stri
     .filter(([k]) => k.startsWith("--openidea-"))
     .map(([k, v]) => `${k}:${v}`)
     .join(";");
+  const darkCls = initialTheme.dark ? ' class="dark"' : "";
   return [
-    `<!doctype html><html data-theme="${initialTheme.dark ? "dark" : "light"}" style="${varsStyle};--mdx-preview-font-size:${fontSize}px">`,
+    `<!doctype html><html${darkCls} data-theme="${initialTheme.dark ? "dark" : "light"}" style="${varsStyle};--mdx-preview-font-size:${fontSize}px">`,
     `<head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${SANDBOX_FRAME_CSP}">`,
     `<style>${GUEST_STYLES}</style></head>`,
     `<body><div id="mdx-stage"><div id="root"></div><div id="mdx-mount"></div></div>`,
@@ -209,26 +222,40 @@ export function MdxLivePreview({
       } else if (d.op === "runtimeError" && d.error) {
         setError(d.error);
       } else if (d.op === "openLink" && typeof d.href === "string") {
-        const target = resolveLink(path, d.href);
-        if (!target) return;
-        if (target.kind === "external") void openExternalUrl(target.url);
-        else if (target.kind === "file") {
-          void maybeEditorService()?.openFile(target.path, {
-            focus: true,
-            ...(target.line !== undefined ? { selection: { line: target.line, col: 0 } } : {}),
-          });
+        const href = d.href;
+        const target = resolveLink(path, href);
+        if (target?.kind === "external") {
+          void openExternalUrl(target.url);
+          return;
         }
+        const fs = createDefaultMdxFs(allowedRoots);
+        void resolveMdxWorkspaceLink(fs, path, href).then((wsTarget) => {
+          const dest = wsTarget ?? (target?.kind === "file" ? target : null);
+          if (!dest) return;
+          void maybeEditorService()?.openFile(dest.path, {
+            focus: true,
+            ...(dest.line !== undefined ? { selection: { line: dest.line, col: 0 } } : {}),
+          });
+        });
       } else if (d.op === "resolveImage" && typeof d.reqId === "number" && typeof d.src === "string") {
         const reqId = d.reqId;
-        const target = resolveLink(path, d.src);
-        if (target?.kind === "file") {
-          void imageUrl(target.path).then(
-            (dataUrl) => postToGuest({ op: "imageResolved", reqId, dataUrl }),
-            () => postToGuest({ op: "imageResolved", reqId, dataUrl: null }),
-          );
-        } else {
-          postToGuest({ op: "imageResolved", reqId, dataUrl: null });
-        }
+        const src = d.src;
+        const fs = createDefaultMdxFs(allowedRoots);
+        void resolveMdxImageDataUrl(fs, path, src).then((resolved) => {
+          if (resolved) {
+            postToGuest({ op: "imageResolved", reqId, dataUrl: resolved });
+            return;
+          }
+          const target = resolveLink(path, src);
+          if (target?.kind === "file") {
+            void imageUrl(target.path).then(
+              (dataUrl) => postToGuest({ op: "imageResolved", reqId, dataUrl }),
+              () => postToGuest({ op: "imageResolved", reqId, dataUrl: null }),
+            );
+          } else {
+            postToGuest({ op: "imageResolved", reqId, dataUrl: null });
+          }
+        });
       }
     };
     window.addEventListener("message", onMessage);
@@ -236,7 +263,7 @@ export function MdxLivePreview({
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [fontSize, initialDoc, path, postToGuest]);
+  }, [allowedRoots, fontSize, initialDoc, path, postToGuest]);
 
   const locationSuffix =
     error?.line !== undefined ? `:${error.line}${error.column !== undefined ? `:${error.column}` : ""}` : "";
@@ -282,6 +309,7 @@ export function MdxLivePreview({
         <iframe
           ref={frameRef}
           className={clsx(styles.mdxFrame, error && styles.mdxFrameStale)}
+          data-mdx-path={path}
           title={tx("MDX preview")}
           sandbox="allow-scripts"
           src={frameHostUrl}
@@ -291,6 +319,7 @@ export function MdxLivePreview({
         <iframe
           ref={frameRef}
           className={clsx(styles.mdxFrame, error && styles.mdxFrameStale)}
+          data-mdx-path={path}
           title={tx("MDX preview")}
           sandbox="allow-scripts"
           srcDoc={initialDoc}

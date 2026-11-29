@@ -181,14 +181,19 @@ function createNoopExports(): Record<string, unknown> {
   return Object.defineProperty({ default: noop }, "__esModule", { value: true });
 }
 
+type OuterModuleFactory = (reactScope: Record<string, unknown>) => ModuleFactory;
+
 export function compileGuestCjsFactory(cjsCode: string, filePath: string, doc: Document = document): ModuleFactory {
   const hostWin = doc.defaultView ?? window;
   const safePath = encodeURI(filePath.replace(/\\/g, "/"));
   const safeBody = cjsCode.replace(/<\/(script)/gi, "<\\/$1");
+  const ambientDecls = AMBIENT_REACT_EXPORTS.map((k) => `${k}=__r.${k}`).join(",");
   const source =
-    `if (document.currentScript) document.currentScript.__mdxFactory = function(module, exports, require, __filename, __dirname, process, global) {\n` +
+    `if (document.currentScript) document.currentScript.__mdxOuterFactory = function(__r) {\n` +
+    `var React=__r.React,${ambientDecls};\n` +
+    `return function(module, exports, require, __filename, __dirname, process, global) {\n` +
     safeBody +
-    `\n};\n//# sourceURL=mdx-sandbox://${safePath}`;
+    `\n};\n};\n//# sourceURL=mdx-sandbox://${safePath}`;
 
   let capturedErr: unknown = null;
   const onErr = (ev: ErrorEvent) => {
@@ -196,7 +201,9 @@ export function compileGuestCjsFactory(cjsCode: string, filePath: string, doc: D
     ev.preventDefault();
   };
   hostWin.addEventListener("error", onErr);
-  const scriptEl = doc.createElement("script") as HTMLScriptElement & { __mdxFactory?: ModuleFactory };
+  const scriptEl = doc.createElement("script") as HTMLScriptElement & {
+    __mdxOuterFactory?: OuterModuleFactory;
+  };
   scriptEl.textContent = source;
   try {
     (doc.head || doc.documentElement).appendChild(scriptEl);
@@ -206,10 +213,15 @@ export function compileGuestCjsFactory(cjsCode: string, filePath: string, doc: D
   }
 
   if (capturedErr) throw capturedErr;
-  if (typeof scriptEl.__mdxFactory !== "function") {
+  if (typeof scriptEl.__mdxOuterFactory !== "function") {
     throw new Error(`Failed to instantiate module ${filePath}`);
   }
-  return scriptEl.__mdxFactory;
+  const reactScope: Record<string, unknown> = { React: ReactUnwrapped };
+  const reactRecord = ReactUnwrapped as unknown as Record<string, unknown>;
+  for (const key of AMBIENT_REACT_EXPORTS) {
+    reactScope[key] = reactRecord[key];
+  }
+  return scriptEl.__mdxOuterFactory(reactScope);
 }
 
 export interface EvaluateGuestResult {
@@ -217,6 +229,42 @@ export interface EvaluateGuestResult {
   imperativeMount: boolean;
   styles: Array<{ id: string; cssText: string }>;
 }
+
+const AMBIENT_REACT_EXPORTS = [
+  "Children",
+  "Component",
+  "Fragment",
+  "PureComponent",
+  "StrictMode",
+  "Suspense",
+  "cloneElement",
+  "createContext",
+  "createElement",
+  "createRef",
+  "forwardRef",
+  "isValidElement",
+  "lazy",
+  "memo",
+  "startTransition",
+  "use",
+  "useActionState",
+  "useCallback",
+  "useContext",
+  "useDebugValue",
+  "useDeferredValue",
+  "useEffect",
+  "useId",
+  "useImperativeHandle",
+  "useInsertionEffect",
+  "useLayoutEffect",
+  "useMemo",
+  "useOptimistic",
+  "useReducer",
+  "useRef",
+  "useState",
+  "useSyncExternalStore",
+  "useTransition",
+] as const;
 
 export function evaluateMdxBundle(bundle: MdxBundlePayload, doc: Document = document): EvaluateGuestResult {
   const factories = new Map<string, ModuleFactory>();
@@ -227,7 +275,7 @@ export function evaluateMdxBundle(bundle: MdxBundlePayload, doc: Document = docu
   }
 
   const instances = new Map<string, { exports: unknown }>();
-  const styles: Array<{ id: string; cssText: string }> = [];
+  const styles: Array<{ id: string; cssText: string }> = [...(bundle.globalStyles ?? [])];
 
   const execModule = (id: string): unknown => {
     if (id.startsWith("builtin:")) {
@@ -352,7 +400,12 @@ export function createGuestDocsComponents(options: {
   onOpenLink: (href: string) => void;
   resolveImage?: (src: string) => Promise<string | null>;
 }): NonNullable<React.ComponentProps<typeof MDXProvider>["components"]> {
-  const GuestImg = ({ src, alt, ...rest }: React.ImgHTMLAttributes<HTMLImageElement>) => {
+  const GuestImg = ({
+    src,
+    alt,
+    noZoom: _noZoom,
+    ...rest
+  }: React.ImgHTMLAttributes<HTMLImageElement> & { noZoom?: boolean }) => {
     const [resolvedPair, setResolvedPair] = useState<{ forSrc: string; url: string } | null>(null);
     const resolveImage = options.resolveImage;
     const isDirect = Boolean(src && /^data:/i.test(src));
@@ -492,6 +545,85 @@ export function createGuestDocsComponents(options: {
       </figure>
     ),
     Badge: ({ children }: { children?: React.ReactNode }) => <span data-mdx-badge="">{children}</span>,
+    Update: ({
+      label,
+      description,
+      children,
+    }: {
+      label?: string;
+      description?: string;
+      children?: React.ReactNode;
+    }) => (
+      <section data-mdx-update="">
+        {(label || description) && (
+          <p data-mdx-update-head="">
+            {label && <strong>{label}</strong>}
+            {description && <span>{description}</span>}
+          </p>
+        )}
+        <div>{children}</div>
+      </section>
+    ),
+    ParamField: ({
+      name,
+      path,
+      body,
+      query,
+      header,
+      type,
+      required,
+      children,
+    }: {
+      name?: string;
+      path?: string;
+      body?: string;
+      query?: string;
+      header?: string;
+      type?: string;
+      required?: boolean;
+      children?: React.ReactNode;
+    }) => (
+      <div data-mdx-param="">
+        <p data-mdx-param-head="">
+          <code>{name || path || body || query || header || "param"}</code>
+          {type && <span>{type}</span>}
+          {required && <strong data-mdx-badge="">required</strong>}
+        </p>
+        <div>{children}</div>
+      </div>
+    ),
+    ResponseField: ({
+      name,
+      type,
+      required,
+      children,
+    }: {
+      name?: string;
+      type?: string;
+      required?: boolean;
+      children?: React.ReactNode;
+    }) => (
+      <div data-mdx-param="">
+        <p data-mdx-param-head="">
+          <code>{name || "field"}</code>
+          {type && <span>{type}</span>}
+          {required && <strong data-mdx-badge="">required</strong>}
+        </p>
+        <div>{children}</div>
+      </div>
+    ),
+    Icon: ({ icon, size = 16 }: { icon?: string; size?: number }) => (
+      <span
+        data-mdx-icon={icon || ""}
+        aria-hidden="true"
+        style={{ width: size, height: size, display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+      >
+        <svg viewBox="0 0 16 16" width={size} height={size} fill="none">
+          <rect x="2" y="2" width="12" height="12" rx="3" stroke="currentColor" strokeWidth="1.4" />
+          <circle cx="8" cy="8" r="2" fill="currentColor" />
+        </svg>
+      </span>
+    ),
   };
 }
 
@@ -515,6 +647,7 @@ function syncGuestStyles(styles: ReadonlyArray<{ id: string; cssText: string }>,
 function applyGuestTheme(theme: { dark: boolean; vars: Record<string, string> }, fontSizePx?: number): void {
   const root = document.documentElement;
   root.dataset.theme = theme.dark ? "dark" : "light";
+  root.classList.toggle("dark", theme.dark);
   root.style.colorScheme = theme.dark ? "dark" : "light";
   for (const [k, v] of Object.entries(theme.vars)) {
     if (k.startsWith("--openidea-")) root.style.setProperty(k, v);
@@ -578,6 +711,7 @@ function startSandboxGuest(): void {
 
     if (data.op === "evaluate" && data.bundle) {
       if (data.theme) applyGuestTheme(data.theme, data.fontSize);
+      document.body.dataset.mdxMode = data.bundle.frontmatter?.mode === "custom" ? "custom" : "prose";
       try {
         const res = evaluateMdxBundle(data.bundle, document);
         syncGuestStyles(res.styles, document);

@@ -16,6 +16,7 @@ export interface MdxSerializedModule {
 export interface MdxBundlePayload {
   entryId: string;
   modules: Record<string, MdxSerializedModule>;
+  globalStyles?: Array<{ id: string; cssText: string }>;
   frontmatter: Record<string, unknown>;
   dependencyCount: number;
 }

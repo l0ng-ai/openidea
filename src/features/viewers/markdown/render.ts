@@ -264,6 +264,10 @@ const SANITIZE = {
     "data-mdx-accordions",
     "data-mdx-frame",
     "data-mdx-badge",
+    "data-mdx-update",
+    "data-mdx-update-head",
+    "data-mdx-param",
+    "data-mdx-param-head",
   ],
   // The preview shares the IDE's document: a `<style>` in a file would restyle the whole IDE.
   // `srcset` and `<source>` would pick an image past the one the preview loads.

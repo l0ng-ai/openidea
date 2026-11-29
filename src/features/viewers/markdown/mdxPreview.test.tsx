@@ -77,8 +77,8 @@ describe("Static MDX safe preprocessor", () => {
     expect(html).toContain("Heads up");
   });
 
-  it("treats pure documentation MDX without imports or expressions as non-executable", () => {
-    const docOnly = [
+  it("marks JSX component tags as executable while keeping pure Markdown prose non-executable", () => {
+    const withDocTags = [
       "---",
       'title: "Overview"',
       "---",
@@ -89,11 +89,22 @@ describe("Static MDX safe preprocessor", () => {
       "  </Card>",
       "</CardGroup>",
       "",
-      "<Note>No executable JS here.</Note>",
+      "<Note>Documentation component tags can also run as live JSX.</Note>",
     ].join("\n");
 
-    const { hasExecutableCode } = analyzeAndPreprocessMdx(docOnly);
-    expect(hasExecutableCode).toBe(false);
+    expect(analyzeAndPreprocessMdx(withDocTags).hasExecutableCode).toBe(true);
+
+    const pureProse = [
+      "---",
+      'title: "Roadmap"',
+      "---",
+      "",
+      "## Milestone 1",
+      "",
+      "Plain Markdown prose with `<InlineCode />` in backticks only.",
+    ].join("\n");
+
+    expect(analyzeAndPreprocessMdx(pureProse).hasExecutableCode).toBe(false);
   });
 });
 
@@ -203,6 +214,61 @@ describe("Sandboxed MDX bundler and guest evaluation", () => {
     hostDiv.remove();
   });
 
+  it("supports Mintlify-style snippets using ambient useState/useEffect without React imports and auto-loads docs-root CSS", async () => {
+    const fs = createMemMdxFs(["/repo"], {
+      "/repo/docs/docs.json": "{}",
+      "/repo/docs/home.css": ".oi-mk { background: rgb(12, 12, 16); }",
+      "/repo/docs/snippets/marketplace.jsx": `
+        // Self-contained snippet: no import { useState, useEffect } from "react"
+        export const Marketplace = ({ lang = "en" }) => {
+          const [query, setQuery] = useState("initial");
+          useEffect(() => {
+            setQuery("ready-" + lang);
+          }, [lang]);
+          return <div className="oi-mk" data-testid="marketplace">{query}</div>;
+        };
+      `,
+    });
+
+    const bundle = await resolveAndBundleMdx({
+      sourceText: [
+        "---",
+        'title: "Plugin Marketplace"',
+        'mode: "custom"',
+        "---",
+        'import { Marketplace } from "/snippets/marketplace.jsx";',
+        "",
+        '<Marketplace lang="en" />',
+      ].join("\n"),
+      entryPath: "/repo/docs/plugins.mdx",
+      fs,
+    });
+
+    expect(bundle.globalStyles).toEqual([
+      { id: "/repo/docs/home.css", cssText: ".oi-mk { background: rgb(12, 12, 16); }" },
+    ]);
+
+    const evaluated = evaluateMdxBundle(bundle, document);
+    expect(evaluated.styles.some((s) => s.id === "/repo/docs/home.css")).toBe(true);
+
+    const guestComponents = createGuestDocsComponents({ onOpenLink: () => {} });
+    const Comp = evaluated.Component!;
+    const hostDiv = document.createElement("div");
+    document.body.appendChild(hostDiv);
+    const root = createRoot(hostDiv);
+    act(() => {
+      root.render(
+        <MDXProvider components={guestComponents}>
+          <Comp components={guestComponents} />
+        </MDXProvider>,
+      );
+    });
+
+    expect(hostDiv.querySelector('[data-testid="marketplace"]')?.textContent).toBe("ready-en");
+    act(() => root.unmount());
+    hostDiv.remove();
+  });
+
   it("rejects imports escaping outside the workspace root", async () => {
     const fs = createMemMdxFs(["/repo/sub"], { "/repo/secret.ts": "export const s = 1;" });
     await expect(
@@ -302,5 +368,59 @@ describe("Dynamic execution opt-in and Restricted Mode in MarkdownEditor", () =>
 
     fireEvent.click(screen.getByRole("button", { name: "Safe Mode" }));
     expect(screen.getByText("This MDX file contains JSX components or imports.")).toBeInTheDocument();
+  });
+
+  it("shows the Run JSX button on documentation .mdx files (<CardGroup>, <Note>) and plain prose .mdx files", () => {
+    useProject.setState({
+      project: { root: "/p", trusted: true } as ProjectInfo,
+      settings: { languages: { markdown: { mdxExecution: "ask" } } } as Settings,
+    });
+    useLiveMarkdown.setState({
+      "/p/introduction.mdx": {
+        text: Text.of([
+          "---",
+          'title: "Introduction"',
+          "---",
+          "",
+          '<CardGroup cols={2}><Card title="Install" /></CardGroup>',
+        ]),
+        topLine: 0,
+        sourceAtEnd: false,
+        scrollSeq: 0,
+        caretLine: 0,
+        caretSeq: 0,
+        previewTop: 0,
+        fontZoom: 0,
+        find: null,
+        editorSelection: "",
+      },
+      "/p/roadmap.mdx": {
+        text: Text.of(["---", 'title: "Roadmap"', "---", "", "## Milestone 1"]),
+        topLine: 0,
+        sourceAtEnd: false,
+        scrollSeq: 0,
+        caretLine: 0,
+        caretSeq: 0,
+        previewTop: 0,
+        fontZoom: 0,
+        find: null,
+        editorSelection: "",
+      },
+    });
+
+    const { unmount } = render(
+      <MarkdownEditor path="/p/introduction.mdx" tabId="tab-intro">
+        <div>editor</div>
+      </MarkdownEditor>,
+    );
+    expect(screen.getByRole("button", { name: "Run JSX" })).toBeInTheDocument();
+    unmount();
+
+    render(
+      <MarkdownEditor path="/p/roadmap.mdx" tabId="tab-roadmap">
+        <div>editor</div>
+      </MarkdownEditor>,
+    );
+    expect(screen.getByRole("button", { name: "Run JSX" })).toBeInTheDocument();
   });
 });

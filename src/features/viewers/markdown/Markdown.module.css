@@ -521,6 +521,38 @@
   font-size: 0.82em;
   font-weight: 600;
 }
+.preview :global([data-mdx-update]) {
+  margin: 0 0 1.2em;
+  padding: 10px 14px;
+  border-left: 2px solid var(--accent);
+  background: var(--bg-editor-inline, var(--bg-elev));
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+}
+.preview :global([data-mdx-update-head]) {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: 0 0 6px;
+}
+.preview :global([data-mdx-update-head] > span) {
+  color: var(--fg-muted);
+  font-size: 0.9em;
+}
+.preview :global([data-mdx-param]) {
+  margin: 0 0 0.9em;
+  padding-bottom: 0.9em;
+  border-bottom: 1px solid var(--border);
+}
+.preview :global([data-mdx-param-head]) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 0 4px;
+}
+.preview :global([data-mdx-param-head] > span) {
+  color: var(--fg-muted);
+  font-size: 0.9em;
+}
 
 /* MDX execution opt-in banner and sandboxed runtime pane */
 .mdxPreviewStack,

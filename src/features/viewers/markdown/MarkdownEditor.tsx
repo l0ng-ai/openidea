@@ -478,7 +478,7 @@ function MdxPreviewPane({
     );
   }
 
-  const showBanner = analysis.hasExecutableCode && policy !== "off";
+  const showBanner = policy !== "off" && (!restricted || analysis.hasExecutableCode);
 
   return (
     <div className={styles.mdxPreviewStack}>
@@ -487,8 +487,10 @@ function MdxPreviewPane({
           <span className={styles.mdxBannerText}>
             {restricted ? (
               <T>Restricted Mode: trust the project to run JSX components in MDX preview.</T>
-            ) : (
+            ) : analysis.hasExecutableCode ? (
               <T>This MDX file contains JSX components or imports.</T>
+            ) : (
+              <T>Safe Mode</T>
             )}
           </span>
           <div className={styles.mdxBannerActions}>
@@ -497,7 +499,11 @@ function MdxPreviewPane({
                 <T>Trust Project</T>
               </Button>
             ) : (
-              <Button variant="primary" size="small" onClick={() => setMdxTabExecution(tabId, "run")}>
+              <Button
+                variant={analysis.hasExecutableCode ? "primary" : "secondary"}
+                size="small"
+                onClick={() => setMdxTabExecution(tabId, "run")}
+              >
                 <T>Run JSX</T>
               </Button>
             )}
