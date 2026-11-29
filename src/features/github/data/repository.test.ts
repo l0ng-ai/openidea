@@ -27,7 +27,15 @@ vi.mock("@/platform/ipc", () => ({
 
 import { useProject } from "@/platform/project";
 import { rest } from "../api/client";
-import { connectedRoot, connectedRemotes, connect, disconnect, refreshConnection, useGhRepository } from "./repository";
+import {
+  connectedRoot,
+  connectedRemotes,
+  connect,
+  disconnect,
+  refreshConnection,
+  resetConnection,
+  useGhRepository,
+} from "./repository";
 
 afterEach(() => {
   ghApi.mockReset();
@@ -35,6 +43,7 @@ afterEach(() => {
   localStorage.clear();
   layout = FOLDER;
   useProject.setState({ project: null });
+  resetConnection();
 });
 
 describe("a folder holding several git repositories", () => {
@@ -158,16 +167,70 @@ describe("GitHub Enterprise Server hosts beside github.com", () => {
     expect(ghApi).toHaveBeenLastCalledWith("/w/app", expect.objectContaining({ host: "ghe.example.com" }));
   });
 
+  // A choice saved without a host comes from a release that knew only github.com.
+  const legacy = async (remotes: Array<{ name: string; url: string }>) => {
+    layout = { "/w/app": remotes };
+    useProject.setState({ project: { root: "/w" } as never });
+    localStorage.setItem("openidea.github.repository.v1:/w", "acme/app");
+    ghAvailability.mockReturnValue(ready("https://ghe.example.com/acme/app"));
+    ghApi.mockImplementation(answer);
+    await refreshConnection();
+    return useGhRepository.getState().connection?.coordinates;
+  };
+
+  it("reads a choice saved without a host as github.com's repository", async () => {
+    const connected = await legacy([
+      { name: "origin", url: "git@ghe.example.com:acme/app.git" },
+      { name: "public", url: "https://github.com/acme/app.git" },
+    ]);
+    expect(connected).toMatchObject({ owner: "acme", name: "app", host: "github.com" });
+  });
+
+  it("reads a choice saved without a host as the Enterprise repository when github.com has none", async () => {
+    const connected = await legacy([
+      { name: "origin", url: "git@ghe.example.com:acme/app.git" },
+      { name: "public", url: "https://github.com/acme/tools.git" },
+    ]);
+    expect(connected).toMatchObject({ owner: "acme", name: "app", host: "ghe.example.com" });
+  });
+
+  it("asks gh in the repository holding the Enterprise choice when github.com's remotes don't have it", async () => {
+    layout = {
+      "/w/tools": [{ name: "origin", url: "https://github.com/acme/tools.git" }],
+      "/w/app": [{ name: "origin", url: "git@ghe.example.com:acme/app.git" }],
+    };
+    useProject.setState({ project: { root: "/w" } as never });
+    localStorage.setItem("openidea.github.repository.v1:/w", "acme/app");
+    ghAvailability.mockImplementation((root: string | null) =>
+      root === "/w/app"
+        ? ready("https://ghe.example.com/acme/app")
+        : ok({
+            kind: "ready",
+            repo: { nameWithOwner: "acme/tools", url: "https://github.com/acme/tools" },
+            login: "al",
+          }),
+    );
+    ghApi.mockImplementation(answer);
+    await refreshConnection();
+    expect(ghAvailability).toHaveBeenCalledWith("/w/app");
+    expect(useGhRepository.getState().connection?.coordinates).toMatchObject({ host: "ghe.example.com" });
+  });
+
   it("recognises SSH remotes of a server whose web address has a port", async () => {
     layout = {
       "/w/app": [
         { name: "origin", url: "git@ghe.example.com:acme/app.git" },
         { name: "fork", url: "ssh://git@ghe.example.com/al/app.git" },
+        { name: "mirror", url: "https://ghe.example.com:8443/acme/app-mirror.git" },
       ],
     };
     ghAvailability.mockReturnValue(ready("https://ghe.example.com:8443/acme/app"));
     ghApi.mockImplementation(answer);
     await refreshConnection();
-    expect(remotesOf()).toEqual(["origin=ghe.example.com:8443/acme/app", "fork=ghe.example.com:8443/al/app"]);
+    expect(remotesOf()).toEqual([
+      "origin=ghe.example.com:8443/acme/app",
+      "fork=ghe.example.com:8443/al/app",
+      "mirror=ghe.example.com:8443/acme/app-mirror",
+    ]);
   });
 });
