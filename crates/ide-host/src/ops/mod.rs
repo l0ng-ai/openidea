@@ -50,6 +50,7 @@ pub mod thread_dump;
 pub mod tools;
 pub mod vcs;
 pub mod web;
+pub mod xcode_bsp;
 
 use crate::Host;
 use ide_core::{IdeError, IdeResult};
@@ -136,6 +137,7 @@ ide_command::domains!(
     vcs: crate::ops::vcs,
     vcs_commands: crate::ops::vcs::commands,
     web: crate::ops::web,
+    xcode_bsp: crate::ops::xcode_bsp,
 );
 
 /// A blocking task that panicked or was cancelled, as the error a command returns.
