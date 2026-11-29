@@ -21,6 +21,7 @@ concurrency:
 
 jobs:
   mirror:
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
