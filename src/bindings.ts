@@ -4448,9 +4448,11 @@ export type CatalogPlugin = {
 	name: string,
 	version: string,
 	description: string,
+	descriptionLocales?: { [key in string]: string },
 	authors: string[],
 	homepage: string | null,
 	changeNotes: string | null,
+	changeNotesLocales?: { [key in string]: string },
 	icon: PluginIcon | null,
 	/**  Package directory; install with `install_from_dir(path)`. */
 	path: IpcPath,
@@ -8941,6 +8943,8 @@ export type IndexEntry = {
 	name: string,
 	version: string,
 	description?: string,
+	/**  Localized descriptions keyed by BCP 47 language tag (e.g. `zh-CN`). */
+	descriptionLocales?: { [key in string]: string },
 	authors?: string[],
 	publisher: string,
 	/**  The package, relative to the index (or an absolute URL). */
@@ -8965,6 +8969,8 @@ export type IndexEntry = {
 	homepage?: string | null,
 	/**  This version's release notes (the manifest's `change-notes`). */
 	notes?: string | null,
+	/**  Localized release notes keyed by BCP 47 language tag (e.g. `zh-CN`). */
+	notesLocales?: { [key in string]: string },
 	/**  Downloads of the plugin's packages, as counted by whoever serves them. */
 	downloads?: number | null,
 	/**  Picked by the marketplace's maintainers. */
@@ -11606,9 +11612,11 @@ export type PluginInfo = {
 	name: string,
 	version: string,
 	description: string,
+	descriptionLocales?: { [key in string]: string },
 	authors: string[],
 	homepage: string | null,
 	changeNotes: string | null,
+	changeNotesLocales?: { [key in string]: string },
 	icon: PluginIcon | null,
 	/**  The Java agent this plugin declares, and whether it is still approved. */
 	javaAgent: PluginJavaAgent | null,

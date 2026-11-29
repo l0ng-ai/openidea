@@ -24,7 +24,8 @@ mod console_rules;
 mod database;
 mod dependencies;
 pub(crate) mod diagnostics;
-pub mod endpoints;
+pub mod docs;
+mod endpoints;
 mod event_paths;
 mod execution;
 mod external_watch;
@@ -65,6 +66,7 @@ mod websocket;
 
 pub use api::{CredentialSecretStore, FileSecretStore, HostWorkspace, PluginWorkspace, SecretStore};
 pub use build_graph::{BuildGraph, GradleModule};
+pub use docs::{MAX_PLUGIN_DOC, PluginDocs, plugin_docs};
 pub(crate) use hover::merge as merge_hover;
 pub use icons::{
     MAX_PLUGIN_ICON, map_asset as icon_theme_map_asset, plugin_icon, sanitize_svg, svg_prefix as icon_theme_svg_prefix,
@@ -229,6 +231,8 @@ struct LoadedPlugin {
     pkg: Package,
     /// Read at load so disabled and failed plugins show it too.
     icon: Option<ide_extension::package::PluginIcon>,
+    /// Resolved Overview / What's New docs and their locale variants.
+    docs: PluginDocs,
     /// The manifest failed to parse: `pkg` is a placeholder.
     invalid: bool,
     source: PluginSource,
@@ -594,6 +598,7 @@ impl PluginHost {
             self.plugins.write().insert(
                 pending.id,
                 Arc::new(LoadedPlugin {
+                    docs: PluginDocs::from_manifest(&manifest),
                     pkg: Package::new(manifest, dir),
                     icon: None,
                     invalid: false,
@@ -952,11 +957,12 @@ impl PluginHost {
         };
         let needs_consent =
             grant.is_none() || publisher.is_none() || signer_changed || !capabilities.iter().all(answered);
+        let docs = plugin_docs(&pkg).unwrap_or_else(|_| PluginDocs::from_manifest(m));
         Ok(InstallPreview {
             id: m.id.clone(),
             name: m.name.clone(),
             version: m.version.clone(),
-            description: m.description.clone(),
+            description: docs.description,
             authors: m.authors.clone(),
             has_code: m.wasm.is_some(),
             capabilities,
@@ -2758,6 +2764,7 @@ impl PluginHost {
                     .filter(|w| !dir.join(w).is_file())
                     .map(|w| format!("{} is missing; build the plugin first", w.display())),
             };
+            let docs = plugin_docs(&pkg).unwrap_or_else(|_| PluginDocs::from_manifest(&m));
             out.push(CatalogPlugin {
                 has_code: m.wasm.is_some(),
                 capabilities: m
@@ -2769,10 +2776,12 @@ impl PluginHost {
                 id: m.id,
                 name: m.name,
                 version: m.version,
-                description: m.description,
+                description: docs.description,
+                description_locales: docs.description_locales,
                 authors: m.authors,
                 homepage: m.homepage,
-                change_notes: m.change_notes,
+                change_notes: docs.change_notes,
+                change_notes_locales: docs.change_notes_locales,
                 icon: plugin_icon(&pkg).ok().flatten(),
                 path: dir.into(),
                 problem,
@@ -2881,15 +2890,16 @@ impl PluginHost {
         self.plugins.read().values().any(|p| p.dir() == dir)
     }
 
-    /// Validates the manifest's icon and every declaration of `pkg`; the
-    /// icon files join the package files the declarations reference.
+    /// Validates the manifest's icon, docs and every declaration of `pkg`; the
+    /// icon and doc files join the package files the declarations reference.
     fn prepare(&self, pkg: &Package) -> Result<ide_extension::PreparedSet, String> {
         plugin_icon(pkg)?;
+        let docs = plugin_docs(pkg)?;
         let mut set = self.registry.prepare(pkg)?;
         check_setting_grants(pkg)?;
-        for icon in [&pkg.manifest.icon, &pkg.manifest.icon_dark].into_iter().flatten() {
-            if !set.files.contains(icon) {
-                set.files.push(icon.clone());
+        for file in [&pkg.manifest.icon, &pkg.manifest.icon_dark].into_iter().flatten().chain(&docs.files) {
+            if !set.files.contains(file) {
+                set.files.push(file.clone());
             }
         }
         Ok(set)
@@ -2956,8 +2966,10 @@ impl PluginHost {
             // Installed copies don't change: their validated UI declarations are indexed.
             pkg = pkg.with_digest(digest.trim());
         }
+        let docs = plugin_docs(&pkg).unwrap_or_else(|_| PluginDocs::from_manifest(&pkg.manifest));
         let plugin = Arc::new(LoadedPlugin {
             icon: plugin_icon(&pkg).ok().flatten(),
+            docs,
             pkg,
             invalid,
             source,
@@ -3571,10 +3583,12 @@ impl PluginHost {
             id: m.id.clone(),
             name: m.name.clone(),
             version: m.version.clone(),
-            description: m.description.clone(),
+            description: p.docs.description.clone(),
+            description_locales: p.docs.description_locales.clone(),
             authors: m.authors.clone(),
             homepage: m.homepage.clone(),
-            change_notes: m.change_notes.clone(),
+            change_notes: p.docs.change_notes.clone(),
+            change_notes_locales: p.docs.change_notes_locales.clone(),
             icon: p.icon.clone(),
             java_agent: self.java_agents.for_plugin(&m.id).map(|agent| {
                 let pin = self
@@ -3760,10 +3774,12 @@ fn placeholder_manifest(dir: &Path) -> Manifest {
         name,
         version: "0.0.0".into(),
         description: String::new(),
+        description_file: None,
         authors: Vec::new(),
         homepage: None,
         license: None,
         change_notes: None,
+        change_notes_file: None,
         declared_categories: Vec::new(),
         icon: None,
         icon_dark: None,
