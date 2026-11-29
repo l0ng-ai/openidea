@@ -2095,6 +2095,22 @@ pub async fn vcs_gpg_signing_keys(
     result
 }
 
+/// Lists SSH public keys from ssh-agent and `~/.ssh` for SSH commit signing.
+#[command(trust = trusted)]
+pub async fn vcs_ssh_signing_keys(
+    host: &Host,
+    window: &str,
+    repo: PathBuf,
+    request: RequestId,
+) -> IdeResult<Vec<SshSigningKey>> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let cancel = host.begin_project_request(window, request);
+    let result = blocking(move || project.with_repo_at(Some(&repo), |repo| repo.ssh_signing_keys(&cancel))).await;
+    host.end_request(request);
+    result
+}
+
 /// Git LFS files of the repository still checked out as pointer files, and whether git-lfs runs.
 #[command(trust = trusted)]
 pub async fn vcs_lfs_status(host: &Host, window: &str, repo: PathBuf, request: RequestId) -> IdeResult<LfsStatus> {
@@ -3309,6 +3325,7 @@ ide_command::domain!(
     vcs_signing_config,
     vcs_lfs_status,
     vcs_gpg_signing_keys,
+    vcs_ssh_signing_keys,
     vcs_edit_signing,
     vcs_watch_commit_messages,
     vcs_set_user_identity,
