@@ -14,6 +14,7 @@ import { goTestParts, withoutGoSelection } from "../goArguments";
 import { withMavenTests } from "../mavenTests";
 import { frameworkFor } from "./index";
 import { dotnetFilter } from "./dotnet";
+import { xcodeOnlyTesting } from "./xcode";
 import { pytestNodeId } from "./pytest";
 import { cypressSelection } from "./cypress";
 import { playwrightProject, playwrightTitles } from "./playwright";
@@ -358,6 +359,9 @@ function builtinTestsConfig(config: RunConfig, paths: string[][], name: string):
     }
     case "jvm":
       args = jvmArgs(config, paths);
+      break;
+    case "xcode":
+      args = [...config.args.filter((a) => !a.startsWith("-only-testing:")), ...xcodeOnlyTesting(paths)];
       break;
     default:
       args = null;

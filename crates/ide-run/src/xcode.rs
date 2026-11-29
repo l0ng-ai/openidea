@@ -23,6 +23,8 @@ pub struct XcodeScheme {
     /// The `.xctestplan` files the `TestAction` references.
     pub test_plans: Vec<PathBuf>,
     pub default_test_plan: Option<PathBuf>,
+    /// The `TestAction` runs something: a test plan, or a testable that is not skipped.
+    pub has_tests: bool,
 }
 
 /// The schemes of every `.xcodeproj` / `.xcworkspace` directly in `root`, sorted by container
@@ -108,7 +110,11 @@ pub fn parse_scheme(xml: &str, container: &Path) -> Option<XcodeScheme> {
                             scheme.environment.push((key, attr("value").unwrap_or_default()));
                         }
                     }
+                    (Some("TestAction"), "TestableReference") if attr("skipped").as_deref() != Some("YES") => {
+                        scheme.has_tests = true;
+                    }
                     (Some("TestAction"), "TestPlanReference") => {
+                        scheme.has_tests = true;
                         if let Some(plan) = attr("reference").map(|r| resolve(&r, container)) {
                             if attr("default").as_deref() == Some("YES") {
                                 scheme.default_test_plan = Some(plan.clone());
@@ -139,6 +145,61 @@ fn resolve(reference: &str, container: &Path) -> PathBuf {
         Some((_, path)) => container.parent().unwrap_or(container).join(path),
         None => container.parent().unwrap_or(container).join(reference),
     }
+}
+
+/// Completes an `xcodebuild test` launch: a simulator destination unless the configuration names
+/// one, and a fresh `-resultBundlePath` under `bundles` (xcodebuild refuses an existing one). The
+/// bundles of this configuration's earlier runs are removed.
+pub fn prepare_test(config: &mut crate::RunConfig, bundles: &Path) -> std::io::Result<()> {
+    if !config.args.iter().any(|a| a == "-destination")
+        && let Some(udid) = default_simulator()
+    {
+        config.args.extend(["-destination".to_owned(), format!("id={udid}")]);
+    }
+    if let Some(at) = config.args.iter().position(|a| a == "-resultBundlePath") {
+        config.args.drain(at..(at + 2).min(config.args.len()));
+    }
+    let prefix: String = config.id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    fs::create_dir_all(bundles)?;
+    for entry in fs::read_dir(bundles)?.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&format!("{prefix}-")) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+    let bundle = bundles.join(format!("{prefix}-{stamp}.xcresult"));
+    config.args.extend(["-resultBundlePath".to_owned(), bundle.to_string_lossy().into_owned()]);
+    Ok(())
+}
+
+/// The booted iOS simulator, otherwise the first iPhone of the newest iOS runtime.
+// Local stand-in until the run configurations' simulator choice (#6665 C1/C2) can be shared.
+fn default_simulator() -> Option<String> {
+    let mut cmd = std::process::Command::new("xcrun");
+    cmd.args(["simctl", "list", "devices", "available", "-j"]);
+    let out = ide_core::process::prepare(&mut cmd).output().ok()?;
+    pick_simulator(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn pick_simulator(json: &str) -> Option<String> {
+    let devices: serde_json::Value = serde_json::from_str(json).ok()?;
+    let mut runtimes: Vec<(Vec<u32>, &Vec<serde_json::Value>)> = devices
+        .get("devices")?
+        .as_object()?
+        .iter()
+        .filter_map(|(runtime, list)| {
+            let version = runtime.strip_prefix("com.apple.CoreSimulator.SimRuntime.iOS-")?;
+            Some((version.split('-').filter_map(|n| n.parse().ok()).collect(), list.as_array()?))
+        })
+        .collect();
+    runtimes.sort_by(|a, b| b.0.cmp(&a.0));
+    let all = || runtimes.iter().flat_map(|(_, list)| list.iter());
+    let field = |d: &serde_json::Value, key: &str| d.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+    all()
+        .find(|d| field(d, "state") == "Booted")
+        .or_else(|| all().find(|d| field(d, "name").starts_with("iPhone")))
+        .map(|d| field(d, "udid"))
+        .filter(|udid| !udid.is_empty())
 }
 
 #[cfg(test)]
@@ -192,6 +253,66 @@ mod tests {
         assert_eq!(parse_scheme("<Workspace/>", c), None);
         assert_eq!(parse_scheme("<Scheme><LaunchAction>", c), None);
         assert!(parse_scheme("<Scheme/>", c).is_some());
+    }
+
+    #[test]
+    fn a_test_action_has_tests_when_a_testable_is_not_skipped() {
+        let c = Path::new("A.xcodeproj");
+        let scheme = |testables: &str| {
+            parse_scheme(&format!("<Scheme><TestAction><Testables>{testables}</Testables></TestAction></Scheme>"), c)
+                .unwrap()
+                .has_tests
+        };
+        assert!(!scheme(""));
+        assert!(!scheme(r#"<TestableReference skipped = "YES"/>"#));
+        assert!(scheme(r#"<TestableReference skipped = "YES"/><TestableReference skipped = "NO"/>"#));
+    }
+
+    #[test]
+    fn picks_the_booted_simulator_then_the_newest_iphone() {
+        let list = |booted: &str| {
+            format!(
+                r#"{{"devices": {{
+                    "com.apple.CoreSimulator.SimRuntime.iOS-18-2": [{{"name": "iPhone 16", "udid": "OLD", "state": "{booted}"}}],
+                    "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [
+                        {{"name": "iPad Air", "udid": "PAD", "state": "Shutdown"}},
+                        {{"name": "iPhone 18", "udid": "NEW", "state": "Shutdown"}}],
+                    "com.apple.CoreSimulator.SimRuntime.watchOS-12-0": [{{"name": "Watch", "udid": "W", "state": "Booted"}}]
+                }}}}"#
+            )
+        };
+        assert_eq!(pick_simulator(&list("Booted")).as_deref(), Some("OLD"));
+        assert_eq!(pick_simulator(&list("Shutdown")).as_deref(), Some("NEW"));
+        assert_eq!(pick_simulator("{}"), None);
+    }
+
+    #[test]
+    fn a_test_launch_gets_a_fresh_result_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("xcode_test_A-1.xcresult");
+        let other = dir.path().join("xcode_test_B-1.xcresult");
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let mut config = crate::RunConfig {
+            id: "xcode:test:A".into(),
+            name: String::new(),
+            kind: "xcode-test".into(),
+            command: "xcodebuild".into(),
+            args: ["test", "-destination", "id=X", "-resultBundlePath", "/tmp/r.xcresult"].map(String::from).into(),
+            cwd: None,
+            env: Default::default(),
+            detected: true,
+            is_test: true,
+            debug_adapter: None,
+            allow_parallel: false,
+            extras: Default::default(),
+        };
+        prepare_test(&mut config, dir.path()).unwrap();
+        assert_eq!(config.args[..3], ["test", "-destination", "id=X"]);
+        assert_eq!(config.args[3], "-resultBundlePath");
+        assert!(config.args[4].contains("xcode_test_A-") && config.args[4].ends_with(".xcresult"));
+        assert_eq!(config.args.len(), 5);
+        assert!(!old.exists() && other.exists());
     }
 
     #[test]

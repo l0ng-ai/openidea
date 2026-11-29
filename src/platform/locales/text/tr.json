@@ -1188,6 +1188,7 @@
   "Close all editor tabs when the window closes": "Pencere kapandığında tüm düzenleyici sekmelerini kapat",
   "Files left open are not restored the next time that project or a standalone file is opened.": "Açık bırakılan dosyalar, proje veya bağımsız dosya yeniden açıldığında geri yüklenmez.",
   "Could not read .NET test results: {error}\n": ".NET test sonuçları okunamadı: {error}\n",
+  "Could not read Xcode test results: {error}\n": "Xcode test sonuçları okunamadı: {error}\n",
   "Invalid TRX report": "Geçersiz TRX raporu",
   "Reload .NET Workspace": ".NET Çalışma Alanını Yeniden Yükle",
   "Cancel .NET Operation": ".NET İşlemini İptal Et",

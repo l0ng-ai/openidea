@@ -549,6 +549,15 @@ async fn start_inner(
             })
             .await?;
     }
+    if config.kind == "xcode-test" {
+        let bundles = project.cache_dir.join("xcresult");
+        config = host
+            .blocking(move || {
+                ide_run::xcode::prepare_test(&mut config, &bundles)?;
+                Ok(config)
+            })
+            .await?;
+    }
     let mut python_paths = if *root != project.root { vec![root.clone()] } else { super::python::paths(&project) };
     let mut conda_prefix = None;
     if is_python {

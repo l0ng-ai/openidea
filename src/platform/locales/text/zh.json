@@ -8532,6 +8532,7 @@
   "Open Log in Editor": "在编辑器中打开日志",
   "Open Container Log in Editor": "在编辑器中打开容器日志",
   "Could not read .NET test results: {error}\n": "无法读取 .NET 测试结果：{error}\n",
+  "Could not read Xcode test results: {error}\n": "无法读取 Xcode 测试结果：{error}\n",
   "Invalid TRX report": "无效的 TRX 报告",
   "Reload .NET Workspace": "重新加载 .NET 工作区",
   "Cancel .NET Operation": "取消 .NET 操作",
