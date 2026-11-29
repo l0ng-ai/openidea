@@ -6,6 +6,7 @@
 pub(crate) mod cmake;
 mod dotnet;
 mod swiftpm;
+mod xcode;
 mod xcode_test;
 mod zig;
 
@@ -97,6 +98,7 @@ pub(crate) fn detect_with_profiles(
     detect_projects(root, &["justfile", "Justfile", ".justfile"], detect_just, &mut out);
     detect_godot(root, &mut out);
     detect_projects(root, &["pubspec.yaml"], detect_flutter, &mut out);
+    detect_projects_matching(root, xcode::is_project, xcode::detect, &mut out);
     detect_unreal(root, &mut out);
     crate::external::detect(root, &mut out);
 
