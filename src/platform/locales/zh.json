@@ -444,6 +444,7 @@
   "menu.github.openInBrowser": "在 GitHub 上打开",
   "menu.github.createGist": "创建 Gist…",
   "menu.github.shareProject": "在 GitHub 上分享项目",
+  "menu.github.actions.show": "GitHub Actions",
   "menu.file.newProject": "项目…",
   "menu.file.renameProject": "重命名项目…",
   "menu.file.reloadAllFromDisk": "从磁盘全部重新加载",

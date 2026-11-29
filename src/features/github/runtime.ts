@@ -6,7 +6,7 @@
 import type { ActionContext } from "@/platform/actions";
 import { getContext, setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
-import { maybeEditorService, type EditorInput } from "@/workbench/contributions";
+import { maybeEditorService, toolWindowService, type EditorInput } from "@/workbench/contributions";
 import { activateReviewDiff, toggleReviewDiffViewed } from "./diff";
 import { loadProjectGithubAccount, useGhProjectAccount } from "./data/account";
 import { reloadList, useGhPrList } from "./data/list";
@@ -24,6 +24,7 @@ import { contextPullRequest, resetTabs } from "./toolwindow/store";
 import { activeTimelinePullRequest, openTimeline, timelineIcon, timelineTitle } from "./toolwindow/timelineInput";
 import { createGist } from "./gist/createGist";
 import { shareProject } from "./share/shareProject";
+import * as ghActions from "./actions/store";
 import { numberDialog } from "./ui/dialogs";
 import { activateWorktreeReviews } from "./worktreeReviews";
 
@@ -61,6 +62,12 @@ export const runs: Record<string, Run> = {
   },
   "github.createGist": ({ arg }) => createGist(arg),
   "github.shareProject": () => shareProject(),
+  "github.actions.show": () => toolWindowService().show("githubActions", true),
+  "github.actions.refresh": () => ghActions.refreshRuns(),
+  "github.actions.rerunFailedJobs": () => ghActions.rerunFailedJobs(),
+  "github.actions.rerunAllJobs": () => ghActions.rerunAllJobs(),
+  "github.actions.rerunJob": () => ghActions.rerunJob(),
+  "github.actions.openInBrowser": () => ghActions.openSelectedInBrowser(),
   "github.refresh": async () => {
     await refreshConnection();
     if (useGhRepository.getState().connection) await reloadList();

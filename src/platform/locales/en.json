@@ -444,6 +444,7 @@
   "menu.github.openInBrowser": "Open on GitHub",
   "menu.github.createGist": "Create Gist…",
   "menu.github.shareProject": "Share Project on GitHub",
+  "menu.github.actions.show": "GitHub Actions",
   "menu.file.newProject": "Project…",
   "menu.file.renameProject": "Rename Project…",
   "menu.file.reloadAllFromDisk": "Reload All from Disk",

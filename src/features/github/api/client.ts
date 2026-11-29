@@ -68,7 +68,17 @@ export async function rest<T>(
   body?: unknown,
   opts: { paginate?: boolean; host?: string | null; root?: string | null } = {},
 ): Promise<T> {
-  const text = await call(
+  return parseRest<T>(await restText(method, endpoint, body, opts), opts.paginate ?? false);
+}
+
+/** {@link rest}'s response body as it came, for plain-text endpoints (Actions job logs). */
+export function restText(
+  method: GHApiMethod,
+  endpoint: string,
+  body?: unknown,
+  opts: { paginate?: boolean; host?: string | null; root?: string | null } = {},
+): Promise<string> {
+  return call(
     commands.ghApi(opts.root === undefined ? (current?.root ?? null) : opts.root, {
       method,
       endpoint,
@@ -77,7 +87,6 @@ export async function rest<T>(
       host: opts.host === undefined ? host : apiHost(opts.host),
     }),
   );
-  return parseRest<T>(text, opts.paginate ?? false);
 }
 
 /** Parses a REST body; `--slurp` pages (an array of pages) are flattened when they are arrays. */
