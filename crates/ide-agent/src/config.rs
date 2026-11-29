@@ -54,6 +54,21 @@ pub(crate) fn bypass_approvals(config: &[AgentConfigOption]) -> bool {
         .any(|category| selected(category).zip(bypass_value(category)).is_some_and(|(value, bypass)| bypass(value)))
 }
 
+/// Canonical snapshot of approval-bearing config options (`mode`, `permissions`, `approval`)
+/// so auto-resume can refuse to run silently if permission policy drifted while closed.
+pub(crate) fn approval_fingerprint(config: &[AgentConfigOption]) -> Option<String> {
+    let mut parts: Vec<String> = config
+        .iter()
+        .filter(|o| matches!(o.category.as_deref(), Some("mode" | "permissions" | "approval")))
+        .filter_map(|o| Some(format!("{}={}", o.id, o.current.as_deref()?)))
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    parts.sort();
+    Some(parts.join(";"))
+}
+
 /// For an option of `category` that can approve everything, what tells its approving values.
 fn bypass_value(category: &str) -> Option<fn(&str) -> bool> {
     match category {

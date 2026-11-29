@@ -127,3 +127,110 @@ describe("outline helpers", () => {
     expect(parentKeys(nodes).get(nodes[0]!.children[1]!.key)).toBe(nodes[0]!.key);
   });
 });
+
+describe("caret-aware File Structure matches", () => {
+  const nodes = keyOutline([
+    item("Container", "class", 0, 50, [
+      item("current", "method", 1, 30, [
+        item("hitChildLong", "method", 2, 3),
+        item("branch", "method", 4, 20, [item("hitDesc", "method", 5, 6)]),
+      ]),
+      item("hitSibling", "method", 31, 32),
+    ]),
+    item("hit", "function", 34, 35),
+    item("Sibling", "function", 36, 37),
+    item("Desc", "function", 38, 39),
+    item("Current", "function", 40, 41),
+    item("Global", "function", 42, 43),
+  ]);
+  const container = nodes[0]!;
+  const current = container.children[0]!;
+  const caretPath = [container.key, current.key];
+
+  it("prefers a direct child over stronger sibling, descendant, and global matches", () => {
+    const f = filterOutline(nodes, "hit", true, caretPath);
+    expect(f.best).toBe(nodes[1]!.key);
+    expect(f.preferred).toBe(current.children[0]!.key);
+    expect(f.order).toEqual([
+      current.children[0]!.key,
+      current.children[1]!.children[0]!.key,
+      container.children[1]!.key,
+      nodes[1]!.key,
+    ]);
+  });
+
+  it("prefers a sibling of the caret symbol over a stronger global match", () => {
+    const f = filterOutline(nodes, "Sibling", true, caretPath);
+    expect(f.best).toBe(nodes[2]!.key);
+    expect(f.preferred).toBe(container.children[1]!.key);
+  });
+
+  it("treats other top-level symbols as siblings of a top-level caret symbol", () => {
+    const topLevel = keyOutline([
+      item("current", "function", 0, 1),
+      item("hitLonger", "function", 2, 3),
+      item("Container", "class", 4, 10, [item("hit", "method", 5, 6)]),
+    ]);
+    const f = filterOutline(topLevel, "hit", true, [topLevel[0]!.key]);
+    expect(f.best).toBe(topLevel[2]!.children[0]!.key);
+    expect(f.preferred).toBe(topLevel[1]!.key);
+  });
+
+  it("includes the caret symbol itself in the sibling tier", () => {
+    const f = filterOutline(nodes, "Current", true, caretPath);
+    expect(f.best).toBe(nodes[4]!.key);
+    expect(f.preferred).toBe(current.key);
+  });
+
+  it("prefers a descendant when no direct child or sibling matches", () => {
+    const f = filterOutline(nodes, "Desc", true, caretPath);
+    expect(f.best).toBe(nodes[3]!.key);
+    expect(f.preferred).toBe(current.children[1]!.children[0]!.key);
+  });
+
+  it("falls back to the global best when no caret-relative symbol matches", () => {
+    const f = filterOutline(nodes, "Global", true, caretPath);
+    expect(f.best).toBe(nodes[5]!.key);
+    expect(f.preferred).toBe(nodes[5]!.key);
+  });
+
+  it("uses the global best when there is no caret", () => {
+    const f = filterOutline(nodes, "hit", true);
+    expect(f.best).toBe(nodes[1]!.key);
+    expect(f.preferred).toBe(nodes[1]!.key);
+  });
+
+  it("keeps score ordering within a preference tier", () => {
+    const scored = keyOutline([
+      item("Container", "class", 0, 10, [
+        item("current", "method", 1, 8, [item("hitChild", "method", 2, 3), item("hit", "method", 4, 5)]),
+      ]),
+    ]);
+    const scoredCurrent = scored[0]!.children[0]!;
+    const preferred = filterOutline(scored, "hit", true, [scored[0]!.key, scoredCurrent.key]);
+    expect(preferred.best).toBe(scoredCurrent.children[1]!.key);
+    expect(preferred.preferred).toBe(scoredCurrent.children[1]!.key);
+  });
+
+  it("keeps tree-order ties within a preference tier", () => {
+    const tied = keyOutline([
+      item("Container", "class", 0, 10, [
+        item("current", "method", 1, 8, [item("hitOne", "method", 2, 3), item("hitTwo", "method", 4, 5)]),
+      ]),
+      item("hit", "function", 11, 12),
+    ]);
+    const tiedCurrent = tied[0]!.children[0]!;
+    const f = filterOutline(tied, "hit", true, [tied[0]!.key, tiedCurrent.key]);
+    expect(f.best).toBe(tied[1]!.key);
+    expect(f.preferred).toBe(tiedCurrent.children[0]!.key);
+  });
+
+  it.each(["", "   "])("has no initial match for an empty query %j", (query) => {
+    const f = filterOutline(nodes, query, true, caretPath);
+    expect(f.nodes).toBe(nodes);
+    expect(f.matches.size).toBe(0);
+    expect(f.order).toEqual([]);
+    expect(f.best).toBeNull();
+    expect(f.preferred).toBeNull();
+  });
+});

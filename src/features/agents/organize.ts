@@ -6,7 +6,7 @@
 import type { AgentTask } from "@/bindings";
 import { tx } from "@/platform/i18n";
 import { parseRemoteLocation } from "@/platform/remote";
-import { attentionRank, groupStatus, groupTasks, type TaskGroup } from "./model";
+import { groupTasks, taskAttentionRank, taskGroupStatus, type TaskGroup } from "./model";
 
 /** Section key of the pinned group, above every other group. */
 export const PINNED_SECTION = "pinned";
@@ -20,6 +20,7 @@ const STATUS_SECTIONS = new Set<string>([
   "g:failed",
   "g:limited",
   "g:running",
+  "g:interrupted",
   "g:ready",
   "g:archived",
 ]);
@@ -48,7 +49,7 @@ export function sectionOfTask(task: AgentTask, organize: TaskOrganize): string {
   if (organize.pinned.includes(task.id)) return PINNED_SECTION;
   const group = organize.groupOf[task.id];
   if (group && organize.groups.some((g) => g.id === group)) return customSection(group);
-  return statusSection(groupStatus(task.status));
+  return statusSection(taskGroupStatus(task));
 }
 
 function isKnownSection(section: string, knownGroups: ReadonlySet<string>): boolean {
@@ -212,7 +213,7 @@ export function groupMembers(tasks: Iterable<AgentTask>, organize: TaskOrganize,
   const pinned = new Set(organize.pinned);
   const sorted = [...tasks]
     .filter((t) => organize.groupOf[t.id] === group && !pinned.has(t.id))
-    .sort((a, b) => attentionRank(a.status) - attentionRank(b.status) || (b.updatedMs ?? 0) - (a.updatedMs ?? 0));
+    .sort((a, b) => taskAttentionRank(a) - taskAttentionRank(b) || (b.updatedMs ?? 0) - (a.updatedMs ?? 0));
   return applyOrder(sorted, organize.order?.[customSection(group)]);
 }
 
@@ -259,7 +260,7 @@ function placeId(
 export function canReorderTask(source: AgentTask, target: AgentTask, organize: TaskOrganize): boolean {
   if (source.id === target.id) return false;
   const targetSection = sectionOfTask(target, organize);
-  if (targetSection.startsWith("g:")) return statusSection(groupStatus(source.status)) === targetSection;
+  if (targetSection.startsWith("g:")) return statusSection(taskGroupStatus(source)) === targetSection;
   return true;
 }
 

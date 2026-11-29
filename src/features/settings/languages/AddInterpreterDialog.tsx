@@ -24,6 +24,14 @@ const KINDS: { tool: VenvTool; label: string; missing: string; icon: IconName }[
   { tool: "hatch", label: "Hatch Environment", missing: "Hatch is not installed", icon: "python-hatch" },
 ];
 
+/**
+ * Python versions conda can install, offered even when no local interpreter has them. 3.10 is past
+ * its end of life but still pinned by many projects; conda-forge keeps building it.
+ */
+const CONDA_VERSIONS = ["3.15", "3.14", "3.13", "3.12", "3.11", "3.10"];
+/** The default without a local Python: one with wide package support, not the newest release. */
+const CONDA_DEFAULT_VERSION = "3.13";
+
 /** Tools that keep the environment in a directory of their own: the location is not asked for. */
 const OWN_LOCATION: ReadonlySet<VenvTool> = new Set(["poetry", "pipenv"]);
 
@@ -45,6 +53,7 @@ export function AddInterpreterDialog({
   // Conda keeps named environments in its own envs directory, so only a name is asked for.
   const [envName, setEnvName] = useState(() => root.replaceAll("\\", "/").split("/").filter(Boolean).at(-1) ?? "env");
   const [installPackages, setInstallPackages] = useState(true);
+  const [inheritPackages, setInheritPackages] = useState(false);
   const [hatch, setHatch] = useState<{ root: string; names: string[]; error?: string }>();
   const [hatchEnv, setHatchEnv] = useState<string | null>(null);
   const [existing, setExisting] = useState<string | null>(null);
@@ -60,17 +69,26 @@ export function AddInterpreterDialog({
     detail: tildify(s.path),
   });
   // conda installs a fresh Python of the base's version: offer versions, not environments to copy.
+  // A version no local interpreter has is passed as it is (`3.12`); conda downloads it.
   const versionOptions = (() => {
     const seen = new Map<string, SelectOption>();
     for (const s of bases) {
       const short = s.version?.split(".").slice(0, 2).join(".");
       if (short && !seen.has(short)) seen.set(short, { value: s.path, label: tx`Python ${short}` });
     }
+    for (const short of CONDA_VERSIONS) {
+      if (!seen.has(short)) seen.set(short, { value: short, label: tx`Python ${short}` });
+    }
     return [...seen.values()].sort((a, b) => b.label.localeCompare(a.label, undefined, { numeric: true }));
   })();
   const baseOptions = kind === "conda" ? versionOptions : bases.map(toOption);
-  const baseValue =
-    base ?? (kind === "conda" ? (versionOptions[0]?.value as string | undefined) : bases[0]?.path) ?? null;
+  // The newest local version by default, as before; CONDA_DEFAULT_VERSION when nothing is installed.
+  // None while detecting, so the default doesn't change under the user once interpreters arrive.
+  const condaDefault = loading
+    ? undefined
+    : ((versionOptions.find((o) => !CONDA_VERSIONS.includes(o.value as string))?.value as string | undefined) ??
+      CONDA_DEFAULT_VERSION);
+  const baseValue = base ?? (kind === "conda" ? condaDefault : bases[0]?.path) ?? null;
   const existingOptions = [...browsed, ...list.filter((s) => !browsed.some((b) => b.path === s.path))].map((s) => ({
     value: s.path,
     label: `${s.name} — ${tildify(s.path)}`,
@@ -141,7 +159,8 @@ export function AddInterpreterDialog({
     }
     if (!baseValue || !target) return;
     setLog([]);
-    const job = createVenv(kind, baseValue, target, kind === "pipenv" && installPackages, (line) =>
+    const inherit = (kind === "venv" || kind === "uv") && inheritPackages;
+    const job = createVenv(kind, baseValue, target, kind === "pipenv" && installPackages, inherit, (line) =>
       setLog((l) => [...l.slice(-200), line]),
     );
     setBusy({ cancel: job.cancel });
@@ -156,11 +175,19 @@ export function AddInterpreterDialog({
 
   const canOk = !busy && (mode === "new" ? !!baseValue && !!target : !!existing?.trim());
   const note = {
-    venv: tx("Runs “<base> -m venv <location>”; the new interpreter becomes the project interpreter."),
+    venv: inheritPackages
+      ? tx(
+          "Runs “<base> -m venv --system-site-packages <location>”; the new interpreter becomes the project interpreter.",
+        )
+      : tx("Runs “<base> -m venv <location>”; the new interpreter becomes the project interpreter."),
     conda: tx(
       "Runs “conda create -n <name> python=<version>”: a new environment with only Python in it, in conda's envs directory; the new interpreter becomes the project interpreter.",
     ),
-    uv: tx("Runs “uv venv <location> --python <base>”; the new interpreter becomes the project interpreter."),
+    uv: inheritPackages
+      ? tx(
+          "Runs “uv venv <location> --python <base> --system-site-packages”; the new interpreter becomes the project interpreter.",
+        )
+      : tx("Runs “uv venv <location> --python <base>”; the new interpreter becomes the project interpreter."),
     poetry: tx(
       "Runs “poetry env use <base>” in the project; poetry keeps the environment under its own cache directory.",
     ),
@@ -306,6 +333,14 @@ export function AddInterpreterDialog({
                   />
                 )}
               </div>
+              {(kind === "venv" || kind === "uv") && (
+                <Checkbox
+                  checked={inheritPackages}
+                  onChange={setInheritPackages}
+                  disabled={!!busy}
+                  label={tx("Inherit packages from base interpreter")}
+                />
+              )}
               {kind === "pipenv" && (
                 <Checkbox
                   checked={installPackages}

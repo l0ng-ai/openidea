@@ -234,6 +234,7 @@
   "menu.file.openProject": "開啟…",
   "menu.file.saveAs": "另存為…",
   "menu.file.save": "全部儲存",
+  "menu.templates.saveFileAsTemplate": "將檔案另存為範本…",
   "menu.file.projectStructure": "專案結構…",
   "menu.file.settings": "設定…",
   "menu.find": "查詢",
