@@ -967,6 +967,34 @@ test("visible Markdown reflows during a tool window drag and distant blocks catc
   await expect.poll(() => width(far)).toBe(await width(near));
 });
 
+test("Select Line at Caret extends an existing selection on each invocation", async ({ workbench: page }) => {
+  await openFromTree(page, "README.md");
+  const selections = await page.evaluate(async () => {
+    const [{ editorController }, { executeAction }] = await Promise.all([
+      import("/src/editor/core/controller.ts" as string),
+      import("/src/platform/actions.ts" as string),
+    ]);
+    const view = editorController().activeSlot!.view!;
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: "first\nsecond\nthird\nfourth\nfifth" },
+      selection: { anchor: 8, head: 12 },
+    });
+    view.focus();
+    const ranges: Array<{ anchor: number; head: number }> = [];
+    for (let i = 0; i < 3; i++) {
+      if (!(await executeAction("editor.selectLine"))) throw new Error("editor.selectLine did not run");
+      const { anchor, head } = view.state.selection.main;
+      ranges.push({ anchor, head });
+    }
+    return ranges;
+  });
+  expect(selections).toEqual([
+    { anchor: 6, head: 13 },
+    { anchor: 6, head: 19 },
+    { anchor: 6, head: 26 },
+  ]);
+});
+
 test("Cut Line Backward cuts from the previous line start to the primary caret", async ({ workbench: page }) => {
   const path = "/dev/acme-api/cut-backward.ts";
   await page.evaluate(async (filePath) => {
