@@ -896,6 +896,8 @@ pub struct AppearanceSettings {
     pub widescreen_tool_windows: bool,
     /// Each tool window keeps its own size; off, the windows of a side share one.
     pub remember_tool_window_sizes: bool,
+    /// Tool window shortcuts hide an open unfocused window right away instead of focusing it first.
+    pub toggle_tool_windows_on_shortcut: bool,
     /// View › Appearance › Toolbar; hidden leaves IDEA's compact window header.
     pub show_main_toolbar: bool,
     pub show_status_bar: bool,
@@ -1030,6 +1032,7 @@ impl Default for AppearanceSettings {
             show_tool_window_badges: true,
             widescreen_tool_windows: false,
             remember_tool_window_sizes: false,
+            toggle_tool_windows_on_shortcut: false,
             show_main_toolbar: true,
             show_status_bar: true,
             navigation_bar: NavigationBarPosition::StatusBar,
@@ -2187,6 +2190,21 @@ mod tests {
             assert_eq!(json["appearance"]["showToolWindowBadges"], enabled);
             let restored: Settings = serde_json::from_value(json).unwrap();
             assert_eq!(restored.appearance.show_tool_window_badges, enabled);
+        }
+    }
+
+    #[test]
+    fn toggle_tool_windows_on_shortcut_defaults_off_and_round_trips() {
+        let old: Settings = serde_json::from_str(r#"{"appearance":{"showToolWindowNames":true}}"#).unwrap();
+        assert!(!old.appearance.toggle_tool_windows_on_shortcut);
+        assert!(!Settings::default().appearance.toggle_tool_windows_on_shortcut);
+        for enabled in [true, false] {
+            let mut settings = Settings::default();
+            settings.appearance.toggle_tool_windows_on_shortcut = enabled;
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["appearance"]["toggleToolWindowsOnShortcut"], enabled);
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.appearance.toggle_tool_windows_on_shortcut, enabled);
         }
     }
 
