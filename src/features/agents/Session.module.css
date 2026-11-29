@@ -229,11 +229,17 @@
   overflow-x: hidden;
   overflow-anchor: none;
   padding: var(--space-3);
-  /* Room below the end that keeps the header of a section folded there in place (`Stream`). */
-  padding-bottom: calc(var(--space-3) + var(--stream-slack, 0px));
   display: flex;
   flex-direction: column;
   font-size: var(--agent-fs-ui, var(--fs-ui));
+}
+/* Room below the end that keeps the reader's place when the content above it gets shorter
+   (`Stream`). Not padding: a flex item is never shorter than its padding, so room taller than
+   the view would make the stream taller than its area. */
+.stream::after {
+  content: "";
+  flex: none;
+  height: var(--stream-slack, 0px);
 }
 /* Actual row heights keep WebKit's scrollbar and cross-message selections anchored. */
 .stream > * {

@@ -217,6 +217,22 @@ export function revealRowsAt(el: HTMLElement, top: number) {
   }
 }
 
+/** The first row the view shows and its top in the view; the rows are laid out in order. */
+function firstShownRow(el: HTMLElement): { row: Element; top: number } | null {
+  const rows = el.querySelectorAll(`:scope > .${styles.conversationRow}`);
+  if (!rows.length) return null;
+  const view = el.getBoundingClientRect().top;
+  let lo = 0;
+  let hi = rows.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (rows[mid]!.getBoundingClientRect().bottom > view) hi = mid;
+    else lo = mid + 1;
+  }
+  const row = rows[lo]!;
+  return { row, top: row.getBoundingClientRect().top - view };
+}
+
 /** Images remain visible beside the work's folded summary, without duplicating them when it opens. */
 function toolImages(row: ConversationRow): AgentImage[] {
   return rowEntries(row).flatMap((entry) => (entry.type === "tool" ? (entry.images ?? []) : []));
@@ -349,12 +365,20 @@ export function Stream({
     },
     [key, positions],
   );
+  /**
+   * Blank space after the conversation that keeps the reader's place: the header of a section
+   * folded near the end, or the row at the top of the view when the content below it gets
+   * shorter. It is only ever what the view shows below the content: scrolling up or new rows
+   * take it back without moving anything.
+   */
+  const slack = useRef(0);
   const updateJumpVisibility = useCallback((el: HTMLElement) => {
     // An upward gesture releases following before anything moves. Only offer a jump
     // when there is actual content below the viewport, excluding the fold spacer.
     setAway(
       !position.current.stick &&
-        el.scrollHeight - el.clientHeight - el.scrollTop > (parseFloat(getComputedStyle(el).paddingBottom) || 0) + 1,
+        el.scrollHeight - el.clientHeight - el.scrollTop >
+          (parseFloat(getComputedStyle(el).paddingBottom) || 0) + slack.current + 1,
     );
   }, []);
   // Earlier entries are prepended above the view: remember where the first painted row is
@@ -443,12 +467,6 @@ export function Stream({
   }, [visible]);
   const { toolCalls, fitWindowWidth } = useAgentSettings();
   useOffscreenRows(ref, visible, !finding, fitWindowWidth, fontZoom);
-  /**
-   * Blank space after the conversation that lets a section folded near the end keep its header
-   * in place. It is only ever what the view shows below the content: scrolling up or new rows
-   * take it back without moving anything.
-   */
-  const slack = useRef(0);
   const setSlack = useCallback((px: number) => {
     slack.current = px;
     if (px) ref.current?.style.setProperty("--stream-slack", `${px}px`);
@@ -461,6 +479,49 @@ export function Stream({
     const next = Math.max(0, Math.min(slack.current, Math.ceil(el.scrollTop + el.clientHeight - content)));
     if (next !== slack.current) setSlack(next);
   }, [setSlack]);
+  /**
+   * Away from the end, the row at the top of the view stays where it is when rows change height
+   * (WebKit has no scroll anchoring): a reasoning that folds once the next call arrives, a lone
+   * call joining a run. Content that gets shorter below leaves blank room rather than pulling
+   * the view down. A scroll by anything else since the row was taken just takes the row again.
+   */
+  const shownRow = useRef<{
+    row: Element;
+    top: number;
+    scrollTop: number;
+  } | null>(null);
+  const holdShownRow = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    const held = shownRow.current;
+    shownRow.current = null;
+    if (position.current.stick || !latest.current.visible) return;
+    // Rows that grew back below take the room left for them.
+    trimSlack();
+    if (held?.row.isConnected && !dragging.current) {
+      // Content that got shorter below clamps the offset to the new end.
+      const clamped = el.scrollTop < held.scrollTop && el.scrollTop >= el.scrollHeight - el.clientHeight - 1;
+      if (el.scrollTop === held.scrollTop || clamped) {
+        const moved = held.row.getBoundingClientRect().top - el.getBoundingClientRect().top - held.top;
+        if (Math.abs(moved) >= 1) {
+          const target = Math.max(0, el.scrollTop + moved);
+          const short = Math.ceil(target + el.clientHeight - el.scrollHeight);
+          if (short > 0) setSlack(slack.current + short);
+          el.scrollTop = target;
+          position.current = { top: el.scrollTop, stick: false };
+          positions.set(key, position.current);
+          updateJumpVisibility(el);
+        }
+      }
+    }
+    const shown = firstShownRow(el);
+    shownRow.current = shown && { ...shown, scrollTop: el.scrollTop };
+  }, [key, positions, setSlack, trimSlack, updateJumpVisibility]);
+  /** Take the row at the top of the view again, after a scroll that is meant. */
+  const takeShownRow = useCallback(() => {
+    shownRow.current = null;
+    holdShownRow();
+  }, [holdShownRow]);
   /** A diagram that drew after the last streamed chunk grows the conversation: keep following. */
   const onDiagramDrawn = useCallback(() => {
     const el = ref.current;
@@ -510,6 +571,26 @@ export function Stream({
     scroller.scrollTop += from.el.getBoundingClientRect().top - from.top;
     updateJumpVisibility(scroller);
   });
+  useLayoutEffect(() => {
+    holdShownRow();
+  });
+  useEffect(() => {
+    // A row also changes height on its own (a reasoning folding when its turn moves on, text
+    // revealed at a pace, an image loading): before it paints.
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const resize = new ResizeObserver(() => holdShownRow());
+    const watch = () => {
+      for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}`)) resize.observe(row);
+    };
+    watch();
+    const rows = new MutationObserver(watch);
+    rows.observe(el, { childList: true });
+    return () => {
+      rows.disconnect();
+      resize.disconnect();
+    };
+  }, [holdShownRow]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -581,8 +662,9 @@ export function Stream({
         positions.set(key, position.current);
       }
       updateJumpVisibility(el);
+      takeShownRow();
     },
-    [key, positions, setSlack, trimSlack, updateJumpVisibility],
+    [key, positions, setSlack, takeShownRow, trimSlack, updateJumpVisibility],
   );
   /** Back to the end of the stream; following resumes from there. */
   const jumpToLatest = useCallback(() => {
@@ -759,6 +841,7 @@ export function Stream({
               // once the drag has settled.
               if (loadTimer.current !== null) window.clearTimeout(loadTimer.current);
               if (!position.current.stick && el.scrollTop < 120 && !dragging.current) loadWhenStill();
+              holdShownRow();
             }}
             // Copy, plus Quote for a selection: replies to it in the composer.
             onContextMenu={(e) => {
