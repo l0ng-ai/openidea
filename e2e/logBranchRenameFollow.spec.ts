@@ -74,6 +74,7 @@ async function openLogOnSd(page: Page) {
       operation: null,
     });
     h.vcs_status = () => [];
+    h.fs_entry_kind = ({ path }) => (/\.(ts|md)$/.test(String(path)) ? "file" : "dir");
     h.vcs_branches = () => branches;
     h.vcs_stashes = () => [];
     h.vcs_tags = () => [];
@@ -99,6 +100,9 @@ async function openLogOnSd(page: Page) {
     const storeModule = "/src/features/vcs/store.ts";
     const { useVcs, refreshNow, loadBranches } = await import(/* @vite-ignore */ storeModule);
     useVcs.setState({ available: true, root, repo: root, roots: [root], branchesLoaded: false, stashesLoaded: false });
+    const contextModule = "/src/platform/context.ts";
+    const { setContext } = await import(/* @vite-ignore */ contextModule);
+    setContext("vcsAvailable", true);
     await refreshNow();
     await loadBranches();
     const actionsModule = "/src/platform/actions.ts";
@@ -107,6 +111,33 @@ async function openLogOnSd(page: Page) {
   }, ROOT);
   await expect(page.getByRole("listbox", { name: "Commits" }).getByRole("option").first()).toBeVisible();
 }
+
+test("Ctrl+L toggles focus between Git Log filters and commits, including File History", async ({
+  workbench: page,
+}) => {
+  await openLogOnSd(page);
+  const toolbar = page.getByRole("toolbar", { name: "Log filters", exact: true });
+  const filter = toolbar.getByRole("textbox", { name: "Filter by message" });
+  const commits = page.getByRole("listbox", { name: "Commits" });
+
+  await commits.focus();
+  await page.keyboard.press("Control+L");
+  await expect(filter).toBeFocused();
+  await page.keyboard.press("Control+L");
+  await expect(commits).toBeFocused();
+
+  await page.getByRole("treeitem", { name: "README.md", exact: true }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Git", exact: true }).hover();
+  await page.getByRole("menuitem", { name: "Show History", exact: true }).click();
+  const historyTab = page.getByRole("tablist", { name: "Git" }).getByRole("tab", { name: /History: README.md/ });
+  await expect(historyTab).toHaveAttribute("aria-selected", "true");
+  await expect(filter).toBeVisible();
+  await commits.focus();
+  await page.keyboard.press("Control+L");
+  await expect(filter).toBeFocused();
+  await page.keyboard.press("Control+L");
+  await expect(commits).toBeFocused();
+});
 
 test("the log branch filter follows a branch rename from the log's own toolbar", async ({ workbench: page }) => {
   await openLogOnSd(page);
