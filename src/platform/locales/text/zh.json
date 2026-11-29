@@ -11250,5 +11250,15 @@
   "Resumed after backend upgrade": "后端升级后已恢复",
   "Resumed after backend stop": "后端停止后已恢复",
   "Resumed after unexpected exit": "异常退出后已恢复",
-  "Resumed after network drop": "网络恢复后已继续"
+  "Resumed after network drop": "网络恢复后已继续",
+  "Memory View": "内存视图",
+  "View Memory": "查看内存",
+  "Address or expression, such as &buffer[0]": "地址或表达式，例如 &buffer[0]",
+  "Address or expression": "地址或表达式",
+  "Go to Address": "转到地址",
+  "ASCII": "ASCII",
+  "Memory is read while the program is paused.": "程序暂停时才会读取内存。",
+  "The memory at {address} cannot be read.": "无法读取 {address} 处的内存。",
+  "Enter an address or an expression, or choose View Memory on a variable.": "输入地址或表达式，或在变量上选择“查看内存”。",
+  "“{expression}” is not an address. Enter a pointer or an address, such as &buffer[0].": "“{expression}”不是地址。请输入指针或地址，例如 &buffer[0]。"
 }
