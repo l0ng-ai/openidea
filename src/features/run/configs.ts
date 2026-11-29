@@ -166,6 +166,7 @@ export function configIcon(config: Pick<RunConfig, "kind" | "isTest">): string {
     case "r":
       return "file-r";
     case "swift":
+    case "swiftpm":
       return "file-swift";
     case "dart":
       return "file-dart";

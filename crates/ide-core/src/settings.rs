@@ -52,6 +52,8 @@ pub struct Settings {
     /// Per language server, by name (`rust-analyzer`): launch and protocol
     /// options on top of the language definition, or a server defined here.
     pub language_servers: BTreeMap<String, LanguageServerSettings>,
+    /// Languages & Frameworks › JSON Schema Mappings: schemas for JSON and YAML files.
+    pub json_schemas: Vec<JsonSchemaMapping>,
     /// Tools › Download sources: a mirror prefix for the release archives the installer fetches.
     pub tool_downloads: ToolDownloadSettings,
     /// Editor › Inspections profiles.
@@ -78,6 +80,8 @@ pub struct Settings {
     pub file_colors: FileColorSettings,
     /// Database › Query Execution, Languages & Frameworks › SQL Resolution Scopes.
     pub database: DatabaseSettings,
+    /// Settings › Settings Sync (global only, never synced itself).
+    pub settings_sync: SettingsSyncSettings,
     /// Plugin settings (`[contributes.settings]`): plugin id → its values by key.
     #[specta(type = BTreeMap<String, BTreeMap<String, specta_typescript::Unknown>>)]
     pub plugins: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
@@ -462,6 +466,47 @@ pub struct ToolDownloadSettings {
     pub configured_registries_only: bool,
 }
 
+/// Settings › Settings Sync: the Git repository the IDE settings sync through, and what syncs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SettingsSyncSettings {
+    /// Clone URL (a secret GitHub Gist's works too, though anyone with its link can read it);
+    /// empty = sync off.
+    pub repository: String,
+    /// Sync on startup and after the settings change, besides Sync Now.
+    pub auto: bool,
+    pub appearance: bool,
+    /// Editor settings, color schemes, code style, inspections and spelling.
+    pub editor: bool,
+    pub keymaps: bool,
+    /// Every other setting that is not machine-specific.
+    pub other: bool,
+    /// Live, file and postfix templates.
+    pub templates: bool,
+    pub macros: bool,
+    /// Tool window layouts and view options.
+    pub ui: bool,
+    /// The list of installed plugins: missing ones are offered, never installed or removed.
+    pub plugins: bool,
+}
+
+impl Default for SettingsSyncSettings {
+    fn default() -> Self {
+        Self {
+            repository: String::new(),
+            auto: true,
+            appearance: true,
+            editor: true,
+            keymaps: true,
+            other: true,
+            templates: true,
+            macros: true,
+            ui: true,
+            plugins: true,
+        }
+    }
+}
+
 /// Absent profiles retain automatic discovery for existing projects.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
@@ -613,8 +658,10 @@ impl Default for Settings {
             mcp_server: McpServerSettings::default(),
             agent_security: AgentSecuritySettings::default(),
             scopes: Vec::new(),
+            json_schemas: Vec::new(),
             file_colors: FileColorSettings::default(),
             database: DatabaseSettings::default(),
+            settings_sync: SettingsSyncSettings::default(),
             plugins: BTreeMap::new(),
         }
     }
@@ -632,6 +679,17 @@ fn default_keymap() -> &'static str {
 pub struct NamedScope {
     pub name: String,
     pub pattern: String,
+}
+
+/// A schema for the JSON and YAML files matching `files`; wins over a built-in SchemaStore mapping.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct JsonSchemaMapping {
+    pub name: String,
+    /// A URL, or a file path relative to the project.
+    pub schema: String,
+    /// Project-relative paths or glob patterns (`config/*.json`, `**/*.app.yaml`).
+    pub files: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

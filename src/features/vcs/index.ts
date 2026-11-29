@@ -81,6 +81,8 @@ import {
 } from "./store";
 import { installRootSync } from "./rootSync";
 import { tx } from "@/platform/i18n";
+import { call, commands, nextRequestId } from "@/platform/ipc";
+import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
 import { openOnRemoteActions, registerOpenOnRemote } from "./openOnRemote";
 import { copyBranchNameActions } from "./copyBranchName";
@@ -191,6 +193,40 @@ function conflictsBody(names: string[]): string {
     : tx`${names.length} files have conflicts: ${list}`;
 }
 
+/** Once per repository and session, names the LFS files still checked out as pointer files. */
+function installLfsNotice(): () => void {
+  // A repository counts as checked once it answered; a failed check runs again on the next update.
+  const checked = new Set<string>();
+  const running = new Set<string>();
+  return useVcs.subscribe(({ heads }) => {
+    if (!useProject.getState().project?.trusted) return;
+    for (const [root, head] of Object.entries(heads)) {
+      if (!head.lfs || checked.has(root) || running.has(root)) continue;
+      running.add(root);
+      void call(commands.vcsLfsStatus(root, nextRequestId())).then(
+        ({ installed, pointers }) => {
+          running.delete(root);
+          checked.add(root);
+          if (!pointers.length) return;
+          const name = repoName(root);
+          const shown = pointers.slice(0, 10).join("\n") + (pointers.length > 10 ? "\n…" : "");
+          notifications().notify({
+            group: "vcs",
+            level: "warning",
+            key: `vcs.lfs:${root}`,
+            title: tx`LFS files of ${name} are not downloaded`,
+            body: installed ? shown : `${tx("Git LFS is not installed.")}\n${shown}`,
+            actions: installed
+              ? [{ label: "Pull LFS Objects", run: () => void executeAction("vcs.lfsPull", { repo: root }) }]
+              : [{ label: "Install Git LFS…", run: () => void openExternalUrl("https://git-lfs.com") }],
+          });
+        },
+        () => running.delete(root),
+      );
+    }
+  });
+}
+
 /** Offers to initialize the submodules a repository records but never checked out, once per session. */
 function installSubmoduleNotice(): () => void {
   const offered = new Set<string>();
@@ -258,6 +294,7 @@ export function activate(): () => void {
   useCommit.setState({ signOff: workflowSettings().vcs.git.signOff });
   const disposers = [
     installVcsStore(),
+    installLfsNotice(),
     installSubmoduleNotice(),
     clearUnstashConflictNotices,
     installOperationNoticeExpiry(() => resolvedNoticeRepo),
