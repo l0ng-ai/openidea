@@ -366,7 +366,10 @@ export function NavChildrenPopup({
     };
   }, [top, outline]);
   const choose = (child: NavChild) => {
-    if (child.kind === "dir") return setStack((s) => [...s, { kind: "dir", path: child.path, label: child.label }]);
+    if (child.kind === "dir") {
+      setQueryState({ top, query: "" });
+      return setStack((s) => [...s, { kind: "dir", path: child.path, label: child.label }]);
+    }
     onClose();
     if (child.kind === "file") void editorController().openFile(child.path, { focus: true });
     else {
@@ -387,8 +390,10 @@ export function NavChildrenPopup({
       else if (e.key === "Enter" || (e.key === "ArrowRight" && matches[activeIndex]?.child.kind === "dir")) {
         const child = matches[activeIndex]?.child;
         if (child) choose(child);
-      } else if (e.key === "ArrowLeft" && stack.length > 1) setStack((s) => s.slice(0, -1));
-      else handled = false;
+      } else if (e.key === "ArrowLeft" && stack.length > 1) {
+        setQueryState({ top, query: "" });
+        setStack((s) => s.slice(0, -1));
+      } else handled = false;
     }
     if (handled) {
       e.preventDefault();
