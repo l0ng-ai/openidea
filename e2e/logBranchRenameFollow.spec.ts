@@ -33,7 +33,7 @@ async function openLogOnSd(page: Page) {
       email: "author@example.com",
       timeMs: 20 - i,
       summary: `Commit ${i}`,
-      message: `Commit ${i}`,
+      message: `Commit ${i}\n\nBody ${i}`,
     }));
     let head = "sd";
     let branches: StubBranch[] = [
@@ -107,6 +107,33 @@ async function openLogOnSd(page: Page) {
   }, ROOT);
   await expect(page.getByRole("listbox", { name: "Commits" }).getByRole("option").first()).toBeVisible();
 }
+
+test("Maximize Commit Message opens one or several full messages and closes with Escape", async ({
+  workbench: page,
+}) => {
+  await openLogOnSd(page);
+  const commits = page.getByRole("listbox", { name: "Commits" });
+  const first = commits.getByRole("option").nth(0);
+  const second = commits.getByRole("option").nth(1);
+
+  await first.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Maximize Commit Message", exact: true }).click();
+  const single = page.getByRole("dialog", { name: "Commit Message", exact: true });
+  await expect(single).toContainText("Commit 0");
+  await expect(single).toContainText("Body 0");
+  await page.keyboard.press("Escape");
+  await expect(single).toBeHidden();
+
+  await first.click();
+  await second.click({ modifiers: ["Control"] });
+  await first.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Maximize Commit Message", exact: true }).click();
+  const multiple = page.getByRole("dialog", { name: "Commit Messages", exact: true });
+  await expect(multiple).toContainText("Body 0");
+  await expect(multiple).toContainText("Body 1");
+  await page.keyboard.press("Escape");
+  await expect(multiple).toBeHidden();
+});
 
 test("the log branch filter follows a branch rename from the log's own toolbar", async ({ workbench: page }) => {
   await openLogOnSd(page);
