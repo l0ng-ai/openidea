@@ -94,7 +94,7 @@ pub fn fires_natively(spec: &[Entry], id: &str) -> bool {
 
 /// The action an item id stands for, if it is an IDE action item.
 fn item_action(id: &str) -> Option<&str> {
-    if id.starts_with(RECENT_PREFIX) || id == "recent.none" || id.starts_with("submenu:") {
+    if id.starts_with(RECENT_PREFIX) || is_recent_placeholder(id) || id.starts_with("submenu:") {
         return None;
     }
     Some(id.strip_prefix(DYNAMIC_PREFIX).map_or(id, |rest| rest.split_once('|').map_or(rest, |(a, _)| a)))
@@ -102,7 +102,7 @@ fn item_action(id: &str) -> Option<&str> {
 
 /// Whether the item `id` is enabled given the disabled action ids.
 pub fn item_enabled(id: &str, disabled: &HashSet<String>) -> bool {
-    id != "recent.none" && item_action(id).is_none_or(|a| !disabled.contains(a))
+    !is_recent_placeholder(id) && item_action(id).is_none_or(|a| !disabled.contains(a))
 }
 
 /// Updates the enabled state of the installed menu's items in place (no rebuild).
@@ -254,7 +254,20 @@ fn render_items(entries: &[Entry], config: &MenuConfig, recent: &[RecentItem]) -
                 text: config.label("recent.none", "No Recent Projects"),
             }),
             Entry::RecentProjects => {
+                let mut current_section: Option<&str> = None;
                 for item in recent {
+                    if let Some(sec) = &item.section
+                        && current_section != Some(sec.id.as_str())
+                    {
+                        if current_section.is_some() {
+                            out.push(RenderedItem::Separator);
+                        }
+                        out.push(RenderedItem::Placeholder {
+                            id: sec.id.clone(),
+                            text: config.label(&sec.id, &sec.label),
+                        });
+                        current_section = Some(sec.id.as_str());
+                    }
                     out.push(RenderedItem::Action {
                         id: format!("{RECENT_PREFIX}{}", item.path),
                         text: item.label.clone(),
@@ -769,7 +782,7 @@ mod tests {
     fn recent_projects_change_only_the_file_menu() {
         let entries = spec(Os::Mac);
         let config = MenuConfig::default();
-        let recent = [RecentItem { path: "/p/a".into(), label: "a  —  ~/a".into() }];
+        let recent = [RecentItem { path: "/p/a".into(), label: "a  —  ~/a".into(), section: None }];
         assert_eq!(
             changed_menus(&render_bar(&entries, &config, &[]), &render_bar(&entries, &config, &recent)),
             ["file"]
@@ -808,7 +821,13 @@ mod tests {
         let spec = spec(Os::Mac);
         assert_eq!(route(&spec, "submenu:file"), None);
         assert_eq!(route(&spec, "recent.none"), None);
+        assert_eq!(route(&spec, "recent.local"), None);
+        assert_eq!(route(&spec, "recent.section:ssh:dev@host:22"), None);
         assert_eq!(route(&spec, "nonexistent.action"), None);
+        let disabled = HashSet::new();
+        assert!(!item_enabled("recent.none", &disabled));
+        assert!(!item_enabled("recent.local", &disabled));
+        assert!(!item_enabled("recent.section:ssh:dev@host:22", &disabled));
     }
 
     #[test]
@@ -840,6 +859,7 @@ mod tests {
                 "file.openInNewWindow",
                 "file.closeProject",
                 "file.save",
+                "templates.saveFileAsTemplate",
                 "file.projectStructure",
                 "file.settings",
                 "file.newProjectsSettings",
@@ -1091,7 +1111,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_projects_join_the_recent_list_by_when_they_were_opened() {
+    fn remote_projects_group_open_recent_by_host_in_mru_order() {
         let local = |path: &str, at: f64| ide_workspace::RecentProject {
             path: path.into(),
             name: path.rsplit('/').next().unwrap().into(),
@@ -1100,19 +1120,99 @@ mod tests {
             missing: false,
         };
         let recent = vec![local("/home/me/new", 30.0), local("/home/me/old", 10.0)];
-        let remote = [RemoteRecent {
-            location: "wsl://Ubuntu/home/me/api".into(),
-            name: "api".into(),
-            detail: "Ubuntu:/home/me/api".into(),
-            opened_at_ms: 20.0,
-        }];
+        let remote = [
+            RemoteRecent {
+                location: "ssh://devbox/home/coder/app".into(),
+                name: "app".into(),
+                detail: "dev@devbox.coder:22:/home/coder/app".into(),
+                opened_at_ms: 25.0,
+            },
+            RemoteRecent {
+                location: "wsl://Ubuntu/home/me/api".into(),
+                name: "api".into(),
+                detail: "Ubuntu:/home/me/api".into(),
+                opened_at_ms: 20.0,
+            },
+            RemoteRecent {
+                location: "ssh://devbox/home/coder/lib".into(),
+                name: "lib".into(),
+                detail: "dev@devbox.coder:22:/home/coder/lib".into(),
+                opened_at_ms: 5.0,
+            },
+        ];
         let items = recent_items(&recent, &remote, Some(Path::new("/home/me")));
         let paths: Vec<&str> = items.iter().map(|i| i.path.as_str()).collect();
-        assert_eq!(paths, ["/home/me/new", "wsl://Ubuntu/home/me/api", "/home/me/old"]);
-        assert_eq!(items[1].label, "api  —  Ubuntu:/home/me/api");
+        assert_eq!(
+            paths,
+            [
+                "/home/me/new",
+                "/home/me/old",
+                "ssh://devbox/home/coder/app",
+                "ssh://devbox/home/coder/lib",
+                "wsl://Ubuntu/home/me/api",
+            ]
+        );
+        assert_eq!(items[0].section.as_ref().map(|s| s.label.as_str()), Some("Local"));
+        assert_eq!(items[2].section.as_ref().map(|s| s.label.as_str()), Some("SSH · dev@devbox.coder:22"));
+        assert_eq!(items[2].label, "app  —  /home/coder/app");
+        assert_eq!(items[4].section.as_ref().map(|s| s.label.as_str()), Some("WSL · Ubuntu"));
+        assert_eq!(items[4].label, "api  —  /home/me/api");
+
+        let spec = vec![sub("openRecent", "Open Recent", vec![Entry::RecentProjects])];
+        let mut config = MenuConfig::default();
+        config.labels.insert("menu.recent.local".into(), "本地".into());
+        let MenuNode::Submenu { children, .. } = &model(&spec, &items, &config)[0] else { panic!("not a submenu") };
+        assert_eq!(
+            children,
+            &[
+                MenuNode::Placeholder { id: "recent.local".into(), label: "本地".into() },
+                MenuNode::Action {
+                    id: OPEN_RECENT_ACTION.into(),
+                    label: "new  —  ~/new".into(),
+                    hint: None,
+                    arg: Some("/home/me/new".into()),
+                    checked: None,
+                },
+                MenuNode::Action {
+                    id: OPEN_RECENT_ACTION.into(),
+                    label: "old  —  ~/old".into(),
+                    hint: None,
+                    arg: Some("/home/me/old".into()),
+                    checked: None,
+                },
+                MenuNode::Separator,
+                MenuNode::Placeholder {
+                    id: "recent.section:ssh:dev@devbox.coder:22".into(),
+                    label: "SSH · dev@devbox.coder:22".into(),
+                },
+                MenuNode::Action {
+                    id: OPEN_RECENT_ACTION.into(),
+                    label: "app  —  /home/coder/app".into(),
+                    hint: None,
+                    arg: Some("ssh://devbox/home/coder/app".into()),
+                    checked: None,
+                },
+                MenuNode::Action {
+                    id: OPEN_RECENT_ACTION.into(),
+                    label: "lib  —  /home/coder/lib".into(),
+                    hint: None,
+                    arg: Some("ssh://devbox/home/coder/lib".into()),
+                    checked: None,
+                },
+                MenuNode::Separator,
+                MenuNode::Placeholder { id: "recent.section:wsl:Ubuntu".into(), label: "WSL · Ubuntu".into() },
+                MenuNode::Action {
+                    id: OPEN_RECENT_ACTION.into(),
+                    label: "api  —  /home/me/api".into(),
+                    hint: None,
+                    arg: Some("wsl://Ubuntu/home/me/api".into()),
+                    checked: None,
+                },
+            ]
+        );
 
         let many: Vec<_> = (0..20).map(|i| local(&format!("/p/{i}"), f64::from(i))).collect();
-        let items = recent_items(&many, &remote, None);
+        let items = recent_items(&many, &remote[1..2], None);
         assert_eq!(items.len(), MAX_RECENT);
         assert_eq!([items[0].path.as_str(), items[1].path.as_str()], ["wsl://Ubuntu/home/me/api", "/p/19"]);
         assert_eq!(items[MAX_RECENT - 1].path, format!("/p/{}", 20 - MAX_RECENT + 1), "the remote one takes a slot");
@@ -1125,7 +1225,7 @@ mod tests {
             "File",
             vec![Entry::Native(Native::Undo), act("file.save", "Save All"), SEP, Entry::RecentProjects],
         )];
-        let recent = [RecentItem { path: "/p/a".into(), label: "a  —  ~/a".into() }];
+        let recent = [RecentItem { path: "/p/a".into(), label: "a  —  ~/a".into(), section: None }];
         let MenuNode::Submenu { children, .. } = &model(&spec, &recent, &MenuConfig::default())[0] else {
             panic!("not a submenu")
         };
@@ -1379,6 +1479,7 @@ mod tests {
                 "vcs.pull",
                 "vcs.fetch",
                 "vcs.unshallow",
+                "vcs.lfsPull",
                 "|",
                 "vcs.merge",
                 "vcs.merge.abort",
@@ -1395,6 +1496,7 @@ mod tests {
                 "|",
                 "vcs.newWorktree",
                 "vcs.worktrees",
+                "gitSubmodules",
                 "|",
                 "vcs.showLog",
                 "gitPatch",
@@ -1430,6 +1532,7 @@ mod tests {
                 "file.exportSettings",
                 "file.importSettings",
                 "file.importJetBrainsSettings",
+                "file.syncSettings",
                 "file.togglePowerSave",
                 "macro.startRecording",
                 "macro.stopRecording",

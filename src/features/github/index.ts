@@ -27,6 +27,7 @@ import { GithubDialogHost } from "./ui/dialogs";
 import { activateSettingsPages } from "./settingsPages";
 
 const WINDOW = "pullRequests";
+const ACTIONS_WINDOW = "githubActions";
 const TIMELINE_KIND = "github.timeline";
 const WHEN = "projectOpen";
 const CONNECTED = "projectOpen && githubConnected";
@@ -93,6 +94,72 @@ function actions(): ActionSpec[] {
       category: "GitHub",
       icon: "external-link",
       when: WHEN,
+    },
+    {
+      // Github.Create.Gist
+      id: "github.createGist",
+      title: "Create Gist…",
+      description: "Shares the selection, the file or the selected files as a GitHub gist.",
+      category: "GitHub",
+      keywords: ["github", "gist", "snippet", "share", "paste"],
+      when: WHEN,
+    },
+    {
+      // Github.Share
+      id: "github.shareProject",
+      title: "Share Project on GitHub",
+      description: "Creates a GitHub repository for the project, adds it as a remote and pushes.",
+      category: "GitHub",
+      keywords: ["github", "share", "publish", "create repository", "new repository", "push"],
+      when: WHEN,
+    },
+    {
+      id: "github.actions.show",
+      title: "GitHub Actions",
+      description: "Workflow runs of the current branch, their job logs and re-runs.",
+      category: "GitHub",
+      icon: "github",
+      keywords: ["github", "actions", "workflow", "ci", "checks", "runs", "logs"],
+      when: WHEN,
+    },
+    {
+      id: "github.actions.refresh",
+      title: "Refresh Workflow Runs",
+      category: "GitHub",
+      icon: "refresh",
+      when: CONNECTED,
+    },
+    {
+      id: "github.actions.rerunFailedJobs",
+      title: "Re-run Failed Jobs",
+      category: "GitHub",
+      // The tool window's buttons: they act on its selection, which only it shows.
+      hidden: true,
+      icon: "rerun",
+      when: CONNECTED,
+    },
+    {
+      id: "github.actions.rerunAllJobs",
+      title: "Re-run All Jobs",
+      category: "GitHub",
+      hidden: true,
+      icon: "rerun",
+      when: CONNECTED,
+    },
+    {
+      id: "github.actions.rerunJob",
+      title: "Re-run Job",
+      category: "GitHub",
+      hidden: true,
+      icon: "run",
+      when: CONNECTED,
+    },
+    {
+      id: "github.actions.openInBrowser",
+      title: "Open Workflow Run in Browser",
+      category: "GitHub",
+      icon: "external-link",
+      when: CONNECTED,
     },
     {
       // Github.PullRequest.List.Reload
@@ -283,6 +350,16 @@ export function activate(): () => void {
           headerContent: lazyView("PullRequestsTabs"),
           headerActions: lazyView("PullRequestsHeaderActions"),
           headerMenu: useHeaderMenu,
+        }),
+        registerToolWindow({
+          id: ACTIONS_WINDOW,
+          title: "GitHub Actions",
+          icon: "github",
+          anchor: "bottom",
+          stripe: "onUse",
+          component: lazyComponent<{ id: string }>(() =>
+            import("./actions/ActionsToolWindow").then((m) => m.ActionsToolWindow),
+          ),
         }),
         registerActions(actions().map((a) => ({ ...a, run: a.run ?? (async (c) => (await load()).runs[a.id]!(c)) }))),
       ];

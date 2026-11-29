@@ -22,6 +22,23 @@ pub async fn run_dotnet_resolve(host: &Host, window: &str, config: RunConfig, de
     Ok(config)
 }
 
+/// The tests of an `xcodebuild test` result bundle, as `xcresulttool` reports them (JSON).
+#[command(trust = trusted)]
+pub async fn run_xcode_test_results(host: &Host, window: &str, bundle: std::path::PathBuf) -> IdeResult<String> {
+    host.require_trust(window)?;
+    if bundle.extension().is_none_or(|e| e != "xcresult") {
+        return Err(IdeError::invalid("Not an Xcode result bundle"));
+    }
+    let mut cmd = tokio::process::Command::new("xcrun");
+    cmd.args(["xcresulttool", "get", "test-results", "tests", "--compact", "--path"]).arg(&bundle);
+    ide_core::process::prepare(cmd.as_std_mut());
+    let out = cmd.output().await?;
+    if !out.status.success() {
+        return Err(IdeError::internal(String::from_utf8_lossy(&out.stderr).trim().to_owned()));
+    }
+    String::from_utf8(out.stdout).map_err(|e| IdeError::internal(e.to_string()))
+}
+
 fn application_cache(project: &crate::project::Project, id: &str) -> std::path::PathBuf {
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -177,18 +194,23 @@ pub async fn run_gradle_init_script(name: String, text: String) -> IdeResult<Str
     .map_err(|e| IdeError::internal(e.to_string()))?
 }
 
-/// Results from the JUnit XML reports (Surefire, Failsafe, Gradle) of the module at
-/// `module` (relative to the project root) written since `since_ms` (Unix epoch, ms).
+/// Results from the JUnit XML reports (Surefire, Failsafe, Gradle) changed by `run`.
+/// Without a run id, read reports in `module` written since `since_ms` (Unix epoch, ms).
 #[command(trust = trusted)]
 pub async fn run_test_reports(
     host: &Host,
     window: &str,
     module: Option<std::path::PathBuf>,
     since_ms: f64,
+    run: Option<ide_core::RunId>,
 ) -> IdeResult<Vec<ide_run::junit::TestCaseReport>> {
     let root = host.project(window)?.root.clone();
-    let dir = module.map(|m| root.join(m)).unwrap_or(root);
     let since = std::time::UNIX_EPOCH + std::time::Duration::from_millis(since_ms.max(0.0) as u64);
+    if let Some(run) = run {
+        let processes = host.processes.clone();
+        return crate::ops::blocking_value(move || processes.test_reports(run, &root, since)).await;
+    }
+    let dir = module.map(|m| root.join(m)).unwrap_or(root);
     tokio::task::spawn_blocking(move || ide_run::junit::read_reports(&ide_run::junit::report_dirs(&dir), since))
         .await
         .map_err(|e| IdeError::internal(e.to_string()))
@@ -426,6 +448,7 @@ ide_command::domain!(
     run_application_build,
     run_application_publish,
     run_dotnet_resolve,
+    run_xcode_test_results,
     run_env_files,
     run_gradle_init_script,
     run_gradle_jvm_args_script,

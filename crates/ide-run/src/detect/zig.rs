@@ -50,7 +50,7 @@ pub(super) fn detect(dir: &Path, out: &mut Vec<RunConfig>) {
 }
 
 /// `src` with comments blanked out (Zig has only `//` comments) and string contents kept.
-fn code_only(src: &str) -> String {
+pub(super) fn code_only(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
     for line in src.lines() {
         let mut in_string = false;
@@ -79,7 +79,7 @@ fn code_only(src: &str) -> String {
 }
 
 /// The string literal starting at `s` (after optional whitespace), unescaped only for `\"`.
-fn string_at(s: &str) -> Option<String> {
+pub(super) fn string_at(s: &str) -> Option<String> {
     let rest = s.trim_start().strip_prefix('"')?;
     let mut value = String::new();
     let mut chars = rest.chars();
@@ -274,7 +274,7 @@ fn run_step_exes(src: &str) -> Vec<(String, String)> {
 }
 
 /// The call's argument text: from just after its `(` to the matching `)`.
-fn call_body(src: &str, start: usize) -> &str {
+pub(super) fn call_body(src: &str, start: usize) -> &str {
     let (mut depth, mut in_string, mut escaped) = (1usize, false, false);
     for (i, c) in src[start..].char_indices() {
         if in_string {
