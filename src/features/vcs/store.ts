@@ -24,6 +24,8 @@ export interface RepoHead {
   interactiveRebase?: boolean;
   /** The root `.gitattributes` tracks files with Git LFS. */
   lfs?: boolean;
+  /** Submodules (repository-relative) whose checkout was never initialized. */
+  uninitializedSubmodules?: string[];
 }
 
 export interface VcsState {
@@ -286,6 +288,7 @@ export function refreshNow(): Promise<void> {
         setContext("vcsAvailable", false);
         setContext("vcsShallowRepositories", "");
         setContext("vcsLfsRepositories", false);
+        setContext("vcsUninitializedSubmodules", false);
         setFileDecorations("vcs", new Map());
         return;
       }
@@ -317,6 +320,7 @@ export function refreshNow(): Promise<void> {
             shallow: !!r.shallow,
             interactiveRebase: r.interactiveRebase,
             lfs: r.lfs,
+            uninitializedSubmodules: r.uninitializedSubmodules,
           },
         ]),
       );
@@ -334,6 +338,10 @@ export function refreshNow(): Promise<void> {
       setContext(
         "vcsLfsRepositories",
         vcsRoots.some((r) => r.lfs),
+      );
+      setContext(
+        "vcsUninitializedSubmodules",
+        vcsRoots.some((r) => r.uninitializedSubmodules?.length),
       );
       setContext(
         "vcsShallowRepositories",
@@ -525,6 +533,7 @@ export function installVcsStore(): () => void {
     setContext("vcsAvailable", available);
     setContext("vcsShallowRepositories", "");
     setContext("vcsLfsRepositories", false);
+    setContext("vcsUninitializedSubmodules", false);
     setFileDecorations("vcs", new Map());
     if (available && isTauri()) void refreshNow();
     else if (project) void discoverRoots();
@@ -565,6 +574,7 @@ export function installVcsStore(): () => void {
     setContext("vcsFetchDisabled", false);
     setContext("vcsShallowRepositories", "");
     setContext("vcsLfsRepositories", false);
+    setContext("vcsUninitializedSubmodules", false);
     setFileDecorations("vcs", new Map());
   };
 }

@@ -27,6 +27,9 @@ export function menuItems(nodes: MenuNode[]): MenuItem[] {
       case "separator":
         return { kind: "separator" };
       case "placeholder":
+        if (n.id === "recent.local" || n.id.startsWith("recent.section:")) {
+          return { kind: "header", label: label(n.id, n.label), verbatim: n.id.startsWith("recent.section:") };
+        }
         return { id: n.id, label: label(n.id, n.label), disabled: true };
       case "submenu":
         return {

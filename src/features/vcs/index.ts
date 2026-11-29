@@ -227,6 +227,30 @@ function installLfsNotice(): () => void {
   });
 }
 
+/** Offers to initialize the submodules a repository records but never checked out, once per session. */
+function installSubmoduleNotice(): () => void {
+  const offered = new Set<string>();
+  return useVcs.subscribe(({ heads }) => {
+    if (!useProject.getState().project?.trusted) return;
+    for (const [root, head] of Object.entries(heads)) {
+      const missing = head.uninitializedSubmodules ?? [];
+      const key = `vcs.submodules:${root}`;
+      if (!missing.length) notifications().expire?.(key);
+      if (!missing.length || offered.has(root)) continue;
+      offered.add(root);
+      const name = repoName(root);
+      notifications().notify({
+        group: "vcs",
+        level: "info",
+        key,
+        title: tx`Submodules of ${name} are not initialized`,
+        body: missing.join("\n"),
+        actions: [{ label: "Initialize", run: () => void executeAction("vcs.initSubmodules", { repo: root }) }],
+      });
+    }
+  });
+}
+
 export function activate(): () => void {
   let resolvedNoticeRepo: string | null = null;
   onConflictsChanged((files) => {
@@ -271,6 +295,7 @@ export function activate(): () => void {
   const disposers = [
     installVcsStore(),
     installLfsNotice(),
+    installSubmoduleNotice(),
     clearUnstashConflictNotices,
     installOperationNoticeExpiry(() => resolvedNoticeRepo),
     installRootSync(),
