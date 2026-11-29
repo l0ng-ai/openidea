@@ -20,27 +20,11 @@
 
 .builtinCard {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: 8px 12px;
+  flex-direction: column;
   border-radius: var(--radius-control);
   background: var(--bg-elev);
   box-shadow: inset 0 0 0 1px var(--border);
-}
-
-.builtinMain {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0-5);
-  min-width: 0;
-}
-
-.builtinHeader {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  flex-wrap: wrap;
+  overflow: hidden;
 }
 
 .sectionNote {
@@ -128,6 +112,10 @@
 }
 
 .toolDesc {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   color: var(--fg-muted);
   line-height: 1.35;
 }

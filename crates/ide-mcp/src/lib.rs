@@ -28,6 +28,9 @@ pub use discovery::{Discovery, discovery_path, kept_token, token_path};
 pub use server::{McpServer, ServerOptions, local_address};
 pub use tokio_util::sync::CancellationToken;
 
+/// The latest MCP protocol version advertised by the built-in IDE server.
+pub const PROTOCOL_VERSION: &str = protocol::LATEST;
+
 use std::path::{Path, PathBuf};
 
 /// The header naming the project a request is about (an absolute path).
