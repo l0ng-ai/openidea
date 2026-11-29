@@ -481,6 +481,8 @@ export const intellijMacos: Record<string, string[]> = {
   "db.editCell": [],
   "db.showToolWindow": [],
   "agents.newTask": ["Meta+Shift+I"],
+  // Git Log / File History, outside popups.
+  "vcs.log.focusTextFilter": ["Ctrl+L"],
   "agents.focusInput": ["Meta+L"],
   "agents.cycleEffort": ["Alt+T"],
   "agents.showToolWindow": [],

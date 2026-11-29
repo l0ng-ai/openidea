@@ -92,6 +92,15 @@ const IN_COMMIT = "vcsAvailable && activeToolWindow == commit";
 /** Shortcuts that act on the selected commit: only while the commit list has focus. */
 const IN_COMMITS = "vcsLogCommitsFocus";
 
+function focusLogTextFilter() {
+  const filters = document.querySelector<HTMLElement>("[data-vcs-log-filters][data-active]");
+  const commits = document.querySelector<HTMLElement>("[data-vcs-log-commits][data-active]");
+  const target = filters?.contains(document.activeElement)
+    ? commits
+    : filters?.querySelector<HTMLElement>("[aria-label='Filter by message']");
+  target?.focus({ preventScroll: true });
+}
+
 /** The commit an action refers to: its argument (commit or id), else the Git Log selection. */
 export function commitArg(arg: unknown): Commit | null {
   const { commits, selected } = useGitLog.getState();
@@ -404,6 +413,14 @@ export function registerHistoryActions(): () => void {
       when: "vcsAvailable || projectOpen || vcsLogFocus",
       keyWhen: IN_GIT_LOG,
       run: () => refreshLogView(),
+    },
+    {
+      id: "vcs.log.focusTextFilter",
+      title: "Focus Text Filter",
+      category: "Git Log",
+      when: "vcsAvailable || projectOpen || vcsLogFocus",
+      keyWhen: `${IN_GIT_LOG} && !popupOpen`,
+      run: focusLogTextFilter,
     },
 
     // --- Git Log commit context menu ---

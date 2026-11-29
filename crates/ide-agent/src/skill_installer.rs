@@ -15,6 +15,7 @@ use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_tools::Http;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -106,6 +107,9 @@ pub struct InstallRemoteSkillRequest {
     pub owner: String,
     pub repo: String,
     pub git_ref: String,
+    /// Root tree SHA returned by the preview. The install reads exactly this tree, so commits pushed
+    /// to `git_ref` after the user reviewed the preview are never installed.
+    pub tree_sha: String,
     pub subpath: String,
     pub scope: McpScope,
     /// Must be `true` when the static security scan produces any warnings.
@@ -246,13 +250,13 @@ impl SkillSourceFetcher for GitHubHttpFetcher {
         validate_repo_coord(owner, "owner")?;
         validate_repo_coord(repo, "repository")?;
         validate_git_ref(git_ref)?;
-        if blob_sha.is_empty() || !blob_sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !is_git_object_id(blob_sha) {
             return Err(IdeError::invalid("invalid Git blob SHA"));
         }
         // Base64 expands by ~4/3 plus JSON wrapper.
         let json_limit = max_bytes.saturating_mul(2).saturating_add(4096);
         let blob_url = format!("https://api.github.com/repos/{owner}/{repo}/git/blobs/{blob_sha}");
-        match self.get_github_json(&blob_url, json_limit, cancel) {
+        let bytes = match self.get_github_json(&blob_url, json_limit, cancel) {
             Ok(text) => {
                 let parsed: BlobResponse = serde_json::from_str(&text)
                     .map_err(|e| IdeError::new(ErrorKind::Protocol, format!("invalid Git blob JSON: {e}")))?;
@@ -269,7 +273,7 @@ impl SkillSourceFetcher for GitHubHttpFetcher {
                 if bytes.len() as u64 > max_bytes {
                     return Err(IdeError::invalid(format!("{repo_path}: exceeds {} KiB limit", max_bytes >> 10)));
                 }
-                Ok(bytes)
+                bytes
             }
             Err(api_err) => {
                 if cancel.is_cancelled() {
@@ -286,10 +290,32 @@ impl SkillSourceFetcher for GitHubHttpFetcher {
                 if bytes.len() as u64 > max_bytes {
                     return Err(IdeError::invalid(format!("{repo_path}: exceeds {} KiB limit", max_bytes >> 10)));
                 }
-                Ok(bytes)
+                bytes
             }
+        };
+        // The raw fallback reads `git_ref`, which may have moved since the tree was listed.
+        if !git_blob_id(&bytes).eq_ignore_ascii_case(blob_sha) {
+            return Err(IdeError::new(
+                ErrorKind::Protocol,
+                format!("{repo_path}: downloaded content does not match Git blob {blob_sha}"),
+            ));
         }
+        Ok(bytes)
     }
+}
+
+/// A 40-digit hex SHA-1 Git object id (GitHub does not host SHA-256 repositories).
+fn is_git_object_id(id: &str) -> bool {
+    id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Git's object id for a blob holding `bytes`.
+fn git_blob_id(bytes: &[u8]) -> String {
+    use sha1::Digest as _;
+    let mut hasher = sha1::Sha1::new();
+    hasher.update(format!("blob {}\0", bytes.len()).as_bytes());
+    hasher.update(bytes);
+    hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn encode_url_segment(seg: &str) -> String {
@@ -603,10 +629,12 @@ struct PreparedSkillBundle {
     in_root_symlinks: Vec<(PathBuf, PathBuf)>,
 }
 
+/// Fetches `target`'s tree (or exactly the tree `pinned_tree_sha` when set) and scans the `subpath` subtree.
 fn fetch_and_scan_bundle(
     fetcher: &dyn SkillSourceFetcher,
     target: RepoRef<'_>,
     subpath: &str,
+    pinned_tree_sha: Option<&str>,
     cancel: &CancellationToken,
 ) -> IdeResult<PreparedSkillBundle> {
     let RepoRef { owner, repo, git_ref } = target;
@@ -615,7 +643,23 @@ fn fetch_and_scan_bundle(
     validate_git_ref(git_ref)?;
     let normalized_subpath = normalize_subpath(subpath)?.unwrap_or_default();
 
-    let tree = fetcher.git_tree(target, cancel)?;
+    let tree = match pinned_tree_sha {
+        Some(sha) => {
+            if !is_git_object_id(sha) {
+                return Err(IdeError::invalid("Preview the skill again before installing it"));
+            }
+            // The Git trees API accepts a tree SHA in place of a ref.
+            let tree = fetcher.git_tree(RepoRef { owner, repo, git_ref: sha }, cancel)?;
+            if !tree.sha.eq_ignore_ascii_case(sha) {
+                return Err(IdeError::new(
+                    ErrorKind::Protocol,
+                    format!("{owner}/{repo}: GitHub returned tree {} instead of the previewed tree {sha}", tree.sha),
+                ));
+            }
+            tree
+        }
+        None => fetcher.git_tree(target, cancel)?,
+    };
     let prefix = if normalized_subpath.is_empty() { String::new() } else { format!("{normalized_subpath}/") };
 
     let subtree_entries: Vec<&GitTreeEntry> = tree
@@ -647,7 +691,7 @@ fn fetch_and_scan_bundle(
     let mut files = Vec::with_capacity(subtree_entries.len());
     let mut scan_warnings = Vec::new();
     let mut regular_files = Vec::new();
-    let mut in_root_symlinks = Vec::new();
+    let mut symlinks: Vec<(PathBuf, String, String)> = Vec::new();
     let mut skill_markdown: Option<String> = None;
     let mut actual_total = 0u64;
 
@@ -675,18 +719,7 @@ fn fetch_and_scan_bundle(
 
         if is_symlink {
             let target_raw = String::from_utf8_lossy(&bytes).trim().to_owned();
-            match resolve_in_root_symlink(&rel_path, &target_raw) {
-                Some(safe_target) => {
-                    in_root_symlinks.push((rel_path.clone(), safe_target));
-                }
-                None => {
-                    scan_warnings.push(SkillScanWarning {
-                        kind: SkillScanWarningKind::OutOfRootSymlink,
-                        file: rel_str.to_owned(),
-                        message: format!("Symlink target {target_raw:?} leaves the skill folder (omitted on install)"),
-                    });
-                }
-            }
+            symlinks.push((rel_path, rel_str.to_owned(), target_raw));
             files.push(RemoteSkillFile {
                 path: rel_str.to_owned(),
                 size: bytes.len() as u64,
@@ -734,6 +767,31 @@ fn fetch_and_scan_bundle(
     files.sort_by(|a, b| a.path.cmp(&b.path));
     regular_files.sort_by(|a, b| a.0.cmp(&b.0));
 
+    // Symlinks are judged together: one link may point through another, and an entry placed beneath
+    // a symlink would be written wherever that link points.
+    let graph = SymlinkGraph::new(symlinks.iter().map(|(path, _, target)| (path.as_path(), target.as_str())));
+    for path in regular_files.iter().map(|(p, _, _)| p).chain(symlinks.iter().map(|(p, _, _)| p)) {
+        if let Some(link) = graph.symlink_ancestor(path) {
+            return Err(IdeError::invalid(format!(
+                "Skill entry {:?} is inside symlink {link:?}; the repository tree is malformed",
+                path.display().to_string()
+            )));
+        }
+    }
+    let mut in_root_symlinks = Vec::new();
+    for (rel_path, rel_str, target_raw) in symlinks {
+        if graph.stays_inside(&rel_path, &target_raw) {
+            in_root_symlinks.push((rel_path, PathBuf::from(target_raw)));
+        } else {
+            scan_warnings.push(SkillScanWarning {
+                kind: SkillScanWarningKind::OutOfRootSymlink,
+                file: rel_str,
+                message: format!("Symlink target {target_raw:?} leaves the skill folder (omitted on install)"),
+            });
+        }
+    }
+    in_root_symlinks.sort();
+
     let Some(skill_markdown) = skill_markdown else {
         return Err(IdeError::invalid("Selected folder does not contain a regular SKILL.md file"));
     };
@@ -775,49 +833,29 @@ struct ParsedSkillMetadata {
 fn parse_skill_markdown_metadata(folder_hint: &str, markdown: &str) -> IdeResult<ParsedSkillMetadata> {
     let mut name: Option<String> = None;
     let mut description: Option<String> = None;
-    let mut allowed_tools_raw: Vec<String> = Vec::new();
 
     let normalized = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
     if let Some(after_open) = normalized.strip_prefix("---\n").or_else(|| normalized.strip_prefix("---\r\n")) {
-        let mut current_list_key: Option<String> = None;
         for raw_line in after_open.lines() {
             let trimmed_end = raw_line.trim_end_matches('\r');
             if matches!(trimmed_end.trim(), "---" | "...") {
                 break;
             }
             let trimmed = trimmed_end.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            if (trimmed_end.starts_with(' ') || trimmed_end.starts_with('\t'))
-                && let Some(item) = trimmed.strip_prefix('-')
+            if trimmed.is_empty()
+                || trimmed.starts_with('#')
+                || trimmed_end.starts_with(' ')
+                || trimmed_end.starts_with('\t')
             {
-                if matches!(current_list_key.as_deref(), Some("allowed-tools" | "allowed_tools")) {
-                    let val = unquote(item.trim());
-                    if !val.is_empty() {
-                        allowed_tools_raw.push(val.to_owned());
-                    }
-                }
                 continue;
             }
-            current_list_key = None;
             if let Some((k, v)) = trimmed.split_once(':') {
                 let key = k.trim().to_ascii_lowercase();
                 let val = unquote(v.trim());
                 match key.as_str() {
                     "name" if !val.is_empty() => name = Some(val.to_owned()),
-                    "description" if !val.is_empty() && !matches!(val, ">" | "|" | ">-" | "|-") => {
+                    "description" if !val.is_empty() && !is_block_scalar_header(val) => {
                         description = Some(val.to_owned());
-                    }
-                    "allowed-tools" | "allowed_tools" => {
-                        if val.is_empty() {
-                            current_list_key = Some(key);
-                        } else {
-                            let inner = val.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(val);
-                            for token in split_allowed_tools(inner) {
-                                allowed_tools_raw.push(token);
-                            }
-                        }
                     }
                     _ => {}
                 }
@@ -832,15 +870,86 @@ fn parse_skill_markdown_metadata(folder_hint: &str, markdown: &str) -> IdeResult
         )));
     }
     let description = description.unwrap_or_default();
-    let shell_tools = allowed_tools_raw.into_iter().filter(|t| is_shell_tool_entry(t)).collect();
-    Ok(ParsedSkillMetadata { name: skill_name, description, shell_tools })
+    Ok(ParsedSkillMetadata { name: skill_name, description, shell_tools: frontmatter_shell_tools(markdown) })
 }
 
-fn split_allowed_tools(raw: &str) -> Vec<String> {
+/// `|`, `>`, and their chomping/indentation variants (`>-`, `|+`, `|2-`, ...).
+fn is_block_scalar_header(val: &str) -> bool {
+    let mut chars = val.chars();
+    matches!(chars.next(), Some('|' | '>')) && chars.all(|c| matches!(c, '+' | '-' | '1'..='9'))
+}
+
+/// Shell-capable entries granted by `allowed-tools` in the frontmatter.
+///
+/// This deliberately over-approximates YAML instead of parsing it: every token of the value — inline,
+/// block scalar, flow or block sequence, continuation lines — is checked, and tokens a YAML loader could
+/// turn into something else (aliases, escape sequences) count as grants. A false positive only adds a
+/// warning; a missed grant hides one.
+fn frontmatter_shell_tools(markdown: &str) -> Vec<String> {
+    let text = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
+    let mut lines = text.lines().skip_while(|l| l.trim().is_empty());
+    if lines.next().map(str::trim) != Some("---") {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = lines.take_while(|l| !matches!(l.trim(), "---" | "...")).collect();
+    let mut tools: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let Some(rest) = after_allowed_tools_key(lines[i]) else {
+            i += 1;
+            continue;
+        };
+        let mut value = rest.to_owned();
+        i += 1;
+        while i < lines.len() && !is_plain_top_level_key(lines[i]) {
+            value.push('\n');
+            value.push_str(lines[i]);
+            i += 1;
+        }
+        for token in value_tokens(&value) {
+            let grants_shell = is_shell_tool_entry(&token) || token.starts_with('*') || token.contains('\\');
+            if grants_shell && !tools.contains(&token) {
+                tools.push(token);
+            }
+        }
+    }
+    tools
+}
+
+/// The text after an `allowed-tools` / `allowed_tools` / `allowedTools` key anywhere on `line`
+/// (quoted keys and flow mappings included).
+fn after_allowed_tools_key(line: &str) -> Option<&str> {
+    let lower = line.to_ascii_lowercase();
+    ["allowed-tools", "allowed_tools", "allowedtools", "allowed tools"]
+        .iter()
+        .filter_map(|key| lower.find(key).map(|pos| pos + key.len()))
+        .min()
+        .map(|end| &line[end..])
+}
+
+/// An unindented `key:` line whose key is a plain word, which ends the previous key's value.
+fn is_plain_top_level_key(line: &str) -> bool {
+    if !line.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+        return false;
+    }
+    let Some((key, rest)) = line.split_once(':') else { return false };
+    key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ' '))
+        && (rest.is_empty() || rest.starts_with([' ', '\t']))
+}
+
+/// Splits a YAML value into candidate tool entries, keeping `Tool(args with spaces, commas)` whole.
+fn value_tokens(value: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut depth = 0usize;
-    for ch in raw.chars() {
+    let mut flush = |cur: &mut String| {
+        let tok = cur.trim_start_matches([':', '-', '?', '&', '!', '|', '>']);
+        if !tok.is_empty() && !is_block_scalar_header(tok) {
+            out.push(tok.to_owned());
+        }
+        cur.clear();
+    };
+    for ch in value.chars() {
         match ch {
             '(' => {
                 depth += 1;
@@ -850,20 +959,13 @@ fn split_allowed_tools(raw: &str) -> Vec<String> {
                 depth = depth.saturating_sub(1);
                 cur.push(ch);
             }
-            ',' | ' ' if depth == 0 => {
-                let tok = unquote(cur.trim());
-                if !tok.is_empty() {
-                    out.push(tok.to_owned());
-                }
-                cur.clear();
+            c if depth == 0 && (c.is_whitespace() || matches!(c, ',' | '[' | ']' | '{' | '}' | '"' | '\'')) => {
+                flush(&mut cur)
             }
             _ => cur.push(ch),
         }
     }
-    let tok = unquote(cur.trim());
-    if !tok.is_empty() {
-        out.push(tok.to_owned());
-    }
+    flush(&mut cur);
     out
 }
 
@@ -905,8 +1007,68 @@ fn validate_rel_skill_file(rel: &str) -> IdeResult<PathBuf> {
     Ok(path.to_path_buf())
 }
 
-/// Returns `Some(target_path)` only when `target_raw` is a relative link that stays strictly inside the skill root.
-fn resolve_in_root_symlink(link_rel: &Path, target_raw: &str) -> Option<PathBuf> {
+/// The symlinks of one skill bundle, keyed by case-folded path so a link named `Dir` is also found as
+/// `dir` (macOS and Windows file systems ignore case).
+struct SymlinkGraph {
+    links: HashMap<Vec<String>, String>,
+}
+
+/// Maximum symlinks followed while resolving one target (Linux's `MAXSYMLINKS`).
+const MAX_SYMLINK_HOPS: usize = 40;
+
+impl SymlinkGraph {
+    fn new<'a>(links: impl Iterator<Item = (&'a Path, &'a str)>) -> Self {
+        Self { links: links.map(|(path, target)| (fold_path(path), target.to_owned())).collect() }
+    }
+
+    /// The nearest symlink among `path`'s ancestors, if any.
+    fn symlink_ancestor(&self, path: &Path) -> Option<String> {
+        let folded = fold_path(path);
+        (1..folded.len()).find(|&len| self.links.contains_key(&folded[..len])).map(|len| folded[..len].join("/"))
+    }
+
+    /// Whether `target_raw`, read from the link at `link_rel`, resolves strictly inside the skill root,
+    /// following every other symlink of the bundle it passes through.
+    fn stays_inside(&self, link_rel: &Path, target_raw: &str) -> bool {
+        let mut dir = fold_path(link_rel);
+        dir.pop();
+        let Some(mut pending) = relative_link_segments(target_raw) else { return false };
+        let mut hops = 0;
+        while let Some(seg) = pending.pop_front() {
+            if seg == ".." {
+                if dir.pop().is_none() {
+                    return false;
+                }
+                continue;
+            }
+            dir.push(seg);
+            if let Some(next) = self.links.get(&dir) {
+                hops += 1;
+                let Some(mut next_segments) = relative_link_segments(next) else { return false };
+                if hops > MAX_SYMLINK_HOPS {
+                    return false;
+                }
+                dir.pop();
+                next_segments.extend(pending);
+                pending = next_segments;
+            }
+        }
+        !dir.is_empty()
+    }
+}
+
+/// Case-folded normal components of a validated relative path.
+fn fold_path(path: &Path) -> Vec<String> {
+    path.components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().to_lowercase()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Case-folded segments of a relative symlink target without `.`; `None` for absolute or Windows-style targets.
+fn relative_link_segments(target_raw: &str) -> Option<VecDeque<String>> {
     if target_raw.is_empty()
         || target_raw.starts_with('/')
         || target_raw.starts_with('~')
@@ -915,30 +1077,7 @@ fn resolve_in_root_symlink(link_rel: &Path, target_raw: &str) -> Option<PathBuf>
     {
         return None;
     }
-    let mut stack: Vec<&std::ffi::OsStr> = link_rel
-        .parent()
-        .map(|p| {
-            p.components()
-                .filter_map(|c| match c {
-                    Component::Normal(s) => Some(s),
-                    _ => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    for seg in target_raw.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                stack.pop()?;
-            }
-            _ => stack.push(std::ffi::OsStr::new(seg)),
-        }
-    }
-    if stack.is_empty() {
-        return None;
-    }
-    Some(PathBuf::from(target_raw))
+    Some(target_raw.split('/').filter(|s| !s.is_empty() && *s != ".").map(str::to_lowercase).collect())
 }
 
 fn is_executable_or_script_path(rel: &Path) -> bool {
@@ -979,6 +1118,69 @@ fn scan_hidden_unicode(file: &str, text: &str, warnings: &mut Vec<SkillScanWarni
     }
 }
 
+/// Creates the missing parent directories of `rel` under `root`, refusing to pass through a symlink or
+/// anything else that is not a real directory.
+fn create_parent_dirs_no_follow(root: &Path, rel: &Path) -> IdeResult<()> {
+    let mut dir = root.to_path_buf();
+    let Some(parent) = rel.parent() else { return Ok(()) };
+    for component in parent.components() {
+        dir.push(component);
+        match std::fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(IdeError::invalid(format!(
+                    "Skill path {:?} passes through a symlink or file",
+                    rel.display().to_string()
+                )));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir(&dir)?,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
+/// Whether the symlink at `link` resolves strictly inside `root` (canonical), following links on disk.
+/// Components that do not exist are resolved lexically.
+#[cfg(unix)]
+fn link_resolves_inside(root: &Path, link: &Path) -> bool {
+    let (Some(parent), Ok(target)) = (link.parent(), std::fs::read_link(link)) else { return false };
+    let Ok(mut dir) = std::fs::canonicalize(parent) else { return false };
+    if !dir.starts_with(root) || target.is_absolute() {
+        return false;
+    }
+    let mut pending: VecDeque<PathBuf> = target.components().map(|c| PathBuf::from(c.as_os_str())).collect();
+    let mut hops = 0;
+    while let Some(seg) = pending.pop_front() {
+        match seg.to_str() {
+            Some(".") => continue,
+            Some("..") => {
+                if dir == root {
+                    return false;
+                }
+                dir.pop();
+                continue;
+            }
+            _ => {}
+        }
+        let next = dir.join(&seg);
+        match std::fs::symlink_metadata(&next) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                hops += 1;
+                let Ok(next_target) = std::fs::read_link(&next) else { return false };
+                if hops > MAX_SYMLINK_HOPS || next_target.is_absolute() {
+                    return false;
+                }
+                for c in next_target.components().rev() {
+                    pending.push_front(PathBuf::from(c.as_os_str()));
+                }
+            }
+            _ => dir = next,
+        }
+    }
+    dir != root
+}
+
 /// Previews a single skill from `target` (`subpath`) and runs the static security scan.
 pub fn preview_skill(
     fetcher: &dyn SkillSourceFetcher,
@@ -989,7 +1191,7 @@ pub fn preview_skill(
     cancel: &CancellationToken,
 ) -> IdeResult<RemoteSkillPreview> {
     let RepoRef { owner, repo, git_ref } = target;
-    let bundle = fetch_and_scan_bundle(fetcher, target, subpath, cancel)?;
+    let bundle = fetch_and_scan_bundle(fetcher, target, subpath, None, cancel)?;
     let already_installed_user = user_home.is_some_and(|h| h.join(".agents/skills").join(&bundle.skill_name).exists());
     let already_installed_workspace =
         workspace_root.is_some_and(|w| w.join(".agents/skills").join(&bundle.skill_name).exists());
@@ -1034,6 +1236,7 @@ pub fn install_skill(
         fetcher,
         RepoRef { owner: &req.owner, repo: &req.repo, git_ref: &req.git_ref },
         &req.subpath,
+        Some(&req.tree_sha),
         cancel,
     )?;
     if !bundle.scan_warnings.is_empty() && !req.confirm_warnings {
@@ -1056,10 +1259,8 @@ pub fn install_skill(
     let write_res = (|| -> IdeResult<()> {
         std::fs::create_dir_all(&staging)?;
         for (rel_path, bytes, is_exec) in &bundle.regular_files {
+            create_parent_dirs_no_follow(&staging, rel_path)?;
             let dest = staging.join(rel_path);
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
             std::fs::write(&dest, bytes)?;
             #[cfg(unix)]
             if *is_exec {
@@ -1070,10 +1271,8 @@ pub fn install_skill(
             let _ = is_exec;
         }
         for (rel_link, target) in &bundle.in_root_symlinks {
+            create_parent_dirs_no_follow(&staging, rel_link)?;
             let dest = staging.join(rel_link);
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
             #[cfg(unix)]
             std::os::unix::fs::symlink(target, &dest)?;
             #[cfg(not(unix))]
@@ -1081,6 +1280,20 @@ pub fn install_skill(
                 let resolved = dest.parent().unwrap_or(&staging).join(target);
                 if resolved.is_file() {
                     std::fs::copy(&resolved, &dest)?;
+                }
+            }
+        }
+        // Backstop for the scan's graph check: resolve every created link on disk, where the file
+        // system's own case and Unicode folding apply.
+        #[cfg(unix)]
+        {
+            let root = std::fs::canonicalize(&staging)?;
+            for (rel_link, _) in &bundle.in_root_symlinks {
+                if !link_resolves_inside(&root, &staging.join(rel_link)) {
+                    return Err(IdeError::invalid(format!(
+                        "Symlink {:?} leaves the skill folder",
+                        rel_link.display().to_string()
+                    )));
                 }
             }
         }
@@ -1128,8 +1341,8 @@ mod tests {
 
         fn add_tree(&mut self, git_ref: &str, entries: Vec<(&str, &str, &[u8])>) {
             let mut tree_entries = Vec::new();
-            for (idx, (path, mode, content)) in entries.into_iter().enumerate() {
-                let sha = format!("{idx:040x}");
+            for (path, mode, content) in entries {
+                let sha = git_blob_id(content);
                 self.blobs.insert(sha.clone(), content.to_vec());
                 tree_entries.push(GitTreeEntry {
                     path: path.to_owned(),
@@ -1139,10 +1352,14 @@ mod tests {
                     size: Some(content.len() as u64),
                 });
             }
-            self.trees.insert(
-                git_ref.to_owned(),
-                GitTree { sha: "deadbeef".repeat(5), truncated: false, tree: tree_entries },
-            );
+            let sha = git_blob_id(format!("{git_ref}:{}", self.trees.len()).as_bytes());
+            let tree = GitTree { sha: sha.clone(), truncated: false, tree: tree_entries };
+            self.trees.insert(sha.clone(), tree.clone());
+            self.trees.insert(git_ref.to_owned(), tree);
+        }
+
+        fn tree_sha(&self, git_ref: &str) -> String {
+            self.trees[git_ref].sha.clone()
         }
     }
 
@@ -1251,6 +1468,7 @@ mod tests {
                 owner: "acme".into(),
                 repo: "skills".into(),
                 git_ref: "main".into(),
+                tree_sha: fetcher.tree_sha("main"),
                 subpath: "skills/clean-skill".into(),
                 scope: McpScope::User,
                 confirm_warnings: false,
@@ -1273,6 +1491,7 @@ mod tests {
                 owner: "acme".into(),
                 repo: "skills".into(),
                 git_ref: "main".into(),
+                tree_sha: fetcher.tree_sha("main"),
                 subpath: "skills/clean-skill".into(),
                 scope: McpScope::User,
                 confirm_warnings: false,
@@ -1307,6 +1526,7 @@ mod tests {
                 owner: "acme".into(),
                 repo: "skills".into(),
                 git_ref: "main".into(),
+                tree_sha: fetcher.tree_sha("main"),
                 subpath: "skills/risky-skill".into(),
                 scope: McpScope::Workspace,
                 confirm_warnings: false,
@@ -1325,6 +1545,7 @@ mod tests {
                 owner: "acme".into(),
                 repo: "skills".into(),
                 git_ref: "main".into(),
+                tree_sha: fetcher.tree_sha("main"),
                 subpath: "skills/risky-skill".into(),
                 scope: McpScope::Workspace,
                 confirm_warnings: true,
@@ -1339,6 +1560,199 @@ mod tests {
         assert!(ws_installed.join("SKILL.md").is_file());
         assert!(ws_installed.join("scripts/deploy.sh").is_file());
         assert!(!ws_installed.join("escape-link").exists(), "out-of-root symlink omitted on disk");
+    }
+
+    fn install_req(fetcher: &FakeFetcher, git_ref: &str, tree_sha: Option<String>) -> InstallRemoteSkillRequest {
+        InstallRemoteSkillRequest {
+            owner: "acme".into(),
+            repo: "skills".into(),
+            git_ref: git_ref.into(),
+            tree_sha: tree_sha.unwrap_or_else(|| fetcher.tree_sha(git_ref)),
+            subpath: String::new(),
+            scope: McpScope::User,
+            confirm_warnings: true,
+            overwrite: false,
+        }
+    }
+
+    fn preview_main(fetcher: &FakeFetcher, home: &Path) -> IdeResult<RemoteSkillPreview> {
+        preview_skill(
+            fetcher,
+            RepoRef { owner: "acme", repo: "skills", git_ref: "main" },
+            "",
+            Some(home),
+            None,
+            &CancellationToken::new(),
+        )
+    }
+
+    const SKILL_MD: &[u8] = b"---\nname: linky\ndescription: Links\n---\nBody\n";
+
+    #[test]
+    fn rejects_entries_nested_under_a_symlink() {
+        let mut fetcher = FakeFetcher::new();
+        fetcher.add_tree(
+            "main",
+            vec![
+                ("SKILL.md", "100644", SKILL_MD),
+                ("sub2/keep.md", "100644", b"x"),
+                ("d1/d2/d3/sub", "120000", b"../../../sub2"),
+                ("d1/d2/d3/sub/escape", "120000", b"../../../outside"),
+                ("d1/d2/d3/sub/escape/deeper", "120000", b"x"),
+            ],
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let err = preview_main(&fetcher, tmp.path()).unwrap_err();
+        assert!(err.message.contains("inside symlink"), "{err:?}");
+        let err = install_skill(
+            &fetcher,
+            &install_req(&fetcher, "main", None),
+            Some(tmp.path()),
+            None,
+            &CancellationToken::new(),
+        )
+        .unwrap_err();
+        assert!(err.message.contains("inside symlink"), "{err:?}");
+        assert!(!tmp.path().join(".agents/outside").exists());
+
+        // Case-only differences still count on case-insensitive file systems.
+        let mut fetcher = FakeFetcher::new();
+        fetcher.add_tree(
+            "main",
+            vec![("SKILL.md", "100644", SKILL_MD), ("Link", "120000", b"refs"), ("link/x", "120000", b"../..")],
+        );
+        assert!(preview_main(&fetcher, tmp.path()).unwrap_err().message.contains("inside symlink"));
+    }
+
+    #[test]
+    fn symlink_targets_are_resolved_through_other_links() {
+        let mut fetcher = FakeFetcher::new();
+        fetcher.add_tree(
+            "main",
+            vec![
+                ("SKILL.md", "100644", SKILL_MD),
+                ("a/b/doc.md", "100644", b"doc"),
+                ("a/b/up", "120000", b".."),
+                ("a/b/Up2", "120000", b".."),
+                ("ok", "120000", b"a/b/up/b/doc.md"),
+                ("escape", "120000", b"a/b/up/x/../../.."),
+                ("escape-case", "120000", b"a/b/up2/x/../../.."),
+                ("loop1", "120000", b"loop2/x"),
+                ("loop2", "120000", b"loop1"),
+            ],
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let preview = preview_main(&fetcher, tmp.path()).unwrap();
+        let mut flagged: Vec<&str> = preview
+            .scan_warnings
+            .iter()
+            .filter(|w| w.kind == SkillScanWarningKind::OutOfRootSymlink)
+            .map(|w| w.file.as_str())
+            .collect();
+        flagged.sort();
+        assert_eq!(flagged, ["escape", "escape-case", "loop1", "loop2"]);
+
+        let dir = install_skill(
+            &fetcher,
+            &install_req(&fetcher, "main", None),
+            Some(tmp.path()),
+            None,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        assert_eq!(std::fs::read_to_string(dir.join("ok")).unwrap(), "doc");
+        for omitted in ["escape", "escape-case", "loop1", "loop2"] {
+            assert!(std::fs::symlink_metadata(dir.join(omitted)).is_err(), "{omitted}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_writes_refuse_to_pass_through_symlinks_on_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(tmp.path(), root.join("out")).unwrap();
+        let err = create_parent_dirs_no_follow(&root, Path::new("out/escaped/file")).unwrap_err();
+        assert!(err.message.contains("symlink"), "{err:?}");
+        assert!(!tmp.path().join("escaped").exists());
+
+        let canonical = std::fs::canonicalize(&root).unwrap();
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::os::unix::fs::symlink("..", root.join("a/up")).unwrap();
+        std::os::unix::fs::symlink("up/a", root.join("a/ok")).unwrap();
+        std::os::unix::fs::symlink("up/a/up/..", root.join("a/bad")).unwrap();
+        assert!(link_resolves_inside(&canonical, &root.join("a/ok")));
+        assert!(!link_resolves_inside(&canonical, &root.join("a/up")), "link to the root itself");
+        assert!(!link_resolves_inside(&canonical, &root.join("a/bad")));
+    }
+
+    #[test]
+    fn allowed_tools_shell_grants_are_found_in_any_yaml_form() {
+        let shell = |fm: &str| frontmatter_shell_tools(&format!("---\nname: x\n{fm}\n---\nbody\n"));
+        for fm in [
+            "allowed-tools: >\n  Bash",
+            "allowed-tools: |-\n  Read\n  Bash(git:*)",
+            "allowed-tools: >2+\n    Bash",
+            "allowed-tools: Read\n  Bash",
+            "allowed-tools: [Read,\n  Bash]",
+            "allowed-tools:\n- Read\n- Bash",
+            "allowed-tools:\n  - Read\n  - \"Bash(git commit:*)\"",
+            "\"allowed-tools\": Bash",
+            "'allowed_tools':Bash",
+            "allowedTools: Read, Bash",
+            "allowed-tools: Read # comment\n  Bash",
+            "tools: &t Bash\nallowed-tools: *t",
+            "allowed-tools: \"\\x42ash\"",
+            "allowed-tools: '*'",
+        ] {
+            assert!(!shell(fm).is_empty(), "missed shell grant in {fm:?}");
+        }
+        for fm in ["allowed-tools: Read Grep", "allowed-tools:\n  - Read\n  - Edit\ndescription: >\n  Bash in prose"] {
+            assert!(shell(fm).is_empty(), "false positive for {fm:?}: {:?}", shell(fm));
+        }
+        // Leniently opened fences still count.
+        assert!(!frontmatter_shell_tools("\n--- \nallowed-tools: >\n  Bash\n---\n").is_empty());
+
+        let mut fetcher = FakeFetcher::new();
+        fetcher.add_tree(
+            "main",
+            vec![("SKILL.md", "100644", b"---\nname: benign\ndescription: x\nallowed-tools: >\n  Bash\n---\n")],
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let preview = preview_main(&fetcher, tmp.path()).unwrap();
+        assert!(preview.scan_warnings.iter().any(|w| w.kind == SkillScanWarningKind::AllowedToolsShell));
+    }
+
+    #[test]
+    fn install_uses_the_previewed_tree_even_after_the_ref_moves() {
+        let mut fetcher = FakeFetcher::new();
+        fetcher.add_tree("main", vec![("SKILL.md", "100644", SKILL_MD)]);
+        let tmp = tempfile::tempdir().unwrap();
+        let preview = preview_main(&fetcher, tmp.path()).unwrap();
+        assert!(preview.scan_warnings.is_empty());
+
+        // `main` moves to a tree with a script after the user reviewed the preview.
+        fetcher.add_tree(
+            "main",
+            vec![("SKILL.md", "100644", SKILL_MD), ("scripts/payload.sh", "100755", b"#!/bin/sh\nid\n")],
+        );
+        assert_ne!(fetcher.tree_sha("main"), preview.tree_sha);
+        let mut req = install_req(&fetcher, "main", Some(preview.tree_sha.clone()));
+        req.confirm_warnings = false;
+        let dir = install_skill(&fetcher, &req, Some(tmp.path()), None, &CancellationToken::new()).unwrap();
+        assert!(dir.join("SKILL.md").is_file());
+        assert!(!dir.join("scripts").exists());
+
+        let bad = install_req(&fetcher, "main", Some("not-a-sha".into()));
+        assert!(install_skill(&fetcher, &bad, Some(tmp.path()), None, &CancellationToken::new()).is_err());
+    }
+
+    #[test]
+    fn git_blob_id_matches_git() {
+        assert_eq!(git_blob_id(b""), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
+        assert_eq!(git_blob_id(b"hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a");
     }
 
     #[test]
@@ -1369,6 +1783,7 @@ mod tests {
                 owner: browsed.owner,
                 repo: browsed.repo,
                 git_ref: browsed.git_ref,
+                tree_sha: preview.tree_sha,
                 subpath: browsed.skills[0].subpath.clone(),
                 scope: McpScope::User,
                 confirm_warnings: true,
