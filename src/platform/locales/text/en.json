@@ -4485,5 +4485,19 @@
   "Sign in with GitHub CLI to view and review pull requests.": "Sign in with GitHub CLI to view and review pull requests.",
   "Find in Documentation": "Find in Documentation",
   "Previous Match": "Previous Match",
-  "Next Match": "Next Match"
+  "Next Match": "Next Match",
+  "Flask server": "Flask server",
+  "Run a Flask application with flask run": "Run a Flask application with flask run",
+  "Set as FLASK_APP: a module or file, optionally with the app or factory (hello:create_app()); empty finds app.py or wsgi.py": "Set as FLASK_APP: a module or file, optionally with the app or factory (hello:create_app()); empty finds app.py or wsgi.py",
+  "Debug mode": "Debug mode",
+  "FLASK_DEBUG=1: reload on code changes and show the interactive debugger in the browser": "FLASK_DEBUG=1: reload on code changes and show the interactive debugger in the browser",
+  "Additional options": "Additional options",
+  "e.g. --cert adhoc --extra-files config.toml": "e.g. --cert adhoc --extra-files config.toml",
+  "FastAPI": "FastAPI",
+  "Run a FastAPI application with uvicorn": "Run a FastAPI application with uvicorn",
+  "main:app": "main:app",
+  "The module and the FastAPI instance in it, module:attribute": "The module and the FastAPI instance in it, module:attribute",
+  "Reload on code changes": "Reload on code changes",
+  "uvicorn --reload. Debugging stops at breakpoints in the reloaded process while Attach to subprocess automatically while debugging is on (the default); with it off, debugging runs without the reloader": "uvicorn --reload. Debugging stops at breakpoints in the reloaded process while Attach to subprocess automatically while debugging is on (the default); with it off, debugging runs without the reloader",
+  "e.g. --reload-dir app --log-level debug": "e.g. --reload-dir app --log-level debug"
 }
