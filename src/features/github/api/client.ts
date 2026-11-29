@@ -36,14 +36,20 @@ export function graphqlData<T>(text: string): T {
   return json.data;
 }
 
-/** Runs a document from `queries.ts` with `variables` (undefined values are dropped). */
+/**
+ * Runs a document from `queries.ts` with `variables` (undefined values are dropped), in `root`
+ * on `apiHost` (default: the connected repository's).
+ */
 export async function graphql<T>(
   doc: string,
   variables: Record<string, unknown> = {},
   root: string | null = current?.root ?? null,
+  apiHost: string | null = host,
 ): Promise<T> {
   const body = JSON.stringify({ query: withFragments(doc), variables: definedOnly(variables) });
-  const text = await call(commands.ghApi(root, { method: "POST", endpoint: "graphql", body, paginate: false }));
+  const text = await call(
+    commands.ghApi(root, { method: "POST", endpoint: "graphql", body, paginate: false, host: apiHost }),
+  );
   return graphqlData<T>(text);
 }
 
@@ -60,17 +66,27 @@ export async function rest<T>(
   method: GHApiMethod,
   endpoint: string,
   body?: unknown,
-  opts: { paginate?: boolean } = {},
+  opts: { paginate?: boolean; host?: string | null; root?: string | null } = {},
 ): Promise<T> {
-  const text = await call(
-    commands.ghApi(current?.root ?? null, {
+  return parseRest<T>(await restText(method, endpoint, body, opts), opts.paginate ?? false);
+}
+
+/** {@link rest}'s response body as it came, for plain-text endpoints (Actions job logs). */
+export function restText(
+  method: GHApiMethod,
+  endpoint: string,
+  body?: unknown,
+  opts: { paginate?: boolean; host?: string | null; root?: string | null } = {},
+): Promise<string> {
+  return call(
+    commands.ghApi(opts.root === undefined ? (current?.root ?? null) : opts.root, {
       method,
       endpoint,
       body: body === undefined ? null : JSON.stringify(body),
       paginate: opts.paginate ?? false,
+      host: opts.host === undefined ? host : apiHost(opts.host),
     }),
   );
-  return parseRest<T>(text, opts.paginate ?? false);
 }
 
 /** Parses a REST body; `--slurp` pages (an array of pages) are flattened when they are arrays. */
@@ -84,6 +100,17 @@ export function parseRest<T>(text: string, paginated: boolean): T {
 // ---------------------------------------------------------------------------
 // The connected repository
 
+let host: string | null = null;
+
+/** `gh api --hostname` for `value`: null for github.com, gh's default. */
+export const apiHost = (value: string | null | undefined): string | null =>
+  value && value.toLowerCase() !== "github.com" ? value : null;
+
+/** The GitHub host requests go to (`ghe.example.com`; null: gh's default, github.com). */
+export function setApiHost(value: string | null | undefined) {
+  host = apiHost(value);
+}
+
 let current: (GHRepositoryCoordinates & { id: string | null; root?: string | null }) | null = null;
 
 /** Set by `data/repository.ts` when the tool window connects (null: disconnected); `root`: its local repository. */
@@ -91,6 +118,8 @@ export function setCurrentRepository(
   repo: (GHRepositoryCoordinates & { id: string | null; root?: string | null }) | null,
 ) {
   current = repo;
+  // Disconnected: requests go to gh's default host again, not the last repository's.
+  if (!repo) host = null;
 }
 
 /** The connected repository: `owner`, `name` and its GraphQL node `id` (once loaded). */

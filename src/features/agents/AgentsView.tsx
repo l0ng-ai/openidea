@@ -1,7 +1,7 @@
 /** Agents tool window: tasks pinned above the user's groups, then by what they need from the user. */
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import clsx from "clsx";
-import type { AgentStatus as Status, AgentTask } from "@/bindings";
+import type { AgentTask } from "@/bindings";
 import { EDITOR_TAB_MIME, maybeEditorService, type EditorInput } from "@/workbench/contributions";
 import {
   EmptyState,
@@ -24,9 +24,12 @@ import {
   TASK_DRAG,
   age,
   branchLabel,
-  groupStatus,
+  interruptionBannerText,
+  isInterrupted,
+  isWaitingForNetwork,
   providerIcon,
   sessionKey,
+  taskGroupStatus,
   type TaskGroup,
 } from "./model";
 import {
@@ -132,8 +135,14 @@ const sessionPayloadTask = (payload: string): string | null => {
   }
 };
 
-function TaskStatusIcon({ status }: { status: Status }) {
-  switch (status) {
+function TaskStatusIcon({ task }: { task: AgentTask }) {
+  if (isWaitingForNetwork(task)) {
+    return <Icon name="clock" size={13} className={styles.interrupted} label="Waiting for network" />;
+  }
+  if (isInterrupted(task)) {
+    return <Icon name="pause" size={13} className={styles.interrupted} label="Interrupted" />;
+  }
+  switch (task.status) {
     case "needsInput":
       return <Icon name="warning" size={13} label="Needs input" />;
     case "running":
@@ -274,7 +283,7 @@ export function AgentsView() {
       }
       if (targetKey.startsWith("g:")) {
         if (sectionOfTask(source, organize) === targetKey) return null;
-        if (statusSection(groupStatus(source.status)) !== targetKey) return null;
+        if (statusSection(taskGroupStatus(source)) !== targetKey) return null;
         return {
           indicator: { kind: "section", key: targetKey } as DropIndicator,
           apply: () => moveTasksToStatusGroup([source.id]),
@@ -415,7 +424,7 @@ export function AgentsView() {
     }
     return [];
   };
-  const rowButton = (label: string, icon: "pin" | "archive", run: () => void) => (
+  const rowButton = (label: string, icon: "pin" | "archive" | "resume", run: () => void) => (
     <button
       type="button"
       className={styles.rowAction}
@@ -574,9 +583,13 @@ export function AgentsView() {
               return <GroupRow label={n.group.name} count={n.tasks.length} />;
             case "group":
               return <GroupRow label={<T>{n.group.label}</T>} count={n.group.tasks.length} />;
-            case "task":
+            case "task": {
+              const interrupted = isInterrupted(n.task);
+              const tooltip = interrupted
+                ? tx(interruptionBannerText(n.task.interrupted!.reason, n.task.interrupted!.wasWaitingForInput))
+                : (n.task.error ?? n.task.title);
               return (
-                <span className={styles.row} title={n.task.error ?? n.task.title}>
+                <span className={styles.row} title={tooltip}>
                   <Icon name={providerIcon(n.task.provider)} size={16} label={providerName(n.task.provider)} />
                   <span className={styles.title} data-unread={unread.has(n.task.id) || undefined}>
                     {matches?.get(n.task.id)?.length ? (
@@ -597,22 +610,25 @@ export function AgentsView() {
                     <span className={styles.detail}>{branchLabel(n.task.branch)}</span>
                   )}
                   <span className={styles.rowActions}>
+                    {(interrupted || isWaitingForNetwork(n.task)) &&
+                      rowButton("Resume", "resume", () => void executeAction("agents.resumeTasks", [n.task.id]))}
                     {pinned.has(n.task.id)
                       ? rowButton("Unpin", "pin", () => pinTasks([n.task.id], false))
                       : rowButton("Pin", "pin", () => pinTasks([n.task.id], true))}
                     {canArchive(n.task) &&
                       rowButton("Archive", "archive", () => void executeAction("agents.archiveTasks", [n.task.id]))}
                   </span>
-                  {/* Ready tasks say so by their group; the others show what they're doing, in a column
+                  {/* Plain Ready tasks say so by their group; interrupted and active tasks show their mark
                       beside the age so the marks line up whatever the title length. */}
-                  {n.task.status !== "ready" && (
+                  {(n.task.status !== "ready" || interrupted) && (
                     <span className={styles.status}>
-                      <TaskStatusIcon status={n.task.status} />
+                      <TaskStatusIcon task={n.task} />
                     </span>
                   )}
                   <span className={styles.age}>{age(n.task.updatedMs ?? 0)}</span>
                 </span>
               );
+            }
           }
         }}
         empty={

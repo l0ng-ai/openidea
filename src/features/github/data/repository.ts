@@ -17,7 +17,7 @@ import type { GhAvailability, Remote } from "@/platform/ipc";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { useVcs, type VcsState } from "@/features/vcs/store";
 import { useProject } from "@/platform/project";
-import { errorMessage, setCurrentRepository } from "../api/client";
+import { errorMessage, setApiHost, setCurrentRepository } from "../api/client";
 import * as api from "../api/requests";
 import type {
   GHCollaborator,
@@ -30,7 +30,7 @@ import type {
   GHUser,
 } from "../api/types";
 import { createBatchesLoader, mergeBatches, type BatchesLoader, type BatchesState } from "./batches";
-import { hasPermission, parseGitHubRemote, remoteOfRepository } from "./model";
+import { hasPermission, parseGitHubRemote, remoteOfRepository, urlHost } from "./model";
 
 /** A GitHub remote of the project. */
 export interface GHRemote extends GHRepositoryCoordinates {
@@ -39,6 +39,8 @@ export interface GHRemote extends GHRepositoryCoordinates {
   url: string;
   /** Root of the project's git repository the remote belongs to (null or absent: the primary one). */
   root?: string | null;
+  /** `github.com`, or the GitHub Enterprise Server host (absent: github.com). */
+  host?: string;
 }
 
 export interface GHConnection {
@@ -100,19 +102,31 @@ function saveSelection(root: string | null, nameWithOwner: string | null) {
   }
 }
 
+/** Same `owner/name`, and the same host when both say which (`acme/app` on GHE is not the one on github.com). */
 export const sameRepository = (a: GHRepositoryCoordinates | null | undefined, b: GHRepositoryCoordinates | null) =>
-  !!a && !!b && a.owner.toLowerCase() === b.owner.toLowerCase() && a.name.toLowerCase() === b.name.toLowerCase();
+  !!a &&
+  !!b &&
+  a.owner.toLowerCase() === b.owner.toLowerCase() &&
+  a.name.toLowerCase() === b.name.toLowerCase() &&
+  (!a.host || !b.host || a.host.toLowerCase() === b.host.toLowerCase());
 
 export const nameWithOwner = (r: GHRepositoryCoordinates) => `${r.owner}/${r.name}`;
 
-/** The GitHub remotes among `remotes` of the repository at `root`, one per GitHub repository. */
+/** `host/owner/name`: one repository among the remotes, and the saved choice. */
+export const repositoryKey = (r: GHRepositoryCoordinates) => `${r.host ?? "github.com"}/${r.owner}/${r.name}`;
+
+/**
+ * The GitHub remotes among `remotes` of the repository at `root`, one per GitHub repository;
+ * `hosts`: GitHub Enterprise Server hosts recognised besides github.com.
+ */
 export function githubRemotes(
   remotes: ReadonlyArray<{ name: string; url: string; resolvedUrl?: string | null }>,
   root: string | null = null,
+  hosts: readonly string[] = [],
 ): GHRemote[] {
   const out: GHRemote[] = [];
   for (const r of remotes) {
-    const c = parseGitHubRemote(r.resolvedUrl ?? r.url);
+    const c = parseGitHubRemote(r.resolvedUrl ?? r.url, hosts);
     if (c && !out.some((o) => sameRepository(o, c))) out.push({ ...c, remote: r.name, url: r.url, root });
   }
   return out;
@@ -145,9 +159,11 @@ export function reviewRoot(
   return own ? selected : (connection.root ?? vcs.roots[0] ?? vcs.root);
 }
 
+/** `owner/name`, or a saved `host/owner/name`. */
 function parseNameWithOwner(s: string | null | undefined): GHRepositoryCoordinates | null {
-  const m = s ? /^([^/\s]+)\/([^/\s]+)$/.exec(s) : null;
-  return m ? { owner: m[1]!, name: m[2]! } : null;
+  const m = s ? /^(?:([^/\s]+)\/)?([^/\s]+)\/([^/\s]+)$/.exec(s) : null;
+  if (!m) return null;
+  return m[1] ? { owner: m[2]!, name: m[3]!, host: m[1].toLowerCase() } : { owner: m[2]!, name: m[3]! };
 }
 
 let checkSeq = 0;
@@ -178,23 +194,38 @@ export async function refreshConnection(): Promise<void> {
   const found = await projectGitHubRemotes();
   if (seq !== checkSeq) return;
   const current = useGhRepository.getState().connection?.coordinates ?? null;
-  const saved = parseNameWithOwner(loadSelection(projectRoot()));
-  // gh resolves its repository in a local one; ask in the one likely to be connected.
-  const probe =
-    (
-      found.remotes.find((r) => sameRepository(r, current)) ??
-      found.remotes.find((r) => sameRepository(r, saved)) ??
-      found.remotes[0]
-    )?.root ?? null;
+  const stored = parseNameWithOwner(loadSelection(projectRoot()));
+  // A choice saved without its host comes from a release that knew only github.com: that one first,
+  // else the repository of that name on the Enterprise host.
+  const legacy = stored && !stored.host ? { ...stored, host: "github.com" } : null;
+  const savedIn = (list: readonly GHRemote[]) =>
+    legacy && !list.some((r) => sameRepository(r, legacy)) ? stored : (legacy ?? stored);
+  // gh resolves its repository in a local one; ask in the one likely to be connected. Before gh
+  // names the Enterprise host only github.com remotes are known: find an Enterprise repository by
+  // its remote's path, as `remoteOfRepository` does for SSH host aliases.
+  const rootWith = (repo: GHRepositoryCoordinates | null) =>
+    repo ? [...found.all].find(([, list]) => remoteOfRepository(list, repo))?.[0] : undefined;
+  const known =
+    found.remotes.find((r) => sameRepository(r, current)) ??
+    found.remotes.find((r) => sameRepository(r, savedIn(found.remotes)));
+  const probe = known
+    ? (known.root ?? null)
+    : (rootWith(current) ?? rootWith(stored) ?? found.remotes[0]?.root ?? null);
   try {
     availability = await call(commands.ghAvailability(probe));
   } catch (e) {
     availability = { kind: "error", message: errorMessage(e) };
   }
   if (seq !== checkSeq) return;
-  localRemotes = found.remotes;
+  // An Enterprise repository gh resolved: its host's remotes are GitHub remotes too.
+  const host = availability.kind === "ready" ? urlHost(availability.repo.url) : null;
+  localRemotes =
+    host && host !== "github.com"
+      ? [...found.all].flatMap(([root, list]) => githubRemotes(list, root, [host]))
+      : found.remotes;
   const remotes = uniqueRepositories(localRemotes);
-  const defaultRemote = availability.kind === "ready" ? parseNameWithOwner(availability.repo.nameWithOwner) : null;
+  const resolved = availability.kind === "ready" ? parseNameWithOwner(availability.repo.nameWithOwner) : null;
+  const defaultRemote = resolved && { ...resolved, host: host ?? "github.com" };
   if (defaultRemote && !remotes.some((r) => sameRepository(r, defaultRemote))) {
     const own = remoteOfRepository(found.all.get(probe) ?? [], defaultRemote);
     const remote = {
@@ -214,7 +245,9 @@ export async function refreshConnection(): Promise<void> {
   const target =
     remotes.length === 1
       ? remotes[0]!
-      : (remotes.find((r) => sameRepository(r, current)) ?? remotes.find((r) => sameRepository(r, saved)) ?? null);
+      : (remotes.find((r) => sameRepository(r, current)) ??
+        remotes.find((r) => sameRepository(r, savedIn(localRemotes))) ??
+        null);
   // Only a choice among several repositories is remembered.
   if (target) await connect(target, { remember: remotes.length > 1 });
   else disconnect({ forget: false });
@@ -231,12 +264,18 @@ export async function connect(
   opts: { remember?: boolean } = {},
 ): Promise<boolean> {
   const seq = ++connectSeq;
-  const coordinates = { owner: repo.owner, name: repo.name };
   const root = repo.root !== undefined ? repo.root : (localRemotes.find((r) => sameRepository(r, repo))?.root ?? null);
+  const host =
+    repo.host ?? localRemotes.find((r) => sameRepository(r, repo) && (r.root ?? null) === root)?.host ?? "github.com";
+  const coordinates = { owner: repo.owner, name: repo.name, host };
   const remotes = localRemotes.filter((r) => (r.root ?? null) === root);
   useGhRepository.setState({ connecting: true, connectionError: null });
   try {
-    const [repository, currentUser] = await Promise.all([api.findRepository(coordinates), api.currentUser()]);
+    // The current connection's requests keep their host until this one succeeds.
+    const [repository, currentUser] = await Promise.all([
+      api.findRepository(coordinates, root),
+      api.currentUser(host, root),
+    ]);
     if (seq !== connectSeq) return false;
     if (!repository) throw new Error(`Repository ${nameWithOwner(coordinates)} not found`);
     const previous = useGhRepository.getState().connection;
@@ -246,13 +285,14 @@ export async function connect(
       previous?.currentUser.login !== currentUser.login
     )
       resetRepositoryData();
+    setApiHost(host);
     setCurrentRepository({ ...coordinates, id: repository.id, root });
     useGhRepository.setState((s) => ({
       connection: { coordinates, repository, currentUser, root, remotes },
       connecting: false,
       revision: s.revision + 1,
     }));
-    if (opts.remember ?? true) saveSelection(projectRoot(), nameWithOwner(coordinates));
+    if (opts.remember ?? true) saveSelection(projectRoot(), repositoryKey(coordinates));
     return true;
   } catch (e) {
     if (seq !== connectSeq) return false;
@@ -279,7 +319,14 @@ export function resetConnection() {
   checkSeq++;
   localRemotes = [];
   disconnect({ forget: false });
-  useGhRepository.setState({ availability: null, remotes: [], defaultRemote: null, connectionError: null });
+  // A check still running belongs to the old project and will not finish this one's.
+  useGhRepository.setState({
+    availability: null,
+    checking: false,
+    remotes: [],
+    defaultRemote: null,
+    connectionError: null,
+  });
 }
 
 /** The connection, or throws (for operations that only run while connected). */

@@ -9,11 +9,20 @@ use std::path::Path;
 
 /// Prefix of Open Recent item ids; the rest of the id is the project path.
 pub const RECENT_PREFIX: &str = "recent:";
+/// Item id of the local-projects section header in Open Recent.
+pub const RECENT_LOCAL_ID: &str = "recent.local";
+/// Prefix of remote host section header ids in Open Recent.
+pub const RECENT_SECTION_PREFIX: &str = "recent.section:";
 /// Prefix of items the frontend lists ([`MenuConfig::dynamic`]): `dyn:<action>` or `dyn:<action>|<arg>`.
 pub const DYNAMIC_PREFIX: &str = "dyn:";
 /// Action run for an Open Recent entry (argument: the project path).
 pub const OPEN_RECENT_ACTION: &str = "file.openRecentProject";
 pub const MAX_RECENT: usize = 15;
+
+/// Whether `id` names a non-interactive Open Recent placeholder or section header.
+pub fn is_recent_placeholder(id: &str) -> bool {
+    id == "recent.none" || id == RECENT_LOCAL_ID || id.starts_with(RECENT_SECTION_PREFIX)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Os {
@@ -236,7 +245,9 @@ pub fn spec(os: Os) -> Vec<Entry> {
         act("remote.stopBackend", "Stop Remote Backend"),
         act("remote.reloadEnvironment", "Reload Environment"),
         SEP,
+        act("file.saveAs", "Save As…"),
         act("file.save", "Save All"),
+        act("templates.saveFileAsTemplate", "Save File as Template…"),
         act("file.reloadAllFromDisk", "Reload All from Disk"),
         sub("fileProperties", "File Properties", vec![act("file.toggleReadOnly", "Make File Read-only / Writable")]),
         SEP,
@@ -251,6 +262,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 act("file.exportSettings", "Export Settings…"),
                 act("file.importSettings", "Import Settings…"),
                 act("file.importJetBrainsSettings", "Import Settings from JetBrains IDE…"),
+                act("file.syncSettings", "Sync Settings Now"),
             ],
         ),
         sub(
@@ -674,6 +686,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             act("vcs.pull", "Pull…"),
             act("vcs.fetch", "Fetch"),
             act("vcs.unshallow", "Fetch Full History"),
+            act("vcs.lfsPull", "Pull LFS Objects"),
             SEP,
             // Operation items (Abort Merge, Continue Rebase…) are enabled only while it is in progress.
             act("vcs.merge", "Merge…"),
@@ -691,6 +704,14 @@ pub fn spec(os: Os) -> Vec<Entry> {
             SEP,
             act("vcs.newWorktree", "New Worktree…"),
             act("vcs.worktrees", "Worktrees…"),
+            sub(
+                "gitSubmodules",
+                "Submodules",
+                vec![
+                    act("vcs.initSubmodules", "Initialize Submodules"),
+                    act("vcs.syncSubmodules", "Sync Submodule URLs"),
+                ],
+            ),
             SEP,
             act("vcs.showLog", "Show Git Log"),
             sub(
@@ -739,6 +760,10 @@ pub fn spec(os: Os) -> Vec<Entry> {
                     act("github.createPullRequest", "Create Pull Request…"),
                     act("github.checkoutPullRequest", "Checkout Pull Request…"),
                     act("github.openInBrowser", "Open on GitHub"),
+                    SEP,
+                    act("github.createGist", "Create Gist…"),
+                    act("github.shareProject", "Share Project on GitHub"),
+                    act("github.actions.show", "GitHub Actions"),
                 ],
             ),
             act("vcs.manageRemotes", "Manage Remotes…"),
@@ -1086,33 +1111,107 @@ pub struct RemoteRecent {
     pub opened_at_ms: f64,
 }
 
-pub struct RecentItem {
-    pub path: String,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentSection {
+    pub id: String,
     pub label: String,
 }
 
-/// The local and remote recent projects, most recently opened first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentItem {
+    pub path: String,
+    pub label: String,
+    pub section: Option<RecentSection>,
+}
+
+fn parse_remote_recent(r: &RemoteRecent) -> (RecentSection, String) {
+    const SCHEMES: [(&str, &str, &str); 3] =
+        [("ssh://", "ssh", "SSH"), ("wsl://", "wsl", "WSL"), ("devcontainer://", "devContainer", "Dev Container")];
+    for (prefix, kind, kind_label) in SCHEMES {
+        if let Some(rest) = r.location.strip_prefix(prefix)
+            && let Some(slash) = rest.find('/')
+            && slash > 0
+        {
+            let remote_path = &rest[slash..];
+            let (host, shown_path) = match r.detail.strip_suffix(remote_path).and_then(|h| h.strip_suffix(':')) {
+                Some(host) if !host.is_empty() => (host, remote_path),
+                _ => r.detail.split_once(':').unwrap_or((&rest[..slash], remote_path)),
+            };
+            return (
+                RecentSection {
+                    id: format!("{RECENT_SECTION_PREFIX}{kind}:{host}"),
+                    label: format!("{kind_label} · {host}"),
+                },
+                format!("{}  —  {shown_path}", r.name),
+            );
+        }
+    }
+    let (host, shown_path) = r.detail.split_once(':').unwrap_or((r.detail.as_str(), r.detail.as_str()));
+    (
+        RecentSection { id: format!("{RECENT_SECTION_PREFIX}remote:{host}"), label: host.to_owned() },
+        format!("{}  —  {shown_path}", r.name),
+    )
+}
+
+/// The local and remote recent projects, grouped by host in MRU order when remote projects exist.
 pub fn recent_items(
     recent: &[ide_workspace::RecentProject],
     remote: &[RemoteRecent],
     home: Option<&Path>,
 ) -> Vec<RecentItem> {
+    enum Candidate<'a> {
+        Local { path: String, label: String },
+        Remote(&'a RemoteRecent),
+    }
+
     let local = recent.iter().map(|p| {
         let shown = match home.and_then(|h| p.path.strip_prefix(h).ok()) {
             Some(rest) => format!("~/{}", rest.display()),
             None => p.path.display().to_string(),
         };
-        let item =
-            RecentItem { path: p.path.to_string_lossy().into_owned(), label: format!("{}  —  {shown}", p.name) };
-        (p.opened_at_ms, item)
+        (
+            p.opened_at_ms,
+            Candidate::Local {
+                path: p.path.to_string_lossy().into_owned(), label: format!("{}  —  {shown}", p.name)
+            },
+        )
     });
-    let remote = remote.iter().map(|r| {
-        (r.opened_at_ms, RecentItem { path: r.location.clone(), label: format!("{}  —  {}", r.name, r.detail) })
-    });
-    let mut items: Vec<(f64, RecentItem)> = local.chain(remote).collect();
+    let remote_candidates = remote.iter().map(|r| (r.opened_at_ms, Candidate::Remote(r)));
+    let mut items: Vec<(f64, Candidate<'_>)> = local.chain(remote_candidates).collect();
     // Stable: the local list's own order holds among equal times.
     items.sort_by(|a, b| b.0.total_cmp(&a.0));
-    items.into_iter().take(MAX_RECENT).map(|(_, item)| item).collect()
+    items.truncate(MAX_RECENT);
+
+    let has_remote = items.iter().any(|(_, c)| matches!(c, Candidate::Remote(_)));
+    if !has_remote {
+        return items
+            .into_iter()
+            .filter_map(|(_, c)| match c {
+                Candidate::Local { path, label } => Some(RecentItem { path, label, section: None }),
+                Candidate::Remote(_) => None,
+            })
+            .collect();
+    }
+
+    let mut groups: Vec<(String, Vec<RecentItem>)> = Vec::new();
+    for (_, candidate) in items {
+        let (section, path, label) = match candidate {
+            Candidate::Local { path, label } => {
+                (RecentSection { id: RECENT_LOCAL_ID.into(), label: "Local".into() }, path, label)
+            }
+            Candidate::Remote(r) => {
+                let (section, label) = parse_remote_recent(r);
+                (section, r.location.clone(), label)
+            }
+        };
+        let item = RecentItem { path, label, section: Some(section.clone()) };
+        if let Some((_, members)) = groups.iter_mut().find(|(id, _)| *id == section.id) {
+            members.push(item);
+        } else {
+            groups.push((section.id, vec![item]));
+        }
+    }
+    groups.into_iter().flat_map(|(_, members)| members).collect()
 }
 
 /// A menu entry for a menu bar drawn by the frontend (Windows title bar).
@@ -1201,13 +1300,30 @@ pub fn model(spec: &[Entry], recent: &[RecentItem], config: &MenuConfig) -> Vec<
             Entry::RecentProjects if recent.is_empty() => {
                 out.push(MenuNode::Placeholder { id: "recent.none".into(), label: "No Recent Projects".into() })
             }
-            Entry::RecentProjects => out.extend(recent.iter().map(|r| MenuNode::Action {
-                id: OPEN_RECENT_ACTION.into(),
-                label: r.label.clone(),
-                hint: None,
-                arg: Some(r.path.clone()),
-                checked: None,
-            })),
+            Entry::RecentProjects => {
+                let mut current_section: Option<&str> = None;
+                for r in recent {
+                    if let Some(sec) = &r.section
+                        && current_section != Some(sec.id.as_str())
+                    {
+                        if current_section.is_some() {
+                            out.push(MenuNode::Separator);
+                        }
+                        out.push(MenuNode::Placeholder {
+                            id: sec.id.clone(),
+                            label: config.label(&sec.id, &sec.label),
+                        });
+                        current_section = Some(sec.id.as_str());
+                    }
+                    out.push(MenuNode::Action {
+                        id: OPEN_RECENT_ACTION.into(),
+                        label: r.label.clone(),
+                        hint: None,
+                        arg: Some(r.path.clone()),
+                        checked: None,
+                    });
+                }
+            }
         }
     }
     out
