@@ -94,7 +94,7 @@ The **+** button in its toolbar installs a package from elsewhere: **Install fro
 Other options on the page:
 
 - **Activate virtualenv** (section **Terminal**): new terminal sessions run the virtualenv's activate script.
-- **Documentation string format** (section **Docstrings**): Plain, reStructuredText, Epytext, NumPy or Google. Typing `"""` and Enter under a `def` or `class` inserts a docstring stub in that format (parameters, return value, raised exceptions), and docstring tags and keywords are highlighted in it.
+- **Documentation string format** (section **Docstrings**): Plain, reStructuredText, Epytext, NumPy or Google. Typing `"""` and Enter under a `def` or `class` inserts a docstring stub in that format (parameters, return value, raised exceptions), and docstring tags and keywords are highlighted in it. With the caret on a function name, **Alt+Enter** (macOS: **⌥↵**) › **Insert a documentation string stub** inserts the same stub immediately after the function header, with the caret on its summary. The intention is not offered when the function already has a docstring.
 
 ### Formatting
 
@@ -120,6 +120,8 @@ OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `s
 | `manage.py test`      | A `manage.py` is present (Django tests)                                                                                                                                          |
 
 Tools run through the project's manager: `uv run` when there is a `uv.lock`, `poetry run` with a `poetry.lock`, `pdm run` with a `pdm.lock`, the tools of `.venv` or `venv`, or `pixi run` for a pixi environment. When you select an interpreter in settings, the configurations use it directly.
+
+When that interpreter belongs to a conda environment, runs, tests and debug sessions get what `conda activate` sets: `CONDA_PREFIX`, `CONDA_DEFAULT_ENV` and the environment's folders at the front of `PATH` (on Windows also `Library\bin`, which holds the DLLs packages such as numpy load). The environment's `etc/conda/activate.d` scripts are not run, so variables they set (for example `GDAL_DATA` or `JAVA_HOME`) are missing; add them to the run configuration's environment variables.
 
 In the editor, gutter icons run or debug:
 
@@ -184,6 +186,10 @@ The HTML and text files in a `templates` folder of a Django project (one with a 
 With **Django Template LSP** (`djlsp`, installed from **Settings › Languages & Frameworks › Language Servers**), the template tags, filters, template names (`{% extends %}`, `{% include %}`), static files and URL names of the project complete, show their documentation on hover, and **Go to Declaration** opens the template or the tag's Python source. It reads them by running Django with the project interpreter, so Django has to be installed there.
 
 An HTML file elsewhere with Django tags shows a banner that switches it to Django Template or keeps it as HTML; either choice is the file's **Override File Type**.
+
+### Jinja2 templates
+
+`.jinja`, `.jinja2` and `.j2` files open as Jinja2 templates. The extension before them decides what is between the tags: `page.html.j2`, `base.html.jinja` and the other `.html.*` / `.htm.*` names are **Jinja2 HTML** files, any other name (`nginx.conf.j2`, `values.yaml.jinja2`, `base.jinja`) is a **Jinja2 Template** of plain text. Tags, expressions, filters and comments are highlighted, block statements (`{% block %}`, `{% if %}`, `{% for %}`, `{% macro %}` and the others) fold and indent their content, and Jinja's tags, filters and tests complete. Typing `%` between braces makes `{% %}`. **Comment with Line Comment** and **Comment with Block Comment** use `{# … #}`. In Jinja2 HTMLs the markup is highlighted too, tags close and rename in pairs, and the HTML language server and Emmet work between the template tags. A Python debug configuration stops at breakpoints in both. To open another file as a Jinja2 template, such as a `base.jinja` that holds HTML, use its **Override File Type**.
 
 ## Limitations
 
