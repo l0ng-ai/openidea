@@ -141,6 +141,8 @@ impl Host {
             self.environment.direnv_opened(&root, &sink);
         }
         let settings = SettingsStore::load(&self.config_dir, Some(&root));
+        // Builds may have changed while no watcher was looking.
+        ide_build::gradle::forget_build_dirs(&root);
         let detected_roots = Arc::new(RwLock::new(ide_workspace::roots::detect(&root)));
         let member_excludes: MemberExcludes = Arc::new(RwLock::new(member_excludes(&settings, &root)));
         let excludes = exclude_globs(&root, &settings.effective(), &detected_roots.read(), &member_excludes.read());
@@ -505,6 +507,7 @@ impl Host {
                     // Build files / conventional folders changed: re-detect roots.
                     let touched = changed.iter().chain(&batch.removed).filter_map(|p| p.strip_prefix(&root).ok());
                     if touched.into_iter().any(ide_workspace::roots::affects_roots) {
+                        ide_build::gradle::forget_build_dirs(&root);
                         let fresh = ide_workspace::roots::detect(&root);
                         if *detected_roots.read() != fresh {
                             // Detected excluded folders (`target`, `build`) leave the index too.
@@ -839,6 +842,13 @@ impl Host {
         {
             let settings = settings.clone();
             agents.set_new_task_approvals_hook(Arc::new(move || settings.effective().agents.new_task_approvals));
+        }
+        {
+            let settings = settings.clone();
+            agents.set_recovery_settings_hook(Arc::new(move || {
+                let effective = settings.effective();
+                (effective.agents.network_retry_window, effective.agents.resume_interrupted)
+            }));
         }
         let approvals = self.mcp_approvals.clone();
         let secrets = self.agent_secrets.clone();

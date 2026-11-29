@@ -115,6 +115,20 @@ pub type GitExecutableHook = Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>;
 /// Whether the project's Git integration is on (Settings › Version Control › Git).
 pub type GitEnabledHook = Arc<dyn Fn() -> bool + Send + Sync>;
 
+/// Returns the user's transient network retry window and cold-reopen recovery policy.
+pub type RecoverySettingsHook = Arc<
+    dyn Fn() -> (ide_core::settings::NetworkRetryWindow, ide_core::settings::ResumeInterruptedPolicy) + Send + Sync,
+>;
+
+type NetworkProbeFn = dyn Fn(&str) -> bool + Send + Sync;
+
+const NETWORK_PROBE_INITIAL_MS: u64 = 5_000;
+const NETWORK_PROBE_MAX_MS: u64 = 60_000;
+const MAX_NETWORK_RESUMES_PER_TURN: u32 = 2;
+const MAX_AUTO_RESUMES_PER_WINDOW: usize = 3;
+const AUTO_RESUME_SLIDING_WINDOW_MS: f64 = 5.0 * 60_000.0;
+const MAX_CONCURRENT_AUTO_RESUMES: usize = 3;
+
 /// Entry changes are batched for this long before they are sent.
 const FLUSH_DELAY: Duration = Duration::from_millis(40);
 /// A save asked for with `persist_soon` waits this long for others to join it.
@@ -240,6 +254,12 @@ struct Shared {
     sinks: RwLock<HashMap<String, AgentSink>>,
     security: RwLock<Option<SecurityHook>>,
     new_task_approvals: RwLock<Option<NewTaskApprovalsHook>>,
+    recovery_settings: RwLock<Option<RecoverySettingsHook>>,
+    network_probe_hook: RwLock<Option<Arc<NetworkProbeFn>>>,
+    network_probe_initial_ms: AtomicU64,
+    network_probe_max_ms: AtomicU64,
+    instance_id: String,
+    reconciled: AtomicBool,
     workspace_roots: RwLock<Option<WorkspaceRootsHook>>,
     git_executable: RwLock<Option<GitExecutableHook>>,
     git_enabled: RwLock<Option<GitEnabledHook>>,
@@ -310,6 +330,26 @@ impl Shared {
 
     fn shut_down_since(&self, epoch: u64) -> bool {
         self.shutdown_epoch.load(Ordering::Acquire) != epoch
+    }
+
+    fn recovery_settings(
+        &self,
+    ) -> (ide_core::settings::NetworkRetryWindow, ide_core::settings::ResumeInterruptedPolicy) {
+        self.recovery_settings.read().as_ref().map(|hook| hook()).unwrap_or((
+            ide_core::settings::NetworkRetryWindow::Hour1,
+            ide_core::settings::ResumeInterruptedPolicy::Ask,
+        ))
+    }
+
+    async fn probe_network(&self, provider: &str) -> bool {
+        let hook = self.network_probe_hook.read().clone();
+        let provider = provider.to_owned();
+        tokio::task::spawn_blocking(move || match hook {
+            Some(hook) => hook(&provider),
+            None => default_network_probe(&provider),
+        })
+        .await
+        .unwrap_or(false)
     }
 
     fn copilot_binary_key(&self, spec: &provider::ProviderSpec) -> CopilotBinaryKey {
@@ -769,6 +809,9 @@ struct TaskState {
     pending_native_fork: Option<ForkStart>,
     /// A turn is running or about to (prompts arriving now are queued).
     busy: bool,
+    /// Prompt handed to a spawned `run()` before `show_prompt` has appended it to `entries`,
+    /// so a shutdown landing in between still preserves it.
+    pending_prompt: Option<AgentPrompt>,
     /// Background tasks the agent reported as running (`run_in_background` commands and
     /// the like), as it sent them: unlike a turn they outlive it, so an idle release
     /// waits for the last one. A (re)started process runs nothing yet.
@@ -781,6 +824,12 @@ struct TaskState {
 impl TaskState {
     fn change_status(&mut self, status: AgentStatus, error: Option<String>) {
         self.task.retry = None;
+        if matches!(status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::Archived) {
+            self.task.interrupted = None;
+            self.task.unread = false;
+        } else if matches!(status, AgentStatus::Failed | AgentStatus::Limited | AgentStatus::NeedsInput) {
+            self.task.interrupted = None;
+        }
         self.task.status = status;
         self.task.error = error;
         self.task.updated_ms = now_ms();
@@ -871,6 +920,18 @@ struct Task {
     /// The user stopped the current turn. A stop that reaches the agent before it took the
     /// prompt can be ignored, so it is sent again once the turn shows signs of life.
     cancel_pending: AtomicBool,
+    /// Set when the user explicitly clicked Stop (rather than steering/shutting down), so an
+    /// active turn or network retry wait settles to plain `Ready` instead of `Failed`/`Interrupted`.
+    explicit_stop: AtomicBool,
+    /// One-shot flag armed from the Close/Quit guard dialog so `finish_shutdown` records
+    /// `auto_resume_once: true` on the interrupted task.
+    auto_resume_on_close: AtomicBool,
+    /// Wakes `wait_for_network` immediately for an explicit user "Resume Now".
+    force_resume_now: AtomicBool,
+    /// Notified on browser `online`, explicit Stop, Resume Now, or recovery window edits.
+    network_poke: tokio::sync::Notify,
+    /// Sliding-window timestamps of automatic resumes to guard against crash/retry loops.
+    auto_resume_times: Mutex<VecDeque<f64>>,
     /// The agent reported something for the current turn.
     turn_started: AtomicBool,
     /// Turns sent so far: an idle release scheduled before the latest one is void.
@@ -911,6 +972,17 @@ impl AgentManager {
         self.shared.idle_release_ms.store(delay.as_millis() as u64, Ordering::Relaxed);
     }
 
+    #[cfg(test)]
+    fn set_network_probe(&self, probe: impl Fn(&str) -> bool + Send + Sync + 'static) {
+        *self.shared.network_probe_hook.write() = Some(Arc::new(probe));
+    }
+
+    #[cfg(test)]
+    fn set_network_probe_delays(&self, initial_ms: u64, max_ms: u64) {
+        self.shared.network_probe_initial_ms.store(initial_ms, Ordering::Relaxed);
+        self.shared.network_probe_max_ms.store(max_ms, Ordering::Relaxed);
+    }
+
     /// Loads the project's saved tasks. Spawned work runs on `runtime`.
     pub fn new(paths: AgentPaths, runtime: tokio::runtime::Handle) -> Self {
         let connector: Connector = Arc::new(|spec, cwd, client, on_stderr| match spec.driver {
@@ -934,6 +1006,12 @@ impl AgentManager {
             sinks: RwLock::new(HashMap::new()),
             security: RwLock::new(None),
             new_task_approvals: RwLock::new(None),
+            recovery_settings: RwLock::new(None),
+            network_probe_hook: RwLock::new(None),
+            network_probe_initial_ms: AtomicU64::new(NETWORK_PROBE_INITIAL_MS),
+            network_probe_max_ms: AtomicU64::new(NETWORK_PROBE_MAX_MS),
+            instance_id: uuid::Uuid::new_v4().simple().to_string(),
+            reconciled: AtomicBool::new(false),
             workspace_roots: RwLock::new(None),
             git_executable: RwLock::new(None),
             git_enabled: RwLock::new(None),
@@ -962,7 +1040,18 @@ impl AgentManager {
                 Ok((mut f, entries)) => {
                     // The agent process did not survive the restart: whatever was in flight is over.
                     if matches!(f.task.status, AgentStatus::Running | AgentStatus::NeedsInput | AgentStatus::Starting) {
+                        let was_waiting_for_input = f.task.status == AgentStatus::NeedsInput;
+                        let approval_mode = config::approval_fingerprint(&f.task.config);
                         f.task.status = AgentStatus::Ready;
+                        f.task.error = None;
+                        f.task.unread = true;
+                        f.task.interrupted = Some(Box::new(AgentInterrupted {
+                            reason: InterruptionReason::UnexpectedExit,
+                            at_ms: f.task.updated_ms,
+                            was_waiting_for_input,
+                            approval_mode,
+                            auto_resume_once: false,
+                        }));
                     }
                     f.task.retry = None;
                     f.task.background.clear();
@@ -1011,6 +1100,16 @@ impl AgentManager {
     /// Sets the callback that reads which approvals new tasks start with.
     pub fn set_new_task_approvals_hook(&self, hook: NewTaskApprovalsHook) {
         *self.shared.new_task_approvals.write() = Some(hook);
+    }
+
+    /// Sets the callback that reads session recovery and transient network retry settings.
+    pub fn set_recovery_settings_hook(&self, hook: RecoverySettingsHook) {
+        *self.shared.recovery_settings.write() = Some(hook);
+    }
+
+    /// Unique identifier for this `AgentManager` process incarnation.
+    pub fn instance_id(&self) -> &str {
+        &self.shared.instance_id
     }
 
     /// Sets the callback that lists the workspace roots offered to agents besides a task's own.
@@ -1352,6 +1451,9 @@ impl AgentManager {
             mcp_overrides: BTreeMap::new(),
             skill_overrides: BTreeMap::new(),
             stats: Box::default(),
+            interrupted: None,
+            unread: false,
+            recovery_window_mins: None,
         };
         let file = TaskFile {
             task: task.clone(),
@@ -1438,6 +1540,9 @@ impl AgentManager {
             mcp_overrides: BTreeMap::new(),
             skill_overrides: BTreeMap::new(),
             stats: Box::default(),
+            interrupted: None,
+            unread: false,
+            recovery_window_mins: None,
         };
         let file = TaskFile {
             task: task.clone(),
@@ -1582,6 +1687,9 @@ impl AgentManager {
             mcp_overrides: req.mcp_overrides,
             skill_overrides: req.skill_overrides,
             stats: Box::default(),
+            interrupted: None,
+            unread: false,
+            recovery_window_mins: None,
         };
         let file = TaskFile {
             task: task.clone(),
@@ -1602,7 +1710,13 @@ impl AgentManager {
             pending_native_fork: None,
         };
         let handle = Task::restore(file, self.shared.clone());
-        handle.state.lock().busy = !req.idle;
+        {
+            let mut s = handle.state.lock();
+            s.busy = !req.idle;
+            if !req.idle {
+                s.pending_prompt = Some(prompt.clone());
+            }
+        }
         let epoch = {
             let mut tasks = self.tasks.write();
             let epoch = self.shared.shutdown_epoch();
@@ -1649,6 +1763,7 @@ impl AgentManager {
             } else {
                 let epoch = self.shared.shutdown_epoch();
                 s.busy = true;
+                s.pending_prompt = Some(prompt.clone());
                 Some((prompt, epoch))
             }
         };
@@ -1955,6 +2070,8 @@ impl AgentManager {
                 retry: None,
                 background: Box::default(),
                 stats: Box::default(),
+                interrupted: None,
+                unread: false,
                 ..s.task.clone()
             };
             TaskFile {
@@ -2180,7 +2297,7 @@ impl AgentManager {
     pub fn cancel(&self, id: &str, subagent: Option<String>) -> IdeResult<()> {
         let task = self.task(id)?;
         match subagent {
-            None => task.cancel(),
+            None => task.cancel_explicit(),
             Some(sub) => {
                 if let Some(live) = task.live.lock().clone() {
                     let _ = live.peer.notify("session/cancel", json!({ "sessionId": sub }));
@@ -2188,6 +2305,305 @@ impl AgentManager {
             }
         }
         Ok(())
+    }
+
+    /// Resumes an interrupted task with a continuation turn (or immediately wakes a task
+    /// waiting in the transient network outage loop).
+    pub fn resume(&self, id: &str) -> IdeResult<()> {
+        let task = self.task(id)?;
+        enum Action {
+            WakeNetwork,
+            Run { prompt: AgentPrompt, recovery: Option<InterruptionReason>, truncated: bool, epoch: u64 },
+        }
+        let action = {
+            let mut s = task.state.lock();
+            if s.task.status == AgentStatus::Archived {
+                return Err(IdeError::invalid("the task is archived"));
+            }
+            if s.discovering_model.is_some() {
+                return Err(IdeError::unavailable("Model settings are still loading"));
+            }
+            if s.busy {
+                if s.task.retry.as_ref().is_some_and(|r| r.deadline_ms.is_some()) {
+                    Action::WakeNetwork
+                } else {
+                    return Err(IdeError::invalid("the agent is already running"));
+                }
+            } else {
+                let Some(interrupted) = s.task.interrupted.take() else {
+                    return Err(IdeError::invalid("the task is not interrupted"));
+                };
+                s.task.unread = false;
+                let unsent_initial = s.session_id.is_none()
+                    && s.history.conversation.main.entries.len() == 1
+                    && matches!(&s.history.conversation.main.entries[0], AgentEntry::User { steered: false, .. });
+                let (prompt, recovery, truncated) = if unsent_initial {
+                    let popped = s.history.conversation.main.entries.pop();
+                    s.history.conversation.truncate(0);
+                    s.history.turns.clear();
+                    match popped {
+                        Some(AgentEntry::User { text, images, .. }) => {
+                            (AgentPrompt { text, files: Vec::new(), images }, None, true)
+                        }
+                        _ => (continuation_prompt_for(interrupted.reason), Some(interrupted.reason), false),
+                    }
+                } else {
+                    (continuation_prompt_for(interrupted.reason), Some(interrupted.reason), false)
+                };
+                let epoch = self.shared.shutdown_epoch();
+                s.busy = true;
+                Action::Run { prompt, recovery, truncated, epoch }
+            }
+        };
+        match action {
+            Action::WakeNetwork => {
+                task.force_resume_now.store(true, Ordering::Release);
+                task.network_poke.notify_waiters();
+            }
+            Action::Run { prompt, recovery, truncated, epoch } => {
+                if truncated {
+                    task.streamed.lock().clear();
+                    self.shared.emit(AgentEvent::Truncated { task: id.to_owned(), length: 0 });
+                }
+                self.shared.runtime.spawn(async move { task.run_with_recovery(prompt, recovery, epoch).await });
+            }
+        }
+        Ok(())
+    }
+
+    /// Resumes every currently interrupted task and returns their IDs.
+    pub fn resume_all_interrupted(&self) -> IdeResult<Vec<String>> {
+        let mut candidates: Vec<(String, f64)> = self
+            .tasks
+            .read()
+            .values()
+            .filter_map(|task| {
+                let s = task.state.lock();
+                if s.task.status == AgentStatus::Archived || s.busy {
+                    return None;
+                }
+                Some((task.id.clone(), s.task.interrupted.as_ref()?.at_ms))
+            })
+            .collect();
+        candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut resumed = Vec::new();
+        for (id, _) in candidates {
+            if self.resume(&id).is_ok() {
+                resumed.push(id);
+            }
+        }
+        Ok(resumed)
+    }
+
+    /// Clears a task's interrupted state without sending a continuation prompt.
+    pub fn dismiss_interrupted(&self, id: &str) -> IdeResult<()> {
+        let task = self.task(id)?;
+        let changed = {
+            let mut s = task.state.lock();
+            let had_interrupted = s.task.interrupted.take().is_some();
+            let had_unread = std::mem::replace(&mut s.task.unread, false);
+            had_interrupted || had_unread
+        };
+        if changed {
+            task.persist();
+            task.emit_task();
+        }
+        Ok(())
+    }
+
+    /// Marks a task as read (`unread = false`) when the user opens or focuses it.
+    pub fn mark_read(&self, id: &str) -> IdeResult<()> {
+        let task = self.task(id)?;
+        let changed = {
+            let mut s = task.state.lock();
+            std::mem::replace(&mut s.task.unread, false)
+        };
+        if changed {
+            task.persist();
+            task.emit_task();
+        }
+        Ok(())
+    }
+
+    /// Overrides the recovery / network auto-retry window (`None` = global default,
+    /// `Some(0)` = Off / Ask, `Some(m)` = `m` minutes) for task `id`.
+    pub fn set_recovery_window(&self, id: &str, minutes: Option<u32>) -> IdeResult<()> {
+        if let Some(m) = minutes
+            && m > 7 * 24 * 60
+        {
+            return Err(IdeError::invalid("recovery window exceeds maximum"));
+        }
+        let task = self.task(id)?;
+        let changed = {
+            let mut s = task.state.lock();
+            if s.task.recovery_window_mins == minutes {
+                false
+            } else {
+                s.task.recovery_window_mins = minutes;
+                true
+            }
+        };
+        if changed {
+            task.persist();
+            task.emit_task();
+            task.network_poke.notify_waiters();
+        }
+        Ok(())
+    }
+
+    /// Arms or clears the one-shot auto-resume flag on active/interrupted tasks before
+    /// closing the project window or quitting OpenIDEA.
+    pub fn set_auto_resume_once(&self, ids: &[String], enabled: bool) {
+        for id in ids {
+            let Ok(task) = self.task(id) else { continue };
+            task.auto_resume_on_close.store(enabled, Ordering::Release);
+            let changed = {
+                let mut s = task.state.lock();
+                if let Some(intr) = s.task.interrupted.as_deref_mut()
+                    && intr.auto_resume_once != enabled
+                {
+                    intr.auto_resume_once = enabled && !intr.was_waiting_for_input;
+                    true
+                } else {
+                    false
+                }
+            };
+            if changed {
+                task.persist();
+                task.emit_task();
+            }
+        }
+    }
+
+    /// Wakes any task waiting in the transient network outage retry loop (e.g. when the
+    /// frontend receives a browser `online` event) so reachability is probed immediately.
+    pub fn poke_network(&self) {
+        let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
+        for task in tasks {
+            task.network_poke.notify_waiters();
+        }
+    }
+
+    /// Reconciles interrupted tasks once per `AgentManager` incarnation according to the
+    /// user's recovery policy and safety guardrails, returning what was auto-resumed vs left
+    /// waiting for manual confirmation.
+    pub fn reconcile_interrupted(&self) -> AgentRecoveryReport {
+        let first_reconcile = !self.shared.reconciled.swap(true, Ordering::AcqRel);
+        let (default_window, policy) = self.shared.recovery_settings();
+        let now = now_ms();
+
+        struct ReconcileCandidate {
+            handle: Arc<Task>,
+            intr: AgentInterrupted,
+            isolation: Isolation,
+            cwd: PathBuf,
+            override_mins: Option<u32>,
+            safe_session: bool,
+            current_fp: Option<String>,
+        }
+
+        let handles: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
+        let mut active_local_cwds: HashSet<PathBuf> = HashSet::new();
+        let mut interrupted_local_counts: HashMap<PathBuf, usize> = HashMap::new();
+        let mut candidates: Vec<ReconcileCandidate> = Vec::new();
+
+        let canon = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        for handle in &handles {
+            let s = handle.state.lock();
+            if s.task.status == AgentStatus::Archived {
+                continue;
+            }
+            let cwd = canon(&s.task.cwd.0);
+            if s.busy || matches!(s.task.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput)
+            {
+                if s.task.isolation == Isolation::Local {
+                    active_local_cwds.insert(cwd);
+                }
+                continue;
+            }
+            if let Some(intr) = s.task.interrupted.as_deref() {
+                if s.task.isolation == Isolation::Local {
+                    *interrupted_local_counts.entry(cwd.clone()).or_insert(0) += 1;
+                }
+                let current_fp = config::approval_fingerprint(&s.task.config);
+                let safe_session = !s.ephemeral;
+                candidates.push(ReconcileCandidate {
+                    handle: handle.clone(),
+                    intr: intr.clone(),
+                    isolation: s.task.isolation,
+                    cwd,
+                    override_mins: s.task.recovery_window_mins,
+                    safe_session,
+                    current_fp,
+                });
+            }
+        }
+
+        candidates.sort_by(|a, b| b.intr.at_ms.total_cmp(&a.intr.at_ms));
+
+        let mut auto_resumed = Vec::new();
+        let mut remaining = Vec::new();
+
+        for ReconcileCandidate { handle, intr, isolation, cwd, override_mins, safe_session, current_fp } in candidates {
+            let window_mins = override_mins.unwrap_or_else(|| default_window.minutes());
+            let within_window = window_mins > 0 && (now - intr.at_ms) <= (window_mins as f64) * 60_000.0;
+            let policy_allows = if intr.auto_resume_once {
+                true
+            } else {
+                match policy {
+                    ide_core::settings::ResumeInterruptedPolicy::Off
+                    | ide_core::settings::ResumeInterruptedPolicy::Ask => false,
+                    ide_core::settings::ResumeInterruptedPolicy::Restart => {
+                        matches!(intr.reason, InterruptionReason::Restart | InterruptionReason::BackendUpgrade)
+                    }
+                    ide_core::settings::ResumeInterruptedPolicy::Window => within_window,
+                }
+            };
+            let local_conflict = isolation == Isolation::Local
+                && (active_local_cwds.contains(&cwd) || interrupted_local_counts.get(&cwd).copied().unwrap_or(0) > 1);
+            let approval_drifted = intr.approval_mode != current_fp;
+            let eligible = first_reconcile
+                && policy_allows
+                && safe_session
+                && !intr.was_waiting_for_input
+                && !approval_drifted
+                && !local_conflict
+                && auto_resumed.len() < MAX_CONCURRENT_AUTO_RESUMES
+                && handle.record_auto_resume_attempt(now);
+
+            if eligible && self.resume(&handle.id).is_ok() {
+                if isolation == Isolation::Local {
+                    active_local_cwds.insert(cwd);
+                }
+                auto_resumed.push(handle.id.clone());
+            } else {
+                if first_reconcile && intr.auto_resume_once {
+                    let cleared = {
+                        let mut s = handle.state.lock();
+                        if let Some(cur) = s.task.interrupted.as_deref_mut()
+                            && cur.auto_resume_once
+                        {
+                            cur.auto_resume_once = false;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if cleared {
+                        handle.persist();
+                        handle.emit_task();
+                    }
+                }
+                remaining.push(handle.id.clone());
+            }
+        }
+
+        AgentRecoveryReport {
+            instance_id: self.shared.instance_id.clone(),
+            first_reconcile,
+            auto_resumed,
+            interrupted: remaining,
+        }
     }
 
     pub async fn context_usage(&self, id: &str) -> IdeResult<AgentContextUsage> {
@@ -2761,6 +3177,11 @@ impl AgentManager {
 
     /// Stops every agent (project closed or trust revoked).
     pub fn shutdown(&self) {
+        self.shutdown_with(AgentShutdownReason::default());
+    }
+
+    /// Stops every agent and records `reason` on any turn that was still in flight.
+    pub fn shutdown_with(&self, reason: AgentShutdownReason) {
         let tasks: Vec<_> = {
             let tasks = self.tasks.read();
             self.shared.shutdown_epoch.fetch_add(1, Ordering::AcqRel);
@@ -2769,7 +3190,7 @@ impl AgentManager {
         self.detach_sinks();
         for task in tasks {
             let was_live = task.kill().is_some();
-            task.finish_shutdown(was_live);
+            task.finish_shutdown(was_live, reason);
         }
     }
 }
@@ -2899,6 +3320,7 @@ impl Task {
                 ephemeral: file.ephemeral,
                 pending_native_fork: file.pending_native_fork,
                 busy: false,
+                pending_prompt: None,
                 background_tasks: Vec::new(),
                 shell_context: Vec::new(),
             }),
@@ -2913,6 +3335,11 @@ impl Task {
             start_fresh: AtomicBool::new(false),
             send_now: AtomicBool::new(false),
             cancel_pending: AtomicBool::new(false),
+            explicit_stop: AtomicBool::new(false),
+            auto_resume_on_close: AtomicBool::new(false),
+            force_resume_now: AtomicBool::new(false),
+            network_poke: tokio::sync::Notify::new(),
+            auto_resume_times: Mutex::new(VecDeque::new()),
             turn_started: AtomicBool::new(false),
             turns: AtomicU64::new(0),
             idle_epoch: AtomicU64::new(0),
@@ -3096,12 +3523,24 @@ impl Task {
     }
 
     /// Like [`Self::set_status`], but drops the update if `shutdown()` ran since `epoch`.
-    fn set_status_for_epoch(&self, status: AgentStatus, error: Option<String>, epoch: u64) -> bool {
+    fn finish_status_for_epoch(
+        &self,
+        status: AgentStatus,
+        error: Option<String>,
+        mark_unread: bool,
+        epoch: u64,
+    ) -> bool {
         let mut file = self.file.lock();
         if self.shared.shut_down_since(epoch) {
             return false;
         }
-        self.state.lock().change_status(status, error);
+        {
+            let mut s = self.state.lock();
+            s.change_status(status, error);
+            if mark_unread {
+                s.task.unread = true;
+            }
+        }
         // Saved first: whoever reacts to the status change finds it on disk.
         self.saves_asked.fetch_add(1, Ordering::AcqRel);
         self.save_locked(&mut file);
@@ -3139,12 +3578,26 @@ impl Task {
     }
 
     /// After NeedsInput + optional auto-approve: notify only when the user must still answer.
-    fn emit_attention_if_input_pending(&self) {
+    fn emit_attention_if_input_pending(self: &Arc<Self>, epoch: u64) {
         // One lock at a time: `approve_pending` takes state then permissions, so holding the
         // permissions guard (a temporary that lives to the end of the statement) while taking
         // state could deadlock against it.
         let pending = !self.permissions.lock().is_empty();
-        let waiting = pending && self.state.lock().task.status == AgentStatus::NeedsInput;
+        let (waiting, marked_unread) = {
+            let mut s = self.state.lock();
+            let waiting = pending && s.task.status == AgentStatus::NeedsInput;
+            let marked_unread = if waiting && !s.task.unread {
+                s.task.unread = true;
+                true
+            } else {
+                false
+            };
+            (waiting, marked_unread)
+        };
+        if marked_unread {
+            self.persist_soon_for_epoch(epoch);
+            self.emit_task();
+        }
         if waiting {
             self.emit_attention(AgentAttentionReason::Input);
         }
@@ -3252,17 +3705,49 @@ impl Task {
 
     /// Settles any turn interrupted by `shutdown()` and flushes unsaved state without
     /// rewriting untouched or archived tasks.
-    fn finish_shutdown(&self, was_live: bool) {
+    fn finish_shutdown(&self, was_live: bool, reason: AgentShutdownReason) {
         let mut file = self.file.lock();
+        let auto_resume_once = self.auto_resume_on_close.swap(false, Ordering::AcqRel);
         let settled = {
             let mut s = self.state.lock();
-            let in_flight = s.busy
-                || matches!(s.task.status, AgentStatus::Running | AgentStatus::NeedsInput | AgentStatus::Starting);
-            if was_live || in_flight {
+            let archived = s.task.status == AgentStatus::Archived;
+            let in_flight = !archived
+                && (s.busy
+                    || matches!(s.task.status, AgentStatus::Running | AgentStatus::NeedsInput | AgentStatus::Starting));
+            if was_live || s.busy || in_flight {
+                let was_waiting_for_input = s.task.status == AgentStatus::NeedsInput;
                 s.busy = false;
-                if matches!(s.task.status, AgentStatus::Running | AgentStatus::NeedsInput | AgentStatus::Starting) {
+                if let Some(unsent) = s.pending_prompt.take()
+                    && !archived
+                {
+                    let attachments = unsent
+                        .files
+                        .iter()
+                        .map(|f| file_name(&f.0))
+                        .chain(unsent.images.iter().map(|i| i.name.clone().unwrap_or_else(|| "image".into())))
+                        .collect();
+                    s.history.conversation.main.push(AgentEntry::User {
+                        text: unsent.text,
+                        attachments,
+                        images: unsent.images,
+                        sent_ms: Some(now_ms()),
+                        done_ms: None,
+                        steered: false,
+                        recovery: None,
+                    });
+                }
+                if in_flight {
+                    let approval_mode = config::approval_fingerprint(&s.task.config);
                     s.task.status = AgentStatus::Ready;
                     s.task.error = None;
+                    s.task.unread = true;
+                    s.task.interrupted = Some(Box::new(AgentInterrupted {
+                        reason: reason.into(),
+                        at_ms: now_ms(),
+                        was_waiting_for_input,
+                        approval_mode,
+                        auto_resume_once: auto_resume_once && !was_waiting_for_input,
+                    }));
                 }
                 s.task.retry = None;
                 s.task.background.clear();
@@ -3277,6 +3762,7 @@ impl Task {
         };
         if settled {
             self.cancel_pending.store(false, Ordering::Release);
+            self.explicit_stop.store(false, Ordering::Release);
             self.send_now.store(false, Ordering::Release);
             self.saves_asked.fetch_add(1, Ordering::AcqRel);
         }
@@ -3362,22 +3848,38 @@ impl Task {
 
     /// Runs `prompt`, then the queued messages, until the queue is empty, a turn fails, or
     /// the user stops one. The caller set `busy`.
-    async fn run(self: Arc<Self>, mut prompt: AgentPrompt, epoch: u64) {
+    async fn run(self: Arc<Self>, prompt: AgentPrompt, epoch: u64) {
+        self.run_with_recovery(prompt, None, epoch).await;
+    }
+
+    async fn run_with_recovery(
+        self: Arc<Self>,
+        mut prompt: AgentPrompt,
+        mut recovery: Option<InterruptionReason>,
+        epoch: u64,
+    ) {
+        self.explicit_stop.store(false, Ordering::Release);
+        self.force_resume_now.store(false, Ordering::Release);
+        let mut network_resumes_this_turn: u32 = 0;
         loop {
             if self.shared.shut_down_since(epoch) {
                 return;
             }
             // The message shows before the checkout is recorded, which can take a while in a large repository.
-            if !self.show_prompt(&prompt, epoch) {
+            if !self.show_prompt(&prompt, recovery.take(), epoch) {
                 return;
             }
             self.checkout_before_turn(epoch).await;
             if self.shared.shut_down_since(epoch) {
                 return;
             }
-            let result = self.turn(&prompt, epoch).await;
+            let mut result = self.turn(&prompt, epoch).await;
             if self.shared.shut_down_since(epoch) {
                 return;
+            }
+            let explicit_stop = self.explicit_stop.swap(false, Ordering::AcqRel);
+            if explicit_stop && result.is_err() {
+                result = Ok("cancelled".into());
             }
             self.cancel_pending.store(false, Ordering::Release);
             tokio::time::sleep(TURN_GRACE).await;
@@ -3387,6 +3889,45 @@ impl Task {
             self.record_turn_changes(epoch).await;
             if self.shared.shut_down_since(epoch) {
                 return;
+            }
+            if let Err(ref failure) = result
+                && failure.network
+                && !explicit_stop
+            {
+                let window_mins = self.effective_recovery_window_mins();
+                if window_mins == 0 {
+                    self.settle_network_timeout(epoch);
+                    return;
+                }
+                if network_resumes_this_turn < MAX_NETWORK_RESUMES_PER_TURN {
+                    // Kill any broken child session before waiting for network to return.
+                    if let Some(live) = self.live.lock().take() {
+                        live.peer.kill();
+                    }
+                    match self.wait_for_network(&failure.message, now_ms(), epoch).await {
+                        NetworkWaitOutcome::ShutDown => return,
+                        NetworkWaitOutcome::Cancelled => {
+                            result = Ok("cancelled".into());
+                        }
+                        NetworkWaitOutcome::Expired => {
+                            self.settle_network_timeout(epoch);
+                            return;
+                        }
+                        NetworkWaitOutcome::Recovered { forced } => {
+                            if forced || self.record_auto_resume_attempt(now_ms()) {
+                                let changed = self.state.lock().history.conversation.end_turn(Some(now_ms()));
+                                self.mark_dirty(changed);
+                                network_resumes_this_turn += 1;
+                                prompt = continuation_prompt_for(InterruptionReason::NetworkTimeout);
+                                recovery = Some(InterruptionReason::NetworkTimeout);
+                                continue;
+                            } else {
+                                self.settle_network_timeout(epoch);
+                                return;
+                            }
+                        }
+                    }
+                }
             }
             let send_now = self.send_now.swap(false, Ordering::AcqRel);
             let (changed, next, archived) = {
@@ -3426,13 +3967,16 @@ impl Task {
                         return;
                     }
                     self.emit_task();
+                    network_resumes_this_turn = 0;
                     prompt = queued.prompt;
+                    recovery = None;
                 }
                 (None, Ok(stop)) => {
-                    if !self.set_status_for_epoch(AgentStatus::Ready, None, epoch) {
+                    let completed = stop != "cancelled";
+                    if !self.finish_status_for_epoch(AgentStatus::Ready, None, completed, epoch) {
                         return;
                     }
-                    if stop != "cancelled" {
+                    if completed {
                         self.emit_attention(AgentAttentionReason::Finished);
                     }
                     if (self.mcp_reload_pending.swap(false, Ordering::AcqRel)
@@ -3447,6 +3991,141 @@ impl Task {
                 (None, Err(failure)) => return self.fail(failure, epoch),
             }
         }
+    }
+
+    fn effective_recovery_window_mins(&self) -> u32 {
+        let override_mins = self.state.lock().task.recovery_window_mins;
+        override_mins.unwrap_or_else(|| self.shared.recovery_settings().0.minutes())
+    }
+
+    fn record_auto_resume_attempt(&self, now: f64) -> bool {
+        let mut times = self.auto_resume_times.lock();
+        while times.front().is_some_and(|&t| now - t > AUTO_RESUME_SLIDING_WINDOW_MS) {
+            times.pop_front();
+        }
+        if times.len() >= MAX_AUTO_RESUMES_PER_WINDOW {
+            return false;
+        }
+        times.push_back(now);
+        true
+    }
+
+    async fn wait_for_network(&self, error_msg: &str, outage_started_ms: f64, epoch: u64) -> NetworkWaitOutcome {
+        // Ensure status shows Running while holding the outage retry state.
+        {
+            let mut s = self.state.lock();
+            if self.shared.shut_down_since(epoch) {
+                return NetworkWaitOutcome::ShutDown;
+            }
+            if s.task.status == AgentStatus::Starting {
+                s.task.status = AgentStatus::Running;
+            }
+        }
+        let provider = self.state.lock().task.provider.clone();
+        let mut attempt: u32 = 1;
+        let mut delay_ms = self.shared.network_probe_initial_ms.load(Ordering::Relaxed).max(10);
+        let max_delay_ms = self.shared.network_probe_max_ms.load(Ordering::Relaxed).max(delay_ms);
+
+        loop {
+            if self.shared.shut_down_since(epoch) {
+                return NetworkWaitOutcome::ShutDown;
+            }
+            if self.cancel_pending.load(Ordering::Acquire)
+                || self.explicit_stop.load(Ordering::Acquire)
+                || self.send_now.load(Ordering::Acquire)
+            {
+                self.set_retry(None);
+                return NetworkWaitOutcome::Cancelled;
+            }
+            if self.force_resume_now.swap(false, Ordering::AcqRel) {
+                self.set_retry(None);
+                return NetworkWaitOutcome::Recovered { forced: true };
+            }
+            let window_mins = self.effective_recovery_window_mins();
+            let deadline_ms = outage_started_ms + (window_mins as f64) * 60_000.0;
+            let now = now_ms();
+            if window_mins == 0 || now >= deadline_ms {
+                self.set_retry(None);
+                return NetworkWaitOutcome::Expired;
+            }
+            let wait_ms = delay_ms.min((deadline_ms - now).ceil().max(1.0) as u64);
+            self.set_retry(Some(AgentRetry {
+                attempt,
+                max_retries: None,
+                retry_at_ms: now + wait_ms as f64,
+                error: Some(error_msg.to_owned()),
+                deadline_ms: Some(deadline_ms),
+            }));
+
+            let notified = self.network_poke.notified();
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(wait_ms)) => {}
+                _ = notified => {}
+            }
+
+            if self.shared.shut_down_since(epoch) {
+                return NetworkWaitOutcome::ShutDown;
+            }
+            if self.cancel_pending.load(Ordering::Acquire)
+                || self.explicit_stop.load(Ordering::Acquire)
+                || self.send_now.load(Ordering::Acquire)
+            {
+                self.set_retry(None);
+                return NetworkWaitOutcome::Cancelled;
+            }
+            if self.force_resume_now.swap(false, Ordering::AcqRel) {
+                self.set_retry(None);
+                return NetworkWaitOutcome::Recovered { forced: true };
+            }
+            let window_mins = self.effective_recovery_window_mins();
+            let deadline_ms = outage_started_ms + (window_mins as f64) * 60_000.0;
+            if window_mins == 0 || now_ms() >= deadline_ms {
+                self.set_retry(None);
+                return NetworkWaitOutcome::Expired;
+            }
+            if self.shared.probe_network(&provider).await {
+                self.set_retry(None);
+                return NetworkWaitOutcome::Recovered { forced: false };
+            }
+            attempt = attempt.saturating_add(1);
+            delay_ms = (delay_ms.saturating_mul(2)).min(max_delay_ms);
+        }
+    }
+
+    fn settle_network_timeout(self: &Arc<Self>, epoch: u64) {
+        self.cancel_permissions();
+        if let Some(live) = self.live.lock().take() {
+            live.peer.kill();
+        }
+        let mut file = self.file.lock();
+        if self.shared.shut_down_since(epoch) {
+            return;
+        }
+        let dirty = {
+            let mut s = self.state.lock();
+            let now = now_ms();
+            let dirty = s.history.conversation.settle(now);
+            let approval_mode = config::approval_fingerprint(&s.task.config);
+            s.busy = false;
+            s.task.background.clear();
+            s.background_tasks.clear();
+            s.change_status(AgentStatus::Ready, None);
+            s.task.unread = true;
+            s.task.interrupted = Some(Box::new(AgentInterrupted {
+                reason: InterruptionReason::NetworkTimeout,
+                at_ms: now,
+                was_waiting_for_input: false,
+                approval_mode,
+                auto_resume_once: false,
+            }));
+            dirty
+        };
+        self.saves_asked.fetch_add(1, Ordering::AcqRel);
+        self.save_locked(&mut file);
+        drop(file);
+        self.mark_dirty(dirty);
+        self.emit_task();
+        self.emit_attention(AgentAttentionReason::Failed);
     }
 
     /// Drops an idle resumable live session so the next turn reloads it.
@@ -3666,6 +4345,7 @@ impl Task {
             let i = s.history.conversation.main.push(AgentEntry::Error { message: failure.message.clone() });
             dirty.push((None, i));
             s.task.background.clear();
+            s.busy = false;
             match failure.limit {
                 Some(resets) => {
                     s.task.resets_ms = resets;
@@ -3673,6 +4353,7 @@ impl Task {
                 }
                 None => s.change_status(AgentStatus::Failed, Some(failure.message)),
             }
+            s.task.unread = true;
             dirty
         };
         self.saves_asked.fetch_add(1, Ordering::AcqRel);
@@ -3726,12 +4407,13 @@ impl Task {
             sent_ms: Some(now_ms()),
             done_ms: None,
             steered: true,
+            recovery: None,
         });
         Ok(())
     }
 
     /// Adds the user's message to the conversation and shows the task starting.
-    fn show_prompt(self: &Arc<Self>, prompt: &AgentPrompt, epoch: u64) -> bool {
+    fn show_prompt(self: &Arc<Self>, prompt: &AgentPrompt, recovery: Option<InterruptionReason>, epoch: u64) -> bool {
         let attachments = prompt
             .files
             .iter()
@@ -3746,6 +4428,7 @@ impl Task {
         }
         let i = {
             let mut s = self.state.lock();
+            s.pending_prompt = None;
             let i = s.history.conversation.main.push(AgentEntry::User {
                 text: prompt.text.clone(),
                 attachments,
@@ -3753,6 +4436,7 @@ impl Task {
                 sent_ms: Some(now_ms()),
                 done_ms: None,
                 steered: false,
+                recovery,
             });
             s.change_status(if starting { AgentStatus::Starting } else { AgentStatus::Running }, None);
             i
@@ -3854,10 +4538,12 @@ impl Task {
                 RpcError::Server { message, .. } if !message.is_empty() => message.clone(),
                 _ => "The usage limit was reached.".into(),
             };
-            return Failure { message, limit: Some(resets) };
+            return Failure { message, limit: Some(resets), network: false };
         }
+        let network = is_transient_network_error(&e);
         let guidance = self.live.lock().as_ref().map(|live| live.sign_in_message.clone());
-        Failure::from(self.sign_in_error(&e, guidance.as_deref()).unwrap_or_else(|| self.describe(e)))
+        let message = self.sign_in_error(&e, guidance.as_deref()).unwrap_or_else(|| self.describe(e));
+        Failure { message, limit: None, network }
     }
 
     fn sign_in_error(&self, e: &RpcError, guidance: Option<&str>) -> Option<String> {
@@ -4657,6 +5343,7 @@ impl Task {
                     sent_ms: None,
                     done_ms: None,
                     steered: false,
+                    recovery: None,
                 })
             }
         };
@@ -4779,7 +5466,7 @@ impl Task {
         self.mark_dirty([(None, entry)]);
         self.emit_task();
         self.approve_pending();
-        self.emit_attention_if_input_pending();
+        self.emit_attention_if_input_pending(epoch);
 
         let answer = rx.recv().ok().flatten();
         if self.shared.shut_down_since(epoch) {
@@ -4885,7 +5572,7 @@ impl Task {
         };
         self.mark_dirty([(None, entry)]);
         self.emit_task();
-        self.emit_attention_if_input_pending();
+        self.emit_attention_if_input_pending(epoch);
         let reply = rx.recv().ok().flatten();
         let (response, chosen) = elicitation::answer(&form, reply.as_deref());
         if self.shared.shut_down_since(epoch) {
@@ -4949,11 +5636,19 @@ impl Task {
         }
     }
 
+    fn cancel_explicit(&self) {
+        if self.state.lock().busy {
+            self.explicit_stop.store(true, Ordering::Release);
+        }
+        self.cancel();
+    }
+
     fn cancel(&self) {
         // Also before the turn has started; nothing to stop when idle.
         if self.state.lock().busy {
             self.cancel_pending.store(true, Ordering::Release);
         }
+        self.network_poke.notify_waiters();
         self.cancel_permissions();
         if let Some(live) = self.live.lock().clone() {
             let _ = live.peer.notify("session/cancel", json!({ "sessionId": live.session }));
@@ -5194,16 +5889,138 @@ fn upgrade_entry(entry: &mut Value) {
     }
 }
 
+enum NetworkWaitOutcome {
+    Recovered { forced: bool },
+    Expired,
+    Cancelled,
+    ShutDown,
+}
+
 /// Why a turn failed.
 struct Failure {
     message: String,
     /// The usage limit was reached: `Some(when it resets, if known)`.
     limit: Option<Option<f64>>,
+    /// Failed due to a transient outbound network / transport error.
+    network: bool,
 }
 
 impl From<String> for Failure {
     fn from(message: String) -> Self {
-        Self { message, limit: None }
+        let lower = message.to_lowercase();
+        let network = is_transient_network_text(&lower);
+        Self { message, limit: None, network }
+    }
+}
+
+fn is_transient_network_error(e: &RpcError) -> bool {
+    let RpcError::Server { code, message, data } = e else { return false };
+    if acp::auth_required(*code, message) || usage_limit(e).is_some() {
+        return false;
+    }
+    if let Some(d) = data.as_ref()
+        && (d.pointer("/openidea/network").and_then(Value::as_bool) == Some(true)
+            || d.get("failureKind").and_then(Value::as_str) == Some("transport"))
+    {
+        return true;
+    }
+    let full = with_details(message.clone(), data.as_ref()).to_lowercase();
+    is_transient_network_text(&full)
+}
+
+fn is_transient_network_text(lower: &str) -> bool {
+    if ["400", "401", "403", "404", "422", "bad request", "unauthorized", "forbidden", "invalid model"]
+        .iter()
+        .any(|k| lower.contains(k))
+    {
+        return false;
+    }
+    [
+        "network error",
+        "network is unreachable",
+        "connection reset",
+        "connection refused",
+        "connection closed",
+        "connection timed out",
+        "tls handshake",
+        "enotfound",
+        "eai_again",
+        "econnreset",
+        "econnrefused",
+        "etimedout",
+        "ehostunreach",
+        "enetunreach",
+        "temporary failure in name resolution",
+        "failed to lookup address",
+        "failed to connect",
+        "transport error",
+        "502 bad gateway",
+        "503 service unavailable",
+        "504 gateway timeout",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+}
+
+fn default_network_probe(provider: &str) -> bool {
+    use std::net::{TcpStream, ToSocketAddrs};
+
+    let timeout = Duration::from_secs(3);
+    for key in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"] {
+        if let Ok(raw) = std::env::var(key)
+            && let Some(host_port) = proxy_host_port(&raw)
+        {
+            return tcp_reachable(&host_port, timeout);
+        }
+    }
+    let targets: &[&str] = match provider {
+        "copilot" => &["api.githubcopilot.com:443", "github.com:443"],
+        "claude" | "claude-acp" => &["api.anthropic.com:443"],
+        "codex" | "codex-acp" => &["api.openai.com:443"],
+        _ => &["github.com:443", "1.1.1.1:443"],
+    };
+    fn tcp_reachable(target: &str, timeout: Duration) -> bool {
+        let Ok(addrs) = target.to_socket_addrs() else { return false };
+        for addr in addrs.take(3) {
+            if TcpStream::connect_timeout(&addr, timeout).is_ok() {
+                return true;
+            }
+        }
+        false
+    }
+    targets.iter().any(|t| tcp_reachable(t, timeout))
+}
+
+fn proxy_host_port(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_scheme = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
+    let authority = without_scheme.split('/').next()?;
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    if host_port.is_empty() {
+        return None;
+    }
+    if host_port.contains(':') { Some(host_port.to_owned()) } else { Some(format!("{host_port}:80")) }
+}
+
+fn continuation_prompt_for(reason: InterruptionReason) -> AgentPrompt {
+    let cause = match reason {
+        InterruptionReason::WindowClose => "the project window was closed",
+        InterruptionReason::Quit => "OpenIDEA quit",
+        InterruptionReason::Restart => "OpenIDEA restarted",
+        InterruptionReason::BackendUpgrade => "the OpenIDEA backend upgraded",
+        InterruptionReason::BackendStop => "the OpenIDEA backend stopped",
+        InterruptionReason::UnexpectedExit => "OpenIDEA exited unexpectedly",
+        InterruptionReason::NetworkTimeout => "the network connection dropped",
+    };
+    AgentPrompt {
+        text: format!(
+            "The previous turn was interrupted because {cause}. Inspect the current workspace and git state before repeating any side-effecting commands, then continue from where you left off."
+        ),
+        files: Vec::new(),
+        images: Vec::new(),
     }
 }
 
@@ -5360,6 +6177,7 @@ fn retry_of(update: &Value, now: f64) -> Option<AgentRetry> {
         max_retries: n("maxRetries").and_then(|m| u32::try_from(m).ok()),
         retry_at_ms: now + n("retryDelayMs").unwrap_or(0) as f64,
         error: update.get("error").and_then(Value::as_str).filter(|e| !e.is_empty()).map(str::to_owned),
+        deadline_ms: None,
     })
 }
 
