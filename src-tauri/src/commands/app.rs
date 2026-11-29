@@ -387,6 +387,13 @@ pub(crate) fn project_current(window: Window) -> Option<ProjectInfo> {
     state.project(window.label()).ok().filter(|p| !p.light).map(|p| project_info(&p))
 }
 
+// Off the IPC thread: Gradle source roots may walk the project for builds, slow on a network share.
+pub(crate) fn project_roots(window: Window) -> IdeResult<ide_workspace::ProjectRoots> {
+    let state = window.state::<AppState>();
+    state.note_ipc();
+    ide_host::ops::project::project_roots(&state.host, window.label())
+}
+
 // Off the IPC thread: each member's `for_project().layer(Project)` re-parses both settings layers
 // and validates the merge against the whole `Settings` type, which a debug build's stack-heavy
 // recursion can overflow from the WebView2 callback (see the `settings_set` note above).
