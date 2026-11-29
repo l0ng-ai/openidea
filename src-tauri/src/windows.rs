@@ -345,6 +345,9 @@ pub struct WindowsState {
     restart: AtomicBool,
     /// Numbers windows of kinds that can open several times per project window.
     aux_serial: AtomicU64,
+    /// Auxiliary windows being built: commands run in parallel, so a burst of the same request
+    /// (Settings pressed repeatedly) would otherwise pass the already-open check together.
+    creating: Mutex<HashSet<String>>,
     /// Logical sizes remembered per [`AuxKind`] on macOS (`auxiliary-windows.json`), avoiding
     /// `tauri-plugin-window-state`'s physical-pixel scale-factor drift across mixed-DPI displays.
     #[cfg(target_os = "macos")]
@@ -597,6 +600,11 @@ impl WindowsState {
 
     pub fn focused(&self, label: &str) {
         *self.last_focused.lock() = Some(label.to_owned());
+    }
+
+    /// Claims the creation of window `label`; `None` while another request is already building it.
+    fn begin_creating(&self, label: &str) -> Option<CreatingWindow<'_>> {
+        self.creating.lock().insert(label.to_owned()).then(|| CreatingWindow { state: self, label: label.to_owned() })
     }
 
     pub fn forget(&self, label: &str) {
@@ -1882,6 +1890,18 @@ pub struct AuxWindow {
 
 /// Opens an auxiliary window of `caller`'s project window, centred over it. A matching window
 /// receives the new launch ([`LAUNCH_EVENT`]) and is focused.
+/// Releases a [`WindowsState::begin_creating`] claim once the window exists (or failed to).
+struct CreatingWindow<'a> {
+    state: &'a WindowsState,
+    label: String,
+}
+
+impl Drop for CreatingWindow<'_> {
+    fn drop(&mut self) {
+        self.state.creating.lock().remove(&self.label);
+    }
+}
+
 pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWindow) -> IdeResult<()> {
     // Asked from an auxiliary window itself: open it for that window's parent.
     let parent_label = auxiliary_parent(caller.label()).unwrap_or(caller.label()).to_owned();
@@ -1898,6 +1918,14 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
         format!("{}-{parent_label}-{}", aux.kind.name(), windows.aux_serial.fetch_add(1, Ordering::Relaxed))
     } else {
         format!("{}-{parent_label}", aux.kind.name())
+    };
+    // Already being built for an earlier request: that window shows and focuses itself. Claimed
+    // before the check below, so a request arriving as the build finishes finds the window.
+    let Some(_creating) = windows.begin_creating(&label) else {
+        if aux.launch != Launch::default() {
+            windows.set_launch(&label, aux.launch);
+        }
+        return Ok(());
     };
     if let Some(existing) = app.get_webview_window(&label) {
         if aux.launch != Launch::default() {
@@ -2749,6 +2777,16 @@ fn macos_webview_configuration<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_window_being_built_is_claimed_once_until_it_exists() {
+        let state = WindowsState::default();
+        let first = state.begin_creating("settings-main").expect("first request builds");
+        assert!(state.begin_creating("settings-main").is_none(), "a second request waits for the first");
+        assert!(state.begin_creating("settings-other").is_some(), "other windows are independent");
+        drop(first);
+        assert!(state.begin_creating("settings-main").is_some());
+    }
+
     use super::*;
 
     #[test]
