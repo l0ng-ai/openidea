@@ -127,9 +127,9 @@ test("Ctrl+L toggles focus between Git Log filters and commits, including File H
   await expect(commits).toBeFocused();
 
   await page.evaluate(async (root) => {
-    const actions = "/src/platform/actions.ts";
-    const { executeActionOrThrow } = await import(/* @vite-ignore */ actions);
-    await executeActionOrThrow("vcs.showHistory", `${root}/src/a.ts`);
+    const store = "/src/features/vcs/logStore.ts";
+    const { openLogTab } = await import(/* @vite-ignore */ store);
+    openLogTab("history", `${root}/src/a.ts`);
   }, ROOT);
   const historyTab = page.getByRole("tablist", { name: "Git" }).getByRole("tab", { name: /History: src\/a.ts/ });
   await expect(historyTab).toHaveAttribute("aria-selected", "true");
