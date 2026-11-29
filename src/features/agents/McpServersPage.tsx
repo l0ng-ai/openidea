@@ -16,6 +16,8 @@ import type {
   McpScope,
   McpServer,
   McpServerInput,
+  McpServerStatus,
+  McpToolSummary,
   McpTransport,
 } from "@/bindings";
 import { executeAction } from "@/platform/actions";
@@ -39,7 +41,15 @@ import {
   copyText,
   type MenuItem,
 } from "@/ui";
-import { IDE_MCP_SETTINGS_PAGE, defaultMcpBackend, useMcpCatalog, type McpBackend } from "./mcpModel";
+import { DEFAULT_MCP_ADDRESS } from "../settings/model/schema";
+import {
+  BUILTIN_MCP_ID,
+  BUILTIN_MCP_NAME,
+  IDE_MCP_SETTINGS_PAGE,
+  defaultMcpBackend,
+  useMcpCatalog,
+  type McpBackend,
+} from "./mcpModel";
 import { providerIcon } from "./model";
 import { useAgents } from "./store";
 import page from "./SettingsPage.module.css";
@@ -182,14 +192,102 @@ function serializeServerToJson(server?: McpServer): string {
   return JSON.stringify({ mcpServers: { [server.name]: entry } }, null, 2);
 }
 
+/** The built-in server's tools and status; a failed listing becomes a failed probe. */
+async function readBuiltin(backend: McpBackend): Promise<{ probe: McpProbeResult; status: McpServerStatus | null }> {
+  const status = backend.builtinStatus ? backend.builtinStatus().catch(() => null) : Promise.resolve(null);
+  try {
+    const probe = await backend.listBuiltinTools!();
+    return { probe, status: await status };
+  } catch (e: unknown) {
+    const error = e instanceof Error ? e.message : String(e);
+    const probe: McpProbeResult = {
+      ok: false,
+      serverName: "OpenIDEA",
+      serverVersion: null,
+      protocolVersion: null,
+      tools: [],
+      durationMs: 0,
+      error,
+    };
+    return { probe, status: await status };
+  }
+}
+
+function ToolsPanel({
+  probe,
+  isProbing,
+  tools,
+}: {
+  probe?: McpProbeResult;
+  isProbing: boolean;
+  tools?: readonly McpToolSummary[];
+}) {
+  const tx = useTx();
+  const visibleTools = tools ?? probe?.tools ?? [];
+  return (
+    <div className={styles.toolsPanel}>
+      <div className={styles.toolsHeader}>
+        <span>
+          {probe?.ok ? formatMessage(tx("Tools ({count})"), { count: visibleTools.length }) : tx("Tools & Connection")}
+        </span>
+        {probe?.ok && (
+          <span className={styles.toolsMeta}>
+            {[probe.serverName, probe.serverVersion ? `v${probe.serverVersion}` : null, `${probe.durationMs} ms`]
+              .filter(Boolean)
+              .join(" · ")}
+          </span>
+        )}
+      </div>
+
+      {isProbing ? (
+        <div className={styles.hint}>
+          <Spinner size={12} /> <T>Connecting and listing tools…</T>
+        </div>
+      ) : probe ? (
+        probe.ok ? (
+          visibleTools.length > 0 ? (
+            <div className={styles.toolsList}>
+              {visibleTools.map((tool) => (
+                <div key={tool.name} className={styles.toolRow}>
+                  <span className={styles.toolName}>{tool.name}</span>
+                  {tool.description && (
+                    <span className={styles.toolDesc} title={tool.description}>
+                      {tool.description}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <span className={styles.hint}>
+              <T>Connected, no tools advertised by this server.</T>
+            </span>
+          )
+        ) : (
+          <div className={page.error} role="alert">
+            <Icon name="error" size={14} />
+            <span>{probe.error ?? tx("Connection failed")}</span>
+          </div>
+        )
+      ) : (
+        <span className={styles.hint}>
+          <T>Test the connection to list the server's tools.</T>
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpBackend }) {
   const tx = useTx();
   const ideMcpEnabled = useProject((s) => s.settings?.mcpServer?.enabled ?? false);
   const hasProject = useProject((s) => !!s.project?.root);
+  const projectTrusted = useProject((s) => (s.project ? s.project.trusted : true));
   const providers = useAgents((s) => s.providers);
   const [tab, setTab] = useState<LevelTab>("all");
   const [servers, setServers] = useState<McpServer[]>([]);
   const [sources, setSources] = useState<McpExternalSource[]>([]);
+  const [builtinStatus, setBuiltinStatus] = useState<McpServerStatus | null>(null);
   const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -241,9 +339,35 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
       .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
   }, [backend, syncCatalog]);
 
+  const probeBuiltin = useCallback(
+    async (expandCard = false) => {
+      if (!backend.listBuiltinTools) return;
+      setProbing((prev) => ({ ...prev, [BUILTIN_MCP_ID]: true }));
+      if (expandCard) setExpanded((prev) => ({ ...prev, [BUILTIN_MCP_ID]: true }));
+      const { probe, status } = await readBuiltin(backend);
+      setProbes((prev) => ({ ...prev, [BUILTIN_MCP_ID]: probe }));
+      if (status !== null) setBuiltinStatus(status);
+      setProbing((prev) => ({ ...prev, [BUILTIN_MCP_ID]: false }));
+    },
+    [backend],
+  );
+
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    if (!backend.listBuiltinTools) return;
+    let live = true;
+    void readBuiltin(backend).then(({ probe, status }) => {
+      if (!live) return;
+      setProbes((prev) => ({ ...prev, [BUILTIN_MCP_ID]: probe }));
+      if (status !== null) setBuiltinStatus(status);
+    });
+    return () => {
+      live = false;
+    };
+  }, [backend, ideMcpEnabled, projectTrusted]);
 
   const userServerNames = useMemo(
     () => new Set(servers.filter((s) => s.scope === "user").map((s) => s.name)),
@@ -532,6 +656,35 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
     return out;
   }, [sources, selectedImports]);
 
+  const builtinProbe = probes[BUILTIN_MCP_ID];
+  const builtinProbing = !!probing[BUILTIN_MCP_ID];
+  const builtinExpanded = !!expanded[BUILTIN_MCP_ID];
+  const builtinRunning = builtinStatus ? builtinStatus.running : ideMcpEnabled;
+  const builtinSummary = "OpenIDEA's code intelligence, diagnostics, refactorings and run configurations.";
+
+  const { showBuiltin, visibleBuiltinTools } = useMemo(() => {
+    const allTools = builtinProbe?.tools ?? [];
+    const q = query.trim().toLowerCase();
+    if (!q) return { showBuiltin: true, visibleBuiltinTools: allTools };
+    const cardMatches =
+      BUILTIN_MCP_NAME.includes(q) || "built-in ide".includes(q) || builtinSummary.toLowerCase().includes(q);
+    if (cardMatches) return { showBuiltin: true, visibleBuiltinTools: allTools };
+    const matchingTools = allTools.filter(
+      (t) => t.name.toLowerCase().includes(q) || (t.description ?? "").toLowerCase().includes(q),
+    );
+    return { showBuiltin: matchingTools.length > 0, visibleBuiltinTools: matchingTools };
+  }, [builtinProbe, query]);
+
+  const builtinStateLabel = useMemo(() => {
+    if (!builtinStatus) return ideMcpEnabled ? tx("Enabled") : tx("Not running");
+    if (builtinStatus.running) {
+      const port = builtinStatus.port;
+      const at = builtinStatus.address && builtinStatus.address !== DEFAULT_MCP_ADDRESS ? builtinStatus.address : null;
+      return at ? tx`Running on ${at}, port ${port}` : tx`Running on port ${port}`;
+    }
+    return builtinStatus.error ?? tx("Not running");
+  }, [builtinStatus, ideMcpEnabled, tx]);
+
   return (
     <div className={page.page}>
       <p className={page.lead}>
@@ -626,26 +779,123 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
         </div>
       )}
 
-      {tab === "all" && (
+      {tab === "all" && showBuiltin && (
         <div className={styles.builtinCard}>
-          <div className={styles.builtinMain}>
-            <div className={styles.builtinHeader}>
-              <span className={clsx(page.statusDot, ideMcpEnabled && page.statusOn)} aria-hidden />
-              <span className={styles.serverName}>openidea</span>
-              <span className={page.tag}>
-                <T>Built-in IDE</T>
-              </span>
-              <span className={page.tag}>
-                <T>All agents</T>
-              </span>
+          <div className={page.cardHeader}>
+            <button
+              type="button"
+              className={page.cardExpandBtn}
+              aria-expanded={builtinExpanded}
+              onClick={() => {
+                const next = !builtinExpanded;
+                setExpanded((prev) => ({ ...prev, [BUILTIN_MCP_ID]: next }));
+                if (next && !builtinProbe && !builtinProbing) void probeBuiltin(true);
+              }}
+            >
+              <Icon name={builtinExpanded ? "chevron-down" : "chevron-right"} size={13} className={page.chevron} />
+              <div className={page.cardMain}>
+                <div className={page.cardTitleRow}>
+                  <span className={styles.serverName}>{BUILTIN_MCP_NAME}</span>
+                  <span className={page.tag}>
+                    <T>Built-in IDE</T>
+                  </span>
+                  <span className={page.tag}>
+                    <T>All agents</T>
+                  </span>
+                  {hasProject && !projectTrusted && (
+                    <span className={clsx(page.tag, page.tagWarning)}>
+                      <T>Read-only</T>
+                    </span>
+                  )}
+                  {builtinProbe?.ok && (
+                    <span className={clsx(page.tag, styles.tagSuccess)}>
+                      {formatMessage(tx("{count} MCP tools"), { count: builtinProbe.tools.length })}
+                    </span>
+                  )}
+                </div>
+                <span className={styles.hint}>
+                  <T>OpenIDEA's code intelligence, diagnostics, refactorings and run configurations.</T>
+                </span>
+              </div>
+            </button>
+
+            <div className={page.rowActions}>
+              {backend.listBuiltinTools && (
+                <IconButton
+                  icon="refresh"
+                  size="small"
+                  disabled={builtinProbing}
+                  title={tx`Test ${BUILTIN_MCP_NAME}`}
+                  aria-label={tx`Test ${BUILTIN_MCP_NAME}`}
+                  onClick={() => void probeBuiltin(true)}
+                />
+              )}
+              <span
+                className={clsx(
+                  page.statusDot,
+                  builtinProbing
+                    ? styles.statusProbing
+                    : builtinProbe && !builtinProbe.ok
+                      ? styles.statusError
+                      : builtinRunning && page.statusOn,
+                )}
+                title={
+                  builtinProbing
+                    ? tx("Testing connection…")
+                    : builtinProbe && !builtinProbe.ok
+                      ? (builtinProbe.error ?? tx("Connection failed"))
+                      : builtinStateLabel
+                }
+              />
+              <Button size="small" onClick={() => void executeAction("file.settings", IDE_MCP_SETTINGS_PAGE)}>
+                <T>IDE MCP Settings</T>
+              </Button>
             </div>
-            <span className={styles.hint}>
-              <T>OpenIDEA's code intelligence, diagnostics, refactorings and run configurations.</T>
-            </span>
           </div>
-          <Button size="small" onClick={() => void executeAction("file.settings", IDE_MCP_SETTINGS_PAGE)}>
-            <T>IDE MCP Settings</T>
-          </Button>
+
+          {builtinExpanded && (
+            <div className={page.cardDrawer}>
+              <div className={page.metaGrid}>
+                <span className={page.metaLabel}>
+                  <T>Status</T>
+                </span>
+                <span className={page.metaValue}>{builtinStateLabel}</span>
+                {builtinStatus?.stdioCommand && builtinStatus.stdioCommand.length > 0 && (
+                  <>
+                    <span className={page.metaLabel}>
+                      <T>Command</T>
+                    </span>
+                    <span className={page.metaValue}>{builtinStatus.stdioCommand.join(" ")}</span>
+                  </>
+                )}
+                {builtinStatus?.url && (
+                  <>
+                    <span className={page.metaLabel}>
+                      <T>Endpoint</T>
+                    </span>
+                    <span className={page.metaValue}>{builtinStatus.url}</span>
+                  </>
+                )}
+              </div>
+
+              {backend.listBuiltinTools && (
+                <ToolsPanel probe={builtinProbe} isProbing={builtinProbing} tools={visibleBuiltinTools} />
+              )}
+
+              <div className={page.drawerFooter}>
+                <div className={page.drawerButtons}>
+                  <Button size="small" onClick={() => void executeAction("file.settings", IDE_MCP_SETTINGS_PAGE)}>
+                    <T>IDE MCP Settings</T>
+                  </Button>
+                  {backend.listBuiltinTools && (
+                    <Button size="small" disabled={builtinProbing} onClick={() => void probeBuiltin(true)}>
+                      <T>{builtinProbe && !builtinProbe.ok ? "Retry Connection" : "Test Connection"}</T>
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -847,62 +1097,7 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
                                 )}
                               </div>
 
-                              {backend.testServer && (
-                                <div className={styles.toolsPanel}>
-                                  <div className={styles.toolsHeader}>
-                                    <span>
-                                      {probe?.ok
-                                        ? formatMessage(tx("Tools ({count})"), { count: probe.tools.length })
-                                        : tx("Tools & Connection")}
-                                    </span>
-                                    {probe?.ok && (
-                                      <span className={styles.toolsMeta}>
-                                        {[
-                                          probe.serverName,
-                                          probe.serverVersion ? `v${probe.serverVersion}` : null,
-                                          `${probe.durationMs} ms`,
-                                        ]
-                                          .filter(Boolean)
-                                          .join(" · ")}
-                                      </span>
-                                    )}
-                                  </div>
-
-                                  {isProbing ? (
-                                    <div className={styles.hint}>
-                                      <Spinner size={12} /> <T>Connecting and listing tools…</T>
-                                    </div>
-                                  ) : probe ? (
-                                    probe.ok ? (
-                                      probe.tools.length > 0 ? (
-                                        <div className={styles.toolsList}>
-                                          {probe.tools.map((tool) => (
-                                            <div key={tool.name} className={styles.toolRow}>
-                                              <span className={styles.toolName}>{tool.name}</span>
-                                              {tool.description && (
-                                                <span className={styles.toolDesc}>{tool.description}</span>
-                                              )}
-                                            </div>
-                                          ))}
-                                        </div>
-                                      ) : (
-                                        <span className={styles.hint}>
-                                          <T>Connected, no tools advertised by this server.</T>
-                                        </span>
-                                      )
-                                    ) : (
-                                      <div className={page.error} role="alert">
-                                        <Icon name="error" size={14} />
-                                        <span>{probe.error ?? tx("Connection failed")}</span>
-                                      </div>
-                                    )
-                                  ) : (
-                                    <span className={styles.hint}>
-                                      <T>Test the connection to list the server's tools.</T>
-                                    </span>
-                                  )}
-                                </div>
-                              )}
+                              {backend.testServer && <ToolsPanel probe={probe} isProbing={isProbing} />}
 
                               <div className={page.drawerFooter}>
                                 <div className={page.drawerButtons}>
