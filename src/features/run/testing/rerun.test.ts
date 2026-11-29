@@ -175,6 +175,21 @@ describe("rerunFailedConfig", () => {
     expect(new Set(configs.map((config) => config.id)).size).toBe(2);
   });
 
+  it("swift: a --filter per failed test, replacing the run's own", async () => {
+    expect(
+      (await rerunFailedConfig(cfg("swift", "swift", ["test", "--filter", "Old"]), [
+        ["TallyTests", "TallyXCTests", "testDeliberatelyFails"],
+        ["TallyTests", "TallySuite", "deliberatelyFails()"],
+      ]))!.args,
+    ).toEqual([
+      "test",
+      "--filter",
+      String.raw`\bTallyTests[./]TallyXCTests[./]testDeliberatelyFails\b`,
+      "--filter",
+      String.raw`\bTallyTests[./]TallySuite[./]deliberatelyFails\b`,
+    ]);
+  });
+
   it("zig: --test-filter per failed test, straight for `zig test` and via the module root for `zig build`", async () => {
     expect(
       (await rerunFailedConfig(cfg("zig", "zig", ["test", "src/calc.zig"]), [
