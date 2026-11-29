@@ -4,7 +4,7 @@ import { Spinner, T } from "@/ui";
 import styles from "../Session.module.css";
 import { retryParts } from "../composerModel";
 import { formatDuration } from "../conversation";
-import { subagentWorking, type SubagentEntry } from "../model";
+import { isWaitingForNetwork, subagentWorking, type SubagentEntry } from "../model";
 import { asksInCard } from "../permission";
 import { ACTIVITY_STATUS, activityOf } from "../workingStatus";
 import { useNow, type UserEntry } from "./shared";
@@ -58,7 +58,11 @@ export function WorkingRow({
   return (
     <div className={styles.working} role="status">
       <Spinner size={12} />
-      {task.retry ? (
+      {isWaitingForNetwork(task) ? (
+        <span className={styles.retrying}>
+          <T>Waiting for network connection…</T>
+        </span>
+      ) : task.retry ? (
         <Retrying retry={task.retry} />
       ) : task.status === "starting" ? (
         <T>Starting the agent…</T>

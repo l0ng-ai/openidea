@@ -4,7 +4,7 @@ use ide_command::command;
 use ide_core::remote_settings::RunTargetKind;
 use ide_core::{IdeError, IdeResult, RunId};
 use ide_run::{OutputChunk, RunAttach, RunConfig, RunInfo, StartOptions};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -439,6 +439,8 @@ async fn start_inner(
                     python_paths: Vec::new(),
                     ruby_reporter: None,
                     plots: None,
+                    capture_junit_reports: false,
+                    conda_prefix: None,
                 },
                 sink,
                 Box::new(move |c| on_output(c)),
@@ -448,6 +450,10 @@ async fn start_inner(
         if target.kind != RunTargetKind::Ssh {
             // A local run of the docker CLI: the command is resolved in the container, and
             // this machine's toolchains and `PYTHONPATH` don't apply.
+            let mut config = config;
+            if ide_run::is_python_kind(&config.kind) {
+                container_python_path(&mut config.env, &super::python::paths(&project), &project.root);
+            }
             let config = container::prepare(host, &project.root, target, config).await?;
             let encoding = settings.console.encoding;
             let options = StartOptions {
@@ -456,6 +462,8 @@ async fn start_inner(
                 // A folder on this machine: not in the container.
                 ruby_reporter: None,
                 plots: None,
+                capture_junit_reports: false,
+                conda_prefix: None,
             };
             project.require_trust()?;
             return host.processes.start(
@@ -467,7 +475,11 @@ async fn start_inner(
             );
         }
         let out = on_output.clone();
-        return host.remote.run(&settings, &project.root, &config, sink.clone(), Box::new(move |c| out(c))).await;
+        let debugpy = container::ide_debugpy(&host.data_dir);
+        return host
+            .remote
+            .run(&settings, &project.root, &config, debugpy.as_deref(), sink.clone(), Box::new(move |c| out(c)))
+            .await;
     }
     let mut config = config;
     let (root, settings, fallback) = settings_for(host, &project, &mut config)?;
@@ -504,7 +516,7 @@ async fn start_inner(
     }
     // A Python configuration pointing at a missing interpreter fails in the depth of
     // process spawn otherwise; name the cause and the fix like PyCharm's "Invalid SDK".
-    let is_python = matches!(config.kind.as_str(), "python" | "pytest" | "unittest" | "doctest" | "django-test");
+    let is_python = ide_run::is_python_kind(&config.kind);
     if is_python && Path::new(&config.command).components().count() > 1 {
         let cwd = project.root.join(config.cwd.as_deref().unwrap_or(Path::new("")));
         let executable = ide_core::project_roots::resolve(&cwd, Path::new(&config.command));
@@ -528,6 +540,18 @@ async fn start_inner(
         .await
         .map_err(|e| IdeError::internal(e.to_string()))??;
     }
+    let xcode_container = matches!(config.kind.as_str(), "xcode" | "xcode-test")
+        .then(|| xcode_container(&config).map(|c| run_dir.join(c)))
+        .flatten();
+    if config.kind == "xcode" {
+        let (dir, cache) = (run_dir.clone(), project.cache_dir.clone());
+        config = host
+            .blocking(move || {
+                ide_run::xcode::prepare(&dir, &cache, &mut config)?;
+                Ok(config)
+            })
+            .await?;
+    }
     if config.kind == "go" && config.extras.params.get("scope").is_some_and(|s| s == "file") {
         let root = project.root.clone();
         config = host
@@ -537,7 +561,17 @@ async fn start_inner(
             })
             .await?;
     }
+    if config.kind == "xcode-test" {
+        let bundles = project.cache_dir.join("xcresult");
+        config = host
+            .blocking(move || {
+                ide_run::xcode::prepare_test(&mut config, &bundles)?;
+                Ok(config)
+            })
+            .await?;
+    }
     let mut python_paths = if *root != project.root { vec![root.clone()] } else { super::python::paths(&project) };
+    let mut conda_prefix = None;
     if is_python {
         let near = ide_run::scope::owner(&project.root, &config);
         python_paths = super::python::with_user_paths(
@@ -547,13 +581,16 @@ async fn start_inner(
             Some(&config.command),
             Some(&near),
         );
+        conda_prefix = super::python::conda_prefix(&host.config_dir, &project, Some(&config.command), Some(&near));
     }
     let encoding = settings.console.encoding;
     let options = StartOptions {
         encoding: Some(encoding).filter(|e| !e.trim().is_empty()),
         python_paths,
         ruby_reporter: ruby_reporter_dir(host, &config),
-        plots: if is_python { super::plots::prepare(host, &project) } else { None },
+        plots: if is_python { super::plots::prepare(host, &project).await } else { None },
+        capture_junit_reports: config.is_test && config.extras.test_runner.as_deref() == Some("jvm"),
+        conda_prefix,
     };
     project.require_trust()?;
     if config.kind == "go" && matches!(config.args.first().map(String::as_str), Some("mod" | "work")) {
@@ -566,7 +603,128 @@ async fn start_inner(
             previous.emit(event);
         });
     }
+    let on_output = match xcode_container {
+        Some(container) => {
+            let (output, problems) = xcodebuild_problems(&project, &config.id, &run_dir, container, on_output, sink);
+            sink = problems;
+            output
+        }
+        None => on_output,
+    };
     host.processes.start(&project.root, &config, &options, sink, Box::new(move |c| on_output(c)))
+}
+
+/// The `-project` / `-workspace` an Xcode configuration builds, relative to its folder.
+fn xcode_container(config: &RunConfig) -> Option<String> {
+    config.extras.params.get("container").cloned().or_else(|| {
+        let at = config.args.iter().position(|a| a == "-project" || a == "-workspace")?;
+        config.args.get(at + 1).cloned()
+    })
+}
+
+const XCODEBUILD_SOURCE: &str = "xcodebuild";
+
+/// Sends the compiler messages in an Xcode configuration's `xcodebuild` output to Problems as they
+/// arrive, after clearing the ones its previous run reported. Messages without a location (linker
+/// errors) are listed on the project file (`project.pbxproj` / `contents.xcworkspacedata`).
+fn xcodebuild_problems(
+    project: &crate::project::Project,
+    config_id: &str,
+    cwd: &Path,
+    container: PathBuf,
+    on_output: Emit<OutputChunk>,
+    sink: ide_core::SharedSink,
+) -> (Emit<OutputChunk>, ide_core::SharedSink) {
+    use ide_build::compile::{BuildMessage, XcodebuildMessages, diagnostics_from};
+    use ide_core::IdeEvent;
+    use std::collections::BTreeMap;
+
+    let project_file = container.join(if container.extension().is_some_and(|e| e == "xcworkspace") {
+        "contents.xcworkspacedata"
+    } else {
+        "project.pbxproj"
+    });
+    let reported = project.xcodebuild_problems.clone();
+    let previous = reported.lock().insert(config_id.to_owned(), Vec::new()).unwrap_or_default();
+    for path in previous {
+        sink.emit(IdeEvent::Diagnostics { path: path.into(), source: XCODEBUILD_SOURCE.into(), items: Vec::new() });
+    }
+    struct State {
+        parser: XcodebuildMessages,
+        /// Unfinished lines of stdout and stderr.
+        partial: [String; 2],
+        files: BTreeMap<PathBuf, Vec<BuildMessage>>,
+    }
+    let state = Arc::new(parking_lot::Mutex::new(State {
+        parser: XcodebuildMessages::new(&project.root, cwd),
+        partial: Default::default(),
+        files: BTreeMap::new(),
+    }));
+    let config_id = config_id.to_owned();
+    let publish = {
+        let sink = sink.clone();
+        move |state: &mut State, messages: Vec<BuildMessage>| {
+            let mut changed = Vec::new();
+            for mut m in messages {
+                if m.path.is_none() {
+                    m.path = Some(project_file.clone().into());
+                    m.range = Some(ide_core::Range::default());
+                }
+                let Some(path) = m.path.clone().map(PathBuf::from) else { continue };
+                if !state.files.contains_key(&path) {
+                    reported.lock().entry(config_id.clone()).or_default().push(path.clone());
+                }
+                state.files.entry(path.clone()).or_default().push(m);
+                if !changed.contains(&path) {
+                    changed.push(path);
+                }
+            }
+            for path in changed {
+                let items = diagnostics_from(&state.files[&path], XCODEBUILD_SOURCE).remove(&path).unwrap_or_default();
+                sink.emit(IdeEvent::Diagnostics { path: path.into(), source: XCODEBUILD_SOURCE.into(), items });
+            }
+        }
+    };
+    let publish = Arc::new(publish);
+    let output: Emit<OutputChunk> = {
+        let (state, publish) = (state.clone(), publish.clone());
+        Arc::new(move |chunk: OutputChunk| {
+            let stream = match &chunk {
+                OutputChunk::Stdout { text } => Some((0, text)),
+                OutputChunk::Stderr { text } => Some((1, text)),
+                OutputChunk::System { .. } => None,
+            };
+            if let Some((i, text)) = stream {
+                let mut guard = state.lock();
+                let s = &mut *guard;
+                s.partial[i].push_str(text);
+                let mut messages = Vec::new();
+                while let Some(end) = s.partial[i].find('\n') {
+                    let line: String = s.partial[i].drain(..=end).collect();
+                    messages.extend(s.parser.feed(line.trim_end_matches(['\n', '\r'])));
+                }
+                publish(s, messages);
+            }
+            on_output(chunk);
+        })
+    };
+    let problems: ide_core::SharedSink = Arc::new(move |event: IdeEvent| {
+        if matches!(event, IdeEvent::RunExited { .. }) {
+            let mut guard = state.lock();
+            let s = &mut *guard;
+            let mut messages = Vec::new();
+            for i in 0..2 {
+                let rest = std::mem::take(&mut s.partial[i]);
+                if !rest.is_empty() {
+                    messages.extend(s.parser.feed(rest.trim_end_matches('\r')));
+                }
+            }
+            messages.extend(s.parser.finish());
+            publish(s, messages);
+        }
+        sink.emit(event);
+    });
+    (output, problems)
 }
 
 /// Plugins' Java agents (`[[contributes.javaAgents]]`, granted `java.agent`) for the JVM of an
@@ -692,6 +850,18 @@ pub use commands::*;
 #[cfg(test)]
 mod ownership_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn source_roots_go_on_the_container_pythonpath() {
+        let root = Path::new("/p");
+        let mut env = std::collections::BTreeMap::from([("PYTHONPATH".to_owned(), "/opt/extra".to_owned())]);
+        container_python_path(&mut env, &[root.into(), root.join("src"), "/home/u/lib".into()], root);
+        assert_eq!(env["PYTHONPATH"], "/p:/p/src:/opt/extra", "outside the project: not mounted");
+        let mut none = std::collections::BTreeMap::new();
+        container_python_path(&mut none, &["/elsewhere".into()], root);
+        assert!(none.is_empty());
+    }
     #[test]
     fn unlinked_builds_do_not_reappear_as_detected_application_configs() {
         let temp = tempfile::tempdir().unwrap();
@@ -854,12 +1024,63 @@ mod ownership_tests {
     }
 }
 
+/// The file here of a path a run in a container of `target` printed (`/app/main.py`, a
+/// `site-packages` module in a traceback): in a folder of the project the container mounts,
+/// or, when `target` is the project interpreter's, in the copy of its libraries. `None`: no
+/// such file.
+#[command(trust = trusted)]
+pub async fn run_container_path(
+    host: &Host,
+    window: &str,
+    path: String,
+    target: String,
+) -> IdeResult<Option<ide_core::IpcPath>> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let settings = project.settings.effective();
+    let Some(run_target) =
+        settings.run_targets.iter().find(|t| t.id == target && t.kind != RunTargetKind::Ssh).cloned()
+    else {
+        return Ok(None);
+    };
+    let snapshots = crate::ops::sdk::container_python::snapshots_of(host, &project.root, &settings, &target);
+    let (root, data_dir) = (project.root.clone(), host.data_dir.clone());
+    host.blocking(move || {
+        if !path.starts_with('/') {
+            return Ok(None);
+        }
+        let library = snapshots
+            .and_then(|dir| ide_sdk::container_python::current(&dir))
+            .and_then(|(dir, snapshot)| ide_sdk::container_python::snapshot_file(&dir, &snapshot, &path));
+        let file = library.filter(|f| f.is_file()).or_else(|| {
+            let mounts = container::mounts(&data_dir, &root, &run_target).ok()?;
+            ide_remote::docker::mounted_file(&path, &mounts).filter(|f| f.is_file())
+        });
+        Ok(file.map(Into::into))
+    })
+    .await
+}
+
+/// The project's source roots on `PYTHONPATH` in a container, as a local run gets them:
+/// they are mounted with the project, and `container::prepare` maps their paths. The
+/// container's separator is `:`, whatever this machine's is.
+fn container_python_path(env: &mut std::collections::BTreeMap<String, String>, roots: &[PathBuf], root: &Path) {
+    let mut paths: Vec<String> =
+        roots.iter().filter(|p| p.starts_with(root)).map(|p| p.to_string_lossy().into_owned()).collect();
+    if paths.is_empty() {
+        return;
+    }
+    paths.extend(env.get("PYTHONPATH").cloned());
+    env.insert("PYTHONPATH".into(), paths.join(":"));
+}
+
 ide_command::domain!(
     run:
     run_apply_settings,
     run_attach,
     run_close_stdin,
     run_configs,
+    run_container_path,
     run_list,
     run_resize,
     run_save_configs,

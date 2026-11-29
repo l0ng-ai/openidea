@@ -259,6 +259,9 @@ const OWN_MODES = [
     extensions: ["djhtml"],
     load: () => import("./django").then((m) => m.django()),
   }),
+  // No extensions: a `.j2` file typed as another language (Override File Type) drops the mode.
+  LanguageDescription.of({ name: "Jinja", load: () => import("./jinja").then((m) => m.jinja()) }),
+  LanguageDescription.of({ name: "Jinja HTML", load: () => import("./jinja").then((m) => m.jinjaHtml()) }),
   LanguageDescription.of({
     name: "Go Template",
     alias: ["gotmpl", "tmpl"],
@@ -274,6 +277,19 @@ const OWN_MODES = [
     name: "Astro",
     extensions: ["astro"],
     load: () => import("./astro").then((m) => m.astro()),
+  }),
+  // Overrides the language-data HTML mode so versioned `<script>` types highlight as JavaScript.
+  LanguageDescription.of({
+    name: "HTML",
+    alias: ["xhtml"],
+    extensions: ["html", "htm", "handlebars", "hbs"],
+    load: async () => {
+      const [{ html }, { VERSIONED_SCRIPT_TYPES }] = await Promise.all([
+        import("@codemirror/lang-html"),
+        import("./htmlScripts"),
+      ]);
+      return html({ nestedLanguages: VERSIONED_SCRIPT_TYPES });
+    },
   }),
   // Overrides the language-data Vue mode so `<style lang="scss">` highlights.
   LanguageDescription.of({

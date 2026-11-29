@@ -64,6 +64,7 @@ import type { PluginLogEditorData } from "./views/logTab";
 import { bumpView, deliverViewMessage } from "./views/viewStore";
 import { revealWindowView } from "./views/viewWindows";
 import { openPluginDialog } from "./views/dialog";
+import { openPluginSettings } from "./settings";
 import { runPluginCommand, usePlugins } from "./store";
 
 // --- status bar items ---------------------------------------------------------
@@ -827,6 +828,9 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "revealView":
       if (!openPluginDialog(e.pluginId, e.view)) revealWindowView(e.pluginId, e.view);
+      return true;
+    case "openSettings":
+      openPluginSettings(e.pluginId, e.page ?? null, e.permissions);
       return true;
     default:
       return false;

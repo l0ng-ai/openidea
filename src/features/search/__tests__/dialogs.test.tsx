@@ -11,12 +11,13 @@ const defaultFindFiles: SeDeps["findFiles"] = async (q) =>
 let findFiles = defaultFindFiles;
 let findSymbols: SeDeps["findSymbols"] = async () => [];
 let settings: NonNullable<SeDeps["settings"]> = async () => [];
+const textSearch = vi.fn<SeDeps["searchText"]>(async () => {});
 const fakeDeps = (): SeDeps => ({
   findFiles: (...args) => findFiles(...args),
   findSymbols: (...args) => findSymbols(...args),
   settings: () => settings(),
   categories: () => contributions.searchCategories(),
-  searchText: async () => {},
+  searchText: (...args) => textSearch(...args),
   cancel: () => {},
   nextRequestId: () => 1,
   actions: () => [...(globalThis as unknown as { __actions: () => [] }).__actions()],
@@ -71,7 +72,8 @@ const { SearchEverywhereOverlay } = await import("../everywhere/SearchEverywhere
 const { showSearchEverywhere, hideSearchEverywhere, useSearchEverywhere, pushSearchHistory, searchHistory } =
   await import("../everywhere/store");
 const { FindInFilesOverlay } = await import("../find/FindInFiles");
-const { showFindPopup, hideFindPopup } = await import("../find/store");
+const { TEXT_SEARCH_OPTIONS_KEY, loadTextSearchOptions, showFindPopup, hideFindPopup, useFindPopup } =
+  await import("../find/store");
 const { defaultPreset, useKeymap } = await import("@/platform/keymap");
 
 const tick = () => act(() => new Promise((r) => setTimeout(r, 100)));
@@ -80,6 +82,9 @@ beforeEach(() => {
   findFiles = defaultFindFiles;
   findSymbols = async () => [];
   settings = async () => [];
+  textSearch.mockClear();
+  useFindPopup.setState({ caseSensitive: false, wholeWord: false, isRegex: false });
+  localStorage.removeItem(TEXT_SEARCH_OPTIONS_KEY);
   vi.mocked(openLocation).mockClear();
 });
 
@@ -127,6 +132,88 @@ describe("Search Everywhere dialog", () => {
     await tick();
     expect(run.mock.calls[0]![0].arg).toEqual({ query: "http://localhost:8080" });
     dispose();
+  });
+
+  it("cleans malformed persisted Text matching options", () => {
+    localStorage.setItem(
+      TEXT_SEARCH_OPTIONS_KEY,
+      JSON.stringify({ caseSensitive: true, wholeWord: "true", isRegex: 1 }),
+    );
+    expect(loadTextSearchOptions()).toEqual({ caseSensitive: true, wholeWord: false, isRegex: false });
+    localStorage.setItem(TEXT_SEARCH_OPTIONS_KEY, "not json");
+    expect(loadTextSearchOptions()).toEqual({ caseSensitive: false, wholeWord: false, isRegex: false });
+  });
+
+  it("shares Text match buttons, Alt mnemonics and persistence with Find in Files", async () => {
+    render(
+      <>
+        <SearchEverywhereOverlay />
+        <FindInFilesOverlay />
+      </>,
+    );
+    act(() => showSearchEverywhere("text", { query: "needle" }));
+    await tick();
+    const dialog = screen.getByRole("dialog", { name: "Search Everywhere" });
+    const input = within(dialog).getByRole("combobox", { name: "Search query" });
+    const optionButton = (name: string) => within(dialog).getByRole("button", { name });
+    for (const name of ["Match Case", "Words", "Regex"]) {
+      expect(optionButton(name)).toHaveAttribute("aria-pressed", "false");
+    }
+
+    const searches = textSearch.mock.calls.length;
+    fireEvent.click(optionButton("Match Case"));
+    expect(textSearch.mock.calls.length).toBeGreaterThan(searches);
+    expect(textSearch.mock.calls.at(-1)![1]).toMatchObject({
+      pattern: "needle",
+      caseSensitive: true,
+      wholeWord: false,
+      isRegex: false,
+    });
+    expect(optionButton("Match Case")).toHaveAttribute("aria-pressed", "true");
+
+    expect(fireEvent.keyDown(input, { key: "c", code: "KeyC", altKey: true })).toBe(false);
+    expect(fireEvent.keyDown(input, { key: "w", code: "KeyW", altKey: true })).toBe(false);
+    expect(fireEvent.keyDown(input, { key: "x", code: "KeyX", altKey: true })).toBe(false);
+    expect(useFindPopup.getState()).toMatchObject({ caseSensitive: false, wholeWord: true, isRegex: true });
+    expect(optionButton("Match Case")).toHaveAttribute("aria-pressed", "false");
+    expect(optionButton("Words")).toHaveAttribute("aria-pressed", "true");
+    expect(optionButton("Regex")).toHaveAttribute("aria-pressed", "true");
+    expect(textSearch.mock.calls.at(-1)![1]).toMatchObject({ caseSensitive: false, wholeWord: true, isRegex: true });
+    expect(JSON.parse(localStorage.getItem(TEXT_SEARCH_OPTIONS_KEY)!)).toEqual({
+      caseSensitive: false,
+      wholeWord: true,
+      isRegex: true,
+    });
+
+    act(() => {
+      hideSearchEverywhere();
+      showFindPopup(false, { query: "needle" });
+    });
+    await tick();
+    const findDialog = screen.getByRole("dialog", { name: "Find in Files" });
+    const findButton = (name: string) => within(findDialog).getByRole("button", { name });
+    expect(findButton("Match Case")).toHaveAttribute("aria-pressed", "false");
+    expect(findButton("Words")).toHaveAttribute("aria-pressed", "true");
+    expect(findButton("Regex")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(findButton("Match Case"));
+    fireEvent.click(findButton("Words"));
+    fireEvent.click(findButton("Regex"));
+    expect(useFindPopup.getState()).toMatchObject({ caseSensitive: true, wholeWord: false, isRegex: false });
+    expect(JSON.parse(localStorage.getItem(TEXT_SEARCH_OPTIONS_KEY)!)).toEqual({
+      caseSensitive: true,
+      wholeWord: false,
+      isRegex: false,
+    });
+
+    act(() => {
+      hideFindPopup();
+      showSearchEverywhere("text", { query: "needle" });
+    });
+    await tick();
+    const reopened = screen.getByRole("dialog", { name: "Search Everywhere" });
+    expect(within(reopened).getByRole("button", { name: "Match Case" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(reopened).getByRole("button", { name: "Words" })).toHaveAttribute("aria-pressed", "false");
+    expect(within(reopened).getByRole("button", { name: "Regex" })).toHaveAttribute("aria-pressed", "false");
   });
 
   it("refreshes the current file query after index invalidation finishes", async () => {
@@ -559,6 +646,78 @@ describe("Search Everywhere multi-selection", () => {
     expect(run).not.toHaveBeenCalled();
     expect(openLocation).not.toHaveBeenCalled();
     disposers.forEach((d) => d());
+  });
+});
+
+describe("Search Everywhere preview clicks", () => {
+  afterEach(() => act(() => useSearchEverywhere.setState({ preview: false })));
+
+  async function showFiles(preview: boolean) {
+    act(() => useSearchEverywhere.setState({ preview }));
+    return showDuplicateFiles();
+  }
+
+  it("selects a previewable row on single click without opening it", async () => {
+    await showFiles(true);
+    clickOption(1, { detail: 1 });
+    await tick();
+    expect(selectedOptions()).toEqual([resultOptions()[1]]);
+    expect(screen.getByRole("region", { name: "Preview" })).toBeInTheDocument();
+    expect(openLocation).not.toHaveBeenCalled();
+    expect(useSearchEverywhere.getState().open).toBe(true);
+  });
+
+  it("opens a previewable row on double click", async () => {
+    await showFiles(true);
+    clickOption(0, { detail: 1 });
+    expect(openLocation).not.toHaveBeenCalled();
+    clickOption(0, { detail: 2 });
+    await tick();
+    expect(openLocation).toHaveBeenCalledExactlyOnceWith("/p/one/index.ts", null, { side: false });
+    expect(useSearchEverywhere.getState().open).toBe(false);
+  });
+
+  it("opens a previewable row on single click when preview is off", async () => {
+    await showFiles(false);
+    clickOption(0, { detail: 1 });
+    await tick();
+    expect(openLocation).toHaveBeenCalledExactlyOnceWith("/p/one/index.ts", null, { side: false });
+    expect(useSearchEverywhere.getState().open).toBe(false);
+  });
+
+  it.each([
+    { shiftKey: false, side: false },
+    { shiftKey: true, side: true },
+  ])("opens the inspected result with Enter (shiftKey: $shiftKey)", async ({ shiftKey, side }) => {
+    const input = await showFiles(true);
+    clickOption(1, { detail: 1 });
+    expect(openLocation).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter", shiftKey });
+    await tick();
+    expect(openLocation).toHaveBeenCalledExactlyOnceWith("/p/two/index.ts", null, { side });
+    expect(useSearchEverywhere.getState().open).toBe(false);
+  });
+
+  it("opens a non-preview action row on single click even when preview is active", async () => {
+    const run = vi.fn();
+    const dispose = registerAction({ id: "test.previewClick", title: "Preview Click Action", category: "Test", run });
+    try {
+      render(<SearchEverywhereOverlay />);
+      act(() => {
+        useSearchEverywhere.setState({ preview: true });
+        showSearchEverywhere("actions", { query: "preview click" });
+      });
+      await tick();
+      const row = screen.getByRole("option", { name: /Preview Click Action/ });
+      fireEvent.mouseDown(row, { detail: 1 });
+      fireEvent.click(row, { detail: 1 });
+      await tick();
+      expect(run).toHaveBeenCalledOnce();
+      expect(openLocation).not.toHaveBeenCalled();
+      expect(useSearchEverywhere.getState().open).toBe(false);
+    } finally {
+      dispose();
+    }
   });
 });
 

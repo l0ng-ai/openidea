@@ -298,14 +298,13 @@ function definitionOf(doc: number, pos: Pos): () => Promise<Location | null> {
 /** The documentation `hover` shows for `pos`, with its declaration for Edit Source. */
 function docEntry(view: EditorView, pos: number, hover: Hover): DocEntry {
   const ctx = docOf(view);
+  const construct = constructAt(view.state, pos, ctx?.language);
   return {
     markup: hover.contents,
     language: ctx?.uiMode ?? null,
     file: ctx?.path,
-    source:
-      ctx && !constructAt(view.state, pos, ctx.language)
-        ? definitionOf(ctx.doc, offsetToPos(view.state.doc, pos))
-        : undefined,
+    source: ctx && !construct ? definitionOf(ctx.doc, offsetToPos(view.state.doc, pos)) : undefined,
+    externalUrl: construct?.externalUrl,
   };
 }
 
@@ -326,7 +325,11 @@ function showDoc(view: EditorView, entry: DocEntry, at: number) {
 export function showPhpConstructDocumentation(view: EditorView, pos: number): boolean {
   const construct = constructAt(view.state, pos, docOf(view)?.language);
   if (!construct) return false;
-  showDoc(view, { markup: { kind: "markdown", value: construct.markdown }, language: "PHP" }, construct.from);
+  showDoc(
+    view,
+    { markup: { kind: "markdown", value: construct.markdown }, language: "PHP", externalUrl: construct.externalUrl },
+    construct.from,
+  );
   return true;
 }
 

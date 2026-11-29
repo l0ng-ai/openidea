@@ -1286,6 +1286,66 @@ fn untitled_buffers_are_editable_and_saved_to_a_chosen_path() {
 }
 
 #[test]
+fn save_as_copies_dirty_file_without_saving_or_retargeting_source() {
+    let f = fixture();
+    let source = f.root.join("source.txt");
+    fs::write(&source, "saved\n").unwrap();
+    let info = f.docs.open(&source).unwrap();
+    let version = f.docs.edit(info.id, info.version, change(0, 0, "dirty ")).unwrap();
+    assert!(f.docs.is_dirty(info.id).unwrap());
+    f.rec.log.lock().clear();
+
+    let target = f.root.join("nested/copy.txt");
+    f.docs.copy_as(info.id, &target).unwrap();
+
+    assert_eq!(fs::read_to_string(&source).unwrap(), "saved\n");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "dirty saved\n");
+    let after = f.docs.snapshot(info.id).unwrap();
+    assert_eq!(after.id, info.id);
+    assert_eq!(after.path, source);
+    assert_eq!(after.version, version);
+    assert_eq!(after.text, "dirty saved\n");
+    assert!(after.dirty);
+    assert_eq!(f.docs.by_path(&source), Some(info.id));
+    assert_eq!(f.docs.by_path(&target), None, "the copy is opened through the normal document service");
+    assert!(!f.rec.log.lock().iter().any(|entry| entry.starts_with("save ")));
+
+    let copy = f.docs.open(&target).unwrap();
+    assert_ne!(copy.id, info.id);
+    assert_eq!(copy.text, "dirty saved\n");
+    assert!(!copy.dirty);
+    assert!(f.docs.is_dirty(info.id).unwrap());
+}
+
+#[test]
+fn save_as_same_path_is_a_noop_and_copy_failures_leave_the_source_unchanged() {
+    let f = fixture();
+    let source = f.root.join("source.txt");
+    fs::write(&source, "saved\n").unwrap();
+    let info = f.docs.open(&source).unwrap();
+    f.docs.edit(info.id, info.version, change(0, 0, "dirty ")).unwrap();
+    fs::create_dir(f.root.join("sub")).unwrap();
+
+    // A different spelling of the source must not write its dirty buffer to disk.
+    assert!(!f.docs.copy_as(info.id, &f.root.join("sub/../source.txt")).unwrap());
+    assert_eq!(fs::read_to_string(&source).unwrap(), "saved\n");
+    assert!(f.docs.is_dirty(info.id).unwrap());
+
+    let blocked = f.root.join("blocked");
+    fs::write(&blocked, "not a directory").unwrap();
+    assert!(f.docs.copy_as(info.id, &blocked.join("copy.txt")).is_err());
+    assert_eq!(fs::read_to_string(&source).unwrap(), "saved\n");
+    assert!(f.docs.is_dirty(info.id).unwrap());
+
+    let taken = f.root.join("taken.txt");
+    fs::write(&taken, "taken\n").unwrap();
+    let other = f.docs.open(&taken).unwrap();
+    assert!(f.docs.copy_as(info.id, &taken).is_err());
+    assert_eq!(fs::read_to_string(&taken).unwrap(), "taken\n");
+    assert_eq!(f.docs.snapshot(other.id).unwrap().text, "taken\n");
+}
+
+#[test]
 fn save_as_rejects_paths_opened_elsewhere_and_reuses_free_names() {
     let f = fixture();
     let first = f.root.join("taken.txt");
@@ -1861,4 +1921,155 @@ fn without_encoding_mappings_files_open_as_before() {
         let doc = f.docs.open(&path).unwrap();
         assert_eq!((doc.encoding, doc.text), (detected.encoding, detected.text), "{name}");
     }
+}
+
+fn disk_conflicts(f: &Fixture, path: &Path) -> usize {
+    let path = path.to_string_lossy();
+    f.events.lock().iter().filter(|e| matches!(e, IdeEvent::DocDiskConflict { path: p, .. } if *p == path)).count()
+}
+
+#[test]
+fn a_file_replaced_by_binary_content_keeps_its_text_and_reports_the_change() {
+    // Valid UTF-8 and windows-1252, so only the binary check can tell it apart from text.
+    let binary = b"\x7FELF\x02\x01\x01\x00\x00\x00binary\x00".to_vec();
+    let mut failures = Vec::new();
+    for case in ["chosen", "remembered", "remembered, not text on open", "ide operation"] {
+        let f = fixture();
+        let path = f.root.join("notes.txt");
+        fs::write(&path, b"caf\xe9\n").unwrap();
+        match case {
+            "remembered" => encoding_mappings(&f, &[("notes.txt", "windows-1252")]),
+            // The file is not UTF-8, so it opens detected; reloads still try the mapping first.
+            "remembered, not text on open" => encoding_mappings(&f, &[("notes.txt", "utf-8")]),
+            _ => {}
+        }
+        let doc = f.docs.open(&path).unwrap();
+        if case == "chosen" {
+            f.docs.set_encoding(doc.id, "windows-1252", true).unwrap();
+        }
+        let before = f.docs.snapshot(doc.id).unwrap();
+        fs::write(&path, &binary).unwrap();
+        if case == "ide operation" {
+            f.docs.sync_after_disk_change();
+        } else {
+            f.docs.on_disk_changed(std::slice::from_ref(&path));
+        }
+        let after = f.docs.snapshot(doc.id).unwrap();
+        // The same disk state again, through every sync path: reported once.
+        f.docs.on_disk_changed(std::slice::from_ref(&path));
+        f.docs.sync_after_disk_change();
+        f.docs.sync_from_disk();
+        let conflicts = disk_conflicts(&f, &path);
+        f.docs.edit(doc.id, after.version, change(0, 0, "x")).unwrap();
+        let autosaved = f.docs.autosave(doc.id).unwrap();
+        let on_disk = fs::read(&path).unwrap();
+        if after.text != before.text || after.dirty || conflicts != 1 || autosaved || on_disk != binary {
+            failures.push(format!(
+                "{case}: text {:?} dirty {} conflicts {conflicts} autosaved {autosaved} disk kept {}",
+                after.text,
+                after.dirty,
+                on_disk == binary
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn nul_bytes_written_under_a_chosen_encoding_are_reported_and_can_be_loaded() {
+    let f = fixture();
+    let path = f.root.join("notes.txt");
+    fs::write(&path, "key=value\n").unwrap();
+    let doc = f.docs.open(&path).unwrap();
+    f.docs.set_encoding(doc.id, "windows-1252", true).unwrap();
+    fs::write(&path, b"key\0value\n").unwrap();
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    assert_eq!(f.docs.snapshot(doc.id).unwrap().text, "key=value\n");
+    assert_eq!(disk_conflicts(&f, &path), 1);
+    f.docs.discard_and_reload(doc.id).unwrap();
+    let loaded = f.docs.snapshot(doc.id).unwrap();
+    assert_eq!((loaded.text.as_str(), loaded.dirty), ("key\0value\n", false));
+}
+
+#[test]
+fn a_utf16_document_reloads_mostly_non_ascii_text_without_a_bom() {
+    let utf16 = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    // A NUL byte outside the ASCII-heavy UTF-16 pattern: the head check alone calls it binary.
+    let (first, changed) = (utf16("plain 中文\n"), utf16("中文中文中文\n"));
+    assert!(ide_vfs::looks_binary(&changed));
+    for remembered in [false, true] {
+        let f = fixture();
+        let path = f.root.join("wide.txt");
+        fs::write(&path, &first).unwrap();
+        if remembered {
+            encoding_mappings(&f, &[("wide.txt", "utf-16le")]);
+        }
+        let doc = f.docs.open(&path).unwrap();
+        if remembered {
+            assert_eq!(doc.text, "plain 中文\n");
+        } else {
+            f.docs.set_encoding(doc.id, "utf-16le", true).unwrap();
+        }
+        fs::write(&path, &changed).unwrap();
+        f.docs.on_disk_changed(std::slice::from_ref(&path));
+        let reloaded = f.docs.snapshot(doc.id).unwrap();
+        assert_eq!(
+            (reloaded.text.as_str(), reloaded.encoding.as_str()),
+            ("中文中文中文\n", "utf-16le"),
+            "{remembered}"
+        );
+    }
+}
+
+#[test]
+fn a_file_opened_as_text_despite_nul_bytes_keeps_reloading() {
+    let f = fixture();
+    let path = f.root.join("dump.txt");
+    fs::write(&path, b"key\0value\n").unwrap();
+    encoding_mappings(&f, &[("dump.txt", "windows-1252")]);
+    assert!(ide_vfs::looks_binary(b"key\0other value\n"));
+    let doc = f.docs.open(&path).unwrap();
+    assert_eq!(doc.text, "key\0value\n");
+    fs::write(&path, b"key\0other value\n").unwrap();
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    assert_eq!(f.docs.snapshot(doc.id).unwrap().text, "key\0other value\n");
+    assert_eq!(disk_conflicts(&f, &path), 0);
+}
+
+#[test]
+fn a_detected_text_file_replaced_by_binary_content_is_reported_and_not_autosaved() {
+    let binary = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00".to_vec();
+    let mut failures = Vec::new();
+    for dirty in [false, true] {
+        let f = fixture();
+        let path = f.root.join("notes.txt");
+        fs::write(&path, "hello\n").unwrap();
+        let doc = f.docs.open(&path).unwrap();
+        if dirty {
+            f.docs.edit(doc.id, doc.version, change(0, 0, "x")).unwrap();
+        }
+        let before = f.docs.snapshot(doc.id).unwrap();
+        fs::write(&path, &binary).unwrap();
+        // The file watcher's path, as the editor sees it: reported on the first event, and
+        // the next edit is not autosaved over the file.
+        f.docs.on_disk_changed(std::slice::from_ref(&path));
+        let reported = disk_conflicts(&f, &path);
+        let after = f.docs.snapshot(doc.id).unwrap();
+        f.docs.edit(doc.id, after.version, change(0, 0, "y")).unwrap();
+        let autosaved = f.docs.autosave(doc.id).unwrap();
+        let on_disk = fs::read(&path).unwrap();
+        // The same disk state again, through every sync path: reported once.
+        f.docs.on_disk_changed(std::slice::from_ref(&path));
+        f.docs.sync_after_disk_change();
+        f.docs.sync_from_disk();
+        let conflicts = disk_conflicts(&f, &path);
+        if after.text != before.text || reported != 1 || conflicts != 1 || autosaved || on_disk != binary {
+            failures.push(format!(
+                "dirty {dirty}: text {:?} reported {reported} conflicts {conflicts} autosaved {autosaved} disk kept {}",
+                after.text,
+                on_disk == binary
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }

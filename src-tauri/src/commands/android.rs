@@ -1,7 +1,7 @@
-//! Logcat tool window: Android devices and their logs (`ide-android`).
+//! Logcat tool window: Android devices, iOS Simulators and their logs (`ide-android`).
 
 use crate::state::AppState;
-use ide_android::{AndroidDevice, LogcatLine};
+use ide_android::{AndroidDevice, BootedSimulator, LogcatLine};
 use ide_command::desktop_command;
 use ide_core::{IdeError, IdeResult, RequestId};
 use tauri::State;
@@ -42,4 +42,33 @@ pub async fn android_logcat(
     result
 }
 
-ide_command::desktop_domain!(android_devices, android_logcat);
+/// Booted iOS Simulators; always empty off macOS.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn ios_booted_simulators() -> IdeResult<Vec<BootedSimulator>> {
+    blocking(ide_android::booted_simulators).await
+}
+
+/// Follows simulator `udid`'s unified log until the request is cancelled or it shuts down.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn ios_simulator_log(
+    state: State<'_, AppState>,
+    request: RequestId,
+    udid: String,
+    on_lines: Channel<Vec<LogcatLine>>,
+) -> IdeResult<()> {
+    let cancel = state.begin_request(request);
+    let result = blocking(move || {
+        ide_android::simulator_log(&udid, &cancel, &mut |batch| {
+            let _ = on_lines.send(batch);
+        })
+    })
+    .await;
+    state.end_request(request);
+    result
+}
+
+ide_command::desktop_domain!(android_devices, android_logcat, ios_booted_simulators, ios_simulator_log);

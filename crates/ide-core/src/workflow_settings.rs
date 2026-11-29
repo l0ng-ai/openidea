@@ -143,6 +143,9 @@ impl Default for GitAnnotateSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GitSettings {
+    /// Git integration on: off, the IDE finds no repositories and runs no git at all
+    /// (no status, log, blame, fetch, clone or agent worktrees), and hides its Git UI.
+    pub enabled: bool,
     pub annotate: GitAnnotateSettings,
     /// Show blame after the current editor line.
     pub inline_blame: bool,
@@ -201,6 +204,7 @@ pub struct GitSettings {
 impl Default for GitSettings {
     fn default() -> Self {
         Self {
+            enabled: true,
             annotate: GitAnnotateSettings::default(),
             inline_blame: false,
             inline_blame_clickable: true,
@@ -613,10 +617,14 @@ pub struct TerminalSettings {
     pub mouse_reporting: bool,
     pub copy_on_selection: bool,
     pub paste_on_middle_click: bool,
+    /// Right-click pastes instead of opening the context menu (Ctrl or Shift + right-click still opens it).
+    pub right_click_paste: bool,
     pub override_ide_shortcuts: bool,
     pub shell_integration: bool,
     pub highlight_hyperlinks: bool,
     pub highlight_selection: bool,
+    /// Highlights typed commands the IDE recognises; Run Highlighted Command runs them with it.
+    pub run_commands_using_ide: bool,
     pub option_as_meta: bool,
     /// Escape moves focus to the editor instead of reaching the shell.
     pub escape_to_editor: bool,
@@ -649,10 +657,12 @@ impl Default for TerminalSettings {
             mouse_reporting: true,
             copy_on_selection: false,
             paste_on_middle_click: true,
+            right_click_paste: false,
             override_ide_shortcuts: true,
             shell_integration: true,
             highlight_hyperlinks: true,
             highlight_selection: true,
+            run_commands_using_ide: true,
             option_as_meta: false,
             escape_to_editor: false,
             cursor_shape: "block".into(),
@@ -750,6 +760,14 @@ mod tests {
         let on: CommitSettings = serde_json::from_str(r#"{"fixOnCommit":true}"#).unwrap();
         assert!(on.fix_on_commit);
         assert_eq!(serde_json::to_value(&on).unwrap()["fixOnCommit"], true);
+    }
+
+    #[test]
+    fn git_defaults_enabled_and_can_be_disabled() {
+        let missing: GitSettings = serde_json::from_str("{}").unwrap();
+        let off: GitSettings = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+        assert!(missing.enabled);
+        assert!(!off.enabled);
     }
 
     #[test]

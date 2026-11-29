@@ -29,12 +29,14 @@ use crate::capability::Capability;
 use crate::plugin_point::PointDecl;
 use crate::resolve::Dependency;
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 pub const MANIFEST_FILE: &str = "plugin.toml";
 /// The plugin API (engine) version this host implements.
-pub const ENGINE_VERSION: &str = "1.18.0";
+pub const ENGINE_VERSION: &str = "1.19.0";
+/// The longest `[capabilities.reasons]` entry, in characters: a sentence or two.
+pub const MAX_CAPABILITY_REASON: usize = 500;
 /// The 0.1 API, still accepted for contribution-only packages and 0.1 components.
 pub const LEGACY_API: &str = "0.1";
 /// Marketplace categories, in the order they are shown.
@@ -49,11 +51,15 @@ pub struct Manifest {
     pub name: String,
     pub version: String,
     pub description: String,
+    /// Markdown file for Settings › Plugins › Overview (`description-file`).
+    pub description_file: Option<PathBuf>,
     pub authors: Vec<String>,
     pub homepage: Option<String>,
     pub license: Option<String>,
     /// Release notes of this version (Settings › Plugins › What's New).
     pub change_notes: Option<String>,
+    /// Markdown file for Settings › Plugins › What's New (`change-notes-file`).
+    pub change_notes_file: Option<PathBuf>,
     /// Marketplace categories as declared (see [`Manifest::categories`]).
     pub declared_categories: Vec<String>,
     /// SVG shown in Settings › Plugins and the marketplace.
@@ -80,6 +86,10 @@ pub struct Manifest {
 pub struct Capabilities {
     pub required: Vec<Capability>,
     pub optional: Vec<Capability>,
+    /// `[capabilities.reasons]` (API 1.19): the plugin's own words on why it asks for a
+    /// declared capability, keyed by the capability as printed (`net:127.0.0.1`). Shown
+    /// below the host's description, never instead of it.
+    pub reasons: BTreeMap<String, String>,
 }
 
 impl Capabilities {
@@ -89,6 +99,11 @@ impl Capabilities {
 
     pub fn is_optional(&self, cap: &Capability) -> bool {
         self.optional.contains(cap) && !self.required.contains(cap)
+    }
+
+    /// The plugin's explanation of `cap`, if it gave one.
+    pub fn reason(&self, cap: &Capability) -> Option<&str> {
+        self.reasons.get(&cap.to_string()).map(String::as_str)
     }
 }
 
@@ -195,6 +210,8 @@ struct Raw {
     #[serde(default)]
     description: String,
     #[serde(default)]
+    description_file: Option<PathBuf>,
+    #[serde(default)]
     authors: Vec<String>,
     #[serde(default)]
     homepage: Option<String>,
@@ -202,6 +219,8 @@ struct Raw {
     license: Option<String>,
     #[serde(default)]
     change_notes: Option<String>,
+    #[serde(default)]
+    change_notes_file: Option<PathBuf>,
     #[serde(default)]
     categories: Vec<String>,
     #[serde(default)]
@@ -243,6 +262,8 @@ struct RawCapabilities {
     required: Vec<String>,
     #[serde(default)]
     optional: Vec<String>,
+    #[serde(default)]
+    reasons: BTreeMap<String, String>,
 }
 
 impl Manifest {
@@ -271,8 +292,18 @@ impl Manifest {
             Ok(out)
         };
         let capabilities = match (raw.capabilities, raw.permissions) {
-            (Some(c), _) => Capabilities { required: parse_caps(c.required)?, optional: parse_caps(c.optional)? },
-            (None, Some(p)) => Capabilities { required: parse_caps(p)?, optional: Vec::new() },
+            (Some(c), _) => {
+                let mut reasons = BTreeMap::new();
+                for (key, text) in c.reasons {
+                    // Keyed as the capability prints, so `net:Example.com` finds `net:example.com`.
+                    let cap: Capability = key.parse().map_err(|e| format!("capabilities.reasons: {e}"))?;
+                    reasons.insert(cap.to_string(), text);
+                }
+                Capabilities { required: parse_caps(c.required)?, optional: parse_caps(c.optional)?, reasons }
+            }
+            (None, Some(p)) => {
+                Capabilities { required: parse_caps(p)?, optional: Vec::new(), reasons: BTreeMap::new() }
+            }
             (None, None) => Capabilities::default(),
         };
         let activation = match raw.activation {
@@ -286,10 +317,12 @@ impl Manifest {
             name: raw.name,
             version: raw.version,
             description: raw.description,
+            description_file: raw.description_file,
             authors: raw.authors,
             homepage: raw.homepage,
             license: raw.license,
             change_notes: raw.change_notes,
+            change_notes_file: raw.change_notes_file,
             declared_categories: raw.categories,
             icon: raw.icon,
             icon_dark: raw.icon_dark,
@@ -346,6 +379,27 @@ impl Manifest {
         if let Some(icon) = &self.icon {
             self.needs_api("`icon`", 2)?;
             check_relative(icon, "icon")?;
+        }
+        if let Some(path) = &self.description_file {
+            self.needs_api("`description-file`", 18)?;
+            check_relative(path, "description-file")?;
+        }
+        if let Some(path) = &self.change_notes_file {
+            self.needs_api("`change-notes-file`", 18)?;
+            check_relative(path, "change-notes-file")?;
+        }
+        if !self.capabilities.reasons.is_empty() {
+            self.needs_api("`capabilities.reasons`", 19)?;
+        }
+        for (key, text) in &self.capabilities.reasons {
+            if !self.capabilities.all().any(|c| c.to_string() == *key) {
+                return Err(format!("capabilities.reasons: {key:?} is not under `required` or `optional`"));
+            }
+            if text.trim().is_empty() || text.chars().count() > MAX_CAPABILITY_REASON {
+                return Err(format!(
+                    "capabilities.reasons: the reason for {key:?} must be 1 to {MAX_CAPABILITY_REASON} characters"
+                ));
+            }
         }
         for cap in self.capabilities.required.iter().chain(&self.capabilities.optional) {
             if matches!(
@@ -763,6 +817,33 @@ required = [\"lsp:phoxite\"]
     }
 
     #[test]
+    fn capability_reasons_explain_declared_capabilities_from_api_1_19() {
+        let caps = "[capabilities]\nrequired = [\"net:Example.com\"]\noptional = [\"clipboard.read\"]\n\
+                    [capabilities.reasons]\n\"net:Example.com\" = \"Fetches the schema.\"\n\
+                    \"clipboard.read\" = \"Imports a log you copied.\"\n";
+        assert!(err(&format!("{}{caps}", BASE.replace("^1.2", "^1.18"))).contains("new in plugin API 1.19"));
+        let src = |caps: &str| format!("{}{caps}", BASE.replace("^1.2", "^1.19"));
+        let m = Manifest::parse(&src(caps)).unwrap();
+        // Keyed as the capability prints.
+        assert_eq!(m.capabilities.reason(&Capability::Net("example.com".into())), Some("Fetches the schema."));
+        assert_eq!(m.capabilities.reason(&Capability::ClipboardRead), Some("Imports a log you copied."));
+        assert_eq!(m.capabilities.reason(&Capability::ProjectRead), None);
+
+        let undeclared =
+            "[capabilities]\nrequired = [\"project.read\"]\n[capabilities.reasons]\n\"project.write\" = \"x\"\n";
+        assert!(err(&src(undeclared)).contains("not under `required` or `optional`"));
+        let invalid = "[capabilities]\nrequired = [\"project.read\"]\n[capabilities.reasons]\n\"teleport\" = \"x\"\n";
+        assert!(err(&src(invalid)).contains("capabilities.reasons"));
+        let empty = "[capabilities]\nrequired = [\"project.read\"]\n[capabilities.reasons]\n\"project.read\" = \" \"\n";
+        assert!(err(&src(empty)).contains("1 to 500 characters"));
+        let long = format!(
+            "[capabilities]\nrequired = [\"project.read\"]\n[capabilities.reasons]\n\"project.read\" = \"{}\"\n",
+            "x".repeat(MAX_CAPABILITY_REASON + 1)
+        );
+        assert!(err(&src(&long)).contains("1 to 500 characters"));
+    }
+
+    #[test]
     fn the_clipboard_read_capability_needs_api_1_11() {
         let caps = "[capabilities]\noptional = [\"clipboard.read\"]\n";
         assert!(err(&format!("{}{caps}", BASE.replace("^1.2", "^1.10"))).contains("new in plugin API 1.11"));
@@ -1002,6 +1083,29 @@ mod net_ask_api_tests {
                 } else {
                     assert!(parsed.unwrap_err().contains("new in plugin API 1.18"), "{kind} {engine}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn doc_files_require_api_1_18_and_relative_paths() {
+        for field in ["description-file", "change-notes-file"] {
+            for engine in ["^1.17", "^1.18"] {
+                let manifest = format!(
+                    "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nengines.openidea = '{engine}'\n{field} = 'docs.md'\n"
+                );
+                let parsed = Manifest::parse(&manifest);
+                if engine == "^1.18" {
+                    parsed.unwrap();
+                } else {
+                    assert!(parsed.unwrap_err().contains("new in plugin API 1.18"), "{field} {engine}");
+                }
+            }
+            for bad in ["../escape.md", "/abs/path.md"] {
+                let manifest = format!(
+                    "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nengines.openidea = '^1.18'\n{field} = '{bad}'\n"
+                );
+                assert!(Manifest::parse(&manifest).unwrap_err().contains("relative path"), "{field} {bad}");
             }
         }
     }

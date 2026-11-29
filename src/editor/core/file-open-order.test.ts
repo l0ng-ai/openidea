@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { registerExternalFileOpenHandler, registerFileEditorProvider } from "@/workbench/contributions";
+import {
+  registerEditorKind,
+  registerExternalFileOpenHandler,
+  registerFileEditorProvider,
+} from "@/workbench/contributions";
 import { EditorController, openFilePaths, useTabs } from "./controller";
 import { createMemoryBackend } from "./backend";
 import { storeSession } from "./model/session";
@@ -327,5 +331,46 @@ describe("file open order", () => {
     expect(rollback).toHaveBeenCalledOnce();
     expect(activePath()).toBe("/p/b.ts");
     expect(tabFor("/p/a.ts")).toBeUndefined();
+  });
+
+  it.each([
+    ["file", "a viewer of the file", "image"],
+    ["shared-doc-test", "an editor sharing the document", "shared-doc-test"],
+  ])("reopens a closed tab's unsaved buffer as %s when %s handles it", async (reopened, _, viewerKind) => {
+    useProject.setState({ settings: { files: { autoSave: false } } as never });
+    const unregister = registerEditorKind({
+      kind: "shared-doc-test",
+      component: () => null,
+      title: (i) => i.key,
+      document: {
+        isDirty: () => false,
+        flush: async () => {},
+        save: async () => {},
+        prepareClose: async () => {},
+        cancelClose: () => {},
+        discard: async () => {},
+        close: async () => {},
+      },
+    });
+    const viewer = registerFileEditorProvider({
+      id: "binary-viewer",
+      resolve: async (path) => (path === "/p/a.ts" ? { kind: viewerKind, key: `${viewerKind}:/p/a.ts`, path } : null),
+    });
+    dispose = () => {
+      viewer();
+      unregister();
+    };
+    const controller = setup();
+    await controller.openFile("/p/a.ts", { asText: true, focus: false });
+    const slot = controller.activeSlot!;
+    slot.dispatchLocal({ changes: { from: 0, insert: "x" }, userEvent: "input.type" });
+    await vi.waitFor(() => expect(slot.model.getMeta().dirty).toBe(true));
+    const tab = tabFor("/p/a.ts")!;
+    const pane = Object.values(useTabs.getState().panes).find((p) => p.tabs.includes(tab))!;
+    await controller.closeTab(pane.id, tab.id);
+    expect(tabFor("/p/a.ts")).toBeUndefined();
+    expect(controller.manager.get("/p/a.ts")?.getMeta().dirty).toBe(true);
+    await controller.openFile("/p/a.ts", { focus: false });
+    expect(tabFor("/p/a.ts")?.input.kind).toBe(reopened);
   });
 });

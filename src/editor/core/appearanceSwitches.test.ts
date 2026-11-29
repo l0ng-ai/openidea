@@ -1,4 +1,12 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { useContextKeys } from "@/platform/context";
+import type { EditorSlot } from "./model/slot";
+
+let activeSlot: Partial<EditorSlot> | null = null;
+vi.mock("./controller", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  editorController: () => ({ activeSlot }),
+}));
 
 /** Writes the dotted key into the current settings, as the host does. */
 const ipc = vi.hoisted(() => ({
@@ -29,7 +37,9 @@ beforeAll(() => {
 });
 afterAll(() => dispose());
 afterEach(() => {
+  activeSlot = null;
   useProject.setState({ settings: null });
+  useContextKeys.setState({}, true);
   vi.clearAllMocks();
 });
 
@@ -71,6 +81,82 @@ describe("editor appearance toggle actions", () => {
     expect(resolveActionId("EditorGutterToggleGlobalLineNumbers")).toBe("editor.toggleLineNumbers");
     expect(resolveActionId("EditorGutterToggleGlobalIndentLines")).toBe("editor.toggleIndentGuides");
     expect(resolveActionId("EditorGutterToggleGlobalStickyLines")).toBe("editor.toggleStickyLines");
+    expect(resolveActionId("EditorStickyLinesDisableForLang")).toBe("editor.disableStickyLinesForLanguage");
+  });
+});
+
+describe("Disable Sticky Lines for Language", () => {
+  const id = "editor.disableStickyLinesForLanguage";
+  const key = "editor.codeEditing.stickyLinesDisabledLanguages";
+  const typescript = { id: "typescript", name: "TypeScript" };
+  const activate = (info: { id: string; name: string } | undefined) => {
+    activeSlot = { disposed: false, model: { info } } as never;
+  };
+  const setEditorSettings = (disabledLanguages: string[], stickyScroll = true) => {
+    useProject.setState({
+      settings: { editor: { stickyScroll, codeEditing: { stickyLinesDisabledLanguages: disabledLanguages } } } as never,
+    });
+  };
+
+  beforeEach(() => useContextKeys.setState({ textEditorActive: true }));
+
+  it("is a View action mapped from IDEA", () => {
+    expect(getAction(id)).toMatchObject({ title: "Disable Sticky Lines for Language", category: "View" });
+    expect(resolveActionId("EditorStickyLinesDisableForLang")).toBe(id);
+  });
+
+  it("is unavailable when global sticky lines are off", async () => {
+    activate(typescript);
+    setEditorSettings(["python"], false);
+    expect(await executeAction(id)).toBe(false);
+    expect(ipc.settingsSet).not.toHaveBeenCalled();
+  });
+
+  it("is unavailable without a known active document language", async () => {
+    setEditorSettings(["python"]);
+    expect(await executeAction(id)).toBe(false);
+    activate(undefined);
+    expect(await executeAction(id)).toBe(false);
+    expect(ipc.settingsSet).not.toHaveBeenCalled();
+  });
+
+  it("writes the current language id once while preserving other disabled languages", async () => {
+    activate(typescript);
+    setEditorSettings(["python", "go"]);
+
+    expect(await executeAction(id)).toBe(true);
+    expect(ipc.settingsSet).toHaveBeenCalledTimes(1);
+    expect(ipc.settingsSet).toHaveBeenCalledWith("global", key, JSON.stringify(["python", "go", "typescript"]));
+    expect(useProject.getState().settings?.editor).toMatchObject({
+      stickyScroll: true,
+      codeEditing: { stickyLinesDisabledLanguages: ["python", "go", "typescript"] },
+    });
+  });
+
+  it("is idempotent across repeated execution", async () => {
+    activate(typescript);
+    setEditorSettings(["python"]);
+
+    expect(await executeAction(id)).toBe(true);
+    expect(await executeAction(id)).toBe(true);
+    expect(ipc.settingsSet).toHaveBeenCalledTimes(1);
+    expect(ipc.settingsSet).toHaveBeenCalledWith("global", key, JSON.stringify(["python", "typescript"]));
+  });
+
+  it("leaves the global Show Sticky Lines toggle independent", async () => {
+    activate(typescript);
+    setEditorSettings(["python"]);
+    const globalToggle = getAction("editor.toggleStickyLines");
+
+    await executeAction(id);
+    expect(actionToggled(globalToggle)).toBe(true);
+    await executeAction("editor.toggleStickyLines");
+    expect(ipc.settingsSet).toHaveBeenLastCalledWith("global", "editor.stickyScroll", "false");
+    expect(actionToggled(globalToggle)).toBe(false);
+    expect(useProject.getState().settings?.editor).toMatchObject({
+      codeEditing: { stickyLinesDisabledLanguages: ["python", "typescript"] },
+    });
+    expect(await executeAction(id)).toBe(false);
   });
 });
 

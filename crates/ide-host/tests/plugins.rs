@@ -3555,6 +3555,43 @@ fn settings_actions_choose_their_layer_without_losing_the_project() {
     }
 }
 
+/// API 1.19: a plugin opens Settings at its own node, one of its declared pages or its
+/// permissions, in the invoking window; it can't name a page it doesn't declare. Its
+/// `[capabilities.reasons]` come with the permissions, translated.
+#[test]
+fn plugins_open_their_own_settings_and_explain_their_permissions() {
+    let f = fixture(Limits::default());
+    let info = f.install(&sample("settings-pages"));
+    let net = info.capabilities.iter().find(|c| c.id == "net:api.example.com").unwrap();
+    assert_eq!(net.reason.as_deref(), Some("Tests a model profile against the provider's API."));
+    assert_eq!(net.reason_locales.get("zh-CN").map(String::as_str), Some("用服务商的 API 测试模型配置。"));
+    assert!(net.description.contains("api.example.com"), "the host's description stays: {}", net.description);
+
+    let opened = |f: &Fixture| {
+        f.take_events().into_iter().find_map(|(client, e)| match e {
+            PluginEvent::OpenSettings { plugin_id, page, permissions } => Some((client, plugin_id, page, permissions)),
+            _ => None,
+        })
+    };
+    f.take_events();
+    let main = Some("main".to_owned());
+    let id = "settings-pages".to_owned();
+    f.run("settings-pages", "open-settings", None).unwrap();
+    assert_eq!(opened(&f), Some((main.clone(), id.clone(), None, false)));
+    f.run("settings-pages", "open-settings", Some("llm")).unwrap();
+    assert_eq!(opened(&f), Some((main.clone(), id.clone(), Some("llm".into()), false)));
+    f.run("settings-pages", "open-permissions", None).unwrap();
+    assert_eq!(opened(&f), Some((main, id, None, true)));
+
+    let err = f.run("settings-pages", "open-settings", Some("Plugins")).unwrap_err();
+    assert!(err.contains("declares no settings page"), "{err}");
+    assert_eq!(opened(&f), None);
+    // Without a window there is nowhere to open it.
+    let no_window = Invocation { client: None, ..f.inv() };
+    assert!(f.host.run_command("settings-pages", "open-permissions", None, no_window).is_err());
+    assert_eq!(opened(&f), None);
+}
+
 /// A tree filled from a pinned program's output, and a terminal for the
 /// activated entry in the invoking window, titled and sized by the plugin's
 /// settings (the `jobs` fixture).

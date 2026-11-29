@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { Channel } from "@tauri-apps/api/core";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { AndroidDevice, IdeError, LogcatLine, RequestId } from "@/platform/ipc";
+import type { AndroidDevice, IdeError, BootedSimulator, LogcatLine, RequestId } from "@/platform/ipc";
 import { LogcatView } from "./LogcatView";
 import { resetLogcat, useLogcat } from "./store";
 
@@ -32,13 +32,22 @@ const messages = () => useLogcat.getState().lines.map((line) => line.message);
 describe("Logcat streams", () => {
   let streams: Stream[];
   let cancelled: RequestId[];
+  let simulators: BootedSimulator[];
 
   beforeEach(() => {
     resetLogcat();
     streams = [];
     cancelled = [];
+    simulators = [];
     mockIPC((cmd, args) => {
       if (cmd === "android_devices") return devices;
+      if (cmd === "ios_booted_simulators") return simulators;
+      if (cmd === "ios_simulator_log") {
+        const { udid, ...rest } = args as { udid: string; request: RequestId; onLines: Channel<LogcatLine[]> };
+        return new Promise<null>((resolve, reject) => {
+          streams.push({ ...rest, serial: `ios:${udid}`, finish: () => resolve(null), fail: reject });
+        });
+      }
       if (cmd === "android_logcat") {
         return new Promise<null>((resolve, reject) => {
           streams.push({ ...(args as Omit<Stream, "finish" | "fail">), finish: () => resolve(null), fail: reject });
@@ -99,5 +108,22 @@ describe("Logcat streams", () => {
     expect(screen.getByText("Streaming")).toBeVisible();
     await act(async () => second.finish());
     expect(screen.getByText("Idle")).toBeVisible();
+  });
+
+  it("streams a booted simulator from the same picker and drops it once it shuts down", async () => {
+    simulators = [{ udid: "SIM-1", name: "iPhone Air", runtime: "iOS 27.0" }];
+    await act(async () => void render(<LogcatView />));
+    const android = streams[0]!;
+    fireEvent.click(screen.getByRole("button", { name: "Device" }));
+    fireEvent.click(screen.getByRole("option", { name: /iPhone Air \(iOS 27.0 Simulator\)/ }));
+    const sim = streams[1]!;
+    expect(sim.serial).toBe("ios:SIM-1");
+    expect(cancelled).toEqual([android.request]);
+    act(() => append(sim, "from the simulator"));
+    expect(messages()).toEqual(["from the simulator"]);
+
+    simulators = [];
+    await act(async () => sim.finish());
+    expect(useLogcat.getState().serial).toBe("A");
   });
 });

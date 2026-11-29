@@ -236,6 +236,15 @@ pub enum IdeEvent {
         message: String,
         actions: Vec<String>,
     },
+    /// A language server asked to show a document (`window/showDocument`), e.g. the
+    /// expansion file of sourcekit-lsp's Expand Macro. `path` is set for a file to open in
+    /// an editor, at `selection` when given; without it `uri` is a web link for the browser.
+    LspShowDocument {
+        uri: String,
+        path: Option<crate::IpcPath>,
+        selection: Option<crate::Range>,
+        take_focus: bool,
+    },
     /// The request was answered or timed out; every window drops its dialog.
     LspMessageRequestDone {
         id: u32,
