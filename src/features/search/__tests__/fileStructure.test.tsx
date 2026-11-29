@@ -87,42 +87,53 @@ describe("File Structure popup", () => {
     expect(rows()).toEqual(["OrderController", "list", "create", "helper"]);
   });
 
-  it("leaves the full tree unselected when the highlight query stops matching", () => {
-    const input = openFunctions(false);
-    fireEvent.change(input, { target: { value: "separate" } });
-    expect(selected()).toHaveTextContent("separate");
-    fireEvent.change(input, { target: { value: "separateZ" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    expect(useFileStructurePopup.getState().open).toBe(true);
-    expect(rows()).toEqual(["process", "separate"]);
-    expect(selected()).toBeNull();
-    expect(screen.getByRole("status")).toHaveTextContent("No matches");
-    expect(openLocation).not.toHaveBeenCalled();
-  });
+  describe.each(["Enter", "F4"])("%s navigation", (key) => {
+    it.each([
+      [false, ""],
+      [false, "separate"],
+      [true, ""],
+      [true, "separate"],
+    ] as const)("navigates to the intended symbol for query %j with narrowDown=%s", async (narrowDown, query) => {
+      const input = openFunctions(narrowDown);
+      fireEvent.change(input, { target: { value: query } });
+      fireEvent.keyDown(input, { key });
+      await waitFor(() =>
+        expect(openLocation).toHaveBeenCalledWith(functionsPath, { line: 6, col: 4 }, { focus: true }),
+      );
+    });
 
-  it.each(["", "separate"])("navigates to the intended symbol for query %j", async (query) => {
-    const input = openFunctions(false);
-    fireEvent.change(input, { target: { value: query } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    await waitFor(() => expect(openLocation).toHaveBeenCalledWith(functionsPath, { line: 6, col: 4 }, { focus: true }));
-  });
+    it("leaves the full tree unselected when the highlight query stops matching", () => {
+      const input = openFunctions(false);
+      fireEvent.change(input, { target: { value: "separate" } });
+      expect(selected()).toHaveTextContent("separate");
+      fireEvent.change(input, { target: { value: "separateZ" } });
+      fireEvent.keyDown(input, { key });
+      expect(useFileStructurePopup.getState().open).toBe(true);
+      expect(rows()).toEqual(["process", "separate"]);
+      expect(selected()).toBeNull();
+      expect(screen.getByRole("status")).toHaveTextContent("No matches");
+      expect(openLocation).not.toHaveBeenCalled();
+    });
 
-  it("still navigates after an explicit selection in the full tree", async () => {
-    const input = openFunctions(false);
-    fireEvent.change(input, { target: { value: "separateZ" } });
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    expect(selected()).toHaveTextContent("process");
-    fireEvent.keyDown(input, { key: "Enter" });
-    await waitFor(() => expect(openLocation).toHaveBeenCalledWith(functionsPath, { line: 0, col: 4 }, { focus: true }));
-  });
+    it("still navigates after an explicit selection in the full tree", async () => {
+      const input = openFunctions(false);
+      fireEvent.change(input, { target: { value: "separateZ" } });
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      expect(selected()).toHaveTextContent("process");
+      fireEvent.keyDown(input, { key });
+      await waitFor(() =>
+        expect(openLocation).toHaveBeenCalledWith(functionsPath, { line: 0, col: 4 }, { focus: true }),
+      );
+    });
 
-  it("keeps narrow mode empty for an unmatched query", () => {
-    const input = openFunctions(true);
-    fireEvent.change(input, { target: { value: "separateZ" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    expect(screen.getByText("No symbols")).toBeInTheDocument();
-    expect(useFileStructurePopup.getState().open).toBe(true);
-    expect(openLocation).not.toHaveBeenCalled();
+    it("keeps narrow mode empty for an unmatched query", () => {
+      const input = openFunctions(true);
+      fireEvent.change(input, { target: { value: "separateZ" } });
+      fireEvent.keyDown(input, { key });
+      expect(screen.getByText("No symbols")).toBeInTheDocument();
+      expect(useFileStructurePopup.getState().open).toBe(true);
+      expect(openLocation).not.toHaveBeenCalled();
+    });
   });
 
   it("shows a Vue component's script declarations nested under its script block", () => {

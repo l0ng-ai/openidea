@@ -367,6 +367,7 @@ function FileStructureDialog() {
     const node = lead ? byKey.get(lead) : undefined;
     switch (e.key) {
       case "Enter":
+      case "F4":
         choose(node);
         break;
       case "Escape":
