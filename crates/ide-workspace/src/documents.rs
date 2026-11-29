@@ -1592,14 +1592,14 @@ impl Documents {
                     st.native_to_ascii = native_to_ascii;
                     loaded
                 };
-                if loaded.binary || st.binary {
+                if st.binary {
                     st.disk_mtime = loaded.mtime_ms;
                     st.disk_len = disk_len(&st.path);
                     st.disk_conflict = false;
                     return Ok(());
                 }
                 // Keep the text, and keep autosave from writing it over the binary file.
-                if turned_binary(st, &loaded)? {
+                if loaded.binary || turned_binary(st, &loaded)? {
                     self.disk_conflict(id, st, &meta);
                     return Ok(());
                 }

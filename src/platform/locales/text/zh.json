@@ -10388,6 +10388,7 @@
   "Managed in {location}": "由 {location} 管理",
   "{name} changed on disk": "{name} 已在磁盘上更改",
   "The file was changed outside the IDE while it has unsaved changes in the editor. Saving keeps the editor's version and overwrites the file.": "该文件在 IDE 外被修改，而编辑器中还有未保存的更改。保存会保留编辑器中的版本并覆盖该文件。",
+  "The file was replaced outside the IDE with content that can't be shown as text. Saving keeps the editor's version and overwrites the file.": "该文件在 IDE 外被替换为无法以文本显示的内容。保存会保留编辑器中的版本并覆盖该文件。",
   "Load Changes from Disk": "从磁盘加载更改",
   "Keep Editor Changes": "保留编辑器中的更改",
   "Diagnose with Agent": "用智能体诊断",
