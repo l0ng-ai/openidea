@@ -64,6 +64,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "terminal.mouseReporting",
   "terminal.copyOnSelection",
   "terminal.pasteOnMiddleClick",
+  "terminal.rightClickPaste",
   "terminal.overrideIdeShortcuts",
   "terminal.highlightHyperlinks",
   "terminal.runCommandsUsingIde",

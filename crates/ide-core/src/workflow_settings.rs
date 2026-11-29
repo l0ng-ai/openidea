@@ -617,6 +617,8 @@ pub struct TerminalSettings {
     pub mouse_reporting: bool,
     pub copy_on_selection: bool,
     pub paste_on_middle_click: bool,
+    /// Right-click pastes instead of opening the context menu (Ctrl or Shift + right-click still opens it).
+    pub right_click_paste: bool,
     pub override_ide_shortcuts: bool,
     pub shell_integration: bool,
     pub highlight_hyperlinks: bool,
@@ -655,6 +657,7 @@ impl Default for TerminalSettings {
             mouse_reporting: true,
             copy_on_selection: false,
             paste_on_middle_click: true,
+            right_click_paste: false,
             override_ide_shortcuts: true,
             shell_integration: true,
             highlight_hyperlinks: true,
