@@ -201,6 +201,7 @@ describe(":action ids", () => {
       ...Object.values(PRESETS).flatMap((k) => Object.keys(k)),
       "editor.closeAllTabs",
       "code.cutLineBackward",
+      "editor.disableStickyLinesForLanguage",
       "editor.unsplit",
       "editor.splitDown",
       "vcs.update",
