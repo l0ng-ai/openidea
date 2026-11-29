@@ -109,6 +109,34 @@ pub fn share_root(distro: &str) -> std::path::PathBuf {
     format!(r"\\wsl.localhost\{distro}").into()
 }
 
+/// The names of a Linux path, `.` dropped and `..` taking the name before it.
+pub fn path_parts(linux: &str) -> Vec<&str> {
+    let mut parts: Vec<&str> = Vec::new();
+    for c in linux.split('/').filter(|c| !c.is_empty() && *c != ".") {
+        if c == ".." {
+            parts.pop();
+        } else {
+            parts.push(c);
+        }
+    }
+    parts
+}
+
+/// Where this machine reads the absolute path `linux` of `distro`: a drive mounted at
+/// `/mnt/<drive>` is read directly, anything else through [`share_root`]. `..` goes up
+/// within `linux`, never above the drive or the share.
+pub fn windows_path(linux: &str, distro: &str) -> std::path::PathBuf {
+    let parts = path_parts(linux);
+    let base = match parts.as_slice() {
+        ["mnt", drive, ..] if drive.len() == 1 && drive.chars().all(|c| c.is_ascii_alphabetic()) => {
+            let base = std::path::PathBuf::from(format!("{}:\\", drive.to_ascii_uppercase()));
+            return parts[2..].iter().fold(base, |p, c| p.join(c));
+        }
+        _ => share_root(distro),
+    };
+    parts.iter().fold(base, |p, c| p.join(c))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +191,14 @@ mod tests {
             parse_distro_list(&utf16("Windows Subsystem for Linux has no installed distributions.\r\n")).is_empty()
         );
         assert!(parse_distro_list(b"").is_empty());
+    }
+
+    #[test]
+    fn linux_paths_are_read_on_their_drive_or_through_the_share() {
+        use std::path::PathBuf;
+        assert_eq!(windows_path("/mnt/d/lib/../x.py", "U"), PathBuf::from("D:\\").join("x.py"));
+        assert_eq!(windows_path("/usr/lib/a.py", "U"), share_root("U").join("usr").join("lib").join("a.py"));
+        assert_eq!(windows_path("/mnt/wsl/x", "U"), share_root("U").join("mnt").join("wsl").join("x"));
     }
 
     #[test]

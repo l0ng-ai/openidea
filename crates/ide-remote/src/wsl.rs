@@ -29,10 +29,6 @@ pub fn project_root(target: &RunTarget, root: &Path) -> IdeResult<String> {
 /// traceback line): in the project, on a drive under `/mnt/<drive>`, else in the
 /// distribution's own file system (`\\wsl.localhost\<distro>`).
 pub fn local_file(path: &str, target: &RunTarget, root: &Path) -> Option<PathBuf> {
-    let parts = |rest: &str| {
-        rest.split('/').filter(|c| !c.is_empty() && *c != "." && *c != "..").map(String::from).collect::<Vec<_>>()
-    };
-    let below = |base: PathBuf, rest: &str| parts(rest).into_iter().fold(base, |p, c| p.join(c));
     if !path.starts_with('/') {
         return None;
     }
@@ -41,16 +37,10 @@ pub fn local_file(path: &str, target: &RunTarget, root: &Path) -> Option<PathBuf
         if let Some(rest) =
             path.strip_prefix(linux_root).filter(|r| r.is_empty() || r.starts_with('/') || linux_root.is_empty())
         {
-            return Some(below(root.to_path_buf(), rest));
+            return Some(ide_core::wsl::path_parts(rest).into_iter().fold(root.to_path_buf(), |p, c| p.join(c)));
         }
     }
-    if let Some((drive, rest)) = path.strip_prefix("/mnt/").map(|p| p.split_once('/').unwrap_or((p, "")))
-        && drive.len() == 1
-        && drive.chars().all(|c| c.is_ascii_alphabetic())
-    {
-        return Some(below(PathBuf::from(format!("{}:\\", drive.to_ascii_uppercase())), rest));
-    }
-    Some(below(ide_core::wsl::share_root(target.distro.trim()), path))
+    Some(ide_core::wsl::windows_path(path, target.distro.trim()))
 }
 
 fn is_java(command: &str) -> bool {
@@ -59,8 +49,9 @@ fn is_java(command: &str) -> bool {
 }
 
 /// The `-cp` / `--module-path` values of `java` arguments as the distribution reads them:
-/// each absolute entry through its `/mnt` path, joined with `:`.
-fn linux_path_lists(args: &[String], distro: &str) -> Vec<String> {
+/// each absolute entry outside the project through its `/mnt` path, joined with `:`.
+/// Entries in the project stay as they are: `remote_command` maps them onto its folder there.
+fn linux_path_lists(args: &[String], root: &Path, distro: &str) -> Vec<String> {
     let mut out = args.to_vec();
     for i in 1..out.len() {
         if !crate::target::PATH_LIST_FLAGS.contains(&out[i - 1].as_str()) || out[i].contains("${") {
@@ -71,6 +62,9 @@ fn linux_path_lists(args: &[String], distro: &str) -> Vec<String> {
             .filter(|e| !e.is_empty())
             .map(|e| {
                 let path = Path::new(e);
+                if path.starts_with(root) {
+                    return e.to_owned();
+                }
                 match path.is_absolute().then(|| ide_core::wsl::linux_path(path, distro)).flatten() {
                     Some(linux) => linux,
                     None => e.replace('\\', "/"),
@@ -103,7 +97,7 @@ pub fn wsl_config(
     }
     let mut command = if is_java(&config.command) {
         let mut java = config.clone();
-        java.args = linux_path_lists(&config.args, distro);
+        java.args = linux_path_lists(&config.args, root, distro);
         remote_command(&java, target, root, linux_root)
     } else {
         remote_command(config, target, root, linux_root)
@@ -125,11 +119,25 @@ pub fn wsl_config(
         env.insert("PYTHONUNBUFFERED".into(), "1".into());
     }
     env.extend(command.env.clone());
+    // The distribution keeps its own `PATH`: a value here is this machine's, or a `.env`
+    // `PATH=$PATH:…` already expanded against it.
+    env.remove("PATH");
     let mut args: Vec<String> = ["-d", distro, "--cd", &command.cwd, "--exec"].map(String::from).to_vec();
-    match command.shell_line {
-        Some(line) => args.extend(["sh".into(), "-c".into(), line]),
-        None => {
+    // A Python run finds the console scripts next to the target's interpreter (a virtualenv's
+    // `pytest`) first, as a local run with the project interpreter does.
+    let scripts = (ide_run::is_python_kind(&config.kind) && target.python.trim().starts_with('/'))
+        .then(|| target.python.trim().rsplit_once('/').map(|(dir, _)| dir.to_owned()))
+        .flatten()
+        .filter(|dir| !dir.is_empty());
+    match (command.shell_line, scripts) {
+        (Some(line), None) => args.extend(["sh".into(), "-c".into(), line]),
+        (Some(line), Some(dir)) => args.extend(["sh".into(), "-c".into(), format!("PATH=\"$0:$PATH\"; {line}"), dir]),
+        (None, None) => {
             args.push(command.program);
+            args.extend(command.args);
+        }
+        (None, Some(dir)) => {
+            args.extend(["sh".into(), "-c".into(), r#"PATH="$0:$PATH" exec "$@""#.into(), dir, command.program]);
             args.extend(command.args);
         }
     }
@@ -246,7 +254,16 @@ mod tests {
         let out =
             wsl_config(&config("python.exe", &["-V"]), &t, Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), None)
                 .unwrap();
-        assert_eq!(&out.args[4..], ["--exec", "/home/me/.venv/bin/python", "-V"]);
+        let path_first = r#"PATH="$0:$PATH" exec "$@""#;
+        assert_eq!(
+            &out.args[4..],
+            ["--exec", "sh", "-c", path_first, "/home/me/.venv/bin", "/home/me/.venv/bin/python", "-V"],
+            "the virtualenv's scripts come first on PATH"
+        );
+        let mut pytest = config("pytest", &["tests"]);
+        pytest.kind = "pytest".into();
+        let out = wsl_config(&pytest, &t, Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), None).unwrap();
+        assert_eq!(&out.args[9..], ["pytest", "tests"]);
     }
 
     #[test]
@@ -256,6 +273,9 @@ mod tests {
         c.env.insert("DATA".into(), "x".into());
         let out = wsl_config(&c, &target(), Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), Some("A/u")).unwrap();
         assert_eq!(out.env["WSLENV"], "A/u:DATA/p:PYTHONUNBUFFERED");
+        c.env.insert("PATH".into(), "/here/bin:/usr/bin".into());
+        let out = wsl_config(&c, &target(), Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), None).unwrap();
+        assert!(!out.env.contains_key("PATH") && !out.env["WSLENV"].contains("PATH"), "{:?}", out.env);
         // An absolute folder of this machine outside the project (`/elsewhere` has no `/mnt` path).
         let outside = if cfg!(windows) { r"\\server\share\x" } else { "/elsewhere" };
         c.cwd = Some(Path::new(outside).to_path_buf().into());
@@ -268,7 +288,7 @@ mod tests {
     #[test]
     fn java_path_lists_are_joined_with_colons() {
         let args: Vec<String> = ["-cp", "out:lib/*", "-p", "/opt/mods", "Main"].map(String::from).to_vec();
-        assert_eq!(linux_path_lists(&args, "Ubuntu"), ["-cp", "out:lib/*", "-p", "/opt/mods", "Main"]);
+        assert_eq!(linux_path_lists(&args, Path::new("/p"), "Ubuntu"), ["-cp", "out:lib/*", "-p", "/opt/mods", "Main"]);
         assert!(is_java("/usr/lib/jvm/bin/java") && is_java(r"C:\jdk\bin\JAVA.EXE") && !is_java("javac"));
     }
 
@@ -298,6 +318,7 @@ mod tests {
             Some(PathBuf::from("C:\\").join("work").join("proj2").join("a.py"))
         );
         assert_eq!(local_file("main.py", &t, root), None);
+        assert_eq!(local_file("/mnt/c/work/proj/app/../lib/a.py", &t, root), Some(root.join("lib").join("a.py")));
     }
 
     #[test]
@@ -339,6 +360,10 @@ mod tests {
                 "app.Main"
             ]
         );
+        let custom = RunTarget { project_root: "/home/me/proj".into(), ..target() };
+        let java = config(r"C:\jdk\bin\java.exe", &["-cp", r"C:\work\proj\out;D:\m2\a.jar", "app.Main"]);
+        let out = wsl_config(&java, &custom, root, "/home/me/proj", "wsl.exe", &BTreeMap::new(), None).unwrap();
+        assert_eq!(out.args[7], "/home/me/proj/out:/mnt/d/m2/a.jar", "project entries go to its folder there");
         c.cwd = Some(Path::new(r"D:\data").to_path_buf().into());
         let out = wsl_config(&c, &target(), root, &linux, "wsl.exe", &BTreeMap::new(), None).unwrap();
         assert_eq!(out.args[3], "/mnt/d/data", "a folder outside the project, through its /mnt path");

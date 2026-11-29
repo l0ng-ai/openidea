@@ -450,7 +450,11 @@ async fn start_inner(
         if target.kind != RunTargetKind::Ssh {
             // A local run of the docker CLI or `wsl.exe`: the command is resolved in the
             // container or distribution, and this machine's toolchains and `PYTHONPATH` don't apply.
-            let config = remote_config(&config, &project.root, &settings, &super::python::paths(&project));
+            // The settings of the workspace member it belongs to derived its values.
+            let mut member = config.clone();
+            let (member_root, member_settings, fallback) = settings_for(host, &project, &mut member)?;
+            let derived = Derived { root: &member_root, fallback: fallback.as_deref(), settings: &member_settings };
+            let config = remote_config(&config, derived, &project.root, &super::python::paths(&project));
             let (config, note) = if target.kind == RunTargetKind::Wsl {
                 (container::prepare_wsl(host, &project.root, target, config).await?, None)
             } else {
@@ -892,10 +896,14 @@ mod ownership_tests {
         config.extras.target = Some("wsl".into());
         ide_sdk::apply::apply_to_run_configs(std::slice::from_mut(&mut config), root, &settings);
         assert!(config.env.contains_key("VIRTUAL_ENV") && config.env.contains_key("PATH"), "{:?}", config.env);
-        let out = remote_config(&config, root, &settings, &[root.to_path_buf()]);
-        assert_eq!(out.env.keys().collect::<Vec<_>>(), ["FOO", "PYTHONPATH"], "{:?}", out.env);
+        config.env.insert("GOFLAGS".into(), "-mod=mod".into());
+        let derived = Derived { root, fallback: None, settings: &settings };
+        let out = remote_config(&config, derived, root, &[root.to_path_buf()]);
+        assert_eq!(out.env.keys().collect::<Vec<_>>(), ["FOO", "GOFLAGS", "PYTHONPATH"], "{:?}", out.env);
         assert_eq!(out.command, "python", "the interpreter is the target's");
         assert_eq!(out.extras.target.as_deref(), Some("wsl"));
+        assert!(has_local_path("/opt/go") && has_local_path("/a/bin:/b/bin"));
+        assert!(!has_local_path("-mod=mod") && !has_local_path("https://proxy.golang.org,direct"), "kept: not paths");
     }
 
     #[cfg(unix)]
@@ -1114,19 +1122,31 @@ pub async fn run_container_path(
 /// `config` for a container or WSL distribution: without what settings derived from this
 /// machine (its `PATH`, `VIRTUAL_ENV`, toolchain homes, resolved interpreter paths), which
 /// would replace the values there, and with the project's source roots on `PYTHONPATH`.
-fn remote_config(
-    config: &RunConfig,
-    root: &Path,
-    settings: &ide_core::settings::Settings,
-    python_roots: &[PathBuf],
-) -> RunConfig {
-    let mut out = ide_sdk::apply::without_derived(config, root, settings);
-    // The target was chosen already; the run goes to it whatever settings would pick.
-    out.extras.target = config.extras.target.clone();
+/// Values that settings derive but that are not paths of this machine (`GOPROXY`, `GOFLAGS`)
+/// still apply there and are kept.
+fn remote_config(config: &RunConfig, derived: Derived<'_>, root: &Path, python_roots: &[PathBuf]) -> RunConfig {
+    let plain = ide_sdk::apply::without_derived_in(config, derived.root, derived.fallback, derived.settings);
+    let mut out = config.clone();
+    out.command = plain.command;
+    out.env.retain(|key, value| plain.env.contains_key(key) || !has_local_path(value));
     if ide_run::is_python_kind(&out.kind) {
         container_python_path(&mut out.env, python_roots, root);
     }
     out
+}
+
+/// The settings a configuration's derived values come from (see [`settings_for`]).
+#[derive(Clone, Copy)]
+struct Derived<'a> {
+    root: &'a Path,
+    fallback: Option<&'a Path>,
+    settings: &'a ide_core::settings::Settings,
+}
+
+/// `value` is an absolute path of this machine, alone or first in a path list (a URL such
+/// as `GOPROXY`'s is not: its first part is `https`).
+fn has_local_path(value: &str) -> bool {
+    std::env::split_paths(value).find(|p| !p.as_os_str().is_empty()).is_some_and(|p| p.is_absolute())
 }
 
 /// The project's source roots on `PYTHONPATH` in a container or WSL distribution, as a local
