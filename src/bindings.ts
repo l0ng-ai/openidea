@@ -9877,6 +9877,11 @@ export type InstallRemoteSkillRequest = {
 	owner: string,
 	repo: string,
 	gitRef: string,
+	/**
+	 *  Root tree SHA returned by the preview. The install reads exactly this tree, so commits pushed
+	 *  to `git_ref` after the user reviewed the preview are never installed.
+	 */
+	treeSha: string,
 	subpath: string,
 	scope: McpScope,
 	/**  Must be `true` when the static security scan produces any warnings. */

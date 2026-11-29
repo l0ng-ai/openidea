@@ -273,6 +273,7 @@ describe("SkillsPage", () => {
           owner: "acme",
           repo: "skills",
           gitRef: "main",
+          treeSha: "abc123",
           subpath: "skills/deploy-script",
           scope: "workspace",
           confirmWarnings: true,
