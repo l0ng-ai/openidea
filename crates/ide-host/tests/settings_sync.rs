@@ -44,13 +44,16 @@ async fn two_machines_sync_through_a_bare_repository() {
         "[general]\nlastRunVersion = \"b\"\n[editor]\ntabSize = 2\n[languages.python]\ninterpreter = \"/b/bin/python\"\n",
     );
     let macros = storage(&[("macros", "openidea.macros.v1", "[\"a\"]")]);
+    let a_storage = storage(&[("macros", "openidea.macros.v1", "[\"a\"]"), ("plugins", "acme.minimap", "Minimap")]);
 
     // A pushes first; B finds settings it never synced with and is asked.
-    assert_eq!(sync_now(&a, &macros, None, false).unwrap(), SettingsSyncResult::default());
+    assert_eq!(sync_now(&a, &a_storage, None, false).unwrap(), SettingsSyncResult::default());
     assert!(sync_now(&b, &Storage::new(), None, false).unwrap().needs_choice);
     let merged = sync_now(&b, &Storage::new(), Some(SettingsSyncMode::Merge), false).unwrap();
     assert!(merged.settings_changed);
     assert_eq!(merged.storage, macros);
+    let minimap = BTreeMap::from([("acme.minimap".to_owned(), "Minimap".to_owned())]);
+    assert_eq!(merged.plugins_elsewhere, minimap, "offered, not installed");
     let settings = b.global_settings.effective();
     assert_eq!((settings.editor.font_size, settings.editor.tab_size), (15.0, 2));
     assert_eq!(settings.languages.python.interpreter, "/b/bin/python", "machine paths stay");
@@ -73,6 +76,7 @@ async fn two_machines_sync_through_a_bare_repository() {
 
     // Nothing changed since: the check after a settings change stays off the network.
     assert!(!has_local_changes(&a, &macros).unwrap());
+    assert!(has_local_changes(&a, &a_storage).unwrap(), "a newly installed plugin counts");
     a.global_settings
         .set(ide_workspace::settings::SettingsScope::Global, "languages.python.interpreter", "/a/py2".into())
         .unwrap();
@@ -140,6 +144,14 @@ async fn a_broken_or_missing_file_never_clears_this_computers_settings() {
         let repaired = sync_now(&a, &macros, None, false).unwrap();
         assert!(!repaired.settings_changed && repaired.storage.is_empty(), "{repaired:?}");
     }
+
+    // An unreadable plugin list is left alone; the rest still syncs.
+    let good = show("plugins.json");
+    edit_remote(&remote, &tmp.path().join("work"), "plugins.json", Some("<<<<<<< theirs\n"));
+    let with_plugin = storage(&[("macros", "openidea.macros.v1", "[\"a\"]"), ("plugins", "acme.minimap", "Minimap")]);
+    assert!(sync_now(&a, &with_plugin, None, false).unwrap().plugins_elsewhere.is_empty());
+    assert_eq!(show("plugins.json"), "<<<<<<< theirs\n");
+    edit_remote(&remote, &tmp.path().join("work"), "plugins.json", Some(&good));
 
     // A deleted file is written again from this computer's settings.
     edit_remote(&remote, &tmp.path().join("work"), "editor.json", None);
