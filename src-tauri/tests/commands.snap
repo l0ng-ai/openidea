@@ -372,6 +372,10 @@ http_variable_definitions                    trusted            project_host bin
 index_file_extensions                        always             project_host bindings sync
 index_status                                 always             project_host bindings sync
 inspect_code                                 trusted            project_host bindings async
+ios_simulator_boot                           trusted            project_host bindings async
+ios_simulator_open_app                       trusted            project_host bindings async
+ios_simulator_shutdown                       trusted            project_host bindings async
+ios_simulators                               trusted            project_host bindings async
 java_build_workspace                         trusted            project_host bindings async
 java_debug_adapter                           trusted            project_host bindings sync
 java_debug_server                            trusted            project_host bindings async
