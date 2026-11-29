@@ -972,23 +972,26 @@ test("Cut Line Backward cuts from the previous line start to the primary caret",
   await page.evaluate(async (filePath) => {
     const backendModule = "/src/editor/core/backend.ts";
     const servicesModule = "/src/workbench/contributions.ts";
-    const actionsModule = "/src/platform/actions.ts";
-    const [{ docBackend }, { editorService }, { executeAction }] = await Promise.all([
+    const [{ docBackend }, { editorService }] = await Promise.all([
       import(/* @vite-ignore */ backendModule),
       import(/* @vite-ignore */ servicesModule),
-      import(/* @vite-ignore */ actionsModule),
     ]);
     docBackend().files.set(filePath, "first\nsecond\nthird");
     await editorService().openFile(filePath);
+  }, path);
+
+  const editor = page.locator('.cm-editor[data-language="TypeScript"]').last();
+  await expect(editor.locator(".cm-content")).toBeVisible();
+  await page.evaluate(async () => {
+    const actionsModule = "/src/platform/actions.ts";
+    const { executeAction } = await import(/* @vite-ignore */ actionsModule);
     const content = document.querySelector(".cm-editor .cm-content") as HTMLElement & {
       cmTile: { view: { dispatch: (transaction: object) => void; focus: () => void } };
     };
     content.cmTile.view.dispatch({ selection: { anchor: 15 } });
     content.cmTile.view.focus();
     await executeAction("code.cutLineBackward");
-  }, path);
-
-  const editor = page.locator('.cm-editor[data-language="TypeScript"]').last();
+  });
   await expect(editor.locator(".cm-content")).toHaveText("first\nird");
   const history = await page.evaluate(async () => {
     const historyModule = "/src/editor/core/clipboardHistory.ts";
