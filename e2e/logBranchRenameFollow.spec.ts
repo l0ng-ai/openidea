@@ -108,6 +108,42 @@ async function openLogOnSd(page: Page) {
   await expect(page.getByRole("listbox", { name: "Commits" }).getByRole("option").first()).toBeVisible();
 }
 
+test("Ctrl+L toggles focus between Git Log filters and commits, including File History", async ({
+  workbench: page,
+}) => {
+  await openLogOnSd(page);
+  const toolbar = page.getByRole("toolbar", { name: "Log filters", exact: true });
+  const filter = toolbar.getByRole("textbox", { name: "Filter by message" });
+  const commits = page.getByRole("listbox", { name: "Commits" });
+
+  await commits.focus();
+  await page.keyboard.press("Control+L");
+  await expect(filter).toBeFocused();
+  await page.keyboard.press("Control+L");
+  await expect(commits).toBeFocused();
+
+  await page.evaluate(async (root) => {
+    const actions = "/src/platform/actions.ts";
+    await (await import(/* @vite-ignore */ actions)).executeAction("vcs.showHistory", { arg: `${root}/src/a.ts` });
+  }, ROOT);
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const store = "/src/features/vcs/logStore.ts";
+        const { useGitLog } = await import(/* @vite-ignore */ store);
+        const state = useGitLog.getState();
+        return state.logTabs.find((tab) => tab.id === state.shownLog)?.kind;
+      }),
+    )
+    .toBe("history");
+  await expect(filter).toBeVisible();
+  await commits.focus();
+  await page.keyboard.press("Control+L");
+  await expect(filter).toBeFocused();
+  await page.keyboard.press("Control+L");
+  await expect(commits).toBeFocused();
+});
+
 test("the log branch filter follows a branch rename from the log's own toolbar", async ({ workbench: page }) => {
   await openLogOnSd(page);
   const toolbar = page.getByRole("toolbar", { name: "Log filters", exact: true });

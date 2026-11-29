@@ -116,6 +116,7 @@ describe("IDEA keymap parity", () => {
     ["find.recentUsages", [], []],
     // Vcs.Log.GoToRef: Find in the Git Log table.
     ["vcs.log.goToRef", ["Meta+F"], ["Ctrl+F"]],
+    ["vcs.log.focusTextFilter", ["Ctrl+L"], ["Ctrl+L"]],
     // Back / Forward also carry the mouse side buttons (`<mouse-shortcut keystroke="button4"/>`).
     ["editor.codeBlockStartWithSelection", ["Meta+Alt+Shift+["], ["Ctrl+Shift+["]],
     ["editor.codeBlockEndWithSelection", ["Meta+Alt+Shift+]"], ["Ctrl+Shift+]"]],
@@ -182,6 +183,10 @@ describe("IDEA keymap parity", () => {
     order(km, "navigate.nextOccurrence", "navigate.nextHighlightedUsage");
     order(km, "code.moveElementLeft", "toolwindow.resizeLeft");
     order(km, "find.inFile", "vcs.log.goToRef");
+    order(km, "find.next", "vcs.log.focusTextFilter");
+    order(km, "agents.focusInput", "vcs.log.focusTextFilter");
+    order(km, "editor.scrollToCenter", "vcs.log.focusTextFilter");
+    order(km, "find.popup.nextResult", "vcs.log.focusTextFilter");
     // Inline (text editor only) wins over New Branch.
     order(km, "vcs.newBranch", "refactor.inline");
     order(km, "vcs.addToVcs", "diff.applyRightSide");
