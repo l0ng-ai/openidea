@@ -188,6 +188,7 @@ const REMOTE_TITLE: Record<RemoteOp["op"], [string, string]> = {
   pull: ["Updating project", "Update"],
   updateProjectBranch: ["Updating project", "Update"],
   updateSubmodule: ["Updating project", "Update"],
+  pullLfs: ["Pulling LFS objects", "Pull LFS Objects"],
   initSubmodules: ["Initializing submodules", "Initialize Submodules"],
   syncSubmodules: ["Syncing submodule URLs", "Sync Submodule URLs"],
   resetToUpstream: ["Updating project", "Update"],
@@ -406,7 +407,9 @@ export async function runRemoteRound<Op extends RemoteOp>(
                       ? "submodule update --init --recursive"
                       : op.op === "syncSubmodules"
                         ? "submodule sync --recursive"
-                        : op.op;
+                        : op.op === "pullLfs"
+                          ? "lfs pull"
+                          : op.op;
       const description = target.detail ?? name ?? detail;
       logConsole("cmd", `git ${command}${description ? ` (${description})` : ""}`);
       if ((op.op === "updateProjectBranch" || (op.op === "pull" && !op.expectedBranch)) && targets.length > 1) {
