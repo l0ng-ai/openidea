@@ -175,6 +175,14 @@ pub struct VcsRoot {
     /// The history ends at a shallow boundary rather than at the initial commit.
     #[serde(default)]
     pub shallow: bool,
+    /// The root `.gitattributes` tracks files with Git LFS.
+    #[serde(default)]
+    #[specta(optional)]
+    pub lfs: bool,
+    /// Submodules (repository-relative) whose checkout was never initialized.
+    #[serde(default)]
+    #[specta(optional)]
+    pub uninitialized_submodules: Vec<String>,
     /// Remote availability is unknown in Restricted Mode or when config cannot be read.
     #[serde(default)]
     #[specta(optional)]
@@ -220,6 +228,12 @@ pub enum RemoteOp {
     UpdateSubmodule {
         parent: PathBuf,
     },
+    /// Git › Pull LFS Objects.
+    PullLfs,
+    /// Git › Submodules › Initialize Submodules.
+    InitSubmodules,
+    /// Git › Submodules › Sync Submodule URLs.
+    SyncSubmodules,
     /// Update Project › Reset to the Remote Branch.
     ResetToUpstream,
     Push {
@@ -559,6 +573,13 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
                     head,
                     head_commit,
                     shallow: r.is_shallow().unwrap_or(false),
+                    lfs: r.uses_lfs(),
+                    uninitialized_submodules: r
+                        .uninitialized_submodules()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|path| ide_core::ipc_path::to_ipc(path))
+                        .collect(),
                     has_remotes: trusted.then(|| r.has_remotes().ok()).flatten(),
                     resolved_conflicts,
                 }
@@ -1775,7 +1796,9 @@ pub async fn vcs_remote(
             | RemoteOp::PullFrom { .. }
             | RemoteOp::UpdateProjectBranch { .. }
             | RemoteOp::ResetToUpstream => Some("Git pull"),
-            RemoteOp::UpdateSubmodule { .. } => Some("Git submodule update"),
+            RemoteOp::UpdateSubmodule { .. } | RemoteOp::InitSubmodules => Some("Git submodule update"),
+            RemoteOp::SyncSubmodules => Some("Git submodule sync"),
+            RemoteOp::PullLfs => Some("Git LFS pull"),
             _ => None,
         };
         with_shelf_batch(&project, shelf_batch, || {
@@ -1811,6 +1834,9 @@ pub async fn vcs_remote(
                 RemoteOp::UpdateSubmodule { parent } => project.with_repo_at(Some(&parent), |parent| {
                     r.update_from_superproject(parent, &cancel, &out).map(|()| None)
                 }),
+                RemoteOp::PullLfs => r.pull_lfs(&cancel, &out).map(|()| None),
+                RemoteOp::InitSubmodules => r.init_submodules(&cancel, &out).map(|()| None),
+                RemoteOp::SyncSubmodules => r.sync_submodules(&cancel, &out).map(|()| None),
                 RemoteOp::ResetToUpstream => r.reset_to_upstream_with_tags(tags_mode, &cancel, &out).map(|()| None),
                 RemoteOp::Push { force_with_lease, set_upstream, tags, force, no_verify } => r
                     .push_with(PushOptions { force_with_lease, force, set_upstream, tags, no_verify }, &cancel, &out)
@@ -1990,11 +2016,20 @@ pub async fn vcs_clone(
 }
 
 /// `git init` in `dir` (VCS › Create Git Repository…): with the git of the window's project when
-/// it is trusted, the default one in a window without a project.
+/// it is trusted, the default one in a window without a project. The project's repositories are
+/// detected again before it returns, so the new one is known to the next command.
 #[command(trust = always)]
 pub async fn vcs_init(host: &Host, window: &str, dir: PathBuf) -> IdeResult<()> {
-    let git = host.project(window).ok().and_then(|p| p.git_executable());
-    blocking(move || ide_vcs::with_git_executable(git.as_deref(), || ide_vcs::init(&dir))).await
+    let project = host.project(window).ok();
+    let git = project.as_ref().and_then(|p| p.git_executable());
+    blocking(move || {
+        ide_vcs::with_git_executable(git.as_deref(), || ide_vcs::init(&dir))?;
+        if let Some(p) = project {
+            p.refresh_repositories();
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// Settings › Git › Test: runs `git --version` on `path`, or on the auto-detected
@@ -2065,6 +2100,33 @@ pub async fn vcs_gpg_signing_keys(
     let project = host.project(window)?;
     let cancel = host.begin_project_request(window, request);
     let result = blocking(move || project.with_repo_at(Some(&repo), |repo| repo.gpg_signing_keys(&cancel))).await;
+    host.end_request(request);
+    result
+}
+
+/// Lists SSH public keys from ssh-agent and `~/.ssh` for SSH commit signing.
+#[command(trust = trusted)]
+pub async fn vcs_ssh_signing_keys(
+    host: &Host,
+    window: &str,
+    repo: PathBuf,
+    request: RequestId,
+) -> IdeResult<Vec<SshSigningKey>> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let cancel = host.begin_project_request(window, request);
+    let result = blocking(move || project.with_repo_at(Some(&repo), |repo| repo.ssh_signing_keys(&cancel))).await;
+    host.end_request(request);
+    result
+}
+
+/// Git LFS files of the repository still checked out as pointer files, and whether git-lfs runs.
+#[command(trust = trusted)]
+pub async fn vcs_lfs_status(host: &Host, window: &str, repo: PathBuf, request: RequestId) -> IdeResult<LfsStatus> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let cancel = host.begin_project_request(window, request);
+    let result = blocking(move || project.with_repo_at(Some(&repo), |repo| repo.lfs_status(&cancel))).await;
     host.end_request(request);
     result
 }
@@ -3270,7 +3332,9 @@ ide_command::domain!(
     vcs_config_get,
     vcs_config_get_bool,
     vcs_signing_config,
+    vcs_lfs_status,
     vcs_gpg_signing_keys,
+    vcs_ssh_signing_keys,
     vcs_edit_signing,
     vcs_watch_commit_messages,
     vcs_set_user_identity,
