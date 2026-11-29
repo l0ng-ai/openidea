@@ -97,9 +97,13 @@ pub struct PluginInfo {
     pub name: String,
     pub version: String,
     pub description: String,
+    #[serde(default)]
+    pub description_locales: BTreeMap<String, String>,
     pub authors: Vec<String>,
     pub homepage: Option<String>,
     pub change_notes: Option<String>,
+    #[serde(default)]
+    pub change_notes_locales: BTreeMap<String, String>,
     pub icon: Option<PluginIcon>,
     /// The Java agent this plugin declares, and whether it is still approved.
     pub java_agent: Option<PluginJavaAgent>,
@@ -207,9 +211,13 @@ pub struct CatalogPlugin {
     pub name: String,
     pub version: String,
     pub description: String,
+    #[serde(default)]
+    pub description_locales: BTreeMap<String, String>,
     pub authors: Vec<String>,
     pub homepage: Option<String>,
     pub change_notes: Option<String>,
+    #[serde(default)]
+    pub change_notes_locales: BTreeMap<String, String>,
     pub icon: Option<PluginIcon>,
     /// Package directory; install with `install_from_dir(path)`.
     pub path: ide_core::IpcPath,

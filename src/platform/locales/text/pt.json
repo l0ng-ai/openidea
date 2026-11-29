@@ -6030,5 +6030,15 @@
   "Sub-agents": "Subagentes",
   "Last turn": "Último turno",
   "Compact Conversation": "Compactar conversa",
-  "Premium requests": "Solicitações premium"
+  "Premium requests": "Solicitações premium",
+  "Build server config generated": "Configuração do servidor de build gerada",
+  "sourcekit-lsp now reads the build settings of {container}.": "O sourcekit-lsp agora lê as configurações de build de {container}.",
+  "Could not generate a build server config": "Não foi possível gerar a configuração do servidor de build",
+  "Try Again": "Tentar novamente",
+  "Xcode project needs a build server config": "O projeto Xcode precisa de uma configuração de servidor de build",
+  "Cross-file code insight for {container} needs buildServer.json. Generate it with xcode-build-server? It reads the log of the last build, so build the scheme in Xcode once first.": "A inteligência de código entre arquivos para {container} precisa de buildServer.json. Gerá-lo com xcode-build-server? Ele lê o log do último build, então compile o esquema no Xcode uma vez antes.",
+  "Cross-file code insight for {container} needs buildServer.json. Generate it with {tool}?": "A inteligência de código entre arquivos para {container} precisa de buildServer.json. Gerá-lo com {tool}?",
+  "Cross-file code insight for {container} needs a Build Server Protocol config. Install xcode-build-server (brew install xcode-build-server) to generate one.": "A inteligência de código entre arquivos para {container} precisa de uma configuração do Build Server Protocol. Instale o xcode-build-server (brew install xcode-build-server) para gerá-la.",
+  "Check Again": "Verificar novamente",
+  "Running {tool}…": "Executando {tool}…"
 }

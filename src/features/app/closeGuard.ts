@@ -21,9 +21,12 @@ import { workflowSettings } from "@/platform/workflowSettings";
 import {
   maybeEditorService,
   notifications,
+  runningAgentTasks as liveAgentTasks,
   runningProcesses as liveProcesses,
+  setAgentAutoResumeOnce,
   stopRunningProcesses,
   type EditorCloseSession,
+  type RunningAgentTask,
 } from "@/workbench/contributions";
 import { beginTermination, endTermination } from "./termination";
 import { RemoteCloseMessage } from "./RemoteCloseMessage";
@@ -41,6 +44,10 @@ export function dirtyCount(): number {
 
 export function confirmExitEnabled(settings: Settings | null | undefined): boolean {
   return settings?.general?.confirmExit === true;
+}
+
+export function confirmTerminateAgentsEnabled(settings: Settings | null | undefined): boolean {
+  return settings?.agents?.confirmTerminateOnClose !== false;
 }
 
 /** Last window closes instead of showing Welcome. Only an explicit choice does. */
@@ -70,6 +77,9 @@ export interface CloseInput {
   confirmTerminate: boolean;
   /** Running Run/Debug process names this close would terminate. */
   processes: readonly string[];
+  confirmTerminateAgents?: boolean;
+  /** Active AI agent tasks this close would pause. */
+  agentTasks?: readonly RunningAgentTask[];
   dirty: number;
   project: string | null;
 }
@@ -79,8 +89,13 @@ export interface CloseDeps {
   saveAll: () => Promise<void>;
   disableConfirmExit: () => Promise<void>;
   disableConfirmTerminate: () => Promise<void>;
+  disableConfirmTerminateAgents?: () => Promise<void>;
   /** Running Run/Debug process names in this window. */
   runningProcesses: () => Promise<readonly string[]>;
+  /** Active AI agent tasks in this window. */
+  runningAgentTasks?: () => Promise<readonly RunningAgentTask[]>;
+  /** Arms or clears one-shot auto-resume on `ids` for the next reopen. */
+  armAutoResumeAgents?: (ids: string[], enabled: boolean) => Promise<void>;
   /** Stops them, gracefully first and SIGKILL when asked, as IDEA's close does. */
   terminate?: (kill: boolean) => Promise<void>;
   /** Resolves once no process of this window is left. */
@@ -125,6 +140,33 @@ export async function decideClose(input: CloseInput, deps: CloseDeps): Promise<b
     // Terminated after the save question below, so cancelling that keeps the processes alive.
     terminateNames = names;
   }
+  const activeAgents = input.agentTasks ?? [];
+  let armedAgentIds: string[] = [];
+  if (input.confirmTerminateAgents && activeAgents.length > 0) {
+    const names = activeAgents.map((t) => t.title);
+    const r = await deps.ask({
+      title:
+        activeAgents.length === 1
+          ? t("app.terminateAgents.titleOne", { name: names[0]! })
+          : t("app.terminateAgents.titleMany", { count: activeAgents.length }),
+      body:
+        activeAgents.length === 1
+          ? t("app.terminateAgents.bodyOne", { name: names[0]! })
+          : t("app.terminateAgents.bodyMany", { count: activeAgents.length, names: names.join(", ") }),
+      buttons: [
+        { id: "resumeOnReopen", label: t("app.terminateAgents.resumeOnReopen") },
+        { id: "pause", label: t("app.terminateAgents.pause"), primary: true },
+      ],
+      checkbox: t("app.terminateAgents.dontAsk"),
+      icon: "warning",
+    });
+    if (r.button !== "pause" && r.button !== "resumeOnReopen") return false;
+    if (r.checked) await deps.disableConfirmTerminateAgents?.().catch(() => {});
+    if (r.button === "resumeOnReopen") {
+      armedAgentIds = activeAgents.map((t) => t.id);
+      await deps.armAutoResumeAgents?.(armedAgentIds, true).catch(() => {});
+    }
+  }
   let session: EditorCloseSession | undefined;
   let authorized = false;
   try {
@@ -156,7 +198,10 @@ export async function decideClose(input: CloseInput, deps: CloseDeps): Promise<b
     deps.onSaveFailed(e);
     return false;
   } finally {
-    if (!authorized) session?.cancel();
+    if (!authorized) {
+      session?.cancel();
+      if (armedAgentIds.length > 0) void deps.armAutoResumeAgents?.(armedAgentIds, false).catch(() => {});
+    }
   }
 }
 
@@ -174,7 +219,13 @@ const defaultDeps: CloseDeps = {
     const r = await commands.settingsSet("global", "run.confirmTerminate", "false");
     if (r.status === "ok") useProject.setState({ settings: r.data });
   },
+  disableConfirmTerminateAgents: async () => {
+    const r = await commands.settingsSet("global", "agents.confirmTerminateOnClose", "false");
+    if (r.status === "ok") useProject.setState({ settings: r.data });
+  },
   runningProcesses: async () => (await liveProcesses()).map((p) => p.name),
+  runningAgentTasks: () => liveAgentTasks(),
+  armAutoResumeAgents: (ids, enabled) => setAgentAutoResumeOnce(ids, enabled),
   terminate: (kill) => stopRunningProcesses(kill),
   waitForProcesses: async () => {
     // oxlint-disable-next-line no-await-in-loop -- polling must finish one interval before checking processes again
@@ -206,6 +257,10 @@ async function terminateForClose(names: readonly string[], deps: CloseDeps): Pro
 /** Process names this close would terminate; an unavailable feature list never blocks closing. */
 async function processNames(deps: CloseDeps): Promise<string[]> {
   return [...new Set(await deps.runningProcesses().catch(() => []))].filter(Boolean);
+}
+
+async function agentTasksForClose(deps: CloseDeps): Promise<readonly RunningAgentTask[]> {
+  return (await deps.runningAgentTasks?.().catch(() => [])) ?? [];
 }
 
 let closing = false;
@@ -303,6 +358,7 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
       stop = r.button === "stop";
     }
     const confirmTerminate = !remote.session && workflowSettings().run.confirmTerminate;
+    const confirmTerminateAgents = (!remote.session || stop) && confirmTerminateAgentsEnabled(s.settings);
     const ok = await decideClose(
       {
         quitting,
@@ -310,6 +366,8 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
         confirmExit: !welcome && confirmExitEnabled(s.settings),
         confirmTerminate,
         processes: confirmTerminate ? await processNames(deps) : [],
+        confirmTerminateAgents,
+        agentTasks: confirmTerminateAgents ? await agentTasksForClose(deps) : [],
         dirty: dirtyCount(),
         project: s.project?.displayName || s.project?.name || null,
       },
@@ -389,6 +447,7 @@ export async function confirmLeave(
 ): Promise<boolean> {
   if (!(await closeDocumentWindows())) return false;
   const confirmTerminate = !isRemoteWindow() && workflowSettings().run.confirmTerminate;
+  const confirmTerminateAgents = !isRemoteWindow() && confirmTerminateAgentsEnabled(useProject.getState().settings);
   // Untitled buffers follow the window into another project: they are neither counted nor
   // saved then (the window keeps them open). Closing to Welcome drops them, so they count.
   const untitled = new Set(keepUntitled ? (maybeEditorService()?.untitledDirtyDocumentIds?.() ?? []) : []);
@@ -405,6 +464,8 @@ export async function confirmLeave(
       confirmExit: false,
       confirmTerminate,
       processes: confirmTerminate ? await processNames(deps) : [],
+      confirmTerminateAgents,
+      agentTasks: confirmTerminateAgents ? await agentTasksForClose(deps) : [],
       dirty: dirtyCount() - untitled.size,
       project,
     },
