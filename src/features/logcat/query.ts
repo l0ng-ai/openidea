@@ -2,8 +2,8 @@
  * Logcat filter expressions in the shape Android Studio accepts:
  *
  *   tag:glide            the tag contains "glide"
- *   process:MyApp        the same, for iOS Simulator lines (tag is "process (subsystem:category)")
- *   subsystem:com.apple  the same again
+ *   process:MyApp        the tag before " (": an iOS Simulator line's process
+ *   subsystem:com.apple  the tag's "(subsystem:category)" part on iOS Simulator lines
  *   message:boom         the message contains "boom"
  *   pid:4242             the process (or thread) id is 4242
  *   level:error          the level is error (or `level:warn,error`, names or letters)
@@ -18,7 +18,7 @@
  */
 import type { LogcatLevel, LogcatLine } from "@/platform/ipc";
 
-export type QueryField = "tag" | "message" | "pid" | "level" | "text";
+export type QueryField = "tag" | "process" | "subsystem" | "message" | "pid" | "level" | "text";
 
 export interface QueryTerm {
   field: QueryField;
@@ -45,9 +45,8 @@ const MESSAGE_FIELD: QueryField = "message";
 
 const FIELD_ALIASES: Record<string, QueryField> = {
   tag: "tag",
-  // iOS Simulator lines put process, subsystem and category in the tag.
-  process: "tag",
-  subsystem: "tag",
+  process: "process",
+  subsystem: "subsystem",
   message: MESSAGE_FIELD,
   msg: MESSAGE_FIELD,
   pid: "pid",
@@ -186,6 +185,12 @@ function levels(value: string): Set<LogcatLevel> {
   return chosen;
 }
 
+/** "MyApp (com.example:net)" → ["MyApp", "com.example:net"]; a plain tag has no subsystem. */
+function tagParts(tag: string): [string, string] {
+  const open = tag.indexOf(" (");
+  return open < 0 || !tag.endsWith(")") ? [tag, ""] : [tag.slice(0, open), tag.slice(open + 2, -1)];
+}
+
 function termMatcher(term: QueryTerm): (line: LogcatLine) => boolean {
   const value = term.value.toLowerCase();
   const named = term.field === "level" ? levels(term.value) : null;
@@ -199,6 +204,11 @@ function termMatcher(term: QueryTerm): (line: LogcatLine) => boolean {
   switch (term.field) {
     case "tag":
       return (line) => hit(line.tag);
+    // iOS Simulator tags read "process (subsystem:category)".
+    case "process":
+      return (line) => hit(tagParts(line.tag)[0]);
+    case "subsystem":
+      return (line) => hit(tagParts(line.tag)[1]);
     case "message":
       return (line) => hit(line.message);
     case "pid":
