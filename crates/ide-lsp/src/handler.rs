@@ -633,6 +633,32 @@ fn tsserver_ran_out_of_memory(text: &str) -> bool {
     })
 }
 
+/// The UI event for a `window/showDocument` request, or `None` when it can't be shown: an
+/// external target that isn't a web link, or a file that doesn't exist.
+fn show_document_event(params: &Value) -> Option<IdeEvent> {
+    let uri = params.get("uri").and_then(Value::as_str)?.to_owned();
+    let take_focus = params.get("takeFocus").and_then(Value::as_bool).unwrap_or(false);
+    if params.get("external").and_then(Value::as_bool).unwrap_or(false) {
+        let scheme = uri.split_once(':')?.0.to_ascii_lowercase();
+        return matches!(scheme.as_str(), "http" | "https" | "mailto").then_some(IdeEvent::LspShowDocument {
+            uri,
+            path: None,
+            selection: None,
+            take_focus,
+        });
+    }
+    let path = uri_to_path(&uri).filter(|p| p.is_file())?;
+    // Columns are UTF-16, the only position encoding we advertise.
+    let selection =
+        params.get("selection").cloned().and_then(|r| serde_json::from_value::<lsp::Range>(r).ok()).map(|r| {
+            ide_core::Range::new(
+                ide_core::Pos::new(r.start.line, r.start.character),
+                ide_core::Pos::new(r.end.line, r.end.character),
+            )
+        });
+    Some(IdeEvent::LspShowDocument { uri, path: Some(path.into()), selection, take_focus })
+}
+
 impl Handler for ClientHandler {
     fn normalize_incoming(&self, message: &mut Value) {
         crate::uri::encode_loose_file_uris(message);
@@ -731,7 +757,14 @@ impl Handler for ClientHandler {
         match method {
             "window/workDoneProgress/create" => Ok(Value::Null),
             "window/showMessageRequest" => self.message_request(&mgr, &params),
-            "window/showDocument" => Ok(json!({ "success": false })),
+            "window/showDocument" => {
+                let event = show_document_event(&params);
+                let success = event.is_some();
+                if let Some(event) = event {
+                    mgr.sink().emit(event);
+                }
+                Ok(json!({ "success": success }))
+            }
             "workspace/configuration" => Ok(self.configuration(&params)),
             "workspace/workspaceFolders" => Ok(mgr.workspace_folders(&self.server)),
             "client/registerCapability" => {
@@ -845,6 +878,31 @@ mod tests {
         drop_compiler_duplicates(&mut items);
         let left: Vec<_> = items.iter().map(|d| (d.message.as_str(), d.range.start.line)).collect();
         assert_eq!(left, [("rustc E0308", 1), ("rust-analyzer E0308", 5), ("rust-analyzer unused_variables", 1)]);
+    }
+
+    #[test]
+    fn show_document_opens_existing_files_and_web_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Expansion.swift");
+        std::fs::write(&file, "struct S {}\n").unwrap();
+        let uri = crate::uri::path_to_uri_string(&file);
+        let range = json!({ "start": { "line": 1, "character": 2 }, "end": { "line": 3, "character": 4 } });
+        let Some(IdeEvent::LspShowDocument { path, selection, take_focus, .. }) =
+            show_document_event(&json!({ "uri": uri, "selection": range, "takeFocus": true }))
+        else {
+            panic!("expected a show-document event");
+        };
+        assert_eq!(&*path.unwrap(), file.as_path());
+        assert_eq!(selection, Some(ide_core::Range::new(ide_core::Pos::new(1, 2), ide_core::Pos::new(3, 4))));
+        assert!(take_focus);
+
+        let missing = crate::uri::path_to_uri_string(&dir.path().join("gone.swift"));
+        assert!(show_document_event(&json!({ "uri": missing })).is_none());
+        assert!(matches!(
+            show_document_event(&json!({ "uri": "https://example.com", "external": true })),
+            Some(IdeEvent::LspShowDocument { path: None, take_focus: false, .. })
+        ));
+        assert!(show_document_event(&json!({ "uri": uri, "external": true })).is_none());
     }
 
     #[test]

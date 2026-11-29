@@ -7,9 +7,17 @@ describe("inlay Run to Cursor", () => {
     expect(hoveredLine(100, 8, 100, line)).toBe(2);
     expect(hoveredLine(100, 8, 132, line)).toBe(2);
   });
-  it("ignores the pointer further right, left of the text, and blank lines", () => {
+  it("counts the gutter left of the text, as the button can sit over it", () => {
+    expect(hoveredLine(100, 8, 99, line)).toBe(2);
+    expect(hoveredLine(100, 8, 40, line)).toBe(2);
+  });
+  it("ignores the pointer further right and blank lines", () => {
     expect(hoveredLine(100, 8, 133, line)).toBeNull();
-    expect(hoveredLine(100, 8, 99, line)).toBeNull();
     expect(hoveredLine(100, 8, 104, { number: 4, text: "   " })).toBeNull();
+  });
+  it("keeps the line on the way to a button drawn past the first characters (a deep indent)", () => {
+    const deep = { number: 7, text: "                return x" };
+    expect(hoveredLine(100, 8, 200, deep, 226)).toBe(6);
+    expect(hoveredLine(100, 8, 227, deep, 226)).toBeNull();
   });
 });
