@@ -970,12 +970,19 @@ test("visible Markdown reflows during a tool window drag and distant blocks catc
 test("Select Line at Caret extends an existing selection on each invocation", async ({ workbench: page }) => {
   const editor = await openFromTree(page, "README.md");
   await expect(editor.locator(".cm-content")).toBeVisible();
-  const selections = await page.evaluate(async () => {
-    const [{ editorController }, { executeAction }] = await Promise.all([
-      import("/src/editor/core/controller.ts" as string),
-      import("/src/platform/actions.ts" as string),
-    ]);
-    const view = editorController().activeSlot!.view!;
+  const selections = await editor.locator(".cm-content").evaluate(async (element) => {
+    const { executeAction } = await import("/src/platform/actions.ts" as string);
+    const view = (
+      element as HTMLElement & {
+        cmTile: {
+          view: {
+            dispatch: (transaction: object) => void;
+            focus: () => void;
+            state: { doc: { length: number }; selection: { main: { anchor: number; head: number } } };
+          };
+        };
+      }
+    ).cmTile.view;
     view.dispatch({
       changes: { from: 0, to: view.state.doc.length, insert: "first\nsecond\nthird\nfourth\nfifth" },
       selection: { anchor: 8, head: 12 },
