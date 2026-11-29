@@ -521,7 +521,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
             )
           }
         />
-        <IconButton icon="refresh" title="Refresh" size="small" onClick={() => refreshLogView(scope)} />
+        <IconButton icon="refresh" title="Refresh" size="small" onClick={() => refreshLogView(scope ?? undefined)} />
         {!readOnly && !fileHistory && (
           <IconButton icon="cherry-pick" size="small" action="vcs.log.cherryPick" disabled={!canCherryPick} />
         )}
