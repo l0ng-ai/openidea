@@ -100,7 +100,7 @@ test("trusted Quick Documentation opens its external manual from More Actions", 
   const url = "https://www.php.net/manual/en/function.empty.php";
   await stubDesktop(page);
   await page.evaluate(async (externalUrl) => {
-    window.open = (opened: string | URL) => {
+    window.open = (opened?: string | URL) => {
       (window as unknown as { __externalDocumentation: string }).__externalDocumentation = String(opened);
       return null;
     };
