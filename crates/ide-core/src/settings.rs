@@ -52,6 +52,8 @@ pub struct Settings {
     /// Per language server, by name (`rust-analyzer`): launch and protocol
     /// options on top of the language definition, or a server defined here.
     pub language_servers: BTreeMap<String, LanguageServerSettings>,
+    /// Languages & Frameworks › JSON Schema Mappings: schemas for JSON and YAML files.
+    pub json_schemas: Vec<JsonSchemaMapping>,
     /// Tools › Download sources: a mirror prefix for the release archives the installer fetches.
     pub tool_downloads: ToolDownloadSettings,
     /// Editor › Inspections profiles.
@@ -656,6 +658,7 @@ impl Default for Settings {
             mcp_server: McpServerSettings::default(),
             agent_security: AgentSecuritySettings::default(),
             scopes: Vec::new(),
+            json_schemas: Vec::new(),
             file_colors: FileColorSettings::default(),
             database: DatabaseSettings::default(),
             settings_sync: SettingsSyncSettings::default(),
@@ -676,6 +679,17 @@ fn default_keymap() -> &'static str {
 pub struct NamedScope {
     pub name: String,
     pub pattern: String,
+}
+
+/// A schema for the JSON and YAML files matching `files`; wins over a built-in SchemaStore mapping.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct JsonSchemaMapping {
+    pub name: String,
+    /// A URL, or a file path relative to the project.
+    pub schema: String,
+    /// Project-relative paths or glob patterns (`config/*.json`, `**/*.app.yaml`).
+    pub files: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -926,6 +940,8 @@ pub struct AppearanceSettings {
     pub widescreen_tool_windows: bool,
     /// Each tool window keeps its own size; off, the windows of a side share one.
     pub remember_tool_window_sizes: bool,
+    /// Tool window shortcuts hide an open unfocused window right away instead of focusing it first.
+    pub toggle_tool_windows_on_shortcut: bool,
     /// View › Appearance › Toolbar; hidden leaves IDEA's compact window header.
     pub show_main_toolbar: bool,
     pub show_status_bar: bool,
@@ -1060,6 +1076,7 @@ impl Default for AppearanceSettings {
             show_tool_window_badges: true,
             widescreen_tool_windows: false,
             remember_tool_window_sizes: false,
+            toggle_tool_windows_on_shortcut: false,
             show_main_toolbar: true,
             show_status_bar: true,
             navigation_bar: NavigationBarPosition::StatusBar,
@@ -2217,6 +2234,21 @@ mod tests {
             assert_eq!(json["appearance"]["showToolWindowBadges"], enabled);
             let restored: Settings = serde_json::from_value(json).unwrap();
             assert_eq!(restored.appearance.show_tool_window_badges, enabled);
+        }
+    }
+
+    #[test]
+    fn toggle_tool_windows_on_shortcut_defaults_off_and_round_trips() {
+        let old: Settings = serde_json::from_str(r#"{"appearance":{"showToolWindowNames":true}}"#).unwrap();
+        assert!(!old.appearance.toggle_tool_windows_on_shortcut);
+        assert!(!Settings::default().appearance.toggle_tool_windows_on_shortcut);
+        for enabled in [true, false] {
+            let mut settings = Settings::default();
+            settings.appearance.toggle_tool_windows_on_shortcut = enabled;
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["appearance"]["toggleToolWindowsOnShortcut"], enabled);
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.appearance.toggle_tool_windows_on_shortcut, enabled);
         }
     }
 

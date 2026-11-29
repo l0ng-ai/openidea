@@ -73,7 +73,8 @@ export function activate(): () => void {
         title: "Install Plugins from Marketplace",
         category: "Plugins",
         hidden: true,
-        // Settings Sync passes the ids; each plugin shows its own install page.
+        // Arg: a marketplace plugin id (Import Settings) or a list of them (Settings Sync); each
+        // plugin shows its own install page.
         run: async ({ arg }) => {
           await installAllFromMarket(arg);
         },

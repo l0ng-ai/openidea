@@ -76,7 +76,7 @@ describe("helpers", () => {
 });
 
 describe("plugins.installFromMarket", () => {
-  it("installs the ids it is given one after another and ignores anything else", async () => {
+  it("installs the id or ids it is given one after another and ignores anything else", async () => {
     const calls: string[] = [];
     const install = async (id: string) => {
       calls.push(`start ${id}`);
@@ -86,6 +86,7 @@ describe("plugins.installFromMarket", () => {
     };
     await installAllFromMarket(["a.one", 3, "a.two"], install);
     await installAllFromMarket("a.three", install);
-    expect(calls).toEqual(["start a.one", "end a.one", "start a.two", "end a.two"]);
+    await installAllFromMarket(null, install);
+    expect(calls).toEqual(["start a.one", "end a.one", "start a.two", "end a.two", "start a.three", "end a.three"]);
   });
 });
