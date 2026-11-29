@@ -3019,6 +3019,8 @@
   "Soft-Wrap": "軟換行",
   "Show Line Numbers": "顯示行號",
   "Show Indent Guides": "顯示縮排參考線",
+  "Disable Sticky Lines for Language": "為目前語言停用粘滯行",
+  "Disable sticky lines for the current document's language without changing the global setting.": "為目前文件的語言停用粘滯行，不變更全域設定。",
   "Show Sticky Lines": "顯示粘滯行",
   "Show Whitespaces": "顯示空白",
   "Use Soft Wraps": "使用軟換行",

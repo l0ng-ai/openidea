@@ -3674,6 +3674,8 @@
   "Soft-Wrap": "软换行",
   "Show Line Numbers": "显示行号",
   "Show Indent Guides": "显示缩进参考线",
+  "Disable Sticky Lines for Language": "为当前语言禁用粘滞行",
+  "Disable sticky lines for the current document's language without changing the global setting.": "为当前文档的语言禁用粘滞行，不更改全局设置。",
   "Show Sticky Lines": "显示粘滞行",
   "Show Whitespaces": "显示空白",
   "Use Soft Wraps": "使用软换行",
