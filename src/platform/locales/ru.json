@@ -300,6 +300,7 @@
   "menu.navigate.nextMethod": "Следующий метод",
   "menu.navigate.previousMethod": "Предыдущий метод",
   "menu.openRecent": "Открыть недавние",
+  "menu.recent.local": "Локальный",
   "menu.recent.none": "Нет недавних проектов",
   "menu.refactor": "Рефакторинг",
   "menu.refactor.changeSignature": "Изменить сигнатуру…",
