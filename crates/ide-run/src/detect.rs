@@ -5,6 +5,7 @@
 
 pub(crate) mod cmake;
 mod dotnet;
+mod swiftpm;
 mod zig;
 
 use crate::RunConfig;
@@ -84,6 +85,7 @@ pub(crate) fn detect_with_profiles(
         }
     }
     detect_projects(root, &["build.zig"], zig::detect, &mut out);
+    detect_projects(root, &["Package.swift"], swiftpm::detect, &mut out);
     // A UE project's `.sln` lists the engine's own tool projects; expanding it would bury the
     // run menu under dozens of `.NET Project` entries that cannot run from here.
     if !ide_workspace::unreal::is_project(root) {
