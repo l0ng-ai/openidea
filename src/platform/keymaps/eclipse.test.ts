@@ -64,6 +64,7 @@ const shared = [
   ["editor.nextTab", "db.nextResultTab"],
   ["editor.prevTab", "db.previousResultTab"],
   ["run.rerun", "debug.rerun", "find.rerun", "usages.rerun"],
+  ["debug.stepInto", "vcs.log.refresh"],
   [
     "debug.smartStepInto",
     "db.refresh",
