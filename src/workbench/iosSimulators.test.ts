@@ -1,8 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import type { IosSimulator, RunConfig } from "@/platform/ipc";
-import { iosSimulatorFor, useIosSimulators } from "./iosSimulators";
+import { iosSimulatorFor, refreshIosSimulators, useIosSimulators } from "./iosSimulators";
 
 vi.mock("./contributions", () => ({ notifications: () => ({ notify: vi.fn() }) }));
+
+const iosSimulators = vi.fn();
+vi.mock("@/platform/ipc", async (original) => ({
+  ...(await original<typeof import("@/platform/ipc")>()),
+  commands: { iosSimulators: () => iosSimulators() },
+}));
 
 const sim = (udid: string, state = "Shutdown"): IosSimulator => ({ udid, name: udid, runtime: "iOS 27.0", state });
 const config = (params?: Record<string, string>) =>
@@ -19,5 +25,25 @@ describe("iosSimulatorFor", () => {
     expect(iosSimulatorFor(config())).toBe("BOOTED");
     useIosSimulators.setState({ list: null });
     expect(iosSimulatorFor(config())).toBeNull();
+  });
+});
+
+describe("refreshIosSimulators", () => {
+  it("keeps the chooser hidden when the first listing fails, and reports later failures", async () => {
+    useIosSimulators.setState({ root: "/p", list: null, error: null });
+    iosSimulators.mockResolvedValueOnce({
+      status: "error",
+      error: { kind: "unavailable", message: "Restricted Mode" },
+    });
+    await refreshIosSimulators();
+    expect(useIosSimulators.getState()).toMatchObject({ list: null, error: null });
+
+    iosSimulators.mockResolvedValueOnce({ status: "ok", data: [sim("A")] });
+    await refreshIosSimulators();
+    expect(useIosSimulators.getState()).toMatchObject({ list: [sim("A")], error: null });
+
+    iosSimulators.mockResolvedValueOnce({ status: "error", error: { kind: "unavailable", message: "simctl failed" } });
+    await refreshIosSimulators();
+    expect(useIosSimulators.getState()).toMatchObject({ list: [sim("A")], error: "simctl failed" });
   });
 });
