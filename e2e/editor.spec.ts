@@ -967,6 +967,40 @@ test("visible Markdown reflows during a tool window drag and distant blocks catc
   await expect.poll(() => width(far)).toBe(await width(near));
 });
 
+test("Cut Line Backward cuts from the previous line start to the primary caret", async ({ workbench: page }) => {
+  const path = "/dev/acme-api/cut-backward.ts";
+  await page.evaluate(async (filePath) => {
+    const backendModule = "/src/editor/core/backend.ts";
+    const servicesModule = "/src/workbench/contributions.ts";
+    const [{ docBackend }, { editorService }] = await Promise.all([
+      import(/* @vite-ignore */ backendModule),
+      import(/* @vite-ignore */ servicesModule),
+    ]);
+    docBackend().files.set(filePath, "first\nsecond\nthird");
+    await editorService().openFile(filePath);
+  }, path);
+
+  const editor = page.locator('.cm-editor[data-language="TypeScript"]').last();
+  await expect(editor.locator(".cm-content")).toBeVisible();
+  await page.evaluate(async () => {
+    const actionsModule = "/src/platform/actions.ts";
+    const { executeAction } = await import(/* @vite-ignore */ actionsModule);
+    const content = document.querySelector(".cm-editor .cm-content") as HTMLElement & {
+      cmTile: { view: { dispatch: (transaction: object) => void; focus: () => void } };
+    };
+    content.cmTile.view.dispatch({ selection: { anchor: 15 } });
+    content.cmTile.view.focus();
+    await executeAction("code.cutLineBackward");
+  });
+  await expect(editor.locator(".cm-line")).toHaveText(["first", "ird"]);
+  const history = await page.evaluate(async () => {
+    const historyModule = "/src/editor/core/clipboardHistory.ts";
+    const { clipboardHistory } = await import(/* @vite-ignore */ historyModule);
+    return clipboardHistory().map((entry: { text: string }) => entry.text);
+  });
+  expect(history[0]).toBe("second\nth");
+});
+
 test("visible Markdown reflows during a drag even when the viewport observer has not marked it", async ({
   workbench: page,
 }) => {

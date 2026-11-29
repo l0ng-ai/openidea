@@ -1,0 +1,101 @@
+---
+title: "Swift"
+description: "基于 sourcekit-lsp 的 Swift 代码智能（SwiftPM 与 Xcode 项目），代码格式化，单文件运行，以及用 lldb-dap 调试。"
+---
+
+OpenIDEA 通过 Swift 工具链自带的语言服务器 [sourcekit-lsp](https://github.com/swiftlang/sourcekit-lsp) 支持 Swift。语法高亮、折叠和结构视图无需任何配置即可使用；补全、导航、诊断、重构和格式化由 sourcekit-lsp 提供。其他语言见[语言支持总览](/zh/languages/index)。
+
+| 语言  | 扩展名                      | 语言服务器    | 调试器   |
+| ----- | --------------------------- | ------------- | -------- |
+| Swift | `.swift`、`.swiftinterface` | sourcekit-lsp | lldb-dap |
+
+## 安装
+
+IDE 不安装 Swift 相关工具。安装一个工具链即可，其中包含 `swift`、`sourcekit-lsp` 和 `lldb-dap`：
+
+- **macOS**：安装 Xcode，或只安装命令行工具（`xcode-select --install`）。iOS、macOS 应用等 Apple 平台项目需要完整的 Xcode。
+- **Linux 和 Windows**：从 [swift.org](https://www.swift.org/install) 安装工具链。
+
+找不到 `sourcekit-lsp` 时，打开 Swift 文件会显示安装提示，没有 **安装** 按钮。在 macOS 上，`/usr/bin/sourcekit-lsp` 运行的是 `xcode-select`（或 `DEVELOPER_DIR`，见[多个 Xcode 版本](#多个-xcode-版本)）所选 Xcode 中的副本。如需使用其他可执行文件，在 **设置 › 语言和框架 › 语言服务器** 中为 sourcekit-lsp 设置 **可执行文件**。
+
+## 语言服务器
+
+sourcekit-lsp 从当前文件向上查找以下文件来确定工作区根目录：`Package.swift`、`buildServer.json`、`compile_commands.json`、`.sourcekit-lsp`。项目内含有其中之一的最外层文件夹就是根目录；都没有时，项目文件夹就是根目录。
+
+之后 sourcekit-lsp 按根目录读取构建设置：
+
+- **SwiftPM**：根目录有 `Package.swift` 时无需配置，sourcekit-lsp 会自己解析包及其依赖。
+- **构建服务器**：根目录中的 `.bsp/*.json` 或 `buildServer.json` 让 sourcekit-lsp 连接一个 Build Server Protocol 服务器。Xcode 项目就用这种方式（见 [Xcode 项目](#xcode-项目)）。
+- **`compile_commands.json`**：编译数据库，例如由 CMake 生成。
+
+`.sourcekit-lsp/config.json` 存放 sourcekit-lsp 自己的选项，见 [sourcekit-lsp 配置文件说明](https://github.com/swiftlang/sourcekit-lsp/blob/main/Documentation/Configuration%20File.md)。
+
+### Xcode 项目
+
+sourcekit-lsp 读不了 `.xcodeproj` 和 `.xcworkspace`。没有构建服务器时，Xcode 项目里的文件拿不到构建设置，会出现“No such module”之类的错误。用下面任一工具在项目根目录生成 `buildServer.json`：
+
+- **[xcode-build-server](https://github.com/SolaWing/xcode-build-server)**：`brew install xcode-build-server`，然后在项目根目录执行：
+
+  ```bash
+  xcode-build-server config -workspace App.xcworkspace -scheme App
+  ```
+
+  没有 workspace 的项目把 `-workspace` 换成 `-project App.xcodeproj`。xcode-build-server 从 Xcode 的构建日志中读取编译参数，所以要先在 Xcode 里或用 `xcodebuild` 构建一次该 scheme；新增文件或修改构建设置后也要重新构建。
+
+- **[sourcekit-xcode-bsp](https://github.com/slime-studio/sourcekit-xcode-bsp)**：需要 Xcode 26 及以上版本。用 `brew install slime-studio/tap/sourcekit-xcode-bsp` 安装，然后在项目根目录执行 `sourcekit-xcode-bsp init`；它会自己找到 `.xcworkspace` 或 `.xcodeproj`，默认面向 iOS 模拟器（即 `buildServer.json` 中的 `platform` 字段）。它还处于早期版本（0.1.x）。
+
+把包含 `buildServer.json`（或 `.bsp/`）的文件夹作为项目打开，或打开它的上级文件夹且中间没有其他根目录标记文件，这样它才会成为工作区根目录。生成文件后重新打开项目，让 sourcekit-lsp 随之启动。
+
+<Tip>`buildServer.json` 里是本机的绝对路径。把它加入 `.gitignore`，不要提交。</Tip>
+
+### 多个 Xcode 版本
+
+要让 sourcekit-lsp 使用某个特定的 Xcode，在服务器的环境中设置 `DEVELOPER_DIR`：在 **设置 › 语言和框架 › 语言服务器** 中选中 sourcekit-lsp，在 **启动 › 环境变量** 中添加；或者写在 `settings.toml` 中：
+
+```toml
+[languageServers.sourcekit-lsp]
+env = { DEVELOPER_DIR = "/Applications/Xcode-beta.app/Contents/Developer" }
+```
+
+按项目设置即可让每个项目使用不同的 Xcode。它只对 sourcekit-lsp 生效；要用同一个 Xcode 构建或运行，在运行配置的环境变量里也设置 `DEVELOPER_DIR`。
+
+## 格式化
+
+**重新格式化代码**（`⌥⌘L` / `Ctrl+Alt+L`）交给 sourcekit-lsp，它使用同一工具链中的 [swift-format](https://github.com/swiftlang/swift-format) 格式化。swift-format 从文件所在文件夹或上级文件夹中的 `.swift-format` 文件读取选项。
+
+## 运行和调试
+
+### 单个文件
+
+`.swift` 文件可以用 **运行上下文配置**（`⌃⇧R` / `Ctrl+Shift+F10`）运行。IDE 用 `PATH` 上的 `swift` 执行 `swift <文件>`。
+
+### SwiftPM 包
+
+目前还没有 SwiftPM 的运行或测试配置。在终端里执行 `swift build`、`swift run` 和 `swift test`，或者为它们新建 **Shell 脚本** 配置（见[运行配置](/zh/guide/run)）。
+
+### 调试
+
+调试使用 lldb-dap。在 macOS 上，IDE 通过 `xcrun -f lldb-dap` 找到 Xcode 中的副本；其他平台使用 `PATH` 上 Swift 工具链自带的副本。调试一个 SwiftPM 可执行程序：
+
+<Steps>
+  <Step title="构建">
+    执行 `swift build`，可执行文件会写到 `.build/debug/<product>`。
+  </Step>
+  <Step title="新建程序配置">
+    在 **运行 › 编辑配置…** 中添加一个 **程序** 配置，把 **可执行文件** 设为 `.build/debug/<product>`，**调试适配器** 设为
+    **lldb-dap (C, C++, Swift)**。
+  </Step>
+  <Step title="调试">
+    用 **调试**（`⌃D` / `Shift+F9`）启动。
+  </Step>
+</Steps>
+
+这个配置不会先构建，修改代码后要重新执行 `swift build`。未安装 CodeLLDB 时，**附加到进程…** 也会用 lldb-dap 附加到正在运行的 Swift 程序。断点、单步和变量视图见[调试](/zh/guide/debugging)。
+
+## 限制
+
+- 还没有针对 SwiftPM 目标或 Xcode scheme 的运行、测试和调试配置，也没有 XCTest 或 Swift Testing 的测试树。
+- Xcode 项目需要你自己生成 `buildServer.json`（见 [Xcode 项目](#xcode-项目)）。
+- **Expand Macro** 不起作用：sourcekit-lsp 会在新文档中显示展开结果，而 IDE 目前还不会打开它。
+- 没有 SwiftUI 预览、Interface Builder、资源目录编辑器和模拟器集成，这些请使用 Xcode。
+- sourcekit-lsp 和 lldb-dap 不由 IDE 安装。

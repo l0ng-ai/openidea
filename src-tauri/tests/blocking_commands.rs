@@ -35,6 +35,7 @@ const OFF_MAIN_THREAD: &[&str] = &[
     "plugin_set_active_file",
     "plugin_set_secret",
     "spring_route_sources",
+    "python_route_sources",
 ];
 
 #[test]

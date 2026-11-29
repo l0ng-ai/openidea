@@ -1011,13 +1011,16 @@ mod remotes;
 mod repo;
 pub use repo::DiffEntry;
 mod roots;
+pub mod settings_repo;
 pub use compare::{CompareResult, CompareScope, RepositoryComparison, WorkingTreeChange};
+mod lfs;
 pub mod shelf;
 mod signing;
 mod staged_text;
 mod status;
 mod submodules;
 pub use index_writes::is_own_index_write;
+pub use lfs::LfsStatus;
 pub use submodules::SubmoduleRollbackSource;
 mod text_encoding;
 mod write;
@@ -1046,7 +1049,7 @@ pub use rebase_editor::{
 };
 pub use remotes::{FetchReport, Remote};
 pub use roots::{ProjectUpdateTarget, Repos};
-pub use signing::{GitSigningConfig, GitSigningEdit, GpgSigningKey};
+pub use signing::{GitSigningConfig, GitSigningEdit, GpgSigningKey, SshSigningKey};
 pub use staged_text::{StagedText, StagedTextEdit, StagingLineHunk, StagingLineHunks};
 
 fn clone_args(url: &str, dest: &str, depth: Option<u32>, recurse_submodules: bool) -> IdeResult<Vec<String>> {

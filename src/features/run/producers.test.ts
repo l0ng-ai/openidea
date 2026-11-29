@@ -1,3 +1,5 @@
+import swiftXCTests from "../../../fixtures/swiftpm-app/Tests/TallyTests/TallyXCTests.swift?raw";
+import swiftTesting from "../../../fixtures/swiftpm-app/Tests/TallyTests/TallySwiftTests.swift?raw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as projectRoots from "@/platform/projectRoots";
 import type { HierarchyItem, RunConfig } from "@/platform/ipc";
@@ -518,6 +520,66 @@ describe("single-file producers (scratches)", () => {
       args: ["run", "tools/gen.zig"],
       cwd: null,
     });
+  });
+
+  it("SwiftPM tests: XCTest methods, @Test functions and suites run swift test --filter in the package", () => {
+    const input = (path: string, content: string, line?: number): ContextInput => ({
+      path: `${ROOT}/${path}`,
+      root: ROOT,
+      configs: [],
+      content,
+      line,
+    });
+    const xc = "fixtures/swiftpm-app/Tests/TallyTests/TallyXCTests.swift";
+    const st = "fixtures/swiftpm-app/Tests/TallyTests/TallySwiftTests.swift";
+    expect(fileTargets(input(xc, swiftXCTests), swiftXCTests).map((t) => [t.kind, t.name, t.line])).toEqual([
+      ["suite", "TallyXCTests", 3],
+      ["test", "TallyXCTests.testTotalOfNothingIsZero", 4],
+      ["test", "TallyXCTests.testTotalAddsPrices", 8],
+      ["test", "TallyXCTests.testDeliberatelyFails", 13],
+    ]);
+    expect(fileTargets(input(st, swiftTesting), swiftTesting).map((t) => [t.kind, t.name, t.line])).toEqual([
+      ["suite", "TallySuite", 4],
+      ["test", "TallySuite.addsPrices", 5],
+      ["test", "TallySuite.singlePrice", 10],
+      ["test", "TallySuite.deliberatelyFails", 16],
+      ["test", "freeFunctionTest", 21],
+    ]);
+    const e = env({ swift: "6.4" });
+    const one = produceContext(input(xc, swiftXCTests, 9), e)!;
+    expect(one).toMatchObject({ name: "TallyXCTests.testTotalAddsPrices", scope: "element" });
+    expect(one.config).toMatchObject({
+      kind: "swift",
+      args: ["test", "--filter", String.raw`\.TallyXCTests/testTotalAddsPrices\b`],
+      cwd: "fixtures/swiftpm-app",
+      isTest: true,
+    });
+    expect(produceContext(input(st, swiftTesting, 4), e)!.config!.args[2]).toBe(String.raw`\.TallySuite\b`);
+    expect(produceContext(input(st, swiftTesting, 21), e)!.config!.args[2]).toBe(String.raw`\.freeFunctionTest\b`);
+    // Nested types, attributes on their own line, a package at the project root.
+    const nested = [
+      "import Testing",
+      "struct Outer {",
+      "  @Suite(.serialized)",
+      "  struct Inner {",
+      '    @Test("Each", arguments: [1, 2])',
+      "    func each(n: Int) { #expect(n > 0) }",
+      "    func helper() {}",
+      "  }",
+      "}",
+    ].join("\n");
+    expect(fileTargets(input("Tests/AppTests/N.swift", nested), nested).map((t) => t.path)).toEqual([
+      ["Outer"],
+      ["Outer", "Inner"],
+      ["Outer", "Inner", "each"],
+    ]);
+    expect(produceContext(input("Tests/AppTests/N.swift", nested, 5), e)!.config).toMatchObject({
+      args: ["test", "--filter", String.raw`\.Outer/Inner/each\b`],
+      cwd: null,
+    });
+    // Outside a test target (`Sources/`), or without a test framework import: no targets.
+    expect(fileTargets(input("Sources/App/N.swift", nested), nested)).toEqual([]);
+    expect(fileTargets(input("Tests/AppTests/N.swift", "func testX() {}"), "func testX() {}")).toEqual([]);
   });
 
   it("Rust in a Cargo project: cargo run --bin / --example, not rustc", () => {

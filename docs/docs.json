@@ -138,6 +138,7 @@
                   "en/languages/cpp",
                   "en/languages/csharp",
                   "en/languages/rust",
+                  "en/languages/swift",
                   "en/languages/sql"
                 ]
               },
@@ -367,6 +368,7 @@
                   "zh/languages/cpp",
                   "zh/languages/csharp",
                   "zh/languages/rust",
+                  "zh/languages/swift",
                   "zh/languages/sql"
                 ]
               },

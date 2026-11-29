@@ -40,6 +40,7 @@ import { buildFileTree, dirKeys, type FileTreeNode } from "../fileTree";
 import styles from "../GitLog.module.css";
 import {
   canApplySelectedChanges,
+  canOpenRepositoryVersion,
   absolutePath,
   changesArg,
   changesDiffData,
@@ -573,6 +574,12 @@ export function changesMenu(changes: LogChange[], source?: { commit: Commit; tot
       action: "vcs.log.changes.jumpToSource",
       arg: changes,
       disabled: !changes.some((c) => c.after && !c.readOnly),
+    },
+    {
+      kind: "action",
+      action: "vcs.log.changes.openRepositoryVersion",
+      arg: changes,
+      disabled: !canOpenRepositoryVersion(changes),
     },
     { kind: "separator" },
     {

@@ -611,6 +611,7 @@ const LINKED_TAG_LANGUAGES = new Set([
   "vue",
   "jsp",
   "django-html",
+  "jinja-html",
   "astro",
   "typescriptreact",
   "javascriptreact",

@@ -1,6 +1,6 @@
 [package]
 name = "ide-android"
-description = "Android devices and logcat for the Logcat tool window, driven through the adb CLI"
+description = "Android devices and iOS Simulators and their logs for the Logcat tool window, driven through adb and simctl"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 ide-core.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 specta.workspace = true
 which = "8"
 
