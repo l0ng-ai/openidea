@@ -1,13 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { executeAction, getAction, isActionKeyEnabled } from "@/platform/actions";
+import { getContext, setContext } from "@/platform/context";
 import { IDEA_ACTIONS } from "@/platform/ideaActions";
 import { intellijMacos } from "@/platform/keymaps/intellij-macos";
 import { intellijWindows } from "@/platform/keymaps/intellij-windows";
 import { registerHistoryActions } from "../historyActions";
 
 let unregister: (() => void) | undefined;
+const originalContext = getContext();
 
 beforeEach(() => {
+  setContext("vcsAvailable", true);
+  setContext("activeToolWindow", "git");
   document.body.innerHTML = `
     <div data-vcs-log-filters><input aria-label="Filter by message" /></div>
     <div data-vcs-log-filters data-active>
@@ -22,6 +26,8 @@ beforeEach(() => {
 afterEach(() => {
   unregister?.();
   unregister = undefined;
+  setContext("vcsAvailable", originalContext.vcsAvailable);
+  setContext("activeToolWindow", originalContext.activeToolWindow);
   document.body.replaceChildren();
 });
 
