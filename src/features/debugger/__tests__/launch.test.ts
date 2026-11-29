@@ -514,6 +514,22 @@ describe("run config → launch config", () => {
     expect(gdb.extraJson).toBeNull();
   });
 
+  it("swift run under lldb-dap debugs the built product with the arguments after it", () => {
+    const run = rc({
+      kind: "swiftpm",
+      command: "swift",
+      args: ["run", "--skip-build", "greet", "--loud"],
+      cwd: "pkg",
+      debugAdapter: "lldb-dap",
+      params: { product: "greet", program: ".build/debug/greet" },
+    });
+    expect(launchConfigFor(run, "/p")).toMatchObject({
+      program: "/p/pkg/.build/debug/greet",
+      args: ["--loud"],
+      cwd: "/p/pkg",
+    });
+  });
+
   it.each(["native", "cmake-application"])(
     "maps %s CMake debug-info paths to the editor's canonical source root",
     (kind) => {

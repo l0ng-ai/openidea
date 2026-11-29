@@ -388,6 +388,11 @@ function godotLaunch(rc: RunConfig, cwd: string): LaunchConfig {
 /** A native program under CodeLLDB, lldb-dap or GDB: program, args, cwd, env. */
 function nativeLaunch(rc: RunConfig, cwd: string, adapter: string): LaunchConfig {
   const out: LaunchConfig = { ...base(rc, adapter, cwd), program: resolveCommand(rc.command, cwd), args: [...rc.args] };
+  // `swift run <product> <args…>`: debug the product its before launch build left behind.
+  if (rc.kind === "swiftpm" && rc.params?.program && rc.params.product) {
+    out.program = join(cwd, rc.params.program);
+    out.args = rc.args.slice(rc.args.indexOf(rc.params.product) + 1);
+  }
   // lldb-dap takes the environment as `KEY=VALUE` strings.
   if (adapter === "lldb-dap") {
     const from = rc.params?.cmakeSourceRoot;
