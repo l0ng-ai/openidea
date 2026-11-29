@@ -42,6 +42,7 @@ import { useFileDecoration } from "@/workbench/contributions";
 import { highlightTokens, languageForPath, type CodeToken } from "@/editor/lsp/markdown";
 import { badgeKind, basename, openInListOrder, openLocation, relDir } from "../common/open";
 import { parseLocationQuery } from "../common/query";
+import { setTextSearchOption, useFindPopup } from "../find/store";
 import { CodePreview, type PreviewHighlight } from "../find/parts";
 import { SeController, type SeSnapshot } from "./controller";
 import { ipcDeps, loadLanguages } from "./deps";
@@ -91,6 +92,12 @@ const SE_SCOPES: Array<{ value: SeScope; label: string }> = [
 /** Keys the query field handles itself (`onKeyDown`), in every modifier combination. */
 const SEARCH_KEYS: ReadonlySet<string> = new Set(["Enter", "Tab", "ArrowUp", "ArrowDown", "PageUp", "PageDown"]);
 
+const TEXT_OPTION_MNEMONICS: Readonly<Record<string, "caseSensitive" | "wholeWord" | "isRegex">> = {
+  KeyC: "caseSensitive",
+  KeyW: "wholeWord",
+  KeyX: "isRegex",
+};
+
 /**
  * macOS's Ctrl+N / Ctrl+P (Emacs-style, as in the completion popup): the arrow key they stand for.
  * Elsewhere Ctrl+N is a keymap action (Go to Class), so they stay unclaimed.
@@ -137,6 +144,9 @@ function SearchEverywhereDialog() {
   const ctx = useSearchEverywhere((s) => s.ctx);
   const preview = useSearchEverywhere((s) => s.preview);
   const filters = useSearchEverywhere((s) => s.filters);
+  const caseSensitive = useFindPopup((s) => s.caseSensitive);
+  const wholeWord = useFindPopup((s) => s.wholeWord);
+  const isRegex = useFindPopup((s) => s.isRegex);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -173,8 +183,13 @@ function SearchEverywhereDialog() {
     };
   }, [needsLanguages, byExt]);
   const filter = useMemo(
-    () => resolveFilter(filters, tab, byExt ? (path) => languageOf(path, byExt) : undefined),
-    [filters, tab, byExt],
+    () =>
+      resolveFilter(filters, tab, byExt ? (path) => languageOf(path, byExt) : undefined, {
+        caseSensitive,
+        wholeWord,
+        isRegex,
+      }),
+    [filters, tab, byExt, caseSensitive, wholeWord, isRegex],
   );
   const [toggleTick, setToggleTick] = useState(0);
   const bumpToggles = () => setToggleTick((t) => t + 1);
@@ -457,6 +472,14 @@ function SearchEverywhereDialog() {
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (isImeKey(e.nativeEvent)) return;
+    if (tab === "text" && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+      const option = TEXT_OPTION_MNEMONICS[e.code] ?? TEXT_OPTION_MNEMONICS[`Key${e.key.toUpperCase()}`];
+      if (option) {
+        e.preventDefault();
+        setTextSearchOption(option, !useFindPopup.getState()[option]);
+        return;
+      }
+    }
     if (e.key === "Tab") {
       e.preventDefault();
       e.stopPropagation();
@@ -700,6 +723,40 @@ function SearchEverywhereDialog() {
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onKeyDown}
           />
+          {tab === "text" && (
+            <div className={styles.textOptions}>
+              <IconButton
+                icon="case"
+                size="small"
+                iconSize={14}
+                title={tx("Match Case")}
+                shortcut={formatBinding("Alt+C")}
+                pressed={caseSensitive}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setTextSearchOption("caseSensitive", !caseSensitive)}
+              />
+              <IconButton
+                icon="word"
+                size="small"
+                iconSize={14}
+                title={tx("Words")}
+                shortcut={formatBinding("Alt+W")}
+                pressed={wholeWord}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setTextSearchOption("wholeWord", !wholeWord)}
+              />
+              <IconButton
+                icon="regex"
+                size="small"
+                iconSize={14}
+                title={tx("Regex")}
+                shortcut={formatBinding("Alt+X")}
+                pressed={isRegex}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setTextSearchOption("isRegex", !isRegex)}
+              />
+            </div>
+          )}
           {snap?.loading && !emptyQuery && <Spinner size={14} className={styles.spinner} />}
           {hint && (
             <span className={styles.hint} aria-hidden>
