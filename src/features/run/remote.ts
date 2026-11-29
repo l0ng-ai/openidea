@@ -9,6 +9,8 @@ import { executeAction } from "@/platform/actions";
 import { tx, txTemplate } from "@/platform/i18n";
 import { call, commands, IpcError, type RunConfig } from "@/platform/ipc";
 import { inContainer, type SshConfigValid } from "@/platform/remoteSettings";
+import { validateLanguages } from "@/platform/languageSettings";
+import { useProject } from "@/platform/project";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { notifications } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
@@ -54,32 +56,53 @@ export function withTarget(config: RunConfig, target: string): RunConfig {
   return target || workflowSettings().run.defaultTarget ? { ...rest, target } : rest;
 }
 
-/** A Python configuration on a Docker / Compose target: debugged in its container (`debugInContainer`). */
-export function containerDebuggable(
-  config: RunConfig,
+const PYTHON_KINDS = new Set(["python", "pytest", "unittest", "doctest", "django-test", "celery"]);
+
+/**
+ * The id of the Docker / Compose run target `config` runs in: its own target, else, for a Python
+ * configuration, the project interpreter's (`target:<id>`, as ide-sdk's `run_target` picks it).
+ */
+export function containerTarget(
+  config: RunConfig | null | undefined,
   targets: readonly RuntimeRunTarget[] = allRunTargets(),
-): boolean {
+): string | null {
+  if (!config) return null;
+  const interpreter = validateLanguages(useProject.getState().settings?.languages).python.interpreter.trim();
+  const program = config.command.split(/[\\/]/).at(-1) ?? "";
+  const python = PYTHON_KINDS.has(config.kind) || /^python[\d.]*(\.exe)?$/.test(program);
+  const id =
+    config.target ??
+    (python && interpreter.startsWith("target:") ? interpreter.slice("target:".length).trim() : null) ??
+    withRunTarget(config).target;
+  const target = id ? targetOf({ target: id }, targets) : undefined;
+  return target && inContainer(target) ? target.id : null;
+}
+
+/** A Python configuration on an SSH, Docker or Compose target: debugged there (`debugOnTarget`). */
+export function targetDebuggable(config: RunConfig, targets: readonly RuntimeRunTarget[] = allRunTargets()): boolean {
   const target = targetOf(config, targets);
-  return !!target && inContainer(target) && config.debugAdapter === "debugpy";
+  return !!target && (target.kind === "ssh" || inContainer(target)) && config.debugAdapter === "debugpy";
 }
 
 /**
- * Debugging on run targets isn't supported, except Python in containers: tells so
- * (offering Run) and returns true when `config` can't be debugged where it runs.
+ * Debugging on run targets is supported for Python on SSH and container targets: tells
+ * so (offering Run) and returns true when `config` can't be debugged where it runs.
  */
 export function remoteDebugBlocked(config: RunConfig, targets: readonly RuntimeRunTarget[] = allRunTargets()): boolean {
   config = withRunTarget(config);
-  if (!config.target || containerDebuggable(config, targets)) return false;
+  if (!config.target || targetDebuggable(config, targets)) return false;
   const target = targetName(config, targets) ?? config.target;
-  const container = targetOf(config, targets);
+  const where = targetOf(config, targets);
   notifications().notify({
     group: "run",
     level: "warning",
     key: "run.remoteDebug",
     title:
-      container && inContainer(container)
+      where && inContainer(where)
         ? "Only Python can be debugged in containers"
-        : "Debugging on run targets is not supported",
+        : where?.kind === "ssh"
+          ? "Only Python can be debugged on SSH run targets"
+          : "Debugging on run targets is not supported",
     body: txTemplate(
       `'${config.name}' runs on ${target}. Run it, or choose “Local machine” under “Run on” to debug it.`,
     ),

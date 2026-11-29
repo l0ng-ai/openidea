@@ -24,7 +24,7 @@ description: "创建、编辑和启动运行配置，从装订区运行代码，
 | `Cargo.toml`                                                                                    | 每个二进制一个 `cargo run`，以及 `cargo test`、`cargo build`；包含 workspace 成员                                                  |
 | `build.gradle(.kts)` / `pom.xml`                                                                | Gradle、Maven 运行配置                                                                                                             |
 | `go.mod` / `go.work`                                                                            | Go 程序和测试                                                                                                                      |
-| `pyproject.toml`、`setup.py`、`requirements.txt`、`pytest.ini`、`tox.ini`、`manage.py`、`.venv` | Python 程序、pytest、Django                                                                                                        |
+| `pyproject.toml`、`setup.py`、`requirements.txt`、`pytest.ini`、`tox.ini`、`manage.py`、`.venv` | Python 程序、pytest、Django、Flask 和 FastAPI 应用                                                                                 |
 | `composer.json`、`phpunit.xml`                                                                  | PHPUnit                                                                                                                            |
 | Ruby 项目（`Gemfile`、`Rakefile` 等）                                                           | Rake task、RSpec、Minitest                                                                                                         |
 | `CMakeLists.txt`                                                                                | CMake 构建和运行目标                                                                                                               |
@@ -97,6 +97,8 @@ description: "创建、编辑和启动运行配置，从装订区运行代码，
 | **Tomcat 服务器**                                     | 在本地 Tomcat 里运行 WAR 应用                                   |
 | **Python**                                            | Python 脚本或 `-m` 模块                                         |
 | **pytest** / **Django 测试**                          | pytest 测试、`manage.py test`                                   |
+| **Flask 服务器** / **FastAPI**                        | `flask run`、`uvicorn module:app`                               |
+| **Celery**                                            | Celery worker（可带 Beat），或用 `celery call` 发送一个任务     |
 | **Ruby 语言** / **Rake 任务** / **RSpec 测试**        | Ruby 脚本、Rake 任务、RSpec 用例                                |
 | **PHPUnit**                                           | PHPUnit 测试                                                    |
 | **Go 构建** / **Go 测试**                             | Go 应用、Go 测试                                                |
@@ -109,7 +111,7 @@ description: "创建、编辑和启动运行配置，从装订区运行代码，
 
 ### 通用字段
 
-- **运行于**：本地计算机，或在 **设置 › 构建、执行、部署 › 运行目标** 中添加的 SSH 主机。运行目标上不支持调试。参见 [SSH](/zh/guide/remote/ssh)。
+- **运行于**：本地计算机，或在 **设置 › 构建、执行、部署 › 运行目标** 中添加的 SSH 主机。运行目标上只能调试 Python 配置，见 [Python 调试](/zh/languages/python#调试)。参见 [SSH](/zh/guide/remote/ssh)。
 - **工作目录**：相对于项目根目录，留空即项目根目录。可以使用路径宏 `$PROJECT_DIR$`、`$ContentRoot$`、`$MODULE_DIR$`、`$MODULE_WORKING_DIR$` 和 `$USER_HOME$`，在配置启动时展开，因此共享的配置在每台机器上都能用。
 - **环境变量**：`VAR=value` 形式，用 `;` 分隔。点旁边的列表按钮打开“环境变量”对话框，可以关闭 **包括系统环境变量**。
 - **调试适配器**：按“调试”时这个配置使用哪个调试器（如 `debugpy`、`js-debug`、`codelldb`、`delve`）。

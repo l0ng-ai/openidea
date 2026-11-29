@@ -94,7 +94,7 @@ The **+** button in its toolbar installs a package from elsewhere: **Install fro
 Other options on the page:
 
 - **Activate virtualenv** (section **Terminal**): new terminal sessions run the virtualenv's activate script.
-- **Documentation string format** (section **Docstrings**): Plain, reStructuredText, Epytext, NumPy or Google. Typing `"""` and Enter under a `def` or `class` inserts a docstring stub in that format (parameters, return value, raised exceptions), and docstring tags and keywords are highlighted in it.
+- **Documentation string format** (section **Docstrings**): Plain, reStructuredText, Epytext, NumPy or Google. Typing `"""` and Enter under a `def` or `class` inserts a docstring stub in that format (parameters, return value, raised exceptions), and docstring tags and keywords are highlighted in it. With the caret on a function name, **Alt+Enter** (macOS: **⌥↵**) › **Insert a documentation string stub** inserts the same stub immediately after the function header, with the caret on its summary. The intention is not offered when the function already has a docstring.
 
 ### Formatting
 
@@ -121,6 +121,8 @@ OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `s
 
 Tools run through the project's manager: `uv run` when there is a `uv.lock`, `poetry run` with a `poetry.lock`, `pdm run` with a `pdm.lock`, the tools of `.venv` or `venv`, or `pixi run` for a pixi environment. When you select an interpreter in settings, the configurations use it directly.
 
+When that interpreter belongs to a conda environment, runs, tests and debug sessions get what `conda activate` sets: `CONDA_PREFIX`, `CONDA_DEFAULT_ENV` and the environment's folders at the front of `PATH` (on Windows also `Library\bin`, which holds the DLLs packages such as numpy load). The environment's `etc/conda/activate.d` scripts are not run, so variables they set (for example `GDAL_DATA` or `JAVA_HOME`) are missing; add them to the run configuration's environment variables.
+
 In the editor, gutter icons run or debug:
 
 - a file's `if __name__ == "__main__":` block,
@@ -140,12 +142,21 @@ Run with Coverage uses coverage.py in the project interpreter, and Profile uses 
 
 Jupyter notebooks (`.ipynb`) run on a Python interpreter; see [Notebooks](/en/guide/notebook).
 
+### Plots
+
+matplotlib figures from runs, debug sessions and the Python Console go to the **Plots** tool window (right) instead of matplotlib's own window: `plt.show()` adds every open figure, and `Figure.show()` adds that figure. The window keeps the newest 100 plots; you can save one as PNG, copy it to the clipboard or delete it.
+
+- A run that sets `MPLBACKEND` itself keeps its backend, including one inherited from the login shell or the project's `.envrc`. A `backend:` line in `matplotlibrc` is overridden.
+- The IDE's backend is found through `PYTHONPATH`. A child process that drops `PYTHONPATH` but keeps `MPLBACKEND` (`python -I`, or `subprocess` with a replaced `env`) cannot import it; unset `MPLBACKEND` for that process.
+- Turn it off with **Show plots in tool window** on **Settings › Languages & Frameworks › Python Interpreter**.
+
 ## Debugging
 
 Python debugging uses debugpy. If it is missing when you start a debug session, OpenIDEA offers to install it. The IDE keeps a private copy of debugpy in its tools folder and loads it into whichever interpreter runs your program, so you do not need debugpy in the project environment.
 
 - Scripts, `python -m` modules and console scripts such as `pytest` or `uvicorn` can be debugged. Programs started through `uv run`, `poetry run`, `pdm run`, `pipenv run`, `hatch run` or `rye run` run in that manager's environment.
 - Debugging `manage.py` enables Django support in debugpy.
+- A configuration that runs on an SSH, Docker or Compose run target is debugged there: the program starts under debugpy on the target and the debugger attaches with the project folder mapped onto the target's. On an SSH host, debugpy listens on the host's loopback interface and the IDE connects through the SSH connection. When the host's interpreter has no debugpy, the IDE uploads its own copy to `~/.openidea/debug` on the host (once per debugpy version). As with `debugpy --listen`, other users of the host can connect to that port until the debugger has attached.
 - **Attach to Process…** (`⌥⇧F5` / `Ctrl+Alt+F5`) lists local Python processes under **Python (debugpy)**.
 - The **Python Remote Debug (debugpy)** configuration attaches to a process started with `python -m debugpy --listen`, locally or on another machine, with local and remote root mapping.
 - The **Python Debug Server** configuration works the other way round: the IDE listens and the program connects with `import debugpy; debugpy.connect(("localhost", 5678)); debugpy.wait_for_client()`, from a container or another machine too. Install the IDE debugger's debugpy version where the program runs; the Debug console warns when they differ. A VS Code `attach` with `"listen"` imports as this configuration; its `listen.host` `0.0.0.0` is where VS Code binds, so it imports as `localhost`. For a program in a container or on another machine, set the IDE host name to an address it can reach, such as `host.docker.internal`.
@@ -159,7 +170,15 @@ See [Debugging](/en/guide/debugging) for breakpoints, stepping and the debugger 
 
 ## Framework support
 
-Django is the only framework with dedicated support: the `manage.py runserver` and `manage.py test` configurations, the **Django tests** configuration type (target, settings module, options), running single `TestCase` tests from the gutter, and Django mode in the debugger. Other frameworks (Flask, FastAPI and so on) run as ordinary scripts or console scripts.
+Django has the `manage.py runserver` and `manage.py test` configurations, the **Django tests** configuration type (target, settings module, options), running single `TestCase` tests from the gutter, and Django mode in the debugger. Other frameworks run as ordinary scripts or console scripts, except Flask and FastAPI below.
+
+### Flask and FastAPI
+
+The **Flask server** configuration runs `python -m flask run` with `FLASK_APP` and `FLASK_DEBUG` set, which every Flask version reads: **Application** is the `FLASK_APP` value (a module or file, optionally with the app or factory, `hello:create_app()`; empty finds `app.py` or `wsgi.py`), **Debug mode** sets `FLASK_DEBUG=1` (reloader and the in-browser debugger), and **Host**, **Port** and **Additional options** go to `flask run`. The **FastAPI** configuration runs `python -m uvicorn <module:app>` with **Reload on code changes** (`--reload`), **Host**, **Port** and further uvicorn options. Both use the Interpreter choice of Python configurations and debug with debugpy; Jinja2 template breakpoints work under Flask.
+
+Under the debugger, Flask runs with `--no-debugger`, so exceptions reach debugpy instead of the in-browser debugger. With a reloader, requests are served by a child process: breakpoints stop there while **Attach to subprocess automatically while debugging** is on (the default, under **Settings › Build, Execution, Deployment › Python Debugger**); with it off, debugging runs without the reloader (`--no-reload`, no `--reload`).
+
+A top-level `app.py`, `wsgi.py` or `main.py`, or `app/main.py`, also under `src/`, that assigns `Flask(...)` or `FastAPI(...)` (or `flask.Flask(...)`, `fastapi.FastAPI(...)`) to a module-level name gets one of these configurations detected (`flask run` with `FLASK_APP=app`, `uvicorn app.main:app --reload`). An app created inside a factory function is not detected; add the configuration by hand. Detection doesn't check that Flask or uvicorn is installed.
 
 ### Django templates
 
@@ -168,6 +187,18 @@ The HTML and text files in a `templates` folder of a Django project (one with a 
 With **Django Template LSP** (`djlsp`, installed from **Settings › Languages & Frameworks › Language Servers**), the template tags, filters, template names (`{% extends %}`, `{% include %}`), static files and URL names of the project complete, show their documentation on hover, and **Go to Declaration** opens the template or the tag's Python source. It reads them by running Django with the project interpreter, so Django has to be installed there.
 
 An HTML file elsewhere with Django tags shows a banner that switches it to Django Template or keeps it as HTML; either choice is the file's **Override File Type**.
+
+### Jinja2 templates
+
+`.jinja`, `.jinja2` and `.j2` files open as Jinja2 templates. The extension before them decides what is between the tags: `page.html.j2`, `base.html.jinja` and the other `.html.*` / `.htm.*` names are **Jinja2 HTML** files, any other name (`nginx.conf.j2`, `values.yaml.jinja2`, `base.jinja`) is a **Jinja2 Template** of plain text. Tags, expressions, filters and comments are highlighted, block statements (`{% block %}`, `{% if %}`, `{% for %}`, `{% macro %}` and the others) fold and indent their content, and Jinja's tags, filters and tests complete. Typing `%` between braces makes `{% %}`. **Comment with Line Comment** and **Comment with Block Comment** use `{# … #}`. In Jinja2 HTMLs the markup is highlighted too, tags close and rename in pairs, and the HTML language server and Emmet work between the template tags. A Python debug configuration stops at breakpoints in both. To open another file as a Jinja2 template, such as a `base.jinja` that holds HTML, use its **Override File Type**.
+
+### Celery
+
+The **Celery** configuration type (**Run › Edit Configurations…**) runs a worker, `python -m celery -A <app> worker`, with the Celery Beat scheduler when **Run Beat scheduler** is on (`-B`). In **Enqueue task** mode it sends one task to the broker with `celery call`: the task's module and name, its arguments as a JSON list and keyword arguments as a JSON object. **Parameters** go after the command (`--loglevel INFO`, `-P solo`). Both run on the project interpreter and can be debugged; breakpoints in tasks stop in the worker's pool processes when **Attach to subprocess automatically while debugging** is on.
+
+- When **Celery app** is empty, a task is sent with its own module as the app (`-A proj.tasks`). Tasks declared with `@shared_task` in a module that doesn't import the app need **Celery app** set (`proj`).
+- On Windows the default prefork pool doesn't work: add `-P solo` to **Parameters**. Celery also refuses `-B` there, so run Beat as its own process (`celery -A proj beat`) instead of **Run Beat scheduler**.
+- Each pool process the debugger attaches to shows up as its own debug session. With `-P solo` tasks run in the worker process itself, so there is only one.
 
 ## Limitations
 

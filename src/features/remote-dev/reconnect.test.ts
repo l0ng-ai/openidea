@@ -27,7 +27,7 @@ vi.mock("@/workbench/messages", () => ({ confirm }));
 
 import { getContext } from "@/platform/context";
 import { enableRemote, useRemote } from "@/platform/remote";
-import { installReconnect, reconnectNow, RETRY_DELAYS_MS } from "./reconnect";
+import { installReconnect, PASSIVE_RECONNECT_MS, reconnectNow, RETRY_DELAYS_MS } from "./reconnect";
 
 const session: RemoteSession = {
   target: { kind: "ssh", config: "box" },
@@ -150,4 +150,39 @@ it("ignores a lost connection of a window that is no longer remote", async () =>
   await settle();
   expect(useRemote.getState().lost).toBeNull();
   expect(reconnectRemote).not.toHaveBeenCalled();
+});
+
+it("auto-reconnects after a long Wi-Fi outage on browser online or passive poll unless dirty or taken over", async () => {
+  vi.useFakeTimers();
+  try {
+    uninstall();
+    reconnectRemote.mockRejectedValue(new Error("Network down"));
+    uninstall = installReconnect(async (ms) => {
+      waits.push(ms);
+    });
+    lose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reconnectRemote).toHaveBeenCalledTimes(RETRY_DELAYS_MS.length);
+    expect(notify).toHaveBeenCalledOnce();
+
+    // Unsaved edits block automatic passive reconnect on `online`.
+    dirty.ids = [1];
+    window.dispatchEvent(new Event("online"));
+    expect(reconnectRemote).toHaveBeenCalledTimes(RETRY_DELAYS_MS.length);
+
+    // Clean state: passive 60s timer tries once, then `online` succeeds when Wi-Fi returns!
+    dirty.ids = [];
+    await vi.advanceTimersByTimeAsync(PASSIVE_RECONNECT_MS);
+    expect(reconnectRemote).toHaveBeenCalledTimes(RETRY_DELAYS_MS.length + 1);
+
+    reconnectRemote.mockImplementationOnce(async () => {
+      useRemote.setState({ lost: null, reconnecting: false });
+    });
+    window.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reconnectRemote).toHaveBeenCalledTimes(RETRY_DELAYS_MS.length + 2);
+    expect(useRemote.getState().lost).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });

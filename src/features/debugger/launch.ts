@@ -163,6 +163,16 @@ function debugpyLaunch(rc: RunConfig, cwd: string, templates: TemplateBreakpoint
     out.args = args.slice(1);
     if (args[0].endsWith("manage.py")) extra.django = true;
   }
+  // Werkzeug's in-browser debugger would catch exceptions before debugpy does. A reloader serves requests from
+  // a child process, which stops at breakpoints only when subprocesses are attached: without that, no reload.
+  const served = out.args ?? [];
+  const run = served.indexOf("run");
+  if (extra.module === "flask" && run >= 0) {
+    const off = ["--no-debugger", ...(dbg.python.attachSubprocess ? [] : ["--no-reload"])];
+    out.args = [...served.slice(0, run + 1), ...off.filter((a) => !served.includes(a)), ...served.slice(run + 1)];
+  } else if (extra.module === "uvicorn" && !dbg.python.attachSubprocess) {
+    out.args = served.filter((a) => a !== "--reload");
+  }
   // A Django Template's breakpoint needs `django` however Django starts (uvicorn, gunicorn, pytest-django).
   if (extra.module === "django" || templates.django) extra.django = true;
   // Jinja2 templates' breakpoints: Flask, or one already in a template (`python app.py`). Not on for every
@@ -388,6 +398,11 @@ function godotLaunch(rc: RunConfig, cwd: string): LaunchConfig {
 /** A native program under CodeLLDB, lldb-dap or GDB: program, args, cwd, env. */
 function nativeLaunch(rc: RunConfig, cwd: string, adapter: string): LaunchConfig {
   const out: LaunchConfig = { ...base(rc, adapter, cwd), program: resolveCommand(rc.command, cwd), args: [...rc.args] };
+  // `swift run <product> <args…>`: debug the product its before launch build left behind.
+  if (rc.kind === "swiftpm" && rc.params?.program && rc.params.product) {
+    out.program = join(cwd, rc.params.program);
+    out.args = rc.args.slice(rc.args.indexOf(rc.params.product) + 1);
+  }
   // lldb-dap takes the environment as `KEY=VALUE` strings.
   if (adapter === "lldb-dap") {
     const from = rc.params?.cmakeSourceRoot;
