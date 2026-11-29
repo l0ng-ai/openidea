@@ -823,6 +823,8 @@ pub struct XcodebuildMessages {
     paths: PathMap,
     lines: Lines,
     seen: HashSet<(Option<PathBuf>, Option<Range>, String)>,
+    /// xcodebuild printed its result (`** BUILD SUCCEEDED **`); what follows is the app's console.
+    done: bool,
 }
 
 impl XcodebuildMessages {
@@ -834,11 +836,21 @@ impl XcodebuildMessages {
             paths: PathMap::new(root),
             lines: Lines::default(),
             seen: HashSet::new(),
+            done: false,
         }
     }
 
     /// Messages completed by `line` (without its line break).
     pub fn feed(&mut self, line: &str) -> Vec<BuildMessage> {
+        if self.done {
+            return Vec::new();
+        }
+        let result = parse::strip_ansi(line);
+        let result = result.trim();
+        if result.len() > 6 && result.starts_with("** ") && result.ends_with(" **") {
+            self.done = true;
+            return self.finish();
+        }
         let raws = self.parser.feed(line).messages;
         self.resolve(raws)
     }
@@ -1422,6 +1434,26 @@ mod tests {
             (out[1].path.is_none(), out[1].text.as_str()),
             (true, "Undefined symbols\n\"_sym\", referenced from:")
         );
+    }
+
+    #[test]
+    fn xcodebuild_messages_stop_at_the_build_result() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut x = XcodebuildMessages::new(tmp.path(), tmp.path());
+        let mut out = Vec::new();
+        // An Xcode run configuration's output: the build, then the app's own console.
+        for line in [
+            "/p/Demo/Demo.xcodeproj: Demo: ld: warning: Could not find or use auto-linked framework 'UIUtilities'",
+            "** BUILD SUCCEEDED **",
+            "error: request failed",
+            "warning: low memory",
+            "Demo/ContentView.swift:12: Fatal error: Unexpectedly found nil while unwrapping an Optional value",
+        ] {
+            out.extend(x.feed(line));
+        }
+        out.extend(x.finish());
+        let texts: Vec<_> = out.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(texts, ["Could not find or use auto-linked framework 'UIUtilities'"]);
     }
 
     #[cfg(unix)]
