@@ -192,6 +192,27 @@ function serializeServerToJson(server?: McpServer): string {
   return JSON.stringify({ mcpServers: { [server.name]: entry } }, null, 2);
 }
 
+/** The built-in server's tools and status; a failed listing becomes a failed probe. */
+async function readBuiltin(backend: McpBackend): Promise<{ probe: McpProbeResult; status: McpServerStatus | null }> {
+  const status = backend.builtinStatus ? backend.builtinStatus().catch(() => null) : Promise.resolve(null);
+  try {
+    const probe = await backend.listBuiltinTools!();
+    return { probe, status: await status };
+  } catch (e: unknown) {
+    const error = e instanceof Error ? e.message : String(e);
+    const probe: McpProbeResult = {
+      ok: false,
+      serverName: "OpenIDEA",
+      serverVersion: null,
+      protocolVersion: null,
+      tools: [],
+      durationMs: 0,
+      error,
+    };
+    return { probe, status: await status };
+  }
+}
+
 function ToolsPanel({
   probe,
   isProbing,
@@ -229,7 +250,11 @@ function ToolsPanel({
               {visibleTools.map((tool) => (
                 <div key={tool.name} className={styles.toolRow}>
                   <span className={styles.toolName}>{tool.name}</span>
-                  {tool.description && <span className={styles.toolDesc}>{tool.description}</span>}
+                  {tool.description && (
+                    <span className={styles.toolDesc} title={tool.description}>
+                      {tool.description}
+                    </span>
+                  )}
                 </div>
               ))}
             </div>
@@ -319,29 +344,10 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
       if (!backend.listBuiltinTools) return;
       setProbing((prev) => ({ ...prev, [BUILTIN_MCP_ID]: true }));
       if (expandCard) setExpanded((prev) => ({ ...prev, [BUILTIN_MCP_ID]: true }));
-      try {
-        const [result, status] = await Promise.all([
-          backend.listBuiltinTools(),
-          backend.builtinStatus ? backend.builtinStatus().catch(() => null) : Promise.resolve(null),
-        ]);
-        setProbes((prev) => ({ ...prev, [BUILTIN_MCP_ID]: result }));
-        if (status !== null) setBuiltinStatus(status);
-      } catch (e: unknown) {
-        setProbes((prev) => ({
-          ...prev,
-          [BUILTIN_MCP_ID]: {
-            ok: false,
-            serverName: "OpenIDEA",
-            serverVersion: null,
-            protocolVersion: null,
-            tools: [],
-            durationMs: 0,
-            error: e instanceof Error ? e.message : String(e),
-          },
-        }));
-      } finally {
-        setProbing((prev) => ({ ...prev, [BUILTIN_MCP_ID]: false }));
-      }
+      const { probe, status } = await readBuiltin(backend);
+      setProbes((prev) => ({ ...prev, [BUILTIN_MCP_ID]: probe }));
+      if (status !== null) setBuiltinStatus(status);
+      setProbing((prev) => ({ ...prev, [BUILTIN_MCP_ID]: false }));
     },
     [backend],
   );
@@ -353,31 +359,11 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
   useEffect(() => {
     if (!backend.listBuiltinTools) return;
     let live = true;
-    Promise.all([
-      backend.listBuiltinTools(),
-      backend.builtinStatus ? backend.builtinStatus().catch(() => null) : Promise.resolve(null),
-    ]).then(
-      ([result, status]) => {
-        if (!live) return;
-        setProbes((prev) => ({ ...prev, [BUILTIN_MCP_ID]: result }));
-        if (status !== null) setBuiltinStatus(status);
-      },
-      (e: unknown) => {
-        if (!live) return;
-        setProbes((prev) => ({
-          ...prev,
-          [BUILTIN_MCP_ID]: {
-            ok: false,
-            serverName: "OpenIDEA",
-            serverVersion: null,
-            protocolVersion: null,
-            tools: [],
-            durationMs: 0,
-            error: e instanceof Error ? e.message : String(e),
-          },
-        }));
-      },
-    );
+    void readBuiltin(backend).then(({ probe, status }) => {
+      if (!live) return;
+      setProbes((prev) => ({ ...prev, [BUILTIN_MCP_ID]: probe }));
+      if (status !== null) setBuiltinStatus(status);
+    });
     return () => {
       live = false;
     };

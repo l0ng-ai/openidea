@@ -112,6 +112,10 @@
 }
 
 .toolDesc {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   color: var(--fg-muted);
   line-height: 1.35;
 }
