@@ -17,7 +17,9 @@ import { withDoctestReporter } from "./pythonDoctest";
 import { withUnittestReporter } from "./pythonUnittest";
 import { rubyParser } from "./ruby";
 import { unittestParser } from "./unittest";
+import { swiftParser, withSwiftEventStream } from "./swift";
 import { zigParser } from "./zig";
+import { isWindows } from "../jvmTypes";
 import type { TestEvent, TestOutputParser } from "./types";
 import { appendScriptArgs } from "../scriptArgs";
 
@@ -34,6 +36,7 @@ export {
   pytestParser,
   recordsParser,
   rubyParser,
+  swiftParser,
   unittestParser,
   zigParser,
 };
@@ -67,6 +70,8 @@ export type Framework =
   | "ruby"
   | "dotnet"
   | "zig"
+  /** `swift test`: XCTest and Swift Testing. */
+  | "swift"
   | "xcode"
   | "auto";
 
@@ -128,6 +133,7 @@ export function frameworkFor(config: FrameworkConfig): Framework {
   if (/\bmanage\.py test\b/.test(cmd)) return "unittest";
   if (/(^|[/\\\s])(phpunit|pest)(\.phar|\.bat)?(\s|$)/.test(cmd)) return "phpunit";
   if (/\bgo\s+test\b/.test(cmd)) return "go";
+  if (/(^|[/\\\s])swift(\.exe)?\s+test(\s|$)/.test(cmd)) return "swift";
   if (/\b(gradlew?|mvnw?)\b/.test(cmd)) return "jvm";
   return "auto";
 }
@@ -185,6 +191,7 @@ export function withTestReporting<T extends FrameworkConfig>(config: T): T {
     // `zig build test` prints nothing for a passing (or cached) run; the summary reports the counts.
     return config.args.includes("--summary") ? config : { ...config, args: [...config.args, "--summary", "all"] };
   }
+  if (frameworkFor(config) === "swift") return { ...config, args: withSwiftEventStream(config.args, isWindows()) };
   if (frameworkFor(config) === "unittest") {
     const chosen = config.args.some((a) => /^(-v|--verbosity)(=?\d)?$/.test(a));
     return chosen ? config : { ...config, args: [...config.args, "-v", "2"] };
@@ -231,6 +238,8 @@ export function createTestParser(config: FrameworkConfig): TestOutputParser {
       return rubyParser();
     case "zig":
       return zigParser();
+    case "swift":
+      return swiftParser();
     default:
       return combinedParser([
         cargoParser(),

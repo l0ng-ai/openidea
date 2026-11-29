@@ -25,7 +25,7 @@ import { isSubmenuAim, type MenuPointer } from "./menuAim";
 
 export type MenuItem =
   | { kind: "separator" }
-  | { kind: "header"; label: string; asTitle?: boolean }
+  | { kind: "header"; label: string; asTitle?: boolean; verbatim?: boolean }
   | {
       kind: "action";
       action: string;
@@ -95,7 +95,11 @@ export function resolveMenuItems(items: MenuItem[]): Resolved[] {
       return;
     }
     if (item.kind === "header") {
-      out.push({ kind: item.asTitle ? "title" : "header", key: `h${i}`, label: tx(item.label) });
+      out.push({
+        kind: item.asTitle ? "title" : "header",
+        key: `h${i}`,
+        label: item.verbatim ? item.label : tx(item.label),
+      });
       return;
     }
     if (item.kind === "action") {

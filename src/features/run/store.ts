@@ -50,6 +50,7 @@ import {
 import { PluginTestOutput } from "./testing/plugin";
 import { GoTestOutput } from "./testing/go";
 import { RecordsOutput } from "./testing/records";
+import { SwiftTestOutput } from "./testing/swift";
 import { DotnetReports } from "./testing/dotnet";
 import { XcodeReports, xcresultEvents } from "./testing/xcode";
 import { moveToReportedClasses } from "./testing/jvm";
@@ -825,7 +826,9 @@ function newRuntime(config: RunConfig): SessionRuntime {
               framework === "python-unittest" ||
               framework === "python-doctest"
             ? new RecordsOutput(feed)
-            : null;
+            : framework === "swift" // Swift Testing's event stream
+              ? new SwiftTestOutput(feed)
+              : null;
   const runtime: SessionRuntime = {
     stdout,
     tests,

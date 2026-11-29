@@ -10,7 +10,17 @@ tree-sitter = "swift"
 [[language-servers]]
 name = "sourcekit-lsp"
 command = "sourcekit-lsp"
-root-markers = ["Package.swift", "buildServer.json", "compile_commands.json", ".sourcekit-lsp"]
+# Xcode projects: sourcekit-lsp reads their build settings from a BSP config (`.bsp/*.json`, or the
+# legacy `buildServer.json`); the IDE offers to generate one (xcode-build-server, sourcekit-xcode-bsp).
+root-markers = [
+  "Package.swift",
+  ".bsp",
+  "buildServer.json",
+  "compile_commands.json",
+  ".sourcekit-lsp",
+  "*.xcworkspace",
+  "*.xcodeproj",
+]
 install-hint = "Ships with the Swift toolchain / Xcode (xcrun sourcekit-lsp); https://www.swift.org/install"
 
 [debugger]
