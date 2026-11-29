@@ -30,7 +30,9 @@ const OFF_MAIN_THREAD: &[&str] = &[
     "run_env_files",
     "agent_entries",
     "agent_providers",
+    "plugin_post_events",
     "plugin_secrets",
+    "plugin_set_active_file",
     "plugin_set_secret",
     "spring_route_sources",
 ];

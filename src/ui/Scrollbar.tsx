@@ -3,30 +3,50 @@ import { lockScrollbarCursor } from "./dragCursor";
 import styles from "./Scrollbar.module.css";
 
 const MIN_THUMB = 32;
+const HORIZONTAL_HIDE_DELAY = 1000;
 
 /** Class for the scroller: hides its native vertical scrollbar, which `Scrollbar` replaces. */
 export const hideNativeScrollbar = styles.hideNative;
+/** Hides the horizontal scrollbar when the tree provides an overlay. */
+export const hideNativeHorizontalScrollbar = styles.hideNativeHorizontal;
 
 /**
- * A vertical scrollbar drawn in the DOM over `target` (place both in a
- * `position: relative` box). Dragging it sets `scrollTop` from pointer events,
+ * A scrollbar drawn in the DOM over `target` (place both in a
+ * `position: relative` box). Dragging it updates the scroll offset from pointer events,
  * so content rendered on scroll (virtual lists) lands in the same frame. The
  * native one scrolls asynchronously in WebKit and shows blank rows until the
  * page catches up.
  *
- * `contentHeight` re-measures when the scroller's content grows.
- * While the thumb is shown, `target` carries `data-scrollbar-shown`.
+ * Pass the scrollable content size to remeasure when content grows. The vertical
+ * scrollbar sets `data-scrollbar-shown` when needed. The horizontal overlay appears
+ * on scroll and fades when idle.
  */
 export function Scrollbar({
   target,
   contentHeight,
+  contentWidth,
+  horizontal = false,
 }: {
   target: RefObject<HTMLElement | null>;
   contentHeight?: number;
+  contentWidth?: number;
+  horizontal?: boolean;
 }) {
   const track = useRef<HTMLDivElement>(null);
   const thumb = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ pointerId: number; y: number; top: number; unlock: () => void } | null>(null);
+  const drag = useRef<{ pointerId: number; point: number; offset: number; unlock: () => void } | null>(null);
+  const hideTimer = useRef<number>(0);
+  const scheduleHide = useCallback(() => {
+    window.clearTimeout(hideTimer.current);
+    hideTimer.current = window.setTimeout(() => {
+      const el = track.current;
+      if (!drag.current && !el?.matches(":hover")) el?.removeAttribute("data-active");
+    }, HORIZONTAL_HIDE_DELAY);
+  }, []);
+  const scroll = (el: HTMLElement, offset: number) => {
+    if (horizontal) scrollNow(el, el.scrollTop, offset);
+    else scrollNow(el, offset);
+  };
   const geometry = useRef<Geometry | null>(null);
   const endDrag = useCallback(() => {
     const current = drag.current;
@@ -36,84 +56,126 @@ export function Scrollbar({
     delete thumb.current?.dataset.dragging;
     const el = track.current;
     if (el?.hasPointerCapture(current.pointerId)) el.releasePointerCapture(current.pointerId);
-  }, []);
+    if (horizontal) scheduleHide();
+  }, [horizontal, scheduleHide]);
 
   useLayoutEffect(() => {
-    geometry.current = layout(target.current, track.current, thumb.current);
-  }, [target, contentHeight]);
+    geometry.current = layout(target.current, track.current, thumb.current, horizontal);
+  }, [target, contentHeight, contentWidth, horizontal]);
   useEffect(() => {
     const el = target.current;
     if (!el) return;
+    let lastLeft = el.scrollLeft;
     const sync = () => {
-      geometry.current = layout(el, track.current, thumb.current);
+      geometry.current = layout(el, track.current, thumb.current, horizontal);
     };
-    el.addEventListener("scroll", sync, { passive: true });
-    const observer = new ResizeObserver(sync);
+    const onScroll = () => {
+      const moved = el.scrollLeft !== lastLeft;
+      lastLeft = el.scrollLeft;
+      sync();
+      if (horizontal && moved && geometry.current) {
+        track.current?.setAttribute("data-active", "");
+        scheduleHide();
+      }
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    const observer = new ResizeObserver(() => {
+      lastLeft = el.scrollLeft;
+      sync();
+    });
     observer.observe(el);
     window.addEventListener("blur", endDrag);
     return () => {
       endDrag();
       window.removeEventListener("blur", endDrag);
-      el.removeEventListener("scroll", sync);
+      window.clearTimeout(hideTimer.current);
+      el.removeEventListener("scroll", onScroll);
       observer.disconnect();
     };
-  }, [target, endDrag]);
+  }, [target, endDrag, horizontal, scheduleHide]);
 
   return (
     <div
       ref={track}
-      className={styles.track}
+      className={horizontal ? styles.horizontalTrack : styles.track}
+      data-horizontal-scrollbar={horizontal ? "" : undefined}
       aria-hidden
+      onPointerLeave={horizontal ? scheduleHide : undefined}
       onPointerDown={(e) => {
         const el = target.current;
-        if (!el || e.button !== 0 || drag.current) return;
+        const g = geometry.current;
+        if (!el || !g || e.button !== 0 || drag.current) return;
+        const point = horizontal ? e.clientX : e.clientY;
+        const offset = horizontal ? el.scrollLeft : el.scrollTop;
         e.preventDefault();
         // A click on the track pages towards it, as the native scrollbar does.
         if (e.target !== thumb.current) {
-          const { top, bottom } = thumb.current!.getBoundingClientRect();
-          if (e.clientY < top) scrollNow(el, el.scrollTop - el.clientHeight);
-          else if (e.clientY > bottom) scrollNow(el, el.scrollTop + el.clientHeight);
+          const rect = thumb.current!.getBoundingClientRect();
+          const start = horizontal ? rect.left : rect.top;
+          const end = horizontal ? rect.right : rect.bottom;
+          if (point < start) scroll(el, offset - g.page);
+          else if (point > end) scroll(el, offset + g.page);
           return;
         }
         e.currentTarget.setPointerCapture(e.pointerId);
-        drag.current = { pointerId: e.pointerId, y: e.clientY, top: el.scrollTop, unlock: lockScrollbarCursor() };
+        drag.current = { pointerId: e.pointerId, point, offset, unlock: lockScrollbarCursor() };
         thumb.current!.dataset.dragging = "";
       }}
       onPointerMove={(e) => {
         const el = target.current;
         if (!el || drag.current?.pointerId !== e.pointerId) return;
         const g = geometry.current;
-        if (g) scrollNow(el, drag.current.top + ((e.clientY - drag.current.y) / g.range) * g.max);
+        const point = horizontal ? e.clientX : e.clientY;
+        if (g) scroll(el, drag.current.offset + ((point - drag.current.point) / g.range) * g.max);
       }}
       onLostPointerCapture={(e) => {
         if (drag.current?.pointerId === e.pointerId) endDrag();
       }}
     >
-      <div ref={thumb} className={styles.thumb} />
+      <div ref={thumb} className={horizontal ? styles.horizontalThumb : styles.thumb} />
     </div>
   );
 }
 
-type Geometry = { range: number; max: number };
+type Geometry = { range: number; max: number; page: number };
 
 /** Positions the track over `el` and the thumb at its scroll offset; null when nothing scrolls. */
-function layout(el: HTMLElement | null, t: HTMLElement | null, th: HTMLElement | null): Geometry | null {
+function layout(
+  el: HTMLElement | null,
+  t: HTMLElement | null,
+  th: HTMLElement | null,
+  horizontal: boolean,
+): Geometry | null {
   if (!el || !t || !th) return null;
-  const height = el.clientHeight;
-  const max = el.scrollHeight - height;
-  // WebKit can report scrollHeight a pixel over clientHeight after the scroller is resized to a
-  // fractional height (dragging a splitter), with nothing overflowing: that is no scroll range.
+  const page = horizontal ? el.clientWidth : el.clientHeight;
+  const total = horizontal ? el.scrollWidth : el.scrollHeight;
+  const max = total - page;
+  // WebKit rounds fractional viewport sizes; a single pixel of overflow is not a scroll range.
   const scrolls = max > 1;
-  t.style.top = `${el.offsetTop}px`;
-  t.style.height = `${height}px`;
   t.style.display = scrolls ? "" : "none";
-  el.toggleAttribute("data-scrollbar-shown", scrolls);
+  if (horizontal) {
+    t.style.left = `${el.offsetLeft}px`;
+    t.style.width = `${page}px`;
+    if (!scrolls) t.removeAttribute("data-active");
+  } else {
+    t.style.top = `${el.offsetTop}px`;
+    t.style.height = `${page}px`;
+    el.toggleAttribute("data-scrollbar-shown", scrolls);
+  }
   if (!scrolls) return null;
-  const size = Math.max(MIN_THUMB, (height * height) / el.scrollHeight);
-  const range = height - size;
-  th.style.height = `${size}px`;
-  th.style.transform = `translateY(${(Math.min(max, el.scrollTop) / max) * range}px)`;
-  return range > 0 ? { range, max } : null;
+
+  const size = Math.max(MIN_THUMB, (page * page) / total);
+  const range = page - size;
+  const offset = horizontal ? el.scrollLeft : el.scrollTop;
+  const start = (Math.min(max, Math.max(0, offset)) / max) * range;
+  if (horizontal) {
+    th.style.width = `${size}px`;
+    th.style.transform = `translateX(${start}px)`;
+  } else {
+    th.style.height = `${size}px`;
+    th.style.transform = `translateY(${start}px)`;
+  }
+  return range > 0 ? { range, max, page } : null;
 }
 
 /**
