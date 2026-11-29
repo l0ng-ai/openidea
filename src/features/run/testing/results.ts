@@ -190,6 +190,17 @@ export class TestResults {
     }
   }
 
+  /** The run's total time: the runner's own summary, else the sum of the tests' times. */
+  totalDurationMs(): number | undefined {
+    if (this.summary.durationMs !== undefined) return this.summary.durationMs;
+    let sum: number | undefined;
+    for (const r of this.roots) {
+      const d = nodeDuration(r);
+      if (d !== undefined) sum = (sum ?? 0) + d;
+    }
+    return sum;
+  }
+
   counts(): TestCounts {
     const c: TestCounts = { passed: 0, failed: 0, skipped: 0, running: 0, total: 0 };
     const visit = (n: TestNode) => {
