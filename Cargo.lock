@@ -4306,6 +4306,7 @@ dependencies = [
  "ide-jvm-attach",
  "ide-jvm-inspect",
  "ide-language",
+ "ide-run",
  "libc",
  "memchr",
  "parking_lot 0.12.5",
