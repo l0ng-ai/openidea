@@ -229,6 +229,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "file.newUntitled": ["Meta+N"],
   "file.new": [],
   "file.settings": ["Meta+,"],
+  "settings.copyPath": [],
   "file.projectStructure": [],
   "file.openProject": ["Meta+O"],
   "file.newScratchFile": [],

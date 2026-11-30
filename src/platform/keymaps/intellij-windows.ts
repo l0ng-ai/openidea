@@ -234,6 +234,7 @@ export const intellijWindows: Record<string, string[]> = {
   "file.saveAs": ["Ctrl+Shift+S"],
   "file.save": ["Ctrl+S"],
   "file.settings": ["Ctrl+Alt+S"],
+  "settings.copyPath": [],
   "file.projectStructure": ["Ctrl+Alt+Shift+S"],
   "file.openProject": [],
   "file.newScratchFile": ["Ctrl+Alt+Shift+Insert"],

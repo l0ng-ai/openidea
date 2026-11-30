@@ -1245,6 +1245,8 @@
   "Copy Original Text": "複製原始文字",
   "Original text": "原始文字",
   "Copy Path": "複製路徑",
+  "Copy Settings Path": "複製設定路徑",
+  "Copy the relative path to the selected configurable option": "複製所選可設定項的相對路徑",
   "Copy Path from Project Root": "複製專案根目錄起的路徑",
   "Copy Path/Reference…": "複製路徑/引用…",
   "Copy directory '{sourceName}'": "複製目錄「{sourceName}」",
