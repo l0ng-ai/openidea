@@ -1181,7 +1181,7 @@ const EXT_ICONS = table({
   "file-freemarker": "ftl ftlh ftlx",
   "file-astro": "astro",
   "file-json":
-    "json jsonc json5 jsonl ndjson geojson topojson webmanifest har avsc code-workspace code-snippets map uproject uplugin",
+    "json jsonc json5 jsonl ndjson geojson topojson webmanifest har avsc code-workspace code-snippets map uproject uplugin xcstrings",
   "file-md": "md mdx markdown mdown mkd mkdn mdwn ronn workbook",
   "file-word": "doc docx rtf odt",
   "file-pdf": "pdf",
@@ -1198,7 +1198,7 @@ const EXT_ICONS = table({
   "file-sass": "sass",
   "file-scss": "scss",
   "file-xml":
-    "xml xsl xslt plist csproj fsproj vbproj props targets nuspec xaml axaml resx wsdl fxml iml jnlp rss atom " +
+    "xml xsl xslt plist entitlements xcprivacy csproj fsproj vbproj props targets nuspec xaml axaml resx wsdl fxml iml jnlp rss atom " +
     "xliff xlf storyboard xib tld pom",
   "file-xsd": "xsd",
   "file-shell": "sh bash zsh ksh ash dash bats fish command",
@@ -1209,11 +1209,11 @@ const EXT_ICONS = table({
   "file-proto": "proto",
   "file-image": "png jpg jpeg gif svg webp ico icns bmp tif tiff avif",
   "file-archive": "zip tar gz tgz bz2 xz zst 7z rar jar war whl egg",
-  "file-config": "ini cfg conf cnf inf reg url desktop service socket timer config",
+  "file-config": "ini cfg conf cnf inf reg url desktop service socket timer config xcconfig",
   "file-dotenv": "env",
   "file-lock": "lock lockb",
   "file-ignored": "dockerignore gitignore",
-  "file-properties": "properties prefs",
+  "file-properties": "properties prefs strings",
   "file-font": "ttf otf woff woff2",
   "file-patch": "patch diff rej",
   "file-java": "java",

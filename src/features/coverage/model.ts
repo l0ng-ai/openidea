@@ -19,6 +19,7 @@ const runsJvmTests = (args: readonly string[]) =>
  * Node.js programs, Python and Ruby (scripts, rspec, test rake tasks).
  */
 export function coverageSupports(config: Pick<RunConfig, "command" | "args" | "kind" | "isTest">): boolean {
+  if (config.kind === "xcode-test") return true;
   const program = programName(config.command);
   const args = config.args;
   switch (program) {

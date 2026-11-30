@@ -468,6 +468,12 @@ pub fn set_settings(
             }
         });
     }
+    if ["languages", "languages.swift", "languages.swift.xcode"].contains(&key) {
+        // An untrusted project keeps no Xcode of its own (see `xcode_env`).
+        for project in affected().into_iter().filter(|p| p.is_trusted()) {
+            host.runtime.spawn(async move { crate::xcode_env::apply_and_restart(&project).await });
+        }
+    }
     // `flutter daemon` and DevTools run on the Flutter SDK; the next request starts DevTools again.
     if ["languages", "languages.flutter", "languages.flutter.sdk"].contains(&key) {
         for project in affected() {

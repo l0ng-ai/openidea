@@ -6,6 +6,8 @@ const set = vi.fn();
 const notify = vi.fn();
 const execute = vi.fn();
 const marketCall = vi.fn();
+const importRecent = vi.fn();
+const loadRecent = vi.fn();
 const market = [
   { id: "ruyimg.codeglance-pro", name: "CodeGlance Pro", installed: null, compatible: true },
   { id: "solhovoy.grep-console", name: "Grep Console", installed: null, compatible: true },
@@ -22,9 +24,11 @@ vi.mock("@/platform/ipc", async (original) => {
       settingsGetGlobal: async () => ({ editor }),
       settingsSet: (scope: string, key: string, value: string) => set(scope, key, value),
       pluginMarket: () => marketCall(),
+      recentImportJetbrains: (path: string, dryRun: boolean) => importRecent(path, dryRun),
     },
   };
 });
+vi.mock("@/features/welcome/recent", () => ({ loadRecent: () => loadRecent() }));
 vi.mock("@/platform/actions", async (original) => ({
   ...(await original<typeof import("@/platform/actions")>()),
   executeAction: (id: string, arg?: unknown) => execute(id, arg),
@@ -58,6 +62,7 @@ beforeEach(() => {
   });
   set.mockResolvedValue({ status: "ok", data: { editor } });
   marketCall.mockResolvedValue({ status: "ok", data: market });
+  importRecent.mockResolvedValue({ status: "ok", data: { imported: 0, missing: 0, groups: 0 } });
   // jsdom has no canvas: the import falls back to the font size for the line height.
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
 });
@@ -149,4 +154,29 @@ it("says so when the plugin marketplace cannot be reached, without blaming the p
   expect(await screen.findByText(/Could not reach the plugin marketplace/)).toBeInTheDocument();
   expect(screen.getByText(/Plugins without a counterpart/)).not.toHaveTextContent("CodeGlancePro");
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel" })));
+});
+
+it("lists an IDE's recent projects and merges them on Import", async () => {
+  read.mockResolvedValue({ status: "ok", data: { entries: [], files: {} } });
+  importRecent.mockResolvedValue({ status: "ok", data: { imported: 4, missing: 1, groups: 2 } });
+  render(<MessagesHost />);
+  let done!: Promise<void>;
+  await act(async () => {
+    done = importJetBrainsSettings("/settings/IDE");
+  });
+  expect(importRecent).toHaveBeenCalledExactlyOnceWith("/settings/IDE", true);
+  expect(screen.getByText("Recent projects")).toBeInTheDocument();
+  expect(screen.getByText("4 new, 2 new project groups, 1 skipped (folder missing)")).toBeInTheDocument();
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Import" }));
+    await done;
+  });
+  expect(importRecent).toHaveBeenLastCalledWith("/settings/IDE", false);
+  expect(loadRecent).toHaveBeenCalled();
+  expect(notify).toHaveBeenCalledWith(
+    expect.objectContaining({
+      title: "Settings imported",
+      body: "Imported 4 recent projects and 2 project groups, skipped 1 whose folder is missing.",
+    }),
+  );
 });
