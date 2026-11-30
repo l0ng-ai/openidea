@@ -67,6 +67,14 @@ Open the folder that contains `buildServer.json` (or `.bsp/`) as the project, or
 - **Classic groups**: a new file must be added to a target in Xcode (**File › Add Files to…**, or drag it into the group). When a new `.swift`, `.m`, `.h` or other source file isn't named in `project.pbxproj`, the IDE says so, with **Open in Xcode**.
 - **[XcodeGen](https://github.com/yonaskolb/XcodeGen) (`project.yml`) and [Tuist](https://tuist.dev) (`Project.swift`)**: the project is generated from the spec, so after files change the IDE offers to regenerate it (`xcodegen generate` or `tuist generate --no-open`) in the Run tool window. **Regenerate Xcode Project** in **Find Action** (`⌘⇧A` / `Ctrl+Shift+A`), or in the context menu of `project.yml` and `Project.swift`, runs it any time.
 
+### CocoaPods
+
+In a project with a `Podfile`, the schemes of the `.xcodeproj` build through the `.xcworkspace` that `pod install` writes next to it, for run and test configurations alike, and the `Pods/` folder gets no run configurations of its own. Right-click the `Podfile`, or use **Build › Xcode** or **Find Action**:
+
+- **Pod Install** runs `pod install`; **Pod Update** runs `pod update`.
+
+Both run in the **Run** tool window in the folder of the `Podfile`, with the `pod` on your `PATH`; the IDE does not install CocoaPods. When the run succeeds, run configurations are detected again, and a `buildServer.json` that xcode-build-server generated for the project is generated again for the workspace. When `Pods/Manifest.lock` is missing or differs from `Podfile.lock` as the project opens, the IDE offers **Pod Install**.
+
 ### Several Xcode versions
 
 To use a specific Xcode in a project, choose it under **Xcode** in **Settings › Languages & Frameworks › Swift** (the list shows the Xcodes in `/Applications` and `~/Applications`), or in the project's `settings.toml`:
