@@ -619,7 +619,7 @@
 .editHint {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-0-5);
   color: var(--fg-faint);
   font-size: var(--fs-tiny, 11px);
   -webkit-user-select: none;
