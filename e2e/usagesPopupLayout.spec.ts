@@ -50,7 +50,8 @@ test("Show Usages resizes from its corner, the list fills it, and it reopens at 
   await page.setViewportSize({ width: 1200, height: 800 });
   const show = () =>
     page.evaluate(async () => {
-      const { useUsagesPopup } = await import(/* @vite-ignore */ "/src/features/code-insight/usages.ts");
+      const usages = "/src/features/code-insight/usages.ts";
+      const { useUsagesPopup } = await import(/* @vite-ignore */ usages);
       const path = "/dev/app/src/Main.ts";
       useUsagesPopup.setState({
         open: true,
