@@ -230,7 +230,9 @@ export function installMarkdownSourceScroll(root: HTMLElement): () => void {
 
     // A native jump can expose a virtual gap before CodeMirror redraws. Move and measure together.
     event.preventDefault();
-    scroller.scrollBy(event.deltaX, target - current);
+    // Offsets rather than scrollBy, which can leave WebKit's compositor at a stale offset.
+    scroller.scrollLeft += event.deltaX;
+    scroller.scrollTop = target;
     view.requestMeasure();
     view.lineBlockAtHeight(nextTop);
   };

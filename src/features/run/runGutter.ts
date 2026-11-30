@@ -7,7 +7,7 @@
 import { RangeSet, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { iconAreaSource, mapLineStart, type EditorDocContext } from "@/editor/api";
-import { gutterIconsOn } from "@/editor/core/cm/prefs";
+import { gutterIconsOn } from "@/editor/core/cm/localAppearance";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { shortcutLabel } from "@/platform/keymap";

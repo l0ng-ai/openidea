@@ -24,6 +24,7 @@ pub mod kotlin_lsp;
 mod memory;
 mod session;
 mod stream_trace;
+mod swiftpm;
 pub mod unity;
 
 use adapter::{AdapterIo, AdapterLauncher, AdapterSpec, ProcessLauncher};
@@ -1079,6 +1080,9 @@ impl DebugManager {
             })
             .await?;
             arguments["program"] = json!(program);
+        }
+        if let Some(spm) = arguments.as_object_mut().and_then(|o| o.remove("swiftpm")) {
+            arguments["program"] = json!(swiftpm::program(&cwd, &spm, &cancel).await?);
         }
         // Attach to a Node process started without `--inspect`: open its inspector first.
         if config.adapter == "js-debug" && config.request == "attach" && arguments.get("port").is_none() {

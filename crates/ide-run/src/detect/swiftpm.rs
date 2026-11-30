@@ -1,6 +1,6 @@
 //! Swift packages (`Package.swift`): one `swift run <product>` per executable product, built
 //! first by `swift build --product <product>` and debuggable with lldb-dap on the built
-//! `.build/debug/<product>`. Read from the manifest's source: `swift package describe` would
+//! product (found by `swift build --show-bin-path` when debugging). Read from the manifest's source: `swift package describe` would
 //! compile and run the manifest, and detection never runs the project's build code.
 
 use super::zig::{call_body, code_only, string_at};

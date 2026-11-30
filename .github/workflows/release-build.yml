@@ -19,6 +19,7 @@ env:
 jobs:
   plugin-keys:
     permissions: {}
+    environment: release
     runs-on: ubuntu-latest
     outputs:
       keys: ${{ steps.keys.outputs.keys }}
@@ -43,6 +44,7 @@ jobs:
       contents: write
     needs: plugin-keys
     name: Build (${{ matrix.name }})
+    environment: release
     env:
       OPENIDEA_OFFICIAL_PLUGIN_KEYS: ${{ needs.plugin-keys.outputs.keys }}
     strategy:
@@ -227,6 +229,7 @@ jobs:
     permissions:
       contents: write
     needs: server
+    environment: release
     runs-on: ubuntu-latest
     steps:
       - name: Signing configured

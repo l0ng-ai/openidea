@@ -414,7 +414,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
     });
 
     // Caches & LSP & Web & Workspace & HTTP helpers already available through ide-host dependencies.
-    dispatcher.add("caches_local_data_info", TrustClass::Trusted, |c| async move {
+    dispatcher.add("caches_local_data_info", TrustClass::Always, |c| async move {
         let current = c.host.local_data_dir.to_string_lossy().into_owned();
         Ok(LocalDataInfo {
             default_dir: current.clone(),
