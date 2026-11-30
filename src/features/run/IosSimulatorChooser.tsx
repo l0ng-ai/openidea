@@ -15,7 +15,7 @@ import {
 } from "@/workbench/iosSimulators";
 import styles from "./Run.module.css";
 
-/** Title bar: the simulator Xcode launches use, in projects with an Xcode project on macOS. */
+/** Title bar: the simulator or device Xcode launches use, in projects with an Xcode project on macOS. */
 export function IosSimulatorChooser() {
   const root = useProject((s) => s.project?.root);
   useEffect(() => (root ? watchIosSimulators(root) : undefined), [root]);
@@ -23,7 +23,7 @@ export function IosSimulatorChooser() {
   return shown ? <Chooser /> : null;
 }
 
-const booted = (s: IosSimulator) => s.state === "Booted";
+const booted = (s: IosSimulator) => !s.physical && s.state === "Booted";
 
 function Chooser() {
   const tx = useTx();
@@ -48,11 +48,31 @@ function Chooser() {
         : { label: tx("Boot"), disabled: !!busy || s.state !== "Shutdown", run: () => void bootIosSimulator(s) },
     ],
   });
+  // A device's row is selectable in any state: the run explains what to do when it is not ready.
+  const device = (s: IosSimulator): MenuItem => {
+    const unready =
+      s.state === "Unavailable"
+        ? tx("Not connected")
+        : s.state === "Developer Mode Off"
+          ? tx("Developer Mode off")
+          : null;
+    return {
+      id: s.udid,
+      label: unready ? `${s.name} · ${s.runtime} · ${unready}` : `${s.name} · ${s.runtime}`,
+      verbatim: true,
+      checked: s.udid === current?.udid,
+      hint: s.udid,
+      performOnSelect: true,
+      run: () => selectIosSimulator(s.udid),
+    };
+  };
   const running = (list ?? []).filter(booted);
-  const idle = (list ?? []).filter((s) => !booted(s));
+  const idle = (list ?? []).filter((s) => !s.physical && !booted(s));
+  const devices = (list ?? []).filter((s) => s.physical);
   const items: MenuItem[] = [
     ...(running.length ? [{ kind: "header", label: tx("Booted") } as const, ...running.map(row)] : []),
     ...(idle.length ? [{ kind: "header", label: tx("Available") } as const, ...idle.map(row)] : []),
+    ...(devices.length ? [{ kind: "header", label: tx("Devices") } as const, ...devices.map(device)] : []),
     ...(error ? [{ label: error, verbatim: true, disabled: true }] : []),
     ...(list && !list.length ? [{ label: tx("No simulators available"), disabled: true }] : []),
     { kind: "separator" },
@@ -66,8 +86,8 @@ function Chooser() {
         variant="title"
         className={styles.widgetDevice}
         data-toolbar-icon-dropdown=""
-        tooltip={tx("iOS Simulator")}
-        aria-label={tx`iOS Simulator: ${label}`}
+        tooltip={tx("Run Destination")}
+        aria-label={tx`Run Destination: ${label}`}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => {

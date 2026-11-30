@@ -49,6 +49,22 @@ describe("IntelliJ IDEA keymap import", () => {
     expect(k.overrides).toEqual({});
   });
 
+  it("bases a keymap derived from Emacs on $default, not macOS", () => {
+    for (const parent of ["Emacs", "Emacs copy"]) {
+      const k = parseIdeaKeymap(`<keymap name="E" parent="${parent}"></keymap>`);
+      expect(k.parent).toBe("intellij-windows");
+    }
+    for (const [parent, preset] of [
+      ["Mac OS X", "intellij-macos"],
+      ["macOS System Shortcuts", "intellij-macos"],
+      ["Eclipse (Mac OS X)", "eclipse-macos"],
+      ["VSCode (macOS)", "vscode-macos"],
+      ["Default for KDE", "intellij-windows"],
+    ]) {
+      expect(parseIdeaKeymap(`<keymap name="K" parent="${parent}"></keymap>`).parent).toBe(preset);
+    }
+  });
+
   it("maps Duplicate Entire Lines, which has no shortcut in the presets", () => {
     const k = parseIdeaKeymap(
       `<keymap name="M" parent="Mac OS X 10.5+"><action id="EditorDuplicateLines"><keyboard-shortcut first-keystroke="shift meta D"/></action></keymap>`,

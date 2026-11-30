@@ -61,6 +61,8 @@ describe("coverageSupports", () => {
     expect(coverageSupports(cfg("bundle", ["exec", "rspec"], { isTest: true }))).toBe(true);
     expect(coverageSupports(cfg("bundle", ["exec", "rake", "db:migrate"]))).toBe(false);
     expect(coverageSupports(cfg("make", ["test"]))).toBe(false);
+    expect(coverageSupports(cfg("xcodebuild", ["test", "-scheme", "App"], { kind: "xcode-test" }))).toBe(true);
+    expect(coverageSupports(cfg("xcodebuild", ["build", "-scheme", "App"], { kind: "xcode" }))).toBe(false);
   });
 });
 

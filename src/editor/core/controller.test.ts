@@ -627,10 +627,14 @@ describe("EditorController", () => {
     expect(openFilePaths(useTabs.getState())).toEqual(["/p/a.ts"]);
   });
 
-  it("offers Find Usages immediately before Go To in the editor context menu", async () => {
-    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one\n" }));
+  // Go to Source Definition is vtsls': only in JavaScript and TypeScript files.
+  it.each([
+    ["/p/a.ts", ["navigate.sourceDefinition"]],
+    ["/p/a.py", []],
+  ])("offers Find Usages immediately before Go To in the editor context menu (%s)", async (path, typescript) => {
+    ctrl = new EditorController(createMemoryBackend({ [path]: "one\n" }));
     ctrl.start();
-    await ctrl.openFile("/p/a.ts", { focus: false });
+    await ctrl.openFile(path, { focus: false });
     const slot = ctrl.activeSlot!;
     const host = document.createElement("div");
     document.body.appendChild(host);
@@ -646,6 +650,7 @@ describe("EditorController", () => {
         "navigate.declaration",
         "navigate.implementation",
         "navigate.typeDeclaration",
+        ...typescript,
         "navigate.superMethod",
         "navigate.relatedSymbol",
         "navigate.gotoTest",

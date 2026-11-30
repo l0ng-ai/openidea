@@ -13,7 +13,7 @@ import { maybeEditorService } from "@/workbench/contributions";
 import { EmptyState, FloatingToolbar, Spinner, SplitGroup, SplitHandle, SplitPanel, selectableText } from "@/ui";
 import { modeOf } from "../layoutModes";
 import { ANCHOR_PREFIX, resolveLink, sanitizePreviewHtml } from "../markdown/render";
-import { imageUrl } from "../previewImages";
+import { createPreviewImageLoader } from "../previewImages";
 import { useLiveRst } from "./live";
 import { RstLayoutActions, rstModes } from "./RstLayoutActions";
 import styles from "../markdown/Markdown.module.css";
@@ -25,10 +25,20 @@ const DEFAULT_SPLIT_LAYOUT = { editor: 50, preview: 50 };
 type Rendered = { html: string } | { error: string };
 
 /** Puts docutils' `html` into `root`: sanitized, local images loaded, code highlighted. */
-function fill(root: HTMLElement, html: string, path: string, isLive: () => boolean) {
+function fill(root: HTMLElement, html: string, path: string) {
   const template = document.createElement("template");
   template.innerHTML = sanitizePreviewHtml(html);
   root.replaceChildren(template.content);
+  const images = createPreviewImageLoader(
+    (img, url) => {
+      img.classList.remove(styles.blocked!);
+      if (img.getAttribute("src") !== url) img.src = url;
+    },
+    (img) => {
+      img.removeAttribute("src");
+      img.classList.add(styles.blocked!);
+    },
+  );
   root.querySelectorAll<HTMLImageElement>("img[data-src]").forEach((img) => {
     const src = img.dataset.src ?? "";
     if (/^data:image\//i.test(src)) {
@@ -41,19 +51,13 @@ function fill(root: HTMLElement, html: string, path: string, isLive: () => boole
       img.title = tx("Remote images are not loaded");
       return;
     }
-    imageUrl(target.path).then(
-      (url) => {
-        if (isLive()) img.src = url;
-      },
-      () => {
-        if (isLive()) img.classList.add(styles.blocked!);
-      },
-    );
+    images.load(img, target.path);
   });
   root.querySelectorAll<HTMLElement>("pre.code > code").forEach((code) => {
     const lang = [...code.parentElement!.classList].find((c) => c !== "code" && c !== "literal-block") ?? null;
     void highlightInto(code, code.textContent ?? "", lang);
   });
+  return () => images.dispose();
 }
 
 function RstPreview({ path }: { path: string }) {
@@ -84,11 +88,7 @@ function RstPreview({ path }: { path: string }) {
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root || html === null) return;
-    let live = true;
-    fill(root, html, path, () => live);
-    return () => {
-      live = false;
-    };
+    return fill(root, html, path);
   }, [html, path]);
 
   const scrollTo = (id: string) =>

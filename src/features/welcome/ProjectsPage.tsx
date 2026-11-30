@@ -70,6 +70,13 @@ function HeaderButtons() {
   const secondary: MenuItem[] = [
     { kind: "action", action: "file.newUntitled", label: "New File", disabled: opening },
     { kind: "action", action: "file.openFile", label: "Open File", disabled: opening },
+    { kind: "separator" },
+    {
+      kind: "action",
+      action: "file.importJetBrainsRecentProjects",
+      label: "Import Recent Projects from JetBrains IDE…",
+      disabled: opening,
+    },
   ];
   return (
     <div className={styles.headerButtons} role="group" aria-label={tx("Project actions")}>

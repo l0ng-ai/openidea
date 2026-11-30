@@ -66,6 +66,8 @@ import {
   isDeclarationName,
   isSelfTarget,
   localHighlights,
+  projectIndexDefinitions,
+  usageRole,
   type DeclarationTarget,
 } from "./syntaxFallback";
 import { showHint, showPendingHint } from "./hint";
@@ -110,6 +112,27 @@ const highlightsBackoff = featureBackoff();
 
 export async function navigateTo(loc: Location) {
   await openCodeLocation(loc.path, { line: loc.range.start.line, col: loc.range.start.col });
+}
+
+const CLANGD_LANGUAGES = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
+const CLANGD_SYNTAX_NOTE = "Based on syntax and the project index";
+const C_HEADER = /\.(?:h|hh|hpp|hxx|h\+\+)$/i;
+
+/** `pki_check_bin` for `.../pki_check_bin.h`: the stem a source counterpart shares. */
+function fileStem(path: string): string {
+  const name = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
+  const dot = name.lastIndexOf(".");
+  return (dot > 0 ? name.slice(0, dot) : name).toLowerCase();
+}
+
+/**
+ * `pki_check_bin.c` for `pki_check_bin.h`, or every source when no stem matches: the same
+ * declaration can be implemented in another component (a kernel tree holds many copies).
+ */
+function counterpartSources(header: string, sources: readonly DeclarationTarget[]): readonly DeclarationTarget[] {
+  const stem = fileStem(header);
+  const own = sources.filter((l) => fileStem(l.path) === stem);
+  return own.length ? own : sources;
 }
 
 const NOT_FOUND: Record<GotoKind, string> = {
@@ -373,6 +396,18 @@ async function onDeclarationName(view: EditorView, offset: number): Promise<bool
   return isDeclarationName(at);
 }
 
+/** Whether the caret is on a function call, not a declaration whose self-target is legitimate. */
+async function onCallName(doc: EditorDocContext, pos: Pos): Promise<boolean> {
+  const at = await structure.nodeAt(doc.doc, { start: pos, end: pos }).catch(() => null);
+  return usageRole(at) === "call";
+}
+
+/** A C-family member must come from its receiver's type, not a project-wide bare-name lookup. */
+async function onMemberName(doc: EditorDocContext, pos: Pos): Promise<boolean> {
+  const at = await structure.nodeAt(doc.doc, { start: pos, end: pos }).catch(() => null);
+  return at?.node.kind === "field_identifier" || at?.node.kind === "property_identifier";
+}
+
 /**
  * Go to Implementation targets for Python from the IDE's inheritance graph: its servers
  * declare no type hierarchy and analyse one root, so the graph also knows the attached
@@ -400,7 +435,20 @@ async function implementationFallbackTargets(
   pos: Pos,
 ): Promise<readonly DeclarationTarget[]> {
   const declaration = await requestNavigation(view, offset, "definition").catch(() => []);
-  return declaration.filter((l) => !isSelfTarget([l], path, pos));
+  const targets = declaration.filter((l) => !isSelfTarget([l], path, pos));
+  if (targets.length) return targets;
+  const doc = docOf(view);
+  if (!doc || !CLANGD_LANGUAGES.has(doc.language)) return targets;
+  // Without a compilation database clangd only sees this header. Look the name up in the
+  // project index for a source definition; never offer another header declaration.
+  const name = nameAt(view, offset) ?? (offset > 0 ? nameAt(view, offset - 1) : null);
+  if (!name) return targets;
+  const indexed = await projectIndexDefinitions(path, name, "call").catch(() => []);
+  const sources = indexed.filter((l) => !isSelfTarget([l], path, pos) && !C_HEADER.test(l.path));
+  if (!sources.length) return targets;
+  // The caret's own header names the source that implements it: its stem picks that source
+  // among same-name definitions elsewhere instead of turning the jump into a chooser.
+  return C_HEADER.test(path) ? counterpartSources(path, sources) : sources;
 }
 
 /** Whether `line` (0-based) of `text` is an import statement. */
@@ -466,7 +514,11 @@ async function gotoResolved(
     // positions they do not own, so try every one instead of letting the first false
     // result hide the real target.
     const own = contributedAtAll<ContributedDefinition>(view.state, CONTRIBUTED_DEFINITION, offset);
-    if (own.some((definition) => definition(view, offset))) return;
+    const anyHandled = async (index: number): Promise<boolean> => {
+      if (index >= own.length) return false;
+      return (await own[index]!(view, offset)) || anyHandled(index + 1);
+    };
+    if (await anyHandled(0)) return;
     if (showPhpConstructDocumentation(view, offset)) return;
     const before = view.state.doc;
     const plugin = await contributedNavigation(view, offset).catch(() => null);
@@ -495,6 +547,7 @@ async function gotoResolved(
   const pos = offsetToPos(view.state.doc, offset);
   let locs: DeclarationTarget[];
   let fromSyntax = false;
+  let syntaxNote = SYNTAX_NOTE;
   const declaration = kind === "definition" || kind === "declaration";
   // A segment of an import path names a file — possibly in a dependency project, which
   // neither the single-root server nor the name index resolves.
@@ -580,6 +633,35 @@ async function gotoResolved(
     const declarationTargets = await implementationFallbackTargets(view, offset, doc.path, pos);
     if (superseded()) return;
     locs = dedupeLocations(declarationTargets);
+    if (declarationTargets.some((target) => target.name && target.kind)) {
+      fromSyntax = true;
+      syntaxNote = CLANGD_SYNTAX_NOTE;
+    }
+  }
+  // Without a compilation database clangd may not resolve nested #include files. Its empty
+  // answer is not authoritative for these languages; the project index still has the local
+  // declarations. An implicit C declaration can also point at the call itself: replace that
+  // pseudo target only when syntax and the index provide a real target elsewhere.
+  if (declaration && !fromSyntax && CLANGD_LANGUAGES.has(doc.language)) {
+    const selfTargets = locs.length > 0 && locs.every((l) => isSelfTarget([l], doc.path, pos));
+    if (!locs.length || (selfTargets && (await onCallName(doc, pos)))) {
+      const fallback = await gotoFallback(view, doc, pos, false);
+      if (fallback?.length) {
+        if (!locs.length) {
+          locs = fallback;
+          fromSyntax = true;
+          syntaxNote = CLANGD_SYNTAX_NOTE;
+        } else {
+          const elsewhere = fallback.filter((l) => !isSelfTarget([l], doc.path, pos));
+          if (elsewhere.length) {
+            locs = elsewhere;
+            fromSyntax = true;
+            syntaxNote = CLANGD_SYNTAX_NOTE;
+          }
+        }
+      }
+    }
+    if (superseded()) return;
   }
   if (!locs.length) {
     // The server has no definition here: a link (`href`, `#include`, Markdown) or a file path.
@@ -600,8 +682,12 @@ async function gotoResolved(
     }
     // The server only resolves what it sees: answer from the project index, which also
     // covers attached dependency projects (an unresolved import into them). Never for a
-    // module path: a segment is not a symbol name.
-    if (declaration && !fromSyntax && !moduleName) {
+    // module path: a segment is not a symbol name. A C-family member needs its receiver's
+    // type, so a bare-name dependency lookup would be a guess here too.
+    const clangMember =
+      declaration && !fromSyntax && CLANGD_LANGUAGES.has(doc.language) && (await onMemberName(doc, pos));
+    if (superseded()) return;
+    if (declaration && !fromSyntax && !moduleName && !clangMember) {
       const name = nameAt(view, offset);
       const targets = name ? await indexDefinitions(doc.path, name).catch(() => []) : [];
       if (targets.length) {
@@ -687,7 +773,7 @@ async function gotoResolved(
       setTimeout(() => {
         if (superseded()) return;
         const target = activeEditor()?.view;
-        if (target) showHint(target, SYNTAX_NOTE, { timeout: 2500 });
+        if (target) showHint(target, syntaxNote, { timeout: 2500 });
       }, 150);
     return;
   }
@@ -775,11 +861,16 @@ async function followReferenceAt(
 }
 
 /** Declaration targets from the structure service; null when it cannot answer for this file. */
-async function gotoFallback(view: EditorView, doc: EditorDocContext, pos: Pos): Promise<DeclarationTarget[] | null> {
+async function gotoFallback(
+  view: EditorView,
+  doc: EditorDocContext,
+  pos: Pos,
+  allowMember = true,
+): Promise<DeclarationTarget[] | null> {
   try {
     await whenSynced(view);
     const text = view.state.doc;
-    const fb = await declarationFallback(doc, text, pos);
+    const fb = await declarationFallback(doc, text, pos, undefined, allowMember);
     return fb.kind === "unsupported" ? null : fb.targets;
   } catch (e) {
     console.debug("[syntax] declaration fallback", e);
@@ -936,11 +1027,14 @@ async function probeNavigation(
       navigable = !!(await gotoFallback(view, doc, pos))?.length;
       fromSyntax = true;
     }
+    if (!navigable && !fromSyntax && CLANGD_LANGUAGES.has(doc.language))
+      navigable = !!(await gotoFallback(view, doc, pos, false))?.length;
     if (!navigable && WEB_LANGUAGES.has(doc.language) && !doc.virtual)
       navigable = !!(await lspRequest(() => commands.webGoto(doc.doc, pos)).catch(() => null))?.targets.length;
     // The index answers across dependency roots too (unresolved imports), but a module path
-    // segment is a file rather than a name.
-    if (!navigable && !fromSyntax) {
+    // segment is a file rather than a name. Keep member probing consistent with the click path.
+    const clangMember = !fromSyntax && CLANGD_LANGUAGES.has(doc.language) && (await onMemberName(doc, pos));
+    if (!navigable && !fromSyntax && !clangMember) {
       const moduleName = importModuleName(view, doc, offset);
       if (moduleName) navigable = !!(await moduleFile(doc, moduleName).catch(() => null));
       else {
