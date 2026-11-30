@@ -48,6 +48,14 @@ sourcekit-lsp 读不了 `.xcodeproj` 和 `.xcworkspace`。没有构建服务器�
 
 <Tip>`buildServer.json` 里是本机的绝对路径。把它加入 `.gitignore`，不要提交。</Tip>
 
+### Xcode 项目中的新文件
+
+`xcodebuild` 只编译 target 中列出的文件，而 IDE 不会修改 `project.pbxproj`。新建、重命名或删除的源文件会怎样，取决于项目如何列出文件：
+
+- **同步文件夹**（Xcode 16 及以上）：在 Xcode 导航器中显示为蓝色文件夹图标的文件夹，其中的文件一写入磁盘就属于该文件夹的 target。要把传统的组转换成同步文件夹，在 Xcode 中右键点击它并选择 **Convert to Folder**。Xcode 16 新建的项目默认使用同步文件夹。
+- **传统的组**：新文件需要在 Xcode 中加入 target（**File › Add Files to…**，或拖进对应的组）。新建的 `.swift`、`.m`、`.h` 等源文件没有出现在 `project.pbxproj` 中时，IDE 会提示，并提供 **在 Xcode 中打开**。
+- **[XcodeGen](https://github.com/yonaskolb/XcodeGen)（`project.yml`）和 [Tuist](https://tuist.dev)（`Project.swift`）**：项目由配置文件生成，所以文件变更后 IDE 会提示重新生成（`xcodegen generate` 或 `tuist generate --no-open`），在运行工具窗口中执行。也可以随时通过 **查找操作**（`⌘⇧A` / `Ctrl+Shift+A`）或 `project.yml`、`Project.swift` 的右键菜单中的 **重新生成 Xcode 项目** 来运行。
+
 ### 多个 Xcode 版本
 
 要让 sourcekit-lsp 使用某个特定的 Xcode，在服务器的环境中设置 `DEVELOPER_DIR`：在 **设置 › 语言和框架 › 语言服务器** 中选中 sourcekit-lsp，在 **启动 › 环境变量** 中添加；或者写在 `settings.toml` 中：

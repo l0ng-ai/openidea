@@ -2795,6 +2795,15 @@ export const commands = {
 	/**  The generator found on `PATH`; `None`: neither is installed. */
 	tool: string | null,
 } | null, IdeError>(__TAURI_INVOKE("xcode_bsp_setup")),
+	/**
+	 *  What source files created, renamed or deleted in the project need in their Xcode project;
+	 *  `None` when they are in none, or it picks them up itself.
+	 */
+	xcodeFileSync: (created: string[], removed: string[]) => typedError<
+/**  The project is generated from `project.yml` (`xcodegen`) or `Project.swift` (`tuist`) in `dir`. */
+{ kind: "generated"; dir: string; tool: string } | 
+/**  `files` (file names) are not named in `project`, a classic `.xcodeproj`. */
+{ kind: "notInProject"; project: string; files: string[] } | null, IdeError>(__TAURI_INVOKE("xcode_file_sync", { created, removed })),
 };
 
 /* Types */
@@ -16472,6 +16481,13 @@ export type XcodeBspSetup = {
 	/**  The generator found on `PATH`; `None`: neither is installed. */
 	tool: string | null,
 };
+
+/**  What the changed files need in their Xcode project. */
+export type XcodeFileSync = 
+/**  The project is generated from `project.yml` (`xcodegen`) or `Project.swift` (`tuist`) in `dir`. */
+{ kind: "generated"; dir: string; tool: string } | 
+/**  `files` (file names) are not named in `project`, a classic `.xcodeproj`. */
+{ kind: "notInProject"; project: string; files: string[] };
 
 export type ZigSettings = {
 	/**  Directory holding the `zig` executable; empty = the one on `PATH`. */
