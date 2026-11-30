@@ -139,7 +139,7 @@ import { togglePinSelectedContent } from "@/workbench/toolwindows/content";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
 import { toggleReadOnly } from "./fileAttributes";
 import { codeVisionShown, toggleCodeVision } from "./codeVision";
-import { appearanceSwitches, toggleAppearance, type AppearanceSwitch } from "./gutterMenu";
+import { appearanceSwitches, localAppearanceSwitches, toggleAppearance, type AppearanceSwitch } from "./gutterMenu";
 import { openNavBarPopup } from "./view/NavBarPopup";
 import {
   cachedStructureQueries,
@@ -819,6 +819,23 @@ const appearanceSwitch = (id: string, s: AppearanceSwitch, keywords: string[]): 
   run: () => toggleAppearance(s),
 });
 
+const localAppearanceSwitch = (id: string, key: keyof typeof localAppearanceSwitches): Action => {
+  const s = localAppearanceSwitches[key];
+  return {
+    id,
+    title: s.title,
+    description: "Toggle this appearance setting for the active editor without changing the global setting.",
+    category: "View",
+    keywords: s.keywords,
+    when: "textEditorActive",
+    enabled: () => !focusedCellEditor() && !!activeSlot(),
+    toggled: () => !focusedCellEditor() && (activeSlot()?.appearanceOn(key) ?? false),
+    run: () => {
+      if (!focusedCellEditor()) activeSlot()?.toggleLocalAppearance(key);
+    },
+  };
+};
+
 const schemeSwitch = (id: string, title: string, key: SchemeSwitch, keywords: string[]): Action => ({
   id,
   title,
@@ -943,6 +960,10 @@ export function registerEditorActions(): () => void {
       "spaces",
       "tabs",
     ]),
+    localAppearanceSwitch("editor.toggleLocalLineNumbers", "lineNumbers"),
+    localAppearanceSwitch("editor.toggleLocalWhitespaces", "whitespaces"),
+    localAppearanceSwitch("editor.toggleLocalGutterIcons", "gutterIcons"),
+    localAppearanceSwitch("editor.toggleLocalIndentGuides", "indentGuides"),
     {
       id: "editor.toggleCodeVision",
       title: "Code Vision",

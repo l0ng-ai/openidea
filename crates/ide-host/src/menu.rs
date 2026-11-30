@@ -425,6 +425,11 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 vec![
                     act("editor.toggleSoftWrap", "Soft-Wrap"),
                     act("editor.toggleRenderedDocs", "Render Documentation Comments"),
+                    SEP,
+                    act("editor.toggleLocalWhitespaces", "Show Whitespaces"),
+                    act("editor.toggleLocalLineNumbers", "Show Line Numbers"),
+                    act("editor.toggleLocalGutterIcons", "Show Gutter Icons"),
+                    act("editor.toggleLocalIndentGuides", "Show Indent Guides"),
                 ],
             ),
             SEP,

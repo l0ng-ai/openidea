@@ -102,6 +102,11 @@ describe("IDEA keymap parity", () => {
     ["editor.toggleStickySelection", [], []],
     // EditorSelectLine has no shortcut.
     ["editor.selectLine", [], []],
+    // EditorToggleShow* actions have no shortcut.
+    ["editor.toggleLocalLineNumbers", [], []],
+    ["editor.toggleLocalWhitespaces", [], []],
+    ["editor.toggleLocalGutterIcons", [], []],
+    ["editor.toggleLocalIndentGuides", [], []],
     // CopyAsPlainText / CopyAsRichText have no shortcut.
     ["code.copyAsPlainText", [], []],
     ["code.copyAsRichText", [], []],

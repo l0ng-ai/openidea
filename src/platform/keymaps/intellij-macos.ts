@@ -321,6 +321,10 @@ export const intellijMacos: Record<string, string[]> = {
   "editor.toggleIndentGuides": [],
   "editor.toggleStickyLines": [],
   "editor.toggleWhitespaces": [],
+  "editor.toggleLocalLineNumbers": [],
+  "editor.toggleLocalWhitespaces": [],
+  "editor.toggleLocalGutterIcons": [],
+  "editor.toggleLocalIndentGuides": [],
 
   // Build
   "build.buildProject": ["Meta+F9"],
