@@ -1101,7 +1101,6 @@ export class DocumentManager {
 
   resetRenderedDocs() {
     for (const model of this.byPath.values()) {
-      if (model.renderedDocsOverride === null) continue;
       model.renderedDocsOverride = null;
       model.applySettings();
     }
