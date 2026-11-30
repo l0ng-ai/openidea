@@ -9531,5 +9531,11 @@
   "Cross-file code insight for {container} needs a Build Server Protocol config. Install xcode-build-server (brew install xcode-build-server) to generate one.": "{container} 的跨檔案程式碼智慧需要 Build Server Protocol 設定。安裝 xcode-build-server（brew install xcode-build-server）即可產生。",
   "Check Again": "重新檢查",
   "Running {tool}…": "正在執行 {tool}…",
-  "Open Module Settings": "開啟模組設定"
+  "Open Module Settings": "開啟模組設定",
+  "Add as Library…": "新增為庫…",
+  "Open Library Settings": "開啟庫設定",
+  "Create Library": "建立庫",
+  "Library name": "庫名稱",
+  "Library name cannot be empty.": "庫名稱不可為空。",
+  "A library with this name already exists.": "已存在同名的庫。"
 }

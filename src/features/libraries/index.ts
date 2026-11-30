@@ -20,7 +20,8 @@ import {
   useEditorRegistry,
 } from "@/editor/api";
 import { call, isCancelled, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
-import { useProject } from "@/platform/project";
+import { normalizeFolder, validateProjectStructure } from "@/platform/languageSettings";
+import { relativePath, useProject } from "@/platform/project";
 import { libraryArchiveRoot } from "@/platform/virtualDocs";
 import { registerProjectViewRoot, type ProjectViewRootContribution } from "@/workbench/contributions";
 import { goModNavigationExtension } from "./goModNavigation";
@@ -109,6 +110,39 @@ const MANIFESTS = new Set([
   ".tool-versions",
   "mise.toml",
 ]);
+
+/** Whether an `fsChanged` event adds or removes a `.jar` inside a configured Project Structure library. */
+export function touchesConfiguredLibrary(paths: readonly string[]): boolean {
+  const { project, settings } = useProject.getState();
+  if (!project || !paths.length) return false;
+  const libraries = validateProjectStructure(settings?.projectStructure).libraries;
+  if (!libraries.length) return false;
+  const jarPaths = paths.filter((p) => /\.jar$/i.test(p));
+  if (!jarPaths.length) return false;
+  const normRoot = project.root.replace(/\\/g, "/").replace(/\/+$/, "");
+  const bases = libraries.flatMap((lib) =>
+    lib.classes
+      .map((raw) => {
+        let s = raw.trim().replace(/\\/g, "/");
+        for (const suffix of ["/**/*.jar", "/*.jar"]) {
+          if (s.endsWith(suffix)) {
+            s = s.slice(0, -suffix.length);
+            break;
+          }
+        }
+        if (!s) return "";
+        if (s === normRoot) return "";
+        if (s.startsWith(`${normRoot}/`)) return normalizeFolder(s.slice(normRoot.length + 1));
+        return normalizeFolder(s);
+      })
+      .filter(Boolean),
+  );
+  if (!bases.length) return false;
+  return jarPaths.some((p) => {
+    const rel = normalizeFolder(relativePath(project.root, p));
+    return bases.some((b) => rel === b || rel.startsWith(`${b}/`));
+  });
+}
 
 /** Whether an `fsChanged` event touches a library manifest. */
 export function touchesManifest(paths: readonly string[]): boolean {
@@ -306,7 +340,8 @@ export function activate(): () => void {
   showOpenedLibrary(useEditorRegistry.getState().active?.ctx.path ?? null);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const unsubFs = onIdeEvent("fsChanged", (e) => {
-    if (!touchesManifest([...e.created, ...e.modified, ...e.removed])) return;
+    const changed = [...e.created, ...e.modified, ...e.removed];
+    if (!touchesManifest(changed) && !touchesConfiguredLibrary([...e.created, ...e.removed])) return;
     clearTimeout(timer);
     timer = setTimeout(refresh, MANIFEST_REFRESH_DELAY);
   });
