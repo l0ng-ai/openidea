@@ -104,9 +104,9 @@ test("keeps the project switcher flat while grouping Welcome and Recent Projects
       height: el.getBoundingClientRect().height,
     })),
   );
-  for (const row of rowMetrics) expect(row.x).toBeCloseTo(headerMetrics[0].x, 0);
+  for (const row of rowMetrics) expect(row.x).toBeCloseTo(headerMetrics[0]!.x, 0);
   // Both open projects have no branch metadata and must have identical heights.
-  expect(rowMetrics[0].height).toBeCloseTo(rowMetrics[1].height, 0);
+  expect(rowMetrics[0]!.height).toBeCloseTo(rowMetrics[1]!.height, 0);
   await expect(projectPopup.getByRole("separator")).toHaveCount(2);
   await page.keyboard.press("Escape");
   await expect(projectPopup).toBeHidden();
