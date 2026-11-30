@@ -773,7 +773,7 @@ impl Host {
             let weak = Arc::downgrade(&project);
             project.agents.set_git_enabled_hook(Arc::new(move || weak.upgrade().is_some_and(|p| p.git_enabled())));
         }
-        // Before anything starts a language server or a tool in the project.
+        // Before anything starts a language server or a tool in the project; a trusted project only.
         crate::xcode_env::apply(&project);
         self.insert_project(window, project.clone());
         for (key, text, dirty) in &carried {
