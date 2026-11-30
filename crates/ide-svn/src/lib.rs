@@ -18,3 +18,25 @@ pub use cli::{
 pub use ops::{Depth, ResolveAccept};
 pub use workspace::{Layout, Repository, WorkingCopy};
 pub use xml::{Lock, StatusEntry};
+
+use ide_core::IdeResult;
+use std::path::Path;
+use std::sync::Arc;
+
+/// Finds the Subversion working copies of one project for the host: every
+/// working copy it finds runs svn with the project's [`SvnContext`].
+pub struct Provider {
+    ctx: Arc<SvnContext>,
+}
+
+impl Provider {
+    pub fn new(ctx: Arc<SvnContext>) -> Self {
+        Self { ctx }
+    }
+}
+
+impl ide_vcs::BackendProvider for Provider {
+    fn discover(&self, folder: &Path) -> IdeResult<Option<Arc<dyn ide_vcs::Backend>>> {
+        Ok(WorkingCopy::discover(folder, self.ctx.clone())?.map(|wc| Arc::new(wc) as Arc<dyn ide_vcs::Backend>))
+    }
+}

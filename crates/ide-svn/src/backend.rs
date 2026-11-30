@@ -11,8 +11,9 @@ use crate::workspace::{BATCH, Layout, Rev, WorkingCopy, decode};
 use crate::xml::{self, LogEntry, StatusEntry};
 use ide_core::{CancellationToken, IdeError, IdeResult, error::ErrorKind};
 use ide_vcs::{
-    Backend, BlameLine, BlockHistory, Branch, ChangeKind, ChangedFile, Commit, CommitOptions, FileStatus, LineHunk,
-    LogDetails, LogQuery, PendingChange, RevisionChange, TextEncoding, VcsKind, build_partial_patch, diff_hunks,
+    Backend, BlameLine, BlockHistory, Branch, ChangeKind, ChangedFile, Commit, CommitOptions, ConflictDetail,
+    ConflictSide, FileStatus, LineHunk, LogDetails, LogQuery, MergeVersions, PendingChange, RevisionChange,
+    TextEncoding, VcsKind, build_partial_patch, diff_hunks,
 };
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -218,8 +219,11 @@ impl WorkingCopy {
     /// The files svn left next to text conflicts (`a.txt.mine`, `a.txt.r3`…):
     /// part of the conflict, not unversioned files of their own.
     fn conflict_files(&self, entries: &[StatusEntry]) -> IdeResult<HashSet<String>> {
-        let conflicted: Vec<PathBuf> =
-            entries.iter().filter(|e| e.item == "conflicted").map(|e| PathBuf::from(&e.path)).collect();
+        let conflicted: Vec<PathBuf> = entries
+            .iter()
+            .filter(|e| e.item == "conflicted" || e.props == "conflicted")
+            .map(|e| PathBuf::from(&e.path))
+            .collect();
         let mut files = HashSet::new();
         for out in self.each_batch(&["info", "--xml"], &conflicted)? {
             for info in xml::info(&out)? {
@@ -642,6 +646,28 @@ impl Backend for WorkingCopy {
         }
         self.lock(&locks, "", false, &CancellationToken::new())?;
         Ok(true)
+    }
+
+    fn conflict_versions(&self, path: &Path, encoding: TextEncoding) -> IdeResult<MergeVersions> {
+        self.merge_versions(path, encoding)
+    }
+
+    fn accept_conflict_side(&self, paths: &[PathBuf], side: ConflictSide) -> IdeResult<()> {
+        self.resolve(
+            paths,
+            match side {
+                ConflictSide::Ours => crate::ResolveAccept::MineFull,
+                ConflictSide::Theirs => crate::ResolveAccept::TheirsFull,
+            },
+        )
+    }
+
+    fn mark_resolved(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        self.resolve(paths, crate::ResolveAccept::Working)
+    }
+
+    fn conflict_details(&self, path: &Path) -> IdeResult<Vec<ConflictDetail>> {
+        WorkingCopy::conflict_details(self, path)
     }
 
     fn native_changelists(&self) -> IdeResult<Option<Vec<(PathBuf, String)>>> {

@@ -587,3 +587,114 @@ fn lines_of_development_properties_locks_and_changelists() {
     commit(&wc, std::slice::from_ref(&b), "b");
     assert_eq!(wc.native_changelists().unwrap(), Some(vec![]));
 }
+
+/// A handler that answers nothing svn should ask in these tests: any prompt fails the test.
+struct NoPrompts;
+
+impl ide_svn::PromptHandler for NoPrompts {
+    fn answer(&self, prompt: &ide_svn::Prompt) -> Option<String> {
+        panic!("unexpected prompt: {prompt:?}");
+    }
+}
+
+#[test]
+fn text_property_and_tree_conflicts() {
+    let Some(repo) = repo() else { return };
+    let cancel = CancellationToken::new();
+    let mine = repo.checkout("mine");
+    // Interactive mode: svn would open its own conflict menu without `--accept postpone`.
+    mine.context().set_prompt_handler(Some(Arc::new(NoPrompts)));
+    let names = ["text.txt", "yours.txt", "theirs.txt", "prop.txt", "gone.txt", "merge.txt"];
+    for name in names {
+        write(&mine, name, "base\n");
+    }
+    mine.files_added(&names.map(|n| mine.root().join(n))).unwrap();
+    mine.set_property(&mine.root().join("prop.txt"), "color", Some("base")).unwrap();
+    commit(&mine, &[], "base");
+    let theirs = repo.checkout("theirs");
+    for name in ["text.txt", "yours.txt", "theirs.txt"] {
+        std::fs::write(theirs.root().join(name), "theirs\n").unwrap();
+    }
+    theirs.set_property(&theirs.root().join("prop.txt"), "color", Some("theirs")).unwrap();
+    repo.svn(theirs.root(), &["delete", "-q", "gone.txt"]);
+    theirs.update(&[], None, &cancel).unwrap();
+    commit(&theirs, &[], "theirs");
+
+    let path = |name: &str| mine.root().join(name);
+    for name in ["text.txt", "yours.txt", "theirs.txt", "gone.txt"] {
+        std::fs::write(path(name), "mine\n").unwrap();
+    }
+    mine.set_property(&path("prop.txt"), "color", Some("mine")).unwrap();
+    // The update returns at once and leaves every conflict in place.
+    let started = std::time::Instant::now();
+    mine.update(&[], None, &cancel).unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(30), "svn waited on its conflict menu");
+    assert_eq!(
+        kinds(&mine),
+        ["gone.txt", "prop.txt", "text.txt", "theirs.txt", "yours.txt"].map(|n| (n.to_owned(), ChangeKind::Conflicted)),
+        "conflict files (.mine, .rN, .prej) are not listed"
+    );
+
+    // Text: base / yours / theirs from the files svn names, the marked file as the merge.
+    let versions = mine.conflict_versions(&path("text.txt"), utf8()).unwrap();
+    assert_eq!(
+        (versions.base.as_deref(), versions.ours.as_deref(), versions.theirs.as_deref()),
+        (Some("base\n"), Some("mine\n"), Some("theirs\n"))
+    );
+    assert_eq!((versions.sides.operation.as_deref(), versions.sides.commit.as_deref()), (Some("update"), Some("r3")));
+    assert!(versions.merged.unwrap().starts_with("<<<<<<< .mine\nmine\n"));
+    std::fs::write(path("text.txt"), "merged\n").unwrap();
+    mine.mark_resolved(&[path("text.txt")]).unwrap();
+    mine.accept_conflict_side(&[path("yours.txt")], ide_vcs::ConflictSide::Ours).unwrap();
+    mine.accept_conflict_side(&[path("theirs.txt")], ide_vcs::ConflictSide::Theirs).unwrap();
+    assert_eq!(std::fs::read_to_string(path("yours.txt")).unwrap(), "mine\n");
+    assert_eq!(std::fs::read_to_string(path("theirs.txt")).unwrap(), "theirs\n");
+    assert!(!path("text.txt.mine").exists(), "svn removes its files on resolve");
+
+    // Property: both values, then one of them.
+    let details = mine.conflict_details(&path("prop.txt")).unwrap();
+    assert_eq!(details.len(), 1);
+    assert_eq!(details[0].kind, ide_vcs::ConflictKind::Property);
+    assert_eq!(details[0].property.as_deref(), Some("color"));
+    assert_eq!((details[0].mine.as_deref(), details[0].theirs.as_deref()), (Some("mine"), Some("theirs")));
+    mine.accept_conflict_side(&[path("prop.txt")], ide_vcs::ConflictSide::Theirs).unwrap();
+    assert_eq!(mine.properties(&path("prop.txt")).unwrap(), [("color".to_owned(), "theirs".to_owned())]);
+
+    // Tree: edited here, deleted there.
+    let details = mine.conflict_details(&path("gone.txt")).unwrap();
+    assert_eq!(details[0].kind, ide_vcs::ConflictKind::Tree);
+    assert_eq!(details[0].description, "local file edit, incoming file delete upon update");
+    assert!(details[0].incoming_delete);
+    assert_eq!((details[0].left.as_deref(), details[0].right.as_deref()), (Some("2"), Some("3")));
+    assert_eq!(mine.file_at(&path("gone.txt"), details[0].left.as_deref(), utf8()).unwrap().as_deref(), Some("base\n"));
+    mine.accept_incoming_delete(&path("gone.txt")).unwrap();
+    assert!(!path("gone.txt").exists());
+    assert_eq!(
+        kinds(&mine),
+        [("text.txt".to_owned(), ChangeKind::Modified), ("yours.txt".to_owned(), ChangeKind::Modified)]
+    );
+    commit(&mine, &[], "resolved");
+
+    // A merge names its sides differently (.working, .merge-left, .merge-right).
+    repo.svn(
+        &repo.base,
+        &["copy", "-q", "-m", "branch", &format!("{}/trunk", repo.url), &format!("{}/branches/b", repo.url)],
+    );
+    mine.update(&[], None, &cancel).unwrap();
+    mine.switch_to("branches/b").unwrap();
+    std::fs::write(path("merge.txt"), "on branch\n").unwrap();
+    commit(&mine, &[], "branch edit");
+    mine.switch_to("trunk").unwrap();
+    std::fs::write(path("merge.txt"), "on trunk\n").unwrap();
+    commit(&mine, &[], "trunk edit");
+    mine.update(&[], None, &cancel).unwrap();
+    mine.merge("^/branches/b", None, &cancel).unwrap();
+    let versions = mine.conflict_versions(&path("merge.txt"), utf8()).unwrap();
+    assert_eq!(
+        (versions.base.as_deref(), versions.ours.as_deref(), versions.theirs.as_deref()),
+        (Some("base\n"), Some("on trunk\n"), Some("on branch\n"))
+    );
+    assert_eq!(versions.sides.operation.as_deref(), Some("merge"));
+    assert_eq!(versions.sides.other_branch.as_deref(), Some("branches/b"));
+    assert_eq!(kinds(&mine).iter().filter(|(_, k)| *k == ChangeKind::Conflicted).count(), 1);
+}

@@ -49,6 +49,9 @@ pub struct Project {
     /// Held for a whole scan of `backends`, so overlapping scans (project open, trust change)
     /// finish in turn and the last one reads the current trust.
     backend_scan: Arc<Mutex<()>>,
+    /// How svn runs for this project (Settings › Version Control › Subversion, its prompts);
+    /// `None` without Subversion support.
+    pub svn: Option<Arc<ide_svn::SvnContext>>,
     /// Explicitly opened external logs remain read-only and outside project indexing.
     pub(crate) external_log_repos: RwLock<Vec<Arc<Repo>>>,
     /// Incrementally maintained syntax trees of the open documents.
@@ -434,7 +437,16 @@ impl Host {
         documents.add_observer(tsc_watch.clone());
         let repos = Arc::new(RwLock::new(Repos::enclosing(&root)?));
         let backends: Arc<RwLock<Vec<Arc<dyn Backend>>>> = Arc::default();
-        let vcs_providers: Arc<[Arc<dyn BackendProvider>]> = self.vcs_providers.clone().into();
+        // Subversion's settings and prompts belong to this project (and its window).
+        let svn = self.subversion.map(|prompts| crate::svn::context(&sink, prompts));
+        if let Some(ctx) = &svn {
+            ctx.set_settings(crate::svn::settings(&settings.read_effective(|s| s.vcs.svn.clone())));
+        }
+        let mut providers = self.vcs_providers.clone();
+        if let Some(ctx) = &svn {
+            providers.push(Arc::new(ide_svn::Provider::new(ctx.clone())));
+        }
+        let vcs_providers: Arc<[Arc<dyn BackendProvider>]> = providers.into();
         let backend_scan: Arc<Mutex<()>> = Arc::default();
         for repo in repos.read().all() {
             repo.set_execution_allowed(trusted.load(Ordering::Acquire));
@@ -728,6 +740,7 @@ impl Host {
             backends,
             vcs_providers,
             backend_scan,
+            svn,
             external_log_repos: RwLock::default(),
             structure: Arc::new(StructureService::new(syntax.clone())),
             syntax,
@@ -1032,6 +1045,7 @@ impl Host {
             backends: Arc::default(),
             vcs_providers: Arc::new([]),
             backend_scan: Arc::default(),
+            svn: None,
             external_log_repos: RwLock::default(),
             structure: Arc::new(StructureService::new(syntax.clone())),
             syntax,
@@ -1307,6 +1321,7 @@ impl Project {
     /// Looks for the non-Git working copies again: they are found in a trusted project only,
     /// so trusting it (or restricting it) changes the answer.
     pub fn refresh_backends(&self) {
+        self.apply_svn_settings();
         let scan = BackendScan {
             backends: &self.backends,
             providers: &self.vcs_providers,
@@ -1314,6 +1329,13 @@ impl Project {
             trusted: &self.trusted,
         };
         scan.run(&self.root, &self.settings, &self.sink, &self.build_cache_dir());
+    }
+
+    /// Settings › Version Control › Subversion as this project has them, for its next svn command.
+    pub fn apply_svn_settings(&self) {
+        if let Some(ctx) = &self.svn {
+            ctx.set_settings(crate::svn::settings(&self.settings.read_effective(|s| s.vcs.svn.clone())));
+        }
     }
 
     /// Tells the UI that what version control reports changed without a file event (a file
@@ -1329,6 +1351,7 @@ impl Project {
         if !self.is_trusted() {
             return Vec::new();
         }
+        self.apply_svn_settings();
         let repos = self.repos.read();
         self.backends.read().iter().filter(|b| repos.at_root(b.root()).is_none()).cloned().collect()
     }

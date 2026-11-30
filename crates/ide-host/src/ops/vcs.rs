@@ -94,6 +94,7 @@ fn merged_status(project: &crate::Project, paths: Option<&[std::path::PathBuf]>)
 }
 
 pub mod commands;
+mod native_changelists;
 mod rebase_editor;
 mod worktree_setup;
 pub use commands::*;

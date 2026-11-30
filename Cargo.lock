@@ -4513,6 +4513,7 @@ dependencies = [
  "ide-spell",
  "ide-ssh",
  "ide-streams",
+ "ide-svn",
  "ide-syntax",
  "ide-terminal",
  "ide-text",

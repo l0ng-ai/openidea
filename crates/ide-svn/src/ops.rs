@@ -85,6 +85,43 @@ pub(crate) fn committed_revision(output: &str) -> Option<u64> {
     output.lines().find_map(|l| l.strip_prefix("Committed revision ")?.trim_end_matches('.').parse().ok())
 }
 
+/// The property conflicts a `.prej` file describes: per property, svn's sentence
+/// about it and, where it prints them, the local and incoming values.
+pub(crate) fn property_conflicts(report: &str) -> Vec<ide_vcs::ConflictDetail> {
+    let mut starts: Vec<usize> = report
+        .match_indices("Trying to ")
+        .map(|(i, _)| i)
+        .filter(|i| *i == 0 || report[..*i].ends_with('\n'))
+        .collect();
+    starts.push(report.len());
+    starts
+        .windows(2)
+        .map(|w| {
+            let block = &report[w[0]..w[1]];
+            let (text, values) = match block.find("<<<<<<< (local property value)\n") {
+                Some(i) => (&block[..i], Some(&block[i..])),
+                None => (block, None),
+            };
+            let between = |from: &str, to: &str| {
+                let values = values?;
+                let start = values.find(from)? + from.len();
+                let start = start + values[start..].find('\n')? + 1;
+                Some(values[start..start + values[start..].find(to)?].to_owned())
+            };
+            ide_vcs::ConflictDetail {
+                kind: ide_vcs::ConflictKind::Property,
+                description: text.split_whitespace().collect::<Vec<_>>().join(" "),
+                property: text.split('\'').nth(1).map(str::to_owned),
+                mine: between("<<<<<<<", "||||||| "),
+                theirs: between("=======", ">>>>>>> "),
+                incoming_delete: false,
+                left: None,
+                right: None,
+            }
+        })
+        .collect()
+}
+
 fn targets(paths: &[PathBuf]) -> Vec<OsString> {
     paths.iter().map(|p| target(p)).collect()
 }
@@ -296,6 +333,99 @@ impl WorkingCopy {
         committed_revision(&out).ok_or_else(|| IdeError::internal(format!("unexpected `svn copy` output: {out}")))
     }
 
+    /// The merge editor's versions of conflicted `path`, from the files svn
+    /// left and names in `svn info`: base (`.rOLD`, a merge's left side), yours
+    /// (`.mine`, `.working`) and theirs (`.rNEW`, a merge's right side), and the
+    /// working file with svn's conflict markers as the merge to start from.
+    pub fn merge_versions(&self, path: &Path, encoding: ide_vcs::TextEncoding) -> IdeResult<ide_vcs::MergeVersions> {
+        let conflict = self
+            .conflicts_of(path)?
+            .into_iter()
+            .find(|c| c.kind == "text")
+            .ok_or_else(|| IdeError::invalid(format!("{} has no text conflict", path.display())))?;
+        let read = |file: &Option<String>| file.as_ref().and_then(|f| std::fs::read(self.abs(f)).ok());
+        let blobs = [
+            read(&conflict.base_file),
+            read(&conflict.mine_file),
+            read(&conflict.theirs_file),
+            std::fs::read(path).ok(),
+        ];
+        // "Server version r5" after an update; "Merged from branches/x@6" after a merge.
+        let incoming = conflict.right.as_ref();
+        let sides = ide_vcs::MergeSides {
+            operation: Some(conflict.operation.clone()),
+            reversed: false,
+            branch: ide_vcs::Backend::head_label(self),
+            commit: incoming.and_then(|v| v.revision).map(|r| format!("r{r}")),
+            other_branch: incoming
+                .filter(|_| conflict.operation == "merge")
+                .and_then(|v| Layout::of(&v.path))
+                .map(|layout| layout.line),
+        };
+        if blobs.iter().flatten().any(|b| b.contains(&0)) {
+            return Ok(ide_vcs::MergeVersions {
+                binary: true,
+                base: None,
+                ours: None,
+                theirs: None,
+                sides,
+                merged: None,
+            });
+        }
+        let [base, ours, theirs, merged] = blobs.map(|b| b.map(|b| crate::workspace::decode(&b, encoding)));
+        Ok(ide_vcs::MergeVersions { binary: false, base, ours, theirs, sides, merged })
+    }
+
+    pub(crate) fn conflicts_of(&self, path: &Path) -> IdeResult<Vec<xml::Conflict>> {
+        let out = self.run(&[args(["info", "--xml"]), vec![target(path)]].concat())?;
+        Ok(xml::info(&out)?.into_iter().next().map(|info| info.conflicts).unwrap_or_default())
+    }
+
+    /// The property and tree conflicts of `path`, for the conflicts dialog.
+    pub fn conflict_details(&self, path: &Path) -> IdeResult<Vec<ide_vcs::ConflictDetail>> {
+        let mut details = Vec::new();
+        for conflict in self.conflicts_of(path)? {
+            match conflict.kind.as_str() {
+                "property" => {
+                    let report = conflict.prop_file.as_ref().and_then(|f| std::fs::read(self.abs(f)).ok());
+                    let report = String::from_utf8_lossy(&report.unwrap_or_default()).into_owned();
+                    details.extend(property_conflicts(&report));
+                }
+                "tree" => {
+                    let revision = |v: &Option<xml::ConflictVersion>| v.as_ref()?.revision.map(|r| r.to_string());
+                    details.push(ide_vcs::ConflictDetail {
+                        kind: ide_vcs::ConflictKind::Tree,
+                        description: format!(
+                            "local {kind} {}, incoming {kind} {} upon {}",
+                            conflict.reason,
+                            conflict.action,
+                            conflict.operation,
+                            kind = conflict.node_kind
+                        ),
+                        property: None,
+                        mine: None,
+                        theirs: None,
+                        incoming_delete: conflict.action == "delete",
+                        left: revision(&conflict.left),
+                        right: revision(&conflict.right),
+                    });
+                }
+                _ => {}
+            }
+        }
+        Ok(details)
+    }
+
+    /// Resolves a tree conflict whose incoming change deleted `path` by taking
+    /// the deletion: the local item (kept by svn as a scheduled copy) goes too.
+    pub fn accept_incoming_delete(&self, path: &Path) -> IdeResult<()> {
+        self.resolve(&[path.to_path_buf()], ResolveAccept::Working)?;
+        if path.symlink_metadata().is_ok() {
+            self.run(&[args(["delete", "--force"]), vec![target(path)]].concat())?;
+        }
+        Ok(())
+    }
+
     /// The versioned properties of `path` (`svn:ignore`, `svn:needs-lock`, custom ones).
     pub fn properties(&self, path: &Path) -> IdeResult<Vec<(String, String)>> {
         self.require_inside(&[path.to_path_buf()])?;
@@ -349,6 +479,19 @@ impl WorkingCopy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_property_conflict_reports() {
+        // p.txt.prej of svn 1.15.
+        let report = "Trying to change property 'color'\nbut the property has already been locally changed to a different value.\n<<<<<<< (local property value)\nmine||||||| (incoming 'changed from' value)\nbase=======\ntheirs>>>>>>> (incoming 'changed to' value)\n";
+        let conflicts = property_conflicts(report);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].property.as_deref(), Some("color"));
+        assert_eq!((conflicts[0].mine.as_deref(), conflicts[0].theirs.as_deref()), (Some("mine"), Some("theirs")));
+        assert!(conflicts[0].description.starts_with("Trying to change property 'color' but the property"));
+        let deleted = "Trying to delete property 'x'\nbut the local property value is different.\n";
+        assert_eq!(property_conflicts(deleted)[0].mine, None);
+    }
 
     #[test]
     fn reads_reached_revision() {

@@ -1383,10 +1383,21 @@ pub async fn vcs_checkout(
         with_shelf_batch(&project, shelf_batch, || {
             // A non-Git working copy switches to another line of development (`svn switch`).
             if project.backend_at(repo.as_deref()).is_some() {
-                if create {
-                    return Err(ide_core::IdeError::unavailable("creating a branch is not supported here"));
-                }
                 return project.with_backend_recorded(repo.as_deref(), Some("Switch"), |b| {
+                    if create {
+                        // New Branch in a Subversion working copy: Create Branch or Tag (`svn copy` on
+                        // the server) to `branches/<name>`, or `tags/<name>` as typed, then switch to it.
+                        let wc = crate::ops::svn::as_svn(b).ok_or_else(|| {
+                            ide_core::IdeError::unavailable("creating a branch is not supported here")
+                        })?;
+                        let line = if branch.starts_with("branches/") || branch.starts_with("tags/") {
+                            branch.clone()
+                        } else {
+                            format!("branches/{branch}")
+                        };
+                        wc.create_line(&line, &format!("Create {line}"), &ide_core::CancellationToken::new())?;
+                        return b.switch_to(&line).map(|()| CheckoutOutcome::Done);
+                    }
                     b.switch_to(&branch).map(|()| CheckoutOutcome::Done)
                 });
             }
@@ -2028,8 +2039,14 @@ pub async fn vcs_update_branches(
 #[command(trust = always)]
 pub async fn vcs_conflict_versions(host: &Host, window: &str, path: PathBuf) -> IdeResult<ide_vcs::MergeVersions> {
     let project = host.project(window)?;
-    blocking(move || project.with_repo_of(&path, |r| r.merge_versions(&path, project.vcs_encoding(&path, Some(":2"))?)))
-        .await
+    blocking(move || {
+        project.with_backend_of(&path, |b| {
+            // Git reads the user's side from the index; a working copy without one, from the file.
+            let rev = if b.as_git().is_some() { ":2" } else { "WT" };
+            b.conflict_versions(&path, project.vcs_encoding(&path, Some(rev))?)
+        })
+    })
+    .await
 }
 
 #[command(trust = trusted)]
@@ -2045,8 +2062,7 @@ pub async fn vcs_accept_conflict_side(
         ide_vcs::ConflictSide::Ours => "Accept yours",
         ide_vcs::ConflictSide::Theirs => "Accept theirs",
     };
-    blocking(move || per_repo(&project, &paths, Some(label), |repo, paths| repo.accept_conflict_side(paths, side)))
-        .await
+    blocking(move || per_backend(&project, &paths, Some(label), |b, paths| b.accept_conflict_side(paths, side))).await
 }
 
 #[command(trust = trusted)]
@@ -2055,6 +2071,23 @@ pub async fn vcs_revert_resolved(host: &Host, window: &str, paths: Vec<PathBuf>)
     let project = host.project(window)?;
     blocking(move || per_repo(&project, &paths, Some("Revert resolved conflicts"), Repo::revert_resolved_conflicts))
         .await
+}
+
+/// Marks the conflicts of `paths` resolved with the files as they are (the merge editor
+/// saved its result): `git add`, `svn resolve --accept working`.
+#[command(trust = always)]
+pub async fn vcs_mark_resolved(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || per_backend(&project, &paths, Some("Mark resolved"), |b, paths| b.mark_resolved(paths))).await
+}
+
+/// The conflicts of `path` the merge editor does not show (property and tree conflicts of
+/// a Subversion working copy); none for a Git repository.
+#[command(trust = always)]
+pub async fn vcs_conflict_details(host: &Host, window: &str, path: PathBuf) -> IdeResult<Vec<ide_vcs::ConflictDetail>> {
+    let project = host.project(window)?;
+    blocking(move || project.with_backend_of(&path, |b| b.conflict_details(&path))).await
 }
 
 #[command(trust = always)]
@@ -3432,8 +3465,11 @@ pub async fn vcs_backend_changelist_move(host: &Host, window: &str, paths: Vec<P
 #[command(trust = always)]
 pub async fn vcs_changelists_load(host: &Host, window: &str) -> IdeResult<ChangelistState> {
     let project = host.project(window)?;
-    blocking(move || Ok(ide_vcs::changelists::load(&ide_core::project_dir::path(&project.root, "changelists.json"))))
-        .await
+    blocking(move || {
+        let state = ide_vcs::changelists::load(&ide_core::project_dir::path(&project.root, "changelists.json"));
+        Ok(super::native_changelists::merged(&project, state))
+    })
+    .await
 }
 
 // Synchronous on purpose: the UI saves without waiting (debounced), and on the main thread
@@ -3442,7 +3478,15 @@ pub async fn vcs_changelists_load(host: &Host, window: &str) -> IdeResult<Change
 pub fn vcs_changelists_save(host: &Host, window: &str, changelists: ChangelistState) -> IdeResult<()> {
     let project = host.project(window)?;
     keep_private(&project.root);
-    ide_vcs::changelists::save(&ide_core::project_dir::path(&project.root, "changelists.json"), &changelists)
+    let file = ide_core::project_dir::path(&project.root, "changelists.json");
+    // Lists a working copy keeps itself (`svn changelist`) follow the IDE's moves, renames and deletions.
+    if !project.backends().is_empty() {
+        let old = ide_vcs::changelists::load(&file);
+        if let Err(e) = super::native_changelists::sync(&project, &old, &changelists) {
+            tracing::warn!("changelists: {e}");
+        }
+    }
+    ide_vcs::changelists::save(&file, &changelists)
 }
 
 /// Create Patch › Save to file.
@@ -3544,6 +3588,8 @@ ide_command::domain!(
     vcs_conflict_versions,
     vcs_accept_conflict_side,
     vcs_revert_resolved,
+    vcs_mark_resolved,
+    vcs_conflict_details,
     vcs_create_branch,
     vcs_undo_branch_creation,
     vcs_create_patch,

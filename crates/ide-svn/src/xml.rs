@@ -161,6 +161,39 @@ fn lock(node: &Node) -> Lock {
     }
 }
 
+/// One side of a conflict in the repository (`<version side="source-left">`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConflictVersion {
+    pub revision: Option<u64>,
+    /// `trunk/a.txt`: the path below the repository root.
+    pub path: String,
+    /// `file`, `dir` or `none` (absent on that side).
+    pub kind: String,
+}
+
+/// A `<conflict>` or `<tree-conflict>` of `svn info --xml`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conflict {
+    /// `text`, `property` or `tree`.
+    pub kind: String,
+    /// `update`, `switch` or `merge`.
+    pub operation: String,
+    /// Text conflicts: the common base (`.rOLD`, `.merge-left.rN`), the user's file (`.mine`,
+    /// `.working`) and the incoming one (`.rNEW`, `.merge-right.rN`).
+    pub base_file: Option<String>,
+    pub mine_file: Option<String>,
+    pub theirs_file: Option<String>,
+    /// Property conflicts: the `.prej` file describing them.
+    pub prop_file: Option<String>,
+    /// Tree conflicts: the victim's kind, what was done locally (`edit`, `delete`, `missing`…)
+    /// and what came in (`edit`, `delete`, `add`, `replace`).
+    pub node_kind: String,
+    pub reason: String,
+    pub action: String,
+    pub left: Option<ConflictVersion>,
+    pub right: Option<ConflictVersion>,
+}
+
 /// `svn info --xml` of one target.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Info {
@@ -176,8 +209,9 @@ pub struct Info {
     pub wc_root: Option<String>,
     /// `add`, `delete`, `normal`, `replace`.
     pub schedule: String,
-    /// Files svn left next to a text conflict (`a.txt.mine`, `a.txt.r3`…), as absolute paths.
+    /// Files svn left next to a conflict (`a.txt.mine`, `a.txt.r3`, `a.txt.prej`…), as absolute paths.
     pub conflict_files: Vec<String>,
+    pub conflicts: Vec<Conflict>,
     pub lock: Option<Lock>,
 }
 
@@ -188,12 +222,40 @@ pub(crate) fn info(xml: &[u8]) -> IdeResult<Vec<Info>> {
         .map(|entry| {
             let wc = entry.child("wc-info");
             let repository = entry.child("repository");
-            let mut conflict_files = Vec::new();
-            for conflict in entry.all("conflict") {
-                for side in ["prev-base-file", "prev-wc-file", "cur-base-file"] {
-                    let file = conflict.text_of(side);
-                    if !file.is_empty() && !conflict_files.iter().any(|f| f == file) {
-                        conflict_files.push(file.to_owned());
+            let conflicts: Vec<Conflict> = entry
+                .children
+                .iter()
+                .filter(|c| c.name == "conflict" || c.name == "tree-conflict")
+                .map(|c| {
+                    let file = |name: &str| Some(c.text_of(name).to_owned()).filter(|f| !f.is_empty());
+                    let version = |side: &str| {
+                        c.all("version").find(|v| v.attr("side") == Some(side)).map(|v| ConflictVersion {
+                            revision: v.attr("revision").and_then(|r| r.parse().ok()),
+                            path: v.attr("path-in-repos").unwrap_or_default().to_owned(),
+                            kind: v.attr("kind").unwrap_or_default().to_owned(),
+                        })
+                    };
+                    Conflict {
+                        kind: if c.name == "tree-conflict" { "tree" } else { c.attr("type").unwrap_or("text") }
+                            .to_owned(),
+                        operation: c.attr("operation").unwrap_or_default().to_owned(),
+                        base_file: file("prev-base-file"),
+                        mine_file: file("prev-wc-file"),
+                        theirs_file: file("cur-base-file"),
+                        prop_file: file("prop-file"),
+                        node_kind: c.attr("kind").unwrap_or_default().to_owned(),
+                        reason: c.attr("reason").unwrap_or_default().to_owned(),
+                        action: c.attr("action").unwrap_or_default().to_owned(),
+                        left: version("source-left"),
+                        right: version("source-right"),
+                    }
+                })
+                .collect();
+            let mut conflict_files: Vec<String> = Vec::new();
+            for c in &conflicts {
+                for file in [&c.base_file, &c.mine_file, &c.theirs_file, &c.prop_file].into_iter().flatten() {
+                    if !conflict_files.contains(file) {
+                        conflict_files.push(file.clone());
                     }
                 }
             }
@@ -208,6 +270,7 @@ pub(crate) fn info(xml: &[u8]) -> IdeResult<Vec<Info>> {
                 wc_root: wc.map(|w| w.text_of("wcroot-abspath").to_owned()).filter(|p| !p.is_empty()),
                 schedule: wc.map(|w| w.text_of("schedule")).unwrap_or_default().to_owned(),
                 conflict_files,
+                conflicts,
                 lock: entry.child("lock").map(lock),
             }
         })
@@ -502,6 +565,48 @@ mod tests {
         assert_eq!((info.relative_url.as_str(), info.repository_root.as_str()), ("^/trunk/a.txt", "file:///r"));
         assert_eq!(info.wc_root.as_deref(), Some("/w"));
         assert_eq!(info.conflict_files, ["/w/a.txt.r3", "/w/a.txt.mine", "/w/a.txt.r5"]);
+        assert_eq!(info.conflicts[0].theirs_file.as_deref(), Some("/w/a.txt.r5"));
+        assert_eq!((info.conflicts[0].kind.as_str(), info.conflicts[0].operation.as_str()), ("text", "update"));
+
+        // svn 1.15: a tree conflict (local edit, incoming delete) and a property conflict.
+        let tree = br#"<?xml version="1.0" encoding="UTF-8"?>
+<info>
+<entry
+   path="d.txt"
+   revision="2"
+   kind="file">
+<tree-conflict
+   operation="update"
+   kind="file"
+   reason="edit"
+   victim="d.txt"
+   action="delete">
+<version
+   revision="2"
+   side="source-left"
+   kind="file"
+   path-in-repos="trunk/d.txt"
+   repos-url="file:///r"/>
+<version
+   side="source-right"
+   kind="none"
+   path-in-repos="trunk/d.txt"
+   repos-url="file:///r"
+   revision="3"/>
+</tree-conflict>
+<conflict
+   operation="update"
+   type="property">
+<prop-file>/w/p.txt.prej</prop-file>
+</conflict>
+</entry>
+</info>"#;
+        let info = &super::info(tree).unwrap()[0];
+        let c = &info.conflicts[0];
+        assert_eq!((c.kind.as_str(), c.reason.as_str(), c.action.as_str()), ("tree", "edit", "delete"));
+        assert_eq!(c.right.as_ref().map(|v| (v.revision, v.kind.as_str())), Some((Some(3), "none")));
+        assert_eq!(info.conflicts[1].kind, "property");
+        assert_eq!(info.conflict_files, ["/w/p.txt.prej"]);
 
         let log_xml = br#"<?xml version="1.0" encoding="UTF-8"?>
 <log>
