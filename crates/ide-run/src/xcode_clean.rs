@@ -1,6 +1,6 @@
 //! Product › Clean Build Folder and deleting a project's DerivedData, for the `kind = "xcode"`
 //! configurations of `crate::detect::xcode`.
-use crate::xcode::{SIMULATOR_PARAM, build_args, default_simulator};
+use crate::xcode::{build_args, destination};
 use ide_core::{IdeError, IdeResult};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -14,20 +14,23 @@ pub fn ide_derived_data(cache_dir: &Path) -> PathBuf {
 }
 
 /// Turns a [`KIND`] configuration into `xcodebuild clean` of the build its `xcode` configuration
-/// runs: the same container, scheme, configuration, simulator and DerivedData.
-pub fn prepare(cache_dir: &Path, config: &mut crate::RunConfig) -> IdeResult<()> {
+/// runs: the same container, scheme, configuration, destination (the simulator, or the Mac for a
+/// macOS app) and DerivedData. `dir` is the configuration's working directory.
+pub fn prepare(dir: &Path, cache_dir: &Path, config: &mut crate::RunConfig) -> IdeResult<()> {
     let params = &config.extras.params;
-    let udid = match params.get(SIMULATOR_PARAM).map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        Some(udid) => udid.to_owned(),
-        None => default_simulator().ok_or_else(|| IdeError::unavailable("No iOS simulator is available"))?,
-    };
-    config.args = clean_args(params, &udid, &ide_derived_data(cache_dir)).map_err(IdeError::invalid)?;
+    let derived_data = ide_derived_data(cache_dir);
+    let destination = destination(dir, params, &derived_data)?;
+    config.args = clean_args(params, &destination, &derived_data).map_err(IdeError::invalid)?;
     config.command = "xcodebuild".into();
     Ok(())
 }
 
-fn clean_args(params: &BTreeMap<String, String>, udid: &str, derived_data: &Path) -> Result<Vec<String>, String> {
-    let mut args = build_args(params, udid, derived_data)?;
+fn clean_args(
+    params: &BTreeMap<String, String>,
+    destination: &str,
+    derived_data: &Path,
+) -> Result<Vec<String>, String> {
+    let mut args = build_args(params, Some(destination), derived_data)?;
     args.push("clean".into());
     Ok(args)
 }
@@ -92,7 +95,7 @@ mod tests {
     fn clean_cleans_the_build_a_run_makes() {
         let p = params(&[("container", "App.xcworkspace"), ("scheme", "App"), ("configuration", "Debug")]);
         assert_eq!(
-            clean_args(&p, "UDID", Path::new("/cache/xcode/DerivedData")).unwrap(),
+            clean_args(&p, "id=UDID", Path::new("/cache/xcode/DerivedData")).unwrap(),
             [
                 "-workspace",
                 "App.xcworkspace",
