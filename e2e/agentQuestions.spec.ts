@@ -254,7 +254,8 @@ test("a long agent form scrolls above the composer instead of being cut off", as
   }));
   await page.evaluate(
     async ({ task, fields }) => {
-      const store = await import("/src/features/agents/store.ts");
+      const storePath = "/src/features/agents/store.ts";
+      const store: typeof AgentStore = await import(storePath);
       store.useAgents.setState({
         loaded: true,
         tasks: new Map([[task.id, task]]),
