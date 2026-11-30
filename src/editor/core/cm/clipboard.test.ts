@@ -3,6 +3,7 @@ import { EditorSelection, EditorState, Transaction, type Extension } from "@code
 import { indentService, indentUnit } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import { commands } from "@/platform/ipc";
+import { usePlatform } from "@/platform/platformInfo";
 import { EDITOR_EXTRA_DEFAULTS, type LineClipboardOptions } from "@/platform/editorSettings";
 import { isRemoteWindow } from "@/platform/remote";
 import {
@@ -27,6 +28,7 @@ const views: EditorView[] = [];
 beforeEach(() => {
   clearClipboardHistory();
   vi.stubGlobal("__TAURI_INTERNALS__", {});
+  usePlatform.setState({ os: "windows" }); // the WebView menu path; macOS reads natively
   Object.defineProperty(document, "execCommand", { configurable: true, value: vi.fn(() => false) });
   Object.defineProperty(document, "queryCommandSupported", { configurable: true, value: vi.fn(() => false) });
 });
@@ -209,6 +211,60 @@ it.each([
   } else view.contentDOM.dispatchEvent(event);
   await vi.waitFor(() => expect(view.state.doc.toString()).toMatch(/^!\[\]\(assets\/image.*\.png\)$/));
   expect(create.mock.calls[0]![0]).toMatch(hasFile ? /assets\/image\.png$/ : /assets\/image-\d{8}-\d{6}\.png$/);
+});
+
+describe("macOS menu paste into Markdown reads the clipboard natively", () => {
+  // WebKit's execCommand("paste") from a menu makes macOS show a "Paste" callout.
+  function markdownView() {
+    usePlatform.setState({ os: "macos" });
+    const view = new EditorView({
+      extensions: [
+        clipboardDocumentPath.of("/p/a.md"),
+        clipboardFilesExtension,
+        markdownImages({ path: "/p/a.md", folder: "assets", pattern: "image-{timestamp}" }),
+      ],
+      parent: document.body,
+    });
+    views.push(view);
+    vi.mocked(document.queryCommandSupported).mockReturnValue(true);
+    return view;
+  }
+
+  it("saves a copied image without the webview's paste", async () => {
+    vi.spyOn(commands, "clipboardFileList").mockResolvedValue({ status: "ok", data: [] });
+    vi.spyOn(commands, "clipboardImage").mockResolvedValue({ status: "ok", data: "data:image/png;base64,iVBORw==" });
+    const create = vi.spyOn(commands, "fsCreateFileBytes").mockResolvedValue({ status: "ok", data: null });
+    const view = markdownView();
+    await pasteEditorClipboard(view);
+    await vi.waitFor(() => expect(view.state.doc.toString()).toMatch(/^!\[\]\(assets\/image-\d{8}-\d{6}\.png\)$/));
+    expect(create.mock.calls[0]![1]).toBe("iVBORw==");
+    expect(document.execCommand).not.toHaveBeenCalled();
+  });
+
+  it("pastes the text when the clipboard holds no image", async () => {
+    vi.spyOn(commands, "clipboardFileList").mockResolvedValue({ status: "ok", data: [] });
+    vi.spyOn(commands, "clipboardImage").mockResolvedValue({ status: "ok", data: null });
+    vi.spyOn(commands, "clipboardText").mockResolvedValue({ status: "ok", data: "plain" });
+    const view = markdownView();
+    await pasteEditorClipboard(view);
+    expect(view.state.doc.toString()).toBe("plain");
+    expect(document.execCommand).not.toHaveBeenCalled();
+  });
+
+  it("embeds a copied image file like the paste event, not as a path", async () => {
+    vi.spyOn(commands, "clipboardFileList").mockResolvedValue({ status: "ok", data: ["/src/pic.png"] });
+    const image = vi.spyOn(commands, "clipboardImage");
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      invoke: vi.fn(async () => "data:image/png;base64,iVBORw=="),
+    });
+    const create = vi.spyOn(commands, "fsCreateFileBytes").mockResolvedValue({ status: "ok", data: null });
+    const view = markdownView();
+    await pasteEditorClipboard(view);
+    await vi.waitFor(() => expect(view.state.doc.toString()).toBe("![](assets/pic.png)"));
+    expect(create.mock.calls[0]![0]).toMatch(/assets\/pic\.png$/);
+    expect(image).not.toHaveBeenCalled();
+    expect(document.execCommand).not.toHaveBeenCalled();
+  });
 });
 
 it("does not insert into a read-only editor", async () => {
