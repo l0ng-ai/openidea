@@ -760,6 +760,11 @@ impl PluginHost {
             .filter(|(_, p)| p.dev_root.as_deref() == Some(root))
             .map(|(id, _)| id.clone())
             .collect();
+        // Nothing to unload, nothing to announce: `CommandsChanged` makes every window list the
+        // plugins again, and listing restricts an untrusted project again, which looped while idle.
+        if ids.is_empty() {
+            return;
+        }
         for id in ids {
             self.unload(&id);
         }
