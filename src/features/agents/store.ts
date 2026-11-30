@@ -57,6 +57,7 @@ import { withQuote } from "./conversation";
 import {
   EMPTY_ORGANIZE,
   PINNED_SECTION,
+  canReorderTask,
   compactOrder,
   customSection,
   loadOrganize,
@@ -1184,7 +1185,8 @@ export function useAgentCommands(
   return extra.length > 0 ? [...filtered, ...extra] : filtered;
 }
 
-export function openTask(task: string) {
+/** Opens the task's session; `focus: false` opens it in the editor without taking focus (a click in the task list). */
+export function openTask(task: string, options: { focus?: boolean } = {}) {
   if (routeToWindow(task)) return;
   forgetClosed(task);
   if (useAgents.getState().sessionLocation === "toolWindow") {
@@ -1192,13 +1194,13 @@ export function openTask(task: string) {
     return;
   }
   useAgents.setState({ lastTask: task, homeOpen: false, lastComposer: task });
-  openTaskInEditor(task);
+  openTaskInEditor(task, options.focus ?? true);
 }
 
-function openTaskInEditor(task: string) {
+function openTaskInEditor(task: string, focus = true) {
   // The title rides along so a restored tab has it before the tasks load.
   const title = useAgents.getState().tasks.get(task)?.title;
-  void editorService().openInput({ kind: SESSION_KIND, key: sessionKey(task), data: { task, title } }, { focus: true });
+  void editorService().openInput({ kind: SESSION_KIND, key: sessionKey(task), data: { task, title } }, { focus });
 }
 
 function showDockedTask(task: string) {
@@ -2189,10 +2191,27 @@ export function moveTasksToStatusGroup(tasks: readonly string[]) {
   });
 }
 
-/** Places `sourceId` before or after `targetId` (moving it into the target's section when needed). */
-export function reorderTask(sourceId: string, targetId: string, position: "before" | "after") {
-  const tasks = useAgents.getState().tasks.values();
-  changeOrganize((organize) => reorderTaskInOrganize(organize, tasks, sourceId, targetId, position));
+/**
+ * Places `sourceIds` (in list order) before or after `targetId`, keeping their relative order.
+ * Tasks that can't go beside the target (another status than its status group) stay where they are.
+ */
+export function reorderTasks(sourceIds: readonly string[], targetId: string, position: "before" | "after") {
+  const tasks = [...useAgents.getState().tasks.values()];
+  changeOrganize((organize) => {
+    let next = organize;
+    // Before: each goes right before the target. After: each goes after the one placed last.
+    let anchor = targetId;
+    const byId = new Map(tasks.map((t) => [t.id, t]));
+    for (const id of sourceIds) {
+      if (id === targetId) continue;
+      const source = byId.get(id);
+      const target = byId.get(anchor);
+      if (!source || !target || !canReorderTask(source, target, next)) continue;
+      next = reorderTaskInOrganize(next, tasks, id, anchor, position);
+      if (position === "after") anchor = id;
+    }
+    return next;
+  });
 }
 
 /** Reorders a custom group before or after another custom group. */

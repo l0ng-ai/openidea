@@ -1166,8 +1166,12 @@ async fn agent_commands_run_in_named_tabs_and_report_what_the_user_did() {
     assert_eq!(stopped["state"], "stoppedByAgent", "{stopped}");
     assert!(stopped.get("interventions").is_none());
 
-    // The user's Stop, rerun and closing the tab are reported with their time.
-    h.json("run_command", json!({"name": "server", "command": "sleep 30", "timeout": 0})).await;
+    // The user's Stop, rerun and closing the tab are reported with their time. A stop waits for the command
+    // itself: a Ctrl+C while the login shell still reads its profile can be taken by a profile command that
+    // handles it, and the shell then runs the command anyway.
+    let ready = json!({"name": "server", "command": "echo ready; sleep 30", "pattern": "(?m)^ready", "timeout": 10000});
+    let ready = h.json("run_command", ready).await;
+    assert_eq!((&ready["waitEnded"], &ready["state"]), (&json!("matched"), &json!("running")), "{ready}");
     ide_host::ops::run::run_stop(&h.host, "main", agent_process(&h, "_agent_server")).unwrap();
     let stop = h.json("wait_for_run", json!({"name": "server", "timeout": 10000})).await;
     assert!(stop["interventions"][0]["message"].as_str().unwrap().starts_with("The user stopped this command at"));
@@ -1217,7 +1221,10 @@ async fn agent_commands_run_in_named_tabs_and_report_what_the_user_did() {
     assert_eq!(head["output"], "one\n<<<...content truncated...>>>\n", "{head}");
 
     // Ctrl+C stops the command as stop_run does; terminal keys have no meaning on pipes.
-    h.json("run_command", json!({"name": "interrupt", "command": "sleep 30", "timeout": 0})).await;
+    let ready =
+        json!({"name": "interrupt", "command": "echo ready; sleep 30", "pattern": "(?m)^ready", "timeout": 10000});
+    let ready = h.json("run_command", ready).await;
+    assert_eq!((&ready["waitEnded"], &ready["state"]), (&json!("matched"), &json!("running")), "{ready}");
     let key = h.error("send_run_input", json!({"name": "interrupt", "keys": ["Up"]})).await;
     assert!(key.contains("runs on pipes"), "{key}");
     h.json("send_run_input", json!({"name": "interrupt", "keys": ["Ctrl+C"]})).await;

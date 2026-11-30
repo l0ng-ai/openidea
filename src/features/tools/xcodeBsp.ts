@@ -5,6 +5,7 @@
  * sourcekit-xcode-bsp, whichever is on PATH; the backend then restarts sourcekit-lsp. With
  * neither installed it says how to install one: the IDE does not install them itself.
  */
+import { registerActions } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -88,8 +89,21 @@ export async function checkXcodeBsp(again = false) {
 
 export function installXcodeBspHint(): () => void {
   void checkXcodeBsp().catch(() => {});
-  return useProject.subscribe((s, prev) => {
+  const actions = registerActions([
+    {
+      // Shows the hint again, e.g. after `pod install` added a workspace (run/cocoapodsActions.ts).
+      id: "xcode.bsp.check",
+      title: "Check Xcode Build Server Config",
+      hidden: true,
+      run: () => checkXcodeBsp(true),
+    },
+  ]);
+  const off = useProject.subscribe((s, prev) => {
     if (s.project?.root !== prev.project?.root || s.project?.trusted !== prev.project?.trusted)
       void checkXcodeBsp().catch(() => {});
   });
+  return () => {
+    off();
+    actions();
+  };
 }
