@@ -59,7 +59,7 @@ pub(crate) fn parse(text: &str, module: &str, module_dir: &Path) -> Accumulator 
 
 impl Accumulator {
     /// Removes the branch data of lines whose branches are all taken or all missed.
-    fn drop_unanimous_branches(&mut self) {
+    pub(crate) fn drop_unanimous_branches(&mut self) {
         for lines in self.files.values_mut() {
             for acc in lines.values_mut() {
                 let taken = acc.branches.values().filter(|t| **t).count();

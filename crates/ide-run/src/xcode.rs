@@ -155,7 +155,8 @@ fn resolve(reference: &str, container: &Path) -> PathBuf {
 
 /// Completes an `xcodebuild test` launch: a simulator destination unless the configuration names
 /// one, and a fresh `-resultBundlePath` under `bundles` (xcodebuild refuses an existing one). The
-/// bundles of this configuration's earlier runs are removed.
+/// bundles of this configuration's earlier runs are removed. Run with Coverage names the bundle
+/// itself in [`RESULT_BUNDLE_PARAM`].
 pub fn prepare_test(config: &mut crate::RunConfig, bundles: &Path) -> std::io::Result<()> {
     if !config.args.iter().any(|a| a == "-destination")
         && let Some(udid) = default_simulator()
@@ -164,6 +165,10 @@ pub fn prepare_test(config: &mut crate::RunConfig, bundles: &Path) -> std::io::R
     }
     if let Some(at) = config.args.iter().position(|a| a == "-resultBundlePath") {
         config.args.drain(at..(at + 2).min(config.args.len()));
+    }
+    if let Some(bundle) = config.extras.params.get(RESULT_BUNDLE_PARAM).cloned() {
+        config.args.extend(["-resultBundlePath".to_owned(), bundle]);
+        return Ok(());
     }
     let prefix: String = config.id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
     fs::create_dir_all(bundles)?;
@@ -211,6 +216,8 @@ fn pick_simulator(json: &str) -> Option<String> {
 /// [`default_simulator`]: the one place a device selector can feed its choice into.
 /// [`MAC`] runs an app that supports both on the Mac instead.
 pub const SIMULATOR_PARAM: &str = "simulator";
+/// The result bundle an `xcodebuild test` launch writes, when the caller reads it afterwards.
+pub const RESULT_BUNDLE_PARAM: &str = "resultBundle";
 
 /// Set (to anything but empty) by Debug: the app is launched suspended
 /// (`simctl launch --wait-for-debugger`) until the debugger attaches to the pid simctl prints.
@@ -537,6 +544,10 @@ mod tests {
         assert!(config.args[4].contains("xcode_test_A-") && config.args[4].ends_with(".xcresult"));
         assert_eq!(config.args.len(), 5);
         assert!(!old.exists() && other.exists());
+
+        config.extras.params.insert(RESULT_BUNDLE_PARAM.into(), "/cov/r.xcresult".into());
+        prepare_test(&mut config, dir.path()).unwrap();
+        assert_eq!(config.args[3..], ["-resultBundlePath", "/cov/r.xcresult"]);
     }
 
     #[test]

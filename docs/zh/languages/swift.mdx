@@ -100,6 +100,10 @@ env = { DEVELOPER_DIR = "/Applications/Xcode-beta.app/Contents/Developer" }
 - **macOS App** 用 `-destination 'platform=macOS'` 构建，然后直接运行 App 的可执行文件（`<App>.app/Contents/MacOS/<App>`）：输出显示在运行控制台里，**停止** 会退出 App。不会启动模拟器。
 - **同时支持两者的 App** 在模拟器上运行。把 **模拟器** 设为 `macos` 就改在 Mac 上运行。
 
+### Xcode 测试的覆盖率
+
+对 Xcode 测试配置使用 **运行 › 使用覆盖率运行**，IDE 会执行 `xcodebuild test -enableCodeCoverage YES`，再用 `xcrun xccov` 读取结果包。[覆盖率](/zh/guide/coverage)工具窗口和编辑器边栏只显示项目中 App 和框架的源文件；测试目标（`.xctest` 包）和项目之外的文件（例如 SDK 和 DerivedData）不计入。已执行、但其中有一段代码没有执行的行（例如跳过了 `else` 的 `if`）标为部分覆盖。
+
 ### 调试
 
 调试使用 lldb-dap。在 macOS 上，IDE 通过 `xcrun -f lldb-dap` 找到 Xcode 中的副本；其他平台使用 `PATH` 上 Swift 工具链自带的副本。

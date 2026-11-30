@@ -5865,7 +5865,9 @@ export type CoverageReportSpec =
 /**  Every JaCoCo XML report (Maven `target/site/jacoco`, Gradle `build/reports/jacoco`) under `dir`. */
 { kind: "jacoco"; dir: IpcPath } | 
 /**  The tool's raw data is exported to lcov by `argv` first (coverage.py: `… -m coverage lcov -o <lcov>`). */
-{ kind: "exported"; runner: string; argv: string[]; cwd: IpcPath; env: { [key in string]: string }; lcov: IpcPath };
+{ kind: "exported"; runner: string; argv: string[]; cwd: IpcPath; env: { [key in string]: string }; lcov: IpcPath } | 
+/**  An Xcode result bundle, read with `xcrun xccov`; only files under `root` are kept. */
+{ kind: "xccov"; bundle: IpcPath; root: IpcPath };
 
 /**  One coverage run's report. */
 export type CoverageSuite = {
