@@ -749,7 +749,17 @@ export function Tree<T>(props: TreeProps<T>) {
     endSearch();
     if (e.shiftKey) selectIndex(i, "range");
     else if (e.metaKey || e.ctrlKey) selectIndex(i, "toggle");
-    else selectIndex(i);
+    else if (multiSelect && selected.size > 1 && selected.has(rows[i]!.key)) {
+      // Pressing a row of a multi-selection keeps the selection so a drag carries all of it;
+      // a release without moving (a plain click) narrows it to the row.
+      const x0 = e.clientX;
+      const y0 = e.clientY;
+      const up = (u: globalThis.MouseEvent) => {
+        window.removeEventListener("mouseup", up, true);
+        if (Math.abs(u.clientX - x0) < 4 && Math.abs(u.clientY - y0) < 4) selectIndex(i);
+      };
+      window.addEventListener("mouseup", up, true);
+    } else selectIndex(i);
   };
 
   const leadRow = leadIndex >= 0 ? rows[leadIndex] : undefined;
