@@ -8,6 +8,7 @@ describe("IDEA keymap parity", () => {
     ["code.splitLine", ["Meta+Enter"], ["Ctrl+Enter"]],
     ["code.smartTypeCompletion", ["Ctrl+Shift+Space"], ["Ctrl+Shift+Space"]],
     ["editor.scrollToCenter", ["Ctrl+L"], ["Ctrl+M"]],
+    ["tree.scrollToCenter", [], []],
     ["editor.codeBlockStart", ["Meta+Alt+["], ["Ctrl+["]],
     ["editor.codeBlockEnd", ["Meta+Alt+]"], ["Ctrl+]"]],
     ["view.zoomIn", ["Ctrl+Alt+="], ["Alt+Shift+="]],
@@ -107,6 +108,7 @@ describe("IDEA keymap parity", () => {
     ["editor.toggleLocalWhitespaces", [], []],
     ["editor.toggleLocalGutterIcons", [], []],
     ["editor.toggleLocalIndentGuides", [], []],
+    ["editor.toggleBreadcrumbs", [], []],
     // CopyAsPlainText / CopyAsRichText have no shortcut.
     ["code.copyAsPlainText", [], []],
     ["code.copyAsRichText", [], []],

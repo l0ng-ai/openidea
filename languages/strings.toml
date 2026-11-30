@@ -1,0 +1,8 @@
+id = "strings"
+name = "Strings"
+extensions = ["strings"]
+line-comment = "//"
+block-comment = ["/*", "*/"]
+indent = { tab-size = 4, insert-spaces = true }
+# Apple `.strings`: `"key" = "value";` with C comments, so the C mode colours it.
+ui-mode = "C"

@@ -142,6 +142,7 @@ export const intellijMacos: Record<string, string[]> = {
   // Before the HTTP / SQL consoles' ⌘↵ (Run), which wins there.
   "code.splitLine": ["Meta+Enter"],
   "editor.scrollToCenter": ["Ctrl+L"],
+  "tree.scrollToCenter": [],
   "editor.scrollUp": [],
   "editor.scrollDown": [],
   "editor.scrollLeft": [],
@@ -327,6 +328,7 @@ export const intellijMacos: Record<string, string[]> = {
   "editor.toggleLocalWhitespaces": [],
   "editor.toggleLocalGutterIcons": [],
   "editor.toggleLocalIndentGuides": [],
+  "editor.toggleBreadcrumbs": [],
 
   // Build
   "build.buildProject": ["Meta+F9"],

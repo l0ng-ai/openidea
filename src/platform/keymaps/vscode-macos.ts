@@ -258,6 +258,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "editor.toggleLocalWhitespaces": [],
   "editor.toggleLocalGutterIcons": [],
   "editor.toggleLocalIndentGuides": [],
+  "editor.toggleBreadcrumbs": [],
   "window.toggleFullScreen": ["Meta+Ctrl+F"],
   // Project window groups are an IntelliJ concept; VS Code has no counterpart.
   "window.nextTab": [],
@@ -269,6 +270,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "navigate.searchText": [],
   "code.splitLine": [],
   "editor.scrollToCenter": [],
+  "tree.scrollToCenter": [],
   "editor.scrollUp": [],
   "editor.scrollDown": [],
   "editor.scrollLeft": [],

@@ -37,6 +37,7 @@ export function ImagePreview({ image, onClose }: { image: AgentImage | null; onC
           src={imageSrc(image)}
           alt={image.name ?? tx("Image")}
           onContextMenu={(event) => {
+            event.preventDefault();
             event.stopPropagation();
             showContextMenu(event, [{ kind: "action", action: copyImageAction.id, arg: target }]);
           }}
