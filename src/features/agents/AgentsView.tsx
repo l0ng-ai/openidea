@@ -754,7 +754,7 @@ export function AgentsView() {
                   <div className={styles.empty}>{externalError}</div>
                 ) : (
                   <div className={styles.external}>
-                    {external.map((s) => {
+                    {external.slice(0, 50).map((s) => {
                       const key = externalKey(s.provider, s.sessionId);
                       return (
                         <div key={key} className={styles.row} title={s.cwd ?? s.sessionId}>

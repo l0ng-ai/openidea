@@ -1415,12 +1415,11 @@ impl AgentManager {
         if let Some(spec) = self.shared.spec("copilot")
             && let Some(dir) = native::copilot::config_dir(&spec.env, home.as_deref())
         {
-            out.extend(external::copilot_sessions(&dir, &root));
+            out.extend(external::copilot_sessions(&dir, home.as_deref(), &root));
         }
         let known = self.imported_session_ids();
         out.retain(|s| !known.contains(&s.session_id));
         out.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
-        out.truncate(50);
         out
     }
 
