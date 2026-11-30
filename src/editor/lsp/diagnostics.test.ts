@@ -165,4 +165,23 @@ describe("editor diagnostics in a view", () => {
     setFileDiagnostics(path, "phpstan", []);
     setFileDiagnostics(path, "intelephense", []);
   });
+
+  it("fills a warning's background mark to the full row height", async () => {
+    const path = "/p/warn.ts";
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "const x = 1;",
+        extensions: [lspDoc.of({ doc: 1, path } as EditorDocContext), diagnosticsExtension()],
+      }),
+      parent: document.body,
+    });
+    setFileDiagnostics(path, "eslint", [d(0, 6, 7, "warning")]);
+    await Promise.resolve();
+    const warning = view.contentDOM.querySelector(".cm-lintRange-warning");
+    expect(warning).not.toBeNull();
+    // The fill needs a paint box as tall as the row: jsdom re-serializes the calc, same value.
+    expect(getComputedStyle(warning as Element).paddingBlock).toBe("calc(0.5 * (1lh - 1em))");
+    view.destroy();
+    setFileDiagnostics(path, "eslint", []);
+  });
 });
