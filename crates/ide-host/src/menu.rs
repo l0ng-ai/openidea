@@ -485,6 +485,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             act("navigate.declaration", "Declaration or Usages"),
             act("navigate.implementation", "Implementation(s)"),
             act("navigate.typeDeclaration", "Type Declaration"),
+            act("navigate.sourceDefinition", "Source Definition"),
             act("navigate.superMethod", "Super Method"),
             act("navigate.gotoTest", "Test"),
             act("navigate.relatedSymbol", "Related Symbol…"),

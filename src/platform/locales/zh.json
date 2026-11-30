@@ -307,6 +307,7 @@
   "menu.navigate.showBookmarks": "显示书签",
   "menu.navigate.toggleBookmark": "切换书签",
   "menu.navigate.typeDeclaration": "类型声明",
+  "menu.navigate.sourceDefinition": "源定义",
   "menu.navigate.typeHierarchy": "类型层次结构",
   "menu.navigate.superMethod": "super 方法",
   "menu.navigate.gotoTest": "测试",
