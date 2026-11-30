@@ -59,6 +59,17 @@ fn in_project(path: &Path, root: &Path, distro: &str) -> Option<String> {
     Some(rel.components().map(|c| format!("/{}", c.as_os_str().to_string_lossy())).collect())
 }
 
+/// The Stop line (run by this machine's shell) that ends a debug run's program in `distro`,
+/// found by its bootstrap and unique `port` (`[.]` keeps the matcher from matching itself).
+/// A distribution without `pkill` (no procps) reads `/proc` instead; `pkill` finding nothing
+/// takes that path too, which then finds nothing either.
+fn debug_stop_command(wsl_exe: &str, distro: &str, port: u16) -> String {
+    let pattern = format!("openidea_debug[.]py {port} ");
+    format!(
+        "{wsl_exe} -d {distro} --exec pkill -TERM -f \"{pattern}\" || {wsl_exe} -d {distro} --exec sh -c \"for d in /proc/[0-9]*; do tr '\\0' ' ' <$d/cmdline 2>/dev/null | grep -q -- '{pattern}' && kill -TERM ${{d#/proc/}}; done; true\""
+    )
+}
+
 fn is_java(command: &str) -> bool {
     let name = command.trim().rsplit(['/', '\\']).next().unwrap_or("");
     name.to_ascii_lowercase().trim_end_matches(".exe") == "java"
@@ -258,8 +269,7 @@ pub fn wsl_config(
     // Killing `wsl.exe` here may leave the program running in the distribution, holding the
     // port: Stop first ends the debugged one there, found by its bootstrap and unique port.
     if let Some(d) = debug {
-        let stop = format!("{wsl_exe} -d {distro} --exec pkill -TERM -f \"openidea_debug[.]py {} \"", d.port);
-        out.extras.stop_command = Some(stop);
+        out.extras.stop_command = Some(debug_stop_command(wsl_exe, distro, d.port));
     }
     out.command = wsl_exe.to_owned();
     out.args = args;
@@ -486,7 +496,11 @@ mod tests {
         assert_eq!(out.env["OPENIDEA_DEBUG_HOST"], "127.0.0.1", "the distribution's loopback only");
         assert_eq!(
             out.extras.stop_command.as_deref(),
-            Some(r#"wsl.exe -d Ubuntu-24.04 --exec pkill -TERM -f "openidea_debug[.]py 5678 ""#),
+            Some(concat!(
+                r#"wsl.exe -d Ubuntu-24.04 --exec pkill -TERM -f "openidea_debug[.]py 5678 ""#,
+                r#" || wsl.exe -d Ubuntu-24.04 --exec sh -c "for d in /proc/[0-9]*; do tr '\0' ' ' <$d/cmdline"#,
+                r#" 2>/dev/null | grep -q -- 'openidea_debug[.]py 5678 ' && kill -TERM ${d#/proc/}; done; true""#
+            )),
             "Stop ends the program in the distribution"
         );
         assert_eq!(out.env["OPENIDEA_DEBUGPY_LIB"], "/mnt/c/tools/debugpy");
@@ -564,7 +578,9 @@ mod tests {
         let mut c = config("python", &[]);
         c.env.insert("DATA".into(), "x".into());
         let run = |inherited| {
-            wsl_config(&c, &target(), Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), inherited, None).unwrap().env
+            wsl_config(&c, &target(), Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), inherited, None)
+                .unwrap()
+                .env
         };
         assert_eq!(run(Some("USERPROFILE/p:DATA/u"))["WSLENV"], "USERPROFILE/p:DATA/u:PYTHONUNBUFFERED");
         assert_eq!(run(None)["WSLENV"], "DATA:PYTHONUNBUFFERED");
