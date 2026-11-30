@@ -76,6 +76,16 @@ fn owner(path: &Path, root: &Path) -> Option<Owner> {
     }
 }
 
+/// Whether `text` names `file` as a whole name (`/* View.swift */`, `path = View.swift;`,
+/// `"My View.swift"`), not as the end of another one (`AppView.swift`).
+fn names(text: &str, file: &str) -> bool {
+    let part_of_name = |c: char| c.is_alphanumeric() || "_-.+".contains(c);
+    text.match_indices(file).any(|(at, _)| {
+        !text[..at].chars().next_back().is_some_and(part_of_name)
+            && !text[at + file.len()..].chars().next().is_some_and(part_of_name)
+    })
+}
+
 /// What `created` (created or renamed to) and `removed` source files under `root` need; the
 /// first Xcode project they belong to wins.
 pub fn file_sync(root: &Path, created: &[PathBuf], removed: &[PathBuf]) -> Option<XcodeFileSync> {
@@ -104,7 +114,7 @@ pub fn file_sync(root: &Path, created: &[PathBuf], removed: &[PathBuf]) -> Optio
     if texts.is_empty() || texts.iter().any(|t| t.contains("PBXFileSystemSynchronizedRootGroup")) {
         return None;
     }
-    let mut files: Vec<String> = files.into_iter().filter(|f| !texts.iter().any(|t| t.contains(f.as_str()))).collect();
+    let mut files: Vec<String> = files.into_iter().filter(|f| !texts.iter().any(|t| names(t, f))).collect();
     files.sort();
     files.dedup();
     (!files.is_empty()).then(|| XcodeFileSync::NotInProject { project: projects[0].clone(), files })
@@ -145,10 +155,18 @@ mod tests {
     fn names_new_sources_a_classic_project_does_not_mention() {
         let dir = project(&[("App.xcodeproj/project.pbxproj", CLASSIC), ("App/AppView.swift", "")]);
         let root = dir.path();
-        let created = [root.join("App/AppView.swift"), root.join("App/New.swift"), root.join("App/notes.md")];
+        let created = [
+            root.join("App/AppView.swift"),
+            root.join("App/New.swift"),
+            root.join("App/View.swift"),
+            root.join("App/notes.md"),
+        ];
         assert_eq!(
             file_sync(root, &created, &[]),
-            Some(XcodeFileSync::NotInProject { project: root.join("App.xcodeproj"), files: vec!["New.swift".into()] })
+            Some(XcodeFileSync::NotInProject {
+                project: root.join("App.xcodeproj"),
+                files: vec!["New.swift".into(), "View.swift".into()]
+            })
         );
         // Deleting a file needs nothing in a classic project.
         assert_eq!(file_sync(root, &[], &[root.join("App/AppView.swift")]), None);

@@ -17,6 +17,8 @@ import { startRun } from "./store";
 const BURST_MS = 800;
 const KEY = "xcode-files";
 const SPEC = /\/(project\.yml|Project\.swift)$/;
+/** Same list as the backend: only these make `xcodebuild` miss code. */
+const SOURCE = /\.(swift|m|mm|h|c|cc|cpp|hpp|metal)$/;
 
 function regenerateCommand(tool: string): string[] {
   return tool === "tuist" ? ["tuist", "generate", "--no-open"] : ["xcodegen", "generate"];
@@ -70,6 +72,7 @@ async function regenerateFor(arg: unknown) {
 async function check(created: string[], removed: string[]) {
   const project = useProject.getState().project;
   if (!isTauri() || !project?.trusted) return;
+  if (![...created, ...removed].some((p) => SOURCE.test(p))) return;
   const sync = await call(commands.xcodeFileSync(created, removed));
   if (!sync || useProject.getState().project?.root !== project.root) return;
   if (sync.kind === "generated") {
