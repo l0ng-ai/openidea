@@ -1,11 +1,10 @@
 //! The run modes of Settings › Version Control › Subversion, against a
-//! throwaway `svnserve` with a password database. One test: the settings and
-//! the prompt handler are process-wide. Skipped when `svn`, `svnadmin` or
-//! `svnserve` is not installed.
+//! throwaway `svnserve` with a password database, and their scope: one
+//! project's context. Skipped when `svn`, `svnadmin` or `svnserve` is not installed.
 
 use ide_core::CancellationToken;
 use ide_core::error::ErrorKind;
-use ide_svn::{Depth, Prompt, PromptHandler, Settings, WorkingCopy};
+use ide_svn::{Depth, Prompt, PromptHandler, Settings, SvnContext, WorkingCopy};
 use parking_lot::Mutex;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -91,12 +90,15 @@ fn interactive_and_non_interactive_logins() {
     let cancel = CancellationToken::new();
     let settings = Settings { config_dir: Some(config), ..Settings::default() };
     assert!(settings.interactive, "interactive mode is the default");
-    ide_svn::set_settings(settings.clone());
+    let ctx = Arc::new(SvnContext::new(settings.clone()));
+    let checkout = |dest: &str, ctx: &Arc<SvnContext>| {
+        WorkingCopy::checkout(&url, None, &base.join(dest), Depth::Infinity, ctx.clone(), &cancel)
+    };
 
     // Interactive: svn's own prompts reach the handler over plain pipes.
     let user = Arc::new(User::default());
-    ide_svn::set_prompt_handler(Some(user.clone()));
-    let wc = WorkingCopy::checkout(&url, None, &base.join("wc"), Depth::Infinity, &cancel).unwrap();
+    ctx.set_prompt_handler(Some(user.clone()));
+    let wc = checkout("wc", &ctx).unwrap();
     let prompts = user.0.lock().clone();
     assert!(prompts.iter().any(|p| matches!(p, Prompt::Username { realm } if realm.ends_with("Test"))), "{prompts:?}");
     assert!(
@@ -104,33 +106,36 @@ fn interactive_and_non_interactive_logins() {
         "{prompts:?}"
     );
     assert_eq!(wc.repository().root_url, url);
+    assert!(Arc::ptr_eq(wc.context(), &ctx));
+
+    // Another project's context: its own handler, its own mode, its own svn.
+    let other = Arc::new(SvnContext::new(Settings { interactive: false, ..settings.clone() }));
+    let err = checkout("other", &other).unwrap_err();
+    assert!(ide_svn::is_login_required(&err), "{err:?}");
+    let asked = user.0.lock().len();
+    ctx.set_prompt_handler(Some(Arc::new(Nobody)));
+    assert_eq!(user.0.lock().len(), asked, "the other project's command asked nobody here");
+    let missing = Arc::new(SvnContext::new(Settings { executable: Some(base.join("no-svn")), ..settings.clone() }));
+    let err = WorkingCopy::discover(wc.root(), missing).expect_err("svn is missing");
+    assert_eq!(err.kind, ErrorKind::NotFound);
+    assert!(err.data.is_some(), "a missing tool, not a missing path: {err:?}");
+    assert!(WorkingCopy::discover(wc.root(), ctx.clone()).unwrap().is_some(), "this project's svn still runs");
 
     // A cancelled prompt cancels the command.
-    ide_svn::set_prompt_handler(Some(Arc::new(Nobody)));
-    let err = WorkingCopy::checkout(&url, None, &base.join("cancelled"), Depth::Infinity, &cancel).unwrap_err();
+    let err = checkout("cancelled", &ctx).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Cancelled);
 
     // Non-interactive: the login failure is reported, and a retry with credentials succeeds.
-    ide_svn::set_settings(Settings { interactive: false, ..settings.clone() });
-    let err = WorkingCopy::checkout(&url, None, &base.join("wc2"), Depth::Infinity, &cancel).unwrap_err();
-    assert!(ide_svn::is_login_required(&err), "{err:?}");
-    let wc2 = ide_svn::with_credentials("alice", "secret", || {
-        WorkingCopy::checkout(&url, None, &base.join("wc2"), Depth::Infinity, &cancel)
-    })
-    .unwrap();
+    let wc2 = ide_svn::with_credentials("alice", "secret", || checkout("other", &other)).unwrap();
     assert_eq!(wc2.repository().uuid, wc.repository().uuid);
     let err = ide_svn::with_credentials("alice", "nope", || wc2.update(&[], None, &cancel)).unwrap_err();
     assert!(ide_svn::is_login_required(&err), "{err:?}");
-    ide_svn::set_prompt_handler(None);
+    // Settings changed later apply to the working copies already found.
+    other.set_settings(Settings { executable: Some(base.join("no-svn")), ..settings });
+    assert!(wc2.update(&[], None, &cancel).unwrap_err().data.is_some(), "the new svn path is used");
 
     // Unreachable server.
-    let err =
-        WorkingCopy::checkout("svn://127.0.0.1:1/x", None, &base.join("none"), Depth::Infinity, &cancel).unwrap_err();
+    let err = WorkingCopy::checkout("svn://127.0.0.1:1/x", None, &base.join("none"), Depth::Infinity, ctx, &cancel)
+        .unwrap_err();
     assert!(err.message.starts_with("Subversion server is unreachable"), "{err:?}");
-
-    // A configured executable that does not exist: the tool is missing, not the path.
-    ide_svn::set_settings(Settings { executable: Some(base.join("no-svn")), ..settings });
-    let err = WorkingCopy::discover(wc.root()).expect_err("svn is missing");
-    assert_eq!(err.kind, ErrorKind::NotFound);
-    assert!(err.data.is_some(), "{err:?}");
 }

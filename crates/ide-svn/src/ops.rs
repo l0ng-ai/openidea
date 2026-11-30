@@ -4,12 +4,13 @@
 //! Commands that may meet a conflict pass `--accept postpone`: in interactive
 //! mode svn would otherwise ask how to resolve it on the terminal it does not have.
 
-use crate::cli::{REMOTE, Svn, args, target};
+use crate::cli::{REMOTE, Svn, SvnContext, args, target};
 use crate::workspace::{BATCH, WorkingCopy};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// How `svn resolve` settles a conflict.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,17 +218,19 @@ impl WorkingCopy {
         revision: Option<&str>,
         dest: &Path,
         depth: Depth,
+        ctx: Arc<SvnContext>,
         cancel: &CancellationToken,
     ) -> IdeResult<WorkingCopy> {
         let parent = dest.parent().filter(|p| p.is_dir()).unwrap_or(Path::new("."));
-        let svn = Svn::new(parent)?;
+        let svn = Svn::new(ctx.clone(), parent)?;
         let argv = [
             args(["checkout", "--depth", depth.arg(), "-r", revision.unwrap_or("HEAD"), url]),
             vec![dest.as_os_str().to_owned()],
         ]
         .concat();
         svn.run(&argv, REMOTE, Some(cancel))?;
-        WorkingCopy::discover(dest)?.ok_or_else(|| IdeError::internal(format!("no working copy at {}", dest.display())))
+        WorkingCopy::discover(dest, ctx)?
+            .ok_or_else(|| IdeError::internal(format!("no working copy at {}", dest.display())))
     }
 }
 

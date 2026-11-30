@@ -41,6 +41,22 @@ pub(crate) fn change_kind(entry: &StatusEntry) -> Option<ChangeKind> {
     })
 }
 
+/// A folder entry whose change is its own (properties, a conflict), not that of
+/// the files below it.
+fn own_change(entry: &StatusEntry) -> bool {
+    matches!(entry.item.as_str(), "normal" | "none" | "conflicted") || entry.tree_conflicted
+}
+
+/// What `svn commit` of a folder takes along from below it: every scheduled or
+/// changed node, unversioned and ignored ones aside.
+fn committable(entry: &StatusEntry) -> bool {
+    match entry.item.as_str() {
+        "unversioned" | "ignored" | "external" => false,
+        "normal" | "none" => entry.props != "none" && entry.props != "normal",
+        _ => true,
+    }
+}
+
 /// Paths of `entries` that have other entries below them: folders.
 fn parents(entries: &[StatusEntry]) -> HashSet<PathBuf> {
     let mut out = HashSet::new();
@@ -134,6 +150,36 @@ fn truncate(text: &mut String, max: usize) -> bool {
     true
 }
 
+/// Checks that a recursive commit of `targets` takes in nothing else: every
+/// changed node below a target must be a target too, or lie in a deleted
+/// folder among them (whose deletion it is part of).
+///
+/// Commits run with `--depth empty`, so only the listed nodes go in. Clients
+/// older than 1.15 refuse to delete a folder with children that way (1.15
+/// does it); only then does the commit run recursively, after this check.
+fn recursive_commit_check(targets: &[PathBuf], all: &[StatusEntry]) -> IdeResult<()> {
+    let deleted: Vec<&PathBuf> = targets
+        .iter()
+        .filter(|t| all.iter().any(|e| Path::new(&e.path) == t.as_path() && e.item == "deleted"))
+        .collect();
+    let covered =
+        |path: &Path| targets.iter().any(|t| t == path) || deleted.iter().any(|d| path.starts_with(d.as_path()));
+    for t in targets {
+        let extra = all.iter().find(|e| {
+            let path = Path::new(&e.path);
+            path.starts_with(t) && path != t.as_path() && committable(e) && !covered(path)
+        });
+        if let Some(extra) = extra {
+            return Err(IdeError::invalid(format!(
+                "this svn deletes a folder only in a recursive commit, which would also commit {}; \
+                 select it too or commit the deleted folder on its own",
+                extra.path
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn revision_number(id: &str) -> IdeResult<u64> {
     id.trim()
         .trim_start_matches('r')
@@ -154,8 +200,7 @@ impl WorkingCopy {
             .filter(|e| !artifacts.contains(&e.path))
             .filter_map(|e| {
                 let kind = change_kind(e)?;
-                let own_change = matches!(e.item.as_str(), "normal" | "none" | "conflicted") || e.tree_conflicted;
-                if parents.contains(Path::new(&e.path)) && !own_change {
+                if parents.contains(Path::new(&e.path)) && !own_change(e) {
                     return None;
                 }
                 let path = PathBuf::from(&e.path);
@@ -245,10 +290,13 @@ impl WorkingCopy {
             .ok_or_else(|| IdeError::not_found(format!("revision {revision} does not exist")))
     }
 
-    /// Files a revision changed, as working-copy paths. A copy whose source the
+    /// Paths a revision changed, as working-copy paths. A copy whose source the
     /// same revision deleted is a rename.
     fn revision_files(&self, entry: &LogEntry) -> Vec<ChangedFile> {
-        let files: Vec<&xml::LogPath> = entry.paths.iter().filter(|p| p.kind != "dir").collect();
+        // A new folder's files are listed with it; a deleted or copied folder, or one whose
+        // properties changed, is listed alone and stands for itself.
+        let files: Vec<&xml::LogPath> =
+            entry.paths.iter().filter(|p| !(p.kind == "dir" && p.action == "A" && p.copy_from.is_none())).collect();
         let deleted: HashSet<&str> = files.iter().filter(|p| p.action == "D").map(|p| p.path.as_str()).collect();
         let moved: HashSet<&str> = files
             .iter()
@@ -336,8 +384,9 @@ impl WorkingCopy {
         Ok(files)
     }
 
-    /// The entries a commit of `options` covers: `options.stage`, or every
-    /// change when it is empty, less `options.exclude`.
+    /// The entries a commit of `options` covers: exactly the paths of
+    /// `options.stage`, or every change the Changes view lists when it is
+    /// empty; less `options.exclude`.
     fn commit_selection(&self, options: &CommitOptions) -> IdeResult<Vec<StatusEntry>> {
         let wanted: Vec<PathBuf> = self.inside(&options.stage.iter().map(|p| p.0.clone()).collect::<Vec<_>>());
         if !options.stage.is_empty() && wanted.is_empty() {
@@ -348,13 +397,17 @@ impl WorkingCopy {
         let parents = parents(&entries);
         Ok(entries
             .into_iter()
-            .filter(|e| match change_kind(e) {
-                None => false,
-                // Unversioned files are committed only when chosen.
-                Some(ChangeKind::Untracked) => !wanted.is_empty(),
-                Some(_) => true,
+            .filter(|e| {
+                let Some(kind) = change_kind(e) else { return false };
+                let path = Path::new(&e.path);
+                if !wanted.is_empty() {
+                    // A chosen folder is its own change (properties, a new folder), not everything below it.
+                    return wanted.iter().any(|w| w == path);
+                }
+                // Unversioned files are committed only when chosen; an added or deleted
+                // folder comes in with its files (see `submit`).
+                kind != ChangeKind::Untracked && (!parents.contains(path) || own_change(e))
             })
-            .filter(|e| !parents.contains(Path::new(&e.path)) || e.item == "unversioned")
             .filter(|e| !excluded.iter().any(|x| Path::new(&e.path).starts_with(x)))
             .collect())
     }
@@ -432,7 +485,6 @@ impl WorkingCopy {
         self.stage(&schedule)?;
         let all = self.entries(&[])?;
         let by_path: HashMap<&str, &StatusEntry> = all.iter().map(|e| (e.path.as_str(), e)).collect();
-        let parents = parents(&all);
         let mut targets: Vec<PathBuf> = Vec::new();
         for e in &selection {
             let path = PathBuf::from(&e.path);
@@ -450,11 +502,6 @@ impl WorkingCopy {
         }
         targets.sort();
         targets.dedup();
-        // A deleted folder only commits recursively; otherwise only the listed paths go in.
-        let deleted_folder = targets.iter().any(|t| {
-            parents.contains(t) && by_path.get(t.to_string_lossy().as_ref()).is_some_and(|e| e.item == "deleted")
-        });
-        let depth = if deleted_folder { "infinity" } else { "empty" };
         let mut list = tempfile::NamedTempFile::new()?;
         for t in &targets {
             list.write_all(target(t).to_string_lossy().as_bytes())?;
@@ -464,11 +511,22 @@ impl WorkingCopy {
         let mut text = tempfile::NamedTempFile::new()?;
         text.write_all(message.as_bytes())?;
         text.flush()?;
-        let mut argv = args(["commit", "--depth", depth, "--encoding", "UTF-8", "--targets"]);
-        argv.push(list.path().into());
-        argv.push("-F".into());
-        argv.push(text.path().into());
-        let out = String::from_utf8_lossy(&self.remote(&argv, None)?).into_owned();
+        let commit = |depth: &str| {
+            let mut argv = args(["commit", "--depth", depth, "--encoding", "UTF-8", "--targets"]);
+            argv.push(list.path().into());
+            argv.push("-F".into());
+            argv.push(text.path().into());
+            self.remote(&argv, None)
+        };
+        let out = match commit("empty") {
+            // E200007: "Cannot delete the directory '…' in a non-recursive commit because it has children".
+            Err(e) if e.message.contains("non-recursive commit") => {
+                recursive_commit_check(&targets, &all)?;
+                commit("infinity")?
+            }
+            result => result?,
+        };
+        let out = String::from_utf8_lossy(&out).into_owned();
         let _ = self.refresh();
         out.lines()
             .find_map(|l| l.strip_prefix("Committed revision ")?.trim_end_matches('.').parse::<u64>().ok())
@@ -479,6 +537,8 @@ impl WorkingCopy {
     /// Records a move the IDE already made on disk. `svn mv` needs the source
     /// in place, so the file goes back, `svn mv` moves it, and when that fails it
     /// is recorded as a deletion and an addition (history does not follow then).
+    /// While that runs the file is briefly at `from` again: a file watcher may
+    /// report it there and then gone.
     fn record_move(&self, from: &Path, to: &Path) -> IdeResult<()> {
         let (from_inside, to_inside) = (from.starts_with(self.root()), to.starts_with(self.root()));
         if !from_inside || !to_inside {
@@ -913,6 +973,44 @@ mod tests {
             git_form(svn),
             "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-t2\n--- x\ty\ndiff --git a/kcopy.txt b/kcopy.txt\n--- a/kcopy.txt\n+++ b/kcopy.txt\n@@ -1 +1,2 @@\n k\n+more\ndiff --git a/img.png b/img.png\nBinary files a/img.png and b/img.png differ\n"
         );
+    }
+
+    fn entry(path: &str, item: &str, props: &str) -> StatusEntry {
+        StatusEntry {
+            path: path.into(),
+            item: item.into(),
+            props: props.into(),
+            tree_conflicted: false,
+            copied: false,
+            moved_from: None,
+            moved_to: None,
+            revision: None,
+            lock: None,
+            changelist: None,
+        }
+    }
+
+    #[test]
+    fn a_recursive_commit_takes_only_the_selection() {
+        // New folder `a` with x (chosen) and y (not); deleted folder `b`; `p` with a property change.
+        let all = [
+            entry("/w/a", "added", "none"),
+            entry("/w/a/x.txt", "added", "none"),
+            entry("/w/a/y.txt", "added", "none"),
+            entry("/w/a/u.txt", "unversioned", "none"),
+            entry("/w/b", "deleted", "none"),
+            entry("/w/b/f.txt", "deleted", "none"),
+            entry("/w/p", "normal", "modified"),
+            entry("/w/p/m.txt", "modified", "none"),
+        ];
+        let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let err = recursive_commit_check(&paths(&["/w/a", "/w/a/x.txt", "/w/b"]), &all).unwrap_err();
+        assert!(err.message.contains("/w/a/y.txt"), "{err:?}");
+        let err = recursive_commit_check(&paths(&["/w/p", "/w/b"]), &all).unwrap_err();
+        assert!(err.message.contains("/w/p/m.txt"), "{err:?}");
+        // Unversioned files are never committed; the deleted folder's files are part of it.
+        recursive_commit_check(&paths(&["/w/a", "/w/a/x.txt", "/w/a/y.txt", "/w/b"]), &all).unwrap();
+        recursive_commit_check(&paths(&["/w/p", "/w/p/m.txt", "/w/b"]), &all).unwrap();
     }
 
     #[test]

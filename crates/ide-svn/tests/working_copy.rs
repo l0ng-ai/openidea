@@ -4,11 +4,11 @@
 
 use ide_core::CancellationToken;
 use ide_core::error::ErrorKind;
-use ide_svn::{ResolveAccept, Settings, WorkingCopy};
+use ide_svn::{ResolveAccept, Settings, SvnContext, WorkingCopy};
 use ide_vcs::{Backend, ChangeKind, CommitOptions, LogQuery, TextEncoding};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 fn which(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(name)).find(|p| p.is_file())
@@ -21,10 +21,13 @@ fn config_dir() -> &'static Path {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("config"), "[auth]\npassword-stores =\n").unwrap();
         std::fs::write(dir.path().join("servers"), "[global]\nstore-passwords = no\nstore-auth-creds = no\n").unwrap();
-        ide_svn::set_settings(Settings { config_dir: Some(dir.path().to_path_buf()), ..Settings::default() });
         dir
     })
     .path()
+}
+
+fn ctx() -> Arc<SvnContext> {
+    Arc::new(SvnContext::new(Settings { config_dir: Some(config_dir().to_path_buf()), ..Settings::default() }))
 }
 
 struct Repo {
@@ -36,7 +39,6 @@ struct Repo {
 fn repo() -> Option<Repo> {
     which("svn")?;
     which("svnadmin")?;
-    let config = config_dir();
     let dir = tempfile::tempdir().unwrap();
     let base = dunce::canonicalize(dir.path()).unwrap();
     let status = Command::new("svnadmin").arg("create").arg(base.join("repo")).status().unwrap();
@@ -47,7 +49,6 @@ fn repo() -> Option<Repo> {
         &base_dir(&repo),
         &["mkdir", "-q", "-m", "init", &format!("{}/trunk", repo.url), &format!("{}/branches", repo.url)],
     );
-    let _ = config;
     Some(repo)
 }
 
@@ -74,7 +75,7 @@ impl Repo {
     fn checkout(&self, name: &str) -> WorkingCopy {
         let dest = self.base.join(name);
         self.svn(&self.base, &["checkout", "-q", &format!("{}/trunk", self.url), dest.to_str().unwrap()]);
-        let wc = WorkingCopy::discover(&dest).unwrap().expect("a working copy");
+        let wc = WorkingCopy::discover(&dest, ctx()).unwrap().expect("a working copy");
         assert_eq!(wc.root(), dest);
         wc
     }
@@ -108,9 +109,9 @@ fn log(wc: &WorkingCopy, query: LogQuery) -> Vec<String> {
 fn changes_view_diff_annotate_and_log() {
     let Some(repo) = repo() else { return };
     let wc = repo.checkout("wc");
-    assert!(WorkingCopy::discover(&repo.base).unwrap().is_none(), "above the working copy is none");
+    assert!(WorkingCopy::discover(&repo.base, ctx()).unwrap().is_none(), "above the working copy is none");
     std::fs::create_dir(wc.root().join("deep")).unwrap();
-    assert_eq!(WorkingCopy::discover(&wc.root().join("deep")).unwrap().unwrap().root(), wc.root());
+    assert_eq!(WorkingCopy::discover(&wc.root().join("deep"), ctx()).unwrap().unwrap().root(), wc.root());
     assert_eq!(wc.repository().path, "/trunk");
     assert_eq!(kinds(&wc), [("deep".to_owned(), ChangeKind::Untracked)]);
     std::fs::remove_dir(wc.root().join("deep")).unwrap();
@@ -413,6 +414,7 @@ fn conflicts_locks_and_operations() {
         None,
         &repo.base.join("fresh"),
         ide_svn::Depth::Infinity,
+        ctx(),
         &cancel,
     )
     .unwrap();
@@ -435,7 +437,7 @@ fn a_move_svn_cannot_record_falls_back_to_delete_and_add() {
     // A working copy nested in this one: `svn move` cannot cross into it.
     let dest = wc.root().join("nested");
     repo.svn(&repo.base, &["checkout", "-q", &format!("{}/branches", repo.url), dest.to_str().unwrap()]);
-    let nested = WorkingCopy::discover(&dest).unwrap().unwrap();
+    let nested = WorkingCopy::discover(&dest, ctx()).unwrap().unwrap();
     assert_eq!(nested.root(), dest);
     let to = dest.join("a.txt");
     std::fs::rename(&a, &to).unwrap();
@@ -443,4 +445,75 @@ fn a_move_svn_cannot_record_falls_back_to_delete_and_add() {
     assert!(!a.exists() && to.exists());
     assert!(kinds(&wc).contains(&("a.txt".to_owned(), ChangeKind::Deleted)), "{:?}", kinds(&wc));
     assert_eq!(kinds(&nested), [("a.txt".to_owned(), ChangeKind::Added)]);
+}
+
+#[test]
+fn a_commit_never_takes_unselected_changes() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    write(&wc, "b/f.txt", "f\n");
+    write(&wc, "p/m.txt", "m\n");
+    wc.files_added(&[wc.root().join("b"), wc.root().join("p")]).unwrap();
+    commit(&wc, &[], "base");
+    wc.update(&[], None, &CancellationToken::new()).unwrap();
+
+    // `a/` is new with two files; `b/` is deleted: svn commits a deleted folder only recursively.
+    let x = write(&wc, "a/x.txt", "x\n");
+    write(&wc, "a/y.txt", "y\n");
+    wc.files_added(&[wc.root().join("a")]).unwrap();
+    let b = wc.root().join("b");
+    repo.svn(wc.root(), &["delete", "-q", "b"]);
+    let p = wc.root().join("p");
+    repo.svn(wc.root(), &["propset", "-q", "svn:ignore", "*.tmp", "p"]);
+    std::fs::write(p.join("m.txt"), "changed\n").unwrap();
+
+    // The new folder comes in with the chosen file only; the deleted folder as a whole.
+    let rev = commit(&wc, &[x.clone(), b.clone()], "x and b");
+    let files: Vec<(String, ChangeKind)> =
+        wc.commit_files(&rev).unwrap().into_iter().map(|f| (f.path, f.kind)).collect();
+    assert_eq!(files, [("a/x.txt".to_owned(), ChangeKind::Added), ("b".to_owned(), ChangeKind::Deleted)]);
+    assert_eq!(
+        kinds(&wc),
+        [
+            ("a/y.txt".to_owned(), ChangeKind::Added),
+            ("p".to_owned(), ChangeKind::Modified),
+            ("p/m.txt".to_owned(), ChangeKind::Modified),
+        ]
+    );
+    // A folder with changed properties, without the file changed below it.
+    commit(&wc, std::slice::from_ref(&p), "p only");
+    assert_eq!(kinds(&wc), [("a/y.txt".to_owned(), ChangeKind::Added), ("p/m.txt".to_owned(), ChangeKind::Modified)]);
+}
+
+#[test]
+fn folder_property_changes_commit() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let f = write(&wc, "d/f.txt", "f\n");
+    wc.files_added(&[wc.root().join("d")]).unwrap();
+    commit(&wc, &[], "base");
+    let d = wc.root().join("d");
+    let props = |wc: &WorkingCopy| wc.ignore_patterns(&d).unwrap();
+
+    // Commit all: the folder's own change goes in with the file below it.
+    wc.ignore(&d, "*.tmp").unwrap();
+    std::fs::write(&f, "f2\n").unwrap();
+    assert_eq!(kinds(&wc), [("d".to_owned(), ChangeKind::Modified), ("d/f.txt".to_owned(), ChangeKind::Modified)]);
+    commit(&wc, &[], "all");
+    assert!(wc.status().unwrap().is_empty(), "{:?}", kinds(&wc));
+    assert_eq!(props(&wc), ["*.tmp"]);
+
+    // The folder alone: its properties, not the files below it.
+    wc.ignore(&d, "*.bak").unwrap();
+    std::fs::write(&f, "f3\n").unwrap();
+    commit(&wc, std::slice::from_ref(&d), "folder only");
+    assert_eq!(kinds(&wc), [("d/f.txt".to_owned(), ChangeKind::Modified)]);
+    let other = repo.checkout("other");
+    assert_eq!(other.ignore_patterns(&other.root().join("d")).unwrap(), ["*.tmp", "*.bak"]);
+    assert_eq!(std::fs::read_to_string(other.root().join("d/f.txt")).unwrap(), "f2\n");
+
+    // The file alone leaves a folder property change behind.
+    wc.ignore(&d, "*.log").unwrap();
+    commit(&wc, std::slice::from_ref(&f), "file only");
+    assert_eq!(kinds(&wc), [("d".to_owned(), ChangeKind::Modified)]);
 }

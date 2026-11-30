@@ -1,13 +1,14 @@
 //! A Subversion working copy on disk and the reads every feature shares:
 //! status entries, repository paths, file content at a revision.
 
-use crate::cli::{LOCAL, REMOTE, Svn, args, is_absent, pegged, target};
+use crate::cli::{LOCAL, REMOTE, Svn, SvnContext, args, is_absent, pegged, target};
 use crate::xml::{self, StatusEntry};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_vcs::TextEncoding;
 use parking_lot::RwLock;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Paths given to one command; more are sent in batches to stay below argument limits.
 pub(crate) const BATCH: usize = 200;
@@ -80,11 +81,13 @@ impl WorkingCopy {
     /// The working copy `path` lies in: the nearest folder above it holding
     /// `.svn`, confirmed by `svn info`. `Ok(None)` when there is none; an error
     /// when there is one but `svn` is missing, too old, or cannot read its format.
-    pub fn discover(path: &Path) -> IdeResult<Option<Self>> {
+    /// Its commands run with `ctx`, the project's settings and prompt handler.
+    /// Runs `svn info` and nothing that changes the working copy.
+    pub fn discover(path: &Path, ctx: Arc<SvnContext>) -> IdeResult<Option<Self>> {
         let start = if path.is_file() { path.parent().unwrap_or(path) } else { path };
         let start = dunce::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
         let Some(dir) = start.ancestors().find(|d| d.join(".svn").is_dir()) else { return Ok(None) };
-        let svn = Svn::new(dir)?;
+        let svn = Svn::new(ctx, dir)?;
         let info = match svn.run(&[args(["info", "--xml"]), vec![target(dir)]].concat(), LOCAL, None) {
             Ok(out) => xml::info(&out)?,
             Err(e) if is_absent(&e) => return Ok(None),
@@ -103,6 +106,11 @@ impl WorkingCopy {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The settings and prompt handler its commands run with.
+    pub fn context(&self) -> &Arc<SvnContext> {
+        &self.svn.ctx
     }
 
     pub fn repository(&self) -> Repository {

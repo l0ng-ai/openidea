@@ -6,13 +6,17 @@
 //!   asks for a user name, a password or whether to trust a server certificate
 //!   even without a terminal. Those prompts arrive on stderr (svn falls back to
 //!   stdin/stderr when there is no controlling terminal); each one goes to the
-//!   [`PromptHandler`] and its answer is written to svn's stdin. Plain pipes are
+//!   [`PromptHandler`] of the [`SvnContext`] and its answer is written to svn's stdin. Plain pipes are
 //!   enough: no pseudo-terminal is involved. An `svn+ssh://` passphrase or
 //!   host-key question comes from `ssh`, not svn, and goes through the
 //!   `SSH_ASKPASS` environment the host passes in [`Settings::env`].
 //! - **Non-interactive**: `--non-interactive`; a missing login fails the command
 //!   ([`is_login_required`]) and the caller may retry it inside
 //!   [`with_credentials`].
+//!
+//! Settings and the prompt handler belong to an [`SvnContext`], which a project
+//! owns: another project's svn path or mode does not apply, and a prompt opens
+//! where the command was started.
 //!
 //! Output is read with `LC_MESSAGES=C` (svn's English messages are matched
 //! below; error codes are matched where svn has them) and a UTF-8 `LC_CTYPE`, so
@@ -86,8 +90,6 @@ pub trait PromptHandler: Send + Sync {
     fn answer(&self, prompt: &Prompt) -> Option<String>;
 }
 
-static SETTINGS: RwLock<Option<Settings>> = RwLock::new(None);
-static PROMPTS: RwLock<Option<Arc<dyn PromptHandler>>> = RwLock::new(None);
 /// `svn --version --quiet` per executable.
 static VERSIONS: Mutex<Vec<(PathBuf, (u32, u32))>> = Mutex::new(Vec::new());
 
@@ -95,17 +97,51 @@ thread_local! {
     static CREDENTIALS: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
 }
 
-pub fn set_settings(settings: Settings) {
-    *SETTINGS.write() = Some(settings);
+/// How the svn commands of one project run: its settings and who answers
+/// svn's prompts. Every [`WorkingCopy`](crate::WorkingCopy) of the project
+/// shares it; changes apply to the next command.
+#[derive(Default)]
+pub struct SvnContext {
+    settings: RwLock<Settings>,
+    prompts: RwLock<Option<Arc<dyn PromptHandler>>>,
 }
 
-pub fn settings() -> Settings {
-    SETTINGS.read().clone().unwrap_or_default()
+impl std::fmt::Debug for SvnContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SvnContext")
+            .field("settings", &*self.settings.read())
+            .field("prompts", &self.prompts.read().is_some())
+            .finish()
+    }
 }
 
-/// The handler of interactive mode; without one, svn runs non-interactively.
-pub fn set_prompt_handler(handler: Option<Arc<dyn PromptHandler>>) {
-    *PROMPTS.write() = handler;
+impl SvnContext {
+    pub fn new(settings: Settings) -> Self {
+        Self { settings: RwLock::new(settings), prompts: RwLock::new(None) }
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings.read().clone()
+    }
+
+    pub fn set_settings(&self, settings: Settings) {
+        *self.settings.write() = settings;
+    }
+
+    /// The handler of interactive mode; without one, svn runs non-interactively.
+    pub fn set_prompt_handler(&self, handler: Option<Arc<dyn PromptHandler>>) {
+        *self.prompts.write() = handler;
+    }
+
+    /// The configured `svn`, else the one on `PATH` or in a usual install folder.
+    pub fn executable(&self) -> IdeResult<PathBuf> {
+        executable(&self.settings.read())
+    }
+
+    /// Major and minor version of the configured `svn`.
+    pub fn version(&self) -> IdeResult<(u32, u32)> {
+        version_of(&self.executable()?)
+    }
 }
 
 /// Runs `f` with every svn command of this thread signing in as `username`
@@ -118,9 +154,8 @@ pub fn with_credentials<T>(username: &str, password: &str, f: impl FnOnce() -> T
     out
 }
 
-/// The configured `svn`, else the one on `PATH` or in a usual install folder.
-pub fn executable() -> IdeResult<PathBuf> {
-    match settings().executable.filter(|p| !p.as_os_str().is_empty()) {
+fn executable(settings: &Settings) -> IdeResult<PathBuf> {
+    match settings.executable.clone().filter(|p| !p.as_os_str().is_empty()) {
         Some(path) => Ok(path),
         None => detect().ok_or_else(|| IdeError::missing_tool("svn")),
     }
@@ -148,11 +183,10 @@ pub(crate) fn version_of(exe: &Path) -> IdeResult<(u32, u32)> {
     if let Some((_, v)) = VERSIONS.lock().iter().find(|(p, _)| p == exe) {
         return Ok(*v);
     }
-    let out = Svn { exe: exe.to_path_buf(), cwd: std::env::temp_dir() }.plain(
-        &args(["--version", "--quiet"]),
-        LOCAL,
-        None,
-    )?;
+    let mut cmd = Command::new(exe);
+    cmd.current_dir(std::env::temp_dir()).args(["--version", "--quiet"]);
+    locale(&mut cmd);
+    let out = exec(cmd, None, None, LOCAL, None)?;
     let text = String::from_utf8_lossy(&out);
     let version = parse_version(&text)
         .ok_or_else(|| IdeError::internal(format!("unexpected `svn --version` output: {}", text.trim())))?;
@@ -188,28 +222,35 @@ pub fn pegged(path: &Path, rev: &str) -> OsString {
 /// The svn of one working copy (or of a command outside any, such as checkout).
 #[derive(Clone, Debug)]
 pub(crate) struct Svn {
-    pub exe: PathBuf,
+    pub ctx: Arc<SvnContext>,
     pub cwd: PathBuf,
 }
 
+/// The configured svn, after checking it is recent enough.
+fn checked_executable(settings: &Settings) -> IdeResult<PathBuf> {
+    let exe = executable(settings)?;
+    let (major, minor) = version_of(&exe)?;
+    if (major, minor) < MIN_VERSION {
+        return Err(IdeError::unavailable(format!(
+            "Subversion {major}.{minor} is too old; OpenIDEA needs {}.{} or later",
+            MIN_VERSION.0, MIN_VERSION.1
+        ))
+        .with_tool("svn"));
+    }
+    Ok(exe)
+}
+
 impl Svn {
-    /// The configured svn, after checking it is recent enough.
-    pub fn new(cwd: &Path) -> IdeResult<Self> {
-        let exe = executable()?;
-        let (major, minor) = version_of(&exe)?;
-        if (major, minor) < MIN_VERSION {
-            return Err(IdeError::unavailable(format!(
-                "Subversion {major}.{minor} is too old; OpenIDEA needs {}.{} or later",
-                MIN_VERSION.0, MIN_VERSION.1
-            ))
-            .with_tool("svn"));
-        }
-        Ok(Self { exe, cwd: cwd.to_path_buf() })
+    /// Fails when the context's svn is missing or too old.
+    pub fn new(ctx: Arc<SvnContext>, cwd: &Path) -> IdeResult<Self> {
+        checked_executable(&ctx.settings())?;
+        Ok(Self { ctx, cwd: cwd.to_path_buf() })
     }
 
-    /// Runs `svn <args>` with the configured mode; its stdout on success.
+    /// Runs `svn <args>` with the context's settings and mode; its stdout on success.
     pub fn run(&self, args: &[OsString], timeout: Duration, cancel: Option<&CancellationToken>) -> IdeResult<Vec<u8>> {
-        let settings = settings();
+        let settings = self.ctx.settings();
+        let exe = checked_executable(&settings)?;
         let mut argv = args.to_vec();
         if let Some(dir) = &settings.config_dir {
             argv.push("--config-dir".into());
@@ -217,7 +258,7 @@ impl Svn {
         }
         let mut stdin = None;
         if let Some((username, password)) = CREDENTIALS.with(|c| c.borrow().clone()) {
-            if version_of(&self.exe)? < PASSWORD_FROM_STDIN {
+            if version_of(&exe)? < PASSWORD_FROM_STDIN {
                 return Err(IdeError::unavailable(format!(
                     "signing in from OpenIDEA needs Subversion {}.{} or later",
                     PASSWORD_FROM_STDIN.0, PASSWORD_FROM_STDIN.1
@@ -227,107 +268,96 @@ impl Svn {
             argv.extend(crate::cli::args(["--username", &username, "--password-from-stdin"]));
             stdin = Some(format!("{password}\n"));
         }
-        let prompts = PROMPTS.read().clone().filter(|_| settings.interactive && stdin.is_none());
+        let prompts = self.ctx.prompts.read().clone().filter(|_| settings.interactive && stdin.is_none());
         argv.push(if prompts.is_some() { "--force-interactive" } else { "--non-interactive" }.into());
-        let mut cmd = Command::new(&self.exe);
+        let mut cmd = Command::new(&exe);
         cmd.current_dir(&self.cwd).args(&argv);
         for (key, value) in &settings.env {
             cmd.env(key, value);
         }
         locale(&mut cmd);
-        self.exec(cmd, stdin.as_deref(), prompts, timeout, cancel)
+        exec(cmd, stdin.as_deref(), prompts, timeout, cancel)
     }
+}
 
-    /// Runs with no mode, config or credentials: `--version`.
-    fn plain(&self, args: &[OsString], timeout: Duration, cancel: Option<&CancellationToken>) -> IdeResult<Vec<u8>> {
-        let mut cmd = Command::new(&self.exe);
-        cmd.current_dir(&self.cwd).args(args);
-        locale(&mut cmd);
-        self.exec(cmd, None, None, timeout, cancel)
+fn exec(
+    mut cmd: Command,
+    input: Option<&str>,
+    prompts: Option<Arc<dyn PromptHandler>>,
+    timeout: Duration,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<Vec<u8>> {
+    let piped_stdin = input.is_some() || prompts.is_some();
+    cmd.stdin(if piped_stdin { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+    prepare(own_group(&mut cmd));
+    let mut child = cmd.spawn().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound { IdeError::missing_tool("svn") } else { IdeError::from(e) }
+    })?;
+    let mut stdin = child.stdin.take();
+    if let (Some(text), Some(pipe)) = (input, stdin.as_mut()) {
+        // A command that fails early closes its end; its message is the error then.
+        let _ = pipe.write_all(text.as_bytes());
     }
-
-    fn exec(
-        &self,
-        mut cmd: Command,
-        input: Option<&str>,
-        prompts: Option<Arc<dyn PromptHandler>>,
-        timeout: Duration,
-        cancel: Option<&CancellationToken>,
-    ) -> IdeResult<Vec<u8>> {
-        let piped_stdin = input.is_some() || prompts.is_some();
-        cmd.stdin(if piped_stdin { Stdio::piped() } else { Stdio::null() })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        prepare(own_group(&mut cmd));
-        let mut child = cmd.spawn().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound { IdeError::missing_tool("svn") } else { IdeError::from(e) }
-        })?;
-        let mut stdin = child.stdin.take();
-        if let (Some(text), Some(pipe)) = (input, stdin.as_mut()) {
-            // A command that fails early closes its end; its message is the error then.
-            let _ = pipe.write_all(text.as_bytes());
-        }
-        if prompts.is_none() {
-            stdin = None;
-        }
-        let stdout = child.stdout.take().map(|mut pipe| {
-            std::thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = pipe.read_to_end(&mut buf);
-                buf
-            })
+    if prompts.is_none() {
+        stdin = None;
+    }
+    let stdout = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    if let Some(mut pipe) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = pipe.read(&mut buf) {
+                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
         });
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        if let Some(mut pipe) = child.stderr.take() {
-            std::thread::spawn(move || {
-                let mut buf = [0u8; 4096];
-                while let Ok(n) = pipe.read(&mut buf) {
-                    if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-        let mut stderr = Prompter::default();
-        let mut deadline = Instant::now() + timeout;
-        let status = loop {
-            while let Ok(chunk) = rx.try_recv() {
-                stderr.push(&chunk);
-                let Some(prompt) = stderr.prompt() else { continue };
-                let asked = Instant::now();
-                let answer = prompts.as_ref().and_then(|handler| handler.answer(&prompt));
-                deadline += asked.elapsed();
-                match (answer, stdin.as_mut()) {
-                    (Some(answer), Some(pipe)) => {
-                        let _ = pipe.write_all(format!("{answer}\n").as_bytes()).and_then(|_| pipe.flush());
-                    }
-                    _ => {
-                        terminate_tree(&mut child, KILL_GRACE);
-                        return Err(IdeError::cancelled());
-                    }
-                }
-            }
-            if let Some(status) = child.try_wait()? {
-                break status;
-            }
-            if cancel.is_some_and(CancellationToken::is_cancelled) {
-                terminate_tree(&mut child, KILL_GRACE);
-                return Err(IdeError::cancelled());
-            }
-            if Instant::now() >= deadline {
-                terminate_tree(&mut child, KILL_GRACE);
-                return Err(IdeError::new(ErrorKind::TimedOut, "svn did not respond in time").with_tool("svn"));
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        drop(stdin);
-        let stdout = stdout.map(|t| t.join().unwrap_or_default()).unwrap_or_default();
-        // The reader thread ends with the pipe; whatever it has not sent yet is the error's tail.
-        while let Ok(chunk) = rx.recv_timeout(Duration::from_millis(200)) {
-            stderr.push(&chunk);
-        }
-        if status.success() { Ok(stdout) } else { Err(classify(&String::from_utf8_lossy(&stderr.all))) }
     }
+    let mut stderr = Prompter::default();
+    let mut deadline = Instant::now() + timeout;
+    let status = loop {
+        while let Ok(chunk) = rx.try_recv() {
+            stderr.push(&chunk);
+            let Some(prompt) = stderr.prompt() else { continue };
+            let asked = Instant::now();
+            let answer = prompts.as_ref().and_then(|handler| handler.answer(&prompt));
+            deadline += asked.elapsed();
+            match (answer, stdin.as_mut()) {
+                (Some(answer), Some(pipe)) => {
+                    let _ = pipe.write_all(format!("{answer}\n").as_bytes()).and_then(|_| pipe.flush());
+                }
+                _ => {
+                    terminate_tree(&mut child, KILL_GRACE);
+                    return Err(IdeError::cancelled());
+                }
+            }
+        }
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            terminate_tree(&mut child, KILL_GRACE);
+            return Err(IdeError::cancelled());
+        }
+        if Instant::now() >= deadline {
+            terminate_tree(&mut child, KILL_GRACE);
+            return Err(IdeError::new(ErrorKind::TimedOut, "svn did not respond in time").with_tool("svn"));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    drop(stdin);
+    let stdout = stdout.map(|t| t.join().unwrap_or_default()).unwrap_or_default();
+    // The reader thread ends with the pipe; whatever it has not sent yet is the error's tail.
+    while let Ok(chunk) = rx.recv_timeout(Duration::from_millis(200)) {
+        stderr.push(&chunk);
+    }
+    if status.success() { Ok(stdout) } else { Err(classify(&String::from_utf8_lossy(&stderr.all))) }
 }
 
 /// English messages for matching, a UTF-8 character set for paths.
