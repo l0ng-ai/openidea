@@ -1348,6 +1348,7 @@ describe("an asynchronous Codex question", () => {
   it("accepts a typed answer without suggested choices", async () => {
     const answerKey = freeQuestion();
     const card = await screen.findByRole("form", { name: "What deadline?" });
+    expect(within(card).queryByRole("radio")).toBeNull();
     const submit = within(card).getByRole("button", { name: "Submit" });
     expect(submit).toBeDisabled();
     fireEvent.change(within(card).getByPlaceholderText("Type your answer"), { target: { value: "Tomorrow" } });
@@ -1371,6 +1372,21 @@ describe("an asynchronous Codex question", () => {
     } as AgentEntry;
     act(() => useAgents.setState({ entries: new Map([["A", [blocking]]]) }));
     expect(await screen.findByRole("form", { name: "Blocking question" })).not.toHaveClass(styles.questionCardPinned!);
+  });
+
+  it("uses the same pinned container for ACP forms as asynchronous questions", async () => {
+    const entry: AgentEntry = {
+      type: "permission",
+      id: 101,
+      title: "Project details",
+      options: [],
+      chosen: null,
+      form: { fields: [{ name: "project", title: "Project name", kind: "text", required: true }] },
+    };
+    backend.entries.set("A", [entry]);
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+    expect(await screen.findByRole("form", { name: "Project details" })).toHaveClass(styles.questionCardPinned!);
   });
 
   it("skips without submitting an answer", async () => {

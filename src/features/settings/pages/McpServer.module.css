@@ -12,12 +12,16 @@
   align-items: center;
   gap: var(--space-2);
 }
+/* The wrapper that turns the Folders list off is the row's flex item, so it fills the row for the list. */
+.folders {
+  flex: 1;
+  min-width: 0;
+}
 /* Framed like the Folders list above it; rows as in the status bar's Background Projects popup. */
 .projects {
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-width: 480px;
   min-width: 0;
   margin: 0;
   padding: 0;
