@@ -441,3 +441,142 @@ fn m2_git_inside_a_working_copy() {
     wc.discard(std::slice::from_ref(&wc.root().to_path_buf())).unwrap();
     assert!(!stray.exists());
 }
+
+// ---- 3. status codes ----
+
+/// Every state `svn status` reports, and how the Changes view shows it. Columns per
+/// `svn help status`; stat_tests.py is svn's own authority.
+#[test]
+fn m3_status_codes() {
+    let Some(repo) = repo() else { return };
+    let cancel = CancellationToken::new();
+    let wc = repo.checkout("wc");
+    let names = [
+        "modified.txt",
+        "deleted.txt",
+        "replaced.txt",
+        "conflicted.txt",
+        "missing.txt",
+        "obstructed.txt",
+        "props.txt",
+        "locked.txt",
+        "moved-from.txt",
+        "copied-from.txt",
+    ];
+    for name in names {
+        write(&wc, name, "base\n");
+    }
+    write(&wc, "olddir/child.txt", "c\n");
+    write(&wc, "olddir/sub/deeper.txt", "d\n");
+    write(&wc, "switched/s.txt", "s\n");
+    let mut added: Vec<PathBuf> = names.iter().map(|n| wc.root().join(n)).collect();
+    added.extend([wc.root().join("olddir"), wc.root().join("switched")]);
+    wc.files_added(&added).unwrap();
+    wc.set_property(wc.root(), "svn:ignore", Some("*.log\nignored-dir\n")).unwrap();
+    commit(&wc, &[], "base");
+    wc.create_line("branches/b", "branch", &cancel).unwrap();
+    // The incoming side of a text conflict.
+    let other = repo.checkout("other");
+    std::fs::write(other.root().join("conflicted.txt"), "theirs\n").unwrap();
+    commit(&other, &[], "theirs");
+    wc.update(&[], None, &cancel).unwrap();
+
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "added.txt", "new\n");
+    wc.files_added(&[p("added.txt")]).unwrap();
+    write(&wc, "newdir/a.txt", "a\n");
+    write(&wc, "newdir/deep/b.txt", "b\n");
+    wc.files_added(&[p("newdir")]).unwrap();
+    std::fs::write(p("modified.txt"), "changed\n").unwrap();
+    repo.svn(wc.root(), &["delete", "-q", "deleted.txt", "olddir"]);
+    repo.svn(wc.root(), &["delete", "-q", "replaced.txt"]);
+    write(&wc, "replaced.txt", "anew\n");
+    repo.svn(wc.root(), &["add", "-q", "replaced.txt"]);
+    std::fs::write(p("conflicted.txt"), "mine\n").unwrap();
+    std::fs::remove_file(p("missing.txt")).unwrap();
+    std::fs::remove_file(p("obstructed.txt")).unwrap();
+    std::fs::create_dir(p("obstructed.txt")).unwrap();
+    wc.set_property(&p("props.txt"), "review", Some("yes")).unwrap();
+    wc.lock(&[p("locked.txt")], "mine", false, &cancel).unwrap();
+    std::fs::rename(p("moved-from.txt"), p("moved-to.txt")).unwrap();
+    wc.file_moved(&p("moved-from.txt"), &p("moved-to.txt")).unwrap();
+    repo.svn(wc.root(), &["copy", "-q", "copied-from.txt", "copied-to.txt"]);
+    repo.svn(wc.root(), &["switch", "-q", &format!("{}/branches/b/switched", repo.url), "switched"]);
+    write(&wc, "unversioned.txt", "u\n");
+    write(&wc, "build.log", "ignored\n");
+    write(&wc, "ignored-dir/inside.txt", "ignored too\n");
+    // The conflict: update again with a newer revision on the server.
+    let other2 = repo.checkout("other2");
+    std::fs::write(other2.root().join("conflicted.txt"), "theirs again\n").unwrap();
+    commit(&other2, &[], "theirs again");
+    wc.update(&[p("conflicted.txt")], None, &cancel).unwrap();
+
+    let svn = svn_status(&repo, &wc);
+    for (letters, name) in [
+        ("A       added.txt", "added"),
+        ("D       deleted.txt", "deleted"),
+        ("M       modified.txt", "modified"),
+        ("R       replaced.txt", "replaced"),
+        ("C       conflicted.txt", "conflicted"),
+        ("!       missing.txt", "missing"),
+        ("~       obstructed.txt", "obstructed"),
+        (" M      props.txt", "props only"),
+        ("     K  locked.txt", "own lock"),
+        ("A  +    moved-to.txt", "moved, with history"),
+        ("A  +    copied-to.txt", "copied, with history"),
+        ("    S   switched", "switched"),
+        ("?       unversioned.txt", "unversioned"),
+    ] {
+        assert!(svn.lines().any(|l| l.starts_with(letters)), "{name}: {letters:?} in\n{svn}");
+    }
+    assert!(!svn.contains("build.log") && !svn.contains("ignored-dir"), "ignored: {svn}");
+
+    let rows = rows(&wc);
+    let expected = [
+        "added.txt:Added",
+        "conflicted.txt:Conflicted",
+        "copied-to.txt:Added",
+        "deleted.txt:Deleted",
+        "missing.txt:Deleted",
+        "modified.txt:Modified",
+        "moved-to.txt:Renamed",
+        "newdir/a.txt:Added",
+        "newdir/deep/b.txt:Added",
+        "obstructed.txt:Modified",
+        "olddir:Deleted",
+        "props.txt:Modified",
+        "replaced.txt:Modified",
+        "unversioned.txt:Untracked",
+    ];
+    assert_eq!(rows, expected, "svn status:\n{svn}");
+    // The source of the move is part of its Renamed row; the lock and the switch are no changes.
+    let moved = wc.status().unwrap().into_iter().find(|f| f.rel_path == "moved-to.txt").unwrap();
+    assert_eq!(moved.renamed_from.as_deref(), Some("moved-from.txt"));
+    let entries = wc.entries(&[]).unwrap();
+    let locked = entries.iter().find(|e| e.path.ends_with("locked.txt")).unwrap();
+    assert_eq!(locked.lock.as_ref().map(|l| l.comment.as_str()), Some("mine"));
+    assert!(entries.iter().any(|e| e.path.ends_with("switched") && e.switched));
+    // Conflict files are part of the conflict, not unversioned files.
+    assert!(p("conflicted.txt.mine").exists());
+    assert!(!rows.iter().any(|r| r.contains(".mine") || r.contains(".r")), "{rows:?}");
+}
+
+/// The working copy's own lock (`L`, an interrupted command) is no change of a file.
+#[test]
+fn m3_locked_working_copy_is_no_change() {
+    let Some(repo) = repo() else { return };
+    let Some(sqlite) =
+        std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join("sqlite3")).find(|p| p.is_file())
+    else {
+        return;
+    };
+    let wc = repo.checkout("wc");
+    let status = std::process::Command::new(&sqlite)
+        .arg(wc.root().join(".svn/wc.db"))
+        .arg("insert into WC_LOCK (wc_id, local_dir_relpath, locked_levels) values (1, '', -1)")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(svn_status(&repo, &wc).starts_with("  L"));
+    assert!(wc.status().unwrap().is_empty(), "{:?}", rows(&wc));
+}
