@@ -78,15 +78,20 @@ pub(crate) fn parse(report: &str, archive: &str, root: &Path) -> Result<Accumula
             .components()
             .any(|c| matches!(c, Component::Normal(n) if Path::new(n).extension().is_some_and(|e| e == "xctest")))
     };
-    let sources: BTreeSet<&str> =
-        report.targets.iter().filter(|t| !is_test_bundle(t)).flat_map(|t| &t.files).map(|f| f.path.as_str()).collect();
     let real_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    // Both views go through `in_project`, so they match however each spells the path.
+    let sources: BTreeSet<PathBuf> = report
+        .targets
+        .iter()
+        .filter(|t| !is_test_bundle(t))
+        .flat_map(|t| &t.files)
+        .filter_map(|f| in_project(Path::new(&f.path), root, &real_root))
+        .collect();
     let mut acc = Accumulator::default();
     for (file, lines) in &archive {
-        if !sources.contains(file.as_str()) {
+        let Some(path) = in_project(Path::new(file), root, &real_root).filter(|p| sources.contains(p)) else {
             continue;
-        }
-        let Some(path) = in_project(Path::new(file), root, &real_root) else { continue };
+        };
         acc.file(&path);
         for l in lines.iter().filter(|l| l.is_executable && l.line > 0) {
             let n = l.line - 1;
@@ -172,5 +177,12 @@ mod tests {
         let suite = parse(&report, &archive, &link).unwrap().finish("xccov");
         assert_eq!(suite.files.len(), 1);
         assert_eq!(suite.files[0].path.as_ref() as &Path, link.join("A.swift"));
+
+        // The report names the file through the symlink, the archive by its real path.
+        let linked = link.join("A.swift").to_string_lossy().into_owned();
+        let report = report.replace(&file, &linked);
+        let suite = parse(&report, &archive, &link).unwrap().finish("xccov");
+        assert_eq!(suite.files.len(), 1);
+        assert_eq!(suite.files[0].lines[0].hits, 1);
     }
 }

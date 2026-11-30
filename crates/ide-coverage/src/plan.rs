@@ -61,12 +61,12 @@ fn ready(
 /// data; it must exist (the Gradle init script is written there). Probes tools,
 /// so call it from a blocking thread.
 pub fn prepare(root: &Path, config: &RunConfig, out: &Path) -> CoveragePrepared {
-    let dir = wrap::run_dir(root, config);
-    let program = program_name(&config.command);
-    let first = config.args.first().map(String::as_str).unwrap_or_default();
     if config.kind == "xcode-test" {
         return xcode(root, config, out);
     }
+    let dir = wrap::run_dir(root, config);
+    let program = program_name(&config.command);
+    let first = config.args.first().map(String::as_str).unwrap_or_default();
     match program.as_str() {
         "cargo" => cargo(config, &dir, out),
         "go" if first == "test" => go(config, &dir, out),
@@ -562,6 +562,11 @@ mod tests {
         let bundle = dir.path().join("coverage.xcresult");
         assert_eq!(l.extras.params[ide_run::xcode::RESULT_BUNDLE_PARAM], bundle.to_string_lossy());
         assert!(matches!(report, CoverageReportSpec::Xccov { bundle: b, .. } if (b.as_ref() as &Path) == bundle));
+
+        // A trailing flag without a value is replaced too.
+        let config = cfg("xcode-test", "xcodebuild", &["test", "-enableCodeCoverage"]);
+        let p = prepare(dir.path(), &config, dir.path());
+        assert_eq!(launch(&p).0.args, ["test", "-enableCodeCoverage", "YES"]);
     }
 
     #[test]
