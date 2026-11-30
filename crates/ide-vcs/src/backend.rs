@@ -16,13 +16,33 @@
 //! Mode. A caller that needs them downcasts through [`Backend::as_git`]; a
 //! caller that must work for every backend uses only the trait. As Perforce
 //! support lands, methods that turn out to be needed generically move here.
+//!
+//! Git repositories stay where they are (`ide-host`'s `Repos`). Every other
+//! backend comes from a [`BackendProvider`] registered with the host, which
+//! finds its working copies in a trusted project; the host then routes the
+//! Changes view, status, log and the IDE's file operations to them. A
+//! backend's own commands (changelists, locks…) reach its concrete type by
+//! upcasting to `&dyn Any` and downcasting.
 
 use crate::{
-    BlameLine, BlockHistory, ChangedFile, Commit, CommitOptions, FileStatus, LineHunk, LogQuery, PendingChange, Repo,
-    RevisionChange, TextEncoding,
+    BlameLine, BlockHistory, ChangedFile, Commit, CommitOptions, FileStatus, LineHunk, LogDetails, LogQuery,
+    PendingChange, Repo, RevisionChange, TextEncoding, VcsKind,
 };
 use ide_core::{CancellationToken, IdeResult};
+use std::any::Any;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Finds the working copies of one non-Git version control system. Registered
+/// once at host startup; the host asks it about the project root and each
+/// content root of a trusted project only, because answering may run the
+/// system's client (a `P4CONFIG` can name a program as its server).
+pub trait BackendProvider: Send + Sync {
+    /// The working copy holding `folder` (at it or above it), `None` when
+    /// there is none. An unreachable server or a missing client is `Ok(None)`
+    /// or an error the host logs; either way the folder gets no backend.
+    fn discover(&self, folder: &Path) -> IdeResult<Option<Arc<dyn Backend>>>;
+}
 
 /// The version-control surface the Changes view, diff viewer, annotate and log
 /// need from a repository. Implemented by every supported backend; today that
@@ -32,9 +52,19 @@ use std::path::{Path, PathBuf};
 /// `:0` for the index, ids, `<id>^`…) for the Git backend; a Perforce backend
 /// takes `#have`, `@label` or a change number, and its "index" side is the
 /// opened-file state.
-pub trait Backend: Send + Sync {
+pub trait Backend: Send + Sync + Any {
     /// The repository's working root.
     fn root(&self) -> &Path;
+
+    /// The version control system this is.
+    fn kind(&self) -> VcsKind;
+
+    /// What the branch widget shows where Git shows the current branch: a
+    /// Perforce stream or client, Subversion's `trunk` or `branches/x`.
+    /// `None` shows nothing; Git's own branch comes from `Repo::branch_info`.
+    fn head_label(&self) -> Option<String> {
+        None
+    }
 
     /// Working-area changes, in the same shape `git status` gives: staged and
     /// unstaged kinds per path. A backend without an index reports everything
@@ -48,6 +78,10 @@ pub trait Backend: Send + Sync {
         let _ = paths;
         self.status()
     }
+
+    /// Raw bytes of `path` at `rev` (the encoding detection of a file that
+    /// is not on disk reads them); `None` when absent there.
+    fn file_bytes_at(&self, path: &Path, rev: Option<&str>) -> IdeResult<Option<Vec<u8>>>;
 
     /// Text of `path` at `rev`; `None` when absent there.
     fn file_at(&self, path: &Path, rev: Option<&str>, encoding: TextEncoding) -> IdeResult<Option<String>>;
@@ -107,6 +141,10 @@ pub trait Backend: Send + Sync {
     /// The change log, newest first.
     fn log(&self, query: &LogQuery, cancel: &CancellationToken) -> IdeResult<Vec<Commit>>;
 
+    /// The full description of a change in the log (its message, and for Git
+    /// the containing branches and signature).
+    fn log_details(&self, revision: &str) -> IdeResult<LogDetails>;
+
     /// Files `commit` changed.
     fn commit_files(&self, commit: &str) -> IdeResult<Vec<ChangedFile>>;
 
@@ -156,6 +194,15 @@ pub trait Backend: Send + Sync {
 
     // ---- IDE file operations ----
 
+    /// The editor is about to make read-only `paths` writable (Make File
+    /// Writable, or typing into a read-only file). A checkout backend opens
+    /// them for edit (`p4 edit`, `svn lock` for `svn:needs-lock`) first.
+    /// Returns whether that changed what [`status`](Self::status) reports.
+    /// Git keeps files writable, so this is a no-op.
+    fn open_for_edit(&self, _paths: &[PathBuf]) -> IdeResult<bool> {
+        Ok(false)
+    }
+
     /// Files or folders the IDE created (project tree New File, refactorings).
     /// A checkout backend opens them for add (`p4 add`); Git tracks new files
     /// by content, so this is a no-op. Called after the files exist on disk;
@@ -191,6 +238,18 @@ pub trait Backend: Send + Sync {
 impl Backend for Repo {
     fn root(&self) -> &Path {
         Repo::root(self)
+    }
+
+    fn kind(&self) -> VcsKind {
+        VcsKind::Git
+    }
+
+    fn file_bytes_at(&self, path: &Path, rev: Option<&str>) -> IdeResult<Option<Vec<u8>>> {
+        Repo::file_bytes_at(self, path, rev)
+    }
+
+    fn log_details(&self, revision: &str) -> IdeResult<LogDetails> {
+        Repo::log_details(self, revision)
     }
 
     fn status(&self) -> IdeResult<Vec<FileStatus>> {

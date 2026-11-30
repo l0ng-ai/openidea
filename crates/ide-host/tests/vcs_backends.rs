@@ -1,0 +1,333 @@
+//! A version control system besides Git plugs in through `BackendProvider`, the way
+//! Perforce and Subversion do: an in-memory fake here, so nothing but `git` has to be
+//! installed.
+mod common;
+
+use ide_core::{CancellationToken, IdeError, IdeResult};
+use ide_host::{
+    Host,
+    ops::{fs, vcs},
+};
+use ide_vcs::{
+    Backend, BackendProvider, BlameLine, BlockHistory, ChangeKind, ChangedFile, Commit, CommitOptions, FileStatus,
+    LineHunk, LogDetails, LogQuery, PendingChange, RevisionChange, TextEncoding, VcsKind,
+};
+use parking_lot::Mutex;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
+
+/// A working copy whose root holds a `.fake-vcs` file. Its changes are whatever the test
+/// says; it remembers what it was asked to stage and open for edit.
+struct Fake {
+    root: PathBuf,
+    changed: Mutex<Vec<PathBuf>>,
+    unreachable: AtomicBool,
+    staged: Mutex<Vec<PathBuf>>,
+    opened: Mutex<Vec<PathBuf>>,
+}
+
+impl Backend for Fake {
+    fn root(&self) -> &Path {
+        &self.root
+    }
+    fn kind(&self) -> VcsKind {
+        VcsKind::Perforce
+    }
+    fn head_label(&self) -> Option<String> {
+        Some("//depot/main".into())
+    }
+    fn status(&self) -> IdeResult<Vec<FileStatus>> {
+        if self.unreachable.load(Ordering::Acquire) {
+            return Err(IdeError::unavailable("server unreachable"));
+        }
+        Ok(self
+            .changed
+            .lock()
+            .iter()
+            .map(|p| FileStatus {
+                path: p.clone().into(),
+                rel_path: p.strip_prefix(&self.root).unwrap().to_string_lossy().into_owned(),
+                staged: None,
+                unstaged: Some(ChangeKind::Modified),
+                renamed_from: None,
+            })
+            .collect())
+    }
+    fn file_bytes_at(&self, _: &Path, _: Option<&str>) -> IdeResult<Option<Vec<u8>>> {
+        Ok(None)
+    }
+    fn file_at(&self, _: &Path, _: Option<&str>, _: TextEncoding) -> IdeResult<Option<String>> {
+        Ok(None)
+    }
+    fn file_mode_at(&self, _: &Path, _: Option<&str>) -> IdeResult<Option<String>> {
+        Ok(None)
+    }
+    fn diff_text(&self, _: &Path, _: bool, _: TextEncoding) -> IdeResult<String> {
+        Ok(String::new())
+    }
+    fn working_tree_patch(
+        &self,
+        _: Option<&Path>,
+        _: Option<&str>,
+        _: usize,
+        _: &CancellationToken,
+    ) -> IdeResult<String> {
+        Ok(String::new())
+    }
+    fn line_hunks(&self, _: &Path, _: &str, _: bool, _: TextEncoding) -> IdeResult<Vec<LineHunk>> {
+        Ok(Vec::new())
+    }
+    fn blame(&self, _: &Path, _: Option<&str>, _: Option<&str>, _: TextEncoding) -> IdeResult<Vec<BlameLine>> {
+        Ok(Vec::new())
+    }
+    fn block_history(
+        &self,
+        _: &Path,
+        _: Option<&str>,
+        _: (u32, u32),
+        _: TextEncoding,
+        _: &CancellationToken,
+    ) -> IdeResult<BlockHistory> {
+        Err(IdeError::unavailable("no block history"))
+    }
+    fn log(&self, _: &LogQuery, _: &CancellationToken) -> IdeResult<Vec<Commit>> {
+        Ok(Vec::new())
+    }
+    fn log_details(&self, revision: &str) -> IdeResult<LogDetails> {
+        Ok(LogDetails {
+            message: format!("change {revision}"),
+            containing_branches: Vec::new(),
+            signature: "N".into(),
+            signer: String::new(),
+            key: String::new(),
+            fingerprint: String::new(),
+        })
+    }
+    fn commit_files(&self, _: &str) -> IdeResult<Vec<ChangedFile>> {
+        Ok(Vec::new())
+    }
+    fn commits_changes(&self, _: &[String]) -> IdeResult<Vec<RevisionChange>> {
+        Ok(Vec::new())
+    }
+    fn diff_revisions(&self, _: &str, _: &str) -> IdeResult<Vec<ChangedFile>> {
+        Ok(Vec::new())
+    }
+    fn diff_with_worktree(&self, _: &str) -> IdeResult<Vec<ChangedFile>> {
+        Ok(Vec::new())
+    }
+    fn numstat_with_worktree(&self, _: &str) -> IdeResult<Vec<(String, u32, u32)>> {
+        Ok(Vec::new())
+    }
+    fn stage(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        self.staged.lock().extend_from_slice(paths);
+        Ok(())
+    }
+    fn unstage(&self, _: &[PathBuf]) -> IdeResult<()> {
+        Ok(())
+    }
+    /// Reverts: the file gets its depot text back.
+    fn discard(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        for path in paths {
+            std::fs::write(path, "depot\n")?;
+        }
+        self.changed.lock().retain(|p| !paths.contains(p));
+        Ok(())
+    }
+    fn commit(&self, _: &str, _: &CommitOptions, _: &dyn Fn(&Path) -> IdeResult<TextEncoding>) -> IdeResult<String> {
+        Err(IdeError::unavailable("no submit"))
+    }
+    fn pending_changes(
+        &self,
+        _: &CommitOptions,
+        _: usize,
+        _: &dyn Fn(&Path) -> IdeResult<TextEncoding>,
+    ) -> IdeResult<Vec<PendingChange>> {
+        Ok(Vec::new())
+    }
+    fn open_for_edit(&self, paths: &[PathBuf]) -> IdeResult<bool> {
+        self.opened.lock().extend_from_slice(paths);
+        Ok(true)
+    }
+}
+
+/// Finds the folder holding `.fake-vcs` at or above the one asked about; counts the questions.
+#[derive(Default)]
+struct Provider {
+    asked: AtomicUsize,
+    found: Mutex<Vec<Arc<Fake>>>,
+}
+
+impl Provider {
+    fn fake(&self) -> Arc<Fake> {
+        self.found.lock().first().cloned().expect("a working copy was discovered")
+    }
+}
+
+impl BackendProvider for Provider {
+    fn discover(&self, folder: &Path) -> IdeResult<Option<Arc<dyn Backend>>> {
+        self.asked.fetch_add(1, Ordering::AcqRel);
+        let Some(root) = folder.ancestors().find(|dir| dir.join(".fake-vcs").is_file()) else { return Ok(None) };
+        let mut found = self.found.lock();
+        let fake = match found.iter().find(|f| f.root == root) {
+            Some(fake) => fake.clone(),
+            None => {
+                let fake = Arc::new(Fake {
+                    root: root.to_path_buf(),
+                    changed: Mutex::default(),
+                    unreachable: AtomicBool::new(false),
+                    staged: Mutex::default(),
+                    opened: Mutex::default(),
+                });
+                found.push(fake.clone());
+                fake
+            }
+        };
+        Ok(Some(fake))
+    }
+}
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = Command::new("git").current_dir(root).args(args).output().unwrap();
+    assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn host(base: &Path, provider: &Arc<Provider>) -> Host {
+    Host::new(common::host_config(base)).with_vcs_provider(provider.clone())
+}
+
+async fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn paths(status: &[FileStatus]) -> BTreeSet<PathBuf> {
+    status.iter().map(|f| f.path.0.clone()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_working_copy_answers_the_shared_vcs_commands() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join(".fake-vcs"), "").unwrap();
+    let file = root.join("a.txt");
+    std::fs::write(&file, "edited\n").unwrap();
+    let provider = Arc::new(Provider::default());
+    let host = host(&base, &provider);
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    until("the working copy", || !project.backends().is_empty()).await;
+    let fake = provider.fake();
+    fake.changed.lock().push(file.clone());
+
+    assert_eq!(paths(&vcs::vcs_status(&host, "main").await.unwrap()), BTreeSet::from([file.clone()]));
+    assert_eq!(paths(&vcs::vcs_status_paths(&host, "main", vec![file.clone()]).await.unwrap()).len(), 1);
+    let roots = vcs::vcs_roots(&host, "main").await.unwrap();
+    assert_eq!(roots.len(), 1);
+    assert_eq!((roots[0].root.0.as_path(), roots[0].kind), (root.as_path(), VcsKind::Perforce));
+    assert_eq!(roots[0].head.as_deref(), Some("//depot/main"));
+    let info = vcs::vcs_branch_info(&host, "main", None).await.unwrap();
+    assert_eq!(info.head.as_deref(), Some("//depot/main"));
+    // The log comes from the working copy; Git-only reads answer nothing instead of failing.
+    assert!(vcs::vcs_log(&host, "main", None, LogQuery::default()).await.unwrap().is_empty());
+    assert_eq!(vcs::vcs_log_details(&host, "main", None, "7".into()).await.unwrap().message, "change 7");
+    assert!(vcs::vcs_log_refs(&host, "main", Some(root.clone())).await.unwrap().is_empty());
+    assert!(vcs::vcs_branches(&host, "main", None).await.unwrap().is_empty());
+    assert!(vcs::vcs_stashes(&host, "main", None).await.unwrap().is_empty());
+
+    vcs::vcs_stage(&host, "main", vec![file.clone()]).await.unwrap();
+    assert_eq!(*fake.staged.lock(), std::slice::from_ref(&file));
+    fs::fs_set_writable(&host, "main", file.clone(), true).unwrap();
+    assert_eq!(*fake.opened.lock(), std::slice::from_ref(&file));
+
+    // Rollback rewrites the file: Local History keeps the text from before, between labels.
+    vcs::vcs_discard(&host, "main", vec![file.clone()]).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "depot\n");
+    let history = project.history.list(&file).unwrap();
+    let labels: Vec<&str> = history.iter().map(|e| e.label.as_str()).collect();
+    assert!(labels.contains(&"After Rollback") && labels.contains(&"Before Rollback"), "{labels:?}");
+    let snapshot = history.iter().find(|e| !e.id.is_empty() && e.label == "Before Rollback").expect("a snapshot");
+    assert_eq!(project.history.content(&snapshot.id).unwrap(), "edited\n");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn git_inside_a_working_copy_keeps_its_files_and_its_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    let lib = root.join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(root.join(".fake-vcs"), "").unwrap();
+    git(&lib, &["init", "-q", "-b", "main"]);
+    git(&lib, &["config", "user.name", "Test"]);
+    git(&lib, &["config", "user.email", "test@example.com"]);
+    std::fs::write(lib.join("tracked.txt"), "one\n").unwrap();
+    git(&lib, &["add", "."]);
+    git(&lib, &["commit", "-qm", "first"]);
+    let (outside, tracked, untracked) = (root.join("a.txt"), lib.join("tracked.txt"), lib.join("new.txt"));
+    std::fs::write(&outside, "edited\n").unwrap();
+    std::fs::write(&untracked, "new\n").unwrap();
+
+    let provider = Arc::new(Provider::default());
+    let host = host(&base, &provider);
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    until("Git and the working copy", || !project.backends().is_empty() && !project.repos().is_empty()).await;
+    let fake = provider.fake();
+    // The working copy claims a file of the nested Git repository too: Git keeps it.
+    fake.changed.lock().extend([outside.clone(), tracked.clone()]);
+    assert!(project.backend_of(&outside).is_some());
+    assert!(project.backend_of(&tracked).is_none() && project.backend_of(&lib).is_none());
+
+    let status = vcs::vcs_status(&host, "main").await.unwrap();
+    assert_eq!(paths(&status), BTreeSet::from([outside.clone(), untracked.clone()]));
+    let kinds: Vec<VcsKind> = vcs::vcs_roots(&host, "main").await.unwrap().iter().map(|r| r.kind).collect();
+    assert_eq!(kinds, [VcsKind::Git, VcsKind::Perforce]);
+
+    // Each path goes to its own backend.
+    vcs::vcs_stage(&host, "main", vec![outside.clone(), untracked.clone()]).await.unwrap();
+    assert_eq!(*fake.staged.lock(), std::slice::from_ref(&outside));
+    assert_eq!(git(&lib, &["status", "--porcelain", "new.txt"]), "A  new.txt");
+
+    // A server that cannot be reached leaves the Git changes visible.
+    fake.unreachable.store(true, Ordering::Release);
+    let status = vcs::vcs_status(&host, "main").await.unwrap();
+    assert_eq!(paths(&status), BTreeSet::from([untracked.clone()]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restricted_mode_asks_no_provider_until_the_project_is_trusted() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join(".fake-vcs"), "").unwrap();
+    let provider = Arc::new(Provider::default());
+    let host = host(&base, &provider);
+    let project = host.open_project("main", &root).unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    project.refresh_backends();
+    assert_eq!(provider.asked.load(Ordering::Acquire), 0);
+    assert!(project.backends().is_empty() && project.backend_of(&root.join("a.txt")).is_none());
+    assert!(vcs::vcs_status(&host, "main").await.is_err());
+
+    host.set_project_trust(&root, true, false).await.unwrap();
+    until("the working copy", || !project.backends().is_empty()).await;
+    assert!(provider.asked.load(Ordering::Acquire) > 0);
+    assert!(vcs::vcs_status(&host, "main").await.unwrap().is_empty());
+
+    host.set_project_trust(&root, false, false).await.unwrap();
+    assert!(project.backends().is_empty());
+    until("the working copy to go", || project.backends.read().is_empty()).await;
+}
