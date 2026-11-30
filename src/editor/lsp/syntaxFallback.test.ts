@@ -48,6 +48,8 @@ const { gotoTargets, navigationExtension, highlightUsages } = await import("./na
 const { registerNavigationProvider } = await import("@/editor/navigationProviders");
 const { startRename, renameNamePart } = await import("./rename");
 const { lspDoc } = await import("./lsp");
+const { usePlatform } = await import("@/platform/platformInfo");
+const { resetNavigationModifier } = await import("@/platform/navigationModifier");
 const { invalidateConfigurationNavigation } = await import("./configurationNavigation");
 const { useLspPopup, closePopup } = await import("./popupStore");
 const { inplaceRenameExtension, inplaceSession } = await import("./inplaceRename");
@@ -211,6 +213,36 @@ describe("declarationFallback", () => {
     expect(res).toMatchObject({ kind: "targets", ambiguous: true });
   });
 
+  it("can reject a member reported by locals without querying the index", async () => {
+    cmd.syntaxLocals.mockReturnValueOnce(ok({ status: "notLocal", name: "foo", range: r(1, 6, 9), reason: "member" }));
+    const res = await fb.declarationFallback(doc, text, { line: 1, col: 7 }, undefined, false);
+    expect(res).toEqual({ kind: "targets", targets: [], ambiguous: false });
+    expect(cmd.syntaxNodeAt).not.toHaveBeenCalled();
+    expect(cmd.findSymbols).not.toHaveBeenCalled();
+  });
+
+  it("can reject a C field node when locals are unavailable", async () => {
+    cmd.syntaxSupport.mockReturnValueOnce(ok({ tree: true, locals: false }));
+    cmd.syntaxNodeAt.mockReturnValueOnce(ok({ node: node("field_identifier", r(1, 6, 9)), ancestors: [] }));
+    const res = await fb.declarationFallback(
+      { ...doc, language: "c-fields" },
+      text,
+      { line: 1, col: 7 },
+      undefined,
+      false,
+    );
+    expect(res).toEqual({ kind: "targets", targets: [], ambiguous: false });
+    expect(cmd.findSymbols).not.toHaveBeenCalled();
+  });
+
+  it("keeps a no-identifier answer empty outside macro replacement bodies", async () => {
+    cmd.syntaxLocals.mockReturnValueOnce(ok({ status: "noIdentifier" }));
+    cmd.syntaxNodeAt.mockReturnValueOnce(ok({ node: node("identifier", r(1, 6, 9)), ancestors: [] }));
+    const res = await fb.declarationFallback(doc, text, { line: 1, col: 7 });
+    expect(res).toEqual({ kind: "targets", targets: [], ambiguous: false });
+    expect(cmd.findSymbols).not.toHaveBeenCalled();
+  });
+
   it("uses the node text for languages without locals, and gives up without a grammar", async () => {
     cmd.syntaxSupport.mockReturnValueOnce(ok({ tree: true, locals: false }));
     cmd.syntaxNodeAt.mockReturnValueOnce(ok({ node: node("identifier", r(1, 6, 9)), ancestors: [] }));
@@ -343,6 +375,174 @@ describe("navigation wiring", () => {
     await gotoTargets(view, "definition");
     expect(cmd.syntaxLocals).not.toHaveBeenCalled();
     expect(document.querySelector(".cm-lsp-hint")?.textContent).toBe("Cannot find declaration to go to");
+  });
+
+  function clangCall(language: string, name = "indirect_call") {
+    const text = `#include "direct.h"\nint main(void) { return ${name}(); }\n`;
+    const path = language === "cpp" || language === "objective-cpp" ? "/p/main.cpp" : "/p/main.c";
+    const col = text.split("\n")[1]!.indexOf(name);
+    const range = r(1, col, col + name.length);
+    const at: NodeAt = {
+      node: node("identifier", range, "function"),
+      ancestors: [node("call_expression", r(1, 0, text.split("\n")[1]!.length))],
+    };
+    cmd.syntaxLocals.mockReturnValueOnce(ok({ status: "notLocal", name, range, reason: "topLevel" }));
+    cmd.syntaxNodeAt.mockReturnValueOnce(ok(at));
+    const view = editor(text, language, text.indexOf(name) + 2, path);
+    return { view, path, range, at, name };
+  }
+
+  it.each(["c", "cpp", "objective-c", "objective-cpp"])(
+    "uses the local project index when clangd cannot resolve a nested include in %s",
+    async (language) => {
+      cmd.lspGoto.mockReturnValueOnce(ok([]));
+      const { view, name } = clangCall(language);
+      cmd.findSymbols.mockReturnValueOnce(ok([sym(name, "function", "/p/include/indirect.h")]));
+      await gotoTargets(view, "definition");
+      expect(openFile).toHaveBeenCalledWith("/p/include/indirect.h", { selection: { line: 3, col: 4 }, focus: true });
+      expect(cmd.navIndexDefinitions).not.toHaveBeenCalled();
+    },
+  );
+
+  it("resolves a function name inside a C macro replacement body", async () => {
+    const name = "sys_util_read_content";
+    const text = `#define jy_read_country(buf, len) ${name}(FACTORY_DIR "country_code", buf, len)\n`;
+    const col = text.indexOf(name);
+    cmd.lspGoto.mockReturnValueOnce(ok([]));
+    cmd.syntaxLocals.mockReturnValueOnce(ok({ status: "noIdentifier" }));
+    cmd.syntaxNodeAt.mockReturnValueOnce(
+      ok({
+        node: node("preproc_arg", r(0, col, text.length - 1), "value"),
+        ancestors: [node("preproc_function_def", r(0, 0, text.length - 1))],
+      }),
+    );
+    cmd.findSymbols.mockReturnValueOnce(ok([sym(name, "function", "/p/jtutil/jt_sys_util.h")]));
+    const view = editor(text, "c", col + 2, "/p/jy_lib.h");
+    await gotoTargets(view, "definition");
+    expect(openFile).toHaveBeenCalledWith("/p/jtutil/jt_sys_util.h", {
+      selection: { line: 3, col: 4 },
+      focus: true,
+    });
+    expect(cmd.navIndexDefinitions).not.toHaveBeenCalled();
+  });
+
+  it("underlines a nested-include call when the hover probe uses the same index fallback", async () => {
+    cmd.lspGoto.mockReturnValueOnce(ok([]));
+    const { view, name } = clangCall("c");
+    cmd.findSymbols.mockReturnValueOnce(ok([sym(name, "function", "/p/include/indirect.h")]));
+    const os = usePlatform.getState().os;
+    usePlatform.setState({ os: "macos" });
+    resetNavigationModifier();
+    const offset = view.state.doc.toString().indexOf(name) + 2;
+    vi.spyOn(view, "posAtCoords").mockReturnValue(offset);
+    try {
+      view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, metaKey: true }));
+      await vi.waitFor(() => expect(view.dom.querySelector(".cm-lsp-link")).not.toBeNull());
+    } finally {
+      resetNavigationModifier();
+      usePlatform.setState({ os });
+    }
+  });
+
+  it("replaces clangd's implicit-declaration self target with the indexed declaration", async () => {
+    const { view, path, range, at, name } = clangCall("c");
+    cmd.lspGoto.mockReturnValueOnce(ok([{ path, range }]));
+    cmd.syntaxNodeAt.mockReturnValueOnce(ok(at));
+    cmd.findSymbols.mockReturnValueOnce(ok([sym(name, "function", "/p/jtutil/jt_sys_util.h")]));
+    executeAction.mockClear();
+    await gotoTargets(view, "definition");
+    expect(openFile).toHaveBeenCalledWith("/p/jtutil/jt_sys_util.h", {
+      selection: { line: 3, col: 4 },
+      focus: true,
+    });
+    expect(executeAction).not.toHaveBeenCalled();
+  });
+
+  it("keeps a legitimate declaration self target instead of replacing it from the index", async () => {
+    const name = "indirect_call";
+    const range = r(0, 4, 4 + name.length);
+    const path = "/p/main.c";
+    cmd.lspGoto.mockReturnValueOnce(ok([{ path, range }]));
+    cmd.syntaxNodeAt.mockReturnValueOnce(
+      ok({
+        node: node("identifier", range, "declarator"),
+        ancestors: [node("function_declarator", r(0, 0, 4 + name.length + 8))],
+      }),
+    );
+    const view = editor(`int ${name}(void) { return 0; }\n`, "c", 6, path);
+    executeAction.mockClear();
+    await gotoTargets(view, "definition");
+    expect(executeAction).toHaveBeenCalledWith("find.showUsages");
+    expect(cmd.findSymbols).not.toHaveBeenCalled();
+    expect(openFile).not.toHaveBeenCalled();
+  });
+
+  it("keeps clangd's original self target when the local index has no better answer", async () => {
+    const { view, path, range, at } = clangCall("c");
+    cmd.lspGoto.mockReturnValueOnce(ok([{ path, range }]));
+    cmd.syntaxNodeAt.mockReturnValueOnce(ok(at));
+    executeAction.mockClear();
+    await gotoTargets(view, "definition");
+    expect(executeAction).toHaveBeenCalledWith("find.showUsages");
+    expect(openFile).not.toHaveBeenCalled();
+  });
+
+  it("does not guess a C member declaration from unrelated project symbols", async () => {
+    cmd.lspGoto.mockReturnValueOnce(ok([]));
+    const range = r(0, 3, 10);
+    const at: NodeAt = { node: node("field_identifier", range, "field"), ancestors: [] };
+    cmd.syntaxLocals.mockReturnValueOnce(ok({ status: "notLocal", name: "handler", range, reason: "member" }));
+    cmd.syntaxNodeAt.mockReturnValueOnce(ok(at)).mockReturnValueOnce(ok(at));
+    cmd.navIndexDefinitions.mockReturnValue(ok([sym("handler", "method", "/p/other.c")]));
+    try {
+      const view = editor("s->handler();\n", "c", 5, "/p/main.c");
+      await gotoTargets(view, "definition");
+      expect(cmd.findSymbols).not.toHaveBeenCalled();
+      expect(cmd.navIndexDefinitions).not.toHaveBeenCalled();
+      expect(openFile).not.toHaveBeenCalled();
+    } finally {
+      cmd.navIndexDefinitions.mockReturnValue(ok([]));
+    }
+  });
+
+  it("does not underline a C member from a bare-name dependency candidate", async () => {
+    const range = r(0, 3, 10);
+    const at: NodeAt = { node: node("field_identifier", range, "field"), ancestors: [] };
+    cmd.lspGoto.mockReturnValue(ok([]));
+    cmd.syntaxLocals.mockReturnValue(ok({ status: "notLocal", name: "handler", range, reason: "member" }));
+    cmd.syntaxNodeAt.mockReturnValue(ok(at));
+    cmd.navIndexDefinitions.mockReturnValue(ok([sym("handler", "method", "/p/other.c")]));
+    const view = editor("s->handler();\n", "c", 5, "/p/main.c");
+    const os = usePlatform.getState().os;
+    usePlatform.setState({ os: "macos" });
+    resetNavigationModifier();
+    vi.spyOn(view, "posAtCoords").mockReturnValue(5);
+    try {
+      view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, metaKey: true }));
+      await vi.waitFor(() => expect(cmd.syntaxNodeAt).toHaveBeenCalled());
+      expect(view.dom.querySelector(".cm-lsp-link")).toBeNull();
+      expect(cmd.navIndexDefinitions).not.toHaveBeenCalled();
+      expect(openFile).not.toHaveBeenCalled();
+    } finally {
+      resetNavigationModifier();
+      usePlatform.setState({ os });
+      cmd.lspGoto.mockReturnValue(unavailable());
+      cmd.syntaxLocals.mockReturnValue(ok({ status: "noIdentifier" }));
+      cmd.syntaxNodeAt.mockReturnValue(ok(null));
+      cmd.navIndexDefinitions.mockReturnValue(ok([]));
+    }
+  });
+
+  it("shows ambiguous nested-include declarations as syntax-based candidates", async () => {
+    cmd.lspGoto.mockReturnValueOnce(ok([]));
+    const { view, name } = clangCall("c");
+    cmd.findSymbols.mockReturnValueOnce(ok([sym(name, "function", "/p/a.c"), sym(name, "function", "/p/include/a.h")]));
+    await gotoTargets(view, "definition");
+    const popup = useLspPopup.getState().popup;
+    expect(popup?.kind).toBe("list");
+    if (popup?.kind !== "list") return;
+    expect(popup.title).toBe(`Choose Declaration of ${name} (2 found, based on syntax)`);
+    expect(openFile).not.toHaveBeenCalled();
   });
 
   it("answers from the index when the server cannot resolve an import into a dependency project", async () => {
