@@ -1082,6 +1082,83 @@ async fn css_modules_kit_navigates_between_tsx_and_module_css() {
     }
 }
 
+/// `@styled/typescript-styled-plugin` on vtsls: CSS diagnostics, completion and hover inside
+/// styled-components and emotion templates (#6900), with the settings hook's own plugin
+/// configuration. A tsconfig that declares the plugin too still gets one copy: each
+/// diagnostic shows once. Set `OPENIDEA_TEST_NPM_TOOLS` to a dir with
+/// `npm i @vtsls/language-server typescript@6 @styled/typescript-styled-plugin@1.1.1`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires @vtsls/language-server and @styled/typescript-styled-plugin (OPENIDEA_TEST_NPM_TOOLS)"]
+async fn styled_plugin_checks_and_completes_css_in_templates() {
+    let tools = std::path::PathBuf::from(std::env::var("OPENIDEA_TEST_NPM_TOOLS").expect("OPENIDEA_TEST_NPM_TOOLS"));
+    // (library, its import and tag, the tsconfig declares the plugin)
+    let cases = [
+        ("styled-components", "import styled from 'styled-components';", "styled.div", false),
+        ("@emotion/styled", "import styled from '@emotion/styled';", "styled.div", true),
+        ("@emotion/react", "import { css } from '@emotion/react';", "css", false),
+    ];
+    for (library, import, tag, declared) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("package.json"), format!(r#"{{"name":"app","dependencies":{{"{library}":"*"}}}}"#))
+            .unwrap();
+        let plugins = if declared { r#", "plugins": [{ "name": "@styled/typescript-styled-plugin" }]"# } else { "" };
+        std::fs::write(
+            root.join("tsconfig.json"),
+            format!(r#"{{ "compilerOptions": {{ "strict": true, "module": "ESNext", "moduleResolution": "Bundler"{plugins} }}, "include": ["src"] }}"#),
+        )
+        .unwrap();
+        // The library itself isn't installed: the plugin goes by the tag name.
+        let types = "declare module 'styled-components' { const styled: any; export default styled; }\n\
+                     declare module '@emotion/styled' { const styled: any; export default styled; }\n\
+                     declare module '@emotion/react' { export const css: any; }\n";
+        std::fs::write(root.join("src/libs.d.ts"), types).unwrap();
+        let path = root.join("src/box.ts");
+        let text = format!("{import}\nexport const box = {tag}`\n  color: blue;\n  colr: red;\n  justify-con\n`;\n");
+        std::fs::write(&path, &text).unwrap();
+        let mut vtsls = npm_server(&tools, "vtsls", "vtsls", None);
+        vtsls.tsserver_project = true;
+        assert!(ide_sdk::apply::configure_styled(&mut vtsls, &root, Some(&tools)));
+        let data = tempfile::tempdir().unwrap();
+        assert!(!ide_sdk::apply::configure_tsconfig_plugins(&mut vtsls, &root, data.path()));
+        let registry = LanguageRegistry::from_configs(vec![lang("typescript", "ts", vtsls)]);
+        let (mgr, events) = manager(&root, registry);
+        let doc = DocId::next();
+        mgr.did_open(doc, &path, &LanguageId::new("typescript"), 1, &text);
+        let case = format!("{library}, declared: {declared}");
+
+        let unknown = retry("unknown property diagnostic", Duration::from_secs(90), || {
+            let found = events.lock().iter().rev().find_map(|e| match e {
+                IdeEvent::Diagnostics { path: p, items, .. } if p == &path => Some(
+                    items.iter().filter(|d| d.message.contains("Unknown property: 'colr'")).map(|d| d.range).collect(),
+                ),
+                _ => None,
+            });
+            async move { found.filter(|v: &Vec<_>| !v.is_empty()) }
+        })
+        .await;
+        assert_eq!(unknown.len(), 1, "{case}: one copy of the plugin, {unknown:?}");
+        assert_eq!(unknown[0].start.line, 3, "{case}");
+        let list = retry("CSS property completion", Duration::from_secs(30), || {
+            let mgr = mgr.clone();
+            async move {
+                let list = mgr.completion(doc, Pos::new(4, 13), None, Default::default()).await.ok()?;
+                list.items.iter().any(|i| i.label == "justify-content").then_some(list)
+            }
+        })
+        .await;
+        assert!(list.items.iter().any(|i| i.label == "justify-items"), "{case}");
+        let hover = retry("CSS property hover", Duration::from_secs(30), || {
+            let mgr = mgr.clone();
+            async move { mgr.hover(doc, Pos::new(2, 4), Default::default()).await.ok().flatten() }
+        })
+        .await;
+        assert!(hover.contents.value.to_lowercase().contains("color"), "{case}: {}", hover.contents.value);
+        tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
+    }
+}
+
 const MDX_BUTTON: &str =
     "export function Button(props: { label: string }) {\n  return <button>{props.label}</button>;\n}\n";
 const MDX_DOC: &str = "import { Button } from \"./Button\"\n\nexport const count = 2\n\n# Hello\n\n<Button label=\"hi\" />\n\n<Button label={count} />\n\n{count.toFixed()}\n";

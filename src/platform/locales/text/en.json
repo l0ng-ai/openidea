@@ -4440,6 +4440,7 @@
   "Add {OPTION} to {rel}? CSS Modules Kit is installed if needed.": "Add {OPTION} to {rel}? CSS Modules Kit is installed if needed.",
   "Could not enable CSS Modules Kit": "Could not enable CSS Modules Kit",
   "Add {OPTION} to {rel} yourself.": "Add {OPTION} to {rel} yourself.",
+  "CSS completion and checks in styled-components and emotion templates": "CSS completion and checks in styled-components and emotion templates",
   "CSS Modules navigation is off": "CSS Modules navigation is off",
   "Go to Declaration, completion, Find Usages and Rename for CSS Module class names need {OPTION} in {rel}.": "Go to Declaration, completion, Find Usages and Rename for CSS Module class names need {OPTION} in {rel}.",
   "Enable…": "Enable…",
