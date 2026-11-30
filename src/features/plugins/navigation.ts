@@ -47,6 +47,19 @@ export function startPluginNavigation(): () => void {
       body: String(error),
     });
   }
+  let reportedTruncated = false;
+  function reportTruncated(count: number, total: number) {
+    if (reportedTruncated) return;
+    reportedTruncated = true;
+    const project = useProject.getState().project;
+    const name = project?.displayName || project?.name || "";
+    notifications().notify({
+      group: "plugins",
+      level: "warning",
+      title: "Plugin navigation indexing incomplete",
+      body: tx`Plugin navigation covers ${count.toLocaleString()} of ${total.toLocaleString()} files in ${name}; exclude folders to narrow it`,
+    });
+  }
   let fileExtensions = new Set<string>();
   const extensions = () => fileExtensions;
   const eligible = (path: string) => extensions().has(path.split(".").pop() ?? "");
@@ -142,6 +155,7 @@ export function startPluginNavigation(): () => void {
       inventory.paths.forEach((p) => known.add(p));
       queue(fresh);
       queue([...views.values()], true);
+      if (inventory.truncated) reportTruncated(inventory.paths.length, inventory.total);
     } catch (error) {
       discovered = false;
       discoveryFailed = true;
@@ -165,6 +179,7 @@ export function startPluginNavigation(): () => void {
     discoveryFailed = false;
     discovery = null;
     reportedError = false;
+    reportedTruncated = false;
     notify();
     if (ready())
       void call(commands.pluginNavigationInvalidate(null))

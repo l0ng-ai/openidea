@@ -27,6 +27,9 @@
     <delegateCommandHandler class="ai.openidea.implementations.ImplementationTargetsCommand">
       <command id="openidea.java.implementationLocations"/>
     </delegateCommandHandler>
+    <delegateCommandHandler class="ai.openidea.navigation.MethodReferenceDefinitionCommand">
+      <command id="openidea.java.methodReferenceDefinition"/>
+    </delegateCommandHandler>
     <delegateCommandHandler class="ai.openidea.hierarchy.HierarchyCommand">
       <command id="openidea.java.hierarchy.members"/>
       <command id="openidea.java.hierarchy.refactor"/>

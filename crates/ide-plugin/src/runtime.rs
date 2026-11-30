@@ -613,11 +613,14 @@ impl PluginEngine {
     pub fn compile_cached(&self, wasm: &Path, cache_dir: &Path) -> Result<Component, String> {
         let bytes = std::fs::read(wasm).map_err(|e| format!("{}: {e}", wasm.display()))?;
         let file = cache_dir.join(format!("{}.cwasm", self.cache_key(&bytes)));
-        if file.is_file() {
+        // Read into memory rather than `deserialize_file`: that maps the file and makes its pages
+        // executable, which the hardened runtime of the signed macOS app refuses ("failed to make
+        // memory executable"), so the cache never hit and every activation compiled again.
+        if let Ok(precompiled) = std::fs::read(&file) {
             // SAFETY: the cache directory belongs to the IDE (inside its plugins
             // directory) and is written only by `store_precompiled` below from
             // components this engine compiled; a corrupt file fails validation.
-            match unsafe { Component::deserialize_file(&self.engine, &file) } {
+            match unsafe { Component::deserialize(&self.engine, &precompiled) } {
                 Ok(component) => return Ok(component),
                 Err(e) => {
                     tracing::info!("discarding precompiled {}: {e}", file.display());
@@ -3034,6 +3037,26 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The second compile of the same component loads the cached one instead of compiling and
+    /// writing it again (a failed load deletes and rewrites the file).
+    #[test]
+    fn a_precompiled_component_is_loaded_from_the_cache() {
+        let engine = PluginEngine::new().unwrap();
+        let wasm = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello/dist/plugin.wasm");
+        let cache = tempfile::tempdir().unwrap();
+        engine.compile_cached(&wasm, cache.path()).unwrap();
+        let cached = || {
+            let entries: Vec<_> = std::fs::read_dir(cache.path()).unwrap().flatten().map(|e| e.path()).collect();
+            assert_eq!(entries.len(), 1, "{entries:?}");
+            let file = entries[0].clone();
+            (std::fs::metadata(&file).unwrap().modified().unwrap(), file)
+        };
+        let before = cached();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        engine.compile_cached(&wasm, cache.path()).unwrap();
+        assert_eq!(cached(), before, "loaded, not compiled and stored again");
+    }
 
     #[test]
     fn readonly_field_extensions_are_parsed_and_unknown_or_malformed_fields_are_skipped() {

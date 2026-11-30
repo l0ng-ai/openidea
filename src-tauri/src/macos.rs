@@ -114,6 +114,16 @@ pub fn sync_tab_group(
     })
 }
 
+pub fn fullscreen_in_background(window: &WebviewWindow) -> bool {
+    let target = window.clone();
+    on_main(window, move || {
+        let active =
+            MainThreadMarker::new().is_some_and(|mtm| objc2_app_kit::NSApplication::sharedApplication(mtm).isActive());
+        !active && native(&target).is_some_and(|w| w.styleMask().contains(objc2_app_kit::NSWindowStyleMask::FullScreen))
+    })
+    .unwrap_or(false)
+}
+
 /// Takes `window` out of its tab group into a window of its own; in full screen, a Space of its own.
 pub fn move_tab_to_new_window(window: &WebviewWindow) -> tauri::Result<()> {
     let target = window.clone();

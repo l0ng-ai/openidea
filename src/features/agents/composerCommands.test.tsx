@@ -221,6 +221,17 @@ describe("New Task composer commands", () => {
     expect(agentSkillsList).toHaveBeenCalledOnce();
   });
 
+  it("uses a theme-coloured Skills icon in the Add Context menu", async () => {
+    agentCommands.mockResolvedValue({ status: "ok", data: [] });
+    render(<HomeEditor />);
+    fireEvent.click(screen.getByRole("button", { name: "Add Context" }));
+    const item = await screen.findByRole("menuitem", { name: "Skills…" });
+    expect(item.querySelector("svg path")).toHaveAttribute("stroke", "currentColor");
+    expect(item.querySelector("svg")!.innerHTML).not.toMatch(/#[0-9a-f]{6}/i);
+    fireEvent.click(item);
+    expect(await screen.findByText("Session Skills")).toBeInTheDocument();
+  });
+
   it("names the icon-only Start action and disables it while starting", async () => {
     agentCommands.mockResolvedValue({ status: "ok", data: [] });
     let finish!: (value: unknown) => void;

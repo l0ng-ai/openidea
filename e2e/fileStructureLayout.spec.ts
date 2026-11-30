@@ -202,6 +202,93 @@ test("File Structure prefers matches inside the caret symbol", async ({ workbenc
   await expect(tree.getByRole("treeitem", { name: "load", exact: true })).toHaveAttribute("aria-selected", "false");
 });
 
+test("File Structure auto-enables temporary filters without saving them", async ({ workbench: page }) => {
+  await openFromTree(page, "build.gradle.kts");
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const optionsPath = "/src/features/search/structure/store.ts";
+    const { useStructureOptions } = await import(/* @vite-ignore */ optionsPath);
+    useStructureOptions.setState({ showFields: false, showNonPublic: false, showInherited: false, narrowDown: true });
+    const range = { start: { line: 0, col: 0 }, end: { line: 1, col: 1 } };
+    const symbol = (name: string, kind: string, visibility?: string) => ({
+      name,
+      kind,
+      visibility,
+      range,
+      selection_range: range,
+      children: [],
+    });
+    window.__ipc.handlers.doc_outline = () => [
+      {
+        ...symbol("Container", "class"),
+        children: [
+          symbol("hiddenField", "field"),
+          symbol("hiddenMethod", "method", "private"),
+          symbol("visible", "method"),
+        ],
+      },
+    ];
+    window.__ipc.handlers.lsp_type_hierarchy = () => [];
+    const actionsPath = "/src/platform/actions.ts";
+    const { executeAction } = await import(/* @vite-ignore */ actionsPath);
+    await executeAction("navigate.fileStructure");
+  });
+
+  const dialog = page.getByRole("dialog", { name: "File Structure" });
+  const filter = dialog.getByRole("textbox", { name: "Filter symbols" });
+  const tree = dialog.getByRole("tree", { name: "Symbols" });
+  const fields = dialog.getByRole("checkbox", { name: "Show fields" });
+  const nonPublic = dialog.getByRole("checkbox", { name: "Show non-public" });
+  const readOptions = () =>
+    page.evaluate(async () => {
+      const path = "/src/features/search/structure/store.ts";
+      const { useStructureOptions } = await import(/* @vite-ignore */ path);
+      const { showFields, showNonPublic, showInherited } = useStructureOptions.getState();
+      return { showFields, showNonPublic, showInherited };
+    });
+
+  await expect(fields).not.toBeChecked();
+  await expect(nonPublic).not.toBeChecked();
+  await filter.fill("hiddenField");
+  await expect(fields).toBeChecked();
+  await expect(nonPublic).not.toBeChecked();
+  await expect(tree.getByRole("treeitem", { name: "hiddenField", selected: true })).toBeVisible();
+  expect(await readOptions()).toEqual({ showFields: false, showNonPublic: false, showInherited: false });
+
+  await nonPublic.check();
+  expect(await readOptions()).toEqual({ showFields: false, showNonPublic: true, showInherited: false });
+  const saved = await page.evaluate(() => localStorage.getItem("openidea.structure.options.v1"));
+  await filter.press("End");
+  await filter.press("Backspace");
+  await expect(filter).toHaveValue("hiddenFiel");
+  await expect(fields).not.toBeChecked();
+  await expect(nonPublic).toBeChecked();
+  await expect(tree.getByRole("treeitem", { name: "hiddenField", exact: true })).toBeHidden();
+  expect(await readOptions()).toEqual({ showFields: false, showNonPublic: true, showInherited: false });
+
+  await filter.fill("hiddenField");
+  await expect(fields).toBeChecked();
+  await fields.uncheck();
+  await expect(fields).not.toBeChecked();
+  await filter.press("Escape");
+  await expect(filter).toHaveValue("");
+  await expect(fields).not.toBeChecked();
+  await filter.press("Escape");
+  await expect(dialog).toBeHidden();
+  expect(await readOptions()).toEqual({ showFields: false, showNonPublic: true, showInherited: false });
+  expect(await page.evaluate(() => localStorage.getItem("openidea.structure.options.v1"))).toBe(saved);
+
+  await page.evaluate(async () => {
+    const path = "/src/platform/actions.ts";
+    const { executeAction } = await import(/* @vite-ignore */ path);
+    await executeAction("navigate.fileStructure");
+  });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("checkbox", { name: "Show fields" })).not.toBeChecked();
+  await expect(dialog.getByRole("checkbox", { name: "Show non-public" })).toBeChecked();
+  expect(await page.evaluate(() => localStorage.getItem("openidea.structure.options.v1"))).toBe(saved);
+});
+
 test("F4 jumps to the filtered File Structure symbol", async ({ workbench: page }) => {
   await openFromTree(page, "build.gradle.kts");
   await stubDesktop(page);

@@ -20,6 +20,18 @@ int main() {
 angle = ["TemplateArgumentList", "TemplateParameterList"]
 
 [[language-servers]]
+# Xcode projects with a BSP config: plain clangd finds no compile flags there, while
+# sourcekit-lsp reads them through the build server and serves C-family files with its
+# own clangd. Only `buildServer.json` (xcode-build-server, sourcekit-xcode-bsp): a bare
+# `.bsp` directory also belongs to sbt, Mill and Bazel.
+name = "sourcekit-lsp"
+command = "sourcekit-lsp"
+root-markers = ["buildServer.json"]
+require-root-marker = true
+replaces = ["clangd"]
+install-hint = "Ships with the Swift toolchain / Xcode (xcrun sourcekit-lsp); https://www.swift.org/install"
+
+[[language-servers]]
 name = "clangd"
 command = "clangd"
 args = ["--background-index", "--header-insertion=never"]
