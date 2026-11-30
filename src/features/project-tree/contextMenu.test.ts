@@ -164,6 +164,46 @@ describe("project view context menu", () => {
     }
   });
 
+  it("offers Add as Library… on WEB-INF/lib and JAR files, and Open Library Settings once added", () => {
+    const opened: unknown[] = [];
+    const dispose = registerActions([
+      { id: "file.projectStructure", title: "Project Structure…", run: ({ arg }) => void opened.push(arg) },
+    ]);
+    try {
+      const webLib = node(`${ROOT}/WebContent/WEB-INF/lib`, true);
+      const libItems = labels(contextMenuItems([webLib]));
+      expect(libItems).toContain("Add as Library…");
+      expect(libItems.indexOf("Add as Library…")).toBeGreaterThan(libItems.indexOf("Mark Directory as"));
+      expect(libItems.indexOf("Add as Library…")).toBeLessThan(libItems.indexOf("File Color"));
+
+      const jar = node(`${ROOT}/ext/spring-core.jar`);
+      expect(labels(contextMenuItems([jar]))).toContain("Add as Library…");
+
+      // Plain non-library folder does not offer Add as Library….
+      expect(labels(contextMenuItems([node(`${ROOT}/docs`, true)]))).not.toContain("Add as Library…");
+
+      // Once configured in projectStructure.libraries, Add as Library… disappears and Open Library Settings is offered.
+      useProject.setState({
+        project: { name: "p", root: ROOT, trusted: true, isGit: true, settings: {} } as never,
+        settings: {
+          projectStructure: {
+            libraries: [
+              { name: "lib", classes: ["WebContent/WEB-INF/lib"], sources: [], javadocs: [], scope: "compile" },
+            ],
+          },
+        } as never,
+      });
+      const configured = contextMenuItems([webLib]);
+      expect(labels(configured)).not.toContain("Add as Library…");
+      const openSettings = resolveMenuItems(configured).find((r) => r.label === "Open Library Settings");
+      expect(openSettings).toBeDefined();
+      openSettings!.run!();
+      expect(opened).toEqual(["libraries"]);
+    } finally {
+      dispose();
+    }
+  });
+
   it("offers Git for repositories found below a non-Git project root", () => {
     useProject.setState({ project: { name: "p", root: ROOT, trusted: true, isGit: false, settings: {} } as never });
     expect(sub(contextMenuItems([node("/p/a.py")]), "Git")).toBeUndefined();

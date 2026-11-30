@@ -12,6 +12,7 @@ import { MAX_COUNT, findExcluded, findOpen, findScope } from "@/editor/core/cm/f
 import { fontZoom, resetConfiguredEditorsFontZoom, stepConfiguredEditorsFontZoom } from "@/editor/core/cm/prefs";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
+import { isMarkdownRevision } from "../fileKinds";
 
 export interface LiveMarkdownFind {
   search: string;
@@ -359,6 +360,8 @@ export function registerMarkdownLiveSource(): () => void {
     id: "viewers.markdownLive",
     // The document's language: contributions are rebuilt when File Types change it.
     extensions: (ctx) =>
-      !ctx.virtual && (ctx.language === "markdown" || ctx.language === "mdx") ? [livePlugin(ctx.path)] : [],
+      (ctx.virtual ? isMarkdownRevision(ctx.path) : ctx.language === "markdown" || ctx.language === "mdx")
+        ? [livePlugin(ctx.path)]
+        : [],
   });
 }
