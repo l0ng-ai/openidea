@@ -64,7 +64,12 @@ struct DirHandles([std::fs::File; 2]);
 #[cfg(unix)]
 impl DirHandles {
     fn open(dirs: &[PathBuf; 2]) -> Option<Self> {
-        Some(Self([std::fs::File::open(&dirs[0]).ok()?, std::fs::File::open(&dirs[1]).ok()?]))
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        // Any other descriptor makes a normal unmount (Eject) fail because the volume is busy.
+        #[cfg(target_os = "macos")]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_EVTONLY);
+        Some(Self([options.open(&dirs[0]).ok()?, options.open(&dirs[1]).ok()?]))
     }
 
     fn is_current(&self, dirs: &[PathBuf; 2]) -> bool {

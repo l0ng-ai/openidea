@@ -4,8 +4,8 @@
 #![cfg(target_os = "macos")]
 
 use ide_vcs::Repo;
-use std::path::Path;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
 fn run(cmd: &mut Command) {
     let out = cmd.output().unwrap();
@@ -35,49 +35,105 @@ fn packed_repo(dir: &Path, files: usize) {
     git(dir, &["add", "f0"]);
 }
 
+/// An APFS disk image mounted in a temporary directory, detached when dropped.
+struct Image {
+    tmp: tempfile::TempDir,
+}
+
+impl Image {
+    fn new() -> Self {
+        let image = Self { tmp: tempfile::tempdir().unwrap() };
+        std::fs::create_dir(image.mount()).unwrap();
+        run(Command::new("hdiutil")
+            .args(["create", "-quiet", "-size", "200m", "-fs", "APFS", "-volname", "openidea-test"])
+            .arg(image.file()));
+        image.attach();
+        image
+    }
+
+    fn file(&self) -> PathBuf {
+        self.tmp.path().join("t.dmg")
+    }
+
+    fn mount(&self) -> PathBuf {
+        self.tmp.path().join("mnt")
+    }
+
+    fn attach(&self) {
+        run(Command::new("hdiutil")
+            .args(["attach", "-nobrowse", "-quiet", "-mountpoint"])
+            .arg(self.mount())
+            .arg(self.file()));
+    }
+
+    fn force_detach(&self) {
+        run(Command::new("hdiutil").args(["detach", "-force", "-quiet"]).arg(self.mount()));
+    }
+
+    /// Unmounts like Eject does: refused while a process keeps the volume busy.
+    fn unmount(&self) -> Output {
+        Command::new("diskutil").arg("unmount").arg(self.mount()).output().unwrap()
+    }
+}
+
+impl Drop for Image {
+    fn drop(&mut self) {
+        // After a normal unmount the image is still attached, and only a mounted volume can
+        // be detached by its path.
+        let _ = Command::new("hdiutil")
+            .args(["attach", "-nobrowse", "-quiet", "-mountpoint"])
+            .arg(self.mount())
+            .arg(self.file())
+            .output();
+        let _ = Command::new("hdiutil").args(["detach", "-force", "-quiet"]).arg(self.mount()).output();
+    }
+}
+
 /// Run with `cargo test -p ide-vcs --test volume_loss -- --ignored`: needs `hdiutil`.
 #[test]
 #[ignore = "mounts and force-detaches a disk image"]
 fn a_force_detached_volume_does_not_crash_status() {
-    struct Detach<'a>(&'a Path);
-    impl Drop for Detach<'_> {
-        fn drop(&mut self) {
-            let _ = Command::new("hdiutil").args(["detach", "-force", "-quiet"]).arg(self.0).output();
-        }
-    }
-    let tmp = tempfile::tempdir().unwrap();
-    let image = tmp.path().join("t.dmg");
-    let mount = tmp.path().join("mnt");
-    std::fs::create_dir(&mount).unwrap();
-    let attach =
-        || run(Command::new("hdiutil").args(["attach", "-nobrowse", "-quiet", "-mountpoint"]).arg(&mount).arg(&image));
-    let detach = || run(Command::new("hdiutil").args(["detach", "-force", "-quiet"]).arg(&mount));
-    run(Command::new("hdiutil")
-        .args(["create", "-quiet", "-size", "200m", "-fs", "APFS", "-volname", "openidea-test"])
-        .arg(&image));
-    attach();
-    let _cleanup = Detach(&mount);
-    let root = mount.join("repo");
+    let image = Image::new();
+    let root = image.mount().join("repo");
     packed_repo(&root, 5000);
     // Start with cold pages, as after a real reconnect.
-    detach();
-    attach();
+    image.force_detach();
+    image.attach();
 
     let repo = Repo::discover(&root).unwrap().unwrap();
     repo.set_execution_allowed(true);
     assert_eq!(repo.status().unwrap().len(), 1);
 
-    detach();
+    image.force_detach();
     for _ in 0..2 {
         assert!(repo.status().is_err());
         assert!(repo.head().is_err());
     }
-    attach();
+    image.attach();
     assert_eq!(repo.status().unwrap().len(), 1);
 
     // Gone and back between two calls: same path, same modification times.
-    detach();
-    attach();
+    image.force_detach();
+    image.attach();
     assert_eq!(repo.status().unwrap().len(), 1);
     assert!(repo.head().unwrap().1.is_some());
+}
+
+/// Only the descriptors: this reads nothing, so gitoxide has not mapped any packs yet.
+#[test]
+#[ignore = "mounts and unmounts a disk image"]
+fn the_directory_descriptors_do_not_block_a_normal_unmount() {
+    let image = Image::new();
+    let root = image.mount().join("repo");
+    packed_repo(&root, 3);
+    image.force_detach();
+    image.attach();
+
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    repo.set_execution_allowed(true);
+    let out = image.unmount();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(repo.status().is_err());
+    image.attach();
+    assert_eq!(repo.status().unwrap().len(), 1);
 }
