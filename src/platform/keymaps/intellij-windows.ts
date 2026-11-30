@@ -143,6 +143,7 @@ export const intellijWindows: Record<string, string[]> = {
   // Before the HTTP / SQL consoles' Ctrl+Enter (Run), which wins there.
   "code.splitLine": ["Ctrl+Enter"],
   "editor.scrollToCenter": ["Ctrl+M"],
+  "tree.scrollToCenter": [],
   "editor.scrollUp": ["Ctrl+Up"],
   "editor.scrollDown": ["Ctrl+Down"],
   "editor.scrollLeft": [],
@@ -234,6 +235,7 @@ export const intellijWindows: Record<string, string[]> = {
   "file.saveAs": ["Ctrl+Shift+S"],
   "file.save": ["Ctrl+S"],
   "file.settings": ["Ctrl+Alt+S"],
+  "settings.copyPath": [],
   "file.projectStructure": ["Ctrl+Alt+Shift+S"],
   "file.openProject": [],
   "file.newScratchFile": ["Ctrl+Alt+Shift+Insert"],
@@ -320,6 +322,7 @@ export const intellijWindows: Record<string, string[]> = {
   "editor.toggleLocalWhitespaces": [],
   "editor.toggleLocalGutterIcons": [],
   "editor.toggleLocalIndentGuides": [],
+  "editor.toggleBreadcrumbs": [],
 
   // Build
   "build.buildProject": ["Ctrl+F9"],
