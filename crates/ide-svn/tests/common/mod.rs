@@ -1,7 +1,12 @@
 //! Shared by the integration tests (each declares `mod common;`).
 #![allow(dead_code)]
 
+use ide_core::CancellationToken;
+use ide_svn::{Settings, SvnContext, WorkingCopy};
+use ide_vcs::{Backend, ChangeKind, CommitOptions, LogQuery, TextEncoding};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, OnceLock};
 
 fn which(name: &str) -> Option<PathBuf> {
     let names = [name.to_owned(), format!("{name}.exe")];
@@ -42,4 +47,104 @@ pub fn copy_dir(from: &Path, to: &Path) {
             std::fs::copy(entry.path(), target).unwrap();
         }
     }
+}
+
+/// A configuration folder of the tests' own, so nothing reads or writes `~/.subversion`.
+pub fn config_dir() -> &'static Path {
+    static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config"), "[auth]\npassword-stores =\n").unwrap();
+        std::fs::write(dir.path().join("servers"), "[global]\nstore-passwords = no\nstore-auth-creds = no\n").unwrap();
+        dir
+    })
+    .path()
+}
+
+pub fn ctx() -> Arc<SvnContext> {
+    Arc::new(SvnContext::new(Settings { config_dir: Some(config_dir().to_path_buf()), ..Settings::default() }))
+}
+
+pub struct Repo {
+    _dir: tempfile::TempDir,
+    pub base: PathBuf,
+    pub url: String,
+}
+
+pub fn repo() -> Option<Repo> {
+    if !have(&["svn", "svnadmin"]) {
+        return None;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(dir.path()).unwrap();
+    let status = Command::new("svnadmin").arg("create").arg(base.join("repo")).status().unwrap();
+    assert!(status.success());
+    let url = file_url(&base.join("repo"));
+    let repo = Repo { _dir: dir, base, url };
+    repo.svn(
+        &repo.base,
+        &["mkdir", "-q", "-m", "init", &format!("{}/trunk", repo.url), &format!("{}/branches", repo.url)],
+    );
+    Some(repo)
+}
+
+impl Repo {
+    /// Runs svn for setup, the way a user in a terminal would.
+    pub fn svn(&self, cwd: &Path, args: &[&str]) -> String {
+        let out = Command::new("svn")
+            .args(args)
+            .arg("--non-interactive")
+            .arg("--config-dir")
+            .arg(config_dir())
+            .current_dir(cwd)
+            .env("LC_MESSAGES", "C")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "svn {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    pub fn checkout(&self, name: &str) -> WorkingCopy {
+        let dest = self.base.join(name);
+        self.svn(&self.base, &["checkout", "-q", &format!("{}/trunk", self.url), dest.to_str().unwrap()]);
+        let wc = WorkingCopy::discover(&dest, ctx()).unwrap().expect("a working copy");
+        assert_eq!(wc.root(), dest);
+        wc
+    }
+}
+
+pub fn utf8() -> TextEncoding {
+    TextEncoding::from(encoding_rs::UTF_8)
+}
+
+pub fn write(wc: &WorkingCopy, rel: &str, text: &str) -> PathBuf {
+    let path = wc.root().join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+pub fn commit(wc: &WorkingCopy, paths: &[PathBuf], message: &str) -> String {
+    let options = CommitOptions { stage: paths.iter().cloned().map(Into::into).collect(), ..Default::default() };
+    wc.commit(message, &options, &|_: &Path| Ok(utf8())).unwrap()
+}
+
+pub fn kinds(wc: &WorkingCopy) -> Vec<(String, ChangeKind)> {
+    wc.status().unwrap().into_iter().map(|f| (f.rel_path, f.unstaged.unwrap())).collect()
+}
+
+pub fn log(wc: &WorkingCopy, query: LogQuery) -> Vec<String> {
+    wc.log(&LogQuery { limit: 50, ..query }, &CancellationToken::new()).unwrap().into_iter().map(|c| c.id).collect()
+}
+
+/// What `svn status` says about the working copy, as `XYZ path` lines (the first 7 columns).
+pub fn svn_status(repo: &Repo, wc: &WorkingCopy) -> String {
+    repo.svn(wc.root(), &["status"])
+}
+
+/// `kinds` of the Changes view, as `path:kind` strings, sorted.
+pub fn rows(wc: &WorkingCopy) -> Vec<String> {
+    let mut rows: Vec<String> = kinds(wc).into_iter().map(|(p, k)| format!("{p}:{k:?}")).collect();
+    rows.sort();
+    rows
 }

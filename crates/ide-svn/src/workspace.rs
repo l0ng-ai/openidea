@@ -251,7 +251,14 @@ impl WorkingCopy {
         if inside.is_empty() {
             return Ok(Vec::new());
         }
-        let own = self.entries_at(&inside, &["--depth", "empty"])?;
+        let mut own = self.entries_at(&inside, &["--depth", "empty"])?;
+        // A file in an unversioned folder is not in `svn status` (its folder is): it is unversioned too.
+        for path in &inside {
+            let listed = own.iter().any(|e| Path::new(&e.path) == path.as_path());
+            if !listed && path.symlink_metadata().is_ok() && self.under_unversioned(path)? {
+                own.push(StatusEntry::unversioned(path.to_string_lossy().into_owned()));
+            }
+        }
         let whole: Vec<PathBuf> = inside
             .iter()
             .filter(|path| match own.iter().find(|e| Path::new(&e.path) == path.as_path()) {
@@ -267,6 +274,18 @@ impl WorkingCopy {
             entries.dedup_by(|a, b| a.path == b.path);
         }
         Ok(entries)
+    }
+
+    /// Whether a folder above `path`, inside the working copy, is not under version control.
+    fn under_unversioned(&self, path: &Path) -> IdeResult<bool> {
+        for dir in path.ancestors().skip(1).take_while(|d| d.starts_with(&self.root) && *d != self.root) {
+            match self.run(&[args(["info", "--xml"]), vec![target(dir)]].concat()) {
+                Ok(_) => return Ok(false),
+                Err(e) if is_absent(&e) => return Ok(true),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(false)
     }
 
     /// Whether svn ignores `path` (`svn:ignore`, `global-ignores`), itself or through a

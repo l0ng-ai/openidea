@@ -4,105 +4,13 @@
 
 mod common;
 
+use common::*;
 use ide_core::CancellationToken;
 use ide_core::error::ErrorKind;
-use ide_svn::{ResolveAccept, Settings, SvnContext, WorkingCopy};
-use ide_vcs::{Backend, ChangeKind, CommitOptions, LogQuery, TextEncoding};
+use ide_svn::{ResolveAccept, WorkingCopy};
+use ide_vcs::{Backend, ChangeKind, CommitOptions, LogQuery};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::{Arc, OnceLock};
-
-/// A configuration folder of the tests' own, so nothing reads or writes `~/.subversion`.
-fn config_dir() -> &'static Path {
-    static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
-    DIR.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("config"), "[auth]\npassword-stores =\n").unwrap();
-        std::fs::write(dir.path().join("servers"), "[global]\nstore-passwords = no\nstore-auth-creds = no\n").unwrap();
-        dir
-    })
-    .path()
-}
-
-fn ctx() -> Arc<SvnContext> {
-    Arc::new(SvnContext::new(Settings { config_dir: Some(config_dir().to_path_buf()), ..Settings::default() }))
-}
-
-struct Repo {
-    _dir: tempfile::TempDir,
-    base: PathBuf,
-    url: String,
-}
-
-fn repo() -> Option<Repo> {
-    if !common::have(&["svn", "svnadmin"]) {
-        return None;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(dir.path()).unwrap();
-    let status = Command::new("svnadmin").arg("create").arg(base.join("repo")).status().unwrap();
-    assert!(status.success());
-    let url = common::file_url(&base.join("repo"));
-    let repo = Repo { _dir: dir, base, url };
-    repo.svn(
-        &base_dir(&repo),
-        &["mkdir", "-q", "-m", "init", &format!("{}/trunk", repo.url), &format!("{}/branches", repo.url)],
-    );
-    Some(repo)
-}
-
-fn base_dir(repo: &Repo) -> PathBuf {
-    repo.base.clone()
-}
-
-impl Repo {
-    /// Runs svn for setup, the way a user in a terminal would.
-    fn svn(&self, cwd: &Path, args: &[&str]) -> String {
-        let out = Command::new("svn")
-            .args(args)
-            .arg("--non-interactive")
-            .arg("--config-dir")
-            .arg(config_dir())
-            .current_dir(cwd)
-            .env("LC_MESSAGES", "C")
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "svn {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    }
-
-    fn checkout(&self, name: &str) -> WorkingCopy {
-        let dest = self.base.join(name);
-        self.svn(&self.base, &["checkout", "-q", &format!("{}/trunk", self.url), dest.to_str().unwrap()]);
-        let wc = WorkingCopy::discover(&dest, ctx()).unwrap().expect("a working copy");
-        assert_eq!(wc.root(), dest);
-        wc
-    }
-}
-
-fn utf8() -> TextEncoding {
-    TextEncoding::from(encoding_rs::UTF_8)
-}
-
-fn write(wc: &WorkingCopy, rel: &str, text: &str) -> PathBuf {
-    let path = wc.root().join(rel);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, text).unwrap();
-    path
-}
-
-fn commit(wc: &WorkingCopy, paths: &[PathBuf], message: &str) -> String {
-    let options = CommitOptions { stage: paths.iter().cloned().map(Into::into).collect(), ..Default::default() };
-    wc.commit(message, &options, &|_: &Path| Ok(utf8())).unwrap()
-}
-
-fn kinds(wc: &WorkingCopy) -> Vec<(String, ChangeKind)> {
-    wc.status().unwrap().into_iter().map(|f| (f.rel_path, f.unstaged.unwrap())).collect()
-}
-
-fn log(wc: &WorkingCopy, query: LogQuery) -> Vec<String> {
-    wc.log(&LogQuery { limit: 50, ..query }, &CancellationToken::new()).unwrap().into_iter().map(|c| c.id).collect()
-}
+use std::sync::Arc;
 
 #[test]
 fn changes_view_diff_annotate_and_log() {
@@ -420,8 +328,8 @@ fn conflicts_locks_and_operations() {
     assert_eq!(std::fs::read_to_string(fresh.root().join("a.txt")).unwrap(), "on branch\n");
     fresh.cleanup(&cancel).unwrap();
     let moved_repo = repo.base.join("moved-repo");
-    common::copy_dir(&repo.base.join("repo"), &moved_repo);
-    fresh.relocate(&format!("{}/trunk", common::file_url(&moved_repo)), &cancel).unwrap();
+    copy_dir(&repo.base.join("repo"), &moved_repo);
+    fresh.relocate(&format!("{}/trunk", file_url(&moved_repo)), &cancel).unwrap();
     assert!(fresh.repository().root_url.ends_with("moved-repo"));
 }
 

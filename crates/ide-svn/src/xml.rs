@@ -121,6 +121,24 @@ pub struct StatusEntry {
     pub changelist: Option<String>,
 }
 
+impl StatusEntry {
+    /// An unversioned path svn does not list itself (inside an unversioned folder).
+    pub(crate) fn unversioned(path: String) -> Self {
+        StatusEntry {
+            path,
+            item: "unversioned".into(),
+            props: "none".into(),
+            tree_conflicted: false,
+            copied: false,
+            moved_from: None,
+            moved_to: None,
+            revision: None,
+            lock: None,
+            changelist: None,
+        }
+    }
+}
+
 pub(crate) fn status(xml: &[u8]) -> IdeResult<Vec<StatusEntry>> {
     let root = parse(xml)?;
     let mut out = Vec::new();

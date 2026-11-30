@@ -243,10 +243,11 @@ impl WorkingCopy {
     /// comparing with a repository revision; against the base it takes the path as written.
     fn diff_target(&self, path: &Path, pegged: bool) -> OsString {
         let rel = self.rel(path);
+        // `./` keeps a name starting with `-` from being an option and one starting with `@`
+        // from being a peg revision (E125001).
         let rel = match rel.as_str() {
             "" => ".".to_owned(),
-            r if r.starts_with('-') => format!("./{r}"),
-            r => r.to_owned(),
+            r => format!("./{r}"),
         };
         if pegged { target(Path::new(&rel)) } else { rel.into() }
     }
@@ -403,7 +404,8 @@ impl WorkingCopy {
             return Ok(Vec::new());
         }
         let excluded: Vec<&PathBuf> = options.exclude.iter().map(|p| &p.0).collect();
-        let entries = self.entries(&wanted)?;
+        // Chosen paths as `stage` sees them (a file in an unversioned folder included).
+        let entries = if wanted.is_empty() { self.entries(&[])? } else { self.entries_selected(&wanted)? };
         let parents = parents(&entries);
         let deleted: HashSet<PathBuf> =
             entries.iter().filter(|e| e.item == "deleted").map(|e| PathBuf::from(&e.path)).collect();
