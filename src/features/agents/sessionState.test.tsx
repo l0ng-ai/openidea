@@ -3080,11 +3080,12 @@ describe("import sessions dialog", () => {
         cwd: null,
         updatedMs: 0,
       }));
-    backend.external = many(50);
+    // The backend lists every session; the dialog shows the 50 newest matches.
+    backend.external = many(51);
     open();
     await waitFor(() => expect(screen.getByText("Only the 50 most recent sessions are shown.")).toBeInTheDocument());
     act(() => hideImportSessions());
-    backend.external = many(49);
+    backend.external = many(50);
     act(() => showImportSessions());
     await listed("Session 0");
     expect(screen.queryByText("Only the 50 most recent sessions are shown.")).toBeNull();

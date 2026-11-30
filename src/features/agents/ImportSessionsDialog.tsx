@@ -199,7 +199,7 @@ function ImportSessionsDialog() {
                 ? tx`Forking ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…`
                 : tx`Importing ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…`}
             </span>
-          ) : shown && matched.length >= LISTED_MAX ? (
+          ) : shown && matched.length > LISTED_MAX ? (
             <span className={styles.chooserHint}>
               <T>Only the 50 most recent sessions are shown.</T>
             </span>
