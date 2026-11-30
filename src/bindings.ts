@@ -329,6 +329,7 @@ export const commands = {
 	 *  Returns the refreshed model; a failed build is reported in its `syncError`.
 	 */
 	buildSync: (tool: BuildTool, request: RequestId, offline: boolean, profiles: string[], buildDir: string | null, onProgress: Channel<SyncProgress>) => typedError<BuildModel, IdeError>(__TAURI_INVOKE("build_sync", { tool, request, offline, profiles, buildDir, onProgress })),
+	/**  Read-only, and the welcome window shows it too: no project needed. */
 	cachesLocalDataInfo: () => typedError<LocalDataInfo, IdeError>(__TAURI_INVOKE("caches_local_data_info")),
 	/**  Schedules the invalidation for the next start (`None` cancels a pending one). */
 	cachesScheduleInvalidation: (options: {
@@ -343,7 +344,8 @@ export const commands = {
 	 *  Stores (`Some`) or clears (`None`, an empty string counts) the custom
 	 *  local-data root; with `migrate`, the current tree moves at the next start.
 	 *  Returns the directory that takes effect after a restart. The caller
-	 *  restarts the IDE (see `app_restart`).
+	 *  restarts the IDE (see `app_restart`). An app-wide setting, so it works from
+	 *  the welcome window too; a Restricted Mode project window can't change it.
 	 */
 	cachesSetLocalDataDir: (path: string | null, migrate: boolean) => typedError<string, IdeError>(__TAURI_INVOKE("caches_set_local_data_dir", { path, migrate })),
 	cancelRequest: (id: RequestId) => __TAURI_INVOKE<void>("cancel_request", { id }),
@@ -782,7 +784,8 @@ export const commands = {
 	envReload: () => typedError<EnvReloaded, IdeError>(__TAURI_INVOKE("env_reload")),
 	/**
 	 *  True when the plugin's dialogs can't be shown here: Linux with no portal service on the session
-	 *  bus (running or activatable) and no `zenity`.
+	 *  bus (running or activatable) and no `zenity`. Every window picks files (the welcome
+	 *  window opens projects with it), so no trust check.
 	 */
 	fileDialogNeedsGtk: () => __TAURI_INVOKE<boolean>("file_dialog_needs_gtk"),
 	/**  Folders holding indexed files, for `@` references. */
