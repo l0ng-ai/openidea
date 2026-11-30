@@ -260,6 +260,19 @@ describe("File Structure popup", () => {
       expect(screen.getByRole("treeitem", { name: "visible" })).toBeVisible();
     });
 
+    it("does not immediately re-enable a restored filter after backspace", () => {
+      useStructureOptions.setState({ showFields: false, showNonPublic: false });
+      const input = open(filteredItems());
+      const fields = screen.getByRole("checkbox", { name: "Show fields" });
+      fireEvent.change(input, { target: { value: "hiddenField" } });
+      expect(fields).toBeChecked();
+
+      fireEvent.change(input, { target: { value: "hiddenFiel" } });
+      expect(fields).not.toBeChecked();
+      expect(screen.getByText("No symbols")).toBeInTheDocument();
+      expect(useStructureOptions.getState().showFields).toBe(false);
+    });
+
     it("does not auto-enable filters when Narrow down on typing is off", () => {
       useStructureOptions.setState({ showFields: false, showNonPublic: false });
       const input = open(filteredItems());

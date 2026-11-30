@@ -416,11 +416,15 @@ function FileStructureDialog() {
     if (nextQuery.length < query.length) {
       // IDEA restores every auto-click whose query was at least this long, newest first.
       nextAuto = autoFilters.filter((entry) => entry.queryLength < nextQuery.length);
-      if (
-        autoFilters.some((entry) => entry.key === "showInherited") &&
-        !nextAuto.some((entry) => entry.key === "showInherited")
-      )
-        releaseInheritedMembers();
+      if (nextAuto.length !== autoFilters.length) {
+        if (
+          autoFilters.some((entry) => entry.key === "showInherited") &&
+          !nextAuto.some((entry) => entry.key === "showInherited")
+        )
+          releaseInheritedMembers();
+        setAutoFilters(nextAuto);
+        return;
+      }
     }
     if (!nextQuery.trim() || !narrowDown) {
       setAutoFilters(nextAuto);
