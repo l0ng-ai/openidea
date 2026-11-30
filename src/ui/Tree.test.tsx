@@ -668,12 +668,12 @@ describe("Tree scroll following", () => {
     expect(document.activeElement).toBe(tree);
     expect(getContext().treeFocus).toBe(true);
     scrollTo.mockClear();
-    expect(scrollFocusedTreeToCenter()).toBe(true);
+    scrollFocusedTreeToCenter();
     expect(scrollTo).toHaveBeenCalledTimes(1);
     expect(lead()).toBe("README.md");
     fireEvent.blur(tree);
     scrollTo.mockClear();
-    expect(scrollFocusedTreeToCenter()).toBe(false);
+    scrollFocusedTreeToCenter();
     expect(scrollTo).not.toHaveBeenCalled();
   });
 

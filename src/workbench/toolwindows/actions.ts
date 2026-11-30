@@ -279,13 +279,11 @@ export function installToolWindowActions(): () => void {
     },
     {
       id: "tree.scrollToCenter",
-      title: "Scroll to Center",
+      title: "Scroll Tree to Center",
       category: "Navigate",
-      keywords: ["tree", "selection"],
+      keywords: ["tree", "selection", "scroll to center"],
       when: "treeFocus && !popupOpen",
-      run: () => {
-        scrollFocusedTreeToCenter();
-      },
+      run: () => scrollFocusedTreeToCenter(),
     },
     {
       id: "navigate.nextOccurrence",

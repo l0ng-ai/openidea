@@ -95,11 +95,9 @@ const focusedTrees = new WeakMap<HTMLElement, TreeHandle>();
 let focusedTree: HTMLElement | null = null;
 
 /** IDEA's Scroll Tree to Center: the focused tree's selected row, without selecting anything else. */
-export function scrollFocusedTreeToCenter(): boolean {
+export function scrollFocusedTreeToCenter(): void {
   const handle = focusedTree ? focusedTrees.get(focusedTree) : null;
-  if (!handle) return false;
-  handle.centerSelection();
-  return true;
+  handle?.centerSelection();
 }
 
 export interface TreeProps<T> {
