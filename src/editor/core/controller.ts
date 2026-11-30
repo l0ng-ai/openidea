@@ -486,7 +486,7 @@ export class EditorController implements SlotHost {
     if (this.manager.backend.onFsChanged)
       this.disposers.push(this.manager.backend.onFsChanged((e) => this.onFilesRemoved(e.removed)));
     if (this.manager.backend.onDiskConflict)
-      this.disposers.push(this.manager.backend.onDiskConflict((e) => this.onDiskConflict(e.path)));
+      this.disposers.push(this.manager.backend.onDiskConflict((e) => this.onDiskConflict(e.path, e.deleted)));
     const onWindowBlur = () => {
       if (this.autoSave() && !this.closeSession) {
         void this.manager.saveAll("auto");
@@ -1998,8 +1998,22 @@ export class EditorController implements SlotHost {
    * one: the buffer keeps its text (autosave leaves the file alone) until the user loads the disk
    * version or saves over it.
    */
-  private onDiskConflict(path: string) {
+  private onDiskConflict(path: string, deleted: boolean) {
     const key = `disk-conflict:${path}`;
+    if (deleted) {
+      // Nothing on disk to load: saving recreates the file.
+      notifications().notify({
+        level: "warning",
+        key,
+        sticky: true,
+        title: tx`${basename(path)} was deleted on disk`,
+        body: tx(
+          "The file was deleted outside the IDE while it has unsaved changes in the editor. Saving recreates it with the editor's version.",
+        ),
+        actions: [{ label: tx("Keep Editor Changes"), run: () => {} }],
+      });
+      return;
+    }
     notifications().notify({
       level: "warning",
       key,

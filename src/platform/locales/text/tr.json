@@ -2774,6 +2774,8 @@
   "Managed version {version} in {location}": "{location} konumunda yönetilen {version} sürümü",
   "Managed in {location}": "{location} konumunda yönetiliyor",
   "{name} changed on disk": "{name} diskte değiştirildi",
+  "{name} was deleted on disk": "{name} diskte silindi",
+  "The file was deleted outside the IDE while it has unsaved changes in the editor. Saving recreates it with the editor's version.": "Düzenleyicide kaydedilmemiş değişiklikleri varken dosya IDE dışında silindi. Kaydedilirse dosya düzenleyicideki sürümle yeniden oluşturulur.",
   "The file was changed outside the IDE while it has unsaved changes in the editor. Saving keeps the editor's version and overwrites the file.": "Düzenleyicide kaydedilmemiş değişiklikleri varken dosya IDE dışında değiştirildi. Kaydedilirse düzenleyicideki sürüm korunur ve diskteki dosyanın üzerine yazılır.",
   "Load Changes from Disk": "Değişiklikleri Diskten Yükle",
   "Keep Editor Changes": "Düzenleyicideki Değişiklikleri Koru",

@@ -1020,7 +1020,8 @@ impl Documents {
     }
 
     /// An unsaved buffer whose file another program wrote or deleted: the watcher event may not
-    /// have arrived yet, so check the file now. A deleted file must not be recreated by autosave.
+    /// have arrived yet, so check the file now. A deletion is only noticed here (the watcher
+    /// passes documents created and modified paths only), and must not be recreated by autosave.
     fn check_disk_conflict(&self, doc: DocId, st: &mut DocState) {
         if st.dirty && !st.disk_conflict && st.uri.is_none() {
             match std::fs::metadata(&st.path) {
@@ -1041,7 +1042,11 @@ impl Documents {
         st.external_writes += 1;
         // The text read before no longer matches the file: undoing back to it is not clean.
         st.clean_text = None;
-        self.sink.emit(IdeEvent::DocDiskConflict { doc, path: st.path.to_string_lossy().into_owned() });
+        self.sink.emit(IdeEvent::DocDiskConflict {
+            doc,
+            path: st.path.to_string_lossy().into_owned(),
+            deleted: meta.is_none(),
+        });
     }
 
     fn write(&self, doc: DocId, st: &mut DocState) -> IdeResult<()> {

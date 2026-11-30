@@ -119,6 +119,35 @@ describe("restoring an editor session", () => {
   });
 });
 
+describe("EditorController disk conflict notification", () => {
+  function conflict(deleted: boolean) {
+    const notify = vi.fn();
+    vi.spyOn(contributions, "notifications").mockReturnValue({ notify });
+    const backend = createMemoryBackend({ "/p/a.ts": "one\n" });
+    let handler: ((e: { doc: number; path: string; deleted: boolean }) => void) | undefined;
+    backend.onDiskConflict = (h) => {
+      handler = h;
+      return () => {};
+    };
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    handler!({ doc: 1, path: "/p/a.ts", deleted });
+    return notify.mock.calls[0]![0] as { title: string; actions: { label: string }[] };
+  }
+
+  it("offers Load Changes from Disk for a changed file", () => {
+    const n = conflict(false);
+    expect(n.title).toBe("a.ts changed on disk");
+    expect(n.actions.map((a) => a.label)).toContain("Load Changes from Disk");
+  });
+
+  it("reports a deleted file without a load action", () => {
+    const n = conflict(true);
+    expect(n.title).toBe("a.ts was deleted on disk");
+    expect(n.actions.map((a) => a.label)).toEqual(["Keep Editor Changes"]);
+  });
+});
+
 describe("EditorController", () => {
   it("returns navigation context to the editor when activating a non-text tab", async () => {
     ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one\n" }));
