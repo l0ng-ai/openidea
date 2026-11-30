@@ -5,7 +5,7 @@
  * a click (it picks the line by height first). A font taller than the line height makes the
  * value negative, which padding clamps to 0. Safari before 16.4 drops it (no `lh`).
  */
-const FULL_ROW_PADDING = "calc((1lh - 1em) / 2)";
+export const FULL_ROW_PADDING = "calc((1lh - 1em) / 2)";
 
 /** A background capped at `1lh` so a font taller than the line height does not bleed into the rows above and below. */
 function cappedBackground(color: string) {
