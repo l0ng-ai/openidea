@@ -335,6 +335,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
             <Select
               variant="ghost"
               aria-label="Isolation"
+              alignDetails
               value={isolation}
               options={[
                 {
