@@ -32,6 +32,10 @@ clangd 需要知道每个文件的编译参数，否则只能猜测，常见的�
 clangd 会在文件的各级父目录以及这些目录下的 `build/` 子目录里查找 `compile_commands.json`。如果构建目录叫别的名字（例如 CMake 配置生成的 `cmake-build-debug`），在项目根目录添加一个 `.clangd`，写上 `CompileFlags: { CompilationDatabase: cmake-build-debug }`，或者把该文件复制或链接到项目根目录。
 </Tip>
 
+### 头文件与源文件
+
+**切换头文件/源文件**（可在“查找操作”中运行；`F10`，VS Code 键位下为 `⌥O` / `Alt+O`）打开当前文件对应的另一半：在 `Foo.h` 中打开 `Foo.m` 或 `Foo.cpp`，反之亦然。它先询问 clangd（`textDocument/switchSourceHeader`，能找到放在其他文件夹里的源文件）；clangd 没有为该文件运行或没有给出结果时，打开项目中同名、扩展名对应的文件，优先同一文件夹。**相关符号…**（`⌃⌘↑` / `Ctrl+Alt+Home`）则按名称列出所有匹配。
+
 ### Apple 自带的 clangd
 
 Xcode 和 Command Line Tools 自带的 `clangd` 不运行 clang-tidy。如果项目里有 `.clang-tidy`，而 IDE 正在使用 Apple 的 clangd，会弹出提示并提供 **安装** 按钮，改装 LLVM 版本的 clangd。

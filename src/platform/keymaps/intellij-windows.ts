@@ -59,6 +59,7 @@ export const intellijWindows: Record<string, string[]> = {
   "navigate.gotoTest": ["Ctrl+Shift+T"],
   "navigate.superMethod": ["Ctrl+U"],
   "navigate.relatedSymbol": ["Ctrl+Alt+Home"],
+  "navigate.headerSource": ["F10"],
   "navigate.nextMethod": ["Alt+Down"],
   "navigate.previousMethod": ["Alt+Up"],
   "navigate.nextOccurrence": ["Ctrl+Alt+Down"],

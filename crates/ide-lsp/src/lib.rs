@@ -37,6 +37,7 @@ mod pull;
 mod scope;
 mod server;
 mod source_actions;
+mod switch_source_header;
 mod tcp;
 mod text;
 mod ts_file_moves;
