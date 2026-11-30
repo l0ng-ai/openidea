@@ -757,7 +757,7 @@ function ShelfTree({
     <Tree<ShelfNode>
       roots={nodes}
       getKey={(n) => n.key}
-      getLabel={(n) => (n.file ? baseName(n.file.path) : n.directory ? n.label! : n.entry.name)}
+      getLabel={(n) => (n.file ? baseName(n.file.path) : n.directory ? (n.label ?? "") : n.entry.name)}
       getChildren={(n) => n.children}
       isExpandable={(n) => !!n.children?.length}
       expanded={expanded}
@@ -918,8 +918,8 @@ export function ShelfPanel() {
   const expandedKeys = expanded?.scope === expansionScope ? expanded.keys : new Set(allKeys);
   const updateExpanded = (keys: Set<string>) => setExpanded({ scope: expansionScope, keys });
   const current = selectedShelf ? shelfTarget(selectedShelf) : null;
-  const previewDiff = current?.path ? shelfDiffs({ id: current.entry.id, path: current.path })[0] : null;
-  const previewInput = diffPreview && previewDiff ? diffInput(previewDiff) : null;
+  const previewDiff = diffPreview && current?.path ? shelfDiffs({ id: current.entry.id, path: current.path })[0] : null;
+  const previewInput = previewDiff ? diffInput(previewDiff) : null;
   const tree = (
     <ShelfTree
       nodes={nodes}

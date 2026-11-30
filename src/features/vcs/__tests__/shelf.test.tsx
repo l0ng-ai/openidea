@@ -328,6 +328,10 @@ describe("shelf scope and diffs", () => {
     expect(localStorage.getItem("openidea.vcs.shelf.groupByDir")).toBe("true");
     expect(useCommit.getState().selectedShelf).toBe("work\u0000src/a.txt");
     expect(screen.getAllByText("src")).toHaveLength(1);
+    fireEvent.mouseDown(screen.getByText("src"));
+    expect(screen.getByRole("button", { name: "Unshelve…" }).hasAttribute("disabled")).toBe(true);
+    fireEvent.keyDown(screen.getByRole("tree"), { key: "Delete" });
+    expect(mocks.execute).not.toHaveBeenCalledWith("vcs.shelf.delete", expect.anything());
     fireEvent.click(screen.getByRole("button", { name: "Collapse All" }));
     expect(screen.queryByText("a.txt")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
