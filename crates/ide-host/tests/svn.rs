@@ -13,7 +13,28 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn which(name: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(name)).find(|p| p.is_file())
+    let names = [name.to_owned(), format!("{name}.exe")];
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
+        .find(|p| p.is_file())
+}
+
+/// Whether svn is installed: skipped locally without it, a failure in CI (`CI` set).
+fn have_svn() -> bool {
+    let missing: Vec<&str> = ["svn", "svnadmin"].into_iter().filter(|t| which(t).is_none()).collect();
+    if missing.is_empty() {
+        return true;
+    }
+    if std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false") {
+        panic!("CI must install {missing:?} for the Subversion tests");
+    }
+    false
+}
+
+/// `path` as a `file://` URL, `file:///C:/…` on Windows.
+fn file_url(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    if text.starts_with('/') { format!("file://{text}") } else { format!("file:///{text}") }
 }
 
 struct Fixture {
@@ -25,12 +46,13 @@ struct Fixture {
 /// A repository with `trunk` and `branches`, and an `svn` that never reads the user's own
 /// configuration or stores a login.
 fn fixture() -> Option<Fixture> {
-    which("svn")?;
-    which("svnadmin")?;
+    if !have_svn() {
+        return None;
+    }
     let temp = tempfile::tempdir().unwrap();
     let base = dunce::canonicalize(temp.path()).unwrap();
     assert!(Command::new("svnadmin").arg("create").arg(base.join("repo")).status().unwrap().success());
-    let fixture = Fixture { url: format!("file://{}", base.join("repo").display()), base, _temp: temp };
+    let fixture = Fixture { url: file_url(&base.join("repo")), base, _temp: temp };
     let (trunk, branches) = (format!("{}/trunk", fixture.url), format!("{}/branches", fixture.url));
     fixture.svn(&fixture.base, &["mkdir", "-q", "-m", "layout", &trunk, &branches]);
     Some(fixture)

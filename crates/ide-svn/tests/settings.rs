@@ -2,19 +2,17 @@
 //! throwaway `svnserve` with a password database, and their scope: one
 //! project's context. Skipped when `svn`, `svnadmin` or `svnserve` is not installed.
 
+mod common;
+
 use ide_core::CancellationToken;
 use ide_core::error::ErrorKind;
 use ide_svn::{Depth, Prompt, PromptHandler, Settings, SvnContext, WorkingCopy};
 use parking_lot::Mutex;
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-fn which(name: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(name)).find(|p| p.is_file())
-}
 
 struct Server(Child);
 
@@ -74,7 +72,7 @@ impl PromptHandler for Nobody {
 
 #[test]
 fn interactive_and_non_interactive_logins() {
-    if which("svn").is_none() || which("svnadmin").is_none() || which("svnserve").is_none() {
+    if !common::have(&["svn", "svnadmin", "svnserve"]) {
         return;
     }
     let dir = tempfile::tempdir().unwrap();

@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, expect, test } from "vitest";
 import { commands } from "@/bindings";
 import { openProject, useProject } from "@/platform/project";
@@ -50,7 +51,7 @@ test.skipIf(!svn)("commits and logs a Subversion working copy through the server
       env: { ...process.env, LC_MESSAGES: "C" },
     });
   execFileSync("svnadmin", ["create", join(base, "repo")]);
-  const url = `file://${join(base, "repo")}`;
+  const url = pathToFileURL(join(base, "repo")).href;
   run(["mkdir", "-q", "-m", "layout", `${url}/trunk`, `${url}/branches`]);
   const root = join(base, "wc");
   run(["checkout", "-q", `${url}/trunk`, root]);

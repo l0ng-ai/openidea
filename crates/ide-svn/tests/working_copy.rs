@@ -2,6 +2,8 @@
 //! `file://` URLs): no server involved. Skipped when `svn` or `svnadmin` is
 //! not installed.
 
+mod common;
+
 use ide_core::CancellationToken;
 use ide_core::error::ErrorKind;
 use ide_svn::{ResolveAccept, Settings, SvnContext, WorkingCopy};
@@ -9,10 +11,6 @@ use ide_vcs::{Backend, ChangeKind, CommitOptions, LogQuery, TextEncoding};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
-
-fn which(name: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(name)).find(|p| p.is_file())
-}
 
 /// A configuration folder of the tests' own, so nothing reads or writes `~/.subversion`.
 fn config_dir() -> &'static Path {
@@ -37,13 +35,14 @@ struct Repo {
 }
 
 fn repo() -> Option<Repo> {
-    which("svn")?;
-    which("svnadmin")?;
+    if !common::have(&["svn", "svnadmin"]) {
+        return None;
+    }
     let dir = tempfile::tempdir().unwrap();
     let base = dunce::canonicalize(dir.path()).unwrap();
     let status = Command::new("svnadmin").arg("create").arg(base.join("repo")).status().unwrap();
     assert!(status.success());
-    let url = format!("file://{}", base.join("repo").display());
+    let url = common::file_url(&base.join("repo"));
     let repo = Repo { _dir: dir, base, url };
     repo.svn(
         &base_dir(&repo),
@@ -421,9 +420,8 @@ fn conflicts_locks_and_operations() {
     assert_eq!(std::fs::read_to_string(fresh.root().join("a.txt")).unwrap(), "on branch\n");
     fresh.cleanup(&cancel).unwrap();
     let moved_repo = repo.base.join("moved-repo");
-    let status = Command::new("cp").arg("-R").arg(repo.base.join("repo")).arg(&moved_repo).status().unwrap();
-    assert!(status.success());
-    fresh.relocate(&format!("file://{}/trunk", moved_repo.display()), &cancel).unwrap();
+    common::copy_dir(&repo.base.join("repo"), &moved_repo);
+    fresh.relocate(&format!("{}/trunk", common::file_url(&moved_repo)), &cancel).unwrap();
     assert!(fresh.repository().root_url.ends_with("moved-repo"));
 }
 
