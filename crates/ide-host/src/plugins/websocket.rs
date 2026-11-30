@@ -133,7 +133,7 @@ impl WebSocketHub {
                 .map(Connector::Rustls)
                 .map_err(|error| ConnectError::Failed(error.message))?;
             let target = reqwest::Url::parse(url).map_err(|_| ConnectError::Invalid("invalid WebSocket URL".into()))?;
-            // Through the IDE's proxy settings, like the HTTP Client's WebSocket requests.
+            // Through the IDE's proxy settings, like the Jupyter kernel channels.
             let (socket, response) = tokio::time::timeout(timeout, async {
                 // The tunnel's reason (a proxy that needs a login, refuses or is unreachable) helps the user.
                 let stream = open_stream(&target, &ide_core::proxy_settings::proxy())
