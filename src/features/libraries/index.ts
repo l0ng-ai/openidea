@@ -20,7 +20,7 @@ import {
   useEditorRegistry,
 } from "@/editor/api";
 import { call, isCancelled, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
-import { normalizeFolder, validateProjectStructure } from "@/platform/languageSettings";
+import { libraryClassEntry, normalizeFolder, validateProjectStructure } from "@/platform/languageSettings";
 import { relativePath, useProject } from "@/platform/project";
 import { libraryArchiveRoot } from "@/platform/virtualDocs";
 import { registerProjectViewRoot, type ProjectViewRootContribution } from "@/workbench/contributions";
@@ -119,23 +119,8 @@ export function touchesConfiguredLibrary(paths: readonly string[]): boolean {
   if (!libraries.length) return false;
   const jarPaths = paths.filter((p) => /\.jar$/i.test(p));
   if (!jarPaths.length) return false;
-  const normRoot = project.root.replace(/\\/g, "/").replace(/\/+$/, "");
   const bases = libraries.flatMap((lib) =>
-    lib.classes
-      .map((raw) => {
-        let s = raw.trim().replace(/\\/g, "/");
-        for (const suffix of ["/**/*.jar", "/*.jar"]) {
-          if (s.endsWith(suffix)) {
-            s = s.slice(0, -suffix.length);
-            break;
-          }
-        }
-        if (!s) return "";
-        if (s === normRoot) return "";
-        if (s.startsWith(`${normRoot}/`)) return normalizeFolder(s.slice(normRoot.length + 1));
-        return normalizeFolder(s);
-      })
-      .filter(Boolean),
+    lib.classes.map((raw) => libraryClassEntry(raw, project.root)?.path ?? "").filter(Boolean),
   );
   if (!bases.length) return false;
   return jarPaths.some((p) => {

@@ -35,8 +35,8 @@
   overflow: auto;
   padding: var(--space-1-5) var(--space-2);
   border: 1px solid var(--border);
-  border-radius: var(--r-control);
-  background: var(--bg-subtle);
+  border-radius: var(--radius-small);
+  background: var(--bg-field);
   font-family: var(--font-mono);
   font-size: var(--fs-small);
   color: var(--fg-muted);

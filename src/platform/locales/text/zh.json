@@ -11521,7 +11521,7 @@
   "Cannot import recent projects": "无法导入最近项目",
   "Imported {imported} recent projects and {groups} project groups, skipped {missing} whose folder is missing.": "已导入 {imported} 个最近项目和 {groups} 个项目分组，跳过 {missing} 个文件夹已不存在的项目。",
   "{imported} new, {groups} new project groups, {missing} skipped (folder missing)": "新增 {imported} 个，新增 {groups} 个项目分组，跳过 {missing} 个（文件夹已不存在）",
-  "Add as Library…": "添加到库…",
+  "Add as Library…": "添加为库…",
   "Open Library Settings": "打开库设置",
   "Create Library": "创建库",
   "Library name": "库名称",

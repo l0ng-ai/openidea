@@ -6,6 +6,7 @@
 import { create } from "zustand";
 import { call, commands, isTauri } from "@/platform/ipc";
 import {
+  libraryClassEntry,
   normalizeFolder,
   validateProjectStructure,
   type DependencyScopeValid,
@@ -77,35 +78,6 @@ export function isWebInfLibPath(rel: string): boolean {
   return WEB_INF_LIB.test(normalizeFolder(rel));
 }
 
-function stripJarGlob(entry: string): { base: string; recursive: boolean } | null {
-  for (const suffix of ["/**/*.jar", "\\**\\*.jar"]) {
-    if (entry.endsWith(suffix)) return { base: entry.slice(0, -suffix.length), recursive: true };
-  }
-  for (const suffix of ["/*.jar", "\\*.jar"]) {
-    if (entry.endsWith(suffix)) return { base: entry.slice(0, -suffix.length), recursive: false };
-  }
-  return null;
-}
-
-/** Normalizes a `ProjectLibrary.classes` entry to a project-relative `/` path when inside `root`. */
-function normalizeEntry(entry: string, root: string): { path: string; glob: "none" | "shallow" | "recursive" } | null {
-  const trimmed = entry.trim();
-  if (!trimmed) return null;
-  const glob = stripJarGlob(trimmed);
-  const raw = glob ? glob.base : trimmed;
-  const normRoot = root.replace(/\\/g, "/").replace(/\/+$/, "");
-  const slash = raw.replace(/\\/g, "/");
-  let rel: string;
-  if (slash === normRoot) {
-    rel = "";
-  } else if (slash.startsWith(`${normRoot}/`)) {
-    rel = normalizeFolder(slash.slice(normRoot.length + 1));
-  } else {
-    rel = normalizeFolder(slash);
-  }
-  return { path: rel, glob: glob ? (glob.recursive ? "recursive" : "shallow") : "none" };
-}
-
 /**
  * Whether `absPath` is already covered by an entry in `libraries`.
  * A JAR directory entry covers itself and any `.jar` file inside it.
@@ -120,7 +92,7 @@ export function isAlreadyInLibraries(
   if (!target) return false;
   for (const lib of libraries) {
     for (const raw of lib.classes) {
-      const entry = normalizeEntry(raw, root);
+      const entry = libraryClassEntry(raw, root);
       if (!entry || !entry.path) continue;
       if (entry.path === target) return true;
       if (entry.glob === "recursive" && target.startsWith(`${entry.path}/`)) return true;
@@ -146,7 +118,7 @@ export function isConfiguredLibraryDirectory(
   if (!target) return false;
   for (const lib of libraries) {
     for (const raw of lib.classes) {
-      const entry = normalizeEntry(raw, root);
+      const entry = libraryClassEntry(raw, root);
       if (entry && entry.path === target) return true;
     }
   }
