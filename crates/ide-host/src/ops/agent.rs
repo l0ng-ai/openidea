@@ -1115,11 +1115,16 @@ pub async fn agent_mcp_test(host: &Host, window: &str, id: String) -> IdeResult<
     let cwd = project.as_ref().map(|p| p.root.clone()).or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
     match server.transport {
         McpTransport::Stdio => Ok(ide_agent::mcp::probe_stdio_server(&server, &cwd).await),
-        McpTransport::Http | McpTransport::Sse => Ok(probe_http_mcp_server(&server).await),
+        McpTransport::Http | McpTransport::Sse => {
+            Ok(probe_http_mcp_server(&server, &ide_core::proxy_settings::proxy()).await)
+        }
     }
 }
 
-async fn probe_http_mcp_server(server: &ide_core::settings::AgentMcpServer) -> McpProbeResult {
+async fn probe_http_mcp_server(
+    server: &ide_core::settings::AgentMcpServer,
+    proxy: &ide_core::proxy_settings::ProxySettings,
+) -> McpProbeResult {
     let started = std::time::Instant::now();
     let elapsed_ms = || u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
     let Some(url) = server.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) else {
@@ -1145,31 +1150,36 @@ async fn probe_http_mcp_server(server: &ide_core::settings::AgentMcpServer) -> M
             headers.insert(name, val);
         }
     }
-    let client =
-        match reqwest::Client::builder().default_headers(headers).timeout(std::time::Duration::from_secs(12)).build() {
-            Ok(c) => c,
-            Err(e) => {
-                return McpProbeResult {
-                    ok: false,
-                    server_name: None,
-                    server_version: None,
-                    protocol_version: None,
-                    tools: Vec::new(),
-                    duration_ms: elapsed_ms(),
-                    error: Some(format!("HTTP client error: {e}")),
-                };
-            }
-        };
+    let client = match ide_http::client::build(proxy) {
+        Ok(c) => c,
+        Err(e) => {
+            return McpProbeResult {
+                ok: false,
+                server_name: None,
+                server_version: None,
+                protocol_version: None,
+                tools: Vec::new(),
+                duration_ms: elapsed_ms(),
+                error: Some(format!("HTTP client error: {}", e.message)),
+            };
+        }
+    };
 
+    // The shared client has no MCP headers or 12 s limit of its own. The protocol's headers win over the
+    // configured ones, as they did over the client's default headers.
+    let post = |client: &reqwest::Client, url: &str, session_id: Option<&str>| {
+        let mut headers = headers.clone();
+        headers.insert(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"));
+        if let Some(value) = session_id.and_then(|sid| reqwest::header::HeaderValue::from_str(sid).ok()) {
+            headers.insert("mcp-session-id", value);
+        }
+        client.post(url).headers(headers).timeout(std::time::Duration::from_secs(12))
+    };
     let post_rpc = |session_id: Option<String>, body: serde_json::Value| {
         let client = client.clone();
         let url = url.to_owned();
         async move {
-            let mut req =
-                client.post(&url).header(reqwest::header::CONTENT_TYPE, "application/json").body(body.to_string());
-            if let Some(sid) = session_id.as_deref() {
-                req = req.header("Mcp-Session-Id", sid);
-            }
+            let req = post(&client, &url, session_id.as_deref()).body(body.to_string());
             let resp = req
                 .send()
                 .await
@@ -1218,7 +1228,7 @@ async fn probe_http_mcp_server(server: &ide_core::settings::AgentMcpServer) -> M
     };
 
     // Best-effort `notifications/initialized` + `tools/list`.
-    let mut not_req = client.post(url).header(reqwest::header::CONTENT_TYPE, "application/json").body(
+    let not_req = post(&client, url, session_id.as_deref()).body(
         serde_json::json!({
             "jsonrpc": "2.0",
             "method": "notifications/initialized",
@@ -1226,9 +1236,6 @@ async fn probe_http_mcp_server(server: &ide_core::settings::AgentMcpServer) -> M
         })
         .to_string(),
     );
-    if let Some(sid) = session_id.as_deref() {
-        not_req = not_req.header("Mcp-Session-Id", sid);
-    }
     let _ = not_req.send().await;
 
     let tools_res = post_rpc(
@@ -1865,6 +1872,112 @@ fn validate_project_root(root: &std::path::Path, requested: Option<&std::path::P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_mcp_probe_goes_through_the_manual_proxy_and_keeps_its_headers() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let settings = ide_core::proxy_settings::ProxySettings {
+            mode: ide_core::proxy_settings::ProxyMode::Manual,
+            host: "127.0.0.1".into(),
+            port: address.port(),
+            ..Default::default()
+        };
+        let proxy = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                if reader.read_line(&mut head).unwrap() == 0 {
+                    break;
+                }
+            }
+            let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            head
+        });
+        let server = ide_core::settings::AgentMcpServer {
+            transport: McpTransport::Http,
+            url: Some("http://mcp-target.invalid/mcp".into()),
+            headers: [("X-Test".to_owned(), "1".to_owned())].into(),
+            ..Default::default()
+        };
+        let result = probe_http_mcp_server(&server, &settings).await;
+        assert!(!result.ok);
+        // A probe that bypassed the proxy leaves it waiting in `accept`; a dummy connection releases it.
+        let _ = std::net::TcpStream::connect(address);
+        let head = proxy.join().unwrap().to_ascii_lowercase();
+        assert!(head.starts_with("post http://mcp-target.invalid/mcp http/1.1"), "{head}");
+        assert!(head.contains("accept: application/json, text/event-stream"), "{head}");
+        assert!(head.contains("x-test: 1"), "{head}");
+    }
+
+    #[tokio::test]
+    async fn mcp_protocol_headers_win_over_configured_ones_in_all_three_requests() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut heads = Vec::new();
+            for reply in [
+                r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"t","version":"1"}}}"#,
+                "",
+                r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}"#,
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut raw = Vec::new();
+                let mut byte = [0u8; 1];
+                while !raw.ends_with(b"\r\n\r\n") {
+                    stream.read_exact(&mut byte).unwrap();
+                    raw.push(byte[0]);
+                }
+                let head = String::from_utf8(raw).unwrap().to_ascii_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .map_or(0, |value| value.trim().parse().unwrap());
+                let mut body = vec![0u8; length];
+                stream.read_exact(&mut body).unwrap();
+                heads.push(head);
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nMcp-Session-Id: s1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+            heads
+        });
+        let settings = ide_core::proxy_settings::ProxySettings {
+            mode: ide_core::proxy_settings::ProxyMode::None,
+            ..Default::default()
+        };
+        let server_config = ide_core::settings::AgentMcpServer {
+            transport: McpTransport::Http,
+            url: Some(format!("http://127.0.0.1:{port}/mcp")),
+            headers: [
+                ("Content-Type".to_owned(), "text/plain".to_owned()),
+                ("Mcp-Session-Id".to_owned(), "configured".to_owned()),
+                ("Accept".to_owned(), "text/x-configured".to_owned()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let result = probe_http_mcp_server(&server_config, &settings).await;
+        assert!(result.ok, "{:?}", result.error);
+        let heads = server.join().unwrap();
+        let values = |head: &str, name: &str| -> Vec<String> {
+            head.lines().filter_map(|line| line.strip_prefix(name)).map(|v| v.trim().to_owned()).collect()
+        };
+        for (i, head) in heads.iter().enumerate() {
+            assert_eq!(values(head, "content-type:"), ["application/json"], "request {i}: {head}");
+            assert_eq!(values(head, "accept:"), ["text/x-configured"], "request {i}: {head}");
+            // The first request has no session yet, so the configured value stands.
+            let session = if i == 0 { "configured" } else { "s1" };
+            assert_eq!(values(head, "mcp-session-id:"), [session], "request {i}: {head}");
+        }
+    }
 
     #[test]
     fn an_agent_installs_once_at_a_time() {

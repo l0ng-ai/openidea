@@ -87,6 +87,17 @@ describe("syntax errors without a language server", () => {
     expect(last()).toBeUndefined();
   });
 
+  it.each([
+    ["objective-c", "/p/Person.m"],
+    ["objective-cpp", "/p/Bridge.mm"],
+  ])("skips %s, whose Apple macros and C++ the grammar misreads", async (language, path) => {
+    vi.useFakeTimers();
+    servers = [{ status: "missing", languages: [language] }];
+    open({ ...ctx, path, language });
+    await settle();
+    expect(last()).toBeUndefined();
+  });
+
   it("leaves them to a running server, and checks again when the server stops", async () => {
     vi.useFakeTimers();
     servers = [{ status: "ready", languages: ["php"] }];

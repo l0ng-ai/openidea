@@ -8,7 +8,7 @@ async function selectPage(page: Page, id: string) {
   }, id);
 }
 
-test("Git settings expose fetch tag modes and the check-only mode", async ({ workbench: page }) => {
+test("Git settings expose fetch tag modes and the check-only mode", async ({ workbench: page }, testInfo) => {
   await page.keyboard.press("Meta+,");
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
   await expect(dialog).toBeVisible();
@@ -20,6 +20,13 @@ test("Git settings expose fetch tag modes and the check-only mode", async ({ wor
   for (const label of ["Auto", "Sync", "Always", "Never"]) {
     await expect(choices.getByRole("option", { name: new RegExp(`^${label}`) })).toBeVisible();
   }
+  const starts = await choices
+    .getByRole("option")
+    .evaluateAll((rows) =>
+      rows.map((row) => row.querySelectorAll<HTMLElement>("[title]")[1]!.getBoundingClientRect().left),
+    );
+  for (const start of starts) expect(start).toBeCloseTo(starts[0]!);
+  await choices.screenshot({ path: testInfo.outputPath("fetch-tags-descriptions.png") });
   const sync = choices.getByRole("option", { name: /^Sync/ });
   await expect(sync).toContainText("Delete local tags missing on remote");
   await sync.click();

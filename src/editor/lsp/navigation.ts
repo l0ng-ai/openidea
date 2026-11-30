@@ -514,7 +514,11 @@ async function gotoResolved(
     // positions they do not own, so try every one instead of letting the first false
     // result hide the real target.
     const own = contributedAtAll<ContributedDefinition>(view.state, CONTRIBUTED_DEFINITION, offset);
-    if (own.some((definition) => definition(view, offset))) return;
+    const anyHandled = async (index: number): Promise<boolean> => {
+      if (index >= own.length) return false;
+      return (await own[index]!(view, offset)) || anyHandled(index + 1);
+    };
+    if (await anyHandled(0)) return;
     if (showPhpConstructDocumentation(view, offset)) return;
     const before = view.state.doc;
     const plugin = await contributedNavigation(view, offset).catch(() => null);
