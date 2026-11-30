@@ -169,6 +169,11 @@ export interface EditorKindContribution {
    * `splitInput`, or moves the tab instead.
    */
   singleton?: boolean;
+  /**
+   * A preview tab its opener asks for is granted even with Opening Policy › Enable preview tab
+   * off, so stepping through a change set's diffs reuses one tab. Pinned or kept tabs stay.
+   */
+  reusesPreviewTab?: boolean;
   /** Fresh input opened when splitting a `singleton` tab (e.g. a new shell in the same cwd). */
   splitInput?(input: EditorInput): EditorInput | Promise<EditorInput | null> | null;
   /** Last tab showing this input closed (including split tabs and tab-limit eviction). */

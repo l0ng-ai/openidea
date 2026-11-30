@@ -5,6 +5,14 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// The argument that names the project a call is for; the server routes the call by it.
+pub(crate) const PROJECT_PATH: &str = "projectPath";
+
+/// The schema of [`PROJECT_PATH`], which every tool takes.
+pub(crate) fn project_path() -> Value {
+    json!({ "type": "string", "description": "Any directory inside a project that is open in a window or served in the background. Defaults to the connection's project (`?project=`) or the only one open in a window." })
+}
+
 pub struct Call {
     pub client: String,
     pub tool: String,
@@ -242,9 +250,7 @@ impl Tool {
                 read_only: true,
                 destructive: false,
                 output_schema: None,
-                input_schema: json!({ "type": "object", "properties": {
-                    "projectPath": { "type": "string", "description": "Any directory inside a project that is open in a window or served in the background. Defaults to the connection's project (`?project=`) or the only one open in a window." }
-                }, "required": [] }),
+                input_schema: json!({ "type": "object", "properties": { PROJECT_PATH: project_path() }, "required": [] }),
             },
             handler: Arc::new(move |call| Box::pin(handler(call))),
         }
