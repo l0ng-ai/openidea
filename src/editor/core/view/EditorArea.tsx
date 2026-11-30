@@ -399,8 +399,8 @@ function PaneView({ paneId }: { paneId: string }) {
       onCloseOthers={(id) => void ctrl.closeOthers(paneId, id)}
       onTogglePin={(id) => ctrl.togglePin(paneId, id)}
       closeOnShiftClick
-      // IDEA: double-clicking the empty part of the tab strip opens a new scratch buffer.
-      onBlankDoubleClick={() => void executeAction("file.newScratchBuffer")}
+      // IDEA: a double click on the strip's empty part maximizes the editor, as on a tab.
+      onBlankDoubleClick={() => void executeAction("toolwindow.hideAll")}
       onDoubleClick={(id) => {
         // IDEA: a preview tab becomes a regular one; any other tab maximizes the editor.
         if (pane.tabs.find((t) => t.id === id)?.preview) ctrl.keepTab(paneId, id);
