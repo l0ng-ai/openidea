@@ -8,11 +8,12 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, Type)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum IgnoreDestination {
     Gitignore,
     LocalExclude,
+    SvnIgnore,
 }
 
 struct IgnoreRule {
@@ -25,6 +26,9 @@ struct IgnoreRule {
 /// a failure in a later repository may leave earlier destinations updated (safe to retry).
 /// Never modifies the index or a selected file.
 pub fn add_to_ignore(paths: &[PathBuf], destination: IgnoreDestination) -> IdeResult<Vec<PathBuf>> {
+    if destination == IgnoreDestination::SvnIgnore {
+        return Err(IdeError::invalid("svn:ignore must be added through Subversion"));
+    }
     let mut edits: BTreeMap<PathBuf, Vec<IgnoreRule>> = BTreeMap::new();
     let mut verify = Vec::new();
     for path in paths {
@@ -98,6 +102,7 @@ pub fn add_to_ignore(paths: &[PathBuf], destination: IgnoreDestination) -> IdeRe
                     .unwrap_or(repo.root());
                 (base.join(".gitignore"), pattern(path.strip_prefix(base).unwrap(), directory)?, base)
             }
+            IgnoreDestination::SvnIgnore => unreachable!(),
         };
         no_symlinks(file.parent().unwrap())?;
         validate_file(&file)?;

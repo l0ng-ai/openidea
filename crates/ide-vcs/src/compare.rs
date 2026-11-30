@@ -1,5 +1,5 @@
 //! Selection-scoped revision → working-tree comparison over the existing root registry.
-use crate::{ChangeKind, Repos, cli, ops};
+use crate::{ChangeKind, Repos, VcsRepo, cli, ops};
 use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -53,7 +53,7 @@ fn comparison_children(path: &Path) -> Vec<PathBuf> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|entry| entry.file_name() != ".git" && entry.file_name() != ".openidea")
+        .filter(|entry| entry.file_name() != ".git" && entry.file_name() != ".svn" && entry.file_name() != ".openidea")
         .map(|entry| entry.path())
         .collect()
 }
@@ -128,7 +128,29 @@ impl Repos {
             if repositories.is_some_and(|roots| !roots.iter().any(|r| normalized(r) == normalized(&root.0))) {
                 continue;
             }
-            let repo = self.at_root(&root.0).expect("scope comes from registry");
+            let vcs_repo = self.at_root(&root.0).expect("scope comes from registry");
+            if let VcsRepo::Svn(svn) = vcs_repo {
+                let comparison = match svn.compare_paths(&paths, revision, cancel) {
+                    Ok((revision, files)) => RepositoryComparison {
+                        root,
+                        revision: Some(revision),
+                        files,
+                        error: None,
+                        missing_revision: false,
+                    },
+                    Err(_) if cancel.is_cancelled() => return Err(IdeError::cancelled()),
+                    Err(e) => RepositoryComparison {
+                        root,
+                        revision: None,
+                        files: Vec::new(),
+                        error: Some(e.message),
+                        missing_revision: false,
+                    },
+                };
+                result.repositories.push(comparison);
+                continue;
+            }
+            let repo = vcs_repo.as_git().expect("git variant");
             let _scope = repo.execution_scope();
             let mut missing_revision = false;
             let mut compare = || -> IdeResult<(String, Vec<WorkingTreeChange>)> {
@@ -278,6 +300,7 @@ impl Repos {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Backend;
     use std::process::Command;
 
     fn git(root: &Path, args: &[&str]) {
@@ -758,7 +781,7 @@ mod tests {
         git(&root, &["config", "gpg.program", &script]);
 
         let repos = Repos::discover(&root, &|_| false).unwrap();
-        let repo = repos.all().first().unwrap();
+        let repo = repos.all().first().unwrap().as_git().unwrap();
         repo.set_execution_allowed(false);
         let file = root.join("src/move.txt");
         type Call<'a> = (&'static str, Box<dyn Fn() + 'a>);

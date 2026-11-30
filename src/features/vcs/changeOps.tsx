@@ -35,7 +35,7 @@ import { commitTestSelection } from "./commitTests";
 import { commitTodoRules } from "./commitTodo";
 import { controlLabel, controlOperation } from "./operations";
 import { FileChecklist } from "./shelf";
-import { currentRepo, loadStashes, refreshNow, repoName, repoOf, useVcs } from "./store";
+import { currentRepo, loadStashes, refreshNow, repoKind, repoName, repoOf, useVcs } from "./store";
 import styles from "./common.module.css";
 import rollbackStyles from "./RollbackDialog.module.css";
 import unstashStyles from "./UnstashDialog.module.css";
@@ -767,7 +767,14 @@ export async function addToVcs(paths: readonly string[]) {
   // A locked index in one repository must not skip the remaining repositories.
   for (const [repo, files] of byRepo) {
     if (useProject.getState().project !== project) return;
-    const action = files.length === 1 ? tx("Add 1 file to Git") : tx`Add ${files.length} files to Git`;
+    const svn = repoKind(repo) === "svn";
+    const action = svn
+      ? files.length === 1
+        ? tx("Add 1 file to Subversion")
+        : tx`Add ${files.length} files to Subversion`
+      : files.length === 1
+        ? tx("Add 1 file to Git")
+        : tx`Add ${files.length} files to Git`;
     const title = repo && byRepo.size > 1 ? `${repoName(repo)}: ${action}` : action;
     // oxlint-disable-next-line no-await-in-loop -- staging runs per repository with a project-change check so a locked index in one does not skip the others
     await runOp(title, () => call(commands.vcsStage(files)), { refresh: false });

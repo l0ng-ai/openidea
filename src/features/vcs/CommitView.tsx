@@ -144,7 +144,7 @@ import type { FileStatus } from "@/bindings";
 import { OperationBanner } from "./operations";
 import { runOp } from "./ops";
 import { ShelfPanel, loadShelves, useShelf } from "./shelf";
-import { existsOnDisk, refreshNow, useVcs } from "./store";
+import { existsOnDisk, isSvnOnly, refreshNow, repoKind, repoKindOf, useVcs } from "./store";
 import { StashesPanel } from "./StashesPanel";
 import { saveVcsSetting } from "./settingsUi";
 import { TOGGLE_IGNORED_FILES, useIgnoredFiles } from "./ignoredFiles";
@@ -196,35 +196,36 @@ export function useStashTabCounts(available: boolean) {
 /** "Commit" / "Shelf" / "Stash" content tabs; they stand in for the tool window title. */
 export function CommitTabs() {
   const available = useVcs((s) => s.available);
+  const svnOnly = useVcs((s) => isSvnOnly(s));
   const combine = useWorkflowSettings((s) => s.vcs.git.combineStashAndShelf);
   const tab = useCommit((s) => s.tab);
   const counts = useStashTabCounts(available);
+  const extraTabs = available ? stashTabs({ combine, tab, isSvnOnly: svnOnly, ...counts }) : [];
   return (
     <Tabs
       variant="compact"
       className={styles.tabs}
-      activeId={stashTabOf(tab, combine)}
+      activeId={stashTabOf(tab, combine, svnOnly)}
       onSelect={(id) => useCommit.setState({ tab: id as CommitTab })}
       aria-label="Commit"
-      items={tabItems([
-        { id: "changes", label: "Commit" },
-        ...(available ? stashTabs({ combine, tab, ...counts }) : []),
-      ])}
+      items={tabItems([{ id: "changes", label: "Commit" }, ...extraTabs])}
     />
   );
 }
 
 export function CommitToolWindow() {
   const available = useVcs((s) => s.available);
+  const svnOnly = useVcs((s) => isSvnOnly(s));
   const combine = useWorkflowSettings((s) => s.vcs.git.combineStashAndShelf);
   const tab = stashTabOf(
     useCommit((s) => s.tab),
     combine,
+    svnOnly,
   );
   if (!available)
     return (
       <EmptyState icon="commit" title="Version control is not configured">
-        <T>Open a Git repository to commit changes.</T>
+        <T>Open a version-controlled repository to commit changes.</T>
       </EmptyState>
     );
   return <div className={styles.root}>{tab === "changes" ? <ChangesPanel /> : <StashContent tab={tab} />}</div>;
@@ -326,6 +327,7 @@ export function listMenu(id: string, active: boolean, files: readonly FileStatus
   const paths = files.map((f) => stripSlash(f.path));
   const unstage = unstagingPaths(files.filter((f) => f.staged));
   const count = paths.length;
+  const hideStaging = isSvnOnly() || (paths.length > 0 && paths.every((p) => repoKindOf(p) === "svn"));
   return [
     ...(count ? [{ kind: "action" as const, action: "vcs.changelist.commit", arg: id, label: "Commit…" }] : []),
     { kind: "separator" },
@@ -341,18 +343,22 @@ export function listMenu(id: string, active: boolean, files: readonly FileStatus
     // The whole list's files, as IDEA offers on a change list's header and as file
     // and directory nodes below it already offer (issue #473).
     { kind: "action", action: "vcs.rollback", arg: paths, label: "Rollback…", disabled: !count },
-    {
-      label: "Stage",
-      icon: "plus",
-      disabled: !files.some((f) => f.unstaged),
-      run: () => void runOp(tx`Stage ${count} files`, () => call(commands.vcsStage(paths))),
-    },
-    {
-      label: "Unstage",
-      icon: "minus",
-      disabled: !unstage.length,
-      run: () => void runOp(tx`Unstage ${count} files`, () => call(commands.vcsUnstage(unstage))),
-    },
+    ...(hideStaging
+      ? []
+      : [
+          {
+            label: "Stage",
+            icon: "plus",
+            disabled: !files.some((f) => f.unstaged),
+            run: () => void runOp(tx`Stage ${count} files`, () => call(commands.vcsStage(paths))),
+          },
+          {
+            label: "Unstage",
+            icon: "minus",
+            disabled: !unstage.length,
+            run: () => void runOp(tx`Unstage ${count} files`, () => call(commands.vcsUnstage(unstage))),
+          },
+        ]),
     { kind: "separator" },
     ...(count
       ? [
@@ -496,22 +502,45 @@ export function nodeMenu(
         ]
       : []),
     ...(toIgnore.length
-      ? [
-          {
-            label: "Add to .gitignore",
-            submenu: [
-              { kind: "action" as const, action: "vcs.ignoreShared", arg: toIgnore, label: ".gitignore" },
-              { kind: "action" as const, action: "vcs.ignoreLocal", arg: toIgnore, label: ".git/info/exclude" },
-            ],
-          },
-        ]
+      ? toIgnore.every((p) => repoKindOf(p) === "svn")
+        ? [{ kind: "action" as const, action: "vcs.ignoreSvn", arg: toIgnore, label: "Add to svn:ignore" }]
+        : [
+            {
+              label: "Add to .gitignore",
+              submenu: [
+                { kind: "action" as const, action: "vcs.ignoreShared", arg: toIgnore, label: ".gitignore" },
+                { kind: "action" as const, action: "vcs.ignoreLocal", arg: toIgnore, label: ".git/info/exclude" },
+              ],
+            },
+          ]
       : []),
   ];
   // Group By Staging State hides the lists, but its files still belong to one (#6422).
   const inChangelist = !staging && nodes.some((n) => n.changelist || n.group === "staged" || n.group === "unstaged");
   // The staging menu operates on the index. A change list can commit or move individual files.
+  const allSvn = paths.length > 0 && paths.every((p) => repoKindOf(p) === "svn");
+  const svnOnly = isSvnOnly() || allSvn;
+  const svnMenu: MenuItem[] =
+    allSvn && first?.path
+      ? [
+          { kind: "separator" },
+          { kind: "action", action: "vcs.svn.updateFile", arg: first.path, label: "Update File" },
+          {
+            kind: "action",
+            action: "vcs.svn.compareSameRepoVersion",
+            arg: first.path,
+            label: "Compare with the Same Repository Version",
+          },
+          { kind: "action", action: "vcs.svn.compareWithBranch", arg: first.path, label: "Compare with Branch…" },
+          { kind: "action", action: "vcs.svn.properties", arg: first.path, label: "Show Properties" },
+          { kind: "action", action: "vcs.svn.setProperty", arg: first.path, label: "Set Property…" },
+          { kind: "action", action: "vcs.svn.lock", arg: paths, label: "Lock…" },
+          { kind: "action", action: "vcs.svn.unlock", arg: paths, label: "Unlock" },
+          { kind: "action", action: "vcs.svn.copyUrl", arg: first.path, label: "Copy URL" },
+        ]
+      : [];
   const primary: MenuItem[] = staging
-    ? [...stageActions, stash, ...rollback, ...fileActions]
+    ? [...(svnOnly ? [] : [...stageActions, stash]), ...rollback, ...fileActions]
     : [
         {
           label: "Commit File…",
@@ -589,13 +618,19 @@ export function nodeMenu(
     },
     { label: "Copy Path", icon: "copy", run: () => copyChangePaths(nodes, "absolute") },
     { label: "Copy File Name", icon: "copy", run: () => copyChangePaths(nodes, "name") },
-    ...(staging ? [] : [{ kind: "separator" as const }, ...fileActions, ...stageActions]),
+    ...(staging
+      ? []
+      : svnOnly
+        ? fileActions.length
+          ? [{ kind: "separator" as const }, ...fileActions]
+          : []
+        : [{ kind: "separator" as const }, ...fileActions, ...stageActions]),
     { kind: "separator" },
     ...(inChangelist ? [{ kind: "action" as const, action: "vcs.changelist.new" }] : []),
     ...(canExportPatch ? [{ kind: "action" as const, action: "vcs.createPatch", arg: patchSelection }] : []),
     ...(canExportPatch ? [{ kind: "action" as const, action: "vcs.copyPatch", arg: patchSelection }] : []),
     { kind: "action", action: "vcs.shelve", arg: paths },
-    ...(staging ? [] : [stash]),
+    ...(staging || svnOnly ? [] : [stash]),
     { kind: "separator" },
     {
       label: "Show History",
@@ -605,6 +640,7 @@ export function nodeMenu(
     },
     { kind: "action", action: "vcs.localHistory", arg: first?.path },
     { kind: "action", action: "vcs.annotate", arg: first?.path },
+    ...svnMenu,
     ...(contributed.length ? [{ kind: "separator" as const }, ...contributed] : []),
   ];
 }
@@ -1004,7 +1040,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
           />
           {mode === "local" && <IconButton icon="changelist" action="vcs.changelist.new" size="small" />}
           {mode !== "dialog" && <IconButton icon="shelve" action="vcs.shelveSilently" size="small" />}
-          {mode !== "dialog" && staging && (
+          {mode !== "dialog" && staging && !isSvnOnly() && (
             <IconButton
               icon="stash"
               action={STASH_SILENTLY}
@@ -1031,7 +1067,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                 ...(changeModules.length > 0
                   ? [{ label: "Module", checked: groupByModule, run: () => setGroupByModule(!groupByModule) }]
                   : []),
-                ...(staging
+                ...(staging || isSvnOnly()
                   ? []
                   : [
                       {
@@ -1456,7 +1492,8 @@ export function CommitMessageField({
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyTick = useCommit((s) => s.historyTick);
   const { emptyError } = runner;
-  const amendRoot = useVcs((s) => (s.roots.length === 1 ? s.roots[0] : null));
+  const svnOnly = useVcs((s) => isSvnOnly(s));
+  const amendRoot = useVcs((s) => (s.roots.length === 1 && repoKind(s.roots[0], s) !== "svn" ? s.roots[0] : null));
 
   useEffect(() => {
     if (focusTick) ref.current?.focus();
@@ -1486,8 +1523,8 @@ export function CommitMessageField({
   return (
     <>
       <div className={styles.commitBar}>
-        <Checkbox checked={amend} onChange={(v) => void setAmend(v)} label="Amend" />
-        {chooseAmendTarget && amendRoot && <AmendTargetMenu root={amendRoot} />}
+        {!svnOnly && <Checkbox checked={amend} onChange={(v) => void setAmend(v)} label="Amend" />}
+        {!svnOnly && chooseAmendTarget && amendRoot && <AmendTargetMenu root={amendRoot} />}
         <IconButton
           icon="history"
           title="Commit Message History"
@@ -1665,6 +1702,7 @@ function CommitPanel({ included }: { included: number }) {
   // After Fixup… / Squash Into…, the second button commits and autosquashes the target.
   const fixup = useCommit((s) => pendingFixup(s.message, s.fixupTarget));
   const staging = useStagingArea();
+  const svnOnly = useVcs((s) => isSvnOnly(s));
   const allowCommitAll = useWorkflowSettings((s) => s.vcs.commit.commitAllWhenNothingStaged);
   const commitAll = useVcs((s) => staging && allowCommitAll && isCommitAll(s.status));
 
@@ -1712,7 +1750,7 @@ function CommitPanel({ included }: { included: number }) {
               <T>Commit and Rebase</T>
             </span>
           </Button>
-        ) : (
+        ) : !svnOnly ? (
           <Button
             className={styles.pushButton}
             disabled={!canCommit || !!remoteBusy}
@@ -1723,7 +1761,7 @@ function CommitPanel({ included }: { included: number }) {
               <T>{commitAndPushLabel(amend)}</T>
             </span>
           </Button>
-        )}
+        ) : null}
         <span className={styles.grow} />
         <IconButton
           ref={optionsRef}

@@ -213,7 +213,7 @@ function includedOffsets(count: number, excluded: ReadonlySet<number>): number[]
  */
 export async function selectionOf(plan: PlannedCommit): Promise<CommitSelection> {
   const rev = revision;
-  const { message, amend, amendTarget, signOff, author, authorDate, runHooks } = useCommit.getState();
+  const { message, amend, amendTarget, signOff, author, authorDate, runHooks, keepLocks } = useCommit.getState();
   const roots = useVcs.getState().roots;
   const fallback = useVcs.getState().root ?? "";
   const partial = await partialCommitFiles(plan.partial);
@@ -245,6 +245,7 @@ export async function selectionOf(plan: PlannedCommit): Promise<CommitSelection>
       author: author.trim() || null,
       ...(authorDate && { authorDate }),
       runHooks,
+      keepLocks,
       partial: partial.files.filter((f) => inRepo(f.path)),
       stage: stage.filter(inRepo),
       exclude: plan.exclude.filter(inRepo),

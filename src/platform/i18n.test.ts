@@ -398,6 +398,11 @@ describe("catalogs", () => {
     "proj",
     "proj.tasks",
     "add",
+    // Subversion product name and standard repository layout directory names.
+    "Subversion",
+    "trunk",
+    "branches/",
+    "tags/",
   ]);
   const translated = SUPPORTED_LOCALES.filter((locale) => locale !== "en").sort();
 

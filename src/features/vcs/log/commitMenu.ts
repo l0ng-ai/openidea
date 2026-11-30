@@ -1,12 +1,19 @@
 import type { Commit } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
+import { call, commands, nextRequestId } from "@/platform/ipc";
 import type { MenuItem } from "@/ui";
+import { notifications } from "@/workbench/contributions";
 import { branchMenu, inRepo } from "../branchMenu";
+import { confirmDialog, promptText } from "../dialogs";
+import { reloadLog } from "../logStore";
 import { canApplyCommits, commitKey, commitRepo, type RepoCommit } from "../multiRoot";
+import { runOp } from "../ops";
 import { undoCommitProblem } from "../rebasePlan";
 import { browseRepositoryAt } from "../RevisionBrowser";
-import { currentRepoRoot, useVcs } from "../store";
+import { currentRepoRoot, refreshNow, repoKind, useVcs } from "../store";
+import { openSvnBranchOrTagDialog, openSvnMergeDialog } from "../svn/dialogs";
+import { logSvnCommand, svnChannel } from "../svn/shared";
 import type { FileHistoryCommitArg, FileHistoryCommitsArg } from "../historyActions";
 
 /**
@@ -34,11 +41,7 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
   const many = selection.length > 1 && selection.some((x) => commitKey(x) === commitKey(c));
   const commits = many ? selection : [c];
   const repo = commitRepo(c);
-  const vcs = useVcs.getState();
-  const branchInfo = repo ? vcs.heads[repo] : vcs.branch;
-  const head = branchInfo?.head ?? null;
-  const operation = repo ? vcs.operations[repo] : vcs.branch?.operation;
-  const cannotApply = !canApplyCommits(commits);
+  const checkoutRepo = repo ?? currentRepoRoot();
   const compareArg: Commit[] | FileHistoryCommitsArg = fileHistoryTarget
     ? { kind: "file-history-commits", commits: selection, target: fileHistoryTarget }
     : selection;
@@ -50,13 +53,128 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
     ...extra,
     disabled: many || !!extra.disabled,
   });
+  if (repoKind(checkoutRepo) === "svn") {
+    const revNum = c.id.replace(/^r/, "");
+    return [
+      { kind: "action", action: "vcs.log.copyRevision", arg: many ? selection : c },
+      { kind: "action", action: "vcs.log.maximizeCommitMessage", arg: many ? selection : c },
+      { kind: "action", action: "vcs.log.createPatch", arg: many ? selection : c, icon: "patch" },
+      { kind: "separator" },
+      ...(fileHistoryTarget
+        ? [
+            {
+              label: "Get",
+              disabled: many,
+              run: () => {
+                logSvnCommand(`cat -r ${revNum} ${fileHistoryTarget}`);
+                void runOp(tx`Get ${c.shortId}`, async () => {
+                  await call(commands.vcsSvnGetFileRevision(fileHistoryTarget, revNum));
+                  notifications().notify({
+                    group: "vcs",
+                    level: "info",
+                    title: tx`Replaced file with ${c.shortId}`,
+                  });
+                });
+              },
+            } satisfies MenuItem,
+          ]
+        : []),
+      {
+        label: "Update Working Copy to Revision",
+        disabled: many || !checkoutRepo,
+        run: () => {
+          if (!checkoutRepo) return;
+          logSvnCommand(`update -r ${revNum} ${checkoutRepo}`);
+          void runOp(tx`Update Working Copy to ${c.shortId}`, async () => {
+            await call(
+              commands.vcsSvnUpdate(
+                checkoutRepo,
+                nextRequestId(),
+                { revision: revNum, depth: null, ignoreExternals: null, force: false, paths: null },
+                svnChannel(),
+              ),
+            );
+            await refreshNow();
+          });
+        },
+      },
+      {
+        label: "Merge Revision into Working Copy…",
+        disabled: many || !checkoutRepo,
+        run: () => {
+          if (!checkoutRepo) return;
+          const url = useVcs.getState().svnInfos[checkoutRepo]?.url ?? "";
+          openSvnMergeDialog(checkoutRepo, url, revNum);
+        },
+      },
+      {
+        label: "Revert Changes from This Revision",
+        disabled: many || !checkoutRepo,
+        run: () => {
+          if (!checkoutRepo) return;
+          void confirmDialog({
+            title: "Revert Revision Changes",
+            message: tx`Reverse-merge changes from revision ${c.shortId} into working copy?`,
+            okLabel: "Revert",
+          }).then((ok) => {
+            if (!ok) return;
+            logSvnCommand(`merge -c -${revNum} ${checkoutRepo}`);
+            void runOp(tx`Revert changes from ${c.shortId}`, async () => {
+              await call(commands.vcsSvnRevertRevision(checkoutRepo, nextRequestId(), revNum, svnChannel()));
+              await refreshNow();
+            });
+          });
+        },
+      },
+      {
+        label: "Branch or Tag from Revision…",
+        disabled: many || !checkoutRepo,
+        run: () => checkoutRepo && openSvnBranchOrTagDialog(checkoutRepo, revNum),
+      },
+      {
+        label: "Edit Revision Comment…",
+        disabled: many || !checkoutRepo,
+        run: () => {
+          if (!checkoutRepo) return;
+          void promptText({
+            title: "Edit Revision Comment",
+            label: "Comment:",
+            initial: c.summary,
+            okLabel: "Save",
+          }).then((res) => {
+            if (!res) return;
+            logSvnCommand(`propset --revprop -r ${revNum} svn:log`);
+            void runOp(tx`Edit comment for ${c.shortId}`, async () => {
+              await call(commands.vcsSvnEditRevMessage(checkoutRepo, revNum, res.value));
+              await reloadLog();
+            });
+          });
+        },
+      },
+      { kind: "separator" },
+      { label: "Show Repository at Revision", disabled: many, run: () => browseRepositoryAt(c) },
+      ...(fileHistoryTarget ? [single("vcs.log.showFileAtRevision", { arg: actionCommit })] : []),
+      ...(selection.length === 2 && many
+        ? [{ kind: "action" as const, action: "vcs.log.compareVersions", arg: compareArg, icon: null }]
+        : []),
+      single("vcs.log.compareWithLocal", { arg: actionCommit }),
+      ...(fileHistoryTarget ? [single("vcs.showCommit", { label: "Show in Subversion Log" })] : []),
+      { kind: "separator" },
+      single("vcs.log.goToChild"),
+      single("vcs.log.goToParent", { disabled: !c.parents.length }),
+    ];
+  }
+  const vcs = useVcs.getState();
+  const branchInfo = repo ? vcs.heads[repo] : vcs.branch;
+  const head = branchInfo?.head ?? null;
+  const operation = repo ? vcs.operations[repo] : vcs.branch?.operation;
+  const cannotApply = !canApplyCommits(commits);
 
   const branches = ((c as RepoCommit).refBranches ?? []).filter(
     (branch) => !branch.current && (branch.remote || branch.name !== head),
   );
   const local = branches.filter((branch) => !branch.remote).sort((a, b) => a.name.localeCompare(b.name));
   const revision = c.shortId;
-  const checkoutRepo = repo ?? currentRepoRoot();
   const checkout: MenuItem[] = many
     ? []
     : local.length

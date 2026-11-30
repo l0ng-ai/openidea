@@ -3,7 +3,7 @@ import { useRemote } from "@/platform/remote";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { cancelIncomingCheck, fetchIncomingRemotes, inspectIncomingRefs } from "./incomingRequest";
 import { errorMessage, logConsole } from "./ops";
-import { refreshNow, useVcs } from "./store";
+import { gitRoots, refreshNow, repoKind, useVcs } from "./store";
 
 const FIRST_DELAY = 20_000;
 
@@ -97,8 +97,15 @@ export function installIncomingCheck(): () => void {
 
   const schedule = (delay: number) => {
     clearTimeout(timer);
-    const { available, hasRemotes } = useVcs.getState();
-    if (!disposed && available && hasRemotes !== false && workflowSettings().vcs.git.incomingCheck !== "never") {
+    const state = useVcs.getState();
+    const hasGit = gitRoots(state).length > 0 || (!!state.root && repoKind(state.root, state) !== "svn");
+    if (
+      !disposed &&
+      state.available &&
+      hasGit &&
+      state.hasRemotes !== false &&
+      workflowSettings().vcs.git.incomingCheck !== "never"
+    ) {
       timer = setTimeout(() => void check(), delay);
     }
   };
@@ -112,7 +119,9 @@ export function installIncomingCheck(): () => void {
       const s = useVcs.getState();
       if (!s.available) return;
       const mode = workflowSettings().vcs.git.incomingCheck;
-      const roots = s.roots.length ? s.roots : s.root ? [s.root] : [];
+      const git = gitRoots(s);
+      const roots = git.length ? git : s.root && repoKind(s.root, s) !== "svn" ? [s.root] : [];
+      if (!roots.length) return;
       if (mode === "check") await checkIncoming(roots, stale);
       else if ((await fetchIncoming(roots, mode === "always" ? new Map() : deferred, stale)) && !stale())
         await refreshNow();
@@ -130,8 +139,19 @@ export function installIncomingCheck(): () => void {
     schedule(FIRST_DELAY);
   };
 
+  const sameRootKinds = (a: Readonly<Record<string, "git" | "svn">>, b: Readonly<Record<string, "git" | "svn">>) => {
+    const keysA = Object.keys(a);
+    return keysA.length === Object.keys(b).length && keysA.every((k) => a[k] === b[k]);
+  };
+
   const unsubVcs = useVcs.subscribe((s, prev) => {
-    if (s.root !== prev.root || s.roots !== prev.roots || s.available !== prev.available) restart();
+    if (
+      s.root !== prev.root ||
+      s.roots !== prev.roots ||
+      !sameRootKinds(s.rootKinds, prev.rootKinds) ||
+      s.available !== prev.available
+    )
+      restart();
     else if (s.hasRemotes !== prev.hasRemotes && (s.hasRemotes === false || prev.hasRemotes === false)) restart();
   });
   const unsubMode = onWorkflowSettingsChange((w) => w.vcs.git.incomingCheck, restart);

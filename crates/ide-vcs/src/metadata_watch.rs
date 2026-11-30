@@ -1,4 +1,4 @@
-use crate::Repo;
+use crate::VcsRepo;
 use ide_core::{IdeError, IdeResult};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,17 +56,30 @@ impl MetadataWatch {
     }
 
     /// Watches the metadata of `repos` that the project watcher of `covered` doesn't report:
-    /// git directories outside it, and submodule git directories (`.git/modules/…`) inside it.
-    pub fn set_repos(&self, repos: &[Arc<Repo>], covered: &Path) {
+    /// git/svn directories outside it, and submodule git directories (`.git/modules/…`) inside it.
+    pub fn set_repos(&self, repos: &[VcsRepo], covered: &Path) {
         let covered = dunce::canonicalize(covered).unwrap_or_else(|_| covered.to_path_buf());
         let mut wanted = BTreeMap::new();
         for repo in repos {
-            let Ok([git_dir, common_dir]) = repo.metadata_dirs() else { continue };
-            for (dir, top_level) in [(git_dir, true), (common_dir.clone(), true), (common_dir.join("refs"), false)] {
-                if let Ok(dir) = dunce::canonicalize(&dir)
-                    && !watched_by_project(&covered, &dir)
-                {
-                    wanted.insert(dir, top_level);
+            match repo {
+                VcsRepo::Git(repo) => {
+                    let Ok([git_dir, common_dir]) = repo.metadata_dirs() else { continue };
+                    for (dir, top_level) in
+                        [(git_dir, true), (common_dir.clone(), true), (common_dir.join("refs"), false)]
+                    {
+                        if let Ok(dir) = dunce::canonicalize(&dir)
+                            && !watched_by_project(&covered, &dir)
+                        {
+                            wanted.insert(dir, top_level);
+                        }
+                    }
+                }
+                VcsRepo::Svn(svn) => {
+                    if let Ok(dir) = dunce::canonicalize(svn.metadata_dir())
+                        && !watched_by_project(&covered, &dir)
+                    {
+                        wanted.insert(dir, true);
+                    }
                 }
             }
         }
@@ -100,7 +113,9 @@ fn is_metadata(dirs: &BTreeMap<PathBuf, bool>, path: &Path) -> bool {
         return false;
     }
     dirs.iter().any(|(dir, top_level)| match path.strip_prefix(dir) {
-        Ok(rest) if *top_level => rest.to_str().is_some_and(|r| matches!(r, "HEAD" | "index" | "packed-refs")),
+        Ok(rest) if *top_level => {
+            rest.to_str().is_some_and(|r| matches!(r, "HEAD" | "index" | "packed-refs" | "wc.db"))
+        }
         Ok(rest) => !rest.as_os_str().is_empty(),
         Err(_) => false,
     })
@@ -109,6 +124,7 @@ fn is_metadata(dirs: &BTreeMap<PathBuf, bool>, path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Repo;
 
     fn git(dir: &Path, args: &[&str]) {
         let out = std::process::Command::new("git")
@@ -163,7 +179,7 @@ mod tests {
         git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
         git(&main, &["worktree", "add", "-q", "-b", "topic", base.join("wt").to_str().unwrap()]);
         for project in [main.join("sub"), base.join("wt")] {
-            let repo = Arc::new(Repo::discover(&project).unwrap().unwrap());
+            let repo = VcsRepo::Git(Arc::new(Repo::discover(&project).unwrap().unwrap()));
             let seen = Arc::new(Mutex::new(Vec::new()));
             let watch = {
                 let seen = seen.clone();
@@ -176,7 +192,9 @@ mod tests {
             git(&project, &["add", "a.txt"]);
             git(&project, &["commit", "-q", "-m", "change"]);
             assert!(
-                wait_for(&seen, |p| p.iter().any(|p| p.starts_with(repo.metadata_dirs().unwrap()[1].join("refs")))),
+                wait_for(&seen, |p| p
+                    .iter()
+                    .any(|p| p.starts_with(repo.as_git().unwrap().metadata_dirs().unwrap()[1].join("refs")))),
                 "{}: {:?}",
                 project.display(),
                 seen.lock().unwrap()
@@ -212,7 +230,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(tmp.path()).unwrap();
         git(&root, &["init", "-q"]);
-        let repo = Arc::new(Repo::discover(&root).unwrap().unwrap());
+        let repo = VcsRepo::Git(Arc::new(Repo::discover(&root).unwrap().unwrap()));
         let watch = MetadataWatch::new(|_| {}).unwrap();
         watch.set_repos(std::slice::from_ref(&repo), &root);
         assert!(watch.watched_dirs().is_empty());

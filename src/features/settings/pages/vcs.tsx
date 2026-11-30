@@ -50,9 +50,18 @@ function HistoryLimitRow() {
   );
 }
 
-type VcsChoice = "git" | "none";
-const VCS_OPTIONS: SelectOption<VcsChoice>[] = [
+type VcsChoice = "git" | "svn" | "none";
+const GIT_VCS_OPTIONS: SelectOption<VcsChoice>[] = [
   { value: "git", label: "Git" },
+  { value: "none", label: "<none>" },
+];
+const SVN_VCS_OPTIONS: SelectOption<VcsChoice>[] = [
+  { value: "svn", label: "Subversion" },
+  { value: "none", label: "<none>" },
+];
+const BOTH_VCS_OPTIONS: SelectOption<VcsChoice>[] = [
+  { value: "git", label: "Git" },
+  { value: "svn", label: "Subversion" },
   { value: "none", label: "<none>" },
 ];
 
@@ -75,9 +84,11 @@ function mappingPath(root: string, key: string): string {
 function MappingsTable() {
   const project = useProject((s) => s.project);
   const root = project?.root ?? null;
-  const [{ excluded, added }, setMappings] = useSetting<VcsSettingsValid["mappings"]>("vcs.mappings", "project");
-  const [detected, setDetected] = useState<string[] | null>(null);
-  const [registered, setRegistered] = useState<string[]>([]);
+  const [{ excluded, added, kinds }, setMappings] = useSetting<VcsSettingsValid["mappings"]>("vcs.mappings", "project");
+  const [detected, setDetected] = useState<
+    { path: string; kind: "git" | "svn"; availableKinds: ("git" | "svn")[] }[] | null
+  >(null);
+  const [registered, setRegistered] = useState<{ root: string; kind: "git" | "svn" }[]>([]);
   const [selection, setSelection] = useState<{ keys: ReadonlySet<string>; anchor: string | null }>(() => ({
     keys: new Set(),
     anchor: null,
@@ -85,13 +96,26 @@ function MappingsTable() {
   useEffect(() => {
     if (!root || !isTauri()) return;
     let live = true;
-    call(commands.vcsDetectedRoots()).then(
-      (roots) => live && setDetected(roots),
-      () => live && setDetected([]),
+    call(commands.vcsDetectedRootEntries()).then(
+      (roots) =>
+        live &&
+        setDetected(
+          roots.map((r) => ({
+            path: r.path,
+            kind: r.kind,
+            availableKinds: r.availableKinds?.length ? r.availableKinds : [r.kind],
+          })),
+        ),
+      () =>
+        void call(commands.vcsDetectedRoots()).then(
+          (roots) =>
+            live && setDetected(roots.map((path) => ({ path, kind: "git" as const, availableKinds: ["git"] }))),
+          () => live && setDetected([]),
+        ),
     );
     const refreshRegistered = () =>
       call(commands.vcsRoots()).then(
-        (roots) => live && setRegistered(roots.map((repo) => repo.root)),
+        (roots) => live && setRegistered(roots.map((repo) => ({ root: repo.root, kind: repo.kind ?? "git" }))),
         () => live && setRegistered([]),
       );
     void refreshRegistered();
@@ -106,20 +130,38 @@ function MappingsTable() {
 
   const rows = useMemo(() => {
     if (!root) return [];
-    const detectedKeys = new Set((detected ?? []).map((path) => mappingKey(root, path)));
-    const registeredKeys = new Set(registered.map((path) => mappingKey(root, path)));
+    const kindByKey = new Map<string, "git" | "svn">();
+    const availableByKey = new Map<string, ("git" | "svn")[]>();
+    for (const r of detected ?? []) {
+      const k = mappingKey(root, r.path);
+      kindByKey.set(k, r.kind);
+      availableByKey.set(k, r.availableKinds);
+    }
+    for (const r of registered) kindByKey.set(mappingKey(root, r.root), r.kind);
+    const detectedKeys = new Set((detected ?? []).map((r) => mappingKey(root, r.path)));
+    const registeredKeys = new Set(registered.map((r) => mappingKey(root, r.root)));
     const keys = new Set([...detectedKeys, ...added, ...excluded]);
-    if (!keys.size && detected === null && project?.isGit) keys.add(".");
+    if (!keys.size && detected === null && (project?.hasVcs || project?.isGit || project?.isSvn)) {
+      keys.add(".");
+      if (project?.isSvn && !project?.isGit) kindByKey.set(".", "svn");
+    }
     return [...keys]
       .sort((a, b) => (a === "." ? -1 : b === "." ? 1 : a.localeCompare(b)))
-      .map((key) => ({
-        key,
-        path: mappingPath(root, key),
-        detected: detectedKeys.has(key),
-        knownRoot: detectedKeys.has(key) || registeredKeys.has(key),
-        unregistered: excluded.includes(key),
-      }));
-  }, [root, detected, registered, added, excluded, project?.isGit]);
+      .map((key) => {
+        const detectedKind = kindByKey.get(key) ?? "git";
+        const overridden = !excluded.includes(key) ? kinds?.[key] : undefined;
+        return {
+          key,
+          path: mappingPath(root, key),
+          kind: overridden ?? detectedKind,
+          detectedKind,
+          availableKinds: availableByKey.get(key) ?? [detectedKind],
+          detected: detectedKeys.has(key),
+          knownRoot: detectedKeys.has(key) || registeredKeys.has(key),
+          unregistered: excluded.includes(key),
+        };
+      });
+  }, [root, detected, registered, added, excluded, kinds, project?.hasVcs, project?.isGit, project?.isSvn]);
 
   const activeRows = rows.filter((row) => !row.unregistered);
   const unregisteredRows = rows.filter((row) => row.unregistered);
@@ -129,11 +171,19 @@ function MappingsTable() {
   const canAdd = !selectedUnregistered.length || selectedUnregistered.length === selected.length;
   const canRemove = selected.length > 0 && !selectedUnregistered.length;
 
-  const setVcs = (key: string, vcs: VcsChoice) =>
+  const setVcs = (key: string, vcs: VcsChoice) => {
+    const nextKinds = { ...(kinds ?? {}) };
+    if (vcs === "git" || vcs === "svn") {
+      const row = rows.find((r) => r.key === key);
+      if (row && (row.availableKinds.length > 1 || vcs !== row.detectedKind)) nextKinds[key] = vcs;
+      else delete nextKinds[key];
+    }
     setMappings({
       added,
       excluded: vcs === "none" ? [...new Set([...excluded, key])] : excluded.filter((k) => k !== key),
+      ...(Object.keys(nextKinds).length ? { kinds: nextKinds } : {}),
     });
+  };
 
   const register = (mappings: readonly { key: string; detected: boolean }[]) => {
     const keys = new Set(mappings.map((row) => row.key));
@@ -244,11 +294,17 @@ function MappingsTable() {
         </td>
         <td>
           {row.unregistered ? (
-            <T>Git</T>
+            <T>{row.kind === "svn" ? "Subversion" : "Git"}</T>
           ) : (
             <Select
-              value="git"
-              options={VCS_OPTIONS}
+              value={row.kind}
+              options={
+                row.availableKinds.length > 1 || kinds?.[row.key]
+                  ? BOTH_VCS_OPTIONS
+                  : row.kind === "svn"
+                    ? SVN_VCS_OPTIONS
+                    : GIT_VCS_OPTIONS
+              }
               variant="ghost"
               className={styles.mappingSelect}
               aria-label={tx`VCS of ${name}`}
@@ -281,6 +337,186 @@ function MappingsTable() {
       };
     });
   }
+}
+
+// ---------------------------------------------------------------------------
+// Subversion
+
+function SvnExecutableRow() {
+  const [path, setPath] = useSetting<string>("vcs.svn.executable");
+  const [detected, setDetected] = useState<string | null>(null);
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testing, setTesting] = useState(false);
+  const id = useId();
+  useEffect(() => {
+    if (!isTauri()) return;
+    void commands.vcsDetectedSvn().then(setDetected, () => undefined);
+  }, []);
+  const test = async () => {
+    setTesting(true);
+    setResult(null);
+    try {
+      const info = await call(commands.vcsSvnVersion(path));
+      setResult({ ok: true, text: tx`Subversion version is ${info.version} (${info.path})` });
+    } catch (e) {
+      setResult({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setTesting(false);
+    }
+  };
+  const browse = async () => {
+    const picked = await choosePath({
+      directory: false,
+      title: "Select Subversion Executable",
+      defaultPath: path || detected || undefined,
+    });
+    if (picked) {
+      setPath(picked);
+      setResult(null);
+    }
+  };
+  return (
+    <div className={gitStyles.executable}>
+      <Row
+        label="Path to Subversion executable"
+        htmlFor={id}
+        hint={
+          result ? (
+            <span className={clsx(gitStyles.testResult, result.ok ? styles.ok : styles.error)} role="status">
+              {result.text}
+            </span>
+          ) : undefined
+        }
+      >
+        <div className={gitStyles.executableControls}>
+          <Input
+            id={id}
+            mono
+            value={path}
+            placeholder={detected ? tx`Auto-detected: ${detected}` : "Auto-detected"}
+            onChange={(e) => {
+              setPath(e.target.value);
+              setResult(null);
+            }}
+          />
+          <Button onClick={() => void browse()}>
+            <T>Browse…</T>
+          </Button>
+          <Button disabled={testing || !isTauri()} onClick={() => void test()}>
+            <T>{testing ? "Testing…" : "Test"}</T>
+          </Button>
+        </div>
+      </Row>
+    </div>
+  );
+}
+
+function SvnConfigDirRow() {
+  const [configDir, setConfigDir] = useSetting<string>("vcs.svn.configDir", "global");
+  const [defaultDir, setDefaultDir] = useState("");
+  const id = useId();
+  useEffect(() => {
+    if (!isTauri()) return;
+    void commands.vcsSvnDefaultConfigDir().then(setDefaultDir, () => undefined);
+  }, []);
+  const browse = async () => {
+    const picked = await choosePath({
+      directory: true,
+      title: "Select Subversion Configuration Directory",
+      defaultPath: configDir || defaultDir || undefined,
+    });
+    if (picked) setConfigDir(picked);
+  };
+  return (
+    <div className={gitStyles.executable}>
+      <Row
+        label="Configuration directory"
+        htmlFor={id}
+        hint={<T>Custom directory for Subversion config and authentication (--config-dir). Leave empty for default.</T>}
+      >
+        <div className={gitStyles.executableControls}>
+          <Input
+            id={id}
+            mono
+            value={configDir}
+            placeholder={defaultDir || "~/.subversion"}
+            onChange={(e) => setConfigDir(e.target.value)}
+          />
+          <Button onClick={() => void browse()}>
+            <T>Browse…</T>
+          </Button>
+        </div>
+      </Row>
+    </div>
+  );
+}
+
+function SvnClearAuthCacheRow() {
+  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const clearCache = async () => {
+    setBusy(true);
+    setStatus(null);
+    try {
+      const removed = await call(commands.vcsSvnClearAuthCache());
+      setStatus({
+        ok: true,
+        text:
+          removed > 0
+            ? tx`Cleared ${removed} cached authentication entries`
+            : tx("Authentication cache is already empty"),
+      });
+    } catch (e) {
+      setStatus({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Row
+      label="Authentication cache"
+      hint={
+        status ? (
+          <span className={clsx(gitStyles.testResult, status.ok ? styles.ok : styles.error)} role="status">
+            {status.text}
+          </span>
+        ) : (
+          <T>Remove stored Subversion credentials under auth/ in the configuration directory.</T>
+        )
+      }
+    >
+      <Button disabled={busy || !isTauri()} onClick={() => void clearCache()}>
+        <T>{busy ? "Clearing…" : "Clear Auth Cache"}</T>
+      </Button>
+    </Row>
+  );
+}
+
+function SvnHttpTimeoutRow() {
+  const [timeout, setTimeoutVal] = useSetting<number>("vcs.svn.httpTimeout", "global");
+  const id = useId();
+  return (
+    <Row
+      label="HTTP timeout (seconds)"
+      htmlFor={id}
+      hint={<T>Network timeout passed via Subversion http-timeout option (5–600 seconds).</T>}
+    >
+      <Input
+        id={id}
+        type="number"
+        min={L.svnHttpTimeout.min}
+        max={L.svnHttpTimeout.max}
+        value={String(timeout)}
+        style={{ width: 96 }}
+        onChange={(e) => {
+          const parsed = Number.parseInt(e.target.value, 10);
+          if (Number.isFinite(parsed)) {
+            setTimeoutVal(Math.min(L.svnHttpTimeout.max, Math.max(L.svnHttpTimeout.min, parsed)));
+          }
+        }}
+      />
+    </Row>
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -942,7 +1178,11 @@ export const VCS_PAGES: PageSpec[] = [
     keywords: ["root", "repository", "vcs root"],
     component: MappingsTable,
     sections: [
-      { options: [{ kind: "custom", label: "Directory", keywords: ["VCS", "Git"], component: MappingsTable }] },
+      {
+        options: [
+          { kind: "custom", label: "Directory", keywords: ["VCS", "Git", "Subversion"], component: MappingsTable },
+        ],
+      },
     ],
   },
   {
@@ -1168,6 +1408,128 @@ export const VCS_PAGES: PageSpec[] = [
                   { value: "local", label: "With the local version of a file" },
                   { value: "parent", label: "With the parent commit" },
                 ]}
+              />
+            ),
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: "vcs.svn",
+    title: "Subversion",
+    order: 9,
+    projectScope: true,
+    keywords: [
+      "svn",
+      "subversion",
+      "executable",
+      "config",
+      "auth",
+      "ssl",
+      "certificate",
+      "timeout",
+      "update",
+      "externals",
+      "annotate",
+    ],
+    master: {
+      key: "vcs.svn.enabled",
+      label: "Enable Subversion integration",
+      hint: "Off, the IDE runs no svn: working copies are not detected, and Subversion actions and menus are hidden. Applies to all projects.",
+      scope: "global",
+    },
+    sections: [
+      {
+        title: "General",
+        options: [
+          {
+            kind: "custom",
+            label: "Path to Subversion executable",
+            keywords: ["Test", "svn version", "Browse"],
+            component: SvnExecutableRow,
+          },
+          {
+            kind: "custom",
+            label: "Configuration directory",
+            keywords: ["config-dir", "subversion"],
+            component: SvnConfigDirRow,
+          },
+          {
+            kind: "custom",
+            label: "Authentication cache",
+            keywords: ["Clear Auth Cache", "credentials", "password"],
+            component: SvnClearAuthCacheRow,
+          },
+          {
+            kind: "custom",
+            label: "Ignore externals during update",
+            keywords: ["externals", "svn update"],
+            component: () => (
+              <BoundToggle
+                k="vcs.svn.ignoreExternals"
+                label="Ignore externals during update"
+                hint={<T>Applies to all projects.</T>}
+                scope="global"
+              />
+            ),
+          },
+        ],
+      },
+      {
+        title: "Network",
+        options: [
+          {
+            kind: "custom",
+            label: "HTTP timeout (seconds)",
+            keywords: ["network", "timeout", "http"],
+            component: SvnHttpTimeoutRow,
+          },
+          {
+            kind: "custom",
+            label: "Trust server SSL certificates automatically",
+            keywords: ["ssl", "certificate", "https", "trust"],
+            component: () => (
+              <BoundToggle
+                k="vcs.svn.trustServerCert"
+                label="Trust server SSL certificates automatically"
+                hint={
+                  <T>
+                    Automatically accept untrusted SSL server certificates during non-interactive Subversion operations.
+                  </T>
+                }
+                scope="global"
+              />
+            ),
+          },
+        ],
+      },
+      {
+        title: "Annotate",
+        options: [
+          {
+            kind: "custom",
+            label: "Use merge history",
+            keywords: ["blame", "annotate", "merge"],
+            component: () => (
+              <BoundToggle
+                k="vcs.svn.annotateUseMergeHistory"
+                label="Use merge history"
+                hint={<T>Include merged revisions when showing Subversion annotations (-g).</T>}
+                scope="global"
+              />
+            ),
+          },
+          {
+            kind: "custom",
+            label: "Ignore whitespace",
+            keywords: ["blame", "annotate", "whitespace"],
+            component: () => (
+              <BoundToggle
+                k="vcs.svn.annotateIgnoreWhitespace"
+                label="Ignore whitespace"
+                hint={<T>Ignore whitespace differences when annotating Subversion files.</T>}
+                scope="global"
               />
             ),
           },

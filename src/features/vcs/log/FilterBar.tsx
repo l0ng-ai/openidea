@@ -29,7 +29,7 @@ import { relTo } from "../model";
 import { branchesByRepo } from "../multiRoot";
 import { LogPathsEditor, chooseLogPaths } from "../PathFilterDialog";
 import { openExternalLog } from "../RevisionBrowser";
-import { currentRepo, repoName, useVcs } from "../store";
+import { currentRepo, isSvnOnly, repoKind, repoName, useVcs } from "../store";
 import { useDropdownMenu, useLogRepositories, useReadOnlyLog } from "./logHooks";
 import { fetchLogUsers, knownLogUsers } from "./logUsers";
 import { toggle } from "./shared";
@@ -109,6 +109,9 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   const version = useVcs((s) => s.version);
   const root = useVcs((s) => s.root);
   const repositories = useLogRepositories();
+  const isGlobalSvnOnly = useVcs((s) => isSvnOnly(s));
+  const scopedRepos = filters.repositories?.length ? filters.repositories : repositories;
+  const svnOnly = scopedRepos.length > 0 ? scopedRepos.every((r) => repoKind(r) === "svn") : isGlobalSvnOnly;
   const readOnly = useReadOnlyLog();
   useGitLog((s) => s.selection);
   useGitLog((s) => s.selected);
@@ -122,7 +125,9 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   const comparison = useGitLog((s) => !!s.logTabs.find((t) => t.id === (scope ?? s.shownLog))?.comparison);
   useEffect(() => {
     let live = true;
-    const roots = filters.repositories?.length ? filters.repositories : repositories;
+    const roots = (filters.repositories?.length ? filters.repositories : repositories).filter(
+      (r) => repoKind(r) !== "svn",
+    );
     void branchesByRepo(roots)
       .then((all) => {
         if (live)
@@ -278,6 +283,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
     setPathEditor(null);
     return true;
   };
+  const mixed = repositories.some((r) => repoKind(r) === "svn") && repositories.some((r) => repoKind(r) !== "svn");
   const openPaths = (anchor: HTMLElement) => {
     if (closePathEditorAt(anchor)) return;
     const modifier = isMacHost() ? "⌘" : "Ctrl";
@@ -289,9 +295,10 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
               .sort((a, b) => repoName(a).localeCompare(repoName(b)))
               .map((repo) => {
                 const name = repoName(repo);
+                const label = mixed ? `${name} (${repoKind(repo) === "svn" ? "SVN" : "Git"})` : name;
                 const checked = !paths.length && selectedRepositories.includes(repo);
                 return {
-                  label: name,
+                  label,
                   verbatim: true,
                   checked,
                   hint: tx`${modifier}+Click to only see "${name}"`,
@@ -342,7 +349,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   };
 
   const logFilters: LogFilter[] = [
-    ...(comparison
+    ...(comparison || svnOnly
       ? []
       : [
           {
@@ -388,7 +395,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
           className={styles.textFilter}
           value={text}
           onChange={setText}
-          placeholder="Text or hash"
+          placeholder={svnOnly ? "Text or revision" : "Text or hash"}
           aria-label="Filter by message"
           toggles={[
             {
@@ -540,14 +547,14 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
           title="Graph Options"
           size="small"
           aria-haspopup="menu"
-          onClick={(e) => menuBelow(e, graphOptionsMenu(useLogOptions.getState()))}
+          onClick={(e) => menuBelow(e, graphOptionsMenu(useLogOptions.getState(), svnOnly))}
         />
         <IconButton
           icon="eye"
           title="View Options"
           size="small"
           aria-haspopup="menu"
-          onClick={(e) => menuBelow(e, viewOptionsMenu(useLogOptions.getState()))}
+          onClick={(e) => menuBelow(e, viewOptionsMenu(useLogOptions.getState(), svnOnly))}
         />
         {active && comparingBranches && (
           <span role="status" aria-label={tx("Comparing Branches…")}>
@@ -561,7 +568,14 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
 }
 
 /** IDEA's Git Log › Graph Options (sort, first parent / no merges, linear branches). */
-export function graphOptionsMenu(o: LogOptions): MenuItem[] {
+export function graphOptionsMenu(o: LogOptions, svnOnly = false): MenuItem[] {
+  if (svnOnly) {
+    return [
+      { kind: "header", label: "Sort" },
+      { label: "By Commit Date", checked: o.sort === "date", run: () => updateLogOptions({ sort: "date" }) },
+      { label: "Topologically", checked: o.sort === "topo", run: () => updateLogOptions({ sort: "topo" }) },
+    ];
+  }
   return [
     { kind: "header", label: "Sort" },
     { label: "By Commit Date", checked: o.sort === "date", run: () => updateLogOptions({ sort: "date" }) },
@@ -589,7 +603,28 @@ export function graphOptionsMenu(o: LogOptions): MenuItem[] {
 }
 
 /** IDEA's Git Log › View Options (what rows show and highlight). */
-export function viewOptionsMenu(o: LogOptions): MenuItem[] {
+export function viewOptionsMenu(o: LogOptions, svnOnly = false): MenuItem[] {
+  if (svnOnly) {
+    return [
+      { kind: "header", label: "Show" },
+      toggle("Details", o, "showDetails"),
+      toggle("Repository", o, "showRepository"),
+      {
+        label: "Columns",
+        submenu: [
+          toggle("Author", o, "showAuthor"),
+          toggle("Date", o, "showDate"),
+          toggle("Revision", o, "showHash"),
+          { kind: "separator" },
+          toggle("Column Headers", o, "showColumnHeaders"),
+          toggle("Column Dividers", o, "showColumnDividers"),
+        ],
+      },
+      { kind: "separator" },
+      { kind: "header", label: "Highlight" },
+      toggle("My Commits", o, "highlightMine"),
+    ];
+  }
   return [
     { kind: "header", label: "Show" },
     toggle("Compact References View", o, "compactRefs"),

@@ -67,7 +67,7 @@ describe("comparison flow", () => {
     useProject.setState({ project: { root: "/workspace", name: "workspace" } as never });
     await comparePathsWithRevision(["/workspace/loose"]);
     expect(mocks.notify).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Selection is outside Git repositories", body: "loose/" }),
+      expect.objectContaining({ title: "Selection is outside version control repositories", body: "loose/" }),
     );
     expect(mocks.choose).not.toHaveBeenCalled();
   });

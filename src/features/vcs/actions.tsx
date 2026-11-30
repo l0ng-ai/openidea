@@ -6,7 +6,7 @@ import { getContext } from "@/platform/context";
 import { loadSettings, useProject } from "@/platform/project";
 import { call, commands } from "@/platform/ipc";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { whileGitEnabled } from "@/platform/gitEnabled";
+import { whileGitEnabled, whileVcsEnabled } from "@/platform/gitEnabled";
 import { activeEditor, editorsFor } from "@/editor/api";
 import { Menu, type MenuItem } from "@/ui";
 import {
@@ -112,7 +112,22 @@ import {
 } from "./gitMenuDialogs";
 import { showNewWorktree } from "./NewWorktreeDialog";
 import { OPEN_WORKTREE_REVIEW } from "./worktreeReviews";
-import { currentRepo, currentRepoRoot, refreshNow, repoName, repoOf, statusOf, useVcs } from "./store";
+import {
+  currentRepo,
+  currentRepoRoot,
+  gitRoots,
+  hasGitRepos,
+  hasSvnRepos,
+  isSvnOnly,
+  refreshNow,
+  repoKind,
+  repoKindOf,
+  repoName,
+  repoOf,
+  statusOf,
+  useVcs,
+} from "./store";
+import { openSvnCompareWithBranchDialog } from "./svn/dialogs";
 import {
   bulkStagePaths,
   canRestoreUnstaged,
@@ -137,6 +152,7 @@ import { addToIgnore } from "./ignore";
 import { hasFileHistory, showCurrentRevision, trackFileHistory } from "./fileRevisions";
 
 const VCS = "vcsAvailable";
+const GIT_VCS = "vcsAvailable && !vcsIsSvnOnly";
 const IN_COMMIT_WINDOW = "vcsAvailable && activeToolWindow == commit";
 
 function canStageAll(includeUntracked: boolean): boolean {
@@ -400,14 +416,66 @@ const OPERATIONS: MenuItem[] = [
   { kind: "action", action: "vcs.localHistory" },
 ];
 
+const SVN_OPERATIONS: MenuItem[] = [
+  { kind: "header", label: "Subversion" },
+  { kind: "action", action: "vcs.commit" },
+  { kind: "action", action: "vcs.svn.update" },
+  { kind: "action", action: "vcs.svn.incoming" },
+  { kind: "action", action: "vcs.rollback" },
+  { kind: "action", action: "vcs.showLog" },
+  { kind: "separator" },
+  { kind: "action", action: "vcs.svn.browseRepository" },
+  { kind: "action", action: "vcs.svn.workingCopies" },
+  { kind: "action", action: "vcs.svn.configureBranches" },
+  { kind: "separator" },
+  { kind: "action", action: "vcs.showHistory" },
+  { kind: "action", action: "vcs.annotate" },
+  { kind: "action", action: "vcs.showDiff" },
+  { kind: "action", action: "vcs.svn.compareWithBranch" },
+  { kind: "separator" },
+  { kind: "action", action: "vcs.svn.switch" },
+  { kind: "action", action: "vcs.svn.branchOrTag" },
+  { kind: "action", action: "vcs.svn.merge" },
+  { kind: "action", action: "vcs.svn.cleanup" },
+  { kind: "action", action: "vcs.svn.relocate" },
+  { kind: "action", action: "vcs.svn.export" },
+  { kind: "separator" },
+  { kind: "action", action: "vcs.addToVcs" },
+  { kind: "action", action: "vcs.svn.properties" },
+  { kind: "action", action: "vcs.svn.lock" },
+  { kind: "action", action: "vcs.resolveConflicts" },
+  { kind: "action", action: "vcs.svn.info" },
+  { kind: "separator" },
+  { kind: "action", action: "vcs.shelve" },
+  { kind: "action", action: "vcs.showShelf" },
+  { kind: "action", action: "vcs.createPatch" },
+  { kind: "action", action: "vcs.applyPatch" },
+  { kind: "action", action: "vcs.localHistory" },
+];
+
 const OPERATIONS_WITHOUT_VCS: MenuItem[] = [
   { kind: "action", action: "vcs.createRepository" },
+  { kind: "action", action: "vcs.svn.checkout" },
+  { kind: "action", action: "vcs.svn.browseRepository" },
   { kind: "separator" },
   { kind: "action", action: "vcs.localHistory" },
 ];
 
-function showOperations() {
-  const items = getContext().vcsAvailable ? OPERATIONS : OPERATIONS_WITHOUT_VCS;
+function showOperations(preferred?: "git" | "svn") {
+  const hasBoth = hasGitRepos() && hasSvnRepos();
+  const useSvn = preferred ? preferred === "svn" : repoKind(currentRepo()) === "svn" || isSvnOnly();
+  const base = !getContext().vcsAvailable ? OPERATIONS_WITHOUT_VCS : useSvn ? SVN_OPERATIONS : OPERATIONS;
+  const items: MenuItem[] =
+    getContext().vcsAvailable && hasBoth
+      ? [
+          ...base,
+          { kind: "separator" },
+          {
+            label: useSvn ? "Switch to Git Operations…" : "Switch to Subversion Operations…",
+            run: () => showOperations(useSvn ? "git" : "svn"),
+          },
+        ]
+      : base;
   openDialog((close) => <Menu open onClose={close} anchor="center" items={items} title="VCS Operations" numbers />);
 }
 
@@ -416,8 +484,44 @@ interface TagTarget {
   repo: string | null;
 }
 
-/** Actions that do not run git, registered while Git integration is off too. */
+/** Actions that do not run git/svn, registered while VCS integration is off too. */
 const KEPT_WITHOUT_GIT = new Set(["vcs.localHistory"]);
+
+/** Shared VCS actions enabled whenever either Git or Subversion integration is enabled. */
+const SHARED_VCS_ACTIONS = new Set([
+  "vcs.operations",
+  "vcs.commit",
+  "vcs.runCommitChecks",
+  "vcs.showMessageHistory",
+  "vcs.clone",
+  "vcs.cloneProject",
+  "vcs.update",
+  "vcs.refresh",
+  "vcs.rollback",
+  "vcs.showDiff",
+  "vcs.showDiffInNewWindow",
+  "vcs.compareWithRevision",
+  "vcs.nextChange",
+  "vcs.prevChange",
+  "vcs.showDiffForLines",
+  "vcs.compareWithBranch",
+  "vcs.branches",
+  "vcs.annotate",
+  "vcs.showConsole",
+  "vcs.showLog",
+  "vcs.showHistory",
+  "vcs.showCurrentRevision",
+  "vcs.showHistoryForSelection",
+  "vcs.showCommit",
+  "vcs.addToVcs",
+  "vcs.ignoreSvn",
+  "vcs.resolveConflicts",
+  "vcs.acceptYours",
+  "vcs.acceptTheirs",
+  "vcs.acceptBoth",
+  "vcs.nextConflict",
+  "vcs.prevConflict",
+]);
 
 export function registerVcsActions(): () => void {
   const actions: Action[] = [
@@ -428,7 +532,7 @@ export function registerVcsActions(): () => void {
       icon: "branch",
       when: "projectOpen",
       keywords: ["git", "quick list"],
-      run: showOperations,
+      run: () => showOperations(),
     },
     {
       id: "vcs.commit",
@@ -455,7 +559,7 @@ export function registerVcsActions(): () => void {
       title: "Commit and Push…",
       category: "Git",
       icon: "git-push",
-      when: VCS,
+      when: GIT_VCS,
       run: async () => {
         const { message, amend } = useCommit.getState();
         // Nothing to commit with yet (or the modal interface): IDEA shows where the message is typed.
@@ -468,7 +572,7 @@ export function registerVcsActions(): () => void {
       id: "vcs.toggleAmend",
       title: "Amend Commit",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       keyWhen: IN_COMMIT_WINDOW,
       toggled: () => useCommit.getState().amend,
       run: () => void setAmend(!useCommit.getState().amend),
@@ -528,14 +632,14 @@ export function registerVcsActions(): () => void {
       title: "Push…",
       category: "Git",
       icon: "git-push",
-      when: VCS,
+      when: GIT_VCS,
       run: ({ arg }) => void showPushDialog(arg && typeof arg === "object" ? (arg as PushTarget) : {}),
     },
     {
       id: "vcs.push.fetchAndReview",
       title: "Fetch and Review…",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       enabled: ({ arg }) => Array.isArray(arg) && arg.length > 0,
       run: ({ arg }) => fetchAndReviewPush(arg as PushReviewTarget[]),
     },
@@ -553,14 +657,14 @@ export function registerVcsActions(): () => void {
       title: "Pull…",
       category: "Git",
       icon: "git-pull",
-      when: VCS,
+      when: GIT_VCS,
       run: ({ arg }) => showPullDialog(operationRepo(arg)),
     },
     {
       id: "vcs.pullRemoteBranch",
       title: "Pull…",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       hidden: true,
       run: ({ arg }) => {
         const target = arg as RemoteBranchPull | undefined;
@@ -572,7 +676,7 @@ export function registerVcsActions(): () => void {
       id: "vcs.merge",
       title: "Merge…",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       keywords: ["merge branch"],
       run: ({ arg }) => showMergeDialog(operationRepo(arg)),
     },
@@ -580,7 +684,7 @@ export function registerVcsActions(): () => void {
       id: "vcs.rebase",
       title: "Rebase…",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       keywords: ["rebase branch"],
       run: ({ arg }) => showRebaseDialog(operationRepo(arg)),
     },
@@ -588,7 +692,7 @@ export function registerVcsActions(): () => void {
       id: "vcs.manageRemotes",
       title: "Manage Remotes…",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       keywords: ["remote", "origin", "url"],
       run: showManageRemotes,
     },
@@ -596,14 +700,14 @@ export function registerVcsActions(): () => void {
       id: "vcs.defineRemote",
       title: "Define Remote",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       run: ({ arg }) => showDefineRemote(arg as DefineRemoteTarget | undefined),
     },
     {
       id: "vcs.newWorktree",
       title: "New Worktree…",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       keywords: ["worktree"],
       run: ({ arg }) =>
         showNewWorktree({
@@ -619,7 +723,7 @@ export function registerVcsActions(): () => void {
       title: "Open Review",
       category: "Git",
       icon: "toolwindow-pull-requests",
-      when: VCS,
+      when: GIT_VCS,
       hidden: true,
       run: ({ arg }) => (arg as WorktreeReview | undefined)?.open?.(),
     },
@@ -627,7 +731,7 @@ export function registerVcsActions(): () => void {
       id: "vcs.worktrees",
       title: "Worktrees…",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       keywords: ["worktree"],
       run: () => {
         selectGitTab("worktrees");
@@ -639,14 +743,15 @@ export function registerVcsActions(): () => void {
       title: "Fetch",
       category: "Git",
       icon: "git-fetch",
-      when: `${VCS} && !vcsFetchDisabled`,
+      when: `${GIT_VCS} && !vcsFetchDisabled`,
       enabled: () => !useRunningActions.getState().running.has("vcs.fetch"),
       indicatesRunning: true,
       run: async ({ arg }) => {
         if (arg && typeof arg === "object" && "remote" in arg && typeof arg.remote === "string") {
           await runRemote({ op: "fetchRemote", remote: arg.remote }, arg.remote, [operationRepo(arg)]);
         } else {
-          await runRemote({ op: "fetch" }, undefined, allRepos());
+          const targets = gitRoots();
+          await runRemote({ op: "fetch" }, undefined, targets.length ? targets : allRepos());
         }
       },
     },
@@ -655,7 +760,7 @@ export function registerVcsActions(): () => void {
       title: "Fetch Full History",
       category: "Git",
       icon: "git-fetch",
-      when: "vcsAvailable && vcsShallowRepositories",
+      when: `${GIT_VCS} && vcsShallowRepositories`,
       keywords: ["shallow clone", "unshallow", "download history"],
       enabled: ({ arg }) => !!useVcs.getState().heads[operationRepo(arg) ?? currentRepoRoot() ?? ""]?.shallow,
       run: async ({ arg }) => {
@@ -691,7 +796,7 @@ export function registerVcsActions(): () => void {
       id: "vcs.syncSubmodules",
       title: "Sync Submodule URLs",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       keywords: ["submodule sync", "gitmodules"],
       run: ({ arg }) => void runRemote({ op: "syncSubmodules" }, undefined, submoduleRepos(arg, false)),
     },
@@ -742,7 +847,7 @@ export function registerVcsActions(): () => void {
       title: "Stage All Tracked",
       category: "Git",
       icon: "plus",
-      when: VCS,
+      when: GIT_VCS,
       indicatesRunning: true,
       enabled: () => canStageAll(false),
       run: () => stageAllChanges(false),
@@ -752,7 +857,7 @@ export function registerVcsActions(): () => void {
       title: "Stage All",
       category: "Git",
       icon: "plus",
-      when: VCS,
+      when: GIT_VCS,
       indicatesRunning: true,
       enabled: () => canStageAll(true),
       run: () => stageAllChanges(true),
@@ -761,7 +866,7 @@ export function registerVcsActions(): () => void {
       id: "vcs.toggleCommitAllWhenNothingStaged",
       title: "Commit All when Nothing Is Staged",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       indicatesRunning: true,
       enabled: () =>
         stagingAreaOn() && !useRunningActions.getState().running.has("vcs.toggleCommitAllWhenNothingStaged"),
@@ -785,7 +890,7 @@ export function registerVcsActions(): () => void {
       id: STAGE_WITHOUT_CONTENT,
       title: "Stage Without Content",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       enabled: ({ arg }) => stagingAreaOn() && addToVcsTargets(changedPaths(arg), useVcs.getState().status).length > 0,
       run: ({ arg }) => stageWithoutContent(changedPaths(arg)),
     },
@@ -794,7 +899,7 @@ export function registerVcsActions(): () => void {
       title: "Rollback Unstaged Changes",
       category: "Git",
       icon: "undo",
-      when: VCS,
+      when: GIT_VCS,
       enabled: ({ arg }) => unstagedRollbackFiles(arg).length > 0,
       run: ({ arg }) => {
         const files = unstagedRollbackFiles(arg);
@@ -940,6 +1045,11 @@ export function registerVcsActions(): () => void {
           notifications().notify({ group: "vcs", level: "info", title: "Open or select a file or folder to compare" });
           return;
         }
+        const first = paths[0]!;
+        if (repoKindOf(first) === "svn" || isSvnOnly()) {
+          openSvnCompareWithBranchDialog(first, repoOf(first));
+          return;
+        }
         await comparePathsWithRevision(paths);
       },
     },
@@ -1003,7 +1113,7 @@ export function registerVcsActions(): () => void {
       title: "Stage Change",
       category: "Git",
       icon: "plus",
-      when: VCS,
+      when: GIT_VCS,
       enabled: ({ arg }) => !!gutterTarget(arg, "unstaged"),
       run: ({ arg }) => {
         const target = gutterTarget(arg, "unstaged");
@@ -1015,7 +1125,7 @@ export function registerVcsActions(): () => void {
       title: "Unstage Change",
       category: "Git",
       icon: "minus",
-      when: VCS,
+      when: GIT_VCS,
       enabled: ({ arg }) => !!gutterTarget(arg, "staged"),
       run: ({ arg }) => {
         const target = gutterTarget(arg, "staged");
@@ -1097,7 +1207,7 @@ export function registerVcsActions(): () => void {
       title: "New Branch…",
       category: "Git",
       icon: "plus",
-      when: VCS,
+      when: GIT_VCS,
       // `{ repos }` (Branches popup with several repositories): in each of them.
       run: ({ arg }) => {
         const repos = (arg as { repos?: unknown } | undefined)?.repos;
@@ -1108,7 +1218,7 @@ export function registerVcsActions(): () => void {
       id: "vcs.rebaseOntoBranch",
       title: "Rebase Current Branch",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       hidden: true,
       enabled: ({ arg }) => !!(arg as BranchRebaseTarget | undefined)?.branch,
       run: ({ arg }) => rebaseOntoBranch(arg as BranchRebaseTarget),
@@ -1117,7 +1227,7 @@ export function registerVcsActions(): () => void {
       id: "vcs.checkoutAndRebase",
       title: "Checkout and Rebase",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       hidden: true,
       enabled: ({ arg }) => !!(arg as CheckoutRebaseTarget | undefined)?.branch,
       run: ({ arg }) => void checkoutAndRebase(arg as CheckoutRebaseTarget),
@@ -1126,7 +1236,7 @@ export function registerVcsActions(): () => void {
       id: "vcs.checkoutRevision",
       title: "Checkout Tag or Revision…",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       enabled: ({ arg }) => canCheckoutRevision(arg as CheckoutRevisionScope | undefined),
       run: ({ arg }) => checkoutRevision(arg as CheckoutRevisionScope | undefined),
     },
@@ -1134,7 +1244,7 @@ export function registerVcsActions(): () => void {
       id: "vcs.mergeTag",
       title: "Merge Tag",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       hidden: true,
       enabled: ({ arg }) => typeof (arg as TagTarget | undefined)?.tag === "string",
       run: ({ arg }) => {
@@ -1146,7 +1256,7 @@ export function registerVcsActions(): () => void {
       id: "vcs.pushTag",
       title: "Push Tag",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       hidden: true,
       enabled: ({ arg }) => typeof (arg as { remote?: string } | undefined)?.remote === "string",
       run: ({ arg }) => {
@@ -1158,7 +1268,7 @@ export function registerVcsActions(): () => void {
       id: "vcs.deleteTag",
       title: "Delete Tag",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       hidden: true,
       enabled: ({ arg }) => typeof (arg as TagTarget | undefined)?.tag === "string",
       run: ({ arg }) => {
@@ -1244,15 +1354,25 @@ export function registerVcsActions(): () => void {
       title: "Show Incoming and Outgoing Commits",
       category: "Git",
       icon: "history",
-      when: VCS,
+      when: GIT_VCS,
       keywords: ["incoming", "outgoing", "ahead", "behind", "unpushed", "unpulled"],
       run: ({ arg }) => showSyncCommitsForCurrent(arg === "incoming" || arg === "outgoing" ? arg : undefined),
     },
-    ...(["gitignore", "localExclude"] as const).map((destination): Action => ({
-      id: destination === "gitignore" ? "vcs.ignoreShared" : "vcs.ignoreLocal",
-      title: destination === "gitignore" ? "Add to .gitignore" : "Add to .git/info/exclude",
-      category: "Git",
-      when: VCS,
+    ...(["gitignore", "localExclude", "svnIgnore"] as const).map((destination): Action => ({
+      id:
+        destination === "gitignore"
+          ? "vcs.ignoreShared"
+          : destination === "localExclude"
+            ? "vcs.ignoreLocal"
+            : "vcs.ignoreSvn",
+      title:
+        destination === "gitignore"
+          ? "Add to .gitignore"
+          : destination === "localExclude"
+            ? "Add to .git/info/exclude"
+            : "Add to svn:ignore",
+      category: destination === "svnIgnore" ? "Subversion" : "Git",
+      when: destination === "svnIgnore" ? "vcsAvailable && !svnDisabled" : GIT_VCS,
       keywords: ["ignore", "unversioned", "exclude"],
       run: ({ arg, ctx }) => addToIgnore(focusedPaths(arg, ctx), destination),
     })),
@@ -1270,7 +1390,7 @@ export function registerVcsActions(): () => void {
       title: "Stash Changes…",
       category: "Git",
       icon: "stash",
-      when: VCS,
+      when: GIT_VCS,
       run: () => void stashChanges(),
     },
     {
@@ -1278,7 +1398,7 @@ export function registerVcsActions(): () => void {
       title: "Stash Silently",
       category: "Git",
       icon: "stash",
-      when: VCS,
+      when: GIT_VCS,
       indicatesRunning: true,
       enabled: () => {
         const { status, roots } = useVcs.getState();
@@ -1295,7 +1415,7 @@ export function registerVcsActions(): () => void {
       title: "Stash Selected Files…",
       category: "Git",
       icon: "stash",
-      when: VCS,
+      when: GIT_VCS,
       run: ({ arg }) => {
         const paths = changedPaths(arg);
         if (!paths.length) {
@@ -1313,7 +1433,7 @@ export function registerVcsActions(): () => void {
       id: "vcs.stash.showChanges",
       title: "Show Changes",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       hidden: true,
       run: ({ arg }) => {
         if (arg) showStashChanges(arg as StashEntry);
@@ -1324,7 +1444,7 @@ export function registerVcsActions(): () => void {
       title: "Show Diff",
       category: "Git",
       icon: "diff",
-      when: VCS,
+      when: GIT_VCS,
       hidden: true,
       run: ({ arg }) => {
         if (arg) return showStashDiff(arg as StashDiffRequest, workflowSettings().vcs.git.stashDiffTarget);
@@ -1334,7 +1454,7 @@ export function registerVcsActions(): () => void {
       id: "vcs.stash.compareWithLocal",
       title: "Compare with Local",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       hidden: true,
       run: ({ arg }) => {
         if (arg) return showStashDiff(arg as StashDiffRequest, "local");
@@ -1344,14 +1464,14 @@ export function registerVcsActions(): () => void {
       id: "vcs.showStashes",
       title: "Show Stash",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       run: () => showLocalChanges("stashes"),
     },
     {
       id: "vcs.clearStashes",
       title: "Clear Stashes…",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       hidden: true,
       run: async ({ arg }) => {
         if (arg === null || typeof arg === "string") await clearStashes(arg);
@@ -1361,7 +1481,7 @@ export function registerVcsActions(): () => void {
       id: "vcs.unstashAs",
       title: "Unstash As…",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       hidden: true,
       run: ({ arg }) => {
         const stash = arg as (Stash & { repo: string | null }) | undefined;
@@ -1372,7 +1492,7 @@ export function registerVcsActions(): () => void {
       id: "vcs.unstash",
       title: "Unstash Changes…",
       category: "Git",
-      when: VCS,
+      when: GIT_VCS,
       run: () => showUnstashDialog(),
     },
     {
@@ -1430,9 +1550,15 @@ export function registerVcsActions(): () => void {
   ];
   const stopTracking = trackFileHistory();
   const unregister = registerActions(actions.filter((a) => KEPT_WITHOUT_GIT.has(a.id)));
-  const unregisterGit = whileGitEnabled(() => registerActions(actions.filter((a) => !KEPT_WITHOUT_GIT.has(a.id))));
+  const unregisterShared = whileVcsEnabled(() =>
+    registerActions(actions.filter((a) => !KEPT_WITHOUT_GIT.has(a.id) && SHARED_VCS_ACTIONS.has(a.id))),
+  );
+  const unregisterGit = whileGitEnabled(() =>
+    registerActions(actions.filter((a) => !KEPT_WITHOUT_GIT.has(a.id) && !SHARED_VCS_ACTIONS.has(a.id))),
+  );
   return () => {
     unregisterGit();
+    unregisterShared();
     unregister();
     stopTracking();
   };

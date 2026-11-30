@@ -343,6 +343,7 @@ fn later_negations_allow_reignoring_shared_and_local_paths_without_batch_duplica
         let file = match destination {
             Gitignore => fx.root.join(".gitignore"),
             LocalExclude => fx.root.join(".git/info/exclude"),
+            ide_vcs::IgnoreDestination::SvnIgnore => unreachable!("git fixture only"),
         };
         std::fs::write(&file, "/private\n!/private\n").unwrap();
         assert!(git(&fx.root, &["status", "--porcelain", "--untracked-files=all"]).contains("private"));

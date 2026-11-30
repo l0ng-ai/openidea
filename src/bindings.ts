@@ -1683,6 +1683,8 @@ export const commands = {
 	name: string,
 	displayName: string,
 	isGit: boolean,
+	isSvn: boolean,
+	hasVcs: boolean,
 	settings: Settings_Serialize,
 	workspace?: Workspace_Serialize | null,
 	unity?: UnityProjectInfo | null,
@@ -2400,8 +2402,12 @@ export const commands = {
 	vcsDeleteTrackingBranch: (repo: string | null, branch: string, expectedTip: string, expectedUpstream: string) => typedError<DeletedBranch_Serialize, IdeError>(__TAURI_INVOKE("vcs_delete_tracking_branch", { repo, branch, expectedTip, expectedUpstream })),
 	/**  The auto-detected git executable (shown as the field's placeholder). */
 	vcsDetectedGit: () => __TAURI_INVOKE<string | null>("vcs_detected_git"),
+	/**  Directory Mappings: detected repository roots with their VCS kind (Git or Subversion). */
+	vcsDetectedRootEntries: () => typedError<DetectedVcsRoot[], IdeError>(__TAURI_INVOKE("vcs_detected_root_entries")),
 	/**  Directory Mappings: the repository roots detection finds, before any are excluded or added. */
 	vcsDetectedRoots: () => typedError<string[], IdeError>(__TAURI_INVOKE("vcs_detected_roots")),
+	/**  Auto-detected `svn` executable (shown as the field placeholder in Settings › Subversion). */
+	vcsDetectedSvn: () => __TAURI_INVOKE<string | null>("vcs_detected_svn"),
 	vcsDiffEntries: (entries: DiffEntryRequest[]) => typedError<(DiffEntry | null)[], IdeError>(__TAURI_INVOKE("vcs_diff_entries", { entries })),
 	/**  Line hunks between two arbitrary texts (diff viewer, commit dialog). */
 	vcsDiffHunks: (oldText: string, newText: string) => __TAURI_INVOKE<LineHunk[]>("vcs_diff_hunks", { oldText, newText }),
@@ -2536,7 +2542,7 @@ export const commands = {
 	vcsReword: (repo: string | null, commit: string, message: string) => typedError<HeadChange, IdeError>(__TAURI_INVOKE("vcs_reword", { repo, commit, message })),
 	vcsRollbackSubmodules: (paths: string[], source: SubmoduleRollbackSource, restoreCheckout: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_rollback_submodules", { paths, source, restoreCheckout })),
 	/**  The project's repositories, the primary one first. */
-	vcsRoots: () => typedError<VcsRoot[], IdeError>(__TAURI_INVOKE("vcs_roots")),
+	vcsRoots: () => typedError<VcsRoot_Serialize[], IdeError>(__TAURI_INVOKE("vcs_roots")),
 	vcsSaveStagedText: (path: string, version: string, text: string) => typedError<string, IdeError>(__TAURI_INVOKE("vcs_save_staged_text", { path, version, text })),
 	/**
 	 *  Git User Name Is Not Defined: sets `user.name` / `user.email` for commits in the
@@ -2583,6 +2589,67 @@ export const commands = {
 	vcsStatus: () => typedError<FileStatus[], IdeError>(__TAURI_INVOKE("vcs_status")),
 	/**  Changes of `paths` only: the dirty-scope refresh after a watcher batch. */
 	vcsStatusPaths: (paths: string[]) => typedError<FileStatus[], IdeError>(__TAURI_INVOKE("vcs_status_paths", { paths })),
+	vcsSvnBranchOrTag: (repo: string | null, request: RequestId, source: SvnCopySource, destinationUrl: string, message: string, switchTo: boolean, onOutput: Channel<string>) => typedError<string, IdeError>(__TAURI_INVOKE("vcs_svn_branch_or_tag", { repo, request, source, destinationUrl, message, switchTo, onOutput })),
+	vcsSvnCatUrl: (request: RequestId, url: string, revision: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("vcs_svn_cat_url", { request, url, revision })),
+	/**
+	 *  Checks out a Subversion working copy (Get from Version Control › Subversion).
+	 *  Works without an open project.
+	 */
+	vcsSvnCheckout: (request: RequestId, url: string, dest: string, revision: string | null, depth: "infinity" | "immediates" | "files" | "empty" | null, ignoreExternals: boolean, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_svn_checkout", { request, url, dest, revision, depth, ignoreExternals, onOutput })),
+	vcsSvnCleanup: (repo: string | null, path: string | null, removeUnversioned: boolean, removeIgnored: boolean, includeExternals: boolean, vacuumPristines: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_svn_cleanup", { repo, path, removeUnversioned, removeIgnored, includeExternals, vacuumPristines })),
+	vcsSvnClearAuthCache: () => typedError<number, IdeError>(__TAURI_INVOKE("vcs_svn_clear_auth_cache")),
+	vcsSvnCompareWithUrl: (repo: string | null, targetPath: string | null, branchUrl: string, request: RequestId) => typedError<ChangedFile[], IdeError>(__TAURI_INVOKE("vcs_svn_compare_with_url", { repo, targetPath, branchUrl, request })),
+	vcsSvnDefaultConfigDir: () => __TAURI_INVOKE<string>("vcs_svn_default_config_dir"),
+	vcsSvnEditRevMessage: (repo: string | null, revision: string, message: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_svn_edit_rev_message", { repo, revision, message })),
+	vcsSvnEligibleRevisions: (repo: string | null, sourceUrl: string, request: RequestId) => typedError<SvnEligibleRevision[], IdeError>(__TAURI_INVOKE("vcs_svn_eligible_revisions", { repo, sourceUrl, request })),
+	vcsSvnExport: (request: RequestId, source: string, dest: string, revision: string | null, depth: SvnDepth, ignoreExternals: boolean, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_svn_export", { request, source, dest, revision, depth, ignoreExternals, onOutput })),
+	vcsSvnGetFileRevision: (path: string, revision: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_svn_get_file_revision", { path, revision })),
+	vcsSvnIgnorePattern: (dir: string, pattern: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_svn_ignore_pattern", { dir, pattern })),
+	vcsSvnIncoming: (repo: string | null, request: RequestId) => typedError<SvnIncomingChange[], IdeError>(__TAURI_INVOKE("vcs_svn_incoming", { repo, request })),
+	/**  Offline `svn info --xml` of a Subversion working copy or item, or `None` if `repo` is not SVN. */
+	vcsSvnInfo: (repo: string | null, path: string | null) => typedError<{
+	root: IpcPath,
+	url: string,
+	repoRootUrl: string,
+	relativeUrl: string | null,
+	branch: string | null,
+	uuid: string | null,
+	kind: string | null,
+	depth: string | null,
+	schedule: string | null,
+	wcFormat: string | null,
+	revision: number,
+	lastChangedRev: number | null,
+	lastChangedAuthor: string | null,
+	lastChangedTimeMs: number | null,
+	lockOwner: string | null,
+	lockComment: string | null,
+} | null, IdeError>(__TAURI_INVOKE("vcs_svn_info", { repo, path })),
+	vcsSvnListBranches: (repo: string | null, request: RequestId) => typedError<SvnBranchLayout, IdeError>(__TAURI_INVOKE("vcs_svn_list_branches", { repo, request })),
+	vcsSvnListUrl: (request: RequestId, url: string, revision: string | null) => typedError<SvnRemoteEntry[], IdeError>(__TAURI_INVOKE("vcs_svn_list_url", { request, url, revision })),
+	vcsSvnLock: (paths: string[], message: string | null, force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_svn_lock", { paths, message, force })),
+	vcsSvnMarkResolved: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_svn_mark_resolved", { paths })),
+	vcsSvnMerge: (repo: string | null, request: RequestId, options: SvnMergeOptions, onOutput: Channel<string>) => typedError<SvnMergeResult, IdeError>(__TAURI_INVOKE("vcs_svn_merge", { repo, request, options, onOutput })),
+	vcsSvnPropdel: (path: string, name: string, recursive: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_svn_propdel", { path, name, recursive })),
+	/**  Local `svn proplist --xml --verbose` of `path`, or empty if `path` is not in an SVN working copy. */
+	vcsSvnProplist: (path: string) => typedError<SvnProperty[], IdeError>(__TAURI_INVOKE("vcs_svn_proplist", { path })),
+	/**  Working vs BASE Subversion properties of `path`. */
+	vcsSvnProplistDiff: (path: string) => typedError<SvnPropertyDiff[], IdeError>(__TAURI_INVOKE("vcs_svn_proplist_diff", { path })),
+	vcsSvnPropset: (path: string, name: string, value: string, recursive: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_svn_propset", { path, name, value, recursive })),
+	vcsSvnRelocate: (repo: string | null, toUrl: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_svn_relocate", { repo, toUrl })),
+	vcsSvnRemoteCopy: (sourceUrl: string, targetUrl: string, revision: string | null, message: string) => typedError<string, IdeError>(__TAURI_INVOKE("vcs_svn_remote_copy", { sourceUrl, targetUrl, revision, message })),
+	vcsSvnRemoteDelete: (url: string, message: string) => typedError<string, IdeError>(__TAURI_INVOKE("vcs_svn_remote_delete", { url, message })),
+	vcsSvnRemoteLog: (request: RequestId, url: string, revision: string | null, limit: number) => typedError<Commit_Serialize[], IdeError>(__TAURI_INVOKE("vcs_svn_remote_log", { request, url, revision, limit })),
+	vcsSvnRemoteMkdir: (url: string, message: string) => typedError<string, IdeError>(__TAURI_INVOKE("vcs_svn_remote_mkdir", { url, message })),
+	vcsSvnRevertRevision: (repo: string | null, request: RequestId, revision: string, onOutput: Channel<string>) => typedError<SvnMergeResult, IdeError>(__TAURI_INVOKE("vcs_svn_revert_revision", { repo, request, revision, onOutput })),
+	vcsSvnSwitch: (repo: string | null, request: RequestId, options: SvnSwitchOptions, onOutput: Channel<string>) => typedError<string, IdeError>(__TAURI_INVOKE("vcs_svn_switch", { repo, request, options, onOutput })),
+	vcsSvnUnlock: (paths: string[], force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_svn_unlock", { paths, force })),
+	vcsSvnUpdate: (repo: string | null, request: RequestId, options: SvnUpdateOptions, onOutput: Channel<string>) => typedError<SvnUpdateResult, IdeError>(__TAURI_INVOKE("vcs_svn_update", { repo, request, options, onOutput })),
+	/**
+	 *  Settings › Subversion › Test: runs `svn --version --quiet` on `path`, or on the auto-detected
+	 *  executable when `path` is empty.
+	 */
+	vcsSvnVersion: (path: string) => typedError<GitExecutableInfo, IdeError>(__TAURI_INVOKE("vcs_svn_version", { path })),
 	vcsTags: (repo: string | null) => typedError<string[], IdeError>(__TAURI_INVOKE("vcs_tags", { repo })),
 	vcsUndoBranchCreation: (repo: string | null, name: string, created: BranchCreation, previousHead: {
 	branch: string | null,
@@ -5415,6 +5482,8 @@ export type CommitOptions_Deserialize = {
 	authorDate?: string | null,
 	/**  False skips the pre-commit and commit-msg hooks (`--no-verify`). */
 	runHooks: boolean,
+	/**  Keep SVN file locks after commit (`--no-unlock`). */
+	keepLocks?: boolean,
 	/**
 	 *  Files committed with only some of their changes (IDEA's partial commit). They are
 	 *  committed through a temporary index, so neither the working tree nor the other
@@ -5439,6 +5508,8 @@ export type CommitOptions_Serialize = {
 	authorDate: string | null,
 	/**  False skips the pre-commit and commit-msg hooks (`--no-verify`). */
 	runHooks: boolean,
+	/**  Keep SVN file locks after commit (`--no-unlock`). */
+	keepLocks: boolean,
 	/**
 	 *  Files committed with only some of their changes (IDEA's partial commit). They are
 	 *  committed through a temporary index, so neither the working tree nor the other
@@ -7147,6 +7218,12 @@ export type DeploymentSettings = {
 export type DeploymentType = "sftp" | "ftp" | 
 /**  FTP secured with `AUTH TLS` (explicit FTPS). */
 "ftps" | "local";
+
+export type DetectedVcsRoot = {
+	path: IpcPath,
+	kind: VcsKind,
+	availableKinds?: VcsKind[],
+};
 
 export type Diagnostic = {
 	range: Range,
@@ -9623,7 +9700,7 @@ export type IdentifierOccurrence = {
 	qualified: boolean,
 };
 
-export type IgnoreDestination = "gitignore" | "localExclude";
+export type IgnoreDestination = "gitignore" | "localExclude" | "svnIgnore";
 
 export type ImportedRunConfig = ImportedRunConfig_Serialize | ImportedRunConfig_Deserialize;
 
@@ -13155,6 +13232,8 @@ export type ProjectInfo_Deserialize = {
 	name: string,
 	displayName?: string,
 	isGit: boolean,
+	isSvn?: boolean,
+	hasVcs?: boolean,
 	settings: Settings_Deserialize,
 	workspace?: Workspace_Deserialize | null,
 	unity?: UnityProjectInfo | null,
@@ -13167,6 +13246,8 @@ export type ProjectInfo_Serialize = {
 	name: string,
 	displayName: string,
 	isGit: boolean,
+	isSvn: boolean,
+	hasVcs: boolean,
 	settings: Settings_Serialize,
 	workspace?: Workspace_Serialize | null,
 	unity?: UnityProjectInfo | null,
@@ -13246,6 +13327,7 @@ export type ProjectUpdateTarget = {
 	root: IpcPath,
 	parent: IpcPath | null,
 	detachedSubmodule: boolean,
+	kind?: VcsKind,
 };
 
 /**  Payload for promoting an auto-memory note into `AGENTS.md`. */
@@ -14832,7 +14914,7 @@ export type Settings_Deserialize = {
 	/**  Project Structure: source / test / resource / excluded folders (project-relative). */
 	projectStructure?: ProjectStructureSettings,
 	/**  Version Control (Git, Commit, Confirmation, Issue Navigation). */
-	vcs?: VcsSettings,
+	vcs?: VcsSettings_Deserialize,
 	/**  Build, Execution, Deployment › Compiler (Build tool window). */
 	build?: BuildSettings,
 	/**  Build, Execution, Deployment › Console. */
@@ -14913,7 +14995,7 @@ export type Settings_Serialize = {
 	/**  Project Structure: source / test / resource / excluded folders (project-relative). */
 	projectStructure: ProjectStructureSettings,
 	/**  Version Control (Git, Commit, Confirmation, Issue Navigation). */
-	vcs: VcsSettings,
+	vcs: VcsSettings_Serialize,
 	/**  Build, Execution, Deployment › Compiler (Build tool window). */
 	build: BuildSettings,
 	/**  Build, Execution, Deployment › Console. */
@@ -15519,6 +15601,160 @@ export type StubLink = {
 };
 
 export type SubmoduleRollbackSource = "head" | "index";
+
+/**  Per-working-copy branch layout configuration for Subversion (`vcs.svn.branchConfigurations`). */
+export type SvnBranchConfig = {
+	trunkUrl?: string,
+	branchLocations?: string[],
+};
+
+export type SvnBranchEntry = {
+	name: string,
+	url: string,
+	revision: number | null,
+	author: string | null,
+	timeMs: number | null,
+};
+
+export type SvnBranchLayout = {
+	repoRootUrl: string,
+	trunkUrl: string | null,
+	branches: SvnBranchEntry[],
+	tags: SvnBranchEntry[],
+};
+
+export type SvnCopySource = { kind: "workingCopy" } | { kind: "head" } | { kind: "revision"; rev: string };
+
+export type SvnDepth = "infinity" | "immediates" | "files" | "empty";
+
+export type SvnEligibleRevision = {
+	revision: number,
+	author: string,
+	timeMs: number | null,
+	message: string,
+};
+
+export type SvnIncomingChange = {
+	path: IpcPath,
+	relPath: string,
+	kind: ChangeKind,
+	remoteRev: number | null,
+	author: string | null,
+	timeMs: number | null,
+	localKind: ChangeKind | null,
+};
+
+export type SvnInfo = {
+	root: IpcPath,
+	url: string,
+	repoRootUrl: string,
+	relativeUrl: string | null,
+	branch: string | null,
+	uuid: string | null,
+	kind: string | null,
+	depth: string | null,
+	schedule: string | null,
+	wcFormat: string | null,
+	revision: number,
+	lastChangedRev: number | null,
+	lastChangedAuthor: string | null,
+	lastChangedTimeMs: number | null,
+	lockOwner: string | null,
+	lockComment: string | null,
+};
+
+export type SvnMergeOptions = {
+	sourceUrl?: string,
+	revisions?: string | null,
+	reintegrate?: boolean,
+	dryRun?: boolean,
+	recordOnly?: boolean,
+	ignoreAncestry?: boolean,
+	force?: boolean,
+	ignoreWhitespace?: string | null,
+	targetPath?: IpcPath | null,
+};
+
+export type SvnMergeResult = {
+	updated: number,
+	added: number,
+	deleted: number,
+	conflicted: number,
+	dryRun: boolean,
+	output: string[],
+};
+
+export type SvnProperty = {
+	name: string,
+	value: string,
+};
+
+export type SvnPropertyDiff = {
+	name: string,
+	value: string | null,
+	baseValue: string | null,
+};
+
+export type SvnRemoteEntry = {
+	name: string,
+	url: string,
+	kind: string,
+	size: number | null,
+	revision: number | null,
+	author: string | null,
+	timeMs: number | null,
+};
+
+/**  Version Control › Subversion (`vcs.svn`). */
+export type SvnSettings = {
+	/**  Subversion integration on: off, the IDE finds no SVN working copies and runs no svn. */
+	enabled?: boolean,
+	/**  Path to the svn executable; empty = auto-detect. */
+	executable?: string,
+	/**  Custom Subversion configuration directory (`--config-dir`); empty = default (`~/.subversion`). */
+	configDir?: string,
+	/**  Automatically trust self-signed / untrusted SSL server certificates during network operations. */
+	trustServerCert?: boolean,
+	/**  HTTP timeout in seconds passed via `servers:global:http-timeout`. */
+	httpTimeout?: number,
+	/**  Skip svn:externals during Update (`--ignore-externals`). */
+	ignoreExternals?: boolean,
+	/**  Include merge history in Annotate (`svn blame -g`). */
+	annotateUseMergeHistory?: boolean,
+	/**  Ignore whitespace changes in Annotate (`svn blame -x -w`). */
+	annotateIgnoreWhitespace?: boolean,
+	/**  Per-repository trunk and branch base URLs (IDEA's Configure Branches…). */
+	branchConfigurations?: { [key in string]: SvnBranchConfig },
+};
+
+export type SvnSwitchOptions = {
+	url?: string,
+	revision?: string | null,
+	depth?: SvnDepth | null,
+	setDepth?: boolean,
+	ignoreAncestry?: boolean,
+	force?: boolean,
+	path?: IpcPath | null,
+};
+
+export type SvnUpdateOptions = {
+	revision?: string | null,
+	depth?: SvnDepth | null,
+	setDepth?: boolean,
+	ignoreExternals?: boolean | null,
+	force?: boolean,
+	paths?: IpcPath[] | null,
+};
+
+export type SvnUpdateResult = {
+	revision: number | null,
+	updated: number,
+	added: number,
+	deleted: number,
+	merged: number,
+	conflicted: number,
+	output: string[],
+};
 
 export type SwiftSettings = {
 	/**
@@ -16276,19 +16512,48 @@ export type VcsConfirmationSettings = {
 	onPatchCreated?: string,
 };
 
+export type VcsKind = "git" | "svn";
+
+/**  Explicit VCS selection when a directory supports both Git and Subversion. */
+export type VcsMappingKind = "git" | "svn";
+
 /**
  *  Directory Mappings on top of repository detection. Paths are relative to the project
  *  root (`.` for the root itself) or absolute outside it.
  */
-export type VcsMappings = {
+export type VcsMappings = VcsMappings_Serialize | VcsMappings_Deserialize;
+
+/**
+ *  Directory Mappings on top of repository detection. Paths are relative to the project
+ *  root (`.` for the root itself) or absolute outside it.
+ */
+export type VcsMappings_Deserialize = {
 	/**  Detected repositories the IDE leaves alone: no Git or Commit integration, files stay. */
 	excluded?: string[],
 	/**  Repository roots detection does not reach (outside the project, or deeper). */
 	added?: string[],
+	/**  Explicit VCS choice for directories that have both `.git` and `.svn` (or overridden roots). */
+	kinds?: { [key in string]: VcsMappingKind },
+};
+
+/**
+ *  Directory Mappings on top of repository detection. Paths are relative to the project
+ *  root (`.` for the root itself) or absolute outside it.
+ */
+export type VcsMappings_Serialize = {
+	/**  Detected repositories the IDE leaves alone: no Git or Commit integration, files stay. */
+	excluded: string[],
+	/**  Repository roots detection does not reach (outside the project, or deeper). */
+	added: string[],
+	/**  Explicit VCS choice for directories that have both `.git` and `.svn` (or overridden roots). */
+	kinds?: { [key in string]: VcsMappingKind },
 };
 
 /**  A repository of the project (IDEA's VCS root). */
-export type VcsRoot = {
+export type VcsRoot = VcsRoot_Serialize | VcsRoot_Deserialize;
+
+/**  A repository of the project (IDEA's VCS root). */
+export type VcsRoot_Deserialize = {
 	/**  Worktree root. */
 	root: IpcPath,
 	/**  Root representing all mapped worktrees of the same Git repository in branch lists. */
@@ -16311,10 +16576,51 @@ export type VcsRoot = {
 	hasRemotes?: boolean | null,
 	/**  Conflicts staged during the current operation that can be reopened. */
 	resolvedConflicts?: IpcPath[],
+	/**  Backend kind for this root (Git or Subversion). */
+	kind?: VcsKind,
+	/**  Repository URL for Subversion working copies. */
+	svnUrl?: string | null,
+	/**  Current working copy revision for Subversion. */
+	svnRevision?: string | null,
+};
+
+/**  A repository of the project (IDEA's VCS root). */
+export type VcsRoot_Serialize = {
+	/**  Worktree root. */
+	root: IpcPath,
+	/**  Root representing all mapped worktrees of the same Git repository in branch lists. */
+	branchRoot: IpcPath,
+	/**  Merge / rebase / cherry-pick / revert in progress. */
+	operation: string | null,
+	/**  The current rebase uses Git's interactive mode. */
+	interactiveRebase?: boolean,
+	/**  Current branch; `None` when HEAD is detached (or unreadable). */
+	head: string | null,
+	/**  HEAD commit; `None` before the first commit. */
+	headCommit: string | null,
+	/**  The history ends at a shallow boundary rather than at the initial commit. */
+	shallow: boolean,
+	/**  The root `.gitattributes` tracks files with Git LFS. */
+	lfs?: boolean,
+	/**  Submodules (repository-relative) whose checkout was never initialized. */
+	uninitializedSubmodules?: string[],
+	/**  Remote availability is unknown in Restricted Mode or when config cannot be read. */
+	hasRemotes?: boolean | null,
+	/**  Conflicts staged during the current operation that can be reopened. */
+	resolvedConflicts: IpcPath[],
+	/**  Backend kind for this root (Git or Subversion). */
+	kind: VcsKind,
+	/**  Repository URL for Subversion working copies. */
+	svnUrl?: string | null,
+	/**  Current working copy revision for Subversion. */
+	svnRevision?: string | null,
 };
 
 /**  Version Control (main page) and its sub-pages. */
-export type VcsSettings = {
+export type VcsSettings = VcsSettings_Serialize | VcsSettings_Deserialize;
+
+/**  Version Control (main page) and its sub-pages. */
+export type VcsSettings_Deserialize = {
 	/**  Colour folders that contain changed files (project tree, tabs). */
 	showDirtyDirectories?: boolean,
 	createChangelistsAutomatically?: boolean,
@@ -16324,15 +16630,39 @@ export type VcsSettings = {
 	limitHistory?: boolean,
 	historyLimit?: number,
 	git?: GitSettings,
+	svn?: SvnSettings,
 	commit?: CommitSettings,
 	confirmation?: VcsConfirmationSettings,
 	shelf?: ShelfSettings,
 	/**  Issue Navigation: commit-message patterns turned into links. */
 	issueNavigation?: IssueLink[],
 	/**  Directory Mappings: repository roots added to or excluded from the detected ones. */
-	mappings?: VcsMappings,
+	mappings?: VcsMappings_Deserialize,
 	/**  Settings › Version Control › GitHub: per-project GitHub CLI account selection. */
 	github?: GithubSettings,
+};
+
+/**  Version Control (main page) and its sub-pages. */
+export type VcsSettings_Serialize = {
+	/**  Colour folders that contain changed files (project tree, tabs). */
+	showDirtyDirectories: boolean,
+	createChangelistsAutomatically: boolean,
+	/**  Diffs the user opens show in an editor tab; off, in a separate window. */
+	diffAsEditorTab: boolean,
+	/**  Stop file history (Show History) after `history_limit` commits. */
+	limitHistory: boolean,
+	historyLimit: number,
+	git: GitSettings,
+	svn: SvnSettings,
+	commit: CommitSettings,
+	confirmation: VcsConfirmationSettings,
+	shelf: ShelfSettings,
+	/**  Issue Navigation: commit-message patterns turned into links. */
+	issueNavigation: IssueLink[],
+	/**  Directory Mappings: repository roots added to or excluded from the detected ones. */
+	mappings: VcsMappings_Serialize,
+	/**  Settings › Version Control › GitHub: per-project GitHub CLI account selection. */
+	github: GithubSettings,
 };
 
 /**  The tool that creates a new Python environment in "Add Python Interpreter". */

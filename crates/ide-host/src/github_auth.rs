@@ -147,10 +147,13 @@ pub(crate) fn parse_github_owner_repo(url: &str) -> Option<(String, String)> {
 fn primary_github_repo(project: &Project) -> Option<(String, String)> {
     let repos = project.repos();
     let mut ordered = Vec::new();
-    if let Some(primary) = repos.primary() {
+    if let Some(primary) = repos.primary().and_then(|r| r.as_git()) {
         ordered.push(primary);
     }
     for repo in repos.all() {
+        let Some(repo) = repo.as_git() else {
+            continue;
+        };
         if ordered.first().is_none_or(|p| p.root() != repo.root()) {
             ordered.push(repo);
         }

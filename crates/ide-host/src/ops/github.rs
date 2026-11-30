@@ -23,11 +23,14 @@ fn root(host: &Host, window: &str, repo: Option<PathBuf>) -> IdeResult<PathBuf> 
     }
     let repos = project.repos();
     match repo {
-        Some(at) => match repos.at_root(&at) {
+        Some(at) => match repos.at_root(&at).and_then(|r| r.as_git()) {
             Some(r) => Ok(r.root().to_path_buf()),
             None => Err(IdeError::unavailable(format!("{} is not a git repository of the project", at.display()))),
         },
-        None => Ok(repos.primary().map_or_else(|| project.root.clone(), |r| r.root().to_path_buf())),
+        None => Ok(repos
+            .primary()
+            .and_then(|r| r.as_git())
+            .map_or_else(|| project.root.clone(), |r| r.root().to_path_buf())),
     }
 }
 

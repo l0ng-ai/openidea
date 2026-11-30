@@ -7,6 +7,7 @@ import { Checkbox, Dialog, Input, T } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import { openDialog } from "./dialogs";
 import { readConfiguredGitIdentity } from "./gitIdentity";
+import { repoKind } from "./store";
 import styles from "./common.module.css";
 
 export interface CommitIdentity {
@@ -34,7 +35,11 @@ export function identityError(name: string, email: string): string | null {
  * or they could not be set.
  */
 export async function ensureCommitIdentity(roots: readonly (string | null)[], amend: boolean): Promise<boolean> {
-  const found = await Promise.all(roots.map(async (root) => ({ root, ...(await readConfiguredGitIdentity(root)) })));
+  const gitTargets = roots.filter((root) => repoKind(root) !== "svn");
+  if (!gitTargets.length) return true;
+  const found = await Promise.all(
+    gitTargets.map(async (root) => ({ root, ...(await readConfiguredGitIdentity(root)) })),
+  );
   const missing = found.filter((r) => !r.name || !r.email);
   if (!missing.length) return true;
   // A user that every other repository agrees on is proposed (IDEA does the same).
@@ -48,7 +53,7 @@ export async function ensureCommitIdentity(roots: readonly (string | null)[], am
     openDialog((close) => (
       <CommitIdentityDialog
         initial={initial}
-        roots={roots.length > 1 ? missing.map((r) => r.root ?? "") : []}
+        roots={gitTargets.length > 1 ? missing.map((r) => r.root ?? "") : []}
         amend={amend}
         done={(v) => {
           close();

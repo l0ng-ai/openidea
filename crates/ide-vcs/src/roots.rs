@@ -1,8 +1,12 @@
 //! The repositories of a project (IDEA's VCS roots): the one containing the project
-//! root plus those nested below it (separate clones side by side, submodules).
+//! root plus those nested below it (separate clones side by side, submodules, SVN working copies).
 
-use crate::{Backend, FileStatus, Repo};
-use ide_core::{IdeError, IdeResult, IpcPath};
+use crate::{
+    Backend, BlameLine, BlockHistory, ChangedFile, Commit, CommitOptions, FileStatus, LineHunk, LogQuery,
+    PendingChange, Repo, RevisionChange, SvnRepo, TextEncoding, VcsKind,
+};
+use ide_core::ignored::IgnoredNames;
+use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,10 +25,253 @@ fn not_searched(path: &Path, skip: &dyn Fn(&Path) -> bool) -> bool {
     name.starts_with('.') || SKIPPED.contains(&name.as_ref()) || skip(path)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiscoverOptions {
+    pub git: bool,
+    pub svn: bool,
+}
+
+impl Default for DiscoverOptions {
+    fn default() -> Self {
+        Self { git: true, svn: true }
+    }
+}
+
+/// A repository or working copy managed by the IDE.
+#[derive(Clone)]
+pub enum VcsRepo {
+    Git(Arc<Repo>),
+    Svn(Arc<SvnRepo>),
+}
+
+impl VcsRepo {
+    pub fn root(&self) -> &Path {
+        match self {
+            Self::Git(r) => r.root(),
+            Self::Svn(r) => r.root(),
+        }
+    }
+
+    pub fn kind(&self) -> VcsKind {
+        match self {
+            Self::Git(_) => VcsKind::Git,
+            Self::Svn(_) => VcsKind::Svn,
+        }
+    }
+
+    pub fn as_git(&self) -> Option<&Arc<Repo>> {
+        match self {
+            Self::Git(r) => Some(r),
+            Self::Svn(_) => None,
+        }
+    }
+
+    pub fn as_svn(&self) -> Option<&Arc<SvnRepo>> {
+        match self {
+            Self::Git(_) => None,
+            Self::Svn(r) => Some(r),
+        }
+    }
+
+    pub fn backend(&self) -> &dyn Backend {
+        match self {
+            Self::Git(r) => r.as_ref(),
+            Self::Svn(r) => r.as_ref(),
+        }
+    }
+
+    pub(crate) fn check_valid(&self) -> IdeResult<()> {
+        match self {
+            Self::Git(r) => r.check_valid(),
+            Self::Svn(r) => r.check_valid(),
+        }
+    }
+
+    pub fn set_execution_allowed(&self, allowed: bool) {
+        match self {
+            Self::Git(r) => r.set_execution_allowed(allowed),
+            Self::Svn(r) => r.set_execution_allowed(allowed),
+        }
+    }
+
+    pub fn set_ignored_names(&self, names: IgnoredNames) {
+        match self {
+            Self::Git(r) => r.set_ignored_names(names),
+            Self::Svn(r) => r.set_ignored_names(names),
+        }
+    }
+
+    pub fn is_stale(&self) -> bool {
+        match self {
+            Self::Git(r) => r.is_stale(),
+            Self::Svn(r) => r.is_stale(),
+        }
+    }
+
+    pub fn ignored_files(&self) -> IdeResult<Vec<FileStatus>> {
+        match self {
+            Self::Git(r) => r.ignored_files(),
+            Self::Svn(r) => r.ignored_files(),
+        }
+    }
+
+    pub fn branch_info(&self) -> IdeResult<crate::BranchInfo> {
+        match self {
+            Self::Git(r) => r.branch_info(),
+            Self::Svn(r) => r.branch_info(),
+        }
+    }
+}
+
+impl Backend for VcsRepo {
+    fn kind(&self) -> VcsKind {
+        VcsRepo::kind(self)
+    }
+
+    fn root(&self) -> &Path {
+        VcsRepo::root(self)
+    }
+
+    fn status(&self) -> IdeResult<Vec<FileStatus>> {
+        self.backend().status()
+    }
+
+    fn status_paths(&self, paths: &[PathBuf]) -> IdeResult<Vec<FileStatus>> {
+        self.backend().status_paths(paths)
+    }
+
+    fn file_at(&self, path: &Path, rev: Option<&str>, encoding: TextEncoding) -> IdeResult<Option<String>> {
+        self.backend().file_at(path, rev, encoding)
+    }
+
+    fn file_mode_at(&self, path: &Path, rev: Option<&str>) -> IdeResult<Option<String>> {
+        self.backend().file_mode_at(path, rev)
+    }
+
+    fn diff_text(&self, path: &Path, staged: bool, encoding: TextEncoding) -> IdeResult<String> {
+        self.backend().diff_text(path, staged, encoding)
+    }
+
+    fn working_tree_patch(
+        &self,
+        path: Option<&Path>,
+        against: Option<&str>,
+        max_bytes: usize,
+        cancel: &CancellationToken,
+    ) -> IdeResult<String> {
+        self.backend().working_tree_patch(path, against, max_bytes, cancel)
+    }
+
+    fn line_hunks(
+        &self,
+        path: &Path,
+        current_text: &str,
+        against_index: bool,
+        encoding: TextEncoding,
+    ) -> IdeResult<Vec<LineHunk>> {
+        self.backend().line_hunks(path, current_text, against_index, encoding)
+    }
+
+    fn blame(
+        &self,
+        path: &Path,
+        text: Option<&str>,
+        revision: Option<&str>,
+        encoding: TextEncoding,
+    ) -> IdeResult<Vec<BlameLine>> {
+        self.backend().blame(path, text, revision, encoding)
+    }
+
+    fn block_history(
+        &self,
+        path: &Path,
+        text: Option<&str>,
+        lines: (u32, u32),
+        encoding: TextEncoding,
+        cancel: &CancellationToken,
+    ) -> IdeResult<BlockHistory> {
+        self.backend().block_history(path, text, lines, encoding, cancel)
+    }
+
+    fn log(&self, query: &LogQuery, cancel: &CancellationToken) -> IdeResult<Vec<Commit>> {
+        self.backend().log(query, cancel)
+    }
+
+    fn commit_files(&self, commit: &str) -> IdeResult<Vec<ChangedFile>> {
+        self.backend().commit_files(commit)
+    }
+
+    fn commits_changes(&self, commits: &[String]) -> IdeResult<Vec<RevisionChange>> {
+        self.backend().commits_changes(commits)
+    }
+
+    fn diff_revisions(&self, from: &str, to: &str) -> IdeResult<Vec<ChangedFile>> {
+        self.backend().diff_revisions(from, to)
+    }
+
+    fn diff_with_worktree(&self, rev: &str) -> IdeResult<Vec<ChangedFile>> {
+        self.backend().diff_with_worktree(rev)
+    }
+
+    fn numstat_with_worktree(&self, rev: &str) -> IdeResult<Vec<(String, u32, u32)>> {
+        self.backend().numstat_with_worktree(rev)
+    }
+
+    fn stage(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        self.backend().stage(paths)
+    }
+
+    fn unstage(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        self.backend().unstage(paths)
+    }
+
+    fn discard(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        self.backend().discard(paths)
+    }
+
+    fn commit(
+        &self,
+        message: &str,
+        options: &CommitOptions,
+        encoding: &dyn Fn(&Path) -> IdeResult<TextEncoding>,
+    ) -> IdeResult<String> {
+        self.backend().commit(message, options, encoding)
+    }
+
+    fn pending_changes(
+        &self,
+        options: &CommitOptions,
+        max_bytes: usize,
+        encoding: &dyn Fn(&Path) -> IdeResult<TextEncoding>,
+    ) -> IdeResult<Vec<PendingChange>> {
+        self.backend().pending_changes(options, max_bytes, encoding)
+    }
+
+    fn files_added(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        self.backend().files_added(paths)
+    }
+
+    fn files_deleted(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        self.backend().files_deleted(paths)
+    }
+
+    fn file_moved(&self, from: &Path, to: &Path) -> IdeResult<()> {
+        self.backend().file_moved(from, to)
+    }
+
+    fn as_git(&self) -> Option<&Repo> {
+        VcsRepo::as_git(self).map(Arc::as_ref)
+    }
+
+    fn as_svn(&self) -> Option<&SvnRepo> {
+        VcsRepo::as_svn(self).map(Arc::as_ref)
+    }
+}
+
 /// The repositories of a project, sorted by root; lookups pick the innermost one.
 #[derive(Clone, Default)]
 pub struct Repos {
-    repos: Vec<Arc<Repo>>,
+    repos: Vec<VcsRepo>,
     primary: Option<usize>,
 }
 
@@ -34,15 +281,50 @@ pub struct ProjectUpdateTarget {
     pub root: IpcPath,
     pub parent: Option<IpcPath>,
     pub detached_submodule: bool,
+    #[serde(default)]
+    pub kind: VcsKind,
+}
+
+fn discover_enclosing_one(project_root: &Path, opts: DiscoverOptions) -> IdeResult<Option<VcsRepo>> {
+    let git = if opts.git { Repo::discover(project_root)? } else { None };
+    let svn = if opts.svn { SvnRepo::discover(project_root)? } else { None };
+    Ok(match (git, svn) {
+        (Some(g), Some(s)) => {
+            if s.root().as_os_str().len() > g.root().as_os_str().len() {
+                Some(VcsRepo::Svn(Arc::new(s)))
+            } else {
+                Some(VcsRepo::Git(Arc::new(g)))
+            }
+        }
+        (Some(g), None) => Some(VcsRepo::Git(Arc::new(g))),
+        (None, Some(s)) => Some(VcsRepo::Svn(Arc::new(s))),
+        (None, None) => None,
+    })
+}
+
+fn is_svn_wc_root(dir: &Path) -> bool {
+    if dir.join(".svn").join("wc.db").is_file() {
+        return true;
+    }
+    dir.join(".svn").join("entries").is_file()
+        && !dir.parent().is_some_and(|p| p.join(".svn").join("entries").is_file())
 }
 
 impl Repos {
     /// Discovers repositories in independent project folders of a workspace.
     pub fn discover_roots(roots: &[PathBuf], skip: &dyn Fn(&Path) -> bool) -> IdeResult<Self> {
+        Self::discover_roots_with(roots, skip, DiscoverOptions::default())
+    }
+
+    pub fn discover_roots_with(
+        roots: &[PathBuf],
+        skip: &dyn Fn(&Path) -> bool,
+        opts: DiscoverOptions,
+    ) -> IdeResult<Self> {
         let mut repos = Vec::new();
         for root in roots {
-            for repo in Self::discover(root, skip)?.repos {
-                if !repos.iter().any(|r: &Arc<Repo>| r.root() == repo.root()) {
+            for repo in Self::discover_with(root, skip, opts)?.repos {
+                if !repos.iter().any(|r: &VcsRepo| r.root() == repo.root()) {
                     repos.push(repo);
                 }
             }
@@ -68,8 +350,15 @@ impl Repos {
     /// root lies below it (up to [`MAX_DEPTH`] levels; hidden and dependency folders and
     /// folders `skip` rejects are not searched).
     pub fn discover(project_root: &Path, skip: &dyn Fn(&Path) -> bool) -> IdeResult<Self> {
-        let mut repos: Vec<Repo> = Vec::new();
-        if let Some(r) = Repo::discover(project_root)? {
+        Self::discover_with(project_root, skip, DiscoverOptions::default())
+    }
+
+    pub fn discover_with(project_root: &Path, skip: &dyn Fn(&Path) -> bool, opts: DiscoverOptions) -> IdeResult<Self> {
+        if !opts.git && !opts.svn {
+            return Ok(Self::default());
+        }
+        let mut repos: Vec<VcsRepo> = Vec::new();
+        if let Some(r) = discover_enclosing_one(project_root, opts)? {
             repos.push(r);
         }
         let mut stack: Vec<(PathBuf, usize)> = vec![(project_root.to_path_buf(), 0)];
@@ -83,12 +372,24 @@ impl Repos {
                 if not_searched(&path, skip) {
                     continue;
                 }
-                if path.join(".git").exists()
+                let mut found_here = false;
+                if opts.git
+                    && path.join(".git").exists()
                     && let Ok(Some(r)) = Repo::discover(&path)
                     && r.root() == path
                     && !repos.iter().any(|x| x.root() == r.root())
                 {
-                    repos.push(r);
+                    repos.push(VcsRepo::Git(Arc::new(r)));
+                    found_here = true;
+                }
+                if opts.svn
+                    && !found_here
+                    && is_svn_wc_root(&path)
+                    && let Ok(Some(r)) = SvnRepo::discover(&path)
+                    && r.root() == path
+                    && !repos.iter().any(|x| x.root() == r.root())
+                {
+                    repos.push(VcsRepo::Svn(Arc::new(r)));
                 }
                 if depth + 1 < MAX_DEPTH {
                     stack.push((path, depth + 1));
@@ -97,48 +398,151 @@ impl Repos {
         }
         // Declared submodules remain Git roots under ignored folders or beyond the
         // filesystem scan's depth. An uninitialized submodule has no Git worktree.
-        let mut next = 0;
-        while next < repos.len() {
-            let parent = &repos[next];
-            let children = parent.initialized_submodules().unwrap_or_else(|error| {
-                tracing::debug!(root = %parent.root().display(), %error, "cannot list Git submodules");
-                Vec::new()
-            });
-            for path in children {
-                if path.starts_with(project_root)
-                    && !repos.iter().any(|r| r.root() == path)
-                    && let Ok(Some(repo)) = Repo::discover(&path)
-                    && repo.root() == path
-                {
-                    repos.push(repo);
+        if opts.git {
+            let mut next = 0;
+            while next < repos.len() {
+                let children = if let Some(parent) = repos[next].as_git() {
+                    parent.initialized_submodules().unwrap_or_else(|error| {
+                        tracing::debug!(root = %parent.root().display(), %error, "cannot list Git submodules");
+                        Vec::new()
+                    })
+                } else {
+                    Vec::new()
+                };
+                for path in children {
+                    if path.starts_with(project_root)
+                        && !repos.iter().any(|r| r.root() == path)
+                        && let Ok(Some(repo)) = Repo::discover(&path)
+                        && repo.root() == path
+                    {
+                        repos.push(VcsRepo::Git(Arc::new(repo)));
+                    }
                 }
+                next += 1;
             }
-            next += 1;
         }
         Ok(Self::new(repos, project_root))
     }
 
     /// Only the repository containing `project_root` (the quick lookup on project open).
     pub fn enclosing(project_root: &Path) -> IdeResult<Self> {
-        Ok(Self::new(Repo::discover(project_root)?.into_iter().collect(), project_root))
+        Self::enclosing_with(project_root, DiscoverOptions::default())
+    }
+
+    pub fn enclosing_with(project_root: &Path, opts: DiscoverOptions) -> IdeResult<Self> {
+        if !opts.git && !opts.svn {
+            return Ok(Self::default());
+        }
+        Ok(Self::new(discover_enclosing_one(project_root, opts)?.into_iter().collect(), project_root))
     }
 
     /// Directory Mappings applied: the repositories at `excluded` roots are dropped (their
     /// files stay in the project) and those at `added` roots join, the primary one being the
     /// repository of `project_root` if it remains.
     pub fn mapped(&self, excluded: &[PathBuf], added: &[PathBuf], project_root: &Path) -> Self {
+        self.mapped_with(excluded, added, project_root, DiscoverOptions::default())
+    }
+
+    pub fn mapped_with(
+        &self,
+        excluded: &[PathBuf],
+        added: &[PathBuf],
+        project_root: &Path,
+        opts: DiscoverOptions,
+    ) -> Self {
+        self.mapped_with_kinds(excluded, added, &[], project_root, opts)
+    }
+
+    /// Returns all supported VCS kinds directly anchored at `root`.
+    pub fn available_kinds(root: &Path, opts: DiscoverOptions) -> Vec<VcsKind> {
         let same = |a: &Path, b: &Path| a == b || dunce::canonicalize(a).ok() == dunce::canonicalize(b).ok();
-        let mut repos: Vec<Arc<Repo>> =
-            self.repos.iter().filter(|r| !excluded.iter().any(|e| same(e, r.root()))).cloned().collect();
+        let mut kinds = Vec::new();
+        if opts.git
+            && let Ok(Some(r)) = Repo::discover(root)
+            && same(r.root(), root)
+        {
+            kinds.push(VcsKind::Git);
+        }
+        if opts.svn
+            && let Ok(Some(r)) = SvnRepo::discover(root)
+            && same(r.root(), root)
+        {
+            kinds.push(VcsKind::Svn);
+        }
+        kinds
+    }
+
+    pub fn mapped_with_kinds(
+        &self,
+        excluded: &[PathBuf],
+        added: &[PathBuf],
+        kinds: &[(PathBuf, VcsKind)],
+        project_root: &Path,
+        opts: DiscoverOptions,
+    ) -> Self {
+        let same = |a: &Path, b: &Path| a == b || dunce::canonicalize(a).ok() == dunce::canonicalize(b).ok();
+        let preferred_kind =
+            |root: &Path| -> Option<VcsKind> { kinds.iter().find(|(p, _)| same(p, root)).map(|(_, k)| *k) };
+        let open_kind = |root: &Path, kind: VcsKind| -> Option<VcsRepo> {
+            match kind {
+                VcsKind::Git if opts.git => Repo::discover(root)
+                    .ok()
+                    .flatten()
+                    .filter(|r| same(r.root(), root))
+                    .map(|r| VcsRepo::Git(Arc::new(r))),
+                VcsKind::Svn if opts.svn => SvnRepo::discover(root)
+                    .ok()
+                    .flatten()
+                    .filter(|r| same(r.root(), root))
+                    .map(|r| VcsRepo::Svn(Arc::new(r))),
+                _ => None,
+            }
+        };
+        let mut repos: Vec<VcsRepo> = self
+            .repos
+            .iter()
+            .filter(|r| !excluded.iter().any(|e| same(e, r.root())))
+            .map(|r| {
+                if let Some(pref) = preferred_kind(r.root())
+                    && pref != r.kind()
+                    && let Some(switched) = open_kind(r.root(), pref)
+                {
+                    return switched;
+                }
+                r.clone()
+            })
+            .collect();
         for root in added {
             if excluded.iter().any(|e| same(e, root)) || repos.iter().any(|r| same(r.root(), root)) {
                 continue;
             }
-            match Repo::discover(root) {
-                Ok(Some(r)) if same(r.root(), root) => repos.push(Arc::new(r)),
-                Ok(_) => tracing::debug!("mapped directory {} is not a git root", root.display()),
-                Err(e) => tracing::debug!("mapped directory {}: {}", root.display(), e.message),
+            if let Some(pref) = preferred_kind(root)
+                && let Some(switched) = open_kind(root, pref)
+            {
+                repos.push(switched);
+                continue;
             }
+            if opts.git {
+                match Repo::discover(root) {
+                    Ok(Some(r)) if same(r.root(), root) => {
+                        repos.push(VcsRepo::Git(Arc::new(r)));
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::debug!("mapped directory {}: {}", root.display(), e.message),
+                }
+            }
+            if opts.svn {
+                match SvnRepo::discover(root) {
+                    Ok(Some(r)) if same(r.root(), root) => {
+                        repos.push(VcsRepo::Svn(Arc::new(r)));
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::debug!("mapped svn directory {}: {}", root.display(), e.message),
+                }
+            }
+            tracing::debug!("mapped directory {} is not a VCS root", root.display());
         }
         repos.sort_by(|a, b| a.root().cmp(b.root()));
         let roots: Vec<&Path> = repos.iter().map(|r| r.root()).collect();
@@ -151,9 +555,13 @@ impl Repos {
         self.repos.iter().map(|r| r.root().to_path_buf()).collect()
     }
 
-    fn new(mut repos: Vec<Repo>, project_root: &Path) -> Self {
+    /// Worktree roots paired with their active VCS backend kind, sorted.
+    pub fn root_kinds(&self) -> Vec<(PathBuf, VcsKind)> {
+        self.repos.iter().map(|r| (r.root().to_path_buf(), r.kind())).collect()
+    }
+
+    fn new(mut repos: Vec<VcsRepo>, project_root: &Path) -> Self {
         repos.sort_by(|a, b| a.root().cmp(b.root()));
-        let repos: Vec<Arc<Repo>> = repos.into_iter().map(Arc::new).collect();
         let roots: Vec<&Path> = repos.iter().map(|r| r.root()).collect();
         let primary = innermost(&roots, project_root, false).or((!repos.is_empty()).then_some(0));
         Self { repos, primary }
@@ -163,8 +571,24 @@ impl Repos {
         self.repos.is_empty()
     }
 
-    pub fn all(&self) -> &[Arc<Repo>] {
+    pub fn all(&self) -> &[VcsRepo] {
         &self.repos
+    }
+
+    pub fn has_git(&self) -> bool {
+        self.repos.iter().any(|r| r.kind() == VcsKind::Git)
+    }
+
+    pub fn has_svn(&self) -> bool {
+        self.repos.iter().any(|r| r.kind() == VcsKind::Svn)
+    }
+
+    pub fn git_repos(&self) -> Vec<Arc<Repo>> {
+        self.repos.iter().filter_map(|r| r.as_git().cloned()).collect()
+    }
+
+    pub fn svn_repos(&self) -> Vec<Arc<SvnRepo>> {
+        self.repos.iter().filter_map(|r| r.as_svn().cloned()).collect()
     }
 
     /// Selects the roots that Update Project operates on. Detached children are
@@ -187,42 +611,60 @@ impl Repos {
         };
         let mut parents = BTreeMap::new();
         for parent in &self.repos {
-            for path in parent.initialized_submodules().unwrap_or_default() {
-                parents.insert(path, parent.root());
+            if let Some(git) = parent.as_git() {
+                for path in git.initialized_submodules().unwrap_or_default() {
+                    parents.insert(path, git.root());
+                }
             }
         }
         let mut included = BTreeSet::new();
         let mut targets = Vec::new();
         for repo in &self.repos {
             let root = repo.root();
-            let parent = parents.get(root).copied();
-            let is_selected = selected.contains(root);
-            if !is_selected && !parent.is_some_and(|p| included.contains(p)) {
-                continue;
-            }
-            let (branch, head) = repo.head()?;
-            let detached_submodule = branch.is_none() && head.is_some() && parent.is_some();
-            if is_selected || detached_submodule {
-                included.insert(root);
-                targets.push(ProjectUpdateTarget {
-                    root: root.into(),
-                    parent: parent.map(Into::into),
-                    detached_submodule,
-                });
+            match repo {
+                VcsRepo::Git(git) => {
+                    let parent = parents.get(root).copied();
+                    let is_selected = selected.contains(root);
+                    if !is_selected && !parent.is_some_and(|p| included.contains(p)) {
+                        continue;
+                    }
+                    let (branch, head) = git.head()?;
+                    let detached_submodule = branch.is_none() && head.is_some() && parent.is_some();
+                    if is_selected || detached_submodule {
+                        included.insert(root);
+                        targets.push(ProjectUpdateTarget {
+                            root: root.into(),
+                            parent: parent.map(Into::into),
+                            detached_submodule,
+                            kind: VcsKind::Git,
+                        });
+                    }
+                }
+                VcsRepo::Svn(_) => {
+                    if selected.contains(root) {
+                        included.insert(root);
+                        targets.push(ProjectUpdateTarget {
+                            root: root.into(),
+                            parent: None,
+                            detached_submodule: false,
+                            kind: VcsKind::Svn,
+                        });
+                    }
+                }
             }
         }
         Ok(targets)
     }
 
     /// The repository of the project root, else the first one.
-    pub fn primary(&self) -> Option<&Arc<Repo>> {
+    pub fn primary(&self) -> Option<&VcsRepo> {
         self.primary.map(|i| &self.repos[i])
     }
 
     /// The innermost repository containing `path` (a file or folder). A nested repository's
     /// root is an entry of the enclosing repository (a submodule or untracked folder there), so
     /// it belongs to that one; to the repository itself only when nothing encloses it.
-    pub fn for_path(&self, path: &Path) -> Option<&Arc<Repo>> {
+    pub fn for_path(&self, path: &Path) -> Option<&VcsRepo> {
         let roots: Vec<&Path> = self.repos.iter().map(|r| r.root()).collect();
         let found = innermost(&roots, path, true).or_else(|| {
             // Another spelling of the same location (symlinks, /var vs /private/var).
@@ -236,7 +678,7 @@ impl Repos {
 
     /// The repository whose worktree root is `root` (the repository a repository-scoped
     /// command was given).
-    pub fn at_root(&self, root: &Path) -> Option<&Arc<Repo>> {
+    pub fn at_root(&self, root: &Path) -> Option<&VcsRepo> {
         self.repos.iter().find(|r| r.root() == root).or_else(|| {
             let canon = dunce::canonicalize(root).ok()?;
             self.repos.iter().find(|r| dunce::canonicalize(r.root()).is_ok_and(|r| r == canon))
@@ -244,11 +686,11 @@ impl Repos {
     }
 
     /// `paths` grouped by the repository each belongs to (paths outside every repository are dropped).
-    pub fn group(&self, paths: &[PathBuf]) -> Vec<(Arc<Repo>, Vec<PathBuf>)> {
-        let mut out: Vec<(Arc<Repo>, Vec<PathBuf>)> = Vec::new();
+    pub fn group(&self, paths: &[PathBuf]) -> Vec<(VcsRepo, Vec<PathBuf>)> {
+        let mut out: Vec<(VcsRepo, Vec<PathBuf>)> = Vec::new();
         for p in paths {
             let Some(repo) = self.for_path(p) else { continue };
-            match out.iter_mut().find(|(r, _)| Arc::ptr_eq(r, repo)) {
+            match out.iter_mut().find(|(r, _)| r.root() == repo.root()) {
                 Some((_, list)) => list.push(p.clone()),
                 None => out.push((repo.clone(), vec![p.clone()])),
             }
@@ -259,11 +701,8 @@ impl Repos {
     /// Changes of every repository. A nested repository reports its own files, so the
     /// enclosing one's "untracked folder" entry for it, and its entries inside it, are dropped. A repository that cannot
     /// be read (e.g. deleted since the last scan) is left out; fails only when all fail.
-    ///
-    /// The reads go through [`Backend`], the Changes-view surface — repositories of a
-    /// future second backend slot in here once `Repos` learns to hold them.
     pub fn status(&self) -> IdeResult<Vec<FileStatus>> {
-        self.read_status(self.all_status_groups(), |repo, _| (repo as &dyn Backend).status())
+        self.read_status(self.all_status_groups(), |repo, _| repo.backend().status())
     }
 
     /// Ignored entries for the staging tree. Commit and status consumers read the regular status.
@@ -271,7 +710,7 @@ impl Repos {
         self.read_status(self.all_status_groups(), |repo, _| repo.ignored_files())
     }
 
-    fn all_status_groups(&self) -> Vec<(Arc<Repo>, Vec<PathBuf>)> {
+    fn all_status_groups(&self) -> Vec<(VcsRepo, Vec<PathBuf>)> {
         self.repos.iter().map(|repo| (repo.clone(), Vec::new())).collect()
     }
 
@@ -279,15 +718,15 @@ impl Repos {
     /// so a repository without one is not read at all and a nested repository keeps its own
     /// files (the enclosing one's "untracked folder" entry for them is dropped).
     pub fn status_paths(&self, paths: &[PathBuf]) -> IdeResult<Vec<FileStatus>> {
-        self.read_status(self.group(paths), |repo, mine| (repo as &dyn Backend).status_paths(mine))
+        self.read_status(self.group(paths), |repo, mine| repo.backend().status_paths(mine))
     }
 
     /// A nested repository reports its own files. When a repository cannot be read,
     /// the operation can still display the other repositories' results.
     fn read_status(
         &self,
-        groups: Vec<(Arc<Repo>, Vec<PathBuf>)>,
-        status: impl Fn(&Repo, &[PathBuf]) -> IdeResult<Vec<FileStatus>>,
+        groups: Vec<(VcsRepo, Vec<PathBuf>)>,
+        status: impl Fn(&VcsRepo, &[PathBuf]) -> IdeResult<Vec<FileStatus>>,
     ) -> IdeResult<Vec<FileStatus>> {
         let mut out = Vec::new();
         let mut first_error = None;
@@ -309,7 +748,7 @@ impl Repos {
                     status
                 }
                 Err(e) => {
-                    tracing::warn!("git status of {}: {e}", repo.root().display());
+                    tracing::warn!("vcs status of {}: {e}", repo.root().display());
                     first_error.get_or_insert(e);
                     continue;
                 }
@@ -590,7 +1029,7 @@ mod tests {
         let main_repo = repos.at_root(&root).unwrap().clone();
 
         // Move the worktree's git metadata dir away (a stale worktree, #5514).
-        let wt_git_dir = wt_repo.metadata_dirs().unwrap()[0].clone();
+        let wt_git_dir = wt_repo.as_git().unwrap().metadata_dirs().unwrap()[0].clone();
         let moved = wt_git_dir.with_extension("moved");
         std::fs::rename(&wt_git_dir, &moved).unwrap();
         std::fs::write(root.join("dirty.txt"), "changed\n").unwrap();

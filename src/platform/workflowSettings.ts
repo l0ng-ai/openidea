@@ -97,6 +97,23 @@ export interface CommitSettingsValid {
   agentButton: boolean;
 }
 
+export interface SvnBranchConfigValid {
+  trunkUrl: string;
+  branchLocations: string[];
+}
+
+export interface SvnSettingsValid {
+  enabled: boolean;
+  executable: string;
+  configDir: string;
+  trustServerCert: boolean;
+  httpTimeout: number;
+  ignoreExternals: boolean;
+  annotateUseMergeHistory: boolean;
+  annotateIgnoreWhitespace: boolean;
+  branchConfigurations: Record<string, SvnBranchConfigValid>;
+}
+
 export interface VcsSettingsValid {
   showDirtyDirectories: boolean;
   createChangelistsAutomatically: boolean;
@@ -105,6 +122,7 @@ export interface VcsSettingsValid {
   limitHistory: boolean;
   historyLimit: number;
   git: GitSettingsValid;
+  svn: SvnSettingsValid;
   commit: CommitSettingsValid;
   confirmation: {
     onCreate: VcsConfirm;
@@ -116,7 +134,7 @@ export interface VcsSettingsValid {
   shelf: { removeApplied: boolean };
   issueNavigation: IssueLinkValid[];
   /** Directory Mappings: repository roots excluded from / added to the detected ones. */
-  mappings: { excluded: string[]; added: string[] };
+  mappings: { excluded: string[]; added: string[]; kinds?: Record<string, "git" | "svn"> };
 }
 
 /** Mirrors `ide-core::workflow_settings::LogLevelColors` defaults. */
@@ -277,6 +295,7 @@ export const WORKFLOW_LIMITS = {
   historyLimit: { min: 10, max: 100_000 },
   messageLimit: { min: 20, max: 500 },
   largeFileMb: { min: 1, max: 100_000 },
+  svnHttpTimeout: { min: 5, max: 600 },
   incomingCheckInterval: { min: 1, max: 1440 },
   bufferKb: { min: 16, max: 1_048_576 },
   tooltipDelay: { min: 0, max: 10_000 },
@@ -341,6 +360,17 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
       stashDiffTarget: "local",
       stagingArea: false,
       cliStatus: false,
+    },
+    svn: {
+      enabled: true,
+      executable: "",
+      configDir: "",
+      trustServerCert: false,
+      httpTimeout: 60,
+      ignoreExternals: false,
+      annotateUseMergeHistory: false,
+      annotateIgnoreWhitespace: true,
+      branchConfigurations: {},
     },
     commit: {
       nonModal: true,
@@ -492,6 +522,7 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
   const d = DEFAULT_WORKFLOW.vcs;
   const v = obj(raw);
   const g = obj(v.git);
+  const s = obj(v.svn);
   const annotate = obj(g.annotate);
   const c = obj(v.commit);
   const conf = obj(v.confirmation);
@@ -537,6 +568,30 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
       stagingArea: bool(g.stagingArea, d.git.stagingArea),
       cliStatus: bool(g.cliStatus, d.git.cliStatus),
     },
+    svn: {
+      enabled: bool(s.enabled, d.svn.enabled),
+      executable: text(s.executable, d.svn.executable).trim(),
+      configDir: text(s.configDir, d.svn.configDir).trim(),
+      trustServerCert: bool(s.trustServerCert, d.svn.trustServerCert),
+      httpTimeout: num(s.httpTimeout, d.svn.httpTimeout, L.svnHttpTimeout, true),
+      ignoreExternals: bool(s.ignoreExternals, d.svn.ignoreExternals),
+      annotateUseMergeHistory: bool(s.annotateUseMergeHistory, d.svn.annotateUseMergeHistory),
+      annotateIgnoreWhitespace: bool(s.annotateIgnoreWhitespace, d.svn.annotateIgnoreWhitespace),
+      branchConfigurations: Object.fromEntries(
+        Object.entries(obj(s.branchConfigurations)).map(([k, val]) => {
+          const entry = obj(val);
+          return [
+            k,
+            {
+              trunkUrl: text(entry.trunkUrl, "").trim(),
+              branchLocations: strings(entry.branchLocations, [])
+                .map((u) => u.trim())
+                .filter(Boolean),
+            },
+          ];
+        }),
+      ),
+    },
     commit: {
       nonModal: bool(c.nonModal, d.commit.nonModal),
       includeChangesByDefault: bool(c.includeChangesByDefault, d.commit.includeChangesByDefault),
@@ -578,10 +633,18 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
           .map((x) => ({ pattern: text(x.pattern, ""), link: text(x.link, "") }))
           .filter((x) => x.pattern.trim())
       : [],
-    mappings: {
-      excluded: strings(obj(v.mappings).excluded, d.mappings.excluded),
-      added: strings(obj(v.mappings).added, d.mappings.added),
-    },
+    mappings: (() => {
+      const m = obj(v.mappings);
+      const parsedKinds: Record<string, "git" | "svn"> = {};
+      for (const [k, val] of Object.entries(obj(m.kinds))) {
+        if (k.trim() && (val === "git" || val === "svn")) parsedKinds[k.trim()] = val;
+      }
+      return {
+        excluded: strings(m.excluded, d.mappings.excluded),
+        added: strings(m.added, d.mappings.added),
+        ...(Object.keys(parsedKinds).length ? { kinds: parsedKinds } : {}),
+      };
+    })(),
   };
 }
 
@@ -815,9 +878,18 @@ export function useWorkflowSettings<T>(select: (s: WorkflowSettings) => T): T {
   });
 }
 
-/** Main menu entries (submenu and action ids) left out while Settings › Git › Enable Git integration is off. */
-export function hiddenMenuEntries(settings: WorkflowSettings = workflowSettings()): string[] {
-  return settings.vcs.git.enabled ? [] : ["git", "vcs.cloneProject"];
+/** Main menu entries (submenu and action ids) left out based on Git/Subversion settings and open repos. */
+export function hiddenMenuEntries(
+  settings: WorkflowSettings = workflowSettings(),
+  vcs?: { hasGit?: boolean; hasSvn?: boolean },
+): string[] {
+  const hidden: string[] = [];
+  const gitOn = settings.vcs.git.enabled;
+  const svnOn = settings.vcs.svn.enabled;
+  if (!gitOn || (vcs?.hasSvn && !vcs?.hasGit)) hidden.push("git");
+  if (!svnOn || (!vcs?.hasSvn && gitOn)) hidden.push("subversion");
+  if (!gitOn && !svnOn) hidden.push("vcs.cloneProject");
+  return hidden;
 }
 
 /** Calls `listener` whenever a section changes (deep-compared by JSON), not initially. */

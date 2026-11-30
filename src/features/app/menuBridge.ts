@@ -127,7 +127,10 @@ export function buildMenuConfig(os: HostOs): MenuConfig {
     accelerators,
     dynamic: dynamicMenuItems(),
     checked: toggledActions(),
-    hidden: hiddenMenuEntries(),
+    hidden: hiddenMenuEntries(undefined, {
+      hasGit: getContext().vcsHasGit === true,
+      hasSvn: getContext().vcsHasSvn === true,
+    }),
   };
 }
 
@@ -296,7 +299,13 @@ export function installMenuBridge(): () => void {
     useMenuSlotItems.subscribe(push),
     useContextKeys.subscribe((s, prev) => {
       pushEnablement();
-      if (javaFileNameOf(s.editorPath) !== javaFileNameOf(prev.editorPath)) push();
+      if (
+        javaFileNameOf(s.editorPath) !== javaFileNameOf(prev.editorPath) ||
+        s.vcsHasGit !== prev.vcsHasGit ||
+        s.vcsHasSvn !== prev.vcsHasSvn
+      ) {
+        push();
+      }
     }),
     useActions.subscribe(() => pushEnablement()),
     // Project membership and names also change the Open Recent list.
@@ -306,8 +315,9 @@ export function installMenuBridge(): () => void {
       // View › Appearance check marks and Status Bar Widgets.
       if (s.settings?.appearance !== prev.settings?.appearance) push();
     }),
-    // Settings › Git › Enable Git integration shows or hides the Git menu.
+    // Settings › Git / Subversion enablement and detected repo kinds show or hide the Git/Subversion menus.
     onWorkflowSettingsChange((w) => w.vcs.git.enabled, push),
+    onWorkflowSettingsChange((w) => w.vcs.svn.enabled, push),
   ];
   return () => {
     disposed = true;

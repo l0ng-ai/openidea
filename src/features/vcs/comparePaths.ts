@@ -14,7 +14,7 @@ export async function comparePathsWithRevision(paths: string[], revision?: strin
     notifications().notify({
       group: "vcs",
       level: "info",
-      title: "Selection is outside Git repositories",
+      title: "Selection is outside version control repositories",
       body: scope.skippedPaths.map((path) => displayPath(path)).join("\n"),
     });
     return;
@@ -51,7 +51,7 @@ export async function showDirectoryWorkingDiff(paths: string[]): Promise<boolean
     notifications().notify({
       group: "vcs",
       level: "info",
-      title: "Selection is outside Git repositories",
+      title: "Selection is outside version control repositories",
       body: scope.skippedPaths.map((path) => displayPath(path)).join("\n"),
     });
   } else showPathComparison(paths, "HEAD", null);

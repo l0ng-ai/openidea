@@ -59,7 +59,7 @@ pub fn discover_patch_directories(
     let mut missing = Vec::new();
     for (section, file) in &sections {
         let before = Path::new(file.old_path.as_deref().unwrap_or(&file.path));
-        let original = destination(repos, default, base, file, None);
+        let original = destination(repos, default.root(), base, file, None);
         if valid_patch_path(before) {
             let needs_base = if file.kind == ChangeKind::Added {
                 new_file_anchors(before).next().is_some()
@@ -75,7 +75,7 @@ pub fn discover_patch_directories(
         let active = match mapping {
             Some(mapping) => match mapping.file.as_deref() {
                 Some(path) => file_destination(repos, file, section, path),
-                None => destination(repos, default, base, file, Some(mapping)),
+                None => destination(repos, default.root(), base, file, Some(mapping)),
             },
             None => original,
         };
@@ -127,7 +127,7 @@ pub fn discover_patch_directories(
         choices.truncate(MENU_LIMIT);
         for entry in choices.iter_mut().take(checks_left) {
             checks_left -= 1;
-            let Some(repo) = repos.at_root(&entry.target.root) else { continue };
+            let Some(repo) = repos.at_root(&entry.target.root).and_then(|r| r.as_git()) else { continue };
             let mut rewritten = String::new();
             rewrite_headers(&mut rewritten, section, &entry.target.before, &entry.target.after, false);
             let group = ProjectPatchGroup { root: entry.target.root.clone(), prefix: String::new(), patch: rewritten };
@@ -146,7 +146,7 @@ pub fn discover_patch_directories(
             })
         {
             let mapping = mapping_for(file, &best.candidate);
-            if let Ok(route) = destination(repos, default, base, file, Some(&mapping))
+            if let Ok(route) = destination(repos, default.root(), base, file, Some(&mapping))
                 && path_keys(&route).all(|key| !occupied.contains(&key))
             {
                 inferred.push((mapping, route));
@@ -231,7 +231,7 @@ fn candidate_for(
         strip: u32::try_from(anchor.components().count() - common).ok()?,
         file: None,
     };
-    let target = destination(repos, scope.repo, scope.base, file, Some(&mapping)).ok()?;
+    let target = destination(repos, scope.repo.root(), scope.base, file, Some(&mapping)).ok()?;
     if (scope.only_repository && target.root != scope.repo.root())
         || missing_patch_base(&target.root, file, &target.before)
     {

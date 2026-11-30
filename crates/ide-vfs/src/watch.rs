@@ -863,8 +863,31 @@ impl EventFilter {
         })
     }
 
+    /// `Some(true)` for interesting Subversion metadata (`.svn` itself, `.svn/wc.db`,
+    /// `.svn/entries`), `Some(false)` for `.svn` scratch/pristine internals, `None` outside `.svn`.
+    fn svn_internal(rel: &Path) -> Option<bool> {
+        let comps: Vec<&OsStr> = rel
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        let idx = comps.iter().position(|c| *c == ".svn")?;
+        let rest = &comps[idx + 1..];
+        Some(match rest {
+            [] => true,
+            [one] => matches!(one.to_str(), Some("wc.db" | "entries")),
+            _ => false,
+        })
+    }
+
+    fn vcs_internal(rel: &Path) -> Option<bool> {
+        Self::git_internal(rel).or_else(|| Self::svn_internal(rel))
+    }
+
     /// Whether a directory deserves its own watch in per-directory mode: not
-    /// explicitly excluded; inside `.git` only metadata needed by VCS and
+    /// explicitly excluded; inside `.git`/`.svn` only metadata needed by VCS and
     /// repository-level ignore rules is watched.
     pub fn should_watch_dir(&self, dir: &Path) -> bool {
         self.should_watch_dir_inner(dir, false)
@@ -891,6 +914,9 @@ impl EventFilter {
                 _ => false,
             };
         }
+        if let Some(i) = comps.iter().position(|c| c.as_os_str() == ".svn") {
+            return i + 1 == comps.len();
+        }
         if parent_ok { !self.excludes.read().is_match(rel) } else { !self.excludes.read().is_excluded(rel) }
     }
 
@@ -898,7 +924,7 @@ impl EventFilter {
     /// index-only routing as ignored paths reported by the OS.
     fn report_discovered(&self, path: &Path, is_dir: bool, found: &mut FsBatch) {
         let Ok(rel) = path.strip_prefix(&self.root) else { return };
-        if Self::git_internal(rel).is_some()
+        if Self::vcs_internal(rel).is_some()
             || self.excludes.read().is_excluded(rel)
             || crate::encoding::is_atomic_temp(path)
         {
@@ -917,7 +943,7 @@ impl EventFilter {
             Ok(rel) => Some(rel),
             Err(_) => None,
         };
-        let change = match rel.and_then(Self::git_internal) {
+        let change = match rel.and_then(Self::vcs_internal) {
             // Windows also reports a directory modification when Git creates or removes a lock.
             // The entries carry the actual changes, including edits to a linked worktree's gitfile.
             Some(true) if change == Change::Modified && path.is_dir() => return,
@@ -1553,6 +1579,26 @@ mod tests {
         assert_eq!(g(".git/worktrees"), Some(true));
         assert_eq!(g(".git/info"), Some(true));
         assert_eq!(g(".git/objects"), Some(false));
+    }
+
+    #[test]
+    fn svn_internal_paths() {
+        let s = |p: &str| EventFilter::svn_internal(Path::new(p));
+        assert_eq!(s("src/main.rs"), None);
+        assert_eq!(s(".svn"), Some(true));
+        assert_eq!(s("sub/.svn"), Some(true));
+        assert_eq!(s(".svn/wc.db"), Some(true));
+        assert_eq!(s(".svn/entries"), Some(true));
+        assert_eq!(s(".svn/wc.db-journal"), Some(false));
+        assert_eq!(s(".svn/wc.db-wal"), Some(false));
+        assert_eq!(s(".svn/wc.db-shm"), Some(false));
+        assert_eq!(s(".svn/format"), Some(false));
+        assert_eq!(s(".svn/pristine/aa/bb"), Some(false));
+        assert_eq!(s(".svn/tmp/x"), Some(false));
+        let filter = EventFilter::new(PathBuf::from("/proj"), &[]);
+        assert!(filter.should_watch_dir(Path::new("/proj/.svn")));
+        assert!(!filter.should_watch_dir(Path::new("/proj/.svn/pristine")));
+        assert!(!filter.should_watch_dir(Path::new("/proj/.svn/tmp")));
     }
 
     #[test]

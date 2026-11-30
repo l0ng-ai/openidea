@@ -80,7 +80,7 @@ fn blobless_sparse_clone_keeps_its_repository_and_status() {
     std::fs::rename(&bare, base.join("gone.git")).unwrap();
 
     let repos = Repos::discover(&work, &|_| false).unwrap();
-    let repo = repos.primary().expect("the partial clone is a repository");
+    let repo = repos.primary().and_then(|r| r.as_git()).expect("the partial clone is a git repository");
     assert_eq!(repo.root(), work);
     assert_eq!(repo.branch_info().unwrap().head.as_deref(), Some("main"));
     assert_eq!(repo.log(&LogQuery::default()).unwrap().len(), 1);
@@ -124,7 +124,7 @@ fn blobless_clone_still_detects_a_rename_between_local_blobs() {
     git(&work, &["mv", "README.md", "README2.md"]);
 
     let repos = Repos::discover(&work, &|_| false).unwrap();
-    let repo = repos.primary().expect("the partial clone is a repository");
+    let repo = repos.primary().and_then(|r| r.as_git()).expect("the partial clone is a git repository");
     let status = repos.status().expect("status of a partial clone");
     let moved = status.iter().find(|f| f.rel_path == "README2.md").expect("README2.md listed");
     assert_eq!(

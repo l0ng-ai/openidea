@@ -18,7 +18,7 @@ import { pushTargets, showPushDialog } from "./remoteUi";
 import { inspectPushTargets, selectedPushOperation } from "./pushInspection";
 import { runRemoteRound } from "./ops";
 import type { CommittedRepository } from "./changeOps";
-import { repoName, useVcs } from "./store";
+import { repoKind, repoName, useVcs } from "./store";
 
 export const isModalCommit = () => !workflowSettings().vcs.commit.nonModal;
 
@@ -92,20 +92,24 @@ export function pushDialogNeeded(
 
 /** Commit and Push checks the selected histories before skipping the Push dialog. */
 export async function pushAfterCommit(committed: readonly CommittedRepository[]) {
-  if (!committed.length) return;
+  const gitCommitted = committed.filter(({ repo }) => repoKind(repo) !== "svn");
+  if (!gitCommitted.length) return;
   const git = workflowSettings().vcs.git;
-  const review = () => showPushDialog({ selected: committed.map(({ repo }) => repo) });
+  const review = () => showPushDialog({ selected: gitCommitted.map(({ repo }) => repo) });
   if (git.showPushDialog && !git.pushDialogOnlyProtected) return review();
 
   const planned = (
     await Promise.all(
-      committed.map(async ({ repo, id }) => {
+      gitCommitted.map(async ({ repo, id }) => {
         const target = await call(commands.vcsDefaultPushTarget(repo, null)).catch(() => null);
         return target ? { repo, id, ...target } : null;
       }),
     )
   ).filter((target) => target !== null);
-  if (planned.length !== committed.length || planned.some(({ selection }) => pushDialogNeeded(git, selection.target)))
+  if (
+    planned.length !== gitCommitted.length ||
+    planned.some(({ selection }) => pushDialogNeeded(git, selection.target))
+  )
     return review();
 
   let inspected = await inspectPushTargets(planned);

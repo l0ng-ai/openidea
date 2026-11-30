@@ -8,13 +8,19 @@ import { refreshNow } from "./store";
 
 export async function addToIgnore(paths: string[], destination: IgnoreDestination) {
   if (!paths.length) return;
-  const changed = await runOp(
-    destination === "gitignore" ? "Add to .gitignore" : "Add to .git/info/exclude",
-    () => call(commands.vcsAddToIgnore(paths, destination)),
-    { refresh: false },
-  );
+  const title =
+    destination === "svnIgnore"
+      ? "Add to svn:ignore"
+      : destination === "gitignore"
+        ? "Add to .gitignore"
+        : "Add to .git/info/exclude";
+  const changed = await runOp(title, () => call(commands.vcsAddToIgnore(paths, destination)), { refresh: false });
   // Also refresh after a partial failure in a multi-repository selection.
   await Promise.all([refreshNow(), reloadAll()]);
+  if (destination === "svnIgnore") {
+    if (changed) notifications().notify({ group: "vcs", level: "info", title: "Added to svn:ignore" });
+    return;
+  }
   if (changed && !changed.length) {
     // Existing rules already cover the selection (e.g. a `_*/` directory pattern).
     notifications().notify({ group: "vcs", level: "info", title: "Already ignored" });

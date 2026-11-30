@@ -11,11 +11,19 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{Command, Stdio};
 
-/// Allowed in Restricted Mode and not swept: none of them starts git for the project.
-const NOT_THE_PROJECT_REPOSITORY: [&str; 8] = [
+/// Allowed in Restricted Mode and not swept: none of them starts git/svn for the project.
+const NOT_THE_PROJECT_REPOSITORY: [&str; 16] = [
     "vcs_clone",        // clones a URL the user gives into a new folder
+    "vcs_svn_checkout", // checks out a URL the user gives into a new folder
+    "vcs_svn_list_url",
+    "vcs_svn_cat_url",
+    "vcs_svn_export",
+    "vcs_svn_remote_log",
+    "vcs_svn_clear_auth_cache",
+    "vcs_svn_default_config_dir",
     "vcs_diff_hunks",   // compares two texts
     "vcs_detected_git", // looks for the git executable
+    "vcs_detected_svn", // looks for the svn executable
     "vcs_shelves",      // the shelf and the changelists are files of the IDE
     "vcs_shelf_patch",
     "vcs_changelists_load",
@@ -165,6 +173,22 @@ async fn restricted_vcs_commands_run_no_program_of_the_repository() {
         call!("vcs_roots", "", vcs::vcs_roots(host, w)),
         call!("vcs_project_update_plan", "", vcs::vcs_project_update_plan(host, w, vec![root()])),
         call!("vcs_detected_roots", "", vcs::vcs_detected_roots(host, w)),
+        call!("vcs_detected_root_entries", "", vcs::vcs_detected_root_entries(host, w)),
+        call!("vcs_svn_info", "", vcs::vcs_svn_info(host, w, root(), None)),
+        call!("vcs_svn_proplist", "", vcs::vcs_svn_proplist(host, w, file.clone())),
+        call!("vcs_svn_proplist_diff", "", vcs::vcs_svn_proplist_diff(host, w, file.clone())),
+        call!(
+            "vcs_svn_compare_with_url",
+            "",
+            vcs::vcs_svn_compare_with_url(
+                host,
+                w,
+                root(),
+                Some(file.clone()),
+                "svn://example.com/trunk".into(),
+                RequestId(35)
+            )
+        ),
         call!("vcs_branch_info", "", vcs::vcs_branch_info(host, w, root())),
         call!("vcs_line_hunks", "", vcs::vcs_line_hunks(host, w, file.clone())),
         call!("vcs_staging_line_hunks", "", vcs::vcs_staging_line_hunks(host, w, file.clone(), None)),

@@ -19,5 +19,18 @@ describe("Directory Mappings", () => {
       excluded: ["sdk"],
       added: [],
     });
+    expect(
+      validateVcs({
+        mappings: {
+          excluded: [],
+          added: [],
+          kinds: { ".": "svn", sub: "git", bad: "hg", "": "svn" },
+        },
+      }).mappings,
+    ).toEqual({
+      excluded: [],
+      added: [],
+      kinds: { ".": "svn", sub: "git" },
+    });
   });
 });

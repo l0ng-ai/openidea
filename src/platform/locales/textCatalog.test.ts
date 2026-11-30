@@ -150,6 +150,7 @@ const UNTRANSLATED = new Set<string>([
   "crates/**/*.rs, src/**/*.tsx",
   "src/**/*.tsx",
   // Products, tools and formats
+  "UUID",
   "Amazon Aurora MySQL",
   "Amazon Redshift",
   "basedpyright",

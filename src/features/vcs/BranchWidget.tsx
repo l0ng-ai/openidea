@@ -48,7 +48,17 @@ import {
   type RepoEntry,
   type RepoRow,
 } from "./repoBranches";
-import { currentRepo, currentRepoRoot, focusRepo, loadBranches, repoName, unfetchedBranch, useVcs } from "./store";
+import {
+  currentRepo,
+  currentRepoRoot,
+  focusRepo,
+  loadBranches,
+  repoKind,
+  repoName,
+  unfetchedBranch,
+  useVcs,
+} from "./store";
+import { SvnBranchPopup } from "./svn";
 import { useBranchWorktrees } from "./worktrees";
 import { BranchSync } from "./BranchSync";
 import { summarizeBranchSync, type BranchSyncSummary } from "./branchSyncState";
@@ -108,6 +118,7 @@ export function BranchWidget({ place = "toolbar" }: { place?: BranchWidgetPlace 
   const pending = useVcs((s) => unfetchedBranch(s.unfetched, current, branch?.head, branch?.trackedTip));
   const open = useBranchesPopup((s) => s.open && (s.from ?? "toolbar") === place);
   const extensions = useBranchWidgetExtensions((s) => s.extensions);
+  const kind = useVcs((s) => repoKind(current, s));
   if (!available || !branch) return null;
   const toolbar = place === "toolbar";
   // Another feature presents the current branch (the GitHub pull request on it).
@@ -124,11 +135,13 @@ export function BranchWidget({ place = "toolbar" }: { place?: BranchWidgetPlace 
         : ahead > 0
           ? tx`${ahead} outgoing commits`
           : "";
+  const isSvn = kind === "svn";
   const tooltip = [
     presented?.tooltip ?? "",
     repo ? tx`Repository: ${repo}` : "",
-    tx`Git branch: ${head}`,
-    branch.upstream ? tx`Tracking ${branch.upstream}` : "",
+    isSvn ? tx`Subversion: ${head}` : tx`Git branch: ${head}`,
+    isSvn && branch.headCommit ? tx`Revision: ${branch.headCommit}` : "",
+    branch.upstream ? (isSvn ? tx`URL: ${branch.upstream}` : tx`Tracking ${branch.upstream}`) : "",
     destination && destination !== branch.upstream ? tx`Push destination: ${destination}` : "",
     count > 1 && !repo ? tx`In all ${count} repositories` : "",
     sync,
@@ -168,7 +181,15 @@ export function BranchWidget({ place = "toolbar" }: { place?: BranchWidgetPlace 
           <span className={styles.operation}>{branch.operation}</span>
         )}
         {/* Like IDEA's widget: icons only; counts are in the tooltip. */}
-        <BranchSync behind={branch.behind} ahead={ahead} unfetched={!!pending} showCounts={false} onSelect={openSync} />
+        {!isSvn && (
+          <BranchSync
+            behind={branch.behind}
+            ahead={ahead}
+            unfetched={!!pending}
+            showCounts={false}
+            onSelect={openSync}
+          />
+        )}
         {toolbar && <Icon name="chevron-down" size={14} className={styles.chevron} />}
       </BarButton>
     </>
@@ -179,8 +200,42 @@ export function BranchesPopupHost() {
   const open = useBranchesPopup((s) => s.open);
   const from = useBranchesPopup((s) => s.from);
   if (!open) return null;
+  return <BranchesPopupHostContent from={from} />;
+}
+
+function BranchesPopupHostContent({ from }: { from?: BranchWidgetPlace }) {
+  const [switchedRepo, setSwitchedRepo] = useState<string | null>(null);
+  const active = useActiveRepository();
+  const effectiveRepo = switchedRepo ?? active;
+  const kind = useVcs((s) => repoKind(effectiveRepo, s));
   const anchor = branchWidgetAnchor(from) ?? { x: window.innerWidth / 2 - 160, y: 60 };
-  return <BranchesPopup anchor={anchor} onClose={() => useBranchesPopup.setState({ open: false })} />;
+  const close = () => {
+    setSwitchedRepo(null);
+    useBranchesPopup.setState({ open: false });
+  };
+  if (kind === "svn") {
+    return (
+      <SvnBranchPopup
+        anchor={anchor}
+        repo={effectiveRepo}
+        onSelectRepo={(r) => {
+          void focusRepo(r);
+          setSwitchedRepo(r);
+        }}
+        onClose={close}
+      />
+    );
+  }
+  return (
+    <BranchesPopup
+      anchor={anchor}
+      onSelectSvnRepo={(r) => {
+        void focusRepo(r);
+        setSwitchedRepo(r);
+      }}
+      onClose={close}
+    />
+  );
 }
 
 const POPUP_ACTIONS: PopupAction[] = [
@@ -409,7 +464,15 @@ const caretAt = (e: KeyboardEvent, where: "start" | "end") => {
   return where === "end" ? input.selectionStart === input.value.length : input.selectionStart === 0;
 };
 
-function BranchesPopup({ anchor, onClose }: { anchor: PopupAnchor; onClose: () => void }) {
+function BranchesPopup({
+  anchor,
+  onSelectSvnRepo,
+  onClose,
+}: {
+  anchor: PopupAnchor;
+  onSelectSvnRepo?: (root: string) => void;
+  onClose: () => void;
+}) {
   const current = useActiveRepository();
   const roots = useBranchRepositories(current);
   const selected = useVcs((s) => s.repo);
@@ -437,7 +500,14 @@ function BranchesPopup({ anchor, onClose }: { anchor: PopupAnchor; onClose: () =
       onResized={savePopupSize}
     >
       {multi ? (
-        <MultiRepoPanel onClose={onClose} actions={actions} roots={roots} current={current} worktreeFor={worktreeFor} />
+        <MultiRepoPanel
+          onClose={onClose}
+          actions={actions}
+          roots={roots}
+          current={current}
+          worktreeFor={worktreeFor}
+          onSelectSvnRepo={onSelectSvnRepo}
+        />
       ) : (
         <BranchesPanel
           onClose={onClose}
@@ -713,9 +783,11 @@ function MultiRepoPanel({
   roots,
   current,
   worktreeFor,
+  onSelectSvnRepo,
 }: Pick<BranchesPanelProps, "onClose" | "actions" | "worktreeFor"> & {
   roots: readonly string[];
   current: string | null;
+  onSelectSvnRepo?: (root: string) => void;
 }) {
   const rowHeight = useRowHeight(ROW_HEIGHT);
   const branchRoots = useVcs((s) => s.branchRoots);
@@ -751,19 +823,21 @@ function MultiRepoPanel({
     searchRef.current?.focus();
   };
 
+  const gitBranchRoots = useMemo(() => roots.filter((r) => repoKind(r) !== "svn"), [roots]);
+
   // Every repository's branches (common ones, submenus, search); refreshed after operations.
   useEffect(() => {
     let live = true;
-    void branchesByRepo(roots)
+    void branchesByRepo(gitBranchRoots)
       .then((entries) => live && setAll(entries))
       .catch(() => undefined);
     return () => {
       live = false;
     };
-  }, [roots, version]);
+  }, [gitBranchRoots, version]);
   useEffect(() => {
     let live = true;
-    if (current)
+    if (current && repoKind(current) !== "svn")
       call(commands.vcsTags(current)).then(
         (t) => live && setTags(t),
         () => live && setTags([]),
@@ -772,6 +846,7 @@ function MultiRepoPanel({
       live = false;
     };
   }, [current, version]);
+  const activeTags = useMemo(() => (current && repoKind(current) !== "svn" ? tags : []), [current, tags]);
 
   const repos = useMemo<RepoEntry[]>(
     () =>
@@ -785,17 +860,19 @@ function MultiRepoPanel({
   );
   const op = useVcs((s) => inProgress(s.branch?.operation));
   const conflicts = useVcs((s) => s.status.filter((f) => f.unstaged === "conflicted").length);
+  const activeGitRepo = current && repoKind(current) !== "svn" ? current : (gitBranchRoots[0] ?? null);
   const actions = useMemo(
     () => [
       ...operationActions(op, conflicts),
       ...popupActions.map((a) => {
-        if (a.id === "vcs.newBranch" && sync) return { ...a, arg: { repos: roots } };
-        if (a.id === "vcs.checkoutRevision") return { ...a, arg: sync ? { repos: roots } : { repo: current } };
-        if (a.id === "vcs.newWorktree") return { ...a, arg: { repo: current } };
+        if (a.id === "vcs.newBranch" && sync) return { ...a, arg: { repos: gitBranchRoots } };
+        if (a.id === "vcs.checkoutRevision")
+          return { ...a, arg: sync ? { repos: gitBranchRoots } : { repo: activeGitRepo } };
+        if (a.id === "vcs.newWorktree") return { ...a, arg: { repo: activeGitRepo } };
         return a;
       }),
     ],
-    [op, conflicts, roots, popupActions, sync, current],
+    [op, conflicts, gitBranchRoots, popupActions, sync, activeGitRepo],
   );
   const rows = useMemo(
     () =>
@@ -809,10 +886,10 @@ function MultiRepoPanel({
         favorites,
         current,
         recent,
-        tags,
+        tags: activeTags,
         sync,
       }),
-    [repos, all, query, actions, expanded, favorites, current, recent, tags, options, sync],
+    [repos, all, query, actions, expanded, favorites, current, recent, activeTags, options, sync],
   );
   const isSection = (r: RepoRow) => r.type === "section" || r.type === "notice";
   const activeIndex = pickActive(rows, active, isSection, () => preferredRepoRow(rows, query));
@@ -830,6 +907,11 @@ function MultiRepoPanel({
     if (!el) return;
     if (row.type === "repo") {
       setMenuFor(null);
+      if (repoKind(row.repo.root) === "svn") {
+        setRepoMenu(null);
+        if (focus) onSelectSvnRepo?.(row.repo.root);
+        return;
+      }
       setRepoMenu((prev) =>
         prev?.root === row.repo.root && prev.el === el && prev.focus === focus
           ? prev
@@ -973,7 +1055,7 @@ function MultiRepoPanel({
           onKeyDown={onKeyDown}
         />
         <FetchButton />
-        <OptionsButton hasTags={tags.length > 0} />
+        <OptionsButton hasTags={activeTags.length > 0} />
       </div>
       <div ref={listRef} style={{ height: listHeight(rows, rowHeight) }} className={styles.listWrap}>
         <List
@@ -1013,6 +1095,7 @@ function MultiRepoPanel({
               row={r}
               branches={r.type === "branch" ? all[r.repo.root] : undefined}
               operation={r.type === "repo" ? operations[r.repo.root] : undefined}
+              mixed={gitBranchRoots.length > 0 && gitBranchRoots.length < roots.length}
               sync={
                 r.type === "common" && !r.branch.remote
                   ? summarizeBranchSync(
@@ -1061,11 +1144,13 @@ function RepoRowView({
   row,
   branches,
   operation,
+  mixed,
   sync,
 }: {
   row: RepoRow;
   branches?: readonly Branch[];
   operation?: string;
+  mixed?: boolean;
   sync?: BranchSyncSummary;
 }) {
   switch (row.type) {
@@ -1083,6 +1168,7 @@ function RepoRowView({
             aria-hidden="true"
           />
           <HighlightedText className={styles.label} text={row.repo.name} indices={row.matches} tone="accent" />
+          {mixed && <span className={styles.tag}>{repoKind(row.repo.root) === "svn" ? "SVN" : "Git"}</span>}
           {operation && <span className={styles.operation}>{operation}</span>}
           <span className={styles.repoHead}>{repoHeadLabel(row.repo)}</span>
           <Icon name="chevron-right" size={10} className={styles.subChevron} />

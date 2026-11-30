@@ -97,7 +97,7 @@ impl MappedPatch {
                 if let Some(target) = mappings.get(file.path.as_str()).and_then(|m| m.file.as_deref()) {
                     return file_destination(repos, file, section, target);
                 }
-                destination(repos, default, base, file, mappings.get(file.path.as_str()).copied())
+                destination(repos, default.root(), base, file, mappings.get(file.path.as_str()).copied())
             })
             .collect();
         let mut owners = HashMap::new();
@@ -202,12 +202,12 @@ fn file_destination(repos: &Repos, file: &PatchFile, section: &str, target: &Pat
 
 fn destination(
     repos: &Repos,
-    default: &Repo,
+    default_root: &Path,
     base: Option<&Path>,
     file: &PatchFile,
     mapping: Option<&PatchPathMapping>,
 ) -> IdeResult<Destination> {
-    let directory = mapping.and_then(|m| m.directory.as_deref()).or(base).unwrap_or_else(|| default.root());
+    let directory = mapping.and_then(|m| m.directory.as_deref()).or(base).unwrap_or(default_root);
     if !directory.is_absolute()
         || directory.components().any(|part| match part {
             Component::ParentDir => true,
@@ -231,28 +231,28 @@ fn destination(
     };
     let full = resolve(&file.path)?;
     let before = resolve(file.old_path.as_deref().unwrap_or(&file.path))?;
-    let repo = if base.is_none() && mapping.and_then(|m| m.directory.as_ref()).is_none() {
-        default
+    let repo_root = if base.is_none() && mapping.and_then(|m| m.directory.as_ref()).is_none() {
+        default_root
     } else {
         repos
             .for_path(&full)
-            .map(|repo| repo.as_ref())
+            .map(|repo| repo.root())
             .ok_or_else(|| IdeError::invalid("The patch destination is outside the project's Git repositories"))?
     };
     let rel = |path: &Path| {
-        path.strip_prefix(repo.root())
+        path.strip_prefix(repo_root)
             .ok()
             .filter(|path| !path.as_os_str().is_empty())
             .map(to_ipc)
             .ok_or_else(|| IdeError::invalid("Both paths of a rename or copy must be in the same Git repository"))
     };
     if (base.is_some() || mapping.and_then(|m| m.directory.as_ref()).is_some())
-        && repos.for_path(&before).is_some_and(|other| other.root() != repo.root())
+        && repos.for_path(&before).is_some_and(|other| other.root() != repo_root)
     {
         return Err(IdeError::invalid("Both paths of a rename or copy must be in the same Git repository"));
     }
     let after = rel(&full)?;
-    Ok(Destination { root: repo.root().to_path_buf(), before: rel(&before)?, full, after })
+    Ok(Destination { root: repo_root.to_path_buf(), before: rel(&before)?, full, after })
 }
 
 /// Change names in the file header only. Hunks and Git's binary payload stay byte-for-byte intact.

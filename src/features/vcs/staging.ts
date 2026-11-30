@@ -10,7 +10,7 @@ import { addedThenDeleted, filesOf, groupOf, renamedFromPath, type ChangeNode, t
 import { withListDefaults } from "./changelists";
 import { rootOf, stripSlash } from "./model";
 import { useCommit } from "./commitStore";
-import { useVcs } from "./store";
+import { isSvnOnly, repoKindOf, useVcs } from "./store";
 
 export const STAGE_WITHOUT_CONTENT = "vcs.stageWithoutContent";
 export const STAGE_ALL_TRACKED = "vcs.stageAllTracked";
@@ -21,11 +21,30 @@ export const ROLLBACK_UNSTAGED = "vcs.rollbackUnstaged";
 const enabled = (vcs: { git: { stagingArea: boolean }; commit: { nonModal: boolean } }) =>
   vcs.git.stagingArea && vcs.commit.nonModal;
 
-/** Whether the Commit tool window works on the index (only with the non-modal commit interface). */
-export const stagingAreaOn = () => enabled(workflowSettings().vcs);
+/** Whether the Commit tool window works on the index (only with the non-modal commit interface and Git). */
+export const stagingAreaOn = () => enabled(workflowSettings().vcs) && !isSvnOnly();
 
-export const useStagingArea = () => useWorkflowSettings((s) => enabled(s.vcs));
-export const onStagingAreaChange = (listener: () => void) => onWorkflowSettingsChange((s) => enabled(s.vcs), listener);
+export const useStagingArea = () => {
+  const pref = useWorkflowSettings((s) => enabled(s.vcs));
+  const svnOnly = useVcs((s) => isSvnOnly(s));
+  return pref && !svnOnly;
+};
+
+export const onStagingAreaChange = (listener: () => void) => {
+  const offSettings = onWorkflowSettingsChange((s) => enabled(s.vcs), listener);
+  let prev = isSvnOnly();
+  const offVcs = useVcs.subscribe((s) => {
+    const next = isSvnOnly(s);
+    if (next !== prev) {
+      prev = next;
+      listener();
+    }
+  });
+  return () => {
+    offSettings();
+    offVcs();
+  };
+};
 
 export const isIntentToAdd = (file: FileStatus) => file.staged === null && file.unstaged === "added";
 
@@ -56,6 +75,7 @@ export function unstagingPaths(files: readonly FileStatus[]): string[] {
 export function bulkStagePaths(status: readonly FileStatus[], includeUntracked: boolean): string[] {
   const paths = new Set<string>();
   for (const file of status) {
+    if (repoKindOf(file.path) === "svn") continue;
     if (!file.unstaged || file.unstaged === "ignored" || groupOf(file) === "conflicts") continue;
     if (!includeUntracked && file.unstaged === "untracked") continue;
     paths.add(stripSlash(file.path));

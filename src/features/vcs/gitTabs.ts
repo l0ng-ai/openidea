@@ -23,15 +23,20 @@ export interface StashTabsInput {
   stashCount: number;
   /** The selected tab: an empty Shelf tab stays while it is shown. */
   tab: string;
+  isSvnOnly?: boolean;
 }
 
 /** The tab a Shelf / Stash request lands on (the combined one when they are combined). */
-export function stashTabOf(tab: CommitTab, combine: boolean): CommitTab {
+export function stashTabOf(tab: CommitTab, combine: boolean, isSvnOnly = false): CommitTab {
+  if (isSvnOnly) return tab;
   return combine && tab === "shelf" ? "stashes" : tab;
 }
 
 /** Shelf and Stash tabs (Shelf only when there are shelves), or the combined one. */
-export function stashTabs({ combine, shelfCount, stashCount, tab }: StashTabsInput): ContentTab[] {
+export function stashTabs({ combine, shelfCount, stashCount, tab, isSvnOnly }: StashTabsInput): ContentTab[] {
+  if (isSvnOnly) {
+    return shelfCount || tab === "shelf" ? [{ id: "shelf", label: "Shelf", count: shelfCount || undefined }] : [];
+  }
   if (combine) return [{ id: "stashes", label: "Stashes and Shelves", count: stashCount + shelfCount || undefined }];
   return [
     ...(shelfCount || tab === "shelf" ? [{ id: "shelf", label: "Shelf", count: shelfCount || undefined }] : []),
@@ -49,22 +54,31 @@ export interface GitTabsInput extends StashTabsInput {
   /** Modal commit interface: the Git window also shows the local changes, shelves and stashes. */
   modal: boolean;
   logTabs: readonly LogTab[];
+  hasSvn?: boolean;
+  isSvnOnly?: boolean;
 }
 
 export function gitTabs(input: GitTabsInput): ContentTab[] {
+  const stash = stashTabs(input);
   return [
-    ...(input.modal ? [{ id: "changes", label: "Local Changes" }, ...stashTabs(input)] : []),
-    { id: "log", label: "Log" },
+    ...(input.modal ? [{ id: "changes", label: "Local Changes" }, ...stash] : []),
+    { id: "log", label: input.isSvnOnly ? "Repository" : "Log" },
     ...input.logTabs
       .filter((t) => t.location !== "editor")
       .map((t) => ({ id: t.id, label: logTabLabel(t), closable: true })),
+    ...(input.hasSvn
+      ? [
+          { id: "incoming", label: "Incoming" },
+          { id: "workingCopies", label: "Subversion Working Copies Information" },
+        ]
+      : []),
     { id: "console", label: "Console" },
-    { id: "worktrees", label: "Worktrees" },
+    ...(input.isSvnOnly ? [] : [{ id: "worktrees", label: "Worktrees" }]),
   ];
 }
 
 /** The tab shown for `tab`: a tab no longer listed (the commit interface changed) falls back to the Log. */
-export function shownTab(tab: string, tabs: readonly ContentTab[], combine: boolean): string {
-  const id = combine && tab === "shelf" ? "stashes" : tab;
+export function shownTab(tab: string, tabs: readonly ContentTab[], combine: boolean, isSvnOnly = false): string {
+  const id = !isSvnOnly && combine && tab === "shelf" ? "stashes" : tab;
   return tabs.some((t) => t.id === id) ? id : "log";
 }

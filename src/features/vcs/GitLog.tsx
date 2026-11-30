@@ -45,18 +45,21 @@ import {
 import { branchesByRepo } from "./multiRoot";
 import { stripSlash } from "./model";
 import { clearConsole, useVcsConsole } from "./ops";
-import { loadBranches, useVcs } from "./store";
+import { hasSvnRepos, isSvnOnly, loadBranches, repoKind, useVcs } from "./store";
+import { SvnBranchesPane, SvnIncomingPanel, SvnWorkingCopiesPanel } from "./svn";
 
 /** The Git window's tabs (they depend on the commit interface) and the one shown. */
 function useGitTabs() {
   const available = useVcs((s) => s.available);
+  const hasSvn = useVcs((s) => hasSvnRepos(s));
+  const svnOnly = useVcs((s) => isSvnOnly(s));
   const modal = useWorkflowSettings((s) => !s.vcs.commit.nonModal);
   const combine = useWorkflowSettings((s) => s.vcs.git.combineStashAndShelf);
   const tab = useGitLog((s) => s.tab);
   const logTabs = useGitLog((s) => s.logTabs);
   const counts = useStashTabCounts(available && modal);
-  const tabs = gitTabs({ modal, combine, tab, logTabs, ...counts });
-  return { tabs, shown: shownTab(tab, tabs, combine) };
+  const tabs = gitTabs({ modal, combine, tab, logTabs, hasSvn, isSvnOnly: svnOnly, ...counts });
+  return { tabs, shown: shownTab(tab, tabs, combine, svnOnly) };
 }
 
 /** Tool window header: [Local Changes / Stash…] Log, log tabs, Console and Worktrees content tabs. */
@@ -99,7 +102,7 @@ export function GitToolWindow() {
   if (!available && !external)
     return (
       <EmptyState title="Version control is not configured">
-        <T>The project is not a Git repository.</T>
+        <T>The project is not under version control.</T>
       </EmptyState>
     );
   return (
@@ -114,6 +117,10 @@ export function GitToolWindow() {
         <LocalChangesView />
       ) : shown === "shelf" || shown === "stashes" ? (
         <StashContent tab={shown} toolWindow="git" />
+      ) : shown === "incoming" ? (
+        <SvnIncomingPanel />
+      ) : shown === "workingCopies" ? (
+        <SvnWorkingCopiesPanel />
       ) : shown === "console" ? (
         <ConsoleView />
       ) : shown === "worktrees" ? (
@@ -148,6 +155,12 @@ export function LogView() {
   const remoteBusy = useVcs((s) => !!s.remoteBusy);
   const comparison = useGitLog((s) => !!s.logTabs.find((t) => t.id === (scope ?? s.shownLog))?.comparison);
   const showBranches = useLogOptions((s) => s.showBranches) && !comparison;
+  const filters = useGitLog((s) => s.filters);
+  const scopedRepos = filters.repositories?.length ? filters.repositories : repo;
+  const gitInLog = scopedRepos.some((r) => repoKind(r) !== "svn");
+  const svnInLog = scopedRepos.some((r) => repoKind(r) === "svn");
+  const svnOnly = useVcs((s) => isSvnOnly(s)) || (scopedRepos.length > 0 && !gitInLog && svnInLog);
+  const [branchPaneMode, setBranchPaneMode] = useState<"git" | "svn">("git");
   const showDetails = useLogOptions((s) => s.showDetails);
   const historyPath = useGitLog((s) => {
     const tab = s.logTabs.find((t) => t.id === (scope ?? s.shownLog));
@@ -172,8 +185,9 @@ export function LogView() {
   const externalRefs = useRef<string | null>(null);
   useEffect(() => {
     let live = true;
+    const gitLogRoots = repo.filter((r) => repoKind(r) !== "svn");
     void Promise.all([
-      branchesByRepo(repo),
+      branchesByRepo(gitLogRoots),
       Promise.all(repo.map(async (root) => [root, await call(commands.vcsLogRefs(root))] as const)),
     ])
       .then(([all, refs]) => {
@@ -287,7 +301,35 @@ export function LogView() {
       {showBranches && (
         <>
           <SplitPanel id="branches" style={PANE_STYLE} defaultSize="18%" minSize="120px">
-            <BranchesPanel />
+            {svnOnly ? (
+              <SvnBranchesPane />
+            ) : gitInLog && svnInLog ? (
+              <div className={styles.branchesWrap}>
+                <div className={styles.branchModeBar} role="tablist" aria-label={tx("VCS branches")}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={branchPaneMode === "git"}
+                    className={clsx(styles.branchModeBtn, branchPaneMode === "git" && styles.branchModeActive)}
+                    onClick={() => setBranchPaneMode("git")}
+                  >
+                    <T>Git</T>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={branchPaneMode === "svn"}
+                    className={clsx(styles.branchModeBtn, branchPaneMode === "svn" && styles.branchModeActive)}
+                    onClick={() => setBranchPaneMode("svn")}
+                  >
+                    <T>Subversion</T>
+                  </button>
+                </div>
+                {branchPaneMode === "svn" ? <SvnBranchesPane /> : <BranchesPanel />}
+              </div>
+            ) : (
+              <BranchesPanel />
+            )}
           </SplitPanel>
           <SplitHandle />
         </>
@@ -352,7 +394,7 @@ function ConsoleView() {
       >
         {!lines.length && (
           <div className={styles.muted}>
-            <T>Git commands run by the IDE appear here.</T>
+            <T>Version control commands run by the IDE appear here.</T>
           </div>
         )}
         {lines.map((l) => (

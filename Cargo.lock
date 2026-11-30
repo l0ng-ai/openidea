@@ -5053,6 +5053,7 @@ dependencies = [
  "ignore",
  "libc",
  "notify",
+ "quick-xml 0.42.0",
  "redb",
  "regex-lite",
  "serde",

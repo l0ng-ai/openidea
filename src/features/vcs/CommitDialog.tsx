@@ -17,7 +17,7 @@ import {
   useIncludedCount,
 } from "./CommitView";
 import { openDialog } from "./dialogs";
-import { useVcs } from "./store";
+import { isSvnOnly, useVcs } from "./store";
 import viewStyles from "./CommitView.module.css";
 import styles from "./CommitDialog.module.css";
 
@@ -46,6 +46,7 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
   const amend = useCommit((s) => s.amend);
   const blocked = useCommit((s) => !!s.checkResult?.blocked && !s.checkResult.stale);
   const remoteBusy = useVcs((s) => s.remoteBusy);
+  const svnOnly = useVcs((s) => isSvnOnly(s));
   const runner = useCommitRunner(included, onClose);
   return (
     <Dialog
@@ -61,13 +62,17 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
           title: "⌘↩",
           onClick: () => void runner.run(false),
         },
-        {
-          label: commitAndPushLabel(amend),
-          role: "extra",
-          disabled: !runner.canCommit || !!remoteBusy,
-          title: "⌥⌘↩",
-          onClick: () => void runner.run(true),
-        },
+        ...(!svnOnly
+          ? [
+              {
+                label: commitAndPushLabel(amend),
+                role: "extra" as const,
+                disabled: !runner.canCommit || !!remoteBusy,
+                title: "⌥⌘↩",
+                onClick: () => void runner.run(true),
+              },
+            ]
+          : []),
         { label: "Cancel", role: "cancel" },
       ]}
     >

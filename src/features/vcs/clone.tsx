@@ -6,11 +6,14 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import type { SvnDepth, VcsKind } from "@/bindings";
+import { gitEnabled, svnEnabled } from "@/platform/gitEnabled";
 import { logError } from "@/platform/errorLog";
 import { tx } from "@/platform/i18n";
 import { call, callDesktop, commands, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
 import { openProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
+import { workflowSettings } from "@/platform/workflowSettings";
 import {
   Checkbox,
   Dialog,
@@ -28,6 +31,7 @@ import { windowBackgroundHex } from "@/workbench/theme";
 import { WindowDialogFrame } from "@/workbench/WindowDialogFrame";
 import { openDialog } from "./dialogs";
 import { progressFraction } from "./model";
+import { pickSvnRemoteUrl } from "./svn/browser";
 import logo from "../../../src-tauri/icons/128x128.png";
 import styles from "./clone.module.css";
 
@@ -129,13 +133,14 @@ async function defaultParent(): Promise<string> {
 /** Sent by the Get from VCS window to its project window with the cloned folder. */
 export const CLONED = "openidea://clone/cloned";
 
-export function showCloneDialog(initialUrl = "") {
+export function showCloneDialog(initialUrl = "", initialVcs?: VcsKind) {
   if (!isTauri()) {
     notifications().notify({ group: "vcs", level: "warning", title: "Cloning requires the desktop app" });
     return;
   }
-  const inPage = () => openDialog((close) => <CloneDialog onClose={close} initialUrl={initialUrl} />);
-  if (isRemoteWindow()) {
+  const inPage = () =>
+    openDialog((close) => <CloneDialog onClose={close} initialUrl={initialUrl} initialVcs={initialVcs} />);
+  if (isRemoteWindow() || initialVcs === "svn") {
     inPage();
     return;
   }
@@ -184,6 +189,7 @@ export function installCloneHandoff(): () => void {
 
 interface FrameProps {
   standalone: boolean;
+  isSvn: boolean;
   onCancel: () => void;
   buttons: readonly DialogButton[];
   children: ReactNode;
@@ -191,7 +197,7 @@ interface FrameProps {
   sidebar: ReactNode;
 }
 
-function Frame({ standalone, onCancel, buttons, children, sidebar }: FrameProps) {
+function Frame({ standalone, isSvn, onCancel, buttons, children, sidebar }: FrameProps) {
   if (standalone)
     return (
       <WindowDialogFrame
@@ -210,10 +216,10 @@ function Frame({ standalone, onCancel, buttons, children, sidebar }: FrameProps)
       title={
         <span className={styles.dialogTitle}>
           <img src={logo} alt="" draggable={false} />
-          <T>Clone Repository</T>
+          <T>{isSvn ? "Checkout from Subversion" : "Clone Repository"}</T>
         </span>
       }
-      aria-label="Clone Repository"
+      aria-label={isSvn ? "Checkout from Subversion" : "Clone Repository"}
       onClose={onCancel}
       width="min(920px, calc(100vw - 48px))"
       resizable="both"
@@ -232,14 +238,19 @@ function Frame({ standalone, onCancel, buttons, children, sidebar }: FrameProps)
 export function CloneDialog({
   onClose,
   initialUrl,
+  initialVcs,
   standalone = false,
   onCloned,
 }: {
   onClose: () => void;
   initialUrl: string;
+  initialVcs?: VcsKind;
   standalone?: boolean;
   onCloned?: (dir: string) => Promise<void>;
 }) {
+  const gitOn = gitEnabled();
+  const svnOn = svnEnabled();
+  const [vcsKind, setVcsKind] = useState<VcsKind>(() => initialVcs ?? (!gitOn && svnOn ? "svn" : "git"));
   /** Sidebar selection: "url" (Repository URL) or a contributed source's id; each keeps its own URL. */
   const [sourceId, setSourceId] = useState("url");
   const [urls, setUrls] = useState<Record<string, string>>({ url: initialUrl });
@@ -251,6 +262,9 @@ export function CloneDialog({
   const [busy, setBusy] = useState(false);
   const [shallow, setShallow] = useState(false);
   const [depthInput, setDepthInput] = useState("1");
+  const [svnRevision, setSvnRevision] = useState("");
+  const [svnDepth, setSvnDepth] = useState<SvnDepth>("infinity");
+  const [svnIgnoreExternals, setSvnIgnoreExternals] = useState(() => workflowSettings().vcs.svn.ignoreExternals);
   const [progress, setProgress] = useState<{ line: string; fraction: number | null }>({ line: "", fraction: null });
   const [error, setError] = useState<string | null>(null);
   const request = useRef<number | null>(null);
@@ -344,7 +358,21 @@ export function CloneDialog({
       if (text) setProgress({ line: text, fraction: progressFraction(text) });
     };
     try {
-      await callDesktop("vcs_clone", { request: id, url: cloneUrl.trim(), dest: target, depth, onOutput: channel });
+      if (!source && vcsKind === "svn") {
+        await call(
+          commands.vcsSvnCheckout(
+            id,
+            cloneUrl.trim(),
+            target,
+            svnRevision.trim() || null,
+            svnDepth,
+            svnIgnoreExternals,
+            channel,
+          ),
+        );
+      } else {
+        await callDesktop("vcs_clone", { request: id, url: cloneUrl.trim(), dest: target, depth, onOutput: channel });
+      }
       writeParent(parentOf(target));
       rememberUrl(cloneUrl.trim());
       if (onCloned) {
@@ -354,7 +382,7 @@ export function CloneDialog({
       onClose();
       await openCloned(target);
     } catch (e) {
-      if (isCancelled(e)) setError("Clone cancelled");
+      if (isCancelled(e)) setError(!source && vcsKind === "svn" ? "Checkout cancelled" : "Clone cancelled");
       else setError(e instanceof Error ? e.message : String(e));
     } finally {
       request.current = null;
@@ -363,8 +391,13 @@ export function CloneDialog({
     }
   };
 
+  const isSvn = !source && vcsKind === "svn";
+  const versionOptions = [
+    ...(gitOn ? [{ value: "git", label: "Git" }] : []),
+    ...(svnOn ? [{ value: "svn", label: "Subversion" }] : []),
+  ];
   const buttons: DialogButton[] = [
-    { label: "Clone", role: "default", disabled: !!invalid || busy, onClick: () => void clone() },
+    { label: isSvn ? "Checkout" : "Clone", role: "default", disabled: !!invalid || busy, onClick: () => void clone() },
     { label: "Cancel", role: "cancel", onClick: cancel },
   ];
   const sourceList = (
@@ -409,9 +442,9 @@ export function CloneDialog({
               id="vcs-clone-version"
               aria-label="Version control"
               className={styles.versionSelect}
-              value="git"
-              options={[{ value: "git", label: "Git" }]}
-              onChange={() => {}}
+              value={vcsKind}
+              options={versionOptions.length ? versionOptions : [{ value: "git", label: "Git" }]}
+              onChange={(v) => setVcsKind(v as VcsKind)}
               disabled={busy}
             />
           </div>
@@ -428,9 +461,25 @@ export function CloneDialog({
                 className={styles.fieldInput}
                 value={url}
                 disabled={busy}
-                placeholder="https://github.com/user/repository.git"
+                placeholder={
+                  isSvn ? "https://svn.example.com/repos/project/trunk" : "https://github.com/user/repository.git"
+                }
                 onChange={(e) => setUrl(e.target.value)}
               />
+              {isSvn && (
+                <IconButton
+                  icon="folder-open"
+                  size="normal"
+                  className={styles.fieldButton}
+                  title="Browse Subversion Repository…"
+                  disabled={busy}
+                  onClick={() => {
+                    void pickSvnRemoteUrl(url || undefined).then((picked) => {
+                      if (picked) setUrl(picked);
+                    });
+                  }}
+                />
+              )}
               <IconButton
                 icon="chevron-down"
                 size="normal"
@@ -468,29 +517,69 @@ export function CloneDialog({
         </div>
       </div>
 
-      <div className={styles.shallowRow}>
-        <Checkbox
-          checked={shallow}
-          disabled={busy}
-          onChange={setShallow}
-          label={<T>Shallow clone with a history truncated to</T>}
-        />
-        <div className={styles.depthGroup}>
-          <Input
-            aria-label="Clone depth"
-            className={styles.depthInput}
-            type="number"
-            inputMode="numeric"
-            min={1}
-            step={1}
-            value={depthInput}
-            disabled={busy || !shallow}
-            invalid={shallow && depth === null}
-            onChange={(e) => setDepthInput(e.target.value)}
+      {isSvn ? (
+        <>
+          <div className={styles.fieldRow}>
+            <label htmlFor="vcs-svn-rev">
+              <T>Revision:</T>
+            </label>
+            <Input
+              id="vcs-svn-rev"
+              value={svnRevision}
+              disabled={busy}
+              placeholder="HEAD"
+              onChange={(e) => setSvnRevision(e.target.value)}
+            />
+          </div>
+          <div className={styles.fieldRow}>
+            <label htmlFor="vcs-svn-depth">
+              <T>Checkout depth:</T>
+            </label>
+            <Select
+              id="vcs-svn-depth"
+              value={svnDepth}
+              disabled={busy}
+              options={[
+                { value: "infinity", label: "Fully recursive (infinity)" },
+                { value: "immediates", label: "Immediate children (immediates)" },
+                { value: "files", label: "File children only (files)" },
+                { value: "empty", label: "Only this directory (empty)" },
+              ]}
+              onChange={(v) => setSvnDepth(v as SvnDepth)}
+            />
+          </div>
+          <Checkbox
+            checked={svnIgnoreExternals}
+            disabled={busy}
+            onChange={setSvnIgnoreExternals}
+            label="Ignore externals"
           />
-          <T>commits</T>
+        </>
+      ) : (
+        <div className={styles.shallowRow}>
+          <Checkbox
+            checked={shallow}
+            disabled={busy}
+            onChange={setShallow}
+            label={<T>Shallow clone with a history truncated to</T>}
+          />
+          <div className={styles.depthGroup}>
+            <Input
+              aria-label="Clone depth"
+              className={styles.depthInput}
+              type="number"
+              inputMode="numeric"
+              min={1}
+              step={1}
+              value={depthInput}
+              disabled={busy || !shallow}
+              invalid={shallow && depth === null}
+              onChange={(e) => setDepthInput(e.target.value)}
+            />
+            <T>commits</T>
+          </div>
         </div>
-      </div>
+      )}
 
       <div className={styles.feedback}>
         {busy && (
@@ -510,7 +599,7 @@ export function CloneDialog({
   );
 
   return (
-    <Frame standalone={standalone} onCancel={cancel} buttons={buttons} sidebar={sourceList}>
+    <Frame standalone={standalone} isSvn={isSvn} onCancel={cancel} buttons={buttons} sidebar={sourceList}>
       {standalone ? (
         formView
       ) : (

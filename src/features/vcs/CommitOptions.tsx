@@ -18,6 +18,7 @@ import { editTodoFiltersItem, todoFilterChoices } from "@/workbench/todoFilterMe
 import { CommitAuthorFields } from "./CommitAuthorFields";
 import { setCommitAuthor, useCommit } from "./commitStore";
 import { useStagingArea } from "./staging";
+import { hasSvnRepos, isSvnOnly, useVcs } from "./store";
 import { setCommitTestSelection, useCommitTestSelection } from "./commitTests";
 import styles from "./CommitView.module.css";
 
@@ -156,9 +157,12 @@ export function CommitOptionsBody({
   const amend = useCommit((s) => s.amend);
   const signOff = useCommit((s) => s.signOff);
   const runHooks = useCommit((s) => s.runHooks);
+  const keepLocks = useCommit((s) => s.keepLocks);
   const busy = useCommit((s) => !!s.operation);
   const c = useWorkflowSettings((s) => s.vcs.commit);
   const staging = useStagingArea();
+  const svnOnly = useVcs((s) => isSvnOnly(s));
+  const hasSvn = useVcs((s) => hasSvnRepos(s));
   const savingCommitAll = useRunningActions((s) => s.running.has("vcs.toggleCommitAllWhenNothingStaged"));
   const contributed = useCommitCheckProviders((s) => s.providers).flatMap((p) => p.checks());
   const check = (key: CommitCheck, label: string, extra?: ReactNode) => (
@@ -169,30 +173,39 @@ export function CommitOptionsBody({
   );
   return (
     <>
-      <Section title="Git">
-        <CommitAuthorFields
-          author={author}
-          authorDate={authorDate}
-          preserveOriginal={amend}
-          focusAuthor={focusAuthor}
-          onChange={setCommitAuthor}
-        />
-        <Checkbox checked={signOff} onChange={(v) => useCommit.setState({ signOff: v })} label="Sign-off commit" />
-        {staging && (
-          <Checkbox
-            checked={c.commitAllWhenNothingStaged}
-            disabled={savingCommitAll}
-            onChange={() => void executeAction("vcs.toggleCommitAllWhenNothingStaged")}
-            label="Commit All when Nothing Is Staged"
+      {!svnOnly && (
+        <Section title="Git">
+          <CommitAuthorFields
+            author={author}
+            authorDate={authorDate}
+            preserveOriginal={amend}
+            focusAuthor={focusAuthor}
+            onChange={setCommitAuthor}
           />
-        )}
-      </Section>
+          <Checkbox checked={signOff} onChange={(v) => useCommit.setState({ signOff: v })} label="Sign-off commit" />
+          {staging && (
+            <Checkbox
+              checked={c.commitAllWhenNothingStaged}
+              disabled={savingCommitAll}
+              onChange={() => void executeAction("vcs.toggleCommitAllWhenNothingStaged")}
+              label="Commit All when Nothing Is Staged"
+            />
+          )}
+        </Section>
+      )}
+      {hasSvn && (
+        <Section title="Subversion">
+          <Checkbox checked={keepLocks} onChange={(v) => useCommit.setState({ keepLocks: v })} label="Keep locks" />
+        </Section>
+      )}
       <Section title="Commit Checks">
         {check("reformat", "Reformat code")}
         {check("optimizeImports", "Optimize imports")}
         {check("cleanup", "Cleanup")}
         {check("fixOnCommit", "Fix Ruff safe lint issues")}
-        <Checkbox checked={runHooks} onChange={(v) => useCommit.setState({ runHooks: v })} label="Run Git hooks" />
+        {!svnOnly && (
+          <Checkbox checked={runHooks} onChange={(v) => useCommit.setState({ runHooks: v })} label="Run Git hooks" />
+        )}
       </Section>
       <Section title="Advanced Commit Checks">
         {c.nonModal && check("postponeSlowChecks", "Run advanced checks after commit")}

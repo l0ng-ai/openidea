@@ -19,7 +19,7 @@
 
 use crate::{
     BlameLine, BlockHistory, ChangedFile, Commit, CommitOptions, FileStatus, LineHunk, LogQuery, PendingChange, Repo,
-    RevisionChange, TextEncoding,
+    RevisionChange, SvnRepo, TextEncoding, VcsKind,
 };
 use ide_core::{CancellationToken, IdeResult};
 use std::path::{Path, PathBuf};
@@ -180,10 +180,20 @@ pub trait Backend: Send + Sync {
         Ok(())
     }
 
+    /// Which VCS implementation backs this repository.
+    fn kind(&self) -> VcsKind {
+        VcsKind::Git
+    }
+
     /// The concrete Git repository, when this backend is one — for the
     /// Git-only surface (branches, remotes, stash, rebase…). `None` for other
     /// backends; callers should degrade to hiding Git-only UI.
     fn as_git(&self) -> Option<&Repo> {
+        None
+    }
+
+    /// The concrete Subversion working copy, when this backend is one.
+    fn as_svn(&self) -> Option<&SvnRepo> {
         None
     }
 }

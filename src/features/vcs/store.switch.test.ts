@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Branch, BranchInfo, FileStatus, ProjectInfo, VcsRoot } from "@/bindings";
+import type { Branch, BranchInfo, FileStatus, ProjectInfo, VcsRoot_Serialize } from "@/bindings";
 import { commands, isTauri } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { deferred } from "@/test/deferred";
@@ -20,8 +20,26 @@ vi.mock(import("@/platform/ipc"), async (original) => ({
   isTauri: vi.fn(() => false),
 }));
 
-const git: ProjectInfo = { root: "/a", name: "a", isGit: true, trusted: true, settings: {} };
-const nonGit: ProjectInfo = { root: "/b", name: "b", isGit: false, trusted: true, settings: {} };
+const git: ProjectInfo = {
+  root: "/a",
+  name: "a",
+  displayName: "a",
+  isGit: true,
+  isSvn: false,
+  hasVcs: true,
+  trusted: true,
+  settings: {},
+};
+const nonGit: ProjectInfo = {
+  root: "/b",
+  name: "b",
+  displayName: "b",
+  isGit: false,
+  isSvn: false,
+  hasVcs: false,
+  trusted: true,
+  settings: {},
+};
 const branch: BranchInfo = {
   head: "feature-a",
   headCommit: "abc1234",
@@ -30,7 +48,7 @@ const branch: BranchInfo = {
   behind: 0,
   operation: "merge",
 };
-const roots: VcsRoot[] = [
+const roots: VcsRoot_Serialize[] = [
   {
     root: git.root,
     branchRoot: git.root,
@@ -38,6 +56,8 @@ const roots: VcsRoot[] = [
     headCommit: branch.headCommit,
     operation: "merge",
     shallow: false,
+    resolvedConflicts: [],
+    kind: "git",
   },
 ];
 const conflicted: FileStatus = {
@@ -155,9 +175,9 @@ describe("VCS status ownership", () => {
   });
 
   it("does not enable VCS from a discovery started before reopening the same folder", async () => {
-    const reply = deferred<Ok<VcsRoot[]>>();
+    const reply = deferred<Ok<VcsRoot_Serialize[]>>();
     const request = vi.mocked(commands.vcsRoots).mockReturnValueOnce(reply.promise);
-    const folder = { ...git, isGit: false };
+    const folder = { ...git, isGit: false, hasVcs: false };
     useProject.setState({ project: folder });
     vi.mocked(isTauri).mockReturnValueOnce(true);
     const discovering = discoverRoots();
@@ -203,6 +223,9 @@ describe("VCS status ownership", () => {
             head: nextBranch.head,
             headCommit: nextBranch.headCommit,
             operation: null,
+            shallow: false,
+            resolvedConflicts: [],
+            kind: "git",
           },
         ]),
       );
@@ -278,7 +301,18 @@ describe("VCS status ownership", () => {
     };
     const remainingStatus = { ...modified, path: remaining + "/src/edited.ts" };
     vi.mocked(commands.vcsRoots).mockResolvedValue(
-      ok([{ root: remaining, branchRoot: remaining, head: "main", headCommit: "def1234", operation: null }]),
+      ok([
+        {
+          root: remaining,
+          branchRoot: remaining,
+          head: "main",
+          headCommit: "def1234",
+          operation: null,
+          shallow: false,
+          resolvedConflicts: [],
+          kind: "git",
+        },
+      ]),
     );
     vi.mocked(commands.vcsStatus).mockResolvedValue(ok([remainingStatus]));
     vi.mocked(commands.vcsBranchInfo).mockImplementation(async (repo) => {

@@ -2,14 +2,14 @@
 //! watchers and the per-project services, opened by [`crate::Host::open_project`].
 
 use crate::Host;
-use ide_core::workflow_settings::VcsMappings;
+use ide_core::workflow_settings::{VcsMappingKind, VcsMappings};
 use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult, LanguageId, SharedSink};
 use ide_index::ProjectIndex;
 use ide_language::{FileTypes, LanguageRegistry, SyntaxCache};
 use ide_lsp::LspManager;
 use ide_syntax::StructureService;
 use ide_text::{AppliedChange, ByteEdit};
-use ide_vcs::{Backend, Repo, Repos};
+use ide_vcs::{Backend, DiscoverOptions, Repo, Repos, SvnRepo, VcsRepo};
 use ide_vfs::Watcher;
 use ide_workspace::documents::DocumentObserver;
 use ide_workspace::{DocumentInfo, Documents, FileMoves, LocalHistory, ProjectRoots, SettingsStore, SourceFolder};
@@ -424,7 +424,9 @@ impl Host {
         documents.add_observer(swiftlint.clone());
         let tsc_watch = crate::tsc_watch::TscWatch::new(root.clone(), settings.clone(), sink.clone(), trusted.clone());
         documents.add_observer(tsc_watch.clone());
-        let repos = Arc::new(RwLock::new(Repos::enclosing(&root)?));
+        let initial_vcs =
+            settings.read_effective(|s| DiscoverOptions { git: s.vcs.git.enabled, svn: s.vcs.svn.enabled });
+        let repos = Arc::new(RwLock::new(Repos::enclosing_with(&root, initial_vcs)?));
         for repo in repos.read().all() {
             repo.set_execution_allowed(trusted.load(Ordering::Acquire));
         }
@@ -541,9 +543,9 @@ impl Host {
                     // worktree itself, so the `.git` path counts too.
                     let known = repos.read().roots();
                     let mut git_dirs = changed.iter().chain(&batch.removed).chain(&batch.vcs).any(|p| {
-                        let dir = if p.ends_with(".git/HEAD") {
+                        let dir = if p.ends_with(".git/HEAD") || p.ends_with(".svn/wc.db") {
                             p.parent().and_then(Path::parent)
-                        } else if p.ends_with(".git") {
+                        } else if p.ends_with(".git") || p.ends_with(".svn") {
                             p.parent()
                         } else {
                             None
@@ -584,7 +586,7 @@ impl Host {
                     // written inside it before the watcher sees the new directory, its creation is
                     // the signal. A `git clone` / `git init` inside the project already arrives
                     // through the `.git` paths above; this covers the whole tree being brought in.
-                    git_dirs |= batch.created.iter().any(|p| p.join(".git").exists());
+                    git_dirs |= batch.created.iter().any(|p| p.join(".git").exists() || p.join(".svn").exists());
                     if git_dirs {
                         scan_repositories(
                             &root,
@@ -1164,7 +1166,7 @@ fn scan_repositories(
 ) {
     match discover_repositories(root, settings, build_cache, trusted) {
         Ok(found) => {
-            if found.roots() != repos.read().roots() {
+            if found.root_kinds() != repos.read().root_kinds() {
                 if let Some(watch) = git_metadata {
                     watch.set_repos(found.all(), root);
                 }
@@ -1181,8 +1183,9 @@ fn scan_repositories(
 /// The project-open scan and the watcher's rescan share these skip rules.
 fn discover_repositories(root: &Path, settings: &SettingsStore, build_cache: &Path, trusted: bool) -> IdeResult<Repos> {
     let settings = settings.effective();
-    // Git integration off: the project has no repositories, so nothing runs git for it.
-    if !settings.vcs.git.enabled {
+    let options = DiscoverOptions { git: settings.vcs.git.enabled, svn: settings.vcs.svn.enabled };
+    // Both integrations off: the project has no repositories.
+    if !options.git && !options.svn {
         return Ok(Repos::default());
     }
     let found = detect_repositories(root, &settings, build_cache, trusted)?;
@@ -1191,7 +1194,18 @@ fn discover_repositories(root: &Path, settings: &SettingsStore, build_cache: &Pa
         return Ok(found);
     }
     let resolve = |list: &[String]| -> Vec<PathBuf> { list.iter().map(|p| VcsMappings::resolve(root, p)).collect() };
-    Ok(found.mapped(&resolve(&mappings.excluded), &resolve(&mappings.added), root))
+    let kinds: Vec<(PathBuf, ide_vcs::VcsKind)> = mappings
+        .kinds
+        .iter()
+        .map(|(path, kind)| {
+            let k = match kind {
+                VcsMappingKind::Git => ide_vcs::VcsKind::Git,
+                VcsMappingKind::Svn => ide_vcs::VcsKind::Svn,
+            };
+            (VcsMappings::resolve(root, path), k)
+        })
+        .collect();
+    Ok(found.mapped_with_kinds(&resolve(&mappings.excluded), &resolve(&mappings.added), &kinds, root, options))
 }
 
 fn detect_repositories(
@@ -1200,9 +1214,13 @@ fn detect_repositories(
     build_cache: &Path,
     trusted: bool,
 ) -> IdeResult<Repos> {
+    let options = DiscoverOptions { git: settings.vcs.git.enabled, svn: settings.vcs.svn.enabled };
+    if !options.git && !options.svn {
+        return Ok(Repos::default());
+    }
     let mut roots = vec![root.to_path_buf()];
     roots.extend(content_roots(settings, root, build_cache, trusted));
-    Repos::discover_roots(&roots, &repository_scan_skips(settings))
+    Repos::discover_roots_with(&roots, &repository_scan_skips(settings), options)
 }
 
 /// Folders the search for nested repositories leaves out, besides hidden and dependency ones.
@@ -1231,10 +1249,15 @@ fn repository_searched(root: &Path, dir: &Path, settings: &ide_core::settings::S
 }
 
 impl Project {
+    /// The repositories detection finds, before Directory Mappings exclude or add any.
+    pub fn detected_repositories(&self) -> IdeResult<Repos> {
+        let settings = self.settings.effective();
+        detect_repositories(&self.root, &settings, &self.build_cache_dir(), self.is_trusted())
+    }
+
     /// The repository roots detection finds, before Directory Mappings exclude or add any.
     pub fn detected_repository_roots(&self) -> IdeResult<Vec<PathBuf>> {
-        let settings = self.settings.effective();
-        Ok(detect_repositories(&self.root, &settings, &self.build_cache_dir(), self.is_trusted())?.roots())
+        Ok(self.detected_repositories()?.roots())
     }
 
     pub fn refresh_repositories(&self) {
@@ -1254,6 +1277,11 @@ impl Project {
         self.settings.read_effective(|s| s.vcs.git.enabled)
     }
 
+    /// Settings › Version Control › Subversion › Enable Subversion integration (effective value).
+    pub fn svn_enabled(&self) -> bool {
+        self.settings.read_effective(|s| s.vcs.svn.enabled)
+    }
+
     /// Settings › Version Control › Git › Path to Git executable, this project's value (its own
     /// layer over the global one); `None` when it is empty or the project is not trusted.
     /// Every git started for the project runs it: the project's repositories carry it, and work
@@ -1264,35 +1292,123 @@ impl Project {
         (self.is_trusted() && !git.is_empty()).then(|| PathBuf::from(git))
     }
 
-    /// The project's git repositories.
+    /// Settings › Version Control › Subversion › Path to Subversion executable (effective value);
+    /// `None` when it is empty or the project is not trusted.
+    pub fn svn_executable(&self) -> Option<PathBuf> {
+        let svn = self.settings.read_effective(|s| s.vcs.svn.executable.trim().to_owned());
+        (self.is_trusted() && !svn.is_empty()).then(|| PathBuf::from(svn))
+    }
+
+    /// The project's VCS repositories (Git and Subversion).
     pub fn repos(&self) -> Repos {
         let repos = self.repos.read().clone();
         let trusted = self.is_trusted();
         let git = self.git_executable();
+        let svn = self.svn_executable();
         for repo in repos.all() {
             repo.set_execution_allowed(trusted);
-            repo.set_git_executable(git.as_deref());
+            match repo {
+                VcsRepo::Git(g) => g.set_git_executable(git.as_deref()),
+                VcsRepo::Svn(s) => s.set_svn_executable(svn.as_deref()),
+            }
         }
         repos
     }
 
-    /// Runs `f` with the repository whose root is `at`, the project's primary repository
-    /// when `None`; fails when there is none (a repository-scoped command never falls back
-    /// to another repository).
-    pub fn with_repo_at<T>(&self, at: Option<&Path>, f: impl FnOnce(&Repo) -> IdeResult<T>) -> IdeResult<T> {
+    fn run_in_vcs<T>(&self, repo: &VcsRepo, f: impl FnOnce(&VcsRepo) -> IdeResult<T>) -> IdeResult<T> {
+        let settings = self.settings.effective();
+        repo.set_ignored_names(settings.ignored_names());
+        if let Some(git) = repo.as_git() {
+            git.set_cli_status(settings.vcs.git.cli_status);
+            git.set_automatic_shelf(
+                (settings.vcs.git.save_changes_policy == ide_core::workflow_settings::GitSaveChangesPolicy::Shelve)
+                    .then(|| ide_core::project_dir::path(&self.root, "shelf")),
+                (!settings.vcs.git.staging_area).then(|| self.root.clone()),
+            );
+        }
+        f(repo)
+    }
+
+    pub fn with_vcs_at<T>(&self, at: Option<&Path>, f: impl FnOnce(&VcsRepo) -> IdeResult<T>) -> IdeResult<T> {
         let repos = self.repos();
         match at {
             Some(root) => match repos.at_root(root) {
-                Some(repo) => self.run_in(repo, f),
-                None => {
-                    Err(IdeError::unavailable(format!("{} is not a git repository of the project", root.display())))
-                }
+                Some(repo) => self.run_in_vcs(repo, f),
+                None => Err(IdeError::unavailable(format!(
+                    "{} is not a version control repository of the project",
+                    root.display()
+                ))),
             },
             None => match repos.primary() {
-                Some(repo) => self.run_in(repo, f),
-                None => Err(IdeError::unavailable("project is not a git repository")),
+                Some(repo) => self.run_in_vcs(repo, f),
+                None => Err(IdeError::unavailable("project has no version control repository")),
             },
         }
+    }
+
+    pub fn with_vcs_of<T>(&self, path: &Path, f: impl FnOnce(&VcsRepo) -> IdeResult<T>) -> IdeResult<T> {
+        match self.repos().for_path(path) {
+            Some(repo) => self.run_in_vcs(repo, f),
+            None => Err(IdeError::unavailable(format!("{} is not in a version control repository", path.display()))),
+        }
+    }
+
+    pub fn with_vcs_recorded<T>(
+        &self,
+        at: Option<&Path>,
+        operation: Option<&str>,
+        f: impl FnOnce(&VcsRepo) -> IdeResult<T>,
+    ) -> IdeResult<T> {
+        let Some(name) = operation else { return self.with_disk_sync(|| self.with_vcs_at(at, f)) };
+        self.history_label(&format!("Before {name}"));
+        if let Ok(changed) = self.with_backend_at(at, |r| r.status()) {
+            for file in changed.iter().take(HISTORY_BATCH_LIMIT) {
+                if let Err(e) = self.history.record_file(&file.path, &format!("Before {name}"), false) {
+                    tracing::debug!("local history: {e}");
+                }
+            }
+        }
+        let result = self.with_disk_sync(|| self.with_vcs_at(at, f));
+        self.history_label(&format!("After {name}"));
+        result
+    }
+
+    pub fn with_svn_at<T>(&self, at: Option<&Path>, f: impl FnOnce(&SvnRepo) -> IdeResult<T>) -> IdeResult<T> {
+        self.with_vcs_at(at, |repo| match repo {
+            VcsRepo::Svn(svn) => f(svn),
+            VcsRepo::Git(_) => Err(IdeError::unavailable("repository is not a Subversion working copy")),
+        })
+    }
+
+    pub fn with_svn_of<T>(&self, path: &Path, f: impl FnOnce(&SvnRepo) -> IdeResult<T>) -> IdeResult<T> {
+        self.with_vcs_of(path, |repo| match repo {
+            VcsRepo::Svn(svn) => f(svn),
+            VcsRepo::Git(_) => {
+                Err(IdeError::unavailable(format!("{} is not in a Subversion working copy", path.display())))
+            }
+        })
+    }
+
+    pub fn with_svn_recorded<T>(
+        &self,
+        at: Option<&Path>,
+        operation: Option<&str>,
+        f: impl FnOnce(&SvnRepo) -> IdeResult<T>,
+    ) -> IdeResult<T> {
+        self.with_vcs_recorded(at, operation, |repo| match repo {
+            VcsRepo::Svn(svn) => f(svn),
+            VcsRepo::Git(_) => Err(IdeError::unavailable("repository is not a Subversion working copy")),
+        })
+    }
+
+    /// Runs `f` with the Git repository whose root is `at`, the project's primary repository
+    /// when `None`; fails when there is none (a repository-scoped command never falls back
+    /// to another repository).
+    pub fn with_repo_at<T>(&self, at: Option<&Path>, f: impl FnOnce(&Repo) -> IdeResult<T>) -> IdeResult<T> {
+        self.with_vcs_at(at, |repo| match repo {
+            VcsRepo::Git(git) => f(git),
+            VcsRepo::Svn(_) => Err(IdeError::unavailable("repository is not a Git repository")),
+        })
     }
 
     pub fn open_external_log(&self, path: &Path) -> IdeResult<PathBuf> {
@@ -1308,8 +1424,8 @@ impl Project {
     }
 
     /// Log read operations may also use an explicitly opened external worktree.
-    /// Mutations continue to use `with_repo_at` and cannot reach these repositories.
-    pub fn with_log_repo_at<T>(&self, at: Option<&Path>, f: impl FnOnce(&Repo) -> IdeResult<T>) -> IdeResult<T> {
+    /// Mutations continue to use `with_vcs_at` and cannot reach these repositories.
+    pub fn with_log_vcs_at<T>(&self, at: Option<&Path>, f: impl FnOnce(&VcsRepo) -> IdeResult<T>) -> IdeResult<T> {
         if let Some(path) = at
             && self.repos().at_root(path).is_none()
         {
@@ -1320,14 +1436,15 @@ impl Project {
                 .find(|r| r.root() == path)
                 .cloned()
                 .ok_or_else(|| IdeError::unavailable("external Git log is not open"))?;
-            return f(&repo);
+            let wrapped = VcsRepo::Git(repo);
+            return f(&wrapped);
         }
-        self.with_repo_at(at, f)
+        self.with_vcs_at(at, f)
     }
 
-    pub fn with_log_repo_of<T>(&self, path: &Path, f: impl FnOnce(&Repo) -> IdeResult<T>) -> IdeResult<T> {
+    pub fn with_log_vcs_of<T>(&self, path: &Path, f: impl FnOnce(&VcsRepo) -> IdeResult<T>) -> IdeResult<T> {
         if self.repos().for_path(path).is_some() {
-            return self.with_repo_of(path, f);
+            return self.with_vcs_of(path, f);
         }
         let repo = self
             .external_log_repos
@@ -1337,61 +1454,66 @@ impl Project {
             .max_by_key(|r| r.root().components().count())
             .cloned()
             .ok_or_else(|| IdeError::unavailable("path is not in an open Git log"))?;
-        f(&repo)
+        let wrapped = VcsRepo::Git(repo);
+        f(&wrapped)
     }
 
-    /// Runs `f` with the repository `path` (a file or folder) belongs to.
+    /// Log read operations may also use an explicitly opened external worktree.
+    /// Mutations continue to use `with_repo_at` and cannot reach these repositories.
+    pub fn with_log_repo_at<T>(&self, at: Option<&Path>, f: impl FnOnce(&Repo) -> IdeResult<T>) -> IdeResult<T> {
+        self.with_log_vcs_at(at, |repo| match repo {
+            VcsRepo::Git(git) => f(git),
+            VcsRepo::Svn(_) => Err(IdeError::unavailable("repository is not a Git repository")),
+        })
+    }
+
+    pub fn with_log_repo_of<T>(&self, path: &Path, f: impl FnOnce(&Repo) -> IdeResult<T>) -> IdeResult<T> {
+        self.with_log_vcs_of(path, |repo| match repo {
+            VcsRepo::Git(git) => f(git),
+            VcsRepo::Svn(_) => Err(IdeError::unavailable(format!("{} is not in a Git repository", path.display()))),
+        })
+    }
+
+    /// Runs `f` with the Git repository `path` (a file or folder) belongs to.
     pub fn with_repo_of<T>(&self, path: &Path, f: impl FnOnce(&Repo) -> IdeResult<T>) -> IdeResult<T> {
-        match self.repos().for_path(path) {
-            Some(repo) => self.run_in(repo, f),
-            None => Err(IdeError::unavailable(format!("{} is not in a git repository", path.display()))),
-        }
+        self.with_vcs_of(path, |repo| match repo {
+            VcsRepo::Git(git) => f(git),
+            VcsRepo::Svn(_) => Err(IdeError::unavailable(format!("{} is not in a git repository", path.display()))),
+        })
     }
 
-    /// `with_repo_of` through the backend-agnostic Changes-view surface.
+    /// `with_vcs_of` through the backend-agnostic Changes-view surface.
     pub fn with_backend_of<T>(&self, path: &Path, f: impl FnOnce(&dyn Backend) -> IdeResult<T>) -> IdeResult<T> {
-        self.with_repo_of(path, |r| f(r as &dyn Backend))
+        self.with_vcs_of(path, |r| f(r as &dyn Backend))
     }
 
-    fn run_in<T>(&self, repo: &Repo, f: impl FnOnce(&Repo) -> IdeResult<T>) -> IdeResult<T> {
-        let settings = self.settings.effective();
-        repo.set_ignored_names(settings.ignored_names());
-        repo.set_cli_status(settings.vcs.git.cli_status);
-        repo.set_automatic_shelf(
-            (settings.vcs.git.save_changes_policy == ide_core::workflow_settings::GitSaveChangesPolicy::Shelve)
-                .then(|| ide_core::project_dir::path(&self.root, "shelf")),
-            (!settings.vcs.git.staging_area).then(|| self.root.clone()),
-        );
-        f(repo)
-    }
-
-    /// `with_repo_at` through the backend-agnostic Changes-view surface.
+    /// `with_vcs_at` through the backend-agnostic Changes-view surface.
     pub fn with_backend_at<T>(&self, at: Option<&Path>, f: impl FnOnce(&dyn Backend) -> IdeResult<T>) -> IdeResult<T> {
-        self.with_repo_at(at, |r| f(r as &dyn Backend))
+        self.with_vcs_at(at, |r| f(r as &dyn Backend))
     }
 
-    /// `with_log_repo_at` through the backend-agnostic Changes-view surface.
+    /// `with_log_vcs_at` through the backend-agnostic Changes-view surface.
     pub fn with_log_backend_at<T>(
         &self,
         at: Option<&Path>,
         f: impl FnOnce(&dyn Backend) -> IdeResult<T>,
     ) -> IdeResult<T> {
-        self.with_log_repo_at(at, |r| f(r as &dyn Backend))
+        self.with_log_vcs_at(at, |r| f(r as &dyn Backend))
     }
 
-    /// `with_log_repo_of` through the backend-agnostic Changes-view surface.
+    /// `with_log_vcs_of` through the backend-agnostic Changes-view surface.
     pub fn with_log_backend_of<T>(&self, path: &Path, f: impl FnOnce(&dyn Backend) -> IdeResult<T>) -> IdeResult<T> {
-        self.with_log_repo_of(path, |r| f(r as &dyn Backend))
+        self.with_log_vcs_of(path, |r| f(r as &dyn Backend))
     }
 
-    /// `with_repo_recorded` through the backend-agnostic Changes-view surface.
+    /// `with_vcs_recorded` through the backend-agnostic Changes-view surface.
     pub fn with_backend_recorded<T>(
         &self,
         at: Option<&Path>,
         operation: Option<&str>,
         f: impl FnOnce(&dyn Backend) -> IdeResult<T>,
     ) -> IdeResult<T> {
-        self.with_repo_recorded(at, operation, |r| f(r as &dyn Backend))
+        self.with_vcs_recorded(at, operation, |r| f(r as &dyn Backend))
     }
 
     /// Runs `f` with the project's primary git repository, or fails when the project is not under git.
@@ -1416,18 +1538,10 @@ impl Project {
         operation: Option<&str>,
         f: impl FnOnce(&Repo) -> IdeResult<T>,
     ) -> IdeResult<T> {
-        let Some(name) = operation else { return self.with_disk_sync(|| self.with_repo_at(at, f)) };
-        self.history_label(&format!("Before {name}"));
-        if let Ok(changed) = self.with_backend_at(at, |r| r.status()) {
-            for file in changed.iter().take(HISTORY_BATCH_LIMIT) {
-                if let Err(e) = self.history.record_file(&file.path, &format!("Before {name}"), false) {
-                    tracing::debug!("local history: {e}");
-                }
-            }
-        }
-        let result = self.with_disk_sync(|| self.with_repo_at(at, f));
-        self.history_label(&format!("After {name}"));
-        result
+        self.with_vcs_recorded(at, operation, |repo| match repo {
+            VcsRepo::Git(git) => f(git),
+            VcsRepo::Svn(_) => Err(IdeError::unavailable("repository is not a Git repository")),
+        })
     }
 
     fn history_label(&self, label: &str) {

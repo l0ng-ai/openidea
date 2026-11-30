@@ -11,11 +11,13 @@ pub async fn vcs_status(host: &Host, window: &str) -> IdeResult<Vec<FileStatus>>
         let settings = project.settings.effective();
         let repos = project.repos();
         if repos.is_empty() {
-            return Err(ide_core::IdeError::unavailable("project is not a git repository"));
+            return Err(ide_core::IdeError::unavailable("project has no version control repository"));
         }
         for r in repos.all() {
             r.set_ignored_names(settings.ignored_names());
-            r.set_cli_status(settings.vcs.git.cli_status);
+            if let Some(git) = r.as_git() {
+                git.set_cli_status(settings.vcs.git.cli_status);
+            }
         }
         repos.status()
     })
@@ -46,11 +48,13 @@ pub async fn vcs_status_paths(host: &Host, window: &str, paths: Vec<std::path::P
         let settings = project.settings.effective();
         let repos = project.repos();
         if repos.is_empty() {
-            return Err(ide_core::IdeError::unavailable("project is not a git repository"));
+            return Err(ide_core::IdeError::unavailable("project has no version control repository"));
         }
         for r in repos.all() {
             r.set_ignored_names(settings.ignored_names());
-            r.set_cli_status(settings.vcs.git.cli_status);
+            if let Some(git) = r.as_git() {
+                git.set_cli_status(settings.vcs.git.cli_status);
+            }
         }
         repos.status_paths(&paths)
     })

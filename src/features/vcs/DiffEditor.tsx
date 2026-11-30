@@ -135,7 +135,7 @@ import {
 } from "./stagedDocument";
 import { baseName, effectiveKind, stripSlash } from "./model";
 import { errorMessage, logConsole, readWorkingText, runOp, saveAll } from "./ops";
-import { refreshNow, repoOf, useVcs } from "./store";
+import { refreshNow, repoKindOf, repoOf, useVcs } from "./store";
 import styles from "./DiffEditor.module.css";
 
 /** Commands of the focused diff viewer (diff.* actions, vcs.nextChange / prevChange). */
@@ -1725,9 +1725,10 @@ function TwoPaneDiff({
     if (!target) return [];
     const view = pane.view;
     const text = target.revision ? view.state.doc.toString() : undefined;
+    const svn = repoKindOf(target.path) === "svn";
     return [
       {
-        label: annotationsShown(view) ? "Close Annotations" : "Annotate with Git Blame",
+        label: annotationsShown(view) ? "Close Annotations" : svn ? "Annotate" : "Annotate with Git Blame",
         run: () => void toggleAnnotations(view, target.path, text, target.revision),
       },
     ];

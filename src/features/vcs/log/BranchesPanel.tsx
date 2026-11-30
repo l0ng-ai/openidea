@@ -29,7 +29,7 @@ import { canUpdateBranch, useBranchesPane, type BranchTarget } from "../logPaneA
 import { reloadLog, scopedLogRepositories, setLogBranches, setLogFilters, useGitLog } from "../logStore";
 import { branchesByRepo } from "../multiRoot";
 import { branchRepositoryRoots, commonBranches } from "../repoBranches";
-import { currentRepo, loadBranches, repoName, useVcs } from "../store";
+import { currentRepo, loadBranches, repoKind, repoName, useVcs } from "../store";
 import { useBranchWorktrees } from "../worktrees";
 import { useLogRepositories, useReadOnlyLog } from "./logHooks";
 
@@ -90,7 +90,8 @@ export function BranchesPanel() {
   const logGeneration = useGitLog((s) => s.generation);
   const selectedBranches = useVcs((s) => s.branches);
   const observations = useVcs((s) => s.unfetched);
-  const logRepositories = useLogRepositories();
+  const rawLogRepositories = useLogRepositories();
+  const logRepositories = useMemo(() => rawLogRepositories.filter((r) => repoKind(r) !== "svn"), [rawLogRepositories]);
   const branchRoots = useVcs((s) => s.branchRoots);
   const availableRepositories = useMemo(
     () => branchRepositoryRoots(logRepositories, branchRoots),

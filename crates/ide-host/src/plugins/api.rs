@@ -2729,7 +2729,7 @@ impl HostApi for PluginApi {
             return Ok(Vec::new());
         }
         let Some(repo) = ide_vcs::Repo::discover(root).map_err(failed)? else { return Ok(Vec::new()) };
-        plugin_remotes(&repo)
+        plugin_remotes(&ide_vcs::VcsRepo::Git(std::sync::Arc::new(repo)))
     }
 
     fn vcs_roots(&self, root: &Path) -> Result<Vec<String>, HostError> {
@@ -5195,8 +5195,11 @@ fn from_window<'a>(client: Option<&'a str>, what: &str) -> Result<&'a str, HostE
     client.ok_or_else(|| HostError::Invalid(format!("can only {what} from a command the user invoked")))
 }
 
-fn plugin_remotes(repo: &ide_vcs::Repo) -> Result<Vec<(String, String)>, HostError> {
-    Ok(repo.remotes().map_err(failed)?.into_iter().map(|r| (r.name, without_credentials(&r.url))).collect())
+fn plugin_remotes(repo: &ide_vcs::VcsRepo) -> Result<Vec<(String, String)>, HostError> {
+    let Some(git) = repo.as_git() else {
+        return Ok(Vec::new());
+    };
+    Ok(git.remotes().map_err(failed)?.into_iter().map(|r| (r.name, without_credentials(&r.url))).collect())
 }
 
 /// `url` without the `user:password@` a remote may carry (`https://user:token@host/…`):

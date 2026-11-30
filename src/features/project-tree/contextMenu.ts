@@ -10,7 +10,7 @@ import { useBuildPresentation } from "@/platform/projectPresentation";
 import { attachedProjectOf, currentDetectedRoots, currentRoots } from "@/platform/projectRoots";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import type { MenuItem } from "@/ui";
-import { menuGroupItems, gitMenuItems, toolWindowService, type MenuGroupContext } from "@/workbench/contributions";
+import { menuGroupItems, toolWindowService, vcsSubmenu, type MenuGroupContext } from "@/workbench/contributions";
 import type { FolderRole } from "@/platform/languageSettings";
 import { canAddAsLibrary, isLibraryNode, openAddAsLibraryDialog } from "./addLibrary";
 import { directoryRole, markDirectory } from "./markDirectory";
@@ -45,7 +45,7 @@ import { canDownload } from "./download";
 import { isSameOrInside } from "./paths";
 import { useProjectTree } from "./store";
 import { tx, txPart } from "@/platform/i18n";
-import { gitEnabled } from "@/platform/gitEnabled";
+import { vcsEnabled } from "@/platform/gitEnabled";
 
 /** Keys handled by the project view itself (the default keymap has no entries for them). */
 export const LOCAL_KEYS: Record<string, string> = {
@@ -387,25 +387,22 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
       ]),
   );
 
-  // Git › (`vcsAvailable` also covers repositories nested below a non-Git project root)
-  if (inWorkspace && gitEnabled() && (project?.isGit || getContext().vcsAvailable === true)) {
+  // Git / Subversion › (`vcsAvailable` also covers repositories nested below a non-VCS project root)
+  if (
+    inWorkspace &&
+    vcsEnabled() &&
+    (project?.hasVcs || project?.isGit || project?.isSvn || getContext().vcsAvailable === true)
+  ) {
     const dirs = nodes.map((n) => n.dir);
-    push(
-      submenu(
-        "git",
-        "Git",
-        [
-          // Shared with the editor and editor tab menus (IDEA keeps the per-menu groups in sync).
-          ...gitMenuItems({
-            paths: nodes.map((n) => n.path),
-            dirs,
-            file: !!singleFile,
-            ignore: nonRoot.length === nodes.length && nodes.length > 0 && nodes.every((n) => !n.placeholder),
-          }),
-        ],
-        "branch",
-      ),
-    );
+    const paths = nodes.map((n) => n.path);
+    const canIgnore = nonRoot.length === nodes.length && nodes.length > 0 && nodes.every((n) => !n.placeholder);
+    const menu = vcsSubmenu({
+      paths,
+      dirs,
+      file: !!singleFile,
+      ignore: canIgnore,
+    });
+    push(submenu(menu.label === "Subversion" ? "subversion" : "git", menu.label, menu.submenu, "branch"));
   }
 
   push(

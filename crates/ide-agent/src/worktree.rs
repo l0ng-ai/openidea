@@ -30,13 +30,14 @@ fn discover(path: &Path) -> IdeResult<Option<Repo>> {
 /// `cwd`, else `cwd`. `None` when only the repository holding `cwd` (if any) is there.
 fn nested_repos(cwd: &Path) -> IdeResult<Option<(PathBuf, Vec<Repo>)>> {
     let Ok(cwd) = dunce::canonicalize(cwd) else { return Ok(None) };
-    let found = ide_vcs::Repos::discover(&cwd, &|_| false)?;
-    if found.all().iter().all(|r| cwd.starts_with(r.root())) {
+    let found = ide_vcs::Repos::discover_with(&cwd, &|_| false, ide_vcs::DiscoverOptions { git: true, svn: false })?;
+    let git_repos = found.git_repos();
+    if git_repos.iter().all(|r| cwd.starts_with(r.root())) {
         return Ok(None);
     }
-    let base = found.all().iter().map(|r| r.root()).filter(|r| cwd.starts_with(r)).max().unwrap_or(&cwd).to_path_buf();
+    let base = git_repos.iter().map(|r| r.root()).filter(|r| cwd.starts_with(r)).max().unwrap_or(&cwd).to_path_buf();
     let mut repos = Vec::new();
-    for r in found.all() {
+    for r in git_repos {
         repos.extend(discover(r.root())?);
     }
     Ok(Some((base, repos)))

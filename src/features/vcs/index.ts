@@ -4,18 +4,21 @@
  * merge and Local History editors, remote operations.
  */
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
-import { installGitEnabledContext, whileGitEnabled } from "@/platform/gitEnabled";
+import { installGitEnabledContext, whileVcsEnabled } from "@/platform/gitEnabled";
 import { useTodoSettings } from "@/platform/todo";
 import { editorsFor, registerEditorContribution } from "@/editor/api";
 import {
+  gitMenuItems,
   notifications,
   provideChangesViewSelection,
+  provideVcsSubmenu,
   registerEditorKind,
   registerMenuGroup,
   registerOverlay,
   registerStatusItem,
   registerTitleItem,
   registerToolWindow,
+  type ToolWindowContribution,
 } from "@/workbench/contributions";
 import { executeAction, registerActions } from "@/platform/actions";
 import { getContext } from "@/platform/context";
@@ -72,13 +75,18 @@ import { closeLogTab, installGitLog, selectGitTab, useGitLog } from "./logStore"
 import {
   currentRepoRoot,
   existsOnDisk,
+  hasGitRepos,
+  hasSvnRepos,
   installVcsStore,
+  isSvnOnly,
   onConflictsChanged,
   onConflictsCleared,
+  repoKindOf,
   repoName,
   repoOf,
   selectRepo,
   useVcs,
+  type VcsState,
 } from "./store";
 import { installRootSync } from "./rootSync";
 import { tx } from "@/platform/i18n";
@@ -90,6 +98,48 @@ import { copyBranchNameActions } from "./copyBranchName";
 import { copyRepositoryPathActions, registerCopyRepositoryPath } from "./copyRepositoryPath";
 import { activateSettingsPages } from "./settingsPages";
 import { registerStagedEditor } from "./StagedEditor";
+import { registerSvnActions, svnMenuItems } from "./svn";
+
+const GitToolWindowComp: ToolWindowContribution["component"] = lazyComponent(
+  () => import("./GitLog").then((m) => m.GitToolWindow),
+  { prefetch: true },
+);
+const GitTabsComp: ToolWindowContribution["headerContent"] = lazyComponent(() =>
+  import("./GitLog").then((m) => m.GitTabs),
+);
+
+function vcsToolWindowTitle(s: VcsState): string {
+  if (isSvnOnly(s)) return "Subversion";
+  if (hasSvnRepos(s) && hasGitRepos(s)) return "Version Control";
+  return "Git";
+}
+
+function trackVcsToolWindow(): () => void {
+  let currentTitle = "";
+  let disposeWin: (() => void) | null = null;
+  const sync = (s: VcsState) => {
+    const next = vcsToolWindowTitle(s);
+    if (next === currentTitle && disposeWin) return;
+    currentTitle = next;
+    disposeWin?.();
+    disposeWin = registerToolWindow({
+      id: "git",
+      title: next,
+      icon: "toolwindow-git",
+      anchor: "bottom",
+      order: 5,
+      component: GitToolWindowComp,
+      headerContent: GitTabsComp,
+    });
+  };
+  sync(useVcs.getState());
+  const unsub = useVcs.subscribe(sync);
+  return () => {
+    unsub();
+    disposeWin?.();
+    disposeWin = null;
+  };
+}
 
 /** The Resolve/Continue/Abort buttons exist in the title bar only while there is something to resolve. */
 function trackMergeRebaseItem(): () => void {
@@ -213,14 +263,11 @@ function registerGitContributions(): () => void {
     registerOverlay({ id: "vcs.syncCommits", component: SyncCommitsPopupHost }),
     activateConflictBanner(),
     trackCommitWindow(),
-    registerToolWindow({
-      id: "git",
-      title: "Git",
-      icon: "toolwindow-git",
-      anchor: "bottom",
-      order: 5,
-      component: lazyComponent(() => import("./GitLog").then((m) => m.GitToolWindow), { prefetch: true }),
-      headerContent: lazyComponent(() => import("./GitLog").then((m) => m.GitTabs)),
+    trackVcsToolWindow(),
+    provideVcsSubmenu((ctx) => {
+      const target = ctx.paths[0];
+      const svn = target ? repoKindOf(target) === "svn" : isSvnOnly();
+      return svn ? { label: "Subversion", submenu: svnMenuItems(ctx) } : { label: "Git", submenu: gitMenuItems(ctx) };
     }),
     registerEditorContribution({
       id: "vcs.changeMarkers",
@@ -234,9 +281,10 @@ function registerGitContributions(): () => void {
       items: (_menu, { paths: [path] }) => {
         if (!path || !getContext().vcsAvailable) return [];
         const shown = editorsFor(path).some((h) => annotationsShown(h.view));
+        const svn = repoKindOf(path) === "svn";
         return [
           {
-            label: shown ? "Close Annotations" : "Annotate with Git Blame",
+            label: shown ? "Close Annotations" : svn ? "Annotate" : "Annotate with Git Blame",
             run: () => void executeAction("vcs.annotate", path),
           },
         ];
@@ -388,6 +436,7 @@ export function activate(): () => void {
     registerVcsActions(),
     activateSettingsPages(),
     registerLocalHistoryActions(),
+    registerSvnActions(),
     installChangelists(),
     trackOperationContext(),
     registerCompareActions(),
@@ -463,8 +512,8 @@ export function activate(): () => void {
       },
       icon: () => "history",
     }),
-    // Everything that shows or runs Git: registered only while Settings › Git › Enable Git integration is on.
-    whileGitEnabled(registerGitContributions),
+    // Everything that shows or runs VCS: registered while Git or Subversion integration is on.
+    whileVcsEnabled(registerGitContributions),
   ];
   return () => {
     onConflictsChanged(() => undefined);

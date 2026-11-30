@@ -25,7 +25,7 @@ import { pushHistoryRepo, rememberPushTarget } from "./pushHistory";
 import { describePush, formatPushOutcomes, partialPushReport, pushedCommits, type RepoPushOutcome } from "./pushReport";
 import { cancelIncomingCheck } from "./incomingRequest";
 import { githubHttpsFailureHelp } from "./githubHttpsFailure";
-import { beginGitWork, conflictedFiles, currentRepo, refreshNow, repoName, repoOf, useVcs } from "./store";
+import { beginGitWork, conflictedFiles, currentRepo, refreshNow, repoKind, repoName, repoOf, useVcs } from "./store";
 
 // ---------------------------------------------------------------------------
 // Console (Git tool window → Console tab)
@@ -412,7 +412,9 @@ export async function runRemoteRound<Op extends RemoteOp>(
                           ? "lfs pull"
                           : op.op;
       const description = target.detail ?? name ?? detail;
-      logConsole("cmd", `git ${command}${description ? ` (${description})` : ""}`);
+      const isSvn = repoKind(target.repo) === "svn";
+      const cliName = isSvn && command === "pull" ? "svn update" : `git ${command}`;
+      logConsole("cmd", `${cliName}${description ? ` (${description})` : ""}`);
       if ((op.op === "updateProjectBranch" || (op.op === "pull" && !op.expectedBranch)) && targets.length > 1) {
         // oxlint-disable-next-line no-await-in-loop -- this check decides whether this target is skipped before the next command
         const info = await call(commands.vcsBranchInfo(repo)).catch(() => null);

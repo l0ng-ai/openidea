@@ -13,7 +13,7 @@ import { notifications } from "@/workbench/contributions";
 import { closeBlamePopup, scheduleCloseBlamePopup, scheduleOpenBlamePopup } from "./BlamePopup";
 import { formatPrettyDay } from "@/platform/dateFormat";
 import { saveVcsSetting } from "./settingsUi";
-import { repoOf, useVcs } from "./store";
+import { repoKindOf, repoOf, useVcs } from "./store";
 
 const ZERO = /^0+$/;
 
@@ -316,12 +316,13 @@ const NAME_LABELS: Record<AnnotateNames, string> = {
 };
 const COLOR_LABELS: Record<AnnotateColors, string> = { author: "Author", order: "Order", hide: "Hide" };
 
-function optionsMenu(): MenuItem {
+function optionsMenu(isSvn = false): MenuItem {
   const c = useAnnotateColumns.getState();
   const shown = COLUMNS.filter((k) => c[k]).length;
   const { names } = useAnnotateNames.getState();
   const { colors } = useAnnotateColors.getState();
-  const { ignoreWhitespace, movement } = workflowSettings().vcs.git.annotate;
+  const { git, svn } = workflowSettings().vcs;
+  const { ignoreWhitespace, movement } = git.annotate;
   return {
     label: "Options",
     submenu: [
@@ -348,26 +349,42 @@ function optionsMenu(): MenuItem {
         })),
       },
       { kind: "separator" },
-      {
-        label: "Ignore Whitespaces",
-        checked: ignoreWhitespace,
-        run: () => saveVcsSetting("vcs.git.annotate.ignoreWhitespace", !ignoreWhitespace, "global"),
-      },
-      {
-        label: "Detect Movements Within File",
-        checked: movement !== "none",
-        run: () => saveVcsSetting("vcs.git.annotate.movement", movement === "none" ? "withinFile" : "none", "global"),
-      },
-      {
-        label: "Detect Movements Across Files",
-        checked: movement === "acrossFiles",
-        run: () =>
-          saveVcsSetting(
-            "vcs.git.annotate.movement",
-            movement === "acrossFiles" ? "withinFile" : "acrossFiles",
-            "global",
-          ),
-      },
+      ...(isSvn
+        ? [
+            {
+              label: "Ignore Whitespaces",
+              checked: svn.annotateIgnoreWhitespace,
+              run: () => saveVcsSetting("vcs.svn.annotateIgnoreWhitespace", !svn.annotateIgnoreWhitespace, "global"),
+            },
+            {
+              label: "Include Merged Revisions (-g)",
+              checked: svn.annotateUseMergeHistory,
+              run: () => saveVcsSetting("vcs.svn.annotateUseMergeHistory", !svn.annotateUseMergeHistory, "global"),
+            },
+          ]
+        : [
+            {
+              label: "Ignore Whitespaces",
+              checked: ignoreWhitespace,
+              run: () => saveVcsSetting("vcs.git.annotate.ignoreWhitespace", !ignoreWhitespace, "global"),
+            },
+            {
+              label: "Detect Movements Within File",
+              checked: movement !== "none",
+              run: () =>
+                saveVcsSetting("vcs.git.annotate.movement", movement === "none" ? "withinFile" : "none", "global"),
+            },
+            {
+              label: "Detect Movements Across Files",
+              checked: movement === "acrossFiles",
+              run: () =>
+                saveVcsSetting(
+                  "vcs.git.annotate.movement",
+                  movement === "acrossFiles" ? "withinFile" : "acrossFiles",
+                  "global",
+                ),
+            },
+          ]),
     ],
   };
 }
@@ -484,6 +501,14 @@ class BlameRefresher implements PluginValue {
     this.off = [
       onWorkflowSettingsChange(
         (s) => s.vcs.git.annotate,
+        () => this.schedule(0),
+      ),
+      onWorkflowSettingsChange(
+        (s) => s.vcs.svn.annotateUseMergeHistory,
+        () => this.schedule(0),
+      ),
+      onWorkflowSettingsChange(
+        (s) => s.vcs.svn.annotateIgnoreWhitespace,
         () => this.schedule(0),
       ),
       useAnnotateNames.subscribe(() => this.schedule(0)),
@@ -694,18 +719,22 @@ function blameExtension(lines: BlameLine[], source: BlameSource): Extension {
                         void import("./annotateRevision").then((m) => m.annotatePreviousRevision(origin, l.commit)),
                     },
                     {
-                      label: "Show Commit in Git Log",
+                      label: repoKindOf(path) === "svn" ? "Show Revision in Subversion Log" : "Show Commit in Git Log",
                       icon: "commit",
                       run: () => void executeAction("vcs.showCommit", l.commit),
                     },
-                    {
-                      label: "Ignore This Commit",
-                      icon: "hide",
-                      run: () => void ignoreCommit(path, l.commit, () => view.plugin(refresher)?.schedule(0)),
-                    },
+                    ...(repoKindOf(path) === "svn"
+                      ? []
+                      : [
+                          {
+                            label: "Ignore This Commit",
+                            icon: "hide",
+                            run: () => void ignoreCommit(path, l.commit, () => view.plugin(refresher)?.schedule(0)),
+                          },
+                        ]),
                   ]
                 : []),
-              optionsMenu(),
+              optionsMenu(repoKindOf(path) === "svn"),
             ]);
             return true;
           },
@@ -761,7 +790,10 @@ export async function toggleAnnotations(view: EditorView, path: string, text?: s
         group: "vcs",
         level: "info",
         title: "Nothing to annotate",
-        body: "The file has no committed history in Git.",
+        body:
+          repoKindOf(path) === "svn"
+            ? "The file has no committed history in Subversion."
+            : "The file has no committed history in Git.",
       });
       return;
     }

@@ -12,6 +12,14 @@ use std::time::Instant;
 pub use text_encoding::TextEncoding;
 pub use write::PendingChange;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum VcsKind {
+    #[default]
+    Git,
+    Svn,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ChangeKind {
@@ -424,6 +432,9 @@ pub struct CommitOptions {
     pub author_date: Option<String>,
     /// False skips the pre-commit and commit-msg hooks (`--no-verify`).
     pub run_hooks: bool,
+    /// Keep SVN file locks after commit (`--no-unlock`).
+    #[serde(default)]
+    pub keep_locks: bool,
     /// Files committed with only some of their changes (IDEA's partial commit). They are
     /// committed through a temporary index, so neither the working tree nor the other
     /// entries of the index change; afterwards their index entries match the new commit.
@@ -1019,6 +1030,7 @@ mod signing;
 mod staged_text;
 mod status;
 mod submodules;
+pub mod svn;
 pub use index_writes::is_own_index_write;
 pub use lfs::LfsStatus;
 pub use submodules::SubmoduleRollbackSource;
@@ -1048,9 +1060,17 @@ pub use rebase_editor::{
     RebaseEdit, RebaseEditKind, RebaseEditorOperation, RebaseEditorReply, RebaseFixupMessage, RebaseTodoRow,
 };
 pub use remotes::{FetchReport, Remote};
-pub use roots::{ProjectUpdateTarget, Repos};
+pub use roots::{DiscoverOptions, ProjectUpdateTarget, Repos, VcsRepo};
 pub use signing::{GitSigningConfig, GitSigningEdit, GpgSigningKey, SshSigningKey};
 pub use staged_text::{StagedText, StagedTextEdit, StagingLineHunk, StagingLineHunks};
+pub use svn::{
+    SvnAnnotateOptions, SvnBranchEntry, SvnBranchLayout, SvnCliConfig, SvnCopySource, SvnDepth, SvnEligibleRevision,
+    SvnIncomingChange, SvnInfo, SvnMergeOptions, SvnMergeResult, SvnProperty, SvnPropertyDiff, SvnRemoteEntry, SvnRepo,
+    SvnSwitchOptions, SvnUpdateOptions, SvnUpdateResult, clear_auth_cache, default_svn_config_dir,
+    detected_svn_executable, set_default_svn_config, set_default_svn_executable, svn_cat_url, svn_checkout, svn_export,
+    svn_list_url, svn_remote_copy, svn_remote_delete, svn_remote_log, svn_remote_mkdir, svn_version,
+    with_svn_executable,
+};
 
 fn clone_args(url: &str, dest: &str, depth: Option<u32>, recurse_submodules: bool) -> IdeResult<Vec<String>> {
     if depth == Some(0) {

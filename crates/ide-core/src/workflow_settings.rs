@@ -18,6 +18,7 @@ pub struct VcsSettings {
     pub limit_history: bool,
     pub history_limit: u32,
     pub git: GitSettings,
+    pub svn: SvnSettings,
     pub commit: CommitSettings,
     pub confirmation: VcsConfirmationSettings,
     pub shelf: ShelfSettings,
@@ -38,6 +39,14 @@ pub struct GithubSettings {
     pub account: String,
 }
 
+/// Explicit VCS selection when a directory supports both Git and Subversion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum VcsMappingKind {
+    Git,
+    Svn,
+}
+
 /// Directory Mappings on top of repository detection. Paths are relative to the project
 /// root (`.` for the root itself) or absolute outside it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -47,11 +56,14 @@ pub struct VcsMappings {
     pub excluded: Vec<String>,
     /// Repository roots detection does not reach (outside the project, or deeper).
     pub added: Vec<String>,
+    /// Explicit VCS choice for directories that have both `.git` and `.svn` (or overridden roots).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub kinds: std::collections::BTreeMap<String, VcsMappingKind>,
 }
 
 impl VcsMappings {
     pub fn is_empty(&self) -> bool {
-        self.excluded.is_empty() && self.added.is_empty()
+        self.excluded.is_empty() && self.added.is_empty() && self.kinds.is_empty()
     }
 
     /// `path` resolved against `project_root`.
@@ -74,6 +86,7 @@ impl Default for VcsSettings {
             limit_history: true,
             history_limit: 1000,
             git: GitSettings::default(),
+            svn: SvnSettings::default(),
             commit: CommitSettings::default(),
             confirmation: VcsConfirmationSettings::default(),
             shelf: ShelfSettings::default(),
@@ -233,6 +246,54 @@ impl Default for GitSettings {
             stash_diff_target: StashDiffTarget::default(),
             staging_area: false,
             cli_status: false,
+        }
+    }
+}
+
+/// Per-working-copy branch layout configuration for Subversion (`vcs.svn.branchConfigurations`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SvnBranchConfig {
+    pub trunk_url: String,
+    pub branch_locations: Vec<String>,
+}
+
+/// Version Control › Subversion (`vcs.svn`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SvnSettings {
+    /// Subversion integration on: off, the IDE finds no SVN working copies and runs no svn.
+    pub enabled: bool,
+    /// Path to the svn executable; empty = auto-detect.
+    pub executable: String,
+    /// Custom Subversion configuration directory (`--config-dir`); empty = default (`~/.subversion`).
+    pub config_dir: String,
+    /// Automatically trust self-signed / untrusted SSL server certificates during network operations.
+    pub trust_server_cert: bool,
+    /// HTTP timeout in seconds passed via `servers:global:http-timeout`.
+    pub http_timeout: u32,
+    /// Skip svn:externals during Update (`--ignore-externals`).
+    pub ignore_externals: bool,
+    /// Include merge history in Annotate (`svn blame -g`).
+    pub annotate_use_merge_history: bool,
+    /// Ignore whitespace changes in Annotate (`svn blame -x -w`).
+    pub annotate_ignore_whitespace: bool,
+    /// Per-repository trunk and branch base URLs (IDEA's Configure Branches…).
+    pub branch_configurations: BTreeMap<String, SvnBranchConfig>,
+}
+
+impl Default for SvnSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            executable: String::new(),
+            config_dir: String::new(),
+            trust_server_cert: false,
+            http_timeout: 60,
+            ignore_externals: false,
+            annotate_use_merge_history: false,
+            annotate_ignore_whitespace: true,
+            branch_configurations: BTreeMap::new(),
         }
     }
 }

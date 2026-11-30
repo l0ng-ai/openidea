@@ -1665,6 +1665,26 @@ export interface GitMenuContext {
   editorSelection?: boolean;
 }
 
+export interface VcsSubmenu {
+  label: string;
+  submenu: MenuItem[];
+}
+
+let vcsSubmenuProvider: ((ctx: GitMenuContext) => VcsSubmenu) | null = null;
+
+/** Contributes the active VCS submenu builder (Git or Subversion per target path). */
+export function provideVcsSubmenu(fn: (ctx: GitMenuContext) => VcsSubmenu): () => void {
+  vcsSubmenuProvider = fn;
+  return () => {
+    if (vcsSubmenuProvider === fn) vcsSubmenuProvider = null;
+  };
+}
+
+/** Returns the VCS submenu (`Git` or `Subversion`) for the given context. */
+export function vcsSubmenu(ctx: GitMenuContext): VcsSubmenu {
+  return vcsSubmenuProvider ? vcsSubmenuProvider(ctx) : { label: "Git", submenu: gitMenuItems(ctx) };
+}
+
 /**
  * Git › shared by the editor, editor tab and project view menus (IDEA keeps the
  * per-menu groups in sync). Items are plain action rows, so unregistered actions

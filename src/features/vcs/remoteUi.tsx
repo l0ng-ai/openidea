@@ -53,7 +53,18 @@ import {
 } from "./pushInspection";
 import { splitTracked, type PushOp } from "./pushTarget";
 import { formatPushOutcomes, partialPushReport, type RepoPushOutcome } from "./pushReport";
-import { currentRepo, currentRepoRoot, refreshNow, repoName, useVcs } from "./store";
+import {
+  currentRepo,
+  currentRepoRoot,
+  gitRoots,
+  hasSvnRepos,
+  isSvnOnly,
+  refreshNow,
+  repoKind,
+  repoName,
+  useVcs,
+} from "./store";
+import { openSvnUpdateDialog } from "./svn";
 import { stripRemotePrefix, TargetBranchInput } from "./TargetBranchInput";
 import styles from "./common.module.css";
 import { useRowHeight } from "@/ui/density";
@@ -71,6 +82,11 @@ export function updateRepos(target: UpdateTarget): Array<string | null> {
 export function showUpdateDialog(target: UpdateTarget = {}) {
   const { vcs } = workflowSettings();
   const repos = target.repo === undefined ? [] : updateRepos(target);
+  const singleTarget = repos.length === 1 ? repos[0] : null;
+  if (vcs.confirmation.showUpdateOptions && (isSvnOnly() || (singleTarget && repoKind(singleTarget) === "svn"))) {
+    openSvnUpdateDialog(singleTarget);
+    return;
+  }
   if (!vcs.confirmation.showUpdateOptions) return void updateProject(vcs.git.updateMethod === "rebase", repos);
   openDialog((close) => <UpdateDialog repos={repos} onClose={close} />);
 }
@@ -126,6 +142,7 @@ interface UpdateDialogProps {
 
 function UpdateDialog({ repos, onClose }: UpdateDialogProps) {
   const branch = useVcs((s) => s.branch);
+  const hasSvn = useVcs((s) => hasSvnRepos(s));
   const single = useVcs((s) => s.roots.length <= 1);
   // Default from Settings › Version Control › Git › Update method; the choice is kept there.
   const [rebase, setRebase] = useState(() => workflowSettings().vcs.git.updateMethod === "rebase");
@@ -210,6 +227,11 @@ function UpdateDialog({ repos, onClose }: UpdateDialogProps) {
             <T>Uncommitted changes are stashed before the update and restored afterwards.</T>
           )}
         </div>
+        {hasSvn && (
+          <div className={styles.hint}>
+            <T>Subversion working copies will be updated with svn update.</T>
+          </div>
+        )}
       </div>
     </Dialog>
   );
@@ -305,17 +327,18 @@ export interface PushReviewTarget extends InspectionTarget {
 }
 
 export async function showPushDialog(target: PushTarget = {}) {
+  if (isSvnOnly()) return;
   const project = useProject.getState().project;
-  const roots = target.review?.map(({ repo }) => repo) ?? target.repositories;
-  const repositories = roots ? [...new Set(roots)] : undefined;
-  if (repositories?.length === 0) return;
+  const rawRoots = target.review?.map(({ repo }) => repo) ?? target.repositories;
+  const filteredRoots = rawRoots?.filter((r) => repoKind(r) !== "svn");
+  if (rawRoots && !filteredRoots?.length) return;
+  const repositories = filteredRoots ? [...new Set(filteredRoots)] : undefined;
   const only = repositories?.length === 1 ? repositories[0] : target.repo;
   const repo = only === undefined ? undefined : (only ?? currentRepoRoot() ?? undefined);
+  if (repo && repoKind(repo) === "svn") return;
   await refreshNow();
-  if (useProject.getState().project !== project) return;
-  const multi = repositories
-    ? repositories.length > 1
-    : useVcs.getState().roots.length > 1 && !target.branch && !target.revision;
+  if (useProject.getState().project !== project || isSvnOnly()) return;
+  const multi = repositories ? repositories.length > 1 : gitRoots().length > 1 && !target.branch && !target.revision;
   openDialog((close) =>
     multi ? (
       <MultiPushDialog
@@ -437,10 +460,11 @@ function MultiPushDialog({
 }: MultiPushDialogProps) {
   const rowHeight = useRowHeight(22);
   const allRoots = useVcs((s) => s.roots);
-  const roots = useMemo(
-    () => repositories ?? (only === undefined ? allRoots : allRoots.filter((r) => r === only)),
-    [repositories, allRoots, only],
-  );
+  const rootKinds = useVcs((s) => s.rootKinds);
+  const roots = useMemo(() => {
+    const base = repositories ?? (only === undefined ? allRoots : allRoots.filter((r) => r === only));
+    return base.filter((r) => (rootKinds[r] ?? "git") !== "svn");
+  }, [repositories, allRoots, only, rootKinds]);
   const [repos, setRepos] = useState<RepoPush[] | null>(null);
   const [checked, setChecked] = useState<Set<string>>(() => new Set());
   const [expanded, setExpanded] = useState<Set<string>>(

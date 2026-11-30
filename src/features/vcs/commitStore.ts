@@ -47,6 +47,8 @@ interface CommitState extends CommitAuthorDetails {
   signOff: boolean;
   /** Commit Options › Run Git hooks. */
   runHooks: boolean;
+  /** Commit Options › Subversion › Keep locks (`--no-unlock`). */
+  keepLocks: boolean;
   groupByDir: boolean;
   /** Group the changes into Staged / Unstaged instead of one "Changes" group. */
   groupByStaging: boolean;
@@ -107,6 +109,7 @@ export const useCommit = create<CommitState>(() => ({
   signOff: false,
   ...DEFAULT_COMMIT_AUTHOR,
   runHooks: true,
+  keepLocks: false,
   groupByDir: readBool("openidea.vcs.groupByDir", false),
   groupByStaging: readBool("openidea.vcs.groupByStaging", false),
   groupByRepo: readBool("openidea.vcs.groupByRepo", true),
@@ -148,7 +151,8 @@ export function sameCommitDraft(a: CommitState, b: CommitState): boolean {
     a.author === b.author &&
     a.authorDate === b.authorDate &&
     a.signOff === b.signOff &&
-    a.runHooks === b.runHooks
+    a.runHooks === b.runHooks &&
+    a.keepLocks === b.keepLocks
   );
 }
 

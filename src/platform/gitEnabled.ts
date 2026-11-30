@@ -14,37 +14,83 @@ export function useGitEnabled(): boolean {
   return useWorkflowSettings((w) => w.vcs.git.enabled);
 }
 
+export function svnEnabled(): boolean {
+  return workflowSettings().vcs.svn.enabled;
+}
+
+export function vcsEnabled(): boolean {
+  const vcs = workflowSettings().vcs;
+  return vcs.git.enabled || vcs.svn.enabled;
+}
+
+export function useVcsEnabled(): boolean {
+  return useWorkflowSettings((w) => w.vcs.git.enabled || w.vcs.svn.enabled);
+}
+
 /**
- * Keeps the `gitDisabled` context key (for `when` clauses) in step with the setting.
- * Unset it reads as enabled, so a window that never installs it keeps its Git actions.
+ * Keeps `gitDisabled`, `svnDisabled`, and `vcsDisabled` context keys (for `when` clauses)
+ * in step with Settings › Version Control.
  */
 export function installGitEnabledContext(): () => void {
-  setContext("gitDisabled", !gitEnabled());
-  const off = onWorkflowSettingsChange(
-    (w) => w.vcs.git.enabled,
-    (on) => setContext("gitDisabled", !on),
-  );
+  const sync = () => {
+    const git = gitEnabled();
+    const svn = svnEnabled();
+    setContext("gitDisabled", !git);
+    setContext("svnDisabled", !svn);
+    setContext("vcsDisabled", !git && !svn);
+  };
+  sync();
+  const offGit = onWorkflowSettingsChange((w) => w.vcs.git.enabled, sync);
+  const offSvn = onWorkflowSettingsChange((w) => w.vcs.svn.enabled, sync);
   return () => {
-    off();
+    offGit();
+    offSvn();
     setContext("gitDisabled", false);
+    setContext("svnDisabled", false);
+    setContext("vcsDisabled", false);
   };
 }
 
-/** Runs `register` while Git integration is on and disposes what it registered while it is off. */
-export function whileGitEnabled(register: () => () => void): () => void {
+function whileSettingEnabled(
+  read: () => boolean,
+  subscribe: (cb: () => void) => () => void,
+  register: () => () => void,
+): () => void {
   let dispose: (() => void) | null = null;
-  const sync = (on: boolean) => {
+  const sync = () => {
+    const on = read();
     if (on && !dispose) dispose = register();
     else if (!on && dispose) {
       dispose();
       dispose = null;
     }
   };
-  sync(gitEnabled());
-  const off = onWorkflowSettingsChange((w) => w.vcs.git.enabled, sync);
+  sync();
+  const off = subscribe(sync);
   return () => {
     off();
     dispose?.();
     dispose = null;
   };
+}
+
+/** Runs `register` while Git integration is on and disposes what it registered while it is off. */
+export function whileGitEnabled(register: () => () => void): () => void {
+  return whileSettingEnabled(gitEnabled, (cb) => onWorkflowSettingsChange((w) => w.vcs.git.enabled, cb), register);
+}
+
+/** Runs `register` while either Git or Subversion integration is on. */
+export function whileVcsEnabled(register: () => () => void): () => void {
+  return whileSettingEnabled(
+    vcsEnabled,
+    (cb) => {
+      const a = onWorkflowSettingsChange((w) => w.vcs.git.enabled, cb);
+      const b = onWorkflowSettingsChange((w) => w.vcs.svn.enabled, cb);
+      return () => {
+        a();
+        b();
+      };
+    },
+    register,
+  );
 }
