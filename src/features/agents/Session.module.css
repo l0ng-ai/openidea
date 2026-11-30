@@ -149,18 +149,23 @@
   color: var(--fg-subtle);
 }
 
-/* The archived / interrupted / waiting-for-network notice above the conversation. */
+/* Inset session notices share the composer and permission card geometry. */
 .banner {
   flex: none;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1) var(--space-2);
-  min-height: 36px;
-  padding: 9px 12px;
+  min-height: calc(var(--h-control) + var(--space-2) * 2);
+  padding: var(--space-1-5) var(--space-2);
   background: var(--bg-feedback-warning);
-  border-bottom: 1px solid var(--border-feedback-warning);
+  border: 1px solid var(--border-feedback-warning);
+  border-radius: var(--radius-control);
   color: var(--fg-strong);
+}
+.bannerNeutral {
+  background: var(--bg-elev);
+  border-color: var(--border-strong);
 }
 .bannerIcon {
   flex: none;
@@ -179,7 +184,9 @@
   font-size: var(--fs-small);
 }
 .bannerActions {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -206,9 +213,7 @@
   align-items: center;
   gap: var(--space-1-5);
   padding: 2px var(--space-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-small);
-  background: var(--bg-elev);
+  --icon-color: currentColor;
 }
 
 /* The conversation with its find bar. */
@@ -1620,12 +1625,12 @@
   text-overflow: ellipsis;
 }
 
-/* An open AskUserQuestion: every question with its options, answered at once in the conversation. */
+/* Questions and forms use the same inset selection rows as the workbench lists. */
 .questionCard {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  padding: 12px;
+  padding: var(--space-3);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-control);
   background: var(--bg-elev);
@@ -1639,12 +1644,11 @@
   min-height: 0;
   max-height: 50vh;
   overflow-y: auto;
-  width: 100%;
+  width: calc(100% - var(--space-3) * 2);
   max-width: var(--session-content-width);
   margin: 0 auto 8px;
 }
 .fitWidth .questionCardPinned {
-  width: calc(100% - var(--space-3) * 2);
   max-width: none;
 }
 .questionTabCheck {
@@ -1679,43 +1683,43 @@
   border: 0;
 }
 .questionText {
-  margin-bottom: 6px;
+  margin-bottom: var(--space-1-5);
   padding: 0;
   color: var(--fg-strong);
+  font-weight: 600;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .questionTag {
-  margin: 0 8px 0 0;
-  padding: 1px 6px;
+  margin: 0 var(--space-2) 0 0;
+  padding: 1px var(--space-1-5);
   border-radius: var(--radius-small);
   background: var(--bg-hover);
   color: var(--fg-muted);
   font-size: var(--agent-fs-small, var(--fs-small));
+  font-weight: 400;
 }
 .questionLabel .questionTag {
-  margin: 0 0 0 8px;
+  margin: 0 0 0 var(--space-2);
 }
 .question .questionOption {
   display: flex;
   align-items: flex-start;
-  padding: 8px 10px;
-  border-radius: var(--radius-row);
+  min-height: var(--h-list-row);
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-selection);
 }
-/* Each option is a card of its own: separate targets, not one list with hairlines. */
-.question .questionChoices > * {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-row);
+.question .questionOption:not(:has(input:disabled)):hover {
+  background: var(--bg-tree-hover);
 }
-.question .questionChoices > *:hover {
-  border-color: var(--border-strong);
+.question .questionOption:has(input:checked) {
+  background: var(--bg-tree-selected);
 }
-.question .questionChoices > *:has(input:checked) {
-  border-color: var(--accent);
-  background: var(--bg-hover);
+.question .questionOption:has(input:checked):hover {
+  background: var(--bg-tree-selected);
 }
-.question .questionOption:hover {
-  background: var(--bg-hover);
+.question .questionOption:has(input:disabled) {
+  opacity: 0.6;
 }
 .questionOption > :first-child {
   margin-top: 1px;
@@ -1751,8 +1755,11 @@
   color: var(--fg-subtle);
   font-size: var(--agent-fs-small, var(--fs-small));
 }
+.questionOption:has(input:checked) :is(.questionDescription, .questionKey) {
+  color: var(--fg);
+}
 .questionOther {
-  margin: 2px 0 0 30px;
+  margin: var(--space-0-5) 0 0 calc(16px + var(--space-2) * 2);
 }
 .questionBody {
   display: flex;
@@ -1779,7 +1786,7 @@
 .questionPreview {
   display: grid;
   min-width: 0;
-  margin: 0 0 0 30px;
+  margin: 0 0 0 calc(16px + var(--space-2) * 2);
 }
 .questionPreviewItem {
   display: flex;

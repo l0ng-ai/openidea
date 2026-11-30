@@ -292,7 +292,7 @@ function UserMessage({
       <div className={styles.recoveryDivider} role="separator">
         <span className={styles.recoveryRule} aria-hidden="true" />
         <span className={styles.recoveryPill}>
-          <Icon name="resume" size={12} />
+          <Icon name="agent-resume" size={12} />
           <span>{tx(recoveryDividerLabel(entry.recovery))}</span>
           <MessageTime sentMs={entry.sentMs ?? null} doneMs={null} />
         </span>

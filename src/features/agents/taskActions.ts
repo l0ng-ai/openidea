@@ -348,7 +348,7 @@ export const taskActions: Action[] = [
     id: "agents.resumeAllInterrupted",
     title: "Resume All Interrupted Tasks",
     category: "Agents",
-    icon: "resume",
+    icon: "agent-resume",
     when: "projectOpen",
     keywords: ["resume", "continue", "interrupted", "recover"],
     run: async () => {
@@ -490,7 +490,7 @@ export function taskMenu(tasks: AgentTask[], below: AgentTask[] = []): MenuItem[
             kind: "action",
             action: "agents.resumeTasks",
             label: multiple ? tx`Resume (${interrupted.length})` : "Resume",
-            icon: "resume",
+            icon: "agent-resume",
             arg: interrupted.map((t) => t.id),
           },
           {
