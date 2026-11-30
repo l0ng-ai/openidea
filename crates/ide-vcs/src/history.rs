@@ -464,11 +464,16 @@ fn renamed_from(
     Ok(None)
 }
 
+/// The log index, locked only around reads and writes: Git runs without it, so commit
+/// details and one-commit queries need not wait for a long history walk.
+fn lock(index: &std::sync::Mutex<crate::log_index::LogIndex>) -> std::sync::MutexGuard<'_, crate::log_index::LogIndex> {
+    index.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 pub(crate) fn log(r: &Repo, q: &LogQuery, cancel: &CancellationToken) -> IdeResult<Vec<Commit>> {
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
-    let mut index = r.log_index.lock().unwrap_or_else(|p| p.into_inner());
     let result = if q.summary_only {
         let mut all = q.clone();
         all.skip = 0;
@@ -483,14 +488,19 @@ pub(crate) fn log(r: &Repo, q: &LogQuery, cancel: &CancellationToken) -> IdeResu
             repo.shallow_commits().map_err(gx)?.map(|ids| ids.iter().copied().collect::<Vec<_>>()).unwrap_or_default();
         let shallow: HashSet<ObjectId> = shallow_vec.iter().copied().collect();
         let key = format!("{}:{generation}:{shallow_vec:?}", serde_json::to_string(&all).map_err(gx)?);
-        let cached = index.views.get(&key).cloned();
+        let cached = lock(&r.log_index).views.get(&key).cloned();
         let view = if let Some(cached) = cached {
             cached
         } else {
             // Immutable metadata is reused across roots, filters, merges and ref changes.
             all.request = q.request;
-            let rows =
-                std::sync::Arc::new(crate::log_index::IndexedView::new(log_indexed_rows(r, &all, cancel, &mut index)?));
+            let rows = std::sync::Arc::new(crate::log_index::IndexedView::new(log_indexed_rows(
+                r,
+                &all,
+                cancel,
+                &r.log_index,
+            )?));
+            let mut index = lock(&r.log_index);
             if index.views.len() >= 4 {
                 index.views.clear();
             }
@@ -512,6 +522,7 @@ pub(crate) fn log(r: &Repo, q: &LogQuery, cancel: &CancellationToken) -> IdeResu
         let retain = q.retain_until.as_ref().and_then(|id| find_pos(id)).map(|i| i + 1).unwrap_or(0);
         let limit = if q.limit == 0 { usize::MAX } else { (q.limit as usize).max(retain.saturating_sub(start)) };
         let total = view.rows.len() as u32;
+        let mut index = lock(&r.log_index);
         let db = index.db().cloned();
         let txn = db.as_ref().and_then(|db| db.begin_read().ok());
         let table = txn.as_ref().and_then(|t| t.open_table(crate::log_index::COMMITS).ok());
@@ -538,9 +549,9 @@ pub(crate) fn log(r: &Repo, q: &LogQuery, cancel: &CancellationToken) -> IdeResu
         }
         Ok(result)
     } else {
-        log_indexed(r, q, cancel, &mut index)
+        log_indexed(r, q, cancel, &r.log_index)
     };
-    index.flush();
+    lock(&r.log_index).flush();
     result
 }
 
@@ -640,7 +651,7 @@ fn log_indexed(
     r: &Repo,
     q: &LogQuery,
     cancel: &CancellationToken,
-    index: &mut crate::log_index::LogIndex,
+    shared: &std::sync::Mutex<crate::log_index::LogIndex>,
 ) -> IdeResult<Vec<Commit>> {
     let repo = r.gix()?;
     let shallow: HashSet<ObjectId> =
@@ -676,6 +687,8 @@ fn log_indexed(
         && q.since_ms.is_none()
         && q.until_ms.is_none()
     {
+        let mut guard = lock(shared);
+        let index = &mut *guard;
         update_head_reachable(&repo, index, cancel)?;
         let id = tips[0];
         let record = index.get(&repo, id)?;
@@ -706,7 +719,9 @@ fn log_indexed(
         commit.message_truncated = false;
         return Ok(vec![commit]);
     }
-    let rows = log_indexed_rows(r, q, cancel, index)?;
+    let rows = log_indexed_rows(r, q, cancel, shared)?;
+    let mut guard = lock(shared);
+    let index = &mut *guard;
     let db = index.db().cloned();
     let txn = db.as_ref().and_then(|db| db.begin_read().ok());
     let table = txn.as_ref().and_then(|t| t.open_table(crate::log_index::COMMITS).ok());
@@ -724,7 +739,7 @@ fn log_indexed_rows(
     r: &Repo,
     q: &LogQuery,
     cancel: &CancellationToken,
-    index: &mut crate::log_index::LogIndex,
+    shared: &std::sync::Mutex<crate::log_index::LogIndex>,
 ) -> IdeResult<Vec<crate::log_index::IndexedRow>> {
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
@@ -775,7 +790,7 @@ fn log_indexed_rows(
                 }
             }
         }
-        Some(sort_subset(&repo, ids, q.order, q.first_parent, &shallow, cancel, &index.nodes)?)
+        Some(sort_shared(&repo, ids, q, &shallow, cancel, shared)?)
     } else {
         None
     };
@@ -802,14 +817,17 @@ fn log_indexed_rows(
     };
     let authors: Vec<_> =
         q.author.iter().chain(&q.authors).map(|a| a.trim().to_lowercase()).filter(|a| !a.is_empty()).collect();
-    update_head_reachable(&repo, index, cancel)?;
     let mut range_ids_set = range_ids.as_ref().map(|ids| ids.iter().copied().collect::<HashSet<_>>());
     type Walk<'a> = Box<dyn Iterator<Item = IdeResult<ObjectId>> + 'a>;
     let walk: Walk<'_> = if let Some(ids) = range_ids {
         Box::new(ids.into_iter().map(Ok))
     } else if q.summary_only {
-        let ids = index.graph(&repo, &tips, &shallow, q.first_parent, cancel)?;
-        Box::new(sort_subset(&repo, ids, q.order, q.first_parent, &shallow, cancel, &index.nodes)?.into_iter().map(Ok))
+        // One guard for both: a concurrent query with another shallow set resets `nodes`.
+        let mut guard = lock(shared);
+        let ids = guard.graph(&repo, &tips, &shallow, q.first_parent, cancel)?;
+        let sorted = sort_subset(&repo, ids, q.order, q.first_parent, &shallow, cancel, &guard.nodes)?;
+        drop(guard);
+        Box::new(sorted.into_iter().map(Ok))
     } else if repo.is_shallow().unwrap_or(false) || q.request.is_some() {
         // The process can be interrupted even during indegree preparation. Git also
         // respects shallow boundaries while retaining a topological order.
@@ -866,7 +884,7 @@ fn log_indexed_rows(
             LogOrder::Topo | LogOrder::Standard => topo::Sorting::TopoOrder,
             LogOrder::Date => topo::Sorting::DateOrder,
         };
-        let topo = topo::Builder::from_iters(&repo.objects, tips, None::<Vec<ObjectId>>)
+        let topo = topo::Builder::from_iters(&repo.objects, tips.clone(), None::<Vec<ObjectId>>)
             .sorting(sorting)
             .parents(if q.first_parent { Parents::First } else { Parents::All })
             .with_commit_graph(graph)
@@ -876,11 +894,20 @@ fn log_indexed_rows(
     };
     let walk: Walk<'_> = if q.order == LogOrder::Standard {
         let ids = walk.collect::<IdeResult<Vec<_>>>()?;
-        Box::new(sort_subset(&repo, ids, q.order, q.first_parent, &shallow, cancel, &index.nodes)?.into_iter().map(Ok))
+        Box::new(sort_shared(&repo, ids, q, &shallow, cancel, shared)?.into_iter().map(Ok))
     } else {
         walk
     };
     let text = q.text.as_deref().map(|t| TextFilter::new(r, &scopes, q, t, cancel)).transpose()?.flatten();
+    let mut guard = lock(shared);
+    let index = &mut *guard;
+    // Under the guard that builds the rows: a query run meanwhile (after a branch switch)
+    // may have moved the shared set to another HEAD.
+    update_head_reachable(&repo, index, cancel)?;
+    // A query started before a shallow change may have reset `nodes` to its older set.
+    if index.shallow != shallow {
+        index.ensure_nodes(&repo, &tips, &shallow, cancel)?;
+    }
     let db = index.db().cloned();
     let txn = db.as_ref().and_then(|db| db.begin_read().ok());
     let table = txn.as_ref().and_then(|t| t.open_table(crate::log_index::COMMITS).ok());
@@ -950,6 +977,21 @@ fn log_indexed_rows(
         }
     }
     Ok(out)
+}
+
+/// Sorts with the shared nodes only when they were built for this query's shallow set.
+fn sort_shared(
+    repo: &gix::Repository,
+    ids: Vec<ObjectId>,
+    q: &LogQuery,
+    shallow: &HashSet<ObjectId>,
+    cancel: &CancellationToken,
+    shared: &std::sync::Mutex<crate::log_index::LogIndex>,
+) -> IdeResult<Vec<ObjectId>> {
+    let guard = lock(shared);
+    let empty = HashMap::new();
+    let nodes = if &guard.shallow == shallow { &guard.nodes } else { &empty };
+    sort_subset(repo, ids, q.order, q.first_parent, shallow, cancel, nodes)
 }
 
 /// A ready-node stack gives incoming merge parents priority, while child counts
