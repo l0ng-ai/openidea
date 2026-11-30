@@ -13,7 +13,8 @@
  * The cache outlives the editor view (switching tabs remounts it) until other
  * files change, a language server settles or its classpath changes: on some servers (jdtls) every
  * implementation search walks the whole workspace, so asking again is costly.
- * Library sources ask no inheritors from the server (`isLibrarySource`).
+ * Library sources ask no inheritors from the server (`isLibrarySource`); explicit
+ * Go to Implementation still answers.
  */
 import { RangeSet, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
@@ -826,11 +827,13 @@ class MarkersPlugin {
 }
 
 /**
- * In a library every method's overriders would be searched for across the whole project,
- * one search per visible method: only its classes and interfaces get ↓ markers.
+ * Library symbols are referenced everywhere, so an inheritor search walks the whole
+ * project and its dependencies (jdtls builds a full type hierarchy). A JDK interface
+ * such as `java.util.function.Function` then keeps the status bar at "Creating type
+ * hierarchy" and times out. Keep super-method markers, but ask for no inheritors.
  */
 export function libraryCandidates(candidates: readonly MarkerCandidate[]): MarkerCandidate[] {
-  return candidates.map((c) => (c.method && c.inheritable ? { ...c, inheritable: false } : c));
+  return candidates.map((c) => ({ ...c, inheritable: false, implicit: false }));
 }
 
 /** LSP access for one pass: this document's outline as known, others' opened on demand, each asked once. */

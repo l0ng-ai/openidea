@@ -18,6 +18,8 @@ export interface SessionTab {
   input?: EditorInput;
   pinned?: boolean;
   preview?: boolean;
+  /** A library source (read-only), e.g. an SDK interface code navigation opened outside the project. */
+  library?: boolean;
 }
 
 export type SessionLayout =
@@ -43,11 +45,15 @@ const STORAGE_PREFIX = "openidea.editorSession.v1:";
 
 const isFileTab = (t: Tab) => t.input.kind === "file" && !!t.input.path;
 
-/** `restorable`: whether a non-file tab is saved (its kind asked for it). */
+/**
+ * `restorable`: whether a non-file tab is saved (its kind asked for it). `library`: whether a
+ * file tab shows a library source, so it opens read-only again.
+ */
 export function serializeSession(
   s: TabsState,
   files: Record<string, FileViewState>,
   restorable: (input: EditorInput) => boolean = () => false,
+  library: (path: string) => boolean = () => false,
 ): EditorSession | null {
   const saved = (t: Tab) => isFileTab(t) || (t.input.kind !== "file" && restorable(t.input));
   const walk = (n: LayoutNode): SessionLayout | null => {
@@ -66,6 +72,7 @@ export function serializeSession(
           ...(isFileTab(t) ? { path: t.input.path! } : { input: { ...t.input } }),
           ...(t.pinned ? { pinned: true } : {}),
           ...(t.preview ? { preview: true } : {}),
+          ...(isFileTab(t) && library(t.input.path!) ? { library: true } : {}),
         })),
         active,
       };
@@ -149,6 +156,17 @@ export function parseSession(raw: unknown): EditorSession | null {
     activePane: typeof r.activePane === "number" ? Math.max(0, Math.floor(r.activePane)) : 0,
     files,
   };
+}
+
+/** Paths of the file tabs saved as library sources. */
+export function sessionLibraryFiles(session: EditorSession): string[] {
+  const out: string[] = [];
+  const walk = (l: SessionLayout) =>
+    l.kind === "pane"
+      ? l.tabs.forEach((t) => t.library === true && t.path && out.push(t.path))
+      : l.children.forEach(walk);
+  walk(session.layout);
+  return out;
 }
 
 let seq = 0;

@@ -327,6 +327,25 @@ fn goto_is_empty(r: &Option<lsp::GotoDefinitionResponse>) -> bool {
     }
 }
 
+/// Whether the caret is on the method name of a Java method reference (`Type::method`).
+/// A method reference can name a functional interface's method through JDT's selection-based
+/// definition when the referenced method is inherited, so ask the AST binding command instead.
+fn java_method_reference_at(text: &DocText, pos: Pos) -> bool {
+    let line = text.line(pos.line as usize);
+    let mut utf16 = 0u32;
+    let mut at = line.len();
+    for (i, c) in line.char_indices() {
+        if utf16 >= pos.col {
+            at = i;
+            break;
+        }
+        utf16 += c.len_utf16() as u32;
+    }
+    let before = line[..at].trim_end();
+    let Some(colon) = before.rfind("::") else { return false };
+    before[colon + 2..].trim_start().chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+}
+
 fn rpc_err(server: &str, method: &str, e: RpcError) -> IdeError {
     match e {
         RpcError::Cancelled => IdeError::cancelled(),
@@ -1793,7 +1812,31 @@ impl LspManager {
         }
         let (method, cap, feature) = goto_method(kind);
         let (snap, targets) = self.doc_targets(doc, feature, |c| c.has(cap)).await?;
-        self.goto_in(&snap, &targets, method, pos, None, None).await
+        let result = self.goto_in(&snap, &targets, method, pos, None, None).await;
+        // JDT's selection-based definition can name the functional interface method for an
+        // inherited method reference. Ask the Java binding command when that is what came back,
+        // when the caret is on a method reference, or when the server found no target at all.
+        let method_reference = snap.language.as_str() == "java" && java_method_reference_at(&snap.text, pos);
+        if kind == GotoKind::Definition
+            && snap.language.as_str() == "java"
+            && (method_reference
+                || result.as_ref().is_ok_and(|locs| {
+                    locs.is_empty()
+                        || locs.iter().any(|l| {
+                            let path = l.path.to_string_lossy().replace('\\', "/");
+                            let uri = l.uri.as_deref().unwrap_or_default();
+                            path.contains("java/util/function")
+                                || path.contains("java.util.function")
+                                || uri.contains("java/util/function")
+                                || uri.contains("java.util.function")
+                        })
+                }))
+            && let Ok(found) = self.java_method_reference_definition(&snap.path, pos).await
+            && !found.is_empty()
+        {
+            return Ok(found);
+        }
+        result
     }
 
     /// Go to Implementation, with the implementations found first passed to `partial` while
@@ -2766,6 +2809,79 @@ impl LspManager {
         });
         let result: Value = self.call(t, "workspace/executeCommand", params, Some(&cancel), LONG_TIMEOUT).await?;
         Ok(ts_file_moves::file_references(&result))
+    }
+
+    /// Runs vtsls' own `command` for `doc`. typescript-language-server, TypeScript 7 and the
+    /// Vue / Astro servers have none of these commands: they need vtsls.
+    async fn vtsls_command(
+        &self,
+        doc: DocId,
+        command: &str,
+        arguments: impl FnOnce(&DocSnap, &Target) -> Option<Value>,
+        cancel: Option<&CancellationToken>,
+    ) -> IdeResult<(Target, Value)> {
+        let snap = self.snapshot(doc)?;
+        let t = self
+            .ready_targets(&snap.servers, |c| c.commands().iter().any(|c| c == command))
+            .await
+            .into_iter()
+            .find(|t| t.server.name == "vtsls")
+            .ok_or_else(|| IdeError::unavailable("This needs the vtsls TypeScript language server"))?;
+        let arguments =
+            arguments(&snap, &t).ok_or_else(|| IdeError::invalid(format!("invalid `{command}` arguments")))?;
+        let params = json!({ "command": command, "arguments": arguments });
+        let result = self.call(&t, "workspace/executeCommand", params, cancel, LONG_TIMEOUT).await?;
+        Ok((t, result))
+    }
+
+    /// Go to Source Definition: the JavaScript implementation of what `pos` refers to, not its
+    /// `.d.ts` declaration (vtsls' `typescript.goToSourceDefinition`).
+    pub async fn source_definition(&self, doc: DocId, pos: Pos, cancel: CancellationToken) -> IdeResult<Vec<Location>> {
+        let (t, result) = self
+            .vtsls_command(
+                doc,
+                "typescript.goToSourceDefinition",
+                |snap, t| Some(json!([snap.uri, snap.position(t, pos)])),
+                Some(&cancel),
+            )
+            .await?;
+        let locs: Vec<lsp::Location> = serde_json::from_value::<Option<_>>(result)
+            .map_err(|e| IdeError::internal(format!("typescript.goToSourceDefinition: {e}")))?
+            .unwrap_or_default();
+        let conv = self.conv(t.enc());
+        Ok(locs.iter().filter_map(|l| conv.location(l)).collect())
+    }
+
+    /// Opens the `tsconfig.json` / `jsconfig.json` of `doc`'s project, or the TS Server log:
+    /// vtsls answers with `window/showDocument` (or a message when there is none).
+    pub async fn open_typescript_file(&self, doc: DocId, what: TypeScriptFile) -> IdeResult<()> {
+        let (command, with_uri) = match what {
+            TypeScriptFile::ProjectConfig => {
+                let snap = self.snapshot(doc)?;
+                let js = snap.language.as_str().starts_with("javascript");
+                (if js { "javascript.goToProjectConfig" } else { "typescript.goToProjectConfig" }, true)
+            }
+            TypeScriptFile::ServerLog => ("typescript.openTsServerLog", false),
+        };
+        self.vtsls_command(doc, command, |snap, _| Some(if with_uri { json!([snap.uri]) } else { json!([]) }), None)
+            .await?;
+        Ok(())
+    }
+
+    /// The files tsserver suggests for vtsls' Move to File `command` (from a code action).
+    pub async fn move_to_file_targets(
+        &self,
+        doc: DocId,
+        command: Command,
+        cancel: CancellationToken,
+    ) -> IdeResult<Vec<PathBuf>> {
+        let snap = self.snapshot(doc)?;
+        let request = ts_file_moves::move_to_file_suggestions_request(&snap.path, &command.arguments)
+            .ok_or_else(|| IdeError::invalid("invalid Move to File command"))?;
+        let (_, result) = self
+            .vtsls_command(doc, ts_file_moves::COMMAND, |_, _| request.get("arguments").cloned(), Some(&cancel))
+            .await?;
+        Ok(ts_file_moves::move_to_file_suggestions(&result))
     }
 
     /// Whether a server of `doc` (`server`, when given) provides the command `name`. Code actions
@@ -4674,6 +4790,36 @@ mod code_action_tests {
         assert!(!source_actions_only(&kinds(&["quickfix"])));
         assert!(!source_actions_only(&kinds(&["source.organizeImports", "refactor"])));
         assert!(!source_actions_only(&kinds(&["sourcefoo"])));
+    }
+}
+
+#[cfg(test)]
+mod java_method_reference_tests {
+    use super::java_method_reference_at;
+    use crate::text::DocText;
+    use ide_core::Pos;
+
+    #[test]
+    fn finds_the_method_name_of_a_method_reference() {
+        let text = DocText::new("wrapper.set(XbkBtbOutNotice::getUpdateTime, now);");
+        let col = "wrapper.set(XbkBtbOutNotice::get".len() as u32;
+        assert!(java_method_reference_at(&text, Pos::new(0, col)));
+    }
+
+    #[test]
+    fn allows_whitespace_around_the_method_reference_operator() {
+        let text = DocText::new("wrapper.set(XbkBtbOutNotice :: getUpdateTime, now);");
+        let col = "wrapper.set(XbkBtbOutNotice :: get".len() as u32;
+        assert!(java_method_reference_at(&text, Pos::new(0, col)));
+    }
+
+    #[test]
+    fn ignores_regular_calls_and_the_referenced_type() {
+        let text = DocText::new("wrapper.set(XbkBtbOutNotice::getUpdateTime, now);");
+        let type_col = "wrapper.set(XbkBtbOutNotice".len() as u32;
+        assert!(!java_method_reference_at(&text, Pos::new(0, type_col)));
+        let call = DocText::new("wrapper.set(getUpdateTime(), now);");
+        assert!(!java_method_reference_at(&call, Pos::new(0, "wrapper.set(get".len() as u32)));
     }
 }
 

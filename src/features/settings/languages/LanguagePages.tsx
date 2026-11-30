@@ -738,9 +738,18 @@ export function MavenPage() {
 // ---------------------------------------------------------------------------
 // TypeScript
 
+const LOG_LEVELS: SelectOption[] = [
+  { value: "off", label: "Off" },
+  { value: "terse", label: "Terse" },
+  { value: "normal", label: "Normal" },
+  { value: "requestTime", label: "Request time" },
+  { value: "verbose", label: "Verbose" },
+];
+
 export function TypeScriptPage() {
   const [version, setVersion] = useSetting<string>("languages.typescript.version");
   const [memory, setMemory] = useSetting<number>("languages.typescript.tsserverMaxMemory");
+  const [log, setLog] = useSetting<string>("languages.typescript.tsserverLog");
   const { list } = useDetected("typeScript");
   const workspace = list.find((s) => s.source === "workspace");
   const options = useMemo<SelectOption[]>(() => {
@@ -797,6 +806,12 @@ export function TypeScriptPage() {
             onChange={(v) => setMemory(Number(v))}
             aria-label="tsserver memory limit"
           />
+        </Row>
+        <Row
+          label="tsserver log"
+          hint="tsserver's log (typescript.tsserver.log), opened by TypeScript: Open TS Server Log. Changing it restarts vtsls; Off stops writing it."
+        >
+          <Select value={log ?? "off"} options={LOG_LEVELS} onChange={setLog} aria-label="tsserver log" />
         </Row>
       </Section>
     </div>
@@ -888,6 +903,29 @@ export function ZigPage() {
           browseTitle="Select Zig Directory"
           aria-label="Zig toolchain"
           hint="Zig whose standard library and build.zig.zon packages appear under External Libraries. ZLS must match this Zig version. PATH, Homebrew, zvm and mise / asdf installs are detected."
+        />
+      </Section>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Swift
+
+export function SwiftPage() {
+  return (
+    <div className={styles.page}>
+      <Section>
+        <SdkRow
+          k="languages.swift.xcode"
+          label="Xcode"
+          kind="xcode"
+          emptyLabel="Default"
+          emptyDetail="xcode-select"
+          directory
+          browseTitle="Select Xcode"
+          aria-label="Xcode"
+          hint="Xcode whose tools this project uses: sourcekit-lsp, xcodebuild, simctl, lldb-dap and terminals get it as DEVELOPER_DIR. Changing it restarts sourcekit-lsp."
         />
       </Section>
     </div>

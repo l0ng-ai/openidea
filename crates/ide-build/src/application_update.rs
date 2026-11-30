@@ -85,13 +85,26 @@ gradle.projectsEvaluated {{
 
 pub fn publish(root: &Path, cache: &Path, class_paths: &[String], main_class: &str) -> IdeResult<()> {
     let output = PathBuf::from(fs::read_to_string(cache.join("resource-output.txt"))?.trim());
-    if !output.is_absolute() || !output.is_dir() {
-        return Err(IdeError::invalid("The resource build did not report an output directory"));
+    let invalid_output = "The resource build did not report an output directory";
+    if !output.is_absolute() {
+        return Err(IdeError::invalid(invalid_output));
     }
-    let output = dunce::canonicalize(output)?;
+    let output = match fs::metadata(&output) {
+        Ok(metadata) if metadata.is_dir() => Some(dunce::canonicalize(output)?),
+        // Gradle's processResources can succeed with NO-SOURCE and never create its destination.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        _ => return Err(IdeError::invalid(invalid_output)),
+    };
     let paths: Vec<_> = class_paths.iter().filter_map(|p| dunce::canonicalize(root.join(p)).ok()).collect();
     // A separate resource directory is already on the runtime classpath (e.g. build/resources/main).
-    if paths.contains(&output) {
+    if output.as_ref().is_some_and(|dir| paths.contains(dir)) {
+        return Ok(());
+    }
+    let previous: Vec<String> = fs::read(cache.join("published-resources.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    if output.is_none() && previous.is_empty() {
         return Ok(());
     }
     // jdtls uses bin/main for Gradle, rather than Gradle's build/resources/main.
@@ -99,12 +112,10 @@ pub fn publish(root: &Path, cache: &Path, class_paths: &[String], main_class: &s
     let destination = paths.iter().find(|p| p.join(&class_file).is_file()).ok_or_else(|| {
         IdeError::invalid("Cannot find the running main class output directory; restart the application")
     })?;
-    let previous: Vec<String> = fs::read(cache.join("published-resources.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
     let mut current = Vec::new();
-    copy_resources(&output, &output, destination, &mut current)?;
+    if let Some(output) = output {
+        copy_resources(&output, &output, destination, &mut current)?;
+    }
     for rel in previous.iter().filter(|p| !current.contains(p)) {
         let path = destination.join(rel);
         if path.is_file() {
@@ -218,6 +229,39 @@ mod tests {
                 assert!(!runtime.join("static/index.html").exists());
             }
         }
+    }
+
+    #[test]
+    fn missing_resource_output_publishes_an_empty_set() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let output = root.join("build/resources/main");
+        let cache = root.join("cache");
+        let runtime = root.join("bin/main");
+        let class_paths = [runtime.to_string_lossy().into_owned()];
+        let resource = "application.properties";
+        fs::create_dir(&cache).unwrap();
+        fs::create_dir_all(runtime.join("example")).unwrap();
+        fs::write(cache.join("resource-output.txt"), output.to_string_lossy().as_bytes()).unwrap();
+        let class = runtime.join("example/Application.class");
+        fs::write(&class, "running").unwrap();
+
+        publish(root, &cache, &class_paths, "example.Application").unwrap();
+        assert!(!output.exists());
+
+        fs::create_dir_all(&output).unwrap();
+        fs::write(output.join(resource), "server.port=8081").unwrap();
+        publish(root, &cache, &class_paths, "example.Application").unwrap();
+        assert!(runtime.join(resource).is_file());
+
+        fs::remove_file(output.join(resource)).unwrap();
+        fs::remove_dir(&output).unwrap();
+        publish(root, &cache, &class_paths, "example.Application").unwrap();
+        assert!(!runtime.join(resource).exists());
+        assert_eq!(fs::read_to_string(class).unwrap(), "running");
+
+        fs::write(output, "not a directory").unwrap();
+        assert!(publish(root, &cache, &class_paths, "example.Application").is_err());
     }
 
     #[test]

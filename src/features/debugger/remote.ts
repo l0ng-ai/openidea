@@ -502,7 +502,11 @@ export function remoteAttachConfig(rc: RunConfig, root: string): LaunchConfig | 
         type: "pwa-node",
         address: host,
         port: portOf(p, 9229),
-        ...(map ? { localRoot: map.local, remoteRoot: map.remote } : {}),
+        // On a loopback address (a published container port, an SSH tunnel) js-debug makes the
+        // program require its child-process bootloader by a path on this machine. Behind a
+        // remote root that path is missing: tsx's esbuild worker dies of it and the program
+        // waits for that worker forever.
+        ...(map ? { localRoot: map.local, remoteRoot: map.remote, autoAttachChildProcesses: false } : {}),
         skipFiles: skip ? ["<node_internals>/**", "**/node_modules/**"] : [],
         ...(p.restart === "true" ? { restart: true } : {}),
       });

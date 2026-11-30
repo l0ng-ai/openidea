@@ -16,13 +16,21 @@ struct Entry {
     root: PathBuf,
     direnv: Vec<(OsString, Option<OsString>)>,
     github_token: Option<OsString>,
+    developer_dir: Option<OsString>,
     changes: Changes,
     loading: bool,
 }
 
 impl Entry {
     fn new(root: PathBuf) -> Self {
-        Self { root, direnv: Vec::new(), github_token: None, changes: Changes::default(), loading: false }
+        Self {
+            root,
+            direnv: Vec::new(),
+            github_token: None,
+            developer_dir: None,
+            changes: Changes::default(),
+            loading: false,
+        }
     }
 
     fn rebuild(&mut self) {
@@ -33,11 +41,16 @@ impl Entry {
         // `.envrc` entries override the project GitHub token when both define `GH_TOKEN`.
         combined.retain(|(k, _)| !self.direnv.iter().any(|(dk, _)| dk == k));
         combined.extend(self.direnv.iter().cloned());
+        // The project's chosen Xcode overrides a `DEVELOPER_DIR` from `.envrc`: it is set for this project only.
+        if let Some(dir) = &self.developer_dir {
+            combined.retain(|(k, _)| k != DEVELOPER_DIR);
+            combined.push((DEVELOPER_DIR.into(), Some(dir.clone())));
+        }
         self.changes = Arc::new(combined);
     }
 
     fn is_idle_empty(&self) -> bool {
-        !self.loading && self.direnv.is_empty() && self.github_token.is_none()
+        !self.loading && self.direnv.is_empty() && self.github_token.is_none() && self.developer_dir.is_none()
     }
 }
 
@@ -144,6 +157,31 @@ pub fn set_github_token(root: &Path, token: Option<OsString>) -> bool {
     }
 }
 
+const DEVELOPER_DIR: &str = "DEVELOPER_DIR";
+
+/// Sets or clears the `DEVELOPER_DIR` (the Xcode `xcrun`, `xcodebuild` and sourcekit-lsp use)
+/// injected for children started in `root`. Returns whether it changed.
+pub fn set_developer_dir(root: &Path, dir: Option<OsString>) -> bool {
+    let dir = dir.filter(|d| !d.is_empty());
+    let mut entries = entries();
+    let idx = match entries.iter().position(|e| e.root == root) {
+        Some(idx) if entries[idx].developer_dir == dir => return false,
+        Some(idx) => idx,
+        None if dir.is_none() => return false,
+        None => {
+            entries.push(Entry::new(root.to_path_buf()));
+            entries.len() - 1
+        }
+    };
+    let entry = &mut entries[idx];
+    entry.developer_dir = dir;
+    entry.rebuild();
+    if entry.is_idle_empty() {
+        entries.remove(idx);
+    }
+    true
+}
+
 /// The project-scoped `GH_TOKEN` configured for the innermost project holding `dir`, if any.
 pub fn github_token(dir: &Path) -> Option<OsString> {
     find(&entries(), dir).and_then(|e| e.github_token.clone())
@@ -200,6 +238,28 @@ mod tests {
         assert_eq!(*for_dir(inner), [change("A", Some("outer"))]);
         remove(outer);
         assert!(for_dir(inner).is_empty());
+    }
+
+    #[test]
+    fn the_projects_xcode_wins_over_envrc_and_clears() {
+        let root = Path::new("/openidea-test-env/xcode");
+        set(root, vec![change("DEVELOPER_DIR", Some("/envrc")), change("A", Some("1"))]);
+        assert!(set_developer_dir(root, Some("/Applications/Xcode-beta.app/Contents/Developer".into())));
+        assert!(!set_developer_dir(root, Some("/Applications/Xcode-beta.app/Contents/Developer".into())));
+        assert_eq!(
+            *for_dir(&root.join("App")),
+            [change("A", Some("1")), change("DEVELOPER_DIR", Some("/Applications/Xcode-beta.app/Contents/Developer"))]
+        );
+        assert!(set_developer_dir(root, None));
+        assert_eq!(*for_dir(root), [change("DEVELOPER_DIR", Some("/envrc")), change("A", Some("1"))]);
+        remove(root);
+        assert!(for_dir(root).is_empty());
+        let alone = Path::new("/openidea-test-env/xcode-alone");
+        assert!(!set_developer_dir(alone, Some("".into())), "empty is the system default");
+        assert!(set_developer_dir(alone, Some("/X".into())));
+        assert_eq!(*for_dir(alone), [change("DEVELOPER_DIR", Some("/X"))]);
+        assert!(set_developer_dir(alone, None));
+        assert!(entries().iter().all(|e| e.root != alone), "an empty entry is dropped");
     }
 
     #[test]

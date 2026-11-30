@@ -308,6 +308,13 @@ describe("Git Log commit actions", () => {
       "Fix_crash_on_start.patch",
     );
     expect(suggestedPatchName({ kind: "commits", commits: [commit("a"), commit("b")] }, "x")).toBe("2_commits.patch");
+    expect(
+      suggestedPatchName({ kind: "logChanges", changes: [], commits: [commit("Fix: historical file!")] }, "x"),
+    ).toBe("Fix_historical_file.patch");
+    expect(suggestedPatchName({ kind: "logChanges", changes: [], commits: [commit("a"), commit("b")] }, "x")).toBe(
+      "2_commits.patch",
+    );
+    expect(suggestedPatchName({ kind: "logChanges", changes: [], commits: [] }, "Changes")).toBe("0_files.patch");
     expect(suggestedPatchName({ kind: "changes", files: [] }, "///")).toBe("changes.patch");
   });
 });
