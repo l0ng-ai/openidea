@@ -4972,6 +4972,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ide-svn"
+version = "0.1.56"
+dependencies = [
+ "dunce",
+ "encoding_rs",
+ "ide-core",
+ "ide-vcs",
+ "parking_lot 0.12.5",
+ "quick-xml 0.42.0",
+ "tempfile",
+ "which",
+]
+
+[[package]]
 name = "ide-syntax"
 version = "0.1.56"
 dependencies = [

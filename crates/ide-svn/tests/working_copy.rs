@@ -1,0 +1,446 @@
+//! End-to-end checks against throwaway repositories (`svnadmin create`,
+//! `file://` URLs): no server involved. Skipped when `svn` or `svnadmin` is
+//! not installed.
+
+use ide_core::CancellationToken;
+use ide_core::error::ErrorKind;
+use ide_svn::{ResolveAccept, Settings, WorkingCopy};
+use ide_vcs::{Backend, ChangeKind, CommitOptions, LogQuery, TextEncoding};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+
+fn which(name: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(name)).find(|p| p.is_file())
+}
+
+/// A configuration folder of the tests' own, so nothing reads or writes `~/.subversion`.
+fn config_dir() -> &'static Path {
+    static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config"), "[auth]\npassword-stores =\n").unwrap();
+        std::fs::write(dir.path().join("servers"), "[global]\nstore-passwords = no\nstore-auth-creds = no\n").unwrap();
+        ide_svn::set_settings(Settings { config_dir: Some(dir.path().to_path_buf()), ..Settings::default() });
+        dir
+    })
+    .path()
+}
+
+struct Repo {
+    _dir: tempfile::TempDir,
+    base: PathBuf,
+    url: String,
+}
+
+fn repo() -> Option<Repo> {
+    which("svn")?;
+    which("svnadmin")?;
+    let config = config_dir();
+    let dir = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(dir.path()).unwrap();
+    let status = Command::new("svnadmin").arg("create").arg(base.join("repo")).status().unwrap();
+    assert!(status.success());
+    let url = format!("file://{}", base.join("repo").display());
+    let repo = Repo { _dir: dir, base, url };
+    repo.svn(
+        &base_dir(&repo),
+        &["mkdir", "-q", "-m", "init", &format!("{}/trunk", repo.url), &format!("{}/branches", repo.url)],
+    );
+    let _ = config;
+    Some(repo)
+}
+
+fn base_dir(repo: &Repo) -> PathBuf {
+    repo.base.clone()
+}
+
+impl Repo {
+    /// Runs svn for setup, the way a user in a terminal would.
+    fn svn(&self, cwd: &Path, args: &[&str]) -> String {
+        let out = Command::new("svn")
+            .args(args)
+            .arg("--non-interactive")
+            .arg("--config-dir")
+            .arg(config_dir())
+            .current_dir(cwd)
+            .env("LC_MESSAGES", "C")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "svn {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn checkout(&self, name: &str) -> WorkingCopy {
+        let dest = self.base.join(name);
+        self.svn(&self.base, &["checkout", "-q", &format!("{}/trunk", self.url), dest.to_str().unwrap()]);
+        let wc = WorkingCopy::discover(&dest).unwrap().expect("a working copy");
+        assert_eq!(wc.root(), dest);
+        wc
+    }
+}
+
+fn utf8() -> TextEncoding {
+    TextEncoding::from(encoding_rs::UTF_8)
+}
+
+fn write(wc: &WorkingCopy, rel: &str, text: &str) -> PathBuf {
+    let path = wc.root().join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+fn commit(wc: &WorkingCopy, paths: &[PathBuf], message: &str) -> String {
+    let options = CommitOptions { stage: paths.iter().cloned().map(Into::into).collect(), ..Default::default() };
+    wc.commit(message, &options, &|_: &Path| Ok(utf8())).unwrap()
+}
+
+fn kinds(wc: &WorkingCopy) -> Vec<(String, ChangeKind)> {
+    wc.status().unwrap().into_iter().map(|f| (f.rel_path, f.unstaged.unwrap())).collect()
+}
+
+fn log(wc: &WorkingCopy, query: LogQuery) -> Vec<String> {
+    wc.log(&LogQuery { limit: 50, ..query }, &CancellationToken::new()).unwrap().into_iter().map(|c| c.id).collect()
+}
+
+#[test]
+fn changes_view_diff_annotate_and_log() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    assert!(WorkingCopy::discover(&repo.base).unwrap().is_none(), "above the working copy is none");
+    std::fs::create_dir(wc.root().join("deep")).unwrap();
+    assert_eq!(WorkingCopy::discover(&wc.root().join("deep")).unwrap().unwrap().root(), wc.root());
+    assert_eq!(wc.repository().path, "/trunk");
+    assert_eq!(kinds(&wc), [("deep".to_owned(), ChangeKind::Untracked)]);
+    std::fs::remove_dir(wc.root().join("deep")).unwrap();
+
+    let a = write(&wc, "a.txt", "one\ntwo\nthree\n");
+    let b = write(&wc, "sub/b.txt", "b\n");
+    assert_eq!(kinds(&wc), [("a.txt".to_owned(), ChangeKind::Untracked), ("sub".to_owned(), ChangeKind::Untracked)]);
+    wc.files_added(&[a.clone(), wc.root().join("sub")]).unwrap();
+    assert_eq!(kinds(&wc), [("a.txt".to_owned(), ChangeKind::Added), ("sub/b.txt".to_owned(), ChangeKind::Added)]);
+    assert!(wc.line_hunks(&a, "one\n", false, utf8()).unwrap().is_empty(), "a new file has no base");
+    assert_eq!(wc.file_at(&a, None, utf8()).unwrap(), None);
+    let first = commit(&wc, &[a.clone(), b.clone()], "add files\n\nwith a body");
+    assert_eq!(first, "2");
+    assert!(wc.status().unwrap().is_empty(), "the new folder went in with its file");
+
+    std::fs::write(&a, "one\nTWO\nthree\nfour\n").unwrap();
+    assert_eq!(kinds(&wc), [("a.txt".to_owned(), ChangeKind::Modified)]);
+    assert!(wc.status_paths(std::slice::from_ref(&b)).unwrap().is_empty());
+    assert_eq!(wc.status_paths(&[repo.base.join("elsewhere")]).unwrap().len(), 0);
+    assert_eq!(wc.file_at(&a, None, utf8()).unwrap().as_deref(), Some("one\ntwo\nthree\n"));
+    assert_eq!(wc.file_at(&a, Some("WT"), utf8()).unwrap().as_deref(), Some("one\nTWO\nthree\nfour\n"));
+    let diff = wc.diff_text(&a, false, utf8()).unwrap();
+    assert!(diff.starts_with("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ "), "{diff}");
+    assert!(diff.contains("-two\n+TWO\n") && diff.contains("+four\n"), "{diff}");
+    let cancel = CancellationToken::new();
+    assert_eq!(wc.working_tree_patch(None, None, 1 << 20, &cancel).unwrap(), diff);
+    assert_eq!(wc.working_tree_patch(Some(&a), None, 10, &cancel).unwrap(), &diff[..10]);
+    let hunks = wc.line_hunks(&a, "one\nTWO\nthree\n", false, utf8()).unwrap();
+    assert_eq!((hunks.len(), hunks[0].start, hunks[0].old_text.as_str()), (1, 1, "two\n"));
+
+    // The working file: its new lines are not committed yet.
+    let blame = wc.blame(&a, None, None, utf8()).unwrap();
+    assert_eq!(blame.len(), 4);
+    assert_eq!((blame[0].commit.as_str(), blame[0].summary.as_str()), ("2", "add files"));
+    assert!(blame[0].time_ms > 0.0);
+    assert_eq!(blame[1].author, "Not Committed Yet");
+    // A buffer that differs from the disk file.
+    let blame = wc.blame(&a, Some("zero\none\ntwo\nthree\n"), None, utf8()).unwrap();
+    let commits: Vec<&str> = blame.iter().map(|l| l.commit.as_str()).collect();
+    assert_eq!(commits, [&"0".repeat(40), "2", "2", "2"]);
+
+    let second = commit(&wc, &[], "change a\n\nwith detail");
+    assert_eq!(second, "3");
+    assert_eq!(log(&wc, LogQuery::default()), ["3", "2", "1"]);
+    assert_eq!(log(&wc, LogQuery { path: Some(b.clone().into()), ..Default::default() }), ["2"]);
+    assert_eq!(
+        log(&wc, LogQuery { paths: vec![a.clone().into(), b.clone().into()], ..Default::default() }),
+        ["3", "2"]
+    );
+    assert_eq!(log(&wc, LogQuery { text: Some("DETAIL".into()), ..Default::default() }), ["3"]);
+    let page = wc.log(&LogQuery { skip: 1, limit: 1, ..Default::default() }, &cancel).unwrap();
+    assert_eq!((page[0].id.as_str(), page[0].summary.as_str()), ("2", "add files"));
+    assert_eq!(page[0].message, "add files\n\nwith a body");
+    assert_eq!(page[0].graph_parents.as_deref(), Some(&["1".to_owned()][..]));
+
+    let files = wc.commit_files("2").unwrap();
+    let names: Vec<(&str, ChangeKind)> = files.iter().map(|f| (f.path.as_str(), f.kind)).collect();
+    assert_eq!(names, [("a.txt", ChangeKind::Added), ("sub/b.txt", ChangeKind::Added)]);
+    assert_eq!(wc.commit_files("3").unwrap()[0].kind, ChangeKind::Modified);
+    let changes = wc.commits_changes(&["3".into(), "2".into()]).unwrap();
+    assert_eq!(changes[0].path, "a.txt");
+    assert_eq!(
+        (changes[0].kind, changes[0].before.as_deref(), changes[0].after.as_deref()),
+        (ChangeKind::Added, None, Some("3"))
+    );
+    let between = wc.diff_revisions("2", "3").unwrap();
+    assert_eq!((between.len(), between[0].path.as_str(), between[0].kind), (1, "a.txt", ChangeKind::Modified));
+    assert_eq!(wc.diff_with_worktree("2").unwrap().len(), 1);
+    assert_eq!(wc.numstat_with_worktree("2").unwrap(), [("a.txt".to_owned(), 2, 1)]);
+    assert_eq!(wc.file_at(&a, Some("2"), utf8()).unwrap().as_deref(), Some("one\ntwo\nthree\n"));
+    assert_eq!(wc.file_at(&a, Some("3^"), utf8()).unwrap().as_deref(), Some("one\ntwo\nthree\n"));
+    assert_eq!(wc.file_at(&a, Some("1"), utf8()).unwrap(), None, "not there yet");
+    let blame = wc.blame(&a, None, Some("2"), utf8()).unwrap();
+    assert_eq!(blame.len(), 3);
+
+    // A newer revision than the working copy has: read through the path at that revision.
+    let other = repo.checkout("other");
+    let a2 = other.root().join("a.txt");
+    std::fs::write(&a2, "from other\n").unwrap();
+    assert_eq!(commit(&other, &[a2], "other change"), "4");
+    assert_eq!(wc.file_at(&a, Some("4"), utf8()).unwrap().as_deref(), Some("from other\n"));
+    assert_eq!(log(&wc, LogQuery::default())[0], "4", "the log shows the repository's newest revisions");
+
+    // File modes come from svn:executable and svn:special.
+    assert_eq!(wc.file_mode_at(&a, None).unwrap().as_deref(), Some("100644"));
+    repo.svn(wc.root(), &["propset", "-q", "svn:executable", "*", "a.txt"]);
+    assert_eq!(wc.file_mode_at(&a, Some("WT")).unwrap().as_deref(), Some("100755"));
+    assert_eq!(wc.file_mode_at(&a, None).unwrap().as_deref(), Some("100644"));
+    assert_eq!(wc.file_mode_at(&a, Some("1")).unwrap(), None);
+    assert_eq!(wc.file_mode_at(&wc.root().join("nothing"), Some("WT")).unwrap(), None);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("a.txt", wc.root().join("link")).unwrap();
+        wc.files_added(&[wc.root().join("link")]).unwrap();
+        assert_eq!(wc.file_mode_at(&wc.root().join("link"), Some("WT")).unwrap().as_deref(), Some("120000"));
+    }
+
+    assert!(wc.block_history(&a, None, (0, 1), utf8(), &cancel).is_err());
+}
+
+#[test]
+fn stage_unstage_discard_and_moves() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let a = write(&wc, "a.txt", "a\n");
+    let b = write(&wc, "b.txt", "b\n");
+    let c = write(&wc, "dir/c.txt", "c\n");
+    wc.files_added(&[a.clone(), b.clone(), wc.root().join("dir")]).unwrap();
+    commit(&wc, &[], "base");
+
+    // Stage and unstage of new and deleted files leave the disk as it is.
+    let n = write(&wc, "n.txt", "n\n");
+    wc.stage(std::slice::from_ref(&n)).unwrap();
+    assert_eq!(kinds(&wc), [("n.txt".to_owned(), ChangeKind::Added)]);
+    wc.unstage(std::slice::from_ref(&n)).unwrap();
+    assert_eq!(kinds(&wc), [("n.txt".to_owned(), ChangeKind::Untracked)]);
+    assert!(n.exists());
+    std::fs::remove_file(&b).unwrap();
+    assert_eq!(kinds(&wc)[0], ("b.txt".to_owned(), ChangeKind::Deleted));
+    wc.stage(std::slice::from_ref(&b)).unwrap();
+    wc.unstage(std::slice::from_ref(&b)).unwrap();
+    assert!(!b.exists(), "unstage keeps the file deleted");
+    assert_eq!(kinds(&wc)[0], ("b.txt".to_owned(), ChangeKind::Deleted));
+
+    // Discard: back to the base; new and unversioned files go away.
+    std::fs::write(&a, "changed\n").unwrap();
+    let added = write(&wc, "added.txt", "x\n");
+    wc.files_added(std::slice::from_ref(&added)).unwrap();
+    wc.discard(&[a.clone(), b.clone(), n.clone(), added.clone()]).unwrap();
+    assert!(wc.status().unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "a\n");
+    assert!(b.exists() && !n.exists() && !added.exists());
+
+    // The IDE moves on disk first; the move is recorded with history.
+    let moved = wc.root().join("new dir/moved.txt");
+    std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    std::fs::rename(&a, &moved).unwrap();
+    wc.file_moved(&a, &moved).unwrap();
+    assert!(!a.exists() && moved.exists());
+    let status = wc.status().unwrap();
+    let renamed = status.iter().find(|f| f.rel_path == "new dir/moved.txt").unwrap();
+    assert_eq!((renamed.unstaged, renamed.renamed_from.as_deref()), (Some(ChangeKind::Renamed), Some("a.txt")));
+    assert_eq!(status.len(), 1, "the source and the new folder are part of the rename: {status:?}");
+    let rev = commit(&wc, std::slice::from_ref(&moved), "move a");
+    let files = wc.commit_files(&rev).unwrap();
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(
+        (files[0].path.as_str(), files[0].kind, files[0].old_path.as_deref()),
+        ("new dir/moved.txt", ChangeKind::Renamed, Some("a.txt"))
+    );
+    assert_eq!(
+        log(&wc, LogQuery { path: Some(moved.clone().into()), ..Default::default() }).len(),
+        2,
+        "history follows"
+    );
+
+    // A folder moved on disk.
+    let dir2 = wc.root().join("dir2");
+    std::fs::rename(wc.root().join("dir"), &dir2).unwrap();
+    wc.file_moved(&wc.root().join("dir"), &dir2).unwrap();
+    // svn lists the moved folder; its unchanged files move with it.
+    assert_eq!(kinds(&wc), [("dir2".to_owned(), ChangeKind::Renamed)]);
+    // Discard takes both halves of the move back.
+    wc.discard(std::slice::from_ref(&dir2)).unwrap();
+    assert!(wc.status().unwrap().is_empty(), "{:?}", wc.status().unwrap());
+    assert!(c.exists() && !dir2.exists());
+
+    // Deleted from disk by the IDE.
+    std::fs::remove_file(&c).unwrap();
+    wc.files_deleted(std::slice::from_ref(&c)).unwrap();
+    assert_eq!(kinds(&wc), [("dir/c.txt".to_owned(), ChangeKind::Deleted)]);
+    commit(&wc, &[], "delete c");
+    assert!(wc.status().unwrap().is_empty());
+
+    // Moving an unversioned file records nothing.
+    let u = write(&wc, "u.txt", "u\n");
+    std::fs::rename(&u, wc.root().join("v.txt")).unwrap();
+    wc.file_moved(&u, &wc.root().join("v.txt")).unwrap();
+    assert_eq!(kinds(&wc), [("v.txt".to_owned(), ChangeKind::Untracked)]);
+}
+
+#[test]
+fn copies_replacements_and_odd_names() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let a = write(&wc, "a.txt", "1\n2\n3\n");
+    let odd = write(&wc, "we@ird #1 中文.txt", "x\n");
+    wc.files_added(&[a.clone(), odd.clone()]).unwrap();
+    commit(&wc, &[], "base");
+    assert_eq!(wc.file_at(&odd, None, utf8()).unwrap().as_deref(), Some("x\n"));
+    std::fs::write(&odd, "y\n").unwrap();
+    assert_eq!(kinds(&wc), [("we@ird #1 中文.txt".to_owned(), ChangeKind::Modified)]);
+    commit(&wc, std::slice::from_ref(&odd), "odd 中文");
+    assert_eq!(
+        wc.log(&LogQuery { limit: 1, ..Default::default() }, &CancellationToken::new()).unwrap()[0].summary,
+        "odd 中文"
+    );
+
+    // A copy diffs against its source, not as a new file.
+    repo.svn(wc.root(), &["copy", "-q", "a.txt", "copy.txt"]);
+    let copy = wc.root().join("copy.txt");
+    std::fs::write(&copy, "1\n2\n3\n4\n").unwrap();
+    assert_eq!(wc.file_at(&copy, None, utf8()).unwrap().as_deref(), Some("1\n2\n3\n"));
+    let diff = wc.diff_text(&copy, false, utf8()).unwrap();
+    assert!(diff.contains("+4\n") && !diff.contains("+1\n"), "{diff}");
+    assert_eq!(wc.line_hunks(&copy, "1\n2\n3\n4\n", false, utf8()).unwrap().len(), 1);
+    wc.discard(std::slice::from_ref(&copy)).unwrap();
+    assert!(!copy.exists());
+
+    // A replaced file (deleted, then added anew) is a modification of the old one.
+    repo.svn(wc.root(), &["delete", "-q", "a.txt"]);
+    std::fs::write(&a, "new\n").unwrap();
+    repo.svn(wc.root(), &["add", "-q", "a.txt"]);
+    assert_eq!(kinds(&wc), [("a.txt".to_owned(), ChangeKind::Modified)]);
+    assert_eq!(wc.file_at(&a, None, utf8()).unwrap(), None, "a replacement has no base of its own");
+    wc.unstage(std::slice::from_ref(&a)).unwrap();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "new\n", "unstage leaves a replacement alone");
+    wc.discard(std::slice::from_ref(&a)).unwrap();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "1\n2\n3\n");
+    assert!(wc.status().unwrap().is_empty());
+}
+
+#[test]
+fn conflicts_locks_and_operations() {
+    let Some(repo) = repo() else { return };
+    let cancel = CancellationToken::new();
+    let mine = repo.checkout("mine");
+    let a = write(&mine, "a.txt", "base\n");
+    mine.files_added(std::slice::from_ref(&a)).unwrap();
+    commit(&mine, &[], "base");
+    let theirs = repo.checkout("theirs");
+    let a2 = theirs.root().join("a.txt");
+    std::fs::write(&a2, "theirs\n").unwrap();
+    commit(&theirs, &[], "theirs");
+
+    std::fs::write(&a, "mine\n").unwrap();
+    let err = mine.commit("stale", &CommitOptions::default(), &|_: &Path| Ok(utf8())).unwrap_err();
+    assert!(err.message.starts_with("out of date"), "{err:?}");
+    assert_eq!(mine.update(&[], None, &cancel).unwrap(), 3);
+    assert_eq!(mine.repository().revision, Some(3));
+    assert_eq!(kinds(&mine), [("a.txt".to_owned(), ChangeKind::Conflicted)], "conflict files are part of the conflict");
+    let err = mine.commit("conflicted", &CommitOptions::default(), &|_: &Path| Ok(utf8())).unwrap_err();
+    assert!(err.message.starts_with("resolve the conflicts"), "{err:?}");
+    std::fs::write(&a, "merged\n").unwrap();
+    mine.resolve(std::slice::from_ref(&a), ResolveAccept::Working).unwrap();
+    assert_eq!(kinds(&mine), [("a.txt".to_owned(), ChangeKind::Modified)]);
+    assert_eq!(commit(&mine, &[], "merged"), "4");
+
+    // A lock held elsewhere blocks the commit.
+    theirs.update(&[], None, &cancel).unwrap();
+    theirs.lock(std::slice::from_ref(&a2), "editing", false, &cancel).unwrap();
+    assert!(
+        theirs.entries(&[]).unwrap().is_empty() || theirs.entries(std::slice::from_ref(&a2)).unwrap()[0].lock.is_some()
+    );
+    std::fs::write(&a, "blocked\n").unwrap();
+    let err = mine.commit("blocked", &CommitOptions::default(), &|_: &Path| Ok(utf8())).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::PermissionDenied, "{err:?}");
+    theirs.unlock(std::slice::from_ref(&a2), false, &cancel).unwrap();
+    assert_eq!(commit(&mine, &[], "unblocked"), "5");
+
+    // Changelists and svn:ignore.
+    std::fs::write(&a, "in a list\n").unwrap();
+    mine.set_changelist(std::slice::from_ref(&a), Some("ui")).unwrap();
+    assert_eq!(mine.entries(&[]).unwrap()[0].changelist.as_deref(), Some("ui"));
+    mine.set_changelist(std::slice::from_ref(&a), None).unwrap();
+    assert_eq!(mine.entries(&[]).unwrap()[0].changelist, None);
+    mine.discard(std::slice::from_ref(&a)).unwrap();
+    write(&mine, "build.log", "noise\n");
+    mine.ignore(mine.root(), "*.log").unwrap();
+    mine.ignore(mine.root(), "*.log").unwrap();
+    assert_eq!(mine.ignore_patterns(mine.root()).unwrap(), ["*.log"]);
+    assert_eq!(kinds(&mine), [(String::new(), ChangeKind::Modified)], "only the root's property change remains");
+    // A folder's property change commits only on an up-to-date folder.
+    let err = mine.commit("ignore logs", &CommitOptions::default(), &|_: &Path| Ok(utf8())).unwrap_err();
+    assert!(err.message.starts_with("out of date"), "{err:?}");
+    mine.update(&[], None, &cancel).unwrap();
+    commit(&mine, &[mine.root().to_path_buf()], "ignore logs");
+    assert!(mine.status().unwrap().is_empty());
+
+    // Branch, switch, merge back.
+    repo.svn(
+        &repo.base,
+        &["copy", "-q", "-m", "branch", &format!("{}/trunk", repo.url), &format!("{}/branches/b", repo.url)],
+    );
+    let branch = mine.switch(&format!("{}/branches/b", repo.url), None, &cancel).unwrap();
+    assert_eq!(mine.repository().path, "/branches/b");
+    std::fs::write(&a, "on branch\n").unwrap();
+    let on_branch = commit(&mine, &[], "branch work");
+    assert_eq!(on_branch, (branch + 1).to_string());
+    assert_eq!(mine.commit_files(&on_branch).unwrap()[0].path, "a.txt", "paths relative to the switched root");
+    mine.switch(&format!("{}/trunk", repo.url), None, &cancel).unwrap();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "blocked\n", "back on trunk");
+    mine.merge("^/branches/b", None, &cancel).unwrap();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "on branch\n");
+    commit(&mine, &[], "merge b");
+
+    // Checkout, cleanup, relocate to a copy of the repository (same UUID).
+    let fresh = WorkingCopy::checkout(
+        &format!("{}/trunk", repo.url),
+        None,
+        &repo.base.join("fresh"),
+        ide_svn::Depth::Infinity,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(fresh.root().join("a.txt")).unwrap(), "on branch\n");
+    fresh.cleanup(&cancel).unwrap();
+    let moved_repo = repo.base.join("moved-repo");
+    let status = Command::new("cp").arg("-R").arg(repo.base.join("repo")).arg(&moved_repo).status().unwrap();
+    assert!(status.success());
+    fresh.relocate(&format!("file://{}/trunk", moved_repo.display()), &cancel).unwrap();
+    assert!(fresh.repository().root_url.ends_with("moved-repo"));
+}
+
+#[test]
+fn a_move_svn_cannot_record_falls_back_to_delete_and_add() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let a = write(&wc, "a.txt", "a\n");
+    wc.files_added(std::slice::from_ref(&a)).unwrap();
+    commit(&wc, &[], "base");
+    // A working copy nested in this one: `svn move` cannot cross into it.
+    let dest = wc.root().join("nested");
+    repo.svn(&repo.base, &["checkout", "-q", &format!("{}/branches", repo.url), dest.to_str().unwrap()]);
+    let nested = WorkingCopy::discover(&dest).unwrap().unwrap();
+    assert_eq!(nested.root(), dest);
+    let to = dest.join("a.txt");
+    std::fs::rename(&a, &to).unwrap();
+    wc.file_moved(&a, &to).unwrap();
+    assert!(!a.exists() && to.exists());
+    assert!(kinds(&wc).contains(&("a.txt".to_owned(), ChangeKind::Deleted)), "{:?}", kinds(&wc));
+    assert_eq!(kinds(&nested), [("a.txt".to_owned(), ChangeKind::Added)]);
+}

@@ -1,0 +1,547 @@
+//! Runs the `svn` executable.
+//!
+//! Two modes, as in IDEA's Settings › Version Control › Subversion:
+//!
+//! - **Interactive** (the default): svn runs with `--force-interactive`, so it
+//!   asks for a user name, a password or whether to trust a server certificate
+//!   even without a terminal. Those prompts arrive on stderr (svn falls back to
+//!   stdin/stderr when there is no controlling terminal); each one goes to the
+//!   [`PromptHandler`] and its answer is written to svn's stdin. Plain pipes are
+//!   enough: no pseudo-terminal is involved. An `svn+ssh://` passphrase or
+//!   host-key question comes from `ssh`, not svn, and goes through the
+//!   `SSH_ASKPASS` environment the host passes in [`Settings::env`].
+//! - **Non-interactive**: `--non-interactive`; a missing login fails the command
+//!   ([`is_login_required`]) and the caller may retry it inside
+//!   [`with_credentials`].
+//!
+//! Output is read with `LC_MESSAGES=C` (svn's English messages are matched
+//! below; error codes are matched where svn has them) and a UTF-8 `LC_CTYPE`, so
+//! non-ASCII paths are neither escaped nor rejected.
+
+use ide_core::process::{own_group, prepare, terminate_tree};
+use ide_core::{CancellationToken, IdeError, IdeResult, error::ErrorKind};
+use parking_lot::{Mutex, RwLock};
+use std::cell::RefCell;
+use std::ffi::{OsStr, OsString};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+/// The oldest client supported: one `.svn` folder at the working-copy root, moves in `status --xml`.
+pub const MIN_VERSION: (u32, u32) = (1, 8);
+/// `--password-from-stdin` is newer than [`MIN_VERSION`].
+const PASSWORD_FROM_STDIN: (u32, u32) = (1, 10);
+
+/// Commands that only read or write the working copy.
+pub(crate) const LOCAL: Duration = Duration::from_secs(120);
+/// Commands that may talk to the repository (log, blame, commit, update…). Time
+/// spent waiting for the user to answer a prompt does not count.
+pub(crate) const REMOTE: Duration = Duration::from_secs(30 * 60);
+
+/// How long a cancelled or timed-out svn gets to release its working-copy lock on `SIGTERM`.
+const KILL_GRACE: Duration = Duration::from_millis(500);
+
+/// How svn runs, from Settings › Version Control › Subversion.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    /// "Path to Subversion executable"; `None` finds `svn` on `PATH` or in a usual install folder.
+    pub executable: Option<PathBuf>,
+    /// "Enable interactive mode": svn's prompts go to the [`PromptHandler`].
+    pub interactive: bool,
+    /// "Use custom configuration directory": `--config-dir` on every command.
+    pub config_dir: Option<PathBuf>,
+    /// Extra environment, such as the app's `SSH_ASKPASS` for `svn+ssh://` URLs.
+    pub env: Vec<(String, String)>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { executable: None, interactive: true, config_dir: None, env: Vec::new() }
+    }
+}
+
+/// A question svn asks while a command runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Prompt {
+    /// `Username: `
+    Username { realm: String },
+    /// `Password for 'name': `
+    Password { realm: String, username: String },
+    /// The server's certificate is not trusted. Answer `t` to accept it for this
+    /// command, `p` to store it (only when `permanent` is offered), `R` to reject.
+    ServerCertificate { url: String, details: String, permanent: bool },
+    /// `Client certificate filename: `
+    ClientCertificate { realm: String },
+    /// `Passphrase for '…': ` of a client certificate.
+    ClientCertificatePassphrase { realm: String, file: String },
+    /// `Store password unencrypted (yes/no)? ` (Linux without a keyring). Answer `yes` or `no`.
+    StorePlaintext { details: String },
+}
+
+/// Answers svn's prompts; the host implements it with a dialog.
+pub trait PromptHandler: Send + Sync {
+    /// The answer, without a line break; `None` cancels the command.
+    fn answer(&self, prompt: &Prompt) -> Option<String>;
+}
+
+static SETTINGS: RwLock<Option<Settings>> = RwLock::new(None);
+static PROMPTS: RwLock<Option<Arc<dyn PromptHandler>>> = RwLock::new(None);
+/// `svn --version --quiet` per executable.
+static VERSIONS: Mutex<Vec<(PathBuf, (u32, u32))>> = Mutex::new(Vec::new());
+
+thread_local! {
+    static CREDENTIALS: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
+}
+
+pub fn set_settings(settings: Settings) {
+    *SETTINGS.write() = Some(settings);
+}
+
+pub fn settings() -> Settings {
+    SETTINGS.read().clone().unwrap_or_default()
+}
+
+/// The handler of interactive mode; without one, svn runs non-interactively.
+pub fn set_prompt_handler(handler: Option<Arc<dyn PromptHandler>>) {
+    *PROMPTS.write() = handler;
+}
+
+/// Runs `f` with every svn command of this thread signing in as `username`
+/// (`--username`, `--password-from-stdin`): the retry after a login failure in
+/// non-interactive mode. svn stores the login as it does in a terminal.
+pub fn with_credentials<T>(username: &str, password: &str, f: impl FnOnce() -> T) -> T {
+    let previous = CREDENTIALS.with(|c| c.replace(Some((username.to_owned(), password.to_owned()))));
+    let out = f();
+    CREDENTIALS.with(|c| *c.borrow_mut() = previous);
+    out
+}
+
+/// The configured `svn`, else the one on `PATH` or in a usual install folder.
+pub fn executable() -> IdeResult<PathBuf> {
+    match settings().executable.filter(|p| !p.as_os_str().is_empty()) {
+        Some(path) => Ok(path),
+        None => detect().ok_or_else(|| IdeError::missing_tool("svn")),
+    }
+}
+
+pub fn detect() -> Option<PathBuf> {
+    which::which("svn").ok().or_else(|| {
+        [
+            r"C:\Program Files\TortoiseSVN\bin\svn.exe",
+            r"C:\Program Files\SlikSvn\bin\svn.exe",
+            r"C:\Program Files\VisualSVN Server\bin\svn.exe",
+            "/opt/homebrew/bin/svn",
+            "/usr/local/bin/svn",
+            "/opt/local/bin/svn",
+            "/usr/bin/svn",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+    })
+}
+
+/// `svn --version --quiet` of `exe` as (major, minor), cached.
+pub(crate) fn version_of(exe: &Path) -> IdeResult<(u32, u32)> {
+    if let Some((_, v)) = VERSIONS.lock().iter().find(|(p, _)| p == exe) {
+        return Ok(*v);
+    }
+    let out = Svn { exe: exe.to_path_buf(), cwd: std::env::temp_dir() }.plain(
+        &args(["--version", "--quiet"]),
+        LOCAL,
+        None,
+    )?;
+    let text = String::from_utf8_lossy(&out);
+    let version = parse_version(&text)
+        .ok_or_else(|| IdeError::internal(format!("unexpected `svn --version` output: {}", text.trim())))?;
+    VERSIONS.lock().push((exe.to_path_buf(), version));
+    Ok(version)
+}
+
+pub(crate) fn parse_version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.trim().split('.');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+pub fn args<I: IntoIterator<Item = S>, S: AsRef<OsStr>>(items: I) -> Vec<OsString> {
+    items.into_iter().map(|s| s.as_ref().to_owned()).collect()
+}
+
+/// A path as a command argument. The last `@` of an argument starts a peg
+/// revision, so `a@b.txt` must be written `a@b.txt@`; adding the `@` to every
+/// path keeps that case from being special.
+pub fn target(path: &Path) -> OsString {
+    let mut arg = path.as_os_str().to_owned();
+    arg.push("@");
+    arg
+}
+
+/// `path` pegged at `rev` (`a.txt@BASE`).
+pub fn pegged(path: &Path, rev: &str) -> OsString {
+    let mut arg = target(path);
+    arg.push(rev);
+    arg
+}
+
+/// The svn of one working copy (or of a command outside any, such as checkout).
+#[derive(Clone, Debug)]
+pub(crate) struct Svn {
+    pub exe: PathBuf,
+    pub cwd: PathBuf,
+}
+
+impl Svn {
+    /// The configured svn, after checking it is recent enough.
+    pub fn new(cwd: &Path) -> IdeResult<Self> {
+        let exe = executable()?;
+        let (major, minor) = version_of(&exe)?;
+        if (major, minor) < MIN_VERSION {
+            return Err(IdeError::unavailable(format!(
+                "Subversion {major}.{minor} is too old; OpenIDEA needs {}.{} or later",
+                MIN_VERSION.0, MIN_VERSION.1
+            ))
+            .with_tool("svn"));
+        }
+        Ok(Self { exe, cwd: cwd.to_path_buf() })
+    }
+
+    /// Runs `svn <args>` with the configured mode; its stdout on success.
+    pub fn run(&self, args: &[OsString], timeout: Duration, cancel: Option<&CancellationToken>) -> IdeResult<Vec<u8>> {
+        let settings = settings();
+        let mut argv = args.to_vec();
+        if let Some(dir) = &settings.config_dir {
+            argv.push("--config-dir".into());
+            argv.push(dir.into());
+        }
+        let mut stdin = None;
+        if let Some((username, password)) = CREDENTIALS.with(|c| c.borrow().clone()) {
+            if version_of(&self.exe)? < PASSWORD_FROM_STDIN {
+                return Err(IdeError::unavailable(format!(
+                    "signing in from OpenIDEA needs Subversion {}.{} or later",
+                    PASSWORD_FROM_STDIN.0, PASSWORD_FROM_STDIN.1
+                ))
+                .with_tool("svn"));
+            }
+            argv.extend(crate::cli::args(["--username", &username, "--password-from-stdin"]));
+            stdin = Some(format!("{password}\n"));
+        }
+        let prompts = PROMPTS.read().clone().filter(|_| settings.interactive && stdin.is_none());
+        argv.push(if prompts.is_some() { "--force-interactive" } else { "--non-interactive" }.into());
+        let mut cmd = Command::new(&self.exe);
+        cmd.current_dir(&self.cwd).args(&argv);
+        for (key, value) in &settings.env {
+            cmd.env(key, value);
+        }
+        locale(&mut cmd);
+        self.exec(cmd, stdin.as_deref(), prompts, timeout, cancel)
+    }
+
+    /// Runs with no mode, config or credentials: `--version`.
+    fn plain(&self, args: &[OsString], timeout: Duration, cancel: Option<&CancellationToken>) -> IdeResult<Vec<u8>> {
+        let mut cmd = Command::new(&self.exe);
+        cmd.current_dir(&self.cwd).args(args);
+        locale(&mut cmd);
+        self.exec(cmd, None, None, timeout, cancel)
+    }
+
+    fn exec(
+        &self,
+        mut cmd: Command,
+        input: Option<&str>,
+        prompts: Option<Arc<dyn PromptHandler>>,
+        timeout: Duration,
+        cancel: Option<&CancellationToken>,
+    ) -> IdeResult<Vec<u8>> {
+        let piped_stdin = input.is_some() || prompts.is_some();
+        cmd.stdin(if piped_stdin { Stdio::piped() } else { Stdio::null() })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        prepare(own_group(&mut cmd));
+        let mut child = cmd.spawn().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound { IdeError::missing_tool("svn") } else { IdeError::from(e) }
+        })?;
+        let mut stdin = child.stdin.take();
+        if let (Some(text), Some(pipe)) = (input, stdin.as_mut()) {
+            // A command that fails early closes its end; its message is the error then.
+            let _ = pipe.write_all(text.as_bytes());
+        }
+        if prompts.is_none() {
+            stdin = None;
+        }
+        let stdout = child.stdout.take().map(|mut pipe| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = pipe.read_to_end(&mut buf);
+                buf
+            })
+        });
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        if let Some(mut pipe) = child.stderr.take() {
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = pipe.read(&mut buf) {
+                    if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        let mut stderr = Prompter::default();
+        let mut deadline = Instant::now() + timeout;
+        let status = loop {
+            while let Ok(chunk) = rx.try_recv() {
+                stderr.push(&chunk);
+                let Some(prompt) = stderr.prompt() else { continue };
+                let asked = Instant::now();
+                let answer = prompts.as_ref().and_then(|handler| handler.answer(&prompt));
+                deadline += asked.elapsed();
+                match (answer, stdin.as_mut()) {
+                    (Some(answer), Some(pipe)) => {
+                        let _ = pipe.write_all(format!("{answer}\n").as_bytes()).and_then(|_| pipe.flush());
+                    }
+                    _ => {
+                        terminate_tree(&mut child, KILL_GRACE);
+                        return Err(IdeError::cancelled());
+                    }
+                }
+            }
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                terminate_tree(&mut child, KILL_GRACE);
+                return Err(IdeError::cancelled());
+            }
+            if Instant::now() >= deadline {
+                terminate_tree(&mut child, KILL_GRACE);
+                return Err(IdeError::new(ErrorKind::TimedOut, "svn did not respond in time").with_tool("svn"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        drop(stdin);
+        let stdout = stdout.map(|t| t.join().unwrap_or_default()).unwrap_or_default();
+        // The reader thread ends with the pipe; whatever it has not sent yet is the error's tail.
+        while let Ok(chunk) = rx.recv_timeout(Duration::from_millis(200)) {
+            stderr.push(&chunk);
+        }
+        if status.success() { Ok(stdout) } else { Err(classify(&String::from_utf8_lossy(&stderr.all))) }
+    }
+}
+
+/// English messages for matching, a UTF-8 character set for paths.
+fn locale(cmd: &mut Command) {
+    let utf8 = |key: &str| {
+        std::env::var(key).ok().filter(|v| {
+            let v = v.to_ascii_lowercase();
+            v.contains("utf-8") || v.contains("utf8")
+        })
+    };
+    let ctype = utf8("LC_ALL")
+        .or_else(|| utf8("LC_CTYPE"))
+        .or_else(|| utf8("LANG"))
+        .unwrap_or_else(|| if cfg!(target_os = "macos") { "en_US.UTF-8".into() } else { "C.UTF-8".into() });
+    cmd.env_remove("LC_ALL").env_remove("LANGUAGE").env("LC_MESSAGES", "C").env("LC_CTYPE", ctype);
+}
+
+/// svn's stderr as it arrives, and the prompt its unfinished last line is.
+#[derive(Default)]
+struct Prompter {
+    all: Vec<u8>,
+    /// Where the text not yet looked at for a prompt starts.
+    seen: usize,
+}
+
+impl Prompter {
+    fn push(&mut self, chunk: &[u8]) {
+        self.all.extend_from_slice(chunk);
+    }
+
+    /// The prompt svn is waiting on, once per prompt.
+    fn prompt(&mut self) -> Option<Prompt> {
+        let text = String::from_utf8_lossy(&self.all[self.seen..]).into_owned();
+        let prompt = parse_prompt(&text)?;
+        self.seen = self.all.len();
+        Some(prompt)
+    }
+}
+
+/// The prompt `text` (stderr since the last prompt) ends with: svn prints a
+/// prompt without a line break and waits.
+pub(crate) fn parse_prompt(text: &str) -> Option<Prompt> {
+    let (before, last) = text.rsplit_once('\n').unwrap_or(("", text));
+    let realm =
+        before.lines().rev().find_map(|l| l.strip_prefix("Authentication realm: ")).unwrap_or_default().to_owned();
+    let quoted = |prefix: &str| last.strip_prefix(prefix)?.strip_suffix("': ").map(str::to_owned);
+    if last == "Username: " {
+        return Some(Prompt::Username { realm });
+    }
+    if let Some(username) = quoted("Password for '") {
+        return Some(Prompt::Password { realm, username });
+    }
+    if let Some(file) = quoted("Passphrase for '") {
+        return Some(Prompt::ClientCertificatePassphrase { realm, file });
+    }
+    if last == "Client certificate filename: " {
+        return Some(Prompt::ClientCertificate { realm });
+    }
+    if last.starts_with("(R)eject") && last.ends_with("? ") {
+        let start = before.rfind("Error validating server certificate for '")?;
+        let details = &before[start..];
+        let url = details.split('\'').nth(1).unwrap_or_default().to_owned();
+        return Some(Prompt::ServerCertificate {
+            url,
+            details: details.trim_end().to_owned(),
+            permanent: last.contains("(p)ermanently"),
+        });
+    }
+    if (last.starts_with("Store ") && last.ends_with("(yes/no)? ")) || last == "Please type 'yes' or 'no': " {
+        return Some(Prompt::StorePlaintext { details: before.trim().to_owned() });
+    }
+    None
+}
+
+// svn error codes (`svn: E170001: …`), from subversion/include/svn_error_codes.h and APR.
+const AUTH: &[u32] = &[170001, 215004, 175013, 220001];
+const CERTIFICATE: &[u32] = &[230001];
+const UNREACHABLE: &[u32] = &[170013, 175012, 210002, 670002, 670008, 120108, 60, 61, 51, 54, 65];
+const NOT_WORKING_COPY: &[u32] = &[155007];
+const FORMAT: &[u32] = &[155021, 155036];
+const WC_LOCKED: &[u32] = &[155004, 155037];
+const FILE_LOCKED: &[u32] = &[160035, 160037, 160038, 160039, 195022];
+const CONFLICT: &[u32] = &[155015];
+const OUT_OF_DATE: &[u32] = &[155011, 160024, 160028, 170004];
+/// The path does not exist there: unversioned, not found at that revision, no pristine yet.
+const ABSENT: &[u32] = &[200005, 155010, 160013, 195012, 170000, 200009];
+
+/// The `E`/`W` codes of svn's stderr, in order.
+pub(crate) fn codes(stderr: &str) -> Vec<u32> {
+    stderr
+        .lines()
+        .filter_map(|line| {
+            let rest = line.trim().strip_prefix("svn: ")?;
+            let rest = rest.strip_prefix("warning: ").unwrap_or(rest);
+            let (code, _) = rest.split_once(':')?;
+            let digits = code.strip_prefix('E').or_else(|| code.strip_prefix('W'))?;
+            (digits.len() == 6).then(|| digits.parse().ok()).flatten()
+        })
+        .collect()
+}
+
+pub(crate) fn classify(stderr: &str) -> IdeError {
+    let codes = codes(stderr);
+    let message = stderr
+        .lines()
+        .map(|l| l.trim().trim_start_matches("svn: "))
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let any = |list: &[u32]| codes.iter().any(|c| list.contains(c));
+    let tool = |kind: ErrorKind, text: String| IdeError::new(kind, text).with_tool("svn");
+    if any(CERTIFICATE) {
+        return tool(ErrorKind::Unavailable, format!("Subversion server certificate is not trusted: {message}"));
+    }
+    if any(AUTH) {
+        return tool(ErrorKind::Unavailable, format!("{LOGIN_REQUIRED}: {message}"));
+    }
+    if any(UNREACHABLE) {
+        return tool(ErrorKind::Unavailable, format!("Subversion server is unreachable: {message}"));
+    }
+    if any(NOT_WORKING_COPY) {
+        return IdeError::not_found(format!("not a Subversion working copy: {message}"));
+    }
+    if any(FORMAT) {
+        return tool(
+            ErrorKind::Unavailable,
+            format!("the working copy format does not match this svn client (run `svn upgrade`): {message}"),
+        );
+    }
+    if any(WC_LOCKED) {
+        return tool(ErrorKind::Unavailable, format!("the working copy is locked; run Cleanup: {message}"));
+    }
+    if any(FILE_LOCKED) {
+        return tool(ErrorKind::PermissionDenied, message);
+    }
+    if any(CONFLICT) {
+        return tool(ErrorKind::InvalidInput, format!("resolve the conflicts first: {message}"));
+    }
+    if any(OUT_OF_DATE) {
+        return tool(ErrorKind::InvalidInput, format!("out of date; update the working copy first: {message}"));
+    }
+    if any(ABSENT) {
+        return IdeError::not_found(message);
+    }
+    tool(ErrorKind::Internal, message)
+}
+
+const LOGIN_REQUIRED: &str = "Subversion login required";
+
+/// True when [`classify`] reported a missing or rejected login: show a login
+/// dialog and retry inside [`with_credentials`].
+pub fn is_login_required(error: &IdeError) -> bool {
+    error.message.starts_with(LOGIN_REQUIRED)
+}
+
+/// True for "that path is not there" (as opposed to a missing `svn`).
+pub(crate) fn is_absent(error: &IdeError) -> bool {
+    error.kind == ErrorKind::NotFound && error.data.is_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_real_failures() {
+        let auth = "svn: E215004: Authentication failed and interactive prompting is disabled; see the --force-interactive option\nsvn: E215004: No more credentials or we tried too many times.\nAuthentication failed\n";
+        assert!(is_login_required(&classify(auth)));
+        let gone = "svn: E170013: Unable to connect to a repository at URL 'svn://nonexistent.invalid/x'\nsvn: E670008: Unknown hostname 'nonexistent.invalid'\n";
+        assert!(classify(gone).message.starts_with("Subversion server is unreachable"));
+        let locked = "svn: E195022: File '/w/a.txt' is locked in another working copy\nsvn: E160037: Cannot verify lock on path '/trunk/a.txt'; no matching lock-token available\n";
+        assert_eq!(classify(locked).kind, ErrorKind::PermissionDenied);
+        let conflict = "svn: E155015: Commit failed (details follow):\nsvn: E155015: Aborting commit: '/w/a.txt' remains in conflict\n";
+        assert!(classify(conflict).message.starts_with("resolve the conflicts"));
+        let stale = "svn: E155011: Commit failed (details follow):\nsvn: E155011: File '/w/a.txt' is out of date\nsvn: E160028: File '/trunk/a.txt' is out of date\n";
+        assert!(classify(stale).message.starts_with("out of date"));
+        let unversioned = "svn: warning: W200005: '/w/q.txt' is not under version control\nsvn: E200009: Could not cat all targets because some targets are not versioned\n";
+        assert!(is_absent(&classify(unversioned)));
+        assert_eq!(codes(unversioned), [200005, 200009]);
+        assert_eq!(classify("svn: E155007: '/tmp' is not a working copy").kind, ErrorKind::NotFound);
+        assert_eq!(classify("svn: E999999: something else").kind, ErrorKind::Internal);
+    }
+
+    #[test]
+    fn recognizes_prompts() {
+        // Captured from svn 1.15 against svnserve and a self-signed HTTPS server.
+        let realm = "<svn://127.0.0.1:39690> TestRealm".to_owned();
+        assert_eq!(
+            parse_prompt("Authentication realm: <svn://127.0.0.1:39690> TestRealm\nPassword for 'alice': "),
+            Some(Prompt::Password { realm: realm.clone(), username: "alice".into() })
+        );
+        assert_eq!(
+            parse_prompt("Authentication realm: <svn://127.0.0.1:39690> TestRealm\nUsername: "),
+            Some(Prompt::Username { realm })
+        );
+        assert_eq!(parse_prompt("Authentication realm: x\nUsern"), None);
+        let cert = "Error validating server certificate for 'https://localhost:39691':\n - The certificate is not issued by a trusted authority. Use the\n   fingerprint to validate the certificate manually!\nCertificate information:\n - Hostname: localhost\n - Fingerprint: EF:48:DD\n(R)eject, accept (t)emporarily or accept (p)ermanently? ";
+        let Some(Prompt::ServerCertificate { url, details, permanent }) = parse_prompt(cert) else { panic!() };
+        assert_eq!(url, "https://localhost:39691");
+        assert!(permanent && details.contains("Fingerprint: EF:48:DD"));
+        let temporary = cert
+            .replace("(R)eject, accept (t)emporarily or accept (p)ermanently? ", "(R)eject or accept (t)emporarily? ");
+        assert!(matches!(parse_prompt(&temporary), Some(Prompt::ServerCertificate { permanent: false, .. })));
+        assert!(matches!(
+            parse_prompt("ATTENTION! …\nStore password unencrypted (yes/no)? "),
+            Some(Prompt::StorePlaintext { .. })
+        ));
+        assert_eq!(parse_prompt("svn: E170013: Unable to connect\n"), None);
+    }
+
+    #[test]
+    fn pegs_every_path() {
+        assert_eq!(target(Path::new("/w/a@b.txt")), "/w/a@b.txt@");
+        assert_eq!(pegged(Path::new("/w/a.txt"), "BASE"), "/w/a.txt@BASE");
+        assert_eq!(parse_version("1.15.0\n"), Some((1, 15)));
+    }
+}
