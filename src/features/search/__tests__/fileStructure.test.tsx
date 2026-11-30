@@ -263,7 +263,7 @@ describe("File Structure popup", () => {
     it("does not auto-enable filters when Narrow down on typing is off", () => {
       useStructureOptions.setState({ showFields: false, showNonPublic: false });
       const input = open(filteredItems());
-      useStructureOptions.setState({ narrowDown: false });
+      act(() => useStructureOptions.setState({ narrowDown: false }));
       const fields = screen.getByRole("checkbox", { name: "Show fields" });
       const nonPublic = screen.getByRole("checkbox", { name: "Show non-public" });
 
