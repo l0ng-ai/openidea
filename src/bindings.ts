@@ -1145,6 +1145,13 @@ export const commands = {
 	 *  language server runs: the question waits in that process, a remote project's server included.
 	 */
 	lspMessageRequestAnswer: (id: number, choice: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_message_request_answer", { id, choice })),
+	/**
+	 *  The files tsserver suggests for vtsls' Move to File code action `command`. Cancel with
+	 *  `cancel_request(request)`.
+	 */
+	lspMoveToFileTargets: (request: RequestId, doc: DocId, command: Command) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("lsp_move_to_file_targets", { request, doc, command })),
+	/**  Has vtsls open the document's `tsconfig.json` / `jsconfig.json` or the TS Server log. */
+	lspOpenTypescriptFile: (doc: DocId, what: TypeScriptFile) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_open_typescript_file", { doc, what })),
 	lspPrepareRename: (doc: DocId, pos: Pos) => typedError<{
 	start: Pos,
 	end: Pos,
@@ -1208,6 +1215,11 @@ export const commands = {
 	lspSnapshotCompletion: (path: string, text: string, pos: Pos, request: RequestId) => typedError<CompletionItem[], IdeError>(__TAURI_INVOKE("lsp_snapshot_completion", { path, text, pos, request })),
 	lspSnapshotDiagnostics: (path: string, text: string, request: RequestId) => typedError<Diagnostic[], IdeError>(__TAURI_INVOKE("lsp_snapshot_diagnostics", { path, text, request })),
 	lspSourceActionText: (path: string, text: string, kind: string, request: RequestId) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("lsp_source_action_text", { path, text, kind, request })),
+	/**
+	 *  Go to Source Definition (vtsls): the JavaScript implementation of the symbol at `pos`
+	 *  instead of its `.d.ts`. Cancel with `cancel_request(request)`.
+	 */
+	lspSourceDefinition: (request: RequestId, doc: DocId, pos: Pos) => typedError<Location[], IdeError>(__TAURI_INVOKE("lsp_source_definition", { request, doc, pos })),
 	/**  Stops a language server; it starts again when a file it serves is opened. */
 	lspStop: (server: ServerId) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_stop", { server })),
 	/**
@@ -1744,6 +1756,11 @@ export const commands = {
 	pythonRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("python_route_sources")),
 	/**  Recently opened files, most recent first (⌘E). */
 	recentFiles: () => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("recent_files")),
+	/**
+	 *  Import Recent Projects from JetBrains IDE: merges the recent projects and project groups of the IDE
+	 *  whose settings folder is `path` (nothing when it has none); `dry_run` only counts them.
+	 */
+	recentImportJetbrains: (path: string, dryRun: boolean) => typedError<JetBrainsRecentImport, IdeError>(__TAURI_INVOKE("recent_import_jetbrains", { path, dryRun })),
 	/**  The welcome screen's project groups. */
 	recentProjectGroups: () => __TAURI_INVOKE<RecentProjectGroup[]>("recent_project_groups"),
 	recentProjects: () => __TAURI_INVOKE<RecentProject[]>("recent_projects"),
@@ -10143,6 +10160,16 @@ export type JdkVendor = {
 	name: string,
 };
 
+/**  What importing a JetBrains IDE's recent projects did (or, as a preview, would do). */
+export type JetBrainsRecentImport = {
+	/**  Projects added to the recent projects. */
+	imported: number,
+	/**  Projects left out because their folder no longer exists. */
+	missing: number,
+	/**  Project groups added. */
+	groups: number,
+};
+
 /**
  *  A JetBrains IDE's settings folder or exported archive: every
  *  entry name, and the text of the entries OpenIDEA maps (the frontend does the mapping).
@@ -10622,7 +10649,9 @@ export type LanguageServerSettings_Serialize = {
 	codeActionKinds?: string[] | null,
 };
 
-export type LanguagesSettings = {
+export type LanguagesSettings = LanguagesSettings_Serialize | LanguagesSettings_Deserialize;
+
+export type LanguagesSettings_Deserialize = {
 	/**  Explicit plugin formatter, by language id. Empty entries use the normal formatter policy. */
 	pluginFormatters?: { [key in string]: string },
 	python?: PythonSettings,
@@ -10630,7 +10659,7 @@ export type LanguagesSettings = {
 	php?: PhpSettings,
 	rust?: RustSettings,
 	go?: GoSettings,
-	typescript?: TypeScriptSettings,
+	typescript?: TypeScriptSettings_Deserialize,
 	prettier?: ExternalFormatterSettings,
 	oxfmt?: ExternalFormatterSettings,
 	biome?: ExternalFormatterSettings,
@@ -10644,6 +10673,32 @@ export type LanguagesSettings = {
 	arduino?: ArduinoSettings,
 	zig?: ZigSettings,
 	flutter?: FlutterSettings,
+	swift?: SwiftSettings,
+};
+
+export type LanguagesSettings_Serialize = {
+	/**  Explicit plugin formatter, by language id. Empty entries use the normal formatter policy. */
+	pluginFormatters: { [key in string]: string },
+	python: PythonSettings,
+	node: NodeSettings,
+	php: PhpSettings,
+	rust: RustSettings,
+	go: GoSettings,
+	typescript: TypeScriptSettings_Serialize,
+	prettier: ExternalFormatterSettings,
+	oxfmt: ExternalFormatterSettings,
+	biome: ExternalFormatterSettings,
+	/**  dprint formats every file its configuration covers: `languages` is unused. */
+	dprint: ExternalFormatterSettings,
+	ruff: ExternalFormatterSettings,
+	black: ExternalFormatterSettings,
+	java: JavaSettings,
+	ruby: RubySettings,
+	markdown: MarkdownSettings,
+	arduino: ArduinoSettings,
+	zig: ZigSettings,
+	flutter: FlutterSettings,
+	swift: SwiftSettings,
 };
 
 export type LargeCommitFile = {
@@ -14459,7 +14514,9 @@ export type SdkKind = "python" | "node" |
 /**  .NET SDKs of the `dotnet` on the search path; `version` is what `global.json` pins. */
 "dotnet" | 
 /**  Flutter SDK roots. */
-"flutter";
+"flutter" | 
+/**  `Xcode.app` bundles. */
+"xcode";
 
 /**
  *  IDEA's search context: matches anywhere, only in, or outside comments and
@@ -14720,7 +14777,7 @@ export type Settings_Deserialize = {
 	/**  System Settings › HTTP Proxy (global only). */
 	proxy?: ProxySettings,
 	/**  Interpreters / toolchains per language (Python, Node.js, Rust, Go, TypeScript). */
-	languages?: LanguagesSettings,
+	languages?: LanguagesSettings_Deserialize,
 	/**  Project Structure: source / test / resource / excluded folders (project-relative). */
 	projectStructure?: ProjectStructureSettings,
 	/**  Version Control (Git, Commit, Confirmation, Issue Navigation). */
@@ -14801,7 +14858,7 @@ export type Settings_Serialize = {
 	/**  System Settings › HTTP Proxy (global only). */
 	proxy: ProxySettings,
 	/**  Interpreters / toolchains per language (Python, Node.js, Rust, Go, TypeScript). */
-	languages: LanguagesSettings,
+	languages: LanguagesSettings_Serialize,
 	/**  Project Structure: source / test / resource / excluded folders (project-relative). */
 	projectStructure: ProjectStructureSettings,
 	/**  Version Control (Git, Commit, Confirmation, Issue Navigation). */
@@ -15410,6 +15467,14 @@ export type StubLink = {
 
 export type SubmoduleRollbackSource = "head" | "index";
 
+export type SwiftSettings = {
+	/**
+	 *  The Xcode (`Xcode.app` or its `Contents/Developer`) whose tools the project's sourcekit-lsp,
+	 *  `xcodebuild`, `xcrun` and terminals use, as `DEVELOPER_DIR`. Empty = the `xcode-select` one.
+	 */
+	xcode?: string,
+};
+
 export type SymbolFilter = "all" | 
 /**  Go to Class (⌘O): classes, interfaces, structs, enums, traits, type aliases. */
 "types";
@@ -15954,7 +16019,15 @@ export type TrustStatus = {
 	decided: boolean,
 };
 
-export type TypeScriptSettings = {
+/**  tsserver's log verbosity, as vtsls' `typescript.tsserver.log` spells it. */
+export type TsServerLog = "off" | "terse" | "normal" | "requestTime" | "verbose";
+
+/**  A file vtsls opens for a document: its project's configuration or the TS Server log. */
+export type TypeScriptFile = "projectConfig" | "serverLog";
+
+export type TypeScriptSettings = TypeScriptSettings_Serialize | TypeScriptSettings_Deserialize;
+
+export type TypeScriptSettings_Deserialize = {
 	/**
 	 *  `bundled` (the server's own TypeScript), `workspace` (`node_modules/typescript`),
 	 *  or a path to a TypeScript `lib` directory.
@@ -15966,11 +16039,34 @@ export type TypeScriptSettings = {
 	 *  vtsls default 3072 dies in a GC death spiral), else unset (vtsls default).
 	 */
 	tsserverMaxMemory?: number,
+	/**  tsserver's log (`typescript.tsserver.log`). TypeScript: Open TS Server Log opens it. */
+	tsserverLog?: TsServerLog,
 	/**
 	 *  Problems › TypeScript project errors: the project's own `tsc --watch` per root
 	 *  `tsconfig.json` reports the errors of files that are not open.
 	 */
 	watchProblems?: boolean,
+};
+
+export type TypeScriptSettings_Serialize = {
+	/**
+	 *  `bundled` (the server's own TypeScript), `workspace` (`node_modules/typescript`),
+	 *  or a path to a TypeScript `lib` directory.
+	 */
+	version: string,
+	/**
+	 *  tsserver heap limit in MB. `0` = automatic: 8192 when vtsls hosts the Vue
+	 *  plugin (hybrid mode; a Vue project's program alone needs ~3 GiB, and the
+	 *  vtsls default 3072 dies in a GC death spiral), else unset (vtsls default).
+	 */
+	tsserverMaxMemory: number,
+	/**  tsserver's log (`typescript.tsserver.log`). TypeScript: Open TS Server Log opens it. */
+	tsserverLog: TsServerLog,
+	/**
+	 *  Problems › TypeScript project errors: the project's own `tsc --watch` per root
+	 *  `tsconfig.json` reports the errors of files that are not open.
+	 */
+	watchProblems: boolean,
 };
 
 /**  A misspelt word. */
