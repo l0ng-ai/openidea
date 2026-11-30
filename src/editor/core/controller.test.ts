@@ -120,6 +120,10 @@ describe("restoring an editor session", () => {
 });
 
 describe("EditorController disk conflict notification", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   function conflict(deleted: boolean) {
     const notify = vi.fn();
     vi.spyOn(contributions, "notifications").mockReturnValue({ notify });

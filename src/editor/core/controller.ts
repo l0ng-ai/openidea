@@ -1996,7 +1996,7 @@ export class EditorController implements SlotHost {
   /**
    * A file changed on disk while its buffer had unsaved changes, or turned binary under a clean
    * one: the buffer keeps its text (autosave leaves the file alone) until the user loads the disk
-   * version or saves over it.
+   * version or saves over it. A deleted file has nothing to load: saving recreates it.
    */
   private onDiskConflict(path: string, deleted: boolean) {
     const key = `disk-conflict:${path}`;
