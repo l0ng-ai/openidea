@@ -13,7 +13,8 @@ const RESOLVED_MDX_GUEST = `\0${VIRTUAL_MDX_GUEST}`;
 
 function mdxGuestBundlePlugin(): Plugin {
   let cachedBundlePromise: Promise<string> | null = null;
-  const guestEntry = path.resolve(import.meta.dirname, "src/features/viewers/markdown/mdxGuest.tsx");
+  const guestDir = path.resolve(import.meta.dirname, "src/features/viewers/markdown");
+  const guestEntry = path.join(guestDir, "mdxGuest.tsx");
 
   const buildGuestIife = () => {
     if (!cachedBundlePromise) {
@@ -62,7 +63,7 @@ function mdxGuestBundlePlugin(): Plugin {
       return null;
     },
     handleHotUpdate(ctx) {
-      if (ctx.file === guestEntry) {
+      if (ctx.file.startsWith(`${guestDir}${path.sep}`) || ctx.file === guestEntry) {
         cachedBundlePromise = null;
       }
     },

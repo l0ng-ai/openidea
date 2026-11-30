@@ -68,11 +68,11 @@ function padNewlines(replacement: string, original: string): string {
 }
 
 function readAttr(attrs: string, name: string): string | null {
-  const dq = new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`).exec(attrs);
+  const dq = new RegExp(`(?:^|\\s)${name}\\s*=\\s*"([^"]*)"`).exec(attrs);
   if (dq) return dq[1]!;
-  const sq = new RegExp(`\\b${name}\\s*=\\s*'([^']*)'`).exec(attrs);
+  const sq = new RegExp(`(?:^|\\s)${name}\\s*=\\s*'([^']*)'`).exec(attrs);
   if (sq) return sq[1]!;
-  const exprStart = new RegExp(`\\b${name}\\s*=\\s*\\{`).exec(attrs);
+  const exprStart = new RegExp(`(?:^|\\s)${name}\\s*=\\s*\\{`).exec(attrs);
   if (exprStart) {
     let depth = 1;
     let i = exprStart.index + exprStart[0].length;
@@ -249,7 +249,7 @@ function processNonFenceChunk(chunk: string): { out: string; executable: boolean
   while (i < lines.length) {
     const trimmed = lines[i]!.trim();
     const isImport = /^import\s+(?:[\w*{]|["'])/.test(trimmed) && !trimmed.startsWith("import(");
-    const isExport = /^export\s+(?:default\b|const\b|let\b|var\b|function\b|class\b|\{)/.test(trimmed);
+    const isExport = /^export\s+(?:\*|default\b|const\b|let\b|var\b|function\b|class\b|\{)/.test(trimmed);
 
     if (isImport || isExport) {
       executable = true;

@@ -469,7 +469,7 @@ function subscribeGuestTheme(cb: () => void): () => void {
   };
 }
 
-const guestMediaBlobUrls = new Map<string, string>();
+const guestMediaBlobUrls = new Map<string, { url: string; refs: number }>();
 let guestMediaRevision = 0;
 const guestMediaListeners = new Set<() => void>();
 
@@ -481,12 +481,33 @@ function subscribeGuestMedia(cb: () => void): () => void {
 }
 
 function clearGuestMediaBlobs(): void {
-  for (const url of guestMediaBlobUrls.values()) {
+  for (const { url } of guestMediaBlobUrls.values()) {
     URL.revokeObjectURL(url);
   }
   guestMediaBlobUrls.clear();
   guestMediaRevision++;
   for (const fn of guestMediaListeners) fn();
+}
+
+function retainGuestMediaBlob(src: string, payload?: MdxMediaPayload): string | null {
+  const cached = guestMediaBlobUrls.get(src);
+  if (cached) {
+    cached.refs++;
+    return cached.url;
+  }
+  if (!payload) return null;
+  const url = URL.createObjectURL(new Blob([payload.bytes as Uint8Array<ArrayBuffer>], { type: payload.mime }));
+  guestMediaBlobUrls.set(src, { url, refs: 1 });
+  return url;
+}
+
+function releaseGuestMediaBlob(src: string, url: string): void {
+  const cached = guestMediaBlobUrls.get(src);
+  if (!cached || cached.url !== url) return;
+  cached.refs--;
+  if (cached.refs > 0) return;
+  guestMediaBlobUrls.delete(src);
+  URL.revokeObjectURL(url);
 }
 
 function flattenNodeText(node: React.ReactNode): string {
@@ -577,7 +598,7 @@ export function createGuestDocsComponents(options: {
     const { childSrc, keptChildren } = extractChildSourceAttr(children);
     const rawSrc = typeof src === "string" && src.trim() ? src : (childSrc ?? undefined);
     const isDirect = Boolean(rawSrc && /^(?:data|blob):/i.test(rawSrc));
-    const cachedUrl = rawSrc && !isDirect ? guestMediaBlobUrls.get(rawSrc) : undefined;
+    const cachedUrl = rawSrc && !isDirect ? guestMediaBlobUrls.get(rawSrc)?.url : undefined;
     const [resolvedMedia, setResolvedMedia] = useState<{ key: string; url: string } | null>(null);
     const [resolvedPoster, setResolvedPoster] = useState<{ forPoster: string; url: string } | null>(null);
     const resolveMedia = options.resolveMedia;
@@ -585,18 +606,22 @@ export function createGuestDocsComponents(options: {
 
     useEffect(() => {
       let live = true;
-      if (!rawSrc || isDirect || !resolveMedia || guestMediaBlobUrls.has(rawSrc)) return;
+      if (!rawSrc || isDirect || !resolveMedia) return;
+      const existingUrl = retainGuestMediaBlob(rawSrc);
+      let retainedUrl = existingUrl;
+      if (existingUrl) {
+        return () => releaseGuestMediaBlob(rawSrc, existingUrl);
+      }
       void resolveMedia(rawSrc).then((payload) => {
         if (!live || !payload) return;
-        let blobUrl = guestMediaBlobUrls.get(rawSrc);
-        if (!blobUrl) {
-          blobUrl = URL.createObjectURL(new Blob([payload.bytes as Uint8Array<ArrayBuffer>], { type: payload.mime }));
-          guestMediaBlobUrls.set(rawSrc, blobUrl);
-        }
+        retainedUrl = retainGuestMediaBlob(rawSrc, payload);
+        if (!retainedUrl) return;
+        const blobUrl = retainedUrl;
         setResolvedMedia({ key: `${mediaRev}:${rawSrc}`, url: blobUrl });
       });
       return () => {
         live = false;
+        if (retainedUrl) releaseGuestMediaBlob(rawSrc, retainedUrl);
       };
     }, [isDirect, mediaRev, rawSrc, resolveMedia]);
 
@@ -643,24 +668,28 @@ export function createGuestDocsComponents(options: {
     const { childSrc, keptChildren } = extractChildSourceAttr(children);
     const rawSrc = typeof src === "string" && src.trim() ? src : (childSrc ?? undefined);
     const isDirect = Boolean(rawSrc && /^(?:data|blob):/i.test(rawSrc));
-    const cachedUrl = rawSrc && !isDirect ? guestMediaBlobUrls.get(rawSrc) : undefined;
+    const cachedUrl = rawSrc && !isDirect ? guestMediaBlobUrls.get(rawSrc)?.url : undefined;
     const [resolvedMedia, setResolvedMedia] = useState<{ key: string; url: string } | null>(null);
     const resolveMedia = options.resolveMedia;
 
     useEffect(() => {
       let live = true;
-      if (!rawSrc || isDirect || !resolveMedia || guestMediaBlobUrls.has(rawSrc)) return;
+      if (!rawSrc || isDirect || !resolveMedia) return;
+      const existingUrl = retainGuestMediaBlob(rawSrc);
+      let retainedUrl = existingUrl;
+      if (existingUrl) {
+        return () => releaseGuestMediaBlob(rawSrc, existingUrl);
+      }
       void resolveMedia(rawSrc).then((payload) => {
         if (!live || !payload) return;
-        let blobUrl = guestMediaBlobUrls.get(rawSrc);
-        if (!blobUrl) {
-          blobUrl = URL.createObjectURL(new Blob([payload.bytes as Uint8Array<ArrayBuffer>], { type: payload.mime }));
-          guestMediaBlobUrls.set(rawSrc, blobUrl);
-        }
+        retainedUrl = retainGuestMediaBlob(rawSrc, payload);
+        if (!retainedUrl) return;
+        const blobUrl = retainedUrl;
         setResolvedMedia({ key: `${mediaRev}:${rawSrc}`, url: blobUrl });
       });
       return () => {
         live = false;
+        if (retainedUrl) releaseGuestMediaBlob(rawSrc, retainedUrl);
       };
     }, [isDirect, mediaRev, rawSrc, resolveMedia]);
 

@@ -115,6 +115,25 @@ describe("Static MDX safe preprocessor", () => {
     expect(analyzeAndPreprocessMdx(pureProse).hasExecutableCode).toBe(false);
   });
 
+  it("does not read suffixed data attributes and recognizes export-star modules as executable MDX", () => {
+    const src = [
+      'export * from "./shared.mdx";',
+      'export * as shared from "./shared.mdx";',
+      "",
+      '<Card title="Correct" data-title="Wrong" />',
+      '<Note title="Also correct" data-title="Also wrong">Body</Note>',
+    ].join("\n");
+
+    const { markdownText, hasExecutableCode } = analyzeAndPreprocessMdx(src);
+    expect(hasExecutableCode).toBe(true);
+    expect(markdownText).not.toContain("export *");
+
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown(markdownText);
+    expect(root.querySelector("[data-mdx-card-title]")?.textContent).toBe("Correct");
+    expect(root.querySelector("[data-mdx-callout-title]")?.textContent).toBe("Also correct");
+  });
+
   it("normalizes self-closing JSX <video> tags and className attributes while keeping line counts intact", () => {
     const src = [
       "---",
