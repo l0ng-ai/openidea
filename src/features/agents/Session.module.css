@@ -28,8 +28,14 @@
 .fitWidth .stream > * {
   width: 100%;
 }
-.fitWidth .userMessage > .user {
+.fitWidth .userMessage > .user,
+.fitWidth .userMessage > .editCard,
+.fitWidth .userMessage > .editNote,
+.fitWidth .userMessage > .editError {
   max-width: var(--session-card-width);
+}
+.fitWidth .userMessage > .editCard {
+  width: var(--edit-width, var(--session-card-width));
 }
 .fitWidth .composerArea {
   max-width: none;
@@ -338,6 +344,15 @@
   width: fit-content;
   max-width: min(var(--session-card-width), 720px);
 }
+.userMessage > .editCard {
+  width: var(--edit-width, min(var(--session-card-width), 720px));
+  min-width: min(100%, 220px);
+  max-width: min(var(--session-card-width), 720px);
+}
+.userMessage > .editNote,
+.userMessage > .editError {
+  max-width: min(var(--session-card-width), 720px);
+}
 .userMessage > .messageHead {
   justify-content: flex-end;
 }
@@ -518,31 +533,129 @@
   overflow-wrap: anywhere;
 }
 
+/* In-place bubble editor: matches the Islands composer frame and keeps the text origin fixed. */
+.editCard {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-tab);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border-popup);
+  cursor: text;
+  transition:
+    background var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+.editCard:focus-within {
+  background: var(--bg-field, var(--bg-button));
+  box-shadow:
+    inset 0 0 0 1px var(--focus-ring),
+    0 0 0 1px var(--focus-ring);
+}
+@media (prefers-reduced-motion: reduce) {
+  .editCard {
+    transition: none;
+  }
+}
+
+.editField {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-height: 280px;
+}
+
+.editMirror,
+.editMessage {
+  grid-area: 1 / 1;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 10px 4px;
+  border: 0;
+  font: inherit;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  box-sizing: border-box;
+}
+
+.editMirror {
+  visibility: hidden;
+  pointer-events: none;
+  max-height: 280px;
+  overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 .editMessage {
   width: 100%;
-  box-sizing: border-box;
-  padding: 6px 8px;
-  resize: vertical;
-  font: inherit;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  resize: none;
+  background: transparent;
   color: var(--fg-strong);
-  background: var(--bg-input);
-  border: 1px solid var(--accent);
-  border-radius: var(--radius-control);
+  caret-color: var(--fg-strong);
   outline: none;
 }
 
-.editBar {
+.editImages {
+  padding: 0 10px 4px;
+}
+.editImages .images {
+  margin-top: 0;
+}
+
+.editFooter {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: var(--space-2);
-  margin-top: 6px;
-  font-size: var(--fs-small);
+  padding: 2px 6px 6px 10px;
+  cursor: default;
+}
+
+.editHint {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  color: var(--fg-faint);
+  font-size: var(--fs-tiny, 11px);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.editHint kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
+  border-radius: var(--radius-small);
+  background: var(--bg-hover);
+  color: var(--fg-muted);
+  font-family: var(--font-keys, inherit);
+  font-size: var(--fs-tiny, 11px);
 }
 
 .editButtons {
-  display: flex;
-  gap: var(--space-1-5);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
   margin-left: auto;
+}
+
+.editError {
+  margin-top: var(--space-1-5);
+  font-size: var(--fs-small);
+}
+
+.editNote {
+  margin-top: var(--space-1);
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+  line-height: 1.35;
+  text-align: right;
 }
 
 .markdown {
