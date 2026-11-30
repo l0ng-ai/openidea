@@ -2764,8 +2764,8 @@ fn disable_macos_text_input_selection_updates(preferences: &objc2_web_kit::WKPre
 /// suppresses the affordance even if `NSTextInputContext` queries the view directly.
 #[cfg(target_os = "macos")]
 fn suppress_window_writing_tools_affordance(window: &WebviewWindow) {
-    let _ = window.with_webview(|webview| unsafe {
-        let ptr = webview.inner().cast::<objc2::runtime::AnyObject>();
+    let _ = crate::macos::with_web_view(window, |webview| unsafe {
+        let ptr = webview.cast::<objc2::runtime::AnyObject>();
         if !ptr.is_null() {
             let cls = (*ptr).class();
             suppress_webview_class_writing_tools_affordance(cls);
