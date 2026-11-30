@@ -5,6 +5,10 @@ use super::{
     network_inbox::{Inbox, Push},
 };
 use futures::{SinkExt, StreamExt};
+use ide_core::{
+    IdeResult,
+    proxy_settings::{ProxyMode, ProxySettings},
+};
 use ide_plugin::WebSocketBatch;
 use parking_lot::Mutex;
 use std::{
@@ -131,7 +135,7 @@ impl WebSocketHub {
             let target = reqwest::Url::parse(url).map_err(|_| ConnectError::Invalid("invalid WebSocket URL".into()))?;
             // Through the IDE's proxy settings, like the HTTP Client's WebSocket requests.
             let (socket, response) = tokio::time::timeout(timeout, async {
-                let stream = ide_http::tunnel::connect(&target).await.map_err(|_| ())?;
+                let stream = open_stream(&target, &ide_core::proxy_settings::proxy()).await.map_err(|_| ())?;
                 client_async_tls_with_config(request, stream, Some(config), Some(tls)).await.map_err(|_| ())
             })
             .await
@@ -261,14 +265,30 @@ impl WebSocketHub {
     }
 }
 
-fn validate_url(url: &str) -> Result<(), String> {
-    let parsed = reqwest::Url::parse(url).map_err(|_| "invalid WebSocket URL")?;
-    // `host_str` keeps an IPv6 address in brackets.
-    let loopback = parsed.host_str().is_some_and(|host| {
+/// `host_str` keeps an IPv6 address in brackets.
+fn is_loopback(url: &reqwest::Url) -> bool {
+    url.host_str().is_some_and(|host| {
         let host = host.trim_start_matches('[').trim_end_matches(']');
         host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
-    });
-    if parsed.scheme() != "wss" && !(parsed.scheme() == "ws" && loopback) {
+    })
+}
+
+/// The TCP stream to `url` under `settings`. Loopback stays direct in every mode (plaintext `ws://` is
+/// loopback-only); a proxy the tunnel cannot speak to (SOCKS) keeps the direct connection plugins had before.
+async fn open_stream(url: &reqwest::Url, settings: &ProxySettings) -> IdeResult<tokio::net::TcpStream> {
+    if is_loopback(url) {
+        return ide_http::tunnel::connect_best_effort(
+            url,
+            &ProxySettings { mode: ProxyMode::None, ..Default::default() },
+        )
+        .await;
+    }
+    ide_http::tunnel::connect_best_effort(url, settings).await
+}
+
+fn validate_url(url: &str) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(url).map_err(|_| "invalid WebSocket URL")?;
+    if parsed.scheme() != "wss" && !(parsed.scheme() == "ws" && is_loopback(&parsed)) {
         return Err("WebSocket requires WSS outside loopback".into());
     }
     if !parsed.username().is_empty() || parsed.password().is_some() || parsed.fragment().is_some() {
@@ -396,35 +416,51 @@ mod tests {
         (url, task)
     }
 
+    fn manual(port: u16) -> ProxySettings {
+        ProxySettings { mode: ProxyMode::Manual, host: "127.0.0.1".into(), port, ..Default::default() }
+    }
+
+    async fn head_of_first_connection(listener: TcpListener) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut client, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            client.read_exact(&mut byte).await.unwrap();
+            head.push(byte[0]);
+        }
+        client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await.unwrap();
+        String::from_utf8(head).unwrap()
+    }
+
     #[tokio::test]
     async fn a_manual_proxy_carries_the_connection() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        ide_core::proxy_settings::set_proxy(ide_core::proxy_settings::ProxySettings {
-            mode: ide_core::proxy_settings::ProxyMode::Manual,
-            host: "127.0.0.1".into(),
-            port: listener.local_addr().unwrap().port(),
-            ..Default::default()
-        });
-        let proxy = tokio::spawn(async move {
-            let (mut client, _) = listener.accept().await.unwrap();
-            let mut head = Vec::new();
-            let mut byte = [0u8; 1];
-            while !head.ends_with(b"\r\n\r\n") {
-                client.read_exact(&mut byte).await.unwrap();
-                head.push(byte[0]);
-            }
-            client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await.unwrap();
-            String::from_utf8(head).unwrap()
-        });
-        let hub = WebSocketHub::default();
-        let result =
-            hub.connect("plugin", "/project", "wss://ws-target.invalid/socket", &[], "", Duration::from_secs(2)).await;
-        assert_eq!(result, Err(ConnectError::Failed("WebSocket connection failed".into())));
+        let settings = manual(listener.local_addr().unwrap().port());
+        let proxy = tokio::spawn(head_of_first_connection(listener));
+        let url = reqwest::Url::parse("wss://ws-target.invalid/socket").unwrap();
+        assert!(open_stream(&url, &settings).await.is_err());
         // A connection that bypasses the proxy leaves it waiting, so bound the wait.
-        let asked =
-            tokio::time::timeout(Duration::from_secs(2), proxy).await.expect("the proxy was never asked").unwrap();
-        assert!(asked.starts_with("CONNECT ws-target.invalid:443 HTTP/1.1\r\n"));
+        let asked = tokio::time::timeout(Duration::from_secs(2), proxy).await.expect("the proxy was never asked");
+        assert!(asked.unwrap().starts_with("CONNECT ws-target.invalid:443 HTTP/1.1\r\n"));
+    }
+
+    #[tokio::test]
+    async fn loopback_stays_direct_in_every_mode() {
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = proxy.local_addr().unwrap().port();
+        let proxy_task = tokio::spawn(head_of_first_connection(proxy));
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url =
+            reqwest::Url::parse(&format!("ws://localhost:{}/socket", target.local_addr().unwrap().port())).unwrap();
+        // Manual, with a proxy that would otherwise take `localhost` (no "No proxy for" entry matches).
+        let settings = ProxySettings { no_proxy: String::new(), ..manual(proxy_port) };
+        open_stream(&url, &settings).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), target.accept()).await.expect("no direct connection").unwrap();
+        // Auto mode asks the system proxy, which may be set in the environment: loopback must not.
+        open_stream(&url, &ProxySettings::default()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), target.accept()).await.expect("no direct connection").unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(200), proxy_task).await.is_err(), "the proxy was asked");
     }
 
     #[tokio::test]
