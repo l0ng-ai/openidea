@@ -1,7 +1,7 @@
 import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
 import { createRef } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { Tree, type TreeHandle } from "./Tree";
+import { scrollFocusedTreeToCenter, Tree, type TreeHandle } from "./Tree";
 import { getContext } from "@/platform/context";
 import { registerAction } from "@/platform/actions";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
@@ -659,6 +659,22 @@ describe("Tree scroll following", () => {
     scrollTo.mockClear();
     act(() => handle.current!.reveal("README.md"));
     expect(scrollTo).toHaveBeenCalledTimes(1);
+  });
+
+  it("centers the focused tree's selection without changing it", () => {
+    const { tree, key, lead } = setup({ defaultSelected: ["README.md"] });
+    key("End");
+    expect(lead()).toBe("README.md");
+    expect(document.activeElement).toBe(tree);
+    expect(getContext().treeFocus).toBe(true);
+    scrollTo.mockClear();
+    scrollFocusedTreeToCenter();
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+    expect(lead()).toBe("README.md");
+    fireEvent.blur(tree);
+    scrollTo.mockClear();
+    scrollFocusedTreeToCenter();
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 
   it("brings speed search matches into view", () => {
