@@ -251,6 +251,10 @@ export const vscodeMacos: Record<string, string[]> = {
   "editor.toggleIndentGuides": [],
   "editor.toggleStickyLines": [],
   "editor.toggleWhitespaces": [],
+  "editor.toggleLocalLineNumbers": [],
+  "editor.toggleLocalWhitespaces": [],
+  "editor.toggleLocalGutterIcons": [],
+  "editor.toggleLocalIndentGuides": [],
   "window.toggleFullScreen": ["Meta+Ctrl+F"],
   // Project window groups are an IntelliJ concept; VS Code has no counterpart.
   "window.nextTab": [],
