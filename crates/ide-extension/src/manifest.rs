@@ -391,9 +391,12 @@ impl Manifest {
         if !self.capabilities.reasons.is_empty() {
             self.needs_api("`capabilities.reasons`", 19)?;
         }
+        let derived = self.derived_capabilities();
         for (key, text) in &self.capabilities.reasons {
-            if !self.capabilities.all().any(|c| c.to_string() == *key) {
-                return Err(format!("capabilities.reasons: {key:?} is not under `required` or `optional`"));
+            if !self.capabilities.all().chain(&derived).any(|c| c.to_string() == *key) {
+                return Err(format!(
+                    "capabilities.reasons: {key:?} is not under `required` or `optional`, nor comes from a contribution"
+                ));
             }
             if text.trim().is_empty() || text.chars().count() > MAX_CAPABILITY_REASON {
                 return Err(format!(
@@ -520,6 +523,17 @@ impl Manifest {
             }
         }
         Ok(())
+    }
+
+    /// Capabilities the plugin's contributions bring without being listed under `[capabilities]`:
+    /// `java.agent` from `[[contributes.javaAgents]]`, `project.read` from
+    /// `[[contributes.documentIndexers]]` (the extension points in `ide-host` add them to the grant).
+    pub fn derived_capabilities(&self) -> Vec<Capability> {
+        [("javaAgents", Capability::JavaAgent), ("documentIndexers", Capability::ProjectRead)]
+            .into_iter()
+            .filter(|(point, _)| self.contributes.contains_key(*point))
+            .map(|(_, cap)| cap)
+            .collect()
     }
 
     /// The declarations of one extension point: `[[contributes.x]]` gives
@@ -841,6 +855,17 @@ required = [\"lsp:phoxite\"]
             "x".repeat(MAX_CAPABILITY_REASON + 1)
         );
         assert!(err(&src(&long)).contains("1 to 500 characters"));
+    }
+
+    #[test]
+    fn capability_reasons_explain_capabilities_that_contributions_bring() {
+        let src = |rest: &str| format!("{}{rest}", BASE.replace("^1.2", "^1.19"));
+        let reason = "[capabilities.reasons]\n\"java.agent\" = \"Captures the SQL MyBatis runs.\"\n";
+        let agent = "[[contributes.javaAgents]]\npath = \"agent.jar\"\n";
+        let m = Manifest::parse(&src(&format!("{reason}{agent}"))).unwrap();
+        assert_eq!(m.derived_capabilities(), [Capability::JavaAgent]);
+        assert_eq!(m.capabilities.reason(&Capability::JavaAgent), Some("Captures the SQL MyBatis runs."));
+        assert!(err(&src(reason)).contains("nor comes from a contribution"), "no javaAgents declaration");
     }
 
     #[test]
