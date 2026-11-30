@@ -1,0 +1,65 @@
+import type { AgentTask } from "../src/bindings";
+import { expect, test } from "./fixtures";
+
+const task: AgentTask = {
+  id: "composer-icons",
+  title: "Composer icons",
+  provider: "codex",
+  status: "ready",
+  isolation: "local",
+  model: null,
+  cwd: "/dev/acme-api",
+  branch: null,
+  base: null,
+  baseCommit: null,
+  error: null,
+  createdMs: 0,
+  updatedMs: 0,
+  config: [],
+  commands: [],
+  usage: null,
+  queue: [],
+};
+
+for (const theme of ["light", "dark"] as const) {
+  test(`${theme}: Skills uses the same icon colour and size as peer composer actions`, async ({
+    workbench: page,
+  }, testInfo) => {
+    await page.evaluate(
+      async ({ task, theme }) => {
+        const storePath = "/src/features/agents/store.ts";
+        const themePath = "/src/workbench/theme.ts";
+        const store = await import(storePath);
+        await (await import(themePath)).setTheme(theme);
+        store.useAgents.setState({
+          loaded: true,
+          error: null,
+          tasks: new Map([[task.id, task]]),
+          entries: new Map([[task.id, []]]),
+          sessionLocation: "editor",
+        });
+        store.openTask(task.id);
+      },
+      { task, theme },
+    );
+
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.getByRole("button", { name: "Add Context" }).click();
+    const menu = page.getByRole("menu", { name: "Add Context" });
+    const skills = menu.getByRole("menuitem", { name: "Skills…" });
+    const memory = menu.getByRole("menuitem", { name: "Memory…" });
+    const peerColour = await memory.locator("svg circle").evaluate((el) => getComputedStyle(el).stroke);
+    await expect(skills.locator("svg path")).toHaveCSS("stroke", peerColour);
+    const peerSize = await memory.locator("svg").evaluate((el) => {
+      const { width, height } = getComputedStyle(el);
+      return { width, height };
+    });
+    await expect(skills.locator("svg")).toHaveCSS("width", peerSize.width);
+    await expect(skills.locator("svg")).toHaveCSS("height", peerSize.height);
+    await skills.hover();
+    await expect(skills.locator("svg path")).toHaveCSS("stroke", peerColour);
+    await menu.screenshot({ path: testInfo.outputPath("add-context.png"), animations: "disabled" });
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+  });
+}

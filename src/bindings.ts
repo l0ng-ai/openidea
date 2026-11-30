@@ -973,9 +973,9 @@ export const commands = {
 	iosSimulatorOpenApp: () => typedError<null, IdeError>(__TAURI_INVOKE("ios_simulator_open_app")),
 	iosSimulatorShutdown: (udid: string) => typedError<null, IdeError>(__TAURI_INVOKE("ios_simulator_shutdown", { udid })),
 	/**
-	 *  The available iOS simulators, booted first; `None` outside macOS or when the project has no
-	 *  Xcode project or workspace at its root. Asked again whenever the chooser opens: `simctl` has
-	 *  no change feed, and one listing takes a fraction of a second.
+	 *  The available iOS simulators, booted first, then the paired iPhones and iPads; `None` outside
+	 *  macOS or when the project has no Xcode project or workspace at its root. Asked again whenever
+	 *  the chooser opens: `simctl` has no change feed, and one listing takes a fraction of a second.
 	 */
 	iosSimulators: () => typedError<IosSimulator[] | null, IdeError>(__TAURI_INVOKE("ios_simulators")),
 	/**  Incremental build of the jdtls workspace serving `module` (e.g. before HotSwap). */
@@ -5975,6 +5975,20 @@ export type CustomKeymap = {
 	overrides?: { [key in string]: string[] },
 };
 
+/**  Editor › General › Smart Keys › Cycle Identifier Case: the styles the action goes through. */
+export type CycleCaseSettings = {
+	/**  `snake_case` */
+	snake?: boolean,
+	/**  `SCREAMING_SNAKE_CASE` */
+	screaming?: boolean,
+	/**  `kebab-case` */
+	kebab?: boolean,
+	/**  `camelCase` */
+	camel?: boolean,
+	/**  `PascalCase` */
+	pascal?: boolean,
+};
+
 /**
  *  A field watchpoint (DAP data breakpoint) on a `dataId` from [`DebugManager::data_breakpoint_info`]
  *  (java-debug ids, `Class#field`, stay valid across sessions).
@@ -10044,14 +10058,22 @@ export type InvalidateCachesOptions = {
 	buildCaches?: boolean,
 };
 
-/**  One simulator `simctl list devices available` reports. */
+/**
+ *  One simulator `simctl list devices available` reports, or one physical device
+ *  `devicectl list devices` knows.
+ */
 export type IosSimulator = {
 	udid: string,
 	name: string,
 	/**  The runtime, as Xcode shows it: `iOS 27.0`. */
 	runtime: string,
-	/**  `Booted`, `Shutdown`, `Booting`, `Shutting Down`. */
+	/**
+	 *  `Booted`, `Shutdown`, `Booting`, `Shutting Down`; for a physical device [`AVAILABLE`],
+	 *  [`UNAVAILABLE`] (not connected) or [`DEVELOPER_MODE_OFF`].
+	 */
 	state: string,
+	/**  An iPhone or iPad rather than a simulator. */
+	physical: boolean,
 };
 
 /**  A binary argument or result of an IPC command. */
@@ -15065,6 +15087,8 @@ export type SmartKeysSettings = {
 	insertDocStub?: boolean,
 	/**  Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`. */
 	backspaceUnindent?: string,
+	/**  The styles Cycle Identifier Case goes through. */
+	cycleCase?: CycleCaseSettings,
 };
 
 export type SourceFolder = {

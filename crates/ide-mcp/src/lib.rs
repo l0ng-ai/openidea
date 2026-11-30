@@ -67,9 +67,10 @@ pub trait ToolRegistry: Send + Sync + 'static {
     /// Roots of the projects open in a window of the IDE that the server serves.
     fn projects(&self) -> Vec<PathBuf>;
     /// The root of the project the IDE serves `path` from without a window (a background
-    /// project), asked when no project of [`Self::projects`] contains `path`. Opens nothing:
-    /// the first call for that root does.
-    fn resolve(&self, _path: &Path) -> Option<PathBuf> {
+    /// project). `within` is the root of the innermost project of [`Self::projects`] that
+    /// contains `path`, when one does: then only a root strictly inside it answers, and the
+    /// open project keeps the path otherwise. Opens nothing: the first call for that root does.
+    fn resolve(&self, _path: &Path, _within: Option<&Path>) -> Option<PathBuf> {
         None
     }
     /// The tools callable for `project` (one of [`Self::projects`] or a root

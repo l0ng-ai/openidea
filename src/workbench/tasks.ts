@@ -2,6 +2,7 @@
 import { create } from "zustand";
 import { commands, IpcError, onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
+import { useRemote } from "@/platform/remote";
 
 export interface BackgroundTask {
   id: number | string;
@@ -216,11 +217,29 @@ export function installTaskEvents(): () => void {
     }),
   );
   const b = onIdeEvent("indexState", (e) => setIndexing(e.indexing, e.files, e.symbols));
+  const offRemote = useRemote.subscribe((state, previous) => {
+    const changedSession = state.session !== previous.session;
+    const lostConnection = state.lost !== null && previous.lost === null;
+    if (!previous.session || (!changedSession && !lostConnection)) return;
+
+    // The previous backend can no longer send completion events for its numeric task IDs.
+    for (const [id, timer] of pending) {
+      if (typeof id !== "number") continue;
+      clearTimeout(timer);
+      pending.delete(id);
+      latest.delete(id);
+    }
+    useTasks.setState((s) => ({
+      tasks: s.tasks.filter((t) => typeof t.id !== "number" && t.id !== INDEX_TASK_ID),
+      indexing: null,
+    }));
+  });
   return () => {
     pending.forEach(clearTimeout);
     pending.clear();
     latest.clear();
     a();
     b();
+    offRemote();
   };
 }
