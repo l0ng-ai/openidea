@@ -258,7 +258,9 @@ test("File Structure auto-enables temporary filters without saving them", async 
   await nonPublic.check();
   expect(await readOptions()).toEqual({ showFields: false, showNonPublic: true, showInherited: false });
   const saved = await page.evaluate(() => localStorage.getItem("openidea.structure.options.v1"));
+  await filter.press("End");
   await filter.press("Backspace");
+  await expect(filter).toHaveValue("hiddenFiel");
   await expect(fields).not.toBeChecked();
   await expect(nonPublic).toBeChecked();
   await expect(tree.getByRole("treeitem", { name: "hiddenField", exact: true })).toBeHidden();
