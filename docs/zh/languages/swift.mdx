@@ -1,6 +1,6 @@
 ---
 title: "Swift"
-description: "基于 sourcekit-lsp 的 Swift 代码智能（SwiftPM 与 Xcode 项目），代码格式化，单文件运行，以及用 lldb-dap 调试。"
+description: "基于 sourcekit-lsp 的 Swift 代码智能（SwiftPM 与 Xcode 项目），代码格式化，SwiftLint，单文件运行，以及用 lldb-dap 调试。"
 ---
 
 OpenIDEA 通过 Swift 工具链自带的语言服务器 [sourcekit-lsp](https://github.com/swiftlang/sourcekit-lsp) 支持 Swift。语法高亮、折叠和结构视图无需任何配置即可使用；补全、导航、诊断、重构和格式化由 sourcekit-lsp 提供。其他语言见[语言支持总览](/zh/languages/index)。
@@ -82,6 +82,17 @@ env = { DEVELOPER_DIR = "/Applications/Xcode-beta.app/Contents/Developer" }
 
 **重新格式化代码**（`⌥⌘L` / `Ctrl+Alt+L`）交给 sourcekit-lsp，它使用同一工具链中的 [swift-format](https://github.com/swiftlang/swift-format) 格式化。swift-format 从文件所在文件夹或上级文件夹中的 `.swift-format` 文件读取选项。
 
+## SwiftLint
+
+在有 `.swiftlint.yml` 的项目中，IDE 会在你输入时用 [SwiftLint](https://realm.github.io/SwiftLint/) 检查 Swift 文件，把结果作为警告和错误显示在编辑器和 **问题** 工具窗口中，并以规则名（例如 `line_length`）作为代码。
+
+- **配置**：SwiftLint 在离文件最近的 `.swiftlint.yml` 所在文件夹中运行（最多向上找到项目文件夹），并使用这个文件。项目中不在任何 `.swiftlint.yml` 之下的 Swift 文件不检查。
+- **已保存和未保存的文本**：打开或保存的文件按路径检查，因此配置中的 `excluded` 路径和嵌套配置会生效。未保存的编辑通过 stdin（`--use-stdin`）交给 SwiftLint，只按最近的配置检查；被 `excluded` 列出的文件在编辑时也不检查。
+- **安装**：IDE 运行在 `PATH` 或自己的工具文件夹中找到的 `swiftlint`，不会自动安装。可以用 `brew install swiftlint` 安装，或在 **设置 › 语言和框架 › 语言服务器** 中 Swift 下的 **命令行工具** 里点 SwiftLint 旁的 **安装**。项目有 `.swiftlint.yml` 但找不到 `swiftlint` 时，IDE 会提示一次。
+- **受限模式**：未信任的项目不运行 SwiftLint。
+
+要修正 SwiftLint 能自动修正的问题，请在终端运行 `swiftlint --fix`。IDE 目前还不提供 SwiftLint 的快速修复。
+
 ## 运行和调试
 
 ### 单个文件
@@ -115,3 +126,4 @@ env = { DEVELOPER_DIR = "/Applications/Xcode-beta.app/Contents/Developer" }
 - **Expand Macro** 不起作用：sourcekit-lsp 会在新文档中显示展开结果，而 IDE 目前还不会打开它。
 - 没有 SwiftUI 预览、Interface Builder、资源目录编辑器和模拟器集成，这些请使用 Xcode。
 - sourcekit-lsp 和 lldb-dap 不由 IDE 安装。
+- SwiftLint 的结果没有快速修复，请自己运行 `swiftlint --fix`。

@@ -27,6 +27,7 @@ pub mod relay;
 mod requests;
 pub mod rpc;
 pub mod shell_env;
+mod swiftlint;
 pub mod trust;
 mod ts_code_style;
 mod tsc_watch;
@@ -463,6 +464,9 @@ impl Host {
         if let Some(phpstan) = &project.phpstan {
             phpstan.stop();
         }
+        if let Some(swiftlint) = &project.swiftlint {
+            swiftlint.stop();
+        }
         if let Some(watch) = &project.tsc_watch {
             watch.stop();
         }
@@ -702,6 +706,9 @@ impl Host {
             }
             if let Some(phpstan) = &project.phpstan {
                 phpstan.stop();
+            }
+            if let Some(swiftlint) = &project.swiftlint {
+                swiftlint.stop();
             }
             if let Some(watch) = &project.tsc_watch {
                 watch.stop();
