@@ -11534,5 +11534,16 @@
   "A library with this name already exists.": "已存在同名的库。",
   "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, {effectiveAccount} may not have access. Check the remote URL or choose an account with access in GitHub settings, then retry.": "GitHub CLI 登录了多个账号。如果 Git 通过 gh 获取 HTTPS 凭据，{effectiveAccount} 可能没有访问权限。请检查远程 URL，或在 GitHub 设置中选择有权限的账号后重试。",
   "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, check the remote URL or choose an account with access in GitHub settings, then retry.": "GitHub CLI 登录了多个账号。如果 Git 通过 gh 获取 HTTPS 凭据，请检查远程 URL，或在 GitHub 设置中选择有权限的账号后重试。",
-  "GitHub Settings": "GitHub 设置"
+  "GitHub Settings": "GitHub 设置",
+  "Distribution:": "发行版：",
+  "Python interpreter:": "Python 解释器：",
+  "Looking for Python…": "正在查找 Python…",
+  "No Python found in this distribution. Install python3 there, or type the path of one.": "此发行版中未找到 Python。请在其中安装 python3，或输入 Python 的路径。",
+  "Adds a WSL run target with this Python and makes it the project interpreter. The language server reads its libraries in place in the distribution; install packages there, in WSL.": "添加使用此 Python 的 WSL 运行目标，并将其设为项目解释器。语言服务器直接读取发行版中的库；请在 WSL 中安装软件包。",
+  "Reading the libraries in WSL…": "正在读取 WSL 中的库…",
+  "The WSL Python's libraries have not been read yet.": "尚未读取 WSL Python 的库。",
+  "Packages come from the Python in WSL and are read-only here. To change them, install them there (for example with pip in the distribution), then reload the list.": "软件包来自 WSL 中的 Python，此处只读。如需更改，请在 WSL 中安装（例如在发行版中使用 pip），然后重新加载列表。",
+  "{python} in WSL {distro}": "WSL {distro} 中的 {python}",
+  "Type the absolute path of the Python in WSL, such as /home/me/.venv/bin/python.": "请输入 WSL 中 Python 的绝对路径，例如 /home/me/.venv/bin/python。",
+  "WSL distributions could not be listed: {e}": "无法列出 WSL 发行版：{e}"
 }

@@ -4837,5 +4837,16 @@
   "A library with this name already exists.": "A library with this name already exists.",
   "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, {effectiveAccount} may not have access. Check the remote URL or choose an account with access in GitHub settings, then retry.": "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, {effectiveAccount} may not have access. Check the remote URL or choose an account with access in GitHub settings, then retry.",
   "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, check the remote URL or choose an account with access in GitHub settings, then retry.": "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, check the remote URL or choose an account with access in GitHub settings, then retry.",
-  "GitHub Settings": "GitHub Settings"
+  "GitHub Settings": "GitHub Settings",
+  "Distribution:": "Distribution:",
+  "Python interpreter:": "Python interpreter:",
+  "Looking for Python…": "Looking for Python…",
+  "No Python found in this distribution. Install python3 there, or type the path of one.": "No Python found in this distribution. Install python3 there, or type the path of one.",
+  "Adds a WSL run target with this Python and makes it the project interpreter. The language server reads its libraries in place in the distribution; install packages there, in WSL.": "Adds a WSL run target with this Python and makes it the project interpreter. The language server reads its libraries in place in the distribution; install packages there, in WSL.",
+  "Reading the libraries in WSL…": "Reading the libraries in WSL…",
+  "The WSL Python's libraries have not been read yet.": "The WSL Python's libraries have not been read yet.",
+  "Packages come from the Python in WSL and are read-only here. To change them, install them there (for example with pip in the distribution), then reload the list.": "Packages come from the Python in WSL and are read-only here. To change them, install them there (for example with pip in the distribution), then reload the list.",
+  "{python} in WSL {distro}": "{python} in WSL {distro}",
+  "Type the absolute path of the Python in WSL, such as /home/me/.venv/bin/python.": "Type the absolute path of the Python in WSL, such as /home/me/.venv/bin/python.",
+  "WSL distributions could not be listed: {e}": "WSL distributions could not be listed: {e}"
 }
