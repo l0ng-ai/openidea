@@ -51,7 +51,8 @@ with tempfile.TemporaryDirectory() as scratch:
             "##teamcity[testFailed name='fails' className='sample.SampleTest' message='org.opentest4j.AssertionFailedError: it|'s wrong ==> expected: <1> but was: <2>'",
             "##teamcity[testIgnored name='disabled' className='sample.SampleTest'",
             "##teamcity[testIgnored name='aborted' className='sample.SampleTest']",
-            "##teamcity[testFailed name='parameterized' className='sample.SampleTest'",
+            "##teamcity[testStarted name='parameterized' className='sample.SampleTest' invocation='|[1|] 1']",
+            "##teamcity[testFailed name='parameterized' className='sample.SampleTest' invocation='|[2|] 2'",
             "##teamcity[testFinished name='nested' className='sample.SampleTest$Inner' duration=",
             "7 tests completed, 2 failed, 2 skipped",
         ]
