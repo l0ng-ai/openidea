@@ -283,7 +283,7 @@ export function activate(): void | (() => void) {
               ]
             : []),
           {
-            label: on ? "Remove Bookmark" : "Add Bookmark",
+            label: on ? "Delete Bookmark" : "Add Bookmark",
             ...(on ? {} : { icon: "bookmark" as const }),
             shortcut: shortcutLabel("navigate.toggleBookmark"),
             run: () => void executeAction("navigate.toggleBookmark", { path, line }),
