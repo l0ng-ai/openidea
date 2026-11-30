@@ -1,7 +1,7 @@
 import { EditorState } from "@codemirror/state";
 import { BlockType, EditorView, type BlockInfo } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { editorContributions, type EditorDocContext } from "@/editor/api";
+import { _emitEditorEvent, editorContributions, type EditorDocContext } from "@/editor/api";
 import { installMarkdownSourceScroll, registerMarkdownLiveSource, useLiveMarkdown } from "./live";
 
 const ctx: EditorDocContext = { doc: 1, path: "/p/README.md", language: "markdown", uiMode: null, readOnly: false };
@@ -31,6 +31,14 @@ describe("Markdown source scroll", () => {
     unregister();
     useLiveMarkdown.setState({}, true);
     vi.restoreAllMocks();
+  });
+
+  it("releases parsed preview source when the document closes", () => {
+    const other = { ...useLiveMarkdown.getState()[ctx.path]!, previewTop: 52 };
+    useLiveMarkdown.setState({ "/p/other.md": other });
+    expect(useLiveMarkdown.getState()[ctx.path]?.text).toBe(view.state.doc);
+    _emitEditorEvent({ type: "docClosed", doc: ctx.doc, path: ctx.path });
+    expect(useLiveMarkdown.getState()).toEqual({ "/p/other.md": other });
   });
 
   function sourceBlock(lineNumber: number, top: number, height: number): BlockInfo {

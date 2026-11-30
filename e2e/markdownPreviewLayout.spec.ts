@@ -110,6 +110,132 @@ test("follows explicit Markdown anchors before generated heading IDs", async ({ 
   await expect(heading).toBeInViewport();
 });
 
+test("keeps unchanged preview blocks mounted while their source lines move", async ({ workbench: page }) => {
+  const path = "/dev/acme-api/incremental-markdown.md";
+  const workerCounts = await page.evaluateHandle(() => {
+    const counts = { started: 0, stopped: 0 };
+    const BrowserWorker = window.Worker;
+    window.Worker = class extends BrowserWorker {
+      private readonly tracksPreview: boolean;
+
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        this.tracksPreview = String(url).includes("/preview.worker.ts");
+        if (this.tracksPreview) counts.started++;
+      }
+
+      terminate() {
+        if (this.tracksPreview) counts.stopped++;
+        super.terminate();
+      }
+    };
+    return counts;
+  });
+  await page.evaluate(async (path) => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(servicePath);
+    docBackend().files.set(path, "Edit this paragraph.\n\nKeep this paragraph.\n");
+    await editorService().openFile(path);
+  }, path);
+
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  const unchanged = preview.getByText("Keep this paragraph.", { exact: true });
+  await expect(unchanged).toBeVisible();
+  await expect(preview).toHaveAttribute("style", /--markdown-block-width:/);
+  const widthChanges = await preview.evaluateHandle((el) => {
+    const records: MutationRecord[] = [];
+    const observer = new MutationObserver((changes) => records.push(...changes));
+    observer.observe(el, { attributes: true, attributeFilter: ["style"], attributeOldValue: true });
+    return { observer, records };
+  });
+  const previous = await unchanged.elementHandle();
+  expect(await previous.evaluate((el) => el.parentElement?.getAttribute("data-line"))).toBe("2");
+
+  await page.evaluate(async (path) => {
+    const editorApi = "/src/editor/api.ts";
+    const { editorsFor } = await import(editorApi);
+    const { view } = editorsFor(path)[0];
+    view.dispatch({ changes: { from: 0, to: 20, insert: "The edited paragraph.\n\nA new paragraph." } });
+  }, path);
+
+  await expect(preview.getByText("The edited paragraph.", { exact: true })).toBeVisible();
+  const inserted = preview.getByText("A new paragraph.", { exact: true });
+  await expect(inserted).toBeVisible();
+  await expect(inserted.locator("..")).toHaveAttribute("data-in-viewport", "");
+  expect(await unchanged.evaluate((el, previous) => el === previous, previous)).toBe(true);
+  expect(await previous.evaluate((el) => el.parentElement?.getAttribute("data-line"))).toBe("4");
+  const lostWidth = await widthChanges.evaluate(({ observer, records }) => {
+    const changes = [...records, ...observer.takeRecords()];
+    observer.disconnect();
+    return changes.some((record) => !record.oldValue?.includes("--markdown-block-width:"));
+  });
+  expect(lostWidth).toBe(false);
+  expect(await workerCounts.jsonValue()).toEqual({ started: 1, stopped: 0 });
+
+  await openFromTree(page, "App.tsx");
+  await expect.poll(() => workerCounts.jsonValue()).toEqual({ started: 1, stopped: 1 });
+  await page.getByRole("tab", { name: /incremental-markdown\.md/ }).click();
+  await expect(unchanged).toBeVisible();
+  expect(await unchanged.evaluate((el, previous) => el === previous, previous)).toBe(true);
+  expect(await workerCounts.jsonValue()).toEqual({ started: 1, stopped: 1 });
+});
+
+test("defers Mermaid while editing prose after leaving its fence", async ({ workbench: page }) => {
+  const path = "/dev/acme-api/diagram.md";
+  await page.evaluate(async (path) => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(servicePath);
+    docBackend().files.set(
+      path,
+      "# Diagram\n\n~~~mermaid\nflowchart TD\nA[Start] --> B[Finish]\n~~~\n\nAfter the diagram.\n",
+    );
+    await editorService().openFile(path);
+  }, path);
+
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  const drawing = preview.locator(".mermaid-output svg");
+  await expect(drawing).toContainText("Finish");
+  const originalDrawing = await drawing.elementHandle();
+
+  await page.evaluate(async (path) => {
+    const api = "/src/editor/api.ts";
+    const { editorsFor } = await import(api);
+    const { view } = editorsFor(path)[0];
+    const line = view.state.doc.line(5);
+    const from = line.from + line.text.indexOf("Finish");
+    view.focus();
+    view.dispatch({
+      changes: { from, to: from + "Finish".length, insert: "Revised end" },
+      selection: { anchor: from + "Revised end".length },
+    });
+  }, path);
+  await page.waitForFunction(async (path) => {
+    const liveModule = "/src/features/viewers/markdown/live.ts";
+    const { useLiveMarkdown } = await import(liveModule);
+    return useLiveMarkdown.getState()[path]?.text.line(5).text.includes("Revised end");
+  }, path);
+  await expect(preview.locator("[data-mermaid] pre code")).toContainText("Finish");
+  expect(await drawing.evaluate((svg, original) => svg === original, originalDrawing)).toBe(true);
+
+  await page.evaluate(async (path) => {
+    const api = "/src/editor/api.ts";
+    const { editorsFor } = await import(api);
+    const { view } = editorsFor(path)[0];
+    const line = view.state.doc.line(8);
+    view.dispatch({ selection: { anchor: line.from } });
+    view.dispatch({ changes: { from: line.from + "After ".length, insert: "editing " } });
+  }, path);
+  await expect(preview.getByText("After editing the diagram.", { exact: true })).toBeVisible();
+  await expect(drawing).toContainText("Finish");
+
+  await preview.focus();
+  await expect(drawing).toContainText("Revised end");
+});
+
 test("copies fenced Markdown code with hover or keyboard in both preview layouts", async ({
   workbench: page,
   context,
