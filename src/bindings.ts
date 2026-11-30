@@ -1145,6 +1145,13 @@ export const commands = {
 	 *  language server runs: the question waits in that process, a remote project's server included.
 	 */
 	lspMessageRequestAnswer: (id: number, choice: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_message_request_answer", { id, choice })),
+	/**
+	 *  The files tsserver suggests for vtsls' Move to File code action `command`. Cancel with
+	 *  `cancel_request(request)`.
+	 */
+	lspMoveToFileTargets: (request: RequestId, doc: DocId, command: Command) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("lsp_move_to_file_targets", { request, doc, command })),
+	/**  Has vtsls open the document's `tsconfig.json` / `jsconfig.json` or the TS Server log. */
+	lspOpenTypescriptFile: (doc: DocId, what: TypeScriptFile) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_open_typescript_file", { doc, what })),
 	lspPrepareRename: (doc: DocId, pos: Pos) => typedError<{
 	start: Pos,
 	end: Pos,
@@ -1208,6 +1215,11 @@ export const commands = {
 	lspSnapshotCompletion: (path: string, text: string, pos: Pos, request: RequestId) => typedError<CompletionItem[], IdeError>(__TAURI_INVOKE("lsp_snapshot_completion", { path, text, pos, request })),
 	lspSnapshotDiagnostics: (path: string, text: string, request: RequestId) => typedError<Diagnostic[], IdeError>(__TAURI_INVOKE("lsp_snapshot_diagnostics", { path, text, request })),
 	lspSourceActionText: (path: string, text: string, kind: string, request: RequestId) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("lsp_source_action_text", { path, text, kind, request })),
+	/**
+	 *  Go to Source Definition (vtsls): the JavaScript implementation of the symbol at `pos`
+	 *  instead of its `.d.ts`. Cancel with `cancel_request(request)`.
+	 */
+	lspSourceDefinition: (request: RequestId, doc: DocId, pos: Pos) => typedError<Location[], IdeError>(__TAURI_INVOKE("lsp_source_definition", { request, doc, pos })),
 	/**  Stops a language server; it starts again when a file it serves is opened. */
 	lspStop: (server: ServerId) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_stop", { server })),
 	/**
@@ -15952,6 +15964,9 @@ export type TrustStatus = {
 	decided: boolean,
 };
 
+/**  A file vtsls opens for a document: its project's configuration or the TS Server log. */
+export type TypeScriptFile = "projectConfig" | "serverLog";
+
 export type TypeScriptSettings = {
 	/**
 	 *  `bundled` (the server's own TypeScript), `workspace` (`node_modules/typescript`),
@@ -15964,6 +15979,11 @@ export type TypeScriptSettings = {
 	 *  vtsls default 3072 dies in a GC death spiral), else unset (vtsls default).
 	 */
 	tsserverMaxMemory?: number,
+	/**
+	 *  tsserver's log (`typescript.tsserver.log`): `off`, `terse`, `normal`, `requestTime`
+	 *  or `verbose`. TypeScript: Open TS Server Log opens it.
+	 */
+	tsserverLog?: string,
 	/**
 	 *  Problems › TypeScript project errors: the project's own `tsc --watch` per root
 	 *  `tsconfig.json` reports the errors of files that are not open.

@@ -398,7 +398,7 @@ export const LANGUAGE_PAGES: PageSpec[] = [
     title: "TypeScript",
     group: LANGUAGES_GROUP,
     order: 405,
-    keywords: ["typescript version", "tsdk", "tsserver", "node_modules", "vtsls"],
+    keywords: ["typescript version", "tsdk", "tsserver", "node_modules", "vtsls", "tsserver log"],
     component: TypeScriptPage,
   },
   {

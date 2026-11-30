@@ -307,6 +307,7 @@
   "menu.navigate.showBookmarks": "Show Bookmarks",
   "menu.navigate.toggleBookmark": "Toggle Bookmark",
   "menu.navigate.typeDeclaration": "Type Declaration",
+  "menu.navigate.sourceDefinition": "Source Definition",
   "menu.navigate.typeHierarchy": "Type Hierarchy",
   "menu.navigate.superMethod": "Super Method",
   "menu.navigate.gotoTest": "Test",
