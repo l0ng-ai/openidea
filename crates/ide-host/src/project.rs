@@ -77,6 +77,7 @@ pub struct Project {
     pub(crate) widget_preview: ide_flutter::ToolServer,
     pub(crate) kotlin_bridge: Option<Arc<crate::kotlin_bridge::KotlinBridge>>,
     pub(crate) phpstan: Option<Arc<crate::phpstan::Phpstan>>,
+    pub(crate) swiftlint: Option<Arc<crate::swiftlint::SwiftLint>>,
     pub(crate) tsc_watch: Option<Arc<crate::tsc_watch::TscWatch>>,
     pub(crate) watcher: Arc<Watcher>,
     /// Watchers of the Project Structure content roots outside the project folder.
@@ -419,6 +420,8 @@ impl Host {
             trusted.clone(),
         );
         documents.add_observer(phpstan.clone());
+        let swiftlint = crate::swiftlint::SwiftLint::new(root.clone(), sink.clone(), trusted.clone());
+        documents.add_observer(swiftlint.clone());
         let tsc_watch = crate::tsc_watch::TscWatch::new(root.clone(), settings.clone(), sink.clone(), trusted.clone());
         documents.add_observer(tsc_watch.clone());
         let repos = Arc::new(RwLock::new(Repos::enclosing(&root)?));
@@ -441,6 +444,7 @@ impl Host {
             let window = window.to_owned();
             let kotlin_bridge = kotlin_bridge.clone();
             let phpstan = phpstan.clone();
+            let swiftlint = swiftlint.clone();
             let repos = repos.clone();
             let git_metadata = git_metadata.clone();
             let settings = settings.clone();
@@ -470,6 +474,7 @@ impl Host {
                     index.update(&[&changed[..], &ignored].concat(), &[&batch.removed[..], &ignored_gone].concat());
                     kotlin_bridge.files_changed(changed.iter().chain(&batch.removed));
                     phpstan.files_removed(batch.removed.iter());
+                    swiftlint.files_removed(batch.removed.iter());
                     lsp.project_files_changed(batch.created.iter().chain(&batch.removed));
                     lsp.watched_files_changed(&batch.created, &batch.modified, &batch.removed, &batch.excluded_dirs);
                     if composer_changed(&root, changed.iter().chain(&batch.removed))
@@ -720,6 +725,7 @@ impl Host {
             notebooks,
             kotlin_bridge: Some(kotlin_bridge),
             phpstan: Some(phpstan),
+            swiftlint: Some(swiftlint),
             tsc_watch: Some(tsc_watch),
             watcher,
             content_watchers: Mutex::new(content_watchers),
@@ -785,6 +791,9 @@ impl Host {
         }
         if let Some(phpstan) = &project.phpstan {
             phpstan.start(&self.runtime);
+        }
+        if let Some(swiftlint) = &project.swiftlint {
+            swiftlint.start(&self.runtime);
         }
         if let Some(watch) = &project.tsc_watch {
             watch.apply(&self.runtime);
@@ -1017,6 +1026,7 @@ impl Host {
             notebooks,
             kotlin_bridge: None,
             phpstan: None,
+            swiftlint: None,
             tsc_watch: None,
             watcher: Arc::new(watcher),
             content_watchers: Mutex::new(Vec::new()),

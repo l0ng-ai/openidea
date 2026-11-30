@@ -1459,6 +1459,15 @@ fn managed_gh_is_detected_on_tools_bin_dirs_and_available_to_http() {
 }
 
 #[test]
+fn swiftlint_is_an_installable_tool_of_swift() {
+    let env = Env::new();
+    env.script(&env.sys, "curl", "exit 0");
+    let tool = env.tools().info("swiftlint", &[]).unwrap();
+    assert_eq!((tool.kind, tool.status, tool.can_install), (ToolKind::Cli, ToolStatus::Missing, true));
+    assert_eq!(tool.languages, ["Swift"]);
+}
+
+#[test]
 fn an_npm_tsserver_plugin_is_installed_at_its_pinned_version_only() {
     let env = Env::new();
     let app_data = env.root.parent().unwrap();

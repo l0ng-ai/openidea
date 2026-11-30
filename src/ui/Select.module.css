@@ -106,6 +106,10 @@
   max-width: 240px;
   overflow: hidden;
 }
+/* Unlike flexing row labels, the intrinsic measurement does not depend on the detail length. */
+.sizerLabel {
+  flex: none;
+}
 .optionLabel {
   flex: 1 1 auto;
   min-width: 0;
@@ -128,6 +132,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-muted);
+}
+/* Reserve the same space for each label; cap long labels on narrow popups. */
+.alignedLabel {
+  flex: 0 0 min(var(--select-label-width, 0px), 70%);
+}
+.alignedDetail {
+  flex: 1 1 0;
 }
 .disabled {
   color: var(--fg-faint);
