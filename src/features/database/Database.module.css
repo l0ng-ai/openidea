@@ -183,6 +183,10 @@
   flex: none;
   border-bottom: 1px solid var(--border);
 }
+/* A table's toolbar carries its data source's colour, as IDEA tints it. */
+.sourceTinted {
+  background: color-mix(in srgb, var(--db-source-tint) var(--tint-strength, 22%), transparent);
+}
 .spacer {
   flex: 1;
 }

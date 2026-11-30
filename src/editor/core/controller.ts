@@ -282,6 +282,16 @@ export function tabTrailing(input: EditorInput, kinds: EditorKinds): ReactNode {
   }
 }
 
+/** A kind's tab tint; `undefined` when it has none (the tab falls back to file colours). */
+export function tabTint(input: EditorInput, kinds: EditorKinds): string | undefined {
+  const kind = kinds.get(input.kind);
+  try {
+    return kind?.tabTint?.(input);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Unsaved changes or a VCS status: what Close Unmodified Tabs and the tab limit's policy keep. */
 function tabModified(tab: Tab): boolean {
   return (

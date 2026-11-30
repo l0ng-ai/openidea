@@ -348,6 +348,43 @@ pub fn mac_launch_script(build_args: &[String], executable: &Path) -> String {
     format!("set -e\nxcodebuild {} build\nexec {} \"$@\"\n", build.join(" "), sh_quote(&executable.to_string_lossy()))
 }
 
+/// The `-destination` of a run of `params` on a Mac.
+pub const MAC_DESTINATION: &str = "platform=macOS";
+
+/// Runs `program` in `dir` and returns its stdout; a failure carries its stderr.
+fn output(dir: &Path, program: &str, args: &[String]) -> IdeResult<String> {
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args).current_dir(dir);
+    let out = ide_core::process::prepare(&mut cmd)
+        .output()
+        .map_err(|e| IdeError::unavailable(format!("Cannot run {program}: {e}")))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(IdeError::invalid(format!("{program} {} failed:\n{}", args.join(" "), err.trim())));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Where a run of `params` builds: [`MAC_DESTINATION`] when the scheme's app runs on the Mac
+/// ([`runs_on_mac`]), else `id=<udid>` of the configured simulator or the default one. A Clean
+/// Build Folder of the configuration uses the same destination.
+pub fn destination(dir: &Path, params: &BTreeMap<String, String>, derived_data: &Path) -> IdeResult<String> {
+    let simulator = params.get(SIMULATOR_PARAM).map_or("", String::as_str);
+    let args = [
+        build_args(params, None, derived_data).map_err(IdeError::invalid)?,
+        vec!["-showBuildSettings".into(), "-json".into()],
+    ]
+    .concat();
+    if runs_on_mac(&output(dir, "xcodebuild", &args)?, simulator).map_err(IdeError::invalid)? {
+        return Ok(MAC_DESTINATION.to_owned());
+    }
+    let udid = match Some(simulator.trim()).filter(|s| !s.is_empty() && *s != MAC) {
+        Some(udid) => udid.to_owned(),
+        None => default_simulator().ok_or_else(|| IdeError::unavailable("No iOS simulator is available"))?,
+    };
+    Ok(format!("id={udid}"))
+}
+
 /// Turns a `kind = "xcode"` configuration into the process that builds, installs and launches
 /// its scheme on the simulator. `dir` is the run's working directory; DerivedData goes under
 /// `cache_dir`. The configuration's environment reaches a simulator app as `SIMCTL_CHILD_*`.
@@ -356,25 +393,13 @@ pub fn prepare(dir: &Path, cache_dir: &Path, config: &mut crate::RunConfig) -> I
     if !cfg!(target_os = "macos") {
         return Err(IdeError::unavailable("Xcode schemes run on macOS only"));
     }
-    let output = |program: &str, args: &[String]| -> IdeResult<String> {
-        let mut cmd = std::process::Command::new(program);
-        cmd.args(args).current_dir(dir);
-        let out = ide_core::process::prepare(&mut cmd)
-            .output()
-            .map_err(|e| IdeError::unavailable(format!("Cannot run {program}: {e}")))?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            return Err(IdeError::invalid(format!("{program} {} failed:\n{}", args.join(" "), err.trim())));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    };
     let params = &config.extras.params;
-    let derived_data = cache_dir.join("xcode/DerivedData");
-    let show = |args: &[String]| output("xcodebuild", &[args, &["-showBuildSettings".into(), "-json".into()]].concat());
-    let simulator = params.get(SIMULATOR_PARAM).map_or("", String::as_str);
-    let scheme_settings = show(&build_args(params, None, &derived_data).map_err(IdeError::invalid)?)?;
-    if runs_on_mac(&scheme_settings, simulator).map_err(IdeError::invalid)? {
-        let args = build_args(params, Some("platform=macOS"), &derived_data).map_err(IdeError::invalid)?;
+    let derived_data = crate::xcode_clean::ide_derived_data(cache_dir);
+    let show =
+        |args: &[String]| output(dir, "xcodebuild", &[args, &["-showBuildSettings".into(), "-json".into()]].concat());
+    let destination = destination(dir, params, &derived_data)?;
+    if destination == MAC_DESTINATION {
+        let args = build_args(params, Some(MAC_DESTINATION), &derived_data).map_err(IdeError::invalid)?;
         let executable = mac_executable(&show(&args)?).map_err(IdeError::invalid)?;
         let app_args = crate::import::split_args(params.get("arguments").map_or("", String::as_str));
         config.command = "/bin/sh".into();
@@ -386,11 +411,8 @@ pub fn prepare(dir: &Path, cache_dir: &Path, config: &mut crate::RunConfig) -> I
         config.env.entry("NSUnbufferedIO".to_owned()).or_insert_with(|| "YES".to_owned());
         return Ok(());
     }
-    let udid = match Some(simulator.trim()).filter(|s| !s.is_empty() && *s != MAC) {
-        Some(udid) => udid.to_owned(),
-        None => default_simulator().ok_or_else(|| IdeError::unavailable("No iOS simulator is available"))?,
-    };
-    let args = build_args(params, Some(&format!("id={udid}")), &derived_data).map_err(IdeError::invalid)?;
+    let udid = destination.trim_start_matches("id=").to_owned();
+    let args = build_args(params, Some(&destination), &derived_data).map_err(IdeError::invalid)?;
     let settings = show(&args)?;
     let (app, bundle_id) = built_app(&settings).map_err(IdeError::invalid)?;
     let app_args = crate::import::split_args(params.get("arguments").map_or("", String::as_str));
