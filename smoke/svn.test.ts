@@ -1,0 +1,89 @@
+/**
+ * A Subversion working copy through `openidea-server`: the shared `vcs_*` commands find it,
+ * list its changes, commit them and read its log, as the desktop app does. Skipped when `svn`
+ * or `svnadmin` is not installed. The server runs svn non-interactively.
+ */
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, test } from "vitest";
+import { commands } from "@/bindings";
+import { openProject, useProject } from "@/platform/project";
+import { connectDesktop } from "./desktop";
+import { Server } from "./server";
+
+function installed(tool: string): boolean {
+  try {
+    execFileSync(tool, ["--version", "--quiet"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const svn = installed("svn") && installed("svnadmin");
+let base = "";
+let server: Server | null = null;
+let disconnect: (() => void) | null = null;
+
+afterEach(async () => {
+  disconnect?.();
+  disconnect = null;
+  await server?.close();
+  server = null;
+  if (base) rmSync(base, { recursive: true, force: true });
+  base = "";
+});
+
+function ok<T>(result: { status: "ok"; data: T } | { status: "error"; error: { message: string } }): T {
+  if (result.status !== "ok") throw new Error(result.error.message);
+  return result.data;
+}
+
+test.skipIf(!svn)("commits and logs a Subversion working copy through the server", { timeout: 120_000 }, async () => {
+  base = realpathSync(mkdtempSync(join(tmpdir(), "openidea-smoke-svn-")));
+  const config = join(base, "svn-config");
+  const run = (args: string[], cwd = base) =>
+    execFileSync("svn", [...args, "--non-interactive", "--config-dir", config], {
+      cwd,
+      env: { ...process.env, LC_MESSAGES: "C" },
+    });
+  execFileSync("svnadmin", ["create", join(base, "repo")]);
+  const url = `file://${join(base, "repo")}`;
+  run(["mkdir", "-q", "-m", "layout", `${url}/trunk`, `${url}/branches`]);
+  const root = join(base, "wc");
+  run(["checkout", "-q", `${url}/trunk`, root]);
+
+  server = await Server.start(join(base, "home"));
+  disconnect = connectDesktop(server);
+  await openProject(root);
+  ok(await commands.projectTrustSet(root, true, false));
+  useProject.setState({ project: { ...useProject.getState().project!, trusted: true } });
+
+  // Working copies are looked for once the project is trusted.
+  await expect
+    .poll(async () => ok(await commands.vcsRoots()).map((r) => r.kind), { timeout: 30_000 })
+    .toEqual(["subversion"]);
+  expect(ok(await commands.vcsBranchInfo(null)).head).toBe("trunk");
+
+  writeFileSync(join(root, "notes.txt"), "first\n");
+  const status = ok(await commands.vcsStatus());
+  expect(status.map((f) => [f.relPath, f.unstaged])).toEqual([["notes.txt", "untracked"]]);
+  const revision = ok(
+    await commands.vcsCommit(null, "Add notes", {
+      amend: false,
+      signOff: false,
+      author: null,
+      runHooks: true,
+      stage: [join(root, "notes.txt")],
+    }),
+  );
+  expect(revision).toBe("2");
+  expect(ok(await commands.vcsStatus())).toEqual([]);
+  const log = ok(
+    await commands.vcsLog(null, { branch: null, path: null, author: null, text: null, skip: 0, limit: 10 }),
+  );
+  expect(log.map((c) => c.summary)).toEqual(["Add notes", "layout"]);
+  expect(run(["log", "-q", "-r", "2", url]).toString()).toContain("r2");
+});
