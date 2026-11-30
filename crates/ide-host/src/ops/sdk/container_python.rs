@@ -171,9 +171,9 @@ async fn update(dirs: Dirs, project: &Arc<Project>, force: bool) -> IdeResult<()
     let settings = project.settings.effective();
     let Some(id) = settings.languages.python.run_target() else { return Ok(()) };
     let target = ide_remote::service::run_target(&settings, id)?;
-    if target.kind == RunTargetKind::Ssh {
+    if !matches!(target.kind, RunTargetKind::Docker | RunTargetKind::Compose) {
         return Err(IdeError::invalid(format!(
-            "Run target '{}' runs over SSH: only a Docker or Compose run target can be the project interpreter",
+            "Run target '{}' is not a container: only a Docker or Compose run target can be the project interpreter",
             target.name
         )));
     }

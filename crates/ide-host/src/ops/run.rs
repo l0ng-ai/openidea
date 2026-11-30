@@ -448,13 +448,18 @@ async fn start_inner(
         }
         let target = ide_remote::service::run_target(&settings, id)?;
         if target.kind != RunTargetKind::Ssh {
-            // A local run of the docker CLI: the command is resolved in the container, and
-            // this machine's toolchains and `PYTHONPATH` don't apply.
-            let mut config = config;
-            if ide_run::is_python_kind(&config.kind) {
-                container_python_path(&mut config.env, &super::python::paths(&project), &project.root);
-            }
-            let (config, note) = container::prepare(host, &project.root, target, config).await?;
+            // A local run of the docker CLI or `wsl.exe`: the command is resolved in the
+            // container or distribution, and this machine's toolchains and `PYTHONPATH` don't apply.
+            // The settings of the workspace member it belongs to derived its values.
+            let mut member = config.clone();
+            let (member_root, member_settings, fallback) = settings_for(host, &project, &mut member)?;
+            let derived = Derived { root: &member_root, fallback: fallback.as_deref(), settings: &member_settings };
+            let config = remote_config(&config, derived, &project.root, &super::python::paths(&project));
+            let (config, note) = if target.kind == RunTargetKind::Wsl {
+                (container::prepare_wsl(host, &project.root, target, config).await?, None)
+            } else {
+                container::prepare(host, &project.root, target, config).await?
+            };
             if let Some(note) = note {
                 on_output(OutputChunk::System { text: format!("{note}\n") });
             }
@@ -462,7 +467,7 @@ async fn start_inner(
             let options = StartOptions {
                 encoding: Some(encoding).filter(|e| !e.trim().is_empty()),
                 python_paths: Vec::new(),
-                // A folder on this machine: not in the container.
+                // A folder on this machine: not in the container or distribution.
                 ruby_reporter: None,
                 plots: None,
                 capture_junit_reports: false,
@@ -866,6 +871,44 @@ mod ownership_tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_remote_run_gets_none_of_this_machines_derived_values() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let venv = root.join(".venv");
+        std::fs::create_dir_all(venv.join("bin")).unwrap();
+        std::fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        std::fs::write(venv.join("bin/python"), "").unwrap();
+        let mut settings = ide_core::settings::Settings::default();
+        settings.languages.python.interpreter = venv.join("bin/python").to_string_lossy().into_owned();
+        let mut config = RunConfig {
+            id: "app".into(),
+            name: "app".into(),
+            kind: "python".into(),
+            command: "python".into(),
+            args: vec!["main.py".into()],
+            cwd: None,
+            env: [("FOO".to_owned(), "bar".to_owned())].into(),
+            detected: false,
+            is_test: false,
+            debug_adapter: None,
+            allow_parallel: false,
+            extras: Default::default(),
+        };
+        config.extras.target = Some("wsl".into());
+        ide_sdk::apply::apply_to_run_configs(std::slice::from_mut(&mut config), root, &settings);
+        assert!(config.env.contains_key("VIRTUAL_ENV") && config.env.contains_key("PATH"), "{:?}", config.env);
+        config.env.insert("GOFLAGS".into(), "-mod=mod".into());
+        let derived = Derived { root, fallback: None, settings: &settings };
+        let out = remote_config(&config, derived, root, &[root.to_path_buf()]);
+        assert_eq!(out.env.keys().collect::<Vec<_>>(), ["FOO", "GOFLAGS", "PYTHONPATH"], "{:?}", out.env);
+        assert_eq!(out.command, "python", "the interpreter is the target's");
+        assert_eq!(out.extras.target.as_deref(), Some("wsl"));
+        assert!(has_local_path("/opt/go") && has_local_path("/a/bin:/b/bin"));
+        assert!(!has_local_path("-mod=mod") && !has_local_path("https://proxy.golang.org,direct"), "kept: not paths");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn source_roots_go_on_the_container_pythonpath() {
         let root = Path::new("/p");
         let mut env = std::collections::BTreeMap::from([("PYTHONPATH".to_owned(), "/opt/extra".to_owned())]);
@@ -1062,6 +1105,9 @@ pub async fn run_container_path(
         if !path.starts_with('/') {
             return Ok(None);
         }
+        if run_target.kind == RunTargetKind::Wsl {
+            return Ok(ide_remote::wsl::local_file(&path, &run_target, &root).filter(|f| f.is_file()).map(Into::into));
+        }
         let library = snapshots
             .and_then(|dir| ide_sdk::container_python::current(&dir))
             .and_then(|(dir, snapshot)| ide_sdk::container_python::snapshot_file(&dir, &snapshot, &path));
@@ -1074,9 +1120,39 @@ pub async fn run_container_path(
     .await
 }
 
-/// The project's source roots on `PYTHONPATH` in a container, as a local run gets them:
-/// they are mounted with the project, and `container::prepare` maps their paths. The
-/// container's separator is `:`, whatever this machine's is.
+/// `config` for a container or WSL distribution: without what settings derived from this
+/// machine (its `PATH`, `VIRTUAL_ENV`, toolchain homes, resolved interpreter paths), which
+/// would replace the values there, and with the project's source roots on `PYTHONPATH`.
+/// Values that settings derive but that are not paths of this machine (`GOPROXY`, `GOFLAGS`)
+/// still apply there and are kept.
+fn remote_config(config: &RunConfig, derived: Derived<'_>, root: &Path, python_roots: &[PathBuf]) -> RunConfig {
+    let plain = ide_sdk::apply::without_derived_in(config, derived.root, derived.fallback, derived.settings);
+    let mut out = config.clone();
+    out.command = plain.command;
+    out.env.retain(|key, value| plain.env.contains_key(key) || !has_local_path(value));
+    if ide_run::is_python_kind(&out.kind) {
+        container_python_path(&mut out.env, python_roots, root);
+    }
+    out
+}
+
+/// The settings a configuration's derived values come from (see [`settings_for`]).
+#[derive(Clone, Copy)]
+struct Derived<'a> {
+    root: &'a Path,
+    fallback: Option<&'a Path>,
+    settings: &'a ide_core::settings::Settings,
+}
+
+/// `value` is an absolute path of this machine, alone or first in a path list (a URL such
+/// as `GOPROXY`'s is not: its first part is `https`).
+fn has_local_path(value: &str) -> bool {
+    std::env::split_paths(value).find(|p| !p.as_os_str().is_empty()).is_some_and(|p| p.is_absolute())
+}
+
+/// The project's source roots on `PYTHONPATH` in a container or WSL distribution, as a local
+/// run gets them: they are mounted with the project, and `container::prepare` /
+/// `prepare_wsl` map their paths. The separator there is `:`, whatever this machine's is.
 fn container_python_path(env: &mut std::collections::BTreeMap<String, String>, roots: &[PathBuf], root: &Path) {
     let mut paths: Vec<String> =
         roots.iter().filter(|p| p.starts_with(root)).map(|p| p.to_string_lossy().into_owned()).collect();
