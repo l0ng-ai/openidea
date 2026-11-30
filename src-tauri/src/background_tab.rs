@@ -31,7 +31,8 @@ pub fn put_back(native: &NSWindow, view: &NSView) {
 
 /// Calls `f` when the window becomes key, or visible (AppKit can bring a window back by itself,
 /// e.g. when a tab it closes next to leaves the group). The observers have no queue, so `f` runs
-/// synchronously inside the post, i.e. inside `makeKeyWindow`, before the window's first display.
+/// synchronously inside the post. For the key notification that is inside `makeKeyWindow`, before the
+/// window's first display; occlusion arrives when the window is already on screen.
 pub fn on_return(
     native: &NSWindow,
     f: impl Fn(Return) + 'static,

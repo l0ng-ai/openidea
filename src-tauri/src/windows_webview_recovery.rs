@@ -50,6 +50,7 @@ pub fn init() -> plugin::TauriPlugin<Wry> {
         .build()
 }
 
+#[allow(clippy::disallowed_methods)]
 fn install(webview: Webview) {
     let app = webview.app_handle().clone();
     let label = webview.label().to_owned();

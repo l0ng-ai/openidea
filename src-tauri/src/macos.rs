@@ -170,6 +170,10 @@ fn same_group(a: &NSWindow, b: &NSWindow) -> bool {
 }
 
 fn schedule_detach(window: &WebviewWindow) {
+    // The debug-only MCP bridge calls `with_webview` directly, which panics on a detached view.
+    if cfg!(debug_assertions) {
+        return;
+    }
     let Some(generation) = BACKGROUND.with_borrow_mut(|tabs| tabs.schedule(window.label())) else { return };
     let target = window.clone();
     tauri::async_runtime::spawn(async move {
@@ -238,6 +242,8 @@ fn attach_for(window: &WebviewWindow, reason: &str, from_observer: bool) {
 }
 
 /// Calls `f` on the main thread with the window's `WKWebView`, attached or not.
+/// tauri's webview size/position APIs (`core:webview:default` grants `webview_size`/`webview_position`) unwrap
+/// `superview()` in wry and are not safe while a tab is detached.
 pub fn with_web_view(window: &WebviewWindow, f: impl FnOnce(*mut c_void) + Send + 'static) -> tauri::Result<()> {
     let target = window.clone();
     window.run_on_main_thread(move || {
@@ -247,6 +253,7 @@ pub fn with_web_view(window: &WebviewWindow, f: impl FnOnce(*mut c_void) + Send 
         match detached {
             Some(view) => f(view as *mut c_void),
             None => {
+                #[allow(clippy::disallowed_methods)]
                 let _ = target.with_webview(move |w| f(w.inner()));
             }
         }

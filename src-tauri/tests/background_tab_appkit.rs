@@ -11,6 +11,14 @@ unsafe extern "C" {}
 
 #[cfg(target_os = "macos")]
 fn main() {
+    // nextest runs a harness-less binary as `--list --format terse [--ignored]`, then `<name> --exact --nocapture`.
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--list") {
+        if !args.iter().any(|a| a == "--ignored") {
+            println!("background_tab_appkit: test");
+        }
+        return;
+    }
     use background_tab::Return;
     use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyClass};
     use objc2_app_kit::{
