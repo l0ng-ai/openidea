@@ -64,16 +64,25 @@ pub enum ComposerInstall {
     Outdated,
 }
 
-/// The Composer project `file` belongs to (the nearest `composer.json` at or below `root`), and
-/// whether its dependencies need `composer install`.
+/// Whether the nearest enclosing Composer project needs `composer install`. A manifest inside
+/// that project's vendor directory belongs to an installed package.
 pub fn composer_install(file: &Path, root: &Path) -> Option<(PathBuf, ComposerInstall)> {
-    let dir = file.ancestors().filter(|d| d.starts_with(root)).find(|d| d.join("composer.json").is_file())?;
-    let composer: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("composer.json")).ok()?).ok()?;
-    let vendor = dir.join(composer.pointer("/config/vendor-dir").and_then(Value::as_str).unwrap_or("vendor"));
+    let read = |path: PathBuf| std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let ancestors: Vec<_> = file.ancestors().take_while(|dir| dir.starts_with(root)).collect();
+    let mut project = None;
+    for dir in ancestors.into_iter().rev() {
+        let Some(composer) = read(dir.join("composer.json")) else { continue };
+        let vendor = dir.join(composer.pointer("/config/vendor-dir").and_then(Value::as_str).unwrap_or("vendor"));
+        let in_vendor = file.starts_with(&vendor);
+        project = Some((dir, vendor));
+        if in_vendor {
+            break;
+        }
+    }
+    let (dir, vendor) = project?;
     if !vendor.join("autoload.php").is_file() {
         return Some((dir.to_path_buf(), ComposerInstall::Missing));
     }
-    let read = |path: PathBuf| std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
     let lock = read(dir.join("composer.lock"))?;
     let installed = read(vendor.join("composer/installed.json")).unwrap_or(Value::Null);
     // Composer 2 writes `{"packages": [...], "dev": bool}`, Composer 1 the list itself.
@@ -350,6 +359,32 @@ mod tests {
         std::fs::write(app.join("lib/composer/installed.json"), format!("[{a},{t}]")).unwrap();
         assert_eq!(composer_install(&file, root), None);
         assert_eq!(composer_install(&root.join("other.php"), root), None, "outside the Composer project");
+    }
+
+    #[test]
+    fn composer_install_checks_the_owning_project_for_vendor_files() {
+        for (vendor, manifest) in [("vendor", "{}"), ("deps", r#"{"config":{"vendor-dir":"deps"}}"#)] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let vendor = root.join(vendor);
+            let package = vendor.join("symfony/console");
+            let nested = root.join("apps/console");
+            for dir in [&package, &nested, &vendor.join("composer")] {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            std::fs::write(root.join("composer.json"), manifest).unwrap();
+            std::fs::write(package.join("composer.json"), "{}").unwrap();
+            std::fs::write(nested.join("composer.json"), "{}").unwrap();
+            let file = package.join("Application.php");
+            assert_eq!(composer_install(&file, root), Some((root.to_path_buf(), ComposerInstall::Missing)));
+
+            std::fs::write(vendor.join("autoload.php"), "<?php").unwrap();
+            let packages = r#"{"packages":[{"name":"symfony/console","version":"v7.4.0"}]}"#;
+            std::fs::write(root.join("composer.lock"), packages).unwrap();
+            std::fs::write(vendor.join("composer/installed.json"), packages).unwrap();
+            assert_eq!(composer_install(&file, root), None);
+            assert_eq!(composer_install(&nested.join("Command.php"), root), Some((nested, ComposerInstall::Missing)));
+        }
     }
 
     fn level(composer: Option<&str>, explicit: &str) -> Option<String> {
