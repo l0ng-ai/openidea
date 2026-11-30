@@ -242,3 +242,51 @@ for (const theme of ["dark", "light"] as const) {
     }
   }
 }
+
+test("a long agent form scrolls above the composer instead of being cut off", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 1000, height: 520 });
+  const fields = Array.from({ length: 5 }, (_, q) => ({
+    name: `q${q + 1}`,
+    title: `Question ${q + 1}`,
+    kind: "choice" as const,
+    required: true,
+    options: Array.from({ length: 4 }, (_, o) => ({ value: `a${o + 1}`, label: `Answer ${q + 1}.${o + 1}` })),
+  }));
+  await page.evaluate(
+    async ({ task, fields }) => {
+      const storePath = "/src/features/agents/store.ts";
+      const store: typeof AgentStore = await import(storePath);
+      store.useAgents.setState({
+        loaded: true,
+        tasks: new Map([[task.id, task]]),
+        entries: new Map([
+          [
+            task.id,
+            [{ type: "permission", id: 1, title: "Plan the change", options: [], chosen: null, form: { fields } }],
+          ],
+        ]),
+      });
+      store.openTaskInEditorLocation(task.id);
+    },
+    { task, fields },
+  );
+  const card = page.getByRole("form", { name: "Plan the change" });
+  await expect(card).toBeVisible();
+  const composer = page.getByRole("textbox", { name: "Message", exact: true });
+  await expect(composer).toBeInViewport();
+  for (let q = 1; q <= 5; q++) {
+    const last = card.getByRole("radio", { name: `Answer ${q}.4` });
+    await last.scrollIntoViewIfNeeded();
+    const box = (await last.boundingBox())!;
+    const hit = await page.evaluate(
+      ({ x, y }) => document.elementFromPoint(x, y)?.closest("label")?.textContent ?? null,
+      { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+    );
+    expect(hit).toContain(`Answer ${q}.4`);
+    await last.check();
+  }
+  const submit = card.getByRole("button", { name: "Submit", exact: true });
+  await submit.scrollIntoViewIfNeeded();
+  await expect(submit).toBeInViewport({ ratio: 1 });
+  await expect(submit).toBeEnabled();
+});
