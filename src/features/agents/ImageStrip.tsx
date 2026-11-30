@@ -29,6 +29,7 @@ export function ImageStrip({ images, onRemove }: { images: AgentImage[]; onRemov
               setOpen(img);
             }}
             onContextMenu={(event) => {
+              event.preventDefault();
               event.stopPropagation();
               showContextMenu(event, [{ kind: "action", action: copyImageAction.id, arg: { image: img } }]);
             }}
