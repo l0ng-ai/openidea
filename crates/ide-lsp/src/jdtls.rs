@@ -9,7 +9,8 @@ use crate::LspManager;
 use crate::server::{Running, Server};
 use ide_core::error::{ErrorData, ErrorKind};
 use ide_core::event::LspRefreshKind;
-use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId};
+use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId, Location, Pos};
+use lsp_types as lsp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use specta::Type;
@@ -20,6 +21,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) const SERVER: &str = "jdtls";
 const GENERATED_SOURCES: &str = "openidea.java.generatedSources";
+const METHOD_REFERENCE_DEFINITION: &str = "openidea.java.methodReferenceDefinition";
 
 pub(crate) mod configuration;
 pub(crate) mod exception_breakpoints;
@@ -769,6 +771,19 @@ impl LspManager {
         {
             tracing::debug!("jdtls: {GENERATED_SOURCES}: {e}");
         }
+    }
+
+    /// The declaration of a Java method named by `Type::method` / `expr::method` at `pos`.
+    /// JDT's selection-based definition can return the functional interface method when the
+    /// referenced method is inherited; the extension resolves the AST binding instead.
+    pub(crate) async fn java_method_reference_definition(&self, path: &Path, pos: Pos) -> IdeResult<Vec<Location>> {
+        let uri = crate::path_to_uri_string(path);
+        let value = self
+            .jdtls_command(path, METHOD_REFERENCE_DEFINITION, vec![json!(uri), json!(pos.line), json!(pos.col)])
+            .await?;
+        let locations: Vec<lsp::Location> = serde_json::from_value(value).unwrap_or_default();
+        let conv = self.conv(crate::text::Encoding::Utf16);
+        Ok(locations.iter().filter_map(|location| conv.location(location)).collect())
     }
 
     /// The jdtls instance serving `path` (a module directory or source file),

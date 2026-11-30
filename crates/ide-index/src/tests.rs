@@ -895,15 +895,19 @@ fn workspace_scope_excludes_state_from_scans_updates_and_cached_results() {
 }
 
 #[test]
-fn plugin_inventory_respects_excludes_and_symbols_require_matching_text() {
+fn plugin_inventory_respects_excludes_and_ignores_and_symbols_require_matching_text() {
     let java = "package demo; interface UserMapper { void find(); }";
     let f = Fixture::new(&[
         ("src/UserMapper.java", java),
         ("src/mapper.xml", "<mapper/>"),
         ("target/Generated.java", "class Generated {}"),
         ("other.txt", "ignored"),
+        (".gitignore", "gen/\n"),
+        ("gen/Ignored.java", "class Ignored {}"),
     ]);
     let index = f.open();
+    // Go to File lists the git-ignored file; plugin navigation leaves it out.
+    assert_eq!(files(&index, "Ignored"), ["gen/Ignored.java"]);
     let paths = index.files_with_extensions(&["java".into(), "xml".into()], 100);
     assert_eq!(paths.len(), 2);
     assert!(paths.iter().all(|p| p.starts_with(f.root.join("src"))));

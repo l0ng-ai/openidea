@@ -11748,6 +11748,12 @@ export type NavigationFiles = {
 	paths: IpcPath[],
 	indexing: boolean,
 	extensions: string[],
+	/**
+	 *  In-scope files matching `extensions`; `paths` holds the first
+	 *  `MAX_NAVIGATION_FILES` of them.
+	 */
+	total: number,
+	truncated: boolean,
 };
 
 export type NavigationResult = {
