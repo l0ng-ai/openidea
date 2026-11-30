@@ -7434,6 +7434,7 @@
   "Update Swift Packages": "更新 Swift 包依赖",
   "Pod Install": "安装 Pods",
   "Pod Update": "更新 Pods",
+  "Check Xcode Build Server Config": "检查 Xcode 构建服务器配置",
   "No Podfile found": "找不到 Podfile",
   "Open a Podfile, or a project with one in its root folder.": "请打开一个 Podfile，或打开根目录里有 Podfile 的项目。",
   "CocoaPods is not installed": "未安装 CocoaPods",
