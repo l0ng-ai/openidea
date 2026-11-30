@@ -1406,6 +1406,24 @@ impl Documents {
         ids.into_iter().filter_map(|id| saved(id).ok().flatten()).collect()
     }
 
+    /// The encoding, BOM and line ending the editor shows for a document.
+    fn encoding_state(st: &DocState) -> (String, bool, LineEnding) {
+        (st.encoding.clone(), st.has_bom, st.doc.line_ending())
+    }
+
+    /// The editor reads these at open; no reply carries a change made by a reload back, so
+    /// tell it when `before` no longer holds.
+    fn announce_encoding(&self, doc: DocId, st: &DocState, before: (String, bool, LineEnding)) {
+        if before != Self::encoding_state(st) {
+            self.sink.emit(IdeEvent::DocEncoding {
+                doc,
+                encoding: st.encoding.clone(),
+                has_bom: st.has_bom,
+                line_ending: st.doc.line_ending().name().to_owned(),
+            });
+        }
+    }
+
     /// Load Changes from Disk: drops the buffer's unsaved changes and reads its file again in
     /// the buffer's encoding, after the file changed on disk (`IdeEvent::DocDiskConflict`).
     pub fn discard_and_reload(&self, doc: DocId) -> IdeResult<()> {
@@ -1413,12 +1431,14 @@ impl Documents {
             if st.uri.is_some() || st.binary {
                 return Err(IdeError::invalid("only a file's text can be reloaded from disk"));
             }
+            let before = Self::encoding_state(st);
             let loaded = Self::load_as(&st.path, &st.encoding, st.native_to_ascii)?;
             st.has_bom = loaded.has_bom;
             st.encoding_unsaved = false;
             self.replace_locked(doc, st, &loaded.text)?;
             st.synced(loaded.mtime_ms);
             self.set_dirty(doc, st, false);
+            self.announce_encoding(doc, st, before);
             Ok(())
         })
     }
@@ -1603,6 +1623,7 @@ impl Documents {
                     self.disk_conflict(id, st, &meta);
                     return Ok(());
                 }
+                let before = Self::encoding_state(st);
                 st.encoding = loaded.encoding;
                 st.has_bom = loaded.has_bom;
                 st.large = loaded.large;
@@ -1610,6 +1631,7 @@ impl Documents {
                 st.doc.set_line_ending(ec_eol.unwrap_or_else(|| LineEnding::detect(&loaded.text)));
                 self.replace_locked(id, st, &loaded.text)?;
                 st.synced(loaded.mtime_ms);
+                self.announce_encoding(id, st, before);
                 Ok(())
             });
             if let Err(e) = result {
