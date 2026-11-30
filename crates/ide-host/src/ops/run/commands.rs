@@ -559,7 +559,7 @@ mod tests {
             if expect_exploded_dir {
                 let expected = root.join("out/artifacts/EJSH_war_exploded");
                 assert!(expected.join("WEB-INF/web.xml").is_file());
-                assert!(ctx.contains(&expected.to_string_lossy().as_ref()), "{ctx}");
+                assert!(ctx.contains(expected.to_string_lossy().as_ref()), "{ctx}");
             } else {
                 assert!(root.join("out/artifacts/EJSH_war/EJSH.war").is_file());
                 assert!(catalina_base.join("deployment/WEB-INF/web.xml").is_file());
