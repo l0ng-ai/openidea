@@ -21,7 +21,7 @@ export const commands = {
 	agentAutomationExportMarkdown: (id: string) => typedError<string, IdeError>(__TAURI_INVOKE("agent_automation_export_markdown", { id })),
 	/**  Imports a `.automation.md` template into the current project (or as ChatOnly) with `enabled = false`. */
 	agentAutomationImportMarkdown: (markdown: string, chatOnly: boolean, provider: string) => typedError<AgentAutomation_Serialize, IdeError>(__TAURI_INVOKE("agent_automation_import_markdown", { markdown, chatOnly, provider })),
-	/**  Marks one run, one automation's runs, or all runs as read. */
+	/**  Marks one run, one automation's runs, or all runs in the current window's scope as read. */
 	agentAutomationMarkRead: (runId: string | null, automationId: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_automation_mark_read", { runId, automationId })),
 	/**  Pauses all enabled schedules (for the current window's project, or across all projects when `all_projects` is true). */
 	agentAutomationPauseAll: (allProjects: boolean) => typedError<number, IdeError>(__TAURI_INVOKE("agent_automation_pause_all", { allProjects })),

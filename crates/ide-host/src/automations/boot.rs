@@ -6,7 +6,7 @@
 //! enabled or `autoStartService` is turned off.
 
 use ide_core::{IdeResult, IpcPath};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use std::path::{Path, PathBuf};
 
 pub const SERVICE_LABEL: &str = "ai.l0ng.openidea.scheduler";
@@ -17,6 +17,7 @@ const DISABLE_OS_CALLS_ENV: &str = "OPENIDEA_DISABLE_OS_SERVICE_CALLS";
 
 #[derive(Default)]
 pub struct BootServiceManager {
+    sync_lock: Mutex<()>,
     override_dir: RwLock<Option<PathBuf>>,
     executable_override: RwLock<Option<PathBuf>>,
 }
@@ -31,7 +32,7 @@ pub struct BootServiceState {
 
 impl BootServiceManager {
     pub fn with_override_dir(dir: Option<PathBuf>) -> Self {
-        Self { override_dir: RwLock::new(dir), executable_override: RwLock::new(None) }
+        Self { sync_lock: Mutex::new(()), override_dir: RwLock::new(dir), executable_override: RwLock::new(None) }
     }
 
     pub fn set_override_dir(&self, dir: Option<PathBuf>) {
@@ -114,6 +115,7 @@ impl BootServiceManager {
 
     /// Synchronizes the OS user service file to match `(should_register, data_dir)`.
     pub fn sync(&self, home_dir: Option<&Path>, base_dir: &Path, should_register: bool) -> IdeResult<BootServiceState> {
+        let _guard = self.sync_lock.lock();
         let Some(target) = self.service_file_path(home_dir) else {
             return Ok(self.status(home_dir, false));
         };
@@ -192,8 +194,8 @@ pub fn render_macos_plist(exe: &Path, base_dir: &Path) -> String {
 }
 
 pub fn render_systemd_unit(exe: &Path, base_dir: &Path) -> String {
-    let exe_str = exe.to_string_lossy().replace('"', "\\\"");
-    let home_str = base_dir.to_string_lossy().replace('"', "\\\"");
+    let exe_str = systemd_escape(&exe.to_string_lossy());
+    let home_str = systemd_escape(&base_dir.to_string_lossy());
     format!(
         "[Unit]\n\
          Description=OpenIDEA Headless Agent Automation Scheduler\n\
@@ -212,11 +214,17 @@ pub fn render_systemd_unit(exe: &Path, base_dir: &Path) -> String {
 }
 
 pub fn render_windows_cmd(exe: &Path, base_dir: &Path) -> String {
-    format!(
-        "@echo off\r\nset \"OPENIDEA_SERVER_HOME={}\"\r\nstart \"\" /B \"{}\" --scheduler\r\n",
-        base_dir.display(),
-        exe.display()
-    )
+    let home_esc = cmd_escape(&base_dir.to_string_lossy());
+    let exe_esc = cmd_escape(&exe.to_string_lossy());
+    format!("@echo off\r\nset \"OPENIDEA_SERVER_HOME={home_esc}\"\r\nstart \"\" /B \"{exe_esc}\" --scheduler\r\n")
+}
+
+fn systemd_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%").replace('$', "$$")
+}
+
+fn cmd_escape(s: &str) -> String {
+    s.replace('%', "%%").replace('"', "")
 }
 
 fn xml_escape(s: &str) -> String {
@@ -234,23 +242,56 @@ fn check_linux_linger() -> bool {
 }
 
 fn activate_os_service(path: &Path) {
+    #[cfg(target_os = "macos")]
+    {
+        let domain = format!("gui/{}", rustix::process::getuid().as_raw());
+        let _ = std::process::Command::new("launchctl").args(["bootout", &domain]).arg(path).status();
+        let _ = std::process::Command::new("launchctl").args(["bootstrap", &domain]).arg(path).status();
+    }
     #[cfg(target_os = "linux")]
     {
         let _ = path;
         let _ = std::process::Command::new("systemctl").args(["--user", "daemon-reload"]).status();
         let _ = std::process::Command::new("systemctl").args(["--user", "enable", SYSTEMD_UNIT_NAME]).status();
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = path;
 }
 
 fn deactivate_os_service(path: &Path) {
+    #[cfg(target_os = "macos")]
+    {
+        let domain = format!("gui/{}", rustix::process::getuid().as_raw());
+        let _ = std::process::Command::new("launchctl").args(["bootout", &domain]).arg(path).status();
+    }
     #[cfg(target_os = "linux")]
     {
         let _ = path;
         let _ = std::process::Command::new("systemctl").args(["--user", "disable", SYSTEMD_UNIT_NAME]).status();
         let _ = std::process::Command::new("systemctl").args(["--user", "daemon-reload"]).status();
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = path;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn service_templates_escape_special_characters() {
+        let exe = Path::new("/opt/openidea$bin/open%idea");
+        let home = Path::new("/Users/dev&co/100%data$dir");
+
+        let plist = render_macos_plist(exe, home);
+        assert!(plist.contains("dev&amp;co"));
+
+        let unit = render_systemd_unit(exe, home);
+        assert!(unit.contains("openidea$$bin/open%%idea"));
+        assert!(unit.contains("100%%data$$dir"));
+
+        let cmd = render_windows_cmd(exe, home);
+        assert!(cmd.contains("100%%data$dir"));
+        assert!(cmd.contains("open%%idea"));
+    }
 }

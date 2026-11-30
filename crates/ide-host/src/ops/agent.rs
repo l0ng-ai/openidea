@@ -1882,6 +1882,64 @@ fn host_label_for(remote: bool) -> String {
         .unwrap_or_else(|| if remote { "Remote Server".into() } else { "Local Host".into() })
 }
 
+fn window_automation_scope(host: &Host, window: &str) -> (Option<Vec<std::path::PathBuf>>, bool) {
+    if let Some(p) = host.project(window).ok().filter(|p| !p.light) {
+        let trusted = host.trust.window_trusted(&p.root).unwrap_or(false);
+        let mut roots = vec![dunce::canonicalize(&p.root).unwrap_or_else(|_| p.root.clone())];
+        if let Ok(Some(ws)) = ide_workspace::workspace::Workspace::load(&p.root) {
+            for member in ws.projects {
+                let canon = dunce::canonicalize(&member).unwrap_or(member);
+                if !roots.contains(&canon) {
+                    roots.push(canon);
+                }
+            }
+        }
+        (Some(roots), trusted)
+    } else {
+        (None, true)
+    }
+}
+
+fn require_window_trust_if_project(host: &Host, window: &str) -> IdeResult<()> {
+    if let Some(p) = host.project(window).ok().filter(|p| !p.light) {
+        p.require_trust()?;
+    }
+    Ok(())
+}
+
+fn ensure_window_owns_automation(host: &Host, window: &str, id: &str) -> IdeResult<AgentAutomation> {
+    require_window_trust_if_project(host, window)?;
+    let auto = host.automations.get(id).ok_or_else(|| IdeError::not_found(format!("unknown automation '{id}'")))?;
+    let (allowed_roots, include_chat_only) = window_automation_scope(host, window);
+    if let Some(roots) = allowed_roots {
+        match &auto.workspace {
+            AutomationWorkspace::ChatOnly if include_chat_only => {}
+            AutomationWorkspace::ChatOnly => {
+                return Err(IdeError::invalid("Trust the project before accessing automations"));
+            }
+            AutomationWorkspace::Project { root, .. } => {
+                let cand = dunce::canonicalize(&root.0).unwrap_or_else(|_| root.0.clone());
+                if !roots.contains(&cand) {
+                    return Err(IdeError::invalid("Automation belongs to a different project"));
+                }
+            }
+        }
+    }
+    Ok(auto)
+}
+
+fn ensure_window_owns_session_schedule(host: &Host, window: &str, id: &str) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let (allowed_roots, _) = window_automation_scope(host, window);
+    if let Some(roots) = allowed_roots {
+        let schedules = host.automations.list_session_schedules_scoped(Some(&roots), None);
+        if !schedules.iter().any(|s| s.id == id) {
+            return Err(IdeError::not_found(format!("unknown session schedule '{id}'")));
+        }
+    }
+    Ok(())
+}
+
 /// Returns the current project's automations, first page of run history, active session schedules,
 /// and scheduler/boot-service status.
 #[command(trust = always)]
@@ -1890,18 +1948,31 @@ pub async fn agent_automation_snapshot(
     window: &str,
     remote: bool,
 ) -> IdeResult<AutomationSnapshot> {
-    let project_root = host.project(window).ok().filter(|p| !p.light).map(|p| p.root.clone());
+    let (allowed_roots, include_chat_only) = window_automation_scope(host, window);
     let h = host.clone();
-    host.blocking(move || Ok(h.automations.snapshot(&h, project_root.as_deref(), remote, host_label_for(remote)))).await
+    host.blocking(move || {
+        Ok(h.automations.snapshot_scoped(
+            &h,
+            allowed_roots.as_deref(),
+            include_chat_only,
+            remote,
+            host_label_for(remote),
+        ))
+    })
+    .await
 }
 
 /// Creates or updates an [`AgentAutomation`]. Project-scoped automations require a trusted project.
-#[command(trust = always)]
+#[command(trust = trusted)]
 pub async fn agent_automation_save(
     host: &std::sync::Arc<Host>,
     window: &str,
     mut input: SaveAutomationInput,
 ) -> IdeResult<AgentAutomation> {
+    require_window_trust_if_project(host, window)?;
+    if let Some(existing_id) = input.id.as_deref() {
+        let _ = ensure_window_owns_automation(host, window, existing_id)?;
+    }
     if let AutomationWorkspace::Project { root, isolation, base, auto_clean_worktree } = input.workspace {
         let project = host.project(window).ok().filter(|p| !p.light);
         let validated = match &project {
@@ -1924,39 +1995,48 @@ pub async fn agent_automation_save(
 }
 
 /// Enables or pauses an automation schedule.
-#[command(trust = always)]
+#[command(trust = trusted)]
 pub async fn agent_automation_set_enabled(
     host: &std::sync::Arc<Host>,
+    window: &str,
     id: String,
     enabled: bool,
 ) -> IdeResult<AgentAutomation> {
+    let _ = ensure_window_owns_automation(host, window, &id)?;
     let h = host.clone();
     host.blocking(move || h.automations.set_enabled(&h, &id, enabled)).await
 }
 
 /// Pauses all enabled schedules (for the current window's project, or across all projects when `all_projects` is true).
-#[command(trust = always)]
+#[command(trust = trusted)]
 pub async fn agent_automation_pause_all(
     host: &std::sync::Arc<Host>,
     window: &str,
     all_projects: bool,
 ) -> IdeResult<u32> {
-    let project_root =
-        if all_projects { None } else { host.project(window).ok().filter(|p| !p.light).map(|p| p.root.clone()) };
+    require_window_trust_if_project(host, window)?;
+    let (allowed_roots, include_chat_only) =
+        if all_projects { (None, true) } else { window_automation_scope(host, window) };
     let h = host.clone();
-    host.blocking(move || h.automations.pause_all(&h, project_root.as_deref())).await
+    host.blocking(move || h.automations.pause_all_scoped(&h, allowed_roots.as_deref(), include_chat_only)).await
 }
 
 /// Deletes an automation and its run history entries.
-#[command(trust = always)]
-pub async fn agent_automation_delete(host: &std::sync::Arc<Host>, id: String) -> IdeResult<()> {
+#[command(trust = trusted)]
+pub async fn agent_automation_delete(host: &std::sync::Arc<Host>, window: &str, id: String) -> IdeResult<()> {
+    let _ = ensure_window_owns_automation(host, window, &id)?;
     let h = host.clone();
     host.blocking(move || h.automations.delete(&h, &id)).await
 }
 
 /// Immediately triggers a manual run of automation `id`.
-#[command(trust = always)]
-pub async fn agent_automation_run_now(host: &std::sync::Arc<Host>, id: String) -> IdeResult<AutomationRun> {
+#[command(trust = trusted)]
+pub async fn agent_automation_run_now(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    id: String,
+) -> IdeResult<AutomationRun> {
+    let _ = ensure_window_owns_automation(host, window, &id)?;
     host.automations.clone().run_now(host, &id).await
 }
 
@@ -1969,21 +2049,41 @@ pub async fn agent_automation_runs(
     cursor: Option<u32>,
     limit: Option<u32>,
 ) -> IdeResult<AutomationRunsPage> {
-    let project_root = host.project(window).ok().filter(|p| !p.light).map(|p| p.root.clone());
+    let (allowed_roots, include_chat_only) = window_automation_scope(host, window);
     let h = host.clone();
-    host.blocking(move || Ok(h.automations.runs(project_root.as_deref(), automation_id.as_deref(), cursor, limit)))
-        .await
+    host.blocking(move || {
+        Ok(h.automations.runs_scoped(
+            allowed_roots.as_deref(),
+            include_chat_only,
+            automation_id.as_deref(),
+            cursor,
+            limit,
+        ))
+    })
+    .await
 }
 
-/// Marks one run, one automation's runs, or all runs as read.
-#[command(trust = always)]
+/// Marks one run, one automation's runs, or all runs in the current window's scope as read.
+#[command(trust = trusted)]
 pub async fn agent_automation_mark_read(
     host: &std::sync::Arc<Host>,
+    window: &str,
     run_id: Option<String>,
     automation_id: Option<String>,
 ) -> IdeResult<()> {
+    require_window_trust_if_project(host, window)?;
+    let (allowed_roots, include_chat_only) = window_automation_scope(host, window);
     let h = host.clone();
-    host.blocking(move || h.automations.mark_read(&h, run_id.as_deref(), automation_id.as_deref())).await
+    host.blocking(move || {
+        h.automations.mark_read_scoped(
+            &h,
+            allowed_roots.as_deref(),
+            include_chat_only,
+            run_id.as_deref(),
+            automation_id.as_deref(),
+        )
+    })
+    .await
 }
 
 /// Previews the next `count` firing timestamps (epoch ms) for a schedule trigger.
@@ -1998,14 +2098,19 @@ pub async fn agent_automation_preview_schedule(
 }
 
 /// Exports automation `id` into portable `.automation.md` text.
-#[command(trust = always)]
-pub async fn agent_automation_export_markdown(host: &std::sync::Arc<Host>, id: String) -> IdeResult<String> {
+#[command(trust = trusted)]
+pub async fn agent_automation_export_markdown(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    id: String,
+) -> IdeResult<String> {
+    let _ = ensure_window_owns_automation(host, window, &id)?;
     let h = host.clone();
     host.blocking(move || h.automations.export_markdown(&id)).await
 }
 
 /// Imports a `.automation.md` template into the current project (or as ChatOnly) with `enabled = false`.
-#[command(trust = always)]
+#[command(trust = trusted)]
 pub async fn agent_automation_import_markdown(
     host: &std::sync::Arc<Host>,
     window: &str,
@@ -2013,6 +2118,7 @@ pub async fn agent_automation_import_markdown(
     chat_only: bool,
     provider: String,
 ) -> IdeResult<AgentAutomation> {
+    require_window_trust_if_project(host, window)?;
     let workspace = if chat_only {
         AutomationWorkspace::ChatOnly
     } else {
@@ -2020,7 +2126,7 @@ pub async fn agent_automation_import_markdown(
         let project = host.project(window)?;
         AutomationWorkspace::Project {
             root: IpcPath(project.root.clone()),
-            isolation: Isolation::Local,
+            isolation: Isolation::Worktree,
             base: None,
             auto_clean_worktree: true,
         }
@@ -2051,7 +2157,7 @@ pub async fn agent_session_schedule_set_paused(
     id: String,
     paused: bool,
 ) -> IdeResult<SessionSchedule> {
-    host.require_trust(window)?;
+    ensure_window_owns_session_schedule(host, window, &id)?;
     let h = host.clone();
     host.blocking(move || h.automations.set_session_schedule_paused(&h, &id, paused)).await
 }
@@ -2059,14 +2165,14 @@ pub async fn agent_session_schedule_set_paused(
 /// Sends a queued `Send Later` prompt or fires a `/loop` iteration immediately.
 #[command(trust = trusted)]
 pub async fn agent_session_schedule_run_now(host: &std::sync::Arc<Host>, window: &str, id: String) -> IdeResult<()> {
-    host.require_trust(window)?;
+    ensure_window_owns_session_schedule(host, window, &id)?;
     host.automations.clone().run_session_schedule_now(host, &id).await
 }
 
 /// Cancels and deletes an in-session `Send Later` or `/loop` schedule.
 #[command(trust = trusted)]
 pub async fn agent_session_schedule_delete(host: &std::sync::Arc<Host>, window: &str, id: String) -> IdeResult<()> {
-    host.require_trust(window)?;
+    ensure_window_owns_session_schedule(host, window, &id)?;
     let h = host.clone();
     host.blocking(move || h.automations.delete_session_schedule(&h, &id)).await
 }

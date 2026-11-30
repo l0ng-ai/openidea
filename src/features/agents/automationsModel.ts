@@ -8,6 +8,7 @@ import type {
   AgentAutomation_Serialize,
   AgentTask,
   AutomationRun_Serialize,
+  AutomationRunsPage_Serialize,
   AutomationSnapshot_Serialize,
   AutomationTrigger,
   CreateSessionScheduleInput,
@@ -56,6 +57,11 @@ export const EMPTY_AUTOMATION_SNAPSHOT: AutomationSnapshot_Serialize = {
 
 export interface AutomationsBackend {
   snapshot(remote: boolean): Promise<AutomationSnapshot_Serialize>;
+  runs?(
+    automationId: string | null,
+    cursor: number | null,
+    limit: number | null,
+  ): Promise<AutomationRunsPage_Serialize>;
   save(input: SaveAutomationInput_Deserialize): Promise<AgentAutomation_Serialize>;
   setEnabled(id: string, enabled: boolean): Promise<AgentAutomation_Serialize>;
   remove(id: string): Promise<null>;
@@ -120,28 +126,31 @@ function parseCronField(
     if (rangePart !== "*") {
       const dash = rangePart!.split("-");
       if (dash.length > 2) throw new Error(`Invalid range "${rangePart}"`);
+      if (dash.length === 1 && stepPart !== undefined) {
+        throw new Error(`Step values require '*' or a range (e.g. '${min}-${max}/${step}')`);
+      }
+      const maxAtom = isDow ? 7 : max;
       const parseAtom = (tok: string): number => {
         const upper = tok.toUpperCase();
         if (names && upper in names) return names[upper]!;
         const n = Number(tok);
         if (!Number.isInteger(n)) throw new Error(`Invalid value "${tok}"`);
-        if (isDow && n === 7) return 0;
-        if (n < min || n > max) throw new Error(`Value ${n} out of range (${min}-${max})`);
+        if (n < min || n > maxAtom) throw new Error(`Value ${n} out of range (${min}-${maxAtom})`);
         return n;
       };
       const a = parseAtom(dash[0]!);
       if (dash.length === 2) {
         const b = parseAtom(dash[1]!);
-        lo = a;
-        hi = isDow && b === 0 && a > 0 ? 7 : b;
+        lo = isDow && a === 7 ? 0 : a;
+        hi = isDow && b === 0 && lo > 0 ? 7 : b;
         if (lo > hi) throw new Error(`Start ${lo} exceeds end ${hi}`);
       } else {
-        lo = a;
-        hi = stepPart === undefined ? a : max;
+        lo = isDow && a === 7 ? 0 : a;
+        hi = lo;
       }
     }
     for (let v = lo; v <= hi; v += step) {
-      out.add(isDow && v === 7 ? 0 : v);
+      out.add(isDow ? v % 7 : v);
     }
   }
   if (!out.size) throw new Error(`Empty cron field "${raw}"`);
@@ -274,6 +283,16 @@ function buildFallbackSnapshot(remote: boolean): AutomationSnapshot_Serialize {
 
 const browserFallbackBackend: AutomationsBackend = {
   snapshot: async (remote) => buildFallbackSnapshot(remote),
+  runs: async (automationId, cursor, limit) => {
+    const filtered = automationId
+      ? fallbackState.runs.filter((r) => r.automationId === automationId)
+      : fallbackState.runs;
+    const start = cursor ?? 0;
+    const size = limit ?? 50;
+    const slice = filtered.slice(start, start + size);
+    const nextCursor = start + size < filtered.length ? start + size : null;
+    return { runs: slice, nextCursor };
+  },
   save: async (input) => {
     const name = input.name.trim();
     if (!name) throw new Error("Automation name is required");
@@ -472,6 +491,10 @@ export const defaultAutomationsBackend: AutomationsBackend = {
     isTauri() && typeof commands.agentAutomationSnapshot === "function"
       ? call(commands.agentAutomationSnapshot(remote))
       : browserFallbackBackend.snapshot(remote),
+  runs: async (automationId, cursor, limit) =>
+    isTauri() && typeof commands.agentAutomationRuns === "function"
+      ? call(commands.agentAutomationRuns(automationId, cursor, limit))
+      : browserFallbackBackend.runs!(automationId, cursor, limit),
   save: async (input) =>
     isTauri() && typeof commands.agentAutomationSave === "function"
       ? call(commands.agentAutomationSave(input))
@@ -543,6 +566,7 @@ export interface AutomationDialogRequest {
 
 interface AutomationsState {
   loaded: boolean;
+  error: string | null;
   snapshot: AutomationSnapshot_Serialize;
   activeTab: "schedules" | "runs";
   focusAutomationId: string | null;
@@ -552,6 +576,7 @@ interface AutomationsState {
 
 export const useAutomations = create<AutomationsState>(() => ({
   loaded: false,
+  error: null,
   snapshot: EMPTY_AUTOMATION_SNAPSHOT,
   activeTab: "schedules",
   focusAutomationId: null,
@@ -619,10 +644,32 @@ let eventsSubscribed = false;
 
 export async function refreshAutomations(backend: AutomationsBackend = defaultAutomationsBackend): Promise<void> {
   const remote = isRemoteWindow();
-  const snapshot = await backend.snapshot(remote).catch(() => null);
-  if (snapshot) {
-    useAutomations.setState({ snapshot, loaded: true });
+  try {
+    const snapshot = await backend.snapshot(remote);
+    useAutomations.setState({ snapshot, loaded: true, error: null });
+  } catch (e: unknown) {
+    useAutomations.setState({
+      loaded: true,
+      error: e instanceof Error ? e.message : String(e),
+    });
   }
+}
+
+export async function loadMoreRuns(backend: AutomationsBackend = defaultAutomationsBackend): Promise<void> {
+  const cursor = useAutomations.getState().snapshot.runsNextCursor;
+  if (cursor == null || !backend.runs) return;
+  const page = await backend.runs(null, cursor, 50);
+  useAutomations.setState((s) => {
+    const seen = new Set(s.snapshot.runs.map((r) => r.id));
+    const merged = [...s.snapshot.runs, ...page.runs.filter((r) => !seen.has(r.id))];
+    return {
+      snapshot: {
+        ...s.snapshot,
+        runs: merged,
+        runsNextCursor: page.nextCursor ?? null,
+      },
+    };
+  });
 }
 
 export function useAutomationsSync(backend: AutomationsBackend = defaultAutomationsBackend): void {

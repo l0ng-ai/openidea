@@ -401,7 +401,10 @@ export function SessionComposer({
     (composer.images.length === 0 || !!task.capabilities.images);
   const send = (now: boolean) => {
     if (!canSend(composer) || sending || configChange.current || task.status === "archived") return;
-    const parsedSchedule = composer.images.length === 0 ? parseScheduleSlashCommand(composer.text) : null;
+    const rawSlashName = /^\/([a-z0-9_-]+)/i.exec(composer.text.trim())?.[1]?.toLowerCase();
+    const providerOwnsSlash = !!rawSlashName && rawAgentCommands.some((c) => c.name.toLowerCase() === rawSlashName);
+    const parsedSchedule =
+      composer.images.length === 0 && !providerOwnsSlash ? parseScheduleSlashCommand(composer.text) : null;
     if (parsedSchedule) {
       if (parsedSchedule.kind === "automate") {
         updateComposer(task.id, emptyDraft());

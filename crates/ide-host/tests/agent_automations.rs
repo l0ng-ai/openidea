@@ -305,7 +305,7 @@ async fn crud_boot_service_lifecycle_and_markdown_roundtrip() {
     assert!(preview[0] < preview[1] && preview[1] < preview[2]);
 
     // Export to .automation.md and import (imported template starts disabled for safety)
-    let md = agent_automation_export_markdown(&host, cron_auto.id.clone()).await.unwrap();
+    let md = agent_automation_export_markdown(&host, "main", cron_auto.id.clone()).await.unwrap();
     assert!(md.contains("expression: \"0 9,15 * * MON-FRI\""));
     let imported = agent_automation_import_markdown(&host, "main", md, false, "mock-acp".into()).await.unwrap();
     assert!(!imported.enabled, "imported .automation.md must default to disabled");
@@ -329,9 +329,9 @@ async fn crud_boot_service_lifecycle_and_markdown_roundtrip() {
     assert!(paused >= 1);
     assert!(!service_file.exists());
 
-    agent_automation_delete(&host, manual.id).await.unwrap();
-    agent_automation_delete(&host, cron_auto.id).await.unwrap();
-    agent_automation_delete(&host, imported.id).await.unwrap();
+    agent_automation_delete(&host, "main", manual.id).await.unwrap();
+    agent_automation_delete(&host, "main", cron_auto.id).await.unwrap();
+    agent_automation_delete(&host, "main", imported.id).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -515,7 +515,11 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
         )
         .unwrap();
     host.trust.decide(&untrusted_root, false, false).unwrap();
-    let denied_run = agent_automation_run_now(&host, untrusted_auto.id.clone()).await.unwrap();
+    // Cross-project window calls are rejected before touching another project's automation.
+    assert!(agent_automation_run_now(&host, "main", untrusted_auto.id.clone()).await.is_err());
+    assert!(agent_automation_export_markdown(&host, "main", untrusted_auto.id.clone()).await.is_err());
+    // Headless execution also enforces Workspace Trust and records a Failed run.
+    let denied_run = host.automations.clone().run_now(&host, &untrusted_auto.id).await.unwrap();
     assert_eq!(denied_run.status, AutomationRunStatus::Failed);
     assert!(denied_run.error.as_deref().unwrap_or_default().contains("not trusted"));
 
@@ -553,7 +557,7 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
         )
         .unwrap();
 
-    let r1 = agent_automation_run_now(&host, same_task_auto.id.clone()).await.unwrap();
+    let r1 = agent_automation_run_now(&host, "main", same_task_auto.id.clone()).await.unwrap();
     wait_until("headless SameTask run 1 finished", || {
         host.automations
             .runs(Some(&root), Some(&same_task_auto.id), None, None)
@@ -563,7 +567,7 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
     })
     .await;
 
-    let r2 = agent_automation_run_now(&host, same_task_auto.id.clone()).await.unwrap();
+    let r2 = agent_automation_run_now(&host, "main", same_task_auto.id.clone()).await.unwrap();
     wait_until("headless SameTask run 2 finished", || {
         let runs = host.automations.runs(Some(&root), Some(&same_task_auto.id), None, None).runs;
         runs.len() == 2 && runs.iter().all(|r| r.status == AutomationRunStatus::Completed)
@@ -608,7 +612,7 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
     .await
     .unwrap();
 
-    let clean_run = agent_automation_run_now(&host, clean_wt_auto.id.clone()).await.unwrap();
+    let clean_run = agent_automation_run_now(&host, "main", clean_wt_auto.id.clone()).await.unwrap();
     wait_until("clean worktree run completed and GC'd", || {
         host.automations
             .runs(Some(&root), Some(&clean_wt_auto.id), None, None)
@@ -654,7 +658,7 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
     .await
     .unwrap();
 
-    let _d1 = agent_automation_run_now(&host, dirty_wt_auto.id.clone()).await.unwrap();
+    let _d1 = agent_automation_run_now(&host, "main", dirty_wt_auto.id.clone()).await.unwrap();
     wait_until("dirty run 1 completed", || {
         host.automations
             .runs(Some(&root), Some(&dirty_wt_auto.id), None, None)
@@ -668,7 +672,7 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
     assert!(!runs_after_1[0].worktree_cleaned);
     assert!(runs_after_1[0].added > 0);
 
-    let _d2 = agent_automation_run_now(&host, dirty_wt_auto.id.clone()).await.unwrap();
+    let _d2 = agent_automation_run_now(&host, "main", dirty_wt_auto.id.clone()).await.unwrap();
     wait_until("dirty run 2 completed and pruned run 1 worktree", || {
         let runs = host.automations.runs(Some(&root), Some(&dirty_wt_auto.id), None, None).runs;
         runs.len() == 2 && runs.iter().all(|r| r.status == AutomationRunStatus::Completed)
@@ -678,6 +682,55 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
         agent_automation_runs(&host, "main", Some(dirty_wt_auto.id.clone()), None, None).await.unwrap().runs;
     assert!(!runs_after_2[0].worktree_cleaned, "newest dirty worktree stays");
     assert!(runs_after_2[1].worktree_cleaned, "oldest dirty worktree past cap=1 is pruned");
+
+    // 4. SameTask + Worktree MUST NEVER prune the shared rolling task's worktree even past cap=1!
+    let rolling_wt_auto = agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "Rolling Worktree Thread".into(),
+            enabled: false,
+            prompt: AgentPrompt { text: "edit-file".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(root.clone()),
+                isolation: Isolation::Worktree,
+                base: Some("main".into()),
+                auto_clean_worktree: true,
+            },
+            continuity: AutomationContinuity::SameTask,
+            provider: "mock-acp".into(),
+            config: vec![],
+            permissions: AutomationPermissionMode::AllowAll,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Manual,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    for expected_len in 1..=3 {
+        let _ = agent_automation_run_now(&host, "main", rolling_wt_auto.id.clone()).await.unwrap();
+        wait_until("rolling worktree run completed", || {
+            let runs = host.automations.runs(Some(&root), Some(&rolling_wt_auto.id), None, None).runs;
+            runs.len() == expected_len && runs.iter().all(|r| r.status == AutomationRunStatus::Completed)
+        })
+        .await;
+    }
+    let rolling_runs =
+        agent_automation_runs(&host, "main", Some(rolling_wt_auto.id.clone()), None, None).await.unwrap().runs;
+    assert_eq!(rolling_runs.len(), 3);
+    assert!(rolling_runs.iter().all(|r| !r.worktree_cleaned), "SameTask worktree must never be pruned");
+    let shared_tid = rolling_runs[0].task_id.as_ref().unwrap();
+    assert!(rolling_runs.iter().all(|r| r.task_id.as_ref() == Some(shared_tid)));
+    let task_snap = host.project("main").unwrap().agents.task_snapshot(shared_tid).unwrap();
+    assert_eq!(task_snap.isolation, Isolation::Worktree, "SameTask must retain Worktree isolation across runs");
+    assert!(task_snap.cwd.0.exists(), "SameTask worktree directory must remain intact on disk");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -715,7 +768,7 @@ async fn needs_input_approval_mark_read_and_in_session_send_later_and_loop() {
     .await
     .unwrap();
 
-    let started = agent_automation_run_now(&host, auto.id.clone()).await.unwrap();
+    let started = agent_automation_run_now(&host, "main", auto.id.clone()).await.unwrap();
     let task_id = started.task_id.clone().unwrap();
 
     // Wait for run to pause in NeedsInput
@@ -750,7 +803,7 @@ async fn needs_input_approval_mark_read_and_in_session_send_later_and_loop() {
 
     // Mark read clears unread count
     assert_eq!(agent_automation_snapshot(&host, "main", false).await.unwrap().host.unread_runs, 1);
-    agent_automation_mark_read(&host, None, Some(auto.id.clone())).await.unwrap();
+    agent_automation_mark_read(&host, "main", None, Some(auto.id.clone())).await.unwrap();
     assert_eq!(agent_automation_snapshot(&host, "main", false).await.unwrap().host.unread_runs, 0);
 
     // Attach SendLater + /loop schedules to `task_id`
@@ -820,7 +873,150 @@ async fn needs_input_approval_mark_read_and_in_session_send_later_and_loop() {
 
     agent_session_schedule_delete(&host, "main", loop_sched.id).await.unwrap();
     assert!(agent_automation_snapshot(&host, "main", false).await.unwrap().session_schedules.is_empty());
-    let _ = agent_automation_set_enabled(&host, auto.id.clone(), true).await.unwrap();
+    let _ = agent_automation_set_enabled(&host, "main", auto.id.clone(), true).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn multi_host_lease_prevents_double_fire_preserves_mutations_and_guards_schema() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
+    let (desktop_host, root) = setup_host_and_repo(&base);
+
+    // Build a second independent Host ("--scheduler" process) sharing the exact same config/data dirs!
+    let scheduler_host = Arc::new(Host::new(common::host_config(&base)));
+    scheduler_host.automations.boot.set_override_dir(Some(base.join("boot-services")));
+    scheduler_host.automations.boot.set_executable_override(Some(base.join("fake-openidea-bin")));
+    scheduler_host.automations.set_timing_for_test(0, 60_000);
+    scheduler_host.automations.set_lease_poll_ms_for_test(60);
+    desktop_host.automations.set_lease_poll_ms_for_test(60);
+
+    let t0 = 1_800_000_000_000u64;
+    desktop_host.automations.set_clock_override_ms(t0);
+    scheduler_host.automations.set_clock_override_ms(t0);
+
+    let sched_auto = agent_automation_save(
+        &desktop_host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "Shared Host Hourly".into(),
+            enabled: true,
+            prompt: AgentPrompt { text: "clean-run".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(root.clone()),
+                isolation: Isolation::Local,
+                base: None,
+                auto_clean_worktree: true,
+            },
+            continuity: AutomationContinuity::NewTask,
+            provider: "mock-acp".into(),
+            config: vec![],
+            permissions: AutomationPermissionMode::AllowAll,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Hourly { minute: 0, time_zone: "UTC".into() },
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+    let first_due = sched_auto.next_run_ms.unwrap() as u64;
+
+    // Advance both hosts past `first_due` and run `tick_once` concurrently on BOTH hosts!
+    desktop_host.automations.set_clock_override_ms(first_due + 1_000);
+    scheduler_host.automations.set_clock_override_ms(first_due + 1_000);
+    tokio::join!(
+        scheduler_host.automations.tick_once(&scheduler_host),
+        desktop_host.automations.tick_once(&desktop_host),
+    );
+    assert_ne!(
+        scheduler_host.automations.holds_lease(),
+        desktop_host.automations.holds_lease(),
+        "exactly one host may hold the cross-process scheduler.lock lease"
+    );
+
+    wait_until("single scheduled run finishes across two concurrent hosts", || {
+        let runs = desktop_host.automations.runs(Some(&root), Some(&sched_auto.id), None, None).runs;
+        runs.len() == 1 && runs[0].status == AutomationRunStatus::Completed
+    })
+    .await;
+    assert_eq!(
+        scheduler_host.automations.runs(Some(&root), Some(&sched_auto.id), None, None).runs.len(),
+        1,
+        "must never double-fire across desktop + headless scheduler"
+    );
+
+    // Without calling snapshot first, mutate from whichever host did NOT run the tick -> must reload
+    // state.json under `state.lock` and preserve the other host's run history and run_count!
+    let other_auto = agent_automation_save(
+        &desktop_host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "Desktop Concurrent Save".into(),
+            enabled: false,
+            prompt: AgentPrompt { text: "clean-run".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::ChatOnly,
+            continuity: AutomationContinuity::NewTask,
+            provider: "mock-acp".into(),
+            config: vec![],
+            permissions: AutomationPermissionMode::Assisted,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Manual,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(other_auto.name, "Desktop Concurrent Save");
+    let preserved_runs = scheduler_host.automations.runs(Some(&root), Some(&sched_auto.id), None, None).runs;
+    assert_eq!(preserved_runs.len(), 1, "concurrent UI save must not clobber scheduler run history");
+    assert_eq!(scheduler_host.automations.get(&sched_auto.id).unwrap().run_count, 1);
+
+    // Lease failover: stop whichever host holds the lease, advance 1 hour, and verify standby takes over!
+    let next_due = scheduler_host.automations.get(&sched_auto.id).unwrap().next_run_ms.unwrap() as u64;
+    if scheduler_host.automations.holds_lease() {
+        scheduler_host.automations.stop();
+        desktop_host.automations.set_clock_override_ms(next_due + 1_000);
+        desktop_host.automations.clone().tick_once(&desktop_host).await;
+        assert!(desktop_host.automations.holds_lease());
+    } else {
+        desktop_host.automations.stop();
+        scheduler_host.automations.set_clock_override_ms(next_due + 1_000);
+        scheduler_host.automations.clone().tick_once(&scheduler_host).await;
+        assert!(scheduler_host.automations.holds_lease());
+    }
+    wait_until("standby host takes over lease and runs #2", || {
+        let runs = scheduler_host.automations.runs(Some(&root), Some(&sched_auto.id), None, None).runs;
+        runs.len() == 2 && runs.iter().all(|r| r.status == AutomationRunStatus::Completed)
+    })
+    .await;
+
+    // Ancestor/descendant path isolation: a child folder `/repo/nested` must not inherit `/repo` automations
+    let nested = root.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    assert!(
+        scheduler_host.automations.list_scoped(Some(std::slice::from_ref(&nested)), false).is_empty(),
+        "nested folder must not match parent project automations or ChatOnly when untrusted"
+    );
+
+    // Unsupported future schema version on disk must refuse overwrite instead of wiping state.json!
+    let state_path = base.join("data").join("automations").join("state.json");
+    let future_json = r#"{"version": 99, "automations": [], "runs": [], "sessionSchedules": []}"#;
+    std::fs::write(&state_path, future_json).unwrap();
+    let err = scheduler_host.automations.delete(&scheduler_host, &other_auto.id).unwrap_err();
+    assert!(err.to_string().contains("unsupported schema version 99"));
+    assert_eq!(std::fs::read_to_string(&state_path).unwrap(), future_json);
+
+    desktop_host.automations.stop();
+    scheduler_host.automations.stop();
 }
 
 #[cfg(unix)]

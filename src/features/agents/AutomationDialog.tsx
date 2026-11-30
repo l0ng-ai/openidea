@@ -311,9 +311,9 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
             : {
                 kind: "project",
                 root: projectRoot,
-                isolation: continuity === "sameTask" ? isolation : isolation,
+                isolation,
                 base: isolation === "worktree" && baseBranch ? baseBranch : null,
-                autoCleanWorktree: isolation === "worktree" ? autoCleanWorktree : false,
+                autoCleanWorktree: isolation === "worktree" && continuity === "newTask" ? autoCleanWorktree : false,
               },
         continuity,
         provider: providerId,

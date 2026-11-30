@@ -251,8 +251,19 @@ describe("Agent Automations model & UI", () => {
       previewTriggerBrowser({ kind: "cron", expression: "99 9 * * *", timeZone: "UTC" }, baseMs, 1),
     ).toThrow();
     expect(() =>
+      previewTriggerBrowser({ kind: "cron", expression: "5/15 9 * * *", timeZone: "UTC" }, baseMs, 1),
+    ).toThrow(/Step values require/);
+    expect(() =>
       previewTriggerBrowser({ kind: "cron", expression: "0 9 * * *", timeZone: "Mars/Olympus" }, baseMs, 1),
     ).toThrow();
+    // DOW 0-7 expands to every day of the week (matching Rust CronSchedule)
+    const everyDay = previewTriggerBrowser(
+      { kind: "cron", expression: "0 9 * * 0-7", timeZone: "UTC" },
+      Date.parse("2026-11-30T00:00:00Z"),
+      3,
+    );
+    expect(everyDay[1]! - everyDay[0]!).toBe(86_400_000);
+    expect(everyDay[2]! - everyDay[1]!).toBe(86_400_000);
     expect(describeTrigger({ kind: "weekdays", hour: 9, minute: 30, timeZone: "local" }, (s) => s)).toBe(
       "Weekdays · 09:30",
     );

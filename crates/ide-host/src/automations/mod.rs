@@ -19,7 +19,7 @@ use ide_core::settings::AutomationMisfirePolicy;
 use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult, IpcPath};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
@@ -27,13 +27,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
 
 const STATE_FILE: &str = "state.json";
-#[cfg(unix)]
-const LOCK_FILE: &str = "scheduler.lock";
+const STATE_LOCK_FILE: &str = "state.lock";
+const LEASE_LOCK_FILE: &str = "scheduler.lock";
 const CHAT_WORKSPACE_DIR: &str = "chat-workspace";
+const CURRENT_STATE_VERSION: u32 = 1;
 const MAX_RUN_HISTORY: usize = 500;
 const DEFAULT_RUNS_PAGE: u32 = 50;
 const DEFAULT_WAKE_SETTLE_MS: u64 = 10_000;
 const MISFIRE_THRESHOLD_MS: f64 = 60_000.0;
+const DEFAULT_LEASE_POLL_MS: u64 = 30_000;
 const MAX_TIMER_SLEEP: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -45,11 +47,20 @@ struct StoredState {
     session_schedules: Vec<SessionSchedule>,
 }
 
+enum ClaimOutcome {
+    ExistingActive(Box<AutomationRun>),
+    SkippedActive,
+    Claimed {
+        auto: Box<AgentAutomation>,
+        run: Box<AutomationRun>,
+        evicted_worktree_tasks: Vec<(Option<PathBuf>, String)>,
+        disabled_max_runs: bool,
+    },
+}
+
 pub struct AutomationService {
     dir: PathBuf,
     state: Mutex<StoredState>,
-    state_mtime: Mutex<Option<SystemTime>>,
-    #[cfg(unix)]
     lease_file: Mutex<Option<std::fs::File>>,
     headless_agents: Mutex<HashMap<PathBuf, Arc<AgentManager>>>,
     chat_agents: Mutex<Option<Arc<AgentManager>>>,
@@ -61,18 +72,24 @@ pub struct AutomationService {
     wake_ready_at_ms: AtomicU64,
     wake_settle_ms: AtomicU64,
     misfire_threshold_ms: AtomicU64,
+    lease_poll_ms: AtomicU64,
     clock_override_ms: AtomicU64,
 }
 
 impl AutomationService {
     pub fn new(data_dir: &Path, boot_override_dir: Option<PathBuf>) -> Arc<Self> {
         let dir = data_dir.join("automations");
-        let (loaded, mtime) = load_state_from_disk(&dir.join(STATE_FILE));
+        let loaded = match read_state_file(&dir.join(STATE_FILE)) {
+            Ok(Some(s)) => s,
+            Ok(None) => StoredState { version: CURRENT_STATE_VERSION, ..Default::default() },
+            Err(err) => {
+                tracing::warn!("failed to load automations state on startup: {err}");
+                StoredState { version: CURRENT_STATE_VERSION, ..Default::default() }
+            }
+        };
         Arc::new(Self {
             dir,
             state: Mutex::new(loaded),
-            state_mtime: Mutex::new(mtime),
-            #[cfg(unix)]
             lease_file: Mutex::new(None),
             headless_agents: Mutex::new(HashMap::new()),
             chat_agents: Mutex::new(None),
@@ -84,6 +101,7 @@ impl AutomationService {
             wake_ready_at_ms: AtomicU64::new(0),
             wake_settle_ms: AtomicU64::new(DEFAULT_WAKE_SETTLE_MS),
             misfire_threshold_ms: AtomicU64::new(MISFIRE_THRESHOLD_MS as u64),
+            lease_poll_ms: AtomicU64::new(DEFAULT_LEASE_POLL_MS),
             clock_override_ms: AtomicU64::new(0),
         })
     }
@@ -108,6 +126,12 @@ impl AutomationService {
         self.misfire_threshold_ms.store(misfire_threshold_ms, Ordering::Release);
     }
 
+    /// Test hook: configures standby lease-retry interval in milliseconds.
+    pub fn set_lease_poll_ms_for_test(&self, lease_poll_ms: u64) {
+        self.lease_poll_ms.store(lease_poll_ms.max(20), Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
     /// Starts the background scheduler loop on `host.runtime` (idempotent).
     pub fn start(self: &Arc<Self>, host: &Arc<Host>) {
         if self.started.swap(true, Ordering::AcqRel) {
@@ -129,10 +153,14 @@ impl AutomationService {
         for mgr in headless.into_iter().chain(chat) {
             mgr.shutdown_with(ide_agent::AgentShutdownReason::Quit);
         }
-        #[cfg(unix)]
-        {
-            *self.lease_file.lock() = None;
+        if let Some(file) = self.lease_file.lock().take() {
+            let _ = file.unlock();
         }
+    }
+
+    /// Whether this `AutomationService` currently holds the cross-process scheduler lease.
+    pub fn holds_lease(&self) -> bool {
+        self.lease_file.lock().is_some()
     }
 
     /// Reports system suspend/sleep so due ticks wait until wake + network readiness.
@@ -159,7 +187,7 @@ impl AutomationService {
 
     /// Whether any scheduled (non-manual) automation or unpaused session schedule is enabled.
     pub fn has_enabled_schedules(&self) -> bool {
-        self.reload_if_changed_on_disk();
+        self.reload_from_disk();
         let state = self.state.lock();
         let has_auto = state.automations.iter().any(|a| a.enabled && !matches!(a.trigger, AutomationTrigger::Manual));
         let has_sess = state.session_schedules.iter().any(|s| !s.paused);
@@ -175,12 +203,14 @@ impl AutomationService {
     }
 
     pub fn has_running_runs(&self) -> bool {
+        self.reload_from_disk();
         let state = self.state.lock();
         state.runs.iter().any(|r| matches!(r.status, AutomationRunStatus::Running | AutomationRunStatus::NeedsInput))
     }
 
     /// Whether `root` currently has an active automation run or unpaused session schedule.
     pub fn has_active_work_for(&self, root: &Path) -> bool {
+        self.reload_from_disk();
         let canon = canonical(root);
         let state = self.state.lock();
         let active_run = state.runs.iter().any(|r| {
@@ -229,6 +259,7 @@ impl AutomationService {
     }
 
     pub fn sync_boot_service(&self, host: &Host) {
+        self.reload_from_disk();
         let settings = host.global_settings.effective().agents.automations;
         let has_enabled = {
             let state = self.state.lock();
@@ -242,7 +273,7 @@ impl AutomationService {
     }
 
     pub fn host_status(&self, host: &Host, remote: bool, host_label: String) -> SchedulerHostStatus {
-        self.reload_if_changed_on_disk();
+        self.reload_from_disk();
         let boot_state = self.boot.status(host.home_dir().as_deref(), remote);
         let state = self.state.lock();
         let active_schedules =
@@ -281,10 +312,22 @@ impl AutomationService {
         remote: bool,
         host_label: String,
     ) -> AutomationSnapshot {
-        self.reload_if_changed_on_disk();
-        let automations = self.list(project_root);
-        let page = self.runs(project_root, None, None, Some(DEFAULT_RUNS_PAGE));
-        let session_schedules = self.list_session_schedules(project_root, None);
+        let roots = project_root.map(|p| vec![canonical(p)]);
+        self.snapshot_scoped(host, roots.as_deref(), true, remote, host_label)
+    }
+
+    pub fn snapshot_scoped(
+        &self,
+        host: &Host,
+        allowed_roots: Option<&[PathBuf]>,
+        include_chat_only: bool,
+        remote: bool,
+        host_label: String,
+    ) -> AutomationSnapshot {
+        self.reload_from_disk();
+        let automations = self.list_scoped(allowed_roots, include_chat_only);
+        let page = self.runs_scoped(allowed_roots, include_chat_only, None, None, Some(DEFAULT_RUNS_PAGE));
+        let session_schedules = self.list_session_schedules_scoped(allowed_roots, None);
         let host_status = self.host_status(host, remote, host_label);
         AutomationSnapshot {
             automations,
@@ -295,19 +338,34 @@ impl AutomationService {
         }
     }
 
+    pub fn get(&self, id: &str) -> Option<AgentAutomation> {
+        self.reload_from_disk();
+        self.state.lock().automations.iter().find(|a| a.id == id).cloned()
+    }
+
+    pub fn get_run(&self, run_id: &str) -> Option<AutomationRun> {
+        self.reload_from_disk();
+        self.state.lock().runs.iter().find(|r| r.id == run_id).cloned()
+    }
+
     pub fn list(&self, project_root: Option<&Path>) -> Vec<AgentAutomation> {
-        self.reload_if_changed_on_disk();
-        let filter_root = project_root.map(canonical);
+        let roots = project_root.map(|p| vec![canonical(p)]);
+        self.list_scoped(roots.as_deref(), true)
+    }
+
+    pub fn list_scoped(&self, allowed_roots: Option<&[PathBuf]>, include_chat_only: bool) -> Vec<AgentAutomation> {
+        self.reload_from_disk();
+        let wanted: Option<Vec<PathBuf>> = allowed_roots.map(|rs| rs.iter().map(|p| canonical(p)).collect());
         let state = self.state.lock();
         let mut out: Vec<AgentAutomation> = state
             .automations
             .iter()
-            .filter(|a| match (&filter_root, &a.workspace) {
+            .filter(|a| match (&wanted, &a.workspace) {
                 (None, _) => true,
-                (Some(_), AutomationWorkspace::ChatOnly) => true,
-                (Some(wanted), AutomationWorkspace::Project { root, .. }) => {
+                (Some(_), AutomationWorkspace::ChatOnly) => include_chat_only,
+                (Some(roots), AutomationWorkspace::Project { root, .. }) => {
                     let candidate = canonical(&root.0);
-                    candidate == *wanted || candidate.starts_with(wanted) || wanted.starts_with(&candidate)
+                    roots.iter().any(|r| r == &candidate)
                 }
             })
             .cloned()
@@ -317,15 +375,27 @@ impl AutomationService {
     }
 
     pub fn list_session_schedules(&self, project_root: Option<&Path>, task_id: Option<&str>) -> Vec<SessionSchedule> {
-        self.reload_if_changed_on_disk();
-        let filter_root = project_root.map(canonical);
+        let roots = project_root.map(|p| vec![canonical(p)]);
+        self.list_session_schedules_scoped(roots.as_deref(), task_id)
+    }
+
+    pub fn list_session_schedules_scoped(
+        &self,
+        allowed_roots: Option<&[PathBuf]>,
+        task_id: Option<&str>,
+    ) -> Vec<SessionSchedule> {
+        self.reload_from_disk();
+        let wanted: Option<Vec<PathBuf>> = allowed_roots.map(|rs| rs.iter().map(|p| canonical(p)).collect());
         let state = self.state.lock();
         state
             .session_schedules
             .iter()
             .filter(|s| {
                 task_id.is_none_or(|t| s.task_id == t)
-                    && filter_root.as_ref().is_none_or(|r| canonical(&s.project_root.0) == *r)
+                    && wanted.as_ref().is_none_or(|roots| {
+                        let cand = canonical(&s.project_root.0);
+                        roots.iter().any(|r| r == &cand)
+                    })
             })
             .cloned()
             .collect()
@@ -349,7 +419,9 @@ impl AutomationService {
                     root: IpcPath(canon),
                     isolation,
                     base: base.map(|b| b.trim().to_owned()).filter(|b| !b.is_empty()),
-                    auto_clean_worktree,
+                    auto_clean_worktree: input.continuity == AutomationContinuity::NewTask
+                        && isolation == Isolation::Worktree
+                        && auto_clean_worktree,
                 }
             }
             AutomationWorkspace::ChatOnly => AutomationWorkspace::ChatOnly,
@@ -357,15 +429,18 @@ impl AutomationService {
 
         let now = self.now_ms();
         let computed_next = if input.enabled {
-            input.trigger.next_run_after(now)?
+            let next = input.trigger.next_run_after(now)?;
+            if matches!(input.trigger, AutomationTrigger::OneShot { .. }) && next.is_none() {
+                return Err(IdeError::invalid("one-shot timestamp must be in the future when enabled"));
+            }
+            next
         } else {
             // Still validate syntax even when saved disabled.
             let _ = input.trigger.next_run_after(now)?;
             None
         };
 
-        let saved = {
-            let mut state = self.state.lock();
+        let saved = self.with_mutated_state(|state| {
             if let Some(existing_id) = input.id.as_deref() {
                 let Some(existing) = state.automations.iter_mut().find(|a| a.id == existing_id) else {
                     return Err(IdeError::not_found(format!("unknown automation '{existing_id}'")));
@@ -387,9 +462,7 @@ impl AutomationService {
                 existing.max_runs = input.max_runs;
                 existing.next_run_ms = computed_next;
                 existing.updated_ms = now;
-                let out = existing.clone();
-                self.persist_locked(&state)?;
-                out
+                Ok((existing.clone(), true))
             } else {
                 let id = format!("auto_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
                 let out = AgentAutomation {
@@ -417,10 +490,9 @@ impl AutomationService {
                     updated_ms: now,
                 };
                 state.automations.push(out.clone());
-                self.persist_locked(&state)?;
-                out
+                Ok((out, true))
             }
-        };
+        })?;
 
         self.sync_boot_service(host);
         self.notify.notify_waiters();
@@ -430,18 +502,32 @@ impl AutomationService {
 
     pub fn set_enabled(&self, host: &Arc<Host>, id: &str, enabled: bool) -> IdeResult<AgentAutomation> {
         let now = self.now_ms();
-        let updated = {
-            let mut state = self.state.lock();
+        let updated = self.with_mutated_state(|state| {
             let Some(auto) = state.automations.iter_mut().find(|a| a.id == id) else {
                 return Err(IdeError::not_found(format!("unknown automation '{id}'")));
             };
+            if enabled
+                && let AutomationWorkspace::Project { root, .. } = &auto.workspace
+                && !host.trust.window_trusted(&root.0)?
+            {
+                return Err(IdeError::invalid("Trust the project before enabling automations in it"));
+            }
+            let next = if enabled {
+                let computed = auto.trigger.next_run_after(now)?;
+                if matches!(auto.trigger, AutomationTrigger::OneShot { .. }) && computed.is_none() {
+                    return Err(IdeError::invalid(
+                        "one-shot timestamp is in the past; update its schedule before enabling",
+                    ));
+                }
+                computed
+            } else {
+                None
+            };
             auto.enabled = enabled;
-            auto.next_run_ms = if enabled { auto.trigger.next_run_after(now)? } else { None };
+            auto.next_run_ms = next;
             auto.updated_ms = now;
-            let out = auto.clone();
-            self.persist_locked(&state)?;
-            out
-        };
+            Ok((auto.clone(), true))
+        })?;
         self.sync_boot_service(host);
         self.notify.notify_waiters();
         self.broadcast_changed(host);
@@ -449,43 +535,58 @@ impl AutomationService {
     }
 
     pub fn pause_all(&self, host: &Arc<Host>, project_root: Option<&Path>) -> IdeResult<u32> {
+        let roots = project_root.map(|p| vec![canonical(p)]);
+        self.pause_all_scoped(host, roots.as_deref(), true)
+    }
+
+    pub fn pause_all_scoped(
+        &self,
+        host: &Arc<Host>,
+        allowed_roots: Option<&[PathBuf]>,
+        include_chat_only: bool,
+    ) -> IdeResult<u32> {
         let now = self.now_ms();
-        let filter_root = project_root.map(canonical);
-        let mut count = 0u32;
-        {
-            let mut state = self.state.lock();
+        let wanted: Option<Vec<PathBuf>> = allowed_roots.map(|rs| rs.iter().map(|p| canonical(p)).collect());
+        let count = self.with_mutated_state(|state| {
+            let mut n = 0u32;
             for auto in &mut state.automations {
-                let matches = match (&filter_root, &auto.workspace) {
+                let matches = match (&wanted, &auto.workspace) {
                     (None, _) => true,
-                    (Some(_), AutomationWorkspace::ChatOnly) => true,
-                    (Some(wanted), AutomationWorkspace::Project { root, .. }) => canonical(&root.0) == *wanted,
+                    (Some(_), AutomationWorkspace::ChatOnly) => include_chat_only,
+                    (Some(roots), AutomationWorkspace::Project { root, .. }) => {
+                        let cand = canonical(&root.0);
+                        roots.iter().any(|r| r == &cand)
+                    }
                 };
                 if matches && auto.enabled {
                     auto.enabled = false;
                     auto.next_run_ms = None;
                     auto.updated_ms = now;
-                    count += 1;
+                    n += 1;
                 }
             }
             for sess in &mut state.session_schedules {
-                if filter_root.as_ref().is_none_or(|r| canonical(&sess.project_root.0) == *r) && !sess.paused {
+                let matches = wanted.as_ref().is_none_or(|roots| {
+                    let cand = canonical(&sess.project_root.0);
+                    roots.iter().any(|r| r == &cand)
+                });
+                if matches && !sess.paused {
                     sess.paused = true;
-                    count += 1;
+                    n += 1;
                 }
             }
-            if count > 0 {
-                self.persist_locked(&state)?;
-            }
+            Ok((n, n > 0))
+        })?;
+        if count > 0 {
+            self.sync_boot_service(host);
+            self.notify.notify_waiters();
+            self.broadcast_changed(host);
         }
-        self.sync_boot_service(host);
-        self.notify.notify_waiters();
-        self.broadcast_changed(host);
         Ok(count)
     }
 
     pub fn delete(&self, host: &Arc<Host>, id: &str) -> IdeResult<()> {
-        {
-            let mut state = self.state.lock();
+        self.with_mutated_state(|state| {
             if state.runs.iter().any(|r| {
                 r.automation_id == id
                     && matches!(r.status, AutomationRunStatus::Running | AutomationRunStatus::NeedsInput)
@@ -498,8 +599,8 @@ impl AutomationService {
                 return Err(IdeError::not_found(format!("unknown automation '{id}'")));
             }
             state.runs.retain(|r| r.automation_id != id);
-            self.persist_locked(&state)?;
-        }
+            Ok(((), true))
+        })?;
         self.sync_boot_service(host);
         self.notify.notify_waiters();
         self.broadcast_changed(host);
@@ -513,20 +614,32 @@ impl AutomationService {
         cursor: Option<u32>,
         limit: Option<u32>,
     ) -> AutomationRunsPage {
-        self.reload_if_changed_on_disk();
-        let filter_root = project_root.map(canonical);
+        let roots = project_root.map(|p| vec![canonical(p)]);
+        self.runs_scoped(roots.as_deref(), true, automation_id, cursor, limit)
+    }
+
+    pub fn runs_scoped(
+        &self,
+        allowed_roots: Option<&[PathBuf]>,
+        include_chat_only: bool,
+        automation_id: Option<&str>,
+        cursor: Option<u32>,
+        limit: Option<u32>,
+    ) -> AutomationRunsPage {
+        self.reload_from_disk();
+        let wanted: Option<Vec<PathBuf>> = allowed_roots.map(|rs| rs.iter().map(|p| canonical(p)).collect());
         let state = self.state.lock();
         let filtered: Vec<&AutomationRun> = state
             .runs
             .iter()
             .filter(|r| {
                 automation_id.is_none_or(|id| r.automation_id == id)
-                    && match (&filter_root, &r.project_root) {
+                    && match (&wanted, &r.project_root) {
                         (None, _) => true,
-                        (Some(_), None) => true,
-                        (Some(wanted), Some(root)) => {
+                        (Some(_), None) => include_chat_only,
+                        (Some(roots), Some(root)) => {
                             let candidate = canonical(&root.0);
-                            candidate == *wanted || candidate.starts_with(wanted) || wanted.starts_with(&candidate)
+                            roots.iter().any(|w| w == &candidate)
                         }
                     }
             })
@@ -543,10 +656,32 @@ impl AutomationService {
     }
 
     pub fn mark_read(&self, host: &Host, run_id: Option<&str>, automation_id: Option<&str>) -> IdeResult<()> {
-        let mut changed = false;
-        {
-            let mut state = self.state.lock();
+        self.mark_read_scoped(host, None, true, run_id, automation_id)
+    }
+
+    pub fn mark_read_scoped(
+        &self,
+        host: &Host,
+        allowed_roots: Option<&[PathBuf]>,
+        include_chat_only: bool,
+        run_id: Option<&str>,
+        automation_id: Option<&str>,
+    ) -> IdeResult<()> {
+        let wanted: Option<Vec<PathBuf>> = allowed_roots.map(|rs| rs.iter().map(|p| canonical(p)).collect());
+        let changed = self.with_mutated_state(|state| {
+            let mut any = false;
             for run in &mut state.runs {
+                let in_scope = match (&wanted, &run.project_root) {
+                    (None, _) => true,
+                    (Some(_), None) => include_chat_only,
+                    (Some(roots), Some(root)) => {
+                        let cand = canonical(&root.0);
+                        roots.iter().any(|w| w == &cand)
+                    }
+                };
+                if !in_scope {
+                    continue;
+                }
                 let target = match (run_id, automation_id) {
                     (Some(rid), _) => run.id == rid,
                     (None, Some(aid)) => run.automation_id == aid,
@@ -554,14 +689,11 @@ impl AutomationService {
                 };
                 if target && run.unread {
                     run.unread = false;
-                    changed = true;
+                    any = true;
                 }
             }
-            if changed {
-                recompute_unread_counts(&mut state);
-                self.persist_locked(&state)?;
-            }
-        }
+            Ok((any, any))
+        })?;
         if changed {
             self.broadcast_changed(host);
         }
@@ -569,6 +701,7 @@ impl AutomationService {
     }
 
     pub fn export_markdown(&self, id: &str) -> IdeResult<String> {
+        self.reload_from_disk();
         let state = self.state.lock();
         let auto = state
             .automations
@@ -659,11 +792,10 @@ impl AutomationService {
             runs: 0,
             created_ms: now,
         };
-        {
-            let mut state = self.state.lock();
+        self.with_mutated_state(|state| {
             state.session_schedules.push(schedule.clone());
-            self.persist_locked(&state)?;
-        }
+            Ok(((), true))
+        })?;
         self.notify.notify_waiters();
         self.broadcast_changed(host);
         Ok(schedule)
@@ -671,8 +803,7 @@ impl AutomationService {
 
     pub fn set_session_schedule_paused(&self, host: &Arc<Host>, id: &str, paused: bool) -> IdeResult<SessionSchedule> {
         let now = self.now_ms();
-        let updated = {
-            let mut state = self.state.lock();
+        let updated = self.with_mutated_state(|state| {
             let Some(item) = state.session_schedules.iter_mut().find(|s| s.id == id) else {
                 return Err(IdeError::not_found(format!("unknown session schedule '{id}'")));
             };
@@ -683,54 +814,59 @@ impl AutomationService {
             {
                 item.next_run_ms = now + (interval_secs as f64) * 1000.0;
             }
-            let out = item.clone();
-            self.persist_locked(&state)?;
-            out
-        };
+            Ok((item.clone(), true))
+        })?;
         self.notify.notify_waiters();
         self.broadcast_changed(host);
         Ok(updated)
     }
 
     pub fn delete_session_schedule(&self, host: &Arc<Host>, id: &str) -> IdeResult<()> {
-        {
-            let mut state = self.state.lock();
+        self.with_mutated_state(|state| {
             let before = state.session_schedules.len();
             state.session_schedules.retain(|s| s.id != id);
             if state.session_schedules.len() == before {
                 return Err(IdeError::not_found(format!("unknown session schedule '{id}'")));
             }
-            self.persist_locked(&state)?;
-        }
+            Ok(((), true))
+        })?;
         self.notify.notify_waiters();
         self.broadcast_changed(host);
         Ok(())
     }
 
     pub async fn run_session_schedule_now(self: &Arc<Self>, host: &Arc<Host>, id: &str) -> IdeResult<()> {
+        self.reload_from_disk();
         let item = {
-            let mut state = self.state.lock();
-            let idx = state
+            let state = self.state.lock();
+            state
                 .session_schedules
                 .iter()
-                .position(|s| s.id == id)
-                .ok_or_else(|| IdeError::not_found(format!("unknown session schedule '{id}'")))?;
-            let current = state.session_schedules[idx].clone();
-            match current.kind {
-                SessionScheduleKind::SendLater { .. } => {
-                    state.session_schedules.remove(idx);
-                }
-                SessionScheduleKind::Loop { interval_secs } => {
-                    state.session_schedules[idx].runs += 1;
-                    state.session_schedules[idx].next_run_ms = self.now_ms() + (interval_secs as f64) * 1000.0;
-                }
-            }
-            self.persist_locked(&state)?;
-            current
+                .find(|s| s.id == id)
+                .cloned()
+                .ok_or_else(|| IdeError::not_found(format!("unknown session schedule '{id}'")))?
         };
-        self.broadcast_changed(host);
         let agents = self.resolve_project_agents(host, &item.project_root.0)?;
-        agents.prompt(&item.task_id, item.prompt, false).await
+        agents.prompt(&item.task_id, item.prompt, false).await?;
+        let now = self.now_ms();
+        let _ = self.with_mutated_state(|state| {
+            if let Some(idx) = state.session_schedules.iter().position(|s| s.id == id) {
+                match state.session_schedules[idx].kind {
+                    SessionScheduleKind::SendLater { .. } => {
+                        state.session_schedules.remove(idx);
+                    }
+                    SessionScheduleKind::Loop { interval_secs } => {
+                        state.session_schedules[idx].runs += 1;
+                        state.session_schedules[idx].next_run_ms = now + (interval_secs as f64) * 1000.0;
+                    }
+                }
+                Ok(((), true))
+            } else {
+                Ok(((), false))
+            }
+        });
+        self.broadcast_changed(host);
+        Ok(())
     }
 
     // -----------------------------------------------------------------------
@@ -740,35 +876,9 @@ impl AutomationService {
     /// Manually runs automation `id` immediately. If a non-parallelizable run of `id` is
     /// already active (`Local` checkout or `SameTask`), returns that active run idempotently.
     pub async fn run_now(self: &Arc<Self>, host: &Arc<Host>, id: &str) -> IdeResult<AutomationRun> {
-        let existing_active = {
-            let state = self.state.lock();
-            let auto = state
-                .automations
-                .iter()
-                .find(|a| a.id == id)
-                .ok_or_else(|| IdeError::not_found(format!("unknown automation '{id}'")))?;
-            let single_instance = auto.continuity == AutomationContinuity::SameTask
-                || matches!(
-                    auto.workspace,
-                    AutomationWorkspace::Project { isolation: Isolation::Local, .. } | AutomationWorkspace::ChatOnly
-                );
-            if single_instance {
-                state
-                    .runs
-                    .iter()
-                    .find(|r| {
-                        r.automation_id == id
-                            && matches!(r.status, AutomationRunStatus::Running | AutomationRunStatus::NeedsInput)
-                    })
-                    .cloned()
-            } else {
-                None
-            }
-        };
-        if let Some(active) = existing_active {
-            return Ok(active);
-        }
-        self.launch_run(host, id, AutomationRunOrigin::Manual).await
+        self.launch_run(host, id, AutomationRunOrigin::Manual)
+            .await?
+            .ok_or_else(|| IdeError::internal("scheduled run claim returned empty for manual run"))
     }
 
     /// Evaluates one scheduler tick immediately (used by the background timer loop and tests).
@@ -776,7 +886,6 @@ impl AutomationService {
         if !self.try_acquire_lease() {
             return;
         }
-        self.reload_if_changed_on_disk();
         if !self.is_ready_for_scheduled_work() {
             return;
         }
@@ -785,14 +894,13 @@ impl AutomationService {
         let default_misfire = host.global_settings.effective().agents.automations.misfire_policy;
         let misfire_threshold = self.misfire_threshold_ms.load(Ordering::Acquire) as f64;
 
-        let mut due_automations: Vec<(String, AutomationRunOrigin)> = Vec::new();
-        let mut due_sessions: Vec<SessionSchedule> = Vec::new();
-        let mut mutated = false;
-        let mut disabled_any = false;
+        let tick_claim = self.with_mutated_state(|state| {
+            let mut due_automations: Vec<(String, AutomationRunOrigin)> = Vec::new();
+            let mut due_sessions: Vec<SessionSchedule> = Vec::new();
+            let mut mutated = false;
+            let mut disabled_any = false;
 
-        {
-            let mut state = self.state.lock();
-            let StoredState { automations, runs, session_schedules, .. } = &mut *state;
+            let StoredState { automations, runs, session_schedules, .. } = state;
             for auto in automations.iter_mut() {
                 if !auto.enabled {
                     continue;
@@ -835,16 +943,11 @@ impl AutomationService {
                     continue;
                 }
 
-                // Prevent overlapping scheduled runs on Local checkouts or ChatOnly workspaces.
-                let single_slot = matches!(
-                    auto.workspace,
-                    AutomationWorkspace::Project { isolation: Isolation::Local, .. } | AutomationWorkspace::ChatOnly
-                );
-                let already_active = single_slot
-                    && runs.iter().any(|r| {
-                        r.automation_id == auto.id
-                            && matches!(r.status, AutomationRunStatus::Running | AutomationRunStatus::NeedsInput)
-                    });
+                // Skip launching overlapping scheduled runs while an earlier run is still active.
+                let already_active = runs.iter().any(|r| {
+                    r.automation_id == auto.id
+                        && matches!(r.status, AutomationRunStatus::Running | AutomationRunStatus::NeedsInput)
+                });
                 if already_active {
                     continue;
                 }
@@ -855,33 +958,24 @@ impl AutomationService {
                 ));
             }
 
-            let mut idx = 0;
-            while idx < session_schedules.len() {
-                if session_schedules[idx].paused || session_schedules[idx].next_run_ms > now {
-                    idx += 1;
+            for sess in session_schedules.iter_mut() {
+                if sess.paused || sess.next_run_ms > now {
                     continue;
                 }
-                let item = session_schedules[idx].clone();
-                match item.kind {
-                    SessionScheduleKind::SendLater { .. } => {
-                        session_schedules.remove(idx);
-                        due_sessions.push(item);
-                        mutated = true;
-                    }
-                    SessionScheduleKind::Loop { interval_secs } => {
-                        session_schedules[idx].next_run_ms = now + (interval_secs as f64) * 1000.0;
-                        session_schedules[idx].runs += 1;
-                        due_sessions.push(item);
-                        mutated = true;
-                        idx += 1;
-                    }
+                if let SessionScheduleKind::Loop { interval_secs } = sess.kind {
+                    // Advance next_run_ms immediately so concurrent wakes don't double-claim; `runs` increments only on delivery.
+                    sess.next_run_ms = now + (interval_secs as f64) * 1000.0;
+                    mutated = true;
                 }
+                due_sessions.push(sess.clone());
             }
 
-            if mutated {
-                let _ = self.persist_locked(&state);
-            }
-        }
+            Ok(((due_automations, due_sessions, mutated, disabled_any), mutated))
+        });
+
+        let Ok((due_automations, due_sessions, mutated, disabled_any)) = tick_claim else {
+            return;
+        };
 
         if disabled_any {
             self.sync_boot_service(host);
@@ -897,19 +991,192 @@ impl AutomationService {
         }
 
         for sess in due_sessions {
-            if let Ok(agents) = self.resolve_project_agents(host, &sess.project_root.0) {
-                // For recurring /loop, skip firing if the session is currently mid-turn or waiting on approval.
-                if matches!(sess.kind, SessionScheduleKind::Loop { .. })
-                    && let Some(snap) = agents.task_snapshot(&sess.task_id)
-                    && matches!(snap.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput)
-                {
-                    continue;
-                }
-                let _ = agents.prompt(&sess.task_id, sess.prompt, false).await;
-            }
+            self.deliver_due_session_schedule(host, sess).await;
         }
 
         self.sweep_idle_headless_agents(host);
+    }
+
+    async fn deliver_due_session_schedule(&self, host: &Arc<Host>, sess: SessionSchedule) {
+        let Ok(agents) = self.resolve_project_agents(host, &sess.project_root.0) else {
+            return;
+        };
+        let Some(snap) = agents.task_snapshot(&sess.task_id) else {
+            // Task was deleted; clean up its orphaned session schedule.
+            let _ = self.with_mutated_state(|state| {
+                let before = state.session_schedules.len();
+                state.session_schedules.retain(|s| s.id != sess.id);
+                Ok(((), state.session_schedules.len() != before))
+            });
+            self.broadcast_changed(host);
+            return;
+        };
+        if snap.status == AgentStatus::Archived {
+            let _ = self.with_mutated_state(|state| {
+                if let Some(found) = state.session_schedules.iter_mut().find(|s| s.id == sess.id) {
+                    found.paused = true;
+                    return Ok(((), true));
+                }
+                Ok(((), false))
+            });
+            self.broadcast_changed(host);
+            return;
+        }
+        if matches!(sess.kind, SessionScheduleKind::Loop { .. })
+            && matches!(snap.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput)
+        {
+            return;
+        }
+
+        match agents.prompt(&sess.task_id, sess.prompt.clone(), false).await {
+            Ok(()) => {
+                let changed = self
+                    .with_mutated_state(|state| {
+                        let Some(idx) = state.session_schedules.iter().position(|s| s.id == sess.id) else {
+                            return Ok((false, false));
+                        };
+                        match state.session_schedules[idx].kind {
+                            SessionScheduleKind::SendLater { .. } => {
+                                state.session_schedules.remove(idx);
+                            }
+                            SessionScheduleKind::Loop { .. } => {
+                                state.session_schedules[idx].runs += 1;
+                            }
+                        }
+                        Ok((true, true))
+                    })
+                    .unwrap_or(false);
+                if changed {
+                    self.broadcast_changed(host);
+                }
+            }
+            Err(err) => {
+                // Keep SendLater paused instead of silently losing the user's scheduled message.
+                let paused_send_later = self
+                    .with_mutated_state(|state| {
+                        if let Some(found) = state.session_schedules.iter_mut().find(|s| s.id == sess.id)
+                            && matches!(found.kind, SessionScheduleKind::SendLater { .. })
+                        {
+                            found.paused = true;
+                            return Ok((true, true));
+                        }
+                        Ok((false, false))
+                    })
+                    .unwrap_or(false);
+                if paused_send_later {
+                    self.broadcast_changed(host);
+                    let ev = IdeEvent::Notify {
+                        level: NotifyLevel::Warning,
+                        title: "Scheduled message paused".into(),
+                        body: Some(err.to_string()),
+                    };
+                    if let Some((_, proj)) = host.window_project(&sess.project_root.0) {
+                        proj.sink.emit(ev);
+                    } else {
+                        (host.sink_for)("main").emit(ev);
+                    }
+                }
+            }
+        }
+    }
+
+    fn claim_run(&self, automation_id: &str, origin: AutomationRunOrigin) -> IdeResult<ClaimOutcome> {
+        let now = self.now_ms();
+        self.with_mutated_state(|state| {
+            let Some(auto_idx) = state.automations.iter().position(|a| a.id == automation_id) else {
+                return Err(IdeError::not_found(format!("unknown automation '{automation_id}'")));
+            };
+            let single_slot = matches!(origin, AutomationRunOrigin::Scheduled { .. })
+                || state.automations[auto_idx].continuity == AutomationContinuity::SameTask
+                || matches!(
+                    state.automations[auto_idx].workspace,
+                    AutomationWorkspace::Project { isolation: Isolation::Local, .. } | AutomationWorkspace::ChatOnly
+                );
+            if single_slot
+                && let Some(existing) = state
+                    .runs
+                    .iter()
+                    .find(|r| {
+                        r.automation_id == automation_id
+                            && matches!(r.status, AutomationRunStatus::Running | AutomationRunStatus::NeedsInput)
+                    })
+                    .cloned()
+            {
+                return Ok((
+                    match origin {
+                        AutomationRunOrigin::Manual => ClaimOutcome::ExistingActive(Box::new(existing)),
+                        AutomationRunOrigin::Scheduled { .. } => ClaimOutcome::SkippedActive,
+                    },
+                    false,
+                ));
+            }
+
+            let auto = &mut state.automations[auto_idx];
+            auto.run_count += 1;
+            let run_number = auto.run_count;
+            let mut disabled_max_runs = false;
+            if auto.max_runs.is_some_and(|max| run_number >= max) {
+                auto.enabled = false;
+                auto.next_run_ms = None;
+                disabled_max_runs = true;
+            }
+            auto.updated_ms = now;
+            let cloned_auto = auto.clone();
+
+            let project_root = match &cloned_auto.workspace {
+                AutomationWorkspace::Project { root, .. } => Some(root.clone()),
+                AutomationWorkspace::ChatOnly => None,
+            };
+            let run_id = format!("arun_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+            let run = AutomationRun {
+                id: run_id,
+                automation_id: cloned_auto.id.clone(),
+                automation_name: cloned_auto.name.clone(),
+                run_number,
+                task_id: None,
+                project_root,
+                provider: cloned_auto.provider.clone(),
+                origin,
+                status: AutomationRunStatus::Running,
+                started_ms: now,
+                finished_ms: None,
+                error: None,
+                unread: false,
+                added: 0,
+                removed: 0,
+                branch: None,
+                worktree_cleaned: false,
+            };
+
+            state.runs.insert(0, run.clone());
+            let mut evicted_worktree_tasks = Vec::new();
+            if state.runs.len() > MAX_RUN_HISTORY {
+                let protected_same_tasks: HashSet<String> = state
+                    .automations
+                    .iter()
+                    .filter(|a| a.continuity == AutomationContinuity::SameTask)
+                    .filter_map(|a| a.last_task_id.clone())
+                    .collect();
+                for evicted in state.runs.drain(MAX_RUN_HISTORY..) {
+                    if !evicted.worktree_cleaned
+                        && let Some(tid) = evicted.task_id
+                        && !protected_same_tasks.contains(&tid)
+                    {
+                        evicted_worktree_tasks.push((evicted.project_root.map(|p| p.0), tid));
+                    }
+                }
+            }
+
+            Ok((
+                ClaimOutcome::Claimed {
+                    auto: Box::new(cloned_auto),
+                    run: Box::new(run),
+                    evicted_worktree_tasks,
+                    disabled_max_runs,
+                },
+                true,
+            ))
+        })
     }
 
     async fn launch_run(
@@ -917,62 +1184,99 @@ impl AutomationService {
         host: &Arc<Host>,
         automation_id: &str,
         origin: AutomationRunOrigin,
-    ) -> IdeResult<AutomationRun> {
-        let now = self.now_ms();
-        let (auto, run_number, run_id) = {
-            let mut state = self.state.lock();
-            let auto = state
-                .automations
-                .iter_mut()
-                .find(|a| a.id == automation_id)
-                .ok_or_else(|| IdeError::not_found(format!("unknown automation '{automation_id}'")))?;
-            auto.run_count += 1;
-            let run_number = auto.run_count;
-            let run_id = format!("arun_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
-            let cloned = auto.clone();
-            self.persist_locked(&state)?;
-            (cloned, run_number, run_id)
+    ) -> IdeResult<Option<AutomationRun>> {
+        let (auto, run, evicted_worktree_tasks, disabled_max_runs) = match self.claim_run(automation_id, origin)? {
+            ClaimOutcome::ExistingActive(active) => return Ok(Some(*active)),
+            ClaimOutcome::SkippedActive => return Ok(None),
+            ClaimOutcome::Claimed { auto, run, evicted_worktree_tasks, disabled_max_runs } => {
+                (*auto, *run, evicted_worktree_tasks, disabled_max_runs)
+            }
         };
 
-        let project_root = match &auto.workspace {
-            AutomationWorkspace::Project { root, .. } => Some(root.clone()),
-            AutomationWorkspace::ChatOnly => None,
-        };
+        if disabled_max_runs {
+            self.sync_boot_service(host);
+        }
+        self.broadcast_changed(host);
+
+        if !evicted_worktree_tasks.is_empty() {
+            let svc = self.clone();
+            let weak_host = Arc::downgrade(host);
+            host.runtime.spawn(async move {
+                if let Some(h) = weak_host.upgrade() {
+                    for (proj_root, tid) in evicted_worktree_tasks {
+                        if let Some(root) = proj_root
+                            && let Ok(mgr) = svc.resolve_project_agents(&h, &root)
+                        {
+                            let _ = mgr.clean_task_worktree(&tid).await;
+                        }
+                    }
+                }
+            });
+        }
+
+        let run_id = run.id.clone();
+        let run_number = run.run_number;
 
         // Enforce Workspace Trust before running any project-scoped automation.
         if let AutomationWorkspace::Project { root, .. } = &auto.workspace {
             let trusted = host.trust.window_trusted(&root.0).unwrap_or(false);
             if !trusted {
-                let failed = AutomationRun {
-                    id: run_id,
-                    automation_id: auto.id.clone(),
-                    automation_name: auto.name.clone(),
-                    run_number,
-                    task_id: None,
-                    project_root,
-                    provider: auto.provider.clone(),
-                    origin,
-                    status: AutomationRunStatus::Failed,
-                    started_ms: now,
-                    finished_ms: Some(now),
-                    error: Some(format!("Project {} is not trusted for unattended automation", root.0.display())),
-                    unread: true,
-                    added: 0,
-                    removed: 0,
-                    branch: None,
-                    worktree_cleaned: false,
-                };
-                self.insert_run(host, failed.clone());
-                return Ok(failed);
+                let failed = self.finish_run_host(
+                    host,
+                    &run_id,
+                    AutomationRunStatus::Failed,
+                    Some(format!("Project {} is not trusted for unattended automation", root.0.display())),
+                    true,
+                    0,
+                    0,
+                    None,
+                    None,
+                    false,
+                )?;
+                return Ok(Some(failed));
             }
         }
 
         let agents = match &auto.workspace {
-            AutomationWorkspace::Project { root, .. } => self.resolve_project_agents(host, &root.0)?,
-            AutomationWorkspace::ChatOnly => self.resolve_chat_agents(host)?,
+            AutomationWorkspace::Project { root, .. } => match self.resolve_project_agents(host, &root.0) {
+                Ok(m) => m,
+                Err(err) => {
+                    let failed = self.finish_run_host(
+                        host,
+                        &run_id,
+                        AutomationRunStatus::Failed,
+                        Some(err.to_string()),
+                        true,
+                        0,
+                        0,
+                        None,
+                        None,
+                        false,
+                    )?;
+                    return Ok(Some(failed));
+                }
+            },
+            AutomationWorkspace::ChatOnly => match self.resolve_chat_agents(host) {
+                Ok(m) => m,
+                Err(err) => {
+                    let failed = self.finish_run_host(
+                        host,
+                        &run_id,
+                        AutomationRunStatus::Failed,
+                        Some(err.to_string()),
+                        true,
+                        0,
+                        0,
+                        None,
+                        None,
+                        false,
+                    )?;
+                    return Ok(Some(failed));
+                }
+            },
         };
 
-        let (scheduled_for_ms, catch_up) = match &origin {
+        let (scheduled_for_ms, catch_up) = match &run.origin {
             AutomationRunOrigin::Manual => (None, false),
             AutomationRunOrigin::Scheduled { scheduled_for_ms, catch_up } => (Some(*scheduled_for_ms), *catch_up),
         };
@@ -986,7 +1290,7 @@ impl AutomationService {
             catch_up,
         };
 
-        //Reuse existing SameTask conversation if still valid.
+        // Reuse existing SameTask conversation if still valid.
         let reused_task = if auto.continuity == AutomationContinuity::SameTask {
             auto.last_task_id
                 .as_deref()
@@ -998,76 +1302,43 @@ impl AutomationService {
 
         if let Some(existing_task) = reused_task {
             // Coalesce scheduled ticks if a scheduled follow-up is already queued on this task.
-            if matches!(origin, AutomationRunOrigin::Scheduled { .. }) && !existing_task.queue.is_empty() {
-                let skipped = AutomationRun {
-                    id: run_id,
-                    automation_id: auto.id.clone(),
-                    automation_name: auto.name.clone(),
-                    run_number,
-                    task_id: Some(existing_task.id.clone()),
-                    project_root,
-                    provider: auto.provider.clone(),
-                    origin,
-                    status: AutomationRunStatus::Completed,
-                    started_ms: now,
-                    finished_ms: Some(now),
-                    error: None,
-                    unread: false,
-                    added: 0,
-                    removed: 0,
-                    branch: existing_task.branch.clone(),
-                    worktree_cleaned: false,
-                };
-                return Ok(skipped);
+            if matches!(run.origin, AutomationRunOrigin::Scheduled { .. }) && !existing_task.queue.is_empty() {
+                let completed = self.finish_run_host(
+                    host,
+                    &run_id,
+                    AutomationRunStatus::Completed,
+                    None,
+                    false,
+                    0,
+                    0,
+                    Some(existing_task.id),
+                    existing_task.branch,
+                    false,
+                )?;
+                return Ok(Some(completed));
             }
 
+            let attached =
+                self.attach_run_task(host, &auto.id, &run_id, &existing_task.id, existing_task.branch.clone())?;
             let _ = agents.set_task_automation(&existing_task.id, Some(task_meta));
             if let Err(err) = agents.prompt(&existing_task.id, auto.prompt.clone(), false).await {
-                let failed = AutomationRun {
-                    id: run_id,
-                    automation_id: auto.id.clone(),
-                    automation_name: auto.name.clone(),
-                    run_number,
-                    task_id: Some(existing_task.id),
-                    project_root,
-                    provider: auto.provider.clone(),
-                    origin,
-                    status: AutomationRunStatus::Failed,
-                    started_ms: now,
-                    finished_ms: Some(now),
-                    error: Some(err.to_string()),
-                    unread: true,
-                    added: 0,
-                    removed: 0,
-                    branch: None,
-                    worktree_cleaned: false,
-                };
-                self.insert_run(host, failed.clone());
-                return Ok(failed);
+                let failed = self.finish_run_host(
+                    host,
+                    &run_id,
+                    AutomationRunStatus::Failed,
+                    Some(err.to_string()),
+                    true,
+                    0,
+                    0,
+                    Some(existing_task.id),
+                    None,
+                    false,
+                )?;
+                return Ok(Some(failed));
             }
 
-            let run = AutomationRun {
-                id: run_id.clone(),
-                automation_id: auto.id.clone(),
-                automation_name: auto.name.clone(),
-                run_number,
-                task_id: Some(existing_task.id.clone()),
-                project_root,
-                provider: auto.provider.clone(),
-                origin,
-                status: AutomationRunStatus::Running,
-                started_ms: now,
-                finished_ms: None,
-                error: None,
-                unread: false,
-                added: 0,
-                removed: 0,
-                branch: existing_task.branch,
-                worktree_cleaned: false,
-            };
-            self.insert_run(host, run.clone());
             self.spawn_run_watcher(host, agents, auto, run_id, existing_task.id);
-            return Ok(run);
+            return Ok(Some(attached));
         }
 
         let (isolation, base, target_root) = match &auto.workspace {
@@ -1101,66 +1372,53 @@ impl AutomationService {
 
         match created {
             Ok(task) => {
-                {
-                    let mut state = self.state.lock();
-                    if let Some(stored) = state.automations.iter_mut().find(|a| a.id == auto.id) {
-                        stored.last_task_id = Some(task.id.clone());
-                        // Disable after reaching max_runs if configured.
-                        if stored.max_runs.is_some_and(|max| stored.run_count >= max) {
-                            stored.enabled = false;
-                            stored.next_run_ms = None;
-                        }
-                        let _ = self.persist_locked(&state);
-                    }
-                }
-                self.sync_boot_service(host);
-                let run = AutomationRun {
-                    id: run_id.clone(),
-                    automation_id: auto.id.clone(),
-                    automation_name: auto.name.clone(),
-                    run_number,
-                    task_id: Some(task.id.clone()),
-                    project_root,
-                    provider: auto.provider.clone(),
-                    origin,
-                    status: AutomationRunStatus::Running,
-                    started_ms: now,
-                    finished_ms: None,
-                    error: None,
-                    unread: false,
-                    added: 0,
-                    removed: 0,
-                    branch: task.branch.clone(),
-                    worktree_cleaned: false,
-                };
-                self.insert_run(host, run.clone());
+                let attached = self.attach_run_task(host, &auto.id, &run_id, &task.id, task.branch.clone())?;
                 self.spawn_run_watcher(host, agents, auto, run_id, task.id);
-                Ok(run)
+                Ok(Some(attached))
             }
             Err(err) => {
-                let failed = AutomationRun {
-                    id: run_id,
-                    automation_id: auto.id.clone(),
-                    automation_name: auto.name.clone(),
-                    run_number,
-                    task_id: None,
-                    project_root,
-                    provider: auto.provider.clone(),
-                    origin,
-                    status: AutomationRunStatus::Failed,
-                    started_ms: now,
-                    finished_ms: Some(now),
-                    error: Some(err.to_string()),
-                    unread: true,
-                    added: 0,
-                    removed: 0,
-                    branch: None,
-                    worktree_cleaned: false,
-                };
-                self.insert_run(host, failed.clone());
-                Ok(failed)
+                let failed = self.finish_run_host(
+                    host,
+                    &run_id,
+                    AutomationRunStatus::Failed,
+                    Some(err.to_string()),
+                    true,
+                    0,
+                    0,
+                    None,
+                    None,
+                    false,
+                )?;
+                Ok(Some(failed))
             }
         }
+    }
+
+    fn attach_run_task(
+        &self,
+        host: &Host,
+        automation_id: &str,
+        run_id: &str,
+        task_id: &str,
+        branch: Option<String>,
+    ) -> IdeResult<AutomationRun> {
+        let updated = self.with_mutated_state(|state| {
+            if let Some(stored) = state.automations.iter_mut().find(|a| a.id == automation_id) {
+                stored.last_task_id = Some(task_id.to_owned());
+            }
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|r| r.id == run_id)
+                .ok_or_else(|| IdeError::not_found(format!("unknown automation run '{run_id}'")))?;
+            run.task_id = Some(task_id.to_owned());
+            if branch.is_some() {
+                run.branch = branch;
+            }
+            Ok((run.clone(), true))
+        })?;
+        self.broadcast_changed(host);
+        Ok(updated)
     }
 
     fn spawn_run_watcher(
@@ -1280,6 +1538,7 @@ impl AutomationService {
                     }
                 }
                 if !worktree_cleaned
+                    && auto.continuity == AutomationContinuity::NewTask
                     && matches!(auto.workspace, AutomationWorkspace::Project { isolation: Isolation::Worktree, .. })
                     && let Some(host) = weak_host.upgrade()
                 {
@@ -1347,10 +1606,25 @@ impl AutomationService {
         automation_id: &str,
         incoming_retained: usize,
     ) {
+        self.reload_from_disk();
         let cap = host.global_settings.effective().agents.automations.max_dirty_worktrees.clamp(1, 50) as usize;
         let keep_existing = cap.saturating_sub(incoming_retained);
         let to_clean: Vec<(String, String)> = {
             let state = self.state.lock();
+            if state
+                .automations
+                .iter()
+                .find(|a| a.id == automation_id)
+                .is_some_and(|a| a.continuity != AutomationContinuity::NewTask)
+            {
+                return;
+            }
+            let protected_same_tasks: HashSet<&str> = state
+                .automations
+                .iter()
+                .filter(|a| a.continuity == AutomationContinuity::SameTask)
+                .filter_map(|a| a.last_task_id.as_deref())
+                .collect();
             let retained: Vec<&AutomationRun> = state
                 .runs
                 .iter()
@@ -1358,7 +1632,7 @@ impl AutomationService {
                     r.automation_id == automation_id
                         && r.status == AutomationRunStatus::Completed
                         && !r.worktree_cleaned
-                        && r.task_id.is_some()
+                        && r.task_id.as_deref().is_some_and(|tid| !protected_same_tasks.contains(tid))
                 })
                 .collect();
             if retained.len() <= keep_existing {
@@ -1373,30 +1647,16 @@ impl AutomationService {
             }
         }
         if !cleaned_ids.is_empty() {
-            {
-                let mut state = self.state.lock();
+            let _ = self.with_mutated_state(|state| {
                 for run in &mut state.runs {
                     if cleaned_ids.contains(&run.id) {
                         run.worktree_cleaned = true;
                     }
                 }
-                let _ = self.persist_locked(&state);
-            }
+                Ok(((), true))
+            });
             self.broadcast_changed(host);
         }
-    }
-
-    fn insert_run(&self, host: &Host, run: AutomationRun) {
-        {
-            let mut state = self.state.lock();
-            state.runs.insert(0, run);
-            if state.runs.len() > MAX_RUN_HISTORY {
-                state.runs.truncate(MAX_RUN_HISTORY);
-            }
-            recompute_unread_counts(&mut state);
-            let _ = self.persist_locked(&state);
-        }
-        self.broadcast_changed(host);
     }
 
     fn update_live_run_status(
@@ -1406,27 +1666,65 @@ impl AutomationService {
         status: AutomationRunStatus,
         mark_unread: bool,
     ) -> bool {
-        let mut changed = false;
-        {
-            let mut state = self.state.lock();
-            if let Some(run) = state.runs.iter_mut().find(|r| r.id == run_id)
-                && run.status != status
-            {
-                run.status = status;
-                if mark_unread {
-                    run.unread = true;
+        let changed = self
+            .with_mutated_state(|state| {
+                let mut any = false;
+                if let Some(run) = state.runs.iter_mut().find(|r| r.id == run_id)
+                    && run.status != status
+                {
+                    run.status = status;
+                    if mark_unread {
+                        run.unread = true;
+                    }
+                    any = true;
                 }
-                changed = true;
-            }
-            if changed {
-                recompute_unread_counts(&mut state);
-                let _ = self.persist_locked(&state);
-            }
-        }
+                Ok((any, any))
+            })
+            .unwrap_or(false);
         if changed && let Some(host) = weak_host.upgrade() {
             self.broadcast_changed(&host);
         }
         changed
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_run_host(
+        &self,
+        host: &Host,
+        run_id: &str,
+        status: AutomationRunStatus,
+        error: Option<String>,
+        unread: bool,
+        added: u32,
+        removed: u32,
+        task_id: Option<String>,
+        branch: Option<String>,
+        worktree_cleaned: bool,
+    ) -> IdeResult<AutomationRun> {
+        let now = self.now_ms();
+        let updated = self.with_mutated_state(|state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|r| r.id == run_id)
+                .ok_or_else(|| IdeError::not_found(format!("unknown automation run '{run_id}'")))?;
+            run.status = status;
+            run.finished_ms = Some(now);
+            run.error = error;
+            run.unread = unread;
+            run.added = added;
+            run.removed = removed;
+            if task_id.is_some() {
+                run.task_id = task_id;
+            }
+            if branch.is_some() {
+                run.branch = branch;
+            }
+            run.worktree_cleaned = worktree_cleaned;
+            Ok((run.clone(), true))
+        })?;
+        self.broadcast_changed(host);
+        Ok(updated)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1442,8 +1740,7 @@ impl AutomationService {
         worktree_cleaned: bool,
     ) {
         let now = self.now_ms();
-        {
-            let mut state = self.state.lock();
+        let _ = self.with_mutated_state(|state| {
             if let Some(run) = state.runs.iter_mut().find(|r| r.id == run_id) {
                 run.status = status;
                 run.finished_ms = Some(now);
@@ -1455,10 +1752,11 @@ impl AutomationService {
                     run.branch = branch;
                 }
                 run.worktree_cleaned = worktree_cleaned;
+                Ok(((), true))
+            } else {
+                Ok(((), false))
             }
-            recompute_unread_counts(&mut state);
-            let _ = self.persist_locked(&state);
-        }
+        });
         if let Some(host) = weak_host.upgrade() {
             self.broadcast_changed(&host);
         }
@@ -1525,7 +1823,20 @@ impl AutomationService {
     }
 
     fn next_sleep_duration(&self) -> Duration {
+        // Standby hosts that do not hold the cross-process lease sleep on `lease_poll_ms`
+        // instead of busy-spinning on overdue timestamps owned by the active leaseholder.
+        if !self.holds_lease() {
+            return Duration::from_millis(self.lease_poll_ms.load(Ordering::Acquire));
+        }
+        if self.sleeping.load(Ordering::Acquire) {
+            return MAX_TIMER_SLEEP;
+        }
         let now = self.now_ms();
+        let ready_at = self.wake_ready_at_ms.load(Ordering::Acquire) as f64;
+        if ready_at > now {
+            let settle_ms = (ready_at - now).ceil() as u64;
+            return Duration::from_millis(settle_ms.max(50)).min(MAX_TIMER_SLEEP);
+        }
         let state = self.state.lock();
         let earliest = state
             .automations
@@ -1545,60 +1856,83 @@ impl AutomationService {
     }
 
     fn try_acquire_lease(&self) -> bool {
-        #[cfg(unix)]
-        {
-            use rustix::fs::{FlockOperation, flock};
-            let mut guard = self.lease_file.lock();
-            if guard.is_some() {
-                return true;
-            }
-            if std::fs::create_dir_all(&self.dir).is_err() {
-                return false;
-            }
-            let Ok(file) = std::fs::OpenOptions::new()
-                .create(true)
-                .read(true)
-                .write(true)
-                .truncate(false)
-                .open(self.dir.join(LOCK_FILE))
-            else {
-                return false;
-            };
-            if flock(&file, FlockOperation::NonBlockingLockExclusive).is_ok() {
-                *guard = Some(file);
-                true
-            } else {
-                false
-            }
+        let mut guard = self.lease_file.lock();
+        if guard.is_some() {
+            return true;
         }
-        #[cfg(not(unix))]
-        {
+        if std::fs::create_dir_all(&self.dir).is_err() {
+            return false;
+        }
+        let Ok(file) = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(self.dir.join(LEASE_LOCK_FILE))
+        else {
+            return false;
+        };
+        if file.try_lock().is_ok() {
+            *guard = Some(file);
             true
+        } else {
+            false
         }
     }
 
-    fn reload_if_changed_on_disk(&self) {
-        let path = self.dir.join(STATE_FILE);
-        let Ok(meta) = std::fs::metadata(&path) else { return };
-        let Ok(mtime) = meta.modified() else { return };
-        if *self.state_mtime.lock() == Some(mtime) {
-            return;
+    /// Acquires the cross-process `state.lock`, reloads the latest `state.json` from disk,
+    /// runs `f`, and atomically writes `state.json` when `f` reports a mutation (`true`).
+    fn with_mutated_state<R>(&self, f: impl FnOnce(&mut StoredState) -> IdeResult<(R, bool)>) -> IdeResult<R> {
+        std::fs::create_dir_all(&self.dir)?;
+        let lock_file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(self.dir.join(STATE_LOCK_FILE))?;
+        lock_file.lock().map_err(|e| IdeError::internal(format!("cannot lock automations state: {e}")))?;
+        let mut state = self.state.lock();
+        if let Some(disk_state) = read_state_file(&self.dir.join(STATE_FILE))? {
+            *state = disk_state;
         }
-        let (loaded, new_mtime) = load_state_from_disk(&path);
-        *self.state.lock() = loaded;
-        *self.state_mtime.lock() = new_mtime;
+        let result = f(&mut state);
+        let out = match result {
+            Ok((val, true)) => {
+                recompute_unread_counts(&mut state);
+                self.persist_locked(&state)?;
+                Ok(val)
+            }
+            Ok((val, false)) => Ok(val),
+            Err(err) => Err(err),
+        };
+        drop(state);
+        let _ = lock_file.unlock();
+        out
+    }
+
+    fn reload_from_disk(&self) {
+        let path = self.dir.join(STATE_FILE);
+        match read_state_file(&path) {
+            Ok(Some(loaded)) => {
+                *self.state.lock() = loaded;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!("ignoring unreadable automations state.json: {err}");
+            }
+        }
     }
 
     fn persist_locked(&self, state: &StoredState) -> IdeResult<()> {
         std::fs::create_dir_all(&self.dir)?;
         let target = self.dir.join(STATE_FILE);
         let mut payload = state.clone();
-        payload.version = 1;
+        payload.version = CURRENT_STATE_VERSION;
         let json = serde_json::to_vec_pretty(&payload).map_err(|e| IdeError::internal(e.to_string()))?;
         let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
         std::io::Write::write_all(&mut tmp, &json)?;
+        tmp.as_file().sync_all()?;
         tmp.persist(&target).map_err(|e| IdeError::internal(e.error.to_string()))?;
-        *self.state_mtime.lock() = std::fs::metadata(&target).ok().and_then(|m| m.modified().ok());
         Ok(())
     }
 
@@ -1644,13 +1978,33 @@ fn recompute_unread_counts(state: &mut StoredState) {
     }
 }
 
-fn load_state_from_disk(path: &Path) -> (StoredState, Option<SystemTime>) {
-    let mtime = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
-    let state = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<StoredState>(&raw).ok())
-        .unwrap_or_else(|| StoredState { version: 1, ..Default::default() });
-    (state, mtime)
+fn read_state_file(path: &Path) -> IdeResult<Option<StoredState>> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(IdeError::internal(format!("cannot read {}: {e}", path.display()))),
+    };
+    let parsed: StoredState = match serde_json::from_slice(&bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+            let backup = path.with_file_name(format!("state.corrupt-{ts}.json"));
+            let _ = std::fs::copy(path, &backup);
+            return Err(IdeError::internal(format!(
+                "corrupt automations state {} (backed up to {}): {e}",
+                path.display(),
+                backup.display()
+            )));
+        }
+    };
+    if parsed.version > CURRENT_STATE_VERSION {
+        return Err(IdeError::internal(format!(
+            "automations state {} uses unsupported schema version {} (supported <= {CURRENT_STATE_VERSION})",
+            path.display(),
+            parsed.version
+        )));
+    }
+    Ok(Some(parsed))
 }
 
 fn apply_permission_choices(

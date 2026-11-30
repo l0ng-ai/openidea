@@ -791,8 +791,17 @@ pub fn export_markdown(automation: &AgentAutomation) -> IdeResult<String> {
     out.push_str(&format!("name: {}\n", yaml_scalar(&automation.name)));
     out.push_str("schedule:\n");
     match &automation.trigger {
-        AutomationTrigger::Manual | AutomationTrigger::OneShot { .. } => {
+        AutomationTrigger::Manual => {
             out.push_str("  kind: manual\n");
+        }
+        AutomationTrigger::OneShot { run_at_ms } => {
+            if !run_at_ms.is_finite() || *run_at_ms <= 0.0 {
+                return Err(IdeError::invalid("invalid one-shot timestamp"));
+            }
+            let ts = jiff::Timestamp::from_millisecond(*run_at_ms as i64)
+                .map_err(|e| IdeError::invalid(format!("invalid one-shot timestamp: {e}")))?;
+            out.push_str("  kind: oneShot\n");
+            out.push_str(&format!("  runAt: \"{}\"\n", ts));
         }
         AutomationTrigger::Hourly { minute: 0, .. } => {
             out.push_str("  kind: hourly\n");
@@ -806,9 +815,12 @@ pub fn export_markdown(automation: &AgentAutomation) -> IdeResult<String> {
     }
     if has_disable {
         out.push_str("disableConditions:\n");
-        if let Some(ms) = automation.disable_after_ms
-            && let Ok(ts) = jiff::Timestamp::from_millisecond(ms as i64)
-        {
+        if let Some(ms) = automation.disable_after_ms {
+            if !ms.is_finite() || ms <= 0.0 {
+                return Err(IdeError::invalid("invalid disableAfter timestamp"));
+            }
+            let ts = jiff::Timestamp::from_millisecond(ms as i64)
+                .map_err(|e| IdeError::invalid(format!("invalid disableAfter timestamp: {e}")))?;
             out.push_str("  - kind: afterDate\n");
             out.push_str(&format!("    date: \"{}\"\n", ts));
         }
@@ -841,6 +853,7 @@ pub fn parse_markdown(markdown: &str) -> IdeResult<PortableAutomation> {
     let mut description: Option<String> = None;
     let mut sched_kind = String::from("manual");
     let mut sched_expr: Option<String> = None;
+    let mut sched_run_at: Option<String> = None;
     let mut sched_tz = String::from("local");
     let mut disable_after_ms: Option<f64> = None;
     let mut max_runs: Option<u32> = None;
@@ -887,6 +900,7 @@ pub fn parse_markdown(markdown: &str) -> IdeResult<PortableAutomation> {
                         match k.trim() {
                             "kind" => sched_kind = val,
                             "expression" => sched_expr = Some(val),
+                            "runAt" => sched_run_at = Some(val),
                             "timeZone" => sched_tz = val,
                             _ => {}
                         }
@@ -928,6 +942,13 @@ pub fn parse_markdown(markdown: &str) -> IdeResult<PortableAutomation> {
     let trigger = match sched_kind.as_str() {
         "manual" => AutomationTrigger::Manual,
         "hourly" => AutomationTrigger::Hourly { minute: 0, time_zone: sched_tz },
+        "oneShot" | "once" => {
+            let raw_at = sched_run_at.ok_or_else(|| IdeError::invalid("oneShot schedule requires 'runAt'"))?;
+            let ts = raw_at
+                .parse::<jiff::Timestamp>()
+                .map_err(|e| IdeError::invalid(format!("invalid runAt '{raw_at}': {e}")))?;
+            AutomationTrigger::OneShot { run_at_ms: ts.as_millisecond() as f64 }
+        }
         "cron" => {
             let expr = sched_expr.ok_or_else(|| IdeError::invalid("cron schedule requires 'expression'"))?;
             CronSchedule::parse(&expr, &sched_tz)?;
@@ -941,22 +962,58 @@ pub fn parse_markdown(markdown: &str) -> IdeResult<PortableAutomation> {
 
 fn yaml_scalar(s: &str) -> String {
     if !s.is_empty()
-        && !s.contains([':', '#', '"', '\'', '\n', '\r', '*'])
+        && !s.contains([':', '#', '"', '\'', '\n', '\r', '\t', '*'])
         && !s.starts_with([' ', '-', '[', '{'])
         && !s.ends_with(' ')
     {
         s.to_owned()
     } else {
-        format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for ch in s.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                other => out.push(other),
+            }
+        }
+        out.push('"');
+        out
     }
 }
 
 fn unquote_yaml(s: &str) -> String {
-    if s.len() >= 2 && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\''))) {
-        s[1..s.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\")
-    } else {
-        s.to_owned()
+    if s.len() >= 2 && s.starts_with('\'') && s.ends_with('\'') {
+        return s[1..s.len() - 1].replace("''", "'");
     }
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        let inner = &s[1..s.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next() {
+                    Some('\\') => out.push('\\'),
+                    Some('"') => out.push('"'),
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => out.push('\\'),
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        return out;
+    }
+    s.to_owned()
 }
 
 #[cfg(test)]
@@ -1114,6 +1171,16 @@ mod tests {
             parsed.trigger,
             AutomationTrigger::Cron { expression: "30 10 * * FRI".into(), time_zone: "America/Los_Angeles".into() }
         );
+
+        // OneShot lossless round-trip + escaped backslash-quote and single-quoted YAML scalars
+        let mut oneshot = auto.clone();
+        oneshot.name = r#"One-Shot: a\"b"#.into();
+        oneshot.trigger = AutomationTrigger::OneShot { run_at_ms: ts_ms("2027-01-15T17:00:00Z") };
+        let oneshot_md = export_markdown(&oneshot).unwrap();
+        let parsed_oneshot = parse_markdown(&oneshot_md).unwrap();
+        assert_eq!(parsed_oneshot.name, r#"One-Shot: a\"b"#);
+        assert_eq!(parsed_oneshot.trigger, AutomationTrigger::OneShot { run_at_ms: ts_ms("2027-01-15T17:00:00Z") });
+        assert_eq!(unquote_yaml("'it''s a literal \\\\ string'"), "it's a literal \\\\ string");
 
         assert!(parse_markdown("no frontmatter").is_err());
         assert!(parse_markdown("---\nname: Empty\n---\n   \n").is_err());

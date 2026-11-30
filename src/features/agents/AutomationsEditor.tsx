@@ -30,6 +30,7 @@ import {
   defaultAutomationsBackend,
   describeTrigger,
   formatShortTimestamp,
+  loadMoreRuns,
   openAutomationDialog,
   refreshAutomations,
   setAutomationsTab,
@@ -73,8 +74,10 @@ export function AutomationsEditor({
   const project = useProject((s) => s.project);
   const providers = useAgents((s) => s.providers);
   const snapshot = useAutomations((s) => s.snapshot);
+  const loadError = useAutomations((s) => s.error);
   const activeTab = useAutomations((s) => s.activeTab);
   const focusAutomationId = useAutomations((s) => s.focusAutomationId);
+  const untrustedProject = Boolean(project && !project.trusted);
 
   const [query, setQuery] = useState("");
   const [runFilter, setRunFilter] = useState<"all" | "unread" | "needsInput">("all");
@@ -338,11 +341,11 @@ export function AutomationsEditor({
         </div>
 
         <div className={styles.headerActions}>
-          <Button size="small" icon="download" onClick={() => setImportOpen(true)}>
+          <Button size="small" icon="download" disabled={untrustedProject} onClick={() => setImportOpen(true)}>
             <T>Import .automation.md</T>
           </Button>
           {host.activeSchedules > 0 && (
-            <Button size="small" icon="pause" onClick={() => void handlePauseAll()}>
+            <Button size="small" icon="pause" disabled={untrustedProject} onClick={() => void handlePauseAll()}>
               <T>Pause All</T>
             </Button>
           )}
@@ -351,13 +354,26 @@ export function AutomationsEditor({
             title="Automation Settings"
             onClick={() => void executeAction("file.settings", AUTOMATIONS_PAGE)}
           />
-          <Button variant="primary" size="small" icon="plus" onClick={() => openAutomationDialog()}>
+          <Button
+            variant="primary"
+            size="small"
+            icon="plus"
+            disabled={untrustedProject}
+            onClick={() => openAutomationDialog()}
+          >
             <T>New Automation</T>
           </Button>
         </div>
       </div>
 
-      {project && !project.trusted && (
+      {loadError && (
+        <div className={styles.errorBox} style={{ margin: "10px 18px 0" }} role="alert">
+          <Icon name="error" size={14} />
+          <span>{loadError}</span>
+        </div>
+      )}
+
+      {untrustedProject && (
         <div className={styles.bannerWarn} role="status">
           <div className={styles.bannerLeft}>
             <Icon name="warning" size={14} />
@@ -524,7 +540,7 @@ export function AutomationsEditor({
                     <Button
                       size="small"
                       icon="run"
-                      disabled={busyId === auto.id}
+                      disabled={busyId === auto.id || untrustedProject}
                       onClick={() => void handleRunNow(auto)}
                     >
                       <T>Run Now</T>
@@ -532,17 +548,19 @@ export function AutomationsEditor({
                     <IconButton
                       icon={auto.enabled ? "pause" : "resume"}
                       title={auto.enabled ? "Pause Schedule" : "Resume Schedule"}
-                      disabled={busyId === auto.id}
+                      disabled={busyId === auto.id || untrustedProject}
                       onClick={() => void handleToggleEnabled(auto)}
                     />
                     <IconButton
                       icon="edit"
                       title="Edit Automation"
+                      disabled={untrustedProject}
                       onClick={() => openAutomationDialog({ editing: auto })}
                     />
                     <IconButton
                       icon="more"
                       title="More Actions"
+                      disabled={untrustedProject}
                       onClick={(e) => showContextMenu(e, automationMenu(auto))}
                     />
                   </div>
@@ -646,6 +664,13 @@ export function AutomationsEditor({
                 </div>
               </div>
             ))}
+            {snapshot.runsNextCursor != null && (
+              <div className={styles.row} style={{ justifyContent: "center" }}>
+                <Button size="small" onClick={() => void loadMoreRuns(backend)}>
+                  <T>Show more</T>
+                </Button>
+              </div>
+            )}
           </div>
         )}
       </div>
