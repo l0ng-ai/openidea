@@ -39,6 +39,7 @@ If the coverage tool is missing, a notification names it and offers **Install**,
 | Node.js                 | `node`, `npx`, `tsx`, `ts-node` programs                                   | `c8`                                                                                              |
 | Python                  | scripts, modules, pytest                                                   | coverage.py (`coverage run --branch`) in the project's interpreter                                |
 | Ruby                    | rspec, minitest, rake, rails and plain scripts                             | SimpleCov (in the Gemfile for Bundler projects)                                                   |
+| Swift (Xcode)           | Xcode test configurations (`xcodebuild test`)                              | `-enableCodeCoverage YES`, read from the result bundle with `xcrun xccov`                         |
 
 Not supported:
 

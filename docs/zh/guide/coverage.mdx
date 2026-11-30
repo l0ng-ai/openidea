@@ -35,6 +35,7 @@ description: "使用覆盖率运行配置，在编辑器、项目视图和覆盖
 | Node.js                 | `node`、`npx`、`tsx`、`ts-node` 程序                                   | `c8`                                                                                            |
 | Python                  | 脚本、模块、pytest                                                     | 项目解释器中的 coverage.py（`coverage run --branch`）                                           |
 | Ruby                    | rspec、minitest、rake、rails 和普通脚本                                | SimpleCov（Bundler 项目需写在 Gemfile 中）                                                      |
+| Swift（Xcode）          | Xcode 测试配置（`xcodebuild test`）                                    | `-enableCodeCoverage YES`，用 `xcrun xccov` 读取结果包                                          |
 
 暂不支持：
 

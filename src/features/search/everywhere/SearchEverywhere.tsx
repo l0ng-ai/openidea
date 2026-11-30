@@ -34,13 +34,14 @@ import {
   selectRow,
   selectedRows,
   rowSelectionMode,
+  showContextMenu,
   type RowSelection,
   type MenuItem,
   T,
 } from "@/ui";
 import { useFileDecoration } from "@/workbench/contributions";
 import { highlightTokens, languageForPath, type CodeToken } from "@/editor/lsp/markdown";
-import { badgeKind, basename, openInListOrder, openLocation, relDir } from "../common/open";
+import { badgeKind, basename, openInListOrder, openLocation, projectRoot, relDir } from "../common/open";
 import { parseLocationQuery } from "../common/query";
 import { setTextSearchOption, useFindPopup } from "../find/store";
 import { CodePreview, type PreviewHighlight } from "../find/parts";
@@ -441,33 +442,65 @@ function SearchEverywhereDialog() {
   /** IDEA's ⌥↵ on an action: record a shortcut for it (written to the active keymap). */
   const assignShortcut = (id: string) => closeThen(() => void executeAction("settings.assignShortcut", id));
 
+  /** Actions of a file, symbol or text result: IDEA's ⌥↵ menu and the row's context menu. */
+  const resultMenu = (row: NavigationRow): MenuItem[] => {
+    const copy = (text: string) => void writeClipboardText(text).catch(() => {});
+    const folder = row.kind === "file" && row.folder;
+    const root = projectRoot();
+    const inProject = !!root && (row.path === root || row.path.startsWith(root.endsWith("/") ? root : `${root}/`));
+    const items: MenuItem[] = [
+      { label: "Open", run: () => activate(row) },
+      {
+        label: "Open to the Side",
+        shortcut: formatBinding("Shift+Enter"),
+        disabled: !!folder,
+        run: () => activate(row, true),
+      },
+      // IDEA's Select in Project View (Select Opened File): shows a result opened in another
+      // application (.doc in WPS) in the Project view, where its place in the project is visible.
+      ...(inProject
+        ? [
+            {
+              label: "Select in Project View",
+              shortcut: shortcutLabel("navigate.selectInProjectView") ?? undefined,
+              run: () => closeThen(() => void executeActionFrom("search", "navigate.selectInProjectView", row.path)),
+            },
+          ]
+        : []),
+      { kind: "separator" },
+    ];
+    items.push(
+      { label: "Copy Path", run: () => copy(nativePath(row.path)) },
+      { label: "Copy Path from Project Root", run: () => copy(row.rel) },
+      ...(row.kind === "symbol" ? [{ label: "Copy Name", run: () => copy(row.name) }] : []),
+      ...(row.kind === "file" || row.kind === "text"
+        ? [
+            {
+              label: "Find in Directory…",
+              run: () => closeThen(() => void executeAction("find.inPath", { directory: dirOf(row.path) })),
+            },
+          ]
+        : []),
+    );
+    return items;
+  };
+
   const openIntentions = () => {
     const row = activeRow;
     if (!row || row.kind === "section" || row.kind === "more" || row.kind === "command") return;
     if (row.kind === "action") return row.run ? undefined : assignShortcut(row.id);
     const anchor = listRef.current?.querySelector('[data-lead="true"]') ?? inputRef.current;
     if (!anchor) return;
-    const copy = (text: string) => void writeClipboardText(text).catch(() => {});
     const items: MenuItem[] =
-      row.kind === "setting"
-        ? [{ label: "Open Settings Page", run: () => activate(row) }]
-        : [
-            { label: "Open", run: () => activate(row) },
-            { label: "Open to the Side", shortcut: formatBinding("Shift+Enter"), run: () => activate(row, true) },
-            { kind: "separator" },
-            { label: "Copy Path", run: () => copy(nativePath(row.path)) },
-            { label: "Copy Path from Project Root", run: () => copy(row.rel) },
-            ...(row.kind === "symbol" ? [{ label: "Copy Name", run: () => copy(row.name) }] : []),
-            ...(row.kind === "file" || row.kind === "text"
-              ? [
-                  {
-                    label: "Find in Directory…",
-                    run: () => closeThen(() => void executeAction("find.inPath", { directory: dirOf(row.path) })),
-                  },
-                ]
-              : []),
-          ];
+      row.kind === "setting" ? [{ label: "Open Settings Page", run: () => activate(row) }] : resultMenu(row);
     setMenu({ anchor, items, placement: "right-start" });
+  };
+
+  const onRowContextMenu = (row: SeRow, index: number, e: MouseEvent) => {
+    if (row.kind !== "file" && row.kind !== "symbol" && row.kind !== "text") return;
+    e.preventDefault();
+    select(index, e);
+    showContextMenu(e, resultMenu(row));
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -574,6 +607,7 @@ function SearchEverywhereDialog() {
             if (preview && previewOf(r) && e.type === "click" && e.detail !== 2) return;
             activate(r, e.shiftKey);
           }}
+          onContextMenu={onRowContextMenu}
           focusable={false}
           rowHeight={rowHeight}
           sectionHeight={rowHeight}
