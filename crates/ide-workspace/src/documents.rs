@@ -1019,27 +1019,34 @@ impl Documents {
         })
     }
 
-    /// An unsaved buffer whose file another program wrote: the watcher event may not have arrived
-    /// yet, so check the stamp now.
+    /// An unsaved buffer whose file another program wrote or deleted: the watcher event may not
+    /// have arrived yet, so check the file now. A deletion is only noticed here (the watcher
+    /// passes documents created and modified paths only), and must not be recreated by autosave.
     fn check_disk_conflict(&self, doc: DocId, st: &mut DocState) {
-        if st.dirty
-            && !st.disk_conflict
-            && st.uri.is_none()
-            && let Ok(meta) = std::fs::metadata(&st.path)
-            && st.changed_on_disk(&meta)
-        {
-            self.disk_conflict(doc, st, &meta);
+        if st.dirty && !st.disk_conflict && st.uri.is_none() {
+            match std::fs::metadata(&st.path) {
+                Ok(meta) if st.changed_on_disk(&meta) => self.disk_conflict(doc, st, Some(&meta)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.disk_conflict(doc, st, None),
+                _ => {}
+            }
         }
     }
 
-    fn disk_conflict(&self, doc: DocId, st: &mut DocState, meta: &std::fs::Metadata) {
-        st.disk_mtime = ide_vfs::mtime_ms(meta);
-        st.disk_len = meta.len();
+    /// `meta`: the file's new state, `None` when it no longer exists.
+    fn disk_conflict(&self, doc: DocId, st: &mut DocState, meta: Option<&std::fs::Metadata>) {
+        if let Some(meta) = meta {
+            st.disk_mtime = ide_vfs::mtime_ms(meta);
+            st.disk_len = meta.len();
+        }
         st.disk_conflict = true;
         st.external_writes += 1;
         // The text read before no longer matches the file: undoing back to it is not clean.
         st.clean_text = None;
-        self.sink.emit(IdeEvent::DocDiskConflict { doc, path: st.path.to_string_lossy().into_owned() });
+        self.sink.emit(IdeEvent::DocDiskConflict {
+            doc,
+            path: st.path.to_string_lossy().into_owned(),
+            deleted: meta.is_none(),
+        });
     }
 
     fn write(&self, doc: DocId, st: &mut DocState) -> IdeResult<()> {
@@ -1596,7 +1603,7 @@ impl Documents {
                     if !st.changed_on_disk(&meta) {
                         return Ok(());
                     }
-                    self.disk_conflict(id, st, &meta);
+                    self.disk_conflict(id, st, Some(&meta));
                     return Ok(());
                 }
                 let loaded = if force_clean {
@@ -1620,7 +1627,7 @@ impl Documents {
                 }
                 // Keep the text, and keep autosave from writing it over the binary file.
                 if loaded.binary || turned_binary(st, &loaded)? {
-                    self.disk_conflict(id, st, &meta);
+                    self.disk_conflict(id, st, Some(&meta));
                     return Ok(());
                 }
                 let before = Self::encoding_state(st);

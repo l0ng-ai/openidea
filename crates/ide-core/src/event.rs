@@ -155,6 +155,8 @@ pub enum IdeEvent {
     DocDiskConflict {
         doc: DocId,
         path: String,
+        /// The file no longer exists: saving recreates it, and there is nothing to load.
+        deleted: bool,
     },
     /// A complete workspace edit can be undone as one operation.
     WorkspaceEditApplied {
