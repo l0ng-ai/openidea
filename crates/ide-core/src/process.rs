@@ -964,6 +964,17 @@ fn append_path_entries(path: &OsStr, extra: &OsStr) -> OsString {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn own_session_leaves_the_controlling_terminal_behind() {
+        // `ps` prints `?` (Linux) or `??` (macOS) for a process without a controlling terminal.
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "ps -o tty= -p $$"]);
+        let out = own_session(&mut cmd).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).trim().chars().all(|c| c == '?'), "{:?}", out.stdout);
+    }
+
     #[test]
     fn process_alive_tells_live_from_dead_pids() {
         assert!(process_alive(std::process::id()));

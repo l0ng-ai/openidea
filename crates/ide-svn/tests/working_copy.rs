@@ -879,3 +879,19 @@ fn a_folder_inside_a_checkout_is_a_working_copy_of_that_folder() {
 fn wc_paths(wc: &WorkingCopy, rev: &str) -> Vec<String> {
     wc.commit_files(rev).unwrap().into_iter().map(|f| f.path).collect()
 }
+
+#[test]
+fn a_commit_of_more_paths_than_fit_a_command_line_uses_a_targets_file() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    // Enough long names to go over what is passed as arguments, one of them non-ASCII.
+    let dir = "a-folder-with-a-rather-long-name-to-make-every-path-long-enough/and-one-more-level-below-it";
+    let mut paths: Vec<PathBuf> =
+        (0..160).map(|i| write(&wc, &format!("{dir}/file-number-{i:03}.txt"), "x\n")).collect();
+    paths.push(write(&wc, &format!("{dir}/中文 文件.txt"), "y\n"));
+    let total: usize = paths.iter().map(|p| p.as_os_str().len() + 2).sum();
+    assert!(total > 20_000, "{total} bytes of paths");
+    let rev = commit(&wc, &[wc.root().join("a-folder-with-a-rather-long-name-to-make-every-path-long-enough")], "many");
+    assert_eq!(wc.commit_files(&rev).unwrap().len(), 161);
+    assert!(wc.status().unwrap().is_empty());
+}
