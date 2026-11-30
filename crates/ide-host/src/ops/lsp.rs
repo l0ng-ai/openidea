@@ -336,20 +336,36 @@ pub async fn lsp_inline_completion(
     let plugin = match plugin_providers(host, window, doc, ProviderKind::InlineCompletion) {
         Some((plugins, d)) if !matches!(&result, Ok(items) if !items.is_empty()) => {
             let cancel = cancel.clone();
-            plugin_call(move || plugins.provide_inline_completion(&d, pos, &cancel)).await.flatten()
+            plugin_call(move || {
+                let offered = plugins.offers_inline_completion(&d.language);
+                (offered, plugins.provide_inline_completion(&d, pos, &cancel).map(|(_, s)| s))
+            })
+            .await
         }
         _ => None,
     };
     host.end_request(request);
+    inline_items(result, plugin)
+}
+
+/// The plugin's suggestion, else the servers'. When a plugin offers ghost text
+/// for the document, "no server supports inline completion" is not returned:
+/// the editor would stop asking while typing for 30 s, and a plugin that had
+/// nothing this time (cancelled by the next keystroke) may have some next time.
+fn inline_items(
+    servers: IdeResult<Vec<InlineCompletionItem>>,
+    plugin: Option<(bool, Option<ide_plugin::InlineSuggestion>)>,
+) -> IdeResult<Vec<InlineCompletionItem>> {
     match plugin {
-        Some((_, s)) => Ok(vec![InlineCompletionItem {
+        Some((_, Some(s))) => Ok(vec![InlineCompletionItem {
             insert_text: s.insert_text,
             range: s.replace,
             filter_text: None,
             command: None,
             server: PLUGIN_SERVER,
         }]),
-        None => result,
+        Some((true, None)) => provider_server(servers),
+        _ => servers,
     }
 }
 
@@ -2429,6 +2445,19 @@ pub fn plugin_formatters() -> IdeResult<Vec<crate::plugins::language_features::F
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_plugin_offering_ghost_text_keeps_the_editor_asking() {
+        use super::*;
+        let none = || Err(ide_core::IdeError::unavailable("No server supports inline completion"));
+        // Nothing this time (cancelled by the next keystroke): an empty answer, not "unavailable".
+        assert!(inline_items(none(), Some((true, None))).unwrap().is_empty());
+        // No plugin for this language: the servers' answer as it is.
+        assert!(inline_items(none(), Some((false, None))).is_err());
+        assert!(inline_items(none(), None).is_err());
+        let s = ide_plugin::InlineSuggestion { insert_text: "a + b".into(), replace: None };
+        assert_eq!(inline_items(none(), Some((true, Some(s)))).unwrap()[0].insert_text, "a + b");
+    }
+
     #[test]
     fn a_completion_word_is_its_line_and_what_precedes_it() {
         use super::*;
