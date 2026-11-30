@@ -454,7 +454,10 @@ async fn start_inner(
             if ide_run::is_python_kind(&config.kind) {
                 container_python_path(&mut config.env, &super::python::paths(&project), &project.root);
             }
-            let config = container::prepare(host, &project.root, target, config).await?;
+            let (config, note) = container::prepare(host, &project.root, target, config).await?;
+            if let Some(note) = note {
+                on_output(OutputChunk::System { text: format!("{note}\n") });
+            }
             let encoding = settings.console.encoding;
             let options = StartOptions {
                 encoding: Some(encoding).filter(|e| !e.trim().is_empty()),
@@ -548,6 +551,15 @@ async fn start_inner(
         config = host
             .blocking(move || {
                 ide_run::xcode::prepare(&dir, &cache, &mut config)?;
+                Ok(config)
+            })
+            .await?;
+    }
+    if config.kind == ide_run::xcode_clean::KIND {
+        let (dir, cache) = (run_dir.clone(), project.cache_dir.clone());
+        config = host
+            .blocking(move || {
+                ide_run::xcode_clean::prepare(&dir, &cache, &mut config)?;
                 Ok(config)
             })
             .await?;

@@ -50,6 +50,7 @@ import { registerExternalTools } from "./externalTools";
 import { openImport } from "./importConfigs";
 import { registerComposerInstall } from "./composerInstall";
 import { registerNpmInstall } from "./npmInstall";
+import { registerXcodeFiles } from "./xcodeFiles";
 import { registerPubspecCommands } from "./pubspec";
 import { registerGoActions } from "./goActions";
 import { registerSwiftPackageActions } from "./swiftpmActions";
@@ -86,6 +87,7 @@ import {
 } from "./applicationUpdate";
 import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
 import { registerFlutterBuildActions } from "./flutterBuild";
+import { registerXcodeCleanActions } from "./xcodeClean";
 import { npmGutter } from "./npmGutter";
 import { launchSettingsGutter } from "./launchSettingsGutter";
 import { runGutter } from "./runGutter";
@@ -484,9 +486,11 @@ export function activate(): () => void {
     registerGoActions(),
     registerSwiftPackageActions(),
     registerFlutterBuildActions(),
+    registerXcodeCleanActions(),
     registerRunTabActions(),
     registerComposerInstall(),
     registerNpmInstall(),
+    registerXcodeFiles(),
     registerPubspecCommands(),
     registerOverlay({ id: "run.chooser", component: ConfigChooserOverlay }),
     registerOverlay({

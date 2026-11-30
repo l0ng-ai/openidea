@@ -15,7 +15,7 @@ import {
 } from "@/editor/api";
 import { onServerSettled } from "@/editor/lsp/availability";
 import { comparePos } from "@/editor/lsp/positions";
-import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/prefs";
+import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/localAppearance";
 import { editorPrefs } from "@/platform/editorSettings";
 import { call, commands, type DocumentColor } from "@/platform/ipc";
 import { useProject } from "@/platform/project";

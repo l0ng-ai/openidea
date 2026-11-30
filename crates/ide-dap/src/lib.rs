@@ -24,6 +24,7 @@ pub mod kotlin_lsp;
 mod memory;
 mod session;
 mod stream_trace;
+mod swiftpm;
 pub mod unity;
 
 use adapter::{AdapterIo, AdapterLauncher, AdapterSpec, ProcessLauncher};
@@ -613,6 +614,15 @@ pub(crate) fn take_debug_server(arguments: &mut Value) -> IdeResult<Option<Debug
     Ok(Some(DebugServer { host, port }))
 }
 
+/// A source served only through the `source` request whose `path` is no file, such as
+/// lldb-dap's ``/usr/lib/swift/libswiftCore.dylib`swift_willThrow`` for a frame without
+/// debug info. Opening it would show an error tab; without a path the stop selects the
+/// first frame with source instead. Non-file paths (`jdt://`, `<node_internals>`) stay.
+fn is_pseudo_path(source: Option<&Value>, path: &str) -> bool {
+    let reference = source.and_then(|s| s.get("sourceReference")).and_then(Value::as_i64).unwrap_or(0);
+    reference > 0 && Path::new(path).is_absolute() && !Path::new(path).exists()
+}
+
 /// DAP stack frame → [`StackFrame`] (1-based → 0-based).
 pub(crate) fn frame_from(f: &Value) -> StackFrame {
     let source = f.get("source");
@@ -625,7 +635,11 @@ pub(crate) fn frame_from(f: &Value) -> StackFrame {
     StackFrame {
         id: f.get("id").and_then(Value::as_i64).unwrap_or_default(),
         name: f.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(),
-        path: source.and_then(|s| s.get("path")).and_then(Value::as_str).map(Into::into),
+        path: source
+            .and_then(|s| s.get("path"))
+            .and_then(Value::as_str)
+            .filter(|p| !is_pseudo_path(source, p))
+            .map(Into::into),
         line: (f.get("line").and_then(Value::as_u64).unwrap_or(0) as u32).saturating_sub(1),
         column: (f.get("column").and_then(Value::as_u64).unwrap_or(0) as u32).saturating_sub(1),
         presentation_hint: hint,
@@ -1079,6 +1093,9 @@ impl DebugManager {
             })
             .await?;
             arguments["program"] = json!(program);
+        }
+        if let Some(spm) = arguments.as_object_mut().and_then(|o| o.remove("swiftpm")) {
+            arguments["program"] = json!(swiftpm::program(&cwd, &spm, &cancel).await?);
         }
         // Attach to a Node process started without `--inspect`: open its inspector first.
         if config.adapter == "js-debug" && config.request == "attach" && arguments.get("port").is_none() {

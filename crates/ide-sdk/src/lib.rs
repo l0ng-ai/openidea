@@ -31,6 +31,7 @@ pub mod php;
 pub mod pinned;
 pub mod python;
 pub mod ruby;
+mod styled;
 mod tsconfig_plugins;
 mod vue;
 mod zig;

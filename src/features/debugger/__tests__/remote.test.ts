@@ -34,8 +34,8 @@ const {
   phpRemoteType,
   jdwpAgentArgs,
   xdebugCommand,
-  isPythonAttachTarget,
-  pythonAttachConfig,
+  isTargetAttach,
+  targetAttachConfig,
   remoteAttachConfig,
   remoteJvmTarget,
   remoteWaitingNote,
@@ -135,13 +135,34 @@ describe("remote attach requests", () => {
 
   it("a Python program in a container: the project root maps onto its folder there", () => {
     const target = { name: "app", adapter: "debugpy" as const, hostName: "127.0.0.1", port: 41234, remoteRoot: "/app" };
-    expect(isPythonAttachTarget({ ...target, process: 3 })).toBe(true);
-    expect(isPythonAttachTarget({ name: "app", module: "", hostName: "h", port: 5005 })).toBe(false);
-    const l = pythonAttachConfig(target, "/p");
+    expect(isTargetAttach({ ...target, process: 3 })).toBe(true);
+    expect(isTargetAttach({ name: "app", module: "", hostName: "h", port: 5005 })).toBe(false);
+    const l = targetAttachConfig(target, "/p");
     expect(l).toMatchObject({ name: "app", adapter: "debugpy", request: "attach", cwd: "/p" });
     expect(JSON.parse(l.extraJson!)).toMatchObject({
       debugServer: "127.0.0.1:41234",
       pathMappings: [{ localRoot: "/p", remoteRoot: "/app" }],
+    });
+  });
+
+  it("a Node.js program on a run target: js-debug attaches to its inspector like Attach to Node.js", () => {
+    const target = {
+      name: "app",
+      adapter: "js-debug" as const,
+      hostName: "127.0.0.1",
+      port: 41234,
+      remoteRoot: "/app",
+    };
+    expect(isTargetAttach(target)).toBe(true);
+    const l = targetAttachConfig(target, "/p");
+    expect(l).toMatchObject({ name: "app", adapter: "js-debug", request: "attach", cwd: "/p" });
+    expect(JSON.parse(l.extraJson!)).toMatchObject({
+      type: "pwa-node",
+      address: "127.0.0.1",
+      port: 41234,
+      localRoot: "/p",
+      remoteRoot: "/app",
+      continueOnAttach: true,
     });
   });
 

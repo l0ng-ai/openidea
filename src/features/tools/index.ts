@@ -17,6 +17,7 @@ import {
 } from "./missing";
 import { installCssModulesHint } from "./cssModules";
 import { installXcodeBspHint } from "./xcodeBsp";
+import { installStyledTemplatesHint } from "./styledTemplates";
 import { activateSettingsPages } from "./settingsPages";
 import { installTool, refreshTools, SETTINGS_PAGE_ID, toolByName, useTools } from "./store";
 
@@ -84,6 +85,7 @@ export function activate(): () => void {
     installServerWarningPrompts(),
     installCssModulesHint(),
     installXcodeBspHint(),
+    installStyledTemplatesHint(),
     installExpiredServerPrompts(),
     registerJdkActions(),
     installJdkPrompts(),

@@ -1654,6 +1654,20 @@ pub fn configure_css_modules(cfg: &mut LanguageServerConfig, server_root: &Path,
     true
 }
 
+/// Registers `@styled/typescript-styled-plugin` (installed under `location`) as a vtsls global
+/// plugin when a package.json at, above or below `server_root` depends on styled-components or
+/// emotion (#6900). No-op elsewhere, and without the plugin (`None`).
+pub fn configure_styled(cfg: &mut LanguageServerConfig, server_root: &Path, location: Option<&Path>) -> bool {
+    if cfg.name != "vtsls" || !cfg.tsserver_project {
+        return false;
+    }
+    let Some(location) = location.filter(|_| crate::styled::used(server_root)) else {
+        return false;
+    };
+    push_global_plugin(cfg, crate::styled::tsserver_plugin(location));
+    true
+}
+
 /// Adds `plugin` to vtsls' `globalPlugins`, replacing an entry of the same name.
 fn push_global_plugin(cfg: &mut LanguageServerConfig, plugin: Value) {
     insert_global_plugin(cfg, plugin, None);

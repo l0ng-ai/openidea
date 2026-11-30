@@ -213,7 +213,10 @@ describe("remote debugging", () => {
     await executeAction("run.debugConfig", remote.id);
     expect(startConfig).not.toHaveBeenCalled();
     expect(notify).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Only Python can be debugged on SSH run targets", level: "warning" }),
+      expect.objectContaining({
+        title: "Only Python and Node.js can be debugged on SSH run targets",
+        level: "warning",
+      }),
     );
   });
 
@@ -242,6 +245,38 @@ describe("remote debugging", () => {
       await vi.waitFor(() =>
         expect(attach).toHaveBeenCalledWith(
           expect.objectContaining({ hostName: "127.0.0.1", port: 50123, remoteRoot: "/home/me/app", process: 3 }),
+        ),
+      );
+      expect(notify).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      off();
+    }
+  });
+
+  it("debugs Node.js on an SSH host through the forwarded port, waiting as long as the upload takes", async () => {
+    const attach = vi.fn();
+    const off = registerActions([{ id: "debug.attach", title: "Attach", run: ({ arg }) => attach(arg) }]);
+    vi.useFakeTimers();
+    try {
+      const node = cfg("app", {
+        target: "box",
+        kind: "node",
+        command: "node",
+        args: ["--experimental-strip-types", "main.ts"],
+        debugAdapter: "js-debug",
+      });
+      useRun.setState({ configs: [node], loaded: true });
+      ipc.runStart.mockResolvedValueOnce(ok);
+      await executeAction("run.debugConfig", node.id);
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(ipc.runStop).not.toHaveBeenCalled();
+      const channel = ipc.runStart.mock.calls.at(-1)![1] as { onmessage: (m: unknown) => void };
+      channel.onmessage({ kind: "system", text: "Starting Node.js for the debugger, project folder /home/me/app\n" });
+      channel.onmessage({ kind: "stderr", text: "Debugger listening on ws://127.0.0.1:50123/0a1b\n" });
+      await vi.waitFor(() =>
+        expect(attach).toHaveBeenCalledWith(
+          expect.objectContaining({ adapter: "js-debug", port: 50123, remoteRoot: "/home/me/app" }),
         ),
       );
       expect(notify).not.toHaveBeenCalled();
@@ -400,13 +435,116 @@ describe("remote debugging", () => {
       expect(notify).not.toHaveBeenCalled();
     });
 
+    it("starts Node.js with its inspector and attaches js-debug with the project folder mapped", async () => {
+      const node = cfg("app", {
+        target: "py",
+        kind: "node",
+        command: "node",
+        args: ["main.js"],
+        debugAdapter: "js-debug",
+      });
+      useRun.setState({ configs: [node], loaded: true });
+      ipc.runStart.mockResolvedValueOnce(ok);
+      await executeAction("run.debugConfig", node.id);
+      expect(startConfig).not.toHaveBeenCalled();
+      expect(ipc.runStart).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "app", params: { targetDebug: "true" } }),
+        expect.anything(),
+        expect.any(Number),
+      );
+      const channel = ipc.runStart.mock.calls.at(-1)![1] as { onmessage: (m: unknown) => void };
+      // Node's line alone, before the IDE's line naming the folder, is not enough.
+      channel.onmessage({ kind: "stderr", text: "Debugger listening on ws://0.0.0.0:41234/0a1b\n" });
+      channel.onmessage({ kind: "system", text: "Starting Node.js for the debugger, project folder /app\n" });
+      expect(attach).not.toHaveBeenCalled();
+      channel.onmessage({ kind: "stderr", text: "Debugger listening on ws://0.0.0.0:41234/0a1b\n" });
+      await vi.waitFor(() =>
+        expect(attach).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            adapter: "js-debug",
+            hostName: "127.0.0.1",
+            port: 41234,
+            remoteRoot: "/app",
+            process: 3,
+          }),
+        ),
+      );
+      expect(notify).not.toHaveBeenCalled();
+    });
+
+    it("stops a Node.js container that never opens its inspector", async () => {
+      vi.useFakeTimers();
+      try {
+        const node = cfg("app", {
+          target: "py",
+          kind: "node",
+          command: "node",
+          args: ["main.js"],
+          debugAdapter: "js-debug",
+        });
+        useRun.setState({ configs: [node], loaded: true });
+        ipc.runStart.mockResolvedValueOnce(ok);
+        await executeAction("run.debugConfig", node.id);
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(ipc.runStop).toHaveBeenCalledWith(3);
+        expect(notify).toHaveBeenCalledWith(
+          expect.objectContaining({
+            title: "Cannot start container debugging",
+            body: "The Node.js inspector did not become ready within 120 seconds. Check the Run console.",
+          }),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("reports a Node.js container that exits before its inspector is ready", async () => {
+      vi.useFakeTimers();
+      try {
+        const node = cfg("app", {
+          target: "py",
+          kind: "node",
+          command: "node",
+          args: ["main.js"],
+          debugAdapter: "js-debug",
+        });
+        useRun.setState({ configs: [node], loaded: true });
+        ipc.runStart.mockResolvedValueOnce(ok);
+        await executeAction("run.debugConfig", node.id);
+        onRunExited(3, 1);
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(attach).not.toHaveBeenCalled();
+        expect(notify).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ body: expect.stringContaining("exited before the Node.js inspector") }),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps npm scripts blocked", async () => {
+      const npm = cfg("app", {
+        target: "py",
+        kind: "npm",
+        command: "npm",
+        args: ["run", "dev"],
+        debugAdapter: "js-debug",
+      });
+      useRun.setState({ configs: [npm], loaded: true });
+      await executeAction("run.debugConfig", npm.id);
+      expect(ipc.runStart).not.toHaveBeenCalled();
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Only Python and Node.js can be debugged in containers" }),
+      );
+    });
+
     it("refuses other debuggers", async () => {
       const go = cfg("app", { target: "py", debugAdapter: "delve" });
       useRun.setState({ configs: [go], loaded: true });
       await executeAction("run.debugConfig", go.id);
       expect(ipc.runStart).not.toHaveBeenCalled();
       expect(notify).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "Only Python can be debugged in containers", level: "warning" }),
+        expect.objectContaining({ title: "Only Python and Node.js can be debugged in containers", level: "warning" }),
       );
     });
   });

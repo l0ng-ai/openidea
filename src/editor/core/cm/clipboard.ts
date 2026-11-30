@@ -1,10 +1,13 @@
 import { EditorSelection, Facet, Prec, type EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { pasteClipboardFiles, readClipboardText } from "@/platform/clipboard";
+import { call, commands, isTauri } from "@/platform/ipc";
+import { usePlatform } from "@/platform/platformInfo";
+import { isWebMode } from "@/platform/webBridge";
 import type { LinePasteMode } from "@/platform/editorSettings";
 import { isRemoteWindow } from "@/platform/remote";
 import { isLinewiseClipboardText } from "../clipboardHistory";
-import { isMarkdown, relativeImagePath } from "./markdownImages";
+import { isMarkdown, pasteMarkdownImages, relativeImagePath } from "./markdownImages";
 
 export const clipboardDocumentPath = Facet.define<string, string>({ combine: (paths) => paths[0] ?? "" });
 
@@ -125,9 +128,19 @@ export function pasteEditorText(view: EditorView, text: string) {
 
 export async function pasteEditorClipboard(view: EditorView) {
   if (!view.dom.isConnected || view.state.readOnly) return;
+  const markdown = isMarkdown(view.state.facet(clipboardDocumentPath));
+  // macOS WebKit asks the user to confirm execCommand("paste") from the editor context menu with a "Paste" callout
+  // (the app-menu Edit > Paste is a native paste: selector and never gets here); the
+  // backend reads the image (or copied image files) without asking, so text then takes the native path below.
+  const native = markdown && isTauri() && !isWebMode() && usePlatform.getState().os === "macos";
   try {
+    if (native) {
+      const paths: string[] = await call(commands.clipboardFileList()).catch(() => []);
+      const image = paths.length ? null : await call(commands.clipboardImage()).catch(() => null);
+      if (pasteMarkdownImages(view, image ?? paths)) return;
+    }
     // Successful native paste preserves image blobs and may complete after execCommand returns.
-    if (isMarkdown(view.state.facet(clipboardDocumentPath)) && document.queryCommandSupported("paste")) {
+    if (markdown && !native && document.queryCommandSupported("paste")) {
       view.focus();
       if (document.execCommand("paste")) return;
     }

@@ -329,6 +329,7 @@ export const commands = {
 	 *  Returns the refreshed model; a failed build is reported in its `syncError`.
 	 */
 	buildSync: (tool: BuildTool, request: RequestId, offline: boolean, profiles: string[], buildDir: string | null, onProgress: Channel<SyncProgress>) => typedError<BuildModel, IdeError>(__TAURI_INVOKE("build_sync", { tool, request, offline, profiles, buildDir, onProgress })),
+	/**  Read-only, and the welcome window shows it too: no project needed. */
 	cachesLocalDataInfo: () => typedError<LocalDataInfo, IdeError>(__TAURI_INVOKE("caches_local_data_info")),
 	/**  Schedules the invalidation for the next start (`None` cancels a pending one). */
 	cachesScheduleInvalidation: (options: {
@@ -343,7 +344,8 @@ export const commands = {
 	 *  Stores (`Some`) or clears (`None`, an empty string counts) the custom
 	 *  local-data root; with `migrate`, the current tree moves at the next start.
 	 *  Returns the directory that takes effect after a restart. The caller
-	 *  restarts the IDE (see `app_restart`).
+	 *  restarts the IDE (see `app_restart`). An app-wide setting, so it works from
+	 *  the welcome window too; a Restricted Mode project window can't change it.
 	 */
 	cachesSetLocalDataDir: (path: string | null, migrate: boolean) => typedError<string, IdeError>(__TAURI_INVOKE("caches_set_local_data_dir", { path, migrate })),
 	cancelRequest: (id: RequestId) => __TAURI_INVOKE<void>("cancel_request", { id }),
@@ -782,7 +784,8 @@ export const commands = {
 	envReload: () => typedError<EnvReloaded, IdeError>(__TAURI_INVOKE("env_reload")),
 	/**
 	 *  True when the plugin's dialogs can't be shown here: Linux with no portal service on the session
-	 *  bus (running or activatable) and no `zenity`.
+	 *  bus (running or activatable) and no `zenity`. Every window picks files (the welcome
+	 *  window opens projects with it), so no trust check.
 	 */
 	fileDialogNeedsGtk: () => __TAURI_INVOKE<boolean>("file_dialog_needs_gtk"),
 	/**  Folders holding indexed files, for `@` references. */
@@ -1207,6 +1210,12 @@ export const commands = {
 	lspSourceActionText: (path: string, text: string, kind: string, request: RequestId) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("lsp_source_action_text", { path, text, kind, request })),
 	/**  Stops a language server; it starts again when a file it serves is opened. */
 	lspStop: (server: ServerId) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_stop", { server })),
+	/**
+	 *  The header of the document's source file or the source of its header (C, C++,
+	 *  Objective-C) as clangd finds it; `None` without clangd or an answer. Cancel with
+	 *  `cancel_request(request)`.
+	 */
+	lspSwitchSourceHeader: (request: RequestId, doc: DocId) => typedError<string | null, IdeError>(__TAURI_INVOKE("lsp_switch_source_header", { request, doc })),
 	lspTypeHierarchy: (doc: DocId, pos: Pos, direction: HierarchyDirection) => typedError<HierarchyItem[], IdeError>(__TAURI_INVOKE("lsp_type_hierarchy", { doc, pos, direction })),
 	/**
 	 *  Contents of a read-only language-server document, including JDT library
@@ -2795,6 +2804,25 @@ export const commands = {
 	/**  The generator found on `PATH`; `None`: neither is installed. */
 	tool: string | null,
 } | null, IdeError>(__TAURI_INVOKE("xcode_bsp_setup")),
+	/**
+	 *  Moves the configuration's DerivedData folders to the Trash, then restarts sourcekit-lsp: a
+	 *  build server config (xcode-build-server's `build_root`) reads build logs and the index there.
+	 */
+	xcodeDeleteDerivedData: (cwd: string | null, params: { [key in string]: string }) => typedError<string[], IdeError>(__TAURI_INVOKE("xcode_delete_derived_data", { cwd, params })),
+	/**
+	 *  The DerivedData folders [`xcode_delete_derived_data`] would delete for an `xcode`
+	 *  configuration (its `cwd` and `params`), for the user to confirm.
+	 */
+	xcodeDerivedData: (cwd: string | null, params: { [key in string]: string }) => typedError<string[], IdeError>(__TAURI_INVOKE("xcode_derived_data", { cwd, params })),
+	/**
+	 *  What source files created, renamed or deleted in the project need in their Xcode project;
+	 *  `None` when they are in none, or it picks them up itself.
+	 */
+	xcodeFileSync: (created: string[], removed: string[]) => typedError<
+/**  The project is generated from `project.yml` (`xcodegen`) or `Project.swift` (`tuist`) in `dir`. */
+{ kind: "generated"; dir: string; tool: string } | 
+/**  `files` (file names) are not named in `project`, a classic `.xcodeproj`. */
+{ kind: "notInProject"; project: string; files: string[] } | null, IdeError>(__TAURI_INVOKE("xcode_file_sync", { created, removed })),
 };
 
 /* Types */
@@ -16472,6 +16500,13 @@ export type XcodeBspSetup = {
 	/**  The generator found on `PATH`; `None`: neither is installed. */
 	tool: string | null,
 };
+
+/**  What the changed files need in their Xcode project. */
+export type XcodeFileSync = 
+/**  The project is generated from `project.yml` (`xcodegen`) or `Project.swift` (`tuist`) in `dir`. */
+{ kind: "generated"; dir: string; tool: string } | 
+/**  `files` (file names) are not named in `project`, a classic `.xcodeproj`. */
+{ kind: "notInProject"; project: string; files: string[] };
 
 export type ZigSettings = {
 	/**  Directory holding the `zig` executable; empty = the one on `PATH`. */

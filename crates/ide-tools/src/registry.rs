@@ -139,6 +139,9 @@ pub const TYPESCRIPT: &str = "typescript@6";
 /// new pin here (the installed one then reads as missing and is offered again).
 pub const CSS_MODULES_KIT: &str = "@css-modules-kit/ts-plugin@1.4.2";
 
+/// The tsserver plugin for CSS in styled-components / emotion templates, pinned likewise.
+pub const TYPESCRIPT_STYLED_PLUGIN: &str = "@styled/typescript-styled-plugin@1.1.1";
+
 pub static TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "unity-debug",
@@ -317,6 +320,17 @@ pub static TOOLS: &[ToolSpec] = &[
         fallback: None,
         version: V,
         homepage: "https://github.com/mizdra/css-modules-kit",
+        needs: &[],
+    },
+    ToolSpec {
+        name: "typescript-styled-plugin",
+        display: "typescript-styled-plugin (tsserver plugin)",
+        kind: Plugin,
+        commands: &["@styled/typescript-styled-plugin"],
+        method: Method::Npm { packages: &[TYPESCRIPT_STYLED_PLUGIN] },
+        fallback: None,
+        version: V,
+        homepage: "https://github.com/styled-components/typescript-styled-plugin",
         needs: &[],
     },
     ToolSpec {
@@ -1393,7 +1407,8 @@ pub static TOOLS: &[ToolSpec] = &[
 ];
 
 /// Plugin tools and the tool that loads them.
-pub const PLUGIN_HOSTS: &[(&str, &str)] = &[("lombok", "jdtls"), ("css-modules-kit", "vtsls")];
+pub const PLUGIN_HOSTS: &[(&str, &str)] =
+    &[("lombok", "jdtls"), ("css-modules-kit", "vtsls"), ("typescript-styled-plugin", "vtsls")];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
     TOOLS.iter().find(|t| t.name == name)

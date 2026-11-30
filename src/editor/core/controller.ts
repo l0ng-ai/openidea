@@ -21,6 +21,8 @@ import {
   _provideOpenEditorPaths,
   _setActiveEditor,
   focusedCellEditor,
+  isLibraryPath,
+  markLibraryFile,
   shownLine,
   type NavigationLocation,
 } from "@/editor/api";
@@ -114,7 +116,14 @@ import {
 import { EditorSlot, type SlotHost } from "./model/slot";
 import { NavigationHistory } from "./model/navHistory";
 import { EditHistory } from "./model/editHistory";
-import { loadSession, restoreTabsState, serializeSession, storeSession, type FileViewState } from "./model/session";
+import {
+  loadSession,
+  restoreTabsState,
+  serializeSession,
+  sessionLibraryFiles,
+  storeSession,
+  type FileViewState,
+} from "./model/session";
 import { docBackend, type DocBackend } from "./backend";
 import { isClassFile } from "@/platform/classFiles";
 import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
@@ -279,6 +288,16 @@ export function tabTrailing(input: EditorInput, kinds: EditorKinds): ReactNode {
     return kind?.trailing?.(input) ?? null;
   } catch {
     return null;
+  }
+}
+
+/** A kind's tab tint; `undefined` when it has none (the tab falls back to file colours). */
+export function tabTint(input: EditorInput, kinds: EditorKinds): string | undefined {
+  const kind = kinds.get(input.kind);
+  try {
+    return kind?.tabTint?.(input);
+  } catch {
+    return undefined;
   }
 }
 
@@ -653,7 +672,7 @@ export class EditorController implements SlotHost {
     const kinds = useContributions.getState().editorKinds;
     storeSession(
       root,
-      serializeSession(useTabs.getState(), files, (input) => !!kinds.get(input.kind)?.restorable),
+      serializeSession(useTabs.getState(), files, (input) => !!kinds.get(input.kind)?.restorable, isLibraryPath),
     );
   }
 
@@ -690,6 +709,8 @@ export class EditorController implements SlotHost {
     if (this.forgottenSessions.delete(root)) return;
     const session = loadSession(root);
     if (!session) return;
+    // Before the documents open: a library source opens read-only.
+    for (const path of sessionLibraryFiles(session)) markLibraryFile(path);
     const state = restoreTabsState(session, fileKey);
     const kinds = useContributions.getState().editorKinds;
     for (const pane of Object.values(state.panes))

@@ -8800,3 +8800,27 @@ async fn hierarchy_refactorings_use_phoxites_requests_when_the_server_advertises
     assert_eq!(e.kind, ide_core::error::ErrorKind::Protocol);
     assert_eq!(e.message, "any-name: index out of bounds");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switch_source_header_asks_clangd_and_only_clangd() {
+    let h = harness_for("objective-c", "m", &[("clangd", incremental_caps())], &[]);
+    let (doc, path) = h.open("Foo.m", "#import \"Foo.h\"\n");
+    h.wait_status("clangd", ServerStatus::Ready).await;
+    let s = h.launcher.state("clangd");
+    let header = h.root.join("Foo.h");
+    s.respond("textDocument/switchSourceHeader", json!(uri_of(&header)));
+    assert_eq!(h.mgr.switch_source_header(doc, CancellationToken::new()).await.unwrap(), Some(header));
+    assert_eq!(s.requested("textDocument/switchSourceHeader"), vec![json!({ "uri": uri_of(&path) })]);
+    // clangd found nothing: the editor falls back to a file of the same name.
+    s.respond("textDocument/switchSourceHeader", Value::Null);
+    assert_eq!(h.mgr.switch_source_header(doc, CancellationToken::new()).await.unwrap(), None);
+    h.mgr.shutdown_all().await;
+
+    // Another server is never sent clangd's extension.
+    let h = harness_for("objective-c", "m", &[("mock", incremental_caps())], &[]);
+    let (doc, _) = h.open("Foo.m", "");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    assert_eq!(h.mgr.switch_source_header(doc, CancellationToken::new()).await.unwrap(), None);
+    assert!(h.launcher.state("mock").requested("textDocument/switchSourceHeader").is_empty());
+    h.mgr.shutdown_all().await;
+}

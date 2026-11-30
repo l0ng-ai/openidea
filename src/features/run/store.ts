@@ -144,6 +144,8 @@ interface SessionRuntime {
   generation: number;
   /** Called with every complete output line (e.g. waiting for a JDWP agent). */
   lineListeners: Array<(text: string) => void>;
+  /** Called with every line the IDE printed itself (`OutputChunk::System`). */
+  systemListeners: Array<(text: string) => void>;
   /** Called with output as shown (the Debug console of a debugger attached to this process). */
   outputListeners: Set<OutputListener>;
   /** Called once the process exited (run executors: collect a coverage report…). */
@@ -840,6 +842,7 @@ function newRuntime(config: RunConfig): SessionRuntime {
         if (pluginTests && kind !== "system") pluginTests.feed(text);
         if (parser && tests && kind !== "system" && !(kind === "stdout" && stdout)) applyTests(parser.feed(text));
         if (kind !== "system") for (const l of runtime.lineListeners) l(text);
+        else for (const l of runtime.systemListeners) l(text);
         if (kind !== "system") runtime.dotnetReports?.feed(text);
         if (kind !== "system") runtime.xcodeReports?.feed(text);
       },
@@ -849,6 +852,7 @@ function newRuntime(config: RunConfig): SessionRuntime {
     flushedAt: -Infinity,
     generation: 0,
     lineListeners: [],
+    systemListeners: [],
     outputListeners: new Set(),
     input: "",
     terminal: null,
@@ -931,6 +935,8 @@ interface StartRunOptions {
   launch?: RunConfig;
   /** Every output line of this run. */
   onLine?: (text: string) => void;
+  /** Every line the IDE printed in this run's console (the command line, a debug run's notes). */
+  onSystemLine?: (text: string) => void;
   /** The process exited. */
   onExit?: (exitCode: number | null, stopped: boolean) => void;
   /** Before launch tasks already ran (or must not run). */
@@ -1101,6 +1107,7 @@ async function startRunIn(
   check?.own(sessionId);
   check?.signal.throwIfAborted();
   if (options.onLine) rt.lineListeners.push(options.onLine);
+  if (options.onSystemLine) rt.systemListeners.push(options.onSystemLine);
   let browserOpened = false;
   rt.lineListeners.push((line) => {
     if (config.kind === "tomcat" && /Server startup in/.test(line)) {
@@ -1933,8 +1940,11 @@ export async function closeStdin(sessionId: string): Promise<void> {
 }
 
 export function clearConsole(sessionId: string) {
-  runtimes.get(sessionId)?.console.clear();
-  runtimes.get(sessionId)?.terminal?.clear();
+  const rt = runtimes.get(sessionId);
+  rt?.console.clear();
+  rt?.terminal?.clear();
+  // A selected test shows its own captured output, so that goes too (as in IDEA).
+  rt?.tests?.clearOutput();
   bump(sessionId);
 }
 

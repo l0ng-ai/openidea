@@ -230,12 +230,12 @@ fn render_items(entries: &[Entry], config: &MenuConfig, recent: &[RecentItem]) -
                     }
                 }));
             }
-            Entry::Dynamic(DYNAMIC_FLUTTER_BUILD) => {
-                let items = config.dynamic_items(DYNAMIC_FLUTTER_BUILD);
+            Entry::Dynamic(slot) if let Some((id, label)) = dynamic_submenu(slot) => {
+                let items = config.dynamic_items(slot);
                 if !items.is_empty() {
                     out.push(RenderedItem::Submenu {
-                        id: FLUTTER_BUILD_MENU.into(),
-                        title: config.label(FLUTTER_BUILD_MENU, "Flutter"),
+                        id: id.into(),
+                        title: config.label(id, label),
                         current: false,
                         items: items.iter().map(|item| render_dynamic(item, config)).collect(),
                     });
@@ -1402,6 +1402,7 @@ mod tests {
                     DYNAMIC_TOOL_WINDOWS,
                     DYNAMIC_STATUS_BAR_WIDGETS,
                     DYNAMIC_FLUTTER_BUILD,
+                    DYNAMIC_XCODE_BUILD,
                     DYNAMIC_PLUGIN_TOOLS,
                     DYNAMIC_LAYOUTS
                 ],
@@ -1593,6 +1594,30 @@ mod tests {
         assert!(
             matches!(&build.unwrap()[0], MenuNode::Submenu { id, children, .. } if id == "build.flutter" && children.len() == 2)
         );
+    }
+
+    #[test]
+    fn xcode_build_submenu_follows_flutter_when_filled() {
+        let mut config = MenuConfig::default();
+        config.dynamic.insert(
+            DYNAMIC_XCODE_BUILD.into(),
+            vec![
+                dynamic_item("xcode.cleanBuildFolder", None, "Clean Build Folder"),
+                dynamic_item("xcode.deleteDerivedData", None, "Delete DerivedData"),
+            ],
+        );
+        config.dynamic.insert(DYNAMIC_FLUTTER_BUILD.into(), vec![dynamic_item("flutter.build.ios", None, "Build iOS")]);
+        let build = render_bar(&spec(Os::Mac), &config, &[]).into_iter().find(|m| m.id == "build").unwrap().items;
+        let ids: Vec<_> = build
+            .iter()
+            .take(4)
+            .map(|i| match i {
+                RenderedItem::Submenu { id, title, items, .. } => format!("{id}:{title}:{}", items.len()),
+                RenderedItem::Separator => "-".into(),
+                _ => "?".into(),
+            })
+            .collect();
+        assert_eq!(ids, ["build.flutter:Flutter:1", "-", "build.xcode:Xcode:2", "-"]);
     }
 
     #[test]
