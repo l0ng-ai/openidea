@@ -54,6 +54,10 @@ fn owner(path: &Path, root: &Path) -> Option<Owner> {
         if dir.join("Project.swift").is_file() {
             return Some(Owner::Generated(dir.to_path_buf(), "tuist"));
         }
+        // A local Swift package builds its files from the folder layout, not from a project.
+        if dir.join("Package.swift").is_file() {
+            return None;
+        }
         let mut projects: Vec<PathBuf> = std::fs::read_dir(dir)
             .into_iter()
             .flatten()
@@ -165,6 +169,15 @@ mod tests {
         let generated = |dir: PathBuf, tool: &str| Some(XcodeFileSync::Generated { dir, tool: tool.into() });
         assert_eq!(file_sync(root, &[], &[root.join("Sources/Old.swift")]), generated(root.into(), "xcodegen"));
         assert_eq!(file_sync(root, &[root.join("Mod/A.m")], &[]), generated(root.join("Mod"), "tuist"));
+    }
+
+    #[test]
+    fn ignores_files_of_a_local_package_next_to_the_project() {
+        let dir = project(&[("App.xcodeproj/project.pbxproj", CLASSIC), ("Packages/Feature/Package.swift", "")]);
+        let root = dir.path();
+        assert_eq!(file_sync(root, &[root.join("Packages/Feature/Sources/Feature/New.swift")], &[]), None);
+        // Files of the app itself are still checked.
+        assert!(file_sync(root, &[root.join("App/New.swift")], &[]).is_some());
     }
 
     #[test]
