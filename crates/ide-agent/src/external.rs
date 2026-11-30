@@ -2,9 +2,10 @@
 //! scanned so they can be listed and imported as tasks instead of re-explained (#312).
 //!
 //! Only the native providers keep transcripts on disk in a readable form: Claude Code
-//! (`<config>/projects/*/<id>.jsonl`, see `native::claude::history`) and Codex
+//! (`<config>/projects/*/<id>.jsonl`, see `native::claude::history`), Codex
 //! (`<home>/.codex/sessions/**`, rollout files with a `session_meta` line, named in
-//! `<home>/.codex/session_index.jsonl`).
+//! `<home>/.codex/session_index.jsonl`), and Copilot
+//! (`<config>/session-state/<id>/workspace.yaml` plus `events.jsonl`).
 
 use super::native::claude::history;
 use serde::Serialize;
@@ -17,7 +18,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalSession {
-    /// The [`crate::AgentProvider`] id that owns it (`claude`, `codex`).
+    /// The [`crate::AgentProvider`] id that owns it (`claude`, `codex`, `copilot`).
     pub provider: String,
     /// The id resuming it names (`--resume`, `thread/resume`).
     pub session_id: String,
@@ -246,6 +247,88 @@ pub fn codex_sessions(codex_home: &Path, root: &Path) -> Vec<ExternalSession> {
     sessions
 }
 
+/// One scalar at the root of Copilot's `workspace.yaml`.
+///
+/// Copilot writes a flat mapping of scalar values. Most values are plain, while names can
+/// be JSON-compatible double-quoted YAML strings (including `\n`).
+fn yaml_scalar(line: &str) -> Option<(String, String)> {
+    let (key, raw) = line.split_once(':')?;
+    let key = key.trim();
+    let raw = raw.trim();
+    if key.is_empty() || raw.is_empty() || line.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let value = if raw.starts_with('"') {
+        serde_json::from_str(raw).unwrap_or_else(|_| raw.trim_matches('"').to_owned())
+    } else if raw.starts_with('\'') && raw.ends_with('\'') && raw.len() >= 2 {
+        raw[1..raw.len() - 1].replace("''", "'")
+    } else {
+        raw.to_owned()
+    };
+    Some((key.to_owned(), value))
+}
+
+/// Metadata for one Copilot session, read without opening its potentially multi-gigabyte event log.
+fn copilot_metadata(path: &Path) -> Option<HashMap<String, String>> {
+    let file = std::fs::File::open(path).ok()?;
+    let metadata = std::io::BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .filter_map(|line| yaml_scalar(&line))
+        .collect::<HashMap<_, _>>();
+    (!metadata.is_empty()).then_some(metadata)
+}
+
+/// The first real prompt in a Copilot event log, used when an old or unnamed session has no title.
+fn copilot_prompt(path: &Path) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    std::io::BufReader::new(file)
+        .lines()
+        .take(400)
+        .filter_map(|line| line.ok())
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
+        .find_map(|event| {
+            (event.get("type").and_then(serde_json::Value::as_str) == Some("user.message"))
+                .then(|| event.pointer("/data/content").and_then(serde_json::Value::as_str).map(str::trim))
+                .flatten()
+                .filter(|text| !text.is_empty())
+                .map(short)
+        })
+}
+
+/// Copilot sessions of the project at `root`: `<config>/session-state/<id>`, titled by
+/// their recorded name or first prompt. Directories without an event log are unfinished
+/// sessions and are not listed.
+pub fn copilot_sessions(copilot_home: &Path, root: &Path) -> Vec<ExternalSession> {
+    std::fs::read_dir(copilot_home.join("session-state"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let dir = entry.path();
+            let events = dir.join("events.jsonl");
+            if !events.is_file() {
+                return None;
+            }
+            let metadata = copilot_metadata(&dir.join("workspace.yaml"))?;
+            let session_id = metadata.get("id").cloned().or_else(|| entry.file_name().to_str().map(str::to_owned))?;
+            let cwd = metadata.get("cwd").cloned().or_else(|| metadata.get("git_root").cloned());
+            if !in_project(cwd.as_deref(), root) {
+                return None;
+            }
+            let title = metadata
+                .get("name")
+                .map(String::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(short)
+                .or_else(|| copilot_prompt(&events))
+                .unwrap_or_else(|| format!("Copilot session {}", &session_id[..session_id.len().min(8)]));
+            Some(ExternalSession { provider: "copilot".to_owned(), session_id, title, cwd, updated_ms: mtime(&events) })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,6 +427,51 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         assert!(claude_sessions(&tmp.path().join("nope"), Path::new("/work")).is_empty());
         assert!(codex_sessions(&tmp.path().join("nope"), Path::new("/work")).is_empty());
+        assert!(copilot_sessions(&tmp.path().join("nope"), Path::new("/work")).is_empty());
+    }
+
+    #[test]
+    fn lists_copilot_sessions_with_names_and_prompt_fallbacks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let session = tmp.path().join("session-state/copilot-1");
+        write(
+            &session.join("events.jsonl"),
+            &[
+                json!({"type": "session.start", "data": {}}),
+                json!({"type": "user.message", "data": {"content": "fix the parser"}}),
+            ],
+        );
+        std::fs::write(
+            session.join("workspace.yaml"),
+            "id: copilot-1\ncwd: /work/app/api\nname: \"Fix parser\\nand tests\"\n",
+        )
+        .unwrap();
+
+        let unnamed = tmp.path().join("session-state/copilot-2");
+        write(
+            &unnamed.join("events.jsonl"),
+            &[json!({"type": "user.message", "data": {"content": "add a regression test"}})],
+        );
+        std::fs::write(unnamed.join("workspace.yaml"), "id: copilot-2\ncwd: /work/app\n").unwrap();
+
+        let empty = tmp.path().join("session-state/copilot-empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::write(empty.join("workspace.yaml"), "id: copilot-empty\ncwd: /work/app\n").unwrap();
+
+        let other = tmp.path().join("session-state/copilot-other");
+        write(
+            &other.join("events.jsonl"),
+            &[json!({"type": "user.message", "data": {"content": "unrelated project"}})],
+        );
+        std::fs::write(other.join("workspace.yaml"), "id: copilot-other\ncwd: /other\n").unwrap();
+
+        let sessions = copilot_sessions(tmp.path(), Path::new("/work"));
+        assert_eq!(sessions.len(), 2);
+        let mut by_id: HashMap<_, _> = sessions.into_iter().map(|s| (s.session_id.clone(), s)).collect();
+        let named = by_id.remove("copilot-1").unwrap();
+        assert_eq!((named.provider.as_str(), named.title.as_str()), ("copilot", "Fix parser and tests"));
+        assert_eq!(named.cwd.as_deref(), Some("/work/app/api"));
+        assert_eq!(by_id.remove("copilot-2").unwrap().title, "add a regression test");
     }
 
     #[test]
