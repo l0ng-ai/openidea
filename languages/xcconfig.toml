@@ -1,5 +1,5 @@
 id = "xcconfig"
-name = "Xcode Configuration Settings"
+name = "Xcode Config"
 extensions = ["xcconfig"]
 line-comment = "//"
 indent = { tab-size = 4, insert-spaces = true }
