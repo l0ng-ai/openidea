@@ -248,7 +248,32 @@ impl Svn {
     }
 
     /// Runs `svn <args>` with the context's settings and mode; its stdout on success.
+    ///
+    /// In non-interactive mode a rejected login is the login dialog's turn: the
+    /// prompt handler is asked for a user name and password once, and the
+    /// command runs again with them.
     pub fn run(&self, args: &[OsString], timeout: Duration, cancel: Option<&CancellationToken>) -> IdeResult<Vec<u8>> {
+        let error = match self.run_once(args, timeout, cancel) {
+            Err(e) if is_login_required(&e) => e,
+            result => return result,
+        };
+        let handler = self.ctx.prompts.read().clone();
+        let signing_in = CREDENTIALS.with(|c| c.borrow().is_some());
+        let (Some(handler), false, false) = (handler, self.ctx.settings().interactive, signing_in) else {
+            return Err(error);
+        };
+        // The repository URL svn names, if any, tells the user which login this is.
+        let realm = error.message.split('\'').nth(1).unwrap_or_default().to_owned();
+        let Some(username) = handler.answer(&Prompt::Username { realm: realm.clone() }) else {
+            return Err(IdeError::cancelled());
+        };
+        let Some(password) = handler.answer(&Prompt::Password { realm, username: username.clone() }) else {
+            return Err(IdeError::cancelled());
+        };
+        with_credentials(&username, &password, || self.run_once(args, timeout, cancel))
+    }
+
+    fn run_once(&self, args: &[OsString], timeout: Duration, cancel: Option<&CancellationToken>) -> IdeResult<Vec<u8>> {
         let settings = self.ctx.settings();
         let exe = checked_executable(&settings)?;
         let mut argv = args.to_vec();

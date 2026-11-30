@@ -517,3 +517,73 @@ fn folder_property_changes_commit() {
     commit(&wc, std::slice::from_ref(&f), "file only");
     assert_eq!(kinds(&wc), [("d".to_owned(), ChangeKind::Modified)]);
 }
+
+#[test]
+fn lines_of_development_properties_locks_and_changelists() {
+    let Some(repo) = repo() else { return };
+    let cancel = CancellationToken::new();
+    let wc = repo.checkout("wc");
+    assert_eq!(wc.head_label().as_deref(), Some("trunk"));
+    let a = write(&wc, "a.txt", "a\n");
+    wc.files_added(std::slice::from_ref(&a)).unwrap();
+    commit(&wc, &[], "base");
+    assert_eq!(wc.log_details("2").unwrap().message, "base");
+
+    // Create Branch or Tag, then the branch widget's list and a switch.
+    assert_eq!(wc.create_line("branches/feature", "Create feature", &cancel).unwrap(), 3);
+    wc.create_line("tags/v1", "Tag v1", &cancel).unwrap();
+    assert!(wc.create_line("trunk", "no", &cancel).is_err());
+    let lines: Vec<(String, bool)> = wc.branches().unwrap().into_iter().map(|b| (b.name, b.current)).collect();
+    assert_eq!(
+        lines,
+        [("trunk".to_owned(), true), ("branches/feature".to_owned(), false), ("tags/v1".to_owned(), false)]
+    );
+    wc.switch_to("branches/feature").unwrap();
+    assert_eq!(wc.head_label().as_deref(), Some("branches/feature"));
+    assert!(wc.branches().unwrap().iter().any(|b| b.name == "branches/feature" && b.current));
+    wc.switch_to("trunk").unwrap();
+    assert!(wc.switch_to("elsewhere").is_err());
+
+    // Update Project.
+    let other = repo.checkout("other");
+    std::fs::write(other.root().join("a.txt"), "from other\n").unwrap();
+    commit(&other, &[], "other");
+    let lines = std::sync::Mutex::new(Vec::new());
+    Backend::update(&wc, &cancel, &|line| lines.lock().unwrap().push(line)).unwrap();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "from other\n");
+    assert_eq!(lines.into_inner().unwrap(), ["Updated to revision 5."]);
+
+    // Properties.
+    wc.set_property(&a, "review", Some("needed\nby ann")).unwrap();
+    assert_eq!(wc.properties(&a).unwrap(), [("review".to_owned(), "needed\nby ann".to_owned())]);
+    wc.set_property(&a, "review", None).unwrap();
+    assert!(wc.properties(&a).unwrap().is_empty());
+
+    // svn:needs-lock keeps the file read-only until opened for edit (locked).
+    wc.set_property(&a, "svn:needs-lock", Some("*")).unwrap();
+    commit(&wc, &[], "needs lock");
+    wc.update(&[], None, &cancel).unwrap();
+    assert!(std::fs::metadata(&a).unwrap().permissions().readonly());
+    assert!(wc.open_for_edit(std::slice::from_ref(&a)).unwrap());
+    assert!(!std::fs::metadata(&a).unwrap().permissions().readonly());
+    assert!(wc.entries(std::slice::from_ref(&a)).unwrap()[0].lock.is_some());
+    assert!(!wc.open_for_edit(std::slice::from_ref(&a)).unwrap(), "already writable");
+    wc.unlock(std::slice::from_ref(&a), false, &cancel).unwrap();
+
+    // Native changelists: made with the svn CLI, seen here; set here, seen by svn.
+    let b = write(&wc, "b.txt", "b\n");
+    wc.files_added(std::slice::from_ref(&b)).unwrap();
+    repo.svn(wc.root(), &["changelist", "-q", "from cli", "b.txt"]);
+    assert_eq!(wc.native_changelists().unwrap(), Some(vec![(b.clone(), "from cli".to_owned())]));
+    // An unchanged versioned file can be in a list; an unversioned one cannot.
+    let u = write(&wc, "u.txt", "u\n");
+    wc.assign_changelist(&[a.clone(), u.clone()], Some("ui")).unwrap();
+    let lists = wc.native_changelists().unwrap().unwrap();
+    assert!(lists.contains(&(a.clone(), "ui".to_owned())) && !lists.iter().any(|(p, _)| p == &u), "{lists:?}");
+    assert!(repo.svn(wc.root(), &["status"]).contains("--- Changelist 'ui':"));
+    wc.assign_changelist(std::slice::from_ref(&a), None).unwrap();
+    assert_eq!(wc.native_changelists().unwrap(), Some(vec![(b.clone(), "from cli".to_owned())]));
+    // A commit drops the committed files' list.
+    commit(&wc, std::slice::from_ref(&b), "b");
+    assert_eq!(wc.native_changelists().unwrap(), Some(vec![]));
+}

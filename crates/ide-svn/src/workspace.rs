@@ -27,6 +27,38 @@ pub struct Repository {
     pub revision: Option<u64>,
 }
 
+/// Where a repository path sits in the standard `trunk` / `branches` / `tags` layout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Layout {
+    /// The project folder holding `trunk`, `branches` and `tags`: `/project`, or empty at the repository root.
+    pub base: String,
+    /// `trunk`, `branches/x` or `tags/x`.
+    pub line: String,
+    /// The rest of the path below that line (a working copy of a subfolder): `/src`, or empty.
+    pub rest: String,
+}
+
+impl Layout {
+    /// The layout of `path`, by its first `trunk`, `branches/<x>` or `tags/<x>`.
+    pub fn of(path: &str) -> Option<Layout> {
+        let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+        let join = |parts: &[&str]| parts.iter().map(|p| format!("/{p}")).collect::<String>();
+        for (i, part) in parts.iter().enumerate() {
+            let width = match *part {
+                "trunk" => 1,
+                "branches" | "tags" if i + 1 < parts.len() => 2,
+                _ => continue,
+            };
+            return Some(Layout {
+                base: join(&parts[..i]),
+                line: parts[i..i + width].join("/"),
+                rest: join(&parts[i + width..]),
+            });
+        }
+        None
+    }
+}
+
 /// A revision as svn takes it, from the IDE's revision strings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Rev {
@@ -315,6 +347,16 @@ mod tests {
         assert_eq!(Rev::parse(Some("7^")), Rev::Other("6".into()));
         assert_eq!(Rev::parse(Some("r7")), Rev::Other("7".into()));
         assert_eq!(Rev::parse(Some("{2026-01-01}")), Rev::Other("{2026-01-01}".into()));
+    }
+
+    #[test]
+    fn reads_the_standard_layout() {
+        let layout = |p: &str| Layout::of(p).map(|l| (l.base, l.line, l.rest));
+        assert_eq!(layout("/trunk"), Some((String::new(), "trunk".into(), String::new())));
+        assert_eq!(layout("/proj/branches/x/src"), Some(("/proj".into(), "branches/x".into(), "/src".into())));
+        assert_eq!(layout("/tags/v1"), Some((String::new(), "tags/v1".into(), String::new())));
+        assert_eq!(layout("/proj/branches"), None);
+        assert_eq!(layout("/"), None);
     }
 
     #[test]

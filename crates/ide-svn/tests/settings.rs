@@ -130,6 +130,14 @@ fn interactive_and_non_interactive_logins() {
     assert_eq!(wc2.repository().uuid, wc.repository().uuid);
     let err = ide_svn::with_credentials("alice", "nope", || wc2.update(&[], None, &cancel)).unwrap_err();
     assert!(ide_svn::is_login_required(&err), "{err:?}");
+    // Non-interactive with a prompt handler: the login dialog is asked once and the command retried.
+    let login = Arc::new(User::default());
+    other.set_prompt_handler(Some(login.clone()));
+    let wc3 = checkout("wc3", &other).unwrap();
+    assert_eq!(wc3.repository().uuid, wc.repository().uuid);
+    let asked = login.0.lock().clone();
+    assert!(matches!(asked.as_slice(), [Prompt::Username { .. }, Prompt::Password { .. }]), "{asked:?}");
+    other.set_prompt_handler(None);
     // Settings changed later apply to the working copies already found.
     other.set_settings(Settings { executable: Some(base.join("no-svn")), ..settings });
     assert!(wc2.update(&[], None, &cancel).unwrap_err().data.is_some(), "the new svn path is used");

@@ -16,5 +16,5 @@ pub use cli::{
     with_credentials,
 };
 pub use ops::{Depth, ResolveAccept};
-pub use workspace::{Repository, WorkingCopy};
+pub use workspace::{Layout, Repository, WorkingCopy};
 pub use xml::{Lock, StatusEntry};

@@ -7,12 +7,12 @@
 //! the chosen paths.
 
 use crate::cli::{args, is_absent, target};
-use crate::workspace::{BATCH, Rev, WorkingCopy, decode};
+use crate::workspace::{BATCH, Layout, Rev, WorkingCopy, decode};
 use crate::xml::{self, LogEntry, StatusEntry};
 use ide_core::{CancellationToken, IdeError, IdeResult, error::ErrorKind};
 use ide_vcs::{
-    Backend, BlameLine, BlockHistory, ChangeKind, ChangedFile, Commit, CommitOptions, FileStatus, LineHunk, LogQuery,
-    PendingChange, RevisionChange, TextEncoding, build_partial_patch, diff_hunks,
+    Backend, BlameLine, BlockHistory, Branch, ChangeKind, ChangedFile, Commit, CommitOptions, FileStatus, LineHunk,
+    LogDetails, LogQuery, PendingChange, RevisionChange, TextEncoding, VcsKind, build_partial_patch, diff_hunks,
 };
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -528,8 +528,7 @@ impl WorkingCopy {
         };
         let out = String::from_utf8_lossy(&out).into_owned();
         let _ = self.refresh();
-        out.lines()
-            .find_map(|l| l.strip_prefix("Committed revision ")?.trim_end_matches('.').parse::<u64>().ok())
+        crate::ops::committed_revision(&out)
             .map(|r| r.to_string())
             .ok_or_else(|| IdeError::invalid("nothing was committed"))
     }
@@ -583,6 +582,94 @@ impl WorkingCopy {
 impl Backend for WorkingCopy {
     fn root(&self) -> &Path {
         WorkingCopy::root(self)
+    }
+
+    fn kind(&self) -> VcsKind {
+        VcsKind::Subversion
+    }
+
+    /// `trunk`, `branches/x` or `tags/x`; outside that layout, the last folder of the URL.
+    fn head_label(&self) -> Option<String> {
+        let path = self.repository().path;
+        match Layout::of(&path) {
+            Some(layout) => Some(layout.line),
+            None => path.rsplit('/').find(|p| !p.is_empty()).map(str::to_owned),
+        }
+    }
+
+    fn file_bytes_at(&self, path: &Path, rev: Option<&str>) -> IdeResult<Option<Vec<u8>>> {
+        WorkingCopy::file_bytes_at(self, path, rev)
+    }
+
+    fn log_details(&self, revision: &str) -> IdeResult<LogDetails> {
+        let entry = self.revision_entry(revision_number(revision)?)?;
+        Ok(LogDetails {
+            message: entry.message.trim_end().to_owned(),
+            containing_branches: Vec::new(),
+            signature: String::new(),
+            signer: String::new(),
+            key: String::new(),
+            fingerprint: String::new(),
+        })
+    }
+
+    /// Update Project: `svn update` of the whole working copy. Conflicts stay for the merge editor.
+    fn update(&self, cancel: &CancellationToken, output: &dyn Fn(String)) -> IdeResult<()> {
+        let revision = WorkingCopy::update(self, &[], None, cancel)?;
+        output(format!("Updated to revision {revision}."));
+        Ok(())
+    }
+
+    fn branches(&self) -> IdeResult<Vec<Branch>> {
+        self.lines(&CancellationToken::new())
+    }
+
+    fn switch_to(&self, branch: &str) -> IdeResult<()> {
+        self.switch_line(branch, &CancellationToken::new()).map(|_| ())
+    }
+
+    /// Files with `svn:needs-lock` stay read-only until locked: making one writable locks it.
+    fn open_for_edit(&self, paths: &[PathBuf]) -> IdeResult<bool> {
+        let mut locks = Vec::new();
+        for path in self.inside(paths) {
+            let read_only = std::fs::metadata(&path).is_ok_and(|m| m.permissions().readonly());
+            if read_only && self.properties(&path).is_ok_and(|p| p.iter().any(|(name, _)| name == "svn:needs-lock")) {
+                locks.push(path);
+            }
+        }
+        if locks.is_empty() {
+            return Ok(false);
+        }
+        self.lock(&locks, "", false, &CancellationToken::new())?;
+        Ok(true)
+    }
+
+    fn native_changelists(&self) -> IdeResult<Option<Vec<(PathBuf, String)>>> {
+        Ok(Some(self.entries(&[])?.into_iter().filter_map(|e| Some((PathBuf::from(e.path), e.changelist?))).collect()))
+    }
+
+    fn assign_changelist(&self, paths: &[PathBuf], name: Option<&str>) -> IdeResult<()> {
+        // Only versioned files can be in an svn changelist; the others keep the IDE's own list.
+        let versioned: Vec<PathBuf> = self
+            .entries_of(paths)?
+            .into_iter()
+            .filter(|e| !matches!(e.item.as_str(), "unversioned" | "ignored" | "external"))
+            .map(|e| PathBuf::from(e.path))
+            .filter(|p| paths.contains(p) && !p.is_dir())
+            .collect();
+        // Unchanged files are not in `svn status`; they can be in a list too.
+        let unchanged: Vec<PathBuf> =
+            self.inside(paths).into_iter().filter(|p| p.is_file() && !versioned.contains(p)).collect();
+        let mut chosen = versioned;
+        for path in unchanged {
+            if self.run(&[args(["info", "--show-item", "kind"]), vec![target(&path)]].concat()).is_ok() {
+                chosen.push(path);
+            }
+        }
+        if chosen.is_empty() {
+            return Ok(());
+        }
+        self.set_changelist(&chosen, name)
     }
 
     fn status(&self) -> IdeResult<Vec<FileStatus>> {
@@ -862,13 +949,23 @@ impl Backend for WorkingCopy {
         Ok(stats)
     }
 
-    /// `svn add` for unversioned paths, `svn delete` for missing ones; changed
-    /// files need nothing (there is no index).
+    /// `svn add` for unversioned paths, `svn delete` for missing ones, `svn
+    /// resolve --accept working` for conflicted ones; changed files need nothing
+    /// (there is no index).
     fn stage(&self, paths: &[PathBuf]) -> IdeResult<()> {
         let entries = self.entries_of(paths)?;
         let pick =
             |item: &str| outermost(entries.iter().filter(|e| e.item == item).map(|e| PathBuf::from(&e.path)).collect());
         let (new, missing) = (pick("unversioned"), pick("missing"));
+        // Staging a conflicted file marks it resolved, as `git add` does after the merge editor.
+        let conflicted: Vec<PathBuf> = entries
+            .iter()
+            .filter(|e| e.item == "conflicted" || e.tree_conflicted || e.props == "conflicted")
+            .map(|e| PathBuf::from(&e.path))
+            .collect();
+        if !conflicted.is_empty() {
+            self.resolve(&conflicted, crate::ResolveAccept::Working)?;
+        }
         for chunk in new.chunks(BATCH) {
             self.run(&[args(["add", "--parents", "--force"]), chunk.iter().map(|p| target(p)).collect()].concat())?;
         }

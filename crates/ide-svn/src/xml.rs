@@ -325,6 +325,44 @@ pub(crate) fn property_names(xml: &[u8]) -> IdeResult<Vec<String>> {
         .unwrap_or_default())
 }
 
+/// Names and values of the first target of `svn proplist -v --xml`.
+pub(crate) fn properties(xml: &[u8]) -> IdeResult<Vec<(String, String)>> {
+    let root = parse(xml)?;
+    Ok(root
+        .child("target")
+        .map(|t| t.all("property").filter_map(|p| Some((p.attr("name")?.to_owned(), p.text.clone()))).collect())
+        .unwrap_or_default())
+}
+
+/// A folder entry of `svn list --xml`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListEntry {
+    pub name: String,
+    pub kind: String,
+    pub revision: Option<u64>,
+    pub time_ms: f64,
+}
+
+/// Every `<list>` of `svn list --xml`, by its URL.
+pub(crate) fn lists(xml: &[u8]) -> IdeResult<Vec<(String, Vec<ListEntry>)>> {
+    let root = parse(xml)?;
+    Ok(root
+        .all("list")
+        .map(|list| {
+            let entries = list
+                .all("entry")
+                .map(|e| ListEntry {
+                    name: e.text_of("name").to_owned(),
+                    kind: e.attr("kind").unwrap_or_default().to_owned(),
+                    revision: e.child("commit").and_then(|c| c.attr("revision")?.parse().ok()),
+                    time_ms: e.child("commit").and_then(|c| time_ms(c.text_of("date"))).unwrap_or(0.0),
+                })
+                .collect();
+            (list.attr("path").unwrap_or_default().to_owned(), entries)
+        })
+        .collect())
+}
+
 /// `2026-11-30T13:33:15.109852Z` as milliseconds since the epoch.
 pub(crate) fn time_ms(text: &str) -> Option<f64> {
     let (date, time) = text.trim().strip_suffix('Z')?.split_once('T')?;
@@ -540,6 +578,26 @@ with body</msg>
 </target>
 </properties>"#;
         assert_eq!(property_names(props).unwrap(), ["svn:executable"]);
+        let values = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<properties>\n<target\n   path=\"wc4\">\n<property\n   name=\"svn:ignore\">*.o\n*.tmp\n</property>\n</target>\n</properties>\n";
+        assert_eq!(properties(values).unwrap(), [("svn:ignore".to_owned(), "*.o\n*.tmp\n".to_owned())]);
+        let list = br#"<?xml version="1.0" encoding="UTF-8"?>
+<lists>
+<list
+   path="file:///r/branches">
+<entry
+   kind="dir">
+<name>feat</name>
+<commit
+   revision="13">
+<author>aminoas</author>
+<date>2026-11-30T15:14:38.746942Z</date>
+</commit>
+</entry>
+</list>
+</lists>"#;
+        let lists = lists(list).unwrap();
+        assert_eq!(lists[0].0, "file:///r/branches");
+        assert_eq!((lists[0].1[0].name.as_str(), lists[0].1[0].revision), ("feat", Some(13)));
     }
 
     #[test]
