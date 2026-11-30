@@ -726,6 +726,7 @@ export interface TextEditorWrapperContribution {
   /** Yields to any other wrapper matching the file (a plugin's editor for `*.diagram.svg`). */
   fallback?: boolean;
   matches(path: string): boolean;
+  matchesVirtual?(uri: string): boolean;
   component: ComponentType<{ path: string; tabId: string; children: ReactNode; actionsInTabs?: boolean }>;
   /** Layout controls in the tab strip; the wrapper supplies a floating fallback when tabs are hidden. */
   tabActions?: ComponentType<{ path: string; tabId: string }>;
@@ -751,10 +752,11 @@ export function registerTextEditorWrapper(w: TextEditorWrapperContribution): () 
 export function textEditorWrapperFor(
   wrappers: ReadonlyMap<string, TextEditorWrapperContribution>,
   path: string,
+  virtual = false,
 ): TextEditorWrapperContribution | undefined {
   let fallback: TextEditorWrapperContribution | undefined;
   for (const w of wrappers.values()) {
-    if (!w.matches(path)) continue;
+    if (!(virtual ? w.matchesVirtual?.(path) : w.matches(path))) continue;
     if (!w.fallback) return w;
     fallback ??= w;
   }

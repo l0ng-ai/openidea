@@ -20,6 +20,62 @@ async function ratio(editor: Locator, preview: Locator, axis: "height" | "width"
   return source![axis] / (source![axis] + rendered![axis]);
 }
 
+test("opens a repository version with all three read-only Markdown layouts", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const repo = "/dev/acme-api";
+    const revision = "a".repeat(40);
+    const path = "docs/history.md";
+    const source = "# Committed heading\n\nThis text belongs to the selected commit.\n";
+    const revisionInput = "/src/features/vcs/revisionInput.ts";
+    const vcsStore = "/src/features/vcs/store.ts";
+    const editorBackend = "/src/editor/core/backend.ts";
+    const { openRevisionFile } = await import(revisionInput);
+    const { useVcs } = await import(vcsStore);
+    const { docBackend } = await import(editorBackend);
+
+    docBackend().files.set(`${repo}/${path}`, "# Working copy heading\n");
+    useVcs.setState({ root: repo });
+    window.__ipc.handlers.lsp_virtual_document = ({ uri }) => {
+      docBackend().files.set(uri, source);
+      return {
+        uri,
+        text: source,
+        title: "history.md",
+        description: revision,
+        languageId: "markdown",
+        decompiled: false,
+        encoding: "utf-8",
+        hasBom: false,
+        canReloadEncoding: true,
+      };
+    };
+    openRevisionFile(repo, revision, path);
+  });
+
+  const editor = page.locator(".cm-content").filter({ hasText: "Committed heading" });
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  await expect(editor).toBeVisible();
+  await expect(editor).toHaveAttribute("aria-readonly", "true");
+
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  await expect(editor).toBeHidden();
+  await expect(preview.getByRole("heading", { name: "Committed heading", exact: true })).toBeVisible();
+  await expect(preview).toContainText("This text belongs to the selected commit.");
+
+  await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
+  await expect(editor).toBeVisible();
+  await expect(preview).toBeVisible();
+  await editor.click();
+  await page.keyboard.type("unexpected edit");
+  await expect(editor).not.toContainText("unexpected edit");
+  await expect(preview).not.toContainText("unexpected edit");
+
+  await page.getByRole("button", { name: "Editor Only", exact: true }).click();
+  await expect(editor).toBeVisible();
+  await expect(preview).toBeHidden();
+});
+
 test("follows explicit Markdown anchors before generated heading IDs", async ({ workbench: page }) => {
   const source = [
     "[Reference](#ref-1) and [Heading](#ref-1-heading)",
