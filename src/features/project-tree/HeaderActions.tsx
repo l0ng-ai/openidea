@@ -100,9 +100,9 @@ export function ProjectHeaderActions() {
       {!alwaysSelect && (
         <IconButton
           icon="locate"
-          action="navigate.selectInProjectView"
+          action="project.selectOpenedFile"
           title="Select Opened File"
-          shortcut={shortcutLabel("navigate.selectInProjectView")}
+          shortcut={shortcutLabel("project.selectOpenedFile")}
           size="small"
         />
       )}

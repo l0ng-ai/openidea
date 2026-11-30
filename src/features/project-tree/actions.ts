@@ -255,6 +255,16 @@ export function registerProjectActions(): () => void {
       run: ({ arg }) => void selectInProjectView(typeof arg === "string" ? arg : null),
     },
     {
+      // IDEA's SelectOpenedFileInProjectView: the Project view toolbar's locate button.
+      id: "project.selectOpenedFile",
+      title: "Select Opened File",
+      category: "Project View",
+      icon: "locate",
+      when: OPEN,
+      keywords: ["locate", "reveal", "scroll from source", "select in project view"],
+      run: () => void selectInProjectView(null),
+    },
+    {
       id: "project.reveal",
       title: "Reveal in Project View",
       category: "Project View",
