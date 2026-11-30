@@ -17,7 +17,7 @@ use std::{
 };
 use tokio::sync::{Notify, watch};
 use tokio_tungstenite::{
-    Connector, connect_async_tls_with_config,
+    Connector, client_async_tls_with_config,
     tungstenite::{
         Message,
         client::IntoClientRequest,
@@ -128,11 +128,15 @@ impl WebSocketHub {
                 .map(Arc::new)
                 .map(Connector::Rustls)
                 .map_err(|error| ConnectError::Failed(error.message))?;
-            let (socket, response) =
-                tokio::time::timeout(timeout, connect_async_tls_with_config(request, Some(config), false, Some(tls)))
-                    .await
-                    .map_err(|_| ConnectError::Failed("WebSocket connection timed out".into()))?
-                    .map_err(|_| ConnectError::Failed("WebSocket connection failed".into()))?;
+            let target = reqwest::Url::parse(url).map_err(|_| ConnectError::Invalid("invalid WebSocket URL".into()))?;
+            // Through the IDE's proxy settings, like the HTTP Client's WebSocket requests.
+            let (socket, response) = tokio::time::timeout(timeout, async {
+                let stream = ide_http::tunnel::connect(&target).await.map_err(|_| ())?;
+                client_async_tls_with_config(request, stream, Some(config), Some(tls)).await.map_err(|_| ())
+            })
+            .await
+            .map_err(|_| ConnectError::Failed("WebSocket connection timed out".into()))?
+            .map_err(|()| ConnectError::Failed("WebSocket connection failed".into()))?;
             if !subprotocol.is_empty()
                 && response.headers().get("sec-websocket-protocol").and_then(|value| value.to_str().ok())
                     != Some(subprotocol)
@@ -390,6 +394,37 @@ mod tests {
             messages
         });
         (url, task)
+    }
+
+    #[tokio::test]
+    async fn a_manual_proxy_carries_the_connection() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        ide_core::proxy_settings::set_proxy(ide_core::proxy_settings::ProxySettings {
+            mode: ide_core::proxy_settings::ProxyMode::Manual,
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+            ..Default::default()
+        });
+        let proxy = tokio::spawn(async move {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                client.read_exact(&mut byte).await.unwrap();
+                head.push(byte[0]);
+            }
+            client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await.unwrap();
+            String::from_utf8(head).unwrap()
+        });
+        let hub = WebSocketHub::default();
+        let result =
+            hub.connect("plugin", "/project", "wss://ws-target.invalid/socket", &[], "", Duration::from_secs(2)).await;
+        assert_eq!(result, Err(ConnectError::Failed("WebSocket connection failed".into())));
+        // A connection that bypasses the proxy leaves it waiting, so bound the wait.
+        let asked =
+            tokio::time::timeout(Duration::from_secs(2), proxy).await.expect("the proxy was never asked").unwrap();
+        assert!(asked.starts_with("CONNECT ws-target.invalid:443 HTTP/1.1\r\n"));
     }
 
     #[tokio::test]

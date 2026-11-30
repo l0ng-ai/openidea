@@ -1145,21 +1145,27 @@ async fn probe_http_mcp_server(server: &ide_core::settings::AgentMcpServer) -> M
             headers.insert(name, val);
         }
     }
-    let client =
-        match reqwest::Client::builder().default_headers(headers).timeout(std::time::Duration::from_secs(12)).build() {
-            Ok(c) => c,
-            Err(e) => {
-                return McpProbeResult {
-                    ok: false,
-                    server_name: None,
-                    server_version: None,
-                    protocol_version: None,
-                    tools: Vec::new(),
-                    duration_ms: elapsed_ms(),
-                    error: Some(format!("HTTP client error: {e}")),
-                };
-            }
-        };
+    let built = ide_http::client::tls_config().map_err(|e| e.message).and_then(|tls| {
+        let builder = reqwest::Client::builder()
+            .tls_backend_preconfigured(tls)
+            .default_headers(headers)
+            .timeout(std::time::Duration::from_secs(12));
+        ide_http::client::with_proxy(builder, &ide_core::proxy_settings::proxy()).build().map_err(|e| e.to_string())
+    });
+    let client = match built {
+        Ok(c) => c,
+        Err(e) => {
+            return McpProbeResult {
+                ok: false,
+                server_name: None,
+                server_version: None,
+                protocol_version: None,
+                tools: Vec::new(),
+                duration_ms: elapsed_ms(),
+                error: Some(format!("HTTP client error: {e}")),
+            };
+        }
+    };
 
     let post_rpc = |session_id: Option<String>, body: serde_json::Value| {
         let client = client.clone();
@@ -1865,6 +1871,36 @@ fn validate_project_root(root: &std::path::Path, requested: Option<&std::path::P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_mcp_probe_goes_through_the_manual_proxy() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        ide_core::proxy_settings::set_proxy(ide_core::proxy_settings::ProxySettings {
+            mode: ide_core::proxy_settings::ProxyMode::Manual,
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+            ..Default::default()
+        });
+        let address = listener.local_addr().unwrap();
+        let proxy = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut first = String::new();
+            BufReader::new(stream.try_clone().unwrap()).read_line(&mut first).unwrap();
+            let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            first
+        });
+        let server = ide_core::settings::AgentMcpServer {
+            transport: McpTransport::Http,
+            url: Some("http://mcp-target.invalid/mcp".into()),
+            ..Default::default()
+        };
+        let result = probe_http_mcp_server(&server).await;
+        assert!(!result.ok);
+        // A probe that bypassed the proxy leaves it waiting in `accept`; a dummy connection releases it.
+        let _ = std::net::TcpStream::connect(address);
+        assert_eq!(proxy.join().unwrap().trim_end(), "POST http://mcp-target.invalid/mcp HTTP/1.1");
+    }
 
     #[test]
     fn an_agent_installs_once_at_a_time() {
