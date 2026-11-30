@@ -1248,6 +1248,7 @@
   "Base interpreter": "Базовый интерпретатор",
   "Base interpreter:": "Базовый интерпретатор:",
   "Based on syntax (language server not ready)": "На основе синтаксиса (языковой сервер не готов)",
+  "Based on syntax and the project index": "На основе синтаксиса и индекса проекта",
   "Behavior": "Поведение",
   "Benchmark function": "Функция бенчмарка",
   "Binary response": "Двоичный ответ",

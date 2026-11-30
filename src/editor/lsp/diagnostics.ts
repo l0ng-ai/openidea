@@ -12,7 +12,7 @@ import type { Diagnostic, Severity } from "@/bindings";
 import { commands, ideEventsReady, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { publishLocalDiagnostics } from "@/platform/localDiagnostics";
-import { intentionsChanged, scrollbarMarks, shownAgain, type ScrollbarMark } from "@/editor/api";
+import { intentionsChanged, isLibraryPath, scrollbarMarks, shownAgain, type ScrollbarMark } from "@/editor/api";
 import { rangeToOffsets } from "./positions";
 import { lspDoc } from "./lsp";
 import { showHint } from "./hint";
@@ -54,6 +54,9 @@ export function setFileDiagnostics(path: string, source: string, items: Diagnost
 }
 
 function storeDiagnostics(path: string, source: string, items: Diagnostic[], published = false) {
+  // A library source opens read-only: errors a server reports in it (an SDK interface it
+  // generated, a dependency's code) are not the user's to fix.
+  if (isLibraryPath(path)) items = [];
   let sources = byPath.get(path);
   if (!items.length) {
     if (!sources?.delete(source) && !published) return;

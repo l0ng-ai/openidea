@@ -3092,6 +3092,7 @@
   "Base interpreter": "Temel yorumlayıcı",
   "Base interpreter:": "Temel yorumlayıcı:",
   "Based on syntax (language server not ready)": "Sözdizimine göre (dil sunucusu hazır değil)",
+  "Based on syntax and the project index": "Sözdizimine ve proje dizinine göre",
   "Behavior": "Davranış",
   "Benchmark function": "Performans testi fonksiyonu",
   "Binary response": "İkili yanıt",
