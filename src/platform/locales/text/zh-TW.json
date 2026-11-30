@@ -3657,7 +3657,7 @@
   "Rename Bookmark List": "重新命名書籤清單",
   "Delete Bookmark List": "刪除書籤清單",
   "Add Bookmark": "新增書籤",
-  "Rename Bookmark": "重新命名書籤",
+  "Rename Bookmark…": "重新命名書籤…",
   "Remove Bookmark": "移除書籤",
   "Bookmark: {label}": "書籤：{label}",
   "Bookmark {mnemonic}: {label}": "書籤 {mnemonic}：{label}",

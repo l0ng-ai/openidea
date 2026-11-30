@@ -2714,7 +2714,7 @@
   "Rename Bookmark List": "Renombrar lista de marcadores",
   "Delete Bookmark List": "Eliminar lista de marcadores",
   "Add Bookmark": "Agregar marcador",
-  "Rename Bookmark": "Renombrar marcador",
+  "Rename Bookmark…": "Renombrar marcador…",
   "Remove Bookmark": "Quitar marcador",
   "Bookmark: {label}": "Marcador: {label}",
   "Bookmark {mnemonic}: {label}": "Marcador {mnemonic}: {label}",

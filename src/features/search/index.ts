@@ -277,7 +277,7 @@ export function activate(): void | (() => void) {
           ...(on
             ? [
                 {
-                  label: "Rename Bookmark",
+                  label: "Rename Bookmark…",
                   run: () => useBookmarkPopups.setState({ editing: { path, line } }),
                 },
               ]
