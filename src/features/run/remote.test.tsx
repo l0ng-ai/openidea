@@ -582,6 +582,14 @@ describe("coverage and profiling", () => {
     );
   });
 
+  it("and debugging on WSL name WSL in their notifications", () => {
+    const wsl: RunTargetValid = { ...DEFAULT_RUN_TARGET, kind: "wsl", id: "w", name: "Ubuntu", distro: "Ubuntu" };
+    expect(remoteDebugBlocked(cfg("app", { target: "w", debugAdapter: "debugpy" }), [box, wsl])).toBe(true);
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Debugging is not supported on WSL", level: "warning" }),
+    );
+  });
+
   it("are left alone locally and over SSH", () => {
     expect(containerExecutorBlocked(cfg("app"), [box, container])).toBe(false);
     expect(containerExecutorBlocked(cfg("app", { target: "box" }), [box, container])).toBe(false);

@@ -74,22 +74,30 @@ pub(super) async fn prepare(
 }
 
 /// `config` rewritten to run in `target`'s WSL distribution.
+#[cfg(not(windows))]
+pub(super) async fn prepare_wsl(
+    _host: &Host,
+    _root: &Path,
+    target: RunTarget,
+    _config: RunConfig,
+) -> IdeResult<RunConfig> {
+    Err(IdeError::unavailable(format!("Run target '{}' is a WSL distribution: WSL needs Windows", target.name)))
+}
+
+/// `config` rewritten to run in `target`'s WSL distribution.
+#[cfg(windows)]
 pub(super) async fn prepare_wsl(
     host: &Host,
     root: &Path,
     target: RunTarget,
     config: RunConfig,
 ) -> IdeResult<RunConfig> {
-    if !cfg!(windows) {
-        return Err(IdeError::invalid(format!(
-            "Run target '{}' is a WSL distribution: WSL needs Windows",
-            target.name
-        )));
-    }
     let root = root.to_path_buf();
     host.blocking(move || {
         let linux_root = ide_remote::wsl::project_root(&target, &root)?;
         let file_env = env_files(&root, &config)?;
+        // `WSLENV` set for every WSL command on this machine (`setx WSLENV …`): the run's own
+        // value replaces it for `wsl.exe`, so its names are carried over (see `wsl_config`).
         let inherited = std::env::var("WSLENV").ok();
         ide_remote::wsl::wsl_config(
             &config,

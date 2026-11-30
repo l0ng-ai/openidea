@@ -64,11 +64,50 @@ describe("WSL run targets", () => {
     expect(typeOptions()).toContain("WSL");
   });
 
+  it("show their help only where the WSL type is offered", async () => {
+    distros.mockResolvedValue({ status: "ok", data: [] });
+    mount([{ ...DEFAULT_RUN_TARGET, kind: "wsl", id: "w", name: "W", distro: "Old" }]);
+    await waitFor(() => expect(distros).toHaveBeenCalled());
+    expect(screen.getByText(/WSL targets run in the chosen distribution/)).toBeInTheDocument();
+    cleanup();
+    mount([{ ...DEFAULT_RUN_TARGET, id: "box", name: "Box" }]);
+    await waitFor(() => expect(distros).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(/WSL targets run in the chosen distribution/)).toBeNull();
+  });
+
+  it("label the distribution for assistive technology and ask for a missing one", async () => {
+    distros.mockResolvedValue({ status: "ok", data: ["Ubuntu"] });
+    mount([{ ...DEFAULT_RUN_TARGET, kind: "wsl", id: "w", name: "W", distro: "" }]);
+    const select = await screen.findByRole("button", { name: "WSL distribution" });
+    expect(document.querySelector(`label[for="${select.id}"]`)).toHaveTextContent("WSL distribution");
+    expect(screen.getByText("Choose the distribution to run in.")).toBeInTheDocument();
+  });
+
+  it("report why the distributions could not be listed, and ask again on focus", async () => {
+    distros.mockRejectedValueOnce(new Error("wsl.exe did not answer in time"));
+    mount([{ ...DEFAULT_RUN_TARGET, id: "box", name: "Box" }]);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "WSL distributions could not be listed: wsl.exe did not answer in time",
+    );
+    distros.mockResolvedValue({ status: "ok", data: ["Ubuntu"] });
+    fireEvent.focus(window);
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(typeOptions()).toContain("WSL");
+  });
+
   it("are read back from settings", () => {
     expect(validateRunTargets([{ kind: "wsl", id: "w", distro: "Ubuntu", projectRoot: "/c/p" }])[0]).toMatchObject({
       kind: "wsl",
       distro: "Ubuntu",
       projectRoot: "/c/p",
     });
+  });
+
+  it("keep a target whose distribution name wsl.exe could misread, without the name", () => {
+    const read = (distro: string) => validateRunTargets([{ kind: "wsl", id: "w", name: "W", distro }])[0];
+    for (const bad of ["-u root", "a;b", "a b", "a$(x)", 'a"b', "a/b"])
+      expect(read(bad)).toMatchObject({ kind: "wsl", id: "w", name: "W", distro: "" });
+    expect(read(" Ubuntu-24.04 ")!.distro).toBe("Ubuntu-24.04");
+    expect(read("docker_desktop")!.distro).toBe("docker_desktop");
   });
 });

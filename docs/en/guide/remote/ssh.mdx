@@ -153,8 +153,9 @@ distribution is installed) and pick the **WSL distribution**. A configuration wi
 `wsl.exe -d <distribution> --cd <folder> --exec <program> <arguments>`. Project paths become their `/mnt/<drive>`
 paths (`C:\work\app` is `/mnt/c/work/app`); set **Project folder in WSL** when the distribution mounts drives
 elsewhere. Interpreters left empty are looked up on the distribution's `PATH` (`python3`, `node`, `java`). Environment
-variables reach the distribution through `WSLENV`. Debugging, coverage and profiling are not available on a WSL
-target.
+variables reach the distribution through `WSLENV`, together with the names in this machine's own `WSLENV`; `PATH` is
+the distribution's own, so a `PATH` set in a configuration does not apply there. Paths inside a Java `@argfile` are not
+mapped. Debugging, coverage and profiling are not available on a WSL target.
 
 ## Other uses of SSH configurations
 

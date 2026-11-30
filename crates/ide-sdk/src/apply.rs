@@ -1943,7 +1943,7 @@ fn maven_option_len(args: &[String]) -> Option<usize> {
 }
 
 /// [`maven_options`] grouped with each option's value.
-fn maven_option_groups(options: &[String]) -> Vec<&[String]> {
+pub fn maven_option_groups(options: &[String]) -> Vec<&[String]> {
     let mut groups = Vec::new();
     let mut i = 0;
     while i < options.len() {

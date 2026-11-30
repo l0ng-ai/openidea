@@ -16,7 +16,7 @@ pub fn project_root(target: &RunTarget, root: &Path) -> IdeResult<String> {
         "" if target.project_root.trim().starts_with('/') => Ok("/".into()),
         "" => ide_core::wsl::linux_path(root, target.distro.trim()).ok_or_else(|| {
             IdeError::invalid(format!(
-                "Run target '{}' can't reach {} from WSL: set the project's Linux path in Settings › Run Targets",
+                "Run target '{}' can't reach {} from WSL: set its Project folder in WSL in Settings › Run Targets",
                 target.name,
                 root.display()
             ))
@@ -34,13 +34,29 @@ pub fn local_file(path: &str, target: &RunTarget, root: &Path) -> Option<PathBuf
     }
     if let Ok(linux_root) = project_root(target, root) {
         let linux_root = linux_root.trim_end_matches('/');
-        if let Some(rest) =
-            path.strip_prefix(linux_root).filter(|r| r.is_empty() || r.starts_with('/') || linux_root.is_empty())
+        // A `..` leaving the project reads the path where it leads instead.
+        if let Some(parts) = path
+            .strip_prefix(linux_root)
+            .filter(|r| r.is_empty() || r.starts_with('/') || linux_root.is_empty())
+            .and_then(ide_core::wsl::path_parts)
         {
-            return Some(ide_core::wsl::path_parts(rest).into_iter().fold(root.to_path_buf(), |p, c| p.join(c)));
+            return Some(parts.into_iter().fold(root.to_path_buf(), |p, c| p.join(c)));
         }
     }
-    Some(ide_core::wsl::windows_path(path, target.distro.trim()))
+    ide_core::wsl::windows_path(path, target.distro.trim())
+}
+
+/// The part of `path` (a path of this machine) after the project folder `root`, as `/a/b`
+/// (`""` for the folder itself). Windows paths are compared through their Linux paths, so
+/// the result is the same whichever system builds and tests this.
+fn in_project(path: &Path, root: &Path, distro: &str) -> Option<String> {
+    let linux = |p: &Path| ide_core::wsl::linux_path(p, distro);
+    if let (Some(path), Some(root)) = (linux(path), linux(root)) {
+        let root = root.trim_end_matches('/');
+        return path.strip_prefix(root).filter(|r| r.is_empty() || r.starts_with('/')).map(str::to_owned);
+    }
+    let rel = path.strip_prefix(root).ok()?;
+    Some(rel.components().map(|c| format!("/{}", c.as_os_str().to_string_lossy())).collect())
 }
 
 fn is_java(command: &str) -> bool {
@@ -51,24 +67,29 @@ fn is_java(command: &str) -> bool {
 /// The `-cp` / `--module-path` values of `java` arguments as the distribution reads them:
 /// each absolute entry outside the project through its `/mnt` path, joined with `:`.
 /// Entries in the project stay as they are: `remote_command` maps them onto its folder there.
+///
+/// Only the arguments themselves are mapped: an `@argfile` keeps its name, so the paths
+/// written in that file must already be ones the distribution can read.
 fn linux_path_lists(args: &[String], root: &Path, distro: &str) -> Vec<String> {
     let mut out = args.to_vec();
     for i in 1..out.len() {
+        // A value with a `${…}` macro is not a path list yet: it is expanded after this, and
+        // splitting it here could cut a macro in two. `remote_command` still maps the project.
         if !crate::target::PATH_LIST_FLAGS.contains(&out[i - 1].as_str()) || out[i].contains("${") {
             continue;
         }
+        // Written on Windows, the only system with WSL: `;` between entries, whatever system
+        // builds and tests this.
         let entries: Vec<String> = out[i]
-            .split(crate::target::classpath_separator())
+            .split(';')
             .filter(|e| !e.is_empty())
             .map(|e| {
                 let path = Path::new(e);
-                if path.starts_with(root) {
+                if in_project(path, root, distro).is_some() {
                     return e.to_owned();
                 }
-                match path.is_absolute().then(|| ide_core::wsl::linux_path(path, distro)).flatten() {
-                    Some(linux) => linux,
-                    None => e.replace('\\', "/"),
-                }
+                // `None` for a relative entry (`lib\*`) as for an unreachable one.
+                ide_core::wsl::linux_path(path, distro).unwrap_or_else(|| e.replace('\\', "/"))
             })
             .collect();
         out[i] = entries.join(":");
@@ -78,7 +99,9 @@ fn linux_path_lists(args: &[String], root: &Path, distro: &str) -> Vec<String> {
 
 /// `config` as a local run of `wsl_exe` that runs it in the target's distribution.
 /// `file_env` holds the variables of the configuration's `.env` files, already read;
-/// `inherited_wslenv` is this machine's `WSLENV`, kept for the distribution.
+/// `inherited_wslenv` is this machine's `WSLENV`. `wsl.exe` reads only the run's `WSLENV`,
+/// which replaces that one, so its names are listed first: what a `wsl.exe` typed in a
+/// terminal here passes on, the run passes on too.
 pub fn wsl_config(
     config: &RunConfig,
     target: &RunTarget,
@@ -102,17 +125,23 @@ pub fn wsl_config(
     } else {
         remote_command(config, target, root, linux_root)
     };
-    // Outside the project `remote_command` falls back to the project folder: a folder of
-    // this machine is reached through its own `/mnt` path instead.
-    if let Some(dir) = config.cwd.as_ref().map(|d| d.to_path_buf()).filter(|d| d.is_absolute() && !d.starts_with(root))
-    {
-        command.cwd = ide_core::wsl::linux_path(&dir, distro).ok_or_else(|| {
-            IdeError::invalid(format!(
+    // A folder of this machine outside the project is reached through its own `/mnt` path
+    // (`remote_command` would fall back to the project folder).
+    if let Some(dir) = config.cwd.as_ref().map(|d| d.to_path_buf()) {
+        if let Some(rest) = in_project(&dir, root, distro) {
+            command.cwd = format!("{}{rest}", linux_root.trim_end_matches('/'));
+            if command.cwd.is_empty() {
+                command.cwd = "/".into();
+            }
+        } else if let Some(linux) = ide_core::wsl::linux_path(&dir, distro) {
+            command.cwd = linux;
+        } else if dir.is_absolute() {
+            return Err(IdeError::invalid(format!(
                 "Run target '{}' can't reach the working folder {} from WSL",
                 target.name,
                 dir.display()
-            ))
-        })?;
+            )));
+        }
     }
     let mut env = file_env.clone();
     if ide_run::is_python_kind(&config.kind) && !command.env.contains_key("PYTHONUNBUFFERED") {
@@ -206,7 +235,7 @@ mod tests {
         assert_eq!(project_root(&t, Path::new(r"C:\work\proj")).unwrap(), "/mnt/c/work/proj");
         assert_eq!(project_root(&t, Path::new(r"\\wsl.localhost\Ubuntu-24.04\home\me\p")).unwrap(), "/home/me/p");
         let err = project_root(&t, Path::new(r"\\server\share\p")).unwrap_err();
-        assert!(err.message.contains("set the project's Linux path"), "{}", err.message);
+        assert!(err.message.contains("set its Project folder in WSL"), "{}", err.message);
         let custom = RunTarget { project_root: " /c/work/proj/ ".into(), ..t.clone() };
         assert_eq!(project_root(&custom, Path::new(r"\\server\share\p")).unwrap(), "/c/work/proj");
         let slash = RunTarget { project_root: "/".into(), ..t };
@@ -284,11 +313,14 @@ mod tests {
         assert!(err.message.contains("can't reach the working folder"), "{}", err.message);
     }
 
-    #[cfg(unix)]
     #[test]
     fn java_path_lists_are_joined_with_colons() {
-        let args: Vec<String> = ["-cp", "out:lib/*", "-p", "/opt/mods", "Main"].map(String::from).to_vec();
-        assert_eq!(linux_path_lists(&args, Path::new("/p"), "Ubuntu"), ["-cp", "out:lib/*", "-p", "/opt/mods", "Main"]);
+        let args: Vec<String> = ["-cp", r"out;lib\*", "-p", r"E:\mods", "@argfile", "Main"].map(String::from).to_vec();
+        assert_eq!(
+            linux_path_lists(&args, Path::new(r"C:\p"), "Ubuntu"),
+            ["-cp", "out:lib/*", "-p", "/mnt/e/mods", "@argfile", "Main"],
+            "an argfile keeps its name"
+        );
         assert!(is_java("/usr/lib/jvm/bin/java") && is_java(r"C:\jdk\bin\JAVA.EXE") && !is_java("javac"));
     }
 
@@ -331,7 +363,7 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
+    // Windows paths are compared through their Linux paths, so this runs on every system.
     #[test]
     fn windows_paths_are_mapped() {
         let root = Path::new(r"C:\work\proj");
@@ -367,5 +399,25 @@ mod tests {
         c.cwd = Some(Path::new(r"D:\data").to_path_buf().into());
         let out = wsl_config(&c, &target(), root, &linux, "wsl.exe", &BTreeMap::new(), None).unwrap();
         assert_eq!(out.args[3], "/mnt/d/data", "a folder outside the project, through its /mnt path");
+        c.cwd = Some(Path::new(r"C:\work\proj\app").to_path_buf().into());
+        let out = wsl_config(&c, &custom, root, "/home/me/proj", "wsl.exe", &BTreeMap::new(), None).unwrap();
+        assert_eq!(out.args[3], "/home/me/proj/app", "a folder in the project, in its folder there");
+        c.cwd = Some(Path::new(r"C:\work\proj2").to_path_buf().into());
+        let out = wsl_config(&c, &custom, root, "/home/me/proj", "wsl.exe", &BTreeMap::new(), None).unwrap();
+        assert_eq!(out.args[3], "/mnt/c/work/proj2", "a sibling of the project is not in it");
+    }
+
+    #[test]
+    fn this_machines_wslenv_is_passed_on_with_the_runs() {
+        // `wsl.exe` reads only the run's `WSLENV`: without this machine's names first, a value
+        // shared with every WSL command (`setx WSLENV USERPROFILE/p`) would not reach the run.
+        let mut c = config("python", &[]);
+        c.env.insert("DATA".into(), "x".into());
+        let run = |inherited| {
+            wsl_config(&c, &target(), Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), inherited).unwrap().env
+        };
+        assert_eq!(run(Some("USERPROFILE/p:DATA/u"))["WSLENV"], "USERPROFILE/p:DATA/u:PYTHONUNBUFFERED");
+        assert_eq!(run(None)["WSLENV"], "DATA:PYTHONUNBUFFERED");
+        assert_eq!(run(Some(""))["WSLENV"], "DATA:PYTHONUNBUFFERED");
     }
 }

@@ -214,6 +214,8 @@ export function NumberInput({
 }
 
 export interface SelectProps<V extends string> {
+  /** The id a `Row`'s `htmlFor` names. */
+  id?: string;
   value: V;
   options: readonly SelectOption<V>[];
   onChange: (value: V) => void;
@@ -230,10 +232,12 @@ export function Select<V extends string>({
   disabled,
   onPreview,
   className,
+  id,
   ...aria
 }: SelectProps<V>) {
   return (
     <UiSelect<V>
+      id={id}
       value={value}
       options={options}
       onChange={onChange}

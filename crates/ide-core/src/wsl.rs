@@ -35,9 +35,13 @@ pub fn parse(path: &Path) -> Option<WslPath> {
     Some(WslPath { distro: distro.to_owned(), path: format!("/{}", tail.trim_end_matches('/')) })
 }
 
-/// The Linux path of a Windows path seen from `distro`: `C:\a` → `/mnt/c/a` (WSL's default
-/// automount root), `\\wsl.localhost\<distro>\a` → `/a`. `None` for another distro's share,
-/// other network shares and relative paths.
+/// The Linux path of a Windows path seen from `distro`: `C:\a` → `/mnt/c/a`,
+/// `\\wsl.localhost\<distro>\a` → `/a`. `None` for another distro's share, other network
+/// shares and relative paths.
+///
+/// Drives are assumed under WSL's default automount root, `/mnt`. A distribution whose
+/// `/etc/wsl.conf` moves it (`[automount] root = /windir/`) is not read: there the run
+/// target's "Project folder in WSL" setting names the project's folder instead.
 pub fn linux_path(path: &Path, distro: &str) -> Option<String> {
     if let Some(w) = parse(path) {
         return w.distro.eq_ignore_ascii_case(distro).then_some(w.path);
@@ -109,32 +113,33 @@ pub fn share_root(distro: &str) -> std::path::PathBuf {
     format!(r"\\wsl.localhost\{distro}").into()
 }
 
-/// The names of a Linux path, `.` dropped and `..` taking the name before it.
-pub fn path_parts(linux: &str) -> Vec<&str> {
+/// The names of a Linux path, `.` dropped and `..` taking the name before it. `None` when a
+/// `..` would go above the path's start (`/../etc`).
+pub fn path_parts(linux: &str) -> Option<Vec<&str>> {
     let mut parts: Vec<&str> = Vec::new();
     for c in linux.split('/').filter(|c| !c.is_empty() && *c != ".") {
         if c == ".." {
-            parts.pop();
+            parts.pop()?;
         } else {
             parts.push(c);
         }
     }
-    parts
+    Some(parts)
 }
 
 /// Where this machine reads the absolute path `linux` of `distro`: a drive mounted at
-/// `/mnt/<drive>` is read directly, anything else through [`share_root`]. `..` goes up
-/// within `linux`, never above the drive or the share.
-pub fn windows_path(linux: &str, distro: &str) -> std::path::PathBuf {
-    let parts = path_parts(linux);
-    let base = match parts.as_slice() {
-        ["mnt", drive, ..] if drive.len() == 1 && drive.chars().all(|c| c.is_ascii_alphabetic()) => {
-            let base = std::path::PathBuf::from(format!("{}:\\", drive.to_ascii_uppercase()));
-            return parts[2..].iter().fold(base, |p, c| p.join(c));
-        }
-        _ => share_root(distro),
-    };
-    parts.iter().fold(base, |p, c| p.join(c))
+/// `/mnt/<drive>` is read directly, anything else through [`share_root`]. `None` when a `..`
+/// would go above the drive or the distribution's root.
+pub fn windows_path(linux: &str, distro: &str) -> Option<std::path::PathBuf> {
+    let parts = path_parts(linux)?;
+    if let ["mnt", drive, rest @ ..] = parts.as_slice()
+        && drive.chars().count() == 1
+        && drive.chars().all(|c| c.is_ascii_alphabetic())
+    {
+        let base = std::path::PathBuf::from(format!("{}:\\", drive.to_ascii_uppercase()));
+        return Some(rest.iter().fold(base, |p, c| p.join(c)));
+    }
+    Some(parts.iter().fold(share_root(distro), |p, c| p.join(c)))
 }
 
 #[cfg(test)]
@@ -196,9 +201,21 @@ mod tests {
     #[test]
     fn linux_paths_are_read_on_their_drive_or_through_the_share() {
         use std::path::PathBuf;
-        assert_eq!(windows_path("/mnt/d/lib/../x.py", "U"), PathBuf::from("D:\\").join("x.py"));
-        assert_eq!(windows_path("/usr/lib/a.py", "U"), share_root("U").join("usr").join("lib").join("a.py"));
-        assert_eq!(windows_path("/mnt/wsl/x", "U"), share_root("U").join("mnt").join("wsl").join("x"));
+        assert_eq!(windows_path("/mnt/d/lib/../x.py", "U"), Some(PathBuf::from("D:\\").join("x.py")));
+        assert_eq!(windows_path("/usr/lib/a.py", "U"), Some(share_root("U").join("usr").join("lib").join("a.py")));
+        assert_eq!(windows_path("/mnt/wsl/x", "U"), Some(share_root("U").join("mnt").join("wsl").join("x")));
+        assert_eq!(windows_path("/mnt/é/x", "U"), Some(share_root("U").join("mnt").join("é").join("x")));
+    }
+
+    #[test]
+    fn a_path_climbing_above_its_root_is_refused() {
+        assert_eq!(path_parts("/a/./b/../c"), Some(vec!["a", "c"]));
+        assert_eq!(path_parts("/a/.."), Some(vec![]));
+        assert_eq!(path_parts("/../etc/passwd"), None);
+        assert_eq!(path_parts("/a/../../etc"), None);
+        assert_eq!(windows_path("/../etc/passwd", "U"), None);
+        assert_eq!(windows_path("/mnt/c/../../x", "U"), Some(share_root("U").join("x")), "up to the root, not above");
+        assert_eq!(windows_path("/mnt/c/../../../x", "U"), None);
     }
 
     #[test]
