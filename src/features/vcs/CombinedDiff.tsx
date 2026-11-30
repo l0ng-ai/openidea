@@ -37,6 +37,8 @@ import { KIND_COLOR, KIND_LABEL, baseName, fileCount } from "./model";
 import { ownedStagedDocument } from "./stagedDocument";
 import styles from "./CombinedDiff.module.css";
 
+const NO_CHANGES = <T>No changes</T>;
+
 type Kind = "added" | "deleted" | "modified";
 
 /** What happened to the file: one side absent means added or deleted. */
@@ -228,7 +230,7 @@ export function CombinedDiffView({
   tabKey,
   reveal,
   handle,
-  empty = <T>No changes</T>,
+  empty = NO_CHANGES,
   onSeparateTabs,
   toolbarStart,
   toolbarEnd,

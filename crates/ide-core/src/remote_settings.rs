@@ -203,6 +203,9 @@ pub enum RunTargetKind {
     Docker,
     /// A new container of a Compose service (`docker compose run --rm`).
     Compose,
+    /// A WSL distribution on this Windows machine (`wsl.exe -d <distro>`), the project read
+    /// through `/mnt/<drive>`.
+    Wsl,
 }
 
 /// Build, Execution, Deployment › Run Targets: run configurations on another machine
@@ -215,7 +218,8 @@ pub struct RunTarget {
     pub name: String,
     /// [`SshConfiguration::id`] (SSH).
     pub ssh_config: String,
-    /// Remote folder the project is synchronised to and run from (SSH).
+    /// Remote folder the project is synchronised to and run from (SSH); the project's Linux
+    /// path, empty = its `/mnt/<drive>` path (WSL).
     pub project_root: String,
     /// Upload changed project files before each run (SSH).
     pub sync_before_run: bool,
@@ -241,6 +245,8 @@ pub struct RunTarget {
     pub run_options: String,
     /// Run as the image's user instead of the project folder's owner (Linux).
     pub image_user: bool,
+    /// Distribution name, as `wsl.exe -l -q` lists it (WSL).
+    pub distro: String,
 }
 
 /// A plugin-owned argv wrapper for project runs (API 1.4).
