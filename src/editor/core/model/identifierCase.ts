@@ -81,14 +81,20 @@ export function toIdentifierCase(text: string, style: IdentifierCase): string {
 
 /**
  * `text` in the next style of the cycle, skipping the styles that write it the
- * same way; null when none writes it differently.
+ * same way and those `enabled` turns off (Settings › Editor › General › Smart
+ * Keys); null when none writes it differently.
  */
-export function cycleIdentifierCase(text: string): string | null {
+export function cycleIdentifierCase(
+  text: string,
+  enabled: Readonly<Partial<Record<IdentifierCase, boolean>>> = {},
+): string | null {
   const current = identifierCase(text);
   if (!current) return null;
   // One word has three spellings, not five: name → Name → NAME.
   const single = identifierWords(text).length === 1 && !SEPARATOR.test(text);
-  const order: readonly IdentifierCase[] = single ? ["camel", "pascal", "screaming", "snake"] : identifierCases;
+  const all: readonly IdentifierCase[] = single ? ["camel", "pascal", "screaming", "snake"] : identifierCases;
+  // The style the name is written in stays the starting point even when it is turned off.
+  const order = all.filter((style) => style === current || enabled[style] !== false);
   const start = Math.max(0, order.indexOf(current));
   for (let step = 1; step <= order.length; step++) {
     const next = toIdentifierCase(text, order[(start + step) % order.length]!);
