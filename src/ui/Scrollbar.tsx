@@ -17,7 +17,8 @@ export const hideNativeHorizontalScrollbar = styles.hideNativeHorizontal;
  * native one scrolls asynchronously in WebKit and shows blank rows until the
  * page catches up.
  *
- * Pass the scrollable content size to remeasure when content grows. The vertical
+ * Pass the scrollable content size to remeasure when content grows; content that grows without it is
+ * caught by observing the scroller's children. The vertical
  * scrollbar sets `data-scrollbar-shown` when needed. The horizontal overlay appears
  * on scroll and fades when idle.
  */
@@ -83,7 +84,16 @@ export function Scrollbar({
       lastLeft = el.scrollLeft;
       sync();
     });
-    observer.observe(el);
+    // The scroller's size does not change when its content grows (a Markdown preview reflowing),
+    // so observe its children too, and again when they are replaced.
+    const observe = () => {
+      observer.disconnect();
+      observer.observe(el);
+      for (const child of el.children) observer.observe(child);
+    };
+    observe();
+    const replaced = new MutationObserver(observe);
+    replaced.observe(el, { childList: true });
     window.addEventListener("blur", endDrag);
     return () => {
       endDrag();
@@ -91,6 +101,7 @@ export function Scrollbar({
       window.clearTimeout(hideTimer.current);
       el.removeEventListener("scroll", onScroll);
       observer.disconnect();
+      replaced.disconnect();
     };
   }, [target, endDrag, horizontal, scheduleHide]);
 
