@@ -3332,6 +3332,103 @@ pub async fn vcs_shelf_import(
     .await
 }
 
+/// The changelists the non-Git working copy at `repo` keeps itself; `None` when the root
+/// (Git) leaves them to the IDE's lists ([`vcs_changelists_load`]).
+#[command(trust = trusted)]
+pub async fn vcs_backend_changelists(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+) -> IdeResult<Option<Vec<BackendChangelist>>> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || match project.backend_at(repo.as_deref()) {
+        Some(backend) => backend.changelists(),
+        None => Ok(None),
+    })
+    .await
+}
+
+/// Creates a changelist of the working copy at `repo`; returns its id.
+#[command(trust = trusted)]
+pub async fn vcs_backend_changelist_create(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    name: String,
+    comment: String,
+) -> IdeResult<String> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || {
+        let id = project.with_backend_at(repo.as_deref(), |b| b.create_changelist(&name, &comment))?;
+        project.vcs_changed();
+        Ok(id)
+    })
+    .await
+}
+
+#[command(trust = trusted)]
+pub async fn vcs_backend_changelist_edit(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    id: String,
+    name: String,
+    comment: String,
+) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || {
+        project.with_backend_at(repo.as_deref(), |b| b.edit_changelist(&id, &name, &comment))?;
+        project.vcs_changed();
+        Ok(())
+    })
+    .await
+}
+
+#[command(trust = trusted)]
+pub async fn vcs_backend_changelist_delete(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    id: String,
+) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || {
+        project.with_backend_at(repo.as_deref(), |b| b.delete_changelist(&id))?;
+        project.vcs_changed();
+        Ok(())
+    })
+    .await
+}
+
+/// Moves `paths` to changelist `id` of the working copy each belongs to.
+#[command(trust = trusted)]
+pub async fn vcs_backend_changelist_move(host: &Host, window: &str, paths: Vec<PathBuf>, id: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || {
+        let mut groups: Vec<(std::sync::Arc<dyn Backend>, Vec<PathBuf>)> = Vec::new();
+        for path in paths {
+            let backend = project.backend_of(&path).ok_or_else(|| {
+                ide_core::IdeError::invalid(format!("{} is not in a working copy with changelists", path.display()))
+            })?;
+            match groups.iter_mut().find(|(b, _)| b.root() == backend.root()) {
+                Some((_, mine)) => mine.push(path),
+                None => groups.push((backend, vec![path])),
+            }
+        }
+        for (backend, mine) in &groups {
+            backend.move_to_changelist(mine, &id)?;
+        }
+        project.vcs_changed();
+        Ok(())
+    })
+    .await
+}
+
 #[command(trust = always)]
 pub async fn vcs_changelists_load(host: &Host, window: &str) -> IdeResult<ChangelistState> {
     let project = host.project(window)?;
@@ -3415,6 +3512,11 @@ ide_command::domain!(
     vcs_branch_info,
     vcs_check_incoming,
     vcs_branches,
+    vcs_backend_changelists,
+    vcs_backend_changelist_create,
+    vcs_backend_changelist_edit,
+    vcs_backend_changelist_delete,
+    vcs_backend_changelist_move,
     vcs_changelists_load,
     vcs_changelists_save,
     vcs_checkout,

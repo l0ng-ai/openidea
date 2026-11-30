@@ -9,8 +9,8 @@ use ide_host::{
     ops::{fs, vcs},
 };
 use ide_vcs::{
-    Backend, BackendProvider, BlameLine, BlockHistory, Branch, ChangeKind, ChangedFile, Commit, CommitOptions,
-    FileStatus, LineHunk, LogDetails, LogQuery, PendingChange, RevisionChange, TextEncoding, VcsKind,
+    Backend, BackendChangelist, BackendProvider, BlameLine, BlockHistory, Branch, ChangeKind, ChangedFile, Commit,
+    CommitOptions, FileStatus, LineHunk, LogDetails, LogQuery, PendingChange, RevisionChange, TextEncoding, VcsKind,
 };
 use parking_lot::Mutex;
 use std::collections::BTreeSet;
@@ -30,6 +30,8 @@ struct Fake {
     opened: Mutex<Vec<PathBuf>>,
     /// The line of development checked out (`trunk` until switched).
     head: Mutex<String>,
+    /// Its own changelists, named lists like Subversion's.
+    lists: Mutex<Vec<BackendChangelist>>,
 }
 
 impl Backend for Fake {
@@ -66,6 +68,34 @@ impl Backend for Fake {
     }
     fn switch_to(&self, branch: &str) -> IdeResult<()> {
         *self.head.lock() = branch.into();
+        Ok(())
+    }
+    fn changelists(&self) -> IdeResult<Option<Vec<BackendChangelist>>> {
+        Ok(Some(self.lists.lock().clone()))
+    }
+    fn create_changelist(&self, name: &str, comment: &str) -> IdeResult<String> {
+        let list = BackendChangelist { id: name.into(), name: name.into(), comment: comment.into(), files: Vec::new() };
+        self.lists.lock().push(list);
+        Ok(name.into())
+    }
+    fn edit_changelist(&self, id: &str, name: &str, comment: &str) -> IdeResult<()> {
+        let mut lists = self.lists.lock();
+        let list = lists.iter_mut().find(|l| l.id == id).ok_or_else(|| IdeError::not_found(id))?;
+        (list.name, list.comment) = (name.into(), comment.into());
+        Ok(())
+    }
+    fn delete_changelist(&self, id: &str) -> IdeResult<()> {
+        self.lists.lock().retain(|l| l.id != id);
+        Ok(())
+    }
+    fn move_to_changelist(&self, paths: &[PathBuf], id: &str) -> IdeResult<()> {
+        let mut lists = self.lists.lock();
+        for list in lists.iter_mut() {
+            list.files.retain(|f| !paths.contains(&f.0));
+        }
+        if let Some(list) = lists.iter_mut().find(|l| l.id == id) {
+            list.files.extend(paths.iter().map(|p| p.clone().into()));
+        }
         Ok(())
     }
     fn status(&self) -> IdeResult<Vec<FileStatus>> {
@@ -210,6 +240,7 @@ impl BackendProvider for Provider {
                     staged: Mutex::default(),
                     opened: Mutex::default(),
                     head: Mutex::new("trunk".into()),
+                    lists: Mutex::default(),
                 });
                 found.push(fake.clone());
                 fake
@@ -348,6 +379,26 @@ async fn git_inside_a_working_copy_keeps_its_files_and_its_changes() {
     vcs::vcs_stage(&host, "main", vec![outside.clone(), untracked.clone()]).await.unwrap();
     assert_eq!(*fake.staged.lock(), std::slice::from_ref(&outside));
     assert_eq!(git(&lib, &["status", "--porcelain", "new.txt"]), "A  new.txt");
+
+    // The working copy's own changelists; the Git root keeps the IDE's lists.
+    assert_eq!(vcs::vcs_backend_changelists(&host, "main", Some(lib.clone())).await.unwrap(), None);
+    let id = vcs::vcs_backend_changelist_create(&host, "main", Some(root.clone()), "ui".into(), String::new())
+        .await
+        .unwrap();
+    vcs::vcs_backend_changelist_move(&host, "main", vec![outside.clone()], id.clone()).await.unwrap();
+    assert!(vcs::vcs_backend_changelist_move(&host, "main", vec![untracked.clone()], id.clone()).await.is_err());
+    vcs::vcs_backend_changelist_edit(&host, "main", Some(root.clone()), id.clone(), "UI".into(), "menus".into())
+        .await
+        .unwrap();
+    let lists = vcs::vcs_backend_changelists(&host, "main", Some(root.clone())).await.unwrap().unwrap();
+    assert_eq!(lists.len(), 1);
+    assert_eq!((lists[0].name.as_str(), lists[0].comment.as_str()), ("UI", "menus"));
+    assert_eq!(lists[0].files.iter().map(|f| f.0.clone()).collect::<Vec<_>>(), std::slice::from_ref(&outside));
+    vcs::vcs_backend_changelist_delete(&host, "main", Some(root.clone()), id).await.unwrap();
+    assert_eq!(vcs::vcs_backend_changelists(&host, "main", Some(root.clone())).await.unwrap(), Some(Vec::new()));
+    assert!(
+        vcs::vcs_backend_changelist_create(&host, "main", Some(lib.clone()), "x".into(), String::new()).await.is_err()
+    );
 
     // A server that cannot be reached leaves the Git changes visible.
     fake.unreachable.store(true, Ordering::Release);

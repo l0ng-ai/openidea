@@ -25,8 +25,8 @@
 //! upcasting to `&dyn Any` and downcasting.
 
 use crate::{
-    BlameLine, BlockHistory, Branch, ChangedFile, Commit, CommitOptions, FileStatus, LineHunk, LogDetails, LogQuery,
-    PendingChange, Repo, RevisionChange, TextEncoding, VcsKind,
+    BackendChangelist, BlameLine, BlockHistory, Branch, ChangedFile, Commit, CommitOptions, FileStatus, LineHunk,
+    LogDetails, LogQuery, PendingChange, Repo, RevisionChange, TextEncoding, VcsKind,
 };
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use std::any::Any;
@@ -214,6 +214,38 @@ pub trait Backend: Send + Sync + Any {
         Err(IdeError::unavailable("this version control system cannot switch branches"))
     }
 
+    // ---- changelists the system keeps itself ----
+
+    /// The working copy's own changelists (`svn changelist`, Perforce pending
+    /// changes), which the Commit window shows for this root instead of the
+    /// IDE's lists. `None` (Git) leaves the grouping to the IDE
+    /// (`.openidea/changelists.json`).
+    fn changelists(&self) -> IdeResult<Option<Vec<BackendChangelist>>> {
+        Ok(None)
+    }
+
+    /// Creates an empty changelist and returns its id (`p4 change`; a
+    /// Subversion list is its name, and exists once a file is moved to it).
+    fn create_changelist(&self, _name: &str, _comment: &str) -> IdeResult<String> {
+        Err(no_changelists())
+    }
+
+    /// Renames or re-describes changelist `id`.
+    fn edit_changelist(&self, _id: &str, _name: &str, _comment: &str) -> IdeResult<()> {
+        Err(no_changelists())
+    }
+
+    /// Deletes changelist `id`; its files go to the default list.
+    fn delete_changelist(&self, _id: &str) -> IdeResult<()> {
+        Err(no_changelists())
+    }
+
+    /// Moves `paths` to changelist `id` ([`crate::changelists::DEFAULT_ID`] is
+    /// the default list): `svn changelist` / `--remove`, `p4 reopen -c`.
+    fn move_to_changelist(&self, _paths: &[PathBuf], _id: &str) -> IdeResult<()> {
+        Err(no_changelists())
+    }
+
     // ---- IDE file operations ----
 
     /// The editor is about to make read-only `paths` writable (Make File
@@ -255,6 +287,10 @@ pub trait Backend: Send + Sync + Any {
     fn as_git(&self) -> Option<&Repo> {
         None
     }
+}
+
+fn no_changelists() -> IdeError {
+    IdeError::unavailable("this version control system keeps no changelists; the IDE does")
 }
 
 impl Backend for Repo {

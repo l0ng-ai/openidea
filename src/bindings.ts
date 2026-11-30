@@ -2330,6 +2330,17 @@ export const commands = {
 	vcsApplyMappedPatch: (repo: string | null, base: string | null, patch: string, paths: string[] | null, mappings: PatchPathMapping[]) => typedError<ProjectPatchOutcome, IdeError>(__TAURI_INVOKE("vcs_apply_mapped_patch", { repo, base, patch, paths, mappings })),
 	vcsApplyPatch: (repo: string | null, patch: string, paths: string[] | null) => typedError<ApplyOutcome, IdeError>(__TAURI_INVOKE("vcs_apply_patch", { repo, patch, paths })),
 	vcsApplyProjectPatch: (base: string, patch: string, paths: string[] | null) => typedError<ProjectPatchOutcome, IdeError>(__TAURI_INVOKE("vcs_apply_project_patch", { base, patch, paths })),
+	/**  Creates a changelist of the working copy at `repo`; returns its id. */
+	vcsBackendChangelistCreate: (repo: string | null, name: string, comment: string) => typedError<string, IdeError>(__TAURI_INVOKE("vcs_backend_changelist_create", { repo, name, comment })),
+	vcsBackendChangelistDelete: (repo: string | null, id: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_backend_changelist_delete", { repo, id })),
+	vcsBackendChangelistEdit: (repo: string | null, id: string, name: string, comment: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_backend_changelist_edit", { repo, id, name, comment })),
+	/**  Moves `paths` to changelist `id` of the working copy each belongs to. */
+	vcsBackendChangelistMove: (paths: string[], id: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_backend_changelist_move", { paths, id })),
+	/**
+	 *  The changelists the non-Git working copy at `repo` keeps itself; `None` when the root
+	 *  (Git) leaves them to the IDE's lists ([`vcs_changelists_load`]).
+	 */
+	vcsBackendChangelists: (repo: string | null) => typedError<BackendChangelist[] | null, IdeError>(__TAURI_INVOKE("vcs_backend_changelists", { repo })),
 	vcsBlame: (path: string, text: string | null, revision: string | null) => typedError<BlameLine_Serialize[], IdeError>(__TAURI_INVOKE("vcs_blame", { path, text, revision })),
 	/**
 	 *  History for Selection: commits that changed `lines` (0-based, inclusive) of `path`'s
@@ -4603,6 +4614,17 @@ export type AutoUpload = "never" |
 "onExplicitSave" | 
 /**  Every save, including autosave and external changes. */
 "always";
+
+/**
+ *  A changelist a version control system keeps itself (`svn changelist`, a Perforce
+ *  pending change), with its files. Id [`changelists::DEFAULT_ID`] is the default list.
+ */
+export type BackendChangelist = {
+	id: string,
+	name: string,
+	comment?: string,
+	files: IpcPath[],
+};
 
 /**  Appearance › Background Image. An empty `path` shows no image. */
 export type BackgroundImageSettings = {
