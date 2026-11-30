@@ -1,9 +1,10 @@
 /**
- * Debugging Python on run targets: the run starts the program under debugpy (the bootstrap
- * of `ide_remote::docker`) in a new container, or on the SSH host with an SSH forward of
- * the port, and the bootstrap prints the port once debugpy listens; the debugger then
- * attaches like a Python Remote Debug configuration, with the project folder mapped.
- * Output stays in the Run tab; stopping the debugger stops the program.
+ * Debugging Python and Node.js on run targets: the run starts the program under debugpy (the
+ * bootstrap of `ide_remote::docker`), or Node.js with `--inspect-brk`, in a new container, or on
+ * the SSH host with an SSH forward of the port. Once debugpy listens the bootstrap prints the
+ * port; Node prints its own `Debugger listening` line, after the IDE's line naming the project
+ * folder there. The debugger then attaches like Python Remote Debug or Attach to Node.js, with
+ * the project folder mapped. Output stays in the Run tab; stopping the debugger stops the program.
  */
 import { executeAction } from "@/platform/actions";
 import type { RunConfig } from "@/platform/ipc";
@@ -19,6 +20,12 @@ const STARTING = "debugpy is starting";
 /** The bootstrap's line (`ide_remote::docker::DEBUG_READY`). */
 const READY = /^debugpy is waiting for the debugger on port (\d+), project folder (.+)$/;
 
+/** The IDE's line before a Node.js debug run starts (`ide_remote::docker::NODE_DEBUG_FOLDER`). */
+const NODE_FOLDER = "Starting Node.js for the debugger, project folder ";
+
+/** Node's line once the inspector listens (`Debugger listening on ws://0.0.0.0:9229/<id>`). */
+const INSPECTOR = /^Debugger listening on ws:\/\/(?:\[[^\]]*\]|[^/:]+):(\d+)\//;
+
 interface Ready {
   port: number;
   remoteRoot: string;
@@ -30,17 +37,31 @@ export function debugpyReady(line: string): Ready | null {
   return m ? { port: Number(m[1]), remoteRoot: m[2]! } : null;
 }
 
-/** `config` as the backend runs it for debugging: under debugpy, waiting for the debugger. */
+/** The project folder on the target, from the IDE's line before a Node.js debug run. */
+export function nodeDebugFolder(line: string): string | null {
+  const text = line.trim();
+  return text.startsWith(NODE_FOLDER) ? text.slice(NODE_FOLDER.length) : null;
+}
+
+/** The inspector's port, from Node's line once it listens. */
+export function inspectorPort(line: string): number | null {
+  const m = INSPECTOR.exec(line.trim());
+  return m ? Number(m[1]) : null;
+}
+
+/** `config` as the backend runs it for debugging: under debugpy or with Node's inspector, waiting for the debugger. */
 export function targetDebugLaunch(config: RunConfig): RunConfig {
   return { ...config, params: { ...config.params, targetDebug: "true" } };
 }
 
-/** Runs `config` on its run target under debugpy and attaches the debugger. */
+/** Runs `config` on its run target under debugpy (Node.js: with its inspector) and attaches the debugger. */
 export async function debugOnTarget(config: RunConfig): Promise<void> {
   const target = targetOf(config);
   const container = !target || inContainer(target);
+  const node = config.debugAdapter === "js-debug";
   let sessionId: string | null = null;
   let ready: Ready | null = null;
+  let nodeFolder: string | null = null;
   let done = false;
   const pending: { timer?: ReturnType<typeof setTimeout>; unsubscribe?: () => void } = {};
   const finish = () => {
@@ -63,7 +84,7 @@ export async function debugOnTarget(config: RunConfig): Promise<void> {
     const runId = useRun.getState().sessions.find((s) => s.id === sessionId)?.runId ?? null;
     void executeAction("debug.attach", {
       name: config.name,
-      adapter: "debugpy",
+      adapter: node ? "js-debug" : "debugpy",
       hostName: "127.0.0.1",
       port,
       remoteRoot,
@@ -75,13 +96,15 @@ export async function debugOnTarget(config: RunConfig): Promise<void> {
     if (done || pending.timer) return;
     pending.timer = setTimeout(() => {
       fail(
-        container
-          ? tx(
-              "debugpy did not become ready within 120 seconds. Check the Run console and the container's Python interpreter.",
-            )
-          : tx(
-              "debugpy did not become ready within 120 seconds. Check the Run console and the SSH host's Python interpreter.",
-            ),
+        node
+          ? tx("The Node.js inspector did not become ready within 120 seconds. Check the Run console.")
+          : container
+            ? tx(
+                "debugpy did not become ready within 120 seconds. Check the Run console and the container's Python interpreter.",
+              )
+            : tx(
+                "debugpy did not become ready within 120 seconds. Check the Run console and the SSH host's Python interpreter.",
+              ),
       );
       if (sessionId) void stopSession(sessionId);
     }, 120_000);
@@ -92,11 +115,18 @@ export async function debugOnTarget(config: RunConfig): Promise<void> {
       if (done) return;
       // Over SSH the project and debugpy may be uploaded first, for as long as the link needs:
       // the wait starts with the program.
-      if (line.trim() === STARTING) startTimer();
-      const parsed = debugpyReady(line);
+      if (!node && line.trim() === STARTING) startTimer();
+      const port = node && nodeFolder !== null ? inspectorPort(line) : null;
+      const parsed = node ? (port === null ? null : { port, remoteRoot: nodeFolder! }) : debugpyReady(line);
       if (!parsed) return;
       ready = parsed;
       if (sessionId) attach(ready);
+    },
+    onSystemLine: (line) => {
+      const folder = node && !done ? nodeDebugFolder(line) : null;
+      if (folder === null) return;
+      nodeFolder = folder;
+      startTimer();
     },
   });
   if (!session) return;
@@ -106,9 +136,13 @@ export async function debugOnTarget(config: RunConfig): Promise<void> {
     if (!current || current.stopped || current.status === "failed") finish();
     else if (!isLive(current))
       fail(
-        container
-          ? tx("The container exited before debugpy was ready. Check the Run console for errors.")
-          : tx("The program exited before debugpy was ready. Check the Run console for errors."),
+        node
+          ? container
+            ? tx("The container exited before the Node.js inspector was ready. Check the Run console for errors.")
+            : tx("The program exited before the Node.js inspector was ready. Check the Run console for errors.")
+          : container
+            ? tx("The container exited before debugpy was ready. Check the Run console for errors.")
+            : tx("The program exited before debugpy was ready. Check the Run console for errors."),
       );
   };
   pending.unsubscribe = useRun.subscribe(check);

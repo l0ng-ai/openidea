@@ -33,12 +33,13 @@ pub struct ContainerRun<'a> {
     pub name: &'a str,
     /// `--user uid:gid`; `None` keeps the image's user.
     pub user: Option<(u32, u32)>,
-    /// Runs the Python program under debugpy, for the debugger to attach.
+    /// Runs the program for the debugger to attach: Python under debugpy, Node.js (a `js-debug`
+    /// configuration) with its inspector waiting.
     pub debug: Option<ContainerDebug<'a>>,
 }
 
-/// A debug run: the program starts under [`DEBUG_BOOTSTRAP`], which waits for the
-/// debugger on `port` (published on this machine's loopback interface only).
+/// A debug run: the program starts under [`DEBUG_BOOTSTRAP`] (Node.js: with `--inspect-brk`),
+/// which waits for the debugger on `port` (published on this machine's loopback interface only).
 pub struct ContainerDebug<'a> {
     pub port: u16,
     /// Folder on this machine holding [`DEBUG_BOOTSTRAP`] as [`DEBUG_BOOTSTRAP_NAME`].
@@ -57,6 +58,14 @@ const DEBUG_DIR: &str = "/opt/openidea/debug";
 const DEBUGPY_DIR: &str = "/opt/openidea/debugpy-lib";
 /// Start of the line the bootstrap prints when the debugger can attach.
 pub const DEBUG_READY: &str = "debugpy is waiting for the debugger on port ";
+/// Start of the line printed before a Node.js program starts for debugging on a run target,
+/// followed by the project folder there. Node prints `Debugger listening on ws://…` itself.
+pub const NODE_DEBUG_FOLDER: &str = "Starting Node.js for the debugger, project folder ";
+
+/// Whether a debug run of `config` starts Node.js with its inspector rather than debugpy.
+pub fn node_debug(config: &RunConfig) -> bool {
+    config.debug_adapter.as_deref() == Some("js-debug")
+}
 
 /// The container folder of the project when a Docker target sets none.
 pub fn default_container_root(root: &Path) -> String {
@@ -243,9 +252,12 @@ pub fn container_config(config: &RunConfig, run: &ContainerRun) -> IdeResult<Run
     if let Some((uid, gid)) = run.user {
         args.extend(["--user".into(), format!("{uid}:{gid}")]);
     }
+    let node = node_debug(config);
     if let Some(debug) = &run.debug {
         let port = debug.port;
         args.extend(["--publish".into(), format!("127.0.0.1:{port}:{port}")]);
+    }
+    if let Some(debug) = run.debug.as_ref().filter(|_| !node) {
         args.extend(["--volume".into(), format!("{}:{DEBUG_DIR}:ro", debug.bootstrap_dir.to_string_lossy())]);
         if let Some(lib) = debug.debugpy {
             args.extend(["--volume".into(), format!("{}:{DEBUGPY_DIR}:ro", lib.to_string_lossy())]);
@@ -262,11 +274,15 @@ pub fn container_config(config: &RunConfig, run: &ContainerRun) -> IdeResult<Run
     match (command.shell_line, &run.debug) {
         (Some(_), Some(_)) => {
             return Err(IdeError::invalid(format!(
-                "'{}' is a shell command line: only a Python script, module or console script can be debugged in a container. Set Command to the Python executable and put the script or -m module in Arguments",
+                "'{}' is a shell command line: only a Python or Node.js program can be debugged in a container. Set Command to the Python or Node.js executable and put the script in Arguments",
                 config.name
             )));
         }
         (Some(line), None) => args.extend(["sh".into(), "-c".into(), line]),
+        // Inside the container the inspector listens on every interface, for the published port.
+        (None, Some(debug)) if node => {
+            args.extend(node_debug_command(&command.program, &command.args, "0.0.0.0", debug.port)?)
+        }
         (None, Some(debug)) => {
             let bootstrap = format!("{DEBUG_DIR}/{DEBUG_BOOTSTRAP_NAME}");
             args.extend(debug_command(
@@ -345,6 +361,43 @@ const PYTHON_RUNNERS: [&str; 6] = ["uv", "poetry", "pdm", "pipenv", "hatch", "ry
 fn is_python(program: &str) -> bool {
     let name = program.rsplit('/').next().unwrap_or(program);
     name == "python" || name == "python2" || name.starts_with("python3")
+}
+
+/// Why tsx can't be debugged on a run target yet: js-debug's attach never lets the program start
+/// past tsx's loader worker.
+const TSX_UNSUPPORTED: &str = "tsx can't be debugged on a run target yet: the program does not start once the debugger attaches. For TypeScript, set the Node interpreter to node and add --experimental-strip-types to the Node options";
+
+/// `program args` (a Node.js command on a run target) with the inspector waiting for the debugger
+/// on `host:port`: `--inspect-brk` goes right after `node`, so the configuration's Node options keep
+/// applying.
+pub(crate) fn node_debug_command(program: &str, args: &[String], host: &str, port: u16) -> IdeResult<Vec<String>> {
+    let name = |s: &str| s.rsplit(['/', '\\']).next().unwrap_or(s).trim_end_matches(".exe").to_owned();
+    // `node --import tsx` registers the same loader worker (`--loader tsx` fails on its own).
+    let tsx_import = |value: &str| value == "tsx" || value.starts_with("tsx/") || value.contains("/tsx/");
+    let mut imports_tsx = false;
+    let mut i = 0;
+    while let Some(a) = args.get(i).filter(|a| a.starts_with('-')) {
+        if a == "--import" {
+            imports_tsx |= args.get(i + 1).is_some_and(|v| tsx_import(v));
+            i += 1;
+        }
+        imports_tsx |= a.strip_prefix("--import=").is_some_and(tsx_import);
+        i += 1;
+    }
+    match name(program).as_str() {
+        "node" if imports_tsx => return Err(IdeError::invalid(TSX_UNSUPPORTED)),
+        "node" => {}
+        "tsx" => return Err(IdeError::invalid(TSX_UNSUPPORTED)),
+        "npx" if args.first().is_some_and(|a| a == "tsx") => return Err(IdeError::invalid(TSX_UNSUPPORTED)),
+        _ => {
+            return Err(IdeError::invalid(format!(
+                "`{program}` can't be debugged on a run target: set the Node interpreter to node"
+            )));
+        }
+    }
+    let mut line = vec![program.to_owned(), format!("--inspect-brk={host}:{port}")];
+    line.extend(args.iter().cloned());
+    Ok(line)
 }
 
 /// The command line that runs `program args` under [`DEBUG_BOOTSTRAP`] (at `bootstrap` in the
@@ -739,6 +792,52 @@ mod tests {
             Some(ContainerDebug { port: 41234, bootstrap_dir: Path::new("/data/container-debug"), debugpy: None });
         let args = container_config(&config("python3", &["main.py"]), &r).unwrap().args.join(" ");
         assert!(args.contains("openidea/debug:ro python:3.12") && !args.contains("debugpy-lib"), "{args}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn debug_starts_node_with_the_inspector_on_the_published_port() {
+        let target = RunTarget { kind: RunTargetKind::Docker, image: "node:22".into(), ..Default::default() };
+        let line = |command: &str, args: &[&str]| {
+            let c = RunConfig { debug_adapter: Some("js-debug".into()), ..config(command, args) };
+            let args = debugged(&target, &c).unwrap().join(" ");
+            assert!(args.contains("--publish 127.0.0.1:41234:41234 node:22"), "{args}");
+            assert!(!args.contains("openidea/debug"), "no bootstrap for Node.js: {args}");
+            args.split_once("node:22 ").unwrap().1.to_owned()
+        };
+        let inspect = "--inspect-brk=0.0.0.0:41234";
+        assert_eq!(
+            line("/usr/local/bin/node", &["--env-file=.env", "/work/proj/main.js", "a"]),
+            format!("node {inspect} --env-file=.env /workspaces/proj/main.js a"),
+            "the configuration's Node options stay"
+        );
+        assert_eq!(
+            line("node", &["--import", "./setup.mjs", "main.js", "--import", "tsx"]),
+            format!("node {inspect} --import ./setup.mjs main.js --import tsx"),
+            "other imports, and the program's own arguments, don't count"
+        );
+        assert_eq!(
+            line("node", &["--experimental-strip-types", "main.ts"]),
+            format!("node {inspect} --experimental-strip-types main.ts")
+        );
+        // tsx hangs once js-debug attaches: refused, pointing to type stripping.
+        for (command, args, error) in [
+            ("/work/proj/node_modules/.bin/tsx", &["main.ts"][..], "--experimental-strip-types"),
+            ("npx", &["tsx", "main.ts"][..], "tsx can't be debugged"),
+            ("node", &["--import", "tsx", "main.ts"][..], "tsx can't be debugged"),
+            ("node", &["--import=tsx/esm", "main.ts"][..], "tsx can't be debugged"),
+            (
+                "node",
+                &["--env-file=.env", "--import", "/opt/lib/node_modules/tsx/dist/loader.mjs", "main.ts"][..],
+                "tsx",
+            ),
+            ("npm", &["run", "dev"][..], "set the Node interpreter to node"),
+            ("node main.js", &[][..], "shell command line"),
+        ] {
+            let c = RunConfig { debug_adapter: Some("js-debug".into()), ..config(command, args) };
+            let err = debugged(&target, &c).unwrap_err();
+            assert!(err.message.contains(error), "{command}: {}", err.message);
+        }
     }
 
     #[test]
