@@ -5,6 +5,7 @@ line-comment = "//"
 block-comment = ["/*", "*/"]
 indent = { tab-size = 4, insert-spaces = true }
 ui-mode = "Objective-C"
+tree-sitter = "objc"
 
 [[language-servers]]
 name = "clangd"

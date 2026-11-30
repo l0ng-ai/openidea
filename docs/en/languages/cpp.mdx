@@ -12,7 +12,9 @@ OpenIDEA supports C, C++, Objective-C and Objective-C++ through [clangd](https:/
 | Objective-C   | `.m`                                                                                                  | clangd          | lldb-dap           |
 | Objective-C++ | `.mm`                                                                                                 | clangd          | lldb-dap           |
 
-`.h` files open as C. To treat headers as C++, change the association in **Settings › Editor › File Types**.
+`.h` files open as C. To treat headers as C++, or Objective-C headers as Objective-C so the outline shows their `@interface` and `@protocol` blocks, change the association in **Settings › Editor › File Types**.
+
+The outline of Objective-C files lists `@interface`, `@implementation` and `@protocol` blocks, categories, methods by selector (`initWithName:age:`), properties, instance variables, C functions and `#pragma mark` labels. Objective-C++ files use the same grammar, so their C++ declarations outside Objective-C blocks (namespaces, classes) are not listed.
 
 ## Language server
 
