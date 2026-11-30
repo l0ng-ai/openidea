@@ -7,7 +7,7 @@
  * pointed at that workspace. Opening a project whose `Pods/Manifest.lock` differs from
  * `Podfile.lock` offers Pod Install.
  */
-import { registerActions } from "@/platform/actions";
+import { executeAction, getAction, registerActions } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri, type RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -18,7 +18,6 @@ import {
   registerMenuSlotItem,
   type MenuGroupContext,
 } from "@/workbench/contributions";
-import { checkXcodeBsp } from "@/features/tools/xcodeBsp";
 import { loadConfigs, startRun, useRun } from "./store";
 
 export type PodOperation = "install" | "update";
@@ -93,7 +92,10 @@ async function refreshBsp(dir: string) {
   const workspace = names.filter((n) => n.endsWith(".xcworkspace")).sort()[0] ?? null;
   const buildServer = names.includes("buildServer.json") ? await readText(`${dir}/buildServer.json`) : null;
   const next = bspAfterInstall(workspace, buildServer, names.includes(".bsp"));
-  if (next === "offer") return void checkXcodeBsp(true).catch(() => {});
+  if (next === "offer") {
+    if (getAction("xcode.bsp.check")) void executeAction("xcode.bsp.check");
+    return;
+  }
   if (next !== "regenerate" || !workspace) return;
   try {
     await call(commands.xcodeBspGenerate("xcode-build-server", workspace));
