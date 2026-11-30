@@ -308,6 +308,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             {
                 page_swipe::forget(window.label());
+                macos::forget_background(window.label());
                 titlebar::forget(window);
             }
             if windows::auxiliary_parent(window.label()).is_none() {
