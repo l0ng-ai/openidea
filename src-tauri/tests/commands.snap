@@ -777,6 +777,11 @@ vcs_add_worktree                             trusted            project_host bin
 vcs_apply_mapped_patch                       trusted            project_host bindings async
 vcs_apply_patch                              trusted            project_host bindings async
 vcs_apply_project_patch                      trusted            project_host bindings async
+vcs_backend_changelist_create                trusted            project_host bindings async
+vcs_backend_changelist_delete                trusted            project_host bindings async
+vcs_backend_changelist_edit                  trusted            project_host bindings async
+vcs_backend_changelist_move                  trusted            project_host bindings async
+vcs_backend_changelists                      trusted            project_host bindings async
 vcs_blame                                    always             project_host bindings async
 vcs_block_history                            always             project_host bindings async
 vcs_block_history_revisions                  always             project_host bindings async
