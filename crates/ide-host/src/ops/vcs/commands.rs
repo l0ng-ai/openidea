@@ -72,22 +72,36 @@ pub async fn revision_virtual_document(
     uri: &str,
     encoding: Option<&str>,
 ) -> IdeResult<ide_lsp::types::VirtualDocument> {
+    Ok(revision_virtual_document_and_path(host, window, uri, encoding).await?.0)
+}
+
+/// As [`revision_virtual_document`], but also returns the blob's working-copy
+/// path: callers that need it must not decode the URI a second time.
+pub async fn revision_virtual_document_and_path(
+    host: &Host,
+    window: &str,
+    uri: &str,
+    encoding: Option<&str>,
+) -> IdeResult<(ide_lsp::types::VirtualDocument, PathBuf)> {
     let target = revision_target(uri)?;
     let path = target.repo.join(&target.path);
     let (text, charset, has_bom) = revision_text(host, window, &path, &target.revision, encoding)
         .await?
         .ok_or_else(|| ide_core::IdeError::not_found("file is absent at this revision"))?;
-    Ok(ide_lsp::types::VirtualDocument {
-        uri: uri.into(),
-        language_id: host.languages.detect(&target.path, text.lines().next()),
-        text,
-        title: target.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-        description: Some(format!("{} · {}", target.repo.display(), target.revision)),
-        decompiled: false,
-        encoding: charset.name().to_ascii_lowercase(),
-        has_bom,
-        can_reload_encoding: true,
-    })
+    Ok((
+        ide_lsp::types::VirtualDocument {
+            uri: uri.into(),
+            language_id: host.languages.detect(&target.path, text.lines().next()),
+            text,
+            title: target.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            description: Some(format!("{} · {}", target.repo.display(), target.revision)),
+            decompiled: false,
+            encoding: charset.name().to_ascii_lowercase(),
+            has_bom,
+            can_reload_encoding: true,
+        },
+        path,
+    ))
 }
 
 /// Revision text with the charset it was decoded with and whether a matching

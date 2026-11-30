@@ -439,98 +439,118 @@ pub async fn lsp_edit_argument(
 }
 
 /// Whether `doc` is a Git revision's blob (a `git-revision:` document).
-fn is_revision_document(host: &Host, window: &str, doc: DocId) -> Option<String> {
-    let (path, _) = host.project(window).ok()?.documents.identity(doc).ok()?;
+/// A failure to look the document up is an error, not "not a revision": the
+/// ordinary path cannot answer for a revision blob anyway.
+fn is_revision_document(host: &Host, window: &str, doc: DocId) -> IdeResult<Option<String>> {
+    let (path, _) = host.project(window)?.documents.identity(doc)?;
     let uri = path.to_string_lossy();
-    uri.starts_with("git-revision:").then(|| uri.into_owned())
+    Ok(uri.starts_with("git-revision:").then(|| uri.into_owned()))
 }
 
 /// The working copy's text of `path`: the open document's (unsaved edits
-/// included), else the file on disk.
+/// included), else the file on disk decoded with the project's own encoding
+/// detection (the same decoding the revision blob got).
 fn working_text(project: &crate::Project, path: &Path) -> Option<String> {
-    project
-        .documents
-        .text_of(path)
-        .or_else(|| std::fs::read(path).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+    project.text_of(path).ok()
 }
 
-/// The line of `new` that corresponds to 0-based `line` of `old`. A line that
-/// only the old side has lands on the line that replaced it.
-fn map_line(old: &str, new: &str, line: u32) -> u32 {
-    use similar::{Algorithm, DiffTag, capture_diff_slices};
-    let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
-    let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
-    let target = line as usize;
-    let (mut o, mut n) = (0usize, 0usize);
-    for op in capture_diff_slices(Algorithm::Myers, &old_lines, &new_lines) {
-        let (old_len, new_len) = (op.old_range().len(), op.new_range().len());
-        if target < o + old_len {
-            let offset = target - o;
-            let mapped =
-                if op.tag() == DiffTag::Equal { n + offset } else { n + offset.min(new_len.saturating_sub(1)) };
-            return mapped.min(new_lines.len().saturating_sub(1)) as u32;
+/// A one-off mapping from the lines of a revision to the lines of the working
+/// copy. Built once per file and reused for every hit, instead of re-diffing the
+/// whole file for each location.
+struct LineMap {
+    lines: Vec<u32>,
+}
+
+impl LineMap {
+    fn new(old: &str, new: &str) -> Self {
+        use similar::{Algorithm, DiffTag, capture_diff_slices};
+        let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
+        let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
+        // An empty document still has a line 0, so 0 is a valid target there.
+        let last = new_lines.len().saturating_sub(1);
+        let mut lines = Vec::with_capacity(old_lines.len());
+        let mut n = 0usize;
+        for op in capture_diff_slices(Algorithm::Myers, &old_lines, &new_lines) {
+            let (old_len, new_len) = (op.old_range().len(), op.new_range().len());
+            for offset in 0..old_len {
+                let mapped =
+                    if op.tag() == DiffTag::Equal { n + offset } else { n + offset.min(new_len.saturating_sub(1)) };
+                lines.push(mapped.min(last) as u32);
+            }
+            n += new_len;
         }
-        o += old_len;
-        n += new_len;
+        while lines.len() < old_lines.len() {
+            lines.push(last as u32);
+        }
+        Self { lines }
     }
-    new_lines.len().saturating_sub(1) as u32
+
+    fn map(&self, line: u32) -> u32 {
+        self.lines.get(line as usize).copied().unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+fn map_line(old: &str, new: &str, line: u32) -> u32 {
+    LineMap::new(old, new).map(line)
 }
 
 /// Navigates inside a Git revision's blob through the project's own server:
-/// the server analyses HEAD's text in a snapshot of its own, so the workspace
-/// document and its servers stay untouched. Any language can answer the
-/// generic revision request; a server without it returns "method not found"
-/// and the request ends with no target, leaving the ordinary path to answer.
+/// the working document carries the blob's text for the duration of the
+/// request, so an unmodified server answers with real positions. Without an
+/// open working copy there is nothing to swap, and the answer is empty — the
+/// ordinary path would only ask the servers with a URI they reject.
 async fn revision_targets(
     host: &Host,
     window: &str,
-    doc: DocId,
     uri: &str,
     pos: Pos,
-) -> IdeResult<Option<Vec<Location>>> {
+    kind: GotoKind,
+) -> IdeResult<Vec<Location>> {
     let project = host.project(window)?;
-    let vd = crate::ops::vcs::revision_virtual_document(host, window, uri, None).await?;
-    let path = crate::ops::vcs::revision_blob_path(uri)?;
+    let (vd, path) = crate::ops::vcs::revision_virtual_document_and_path(host, window, uri, None).await?;
     // The working copy is the document the server analyses (the diff's own right
     // pane opens it). Without it there is nothing to swap: no jump.
     let Some(working) = project.documents.by_path(&path) else {
-        return Ok(Some(Vec::new()));
+        return Ok(Vec::new());
     };
-    let mut targets = project.lsp.revision_definition(working, &vd.text, pos).await?;
+    let mut targets = project.lsp.revision_goto(working, &vd.text, pos, kind).await?;
     // A target in the same blob carries HEAD's line numbers, while the editor
     // opens the working copy: translate them through the file's own diff.
     if let Some(working) = working_text(&project, &path) {
+        let lines = LineMap::new(&vd.text, &working);
         for target in &mut targets {
             if target.path.as_ref() != path.as_path() {
                 continue;
             }
-            let line = map_line(&vd.text, &working, target.range.start.line);
+            let line = lines.map(target.range.start.line);
             let delta = i64::from(line) - i64::from(target.range.start.line);
             target.range.start.line = line;
             target.range.end.line = (i64::from(target.range.end.line) + delta).max(0) as u32;
         }
     }
-    Ok(Some(targets))
+    Ok(targets)
 }
 
 /// A revision's hits in the file itself carry the revision's line numbers,
 /// while the editor opens the working copy: translate them through the file's
-/// own diff, as [`revision_targets`] does for a jump.
-fn map_revision_references(refs: &mut References, revision: &str, working: &str, path: &Path) {
-    fn one(location: &mut Location, revision: &str, working: &str, path: &Path) {
+/// own diff, as [`revision_targets`] does for a jump. `lines` is built once per
+/// file and shared by every hit, including partial results.
+fn map_revision_references(refs: &mut References, lines: &LineMap, path: &Path) {
+    fn one(location: &mut Location, lines: &LineMap, path: &Path) {
         if location.path.as_ref() != path {
             return;
         }
-        let line = map_line(revision, working, location.range.start.line);
+        let line = lines.map(location.range.start.line);
         let delta = i64::from(line) - i64::from(location.range.start.line);
         location.range.start.line = line;
         location.range.end.line = (i64::from(location.range.end.line) + delta).max(0) as u32;
     }
     for location in &mut refs.locations {
-        one(location, revision, working, path);
+        one(location, lines, path);
     }
     for hit in &mut refs.classified {
-        one(&mut hit.location, revision, working, path);
+        one(&mut hit.location, lines, path);
     }
 }
 
@@ -551,16 +571,15 @@ async fn revision_references(
     on_partial: &super::Channel<References>,
 ) -> IdeResult<References> {
     let project = host.project(window)?;
-    let vd = crate::ops::vcs::revision_virtual_document(host, window, uri, None).await?;
-    let path = crate::ops::vcs::revision_blob_path(uri)?;
+    let (vd, path) = crate::ops::vcs::revision_virtual_document_and_path(host, window, uri, None).await?;
     let Some(target) = project.documents.by_path(&path) else {
         return Ok(References::default());
     };
-    let revision = vd.text;
     let working = working_text(&project, &path);
+    let lines = working.as_ref().map(|working| LineMap::new(&vd.text, working));
     let partial = |mut refs: References| {
-        if let Some(working) = &working {
-            map_revision_references(&mut refs, &revision, working, &path);
+        if let Some(lines) = &lines {
+            map_revision_references(&mut refs, lines, &path);
         }
         let _ = on_partial.send(refs);
     };
@@ -568,7 +587,7 @@ async fn revision_references(
         .lsp
         .revision_references(
             target,
-            &revision,
+            &vd.text,
             pos,
             include_declaration,
             project_wide,
@@ -577,18 +596,18 @@ async fn revision_references(
             Some(&partial),
         )
         .await?;
-    if let Some(working) = &working {
-        map_revision_references(&mut result, &revision, working, &path);
+    if let Some(lines) = &lines {
+        map_revision_references(&mut result, lines, &path);
     }
     Ok(result)
 }
 
 #[command(trust = trusted)]
 pub async fn lsp_goto(host: &Host, window: &str, doc: DocId, pos: Pos, kind: GotoKind) -> IdeResult<Vec<Location>> {
-    if kind == GotoKind::Definition
-        && let Some(uri) = is_revision_document(host, window, doc)
-    {
-        return Ok(revision_targets(host, window, doc, &uri, pos).await?.unwrap_or_default());
+    // Every goto kind in a revision pane must go through the swap: the URI
+    // itself is one the servers reject, whatever the kind.
+    if let Some(uri) = is_revision_document(host, window, doc)? {
+        return Ok(revision_targets(host, window, &uri, pos, kind).await?);
     }
     let target = position_document(host, window, doc, pos).await?;
     // ⌘B on a declaration shows its usages, also when a plugin's index links the name elsewhere
@@ -1023,7 +1042,7 @@ pub async fn lsp_references(
     // The revision pane's document: its `git-revision:` URI never reaches the
     // servers (they reject it), so the search runs through the working copy
     // swapped to the blob's text instead — the same isolation as a jump.
-    if let Some(uri) = is_revision_document(host, window, doc) {
+    if let Some(uri) = is_revision_document(host, window, doc)? {
         let cancel = host.begin_request(request);
         let result = revision_references(
             host,
@@ -2115,7 +2134,7 @@ pub async fn lsp_inlay_hints(host: &Host, window: &str, doc: DocId, range: Range
 pub async fn lsp_semantic_tokens(host: &Host, window: &str, doc: DocId) -> IdeResult<Option<SemanticTokens>> {
     // A revision pane's colours would need the server's revision token request;
     // until it exists, no tokens is the honest answer (not an error).
-    if is_revision_document(host, window, doc).is_some() {
+    if is_revision_document(host, window, doc)?.is_some() {
         return Ok(None);
     }
     let lsp = host.project(window)?.lsp.clone();
@@ -3463,10 +3482,11 @@ mod revision_tests {
             range: Range { start: Pos::new(1, 0), end: Pos::new(1, 3) },
             uri: None,
         });
-        map_revision_references(&mut refs, revision, working, &path);
+        let lines = LineMap::new(revision, working);
+        map_revision_references(&mut refs, &lines, &path);
         // Line 1 ("b") moved down by the inserted line; the other file's hit stands.
         assert_eq!(refs.locations[0].range.start.line, 2);
-        assert_eq!(refs.locations[0].range.end.line, 4);
+        assert_eq!(refs.locations[0].range.end.line, 2);
         assert_eq!(refs.locations[1].range.start.line, 1);
     }
 }

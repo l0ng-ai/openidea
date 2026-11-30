@@ -33,7 +33,7 @@ import {
 } from "@codemirror/merge";
 import { useStore } from "zustand";
 import { attachDocument, diffSideExtensions, embeddedEditorExtensions, type DocumentAttachment } from "@/editor/api";
-import { reportError, withDocument, type CaretContext } from "@/features/code-insight/ipc";
+import { type CaretContext } from "@/features/code-insight/ipc";
 import { findUsages } from "@/features/code-insight/usages";
 import { findChangedRanges, setFindOpen } from "@/editor/core/cm/find";
 import { softWrapActive } from "@/editor/core/cm/prefs";
@@ -308,12 +308,12 @@ const NO_LANGUAGE: Extension = [];
 /** The read-only revision document a `rev` side shows, so its pane navigates like an editor. */
 function revisionUri(side: DiffSide, path: string): string | null {
   if (side.type !== "rev") return null;
-  const target = side.path ?? path;
-  const repo = repoOf(target);
+  const filePath = stripSlash(side.path ?? path);
+  const repo = stripSlash(repoOf(filePath) ?? "");
   if (!repo) return null;
-  const bytes = new TextEncoder().encode(JSON.stringify({ repo, revision: side.rev, path: target }));
-  const encoded = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-  return `git-revision:${encoded}/${encodeURIComponent(target.split("/").at(-1)!)}`;
+  const relative = relTo(repo, filePath);
+  if (!relative) return null;
+  return gitRevisionUri(repo, side.rev, relative);
 }
 
 /** Joins the open document of a side: a file's for the working file / Compare Files, a revision's own for a revision. */
@@ -1746,34 +1746,20 @@ function TwoPaneDiff({
       },
     ];
   };
-  /** A Find Usages item using the clicked pane's caret, not the active editor's. */
+  /** A Find Usages item using the clicked pane's own attached document, not the active editor's. */
   const findUsagesItem = (
     target: Pick<CaretContext, "path" | "line" | "col" | "word" | "view">,
-    doc: number | null,
+    doc: number,
   ): MenuItem => ({
     label: "Find Usages",
     shortcut: shortcutLabel("find.usages"),
-    run: () => {
-      if (doc !== null) void findUsages({ ...target, doc });
-      else void withDocument(target.path, (opened) => findUsages({ ...target, doc: opened })).catch(reportError);
-    },
+    run: () => void findUsages({ ...target, doc }),
   });
-  /** A revision pane's text is a read-only Git virtual document the language server can search. */
-  const revisionUsageTarget = (
-    side: DiffSide,
-    line: number,
-    col: number,
-    word: string,
-  ): Pick<CaretContext, "path" | "line" | "col" | "word" | "view"> | null => {
-    if (side.type !== "rev") return null;
-    const filePath = stripSlash(side.path ?? path);
-    const repo = stripSlash(repoOf(filePath) ?? "");
-    if (!repo) return null;
-    const relative = relTo(repo, filePath);
-    if (!relative) return null;
-    return { path: gitRevisionUri(repo, side.rev, relative), line, col, word, view: null };
-  };
-  /** Find Usages for the symbol under a clicked pane, in that pane's own document. */
+  /**
+   * Find Usages for the symbol under a clicked pane, in that pane's own document.
+   * Without an attachment the pane is static text: no backend document to ask,
+   * and opening a second `git-revision:` document would only be an unanalysed one.
+   */
   const findUsagesItems = (pane: DiffViewerPane | undefined, pos: number | null): MenuItem[] => {
     if (!pane || pos === null) return [];
     const word = pane.view.state.wordAt(pos);
@@ -1782,7 +1768,6 @@ function TwoPaneDiff({
     const line = at.number - 1;
     const col = pos - at.from;
     const symbol = pane.view.state.sliceDoc(word.from, word.to);
-    const side = viewMode === "split" ? (pane.side === "left" ? left : right) : unifiedOnLeft ? left : right;
     const att =
       viewMode === "split"
         ? pane.side === "left"
@@ -1791,9 +1776,7 @@ function TwoPaneDiff({
         : unifiedOnLeft
           ? attached?.a
           : attached?.b;
-    if (att) return [findUsagesItem({ path: att.path, line, col, word: symbol, view: pane.view }, att.doc)];
-    const target = revisionUsageTarget(side, line, col, symbol);
-    return target ? [findUsagesItem(target, null)] : [];
+    return att ? [findUsagesItem({ path: att.path, line, col, word: symbol, view: pane.view }, att.doc)] : [];
   };
   /**
    * The panes' right-click menu: the contributions' items for the clicked line and Git annotations
