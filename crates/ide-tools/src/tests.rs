@@ -190,6 +190,7 @@ fn everything_missing_on_an_empty_system() {
 #[test]
 fn interchangeable_servers_list_their_alternatives() {
     let env = Env::new();
+    env.script(&env.sys, "curl", "exit 1");
     let list = env.tools().list(&langs());
     let python = ["basedpyright", "pyright", "ty", "pyrefly"];
     for name in python {
@@ -203,6 +204,13 @@ fn interchangeable_servers_list_their_alternatives() {
     for name in ["kotlin-lsp", "kotlin-language-server"] {
         assert_eq!(find(&list, name).alternatives, ["kotlin-lsp", "kotlin-language-server", "kmp-lsp"]);
     }
+    let php = ["intelephense", "phpantom", "phpactor", "phoxite", "devsense-php-ls"];
+    for name in php {
+        assert_eq!(find(&list, name).alternatives, php);
+    }
+    let phpantom = find(&list, "phpantom");
+    assert!(phpantom.can_install, "{:?}", phpantom.unavailable_reason);
+    assert!(find(&list, "laravel-lsp").alternatives.is_empty());
     // A regular server after a fallback starts no group with it.
     assert!(find(&list, "angular-language-server").alternatives.is_empty());
     assert!(find(&list, "ruff").alternatives.is_empty());

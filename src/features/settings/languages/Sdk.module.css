@@ -262,6 +262,9 @@
   flex-wrap: wrap;
   gap: var(--space-1-5) var(--space-4);
 }
+.radios[hidden] {
+  display: none;
+}
 .radio {
   display: inline-flex;
   align-items: center;

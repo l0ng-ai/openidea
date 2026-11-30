@@ -565,6 +565,21 @@ impl Host {
                             .collect();
                         matches!(rest.as_slice(), [first, ..] if first == "worktrees" && rest.len() <= 2)
                     });
+                    // `git worktree add` writes the worktree's gitfile before its gitdir's
+                    // `HEAD`: a rescan in between finds no repository there yet, so that `HEAD`
+                    // rescans too while its worktree is unknown and one a rescan would find.
+                    git_dirs |= batch.vcs.iter().any(|p| {
+                        let Some(gitdir) = p.parent().filter(|_| p.ends_with("HEAD")) else { return false };
+                        if !gitdir.parent().is_some_and(|d| d.ends_with(".git/worktrees")) {
+                            return false;
+                        }
+                        // `gitdir` may be relative to itself (`git worktree add --relative-paths`).
+                        let worktree = std::fs::read_to_string(gitdir.join("gitdir"))
+                            .and_then(|gitfile| dunce::canonicalize(gitdir.join(gitfile.trim())));
+                        worktree.ok().as_deref().and_then(Path::parent).is_some_and(|dir| {
+                            !known.iter().any(|r| r == dir) && repository_searched(&root, dir, &settings.effective())
+                        })
+                    });
                     // A repository folder moved or restored into the project: no `.git` event is
                     // written inside it before the watcher sees the new directory, its creation is
                     // the signal. A `git clone` / `git init` inside the project already arrives
@@ -1186,18 +1201,34 @@ fn detect_repositories(
     build_cache: &Path,
     trusted: bool,
 ) -> IdeResult<Repos> {
+    let mut roots = vec![root.to_path_buf()];
+    roots.extend(content_roots(settings, root, build_cache, trusted));
+    Repos::discover_roots(&roots, &repository_scan_skips(settings))
+}
+
+/// Folders the search for nested repositories leaves out, besides hidden and dependency ones.
+fn repository_scan_skips(settings: &ide_core::settings::Settings) -> impl Fn(&Path) -> bool {
     let ignored = settings.ignored_names();
-    let skip = |p: &Path| {
+    move |p: &Path| {
         p.file_name().is_some_and(|n| {
             let name = n.to_string_lossy();
             ignored.is_ignored_name(&name)
                 || (ide_workspace::unity::GENERATED_DIRS.contains(&name.as_ref())
                     && p.parent().is_some_and(ide_workspace::unity::is_project))
         })
-    };
-    let mut roots = vec![root.to_path_buf()];
-    roots.extend(content_roots(settings, root, build_cache, trusted));
-    Repos::discover_roots(&roots, &skip)
+    }
+}
+
+/// Whether a scan of the project at `root` would look for a repository at `dir` and keep it.
+fn repository_searched(root: &Path, dir: &Path, settings: &ide_core::settings::Settings) -> bool {
+    settings.vcs.git.enabled
+        && !settings
+            .vcs
+            .mappings
+            .excluded
+            .iter()
+            .any(|p| dunce::canonicalize(VcsMappings::resolve(root, p)).is_ok_and(|e| e == dir))
+        && Repos::searched(root, dir, &repository_scan_skips(settings))
 }
 
 impl Project {
