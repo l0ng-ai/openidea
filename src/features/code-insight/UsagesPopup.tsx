@@ -3,7 +3,7 @@
  * filters), an optional code preview and "Open in Find Window", which moves
  * the found usages to the Find Usages tool window.
  */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { create } from "zustand";
 import clsx from "clsx";
 import { EditorState, StateEffect, StateField } from "@codemirror/state";
@@ -55,6 +55,30 @@ export function setUsagesPopupPreview(preview: boolean) {
   }
 }
 
+const SIZE_KEY = "openidea.usages.popupSize.v1";
+const MIN_WIDTH = 360;
+const MIN_HEIGHT = 160;
+
+/** The size the popup was last resized to, if any (IDEA remembers Show Usages' size). */
+function loadUsagesPopupSize(): { w: number; h: number } | null {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SIZE_KEY) ?? "null") as { w?: unknown; h?: unknown } | null;
+    return typeof saved?.w === "number" && typeof saved.h === "number" && Number.isFinite(saved.w + saved.h)
+      ? { w: Math.max(MIN_WIDTH, saved.w), h: Math.max(MIN_HEIGHT, saved.h) }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveUsagesPopupSize(size: { w: number; h: number }) {
+  try {
+    localStorage.setItem(SIZE_KEY, JSON.stringify(size));
+  } catch {
+    // storage unavailable: the size lasts while the popup is open
+  }
+}
+
 /** Usages whose file name or line text contains the typed text (case-insensitive). */
 export function filterUsages(items: readonly Usage[], filter: string): Usage[] {
   const q = filter.trim().toLowerCase();
@@ -102,6 +126,7 @@ function UsagesPopupInner() {
     [all, filter, accessOptions],
   );
   const [active, setActive] = useState(0);
+  const [initialSize] = useState(loadUsagesPopupSize);
   const current = Math.min(active, items.length - 1);
   const total = usageCount(groups);
   const rowCount = Math.max(1, Math.min(14, items.length));
@@ -157,7 +182,18 @@ function UsagesPopupInner() {
 
   const keys = shortcutLabel("find.usages");
   return (
-    <Popup open anchor={anchor} onClose={close} aria-label="Usages" className={styles.popup}>
+    <Popup
+      open
+      anchor={anchor}
+      onClose={close}
+      aria-label="Usages"
+      className={styles.popup}
+      resizable="both"
+      minWidth={MIN_WIDTH}
+      minHeight={MIN_HEIGHT}
+      initialSize={initialSize}
+      onResized={saveUsagesPopupSize}
+    >
       <div
         className={styles.focus}
         tabIndex={0}
@@ -221,7 +257,12 @@ function UsagesPopupInner() {
         )}
         <div
           className={styles.body}
-          style={{ height: rowCount * rowHeight, minHeight: `min(${Math.min(rowCount, 3) * rowHeight}px, 18vh)` }}
+          style={
+            {
+              "--usages-height": `${rowCount * rowHeight}px`,
+              "--usages-min-height": `min(${Math.min(rowCount, 3) * rowHeight}px, 18vh)`,
+            } as CSSProperties
+          }
         >
           <List
             items={items}

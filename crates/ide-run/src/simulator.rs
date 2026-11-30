@@ -67,8 +67,12 @@ pub fn parse_list(json: &str) -> IdeResult<Vec<IosSimulator>> {
     Ok(devices.into_iter().map(|(_, d)| d).collect())
 }
 
-fn run(program: &str, args: &[&str]) -> IdeResult<String> {
+/// `dir`, inside a project, picks the project's Xcode (`DEVELOPER_DIR`).
+fn run_in(dir: Option<&Path>, program: &str, args: &[&str]) -> IdeResult<String> {
     let mut cmd = Command::new(program);
+    if let Some(dir) = dir {
+        cmd.current_dir(dir);
+    }
     prepare(&mut cmd).args(args);
     let out = cmd.output().map_err(|e| IdeError::unavailable(format!("could not run {program}: {e}")))?;
     if out.status.success() {
@@ -79,22 +83,23 @@ fn run(program: &str, args: &[&str]) -> IdeResult<String> {
 }
 
 /// The available iOS simulators, sorted as [`parse_list`] does.
-pub fn list() -> IdeResult<Vec<IosSimulator>> {
-    parse_list(&run("xcrun", &["simctl", "list", "devices", "available", "--json"])?)
+/// The available iOS simulators of the Xcode the project at `root` uses.
+pub fn list(root: &Path) -> IdeResult<Vec<IosSimulator>> {
+    parse_list(&run_in(Some(root), "xcrun", &["simctl", "list", "devices", "available", "--json"])?)
 }
 
 /// Boots a simulator; returns once `simctl` has it booted.
 pub fn boot(udid: &str) -> IdeResult<()> {
-    run("xcrun", &["simctl", "boot", udid]).map(drop)
+    run_in(None, "xcrun", &["simctl", "boot", udid]).map(drop)
 }
 
 pub fn shutdown(udid: &str) -> IdeResult<()> {
-    run("xcrun", &["simctl", "shutdown", udid]).map(drop)
+    run_in(None, "xcrun", &["simctl", "shutdown", udid]).map(drop)
 }
 
 /// Brings Simulator.app to the front, which shows the booted simulators.
 pub fn open_app() -> IdeResult<()> {
-    run("open", &["-a", "Simulator"]).map(drop)
+    run_in(None, "open", &["-a", "Simulator"]).map(drop)
 }
 
 #[cfg(test)]

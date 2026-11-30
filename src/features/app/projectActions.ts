@@ -9,7 +9,8 @@ import { call, commands, isTauri } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { notifications, registerEditorBanner } from "@/workbench/contributions";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
-import { importJetBrainsSettings } from "./jetbrainsSettings";
+import { loadRecent } from "@/features/welcome/recent";
+import { importJetBrainsSettings, recentImportSummary } from "./jetbrainsSettings";
 import { showNewProject } from "./NewProject";
 import { tx } from "@/platform/i18n";
 
@@ -114,30 +115,59 @@ async function importSettings() {
   }
 }
 
+/** The settings folder of the JetBrains IDE the user picks; undefined when none is installed or the pick is cancelled. */
+async function pickJetBrainsIde(title: string): Promise<string | undefined> {
+  const ides = await call(commands.settingsListJetbrainsIdes());
+  if (!ides.length) {
+    notifications().notify({
+      level: "warning",
+      title: "No JetBrains IDE settings were found on this computer",
+      key: "app.settingsImport",
+    });
+    return;
+  }
+  const picked = await pickItems({
+    title,
+    items: ides.map((ide) => ({ key: ide.path, label: ide.ide })),
+    multiple: false,
+  });
+  return picked?.[0];
+}
+
 /** Import Settings from a JetBrains IDE installed on this computer, without exporting a `settings.zip` first. */
 export async function importFromJetBrainsIde() {
   try {
-    const ides = await call(commands.settingsListJetbrainsIdes());
-    if (!ides.length) {
-      notifications().notify({
-        level: "warning",
-        title: "No JetBrains IDE settings were found on this computer",
-        key: "app.settingsImport",
-      });
-      return;
-    }
-    const picked = await pickItems({
-      title: tx("Import Settings from JetBrains IDE"),
-      items: ides.map((ide) => ({ key: ide.path, label: ide.ide })),
-      multiple: false,
-    });
-    if (picked?.[0]) await importJetBrainsSettings(picked[0]);
+    const path = await pickJetBrainsIde(tx("Import Settings from JetBrains IDE"));
+    if (path) await importJetBrainsSettings(path);
   } catch (e) {
     notifications().notify({
       level: "error",
       title: "Cannot import settings",
       body: errorText(e),
       key: "app.settingsImport",
+    });
+  }
+}
+
+/** Adds the recent projects and project groups of a JetBrains IDE to the Welcome screen's. */
+export async function importJetBrainsRecentProjects() {
+  try {
+    const path = await pickJetBrainsIde(tx("Import Recent Projects from JetBrains IDE"));
+    if (!path) return;
+    const result = await call(commands.recentImportJetbrains(path, false));
+    void loadRecent();
+    notifications().notify({
+      level: result.imported || result.groups ? "info" : "warning",
+      title: result.imported || result.groups ? "Recent projects imported" : "No new recent projects to import",
+      body: recentImportSummary(result),
+      key: "app.recentImport",
+    });
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot import recent projects",
+      body: errorText(e),
+      key: "app.recentImport",
     });
   }
 }
@@ -218,6 +248,13 @@ export function projectActions(): Action[] {
       category: "File",
       keywords: ["intellij", "pycharm", "webstorm", "android studio", "migrate", "manage ide settings"],
       run: desktop(importFromJetBrainsIde),
+    },
+    {
+      id: "file.importJetBrainsRecentProjects",
+      title: "Import Recent Projects from JetBrains IDE…",
+      category: "File",
+      keywords: ["intellij", "pycharm", "webstorm", "android studio", "migrate", "project groups"],
+      run: desktop(importJetBrainsRecentProjects),
     },
     {
       id: "file.togglePowerSave",
