@@ -1,4 +1,5 @@
-//! Xcode test configurations: `xcodebuild test` for each scheme whose `TestAction` has tests.
+//! Xcode test configurations: `xcodebuild test` for each scheme whose `TestAction` has tests,
+//! through the CocoaPods workspace when the project has one.
 //! The simulator destination and the result bundle are added at launch (`xcode::prepare_test`).
 
 use super::{ConfigExt, config};
@@ -6,11 +7,13 @@ use crate::RunConfig;
 use std::path::Path;
 
 pub(super) fn detect(root: &Path, out: &mut Vec<RunConfig>) {
+    let pods = crate::xcode::pods_workspace(root);
     for scheme in crate::xcode::schemes(root) {
         if !scheme.has_tests {
             continue;
         }
-        let Some(container) = scheme.container.file_name().and_then(|n| n.to_str()) else { continue };
+        let path = pods.as_ref().unwrap_or(&scheme.container);
+        let Some(container) = path.file_name().and_then(|n| n.to_str()) else { continue };
         let flag = if container.ends_with(".xcworkspace") { "-workspace" } else { "-project" };
         out.push(
             config(

@@ -54,6 +54,7 @@ import { registerXcodeFiles } from "./xcodeFiles";
 import { registerPubspecCommands } from "./pubspec";
 import { registerGoActions } from "./goActions";
 import { registerSwiftPackageActions } from "./swiftpmActions";
+import { registerCocoaPodsActions } from "./cocoapodsActions";
 import { registerRunTabActions } from "./runTabs";
 import { invalidateGoModules } from "./goModules";
 import { invalidatePythonPackages } from "./pythonPackages";
@@ -323,7 +324,10 @@ async function flutterAttachSelected() {
     });
     return;
   }
-  await executeAction("debug.startConfig", { ...config, params: { ...config.params, request: "attach" } });
+  await executeAction("debug.startConfig", {
+    ...config,
+    params: { ...config.params, request: "attach" },
+  });
 }
 
 function nothingToRun() {
@@ -344,7 +348,10 @@ function configFromArg(arg: unknown): RunConfig | undefined {
   if (typeof arg === "string") return useRun.getState().configs.find((c) => c.id === arg);
   if (!arg || typeof arg !== "object") return undefined;
   if ("config" in arg) {
-    const { config, temporary } = arg as { config: RunConfig; temporary?: boolean };
+    const { config, temporary } = arg as {
+      config: RunConfig;
+      temporary?: boolean;
+    };
     return temporary ? adoptTemporary(config) : config;
   }
   return arg as RunConfig;
@@ -407,7 +414,12 @@ function stopAction(arg?: unknown) {
     const at = anchor ? { x: anchor.left, y: anchor.bottom + 4 } : { x: window.innerWidth / 2 - 120, y: 44 };
     showContextMenu(at, [
       { kind: "header", label: "Stop Process" },
-      ...debug.map((s): MenuItem => ({ label: s.name, verbatim: true, icon: "debug", run: () => s.stop() })),
+      ...debug.map((s): MenuItem => ({
+        label: s.name,
+        verbatim: true,
+        icon: "debug",
+        run: () => s.stop(),
+      })),
     ]);
     return;
   }
@@ -421,7 +433,12 @@ function stopAction(arg?: unknown) {
     { kind: "header", label: "Stop Process" },
     ...items,
     { kind: "separator" },
-    { label: "Stop All", icon: "stop", danger: true, run: () => items.forEach((i) => i.run()) },
+    {
+      label: "Stop All",
+      icon: "stop",
+      danger: true,
+      run: () => items.forEach((i) => i.run()),
+    },
   ]);
 }
 
@@ -458,7 +475,10 @@ export function activate(): () => void {
             category: "Run",
             hidden: true,
             run: async ({ arg }) => {
-              const { lines = 20_000, perFrame = 200 } = (arg ?? {}) as { lines?: number; perFrame?: number };
+              const { lines = 20_000, perFrame = 200 } = (arg ?? {}) as {
+                lines?: number;
+                perFrame?: number;
+              };
               await startSampleOutput(lines, perFrame);
             },
           },
@@ -476,7 +496,13 @@ export function activate(): () => void {
       headerContent: lazyComponent(() => import("./RunView").then((m) => m.RunTabs)),
       useBadge: useRunningCount,
     }),
-    registerTitleItem({ id: "run.widget", title: "Run Widget", align: "right", priority: 0, component: RunWidget }),
+    registerTitleItem({
+      id: "run.widget",
+      title: "Run Widget",
+      align: "right",
+      priority: 0,
+      component: RunWidget,
+    }),
     registerRunAnythingProvider(runConfigsRunAnything),
     registerRunAnythingProvider(packageBinsRunAnything),
     registerRunAnythingProvider(commandLinesRunAnything),
@@ -487,6 +513,7 @@ export function activate(): () => void {
     registerSwiftPackageActions(),
     registerFlutterBuildActions(),
     registerXcodeCleanActions(),
+    registerCocoaPodsActions(),
     registerRunTabActions(),
     registerComposerInstall(),
     registerNpmInstall(),
@@ -542,10 +569,26 @@ export function activate(): () => void {
       const after = s.project.workspace?.projects ?? [s.project.root];
       for (const root of before) if (!after.includes(root)) void cleanupRemovedProject(root);
     }),
-    registerEditorContribution({ id: "run.targets", order: 55, extensions: runGutter }),
-    registerEditorContribution({ id: "run.npmScripts", order: 58, extensions: npmGutter }),
-    registerEditorContribution({ id: "run.markdownCommands", order: 58, extensions: markdownCommandGutter }),
-    registerEditorContribution({ id: "run.launchSettings", order: 58, extensions: launchSettingsGutter }),
+    registerEditorContribution({
+      id: "run.targets",
+      order: 55,
+      extensions: runGutter,
+    }),
+    registerEditorContribution({
+      id: "run.npmScripts",
+      order: 58,
+      extensions: npmGutter,
+    }),
+    registerEditorContribution({
+      id: "run.markdownCommands",
+      order: 58,
+      extensions: markdownCommandGutter,
+    }),
+    registerEditorContribution({
+      id: "run.launchSettings",
+      order: 58,
+      extensions: launchSettingsGutter,
+    }),
     registerMenuGroup({
       id: "run.context",
       menus: ["editor", "projectView", "editorTab"],
@@ -714,7 +757,10 @@ export function activate(): () => void {
             return;
           }
           await ensureConfigs();
-          useRun.setState({ chooserOpen: true, chooserMode: arg === "select" ? "select" : "run" });
+          useRun.setState({
+            chooserOpen: true,
+            chooserMode: arg === "select" ? "select" : "run",
+          });
         },
       },
       {
@@ -905,7 +951,9 @@ export function activate(): () => void {
           };
           if (a.debug && attachesToChild(a.config)) {
             if (!getAction("debug.attach")) throw new Error("Debugger unavailable");
-            const session = await debugAttachingToChild(a.config, { onExit: a.onExit });
+            const session = await debugAttachingToChild(a.config, {
+              onExit: a.onExit,
+            });
             if (!session || session.status === "failed") throw new Error("Run did not start");
             if (session.runId === null && session.status === "finished") a.onExit(session.exitCode, !!session.stopped);
             return;
@@ -915,7 +963,9 @@ export function activate(): () => void {
             await executeActionOrThrow("debug.pluginStart", a);
             return;
           }
-          const session = await startRun(a.config, undefined, undefined, { onExit: a.onExit });
+          const session = await startRun(a.config, undefined, undefined, {
+            onExit: a.onExit,
+          });
           if (!session || session.status === "failed") throw new Error("Run did not start");
           if (session.runId === null && session.status === "finished") a.onExit(session.exitCode, !!session.stopped);
         },
@@ -931,12 +981,18 @@ export function activate(): () => void {
           const config = configFromArg(arg);
           if (!config) return;
           // `{ config, onExit }`: told when the process exits, or right away when it didn't start.
-          const onExit = (arg as { onExit?: (code: number | null, stopped: boolean) => void } | null)?.onExit;
+          const onExit = (
+            arg as {
+              onExit?: (code: number | null, stopped: boolean) => void;
+            } | null
+          )?.onExit;
           if (typeof onExit !== "function") {
             await startRun(config);
             return;
           }
-          const session = await startRun(config, undefined, undefined, { onExit });
+          const session = await startRun(config, undefined, undefined, {
+            onExit,
+          });
           if (!session || session.status === "failed") onExit(null, false);
           else if (session.runId === null && session.status === "finished") onExit(session.exitCode, !!session.stopped);
         },
@@ -951,7 +1007,11 @@ export function activate(): () => void {
         when: "projectOpen",
         run: async ({ arg }) => {
           if (!arg || typeof arg !== "object" || typeof (arg as { executor?: unknown }).executor !== "string") return;
-          const { executor, config, context } = arg as { executor: string; config?: unknown; context?: unknown };
+          const { executor, config, context } = arg as {
+            executor: string;
+            config?: unknown;
+            context?: unknown;
+          };
           if (context !== undefined) {
             if (!(await executeContext(executor, context === true ? undefined : context))) nothingToRun();
             return;
@@ -985,7 +1045,11 @@ export function activate(): () => void {
           const created = createdConfigs(configs, temporary, config);
           if (created) await saveUserConfigs(created);
           selectConfig(config.id);
-          useRun.setState({ editorOpen: true, chooserOpen: false, editTarget: config.id });
+          useRun.setState({
+            editorOpen: true,
+            chooserOpen: false,
+            editTarget: config.id,
+          });
         },
       },
     ]),
