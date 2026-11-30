@@ -144,6 +144,35 @@ describe("the all-in-one diff, staged edits", () => {
     expect(block(paths[0]!)).not.toBeNull();
   });
 
+  it("with autosave off, keeps them while the view has no height, as when a maximized tool window hides it", async () => {
+    let height = 600;
+    const observers: Array<(entries: unknown[]) => void> = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: (entries: unknown[]) => void) {
+          observers.push(cb);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const heightOf = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight")!;
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => height });
+    try {
+      await editAndScrollAway(false);
+      height = 0;
+      act(() => observers.forEach((cb) => cb([])));
+      await act(() => new Promise((r) => setTimeout(r, 20)));
+      expect(savedStaged).toEqual([]);
+      expect(block(paths[0]!)).not.toBeNull();
+    } finally {
+      Object.defineProperty(HTMLElement.prototype, "clientHeight", heightOf);
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("with autosave on, saves them to the index once scrolled away", async () => {
     await editAndScrollAway(true);
     expect(block(paths[0]!)).toBeNull();
