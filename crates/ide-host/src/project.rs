@@ -1063,17 +1063,16 @@ impl Host {
     }
 }
 
+/// Why a tool that writes or runs refuses a project the user hasn't trusted.
+pub(crate) const RESTRICTED_MODE: &str = "Project is in Restricted Mode. Trust the project to enable execution.";
+
 impl Project {
     pub fn is_trusted(&self) -> bool {
         self.trusted.load(Ordering::Acquire)
     }
 
     pub fn require_trust(&self) -> IdeResult<()> {
-        if self.is_trusted() {
-            Ok(())
-        } else {
-            Err(IdeError::unavailable("Project is in Restricted Mode. Trust the project to enable execution."))
-        }
+        if self.is_trusted() { Ok(()) } else { Err(IdeError::unavailable(RESTRICTED_MODE)) }
     }
 
     /// LightEdit: follow external changes to the files of `dir` (its own entries only).

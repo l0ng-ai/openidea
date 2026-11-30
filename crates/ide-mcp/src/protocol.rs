@@ -1,6 +1,6 @@
-//! MCP over JSON-RPC 2.0: `initialize`, `ping`, `tools/list`, `tools/call`
-//! and notifications, for one POST body (a message or a batch). Blocking: the
-//! server runs it on a blocking thread.
+//! MCP over JSON-RPC 2.0: `initialize`, `ping`, `tools/list`, `tools/call`,
+//! our own `openidea/servesFolder` and notifications, for one POST body (a
+//! message or a batch). Blocking: the server runs it on a blocking thread.
 
 use crate::{CancellationToken, Tool, ToolCallError, ToolRegistry};
 use serde_json::{Value, json};
@@ -26,16 +26,22 @@ impl Drop for InFlight<'_> {
     }
 }
 
+/// How long a cancellation that arrived before its call is kept.
+const EARLY_CANCELLATION: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The protocol version answered when the client asks for one this server doesn't know.
 pub(crate) const LATEST: &str = "2025-06-18";
 pub(crate) const SUPPORTED: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
-const METHOD_NOT_FOUND: i64 = -32601;
+pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 /// The requested folder isn't in a project the IDE serves (or has no tools there).
 pub(crate) const NOT_OPEN: i64 = -32001;
+/// Which project serves the connection's folder: `{"root": "<path>"}`, or `{"root": null}`
+/// for none. The stdio bridge asks it to pick the IDE process for its folder.
+pub(crate) const SERVES_FOLDER: &str = "openidea/servesFolder";
 
 pub(crate) struct RpcError {
     code: i64,
@@ -105,7 +111,12 @@ impl Session<'_> {
                 let mut state = self.requests.0.lock().unwrap();
                 if let Some(cancel) = state.running.get(&key) {
                     cancel.cancel();
-                } else if state.early.len() < 1024 {
+                    return None;
+                }
+                // The stdio bridge sends a cancellation to every server, so one that runs few
+                // calls drops the stale ones here as well.
+                state.early.retain(|_, at| at.elapsed() < EARLY_CANCELLATION);
+                if state.early.len() < 1024 {
                     state.early.insert(key, std::time::Instant::now());
                 }
             }
@@ -116,7 +127,7 @@ impl Session<'_> {
         let cancel = self.cancel.child_token();
         {
             let mut requests = self.requests.0.lock().unwrap();
-            requests.early.retain(|_, at| at.elapsed() < std::time::Duration::from_secs(60));
+            requests.early.retain(|_, at| at.elapsed() < EARLY_CANCELLATION);
             if requests.running.contains_key(&key) {
                 return Some(error_response(id, INVALID_REQUEST, "request id already in flight"));
             }
@@ -139,11 +150,18 @@ impl Session<'_> {
             "initialize" => Ok(self.initialize(&params)),
             "ping" => Ok(json!({})),
             "tools/list" => {
-                let project = self.project()?;
-                let tools = self.registry.tools(&project).map_err(|e| RpcError::new(NOT_OPEN, e))?;
+                let tools = match self.project() {
+                    Ok(project) => self.registry.tools(&project).map_err(|e| RpcError::new(NOT_OPEN, e))?,
+                    Err(_) => self.registry.tools_without_project(),
+                };
                 Ok(json!({ "tools": tools.iter().map(tool_json).collect::<Vec<_>>() }))
             }
             "tools/call" => self.call(params, cancel),
+            SERVES_FOLDER => {
+                // A root without tools here (a remote window's) is another server's to serve.
+                let root = self.project().ok().filter(|root| self.registry.tools(root).is_ok());
+                Ok(json!({ "root": root.map(|root| root.display().to_string()) }))
+            }
             _ => Err(RpcError::new(METHOD_NOT_FOUND, format!("no method {method:?}"))),
         }
     }
@@ -157,9 +175,13 @@ impl Session<'_> {
         }
         let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or(LATEST);
         let version = if SUPPORTED.contains(&asked) { asked } else { LATEST };
-        let about = match self.project() {
-            Ok(root) => format!("the project OpenIDEA serves at {}", root.display()),
-            Err(_) => "a project open in OpenIDEA or served in the background".to_owned(),
+        let (about, without_project) = match self.project() {
+            Ok(root) => (format!("the project OpenIDEA serves at {}", root.display()), ""),
+            Err(_) => (
+                "a project open in OpenIDEA or served in the background".to_owned(),
+                " This connection has no project of its own: pass `projectPath`, a folder inside a project \
+                 OpenIDEA serves, in every call, `get_workspace_roots` included.",
+            ),
         };
         json!({
             "protocolVersion": version,
@@ -174,7 +196,7 @@ impl Session<'_> {
                  its `roots` are every project in the IDE workspace. That is the scope to search and read, \
                  not a list of projects to change; it doesn't change your working directory or \
                  permissions. Pass another root as `projectPath` to reach that project. Call it again \
-                 when the user switches projects or attaches one."
+                 when the user switches projects or attaches one.{without_project}"
             ),
         })
     }

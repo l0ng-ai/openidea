@@ -9,7 +9,11 @@
 //!   `Origin` or `Host` are refused (DNS rebinding).
 //! - **Projects:** the `X-OpenIDEA-Project` header or the `?project=` query
 //!   names a folder; the server picks the open project containing it, or the
-//!   project the IDE serves it from without a window.
+//!   project the IDE serves it from without a window. A connection whose
+//!   folder no project serves lists the tools a trusted project gets, and each
+//!   call names its project with `projectPath`. `openidea/servesFolder`
+//!   answers which project serves the connection's folder (`{"root": null}`
+//!   for none).
 //! - **Discovery:** `<app-data>/mcp/server.json` (`address`, `port`, `token`,
 //!   `pid`, `version`; readable only by the user) while the server runs.
 //! - **Stdio:** `<app exe> --mcp-stdio [--project <path>]` reads the discovery
@@ -76,6 +80,12 @@ pub trait ToolRegistry: Send + Sync + 'static {
     /// The tools callable for `project` (one of [`Self::projects`] or a root
     /// [`Self::resolve`] gave). `Err` says why there are none (an unsupported project).
     fn tools(&self, project: &Path) -> Result<Vec<Tool>, String>;
+    /// The tools listed on a connection whose project doesn't resolve (a folder no project
+    /// serves, or no folder and not exactly one window): those a trusted project gets. Each
+    /// call still resolves its project and refuses by that project's trust.
+    fn tools_without_project(&self) -> Vec<Tool> {
+        Vec::new()
+    }
     fn call_with_client(
         &self,
         project: &Path,
