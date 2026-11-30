@@ -9,7 +9,7 @@
 (property_declaration (struct_declaration (struct_declarator [
   (identifier) @name
   (pointer_declarator declarator: (identifier) @name)
-  (block_pointer_declarator declarator: (identifier) @name)
+  (function_declarator declarator: (parenthesized_declarator (block_pointer_declarator declarator: (identifier) @name)))
 ]))) @def.property
 (instance_variable (struct_declaration (struct_declarator [
   (identifier) @name

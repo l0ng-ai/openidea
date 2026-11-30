@@ -607,6 +607,8 @@ static int helper(int x) { return x; }
     assert!(has_tag(&t, "extra", SymbolKind::Method, Some("Person")));
     assert!(has_tag(&t, "name", SymbolKind::Property, Some("Person")));
     assert!(!t.iter().any(|(n, _, _)| n == "Lifecycle"));
+    let t = tags("objective-c", "@interface A\n@property (copy) void (^onTap)(int i);\n@end\n");
+    assert!(has_tag(&t, "onTap", SymbolKind::Property, Some("A")), "{t:?}");
     // `@interface` / `@protocol` / `@implementation` ... `@end` fold like a braced body.
     let f = folds("objective-c", src);
     for range in [(2, 6), (8, 14), (16, 18), (20, 27), (22, 24)] {
