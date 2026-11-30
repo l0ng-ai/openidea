@@ -521,18 +521,22 @@ fn jdk_groups(root: &Path, _project: &Path, s: &Settings, cancel: &CancellationT
     })
 }
 
-fn collect_jar_files(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<_> = entries.flatten().collect();
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
-        let path = entry.path();
-        match entry.file_type() {
-            Ok(t) if t.is_dir() && recursive => collect_jar_files(&path, true, out),
-            Ok(t) if t.is_file() && path.extension().is_some_and(|x| x.eq_ignore_ascii_case("jar")) => out.push(path),
-            _ => {}
+/// The class roots of Project Structure library entry `entry`: `dir/*.jar` and `dir/**/*.jar` list the
+/// folder's jars, a folder holding jars (e.g. `WEB-INF/lib`) lists them all, anything else is itself.
+pub fn library_class_paths(root: &Path, entry: &str) -> Vec<PathBuf> {
+    if let Some((base, recursive)) = ide_core::settings::split_jar_glob(entry) {
+        return crate::apply::setting_path(root, base)
+            .map(|dir| ide_core::settings::jar_files(&dir, recursive))
+            .unwrap_or_default();
+    }
+    let Some(path) = crate::apply::setting_path(root, entry.trim()) else { return Vec::new() };
+    if path.is_dir() {
+        let jars = ide_core::settings::jar_files(&path, true);
+        if !jars.is_empty() {
+            return jars;
         }
     }
+    vec![path]
 }
 
 fn project_structure_groups(root: &Path, s: &Settings) -> Vec<LibraryGroup> {
@@ -544,41 +548,15 @@ fn project_structure_groups(root: &Path, s: &Settings) -> Vec<LibraryGroup> {
     };
     for lib in &s.project_structure.libraries {
         let mut roots = Vec::new();
-        for entry in &lib.classes {
-            let trimmed = entry.trim();
-            let glob = trimmed
-                .strip_suffix("/**/*.jar")
-                .or_else(|| trimmed.strip_suffix(r"\**\*.jar"))
-                .map(|base| (base, true))
-                .or_else(|| {
-                    trimmed.strip_suffix("/*.jar").or_else(|| trimmed.strip_suffix(r"\*.jar")).map(|base| (base, false))
-                });
-            if let Some((base, recursive)) = glob {
-                let Some(dir) = crate::apply::setting_path(root, base) else { continue };
-                let mut jars = Vec::new();
-                collect_jar_files(&dir, recursive, &mut jars);
-                for jar in jars {
-                    push_archive(&mut roots, &jar);
-                }
-                continue;
-            }
-            let Some(path) = crate::apply::setting_path(root, trimmed) else { continue };
+        for path in lib.classes.iter().flat_map(|entry| library_class_paths(root, entry)) {
             if path.is_file() {
                 push_archive(&mut roots, &path);
             } else if path.is_dir() {
-                let mut jars = Vec::new();
-                collect_jar_files(&path, true, &mut jars);
-                if !jars.is_empty() {
-                    for jar in jars {
-                        push_archive(&mut roots, &jar);
-                    }
-                } else {
-                    let label = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.display().to_string());
-                    roots.push(LibraryRoot { name: label, path: path.into() });
-                }
+                let label = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                roots.push(LibraryRoot { name: label, path: path.into() });
             }
         }
         for entry in &lib.sources {

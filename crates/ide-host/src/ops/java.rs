@@ -681,49 +681,6 @@ fn entry_key(path: &str, windows: bool) -> String {
     if windows { key.to_lowercase() } else { key }
 }
 
-fn collect_library_jars(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<_> = entries.flatten().collect();
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
-        let path = entry.path();
-        match entry.file_type() {
-            Ok(t) if t.is_dir() && recursive => collect_library_jars(&path, true, out),
-            Ok(t) if t.is_file() && path.extension().is_some_and(|x| x.eq_ignore_ascii_case("jar")) => out.push(path),
-            _ => {}
-        }
-    }
-}
-
-fn expand_library_class_entry(root: &Path, entry: &str) -> Vec<String> {
-    let trimmed = entry.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    let glob = trimmed
-        .strip_suffix("/**/*.jar")
-        .or_else(|| trimmed.strip_suffix(r"\**\*.jar"))
-        .map(|base| (base, true))
-        .or_else(|| {
-            trimmed.strip_suffix("/*.jar").or_else(|| trimmed.strip_suffix(r"\*.jar")).map(|base| (base, false))
-        });
-    if let Some((base, recursive)) = glob {
-        let Some(dir) = ide_sdk::apply::setting_path(root, base) else { return Vec::new() };
-        let mut jars = Vec::new();
-        collect_library_jars(&dir, recursive, &mut jars);
-        return jars.into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
-    }
-    let Some(path) = ide_sdk::apply::setting_path(root, trimmed) else { return Vec::new() };
-    if path.is_dir() {
-        let mut jars = Vec::new();
-        collect_library_jars(&path, true, &mut jars);
-        if !jars.is_empty() {
-            return jars.into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
-        }
-    }
-    vec![path.to_string_lossy().into_owned()]
-}
-
 fn apply_library_classpath(
     info: &mut JavaLaunchInfo,
     root: &std::path::Path,
@@ -738,9 +695,11 @@ fn apply_library_classpath(
                 DependencyScope::Compile | DependencyScope::Runtime => true,
                 DependencyScope::Test | DependencyScope::Provided => test,
             };
-            lib.classes
-                .iter()
-                .flat_map(move |entry| expand_library_class_entry(root, entry).into_iter().map(move |p| (p, allowed)))
+            lib.classes.iter().flat_map(move |entry| {
+                ide_sdk::libraries::library_class_paths(root, entry)
+                    .into_iter()
+                    .map(move |p| (p.to_string_lossy().into_owned(), allowed))
+            })
         })
         .collect();
     // JDT may already have returned these archives on either classpath.

@@ -4,7 +4,8 @@
 //! same way into the test output, which also sees the production classes.
 use super::*;
 use ide_core::settings::{
-    ArtifactConfig, ArtifactKind, DependencyScope, ModuleStructureSettings, ProjectStructureSettings,
+    ArtifactConfig, ArtifactKind, DependencyScope, ModuleStructureSettings, ProjectStructureSettings, jar_files,
+    split_jar_glob,
 };
 use std::fs;
 
@@ -137,69 +138,26 @@ fn web_root(root: &Path, facet: &ide_core::settings::FacetConfig) -> PathBuf {
     root.join(dir)
 }
 
-fn is_jar(path: &Path) -> bool {
-    path.extension().is_some_and(|x| x.eq_ignore_ascii_case("jar"))
-}
-
-fn collect_jars(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
-    let mut entries: Vec<_> = entries.flatten().collect();
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
-        let path = entry.path();
-        match entry.file_type() {
-            Ok(t) if t.is_dir() && recursive => collect_jars(&path, true, out),
-            Ok(t) if t.is_file() && is_jar(&path) => out.push(path),
-            _ => {}
+/// The folders under `dir` (itself included) that hold `.jar` files, in walk order.
+fn jar_dirs(dir: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for jar in jar_files(dir, true) {
+        if let Some(parent) = jar.parent().filter(|p| !dirs.iter().any(|d| d == p)) {
+            dirs.push(parent.to_path_buf());
         }
     }
-}
-
-fn collect_jar_dirs(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
-    let mut entries: Vec<_> = entries.flatten().collect();
-    entries.sort_by_key(|e| e.file_name());
-    let mut has_jar = false;
-    let mut subdirs = Vec::new();
-    for entry in entries {
-        let path = entry.path();
-        match entry.file_type() {
-            Ok(t) if t.is_file() && is_jar(&path) => has_jar = true,
-            Ok(t) if t.is_dir() && recursive => subdirs.push(path),
-            _ => {}
-        }
-    }
-    if has_jar {
-        out.push(dir.to_path_buf());
-    }
-    for sub in subdirs {
-        collect_jar_dirs(&sub, true, out);
-    }
-}
-
-fn strip_jar_glob(text: &str) -> Option<(&str, bool)> {
-    if let Some(base) = text.strip_suffix("/**/*.jar").or_else(|| text.strip_suffix(r"\**\*.jar")) {
-        return Some((base, true));
-    }
-    if let Some(base) = text.strip_suffix("/*.jar").or_else(|| text.strip_suffix(r"\*.jar")) {
-        return Some((base, false));
-    }
-    None
+    dirs
 }
 
 /// The class archives and folders of a library path (`lib/*.jar`, `lib/**/*.jar`, or a folder
 /// containing JARs expands to those JARs; a folder without JARs stays a class folder).
 fn library_files(root: &Path, value: &str) -> Vec<PathBuf> {
-    let trimmed = value.trim();
-    if let Some((base, recursive)) = strip_jar_glob(trimmed) {
-        let mut jars = Vec::new();
-        collect_jars(&root.join(base), recursive, &mut jars);
-        return jars;
+    if let Some((base, recursive)) = split_jar_glob(value) {
+        return jar_files(&root.join(base), recursive);
     }
-    let path = root.join(trimmed);
+    let path = root.join(value.trim());
     if path.is_dir() {
-        let mut jars = Vec::new();
-        collect_jars(&path, true, &mut jars);
+        let jars = jar_files(&path, true);
         if !jars.is_empty() {
             return jars;
         }
@@ -210,21 +168,15 @@ fn library_files(root: &Path, value: &str) -> Vec<PathBuf> {
 /// Classpath entries for a library path: `lib/*.jar` stays `lib/*` for javac to expand; a
 /// directory containing JARs expands to `<dir>/*` per folder holding JARs.
 fn class_entries(root: &Path, value: &str) -> Vec<String> {
-    let trimmed = value.trim();
     let wildcard = |dir: &Path| format!("{}{}*", dir.to_string_lossy(), std::path::MAIN_SEPARATOR);
-    if let Some((base, recursive)) = strip_jar_glob(trimmed) {
+    if let Some((base, recursive)) = split_jar_glob(value) {
         let dir = root.join(base);
-        if !recursive {
-            return vec![wildcard(&dir)];
-        }
-        let mut dirs = Vec::new();
-        collect_jar_dirs(&dir, true, &mut dirs);
+        let dirs = if recursive { jar_dirs(&dir) } else { Vec::new() };
         return if dirs.is_empty() { vec![wildcard(&dir)] } else { dirs.iter().map(|d| wildcard(d)).collect() };
     }
-    let path = root.join(trimmed);
+    let path = root.join(value.trim());
     if path.is_dir() {
-        let mut dirs = Vec::new();
-        collect_jar_dirs(&path, true, &mut dirs);
+        let dirs = jar_dirs(&path);
         if !dirs.is_empty() {
             return dirs.iter().map(|d| wildcard(d)).collect();
         }

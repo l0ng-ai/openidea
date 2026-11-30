@@ -131,7 +131,7 @@ pub fn configure_project_structure(
         let path = resolved.to_string_lossy().replace('\\', "/");
         // A directory library root (e.g. `WebRoot/WEB-INF/lib`) needs a `**/*.jar` glob so jdtls
         // indexes the JAR archives inside it rather than ignoring the bare folder path.
-        if resolved.is_dir() {
+        if resolved.is_dir() && !ide_core::settings::jar_files(&resolved, true).is_empty() {
             return Some(format!("{}/**/*.jar", path.trim_end_matches('/')));
         }
         Some(path)
@@ -2000,5 +2000,20 @@ mod tests {
             .unwrap();
         let expected = format!("{}/**/*.jar", web_lib.to_string_lossy().replace('\\', "/"));
         assert!(include.contains(&json!(expected)), "include={include:?}");
+        // A class folder without jars stays a plain path.
+        let classes = root.join("classes");
+        std::fs::create_dir_all(&classes).unwrap();
+        let structure = ide_core::settings::ProjectStructureSettings {
+            libraries: vec![ide_core::settings::ProjectLibrary {
+                name: "classes".into(),
+                classes: vec!["classes".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut cfg: ide_language::LanguageServerConfig = toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
+        configure_project_structure(&mut cfg, root, root, &structure);
+        let include = cfg.settings.as_ref().unwrap().pointer("/java/project/referencedLibraries/include").cloned();
+        assert!(!format!("{include:?}").contains("classes/**"), "include={include:?}");
     }
 }
