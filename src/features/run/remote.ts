@@ -78,14 +78,19 @@ export function containerTarget(
   return target && inContainer(target) ? target.id : null;
 }
 
-/** A Python configuration on an SSH, Docker or Compose target: debugged there (`debugOnTarget`). */
+/**
+ * A Python configuration, or a Node.js one (a Node.js configuration or a `.js` / `.ts` file run; not
+ * npm scripts, whose child processes would need js-debug's auto attach there), on an SSH, Docker
+ * or Compose target: debugged there (`debugOnTarget`).
+ */
 export function targetDebuggable(config: RunConfig, targets: readonly RuntimeRunTarget[] = allRunTargets()): boolean {
   const target = targetOf(config, targets);
-  return !!target && (target.kind === "ssh" || inContainer(target)) && config.debugAdapter === "debugpy";
+  const supported = config.debugAdapter === "debugpy" || (config.debugAdapter === "js-debug" && config.kind === "node");
+  return !!target && (target.kind === "ssh" || inContainer(target)) && supported;
 }
 
 /**
- * Debugging on run targets is supported for Python on SSH and container targets: tells
+ * Debugging on run targets is supported for Python and Node.js on SSH and container targets: tells
  * so (offering Run) and returns true when `config` can't be debugged where it runs.
  */
 export function remoteDebugBlocked(config: RunConfig, targets: readonly RuntimeRunTarget[] = allRunTargets()): boolean {
@@ -99,9 +104,9 @@ export function remoteDebugBlocked(config: RunConfig, targets: readonly RuntimeR
     key: "run.remoteDebug",
     title:
       where && inContainer(where)
-        ? "Only Python can be debugged in containers"
+        ? "Only Python and Node.js can be debugged in containers"
         : where?.kind === "ssh"
-          ? "Only Python can be debugged on SSH run targets"
+          ? "Only Python and Node.js can be debugged on SSH run targets"
           : "Debugging on run targets is not supported",
     body: txTemplate(
       `'${config.name}' runs on ${target}. Run it, or choose “Local machine” under “Run on” to debug it.`,

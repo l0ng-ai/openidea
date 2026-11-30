@@ -6,8 +6,8 @@ use ide_core::remote_settings::{RunTarget, RunTargetKind};
 use ide_core::{IdeError, IdeResult};
 use ide_docker::DockerEndpoint;
 use ide_remote::docker::{
-    ComposeService, ContainerDebug, ContainerRun, DEBUG_BOOTSTRAP, DEBUG_BOOTSTRAP_NAME, compose_container_root,
-    compose_service, container_config, container_name, default_container_root,
+    ComposeService, ContainerDebug, ContainerRun, DEBUG_BOOTSTRAP, DEBUG_BOOTSTRAP_NAME, NODE_DEBUG_FOLDER,
+    compose_container_root, compose_service, container_config, container_name, default_container_root, node_debug,
 };
 use ide_remote::target::DEBUG_PARAM;
 use ide_run::RunConfig;
@@ -16,15 +16,21 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
-/// `config` rewritten to run in a new container of `target`'s image or service.
-pub(super) async fn prepare(host: &Host, root: &Path, target: RunTarget, config: RunConfig) -> IdeResult<RunConfig> {
+/// `config` rewritten to run in a new container of `target`'s image or service, and for a
+/// Node.js debug run the line telling the debugger the project folder in the container.
+pub(super) async fn prepare(
+    host: &Host,
+    root: &Path,
+    target: RunTarget,
+    config: RunConfig,
+) -> IdeResult<(RunConfig, Option<String>)> {
     if config.kind == "dotnet" || config.kind == "dotnet-test" {
         return Err(IdeError::invalid(".NET Project requires the local machine"));
     }
     let debug = config.extras.params.get(DEBUG_PARAM).is_some_and(|v| v == "true");
-    if debug && config.debug_adapter.as_deref() != Some("debugpy") {
+    if debug && config.debug_adapter.as_deref() != Some("debugpy") && !node_debug(&config) {
         return Err(IdeError::invalid(format!(
-            "'{}' can't be debugged in a container: only Python run configurations can",
+            "'{}' can't be debugged in a container: only Python and Node.js run configurations can",
             config.name
         )));
     }
@@ -41,7 +47,8 @@ pub(super) async fn prepare(host: &Host, root: &Path, target: RunTarget, config:
         let (service_env, service_ports) = server_context(&data_dir, &root, &target, &config);
         let name = container_name(&config.id, &unique());
         let debugging = if debug { Some(Debugging::prepare(&data_dir)?) } else { None };
-        container_config(
+        let note = (debug && node_debug(&config)).then(|| format!("{NODE_DEBUG_FOLDER}{container_root}"));
+        let config = container_config(
             &config,
             &ContainerRun {
                 target: &target,
@@ -60,7 +67,8 @@ pub(super) async fn prepare(host: &Host, root: &Path, target: RunTarget, config:
                     debugpy: d.debugpy.as_deref(),
                 }),
             },
-        )
+        )?;
+        Ok((config, note))
     })
     .await
 }

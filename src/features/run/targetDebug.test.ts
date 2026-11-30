@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
-import { debugpyReady, targetDebugLaunch } from "./targetDebug";
+import { debugpyReady, inspectorPort, nodeDebugFolder, targetDebugLaunch } from "./targetDebug";
 
 describe("debugging on run targets", () => {
   it("reads the port and the project folder from the bootstrap's line", () => {
@@ -11,6 +11,16 @@ describe("debugging on run targets", () => {
       remoteRoot: "/workspaces/my app",
     });
     expect(debugpyReady("waiting for the debugger on port 41234")).toBeNull();
+  });
+
+  it("reads the project folder from the IDE's line and the port from Node's", () => {
+    expect(nodeDebugFolder("Starting Node.js for the debugger, project folder /workspaces/my app\r")).toBe(
+      "/workspaces/my app",
+    );
+    expect(nodeDebugFolder("debugpy is starting")).toBeNull();
+    expect(inspectorPort("Debugger listening on ws://0.0.0.0:41234/9f1c2e3a-0000\r")).toBe(41234);
+    expect(inspectorPort("Debugger listening on ws://[::1]:9229/abc")).toBe(9229);
+    expect(inspectorPort("For help, see: https://nodejs.org/en/docs/inspector")).toBeNull();
   });
 
   it("asks the backend for a debug run, keeping the configuration's parameters", () => {

@@ -263,7 +263,8 @@ function ListField({
   hint?: string;
 }) {
   const id = useId();
-  // Edited as text; the list is stored once the field loses focus.
+  // Edited as text, which stays as typed while the field has focus; the list is stored on every change, so OK
+  // (Enter included) applies an edit that hasn't left the field.
   const [draft, setDraft] = useState<string | null>(null);
   return (
     <Row label={label} htmlFor={id} className={styles.alignedRow} hint={hint}>
@@ -273,11 +274,11 @@ function ListField({
         className={styles.wide}
         value={draft ?? value.join(" ")}
         placeholder={placeholder}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={() => {
-          if (draft !== null) onChange(splitList(draft));
-          setDraft(null);
+        onChange={(e) => {
+          setDraft(e.target.value);
+          onChange(splitList(e.target.value));
         }}
+        onBlur={() => setDraft(null)}
       />
     </Row>
   );
@@ -571,7 +572,7 @@ export function RunTargetsEditor() {
         </T>{" "}
         <T>
           {
-            "Docker connections come from the Services tool window. Each run gets a new container, removed when it ends. Python configurations can be debugged there; coverage and profiling stay on this machine."
+            "Docker connections come from the Services tool window. Each run gets a new container, removed when it ends. Python and Node.js configurations can be debugged there; coverage and profiling stay on this machine."
           }
         </T>
       </div>

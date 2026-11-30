@@ -73,9 +73,9 @@ import { DEVTOOLS_WINDOWS, devToolsUrl, refreshDevTools, WIDGET_PREVIEW_WINDOW }
 import { debugUnsupportedReason, launchConfigFor, withEnvFiles } from "./launch";
 import { attachConfig } from "./attach";
 import {
-  isPythonAttachTarget,
+  isTargetAttach,
   isRemoteConfig,
-  pythonAttachConfig,
+  targetAttachConfig,
   REMOTE_JVM,
   remoteAttachConfig,
   remoteJvmTarget,
@@ -724,8 +724,8 @@ export function registerDebugActions(): () => void {
       title: "Attach Debugger",
       category: "Debug",
       hidden: true,
-      // Also debugpy to a Python program in a run target's container
-      // (arg: { name, adapter: "debugpy", hostName, port, remoteRoot, process }).
+      // Also debugpy or js-debug to a Python or Node.js program on a run target
+      // (arg: { name, adapter: "debugpy" | "js-debug", hostName, port, remoteRoot, process }).
       // Also a process from Attach to Process (arg: { attachable, process, runConfig }).
       description:
         "Attach the Java debugger to a JVM listening for JDWP (arg: { name, module, hostName, port, process })",
@@ -737,7 +737,7 @@ export function registerDebugActions(): () => void {
             if (!root) return;
             let launch: LaunchConfig;
             if (isAttachableTarget(arg)) launch = await attachConfig(arg.attachable, root);
-            else if (isPythonAttachTarget(arg)) launch = pythonAttachConfig(arg, root);
+            else if (isTargetAttach(arg)) launch = targetAttachConfig(arg, root);
             else if (isJavaAttachTarget(arg)) launch = await javaAttachConfig(arg, root);
             else return;
             const process = (arg.process ?? null) as RunId | null;

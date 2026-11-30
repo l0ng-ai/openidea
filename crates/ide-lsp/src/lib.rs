@@ -37,6 +37,7 @@ mod pull;
 mod scope;
 mod server;
 mod source_actions;
+mod switch_source_header;
 mod tcp;
 mod text;
 mod ts_file_moves;
@@ -324,6 +325,25 @@ fn goto_is_empty(r: &Option<lsp::GotoDefinitionResponse>) -> bool {
         Some(lsp::GotoDefinitionResponse::Array(v)) => v.is_empty(),
         Some(lsp::GotoDefinitionResponse::Link(v)) => v.is_empty(),
     }
+}
+
+/// Whether the caret is on the method name of a Java method reference (`Type::method`).
+/// A method reference can name a functional interface's method through JDT's selection-based
+/// definition when the referenced method is inherited, so ask the AST binding command instead.
+fn java_method_reference_at(text: &DocText, pos: Pos) -> bool {
+    let line = text.line(pos.line as usize);
+    let mut utf16 = 0u32;
+    let mut at = line.len();
+    for (i, c) in line.char_indices() {
+        if utf16 >= pos.col {
+            at = i;
+            break;
+        }
+        utf16 += c.len_utf16() as u32;
+    }
+    let before = line[..at].trim_end();
+    let Some(colon) = before.rfind("::") else { return false };
+    before[colon + 2..].trim_start().chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$')
 }
 
 fn rpc_err(server: &str, method: &str, e: RpcError) -> IdeError {
@@ -1792,7 +1812,31 @@ impl LspManager {
         }
         let (method, cap, feature) = goto_method(kind);
         let (snap, targets) = self.doc_targets(doc, feature, |c| c.has(cap)).await?;
-        self.goto_in(&snap, &targets, method, pos, None, None).await
+        let result = self.goto_in(&snap, &targets, method, pos, None, None).await;
+        // JDT's selection-based definition can name the functional interface method for an
+        // inherited method reference. Ask the Java binding command when that is what came back,
+        // when the caret is on a method reference, or when the server found no target at all.
+        let method_reference = snap.language.as_str() == "java" && java_method_reference_at(&snap.text, pos);
+        if kind == GotoKind::Definition
+            && snap.language.as_str() == "java"
+            && (method_reference
+                || result.as_ref().is_ok_and(|locs| {
+                    locs.is_empty()
+                        || locs.iter().any(|l| {
+                            let path = l.path.to_string_lossy().replace('\\', "/");
+                            let uri = l.uri.as_deref().unwrap_or_default();
+                            path.contains("java/util/function")
+                                || path.contains("java.util.function")
+                                || uri.contains("java/util/function")
+                                || uri.contains("java.util.function")
+                        })
+                }))
+            && let Ok(found) = self.java_method_reference_definition(&snap.path, pos).await
+            && !found.is_empty()
+        {
+            return Ok(found);
+        }
+        result
     }
 
     /// Go to Implementation, with the implementations found first passed to `partial` while
@@ -4673,6 +4717,36 @@ mod code_action_tests {
         assert!(!source_actions_only(&kinds(&["quickfix"])));
         assert!(!source_actions_only(&kinds(&["source.organizeImports", "refactor"])));
         assert!(!source_actions_only(&kinds(&["sourcefoo"])));
+    }
+}
+
+#[cfg(test)]
+mod java_method_reference_tests {
+    use super::java_method_reference_at;
+    use crate::text::DocText;
+    use ide_core::Pos;
+
+    #[test]
+    fn finds_the_method_name_of_a_method_reference() {
+        let text = DocText::new("wrapper.set(XbkBtbOutNotice::getUpdateTime, now);");
+        let col = "wrapper.set(XbkBtbOutNotice::get".len() as u32;
+        assert!(java_method_reference_at(&text, Pos::new(0, col)));
+    }
+
+    #[test]
+    fn allows_whitespace_around_the_method_reference_operator() {
+        let text = DocText::new("wrapper.set(XbkBtbOutNotice :: getUpdateTime, now);");
+        let col = "wrapper.set(XbkBtbOutNotice :: get".len() as u32;
+        assert!(java_method_reference_at(&text, Pos::new(0, col)));
+    }
+
+    #[test]
+    fn ignores_regular_calls_and_the_referenced_type() {
+        let text = DocText::new("wrapper.set(XbkBtbOutNotice::getUpdateTime, now);");
+        let type_col = "wrapper.set(XbkBtbOutNotice".len() as u32;
+        assert!(!java_method_reference_at(&text, Pos::new(0, type_col)));
+        let call = DocText::new("wrapper.set(getUpdateTime(), now);");
+        assert!(!java_method_reference_at(&call, Pos::new(0, "wrapper.set(get".len() as u32)));
     }
 }
 

@@ -122,6 +122,7 @@ Cypress 运行时使用 Cypress 内置的 `teamcity` 报告器（配置里指定
 调试使用 JavaScript 调试器（vscode-js-debug）；未安装时，第一次调试会提示安装。
 
 - **调试** 适用于 npm 脚本配置、Node.js 文件以及 `deno run` / `deno test`，子进程会自动附加。
+- 在 SSH、Docker 或 Compose 运行目标上运行的 Node.js 配置或 `.js` / `.ts` 文件，会在目标上调试：Node 以 `--inspect-brk` 在空闲端口上启动（容器中的端口发布到本机回环地址，SSH 主机上的端口经 SSH 连接转发），调试器像 **附加到 Node.js** 一样附加，并把项目文件夹映射到目标上的项目文件夹。解释器须为 `node`，配置中的 Node 选项保持不变。TypeScript 请在 Node 选项中加上 `--experimental-strip-types`：tsx（`tsx`、`npx tsx`、`node --import tsx`）暂时不能在运行目标上调试，因为调试器附加后程序不会开始运行。npm 脚本配置在运行目标上只能运行。
 - **附加到 Node.js** 是一种运行配置类型，用于附加到本机或其他机器上以 `--inspect` 启动的进程（默认端口 9229），可设置本地与远程根目录映射。勾选 **自动重新连接** 后，进程重启时（nodemon、`node --watch`、`tsx watch`）会话会等待，并以相同的断点重新附加。
 - 运行菜单中的 **附加到进程…** 会列出正在运行的 Node.js 进程。
 - **JavaScript 调试** 是一种运行配置类型：在 Chrome 或 Edge 中打开一个 URL，通过 source map 调试页面中的 JavaScript 和 TypeScript。先启动页面的服务（例如 `dev` npm 脚本）；**Web 根目录** 是该 URL 对应的文件夹，默认为项目根目录。
