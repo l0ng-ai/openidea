@@ -1435,6 +1435,7 @@
   "Platform Settings": "Platform Settings",
   "Project Structure sections": "Project Structure sections",
   "Custom test output paths are not supported yet. Maven and Gradle manage their own test output.": "Custom test output paths are not supported yet. Maven and Gradle manage their own test output.",
+  "Directory for test classes when not managed by Maven or Gradle.": "Directory for test classes when not managed by Maven or Gradle.",
   "This project is built by Maven or Gradle: build and deploy the artifacts they define.": "This project is built by Maven or Gradle: build and deploy the artifacts they define.",
   "Add Module Overrides…": "Add Module Overrides…",
   "Import Module from Existing Sources": "Import Module from Existing Sources",
@@ -4822,5 +4823,14 @@
   "Recent projects": "Recent projects",
   "Imported {imported} recent projects and {groups} project groups, skipped {missing} whose folder is missing.": "Imported {imported} recent projects and {groups} project groups, skipped {missing} whose folder is missing.",
   "{imported} new, {groups} new project groups, {missing} skipped (folder missing)": "{imported} new, {groups} new project groups, {missing} skipped (folder missing)",
-  "Plugin navigation covers {count} of {total} files in {project}; exclude folders to narrow it": "Plugin navigation covers {count} of {total} files in {project}; exclude folders to narrow it"
+  "Plugin navigation covers {count} of {total} files in {project}; exclude folders to narrow it": "Plugin navigation covers {count} of {total} files in {project}; exclude folders to narrow it",
+  "Add as Library…": "Add as Library…",
+  "Open Library Settings": "Open Library Settings",
+  "Create Library": "Create Library",
+  "Library name": "Library name",
+  "Library name cannot be empty.": "Library name cannot be empty.",
+  "A library with this name already exists.": "A library with this name already exists.",
+  "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, {effectiveAccount} may not have access. Check the remote URL or choose an account with access in GitHub settings, then retry.": "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, {effectiveAccount} may not have access. Check the remote URL or choose an account with access in GitHub settings, then retry.",
+  "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, check the remote URL or choose an account with access in GitHub settings, then retry.": "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, check the remote URL or choose an account with access in GitHub settings, then retry.",
+  "GitHub Settings": "GitHub Settings"
 }

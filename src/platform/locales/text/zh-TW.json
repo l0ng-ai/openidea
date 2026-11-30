@@ -7385,6 +7385,7 @@
   "Cannot copy the value": "無法複製該值",
   "The check could not run: {reason}": "檢查無法執行：{reason}",
   "Custom test output paths are not supported yet. Maven and Gradle manage their own test output.": "暫不支援自訂測試輸出路徑。測試輸出由 Maven 和 Gradle 管理。",
+  "Directory for test classes when not managed by Maven or Gradle.": "非 Maven 或 Gradle 管理時存放測試類別檔案的目錄。",
   "This project is built by Maven or Gradle: build and deploy the artifacts they define.": "此專案由 Maven 或 Gradle 建置：請建置和部署它們定義的構件。",
   "Add Module Overrides…": "新增模組覆蓋設定…",
   "Module overrides only apply to a directory inside the opened project. To import an existing module from outside it, use Import Module from Existing Sources.": "模組覆蓋設定只適用於目前開啟專案內的目錄。要從外部匯入已有模組，請使用「匯入已有模組」。",
@@ -8233,6 +8234,7 @@
   "The Java language server downloads the sources of all dependencies when it imports the project. When off, a library class opens decompiled and its Download Sources banner fetches the sources of that library only.": "Java 語言伺服器匯入專案時下載所有相依性的原始碼。關閉時，庫中的類別以反編譯形式開啟，可在其「下載原始碼」橫幅中只下載該庫的原始碼。",
   "Run and Debug build Maven modules with Maven (the project's javac) instead of the Java language server. Editor problems still come from the language server.": "執行和偵錯時用 Maven（專案的 javac）建置 Maven 模組，而不是用 Java 語言伺服器。編輯器中的問題仍來自語言伺服器。",
   "Render Documentation Comments": "渲染文件註解",
+  "Render All Doc Comments": "渲染所有文件註解",
   "Render documentation comments": "渲染文件註解",
   "Toggle Rendered View": "切換渲染檢視",
   "Type params": "型別引數",
@@ -9530,5 +9532,14 @@
   "Cross-file code insight for {container} needs a Build Server Protocol config. Install xcode-build-server (brew install xcode-build-server) to generate one.": "{container} 的跨檔案程式碼智慧需要 Build Server Protocol 設定。安裝 xcode-build-server（brew install xcode-build-server）即可產生。",
   "Check Again": "重新檢查",
   "Running {tool}…": "正在執行 {tool}…",
-  "Open Module Settings": "開啟模組設定"
+  "Open Module Settings": "開啟模組設定",
+  "Add as Library…": "新增為庫…",
+  "Open Library Settings": "開啟庫設定",
+  "Create Library": "建立庫",
+  "Library name": "庫名稱",
+  "Library name cannot be empty.": "庫名稱不可為空。",
+  "A library with this name already exists.": "已存在同名的庫。",
+  "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, {effectiveAccount} may not have access. Check the remote URL or choose an account with access in GitHub settings, then retry.": "GitHub CLI 登入了多個帳號。如果 Git 透過 gh 取得 HTTPS 憑證，{effectiveAccount} 可能沒有存取權限。請檢查遠端 URL，或在 GitHub 設定中選擇有權限的帳號後重試。",
+  "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, check the remote URL or choose an account with access in GitHub settings, then retry.": "GitHub CLI 登入了多個帳號。如果 Git 透過 gh 取得 HTTPS 憑證，請檢查遠端 URL，或在 GitHub 設定中選擇有權限的帳號後重試。",
+  "GitHub Settings": "GitHub 設定"
 }

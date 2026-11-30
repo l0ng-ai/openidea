@@ -8308,6 +8308,7 @@
   "Cannot copy the value": "无法复制该值",
   "The check could not run: {reason}": "检查无法运行：{reason}",
   "Custom test output paths are not supported yet. Maven and Gradle manage their own test output.": "暂不支持自定义测试输出路径。测试输出由 Maven 和 Gradle 管理。",
+  "Directory for test classes when not managed by Maven or Gradle.": "非 Maven 或 Gradle 管理时存放测试类文件的目录。",
   "This project is built by Maven or Gradle: build and deploy the artifacts they define.": "此项目由 Maven 或 Gradle 构建：请构建和部署它们定义的构件。",
   "Add Module Overrides…": "添加模块覆盖设置…",
   "Module overrides only apply to a directory inside the opened project. To import an existing module from outside it, use Import Module from Existing Sources.": "模块覆盖设置只适用于当前打开项目内的目录。要从外部导入已有模块，请使用「导入已有模块」。",
@@ -9215,6 +9216,7 @@
   "The Java language server downloads the sources of all dependencies when it imports the project. When off, a library class opens decompiled and its Download Sources banner fetches the sources of that library only.": "Java 语言服务器导入项目时下载所有依赖的源代码。关闭时，库中的类以反编译形式打开，可在其“下载源代码”横幅中只下载该库的源代码。",
   "Run and Debug build Maven modules with Maven (the project's javac) instead of the Java language server. Editor problems still come from the language server.": "运行和调试时用 Maven（项目的 javac）构建 Maven 模块，而不是用 Java 语言服务器。编辑器中的问题仍来自语言服务器。",
   "Render Documentation Comments": "渲染文档注释",
+  "Render All Doc Comments": "渲染所有文档注释",
   "Render documentation comments": "渲染文档注释",
   "Toggle Rendered View": "切换渲染视图",
   "Type params": "类型参数",
@@ -11518,5 +11520,14 @@
   "No new recent projects to import": "没有可导入的新最近项目",
   "Cannot import recent projects": "无法导入最近项目",
   "Imported {imported} recent projects and {groups} project groups, skipped {missing} whose folder is missing.": "已导入 {imported} 个最近项目和 {groups} 个项目分组，跳过 {missing} 个文件夹已不存在的项目。",
-  "{imported} new, {groups} new project groups, {missing} skipped (folder missing)": "新增 {imported} 个，新增 {groups} 个项目分组，跳过 {missing} 个（文件夹已不存在）"
+  "{imported} new, {groups} new project groups, {missing} skipped (folder missing)": "新增 {imported} 个，新增 {groups} 个项目分组，跳过 {missing} 个（文件夹已不存在）",
+  "Add as Library…": "添加为库…",
+  "Open Library Settings": "打开库设置",
+  "Create Library": "创建库",
+  "Library name": "库名称",
+  "Library name cannot be empty.": "库名称不能为空。",
+  "A library with this name already exists.": "已存在同名的库。",
+  "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, {effectiveAccount} may not have access. Check the remote URL or choose an account with access in GitHub settings, then retry.": "GitHub CLI 登录了多个账号。如果 Git 通过 gh 获取 HTTPS 凭据，{effectiveAccount} 可能没有访问权限。请检查远程 URL，或在 GitHub 设置中选择有权限的账号后重试。",
+  "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, check the remote URL or choose an account with access in GitHub settings, then retry.": "GitHub CLI 登录了多个账号。如果 Git 通过 gh 获取 HTTPS 凭据，请检查远程 URL，或在 GitHub 设置中选择有权限的账号后重试。",
+  "GitHub Settings": "GitHub 设置"
 }

@@ -8890,5 +8890,11 @@
   "Cross-file code insight for {container} needs a Build Server Protocol config. Install xcode-build-server (brew install xcode-build-server) to generate one.": "{container} için dosyalar arası kod zekâsı bir Build Server Protocol yapılandırması gerektirir. Oluşturmak için xcode-build-server'ı yükleyin (brew install xcode-build-server).",
   "Check Again": "Yeniden Denetle",
   "Running {tool}…": "{tool} çalıştırılıyor…",
-  "Open Module Settings": "Modül Ayarlarını Aç"
+  "Open Module Settings": "Modül Ayarlarını Aç",
+  "Add as Library…": "Kitaplık Olarak Ekle…",
+  "Open Library Settings": "Kitaplık Ayarlarını Aç",
+  "Create Library": "Kitaplık Oluştur",
+  "Library name": "Kitaplık adı",
+  "Library name cannot be empty.": "Kitaplık adı boş olamaz.",
+  "A library with this name already exists.": "Bu ada sahip bir kitaplık zaten var."
 }

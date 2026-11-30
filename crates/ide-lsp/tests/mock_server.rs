@@ -277,6 +277,7 @@ fn server_cfg(name: &str) -> LanguageServerConfig {
         tsserver_project: false,
         tsserver_project_extras: Default::default(),
         resync_on_configuration: false,
+        ignored_progress_token_prefixes: vec![],
         display_name: None,
         pinned: None,
     }
@@ -2223,6 +2224,54 @@ async fn a_progress_token_begun_again_ends_the_task_it_replaces() {
         assert_eq!(ended.iter().filter(|e| *e == id).count(), 1, "every task ends once: {begun:?} {ended:?}");
     }
     h.wait_status("mock", ServerStatus::Ready).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn toml_progress_quirk_ignores_server_tokens_left_open_after_cancel() {
+    let registry = LanguageRegistry::load(None).unwrap();
+    let php = registry.get(&LanguageId::new("php")).unwrap();
+    let quirk = &php.language_servers.iter().find(|s| s.name == "phpantom").unwrap().ignored_progress_token_prefixes;
+    let h = harness_configured("php", "php", &[("mock", incremental_caps())], |cfg| {
+        cfg.ignored_progress_token_prefixes = quirk.clone();
+    });
+    let (doc, path) = h.open("a.php", "<?php target();");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let server = h.launcher.state("mock");
+    let peer = server.peer();
+    let progress = |token, kind, title| {
+        peer.notify("$/progress", json!({ "token": token, "value": { "kind": kind, "title": title } })).unwrap();
+    };
+    let method = "textDocument/references";
+    let search = || h.mgr.references_streaming(doc, Pos::new(0, 7), true, false, true, Default::default(), None);
+
+    progress("find_references/1", "begin", "Find References");
+    progress("find_references", "begin", "Find References");
+    progress("goto_implementation/1", "begin", "Go to Implementation");
+    progress("find_references_index/1", "begin", "Indexing");
+    h.wait_status("mock", ServerStatus::Busy).await;
+    server.errors.lock().insert(method.into(), (-32800, "Canceled".into()));
+    assert_eq!(search().await.unwrap_err().kind, ide_core::error::ErrorKind::Cancelled);
+
+    server.errors.lock().remove(method);
+    server.respond(
+        method,
+        json!([{
+            "uri": uri_of(&path),
+            "range": { "start": { "line": 0, "character": 6 }, "end": { "line": 0, "character": 12 } }
+        }]),
+    );
+    progress("find_references/2", "begin", "Find References");
+    assert_eq!(search().await.unwrap().locations.len(), 1);
+    progress("find_references/2", "end", "Find References");
+    progress("find_references_index/1", "end", "Indexing");
+    h.wait_status("mock", ServerStatus::Ready).await;
+
+    let events = h.events.lock();
+    assert!(!events.iter().any(
+        |e| matches!(e, IdeEvent::Task { title, .. } if title == "Find References" || title == "Go to Implementation")
+    ));
+    assert!(events.iter().any(|e| matches!(e, IdeEvent::Task { title, done: false, .. } if title == "Indexing")));
+    assert!(events.iter().any(|e| matches!(e, IdeEvent::Task { title, done: true, .. } if title == "Indexing")));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -4237,6 +4286,118 @@ async fn implementations_per_position() {
     cancel.cancel();
     let err = h.mgr.implementations(doc, &[Pos::new(0, 6)], cancel).await.unwrap_err();
     assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
+}
+
+#[tokio::test]
+async fn implementation_progress_ends_on_cancel_without_server_end() {
+    implementation_progress_ends_with_request(false).await;
+}
+
+#[tokio::test]
+async fn implementation_progress_ends_on_timeout_without_server_end() {
+    implementation_progress_ends_with_request(true).await;
+}
+
+async fn implementation_progress_ends_with_request(timeout: bool) {
+    let caps = json!({ "textDocumentSync": 1, "implementationProvider": true });
+    let h = harness_for("php", "php", &[("mock", caps)], &[]);
+    let (doc, path) = h.open("a.php", "<?php\ninterface A {}\nclass B implements A {}\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let server = h.launcher.state("mock");
+    let method = "textDocument/implementation";
+    let gate = Arc::new(Gate::default());
+    let uri = uri_of(&path);
+    *server.responder.lock() =
+        Some(Arc::new({
+            let gate = gate.clone();
+            move |server, requested, params| {
+                if requested != method {
+                    return None;
+                }
+                let token = &params["workDoneToken"];
+                let peer = server.peer();
+                peer.notify("$/progress", json!({
+                "token": token, "value": { "kind": "begin", "title": "Go to Implementation", "cancellable": false }
+            })).unwrap();
+                if params["position"]["character"] == 10 {
+                    peer.notify(
+                        "$/progress",
+                        json!({
+                            "token": token, "value": { "kind": "report", "percentage": 88 }
+                        }),
+                    )
+                    .unwrap();
+                    gate.hold();
+                }
+                // The mock answers without sending `end`.
+                Some(json!([{
+                    "uri": uri,
+                    "range": { "start": { "line": 2, "character": 6 }, "end": { "line": 2, "character": 7 } }
+                }]))
+            }
+        }));
+
+    let mgr = h.mgr.clone();
+    let batch = tokio::spawn(async move {
+        mgr.implementations(doc, &[Pos::new(1, 10), Pos::new(2, 6)], Default::default()).await.unwrap()
+    });
+    let task_events = || {
+        h.events
+            .lock()
+            .iter()
+            .filter_map(|e| match e {
+                IdeEvent::Task { id, title, done, fraction, cancellable, .. } if title == "Go to Implementation" => {
+                    Some((*id, *done, *fraction, *cancellable))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    eventually(|| {
+        let events = task_events();
+        gate.entered() && events.iter().any(|e| e.2 == Some(0.88)) && events.iter().any(|(_, done, _, _)| *done)
+    })
+    .await;
+    let scanning = task_events().into_iter().find(|e| e.2 == Some(0.88)).expect("scan reported 88%");
+    let (task, _, _, cancellable) = scanning;
+    assert!(cancellable);
+    assert!(!task_events().iter().any(|(id, done, _, _)| *id == task && *done));
+    let requests = server.requested(method);
+    assert_eq!(requests.len(), 2);
+    assert_ne!(requests[0]["workDoneToken"], requests[1]["workDoneToken"]);
+
+    if timeout {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(31)).await;
+        tokio::time::resume();
+    } else {
+        assert!(ide_core::task::cancel(task));
+    }
+    let found = batch.await.unwrap();
+    gate.open();
+    eventually(|| !server.notified("$/cancelRequest").is_empty()).await;
+    assert!(found[0].is_empty());
+    assert_eq!(found[1][0].range.start.line, 2);
+    assert!(!ide_core::task::cancel(task));
+    assert_eq!(task_events().iter().filter(|(id, done, _, _)| *id == task && *done).count(), 1);
+
+    // Late progress for either retired token must not bring back its task.
+    let before = task_events();
+    let peer = server.peer();
+    for request in requests {
+        peer.notify(
+            "$/progress",
+            json!({
+                "token": request["workDoneToken"], "value": { "kind": "begin", "title": "Go to Implementation" }
+            }),
+        )
+        .unwrap();
+    }
+    peer.notify("$/progress", json!({ "token": "index", "value": { "kind": "begin", "title": "Indexing" } })).unwrap();
+    h.wait_status("mock", ServerStatus::Busy).await;
+    assert_eq!(task_events(), before);
+    peer.notify("$/progress", json!({ "token": "index", "value": { "kind": "end" } })).unwrap();
+    h.wait_status("mock", ServerStatus::Ready).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
