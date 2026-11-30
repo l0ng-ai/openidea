@@ -73,12 +73,10 @@ import { codeLensPositions } from "./codeLens";
 import { stickyMove } from "./stickySelection";
 import { wheelZoomStep } from "@/platform/wheelZoom";
 export {
-  GUTTER_ICON_GROUPS,
   gutterIconsOn,
   localAppearanceField,
   setLocalAppearance,
   type EffectiveAppearance,
-  type GutterIconGroup,
   type LocalAppearanceKey,
   type LocalAppearanceOverride,
 } from "./localAppearance";
