@@ -552,6 +552,15 @@ async fn start_inner(
             })
             .await?;
     }
+    if config.kind == ide_run::xcode_clean::KIND {
+        let cache = project.cache_dir.clone();
+        config = host
+            .blocking(move || {
+                ide_run::xcode_clean::prepare(&cache, &mut config)?;
+                Ok(config)
+            })
+            .await?;
+    }
     if config.kind == "go" && config.extras.params.get("scope").is_some_and(|s| s == "file") {
         let root = project.root.clone();
         config = host

@@ -965,3 +965,5 @@ wsl_distros                                  always             desktop      bin
 wsl_resolve                                  always             desktop      bindings sync
 xcode_bsp_generate                           trusted            project_host bindings async
 xcode_bsp_setup                              trusted            project_host bindings sync
+xcode_delete_derived_data                    trusted            project_host bindings async
+xcode_derived_data                           trusted            project_host bindings async

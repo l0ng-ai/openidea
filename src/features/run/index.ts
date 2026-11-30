@@ -84,6 +84,7 @@ import {
 } from "./applicationUpdate";
 import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
 import { registerFlutterBuildActions } from "./flutterBuild";
+import { registerXcodeCleanActions } from "./xcodeClean";
 import { npmGutter } from "./npmGutter";
 import { launchSettingsGutter } from "./launchSettingsGutter";
 import { runGutter } from "./runGutter";
@@ -476,6 +477,7 @@ export function activate(): () => void {
     registerRunConfigType(junitType),
     registerGoActions(),
     registerFlutterBuildActions(),
+    registerXcodeCleanActions(),
     registerRunTabActions(),
     registerComposerInstall(),
     registerNpmInstall(),

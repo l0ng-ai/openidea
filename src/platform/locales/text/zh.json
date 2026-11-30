@@ -11429,5 +11429,13 @@
   "No matching memories.": "没有匹配的记忆。",
   "Focus Text Filter": "聚焦文本过滤器",
   "Maximize Commit Message": "最大化提交消息",
-  "Commit Messages": "提交消息"
+  "Commit Messages": "提交消息",
+  "Clean Build Folder": "清理构建文件夹",
+  "Delete DerivedData": "删除 DerivedData",
+  "Clean {name}": "清理 {name}",
+  "No DerivedData to delete": "没有可删除的 DerivedData",
+  "Move the DerivedData of {container} to the Trash? The next build starts from scratch.": "将 {container} 的 DerivedData 移到废纸篓？下次构建将从头开始。",
+  "Move to Trash": "移到废纸篓",
+  "DerivedData moved to the Trash": "DerivedData 已移到废纸篓",
+  "Could not delete DerivedData": "无法删除 DerivedData"
 }
