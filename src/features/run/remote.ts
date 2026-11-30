@@ -108,9 +108,7 @@ export function remoteDebugBlocked(config: RunConfig, targets: readonly RuntimeR
         ? "Only Python and Node.js can be debugged in containers"
         : where?.kind === "ssh"
           ? "Only Python and Node.js can be debugged on SSH run targets"
-          : where?.kind === "wsl"
-            ? "Debugging is not supported on WSL"
-            : "Debugging on run targets is not supported",
+          : "Debugging on run targets is not supported",
     body: txTemplate(
       `'${config.name}' runs on ${target}. Run it, or choose “Local machine” under “Run on” to debug it.`,
     ),

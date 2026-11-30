@@ -46,6 +46,7 @@ pub(crate) fn server(name: &str) -> LanguageServerConfig {
         tsserver_project: false,
         tsserver_project_extras: Default::default(),
         resync_on_configuration: false,
+        ignored_progress_token_prefixes: vec![],
         display_name: None,
         pinned: None,
     }
@@ -3655,6 +3656,22 @@ fn project_structure_module_jdk_language_level_and_external_libraries() {
     });
     let groups = crate::libraries::project_libraries(root, &settings, &[]);
     assert!(groups.iter().any(|g| g.name == "servlet-api" && g.kind == "library" && g.roots.len() == 1));
+
+    let web_lib = root.join("WebRoot/WEB-INF/lib");
+    std::fs::create_dir_all(&web_lib).unwrap();
+    std::fs::write(web_lib.join("a.jar"), b"").unwrap();
+    std::fs::write(web_lib.join("b.jar"), b"").unwrap();
+    settings.project_structure.libraries.push(ide_core::settings::ProjectLibrary {
+        name: "web-lib".into(),
+        classes: vec!["WebRoot/WEB-INF/lib".into()],
+        sources: vec![],
+        javadocs: vec![],
+        scope: ide_core::settings::DependencyScope::Runtime,
+    });
+    let groups = crate::libraries::project_libraries(root, &settings, &[]);
+    let web = groups.iter().find(|g| g.name == "web-lib" && g.kind == "library").unwrap();
+    let names: Vec<&str> = web.roots.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, vec!["a.jar", "b.jar"]);
 }
 
 #[test]

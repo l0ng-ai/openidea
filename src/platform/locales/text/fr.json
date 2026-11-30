@@ -255,6 +255,7 @@
   "Base interpreter": "Interpréteur de base",
   "Base interpreter:": "Interpréteur de base :",
   "Based on syntax (language server not ready)": "D'après la syntaxe (serveur de langage pas encore prêt)",
+  "Based on syntax and the project index": "D'après la syntaxe et l'index du projet",
   "Behavior": "Comportement",
   "Benchmark function": "Fonction de benchmark",
   "Binary response": "Réponse binaire",
@@ -2616,7 +2617,10 @@
   "Rename Bookmark List": "Renommer la liste de signets",
   "Delete Bookmark List": "Supprimer la liste de signets",
   "Add Bookmark": "Ajouter un signet",
+  "Rename Bookmark…": "Renommer le signet…",
   "Remove Bookmark": "Supprimer le signet",
+  "Bookmark: {label}": "Signet : {label}",
+  "Bookmark {mnemonic}: {label}": "Signet {mnemonic} : {label}",
   "Interfaces": "Interfaces",
   "Structs": "Structs",
   "Enums": "Enums",
@@ -5867,5 +5871,11 @@
   "Cross-file code insight for {container} needs a Build Server Protocol config. Install xcode-build-server (brew install xcode-build-server) to generate one.": "L’assistance au code entre fichiers pour {container} nécessite une configuration Build Server Protocol. Installez xcode-build-server (brew install xcode-build-server) pour en générer une.",
   "Check Again": "Vérifier à nouveau",
   "Running {tool}…": "Exécution de {tool}…",
-  "Open Module Settings": "Ouvrir les paramètres du module"
+  "Open Module Settings": "Ouvrir les paramètres du module",
+  "Add as Library…": "Ajouter en tant que bibliothèque…",
+  "Open Library Settings": "Ouvrir les paramètres de la bibliothèque",
+  "Create Library": "Créer une bibliothèque",
+  "Library name": "Nom de la bibliothèque",
+  "Library name cannot be empty.": "Le nom de la bibliothèque ne peut pas être vide.",
+  "A library with this name already exists.": "Une bibliothèque portant ce nom existe déjà."
 }

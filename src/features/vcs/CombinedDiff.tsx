@@ -15,7 +15,14 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { defaultRangeExtractor, elementScroll, useVirtualizer, type Range } from "@tanstack/react-virtual";
+import {
+  defaultRangeExtractor,
+  elementScroll,
+  measureElement,
+  observeElementRect,
+  useVirtualizer,
+  type Range,
+} from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { tx } from "@/platform/i18n";
 import { relativeDir, useProject } from "@/platform/project";
@@ -278,6 +285,16 @@ export function CombinedDiffView({
     estimateSize: () => ESTIMATE,
     overscan: 4,
     rangeExtractor,
+    // A view with no height (hidden behind a maximized tool window) makes the library render nothing,
+    // skipping `rangeExtractor`: report at least 1 px so the focused and unsaved blocks stay mounted.
+    observeElementRect: (instance, cb) =>
+      observeElementRect(instance, (rect) => cb({ ...rect, height: Math.max(rect.height, 1) })),
+    // While the view is hidden its blocks are 0 px tall: recording that would collapse every block onto
+    // one offset and mount them all. Keep the last known size (or the estimate) instead.
+    measureElement: (node, entry, instance) =>
+      measureElement(node, entry, instance) ||
+      instance.itemSizeCache.get(keys[instance.indexFromElement(node)]!) ||
+      ESTIMATE,
     // A correction for a block above moves the view by its delta from wherever it is now: a `scrollTo`
     // (the library's offset plus the delta) can drop wheel scrolling still in flight in WebKit.
     scrollToFn: (offset, options, instance) => {

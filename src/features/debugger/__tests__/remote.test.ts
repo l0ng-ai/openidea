@@ -245,7 +245,11 @@ describe("remote attach requests", () => {
       port: 9229,
       localRoot: "/p",
       remoteRoot: "/usr/src/app",
+      autoAttachChildProcesses: false,
     });
+    // Without a remote root the program may be local, and its child processes are followed.
+    const local = JSON.parse(remoteAttachConfig(configOf(nodeRemoteType), "/p")!.extraJson!);
+    expect(local).not.toHaveProperty("autoAttachChildProcesses");
   });
 
   it("Attach to Node.js reconnects automatically only when the option is on", () => {

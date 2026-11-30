@@ -119,7 +119,7 @@ impl Registry {
         if let Some(project) = self.0.mcp_background.project(&self.0, root) {
             return Ok(project.is_trusted());
         }
-        if background::serving_root(&self.0, root).as_deref() == Some(root) {
+        if background::serving_root(&self.0, root, None).as_deref() == Some(root) {
             return Ok(self.0.trust.window_trusted(root).unwrap_or(false));
         }
         Err("project is no longer open".into())
@@ -138,8 +138,13 @@ impl ToolRegistry for Registry {
         let attached: Vec<_> = open.iter().flat_map(|p| tool::attached_projects(&p.root)).collect();
         open.into_iter().map(|p| p.root.clone()).chain(attached).chain(self.0.mcp_reports.remote_roots()).collect()
     }
-    fn resolve(&self, path: &Path) -> Option<PathBuf> {
-        background::serving_root(&self.0, path)
+    fn resolve(&self, path: &Path, within: Option<&Path>) -> Option<PathBuf> {
+        // A remote window's project holds that host's folders, even where this computer has
+        // folders at the same paths.
+        if within.is_some_and(|root| self.0.mcp_reports.remote_roots().iter().any(|remote| remote == root)) {
+            return None;
+        }
+        background::serving_root(&self.0, path, within)
     }
     fn tools(&self, root: &Path) -> Result<Vec<ide_mcp::Tool>, String> {
         let trusted = self.lists_as_trusted(root)?;

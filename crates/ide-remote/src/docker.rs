@@ -226,7 +226,7 @@ pub fn container_config(config: &RunConfig, run: &ContainerRun) -> IdeResult<Run
             }
         }
         RunTargetKind::Ssh | RunTargetKind::Wsl => {
-            return Err(IdeError::invalid(format!("Run target '{}' does not run in a container", target.name)));
+            return Err(IdeError::internal("this run target does not run in a container"));
         }
     }
     args.extend(["--name".into(), run.name.to_owned(), "--label".into(), format!("openidea.run={}", config.id)]);

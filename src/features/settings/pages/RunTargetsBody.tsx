@@ -263,7 +263,8 @@ function ListField({
   hint?: string;
 }) {
   const id = useId();
-  // Edited as text; the list is stored once the field loses focus.
+  // Edited as text, which stays as typed while the field has focus; the list is stored on every change, so OK
+  // (Enter included) applies an edit that hasn't left the field.
   const [draft, setDraft] = useState<string | null>(null);
   return (
     <Row label={label} htmlFor={id} className={styles.alignedRow} hint={hint}>
@@ -273,11 +274,11 @@ function ListField({
         className={styles.wide}
         value={draft ?? value.join(" ")}
         placeholder={placeholder}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={() => {
-          if (draft !== null) onChange(splitList(draft));
-          setDraft(null);
+        onChange={(e) => {
+          setDraft(e.target.value);
+          onChange(splitList(e.target.value));
         }}
+        onBlur={() => setDraft(null)}
       />
     </Row>
   );
@@ -318,34 +319,20 @@ const KIND_OPTIONS: SelectOption[] = [
 ];
 const WSL_OPTION: SelectOption = { value: "wsl", label: "WSL" };
 
-/**
- * Installed WSL distributions (empty off Windows or without WSL, which hides the WSL type) and
- * why they could not be listed. Asked again whenever the window regains focus, so installing WSL
- * or a distribution while the settings are open shows it.
- */
-function useWslDistros(): { distros: string[]; error: string | null } {
+/** Installed WSL distributions; empty off Windows or without WSL, which hides the WSL type. */
+function useWslDistros(): string[] {
   const [distros, setDistros] = useState<string[]>([]);
-  const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!isTauri()) return;
     let live = true;
-    const load = () =>
-      void call(commands.wslDistros()).then(
-        (found) => {
-          if (!live) return;
-          setDistros((was) => (was.join("\n") === found.join("\n") ? was : found));
-          setError(null);
-        },
-        (e: unknown) => live && setError(e instanceof Error ? e.message : String(e)),
-      );
-    load();
-    window.addEventListener("focus", load);
+    void call(commands.wslDistros())
+      .then((found) => live && setDistros(found))
+      .catch(() => {});
     return () => {
       live = false;
-      window.removeEventListener("focus", load);
     };
   }, []);
-  return { distros, error };
+  return distros;
 }
 
 /** Image, service or distribution of a target that isn't SSH, for the list. */
@@ -366,20 +353,13 @@ function WslFields({
   update: (p: Partial<RunTargetValid>) => void;
 }) {
   const id = useId();
-  const distroId = useId();
   const options: SelectOption[] = distros.map((d) => ({ value: d, label: d, verbatim: true }));
   if (target.distro && !distros.includes(target.distro))
     options.push({ value: target.distro, label: tx`${target.distro} (missing)` });
   return (
     <>
-      <Row
-        label="WSL distribution"
-        htmlFor={distroId}
-        className={styles.alignedRow}
-        hint={target.distro ? undefined : "Choose the distribution to run in."}
-      >
+      <Row label="WSL distribution" className={styles.alignedRow}>
         <Select
-          id={distroId}
           value={target.distro}
           options={options}
           onChange={(distro) => update({ distro })}
@@ -491,12 +471,10 @@ export function RunTargetsEditor() {
   if (defaultTarget && !allTargets.some((t) => t.id === defaultTarget))
     defaultOptions.push({ value: defaultTarget, label: tx`${defaultTarget} (missing)` });
   const sshConfigs = useSshConfigs();
-  const { distros, error: wslError } = useWslDistros();
+  const distros = useWslDistros();
   const [selected, setSelected] = useState<string | null>(targets[0]?.id ?? null);
   const current = targets.find((t) => t.id === selected) ?? null;
   const index = current ? targets.indexOf(current) : -1;
-  // The WSL type and its help: with WSL installed, or for a WSL target saved before it was removed.
-  const wslOffered = distros.length > 0 || current?.kind === "wsl";
   const sshName = (id: string) => {
     const c = sshConfigs.find((x) => x.id === id);
     return c ? c.name || c.host : id;
@@ -607,7 +585,7 @@ export function RunTargetsEditor() {
           <Row label="Type" className={styles.alignedRow}>
             <Select
               value={current.kind}
-              options={wslOffered ? [...KIND_OPTIONS, WSL_OPTION] : KIND_OPTIONS}
+              options={distros.length || current.kind === "wsl" ? [...KIND_OPTIONS, WSL_OPTION] : KIND_OPTIONS}
               onChange={(kind) =>
                 update(
                   kind === "wsl" && !current.distro
@@ -666,7 +644,7 @@ export function RunTargetsEditor() {
             "Docker connections come from the Services tool window. Each run gets a new container, removed when it ends. Python and Node.js configurations can be debugged there; coverage and profiling stay on this machine."
           }
         </T>
-        {wslOffered && (
+        {distros.length > 0 && (
           <>
             {" "}
             <T>
@@ -677,11 +655,6 @@ export function RunTargetsEditor() {
           </>
         )}
       </div>
-      {wslError && (
-        <div className={styles.note} role="alert">
-          {tx`WSL distributions could not be listed: ${wslError}`}
-        </div>
-      )}
     </div>
   );
 }

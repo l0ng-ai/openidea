@@ -97,6 +97,8 @@ export function virtualContainer(uri: string): string {
   return segs.join(" › ");
 }
 
+/** Cached documents beyond this many are dropped, least recently used first. */
+const MAX_CACHED = 32;
 const cache = new Map<string, Promise<VirtualDocument>>();
 
 export function invalidateVirtualDocument(uri: string): void {
@@ -111,11 +113,14 @@ export function invalidateVirtualDocuments(): void {
 /** Contents of a virtual document (cached; failures are retried on the next call). */
 export function virtualDocument(uri: string): Promise<VirtualDocument> {
   let p = cache.get(uri);
-  if (!p) {
-    p = call(commands.lspVirtualDocument(uri));
-    p.catch(() => cache.delete(uri));
-    cache.set(uri, p);
+  if (p) {
+    cache.delete(uri);
+  } else {
+    const fetched = (p = call(commands.lspVirtualDocument(uri)));
+    p.catch(() => cache.get(uri) === fetched && cache.delete(uri));
   }
+  cache.set(uri, p);
+  if (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value!);
   return p;
 }
 

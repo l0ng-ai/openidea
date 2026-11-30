@@ -283,6 +283,63 @@ describe("applying completions", () => {
     expect(view.state.selection.main.head).toBe(14);
   });
 
+  it.each([
+    { doc: "    @Over|\n", prefix: "Over", label: "Override", expected: "    @Override|\n" },
+    { doc: '@Supp|("unused")', prefix: "Supp", label: "SuppressWarnings", expected: '@SuppressWarnings|("unused")' },
+    { doc: "@java.lang.Over|", prefix: "Over", label: "Override", expected: "@java.lang.Override|" },
+    {
+      doc: "@Over| public void run() {}",
+      prefix: "Over",
+      label: "Override",
+      expected: "@Override| public void run() {}",
+    },
+    {
+      doc: "@Over|public void run() {}",
+      prefix: "Over",
+      label: "Override",
+      expected: "@Override |public void run() {}",
+    },
+    { doc: "implements Run|\n", prefix: "Run", label: "Runnable", expected: "implements Runnable |\n" },
+  ])("applies a Java interface completion in $doc", ({ doc, prefix, label, expected }) => {
+    const { view, req, pos } = setup(doc);
+    const suggestion = item({ label, kind: "interface", insertText: `${label} `, isSnippet: true });
+    apply(view, makeCompletion(suggestion, { ...req, language: "java" }), pos - prefix.length);
+    expect(view.state.doc.toString()).toBe(expected.replace("|", ""));
+    expect(view.state.selection.main.head).toBe(expected.indexOf("|"));
+  });
+
+  it("replaces a Java annotation name before its existing arguments with Tab", () => {
+    const { view, req, pos } = setup('@Sup|pressWarnings("unused")');
+    const suggestion = item({
+      label: "SuppressWarnings",
+      kind: "interface",
+      insertText: "SuppressWarnings ",
+      isSnippet: true,
+      replaceRange: { start: { line: 0, col: 1 }, end: { line: 0, col: pos } },
+      replaceRangeTab: { start: { line: 0, col: 1 }, end: { line: 0, col: 17 } },
+    });
+    applyLspCompletion(view, makeCompletion(suggestion, { ...req, language: "java" }), 1, pos, "replace");
+    expect(view.state.doc.toString()).toBe('@SuppressWarnings("unused")');
+    expect(view.state.selection.main.head).toBe(17);
+  });
+
+  it("keeps spacing in a Java annotation attribute completion", () => {
+    const { view, req } = setup("@Tag(va|)");
+    const suggestion = item({ label: "value", kind: "field", insertText: "value = ", isSnippet: true });
+    apply(view, makeCompletion(suggestion, { ...req, language: "java" }), 5);
+    expect(view.state.doc.toString()).toBe("@Tag(value = )");
+    expect(view.state.selection.main.head).toBe(13);
+  });
+
+  it("accounts for what follows each Java annotation when completing at several carets", () => {
+    const { view, req } = setup("@Ov|\n@Ovpublic void run() {}", "", [EditorState.allowMultipleSelections.of(true)]);
+    view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(3), EditorSelection.cursor(7)]) });
+    const suggestion = item({ label: "Override", kind: "interface", insertText: "Override ", isSnippet: true });
+    applyLspCompletion(view, makeCompletion(suggestion, { ...req, language: "java" }), 1, 3, "insert");
+    expect(view.state.doc.toString()).toBe("@Override\n@Override public void run() {}");
+    expect(view.state.selection.ranges.map((r) => r.head)).toEqual([9, 20]);
+  });
+
   it("lets Tab step out of the parentheses a completion inserted", () => {
     const { view, req } = setup("service.cr|", "", [tabOut]);
     applyLspCompletion(view, makeCompletion(item(), req), 8, 10, "insert");

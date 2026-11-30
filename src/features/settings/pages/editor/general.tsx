@@ -819,6 +819,9 @@ const SMART_KEYS = editorPage({
     "whitespace",
     "indent",
     "semicolon",
+    "case",
+    "snake case",
+    "camel case",
   ],
   sections: [
     {
@@ -911,6 +914,16 @@ const SMART_KEYS = editorPage({
           key: `${P}.smartKeys.escapeOnPaste`,
           label: "Escape text on paste in string literals",
         },
+      ],
+    },
+    {
+      title: "Cycle Identifier Case",
+      items: [
+        { t: "check", key: `${P}.smartKeys.cycleCase.snake`, label: "snake_case" },
+        { t: "check", key: `${P}.smartKeys.cycleCase.screaming`, label: "SCREAMING_SNAKE_CASE" },
+        { t: "check", key: `${P}.smartKeys.cycleCase.kebab`, label: "kebab-case" },
+        { t: "check", key: `${P}.smartKeys.cycleCase.camel`, label: "camelCase" },
+        { t: "check", key: `${P}.smartKeys.cycleCase.pascal`, label: "PascalCase" },
       ],
     },
   ],

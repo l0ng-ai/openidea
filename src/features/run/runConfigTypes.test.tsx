@@ -796,6 +796,20 @@ describe("configuration types", () => {
     expect(typeRows(types, "grad").map((r) => r.key)).toEqual(["gradle"]);
     expect(typeRows(types, "dock").map((r) => r.key)).toEqual(["group:Docker", "docker-image"]);
   });
+
+  it("Add New Configuration shows, sorts and searches types in the UI language", () => {
+    const zh: Record<string, string> = { Compound: "复合", "Docker Image": "Docker 镜像", Docker: "Docker 组" };
+    const translate = (text: string) => zh[text] ?? text;
+    const types = [
+      ...runConfigTypes(),
+      { ...BUILTIN_TYPES[0]!, id: "docker-image", label: "Docker Image", group: "Docker" },
+    ];
+    const rows = typeRows(types, "", translate);
+    expect(rows.find((r) => r.kind === "type" && r.type.id === "compound")).toMatchObject({ label: "复合" });
+    expect(rows.find((r) => r.kind === "group")).toMatchObject({ label: "Docker 组" });
+    expect(typeRows(types, "复合", translate).map((r) => r.key)).toEqual(["compound"]);
+    expect(typeRows(types, "镜像", translate).map((r) => r.key)).toEqual(["group:Docker", "docker-image"]);
+  });
 });
 
 describe("compound configurations", () => {

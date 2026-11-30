@@ -383,6 +383,9 @@ fn usages(langs: &[LanguageConfig]) -> BTreeMap<String, Usage> {
             u.companion = true;
         }
     }
+    for (tool, lang) in registry::LANGUAGE_CLIS {
+        map.entry(tool.to_string()).or_default().languages.push(lang.to_string());
+    }
     for (plugin, host) in registry::PLUGIN_HOSTS {
         let languages = map.get(*host).map(|u| u.languages.clone()).unwrap_or_default();
         map.entry(plugin.to_string()).or_default().languages = languages;

@@ -21,6 +21,8 @@ import {
   _provideOpenEditorPaths,
   _setActiveEditor,
   focusedCellEditor,
+  isLibraryPath,
+  markLibraryFile,
   shownLine,
   type NavigationLocation,
 } from "@/editor/api";
@@ -114,13 +116,21 @@ import {
 import { EditorSlot, type SlotHost } from "./model/slot";
 import { NavigationHistory } from "./model/navHistory";
 import { EditHistory } from "./model/editHistory";
-import { loadSession, restoreTabsState, serializeSession, storeSession, type FileViewState } from "./model/session";
+import {
+  loadSession,
+  restoreTabsState,
+  serializeSession,
+  sessionLibraryFiles,
+  storeSession,
+  type FileViewState,
+} from "./model/session";
 import { docBackend, type DocBackend } from "./backend";
 import { isClassFile } from "@/platform/classFiles";
 import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
 import type { VirtualDocument } from "@/platform/ipc";
 import type { Scheduler } from "./sync/DocSync";
 import { selectedLineContext, selectedLines } from "./selectedLines";
+import { clearBreadcrumbOverrides, pruneBreadcrumbOverrides } from "./breadcrumbs";
 
 export const fileKey = (path: string) => `file:${path}`;
 export const fileInput = (path: string): EditorInput => ({ kind: "file", key: fileKey(path), path });
@@ -538,6 +548,7 @@ export class EditorController implements SlotHost {
     this.preparedDocuments.clear();
     for (const slot of this.slots.values()) slot.dispose();
     this.slots.clear();
+    clearBreadcrumbOverrides();
     this.selectionRequests.clear();
     this.manager.stop();
     useTabs.setState(initialTabsState(), true);
@@ -554,6 +565,7 @@ export class EditorController implements SlotHost {
   private onTabsChanged(prev: TabsState, next: TabsState) {
     const live = new Set<string>();
     for (const p of Object.values(next.panes)) for (const t of p.tabs) live.add(t.id);
+    pruneBreadcrumbOverrides(live);
     for (const id of this.selectionRequests.keys()) if (!live.has(id)) this.selectionRequests.delete(id);
 
     for (const [id, slot] of this.slots) {
@@ -663,7 +675,7 @@ export class EditorController implements SlotHost {
     const kinds = useContributions.getState().editorKinds;
     storeSession(
       root,
-      serializeSession(useTabs.getState(), files, (input) => !!kinds.get(input.kind)?.restorable),
+      serializeSession(useTabs.getState(), files, (input) => !!kinds.get(input.kind)?.restorable, isLibraryPath),
     );
   }
 
@@ -700,6 +712,8 @@ export class EditorController implements SlotHost {
     if (this.forgottenSessions.delete(root)) return;
     const session = loadSession(root);
     if (!session) return;
+    // Before the documents open: a library source opens read-only.
+    for (const path of sessionLibraryFiles(session)) markLibraryFile(path);
     const state = restoreTabsState(session, fileKey);
     const kinds = useContributions.getState().editorKinds;
     for (const pane of Object.values(state.panes))
@@ -996,6 +1010,9 @@ export class EditorController implements SlotHost {
           { kind: "action", action: "navigate.declaration", label: "Declaration or Usages" },
           { kind: "action", action: "navigate.implementation", label: "Implementation(s)" },
           { kind: "action", action: "navigate.typeDeclaration", label: "Type Declaration" },
+          ...(/^(java|type)script(react)?$/.test(slot.model.getMeta()?.language ?? "")
+            ? [{ kind: "action" as const, action: "navigate.sourceDefinition", label: "Source Definition" }]
+            : []),
           { kind: "action", action: "navigate.superMethod", label: "Super Method" },
           { kind: "action", action: "navigate.relatedSymbol", label: "Related Symbol…" },
           { kind: "action", action: "navigate.gotoTest", label: "Test" },

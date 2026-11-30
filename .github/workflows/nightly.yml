@@ -1,0 +1,104 @@
+name: Nightly
+
+# Builds main every night, when it has moved since the last nightly, into a prerelease
+# v<next patch>-nightly.<date> (scripts/nightly-prepare.ts: the tag points at a commit on top of
+# main that only sets the version). Nightly apps update from the rolling `nightly` release, which
+# holds the newest nightly's latest.json; stable apps read releases/latest, which is never a
+# prerelease, so they never see a nightly. The newest 14 nightlies are kept.
+on:
+  schedule:
+    - cron: "0 18 * * *" # 02:00 Beijing
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Build even when main has not changed since the last nightly"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+
+jobs:
+  prepare:
+    if: github.repository == 'l0ng-ai/openidea'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { ref: main, fetch-depth: 0 }
+      - id: changed
+        env:
+          FORCE: ${{ inputs.force == true }}
+        run: |
+          last="$(git tag --list 'v*-nightly.*' --sort=-creatordate | head -1)"
+          if [ "$FORCE" != true ] && [ -n "$last" ] && [ "$(git rev-parse "$last^")" = "$(git rev-parse HEAD)" ]; then
+            echo "::notice::main has not changed since $last"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        if: steps.changed.outputs.skip != 'true'
+        with: { node-version: 22 }
+      - name: Version commit and tag
+        id: tag
+        if: steps.changed.outputs.skip != 'true'
+        env:
+          BUILD: ${{ github.run_number }}
+        run: |
+          version="$(node scripts/nightly-prepare.ts --date "$(date -u +%Y%m%d)" --build "$BUILD" | tail -1)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "chore: v$version"
+          git tag "v$version"
+          # Pushed with GITHUB_TOKEN, the tag does not start release.yml: the job below calls it.
+          git push origin "refs/tags/v$version"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: prepare
+    if: needs.prepare.outputs.tag != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      nightly: true
+    secrets: inherit
+
+  # Points the nightly channel at the new nightly and drops the old ones.
+  channel:
+    needs: [prepare, release]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - name: Nightly manifest
+        run: |
+          if ! gh release download "$TAG" -p latest.json -D "$RUNNER_TEMP/manifest"; then
+            echo "::warning::$TAG has no latest.json (unsigned build): the nightly channel stays where it was"
+            exit 0
+          fi
+          notes="The update channel of the [nightly builds](https://github.com/$GH_REPO/releases?q=nightly&expanded=true): its latest.json is the newest nightly's, [$TAG](https://github.com/$GH_REPO/releases/tag/$TAG)."
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release edit nightly --notes "$notes"
+          else
+            gh release create nightly --prerelease --target main --title "OpenIDEA Nightly" --notes "$notes"
+          fi
+          gh release upload nightly "$RUNNER_TEMP/manifest/latest.json" --clobber
+      - name: Drop old nightlies
+        run: |
+          gh release list --limit 200 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | test("^v.*-nightly\\."))] | sort_by(.createdAt) | reverse | .[14:][] | .tagName' |
+            while read -r old; do
+              gh release delete "$old" --cleanup-tag --yes
+            done

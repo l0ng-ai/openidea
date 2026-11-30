@@ -1,17 +1,18 @@
 /** Settings › Version Control › Log: how the Git Log shows references, dates and columns. */
 import { useId, type ReactNode } from "react";
 import { Checkbox, T } from "@/ui";
-import { setLogOptions, useLogOptions, type LogOptions } from "./logOptions";
+import { setLogOptions, useLogOptions, type ApplicationLogOptions } from "./logOptions";
 import styles from "./LogSettingsPage.module.css";
 
-type Flag = { [K in keyof LogOptions]: LogOptions[K] extends boolean ? K : never }[keyof LogOptions];
+type Flag = {
+  [K in keyof ApplicationLogOptions]: ApplicationLogOptions[K] extends boolean ? K : never;
+}[keyof ApplicationLogOptions];
 
 const OPTIONS: { key: Flag; label: string }[] = [
   { key: "compactRefs", label: "Show only the first reference" },
   { key: "tagNames", label: "Show tag names" },
   { key: "commitTimestamp", label: "Show commit time rather than author time" },
   { key: "refsOnLeft", label: "Show references on the left" },
-  { key: "showLineStats", label: "Show lines added and deleted" },
 ];
 
 const COLUMNS: { key: Flag; label: string }[] = [

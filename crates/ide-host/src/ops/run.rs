@@ -580,9 +580,10 @@ async fn start_inner(
     }
     if config.kind == "xcode-test" {
         let bundles = project.cache_dir.join("xcresult");
+        let dir = project.root.clone();
         config = host
             .blocking(move || {
-                ide_run::xcode::prepare_test(&mut config, &bundles)?;
+                ide_run::xcode::prepare_test(&mut config, &dir, &bundles)?;
                 Ok(config)
             })
             .await?;
@@ -906,34 +907,6 @@ mod ownership_tests {
         assert!(!has_local_path("-mod=mod") && !has_local_path("https://proxy.golang.org,direct"), "kept: not paths");
     }
 
-    #[test]
-    fn a_remote_run_gets_none_of_this_machines_derived_arguments() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let mut settings = ide_core::settings::Settings::default();
-        settings.languages.java.maven.local_repository = "m2/repo".into();
-        settings.languages.java.maven.threads = "4".into();
-        let mut config = RunConfig {
-            id: "package".into(),
-            name: "package".into(),
-            kind: "maven".into(),
-            command: "mvn".into(),
-            args: vec!["package".into()],
-            cwd: None,
-            env: Default::default(),
-            detected: false,
-            is_test: false,
-            debug_adapter: None,
-            allow_parallel: false,
-            extras: Default::default(),
-        };
-        ide_sdk::apply::apply_to_run_configs(std::slice::from_mut(&mut config), root, &settings);
-        assert!(config.args.iter().any(|a| a.starts_with("-Dmaven.repo.local=")), "{:?}", config.args);
-        let derived = Derived { root, fallback: None, settings: &settings };
-        let out = remote_config(&config, derived, root, &[]);
-        assert_eq!(out.args, ["-T", "4", "package"], "the local repository is this machine's, the thread count is not");
-    }
-
     #[cfg(unix)]
     #[test]
     fn source_roots_go_on_the_container_pythonpath() {
@@ -1156,18 +1129,6 @@ fn remote_config(config: &RunConfig, derived: Derived<'_>, root: &Path, python_r
     let plain = ide_sdk::apply::without_derived_in(config, derived.root, derived.fallback, derived.settings);
     let mut out = config.clone();
     out.command = plain.command;
-    // Derived arguments (Settings › Maven's options) go the way derived variables do: the
-    // ones naming a file of this machine (`-s`, `-Dmaven.repo.local=`) are dropped, a
-    // profile or a thread count still applies there.
-    if plain.args != config.args {
-        let options = ide_sdk::apply::maven_options(derived.root, derived.settings);
-        for group in ide_sdk::apply::maven_option_groups(&options) {
-            let local = group.iter().any(|a| has_local_path(a.split_once('=').map_or(a.as_str(), |(_, v)| v)));
-            if let Some(at) = local.then(|| out.args.windows(group.len()).position(|w| w == group)).flatten() {
-                out.args.drain(at..at + group.len());
-            }
-        }
-    }
     out.env.retain(|key, value| plain.env.contains_key(key) || !has_local_path(value));
     if ide_run::is_python_kind(&out.kind) {
         container_python_path(&mut out.env, python_roots, root);

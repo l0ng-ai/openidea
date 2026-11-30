@@ -521,11 +521,19 @@ pub async fn nav_python_library_imports(
     let config_dir = host.config_dir.clone();
     let token = host.begin_request(request);
     let result = blocking(move || {
-        let snap = project.documents.snapshot(doc)?;
-        if snap.language.as_str() != "python" {
+        // A notebook cell is a document of the language servers only: `documents` holds what the
+        // editor opened, so ⌥↵ on a cell's unresolved name used to answer nothing.
+        let (language, path) = match project.documents.snapshot(doc) {
+            Ok(snap) => (snap.language, snap.path.0),
+            Err(e) => match project.lsp.cell_text(doc) {
+                Some(cell) => (cell.language, cell.path),
+                None => return Err(e),
+            },
+        };
+        if language.as_str() != "python" {
             return Ok(Vec::new());
         }
-        let Some(python) = super::sdk::effective_python(&config_dir, &project, Some(&snap.path)) else {
+        let Some(python) = super::sdk::effective_python(&config_dir, &project, Some(&path)) else {
             return Ok(Vec::new());
         };
         let roots = interpreter_site_packages(&python);
