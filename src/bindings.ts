@@ -15,6 +15,31 @@ export const commands = {
 	/**  Answers a non-blocking question, without cancelling the current turn. */
 	agentAnswerQuestion: (task: string, question: string, answer: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_answer_question", { task, question, answer })),
 	agentArchive: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_archive", { task })),
+	/**  Deletes an automation and its run history entries. */
+	agentAutomationDelete: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_automation_delete", { id })),
+	/**  Exports automation `id` into portable `.automation.md` text. */
+	agentAutomationExportMarkdown: (id: string) => typedError<string, IdeError>(__TAURI_INVOKE("agent_automation_export_markdown", { id })),
+	/**  Imports a `.automation.md` template into the current project (or as ChatOnly) with `enabled = false`. */
+	agentAutomationImportMarkdown: (markdown: string, chatOnly: boolean, provider: string) => typedError<AgentAutomation_Serialize, IdeError>(__TAURI_INVOKE("agent_automation_import_markdown", { markdown, chatOnly, provider })),
+	/**  Marks one run, one automation's runs, or all runs as read. */
+	agentAutomationMarkRead: (runId: string | null, automationId: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_automation_mark_read", { runId, automationId })),
+	/**  Pauses all enabled schedules (for the current window's project, or across all projects when `all_projects` is true). */
+	agentAutomationPauseAll: (allProjects: boolean) => typedError<number, IdeError>(__TAURI_INVOKE("agent_automation_pause_all", { allProjects })),
+	/**  Previews the next `count` firing timestamps (epoch ms) for a schedule trigger. */
+	agentAutomationPreviewSchedule: (trigger: AutomationTrigger, count: number | null) => typedError<(number | null)[], IdeError>(__TAURI_INVOKE("agent_automation_preview_schedule", { trigger, count })),
+	/**  Immediately triggers a manual run of automation `id`. */
+	agentAutomationRunNow: (id: string) => typedError<AutomationRun_Serialize, IdeError>(__TAURI_INVOKE("agent_automation_run_now", { id })),
+	/**  Lists paginated automation run history. */
+	agentAutomationRuns: (automationId: string | null, cursor: number | null, limit: number | null) => typedError<AutomationRunsPage_Serialize, IdeError>(__TAURI_INVOKE("agent_automation_runs", { automationId, cursor, limit })),
+	/**  Creates or updates an [`AgentAutomation`]. Project-scoped automations require a trusted project. */
+	agentAutomationSave: (input: SaveAutomationInput_Deserialize) => typedError<AgentAutomation_Serialize, IdeError>(__TAURI_INVOKE("agent_automation_save", { input })),
+	/**  Enables or pauses an automation schedule. */
+	agentAutomationSetEnabled: (id: string, enabled: boolean) => typedError<AgentAutomation_Serialize, IdeError>(__TAURI_INVOKE("agent_automation_set_enabled", { id, enabled })),
+	/**
+	 *  Returns the current project's automations, first page of run history, active session schedules,
+	 *  and scheduler/boot-service status.
+	 */
+	agentAutomationSnapshot: (remote: boolean) => typedError<AutomationSnapshot_Serialize, IdeError>(__TAURI_INVOKE("agent_automation_snapshot", { remote })),
 	/**  Content of `path` as `view` compares it (without: when the task started), the left side of its diff. */
 	agentBaseText: (task: string, path: IpcPath, view: 
 /**  Everything since the commit the task started from. */
@@ -197,6 +222,14 @@ export const commands = {
 "lastTurn" | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_rollback_changes", { task, paths, view })),
 	/**  Sends a queued message now, interrupting the current turn. */
 	agentSendQueuedNow: (task: string, queued: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_send_queued_now", { task, queued })),
+	/**  Attaches a `Send Later` one-shot or `/loop` recurring schedule to an existing task session. */
+	agentSessionScheduleCreate: (input: CreateSessionScheduleInput) => typedError<SessionSchedule, IdeError>(__TAURI_INVOKE("agent_session_schedule_create", { input })),
+	/**  Cancels and deletes an in-session `Send Later` or `/loop` schedule. */
+	agentSessionScheduleDelete: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_session_schedule_delete", { id })),
+	/**  Sends a queued `Send Later` prompt or fires a `/loop` iteration immediately. */
+	agentSessionScheduleRunNow: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_session_schedule_run_now", { id })),
+	/**  Pauses or resumes an in-session `/loop` or `Send Later` schedule. */
+	agentSessionScheduleSetPaused: (id: string, paused: boolean) => typedError<SessionSchedule, IdeError>(__TAURI_INVOKE("agent_session_schedule_set_paused", { id, paused })),
 	/**  Sets additional launch arguments for a built-in ACP agent; an empty list resets them. */
 	agentSetAdditionalArgs: (id: string, args: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("agent_set_additional_args", { id, args })),
 	/**  Arms or clears the one-shot auto-resume flag on active/interrupted tasks before window close. */
@@ -3012,6 +3045,130 @@ export type AgentAutoMemoryStatus_Serialize = {
 	supportsReset: boolean,
 };
 
+/**  Persistent automation definition owned by `ide-host`. */
+export type AgentAutomation = AgentAutomation_Serialize | AgentAutomation_Deserialize;
+
+/**  Agent automation and headless scheduler settings (`[agents.automations]`). */
+export type AgentAutomationSettings = AgentAutomationSettings_Serialize | AgentAutomationSettings_Deserialize;
+
+/**  Agent automation and headless scheduler settings (`[agents.automations]`). */
+export type AgentAutomationSettings_Deserialize = {
+	/**
+	 *  Automatically register the headless login/boot scheduler service while at least one
+	 *  automation is enabled, and unregister it when none remain enabled.
+	 */
+	autoStartService?: boolean,
+	/**
+	 *  Keep the local OpenIDEA host alive in the background when windows close while local
+	 *  automations are enabled.
+	 */
+	keepAliveInBackground?: boolean,
+	/**  Prevent system idle sleep while an automated turn is running. */
+	preventSleep?: AutomationPreventSleep,
+	/**  Default policy for scheduled occurrences missed during sleep, offline downtime, or reboot. */
+	misfirePolicy?: AutomationMisfirePolicy,
+	/**
+	 *  Keep `openidea-server --daemon` alive across disconnects while the remote host has
+	 *  enabled scheduled automations.
+	 */
+	keepRemoteDaemonAlive?: boolean,
+	/**
+	 *  Automatically remove temporary automation worktrees when a run finishes with zero diff
+	 *  and zero commits.
+	 */
+	autoCleanWorktrees?: boolean,
+	/**
+	 *  Maximum retained non-clean automation worktrees per automation before pruning oldest
+	 *  finished ones.
+	 */
+	maxDirtyWorktrees?: number,
+};
+
+/**  Agent automation and headless scheduler settings (`[agents.automations]`). */
+export type AgentAutomationSettings_Serialize = {
+	/**
+	 *  Automatically register the headless login/boot scheduler service while at least one
+	 *  automation is enabled, and unregister it when none remain enabled.
+	 */
+	autoStartService: boolean,
+	/**
+	 *  Keep the local OpenIDEA host alive in the background when windows close while local
+	 *  automations are enabled.
+	 */
+	keepAliveInBackground: boolean,
+	/**  Prevent system idle sleep while an automated turn is running. */
+	preventSleep: AutomationPreventSleep,
+	/**  Default policy for scheduled occurrences missed during sleep, offline downtime, or reboot. */
+	misfirePolicy: AutomationMisfirePolicy,
+	/**
+	 *  Keep `openidea-server --daemon` alive across disconnects while the remote host has
+	 *  enabled scheduled automations.
+	 */
+	keepRemoteDaemonAlive: boolean,
+	/**
+	 *  Automatically remove temporary automation worktrees when a run finishes with zero diff
+	 *  and zero commits.
+	 */
+	autoCleanWorktrees: boolean,
+	/**
+	 *  Maximum retained non-clean automation worktrees per automation before pruning oldest
+	 *  finished ones.
+	 */
+	maxDirtyWorktrees: number,
+};
+
+/**  Persistent automation definition owned by `ide-host`. */
+export type AgentAutomation_Deserialize = {
+	id: string,
+	name: string,
+	enabled: boolean,
+	prompt: AgentPrompt,
+	workspace: AutomationWorkspace_Deserialize,
+	continuity: AutomationContinuity,
+	lastTaskId?: string | null,
+	provider: string,
+	config?: AgentConfigChoice[],
+	permissions?: AutomationPermissionMode,
+	mcpOverrides?: { [key in string]: boolean },
+	skillOverrides?: { [key in string]: AgentSkillMode },
+	memoryOverrides?: AgentMemoryOverrides_Deserialize | null,
+	trigger: AutomationTrigger,
+	misfirePolicy?: AutomationMisfirePolicy | null,
+	disableAfterMs?: number | null,
+	maxRuns?: number | null,
+	nextRunMs?: number | null,
+	runCount?: number,
+	unreadRuns?: number,
+	createdMs: number | null,
+	updatedMs: number | null,
+};
+
+/**  Persistent automation definition owned by `ide-host`. */
+export type AgentAutomation_Serialize = {
+	id: string,
+	name: string,
+	enabled: boolean,
+	prompt: AgentPrompt,
+	workspace: AutomationWorkspace_Serialize,
+	continuity: AutomationContinuity,
+	lastTaskId?: string | null,
+	provider: string,
+	config: AgentConfigChoice[],
+	permissions: AutomationPermissionMode,
+	mcpOverrides?: { [key in string]: boolean },
+	skillOverrides?: { [key in string]: AgentSkillMode },
+	memoryOverrides?: AgentMemoryOverrides_Serialize | null,
+	trigger: AutomationTrigger,
+	misfirePolicy?: AutomationMisfirePolicy | null,
+	disableAfterMs?: number | null,
+	maxRuns?: number | null,
+	nextRunMs?: number | null,
+	runCount: number,
+	unreadRuns: number,
+	createdMs: number | null,
+	updatedMs: number | null,
+};
+
 /**  A task the agent runs in the background while the conversation goes on. */
 export type AgentBackgroundTask = {
 	id: string,
@@ -3933,6 +4090,8 @@ export type AgentSettings_Deserialize = {
 	 *  MCP memory bridge, and per-entry modes; tracked files on disk are never modified.
 	 */
 	memory?: AgentMemorySettings_Deserialize,
+	/**  Scheduled agent automations and headless scheduler host policies (`[agents.automations]`). */
+	automations?: AgentAutomationSettings_Deserialize,
 };
 
 /**  Settings › Agents: what the conversation shows and how messages are sent. */
@@ -4010,6 +4169,8 @@ export type AgentSettings_Serialize = {
 	 *  MCP memory bridge, and per-entry modes; tracked files on disk are never modified.
 	 */
 	memory: AgentMemorySettings_Serialize,
+	/**  Scheduled agent automations and headless scheduler host policies (`[agents.automations]`). */
+	automations: AgentAutomationSettings_Serialize,
 };
 
 /**  One discovered skill: a folder with a `SKILL.md`. */
@@ -4179,6 +4340,31 @@ export type AgentSubagentStatus = "running" |
 
 export type AgentTask = AgentTask_Serialize | AgentTask_Deserialize;
 
+/**  Metadata linking an [`crate::AgentTask`] to the scheduled or manual automation run that started it. */
+export type AgentTaskAutomation = AgentTaskAutomation_Serialize | AgentTaskAutomation_Deserialize;
+
+/**  Metadata linking an [`crate::AgentTask`] to the scheduled or manual automation run that started it. */
+export type AgentTaskAutomation_Deserialize = {
+	automationId: string,
+	automationName: string,
+	runId: string,
+	runNumber: number,
+	triggerSummary: string,
+	scheduledForMs?: number | null,
+	catchUp?: boolean,
+};
+
+/**  Metadata linking an [`crate::AgentTask`] to the scheduled or manual automation run that started it. */
+export type AgentTaskAutomation_Serialize = {
+	automationId: string,
+	automationName: string,
+	runId: string,
+	runNumber: number,
+	triggerSummary: string,
+	scheduledForMs?: number | null,
+	catchUp: boolean,
+};
+
 export type AgentTask_Deserialize = {
 	/**  Original project folder; absent in tasks saved before per-task roots. */
 	projectRoot?: IpcPath | null,
@@ -4240,6 +4426,8 @@ export type AgentTask_Deserialize = {
 	unread?: boolean,
 	/**  Per-session recovery / network auto-retry window override in minutes (`0` = Off; `None` = inherit global). */
 	recoveryWindowMins?: number | null,
+	/**  Provenance metadata when this task was created or continued by an [`crate::automation::AgentAutomation`]. */
+	automation?: AgentTaskAutomation_Deserialize | null,
 };
 
 export type AgentTask_Serialize = {
@@ -4303,6 +4491,8 @@ export type AgentTask_Serialize = {
 	unread?: boolean,
 	/**  Per-session recovery / network auto-retry window override in minutes (`0` = Off; `None` = inherit global). */
 	recoveryWindowMins?: number | null,
+	/**  Provenance metadata when this task was created or continued by an [`crate::automation::AgentAutomation`]. */
+	automation?: AgentTaskAutomation_Serialize | null,
 };
 
 /**  Token pricing (Credits per 1M tokens) and context window capacity for one tier. */
@@ -4669,6 +4859,135 @@ export type AutoUpload = "never" |
 "onExplicitSave" | 
 /**  Every save, including autosave and external changes. */
 "always";
+
+/**  Whether each scheduled firing starts a fresh task or continues the previous task's conversation. */
+export type AutomationContinuity = "newTask" | "sameTask";
+
+/**  What the scheduler does when one or more scheduled occurrences fell due while asleep or offline. */
+export type AutomationMisfirePolicy = 
+/**  Coalesce all missed occurrences into at most one catch-up run once awake and online. */
+"runOnce" | 
+/**  Skip missed occurrences and advance to the next future slot. */
+"skip";
+
+/**  Unattended approval level applied to sessions started by an automation. */
+export type AutomationPermissionMode = 
+/**  Ask on permission prompts (pauses the task in `NeedsInput` and notifies the user). */
+"default" | 
+/**  Auto-approve safe reads/inspections/builds where supported; ask on external actions. */
+"assisted" | 
+/**  Auto-approve tool/command requests, still bounded by `Settings › Agents › Command Rules`. */
+"allowAll";
+
+/**  When OpenIDEA holds an OS idle-sleep assertion during active automation turns. */
+export type AutomationPreventSleep = 
+/**  Prevent idle sleep while plugged into AC power. */
+"ac" | 
+/**  Prevent idle sleep whenever an automated turn is running. */
+"always" | 
+/**  Never hold an idle-sleep assertion. */
+"never";
+
+/**  Historical record of a single automation firing. */
+export type AutomationRun = AutomationRun_Serialize | AutomationRun_Deserialize;
+
+/**  How an [`AutomationRun`] was initiated. */
+export type AutomationRunOrigin = { kind: "manual" } | { kind: "scheduled"; scheduledForMs: number | null; catchUp?: boolean };
+
+/**  Lifecycle state of an [`AutomationRun`]. */
+export type AutomationRunStatus = "running" | "needsInput" | "completed" | "failed" | "cancelled";
+
+/**  Historical record of a single automation firing. */
+export type AutomationRun_Deserialize = {
+	id: string,
+	automationId: string,
+	automationName: string,
+	runNumber: number,
+	taskId?: string | null,
+	projectRoot?: IpcPath | null,
+	provider: string,
+	origin: AutomationRunOrigin,
+	status: AutomationRunStatus,
+	startedMs: number | null,
+	finishedMs?: number | null,
+	error?: string | null,
+	unread?: boolean,
+	added?: number,
+	removed?: number,
+	branch?: string | null,
+	worktreeCleaned?: boolean,
+};
+
+/**  Historical record of a single automation firing. */
+export type AutomationRun_Serialize = {
+	id: string,
+	automationId: string,
+	automationName: string,
+	runNumber: number,
+	taskId?: string | null,
+	projectRoot?: IpcPath | null,
+	provider: string,
+	origin: AutomationRunOrigin,
+	status: AutomationRunStatus,
+	startedMs: number | null,
+	finishedMs?: number | null,
+	error?: string | null,
+	unread: boolean,
+	added: number,
+	removed: number,
+	branch?: string | null,
+	worktreeCleaned: boolean,
+};
+
+/**  Paginated run history result. */
+export type AutomationRunsPage = AutomationRunsPage_Serialize | AutomationRunsPage_Deserialize;
+
+/**  Paginated run history result. */
+export type AutomationRunsPage_Deserialize = {
+	runs: AutomationRun_Deserialize[],
+	nextCursor?: number | null,
+};
+
+/**  Paginated run history result. */
+export type AutomationRunsPage_Serialize = {
+	runs: AutomationRun_Serialize[],
+	nextCursor?: number | null,
+};
+
+/**  Full automation state snapshot returned to the UI. */
+export type AutomationSnapshot = AutomationSnapshot_Serialize | AutomationSnapshot_Deserialize;
+
+/**  Full automation state snapshot returned to the UI. */
+export type AutomationSnapshot_Deserialize = {
+	automations: AgentAutomation_Deserialize[],
+	runs: AutomationRun_Deserialize[],
+	runsNextCursor?: number | null,
+	sessionSchedules: SessionSchedule[],
+	host: SchedulerHostStatus_Deserialize,
+};
+
+/**  Full automation state snapshot returned to the UI. */
+export type AutomationSnapshot_Serialize = {
+	automations: AgentAutomation_Serialize[],
+	runs: AutomationRun_Serialize[],
+	runsNextCursor?: number | null,
+	sessionSchedules: SessionSchedule[],
+	host: SchedulerHostStatus_Serialize,
+};
+
+/**  Schedule or manual trigger of an [`AgentAutomation`]. */
+export type AutomationTrigger = { kind: "manual" } | { kind: "hourly"; minute: number; timeZone: string } | { kind: "daily"; hour: number; minute: number; timeZone: string } | { kind: "weekdays"; hour: number; minute: number; timeZone: string } | { kind: "weekly"; 
+/**  Days of week (`0` = Sunday .. `6` = Saturday). */
+days: number[]; hour: number; minute: number; timeZone: string } | { kind: "cron"; expression: string; timeZone: string } | { kind: "oneShot"; runAtMs: number | null };
+
+/**  Where an automation runs: in a project folder (checkout or fresh worktree) or as a standalone chat. */
+export type AutomationWorkspace = AutomationWorkspace_Serialize | AutomationWorkspace_Deserialize;
+
+/**  Where an automation runs: in a project folder (checkout or fresh worktree) or as a standalone chat. */
+export type AutomationWorkspace_Deserialize = { kind: "project"; root: IpcPath; isolation?: Isolation; base?: string | null; autoCleanWorktree?: boolean } | ({ kind: "chatOnly" }) & { autoCleanWorktree?: never; base?: never; isolation?: never; root?: never };
+
+/**  Where an automation runs: in a project folder (checkout or fresh worktree) or as a standalone chat. */
+export type AutomationWorkspace_Serialize = { kind: "project"; root: IpcPath; isolation: Isolation; base?: string | null; autoCleanWorktree: boolean } | ({ kind: "chatOnly" }) & { autoCleanWorktree?: never; base?: never; isolation?: never; root?: never };
 
 /**
  *  A changelist a version control system keeps itself (`svn changelist`, a Perforce
@@ -6074,6 +6393,13 @@ export type CreateRequest = {
 	name: string,
 	git: boolean,
 	values: { [key in string]: string },
+};
+
+/**  Request to attach a `Send Later` or `/loop` schedule to an existing session. */
+export type CreateSessionScheduleInput = {
+	taskId: string,
+	prompt: AgentPrompt,
+	kind: SessionScheduleKind,
 };
 
 /**  A custom property declaration (`--accent: #3b82f6`), for `var(--…)` completion and hover. */
@@ -9635,6 +9961,8 @@ export type IdeEvent =
 { type: "windowGroupsChanged" } | 
 /**  A project was loaded or unloaded for the MCP server without a window of its own. */
 { type: "mcpBackgroundProjectsChanged" } | 
+/**  Agent automations, run history, or session schedules changed on the host. */
+{ type: "automationsChanged" } | 
 /**  A window entered or left full screen, itself or as a member of a full-screen window group. */
 { type: "windowFullscreenChanged" } | 
 /**  This remote window's connection ended or another window took over the session. */
@@ -14633,6 +14961,49 @@ export type RustSettings = {
 	rustfmtArgs?: string,
 };
 
+/**  Input payload for creating or updating an [`AgentAutomation`]. */
+export type SaveAutomationInput = SaveAutomationInput_Serialize | SaveAutomationInput_Deserialize;
+
+/**  Input payload for creating or updating an [`AgentAutomation`]. */
+export type SaveAutomationInput_Deserialize = {
+	id?: string | null,
+	name: string,
+	enabled: boolean,
+	prompt: AgentPrompt,
+	workspace: AutomationWorkspace_Deserialize,
+	continuity?: AutomationContinuity,
+	provider: string,
+	config?: AgentConfigChoice[],
+	permissions?: AutomationPermissionMode,
+	mcpOverrides?: { [key in string]: boolean },
+	skillOverrides?: { [key in string]: AgentSkillMode },
+	memoryOverrides?: AgentMemoryOverrides_Deserialize | null,
+	trigger: AutomationTrigger,
+	misfirePolicy?: AutomationMisfirePolicy | null,
+	disableAfterMs?: number | null,
+	maxRuns?: number | null,
+};
+
+/**  Input payload for creating or updating an [`AgentAutomation`]. */
+export type SaveAutomationInput_Serialize = {
+	id?: string | null,
+	name: string,
+	enabled: boolean,
+	prompt: AgentPrompt,
+	workspace: AutomationWorkspace_Serialize,
+	continuity: AutomationContinuity,
+	provider: string,
+	config: AgentConfigChoice[],
+	permissions: AutomationPermissionMode,
+	mcpOverrides: { [key in string]: boolean },
+	skillOverrides: { [key in string]: AgentSkillMode },
+	memoryOverrides?: AgentMemoryOverrides_Serialize | null,
+	trigger: AutomationTrigger,
+	misfirePolicy?: AutomationMisfirePolicy | null,
+	disableAfterMs?: number | null,
+	maxRuns?: number | null,
+};
+
 export type SbtBuild = {
 	/**  Folder of `build.sbt`, relative to the project root (`""` for the root itself). */
 	dir: string,
@@ -14659,6 +15030,39 @@ export type ScaffoldEvent =
 { type: "step"; text: string } | 
 /**  A line of a tool's output. */
 { type: "line"; text: string };
+
+/**  Live status of the host's automation scheduler and OS boot/login service. */
+export type SchedulerHostStatus = SchedulerHostStatus_Serialize | SchedulerHostStatus_Deserialize;
+
+/**  Live status of the host's automation scheduler and OS boot/login service. */
+export type SchedulerHostStatus_Deserialize = {
+	remote: boolean,
+	hostLabel: string,
+	activeSchedules: number,
+	runningRuns: number,
+	needsInputRuns: number,
+	unreadRuns: number,
+	nextRunMs?: number | null,
+	bootServiceKind: string,
+	bootServiceRegistered: boolean,
+	bootServicePath?: IpcPath | null,
+	linuxLingerEnabled?: boolean | null,
+};
+
+/**  Live status of the host's automation scheduler and OS boot/login service. */
+export type SchedulerHostStatus_Serialize = {
+	remote: boolean,
+	hostLabel: string,
+	activeSchedules: number,
+	runningRuns: number,
+	needsInputRuns: number,
+	unreadRuns: number,
+	nextRunMs?: number | null,
+	bootServiceKind: string,
+	bootServiceRegistered: boolean,
+	bootServicePath?: IpcPath | null,
+	linuxLingerEnabled?: boolean | null,
+};
 
 export type Scope = {
 	name: string,
@@ -14855,6 +15259,22 @@ export type SessionInfo = {
 	/**  Set for child sessions started by the adapter (`startDebugging`). */
 	parent: DebugSessionId | null,
 };
+
+/**  Active schedule attached to a specific [`crate::AgentTask`] session. */
+export type SessionSchedule = {
+	id: string,
+	taskId: string,
+	projectRoot: IpcPath,
+	prompt: AgentPrompt,
+	kind: SessionScheduleKind,
+	paused?: boolean,
+	nextRunMs: number | null,
+	runs?: number,
+	createdMs: number | null,
+};
+
+/**  In-session lightweight schedule (`Send Later` one-shot or `/loop` recurring prompt). */
+export type SessionScheduleKind = { kind: "sendLater"; runAtMs: number | null } | { kind: "loop"; intervalSecs: number };
 
 export type Settings = Settings_Serialize | Settings_Deserialize;
 

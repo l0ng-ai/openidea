@@ -5,14 +5,16 @@ use crate::Host;
 use crate::agent_secrets::{AgentSecrets, Kept};
 use ide_agent::registry::{AgentRegistry, RegistryPaths};
 use ide_agent::{
-    AcpImportOutcome, AgentAcceptOutcome, AgentChange, AgentChanges, AgentChangesView, AgentCliOffer,
+    AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentChange, AgentChanges, AgentChangesView, AgentCliOffer,
     AgentCliUpdateResult, AgentCommand, AgentContextUsage, AgentEntry, AgentEvent, AgentLoginEvent, AgentMemoryCatalog,
     AgentMemoryEntryPolicy, AgentMemoryMode, AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog, AgentProbe,
     AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued, AgentRecoveryReport, AgentSkillMode,
-    AgentSkillPolicy, AgentSkillState, AgentTask, AutoMemoryMode, CopilotAuthStatus, CreateAgentMemoryInput,
-    CustomAgentInput, ExternalSession, InstallRemoteSkillRequest, LoginLaunch, McpExternalSource, McpImportSelection,
-    McpProbeResult, McpScope, McpServer, McpServerInput, McpTransport, NewAgentTask, PromoteAgentMemoryInput,
-    RemoteSkillBrowseResult, RemoteSkillPreview, SkillsPolicy,
+    AgentSkillPolicy, AgentSkillState, AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage,
+    AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus, CreateAgentMemoryInput,
+    CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallRemoteSkillRequest, Isolation, LoginLaunch,
+    McpExternalSource, McpImportSelection, McpProbeResult, McpScope, McpServer, McpServerInput, McpTransport,
+    NewAgentTask, PromoteAgentMemoryInput, RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput,
+    SessionSchedule, SkillsPolicy,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -1869,6 +1871,206 @@ fn validate_project_root(root: &std::path::Path, requested: Option<&std::path::P
     Err(IdeError::invalid("Agent project must be the window project or a workspace member"))
 }
 
+// ---------------------------------------------------------------------------
+// Agent Automations & In-Session Schedules
+// ---------------------------------------------------------------------------
+
+fn host_label_for(remote: bool) -> String {
+    std::env::var("HOSTNAME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| if remote { "Remote Server".into() } else { "Local Host".into() })
+}
+
+/// Returns the current project's automations, first page of run history, active session schedules,
+/// and scheduler/boot-service status.
+#[command(trust = always)]
+pub async fn agent_automation_snapshot(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    remote: bool,
+) -> IdeResult<AutomationSnapshot> {
+    let project_root = host.project(window).ok().filter(|p| !p.light).map(|p| p.root.clone());
+    let h = host.clone();
+    host.blocking(move || Ok(h.automations.snapshot(&h, project_root.as_deref(), remote, host_label_for(remote)))).await
+}
+
+/// Creates or updates an [`AgentAutomation`]. Project-scoped automations require a trusted project.
+#[command(trust = always)]
+pub async fn agent_automation_save(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    mut input: SaveAutomationInput,
+) -> IdeResult<AgentAutomation> {
+    if let AutomationWorkspace::Project { root, isolation, base, auto_clean_worktree } = input.workspace {
+        let project = host.project(window).ok().filter(|p| !p.light);
+        let validated = match &project {
+            Some(p) => {
+                p.require_trust()?;
+                validate_project_root(&p.root, Some(&root.0))?
+            }
+            None => {
+                if !host.trust.window_trusted(&root.0)? {
+                    return Err(IdeError::invalid("Trust the project before creating an automation in it"));
+                }
+                dunce::canonicalize(&root.0)?
+            }
+        };
+        input.workspace =
+            AutomationWorkspace::Project { root: IpcPath(validated), isolation, base, auto_clean_worktree };
+    }
+    let h = host.clone();
+    host.blocking(move || h.automations.save(&h, input)).await
+}
+
+/// Enables or pauses an automation schedule.
+#[command(trust = always)]
+pub async fn agent_automation_set_enabled(
+    host: &std::sync::Arc<Host>,
+    id: String,
+    enabled: bool,
+) -> IdeResult<AgentAutomation> {
+    let h = host.clone();
+    host.blocking(move || h.automations.set_enabled(&h, &id, enabled)).await
+}
+
+/// Pauses all enabled schedules (for the current window's project, or across all projects when `all_projects` is true).
+#[command(trust = always)]
+pub async fn agent_automation_pause_all(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    all_projects: bool,
+) -> IdeResult<u32> {
+    let project_root =
+        if all_projects { None } else { host.project(window).ok().filter(|p| !p.light).map(|p| p.root.clone()) };
+    let h = host.clone();
+    host.blocking(move || h.automations.pause_all(&h, project_root.as_deref())).await
+}
+
+/// Deletes an automation and its run history entries.
+#[command(trust = always)]
+pub async fn agent_automation_delete(host: &std::sync::Arc<Host>, id: String) -> IdeResult<()> {
+    let h = host.clone();
+    host.blocking(move || h.automations.delete(&h, &id)).await
+}
+
+/// Immediately triggers a manual run of automation `id`.
+#[command(trust = always)]
+pub async fn agent_automation_run_now(host: &std::sync::Arc<Host>, id: String) -> IdeResult<AutomationRun> {
+    host.automations.clone().run_now(host, &id).await
+}
+
+/// Lists paginated automation run history.
+#[command(trust = always)]
+pub async fn agent_automation_runs(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    automation_id: Option<String>,
+    cursor: Option<u32>,
+    limit: Option<u32>,
+) -> IdeResult<AutomationRunsPage> {
+    let project_root = host.project(window).ok().filter(|p| !p.light).map(|p| p.root.clone());
+    let h = host.clone();
+    host.blocking(move || Ok(h.automations.runs(project_root.as_deref(), automation_id.as_deref(), cursor, limit)))
+        .await
+}
+
+/// Marks one run, one automation's runs, or all runs as read.
+#[command(trust = always)]
+pub async fn agent_automation_mark_read(
+    host: &std::sync::Arc<Host>,
+    run_id: Option<String>,
+    automation_id: Option<String>,
+) -> IdeResult<()> {
+    let h = host.clone();
+    host.blocking(move || h.automations.mark_read(&h, run_id.as_deref(), automation_id.as_deref())).await
+}
+
+/// Previews the next `count` firing timestamps (epoch ms) for a schedule trigger.
+#[command(trust = always)]
+pub async fn agent_automation_preview_schedule(
+    host: &std::sync::Arc<Host>,
+    trigger: AutomationTrigger,
+    count: Option<u32>,
+) -> IdeResult<Vec<f64>> {
+    let h = host.clone();
+    host.blocking(move || h.automations.preview_schedule(&trigger, count)).await
+}
+
+/// Exports automation `id` into portable `.automation.md` text.
+#[command(trust = always)]
+pub async fn agent_automation_export_markdown(host: &std::sync::Arc<Host>, id: String) -> IdeResult<String> {
+    let h = host.clone();
+    host.blocking(move || h.automations.export_markdown(&id)).await
+}
+
+/// Imports a `.automation.md` template into the current project (or as ChatOnly) with `enabled = false`.
+#[command(trust = always)]
+pub async fn agent_automation_import_markdown(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    markdown: String,
+    chat_only: bool,
+    provider: String,
+) -> IdeResult<AgentAutomation> {
+    let workspace = if chat_only {
+        AutomationWorkspace::ChatOnly
+    } else {
+        host.require_trust(window)?;
+        let project = host.project(window)?;
+        AutomationWorkspace::Project {
+            root: IpcPath(project.root.clone()),
+            isolation: Isolation::Local,
+            base: None,
+            auto_clean_worktree: true,
+        }
+    };
+    let h = host.clone();
+    host.blocking(move || h.automations.import_markdown(&h, &markdown, workspace, provider)).await
+}
+
+/// Attaches a `Send Later` one-shot or `/loop` recurring schedule to an existing task session.
+#[command(trust = trusted)]
+pub async fn agent_session_schedule_create(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    input: CreateSessionScheduleInput,
+) -> IdeResult<SessionSchedule> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let root = project.root.clone();
+    let h = host.clone();
+    host.blocking(move || h.automations.create_session_schedule(&h, root, input)).await
+}
+
+/// Pauses or resumes an in-session `/loop` or `Send Later` schedule.
+#[command(trust = trusted)]
+pub async fn agent_session_schedule_set_paused(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    id: String,
+    paused: bool,
+) -> IdeResult<SessionSchedule> {
+    host.require_trust(window)?;
+    let h = host.clone();
+    host.blocking(move || h.automations.set_session_schedule_paused(&h, &id, paused)).await
+}
+
+/// Sends a queued `Send Later` prompt or fires a `/loop` iteration immediately.
+#[command(trust = trusted)]
+pub async fn agent_session_schedule_run_now(host: &std::sync::Arc<Host>, window: &str, id: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    host.automations.clone().run_session_schedule_now(host, &id).await
+}
+
+/// Cancels and deletes an in-session `Send Later` or `/loop` schedule.
+#[command(trust = trusted)]
+pub async fn agent_session_schedule_delete(host: &std::sync::Arc<Host>, window: &str, id: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let h = host.clone();
+    host.blocking(move || h.automations.delete_session_schedule(&h, &id)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2111,6 +2313,17 @@ ide_command::domain!(
     agent_context_usage,
     agent_changes,
     agent_cli_update,
+    agent_automation_delete,
+    agent_automation_export_markdown,
+    agent_automation_import_markdown,
+    agent_automation_mark_read,
+    agent_automation_pause_all,
+    agent_automation_preview_schedule,
+    agent_automation_run_now,
+    agent_automation_runs,
+    agent_automation_save,
+    agent_automation_set_enabled,
+    agent_automation_snapshot,
     agent_cli_update_check,
     agent_commands,
     agent_copilot_auth_status,
@@ -2160,6 +2373,10 @@ ide_command::domain!(
     agent_rollback,
     agent_rollback_changes,
     agent_send_queued_now,
+    agent_session_schedule_create,
+    agent_session_schedule_delete,
+    agent_session_schedule_run_now,
+    agent_session_schedule_set_paused,
     agent_set_additional_args,
     agent_set_auto_resume_once,
     agent_set_command,

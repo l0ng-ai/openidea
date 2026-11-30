@@ -199,6 +199,10 @@ pub struct AgentTask {
     /// Per-session recovery / network auto-retry window override in minutes (`0` = Off; `None` = inherit global).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_window_mins: Option<u32>,
+    /// Provenance metadata when this task was created or continued by an [`crate::automation::AgentAutomation`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub automation: Option<Box<crate::automation::AgentTaskAutomation>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]

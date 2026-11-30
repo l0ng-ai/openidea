@@ -9,6 +9,7 @@
 
 mod acp;
 mod async_questions;
+pub mod automation;
 mod catalogs;
 mod cli_update;
 mod config;
@@ -30,6 +31,7 @@ pub mod skills;
 mod timeline;
 mod worktree;
 
+pub use automation::*;
 pub use catalogs::AgentCatalogs;
 pub use cli_update::{AgentCliOffer, AgentCliUpdateResult};
 pub use external::ExternalSession;
@@ -1472,6 +1474,7 @@ impl AgentManager {
             interrupted: None,
             unread: false,
             recovery_window_mins: None,
+            automation: None,
         };
         let file = TaskFile {
             task: task.clone(),
@@ -1574,6 +1577,7 @@ impl AgentManager {
             interrupted: None,
             unread: false,
             recovery_window_mins: None,
+            automation: None,
         };
         let file = TaskFile {
             task: task.clone(),
@@ -1615,12 +1619,33 @@ impl AgentManager {
     /// Creates the task (and its worktree) and sends `req.prompt` as its first message, unless
     /// `req.idle`.
     pub async fn create(&self, req: NewAgentTask) -> IdeResult<AgentTask> {
+        self.create_with_meta(req, None, None).await
+    }
+
+    /// Creates an automated task with an explicit display title and [`automation::AgentTaskAutomation`] provenance.
+    pub async fn create_automated(
+        &self,
+        req: NewAgentTask,
+        title: String,
+        automation: automation::AgentTaskAutomation,
+    ) -> IdeResult<AgentTask> {
+        self.create_with_meta(req, Some(title), Some(automation)).await
+    }
+
+    async fn create_with_meta(
+        &self,
+        req: NewAgentTask,
+        explicit_title: Option<String>,
+        automation_meta: Option<automation::AgentTaskAutomation>,
+    ) -> IdeResult<AgentTask> {
         let spec = self
             .shared
             .spec(&req.provider)
             .ok_or_else(|| IdeError::invalid(format!("unknown agent {}", req.provider)))?;
         let prompt = clean(req.prompt).ok_or_else(|| IdeError::invalid("describe the task first"))?;
-        let title = title_of(&prompt);
+        let custom_title = explicit_title.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let title_renamed = custom_title.is_some();
+        let title = custom_title.unwrap_or_else(|| title_of(&prompt));
         let root = req.project_root.clone().map(|p| p.0).unwrap_or_else(|| self.shared.paths.project_root.clone());
         let project_root = Some(IpcPath(root.clone()));
         let (cwd, branch, base, base_commit, before) = match req.isolation {
@@ -1722,6 +1747,7 @@ impl AgentManager {
             interrupted: None,
             unread: false,
             recovery_window_mins: None,
+            automation: automation_meta.map(Box::new),
         };
         let file = TaskFile {
             task: task.clone(),
@@ -1737,7 +1763,7 @@ impl AgentManager {
             turns: Vec::new(),
             subagents: Vec::new(),
             pending_rollback: 0,
-            title_renamed: false,
+            title_renamed,
             ephemeral: req.ephemeral,
             pending_native_fork: None,
         };
@@ -2806,6 +2832,65 @@ impl AgentManager {
         task.persist();
         task.emit_task();
         Ok(())
+    }
+
+    /// Returns a snapshot of task `id` if it exists.
+    pub fn task_snapshot(&self, id: &str) -> Option<AgentTask> {
+        self.tasks.read().get(id).map(|t| t.state.lock().snapshot())
+    }
+
+    /// Updates the automation provenance recorded on task `id` (e.g. when `SameTask` starts a new scheduled run).
+    pub fn set_task_automation(&self, id: &str, meta: Option<automation::AgentTaskAutomation>) -> IdeResult<()> {
+        let task = self.task(id)?;
+        {
+            let mut s = task.state.lock();
+            s.task.automation = meta.map(Box::new);
+            s.task.updated_ms = now_ms();
+        }
+        task.persist();
+        task.emit_task();
+        Ok(())
+    }
+
+    /// Removes an idle worktree task's temporary Git worktree directory while preserving the
+    /// task and its conversation history. Returns `Ok(true)` if a worktree directory was removed.
+    pub async fn clean_task_worktree(&self, id: &str) -> IdeResult<bool> {
+        let task = self.task(id)?;
+        let (isolation, busy, cwd, root) = {
+            let s = task.state.lock();
+            (
+                s.task.isolation,
+                s.busy
+                    || matches!(s.task.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput),
+                s.task.cwd.0.clone(),
+                s.task.project_root.clone().map(|p| p.0).unwrap_or_else(|| self.shared.paths.project_root.clone()),
+            )
+        };
+        if isolation != Isolation::Worktree || busy {
+            return Ok(false);
+        }
+        let shared = self.tasks.read().values().any(|t| t.id != id && t.state.lock().task.cwd.0 == cwd);
+        if shared {
+            return Ok(false);
+        }
+        let live = task.kill();
+        if let Some(peer) = live {
+            let _ = tokio::time::timeout(EXIT_WAIT, peer.exited()).await;
+        }
+        if cwd.exists() {
+            let worktrees = self.shared.paths.worktrees_dir.clone();
+            let root_clone = root.clone();
+            let cwd_clone = cwd.clone();
+            vcs(&self.shared, move || worktree::remove(&root_clone, &worktrees, &cwd_clone)).await?;
+        }
+        {
+            let mut s = task.state.lock();
+            s.task.isolation = Isolation::Local;
+            s.task.cwd = IpcPath(root);
+        }
+        task.persist();
+        task.emit_task();
+        Ok(true)
     }
 
     /// Forgets the task; with `remove_worktree` also deletes its worktree (the branch stays).
