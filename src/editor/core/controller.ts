@@ -43,6 +43,7 @@ import {
   useTextEditorWrappers,
   type EditorCloseSession,
   type EditorInput,
+  type EditorKindContribution,
   type OpenOptions,
   type FileEditorResolution,
   type OpenEditorTab,
@@ -308,6 +309,11 @@ function tabModified(tab: Tab): boolean {
     (inputDirty(tab.input, useContributions.getState().editorKinds) ?? false) ||
     !!(tab.input.path && (useDocMeta.getState()[tab.input.path]?.dirty || getFileDecoration(tab.input.path)?.color))
   );
+}
+
+/** Whether `input` opens in the preview tab when asked: always for kinds that reuse one, else per the setting. */
+function previewTabsFor(input: EditorInput, kinds: ReadonlyMap<string, EditorKindContribution>): boolean {
+  return editorPrefs().tabs.previewTab || !!kinds.get(input.kind)?.reusesPreviewTab;
 }
 
 export class EditorController implements SlotHost {
@@ -1529,7 +1535,7 @@ export class EditorController implements SlotHost {
       const kinds = useContributions.getState().editorKinds;
       const lifecycle = documentLifecycle(input, kinds);
       const canPreview = !lifecycle || (lifecycle.allowPreview && !documentDirty({ input, lifecycle }));
-      const preview = !!o.preview && editorPrefs().tabs.previewTab && canPreview;
+      const preview = !!o.preview && previewTabsFor(input, kinds) && canPreview;
       if (!activate && preview) return;
       const kind = kinds.get(input.kind);
       let paneId = s.panes[generation.pane] ? generation.pane : activate ? s.activePane : null;
@@ -2447,7 +2453,8 @@ export class EditorController implements SlotHost {
 
   activeInput(options?: { previewOnly?: boolean }): EditorInput | null {
     const tab = this.activeTabOf();
-    if (options?.previewOnly && (!tab?.preview || !editorPrefs().tabs.previewTab)) return null;
+    const kinds = useContributions.getState().editorKinds;
+    if (options?.previewOnly && (!tab?.preview || !previewTabsFor(tab.input, kinds))) return null;
     return tab?.input ?? null;
   }
 
