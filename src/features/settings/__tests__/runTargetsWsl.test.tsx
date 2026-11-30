@@ -14,12 +14,14 @@ const { useSettingsDialog } = await import("../model/staging");
 const { DEFAULT_SETTINGS } = await import("../model/schema");
 const { DEFAULT_RUN_TARGET, validateRunTargets } = await import("@/platform/remoteSettings");
 
+const PAGE_CONTEXT = { pageId: "build.runTargets", scope: "global" } as const;
+
 function mount(targets: unknown[]) {
   const settings = structuredClone(DEFAULT_SETTINGS) as typeof DEFAULT_SETTINGS & Record<string, unknown>;
   settings.runTargets = targets as typeof settings.runTargets;
   useSettingsDialog.setState({ base: structuredClone(settings), globalBase: settings, staged: {}, query: "" });
   render(
-    <PageContext.Provider value={{ pageId: "build.runTargets", scope: "global" }}>
+    <PageContext.Provider value={PAGE_CONTEXT}>
       <RunTargetsEditor />
     </PageContext.Provider>,
   );
