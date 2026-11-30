@@ -101,6 +101,18 @@ export class TestResults {
     this.version++;
   }
 
+  /** Drops captured output from every node without disturbing the test tree or statuses. */
+  clearOutput() {
+    let cleared = false;
+    for (const n of this.byId.values()) {
+      if (n.output.length > 0) {
+        n.output.length = 0;
+        cleared = true;
+      }
+    }
+    if (cleared) this.version++;
+  }
+
   /** Finds a test by a suffix of its path (pytest failure headers name `Class.test`). */
   findBySuffix(suffix: string[]): TestNode | undefined {
     let best: TestNode | undefined;

@@ -1940,8 +1940,10 @@ export async function closeStdin(sessionId: string): Promise<void> {
 }
 
 export function clearConsole(sessionId: string) {
-  runtimes.get(sessionId)?.console.clear();
-  runtimes.get(sessionId)?.terminal?.clear();
+  const rt = runtimes.get(sessionId);
+  rt?.console.clear();
+  rt?.terminal?.clear();
+  rt?.tests?.clearOutput();
   bump(sessionId);
 }
 
