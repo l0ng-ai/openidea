@@ -2424,8 +2424,8 @@ pub fn extension_contributions(point: &str) -> Result<Vec<crate::Contribution>, 
 /// returning the new task id (API 1.18). Requires the `agents` capability and an
 /// invoking window. The session must belong to that window's project and have
 /// been recorded in `cwd`; the host builds the fork invocation and names the
-/// fork's session id for claude (Codex and Copilot assign their own). `agent` is a
-/// native provider (`claude`, `codex`, or `copilot`). The new task's first turn continues the
+/// fork's session id for claude (codex assigns its own). `agent` is a
+/// native provider (`claude` or `codex`). The new task's first turn continues the
 /// recording as the agent's own fork. Needs `engines.openidea = "^1.18"`.
 pub fn fork_agent_session(agent: &str, session_id: &str, cwd: &str) -> Result<String, Error> {
     imp::fork_agent_session(agent, session_id, cwd)
