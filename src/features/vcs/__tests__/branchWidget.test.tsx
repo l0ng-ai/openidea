@@ -119,3 +119,24 @@ describe("Git toolbar repository", () => {
     expect(useVcs.getState().repo).toBe(primary);
   });
 });
+
+describe("a non-Git working copy", () => {
+  it("shows its head label without commits, upstream or counts", async () => {
+    const wc = "/svn";
+    const trunk: BranchInfo = { head: "trunk", headCommit: null, upstream: null, ahead: 0, behind: 0, operation: null };
+    ipc.branchInfo.mockReset().mockResolvedValue(result(trunk));
+    useVcs.setState({
+      root: wc,
+      roots: [wc],
+      repo: wc,
+      kinds: { [wc]: "subversion" },
+      heads: { [wc]: { head: "trunk", headCommit: null, shallow: false } },
+      branch: trunk,
+      branchRoot: wc,
+    });
+    render(<BranchWidget />);
+    expect(await screen.findByText("trunk")).toBeInTheDocument();
+    expect(screen.queryByText("No commits")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/incoming commits|outgoing commits/)).not.toBeInTheDocument();
+  });
+});
