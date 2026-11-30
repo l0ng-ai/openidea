@@ -122,10 +122,24 @@ pub fn configure_project_structure(
         // JDT resolves relative library globs against its own root, which may be a submodule.
         Some(root.join(trimmed).to_string_lossy().replace('\\', "/"))
     };
+    let normalize_class = |entry: &str| -> Option<String> {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let resolved = root.join(trimmed);
+        let path = resolved.to_string_lossy().replace('\\', "/");
+        // A directory library root (e.g. `WebRoot/WEB-INF/lib`) needs a `**/*.jar` glob so jdtls
+        // indexes the JAR archives inside it rather than ignoring the bare folder path.
+        if resolved.is_dir() {
+            return Some(format!("{}/**/*.jar", path.trim_end_matches('/')));
+        }
+        Some(path)
+    };
     let mut include: Vec<String> = Vec::new();
     let mut sources = serde_json::Map::new();
     for lib in &structure.libraries {
-        let class_entries: Vec<String> = lib.classes.iter().filter_map(|c| normalize(c)).collect();
+        let class_entries: Vec<String> = lib.classes.iter().filter_map(|c| normalize_class(c)).collect();
         let source_entries: Vec<String> = lib.sources.iter().filter_map(|s| normalize(s)).collect();
         for c in &class_entries {
             if !include.contains(c) {
@@ -133,7 +147,9 @@ pub fn configure_project_structure(
             }
         }
         for (class, source) in class_entries.iter().zip(&source_entries) {
-            sources.insert(class.clone(), json!(source));
+            if !class.contains('*') {
+                sources.insert(class.clone(), json!(source));
+            }
         }
     }
     for facet in &structure.facets {
@@ -1952,5 +1968,37 @@ mod tests {
         structure.compiler_output = tmp.path().parent().unwrap().join("elsewhere").to_string_lossy().into_owned();
         configure_project_structure(&mut cfg, tmp.path(), tmp.path(), &structure);
         assert!(cfg.launch_error.as_deref().unwrap().contains("inside its module"));
+    }
+
+    #[test]
+    fn directory_library_root_expands_to_recursive_jar_glob_for_jdtls() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let web_lib = root.join("WebRoot/WEB-INF/lib");
+        std::fs::create_dir_all(&web_lib).unwrap();
+        std::fs::write(web_lib.join("gson.jar"), b"").unwrap();
+
+        let structure = ide_core::settings::ProjectStructureSettings {
+            libraries: vec![ide_core::settings::ProjectLibrary {
+                name: "lib".into(),
+                classes: vec!["WebRoot/WEB-INF/lib".into()],
+                sources: vec![],
+                javadocs: vec![],
+                scope: ide_core::settings::DependencyScope::Runtime,
+            }],
+            ..Default::default()
+        };
+        let mut cfg: ide_language::LanguageServerConfig = toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
+        configure_project_structure(&mut cfg, root, root, &structure);
+
+        let include = cfg
+            .settings
+            .as_ref()
+            .unwrap()
+            .pointer("/java/project/referencedLibraries/include")
+            .and_then(Value::as_array)
+            .unwrap();
+        let expected = format!("{}/**/*.jar", web_lib.to_string_lossy().replace('\\', "/"));
+        assert!(include.contains(&json!(expected)), "include={include:?}");
     }
 }
