@@ -1435,6 +1435,7 @@
   "Platform Settings": "Platform Settings",
   "Project Structure sections": "Project Structure sections",
   "Custom test output paths are not supported yet. Maven and Gradle manage their own test output.": "Custom test output paths are not supported yet. Maven and Gradle manage their own test output.",
+  "Directory for test classes when not managed by Maven or Gradle.": "Directory for test classes when not managed by Maven or Gradle.",
   "This project is built by Maven or Gradle: build and deploy the artifacts they define.": "This project is built by Maven or Gradle: build and deploy the artifacts they define.",
   "Add Module Overrides…": "Add Module Overrides…",
   "Import Module from Existing Sources": "Import Module from Existing Sources",
