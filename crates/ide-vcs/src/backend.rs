@@ -25,10 +25,10 @@
 //! upcasting to `&dyn Any` and downcasting.
 
 use crate::{
-    BlameLine, BlockHistory, ChangedFile, Commit, CommitOptions, FileStatus, LineHunk, LogDetails, LogQuery,
+    BlameLine, BlockHistory, Branch, ChangedFile, Commit, CommitOptions, FileStatus, LineHunk, LogDetails, LogQuery,
     PendingChange, Repo, RevisionChange, TextEncoding, VcsKind,
 };
-use ide_core::{CancellationToken, IdeResult};
+use ide_core::{CancellationToken, IdeError, IdeResult};
 use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -191,6 +191,28 @@ pub trait Backend: Send + Sync + Any {
         max_bytes: usize,
         encoding: &dyn Fn(&Path) -> IdeResult<TextEncoding>,
     ) -> IdeResult<Vec<PendingChange>>;
+
+    // ---- shared actions a backend may support ----
+
+    /// Update Project (`vcs.update`): brings the working copy up to date with the
+    /// server (`svn update`, `p4 sync`), sending output lines to `output`. Git's
+    /// pull stays on [`Repo`].
+    fn update(&self, _cancel: &CancellationToken, _output: &dyn Fn(String)) -> IdeResult<()> {
+        Err(IdeError::unavailable("this version control system cannot update the working copy"))
+    }
+
+    /// The branch widget's list: what the working copy can switch to
+    /// (Subversion's `trunk`, `branches/*`, `tags/*`; Perforce streams), the
+    /// current one marked. Empty when there is nothing to switch to.
+    fn branches(&self) -> IdeResult<Vec<Branch>> {
+        Ok(Vec::new())
+    }
+
+    /// Switches the working copy to one of [`branches`](Self::branches)
+    /// (`svn switch`, `p4 switch`).
+    fn switch_to(&self, _branch: &str) -> IdeResult<()> {
+        Err(IdeError::unavailable("this version control system cannot switch branches"))
+    }
 
     // ---- IDE file operations ----
 

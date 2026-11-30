@@ -1296,12 +1296,15 @@ impl Project {
         self.sink.emit(IdeEvent::VcsChanged { root: self.root.clone().into() });
     }
 
-    /// The project's non-Git working copies; none while it is in Restricted Mode.
+    /// The project's non-Git working copies; none while it is in Restricted Mode. A working
+    /// copy rooted where a Git repository is (a folder with both `.git` and `.svn`) is left to
+    /// Git, so each root is reported once.
     pub fn backends(&self) -> Vec<Arc<dyn Backend>> {
         if !self.is_trusted() {
             return Vec::new();
         }
-        self.backends.read().clone()
+        let repos = self.repos.read();
+        self.backends.read().iter().filter(|b| repos.at_root(b.root()).is_none()).cloned().collect()
     }
 
     /// The non-Git working copy `path` belongs to: the deepest one holding it, unless a Git
@@ -1317,15 +1320,13 @@ impl Project {
         (!nested_git).then_some(backend)
     }
 
-    /// The non-Git working copy rooted at `at` (unless a Git repository is rooted there too);
-    /// without `at`, the first one of a project that has no Git repository, where Git would
-    /// use its primary repository.
+    /// The non-Git working copy rooted at `at`; without `at`, the first one of a project that
+    /// has no Git repository, where Git would use its primary repository.
     pub fn backend_at(&self, at: Option<&Path>) -> Option<Arc<dyn Backend>> {
-        let repos = self.repos.read();
         match at {
-            Some(root) if repos.at_root(root).is_none() => self.backends().into_iter().find(|b| b.root() == root),
-            None if repos.is_empty() => self.backends().into_iter().next(),
-            _ => None,
+            Some(root) => self.backends().into_iter().find(|b| b.root() == root),
+            None if self.repos.read().is_empty() => self.backends().into_iter().next(),
+            None => None,
         }
     }
 

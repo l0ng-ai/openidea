@@ -116,11 +116,16 @@ it("tells each root's version control system and keys the selected one", async (
   const { result } = renderHook(() => useVcsKind());
 
   expect(useVcs.getState().kinds).toEqual({ [git.root]: "git", [depot.root]: "perforce" });
-  expect(getContext().vcsKind).toBe("git");
+  expect(getContext()).toMatchObject({ vcsKind: "git", vcsAnyGit: true });
   expect(result.current).toBe("git");
+  expect(renderHook(() => useVcsKind(depot.root)).result.current).toBe("perforce");
   await selectRepo(depot.root);
   expect(getContext().vcsKind).toBe("perforce");
   await vi.waitFor(() => expect(result.current).toBe("perforce"));
+
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok([depot]));
+  await refreshNow();
+  expect(getContext()).toMatchObject({ vcsKind: "perforce", vcsAnyGit: false });
 });
 
 describe("VCS status ownership", () => {
