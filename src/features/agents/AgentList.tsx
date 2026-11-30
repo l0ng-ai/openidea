@@ -1542,6 +1542,7 @@ function AgentDefaults({
             <div className={styles.select}>
               <Select
                 id={`agent-default-${agent.id}-${o.id}`}
+                alignDetails
                 value={currentChoice}
                 options={[
                   { value: "", label: defaultLabel },
