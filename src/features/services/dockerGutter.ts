@@ -6,7 +6,7 @@
 import { RangeSet, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { iconAreaSource, mapLineStart, type EditorDocContext } from "@/editor/api";
-import { gutterIconsOn } from "@/editor/core/cm/prefs";
+import { gutterIconsOn } from "@/editor/core/cm/localAppearance";
 import { executeAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { gutterIconMarkup, showContextMenu, type MenuItem } from "@/ui";

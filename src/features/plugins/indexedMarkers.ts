@@ -7,7 +7,7 @@
 import { RangeSet, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { iconAreaSource, rangeToOffsets, registerEditorContribution } from "@/editor/api";
-import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/prefs";
+import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/localAppearance";
 import { useProject } from "@/platform/project";
 import type { FileMarkers, IndexedMarker, Location } from "@/platform/ipc";
 import { markerIcon } from "./lineMarkerGutter";
