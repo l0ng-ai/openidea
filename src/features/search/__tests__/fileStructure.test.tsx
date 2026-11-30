@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { OutlineItem } from "@/platform/ipc";
 
@@ -16,10 +16,17 @@ const { FileStructureOverlay, useFileStructurePopup } = await import("../structu
 const { useOutline, useStructureOptions } = await import("../structure/store");
 const { useTracking } = await import("../common/tracking");
 
-const item = (name: string, kind: OutlineItem["kind"], line: number, children: OutlineItem[] = []): OutlineItem => ({
+const item = (
+  name: string,
+  kind: OutlineItem["kind"],
+  line: number,
+  children: OutlineItem[] = [],
+  visibility?: OutlineItem["visibility"],
+): OutlineItem => ({
   name,
   detail: null,
   kind,
+  visibility,
   range: { start: { line, col: 0 }, end: { line: line + 1, col: 1 } },
   selection_range: { start: { line, col: 4 }, end: { line, col: 4 + name.length } },
   children,
@@ -60,6 +67,19 @@ function openFunctions(narrowDown: boolean) {
   if (!narrowDown) disableNarrowing();
   return input;
 }
+
+beforeEach(() => {
+  useStructureOptions.setState({
+    alphabetical: false,
+    narrowDown: true,
+    showFields: true,
+    showNonPublic: true,
+    showInherited: false,
+    sortByVisibility: false,
+    showOnlyWidgets: false,
+  });
+  useOutline.setState({ inheritedSupported: false, inherited: null, flutter: null });
+});
 
 afterEach(() => {
   act(() => useFileStructurePopup.setState({ open: false }));
@@ -184,6 +204,118 @@ describe("File Structure popup", () => {
     expect(useFileStructurePopup.getState().open).toBe(true);
     fireEvent.keyDown(input, { key: "Escape" });
     expect(useFileStructurePopup.getState().open).toBe(false);
+  });
+
+  describe("temporary filters", () => {
+    const filteredItems = () => [
+      item("Container", "class", 0, [
+        item("hiddenField", "field", 2),
+        item("hiddenMethod", "method", 4, [], "private"),
+        item("visible", "method", 6),
+      ]),
+    ];
+
+    it("auto-enables only the applicable filter needed for a match, without persisting it", () => {
+      useStructureOptions.setState({ showFields: false, showNonPublic: false });
+      const saved = localStorage.getItem("openidea.structure.options.v1");
+      const input = open(filteredItems());
+      const fields = screen.getByRole("checkbox", { name: "Show fields" });
+      const nonPublic = screen.getByRole("checkbox", { name: "Show non-public" });
+      expect(fields).not.toBeChecked();
+      expect(nonPublic).not.toBeChecked();
+
+      fireEvent.change(input, { target: { value: "hiddenField" } });
+      expect(fields).toBeChecked();
+      expect(nonPublic).not.toBeChecked();
+      expect(screen.getByRole("treeitem", { name: "hiddenField", selected: true })).toBeVisible();
+      expect(useStructureOptions.getState()).toMatchObject({ showFields: false, showNonPublic: false });
+      expect(localStorage.getItem("openidea.structure.options.v1")).toBe(saved);
+
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(fields).not.toBeChecked();
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(useFileStructurePopup.getState().open).toBe(false);
+      act(() => useFileStructurePopup.setState({ open: true }));
+      expect(screen.getByLabelText("Filter symbols")).toHaveValue("");
+      expect(screen.getByRole("checkbox", { name: "Show fields" })).not.toBeChecked();
+      expect(useStructureOptions.getState().showFields).toBe(false);
+    });
+
+    it("tries unchecked filters one at a time until a match appears, then restores all on Escape", () => {
+      useStructureOptions.setState({ showFields: false, showNonPublic: false });
+      const input = open(filteredItems());
+      const fields = screen.getByRole("checkbox", { name: "Show fields" });
+      const nonPublic = screen.getByRole("checkbox", { name: "Show non-public" });
+
+      fireEvent.change(input, { target: { value: "hiddenMethod" } });
+      expect(fields).toBeChecked();
+      expect(nonPublic).toBeChecked();
+      expect(screen.getByRole("treeitem", { name: "hiddenMethod", selected: true })).toBeVisible();
+      expect(useStructureOptions.getState()).toMatchObject({ showFields: false, showNonPublic: false });
+
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(input).toHaveValue("");
+      expect(fields).not.toBeChecked();
+      expect(nonPublic).not.toBeChecked();
+      expect(screen.getByRole("treeitem", { name: "visible", exact: true })).toBeVisible();
+    });
+
+    it("does not auto-enable filters when Narrow down on typing is off", () => {
+      useStructureOptions.setState({ showFields: false, showNonPublic: false, narrowDown: false });
+      const input = open(filteredItems());
+      const fields = screen.getByRole("checkbox", { name: "Show fields" });
+      const nonPublic = screen.getByRole("checkbox", { name: "Show non-public" });
+
+      fireEvent.change(input, { target: { value: "hiddenField" } });
+      expect(fields).not.toBeChecked();
+      expect(nonPublic).not.toBeChecked();
+      expect(screen.getByRole("treeitem", { name: "hiddenField", exact: true })).toBeVisible();
+      expect(useStructureOptions.getState()).toMatchObject({ showFields: false, showNonPublic: false });
+    });
+
+    it("restores an auto-enabled filter on backspace without reverting a manual checkbox change", () => {
+      useStructureOptions.setState({ showFields: false, showNonPublic: false });
+      const input = open(filteredItems());
+      const fields = screen.getByRole("checkbox", { name: "Show fields" });
+      const nonPublic = screen.getByRole("checkbox", { name: "Show non-public" });
+      fireEvent.change(input, { target: { value: "hiddenField" } });
+      expect(fields).toBeChecked();
+
+      fireEvent.click(nonPublic);
+      expect(useStructureOptions.getState().showNonPublic).toBe(true);
+      fireEvent.change(input, { target: { value: "hiddenFielX" } });
+      expect(fields).toBeChecked(); // Same-length edits do not trigger IDEA's backspace restore.
+      fireEvent.change(input, { target: { value: "visible" } });
+      expect(fields).not.toBeChecked();
+      expect(nonPublic).toBeChecked();
+      expect(screen.getByRole("treeitem", { name: "visible", selected: true })).toBeVisible();
+      expect(screen.queryByRole("treeitem", { name: "hiddenField", exact: true })).toBeNull();
+      expect(useStructureOptions.getState()).toMatchObject({ showFields: false, showNonPublic: true });
+
+      fireEvent.keyDown(input, { key: "Escape" });
+      fireEvent.keyDown(input, { key: "Escape" });
+      act(() => useFileStructurePopup.setState({ open: true }));
+      expect(screen.getByRole("checkbox", { name: "Show fields" })).not.toBeChecked();
+      expect(screen.getByRole("checkbox", { name: "Show non-public" })).toBeChecked();
+    });
+
+    it("temporarily enables Show inherited members and restores it when the query gets shorter", () => {
+      const input = open([item("Container", "class", 0, [item("own", "method", 2)])]);
+      const inherited = [{ item: item("inheritedNeedle", "method", 40), path: "/lib/Base.kt", owner: "Base" }];
+      act(() => useOutline.setState({ inheritedSupported: true, inherited: new Map([["0:4", inherited]]) }));
+      const checkbox = screen.getByRole("checkbox", { name: "Show inherited members" });
+      expect(checkbox).not.toBeChecked();
+
+      fireEvent.change(input, { target: { value: "inheritedNeedle" } });
+      expect(checkbox).toBeChecked();
+      expect(screen.getByRole("treeitem", { name: "inheritedNeedle", selected: true })).toBeVisible();
+      expect(useStructureOptions.getState().showInherited).toBe(false);
+
+      fireEvent.change(input, { target: { value: "inherited" } });
+      expect(checkbox).not.toBeChecked();
+      expect(screen.queryByRole("treeitem", { name: "inheritedNeedle", exact: true })).toBeNull();
+      expect(useStructureOptions.getState().showInherited).toBe(false);
+    });
   });
 
   it("offers Show inherited members only when the server knows type hierarchies", () => {
