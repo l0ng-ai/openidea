@@ -506,7 +506,8 @@ fn jdk_groups(root: &Path, _project: &Path, s: &Settings, cancel: &CancellationT
             let java = [".classpath", ".project"].iter().any(|f| root.join(f).is_file())
                 || idea_java_project(root)
                 || !s.languages.java.jdk.trim().is_empty()
-                || !s.project_structure.source_roots.is_empty();
+                || !s.project_structure.source_roots.is_empty()
+                || !s.project_structure.libraries.is_empty();
             if !java {
                 return Vec::new();
             }
@@ -521,11 +522,45 @@ fn jdk_groups(root: &Path, _project: &Path, s: &Settings, cancel: &CancellationT
     })
 }
 
+/// The class roots of Project Structure library entry `entry`: `dir/*.jar` and `dir/**/*.jar` list the
+/// folder's jars, a folder holding jars (e.g. `WEB-INF/lib`) lists them all, anything else is itself.
+pub fn library_class_paths(root: &Path, entry: &str) -> Vec<PathBuf> {
+    if let Some((base, recursive)) = ide_core::settings::split_jar_glob(entry) {
+        return crate::apply::setting_path(root, base)
+            .map(|dir| ide_core::settings::jar_files(&dir, recursive))
+            .unwrap_or_default();
+    }
+    let Some(path) = crate::apply::setting_path(root, entry.trim()) else { return Vec::new() };
+    if path.is_dir() {
+        let jars = ide_core::settings::jar_files(&path, true);
+        if !jars.is_empty() {
+            return jars;
+        }
+    }
+    vec![path]
+}
+
 fn project_structure_groups(root: &Path, s: &Settings) -> Vec<LibraryGroup> {
     let mut out = Vec::new();
+    let push_archive = |roots: &mut Vec<LibraryRoot>, path: &Path| {
+        let label =
+            path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+        roots.push(LibraryRoot { name: label, path: ide_vfs::archive_root(path).into() });
+    };
     for lib in &s.project_structure.libraries {
         let mut roots = Vec::new();
-        for entry in lib.classes.iter().chain(&lib.sources) {
+        for path in lib.classes.iter().flat_map(|entry| library_class_paths(root, entry)) {
+            if path.is_file() {
+                push_archive(&mut roots, &path);
+            } else if path.is_dir() {
+                let label = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                roots.push(LibraryRoot { name: label, path: path.into() });
+            }
+        }
+        for entry in &lib.sources {
             let Some(path) = crate::apply::setting_path(root, entry) else { continue };
             let label = path
                 .file_name()

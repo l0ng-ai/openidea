@@ -423,6 +423,24 @@ export function normalizeFolder(path: string): string {
     .replace(/^\/+|\/+$/g, "");
 }
 
+/**
+ * A Project Structure library class entry (a jar, a folder, or a folder with a `*.jar` or recursive
+ * jar glob; absolute or relative) as a `/` path relative to `root` when inside it, plus its glob.
+ */
+export function libraryClassEntry(
+  entry: string,
+  root: string,
+): { path: string; glob: "none" | "shallow" | "recursive" } | null {
+  let s = entry.trim().replace(/\\/g, "/");
+  if (!s) return null;
+  let glob: "none" | "shallow" | "recursive" = "none";
+  if (s.endsWith("/**/*.jar")) [s, glob] = [s.slice(0, -"/**/*.jar".length), "recursive"];
+  else if (s.endsWith("/*.jar")) [s, glob] = [s.slice(0, -"/*.jar".length), "shallow"];
+  const base = root.replace(/\\/g, "/").replace(/\/+$/, "");
+  const path = s === base ? "" : s.startsWith(`${base}/`) ? s.slice(base.length + 1) : s;
+  return { path: normalizeFolder(path), glob };
+}
+
 /** A stored preview font size within IDEA's 8..72, or `null` (follow the editor font). */
 const previewSize = (v: unknown): number | null =>
   typeof v === "number" && Number.isFinite(v) ? Math.min(72, Math.max(8, Math.round(v))) : null;

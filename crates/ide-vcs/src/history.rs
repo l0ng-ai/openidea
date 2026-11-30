@@ -920,6 +920,7 @@ fn log_indexed_rows(
         text,
         matches: HashMap::new(),
         projected: HashMap::new(),
+        pruned: HashMap::new(),
         cancel,
         index,
         table: table.as_ref(),
@@ -1010,6 +1011,7 @@ fn sort_subset(
     let mut children = vec![0usize; ids.len()];
     let mut times = Vec::with_capacity(ids.len());
     let mut projected: HashMap<ObjectId, Vec<usize>> = HashMap::new();
+    let mut pruned: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
     for id in &ids {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
@@ -1071,11 +1073,27 @@ fn sort_subset(
                                 .collect()
                         };
                         if !expanded {
+                            let ancestors = without_redundant_parents(ancestors, cancel, |id| {
+                                if let Some((ps, time)) = nodes.get(&id) {
+                                    return Ok(Some((
+                                        if shallow.contains(&id) { Vec::new() } else { ps.clone() },
+                                        *time,
+                                    )));
+                                }
+                                let Ok(commit) = repo.find_commit(id) else { return Ok(None) };
+                                let parents = if shallow.contains(&id) {
+                                    Vec::new()
+                                } else {
+                                    commit.parent_ids().map(|p| p.detach()).collect()
+                                };
+                                Ok(Some((parents, commit.time().map(|t| t.seconds).unwrap_or(0))))
+                            })?;
                             stack.push((curr, true));
                             stack.extend(ancestors.iter().rev().map(|&p| (p, false)));
+                            pruned.insert(curr, ancestors);
                         } else {
                             let mut combined = Vec::new();
-                            for a in ancestors {
+                            for a in pruned.remove(&curr).unwrap_or(ancestors) {
                                 for &p in projected.get(&a).into_iter().flatten() {
                                     if !combined.contains(&p) {
                                         combined.push(p);
@@ -1177,6 +1195,70 @@ fn sort_subset(
 /// Visibility and graph projection share exactly the same predicates. Revision parents
 /// remain immutable; only graph parents skip hidden commits. Memoisation avoids walking
 /// the same hidden ancestry for each visible child, without a truncation limit.
+/// How many commits one ancestry check of [`without_redundant_parents`] may walk.
+const REDUNDANT_PARENT_WALK: usize = 2_000;
+
+/// `parents` of a commit the graph hides, without those that are ancestors of another of them:
+/// whatever such a parent leads to is reached through the other one too. Without this, hiding the
+/// merges of a pull-request history (`M_k = merge(M_k-1, F_k)`) projects every merge onto all older
+/// features, so the projection grows with each merge and a long history never finishes.
+/// `lookup` gives a commit's parents and time (`None`: not available). Each check walks back from
+/// the other parent, skipping commits older than the candidate, for at most
+/// [`REDUNDANT_PARENT_WALK`] commits; when unsure the parent is kept.
+fn without_redundant_parents(
+    mut parents: Vec<ObjectId>,
+    cancel: &CancellationToken,
+    mut lookup: impl FnMut(ObjectId) -> IdeResult<Option<(Vec<ObjectId>, i64)>>,
+) -> IdeResult<Vec<ObjectId>> {
+    let mut seen = HashSet::new();
+    parents.retain(|p| seen.insert(*p));
+    if parents.len() < 2 {
+        return Ok(parents);
+    }
+    let mut times = Vec::with_capacity(parents.len());
+    for p in &parents {
+        times.push(lookup(*p)?.map(|(_, t)| t));
+    }
+    let mut keep = vec![true; parents.len()];
+    for i in 0..parents.len() {
+        let Some(target_time) = times[i] else { continue };
+        for j in 0..parents.len() {
+            if i == j || !keep[j] || times[j].is_some_and(|t| t < target_time) {
+                continue;
+            }
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            let (mut stack, mut visited) = (vec![parents[j]], HashSet::new());
+            let mut found = false;
+            while let Some(id) = stack.pop() {
+                if visited.len() >= REDUNDANT_PARENT_WALK {
+                    break;
+                }
+                if !visited.insert(id) {
+                    continue;
+                }
+                let Some((ps, time)) = lookup(id)? else { continue };
+                if id != parents[j] && time < target_time {
+                    continue;
+                }
+                if ps.contains(&parents[i]) {
+                    found = true;
+                    break;
+                }
+                stack.extend(ps);
+            }
+            if found {
+                keep[i] = false;
+                break;
+            }
+        }
+    }
+    let mut keep = keep.into_iter();
+    parents.retain(|_| keep.next().unwrap_or(true));
+    Ok(parents)
+}
+
 struct Visibility<'a> {
     speed_refs: &'a HashMap<ObjectId, Vec<String>>,
     query: &'a LogQuery,
@@ -1186,6 +1268,8 @@ struct Visibility<'a> {
     text: Option<TextFilter>,
     matches: HashMap<ObjectId, bool>,
     projected: HashMap<ObjectId, Vec<ObjectId>>,
+    /// The parents a hidden commit projects through, between its two visits.
+    pruned: HashMap<ObjectId, Vec<ObjectId>>,
     cancel: &'a CancellationToken,
     index: &'a mut crate::log_index::LogIndex,
     table: Option<&'a redb::ReadOnlyTable<&'static str, &'static [u8]>>,
@@ -1272,6 +1356,26 @@ impl Visibility<'_> {
         Ok(shown)
     }
 
+    /// `parents` of a hidden commit without those reachable through another of them.
+    fn prune(&mut self, repo: &gix::Repository, parents: Vec<ObjectId>) -> IdeResult<Vec<ObjectId>> {
+        let (index, table, shallow) = (&mut *self.index, self.table, &self.shallow);
+        without_redundant_parents(parents, self.cancel, |id| {
+            if let Some((ps, time)) = index.nodes.get(&id) {
+                return Ok(Some((if shallow.contains(&id) { Vec::new() } else { ps.clone() }, *time)));
+            }
+            if !index.has_cached(&id) && !repo.has_object(id) {
+                return Ok(None);
+            }
+            let commit = index.get_with_table(repo, id, table)?;
+            let parents = if shallow.contains(&id) {
+                Vec::new()
+            } else {
+                commit.parents.iter().map(|p| ObjectId::from_hex(p.as_bytes()).map_err(gx)).collect::<IdeResult<_>>()?
+            };
+            Ok(Some((parents, (commit.commit_time_ms / 1000.0) as i64)))
+        })
+    }
+
     fn parents(&mut self, repo: &gix::Repository, parents: &[ObjectId]) -> IdeResult<Vec<ObjectId>> {
         let parents = if self.query.first_parent { &parents[..parents.len().min(1)] } else { parents };
         let mut out = Vec::new();
@@ -1301,11 +1405,13 @@ impl Visibility<'_> {
                             .collect::<IdeResult<Vec<_>>>()?
                     };
                     if !expanded {
+                        let ancestors = self.prune(repo, ancestors)?;
                         stack.push((id, true));
                         stack.extend(ancestors.iter().rev().map(|p| (*p, false)));
+                        self.pruned.insert(id, ancestors);
                     } else {
                         let mut nearest = Vec::new();
-                        for p in ancestors {
+                        for p in self.pruned.remove(&id).unwrap_or(ancestors) {
                             for ancestor in self.projected.get(&p).into_iter().flatten() {
                                 if !nearest.contains(ancestor) {
                                     nearest.push(*ancestor);

@@ -1,6 +1,6 @@
 import { expect, stubDesktop, test } from "./fixtures";
 
-test("groups recent projects by Local and remote host across Welcome, Recent Projects, and Project Popup without row overlap", async ({
+test("keeps the project switcher flat while grouping Welcome and Recent Projects without row overlap", async ({
   workbench: page,
 }) => {
   await page.setViewportSize({ width: 980, height: 740 });
@@ -71,15 +71,43 @@ test("groups recent projects by Local and remote host across Welcome, Recent Pro
     }
   });
 
-  // 1. Project Widget dropdown keeps Open Projects flat and groups Recent Projects by host.
+  // 1. The project widget uses the same row layout for local and remote projects.
   await page.getByRole("button", { name: "openidea_all" }).click();
   const projectPopup = page.getByRole("dialog", { name: "Projects" });
   await expect(projectPopup).toBeVisible();
   await expect(projectPopup).toContainText("Open Projects");
   await expect(projectPopup).toContainText("Recent Projects");
   await expect(projectPopup).toContainText("dev-mbp1.local");
-  await expect(projectPopup).toContainText("Local");
+  await expect(projectPopup.getByText("Local", { exact: true })).toHaveCount(0);
   await expect(projectPopup).toContainText("Ubuntu-24.04");
+  // The two section headers and every project badge share the same left inset.
+  const headers = [
+    projectPopup.getByText("Open Projects", { exact: true }),
+    projectPopup.getByText("Recent Projects", { exact: true }),
+  ];
+  const headerMetrics = await Promise.all(
+    headers.map((header) =>
+      header.evaluate((el) => {
+        const style = getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        return { x: rect.x + parseFloat(style.paddingLeft), height: rect.height, fontSize: style.fontSize };
+      }),
+    ),
+  );
+  expect(headerMetrics[1]).toEqual(headerMetrics[0]);
+  const projectRows = projectPopup.getByRole("option").filter({ hasText: "/git/" });
+  await expect(projectRows).toHaveCount(7);
+  await expect(projectRows.locator("[data-remote-badge]")).toHaveCount(4);
+  const rowMetrics = await projectRows.evaluateAll((rows) =>
+    rows.map((el) => ({
+      x: el.firstElementChild!.getBoundingClientRect().x,
+      height: el.getBoundingClientRect().height,
+    })),
+  );
+  for (const row of rowMetrics) expect(row.x).toBeCloseTo(headerMetrics[0]!.x, 0);
+  // Both open projects have no branch metadata and must have identical heights.
+  expect(rowMetrics[0]!.height).toBeCloseTo(rowMetrics[1]!.height, 0);
+  await expect(projectPopup.getByRole("separator")).toHaveCount(2);
   await page.keyboard.press("Escape");
   await expect(projectPopup).toBeHidden();
 

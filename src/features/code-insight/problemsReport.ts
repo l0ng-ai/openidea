@@ -13,7 +13,9 @@ export function reportProblems(): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   const flush = () => {
     timer = null;
-    if (!useProject.getState().project) return;
+    const project = useProject.getState().project;
+    // Restricted Mode refuses this command; the trust change below resets and reschedules.
+    if (!project || project.trusted === false) return;
     const map = useProblems.getState().map;
     const files: FileProblems[] = [];
     for (const [path, sources] of map)
@@ -37,7 +39,7 @@ export function reportProblems(): () => void {
     if (s.map !== prev.map) schedule();
   });
   const offProject = useProject.subscribe((s, prev) => {
-    if (s.project?.root !== prev.project?.root) {
+    if (s.project?.root !== prev.project?.root || s.project?.trusted !== prev.project?.trusted) {
       reset = true;
       reported = new Map();
       schedule();

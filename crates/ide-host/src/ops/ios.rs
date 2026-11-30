@@ -8,9 +8,9 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> IdeResult<T> + Send + '
     tokio::task::spawn_blocking(f).await.map_err(|e| IdeError::internal(e.to_string()))?
 }
 
-/// The available iOS simulators, booted first; `None` outside macOS or when the project has no
-/// Xcode project or workspace at its root. Asked again whenever the chooser opens: `simctl` has
-/// no change feed, and one listing takes a fraction of a second.
+/// The available iOS simulators, booted first, then the paired iPhones and iPads; `None` outside
+/// macOS or when the project has no Xcode project or workspace at its root. Asked again whenever
+/// the chooser opens: `simctl` has no change feed, and one listing takes a fraction of a second.
 #[command(trust = trusted)]
 pub async fn ios_simulators(host: &Host, window: &str) -> IdeResult<Option<Vec<IosSimulator>>> {
     let root = host.project(window)?.root.clone();
