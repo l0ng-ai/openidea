@@ -8824,3 +8824,51 @@ async fn switch_source_header_asks_clangd_and_only_clangd() {
     assert!(h.launcher.state("mock").requested("textDocument/switchSourceHeader").is_empty());
     h.mgr.shutdown_all().await;
 }
+
+/// C-family files go to sourcekit-lsp in an Xcode project with a BSP config (`buildServer.json`),
+/// which hands them to clangd with the build's flags; elsewhere, and when sourcekit-lsp is missing,
+/// to plain clangd. Uses the shipped language definitions.
+#[tokio::test(flavor = "multi_thread")]
+async fn c_family_files_use_sourcekit_lsp_only_with_an_xcode_bsp_config() {
+    let registry = LanguageRegistry::load(None).unwrap();
+    for (language, ext) in [("c", "h"), ("cpp", "cpp"), ("objective-c", "m"), ("objective-cpp", "mm")] {
+        let shipped = registry.get(&LanguageId::new(language)).unwrap().language_servers;
+        let names: Vec<_> = shipped.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["sourcekit-lsp", "clangd"], "{language}");
+        let servers = [("sourcekit-lsp", incremental_caps()), ("clangd", incremental_caps())];
+        let as_shipped = |cfg: &mut LanguageServerConfig| {
+            let real = shipped.iter().find(|c| c.name == cfg.name).unwrap();
+            cfg.root_markers = real.root_markers.clone();
+            cfg.require_root_marker = real.require_root_marker;
+            cfg.replaces = real.replaces.clone();
+        };
+        let file = format!("Foo.{ext}");
+
+        // A plain folder, or one with only compile_commands.json: clangd alone.
+        let h = harness_configured(language, ext, &servers, as_shipped);
+        std::fs::write(h.root.join("compile_commands.json"), "[]").unwrap();
+        h.open(&file, "");
+        h.wait_status("clangd", ServerStatus::Ready).await;
+        assert!(h.statuses("sourcekit-lsp").is_empty(), "{language}");
+        h.mgr.shutdown_all().await;
+
+        // An Xcode project with buildServer.json: sourcekit-lsp alone, rooted at the config.
+        let h = harness_configured(language, ext, &servers, as_shipped);
+        std::fs::write(h.root.join("buildServer.json"), "{}").unwrap();
+        let (_, path) = h.open(&file, "");
+        h.wait_status("sourcekit-lsp", ServerStatus::Ready).await;
+        eventually(|| h.launcher.state("sourcekit-lsp").docs.lock().contains_key(&uri_of(&path))).await;
+        assert!(h.statuses("clangd").is_empty(), "{language}");
+        assert_eq!(h.mgr.servers().iter().map(|s| s.root.clone()).collect::<Vec<_>>(), std::slice::from_ref(&h.root));
+        h.mgr.shutdown_all().await;
+
+        // sourcekit-lsp not installed: clangd still serves.
+        let h = harness_configured(language, ext, &servers, as_shipped);
+        h.launcher.state("sourcekit-lsp").missing.store(true, Ordering::SeqCst);
+        std::fs::write(h.root.join("buildServer.json"), "{}").unwrap();
+        h.open(&file, "");
+        h.wait_status("sourcekit-lsp", ServerStatus::Missing).await;
+        h.wait_status("clangd", ServerStatus::Ready).await;
+        h.mgr.shutdown_all().await;
+    }
+}

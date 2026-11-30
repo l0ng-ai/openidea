@@ -95,7 +95,7 @@ function InterruptedBanner({ task }: { task: AgentTask }) {
         <Button
           size="small"
           variant="primary"
-          icon="resume"
+          icon="agent-resume"
           disabled={resuming}
           onClick={() => {
             setResuming(true);
@@ -142,7 +142,7 @@ function WaitingForNetworkBanner({ task }: { task: AgentTask }) {
         <Button
           size="small"
           variant="primary"
-          icon="resume"
+          icon="agent-resume"
           onClick={() =>
             void resumeTask(task.id).catch((e: unknown) =>
               notifications().notify({
@@ -387,7 +387,7 @@ export function SessionComposer({
   return (
     <div className={styles.composerArea}>
       {task.status === "archived" && (
-        <div className={styles.banner}>
+        <div className={clsx(styles.banner, styles.bannerNeutral)}>
           <span className={styles.bannerText}>
             <T>This task is archived. Unarchive it to continue the conversation.</T>
           </span>
@@ -433,7 +433,7 @@ export function SessionComposer({
         disabled={task.status === "archived"}
         addMenu={[
           { id: "mcp", label: "MCP Servers…", icon: "plugin", disabled: task.status === "archived", run: openMcp },
-          { id: "skills", label: "Skills…", icon: "bulb", disabled: task.status === "archived", run: openSkills },
+          { id: "skills", label: "Skills…", icon: "skills", disabled: task.status === "archived", run: openSkills },
           { id: "memory", label: "Memory…", icon: "history", disabled: task.status === "archived", run: openMemory },
         ]}
         toolbar={

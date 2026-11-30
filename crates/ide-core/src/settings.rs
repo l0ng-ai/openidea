@@ -2054,6 +2054,37 @@ pub struct ProjectLibrary {
     pub scope: DependencyScope,
 }
 
+/// A library class entry written as a jar glob: `dir/*.jar` → `(dir, false)`, `dir/**/*.jar` → `(dir, true)`.
+pub fn split_jar_glob(entry: &str) -> Option<(&str, bool)> {
+    let entry = entry.trim();
+    if let Some(base) = entry.strip_suffix("/**/*.jar").or_else(|| entry.strip_suffix(r"\**\*.jar")) {
+        return Some((base, true));
+    }
+    entry.strip_suffix("/*.jar").or_else(|| entry.strip_suffix(r"\*.jar")).map(|base| (base, false))
+}
+
+/// The `.jar` files in `dir` (and its subfolders when `recursive`), sorted by name per folder.
+pub fn jar_files(dir: &std::path::Path, recursive: bool) -> Vec<std::path::PathBuf> {
+    fn walk(dir: &std::path::Path, recursive: bool, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(t) if t.is_dir() && recursive => walk(&path, true, out),
+                Ok(t) if t.is_file() && path.extension().is_some_and(|x| x.eq_ignore_ascii_case("jar")) => {
+                    out.push(path)
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, recursive, &mut out);
+    out
+}
+
 /// Dependency entry of a module (Project Structure › Modules › Dependencies).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]

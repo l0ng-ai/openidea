@@ -1,5 +1,5 @@
 /**
- * Xcode schemes run on the iOS Simulator, or on the Mac for a macOS app. The host builds, installs and launches the app at
+ * Xcode schemes run on the iOS Simulator or a connected iPhone or iPad, or on the Mac for a macOS app. The host builds, installs and launches the app at
  * launch (`ide_run::xcode::prepare`); the command line here names what is built.
  */
 import type { RunConfigTypeContribution } from "@/workbench/contributions";
@@ -9,7 +9,7 @@ export const xcodeType: RunConfigTypeContribution = {
   id: "xcode",
   label: "Xcode App",
   icon: "file-swift",
-  description: "Build an Xcode scheme and run it on the iOS Simulator or the Mac",
+  description: "Build an Xcode scheme and run it on the iOS Simulator, a connected device or the Mac",
   // Debug launches the app suspended and attaches lldb-dap to it (`debugXcodeApp`).
   debugAdapter: "lldb-dap",
   fields: [
@@ -25,10 +25,10 @@ export const xcodeType: RunConfigTypeContribution = {
     { key: "configuration", label: "Build configuration", placeholder: "The scheme's" },
     {
       key: "simulator",
-      label: "Simulator",
+      label: "Simulator or device",
       mono: true,
       placeholder: "A booted simulator, else the newest iPhone",
-      hint: "A simulator UDID (xcrun simctl list devices) pins this configuration to it; macos runs an app that also supports the Mac there",
+      hint: "A simulator or device UDID (xcrun simctl list devices, xcrun devicectl list devices) pins this configuration to it; macos runs an app that also supports the Mac there",
     },
     { key: "arguments", label: "Launch arguments", mono: true },
   ],

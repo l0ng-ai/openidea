@@ -29,6 +29,7 @@ import {
   imageInput,
   isImagePath,
   isMarkdownPath,
+  isMarkdownRevision,
   isRstPath,
   isSvgPath,
   wantsHexView,
@@ -165,6 +166,7 @@ export function activate(): () => void {
       id: "viewers.markdown",
       keepAlive: true,
       matches: isMarkdownPath,
+      matchesVirtual: isMarkdownRevision,
       component: lazyComponent(() => import("./markdown/MarkdownEditor").then((m) => m.MarkdownEditor), {
         prefetch: true,
       }),

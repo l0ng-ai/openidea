@@ -1,0 +1,5 @@
+<!-- OpenIDEA: resume an agent task, using the ordinary action icon palette. -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<rect x="2.5" y="3" width="3" height="10" rx="0.5" stroke="#6C707E"/>
+<path d="M8.5 3.5L14 8L8.5 12.5V3.5Z" stroke="#6C707E" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

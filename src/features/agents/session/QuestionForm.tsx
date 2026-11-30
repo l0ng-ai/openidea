@@ -286,7 +286,7 @@ export function QuestionForm({
     );
   const chooseByNumber = (number: number) => {
     const answer = answers[position];
-    if (!answer) return;
+    if (!answer?.question.options.length) return;
     const option = answer.question.options[number - 1];
     if (option) choose(answer, option.label, !answer.picked.includes(option.label));
     else if (number === answer.question.options.length + 1) chooseOther(answer, answer.other === null);
@@ -362,16 +362,20 @@ export function QuestionForm({
                 </span>
               ),
             })),
-            {
-              key: group,
-              checked: item.other !== null,
-              onChange: (checked: boolean) => chooseOther(item, checked),
-              label: (
-                <span className={styles.questionLabel}>
-                  <T>Other</T>
-                </span>
-              ),
-            },
+            ...(item.question.options.length
+              ? [
+                  {
+                    key: group,
+                    checked: item.other !== null,
+                    onChange: (checked: boolean) => chooseOther(item, checked),
+                    label: (
+                      <span className={styles.questionLabel}>
+                        <T>Other</T>
+                      </span>
+                    ),
+                  },
+                ]
+              : []),
           ];
           return (
             <div
@@ -387,7 +391,9 @@ export function QuestionForm({
             >
               <fieldset className={styles.question} disabled={busy}>
                 <legend className={styles.questionText}>
-                  {item.question.header && <span className={styles.questionTag}>{item.question.header}</span>}
+                  {!multiple && item.question.header && (
+                    <span className={styles.questionTag}>{item.question.header}</span>
+                  )}
                   {item.question.question}
                 </legend>
                 <div className={clsx(styles.questionBody, hasPreviews && styles.questionBodyWithPreview)}>
@@ -427,7 +433,7 @@ export function QuestionForm({
                     {item.other !== null && (
                       <Input
                         autoFocus={entry.type === "permission" || item.question.options.length > 0}
-                        className={styles.questionOther}
+                        className={clsx(item.question.options.length > 0 && styles.questionOther)}
                         value={item.other}
                         placeholder="Type your answer"
                         onChange={(event) => update(item, { ...item, other: event.target.value })}
@@ -482,17 +488,13 @@ export function QuestionForm({
         </Button>
         {multiple && (
           <div className={styles.questionPager}>
-            <Button size="small" disabled={busy || position === 0} onClick={() => goTo(position - 1, true)}>
+            <Button disabled={busy || position === 0} onClick={() => goTo(position - 1, true)}>
               Previous
             </Button>
             <span className={styles.questionPage}>
               {position + 1} / {answers.length}
             </span>
-            <Button
-              size="small"
-              disabled={busy || position === answers.length - 1}
-              onClick={() => goTo(position + 1, true)}
-            >
+            <Button disabled={busy || position === answers.length - 1} onClick={() => goTo(position + 1, true)}>
               Next
             </Button>
           </div>

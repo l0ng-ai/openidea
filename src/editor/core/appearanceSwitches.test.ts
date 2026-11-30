@@ -39,6 +39,7 @@ const { gutterIconsOn, localAppearanceField } = await import("./cm/prefs");
 const { renderDocComments } = await import("./cm/renderedDocs");
 const { DEFAULT_SETTINGS } = await import("@/features/settings/model/schema");
 const { resetDistractionFree } = await import("@/workbench/distractionFree");
+const { clearBreadcrumbOverrides, pruneBreadcrumbOverrides, useBreadcrumbOverrides } = await import("./breadcrumbs");
 
 let dispose: () => void;
 beforeAll(() => {
@@ -48,6 +49,7 @@ afterAll(() => dispose());
 afterEach(() => {
   activeSlot = null;
   activeManager = null;
+  clearBreadcrumbOverrides();
   useProject.setState({ settings: null });
   useContextKeys.setState({}, true);
   resetDistractionFree();
@@ -311,6 +313,94 @@ describe("active editor appearance toggles", () => {
     useContextKeys.setState({ textEditorActive: false });
     expect(await Promise.all(controls.map((control) => executeAction(control.id)))).toEqual(controls.map(() => false));
     expect(ipc.settingsSet).not.toHaveBeenCalled();
+  });
+});
+
+describe("Show Breadcrumbs action", () => {
+  const id = "editor.toggleBreadcrumbs";
+  const activate = (tabId: string, language = "typescript") => {
+    activeSlot = { disposed: false, tabId, model: { info: { id: language } } } as never;
+  };
+  const setBreadcrumbs = (show: boolean, disabledLanguages: string[] = []) => {
+    useProject.setState({
+      settings: { editor: { breadcrumbs: { show, placement: "bottom", disabledLanguages } } } as never,
+    });
+  };
+
+  beforeEach(() => {
+    setBreadcrumbs(true);
+    useContextKeys.setState({ textEditorActive: true });
+  });
+
+  it("is a View action mapped from IDEA", () => {
+    expect(getAction(id)).toMatchObject({
+      title: "Show Breadcrumbs",
+      description: "Toggle display of the Breadcrumbs bar in the current editor.",
+      category: "View",
+      when: "textEditorActive",
+    });
+    expect(resolveActionId("EditorToggleShowBreadcrumbs")).toBe(id);
+  });
+
+  it("changes only the active editor and leaves global settings untouched", async () => {
+    activate("t1");
+    const settings = structuredClone(useProject.getState().settings);
+    const action = getAction(id);
+    expect(actionToggled(action)).toBe(true);
+    expect(await executeAction(id)).toBe(true);
+    expect(actionToggled(action)).toBe(false);
+    expect(useBreadcrumbOverrides.getState()).toEqual({ t1: false });
+    expect(useProject.getState().settings).toEqual(settings);
+    expect(ipc.settingsSet).not.toHaveBeenCalled();
+
+    activate("t2");
+    expect(actionToggled(action)).toBe(true);
+    expect(await executeAction(id)).toBe(true);
+    expect(useBreadcrumbOverrides.getState()).toEqual({ t1: false, t2: false });
+    activate("t1");
+    expect(await executeAction(id)).toBe(true);
+    expect(useBreadcrumbOverrides.getState()).toEqual({ t1: true, t2: false });
+  });
+
+  it("lets a forced value override the global setting and disabled language", async () => {
+    setBreadcrumbs(false, ["typescript"]);
+    activate("t1");
+    const action = getAction(id);
+    expect(actionToggled(action)).toBe(false);
+    expect(await executeAction(id)).toBe(true);
+    expect(actionToggled(action)).toBe(true);
+    activate("t2");
+    expect(actionToggled(action)).toBe(false);
+  });
+
+  it("keeps the override while untouched editors follow global changes", async () => {
+    setBreadcrumbs(false);
+    activate("t1");
+    expect(await executeAction(id)).toBe(true);
+    setBreadcrumbs(true);
+    expect(actionToggled(getAction(id))).toBe(true);
+    activate("t2");
+    expect(actionToggled(getAction(id))).toBe(true);
+    setBreadcrumbs(false);
+    expect(actionToggled(getAction(id))).toBe(false);
+    activate("t1");
+    expect(actionToggled(getAction(id))).toBe(true);
+  });
+
+  it("does not run without an active text editor", async () => {
+    expect(await executeAction(id)).toBe(false);
+    activate("t1");
+    useContextKeys.setState({ textEditorActive: false });
+    expect(await executeAction(id)).toBe(false);
+    expect(useBreadcrumbOverrides.getState()).toEqual({});
+  });
+
+  it("drops overrides for closed editors and when the session stops", () => {
+    useBreadcrumbOverrides.setState({ t1: false, t2: true }, true);
+    pruneBreadcrumbOverrides(new Set(["t1"]));
+    expect(useBreadcrumbOverrides.getState()).toEqual({ t1: false });
+    clearBreadcrumbOverrides();
+    expect(useBreadcrumbOverrides.getState()).toEqual({});
   });
 });
 
