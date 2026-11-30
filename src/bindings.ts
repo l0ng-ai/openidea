@@ -10696,6 +10696,7 @@ export type LanguagesSettings_Serialize = {
 	arduino: ArduinoSettings,
 	zig: ZigSettings,
 	flutter: FlutterSettings,
+	swift: SwiftSettings,
 };
 
 export type LargeCommitFile = {
