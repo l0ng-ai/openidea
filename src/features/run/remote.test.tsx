@@ -549,48 +549,6 @@ describe("remote debugging", () => {
     });
   });
 
-  describe("in WSL", () => {
-    const wsl: RunTargetValid = { ...DEFAULT_RUN_TARGET, kind: "wsl", id: "w", name: "Ubuntu", distro: "Ubuntu" };
-    const attach = vi.fn();
-    let unregisterAttach: () => void;
-    beforeEach(() => {
-      useProject.setState({ settings: { runTargets: [box, wsl], ssh: { configs: [] } } as never });
-      unregisterAttach = registerActions([{ id: "debug.attach", title: "Attach", run: ({ arg }) => attach(arg) }]);
-      attach.mockClear();
-    });
-    afterEach(() => unregisterAttach());
-
-    it("runs Python under debugpy in the distribution and attaches", async () => {
-      const py = cfg("app", { target: "w", debugAdapter: "debugpy" });
-      useRun.setState({ configs: [py], loaded: true });
-      ipc.runStart.mockResolvedValueOnce(ok);
-      await executeAction("run.debugConfig", py.id);
-      expect(ipc.runStart).toHaveBeenCalledWith(
-        expect.objectContaining({ params: { targetDebug: "true" } }),
-        expect.anything(),
-        expect.any(Number),
-      );
-      const channel = ipc.runStart.mock.calls.at(-1)![1] as { onmessage: (m: unknown) => void };
-      channel.onmessage({
-        kind: "stderr",
-        text: "debugpy is waiting for the debugger on port 41235, project folder /mnt/c/work/app\n",
-      });
-      await vi.waitFor(() =>
-        expect(attach).toHaveBeenCalledWith(
-          expect.objectContaining({ hostName: "127.0.0.1", port: 41235, remoteRoot: "/mnt/c/work/app" }),
-        ),
-      );
-    });
-
-    it("refuses other debuggers with a WSL message", async () => {
-      const go = cfg("app", { target: "w", debugAdapter: "delve" });
-      useRun.setState({ configs: [go], loaded: true });
-      await executeAction("run.debugConfig", go.id);
-      expect(ipc.runStart).not.toHaveBeenCalled();
-      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Only Python can be debugged in WSL" }));
-    });
-  });
-
   it("still debugs local configurations", async () => {
     const local = cfg("app", { debugAdapter: "debugpy" });
     useRun.setState({ configs: [local], loaded: true });
@@ -621,15 +579,6 @@ describe("coverage and profiling", () => {
     expect(containerExecutorBlocked(cfg("app", { target: "w" }), [box, wsl])).toBe(true);
     expect(notify).toHaveBeenCalledWith(
       expect.objectContaining({ title: "Coverage and profiling are not supported on WSL", level: "warning" }),
-    );
-  });
-
-  it("and debugging on WSL name WSL in their notifications", () => {
-    const wsl: RunTargetValid = { ...DEFAULT_RUN_TARGET, kind: "wsl", id: "w", name: "Ubuntu", distro: "Ubuntu" };
-    const node = cfg("app", { target: "w", kind: "node", debugAdapter: "js-debug" });
-    expect(remoteDebugBlocked(node, [box, wsl])).toBe(true);
-    expect(notify).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Only Python can be debugged in WSL", level: "warning" }),
     );
   });
 

@@ -18,6 +18,16 @@ install-hint = "npm i -g intelephense"
 resync-on-configuration = true
 
 [[language-servers]]
+name = "phpantom"
+# PHPantom 1.1.0 can cancel these operations without ending server-created progress.
+ignored-progress-token-prefixes = ["find_references", "goto_implementation"]
+fallback = true
+command = "phpantom_lsp"
+args = []
+root-markers = ["composer.json", "index.php"]
+install-hint = "Install PHPantom in Settings › Languages & Frameworks › Language Servers"
+
+[[language-servers]]
 name = "phpactor"
 # Alternative: used only when the server above is not installed.
 fallback = true

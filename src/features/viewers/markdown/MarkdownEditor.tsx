@@ -85,7 +85,7 @@ import { wheelZoomStep } from "@/platform/wheelZoom";
 import { iconNode } from "@/ui/iconNode";
 import { isMarkdownPath } from "../fileKinds";
 import { attachPanZoom } from "../panZoom";
-import { imageUrl } from "../previewImages";
+import { createPreviewImageLoader } from "../previewImages";
 
 /**
  * Line of the heading `anchor` in the Markdown file `path`, from an open editor's text (unsaved
@@ -480,7 +480,18 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
     let live = true;
     const size = (img: HTMLImageElement, intrinsic?: { w: number; h: number } | null) =>
       applyImageZoomWidth(img, intrinsic, img.closest<HTMLElement>(`.${IMAGE_ZOOM}`) ?? img);
+    const resetImageSize = (img: HTMLImageElement) => {
+      const box = img.closest<HTMLElement>(`.${IMAGE_ZOOM}`) ?? img;
+      delete img.dataset.naturalWidth;
+      delete box.dataset.naturalWidth;
+      box.style.removeProperty("--image-width");
+    };
     const bindImageUrl = (img: HTMLImageElement, url: string, asyncLoad: boolean) => {
+      const changed = img.getAttribute("src") !== url;
+      if (changed && img.hasAttribute("src")) {
+        resetImageSize(img);
+        size(img);
+      }
       const svgSize = svgDataUrlSize(url);
       if (svgSize && size(img, svgSize) && asyncLoad) {
         setDiagramsDrawn((n) => n + 1);
@@ -495,11 +506,31 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
           setDiagramsDrawn((n) => n + 1);
         }
       };
-      if (img.getAttribute("src") !== url) img.src = url;
-      if (!img.hasAttribute("data-natural-width") && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      if (changed) img.src = url;
+      // Only trust synchronous naturalWidth when `src` did not change: right after assigning a new `src`,
+      // browsers still report the previous image's `complete` / `naturalWidth` until the new decode finishes.
+      if (
+        !changed &&
+        !img.hasAttribute("data-natural-width") &&
+        img.complete &&
+        img.naturalWidth > 0 &&
+        img.naturalHeight > 0
+      ) {
         size(img, { w: img.naturalWidth, h: img.naturalHeight });
       }
     };
+    const images = createPreviewImageLoader(
+      (img, url) => {
+        img.classList.remove(styles.blocked!);
+        bindImageUrl(img, url, true);
+      },
+      (img) => {
+        resetImageSize(img);
+        img.removeAttribute("src");
+        img.classList.add(styles.blocked!);
+        setDiagramsDrawn((n) => n + 1);
+      },
+    );
     const imgs = [...root.querySelectorAll<HTMLImageElement>("img[data-src]")];
     imgs.forEach((img) => {
       attachImagePanZoom(img);
@@ -515,10 +546,7 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
         img.title = "Remote images are not loaded";
         return;
       }
-      imageUrl(target.path).then(
-        (url) => live && bindImageUrl(img, url, true),
-        () => live && img.classList.add(styles.blocked!),
-      );
+      images.load(img, target.path);
     });
     root.querySelectorAll<HTMLElement>("pre > code").forEach((code) => {
       const pre = code.parentElement!;
@@ -531,6 +559,7 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
     });
     return () => {
       live = false;
+      images.dispose();
       for (const img of imgs) img.onload = null;
     };
   }, [html, path]);
@@ -933,11 +962,10 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
     const scrollTo = (id: string) => {
       const root = ref.current;
       if (!root) return;
-      const heading = root.querySelector(`[id="${CSS.escape(ANCHOR_PREFIX + slugify(id))}"]`);
-      const footnote = id.startsWith(ANCHOR_PREFIX)
-        ? root.querySelector(`[id="${CSS.escape(id)}"]:is([role="doc-footnote"], [role="doc-noteref"])`)
-        : null;
-      (footnote ?? heading)?.scrollIntoView();
+      const anchor =
+        root.querySelector(`[id="${CSS.escape(id)}"]`) ??
+        root.querySelector(`[id="${CSS.escape(ANCHOR_PREFIX + slugify(id))}"]`);
+      anchor?.scrollIntoView();
     };
     if (target.kind === "external") openExternal(target.url);
     else if (target.kind === "anchor") scrollTo(target.id);

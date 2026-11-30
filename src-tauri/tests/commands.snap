@@ -440,6 +440,8 @@ lsp_java_move_destinations                   trusted            project_host bin
 lsp_java_source_types                        trusted            project_host bindings async
 lsp_library_sources                          trusted            project_host bindings async
 lsp_message_request_answer                   trusted            project_host bindings sync
+lsp_move_to_file_targets                     trusted            project_host bindings async
+lsp_open_typescript_file                     trusted            project_host bindings async
 lsp_prepare_rename                           trusted            project_host bindings async
 lsp_prepare_type_hierarchy                   trusted            project_host bindings async
 lsp_references                               trusted            project_host bindings async
@@ -458,6 +460,7 @@ lsp_signature_info                           trusted            project_host bin
 lsp_snapshot_completion                      trusted            project_host bindings async
 lsp_snapshot_diagnostics                     trusted            project_host bindings async
 lsp_source_action_text                       trusted            project_host bindings async
+lsp_source_definition                        trusted            project_host bindings async
 lsp_stop                                     trusted            project_host bindings async
 lsp_switch_source_header                     trusted            project_host bindings async
 lsp_type_hierarchy                           trusted            project_host bindings async
@@ -613,6 +616,7 @@ pypi_search                                  outside_restricted project_host bin
 python_requirements                          trusted            project_host bindings async
 python_route_sources                         trusted            desktop      bindings async
 recent_files                                 always             project_host bindings sync
+recent_import_jetbrains                      always             desktop      bindings async
 recent_project_groups                        always             desktop      bindings sync
 recent_projects                              always             desktop      bindings async
 redo_workspace_edit                          always             project_host bindings async

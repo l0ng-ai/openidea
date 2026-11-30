@@ -433,6 +433,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.roots .rootPath {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .note {
   color: var(--fg-subtle);
   font-size: var(--fs-small);
@@ -760,6 +764,10 @@
   min-height: 0;
   padding: 8px 0;
   overflow-y: auto;
+}
+.psNavSearch {
+  flex: none;
+  margin: 0 var(--space-2) var(--space-2);
 }
 .psNavGroup {
   display: flex;

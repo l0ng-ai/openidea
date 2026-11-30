@@ -190,6 +190,7 @@ fn everything_missing_on_an_empty_system() {
 #[test]
 fn interchangeable_servers_list_their_alternatives() {
     let env = Env::new();
+    env.script(&env.sys, "curl", "exit 1");
     let list = env.tools().list(&langs());
     let python = ["basedpyright", "pyright", "ty", "pyrefly"];
     for name in python {
@@ -203,6 +204,13 @@ fn interchangeable_servers_list_their_alternatives() {
     for name in ["kotlin-lsp", "kotlin-language-server"] {
         assert_eq!(find(&list, name).alternatives, ["kotlin-lsp", "kotlin-language-server", "kmp-lsp"]);
     }
+    let php = ["intelephense", "phpantom", "phpactor", "phoxite", "devsense-php-ls"];
+    for name in php {
+        assert_eq!(find(&list, name).alternatives, php);
+    }
+    let phpantom = find(&list, "phpantom");
+    assert!(phpantom.can_install, "{:?}", phpantom.unavailable_reason);
+    assert!(find(&list, "laravel-lsp").alternatives.is_empty());
     // A regular server after a fallback starts no group with it.
     assert!(find(&list, "angular-language-server").alternatives.is_empty());
     assert!(find(&list, "ruff").alternatives.is_empty());
@@ -1456,6 +1464,15 @@ fn managed_gh_is_detected_on_tools_bin_dirs_and_available_to_http() {
 
     let http = env.tools().http().unwrap();
     assert_eq!(http.gh_path(), Some(gh_bin.join("gh").as_path()));
+}
+
+#[test]
+fn swiftlint_is_an_installable_tool_of_swift() {
+    let env = Env::new();
+    env.script(&env.sys, "curl", "exit 0");
+    let tool = env.tools().info("swiftlint", &[]).unwrap();
+    assert_eq!((tool.kind, tool.status, tool.can_install), (ToolKind::Cli, ToolStatus::Missing, true));
+    assert_eq!(tool.languages, ["Swift"]);
 }
 
 #[test]

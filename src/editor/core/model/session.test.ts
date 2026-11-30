@@ -14,6 +14,7 @@ import {
   parseSession,
   restoreTabsState,
   serializeSession,
+  sessionLibraryFiles,
   slashPath,
   storeSession,
   type EditorSession,
@@ -57,6 +58,17 @@ describe("editor session", () => {
     expect(paths(r, p2!)).toEqual(["/p/d.ts"]);
     expect(r.activePane).toBe(p2);
     expect(r.layout).toMatchObject({ kind: "split", dir: "column" });
+  });
+
+  it("remembers which file tabs are library sources", () => {
+    let s = initialTabsState();
+    s = open(s, "/p/main.swift");
+    s = open(s, "/tmp/sk/Swift.String.swiftinterface");
+    const library = (path: string) => path.endsWith(".swiftinterface");
+    const session = serializeSession(s, {}, undefined, library)!;
+    const parsed = parseSession(JSON.parse(JSON.stringify(session)))!;
+    expect(sessionLibraryFiles(parsed)).toEqual(["/tmp/sk/Swift.String.swiftinterface"]);
+    expect(sessionLibraryFiles(parseSession(JSON.parse(JSON.stringify(serializeSession(s, {})!)))!)).toEqual([]);
   });
 
   it("saves tabs of restorable editor kinds with their input", () => {

@@ -27,10 +27,12 @@ pub mod relay;
 mod requests;
 pub mod rpc;
 pub mod shell_env;
+mod swiftlint;
 pub mod trust;
 mod ts_code_style;
 mod tsc_watch;
 pub mod web_server;
+mod xcode_env;
 
 pub use project::{Project, history_retention};
 
@@ -463,6 +465,9 @@ impl Host {
         if let Some(phpstan) = &project.phpstan {
             phpstan.stop();
         }
+        if let Some(swiftlint) = &project.swiftlint {
+            swiftlint.stop();
+        }
         if let Some(watch) = &project.tsc_watch {
             watch.stop();
         }
@@ -546,6 +551,8 @@ impl Host {
             if let Some(retired) = retired {
                 let _ = retired.join();
             }
+            // The project's buffers, index and caches are dropped: hand their pages back.
+            ide_core::memory::release_free_pages_soon();
         })
     }
 
@@ -702,6 +709,9 @@ impl Host {
             }
             if let Some(phpstan) = &project.phpstan {
                 phpstan.stop();
+            }
+            if let Some(swiftlint) = &project.swiftlint {
+                swiftlint.stop();
             }
             if let Some(watch) = &project.tsc_watch {
                 watch.stop();

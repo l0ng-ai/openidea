@@ -255,15 +255,9 @@ export function validateRunTargets(raw: unknown): RunTargetValid[] {
     ports: strings(o.ports, []),
     runOptions: text(o.runOptions, ""),
     imageUser: bool(o.imageUser, d.imageUser),
-    // A name `wsl.exe -d` could read as an option or a path is dropped here, so the editor
-    // asks for a distribution instead of the run failing on it. The target itself is kept:
-    // every settings save goes through here, and dropping it would delete it from the file.
-    distro: isValidDistro(text(o.distro, "").trim()) ? text(o.distro, "").trim() : "",
+    distro: text(o.distro, ""),
   }));
 }
-
-/** A WSL distribution name as Windows creates them (ide-core's `is_valid_distro`). */
-export const isValidDistro = (name: string) => name.length <= 64 && /^[A-Za-z0-9._][A-Za-z0-9._-]*$/.test(name);
 
 export function validateRemote(root: unknown): RemoteSettings {
   const o = obj(root);

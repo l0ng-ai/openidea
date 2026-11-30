@@ -267,6 +267,10 @@ impl crate::Host {
             if let Some(phpstan) = &project.phpstan {
                 phpstan.interrupt();
             }
+            if let Some(swiftlint) = &project.swiftlint {
+                let docs = project.documents.open_documents();
+                swiftlint.trust_changed(trusted, docs.into_iter().filter_map(|d| project.documents.snapshot(d).ok()));
+            }
             if let Some(watch) = &project.tsc_watch {
                 watch.apply(&self.runtime);
             }
@@ -276,6 +280,8 @@ impl crate::Host {
                 }
                 project.lsp.set_execution_allowed(false);
             }
+            // Before anything runs `git` (a `/usr/bin` shim that follows `DEVELOPER_DIR`): set or cleared.
+            crate::xcode_env::apply(&project);
             project.repos();
             if trusted {
                 if let Some(cmd) = self.environment.project_opened(&project.root, &project.sink) {

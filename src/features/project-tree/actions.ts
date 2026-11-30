@@ -9,6 +9,7 @@ import { isUntitledUri } from "@/platform/virtualDocs";
 import { showContextMenu, type MenuItem } from "@/ui";
 import { maybeEditorService, menuGroupItems, toolWindowService } from "@/workbench/contributions";
 import { OPTION_LABELS, SORT_LABELS, flipToggle, isToggled } from "./HeaderActions";
+import { canAddAsLibrary, openAddAsLibraryDialog } from "./addLibrary";
 import { compareTarget, isModuleNode, newMenuItems, revealLabel } from "./contextMenu";
 import { LABELS, setFileColor } from "./fileColor";
 import { openNewPopup } from "./newPopupModel";
@@ -253,6 +254,16 @@ export function registerProjectActions(): () => void {
       when: OPEN,
       keywords: ["locate", "reveal", "scroll from source", "select opened file"],
       run: ({ arg }) => void selectInProjectView(typeof arg === "string" ? arg : null),
+    },
+    {
+      // IDEA's SelectOpenedFileInProjectView: the Project view toolbar's locate button.
+      id: "project.selectOpenedFile",
+      title: "Select Opened File",
+      category: "Project View",
+      icon: "locate",
+      when: OPEN,
+      keywords: ["locate", "reveal", "scroll from source", "select in project view"],
+      run: () => void selectInProjectView(null),
     },
     {
       id: "project.reveal",
@@ -579,6 +590,19 @@ export function registerProjectActions(): () => void {
       run: ({ arg }) => {
         const target = compareTarget(nodesFrom(arg));
         if (target) delegate(target.action, target.arg);
+      },
+    },
+    {
+      id: "project.addAsLibrary",
+      title: "Add as Library…",
+      category: "Project View",
+      icon: "library",
+      when: OPEN,
+      keywords: ["jar", "dependency", "classpath", "project structure", "lib"],
+      enabled: ({ arg }) => canAddAsLibrary(nodesFrom(arg)),
+      run: ({ arg }) => {
+        const nodes = nodesFrom(arg);
+        if (canAddAsLibrary(nodes)) openAddAsLibraryDialog(nodes);
       },
     },
     {

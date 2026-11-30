@@ -543,9 +543,10 @@ export type ContributedFormatter = (
   state: EditorState,
   range: { from: number; to: number } | null,
 ) => Array<{ from: number; to: number; insert: string }>;
-/** Go to Declaration / ⌘-click: `true` when it handled `pos`. */
+/** Go to Declaration / ⌘-click: `true` when it handled `pos`. May be async when
+ * the answer needs a lookup; `false` hands the position back to the language server. */
 export interface ContributedDefinition {
-  (view: EditorView, pos: number): boolean;
+  (view: EditorView, pos: number): boolean | Promise<boolean>;
   /** Cheap, side-effect-free eligibility for hover underline and navigation probing. */
   canHandle?(state: EditorState, pos: number): boolean;
 }
@@ -917,6 +918,11 @@ function outsideProject(path: string): boolean {
 
 /** Files outside the project that code navigation opened: library sources, shown read-only. */
 const navigatedLibraryFiles = new Set<string>();
+
+/** Marks `path` as a library source again, for a tab restored from a saved session. */
+export function markLibraryFile(path: string): void {
+  navigatedLibraryFiles.add(path);
+}
 
 /**
  * Opens a code location a language server or the index answered (a declaration, an

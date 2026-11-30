@@ -54,6 +54,7 @@ import { registerXcodeFiles } from "./xcodeFiles";
 import { registerPubspecCommands } from "./pubspec";
 import { registerGoActions } from "./goActions";
 import { registerSwiftPackageActions } from "./swiftpmActions";
+import { registerCocoaPodsActions } from "./cocoapodsActions";
 import { registerRunTabActions } from "./runTabs";
 import { invalidateGoModules } from "./goModules";
 import { invalidatePythonPackages } from "./pythonPackages";
@@ -212,7 +213,7 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
   }
   if (!(await prepareLaunch(config, chain, show))) return;
   if (config.kind === UNITY_CONFIG_KIND) return showUnityAttach(config);
-  // Python on an SSH / Docker / Compose / WSL target: debugpy there, the debugger attaches.
+  // Python on an SSH / Docker / Compose target: debugpy there, the debugger attaches.
   if (targetDebuggable(config) && getAction("debug.attach")) {
     await debugOnTarget(config);
     return;
@@ -487,6 +488,7 @@ export function activate(): () => void {
     registerSwiftPackageActions(),
     registerFlutterBuildActions(),
     registerXcodeCleanActions(),
+    registerCocoaPodsActions(),
     registerRunTabActions(),
     registerComposerInstall(),
     registerNpmInstall(),

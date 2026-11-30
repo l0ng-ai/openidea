@@ -214,13 +214,12 @@ export function NumberInput({
 }
 
 export interface SelectProps<V extends string> {
-  /** The id a `Row`'s `htmlFor` names. */
-  id?: string;
   value: V;
   options: readonly SelectOption<V>[];
   onChange: (value: V) => void;
   disabled?: boolean;
   onPreview?: (value: V | null) => void;
+  alignDetails?: boolean;
   className?: string;
   "aria-label"?: string;
 }
@@ -231,18 +230,18 @@ export function Select<V extends string>({
   onChange,
   disabled,
   onPreview,
+  alignDetails,
   className,
-  id,
   ...aria
 }: SelectProps<V>) {
   return (
     <UiSelect<V>
-      id={id}
       value={value}
       options={options}
       onChange={onChange}
       disabled={disabled}
       onPreview={onPreview}
+      alignDetails={alignDetails}
       className={clsx(styles.select, className)}
       aria-label={aria["aria-label"]}
     />
@@ -581,17 +580,26 @@ export function SettingSelect<V extends string>({
   hint,
   options,
   disabled,
+  alignDetails,
 }: {
   k: string;
   label: string;
   hint?: ReactNode;
   options: readonly SelectOption<V>[];
   disabled?: boolean;
+  alignDetails?: boolean;
 }) {
   const [value, set] = useSetting<V>(k);
   return (
     <Row label={label} hint={hint} disabled={disabled}>
-      <Select<V> value={value} options={options} onChange={set} disabled={disabled} aria-label={label} />
+      <Select<V>
+        alignDetails={alignDetails}
+        value={value}
+        options={options}
+        onChange={set}
+        disabled={disabled}
+        aria-label={label}
+      />
     </Row>
   );
 }
