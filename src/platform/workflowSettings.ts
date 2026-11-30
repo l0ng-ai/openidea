@@ -117,6 +117,8 @@ export interface VcsSettingsValid {
   issueNavigation: IssueLinkValid[];
   /** Directory Mappings: repository roots excluded from / added to the detected ones. */
   mappings: { excluded: string[]; added: string[] };
+  /** Settings › Version Control › Subversion (`ide-core::workflow_settings::SvnSettings`). */
+  svn: { executable: string; interactive: boolean; useCustomConfigDir: boolean; configDir: string };
 }
 
 /** Mirrors `ide-core::workflow_settings::LogLevelColors` defaults. */
@@ -379,6 +381,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     shelf: { removeApplied: false },
     issueNavigation: [],
     mappings: { excluded: [], added: [] },
+    svn: { executable: "", interactive: true, useCustomConfigDir: false, configDir: "" },
   },
   build: {
     openToolWindow: "always",
@@ -581,6 +584,12 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
     mappings: {
       excluded: strings(obj(v.mappings).excluded, d.mappings.excluded),
       added: strings(obj(v.mappings).added, d.mappings.added),
+    },
+    svn: {
+      executable: text(obj(v.svn).executable, d.svn.executable),
+      interactive: bool(obj(v.svn).interactive, d.svn.interactive),
+      useCustomConfigDir: bool(obj(v.svn).useCustomConfigDir, d.svn.useCustomConfigDir),
+      configDir: text(obj(v.svn).configDir, d.svn.configDir),
     },
   };
 }
