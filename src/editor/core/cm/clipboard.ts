@@ -128,7 +128,8 @@ export function pasteEditorText(view: EditorView, text: string) {
 export async function pasteEditorClipboard(view: EditorView) {
   if (!view.dom.isConnected || view.state.readOnly) return;
   const markdown = isMarkdown(view.state.facet(clipboardDocumentPath));
-  // macOS WebKit asks the user to confirm execCommand("paste") from a menu with a "Paste" callout; the
+  // macOS WebKit asks the user to confirm execCommand("paste") from the editor context menu with a "Paste" callout
+  // (the app-menu Edit > Paste is a native paste: selector and never gets here); the
   // backend reads the image (or copied image files) without asking, so text then takes the native path below.
   const native = markdown && isTauri() && usePlatform.getState().os === "macos";
   try {
