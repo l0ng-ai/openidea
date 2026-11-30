@@ -500,13 +500,7 @@ fn map_line(old: &str, new: &str, line: u32) -> u32 {
 /// request, so an unmodified server answers with real positions. Without an
 /// open working copy there is nothing to swap, and the answer is empty — the
 /// ordinary path would only ask the servers with a URI they reject.
-async fn revision_targets(
-    host: &Host,
-    window: &str,
-    uri: &str,
-    pos: Pos,
-    kind: GotoKind,
-) -> IdeResult<Vec<Location>> {
+async fn revision_targets(host: &Host, window: &str, uri: &str, pos: Pos, kind: GotoKind) -> IdeResult<Vec<Location>> {
     let project = host.project(window)?;
     let (vd, path) = crate::ops::vcs::revision_virtual_document_and_path(host, window, uri, None).await?;
     // The working copy is the document the server analyses (the diff's own right
@@ -559,6 +553,7 @@ fn map_revision_references(refs: &mut References, lines: &LineMap, path: &Path) 
 /// the file already read that way. The working document not being open leaves
 /// nothing to swap and no results; the ordinary path would only ask the servers
 /// with a URI they reject.
+#[allow(clippy::too_many_arguments)]
 async fn revision_references(
     host: &Host,
     window: &str,
@@ -607,7 +602,7 @@ pub async fn lsp_goto(host: &Host, window: &str, doc: DocId, pos: Pos, kind: Got
     // Every goto kind in a revision pane must go through the swap: the URI
     // itself is one the servers reject, whatever the kind.
     if let Some(uri) = is_revision_document(host, window, doc)? {
-        return Ok(revision_targets(host, window, &uri, pos, kind).await?);
+        return revision_targets(host, window, &uri, pos, kind).await;
     }
     let target = position_document(host, window, doc, pos).await?;
     // ⌘B on a declaration shows its usages, also when a plugin's index links the name elsewhere

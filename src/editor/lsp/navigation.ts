@@ -1167,8 +1167,9 @@ const linkPlugin = ViewPlugin.fromClass(
       // A timed-out probe must be retryable, rather than cached as "no target".
       // A revision pane's first answer derives and type-checks HEAD in the
       // server: give it the time to arrive instead of discarding the link.
-      const probeTimeout =
-        doc?.path.startsWith("git-revision:") ? REVISION_NAVIGATION_PROBE_TIMEOUT_MS : NAVIGATION_PROBE_TIMEOUT_MS;
+      const probeTimeout = doc?.path.startsWith("git-revision:")
+        ? REVISION_NAVIGATION_PROBE_TIMEOUT_MS
+        : NAVIGATION_PROBE_TIMEOUT_MS;
       this.probeTimer = setTimeout(() => {
         if (this.probeVersion === version) {
           this.probeVersion++;
