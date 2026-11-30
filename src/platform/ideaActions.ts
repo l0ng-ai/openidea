@@ -166,6 +166,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   EditorToggleShowLineNumbers: "editor.toggleLocalLineNumbers",
   EditorToggleShowGutterIcons: "editor.toggleLocalGutterIcons",
   EditorToggleShowIndentLines: "editor.toggleLocalIndentGuides",
+  ToggleRenderedDocPresentationForAll: "editor.toggleRenderedDocsForAll",
   EditorToggleShowBreadcrumbs: "editor.toggleBreadcrumbs",
   EditorStickyLinesDisableForLang: "editor.disableStickyLinesForLanguage",
   ActivateProjectToolWindow: "toolwindow.project",

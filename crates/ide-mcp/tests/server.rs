@@ -225,18 +225,22 @@ async fn folders_that_are_not_open_are_named_in_the_error() {
     assert!(serde_json::from_str::<Value>(&body).unwrap()["result"]["tools"].is_array());
 }
 
-/// One project open in a window and, optionally, one folder served without a window.
+/// One project open in a window and the folders served without a window.
 struct WithBackground {
     open: PathBuf,
-    background: Option<PathBuf>,
+    background: Vec<PathBuf>,
 }
 
 impl ToolRegistry for WithBackground {
     fn projects(&self) -> Vec<PathBuf> {
         vec![self.open.clone()]
     }
-    fn resolve(&self, path: &Path) -> Option<PathBuf> {
-        self.background.clone().filter(|root| path.starts_with(root))
+    /// The innermost served folder containing `path`, strictly inside `within`, as the
+    /// background policy answers.
+    fn resolve(&self, path: &Path, within: Option<&Path>) -> Option<PathBuf> {
+        let inside = |root: &&PathBuf| within.is_none_or(|open| root.starts_with(open) && *root != open);
+        let served = self.background.iter().filter(|root| path.starts_with(root)).filter(inside);
+        served.max_by_key(|root| root.components().count()).cloned()
     }
     fn tools(&self, project: &Path) -> Result<Vec<Tool>, String> {
         Ok(vec![Tool {
@@ -253,13 +257,16 @@ impl ToolRegistry for WithBackground {
     }
 }
 
-/// The server over [`WithBackground`]; the folder `inventory` next to the open project.
-fn setup_with_background(served: bool) -> (Setup, PathBuf) {
+/// The server over [`WithBackground`] serving the `served` folders, relative to the folder
+/// that holds the open project; the folder `inventory` next to the open project.
+fn setup_with_background(served: &[&str]) -> (Setup, PathBuf) {
     let mut s = setup();
     s.server.take().unwrap().stop();
-    let inventory = s.project.parent().unwrap().join("inventory");
+    let base = s.project.parent().unwrap().to_path_buf();
+    let inventory = base.join("inventory");
     std::fs::create_dir_all(inventory.join("src")).unwrap();
-    let registry = WithBackground { open: s.project.clone(), background: served.then(|| inventory.clone()) };
+    let background = served.iter().map(|folder| base.join(folder).components().collect()).collect();
+    let registry = WithBackground { open: s.project.clone(), background };
     s.server = Some(
         McpServer::start_with(Arc::new(registry), None, &tokio::runtime::Handle::current(), ServerOptions::default())
             .unwrap(),
@@ -277,7 +284,7 @@ async fn rpc_for(s: &Setup, folder: &Path, method: &str, params: Value) -> Value
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folder_served_in_the_background_answers_initialize_list_and_call() {
-    let (s, inventory) = setup_with_background(true);
+    let (s, inventory) = setup_with_background(&["inventory"]);
     let inside = inventory.join("src");
     let init = rpc_for(&s, &inside, "initialize", json!({})).await;
     let instructions = init["result"]["instructions"].as_str().unwrap();
@@ -297,8 +304,36 @@ async fn a_folder_served_in_the_background_answers_initialize_list_and_call() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_innermost_project_answers_whether_a_window_has_it_open_or_it_is_served_in_the_background() {
+    // The layout of #7040: a window on `project` and `contracts` inside it served in the
+    // background. The policy serves the window's root and the folder around it as well, as
+    // trusted projects and listed folders do.
+    let (s, _) = setup_with_background(&["", "project", "project/contracts"]);
+    let contracts = s.project.join("contracts");
+    std::fs::create_dir_all(contracts.join("src")).unwrap();
+    let base = s.project.parent().unwrap().to_path_buf();
+    for (folder, served) in [
+        (contracts.join("src"), &contracts),
+        (contracts.clone(), &contracts),
+        // Folders of the window's project that no nested project holds stay with the window.
+        (s.project.join("src"), &s.project),
+        (s.project.clone(), &s.project),
+        (base.join("elsewhere"), &base),
+    ] {
+        let at = folder.display();
+        let call = rpc(&s, "tools/call", json!({ "name": "where", "arguments": { "projectPath": folder } })).await;
+        assert_eq!(call["result"]["structuredContent"]["project"], json!(served), "{at}: {call}");
+        let list = rpc_for(&s, &folder, "tools/list", json!({})).await;
+        assert_eq!(list["result"]["tools"][0]["description"], format!("Names {}", served.display()), "{at}: {list}");
+        let init = rpc_for(&s, &folder, "initialize", json!({})).await;
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert!(instructions.contains(&format!("serves at {}:", served.display())), "{at}: {instructions}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_folder_that_is_neither_open_nor_served_in_the_background_says_where_to_turn_it_on() {
-    let (s, inventory) = setup_with_background(false);
+    let (s, inventory) = setup_with_background(&[]);
     for (method, params) in [("tools/list", json!({})), ("tools/call", json!({ "name": "where" }))] {
         let reply = rpc_for(&s, &inventory, method, params).await;
         assert_eq!(reply["error"]["code"], -32001, "{method}: {reply}");

@@ -28,7 +28,7 @@ import { tx, useTxTemplate } from "@/platform/i18n";
 import { isTauri } from "@/platform/ipc";
 import { canDragOut, dragOut, isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
-import type { RootFolder } from "@/platform/languageSettings";
+import { validateProjectStructure, type RootFolder } from "@/platform/languageSettings";
 import { useDetectedRoots, useEffectiveRoots } from "@/platform/projectRoots";
 import { macStroke, strokeOf } from "@/platform/keymap";
 import {
@@ -64,6 +64,7 @@ import {
   type TreeRowState,
 } from "@/ui";
 import { badgeKind } from "@/ui/symbolKind";
+import { isConfiguredLibraryDirectory, prepareLibraryTargets } from "./addLibrary";
 import { contextMenuItems, menuGroupContext, newMenuItems } from "./contextMenu";
 import { openNewPopup } from "./newPopupModel";
 import { presentationIcon, useJvmPresentation } from "@/ui/filePresentation";
@@ -73,7 +74,7 @@ import {
   useProjectPresentation,
   type BuildPresentation,
 } from "@/platform/projectPresentation";
-import { relativePath } from "@/platform/project";
+import { relativePath, useProject } from "@/platform/project";
 import { folderKind } from "./folderKind";
 import { PROJECT_TYPES } from "@/ui/projectType";
 import { useHomeDir } from "./home";
@@ -171,6 +172,7 @@ function iconFor(
   detected: readonly RootFolder[],
   expanded: boolean,
   holdsOpen: boolean,
+  libraryDir: boolean,
 ): string {
   if (node.placeholder) return node.placeholder === "dir" ? "folder" : "file";
   if (node.icon) return node.icon;
@@ -182,6 +184,7 @@ function iconFor(
     const key = rel !== null && build.modules.has(rel) ? rel : node.path;
     const module = root ? moduleFolderIcon(key, node.root, build.modules) : null;
     if (module) return module;
+    if (libraryDir) return "folder-library";
     return node.root ? "module" : (themedFolderIconName(node.label, expanded, holdsOpen, node.path) ?? "folder");
   }
   return fileIconName(node.label, node.path);
@@ -353,12 +356,17 @@ const Row = memo(function Row({
   const file = useJvmPresentation(node.dir || node.placeholder ? "" : node.path, node.entry?.mtimeMs);
   const expanded = useProjectTree((s) => node.dir && s.expanded.has(node.key));
   const holdsOpen = useProjectTree((s) => node.dir && holdsOpenFile(node.path, s.openFiles));
+  const libraryDir = useProject((s) =>
+    node.dir && !node.placeholder && !node.root && !node.icon && root
+      ? isConfiguredLibraryDirectory(node.path, root, validateProjectStructure(s.settings?.projectStructure).libraries)
+      : false,
+  );
   const icon =
     deco.icon ??
     (projectType
       ? PROJECT_TYPES[projectType].icon
       : node.dir || node.placeholder || node.icon
-        ? iconFor(node, roots, root, build, detected, expanded, holdsOpen)
+        ? iconFor(node, roots, root, build, detected, expanded, holdsOpen, libraryDir)
         : presentationIcon(node.path, file, roots, root, build.spring));
   const moduleFolder =
     node.dir && !node.placeholder && !!root && isModuleFolder(relativePath(root, node.path), node.root, build.modules);
@@ -697,10 +705,10 @@ export function ProjectView() {
     const nodes = [...sel].map((k) => m.byKey.get(k)).filter((n): n is ProjectNode => !!n && !n.placeholder);
     const target = nodes.length ? nodes : [node];
     if (target.every((n) => n.group) || target.some((n) => n.member)) return;
-    // Contributed groups may read the file first (bounded wait).
+    // Contributed groups and collapsed library folders may read the filesystem first (bounded wait).
     const at = { x: e.clientX, y: e.clientY };
-    void prepareMenuGroups("projectView", menuGroupContext(target)).then(() =>
-      showContextMenu(at, contextMenuItems(target, at)),
+    void Promise.all([prepareMenuGroups("projectView", menuGroupContext(target)), prepareLibraryTargets(target)]).then(
+      () => showContextMenu(at, contextMenuItems(target, at)),
     );
   }, []);
 
