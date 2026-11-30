@@ -51,6 +51,7 @@ import { registerComposerInstall } from "./composerInstall";
 import { registerNpmInstall } from "./npmInstall";
 import { registerPubspecCommands } from "./pubspec";
 import { registerGoActions } from "./goActions";
+import { registerSwiftPackageActions } from "./swiftpmActions";
 import { registerRunTabActions } from "./runTabs";
 import { invalidateGoModules } from "./goModules";
 import { invalidatePythonPackages } from "./pythonPackages";
@@ -475,6 +476,7 @@ export function activate(): () => void {
     registerBuiltinTypes(),
     registerRunConfigType(junitType),
     registerGoActions(),
+    registerSwiftPackageActions(),
     registerFlutterBuildActions(),
     registerRunTabActions(),
     registerComposerInstall(),

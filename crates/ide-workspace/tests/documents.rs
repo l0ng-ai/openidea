@@ -813,6 +813,58 @@ fn external_changes_redetect_an_encoding_the_user_never_chose() {
 }
 
 #[test]
+fn external_reload_tells_the_editor_the_new_encoding_and_line_ending() {
+    let f = fixture();
+    let path = f.root.join("plain.txt");
+    fs::write(&path, "a\r\nb\r\n").unwrap();
+    let info = f.docs.open(&path).unwrap();
+    fs::write(&path, ide_vfs::encode("a\nb\n", "utf-16le", true).unwrap()).unwrap();
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    let seen: Vec<_> = f
+        .events
+        .lock()
+        .iter()
+        .filter_map(|e| match e {
+            IdeEvent::DocEncoding { doc, encoding, has_bom, line_ending } if *doc == info.id => {
+                Some((encoding.clone(), *has_bom, line_ending.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(seen, [("utf-16le".to_owned(), true, "lf".to_owned())]);
+
+    // A reload that changes none of them stays quiet.
+    fs::write(&path, ide_vfs::encode("a\nb\nc\n", "utf-16le", true).unwrap()).unwrap();
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    assert_eq!(f.docs.snapshot(info.id).unwrap().text, "a\nb\nc\n");
+    let count = f.events.lock().iter().filter(|e| matches!(e, IdeEvent::DocEncoding { .. })).count();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn load_changes_from_disk_tells_the_editor_a_new_bom() {
+    let f = fixture();
+    let path = f.root.join("plain.txt");
+    fs::write(&path, "text").unwrap();
+    let info = f.docs.open(&path).unwrap();
+    f.docs.replace_all(info.id, "edited").unwrap();
+    fs::write(&path, b"\xEF\xBB\xBFtext").unwrap();
+    f.docs.discard_and_reload(info.id).unwrap();
+    let seen: Vec<_> = f
+        .events
+        .lock()
+        .iter()
+        .filter_map(|e| match e {
+            IdeEvent::DocEncoding { doc, encoding, has_bom, .. } if *doc == info.id => {
+                Some((encoding.clone(), *has_bom))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(seen, [("utf-8".to_owned(), true)]);
+}
+
+#[test]
 fn utf8_bom_is_added_and_removed_on_save() {
     let f = fixture();
     let path = f.root.join("bom.txt");
@@ -2072,4 +2124,44 @@ fn a_detected_text_file_replaced_by_binary_content_is_reported_and_not_autosaved
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A file deleted outside the editor is not recreated by an autosave.
+#[test]
+fn autosave_does_not_recreate_a_deleted_file() {
+    let f = fixture();
+    let path = f.root.join("gone.txt");
+    fs::write(&path, "old\n").unwrap();
+    let id = f.docs.open(&path).unwrap().id;
+    f.docs.edit(id, 0, change(0, 0, "x")).unwrap();
+    fs::remove_file(&path).unwrap();
+    let _ = f.docs.autosave(id);
+    assert!(!path.exists());
+    assert!(f.docs.is_dirty(id).unwrap());
+    // Saving it explicitly recreates it.
+    f.docs.save(id).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "xold\n");
+}
+
+/// The refused autosave reports the same conflict as an external write, and autosave works
+/// again once the user has saved the file back.
+#[test]
+fn a_deleted_file_is_reported_as_a_disk_conflict_until_saved() {
+    let f = fixture();
+    let path = f.root.join("gone.txt");
+    fs::write(&path, "old\n").unwrap();
+    let id = f.docs.open(&path).unwrap().id;
+    f.docs.edit(id, 0, change(0, 0, "x")).unwrap();
+    fs::remove_file(&path).unwrap();
+    assert!(!f.docs.autosave(id).unwrap());
+    assert!(!f.docs.autosave(id).unwrap());
+    assert!(!path.exists());
+    assert_eq!(
+        f.events.lock().iter().filter(|e| matches!(e, IdeEvent::DocDiskConflict { doc, .. } if *doc == id)).count(),
+        1
+    );
+    f.docs.save(id).unwrap();
+    f.docs.edit(id, 1, change(0, 0, "y")).unwrap();
+    assert!(f.docs.autosave(id).unwrap());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "yxold\n");
 }

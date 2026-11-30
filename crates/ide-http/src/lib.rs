@@ -12,6 +12,8 @@ pub mod exec;
 pub mod history;
 #[cfg(target_os = "macos")]
 mod pac;
+#[cfg(target_os = "macos")]
+pub use pac::system_pac_route;
 pub mod parse;
 pub mod tunnel;
 

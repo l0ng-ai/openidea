@@ -2,7 +2,15 @@
  * The documentation view with its history toolbar, as IDEA's one documentation
  * component: the F1 popup, the hover and the Documentation tool window show it.
  */
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import clsx from "clsx";
@@ -24,6 +32,7 @@ import {
 import { DocFindBar } from "./DocFindBar";
 import { activateDocMatch, clearDocSearch, highlightDocSearch, type DocSearchMatch } from "./docSearch";
 import { renderMarkup } from "./markdown";
+import { useDocumentationFontZoomSurface } from "./fontZoom";
 import styles from "./Popups.module.css";
 
 /** External documentation is explicit metadata; only absolute web URLs are actionable. */
@@ -68,6 +77,7 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
   const moreButton = useRef<HTMLButtonElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const fontZoom = useDocumentationFontZoomSurface(frameRef);
   const findInputRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<DocSearchMatch[] | null>(null);
   const activeMatchRef = useRef(-1);
@@ -195,6 +205,7 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
       tabIndex={-1}
       data-lsp-doc={typeof host === "object" ? "hover" : host}
       className={clsx(themeClasses, host === "window" ? styles.docWindowFrame : styles.docFrame)}
+      style={{ "--documentation-font-zoom": `${fontZoom}px` } as CSSProperties}
       onKeyDown={onKeyDown}
     >
       {entry && (
