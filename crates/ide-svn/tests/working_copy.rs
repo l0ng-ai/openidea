@@ -570,22 +570,35 @@ fn lines_of_development_properties_locks_and_changelists() {
     assert!(!wc.open_for_edit(std::slice::from_ref(&a)).unwrap(), "already writable");
     wc.unlock(std::slice::from_ref(&a), false, &cancel).unwrap();
 
-    // Native changelists: made with the svn CLI, seen here; set here, seen by svn.
+    // Changelists: made with the svn CLI, seen here; set here, seen by svn.
+    let lists = |wc: &WorkingCopy| -> Vec<(String, Vec<PathBuf>)> {
+        let lists = wc.changelists().unwrap().unwrap();
+        lists.into_iter().map(|l| (l.name, l.files.into_iter().map(|f| f.0).collect())).collect()
+    };
     let b = write(&wc, "b.txt", "b\n");
     wc.files_added(std::slice::from_ref(&b)).unwrap();
     repo.svn(wc.root(), &["changelist", "-q", "from cli", "b.txt"]);
-    assert_eq!(wc.native_changelists().unwrap(), Some(vec![(b.clone(), "from cli".to_owned())]));
+    assert_eq!(lists(&wc), [("from cli".to_owned(), vec![b.clone()])]);
     // An unchanged versioned file can be in a list; an unversioned one cannot.
     let u = write(&wc, "u.txt", "u\n");
-    wc.assign_changelist(&[a.clone(), u.clone()], Some("ui")).unwrap();
-    let lists = wc.native_changelists().unwrap().unwrap();
-    assert!(lists.contains(&(a.clone(), "ui".to_owned())) && !lists.iter().any(|(p, _)| p == &u), "{lists:?}");
+    let ui = wc.create_changelist("ui", "").unwrap();
+    assert_eq!(lists(&wc).len(), 1, "svn has no empty lists");
+    wc.move_to_changelist(&[a.clone(), u.clone()], &ui).unwrap();
+    assert_eq!(lists(&wc), [("from cli".to_owned(), vec![b.clone()]), ("ui".to_owned(), vec![a.clone()])]);
     assert!(repo.svn(wc.root(), &["status"]).contains("--- Changelist 'ui':"));
-    wc.assign_changelist(std::slice::from_ref(&a), None).unwrap();
-    assert_eq!(wc.native_changelists().unwrap(), Some(vec![(b.clone(), "from cli".to_owned())]));
+    // Rename, back to the default list, delete.
+    wc.edit_changelist(&ui, "UI", "").unwrap();
+    assert!(repo.svn(wc.root(), &["status"]).contains("--- Changelist 'UI':"));
+    wc.move_to_changelist(std::slice::from_ref(&a), ide_vcs::changelists::DEFAULT_ID).unwrap();
+    assert_eq!(lists(&wc), [("from cli".to_owned(), vec![b.clone()])]);
+    wc.move_to_changelist(std::slice::from_ref(&a), "from cli").unwrap();
+    wc.delete_changelist("from cli").unwrap();
+    assert!(lists(&wc).is_empty());
+    assert!(!repo.svn(wc.root(), &["status"]).contains("Changelist"));
     // A commit drops the committed files' list.
+    wc.move_to_changelist(std::slice::from_ref(&b), "to commit").unwrap();
     commit(&wc, std::slice::from_ref(&b), "b");
-    assert_eq!(wc.native_changelists().unwrap(), Some(vec![]));
+    assert!(lists(&wc).is_empty());
 }
 
 /// A handler that answers nothing svn should ask in these tests: any prompt fails the test.

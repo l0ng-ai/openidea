@@ -10,10 +10,11 @@ use crate::cli::{args, is_absent, target, url_target};
 use crate::workspace::{BATCH, Layout, Rev, WorkingCopy, decode};
 use crate::xml::{self, LogEntry, StatusEntry};
 use ide_core::{CancellationToken, IdeError, IdeResult, error::ErrorKind};
+use ide_vcs::changelists::DEFAULT_ID;
 use ide_vcs::{
-    Backend, BlameLine, BlockHistory, Branch, ChangeKind, ChangedFile, Commit, CommitOptions, ConflictDetail,
-    ConflictSide, FileStatus, LineHunk, LogDetails, LogQuery, MergeVersions, PendingChange, RevisionChange,
-    TextEncoding, VcsKind, build_partial_patch, diff_hunks,
+    Backend, BackendChangelist, BlameLine, BlockHistory, Branch, ChangeKind, ChangedFile, Commit, CommitOptions,
+    ConflictDetail, ConflictSide, FileStatus, LineHunk, LogDetails, LogQuery, MergeVersions, PendingChange,
+    RevisionChange, TextEncoding, VcsKind, build_partial_patch, diff_hunks,
 };
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -691,6 +692,17 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+impl WorkingCopy {
+    fn changelist_files(&self, name: &str) -> IdeResult<Vec<PathBuf>> {
+        Ok(self
+            .entries(&[])?
+            .into_iter()
+            .filter(|e| e.changelist.as_deref() == Some(name))
+            .map(|e| PathBuf::from(e.path))
+            .collect())
+    }
+}
+
 impl Backend for WorkingCopy {
     fn root(&self) -> &Path {
         WorkingCopy::root(self)
@@ -778,32 +790,64 @@ impl Backend for WorkingCopy {
         WorkingCopy::conflict_details(self, path)
     }
 
-    fn native_changelists(&self) -> IdeResult<Option<Vec<(PathBuf, String)>>> {
-        Ok(Some(self.entries(&[])?.into_iter().filter_map(|e| Some((PathBuf::from(e.path), e.changelist?))).collect()))
+    /// The svn changelists with their files; a list is its name. Files in no
+    /// list are the default list's, which is not reported.
+    fn changelists(&self) -> IdeResult<Option<Vec<BackendChangelist>>> {
+        let mut lists: std::collections::BTreeMap<String, Vec<ide_core::IpcPath>> = Default::default();
+        for entry in self.entries(&[])? {
+            if let Some(name) = entry.changelist {
+                lists.entry(name).or_default().push(PathBuf::from(entry.path).into());
+            }
+        }
+        Ok(Some(
+            lists
+                .into_iter()
+                .map(|(name, files)| BackendChangelist { id: name.clone(), name, comment: String::new(), files })
+                .collect(),
+        ))
     }
 
-    fn assign_changelist(&self, paths: &[PathBuf], name: Option<&str>) -> IdeResult<()> {
-        // Only versioned files can be in an svn changelist; the others keep the IDE's own list.
-        let versioned: Vec<PathBuf> = self
-            .entries_of(paths)?
-            .into_iter()
-            .filter(|e| !matches!(e.item.as_str(), "unversioned" | "ignored" | "external"))
-            .map(|e| PathBuf::from(e.path))
-            .filter(|p| paths.contains(p) && !p.is_dir())
-            .collect();
-        // Unchanged files are not in `svn status`; they can be in a list too.
-        let unchanged: Vec<PathBuf> =
-            self.inside(paths).into_iter().filter(|p| p.is_file() && !versioned.contains(p)).collect();
-        let mut chosen = versioned;
-        for path in unchanged {
-            if self.run(&[args(["info", "--xml"]), vec![target(&path)]].concat()).is_ok() {
+    /// svn has no empty changelists: the list exists once a file is moved to it.
+    fn create_changelist(&self, name: &str, _comment: &str) -> IdeResult<String> {
+        if name.trim().is_empty() || name == DEFAULT_ID {
+            return Err(IdeError::invalid("a changelist needs a name of its own"));
+        }
+        Ok(name.to_owned())
+    }
+
+    /// A rename moves the list's files to the new name; svn keeps no comment.
+    fn edit_changelist(&self, id: &str, name: &str, _comment: &str) -> IdeResult<()> {
+        if id == name {
+            return Ok(());
+        }
+        let files = self.changelist_files(id)?;
+        if files.is_empty() { Ok(()) } else { self.set_changelist(&files, Some(name)) }
+    }
+
+    fn delete_changelist(&self, id: &str) -> IdeResult<()> {
+        let files = self.changelist_files(id)?;
+        if files.is_empty() { Ok(()) } else { self.set_changelist(&files, None) }
+    }
+
+    /// Only versioned files can be in an svn changelist; unversioned files and
+    /// folders are skipped (the IDE keeps its own list for them).
+    fn move_to_changelist(&self, paths: &[PathBuf], id: &str) -> IdeResult<()> {
+        let changed = self.entries_of(paths)?;
+        let mut chosen = Vec::new();
+        for path in self.inside(paths).into_iter().filter(|p| p.is_file()) {
+            let versioned = match changed.iter().find(|e| Path::new(&e.path) == path.as_path()) {
+                Some(e) => !matches!(e.item.as_str(), "unversioned" | "ignored" | "external"),
+                // An unchanged file is not in `svn status`; it can be in a list too.
+                None => self.run(&[args(["info", "--xml"]), vec![target(&path)]].concat()).is_ok(),
+            };
+            if versioned {
                 chosen.push(path);
             }
         }
         if chosen.is_empty() {
             return Ok(());
         }
-        self.set_changelist(&chosen, name)
+        self.set_changelist(&chosen, (id != DEFAULT_ID).then_some(id))
     }
 
     fn status(&self) -> IdeResult<Vec<FileStatus>> {

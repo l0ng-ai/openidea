@@ -6,7 +6,7 @@ mod common;
 use ide_core::CancellationToken;
 use ide_host::Host;
 use ide_host::ops::{svn, vcs};
-use ide_vcs::{ChangeKind, ChangelistState, CommitOptions, FileStatus, LogQuery, VcsKind};
+use ide_vcs::{ChangeKind, CommitOptions, FileStatus, LogQuery, VcsKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -152,13 +152,8 @@ async fn a_working_copy_through_the_shared_commands() {
     let _ = CancellationToken::new();
 }
 
-fn list_of<'a>(state: &'a ChangelistState, key: &str) -> Option<&'a str> {
-    let id = state.files.get(key)?;
-    state.lists.iter().find(|l| &l.id == id).map(|l| l.name.as_str())
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_commit_window_lists_follow_svn_changelists() {
+async fn svn_changelists_through_the_backend_changelist_commands() {
     let Some(fx) = fixture() else { return };
     let root = fx.checkout("wc");
     for name in ["a.txt", "b.txt"] {
@@ -166,50 +161,47 @@ async fn the_commit_window_lists_follow_svn_changelists() {
     }
     fx.svn(&root, &["add", "-q", "a.txt", "b.txt"]);
     fx.svn(&root, &["commit", "-q", "-m", "base"]);
-    // A nested Git repository: its files keep the IDE's own lists.
+    // A nested Git repository keeps the IDE's own lists.
     let git = root.join("tool");
     std::fs::create_dir(&git).unwrap();
     assert!(Command::new("git").arg("init").arg("-q").arg(&git).status().unwrap().success());
     std::fs::write(git.join("g.txt"), "g\n").unwrap();
     let (host, project) = open(&fx.base, &root).await;
     until("the nested Git repository", || !project.repos().is_empty()).await;
+    let (a, b) = (root.join("a.txt"), root.join("b.txt"));
+    let lists = || async {
+        let lists = vcs::vcs_backend_changelists(&host, "main", Some(root.clone())).await.unwrap().unwrap();
+        lists.into_iter().map(|l| (l.name, l.files.into_iter().map(|f| f.0).collect::<Vec<_>>())).collect::<Vec<_>>()
+    };
 
-    // A list made with the svn CLI shows up in the Commit window.
-    std::fs::write(root.join("a.txt"), "a\n").unwrap();
-    std::fs::write(root.join("b.txt"), "b\n").unwrap();
+    // A list made with the svn CLI shows up.
+    std::fs::write(&a, "a\n").unwrap();
+    std::fs::write(&b, "b\n").unwrap();
     fx.svn(&root, &["changelist", "-q", "from cli", "a.txt"]);
-    let state = vcs::vcs_changelists_load(&host, "main").await.unwrap();
-    assert_eq!(list_of(&state, "a.txt"), Some("from cli"));
-    assert_eq!(list_of(&state, "b.txt"), None);
+    assert_eq!(lists().await, [("from cli".to_owned(), vec![a.clone()])]);
+    assert_eq!(vcs::vcs_backend_changelists(&host, "main", Some(git.clone())).await.unwrap(), None);
 
-    // Moving a file in the Commit window moves it in svn; so do renames and deletions.
-    let mut state = state;
-    let id = state.files["a.txt"].clone();
-    state.files.insert("b.txt".into(), id.clone());
-    state.files.insert("tool/g.txt".into(), id.clone());
-    vcs::vcs_changelists_save(&host, "main", state.clone()).unwrap();
+    // A move in the Commit window is `svn changelist`; so are renames and deletions.
+    let id = vcs::vcs_backend_changelist_create(&host, "main", Some(root.clone()), "ui".into(), String::new())
+        .await
+        .unwrap();
+    vcs::vcs_backend_changelist_move(&host, "main", vec![b.clone()], id.clone()).await.unwrap();
     let status = fx.svn(&root, &["status"]);
-    assert!(status.contains("--- Changelist 'from cli':") && status.contains("b.txt"), "{status}");
-    state.lists.iter_mut().find(|l| l.id == id).unwrap().name = "renamed".into();
-    vcs::vcs_changelists_save(&host, "main", state.clone()).unwrap();
-    assert!(fx.svn(&root, &["status"]).contains("--- Changelist 'renamed':"));
-    let reloaded = vcs::vcs_changelists_load(&host, "main").await.unwrap();
-    assert_eq!(list_of(&reloaded, "a.txt"), Some("renamed"));
-    assert_eq!(list_of(&reloaded, "tool/g.txt"), Some("renamed"), "the Git file keeps the IDE's list");
-    // Back to the default list: out of every svn changelist.
-    state.files.insert("b.txt".into(), ide_vcs::changelists::DEFAULT_ID.into());
-    vcs::vcs_changelists_save(&host, "main", state.clone()).unwrap();
+    assert!(status.contains("--- Changelist 'ui':") && status.contains("b.txt"), "{status}");
+    vcs::vcs_backend_changelist_edit(&host, "main", Some(root.clone()), id, "UI".into(), String::new()).await.unwrap();
+    assert!(fx.svn(&root, &["status"]).contains("--- Changelist 'UI':"));
+    let default = ide_vcs::changelists::DEFAULT_ID.to_owned();
+    vcs::vcs_backend_changelist_move(&host, "main", vec![b.clone()], default).await.unwrap();
     assert!(!fx.svn(&root, &["status", "b.txt"]).contains("Changelist"));
-    // Deleting the list: its files go to the default list, in svn too.
-    state.lists.retain(|l| l.id != id);
-    state.files.retain(|_, list| *list != id);
-    vcs::vcs_changelists_save(&host, "main", state.clone()).unwrap();
-    assert!(!fx.svn(&root, &["status"]).contains("Changelist"));
+    vcs::vcs_backend_changelist_delete(&host, "main", Some(root.clone()), "from cli".into()).await.unwrap();
+    assert!(lists().await.is_empty());
+    // A Git file is not the working copy's to list.
+    assert!(vcs::vcs_backend_changelist_move(&host, "main", vec![git.join("g.txt")], "ui".into()).await.is_err());
 
     // A commit drops the committed file's list.
     fx.svn(&root, &["changelist", "-q", "ui", "a.txt"]);
-    let a = root.join("a.txt");
-    vcs::vcs_commit(&host, "main", Some(root.clone()), "a".into(), commit_options(&[a])).await.unwrap();
-    let reloaded = vcs::vcs_changelists_load(&host, "main").await.unwrap();
-    assert_eq!(list_of(&reloaded, "a.txt"), None);
+    vcs::vcs_commit(&host, "main", Some(root.clone()), "a".into(), commit_options(std::slice::from_ref(&a)))
+        .await
+        .unwrap();
+    assert!(lists().await.is_empty());
 }

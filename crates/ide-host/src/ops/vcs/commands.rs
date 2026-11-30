@@ -3465,11 +3465,8 @@ pub async fn vcs_backend_changelist_move(host: &Host, window: &str, paths: Vec<P
 #[command(trust = always)]
 pub async fn vcs_changelists_load(host: &Host, window: &str) -> IdeResult<ChangelistState> {
     let project = host.project(window)?;
-    blocking(move || {
-        let state = ide_vcs::changelists::load(&ide_core::project_dir::path(&project.root, "changelists.json"));
-        Ok(super::native_changelists::merged(&project, state))
-    })
-    .await
+    blocking(move || Ok(ide_vcs::changelists::load(&ide_core::project_dir::path(&project.root, "changelists.json"))))
+        .await
 }
 
 // Synchronous on purpose: the UI saves without waiting (debounced), and on the main thread
@@ -3478,15 +3475,7 @@ pub async fn vcs_changelists_load(host: &Host, window: &str) -> IdeResult<Change
 pub fn vcs_changelists_save(host: &Host, window: &str, changelists: ChangelistState) -> IdeResult<()> {
     let project = host.project(window)?;
     keep_private(&project.root);
-    let file = ide_core::project_dir::path(&project.root, "changelists.json");
-    // Lists a working copy keeps itself (`svn changelist`) follow the IDE's moves, renames and deletions.
-    if !project.backends().is_empty() {
-        let old = ide_vcs::changelists::load(&file);
-        if let Err(e) = super::native_changelists::sync(&project, &old, &changelists) {
-            tracing::warn!("changelists: {e}");
-        }
-    }
-    ide_vcs::changelists::save(&file, &changelists)
+    ide_vcs::changelists::save(&ide_core::project_dir::path(&project.root, "changelists.json"), &changelists)
 }
 
 /// Create Patch › Save to file.
