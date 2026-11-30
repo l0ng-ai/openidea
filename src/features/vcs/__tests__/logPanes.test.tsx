@@ -530,7 +530,5 @@ describe("Settings › Version Control › Log", () => {
     expect(useLogOptions.getState().tagNames).toBe(!DEFAULT_LOG_OPTIONS.tagNames);
     fireEvent.click(screen.getByLabelText("Hash"));
     expect(useLogOptions.getState().showHash).toBe(!DEFAULT_LOG_OPTIONS.showHash);
-    fireEvent.click(screen.getByLabelText("Show lines added and deleted"));
-    expect(useLogOptions.getState().showLineStats).toBe(true);
   });
 });

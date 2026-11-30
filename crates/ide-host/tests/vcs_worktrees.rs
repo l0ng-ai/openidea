@@ -28,6 +28,10 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_sink(Arc::new(ide_core::NullSink)).await
+    }
+
+    async fn with_sink(sink: ide_core::SharedSink) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let base = dunce::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
@@ -40,7 +44,8 @@ impl Fixture {
         std::fs::write(root.join("file.txt"), "original\n").unwrap();
         git(&root, &["add", "."]);
         git(&root, &["commit", "-m", "original"]);
-        let host = Host::new(common::host_config(&base));
+        let host =
+            Host::new(ide_host::HostConfig { sink_for: Box::new(move |_| sink.clone()), ..common::host_config(&base) });
         host.trust.decide(&root, true, false).unwrap();
         let project = host.open_project("main", &root).unwrap();
         wait_for_repos(&project, 1).await;
@@ -276,6 +281,50 @@ async fn watcher_picks_up_a_worktree_added_below_the_project() {
     wait_for_repos(&f.project, 2).await;
     let roots = f.project.repos().roots();
     assert!(roots.contains(&linked), "watcher did not discover the worktree added below the project: {roots:?}");
+}
+
+/// `git worktree add` writes the worktree's gitfile before its gitdir's `commondir` and `HEAD`; a
+/// slow git lets the watcher rescan in between and find no repository there yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn watcher_picks_up_a_worktree_whose_head_is_written_after_a_rescan() {
+    let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = changes.clone();
+    let sink: ide_core::SharedSink = Arc::new(move |event: ide_core::IdeEvent| {
+        if matches!(event, ide_core::IdeEvent::VcsChanged { .. }) {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let f = Fixture::with_sink(sink).await;
+    // The watcher reports a batch that rescans only once the rescan is done.
+    let next_change = || {
+        let (changes, seen) = (changes.clone(), changes.load(std::sync::atomic::Ordering::SeqCst));
+        async move {
+            for _ in 0..200 {
+                if changes.load(std::sync::atomic::Ordering::SeqCst) > seen {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("the watcher reported no change");
+        }
+    };
+    let linked = f.root.join("watched");
+    let gitdir = f.root.join(".git/worktrees/watched");
+    let registered = next_change();
+    std::fs::create_dir_all(&gitdir).unwrap();
+    std::fs::write(gitdir.join("gitdir"), format!("{}\n", linked.join(".git").display())).unwrap();
+    registered.await;
+    let rescanned = next_change();
+    std::fs::create_dir_all(&linked).unwrap();
+    std::fs::write(linked.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+    rescanned.await;
+    assert_eq!(f.project.repos().all().len(), 1, "a gitfile without its gitdir's HEAD is no repository yet");
+    std::fs::write(gitdir.join("commondir"), "../..\n").unwrap();
+    // As git does: through a lock file.
+    std::fs::write(gitdir.join("HEAD.lock"), "ref: refs/heads/main\n").unwrap();
+    std::fs::rename(gitdir.join("HEAD.lock"), gitdir.join("HEAD")).unwrap();
+    wait_for_repos(&f.project, 2).await;
+    assert!(f.project.repos().roots().contains(&linked));
 }
 
 impl Fixture {

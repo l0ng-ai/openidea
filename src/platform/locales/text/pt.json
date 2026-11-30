@@ -2691,7 +2691,10 @@
   "Rename Bookmark List": "Renomear lista de marcadores",
   "Delete Bookmark List": "Excluir lista de marcadores",
   "Add Bookmark": "Adicionar marcador",
+  "Rename Bookmark…": "Renomear marcador…",
   "Remove Bookmark": "Remover marcador",
+  "Bookmark: {label}": "Marcador: {label}",
+  "Bookmark {mnemonic}: {label}": "Marcador {mnemonic}: {label}",
   "Interfaces": "Interfaces",
   "Structs": "Structs",
   "Enums": "Enums",
@@ -6046,5 +6049,11 @@
   "Cross-file code insight for {container} needs a Build Server Protocol config. Install xcode-build-server (brew install xcode-build-server) to generate one.": "A inteligência de código entre arquivos para {container} precisa de uma configuração do Build Server Protocol. Instale o xcode-build-server (brew install xcode-build-server) para gerá-la.",
   "Check Again": "Verificar novamente",
   "Running {tool}…": "Executando {tool}…",
-  "Open Module Settings": "Abrir configurações do módulo"
+  "Open Module Settings": "Abrir configurações do módulo",
+  "Add as Library…": "Adicionar como biblioteca…",
+  "Open Library Settings": "Abrir configurações da biblioteca",
+  "Create Library": "Criar biblioteca",
+  "Library name": "Nome da biblioteca",
+  "Library name cannot be empty.": "O nome da biblioteca não pode estar vazio.",
+  "A library with this name already exists.": "Já existe uma biblioteca com este nome."
 }
