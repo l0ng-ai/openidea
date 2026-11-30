@@ -119,7 +119,11 @@ impl Snapshot {
     /// Where this machine reads the interpreter's folder or file `path`.
     pub fn local(&self, dir: &Path, path: &str) -> PathBuf {
         match &self.distro {
-            Some(distro) => ide_core::wsl::windows_path(path, distro),
+            // The interpreter reports normalized paths: none climbs above `/`. If one did,
+            // the distribution's root stands for it rather than a folder outside the share.
+            Some(distro) => {
+                ide_core::wsl::windows_path(path, distro).unwrap_or_else(|| ide_core::wsl::share_root(distro))
+            }
             None => local_folder(dir, path),
         }
     }

@@ -87,9 +87,12 @@ export function AddInterpreterDialog({
   useEffect(() => {
     if (!wslOffered) return;
     let live = true;
+    // Without distributions the WSL entry is hidden: say why when listing them failed.
     wslDistros()
       .then((found) => live && setDistros(found))
-      .catch(() => {});
+      .catch(
+        (e: unknown) => live && setError(tx`WSL distributions could not be listed: ${(e as Error)?.message ?? e}`),
+      );
     return () => {
       live = false;
     };
@@ -199,7 +202,10 @@ export function AddInterpreterDialog({
     setError(null);
     if (wsl) {
       // Run with `wsl.exe --exec`: no shell expands `~`, and a relative path has no folder to start from.
-      if (wslPythonValue.includes("/") && !wslPythonValue.startsWith("/")) {
+      // A Windows path (`C:\venv\python.exe`) is this machine's, not the distribution's. A bare
+      // name (`python3`) is looked up on the distribution's `PATH`.
+      const windowsPath = /^[A-Za-z]:|\\/.test(wslPythonValue);
+      if (windowsPath || (wslPythonValue.includes("/") && !wslPythonValue.startsWith("/"))) {
         setError(tx("Type the absolute path of the Python in WSL, such as /home/me/.venv/bin/python."));
         return;
       }

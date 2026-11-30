@@ -337,7 +337,7 @@ fn take_wsl(
     progress: &dyn Fn(&str),
 ) -> IdeResult<bool> {
     if !cfg!(windows) {
-        return Err(IdeError::invalid(format!(
+        return Err(IdeError::unavailable(format!(
             "Run target '{}' is a WSL distribution: WSL needs Windows",
             target.name
         )));
@@ -355,7 +355,10 @@ fn take_wsl(
         distro: Some(distro.to_owned()),
         probe,
     };
-    let changed = snapshots::current(target_dir).map(|(_, s)| s).as_ref() != Some(&snapshot);
+    // What the language server is given: the probe's other details (its raw `sys.path` order,
+    // say) are kept in the snapshot but don't restart it.
+    let libraries = |s: &Snapshot| (s.image.clone(), s.folders.clone(), s.neutral_python.clone(), s.distro.clone());
+    let changed = snapshots::current(target_dir).map(|(_, s)| libraries(&s)) != Some(libraries(&snapshot));
     let dir = target_dir.join(snapshots::dir_name(&id));
     std::fs::create_dir_all(&dir)?;
     snapshots::write(&dir, &snapshot)?;

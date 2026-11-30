@@ -208,10 +208,14 @@ export function interpreterTarget(value: string | null | undefined): string | nu
   return v.slice(TARGET_PREFIX.length).trim() || null;
 }
 
-/** Docker, Compose and WSL run targets as interpreter choices (`target:<id>`). */
+/** The run target kinds whose Python can be the project interpreter (its libraries are read here). */
+const INTERPRETER_TARGET_KINDS: ReadonlySet<string> = new Set(["docker", "compose", "wsl"]);
+
+/** Docker, Compose and WSL run targets as interpreter choices (`target:<id>`). A new kind is
+ * added here once its libraries can be read; SSH targets have none on this machine. */
 export function targetChoices(targets: readonly RunTargetValid[]): SelectOption[] {
   return targets
-    .filter((t) => t.kind !== "ssh")
+    .filter((t) => INTERPRETER_TARGET_KINDS.has(t.kind))
     .map((t) => {
       const python = t.python || "python3";
       return {

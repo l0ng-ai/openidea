@@ -59,6 +59,11 @@ describe("Add Python Interpreter › WSL", () => {
     fireEvent.change(input, { target: { value: "~/venv/bin/python" } });
     fireEvent.click(screen.getByRole("button", { name: "OK" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/absolute path/);
+    for (const windows of [String.raw`C:\venv\Scripts\python.exe`, "c:/venv/python.exe", String.raw`venv\python`]) {
+      fireEvent.change(input, { target: { value: windows } });
+      fireEvent.click(screen.getByRole("button", { name: "OK" }));
+      expect(screen.getByRole("alert")).toHaveTextContent(/absolute path/);
+    }
     expect(added).not.toHaveBeenCalled();
     fireEvent.change(input, { target: { value: "/mnt/c/p/.venv/bin/python" } });
     fireEvent.click(screen.getByRole("button", { name: "OK" }));
@@ -72,12 +77,30 @@ describe("Add Python Interpreter › WSL", () => {
     );
   });
 
+  it("says why it is not offered when the distributions could not be listed", async () => {
+    mocks.distros.mockRejectedValue(new Error("wsl.exe did not answer in time"));
+    dialog(() => {});
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "WSL distributions could not be listed: wsl.exe did not answer in time",
+    );
+    expect(screen.queryByRole("button", { name: "WSL" })).toBeNull();
+  });
+
   it("says when the distribution has no Python", async () => {
     mocks.distros.mockResolvedValue(ok(["Debian"]));
     dialog(() => {});
     fireEvent.click(await screen.findByRole("button", { name: "WSL" }));
     expect(await screen.findByText(/No Python found in this distribution/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "OK" })).toBeDisabled();
+  });
+
+  it("tells a project's own target list from the global one by content, not field order", async () => {
+    const { sameTargets } = await import("../languages/PythonInterpreterPage");
+    const a = { ...DEFAULT_RUN_TARGET, kind: "wsl" as const, id: "w", name: "W", distro: "Ubuntu" };
+    const reordered = Object.fromEntries(Object.entries(a).reverse()) as typeof a;
+    expect(sameTargets([a], [reordered])).toBe(true);
+    expect(sameTargets([a], [{ ...a, python: "/usr/bin/python3" }])).toBe(false);
+    expect(sameTargets([a], [])).toBe(false);
   });
 
   it("lists WSL targets as interpreters", () => {

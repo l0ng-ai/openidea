@@ -498,7 +498,7 @@ export function PythonInterpreterPage() {
             const target = { ...added, id };
             const global = validateRunTargets(globalTargets);
             // A project with a list of its own (it doesn't inherit the global one) gets it too.
-            if (JSON.stringify(project) !== JSON.stringify(global)) setRawTargets([...project, target]);
+            if (!sameTargets(project, global)) setRawTargets([...project, target]);
             setGlobalTargets([...global, target]);
             setInterpreter(`target:${id}`);
             setAdding(false);
@@ -519,6 +519,12 @@ function latestCell(pkg: PythonPackage, newer: Map<string, string> | null) {
       {latest}
     </span>
   );
+}
+
+/** The same run targets in the same order, whatever order their fields were written in. */
+export function sameTargets(a: readonly RunTargetValid[], b: readonly RunTargetValid[]): boolean {
+  const canonical = (t: RunTargetValid) => JSON.stringify(t, Object.keys(t).sort());
+  return a.length === b.length && a.every((t, i) => canonical(t) === canonical(b[i]!));
 }
 
 /** Whether `resolved` (an absolute path from the backend) is the configured `interpreter` setting. */
