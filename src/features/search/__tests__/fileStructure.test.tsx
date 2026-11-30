@@ -261,8 +261,9 @@ describe("File Structure popup", () => {
     });
 
     it("does not auto-enable filters when Narrow down on typing is off", () => {
-      useStructureOptions.setState({ showFields: false, showNonPublic: false, narrowDown: false });
+      useStructureOptions.setState({ showFields: false, showNonPublic: false });
       const input = open(filteredItems());
+      useStructureOptions.setState({ narrowDown: false });
       const fields = screen.getByRole("checkbox", { name: "Show fields" });
       const nonPublic = screen.getByRole("checkbox", { name: "Show non-public" });
 
@@ -311,8 +312,9 @@ describe("File Structure popup", () => {
       expect(screen.getByRole("treeitem", { name: /^inheritedNeedle/, selected: true })).toBeVisible();
       expect(useStructureOptions.getState().showInherited).toBe(false);
 
-      fireEvent.change(input, { target: { value: "inherited" } });
+      fireEvent.change(input, { target: { value: "own" } });
       expect(checkbox).not.toBeChecked();
+      expect(screen.getByRole("treeitem", { name: "own", selected: true })).toBeVisible();
       expect(screen.queryByRole("treeitem", { name: /^inheritedNeedle/ })).toBeNull();
       expect(useStructureOptions.getState().showInherited).toBe(false);
     });
