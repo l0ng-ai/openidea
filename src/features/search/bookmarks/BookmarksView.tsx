@@ -5,6 +5,7 @@ import { executeAction } from "@/platform/actions";
 import { dirname } from "@/platform/project";
 import { shortcutLabel } from "@/platform/keymap";
 import { confirm } from "@/workbench/messages";
+import { useToolWindowLayout } from "@/workbench/toolwindows/store";
 import { tx, useT, useTx } from "@/platform/i18n";
 import {
   EmptyState,
@@ -18,7 +19,7 @@ import {
   showContextMenu,
   type MenuItem,
 } from "@/ui";
-import { basename, openLocation, relPath } from "../common/open";
+import { basename, loadJson, openLocation, relPath, saveJson } from "../common/open";
 import { CodePreview } from "../find/parts";
 import {
   bookmarkLabel,
@@ -54,27 +55,39 @@ type Node =
 
 const PREVIEW_KEY = "openidea.bookmarks.previewEnabled.v1";
 
-function loadPreview(): boolean {
-  try {
-    return globalThis.localStorage?.getItem(PREVIEW_KEY) === "true";
-  } catch {
-    return false;
-  }
-}
-
-function savePreview(enabled: boolean) {
-  try {
-    globalThis.localStorage?.setItem(PREVIEW_KEY, String(enabled));
-  } catch {
-    // Keep the toggle available for this session when storage is unavailable.
-  }
-}
-
+/** The tree's selection and expansion, shared with the toolbar; Editor Preview is remembered. */
 const useBookmarksViewState = create<{
   selected: ReadonlySet<string>;
   collapsed: ReadonlySet<string>;
   showPreview: boolean;
-}>(() => ({ selected: new Set(), collapsed: new Set(), showPreview: loadPreview() }));
+}>(() => ({ selected: new Set(), collapsed: new Set(), showPreview: loadJson(PREVIEW_KEY, false) }));
+
+/** The bookmark tree, its nodes by key, and the keys of the nodes that expand. */
+function useBookmarkNodes() {
+  const items = useBookmarks((s) => s.items);
+  const paths = useBookmarks((s) => s.paths);
+  const lists = useBookmarks((s) => s.lists);
+  const defaultList = useBookmarks((s) => s.defaultList);
+  const roots = useMemo(
+    () => buildBookmarkTree({ items, paths, lists, defaultList }),
+    [items, paths, lists, defaultList],
+  );
+  const byKey = useMemo(() => {
+    const m = new Map<string, Node>();
+    const walk = (ns: readonly Node[]) =>
+      ns.forEach((n) => {
+        m.set(n.key, n);
+        if (n.kind === "list" || n.kind === "file") walk(n.children);
+      });
+    walk(roots);
+    return m;
+  }, [roots]);
+  const allKeys = useMemo(
+    () => [...byKey.values()].filter((n) => n.kind === "list" || n.kind === "file").map((n) => n.key),
+    [byKey],
+  );
+  return { roots, byKey, allKeys };
+}
 
 const markKey = (b: Bookmark) => `b:${b.path}:${b.line}`;
 
@@ -185,6 +198,12 @@ async function removeAllBookmarks() {
   updateBookmarkData((d) => ({ ...d, items: [], paths: [] }));
 }
 
+/** The file or folder a node stands for in the Project view; none for lists and commits. */
+function projectPath(node: Node): string | null {
+  if (node.kind === "mark") return node.bookmark.path.startsWith("git-log:") ? null : node.bookmark.path;
+  return node.kind === "file" || node.kind === "folder" ? node.path : null;
+}
+
 const newList = (then?: (id: string) => void) => useBookmarkPopups.setState({ naming: { then } });
 
 function moveMenu(targets: Node[], lists: readonly BookmarkList[]): MenuItem[] {
@@ -209,25 +228,7 @@ export function BookmarksView() {
   const items = useBookmarks((s) => s.items);
   const paths = useBookmarks((s) => s.paths);
   const lists = useBookmarks((s) => s.lists);
-  const defaultList = useBookmarks((s) => s.defaultList);
-  const roots = useMemo(
-    () => buildBookmarkTree({ items, paths, lists, defaultList }),
-    [items, paths, lists, defaultList],
-  );
-  const byKey = useMemo(() => {
-    const m = new Map<string, Node>();
-    const walk = (ns: readonly Node[]) =>
-      ns.forEach((n) => {
-        m.set(n.key, n);
-        if (n.kind === "list" || n.kind === "file") walk(n.children);
-      });
-    walk(roots);
-    return m;
-  }, [roots]);
-  const allKeys = useMemo(
-    () => [...byKey.values()].filter((n) => n.kind === "list" || n.kind === "file").map((n) => n.key),
-    [byKey],
-  );
+  const { roots, byKey, allKeys } = useBookmarkNodes();
   const collapsed = useBookmarksViewState((s) => s.collapsed);
   const selected = useBookmarksViewState((s) => s.selected);
   const showPreview = useBookmarksViewState((s) => s.showPreview);
@@ -242,6 +243,9 @@ export function BookmarksView() {
     return null;
   }, [byKey, selected]);
   const showPreviewPanel = showPreview && previewTarget !== null;
+  // Docked at a side the preview goes below the tree; at the bottom, beside it.
+  const anchor = useToolWindowLayout((s) => s.placements.bookmarks?.anchor ?? "left");
+  const orientation = anchor === "bottom" ? "horizontal" : "vertical";
 
   if (!items.length && !paths.length && lists.length === 1) {
     return (
@@ -293,10 +297,10 @@ export function BookmarksView() {
   return (
     <div className={styles.root} onKeyDownCapture={onKeyDown}>
       <SplitGroup
-        orientation="horizontal"
+        orientation={orientation}
         className={styles.split}
         id="bookmarks-split"
-        storageKey={showPreviewPanel ? "openidea.bookmarks.preview-split" : undefined}
+        storageKey={showPreviewPanel ? `openidea.bookmarks.preview-split.${orientation}` : undefined}
       >
         <SplitPanel id="bookmarks-tree" minSize={showPreviewPanel ? "20%" : undefined} className={styles.treePanel}>
           <Tree<Node>
@@ -315,6 +319,7 @@ export function BookmarksView() {
             getChildren={(n) => (n.kind === "list" || n.kind === "file" ? n.children : undefined)}
             isExpandable={(n) => n.kind === "list" || (n.kind === "file" && n.children.length > 0)}
             expanded={expanded}
+            selected={selected}
             onExpandedChange={(next) =>
               useBookmarksViewState.setState({ collapsed: new Set(allKeys.filter((k) => !next.has(k))) })
             }
@@ -447,42 +452,13 @@ export function BookmarksView() {
 
 export function BookmarksActions() {
   const count = useBookmarks((s) => s.items.length + s.paths.length);
-  const items = useBookmarks((s) => s.items);
-  const paths = useBookmarks((s) => s.paths);
-  const lists = useBookmarks((s) => s.lists);
-  const defaultList = useBookmarks((s) => s.defaultList);
   const selected = useBookmarksViewState((s) => s.selected);
   const showPreview = useBookmarksViewState((s) => s.showPreview);
-  const roots = useMemo(
-    () => buildBookmarkTree({ items, paths, lists, defaultList }),
-    [items, paths, lists, defaultList],
-  );
-  const byKey = useMemo(() => {
-    const m = new Map<string, Node>();
-    const walk = (nodes: readonly Node[]) =>
-      nodes.forEach((node) => {
-        m.set(node.key, node);
-        if (node.kind === "list" || node.kind === "file") walk(node.children);
-      });
-    walk(roots);
-    return m;
-  }, [roots]);
-  const allKeys = useMemo(
-    () => [...byKey.values()].filter((n) => n.kind === "list" || n.kind === "file").map((n) => n.key),
-    [byKey],
-  );
+  const { byKey, allKeys } = useBookmarkNodes();
   const targets = [...selected].map((key) => byKey.get(key)).filter((n): n is Node => !!n);
   const only = targets.length === 1 ? targets[0] : null;
   const canRename = only?.kind === "mark" || only?.kind === "list";
-  const path = only
-    ? only.kind === "mark"
-      ? only.bookmark.path.startsWith("git-log:")
-        ? null
-        : only.bookmark.path
-      : only.kind === "file" || only.kind === "folder"
-        ? only.path
-        : null
-    : null;
+  const path = only ? projectPath(only) : null;
   const rename = () => {
     if (only?.kind === "mark")
       useBookmarkPopups.setState({ editing: { path: only.bookmark.path, line: only.bookmark.line } });
@@ -519,7 +495,7 @@ export function BookmarksActions() {
         onClick={() => {
           const enabled = !showPreview;
           useBookmarksViewState.setState({ showPreview: enabled });
-          savePreview(enabled);
+          saveJson(PREVIEW_KEY, enabled);
         }}
       />
       {count > 0 && (

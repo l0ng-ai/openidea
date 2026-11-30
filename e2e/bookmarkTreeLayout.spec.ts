@@ -60,7 +60,9 @@ test("line bookmarks keep their code or description readable in the dock", async
     .toEqual({ path, line: 27 });
 });
 
-test("selecting a bookmark shows its code in the Bookmarks tool window preview", async ({ workbench: page }) => {
+test("selecting a bookmark shows its code in the preview below the side-docked Bookmarks tree", async ({
+  workbench: page,
+}) => {
   const path = "/dev/acme-api/PreviewBookmark.ts";
   await page.evaluate(async (path) => {
     const backend = "/src/editor/core/backend.ts";
@@ -83,6 +85,6 @@ test("selecting a bookmark shows its code in the Bookmarks tool window preview",
   const previewBounds = await preview.boundingBox();
   expect(treeBounds).not.toBeNull();
   expect(previewBounds).not.toBeNull();
-  expect(previewBounds!.x).toBeGreaterThan(treeBounds!.x);
+  expect(previewBounds!.y).toBeGreaterThanOrEqual(treeBounds!.y + treeBounds!.height);
   await expect(preview.locator(".cm-content")).toContainText("const previewBookmark = true;");
 });
