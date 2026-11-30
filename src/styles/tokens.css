@@ -202,6 +202,8 @@ html[data-os="windows"] {
   --syn-escape: #cf8e6d;
   --syn-regexp: #42c3d4;
   --syn-tag: #d5b778;
+  /* Component tags of Vue templates (IDEA: HTML_CUSTOM_TAG_NAME). */
+  --syn-custom-tag: #2fbaa3;
   --syn-attribute: #bcbec4;
   --syn-todo: #8bb33d;
   --syn-link: #548af7;
@@ -688,6 +690,7 @@ html[data-os="windows"] {
   --syn-escape: #0037a6;
   --syn-regexp: #264eff;
   --syn-tag: #0033b3;
+  --syn-custom-tag: #b21dbf;
   --syn-attribute: #174ad4;
   --syn-todo: #008dde;
   --syn-link: #006dcc;
@@ -991,6 +994,7 @@ html[data-os="windows"] {
   --syn-escape: #e8a885;
   --syn-regexp: #6ad8e6;
   --syn-tag: #ecd39a;
+  --syn-custom-tag: #4fe0c8;
   --syn-attribute: #e3e4e8;
   --syn-todo: #aad35a;
   --syn-link: #8fb3ff;
@@ -1383,6 +1387,7 @@ html[data-os="windows"] {
   --syn-escape: var(--palette-cyan);
   --syn-regexp: var(--palette-cyan);
   --syn-tag: var(--palette-red);
+  --syn-custom-tag: var(--palette-cyan);
   --syn-attribute: var(--palette-orange);
   --syn-todo: var(--palette-magenta);
   --syn-markup-heading: var(--palette-blue);
