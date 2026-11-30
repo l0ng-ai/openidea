@@ -3,7 +3,7 @@ import { useContextKeys } from "@/platform/context";
 import type { EditorSlot as EditorSlotType } from "./model/slot";
 import type { DocModel } from "./model/document";
 
-let activeSlot: Partial<EditorSlot> | null = null;
+let activeSlot: Partial<EditorSlotType> | null = null;
 vi.mock("./controller", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   editorController: () => ({ activeSlot }),
@@ -154,7 +154,7 @@ describe("active editor appearance toggles", () => {
     });
   };
 
-  const rendered = (slot: EditorSlot): RenderedAppearance => {
+  const rendered = (slot: EditorSlotType): RenderedAppearance => {
     const view = slot.view;
     if (!view) throw new Error("editor is not mounted");
     return {
