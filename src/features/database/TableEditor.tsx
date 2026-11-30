@@ -14,7 +14,7 @@ import {
   type DbTablePage,
   type RequestId,
 } from "@/platform/ipc";
-import { EmptyState, Icon, IconButton, Select, Spinner, Toolbar, showContextMenu } from "@/ui";
+import { Button, EmptyState, Icon, IconButton, Select, Spinner, Toolbar, showContextMenu } from "@/ui";
 import { notifications, type EditorInput } from "@/workbench/contributions";
 import { SqlFilterInput } from "./SqlFilterInput";
 import { ColumnsPopup } from "./ColumnsPopup";
@@ -31,7 +31,7 @@ import {
   type Cell,
   type PendingEdits,
 } from "./model";
-import { openDialog, sourceById, withConnection } from "./store";
+import { openDialog, openDdl, sourceById, withConnection } from "./store";
 import type { TableRef } from "./tableInput";
 import styles from "./Database.module.css";
 import { registerTableEditor, tableEditorChanged, type TableEditorHandle } from "./tableEditorFocus";
@@ -98,6 +98,9 @@ export function TableEditor({ input }: { input: EditorInput }) {
     [input.key],
   );
   const [nonce, setNonce] = useState(0);
+  // The DDL travels to the backend and back, so the button shows it is working instead of
+  // leaving a click with nothing on screen for a few hundred milliseconds.
+  const [ddlBusy, setDdlBusy] = useState(false);
   const [edits, setEdits] = useState<PendingEdits>(emptyEdits);
   const [panel, setPanel] = useState<DataPanel | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -282,6 +285,14 @@ export function TableEditor({ input }: { input: EditorInput }) {
     if (page && r) setColumnsAt({ x: r.left + r.width / 2, y: r.top + 48 });
   };
   const addRow = () => setEdits((e) => ({ ...e, inserts: [...e.inserts, new Map()] }));
+  const showDdl = async () => {
+    setDdlBusy(true);
+    try {
+      await openDdl(ref.id, ref.schema, ref.table);
+    } finally {
+      setDdlBusy(false);
+    }
+  };
   const restoreRows = (rows: number[]) =>
     setEdits((e) => ({ ...e, deletes: new Set([...e.deletes].filter((d) => !rows.includes(d))) }));
   const showExport = (at: { x: number; y: number }) =>
@@ -350,6 +361,15 @@ export function TableEditor({ input }: { input: EditorInput }) {
           aria-pressed={searchOpen}
           onClick={() => setSearchOpen(!searchOpen)}
         />
+        <Button
+          variant="ghost"
+          size="small"
+          title="Show DDL"
+          disabled={ddlBusy || ref.catalog !== undefined || source?.driver === "jdbc"}
+          onClick={() => void showDdl()}
+        >
+          DDL
+        </Button>
         {editable && (
           <>
             <span className={styles.toolbarSeparator} />
