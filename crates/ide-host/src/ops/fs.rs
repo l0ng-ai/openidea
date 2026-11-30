@@ -246,7 +246,17 @@ pub fn fs_scratches_dir(host: &Host) -> IdeResult<ide_core::IpcPath> {
 #[command(trust = always)]
 pub fn fs_set_writable(host: &Host, window: &str, path: PathBuf, writable: bool) -> IdeResult<bool> {
     match host.project(window) {
-        Ok(p) => p.documents.set_writable(&path, writable),
+        Ok(p) => {
+            // A checkout backend keeps files read-only until opened for edit (`p4 edit`), so
+            // its server learns about the change to come. `backend_of` is empty unless trusted.
+            if writable
+                && let Some(backend) = p.backend_of(&path)
+                && backend.open_for_edit(std::slice::from_ref(&path))?
+            {
+                p.vcs_changed();
+            }
+            p.documents.set_writable(&path, writable)
+        }
         Err(_) => ide_vfs::set_writable(&path, writable).map(|()| !writable),
     }
 }

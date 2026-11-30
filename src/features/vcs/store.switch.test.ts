@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Branch, BranchInfo, FileStatus, ProjectInfo, VcsRoot } from "@/bindings";
 import { commands, isTauri } from "@/platform/ipc";
+import { getContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { deferred } from "@/test/deferred";
 import { getFileDecoration } from "@/workbench/contributions";
@@ -12,8 +13,11 @@ import {
   onConflictsCleared,
   refreshNow,
   refreshPathsNow,
+  selectRepo,
   useVcs,
+  useVcsKind,
 } from "./store";
+import { renderHook } from "@testing-library/react";
 
 vi.mock(import("@/platform/ipc"), async (original) => ({
   ...(await original()),
@@ -34,6 +38,7 @@ const roots: VcsRoot[] = [
   {
     root: git.root,
     branchRoot: git.root,
+    kind: "git",
     head: branch.head,
     headCommit: branch.headCommit,
     operation: "merge",
@@ -93,6 +98,29 @@ it("updates the notification as conflicts are resolved and reopened", () => {
 
   expect(appeared.mock.calls).toEqual([[[conflicted, sibling]], [[conflicted]], [[conflicted, sibling]]]);
   expect(cleared).toHaveBeenCalledOnce();
+});
+
+it("tells each root's version control system and keys the selected one", async () => {
+  const depot: VcsRoot = {
+    root: "/a/depot",
+    branchRoot: "/a/depot",
+    kind: "perforce",
+    head: "//depot/main",
+    headCommit: null,
+    operation: null,
+    shallow: false,
+  };
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok([{ ...roots[0]!, operation: null }, depot]));
+  useProject.setState({ project: git });
+  await refreshNow();
+  const { result } = renderHook(() => useVcsKind());
+
+  expect(useVcs.getState().kinds).toEqual({ [git.root]: "git", [depot.root]: "perforce" });
+  expect(getContext().vcsKind).toBe("git");
+  expect(result.current).toBe("git");
+  await selectRepo(depot.root);
+  expect(getContext().vcsKind).toBe("perforce");
+  await vi.waitFor(() => expect(result.current).toBe("perforce"));
 });
 
 describe("VCS status ownership", () => {
@@ -200,6 +228,7 @@ describe("VCS status ownership", () => {
           {
             root: nonGit.root,
             branchRoot: nonGit.root,
+            kind: "git",
             head: nextBranch.head,
             headCommit: nextBranch.headCommit,
             operation: null,
@@ -278,7 +307,9 @@ describe("VCS status ownership", () => {
     };
     const remainingStatus = { ...modified, path: remaining + "/src/edited.ts" };
     vi.mocked(commands.vcsRoots).mockResolvedValue(
-      ok([{ root: remaining, branchRoot: remaining, head: "main", headCommit: "def1234", operation: null }]),
+      ok([
+        { root: remaining, branchRoot: remaining, kind: "git", head: "main", headCommit: "def1234", operation: null },
+      ]),
     );
     vi.mocked(commands.vcsStatus).mockResolvedValue(ok([remainingStatus]));
     vi.mocked(commands.vcsBranchInfo).mockImplementation(async (repo) => {

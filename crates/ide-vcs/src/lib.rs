@@ -52,7 +52,17 @@ pub struct StagingPatchEntry {
     pub side: StagingPatchSide,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// The version control system holding a root.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum VcsKind {
+    #[default]
+    Git,
+    Perforce,
+    Subversion,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchInfo {
     /// `None` when HEAD is detached.
@@ -1025,7 +1035,7 @@ pub use submodules::SubmoduleRollbackSource;
 mod text_encoding;
 mod write;
 
-pub use backend::Backend;
+pub use backend::{Backend, BackendProvider};
 pub use cherry_pick_plan::CherryPickOptions;
 pub use cli::{
     GitCommandObserver, detected_git_executable, filter_overrides_from, git_version, restrict, set_askpass_env,

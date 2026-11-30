@@ -260,6 +260,10 @@ impl crate::Host {
                 let p = project.clone();
                 tokio::task::spawn_blocking(move || p.refresh_repositories());
                 project.sink.emit(ide_core::IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
+            } else if !project.vcs_providers.is_empty() {
+                // Non-Git working copies are found in a trusted project only: they show up (or go) now.
+                let p = project.clone();
+                tokio::task::spawn_blocking(move || p.refresh_backends());
             }
             if let Some(bridge) = &project.kotlin_bridge {
                 bridge.schedule();

@@ -16223,6 +16223,9 @@ export type VcsConfirmationSettings = {
 	onPatchCreated?: string,
 };
 
+/**  The version control system holding a root. */
+export type VcsKind = "git" | "perforce" | "subversion";
+
 /**
  *  Directory Mappings on top of repository detection. Paths are relative to the project
  *  root (`.` for the root itself) or absolute outside it.
@@ -16240,6 +16243,8 @@ export type VcsRoot = {
 	root: IpcPath,
 	/**  Root representing all mapped worktrees of the same Git repository in branch lists. */
 	branchRoot: IpcPath,
+	/**  The version control system holding it. */
+	kind: VcsKind,
 	/**  Merge / rebase / cherry-pick / revert in progress. */
 	operation: string | null,
 	/**  The current rebase uses Git's interactive mode. */
