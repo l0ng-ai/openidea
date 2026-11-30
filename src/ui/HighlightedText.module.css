@@ -1,10 +1,11 @@
-/* SearchMatch: matched fragments get the search-match background (rounded), text keeps its colour. */
+/* SearchMatch: matched fragments get the list-match background (rounded) and a contrasting text colour.
+ * Not --bg-search-match: editor colour schemes recolour that one (Darcula: dark green). */
 .match {
-  background: var(--bg-search-match);
-  color: var(--fg-search-match, inherit);
+  background: var(--bg-list-match);
+  color: var(--fg-list-match, inherit);
   border-radius: 3px;
   box-decoration-break: clone;
 }
 .accent {
-  color: var(--fg-search-match, inherit);
+  color: var(--fg-list-match, inherit);
 }

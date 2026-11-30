@@ -101,6 +101,29 @@ describe("resolveMonoFont", () => {
   });
 });
 
+describe("a chosen family that isn't installed", () => {
+  afterEach(() => {
+    vi.resetModules();
+  });
+
+  it("puts the bundled face before the fallback, so Latin text doesn't take the fallback's proportional letters", async () => {
+    const fonts = await import("./fonts");
+    // Before the native catalog loads nothing is known to be missing.
+    expect(fonts.monoFontFamily("Fira Code", "PingFang SC", BASE)).toBe(`"Fira Code", "PingFang SC", ${BASE}`);
+    fonts.noteInstalledFonts(["PingFang SC", "Menlo"]);
+    expect(fonts.monoFontFamily("Fira Code", "PingFang SC", BASE)).toBe(
+      `"Fira Code", "JetBrains Mono", "JetBrains Mono Variable", "PingFang SC", ${BASE}`,
+    );
+    // Installed, bundled and generic families keep the fallback right after them; so does no fallback.
+    expect(fonts.monoFontFamily("menlo", "PingFang SC", BASE)).toBe(`"menlo", "PingFang SC", ${BASE}`);
+    expect(fonts.monoFontFamily("Inter", "PingFang SC", BASE)).toBe(
+      `"Inter", "Inter Variable", "PingFang SC", ${BASE}`,
+    );
+    expect(fonts.monoFontFamily("monospace", "PingFang SC", BASE)).toBe(`"monospace", "PingFang SC", ${BASE}`);
+    expect(fonts.monoFontFamily("Fira Code", "", BASE)).toBe(`"Fira Code", ${BASE}`);
+  });
+});
+
 describe("discovered Nerd Font fallbacks (#3723)", () => {
   afterEach(() => {
     vi.resetModules();

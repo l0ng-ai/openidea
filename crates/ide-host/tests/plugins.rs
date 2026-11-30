@@ -1590,6 +1590,28 @@ fn misbehave_with_language(dir: &Path) -> PathBuf {
     pkg
 }
 
+/// A language activation fired before the plugin was there (a remote server gets the desktop's
+/// packages after the window opened its files; a plugin installed with such a file open)
+/// activates it once it loads; one that never fired doesn't.
+#[test]
+fn plugins_loaded_after_their_activation_event_fired_activate() {
+    use ide_extension::ActivationEvent;
+    let tmp = tempfile::tempdir().unwrap();
+    let host = Arc::new(
+        PluginHost::new(tmp.path().join("plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap(),
+    );
+    host.load_all();
+    host.startup_finished();
+    host.activation_event(&ActivationEvent::Language("other".into()), None);
+    host.install_from_dir(&misbehave_with_language(tmp.path()), &Consent::all()).unwrap();
+    assert_eq!(host.info_of("misbehave").unwrap().status, PluginStatus::Inactive);
+    host.uninstall("misbehave").unwrap();
+
+    host.activation_event(&ActivationEvent::Language("mis".into()), None);
+    host.install_from_dir(&misbehave_with_language(tmp.path()), &Consent::all()).unwrap();
+    assert!(eventually(|| host.info_of("misbehave").is_ok_and(|i| i.status == PluginStatus::Active)));
+}
+
 /// Edit-path calls stop waiting at the soft deadline (the result is
 /// dropped, the instance kept) and are interrupted at the hard one.
 #[test]
@@ -3025,6 +3047,38 @@ fn official_ai_completion_cancels_superseded_requests() {
     times.sort();
     eprintln!("inline completion round trip p95 (local server): {:?}", times[9]);
     assert!(times[9] < Duration::from_millis(500), "{times:?}");
+}
+
+/// Installed with the optional network permission refused (it is not ticked by
+/// default), a suggestion request says so in the window instead of failing silently.
+#[test]
+fn official_ai_completion_explains_a_refused_network_permission() {
+    let f = fixture(Limits::default());
+    f.host.install_from_dir(&official("ai-completion"), &Consent::default()).unwrap();
+    let (port, seen) = http_server(r#"{"choices":[{"text":"a + b\n"}]}"#, |_| Duration::ZERO);
+    f.run("openidea.ai-completion", "set-endpoint", Some(&format!("http://localhost:{port}"))).unwrap();
+    f.take_events();
+    let doc = ide_plugin::ProviderDocument {
+        path: f.project.join("src/a.rs"),
+        language: "rust".into(),
+        version: 1,
+        text: "let x = ".into(),
+    };
+    for _ in 0..2 {
+        assert!(f.host.provide_inline_completion(&doc, ide_core::Pos::new(0, 8), &Default::default()).is_none());
+    }
+    assert!(seen.lock().is_empty(), "denied before connecting");
+    let notices: Vec<String> = f
+        .take_events()
+        .into_iter()
+        .filter_map(|(_, e)| match e {
+            PluginEvent::Notification { level: NotificationLevel::Warning, body, .. } => Some(body),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices.len(), 1, "once: {notices:?}");
+    assert!(notices[0].contains("Settings › Plugins › AI Completion"), "{notices:?}");
+    assert_eq!(f.status("openidea.ai-completion"), PluginStatus::Active, "not a crash");
 }
 
 /// Checkstyle: a save runs the approved `checkstyle` and publishes

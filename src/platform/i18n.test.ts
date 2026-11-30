@@ -288,6 +288,8 @@ describe("catalogs", () => {
     "fillfactor=70, autovacuum_enabled=false",
     // The placeholder of an Xcode run configuration's project or workspace field.
     "App.xcodeproj",
+    // The Swift settings field naming the Xcode a project uses.
+    "Xcode",
     // GitHub's product name, the title of its tool window.
     "GitHub Actions",
     "Flutter DevTools",

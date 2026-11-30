@@ -1,6 +1,6 @@
 ---
 title: "Swift"
-description: "Swift code intelligence with sourcekit-lsp for SwiftPM and Xcode projects, formatting, single-file runs and debugging with lldb-dap."
+description: "Swift code intelligence with sourcekit-lsp for SwiftPM and Xcode projects, formatting, SwiftLint, single-file runs and debugging with lldb-dap."
 ---
 
 OpenIDEA supports Swift through [sourcekit-lsp](https://github.com/swiftlang/sourcekit-lsp), the language server that ships with the Swift toolchain. Highlighting, folding and the outline work without any setup. Completion, navigation, diagnostics, refactorings and formatting come from sourcekit-lsp. For the other languages, see the [support matrix](/en/languages/index).
@@ -67,20 +67,39 @@ Open the folder that contains `buildServer.json` (or `.bsp/`) as the project, or
 - **Classic groups**: a new file must be added to a target in Xcode (**File › Add Files to…**, or drag it into the group). When a new `.swift`, `.m`, `.h` or other source file isn't named in `project.pbxproj`, the IDE says so, with **Open in Xcode**.
 - **[XcodeGen](https://github.com/yonaskolb/XcodeGen) (`project.yml`) and [Tuist](https://tuist.dev) (`Project.swift`)**: the project is generated from the spec, so after files change the IDE offers to regenerate it (`xcodegen generate` or `tuist generate --no-open`) in the Run tool window. **Regenerate Xcode Project** in **Find Action** (`⌘⇧A` / `Ctrl+Shift+A`), or in the context menu of `project.yml` and `Project.swift`, runs it any time.
 
+### CocoaPods
+
+In a project with a `Podfile`, the schemes of the `.xcodeproj` build through the `.xcworkspace` that `pod install` writes next to it, for run and test configurations alike, and the `Pods/` folder gets no run configurations of its own. Right-click the `Podfile`, or use **Build › Xcode** or **Find Action**:
+
+- **Pod Install** runs `pod install`; **Pod Update** runs `pod update`.
+
+Both run in the **Run** tool window in the folder of the `Podfile`, with the `pod` on your `PATH`; the IDE does not install CocoaPods. When the run succeeds, run configurations are detected again, and a `buildServer.json` that xcode-build-server generated for the project is generated again for the workspace. When `Pods/Manifest.lock` is missing or differs from `Podfile.lock` as the project opens, the IDE offers **Pod Install**.
+
 ### Several Xcode versions
 
-To run sourcekit-lsp from a specific Xcode, set `DEVELOPER_DIR` in the server's environment: in **Settings › Languages & Frameworks › Language Servers**, select sourcekit-lsp and add it under **Startup › Environment variables**, or in `settings.toml`:
+To use a specific Xcode in a project, choose it under **Xcode** in **Settings › Languages & Frameworks › Swift** (the list shows the Xcodes in `/Applications` and `~/Applications`), or in the project's `settings.toml`:
 
 ```toml
-[languageServers.sourcekit-lsp]
-env = { DEVELOPER_DIR = "/Applications/Xcode-beta.app/Contents/Developer" }
+[languages.swift]
+xcode = "/Applications/Xcode-beta.app"
 ```
 
-Set it per project to use a different Xcode in each. It applies to sourcekit-lsp only; to build or run with the same Xcode, set `DEVELOPER_DIR` in the run configuration's environment variables too.
+Everything the IDE starts in the project gets it as `DEVELOPER_DIR`: sourcekit-lsp, `xcodebuild` (run, test, Clean Build Folder), `simctl`, lldb-dap, coverage reports and new terminals. It also overrides a `DEVELOPER_DIR` from `.envrc`. Changing it restarts sourcekit-lsp. Empty uses the Xcode chosen with `xcode-select`.
 
 ## Formatting
 
 **Reformat Code** (`⌥⌘L` / `Ctrl+Alt+L`) uses sourcekit-lsp, which formats with [swift-format](https://github.com/swiftlang/swift-format) from the same toolchain. swift-format reads its options from a `.swift-format` file in the file's folder or a parent folder.
+
+## SwiftLint
+
+In a project with a `.swiftlint.yml`, the IDE checks Swift files with [SwiftLint](https://realm.github.io/SwiftLint/) as you type and shows its findings as warnings and errors in the editor and in the **Problems** tool window, with the rule name (for example `line_length`) as the code.
+
+- **Configuration**: SwiftLint runs in the folder of the `.swiftlint.yml` nearest to the file, up to the project folder, and uses that file. Swift files below no `.swiftlint.yml` in the project are not checked.
+- **Saved and unsaved text**: an opened or saved file is checked by its path, so the configuration's `excluded` paths and nested configurations apply. Unsaved edits are sent to SwiftLint through stdin (`--use-stdin`), which checks them against the nearest configuration only; a file that `excluded` lists stays unchecked while you edit it.
+- **Installing**: the IDE runs the `swiftlint` it finds on `PATH` or in its tools folder, and never installs it on its own. Install it with `brew install swiftlint`, or with **Install** next to SwiftLint (under Swift, **Command-Line Tools**) in **Settings › Languages & Frameworks › Language Servers**. When `swiftlint` is missing in a project that has a `.swiftlint.yml`, the IDE says so once.
+- **Restricted Mode**: SwiftLint does not run in projects you have not trusted.
+
+To fix what SwiftLint can correct, run `swiftlint --fix` in the terminal. The IDE does not offer SwiftLint quick fixes yet.
 
 ## Run and debug
 
@@ -100,6 +119,10 @@ Each scheme of a `.xcodeproj` or `.xcworkspace` in the project root gets an **Xc
 - **macOS apps** are built with `-destination 'platform=macOS'`, and the app's executable (`<App>.app/Contents/MacOS/<App>`) runs directly: its output shows in the Run console, and **Stop** quits it. No simulator is booted.
 - **Apps that support both** run on the simulator. Set **Simulator** to `macos` to run them on the Mac instead.
 
+### Coverage of Xcode tests
+
+**Run › Run with Coverage** on an Xcode test configuration runs `xcodebuild test -enableCodeCoverage YES` and reads the result bundle with `xcrun xccov`. The [Coverage](/en/guide/coverage) tool window and the editor gutter show the app and framework sources of the project; files that only test targets (`.xctest` bundles) compile and files outside the project, such as the SDK and DerivedData, are left out. Covered lines with a region that never ran (an `if` whose `else` was skipped) are marked partial.
+
 ### Debugging
 
 Debugging uses lldb-dap. On macOS the IDE finds Xcode's copy through `xcrun -f lldb-dap`; elsewhere it comes with the Swift toolchain on `PATH`.
@@ -115,3 +138,4 @@ To debug another Swift executable, add a **Program** configuration with **Execut
 - **Expand Macro** does nothing: sourcekit-lsp shows the expansion in a new document, which the IDE does not open yet.
 - There is no SwiftUI Preview, Interface Builder, asset catalog editor or simulator integration. Use Xcode for those.
 - sourcekit-lsp and lldb-dap are not installed by the IDE.
+- SwiftLint findings have no quick fixes; run `swiftlint --fix` yourself.

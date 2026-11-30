@@ -3,6 +3,7 @@
  * Recent Files / Recent Locations, Find / Replace in Files + the Find tool
  * window, the Structure tool window + File Structure popup, and bookmarks.
  */
+import { EditorView } from "@codemirror/view";
 import { lazyComponent, lazyWhen } from "@/ui";
 import { activeEditor, focusedCellEditor, registerEditorContribution } from "@/editor/api";
 import { executeAction, registerActions } from "@/platform/actions";
@@ -82,8 +83,13 @@ async function removeMissingBookmarks(removed: readonly string[]) {
 }
 
 /** Single-line editor selection, used to prefill search fields. */
-function editorSelectionText(): string | null {
-  const view = activeEditor()?.view;
+/**
+ * The single-line selection a search starts from: the focused editor's (a Find in Files preview,
+ * a diff pane), else the active editor's, as IDEA reads it from the editor in the action's context.
+ */
+export function editorSelectionText(): string | null {
+  const focused = document.activeElement?.closest(".cm-editor");
+  const view = (focused instanceof HTMLElement ? EditorView.findFromDOM(focused) : null) ?? activeEditor()?.view;
   if (!view) return null;
   const { from, to } = view.state.selection.main;
   if (from === to || to - from > 200) return null;
@@ -268,8 +274,17 @@ export function activate(): void | (() => void) {
         if (!path || line == null) return [];
         const on = hasBookmark(useBookmarks.getState().items, path, line);
         return [
+          ...(on
+            ? [
+                {
+                  label: "Rename Bookmark…",
+                  run: () => useBookmarkPopups.setState({ editing: { path, line } }),
+                },
+              ]
+            : []),
           {
-            label: on ? "Remove Bookmark" : "Add Bookmark",
+            label: on ? "Delete Bookmark" : "Add Bookmark",
+            ...(on ? {} : { icon: "bookmark" as const }),
             shortcut: shortcutLabel("navigate.toggleBookmark"),
             run: () => void executeAction("navigate.toggleBookmark", { path, line }),
           },

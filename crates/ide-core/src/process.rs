@@ -1177,6 +1177,29 @@ mod tests {
     }
 
     #[test]
+    fn a_child_inside_a_project_gets_its_xcode() {
+        let root = std::path::Path::new("/openidea-test-process/xcode");
+        let xcode = "/Applications/Xcode-beta.app/Contents/Developer";
+        crate::project_env::set_developer_dir(root, Some(xcode.into()));
+        let developer_dir = |cmd: &Command| {
+            cmd.get_envs().find(|(n, _)| *n == "DEVELOPER_DIR").and_then(|(_, v)| v.map(OsStr::to_owned))
+        };
+        // xcodebuild, xcrun, a language server: a `Command` started in the project.
+        let mut tool = Command::new("xcodebuild");
+        prepare(tool.current_dir(root.join("App")));
+        assert_eq!(developer_dir(&tool), Some(xcode.into()));
+        // A terminal: a PTY applies the fixes itself.
+        assert!(host_env_fixes_in(root).contains(&("DEVELOPER_DIR".into(), Some(xcode.into()))));
+        let mut elsewhere = Command::new("xcodebuild");
+        prepare(elsewhere.current_dir("/openidea-test-process/other"));
+        assert_eq!(developer_dir(&elsewhere), None);
+        crate::project_env::set_developer_dir(root, None);
+        let mut tool = Command::new("xcodebuild");
+        prepare(tool.current_dir(root));
+        assert_eq!(developer_dir(&tool), None, "empty: the system default");
+    }
+
+    #[test]
     fn a_child_inside_a_project_gets_its_environment() {
         let root = std::path::Path::new("/openidea-test-process/project");
         // Absolute on the platform: the search path drops relative entries.

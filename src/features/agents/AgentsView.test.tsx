@@ -162,7 +162,7 @@ describe("Agents selection", () => {
     vi.mocked(openTask).mockClear();
     context("two");
     expect(selectedTasks()).toEqual(["one", "two", "three"]);
-    expect(screen.getByRole("menuitem", { name: "Delete (3)…" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: /^Delete \(3\)…/ })).toBeTruthy();
     expect(openTask).not.toHaveBeenCalled();
   });
 
@@ -298,8 +298,19 @@ describe("Agents docked view", () => {
     setup();
     expect(screen.queryByRole("button", { name: "Open in Editor" })).toBeNull();
     select("two");
-    expect(openTask).toHaveBeenCalledWith("two");
+    expect(openTask).toHaveBeenCalledWith("two", { focus: false });
     expect(dockTask).not.toHaveBeenCalled();
+  });
+
+  it("keeps focus in the list when a click opens a task, so Delete deletes that task", async () => {
+    setup();
+    const tree = screen.getByRole("tree", { name: "Agent tasks" });
+    tree.focus();
+    select("two");
+    expect(openTask).toHaveBeenCalledWith("two", { focus: false });
+    // The shortcut runs the action without an argument: it takes the list's selection.
+    await taskActions.find((a) => a.id === "agents.deleteTasks")!.run({ ctx: {}, arg: undefined });
+    await waitFor(() => expect(deleteTask).toHaveBeenCalledExactlyOnceWith("two", false));
   });
 });
 
@@ -311,7 +322,7 @@ describe("Agents bulk actions", () => {
     select("one");
     select("three", { shiftKey: true });
     context("two");
-    fireEvent.click(screen.getByRole("menuitem", { name: "Delete (3)…" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Delete \(3\)…/ }));
     await waitFor(() => expect(deleteTask).toHaveBeenCalledTimes(3));
     expect(confirmChecked).toHaveBeenCalledTimes(1);
     expect(confirmChecked).toHaveBeenCalledWith(
@@ -329,7 +340,7 @@ describe("Agents bulk actions", () => {
     select("one");
     select("two", { shiftKey: true });
     context("four");
-    fireEvent.click(screen.getByRole("menuitem", { name: "Delete…" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Delete…/ }));
     await waitFor(() => expect(deleteTask).toHaveBeenCalledExactlyOnceWith("four", false));
   });
 
@@ -814,6 +825,6 @@ describe("Agents pinned and grouped tasks", () => {
     expect(openTask).not.toHaveBeenCalled();
     fireEvent.pointerUp(window, { button: 0, clientX: 10, clientY: 104 });
     fireEvent.click(sourceSpan, { button: 0 });
-    expect(openTask).toHaveBeenCalledWith("two");
+    expect(openTask).toHaveBeenCalledWith("two", { focus: false });
   });
 });

@@ -1,4 +1,5 @@
 /** Actions of the LSP editor layer (ids from keymaps/intellij-macos.ts). */
+import { gotoSourceDefinition, openProjectConfig, openTsServerLog, TYPESCRIPT_WHEN } from "./typescriptCommands";
 import { generateActionIcon, isGenerateAction } from "./generate";
 import type { EditorView } from "@codemirror/view";
 import { executeAction, registerActions, type Action } from "@/platform/actions";
@@ -435,6 +436,18 @@ export function registerLspActions(): () => void {
     editorAction("navigate.typeDeclaration", "Go to Type Declaration", "Navigate", (v) =>
       gotoTargets(v, "typeDefinition"),
     ),
+    editorAction("navigate.sourceDefinition", "Go to Source Definition", "Navigate", gotoSourceDefinition, {
+      when: `${EDITOR_WHEN} && (${TYPESCRIPT_WHEN})`,
+      keywords: ["implementation", "javascript", "node_modules", "d.ts"],
+    }),
+    editorAction("typescript.goToProjectConfig", "Go to Project Configuration", "TypeScript", openProjectConfig, {
+      when: `${EDITOR_WHEN} && (${TYPESCRIPT_WHEN})`,
+      keywords: ["tsconfig", "jsconfig"],
+    }),
+    editorAction("typescript.openTsServerLog", "Open TS Server Log", "TypeScript", openTsServerLog, {
+      when: `${EDITOR_WHEN} && (${TYPESCRIPT_WHEN})`,
+      keywords: ["tsserver", "vtsls", "log"],
+    }),
     editorAction("navigate.nextError", "Next Highlighted Error", "Navigate", (v) => gotoDiagnostic(v, 1)),
     editorAction("navigate.prevError", "Previous Highlighted Error", "Navigate", (v) => gotoDiagnostic(v, -1)),
     editorAction("code.showErrorDescription", "Error Description", "View", showErrorDescription, {
