@@ -268,6 +268,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "navigate.searchText": [],
   "code.splitLine": [],
   "editor.scrollToCenter": [],
+  "tree.scrollToCenter": [],
   "editor.scrollUp": [],
   "editor.scrollDown": [],
   "editor.scrollLeft": [],
