@@ -9,7 +9,7 @@ import type { Command, Location } from "@/bindings";
 import { whenSynced } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
-import { basename, relativePath, useProject } from "@/platform/project";
+import { basename, dirname, relativePath, useProject } from "@/platform/project";
 import { choosePath } from "@/platform/choosePath";
 import { fileIconName } from "@/ui";
 import { confirm } from "@/workbench/messages";
@@ -82,8 +82,13 @@ export async function openTsServerLog(view: EditorView) {
       ok: "Enable Logging",
     });
     if (!ok) return;
-    const settings = await call(commands.settingsSet("global", "languages.typescript.tsserverLog", '"verbose"'));
-    useProject.setState({ settings });
+    try {
+      const settings = await call(commands.settingsSet("global", "languages.typescript.tsserverLog", '"verbose"'));
+      useProject.setState({ settings });
+    } catch (e) {
+      reportLspError(view, e, true);
+      return;
+    }
     notifications().notify({
       level: "info",
       title: "TS Server logging is on",
@@ -129,7 +134,6 @@ export async function moveToFile(view: EditorView, args: readonly unknown[]): Pr
     }
   };
   const root = useProject.getState().project?.root ?? "";
-  const dir = ctx.path.slice(0, ctx.path.lastIndexOf("/"));
   openPopup({
     kind: "list",
     anchor: caretAnchor(view, view.state.selection.main.head),
@@ -148,7 +152,7 @@ export async function moveToFile(view: EditorView, args: readonly unknown[]): Pr
         id: "choose",
         label: tx("Choose File…"),
         run: () =>
-          void choosePath({ directory: false, title: tx("Move to File"), defaultPath: dir }).then((f) => {
+          void choosePath({ directory: false, title: tx("Move to File"), defaultPath: dirname(ctx.path) }).then((f) => {
             if (f && f !== ctx.path) void move(f);
           }),
       },

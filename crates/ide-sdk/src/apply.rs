@@ -6,7 +6,7 @@ use crate::exec::{path_with, search_path, which};
 use crate::npm::{has_ts_api, native_typescript, own_typescript};
 use crate::{angular, astro, godot, pinned, vue};
 use crate::{bin_dir, exe, venv_of};
-use ide_core::settings::{InspectionLevel, InspectionSettings, LanguageServerSettings, Settings};
+use ide_core::settings::{InspectionLevel, InspectionSettings, LanguageServerSettings, Settings, TsServerLog};
 use ide_core::version_managers::Tool;
 use ide_core::{IdeError, IdeResult};
 use ide_language::{LanguageConfig, LanguageServerConfig};
@@ -1511,8 +1511,8 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
     if name == "vtsls" {
         // Move to File asks the IDE for the target file (vtsls hides the action by default).
         merge_init_options(cfg, json!({ "vtsls": { "enableMoveToFileCodeAction": true } }));
-        let log = &s.languages.typescript.tsserver_log;
-        if log != "off" {
+        let log = s.languages.typescript.tsserver_log;
+        if log != TsServerLog::Off {
             merge_init_options(cfg, json!({ "typescript": { "tsserver": { "log": log } } }));
         }
     }
@@ -2798,7 +2798,7 @@ mod maven_linkage_tests {
         let off = options(&s);
         assert_eq!(off.pointer("/vtsls/enableMoveToFileCodeAction"), Some(&json!(true)));
         assert!(off.pointer("/typescript/tsserver/log").is_none());
-        s.languages.typescript.tsserver_log = "verbose".into();
+        s.languages.typescript.tsserver_log = TsServerLog::Verbose;
         assert_eq!(options(&s).pointer("/typescript/tsserver/log"), Some(&json!("verbose")));
     }
 

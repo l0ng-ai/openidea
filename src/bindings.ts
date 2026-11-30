@@ -10632,7 +10632,9 @@ export type LanguageServerSettings_Serialize = {
 	codeActionKinds?: string[] | null,
 };
 
-export type LanguagesSettings = {
+export type LanguagesSettings = LanguagesSettings_Serialize | LanguagesSettings_Deserialize;
+
+export type LanguagesSettings_Deserialize = {
 	/**  Explicit plugin formatter, by language id. Empty entries use the normal formatter policy. */
 	pluginFormatters?: { [key in string]: string },
 	python?: PythonSettings,
@@ -10640,7 +10642,7 @@ export type LanguagesSettings = {
 	php?: PhpSettings,
 	rust?: RustSettings,
 	go?: GoSettings,
-	typescript?: TypeScriptSettings,
+	typescript?: TypeScriptSettings_Deserialize,
 	prettier?: ExternalFormatterSettings,
 	oxfmt?: ExternalFormatterSettings,
 	biome?: ExternalFormatterSettings,
@@ -10654,6 +10656,30 @@ export type LanguagesSettings = {
 	arduino?: ArduinoSettings,
 	zig?: ZigSettings,
 	flutter?: FlutterSettings,
+};
+
+export type LanguagesSettings_Serialize = {
+	/**  Explicit plugin formatter, by language id. Empty entries use the normal formatter policy. */
+	pluginFormatters: { [key in string]: string },
+	python: PythonSettings,
+	node: NodeSettings,
+	php: PhpSettings,
+	rust: RustSettings,
+	go: GoSettings,
+	typescript: TypeScriptSettings_Serialize,
+	prettier: ExternalFormatterSettings,
+	oxfmt: ExternalFormatterSettings,
+	biome: ExternalFormatterSettings,
+	/**  dprint formats every file its configuration covers: `languages` is unused. */
+	dprint: ExternalFormatterSettings,
+	ruff: ExternalFormatterSettings,
+	black: ExternalFormatterSettings,
+	java: JavaSettings,
+	ruby: RubySettings,
+	markdown: MarkdownSettings,
+	arduino: ArduinoSettings,
+	zig: ZigSettings,
+	flutter: FlutterSettings,
 };
 
 export type LargeCommitFile = {
@@ -14730,7 +14756,7 @@ export type Settings_Deserialize = {
 	/**  System Settings › HTTP Proxy (global only). */
 	proxy?: ProxySettings,
 	/**  Interpreters / toolchains per language (Python, Node.js, Rust, Go, TypeScript). */
-	languages?: LanguagesSettings,
+	languages?: LanguagesSettings_Deserialize,
 	/**  Project Structure: source / test / resource / excluded folders (project-relative). */
 	projectStructure?: ProjectStructureSettings,
 	/**  Version Control (Git, Commit, Confirmation, Issue Navigation). */
@@ -14811,7 +14837,7 @@ export type Settings_Serialize = {
 	/**  System Settings › HTTP Proxy (global only). */
 	proxy: ProxySettings,
 	/**  Interpreters / toolchains per language (Python, Node.js, Rust, Go, TypeScript). */
-	languages: LanguagesSettings,
+	languages: LanguagesSettings_Serialize,
 	/**  Project Structure: source / test / resource / excluded folders (project-relative). */
 	projectStructure: ProjectStructureSettings,
 	/**  Version Control (Git, Commit, Confirmation, Issue Navigation). */
@@ -15964,10 +15990,15 @@ export type TrustStatus = {
 	decided: boolean,
 };
 
+/**  tsserver's log verbosity, as vtsls' `typescript.tsserver.log` spells it. */
+export type TsServerLog = "off" | "terse" | "normal" | "requestTime" | "verbose";
+
 /**  A file vtsls opens for a document: its project's configuration or the TS Server log. */
 export type TypeScriptFile = "projectConfig" | "serverLog";
 
-export type TypeScriptSettings = {
+export type TypeScriptSettings = TypeScriptSettings_Serialize | TypeScriptSettings_Deserialize;
+
+export type TypeScriptSettings_Deserialize = {
 	/**
 	 *  `bundled` (the server's own TypeScript), `workspace` (`node_modules/typescript`),
 	 *  or a path to a TypeScript `lib` directory.
@@ -15979,16 +16010,34 @@ export type TypeScriptSettings = {
 	 *  vtsls default 3072 dies in a GC death spiral), else unset (vtsls default).
 	 */
 	tsserverMaxMemory?: number,
-	/**
-	 *  tsserver's log (`typescript.tsserver.log`): `off`, `terse`, `normal`, `requestTime`
-	 *  or `verbose`. TypeScript: Open TS Server Log opens it.
-	 */
-	tsserverLog?: string,
+	/**  tsserver's log (`typescript.tsserver.log`). TypeScript: Open TS Server Log opens it. */
+	tsserverLog?: TsServerLog,
 	/**
 	 *  Problems › TypeScript project errors: the project's own `tsc --watch` per root
 	 *  `tsconfig.json` reports the errors of files that are not open.
 	 */
 	watchProblems?: boolean,
+};
+
+export type TypeScriptSettings_Serialize = {
+	/**
+	 *  `bundled` (the server's own TypeScript), `workspace` (`node_modules/typescript`),
+	 *  or a path to a TypeScript `lib` directory.
+	 */
+	version: string,
+	/**
+	 *  tsserver heap limit in MB. `0` = automatic: 8192 when vtsls hosts the Vue
+	 *  plugin (hybrid mode; a Vue project's program alone needs ~3 GiB, and the
+	 *  vtsls default 3072 dies in a GC death spiral), else unset (vtsls default).
+	 */
+	tsserverMaxMemory: number,
+	/**  tsserver's log (`typescript.tsserver.log`). TypeScript: Open TS Server Log opens it. */
+	tsserverLog: TsServerLog,
+	/**
+	 *  Problems › TypeScript project errors: the project's own `tsc --watch` per root
+	 *  `tsconfig.json` reports the errors of files that are not open.
+	 */
+	watchProblems: boolean,
 };
 
 /**  A misspelt word. */

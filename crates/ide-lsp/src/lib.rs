@@ -2845,7 +2845,9 @@ impl LspManager {
                 Some(&cancel),
             )
             .await?;
-        let locs: Vec<lsp::Location> = serde_json::from_value(result).unwrap_or_default();
+        let locs: Vec<lsp::Location> = serde_json::from_value::<Option<_>>(result)
+            .map_err(|e| IdeError::internal(format!("typescript.goToSourceDefinition: {e}")))?
+            .unwrap_or_default();
         let conv = self.conv(t.enc());
         Ok(locs.iter().filter_map(|l| conv.location(l)).collect())
     }
