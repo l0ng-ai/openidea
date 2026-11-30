@@ -54,6 +54,7 @@ import { registerXcodeFiles } from "./xcodeFiles";
 import { registerPubspecCommands } from "./pubspec";
 import { registerGoActions } from "./goActions";
 import { registerSwiftPackageActions } from "./swiftpmActions";
+import { registerCocoaPodsActions } from "./cocoapodsActions";
 import { registerRunTabActions } from "./runTabs";
 import { invalidateGoModules } from "./goModules";
 import { invalidatePythonPackages } from "./pythonPackages";
@@ -487,6 +488,7 @@ export function activate(): () => void {
     registerSwiftPackageActions(),
     registerFlutterBuildActions(),
     registerXcodeCleanActions(),
+    registerCocoaPodsActions(),
     registerRunTabActions(),
     registerComposerInstall(),
     registerNpmInstall(),

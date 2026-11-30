@@ -62,6 +62,7 @@ vi.mock("../find/windowStore", async (orig) => ({
 
 const contributions = await import("@/workbench/contributions");
 const { commands, emitLocalIdeEvent } = await import("@/platform/ipc");
+const { ContextMenuHost } = await import("@/ui");
 const { RecentPopupsOverlay } = await import("../recent/RecentPopups");
 const { cycleSwitcher, showRecentPopup, hideRecentPopup, useRecentPopup } = await import("../recent/store");
 const { openLocation } = await import("../common/open");
@@ -447,6 +448,39 @@ function clickOption(index: number, modifiers = {}) {
   fireEvent.mouseDown(row, modifiers);
   fireEvent.click(row, modifiers);
 }
+
+describe("Search Everywhere result actions", () => {
+  it.each(["keyboard", "right click"] as const)("selects a file in the Project view from the %s menu", async (how) => {
+    const run = vi.fn();
+    const project = useProject.getState().project;
+    useProject.setState({ project: { root: "/p", name: "p", isGit: false } as never });
+    const dispose = registerAction({
+      id: "navigate.selectInProjectView",
+      title: "Select in Project View",
+      run: ({ arg }) => run(arg),
+    });
+    try {
+      render(
+        <>
+          <SearchEverywhereOverlay />
+          <ContextMenuHost />
+        </>,
+      );
+      act(() => showSearchEverywhere("files", { query: "order" }));
+      await tick();
+      if (how === "keyboard") fireEvent.keyDown(screen.getByLabelText("Search query"), { key: "Enter", altKey: true });
+      else fireEvent.contextMenu(resultOptions()[0]!);
+      await tick();
+      fireEvent.click(screen.getByRole("menuitem", { name: /Select in Project View/ }));
+      await tick();
+      expect(run).toHaveBeenCalledExactlyOnceWith("/p/src/OrderController.kt");
+      expect(useSearchEverywhere.getState().open).toBe(false);
+    } finally {
+      dispose();
+      useProject.setState({ project });
+    }
+  });
+});
 
 describe("Search Everywhere multi-selection", () => {
   it("extends, shrinks, crosses the anchor and clamps Shift selection; plain arrows select one", async () => {

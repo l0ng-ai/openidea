@@ -26,6 +26,8 @@ impl ApplicationFocus {
 pub fn changed(app: &tauri::AppHandle, focused: bool) {
     let generation = app.state::<ApplicationFocus>().changed(focused);
     if focused {
+        #[cfg(target_os = "macos")]
+        crate::window_groups::detach_deferred(app);
         return;
     }
     let app = app.clone();

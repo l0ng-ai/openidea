@@ -136,6 +136,8 @@ export interface TabsProps {
   /** Shift+left-click a tab closes it (editor tabs; plain clicks still select). */
   closeOnShiftClick?: boolean;
   onDoubleClick?: (id: string) => void;
+  /** Double click on the empty part of the strip (not on a tab or button), e.g. to maximize the editor. */
+  onBlankDoubleClick?: () => void;
   onContextMenu?: (id: string, e: MouseEvent) => void;
   /** `editor`: 30px with separators (editor tabs); `compact`: 28px plain (popups, tool window sub-tabs). */
   variant?: "editor" | "compact";
@@ -176,6 +178,7 @@ export function Tabs({
   onTogglePin,
   closeOnShiftClick,
   onDoubleClick,
+  onBlankDoubleClick,
   onContextMenu,
   variant = "editor",
   trailing,
@@ -397,7 +400,18 @@ export function Tabs({
   );
 
   return (
-    <div className={stripClass} ref={stripRef}>
+    <div
+      className={stripClass}
+      ref={stripRef}
+      onDoubleClick={
+        onBlankDoubleClick
+          ? (e) => {
+              // Only the strip's own background counts: tabs, buttons and trailing content handle their own clicks.
+              if (e.target === e.currentTarget || e.target === scrollRef.current) onBlankDoubleClick();
+            }
+          : undefined
+      }
+    >
       {vertical && trailing && <div className={styles.trailing}>{trailing}</div>}
       <div
         ref={scrollRef}

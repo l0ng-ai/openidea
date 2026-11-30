@@ -333,7 +333,7 @@ a token.
 
 <!-- BEGIN GENERATED TOKEN REFERENCE: pnpm gen:theme-docs -->
 
-272 themeable tokens: 126 in the UI theme file, 146 in the editor colour scheme file.
+275 themeable tokens: 128 in the UI theme file, 147 in the editor colour scheme file.
 
 ### Surfaces (UI theme)
 
@@ -482,6 +482,7 @@ a token.
 | `--syn-escape` | `#cf8e6d` | `#0037a6` |
 | `--syn-regexp` | `#42c3d4` | `#264eff` |
 | `--syn-tag` | `#d5b778` | `#0033b3` |
+| `--syn-custom-tag` | `#2fbaa3` | `#b21dbf` |
 | `--syn-attribute` | `#bcbec4` | `#174ad4` |
 | `--syn-todo` | `#8bb33d` | `#008dde` |
 | `--syn-link` | `#548af7` | `#006dcc` |
@@ -662,6 +663,8 @@ a token.
 | `--bg-search-match` | `#ba9752` | `#fee6b1` |
 | `--bg-search-match-current` | `#f2c55c` | `#fcd47e` |
 | `--fg-search-match` | `#191a1c` | `#000000` |
+| `--bg-list-match` | `#ba9752` | `#fee6b1` |
+| `--fg-list-match` | `#191a1c` | `#000000` |
 | `--bg-dialog` | `#191a1c` | `#f7f8f9` |
 | `--bg-popup-inline` | `#26282c` | `#f7f8f9` |
 | `--bg-popup-advertiser` | `#26282c` | `#f7f8f9` |

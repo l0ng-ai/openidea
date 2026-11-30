@@ -362,21 +362,24 @@ fn find_binary_in(
 /// [`find_binary`], plus Xcode's toolchain on macOS (`xcrun -f lldb-dap`): Xcode ships
 /// lldb-dap without putting it on `PATH`.
 pub fn resolve_binary(command: &str, cwd: &Path) -> Option<PathBuf> {
-    find_binary(command, cwd).or_else(|| xcrun_tool(command))
+    find_binary(command, cwd).or_else(|| xcrun_tool(command, cwd))
 }
 
+/// `cwd`, inside a project, picks the project's Xcode (`DEVELOPER_DIR`).
 #[cfg(target_os = "macos")]
-fn xcrun_tool(command: &str) -> Option<PathBuf> {
+fn xcrun_tool(command: &str, cwd: &Path) -> Option<PathBuf> {
     if command != "lldb-dap" {
         return None;
     }
-    let out = std::process::Command::new("/usr/bin/xcrun").args(["-f", command]).stderr(Stdio::null()).output().ok()?;
+    let mut cmd = std::process::Command::new("/usr/bin/xcrun");
+    cmd.current_dir(cwd);
+    let out = ide_core::process::prepare(&mut cmd).args(["-f", command]).stderr(Stdio::null()).output().ok()?;
     let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
     (out.status.success() && is_executable(&path, false)).then_some(path)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn xcrun_tool(_command: &str) -> Option<PathBuf> {
+fn xcrun_tool(_command: &str, _cwd: &Path) -> Option<PathBuf> {
     None
 }
 
