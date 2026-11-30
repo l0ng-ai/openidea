@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { completedSyntaxTree } from "@/test/syntax";
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
-import { findLanguageDescription, loadSupport } from "./languages";
+import { findLanguageDescription, loadSupport } from "../languages";
 
 const highlighter = tagHighlighter([
   { tag: t.keyword, class: "keyword" },
@@ -25,9 +25,19 @@ async function tokens(source: string) {
   const support = await loadSupport(desc);
   const state = EditorState.create({ doc: source, extensions: [support!] });
   const result: { text: string; style: string }[] = [];
-  highlightTree(completedSyntaxTree(state), highlighter, (from, to, style) =>
-    result.push({ text: source.slice(from, to), style }),
-  );
+  let last = { to: -1, style: "" };
+  // One span per run of a style on a line, as the editor draws it.
+  highlightTree(completedSyntaxTree(state), highlighter, (from, to, style) => {
+    source
+      .slice(from, to)
+      .split("\n")
+      .forEach((text, i) => {
+        const prev = result.at(-1);
+        if (i == 0 && prev && last.to == from && last.style == style) prev.text += text;
+        else result.push({ text, style });
+      });
+    last = { to, style };
+  });
   return result;
 }
 
