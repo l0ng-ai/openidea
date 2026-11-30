@@ -318,6 +318,32 @@ describe("build feature", () => {
     });
   });
 
+  it("drops a finished build's late events once a launch build owns the Build window", async () => {
+    const run = startBuild("build");
+    await act(async () => {});
+    const late = fake.emit!;
+    await act(async () => {
+      fake.resolve(result([], true));
+      await run;
+    });
+    const follower = followLaunchBuild(44 as never, "Build before launch: App");
+    follower.onEvent({ kind: "started", system: "maven", title: "launch" });
+    await act(async () => {
+      late({ kind: "step", command: "stale-step", cwd: "/stale" });
+      late({ kind: "output", text: "stale\n", stderr: false });
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    const s = useBuildRun.getState();
+    expect(s.lines.map((l) => l.text)).not.toContain("stale");
+    expect(s.stepCwd).toBeNull();
+    follower.finish("success");
+    await act(async () => {
+      late({ kind: "output", text: "stale2\n", stderr: false });
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(useBuildRun.getState().lines.map((l) => l.text)).not.toContain("stale2");
+  });
+
   it("streams a failing build into the tree and console, then notifies and clears next time", async () => {
     const run = startBuild("build");
     await act(async () => {});

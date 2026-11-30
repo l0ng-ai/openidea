@@ -252,7 +252,8 @@ async function executeBuild(
   currentBuild = request;
   // Tauri delivers a channel message over 8 KiB through an async fetch and holds the later ones back
   // to keep their order, so output can still arrive after the command's result. It belongs to this
-  // build until another one starts; messages and progress are complete in the result by then.
+  // build until another build (or a launch build) takes the window; messages and progress are complete
+  // in the result by then.
   const accepts = () => currentBuild === request;
   let finished = false;
   await maybeEditorService()
@@ -398,6 +399,7 @@ export function followLaunchBuild(
   const take = () => {
     if (owned || isBuilding()) return;
     owned = true;
+    currentBuild = null;
     const previous = useBuildRun.getState().files;
     useBuildRun.setState({ ...INITIAL, request, kind: "build", title, status: "running", files: previous });
     setContext(BUILD_LAST_STATUS, null);
