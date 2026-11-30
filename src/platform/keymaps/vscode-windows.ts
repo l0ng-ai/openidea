@@ -45,6 +45,7 @@ export const vscodeWindows: Record<string, string[]> = {
   "project.rename": ["F2"],
   "project.delete": ["Delete"],
   "db.drop": ["Delete"],
+  "agents.deleteTasks": ["Delete"],
   "project.copyAbsolutePath": ["Alt+Shift+C"],
   "project.open": [],
   "project.openInRightSplit": ["Ctrl+Enter"],

@@ -6,7 +6,13 @@
  * out). The rest is listed as not imported.
  */
 import { Fragment, useEffect, useState } from "react";
-import type { CustomKeymap, JetBrainsSettings, LanguageCodeStyle, LanguageInfo } from "@/bindings";
+import type {
+  CustomKeymap,
+  JetBrainsRecentImport,
+  JetBrainsSettings,
+  LanguageCodeStyle,
+  LanguageInfo,
+} from "@/bindings";
 import { actionToggled, executeAction, getAction } from "@/platform/actions";
 import { customSchemes } from "@/platform/colorScheme";
 import { createFontProbeCanvas, fontsLoaded, monoFontFamily } from "@/platform/fonts";
@@ -18,6 +24,7 @@ import { guessOs } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
 import { ask } from "@/workbench/messages";
+import { loadRecent } from "@/features/welcome/recent";
 import { parseJetBrainsTemplates, type JetBrainsTemplateImport } from "@/features/templates/live/jetbrains";
 import { saveImportedTemplates } from "@/features/templates/live/store";
 import styles from "./app.module.css";
@@ -480,10 +487,25 @@ function Summary({ plan, pending }: { plan: JetBrainsImportPlan; pending?: Promi
   );
 }
 
+/** What importing a JetBrains IDE's recent projects did. */
+export function recentImportSummary({ imported, groups, missing }: JetBrainsRecentImport): string {
+  return tx`Imported ${imported} recent projects and ${groups} project groups, skipped ${missing} whose folder is missing.`;
+}
+
 /** Reads `path`, asks, then writes the mapped settings to the global layer. */
 export async function importJetBrainsSettings(path: string) {
   const bundle = await call(commands.settingsReadJetbrains(path));
   const plan = await planJetBrainsImport(bundle, await commands.settingsGetGlobal());
+  // An IDE's settings folder (not an exported archive) has its recent projects.
+  const recent = await call(commands.recentImportJetbrains(path, true)).catch(() => null);
+  const hasRecent = !!recent && (recent.imported > 0 || recent.groups > 0);
+  if (hasRecent) {
+    const { imported, groups, missing } = recent;
+    plan.rows.push({
+      label: tx("Recent projects"),
+      value: tx`${imported} new, ${groups} new project groups, ${missing} skipped (folder missing)`,
+    });
+  }
   const plugins = plan.plugins;
   // Looked up while the confirmation is open; it shows the answer when it comes.
   const pending = plugins?.candidates.length
@@ -491,7 +513,7 @@ export async function importJetBrainsSettings(path: string) {
         .then((market) => suggestPlugins(plugins.candidates, market))
         .catch(() => null)
     : undefined;
-  if (!plan.writes.length && !plan.liveTemplates?.templates.length && !pending && !plugins?.vim) {
+  if (!plan.writes.length && !plan.liveTemplates?.templates.length && !pending && !plugins?.vim && !hasRecent) {
     const details = [...plan.invalid, ...(plan.liveTemplates?.skipped ?? [])].join(", ");
     notifications().notify({
       level: "warning",
@@ -515,7 +537,14 @@ export async function importJetBrainsSettings(path: string) {
   if (plan.liveTemplates?.templates.length) saveImportedTemplates(plan.liveTemplates.templates);
   useProject.setState({ settings });
   if (plugins?.vim && !actionToggled(getAction("vim.toggle"))) void executeAction("vim.toggle");
-  notifications().notify({ level: "info", title: "Settings imported", body: path, key: "app.settingsImport" });
+  const imported = hasRecent ? await call(commands.recentImportJetbrains(path, false)).catch(() => null) : null;
+  if (imported) void loadRecent();
+  notifications().notify({
+    level: "info",
+    title: "Settings imported",
+    body: imported ? recentImportSummary(imported) : path,
+    key: "app.settingsImport",
+  });
   if (useProject.getState().project && plan.inspectionProfiles?.length)
     offerInspectionProfiles(plan.inspectionProfiles);
   void pending?.then((s) => s?.install.length && offerPlugins(s.install));

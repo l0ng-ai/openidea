@@ -17,7 +17,7 @@ pub async fn ios_simulators(host: &Host, window: &str) -> IdeResult<Option<Vec<I
     if !cfg!(target_os = "macos") || !simulator::is_xcode_project(&root) {
         return Ok(None);
     }
-    blocking(simulator::list).await.map(Some)
+    blocking(move || simulator::list(&root)).await.map(Some)
 }
 
 /// Boots a simulator; returns once it is booted.
