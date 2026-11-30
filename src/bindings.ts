@@ -8162,7 +8162,7 @@ export type ExternalFormatterSettings = {
 
 /**  A session on this machine that no task holds yet. */
 export type ExternalSession = {
-	/**  The [`crate::AgentProvider`] id that owns it (`claude`, `codex`). */
+	/**  The [`crate::AgentProvider`] id that owns it (`claude`, `codex`, `copilot`). */
 	provider: string,
 	/**  The id resuming it names (`--resume`, `thread/resume`). */
 	sessionId: string,
