@@ -190,6 +190,27 @@ pub static TOOLS: &[ToolSpec] = &[
         needs: NODE,
         homepage: "https://github.com/devcontainers/cli",
     },
+    // A native Rust port of the Dev Containers CLI: same `devcontainer up` flags and result, no Node.js.
+    ToolSpec {
+        name: "devcontainer-rs",
+        display: "Dev Containers CLI (Rust)",
+        kind: Cli,
+        commands: &["devcontainer"],
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "jooh/devcontainer-rs" },
+            assets: &[
+                rule(Mac, Arm64, "devcontainer-aarch64-apple-darwin.tar.gz"),
+                rule(Mac, X64, "devcontainer-x86_64-apple-darwin.tar.gz"),
+                rule(Linux, Arm64, "devcontainer-aarch64-unknown-linux-musl.tar.gz"),
+                rule(Linux, X64, "devcontainer-x86_64-unknown-linux-musl.tar.gz"),
+            ],
+            locate: &["devcontainer"],
+        },
+        fallback: None,
+        version: ver("devcontainer"),
+        needs: &[],
+        homepage: "https://github.com/jooh/devcontainer-rs",
+    },
     ToolSpec {
         name: "gh",
         display: "GitHub CLI",
@@ -1578,9 +1599,14 @@ mod tests {
 
     #[test]
     fn every_release_tool_covers_mac_linux_windows() {
+        // devcontainer-rs publishes no Windows build; there the npm Dev Containers CLI remains.
+        const NO_WINDOWS: &[&str] = &["devcontainer-rs"];
         for t in TOOLS {
             if let Method::Release { assets, .. } = t.method {
                 for os in [Mac, Linux, Windows] {
+                    if os == Windows && NO_WINDOWS.contains(&t.name) {
+                        continue;
+                    }
                     assert!(assets.iter().any(|r| r.os == os), "{} has no {os:?} asset", t.name);
                 }
             }

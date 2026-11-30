@@ -19,8 +19,14 @@ tool window.
 
 - Docker installed on your machine, with the daemon of the current Docker context running locally. The project folder
   is bind-mounted into the container, so a daemon on another machine doesn't work.
-- The Dev Containers CLI (`devcontainer`). Install **Dev Containers CLI** from
-  **Settings › Languages & Frameworks › Language Servers** (it needs Node.js), or put `devcontainer` on your `PATH`.
+- The Dev Containers CLI (`devcontainer`). Install one from **Settings › Languages & Frameworks › Language Servers**,
+  or put `devcontainer` on your `PATH`:
+  - **Dev Containers CLI (Rust)** is [devcontainer-rs](https://github.com/jooh/devcontainer-rs), a native port that
+    downloads as a single binary and needs no Node.js. It is available on Linux and macOS.
+  - **Dev Containers CLI** is the official one, installed with npm (it needs Node.js).
+
+  When both are installed, the IDE uses the Rust one.
+
 - A `.devcontainer/devcontainer.json`, `.devcontainer.json`, or `.devcontainer/<name>/devcontainer.json` in the project folder.
 - The project must be trusted: building the container runs the project's commands (`initializeCommand`, the
   Dockerfile build).

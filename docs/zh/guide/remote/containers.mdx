@@ -16,8 +16,13 @@ OpenIDEA 以两种方式使用容器：
 ### 前提条件
 
 - 本机已安装 Docker，且当前 Docker 上下文的守护进程运行在本机。项目文件夹要绑定挂载进容器，所以其他机器上的守护进程不行。
-- Dev Containers CLI（`devcontainer`）。可以在**设置 › 语言和框架 › 语言服务器**中安装 **Dev Containers CLI**（需要 Node.js），
-  也可以自己把 `devcontainer` 放到 `PATH` 中。
+- Dev Containers CLI（`devcontainer`）。可以在**设置 › 语言和框架 › 语言服务器**中安装，也可以自己把 `devcontainer` 放到 `PATH` 中：
+  - **Dev Containers CLI (Rust)** 即 [devcontainer-rs](https://github.com/jooh/devcontainer-rs)，原生移植版，下载单个可执行文件即可，
+    无需 Node.js。支持 Linux 和 macOS。
+  - **Dev Containers CLI** 是官方版本，通过 npm 安装（需要 Node.js）。
+
+  两者都已安装时，IDE 使用 Rust 版本。
+
 - 项目文件夹中有 `.devcontainer/devcontainer.json`、`.devcontainer.json` 或 `.devcontainer/<名称>/devcontainer.json`。
 - 项目必须已受信任：构建容器会执行项目自带的命令（`initializeCommand`、Dockerfile 构建）。
 - 容器为 x86_64 或 aarch64 上的 Linux。
