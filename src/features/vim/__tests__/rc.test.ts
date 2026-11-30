@@ -206,6 +206,7 @@ describe(":action ids", () => {
       "editor.splitDown",
       "vcs.update",
       "vcs.copyBranchName",
+      "navigate.selectInProjectView",
     ]);
     const missing = Object.entries(IDEA_ACTIONS).filter(([, id]) => !known.has(id));
     expect(missing).toEqual([]);

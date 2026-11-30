@@ -285,6 +285,11 @@ export const taskActions: Action[] = [
     hidden: true,
     run: ({ arg }) => {
       if (typeof arg === "string") openTask(arg);
+      // `{ task, focus: false }`: a click in the task list opens the session and keeps focus there.
+      else if (arg && typeof arg === "object" && typeof (arg as { task?: unknown }).task === "string") {
+        const { task, focus } = arg as { task: string; focus?: unknown };
+        openTask(task, { focus: focus !== false });
+      }
     },
   },
   {
@@ -396,6 +401,8 @@ export const taskActions: Action[] = [
     title: "Delete Agent Tasks",
     category: "Agents",
     hidden: true,
+    // Without an argument the shortcut deletes the task list's selection.
+    keyWhen: "agentTaskListFocus",
     run: ({ arg }) => confirmDelete(resolveTasks(arg)),
   },
   {
