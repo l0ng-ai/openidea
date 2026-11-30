@@ -46,6 +46,29 @@ pub fn schemes(root: &Path) -> Vec<XcodeScheme> {
     containers.iter().flat_map(|c| container_schemes(c)).collect()
 }
 
+/// The `.xcworkspace` `pod install` wrote next to the app's project, when `root` has a `Podfile`:
+/// the one named after an `.xcodeproj` in `root`, else the first by name (a leftover workspace
+/// may sit beside it). The project alone doesn't link the pods, so its schemes are built through
+/// this workspace, which usually has no schemes of its own. The frontend picks the same one
+/// (`podsWorkspace` in `src/features/run/cocoapodsActions.ts`).
+pub fn pods_workspace(root: &Path) -> Option<PathBuf> {
+    if !root.join("Podfile").is_file() {
+        return None;
+    }
+    let mut dirs: Vec<PathBuf> = fs::read_dir(root).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    dirs.sort();
+    let has_ext = |p: &Path, ext: &str| p.extension().is_some_and(|e| e == ext);
+    let projects: Vec<_> = dirs.iter().filter(|p| has_ext(p, "xcodeproj")).filter_map(|p| p.file_stem()).collect();
+    let workspaces: Vec<&PathBuf> = dirs.iter().filter(|p| has_ext(p, "xcworkspace")).collect();
+    let named = workspaces.iter().find(|w| w.file_stem().is_some_and(|s| projects.contains(&s)));
+    named.or(workspaces.first()).map(|w| (*w).clone())
+}
+
+/// The `Pods/` folder of a CocoaPods project: its `Pods.xcodeproj` is generated, not the app.
+pub fn is_pods_dir(dir: &Path) -> bool {
+    dir.file_name().is_some_and(|n| n == "Pods") && dir.parent().is_some_and(|p| p.join("Podfile").is_file())
+}
+
 fn container_schemes(container: &Path) -> Vec<XcodeScheme> {
     let mut out: Vec<XcodeScheme> = Vec::new();
     let mut add = |dir: PathBuf, shared: bool| {
@@ -155,15 +178,20 @@ fn resolve(reference: &str, container: &Path) -> PathBuf {
 
 /// Completes an `xcodebuild test` launch: a simulator destination unless the configuration names
 /// one, and a fresh `-resultBundlePath` under `bundles` (xcodebuild refuses an existing one). The
-/// bundles of this configuration's earlier runs are removed.
-pub fn prepare_test(config: &mut crate::RunConfig, bundles: &Path) -> std::io::Result<()> {
+/// bundles of this configuration's earlier runs are removed. Run with Coverage names the bundle
+/// itself in [`RESULT_BUNDLE_PARAM`].
+pub fn prepare_test(config: &mut crate::RunConfig, dir: &Path, bundles: &Path) -> std::io::Result<()> {
     if !config.args.iter().any(|a| a == "-destination")
-        && let Some(udid) = default_simulator()
+        && let Some(udid) = default_simulator(dir)
     {
         config.args.extend(["-destination".to_owned(), format!("id={udid}")]);
     }
     if let Some(at) = config.args.iter().position(|a| a == "-resultBundlePath") {
         config.args.drain(at..(at + 2).min(config.args.len()));
+    }
+    if let Some(bundle) = config.extras.params.get(RESULT_BUNDLE_PARAM).cloned() {
+        config.args.extend(["-resultBundlePath".to_owned(), bundle]);
+        return Ok(());
     }
     let prefix: String = config.id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
     fs::create_dir_all(bundles)?;
@@ -178,10 +206,11 @@ pub fn prepare_test(config: &mut crate::RunConfig, bundles: &Path) -> std::io::R
     Ok(())
 }
 
-/// The booted iOS simulator, otherwise the first iPhone of the newest iOS runtime.
-pub fn default_simulator() -> Option<String> {
+/// The booted iOS simulator, otherwise the first iPhone of the newest iOS runtime. `dir` (inside
+/// the project) picks the project's Xcode.
+pub fn default_simulator(dir: &Path) -> Option<String> {
     let mut cmd = std::process::Command::new("xcrun");
-    cmd.args(["simctl", "list", "devices", "available", "-j"]);
+    cmd.args(["simctl", "list", "devices", "available", "-j"]).current_dir(dir);
     let out = ide_core::process::prepare(&mut cmd).output().ok()?;
     pick_simulator(&String::from_utf8_lossy(&out.stdout))
 }
@@ -211,6 +240,8 @@ fn pick_simulator(json: &str) -> Option<String> {
 /// [`default_simulator`]: the one place a device selector can feed its choice into.
 /// [`MAC`] runs an app that supports both on the Mac instead.
 pub const SIMULATOR_PARAM: &str = "simulator";
+/// The result bundle an `xcodebuild test` launch writes, when the caller reads it afterwards.
+pub const RESULT_BUNDLE_PARAM: &str = "resultBundle";
 
 /// Set (to anything but empty) by Debug: the app is launched suspended
 /// (`simctl launch --wait-for-debugger`) until the debugger attaches to the pid simctl prints.
@@ -380,7 +411,7 @@ pub fn destination(dir: &Path, params: &BTreeMap<String, String>, derived_data: 
     }
     let udid = match Some(simulator.trim()).filter(|s| !s.is_empty() && *s != MAC) {
         Some(udid) => udid.to_owned(),
-        None => default_simulator().ok_or_else(|| IdeError::unavailable("No iOS simulator is available"))?,
+        None => default_simulator(dir).ok_or_else(|| IdeError::unavailable("No iOS simulator is available"))?,
     };
     Ok(format!("id={udid}"))
 }
@@ -531,12 +562,16 @@ mod tests {
             allow_parallel: false,
             extras: Default::default(),
         };
-        prepare_test(&mut config, dir.path()).unwrap();
+        prepare_test(&mut config, dir.path(), dir.path()).unwrap();
         assert_eq!(config.args[..3], ["test", "-destination", "id=X"]);
         assert_eq!(config.args[3], "-resultBundlePath");
         assert!(config.args[4].contains("xcode_test_A-") && config.args[4].ends_with(".xcresult"));
         assert_eq!(config.args.len(), 5);
         assert!(!old.exists() && other.exists());
+
+        config.extras.params.insert(RESULT_BUNDLE_PARAM.into(), "/cov/r.xcresult".into());
+        prepare_test(&mut config, dir.path(), dir.path()).unwrap();
+        assert_eq!(config.args[3..], ["-resultBundlePath", "/cov/r.xcresult"]);
     }
 
     #[test]
