@@ -109,6 +109,8 @@ pub struct StatusEntry {
     pub tree_conflicted: bool,
     /// Scheduled with history (a copy or the destination of a move).
     pub copied: bool,
+    /// Switched to another URL than its folder's (`svn switch` of a subtree; `S`).
+    pub switched: bool,
     /// The other half of a move. svn prints it relative to the command's target;
     /// [`WorkingCopy::entries`](crate::WorkingCopy::entries) makes it absolute.
     pub moved_from: Option<String>,
@@ -130,6 +132,7 @@ impl StatusEntry {
             props: "none".into(),
             tree_conflicted: false,
             copied: false,
+            switched: false,
             moved_from: None,
             moved_to: None,
             revision: None,
@@ -160,6 +163,7 @@ pub(crate) fn status(xml: &[u8]) -> IdeResult<Vec<StatusEntry>> {
                 props: wc.attr("props").unwrap_or("none").to_owned(),
                 tree_conflicted: wc.attr("tree-conflicted") == Some("true"),
                 copied: wc.attr("copied") == Some("true"),
+                switched: wc.attr("switched") == Some("true"),
                 moved_from: moved(wc.attr("moved-from")),
                 moved_to: moved(wc.attr("moved-to")),
                 revision: wc.attr("revision").and_then(|r| r.parse().ok()),

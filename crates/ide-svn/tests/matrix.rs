@@ -251,3 +251,193 @@ fn m1_keywords_are_not_changes() {
     let hunks = wc.line_hunks(&path, &edited, false, utf8()).unwrap();
     assert_eq!((hunks.len(), hunks[0].start), (1, 1));
 }
+
+// ---- 2. working-copy shapes ----
+
+/// An independent checkout inside a working copy is a working copy of its own: the outer
+/// one lists it as one unversioned folder and never reaches into it.
+#[test]
+fn m2_nested_independent_checkout() {
+    let Some(repo) = repo() else { return };
+    let outer = repo.checkout("outer");
+    let a = write(&outer, "a.txt", "a\n");
+    outer.files_added(std::slice::from_ref(&a)).unwrap();
+    commit(&outer, &[], "a");
+    let inner_root = outer.root().join("inner");
+    repo.svn(&repo.base, &["checkout", "-q", &format!("{}/branches", repo.url), inner_root.to_str().unwrap()]);
+    let inner = ide_svn::WorkingCopy::discover(&inner_root, ctx()).unwrap().unwrap();
+    assert_eq!(inner.root(), inner_root);
+    let b = write(&inner, "b.txt", "b\n");
+    inner.files_added(std::slice::from_ref(&b)).unwrap();
+    assert_eq!(rows(&inner), ["b.txt:Added"]);
+    assert_eq!(rows(&outer), ["inner:Untracked"], "the outer working copy sees an unversioned folder");
+    std::fs::write(&a, "edited\n").unwrap();
+    commit(&outer, &[], "outer only");
+    assert_eq!(rows(&inner), ["b.txt:Added"], "untouched by the outer commit");
+    assert_eq!(WorkingCopyRoot::of(&b), inner_root);
+}
+
+struct WorkingCopyRoot;
+impl WorkingCopyRoot {
+    fn of(path: &Path) -> PathBuf {
+        ide_svn::WorkingCopy::discover(path, ctx()).unwrap().unwrap().root().to_path_buf()
+    }
+}
+
+/// `svn:externals`, a folder and a file: the update brings them; their own changes are
+/// not the outer working copy's (status runs with --ignore-externals, a commit leaves them
+/// alone). externals_tests.py (checkout_with_externals, update_lose_external,
+/// file_externals); IntelliJ SvnExternalTest.
+#[test]
+fn m2_externals_are_left_to_themselves() {
+    let Some(repo) = repo() else { return };
+    let cancel = CancellationToken::new();
+    let source = repo.base.join("lib-import");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("l.txt"), "lib\n").unwrap();
+    repo.svn(
+        &repo.base,
+        &["import", "-q", "-m", "lib", source.to_str().unwrap(), &format!("{}/branches/lib", repo.url)],
+    );
+    let wc = repo.checkout("wc");
+    let shared = write(&wc, "shared.txt", "shared\n");
+    wc.files_added(std::slice::from_ref(&shared)).unwrap();
+    commit(&wc, &[], "shared");
+    wc.update(&[], None, &cancel).unwrap();
+    wc.set_property(wc.root(), "svn:externals", Some("^/branches/lib ext\n^/trunk/shared.txt ext-file.txt\n")).unwrap();
+    commit(&wc, &[wc.root().to_path_buf()], "externals");
+    wc.update(&[], None, &cancel).unwrap();
+    assert_eq!(std::fs::read_to_string(wc.root().join("ext/l.txt")).unwrap(), "lib\n");
+    assert_eq!(std::fs::read_to_string(wc.root().join("ext-file.txt")).unwrap(), "shared\n");
+    assert!(wc.status().unwrap().is_empty(), "externals are not changes: {:?}", rows(&wc));
+    std::fs::write(wc.root().join("ext/l.txt"), "edited in the external\n").unwrap();
+    std::fs::write(&shared, "edited here\n").unwrap();
+    assert_eq!(rows(&wc), ["shared.txt:Modified"]);
+    commit(&wc, &[], "outer");
+    assert!(svn_status(&repo, &wc).contains("ext/l.txt") || svn_status(&repo, &wc).contains("ext"));
+    // The external's own working copy still has its change.
+    let ext = ide_svn::WorkingCopy::discover(&wc.root().join("ext"), ctx()).unwrap().unwrap();
+    assert_eq!(rows(&ext), ["l.txt:Modified"]);
+}
+
+/// Sparse checkouts keep their depth: an update does not bring what was left out, status and
+/// commit work on what is there. depth_tests.py (depth_empty_checkout, depth_immediates_*).
+#[test]
+fn m2_sparse_checkouts() {
+    let Some(repo) = repo() else { return };
+    let cancel = CancellationToken::new();
+    let full = repo.checkout("full");
+    write(&full, "top.txt", "t\n");
+    write(&full, "dir/inside.txt", "i\n");
+    write(&full, "dir/deeper/deep.txt", "d\n");
+    full.files_added(&[full.root().join("top.txt"), full.root().join("dir")]).unwrap();
+    commit(&full, &[], "tree");
+    let mut wcs = Vec::new();
+    for (depth, expected) in [
+        (ide_svn::Depth::Empty, vec![]),
+        (ide_svn::Depth::Files, vec!["top.txt"]),
+        (ide_svn::Depth::Immediates, vec!["dir", "top.txt"]),
+    ] {
+        let dest = repo.base.join(format!("{depth:?}"));
+        let wc =
+            ide_svn::WorkingCopy::checkout(&format!("{}/trunk", repo.url), None, &dest, depth, ctx(), &cancel).unwrap();
+        let mut names: Vec<String> = std::fs::read_dir(wc.root())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n != ".svn")
+            .collect();
+        names.sort();
+        assert_eq!(names, expected, "{depth:?}");
+        assert!(wc.status().unwrap().is_empty(), "{depth:?}: {:?}", rows(&wc));
+        wc.update(&[], None, &cancel).unwrap();
+        assert!(!wc.root().join("dir/inside.txt").exists(), "{depth:?}: the depth stays");
+        wcs.push(wc);
+    }
+    for (i, wc) in wcs.iter().enumerate() {
+        let new = write(wc, &format!("new-{i}.txt"), "n\n");
+        commit(wc, std::slice::from_ref(&new), "from a sparse checkout");
+        assert!(wc.status().unwrap().is_empty());
+    }
+}
+
+/// A subtree switched to a branch shows `S` in svn and commits to the branch; the working
+/// copy's label stays the root's line. switch_tests.py (commit_switched_things).
+#[test]
+fn m2_switched_subtree_and_mixed_revisions() {
+    let Some(repo) = repo() else { return };
+    let cancel = CancellationToken::new();
+    let wc = repo.checkout("wc");
+    let f = write(&wc, "sub/f.txt", "trunk\n");
+    wc.files_added(&[wc.root().join("sub")]).unwrap();
+    commit(&wc, &[], "sub");
+    wc.create_line("branches/b", "branch", &cancel).unwrap();
+    wc.update(&[], None, &cancel).unwrap();
+    repo.svn(wc.root(), &["switch", "-q", &format!("{}/branches/b/sub", repo.url), "sub"]);
+    assert!(svn_status(&repo, &wc).contains("S"), "{}", svn_status(&repo, &wc));
+    assert!(wc.status().unwrap().is_empty(), "switched is no change: {:?}", rows(&wc));
+    assert_eq!(wc.head_label().as_deref(), Some("trunk"));
+    std::fs::write(&f, "on the branch\n").unwrap();
+    let rev = commit(&wc, &[], "into the switched subtree");
+    let files: Vec<String> = wc.commit_files(&rev).unwrap().into_iter().map(|c| c.path).collect();
+    assert_eq!(files, ["/branches/b/sub/f.txt"], "outside the working copy's line: the repository path");
+    // Mixed revisions: the file is newer than the folder; its base is still its own.
+    assert_eq!(wc.file_at(&f, None, utf8()).unwrap().as_deref(), Some("on the branch\n"));
+    let entries = wc.entries(&[]).unwrap();
+    assert!(entries.iter().any(|e| e.path.ends_with("sub") && e.switched), "{entries:?}");
+}
+
+/// A working copy svn has to upgrade (E155036) is an error with that advice; a stale lock (`L`,
+/// E155004) asks for Cleanup and Cleanup clears it.
+#[test]
+fn m2_old_format_and_stale_lock() {
+    let Some(repo) = repo() else { return };
+    let Some(sqlite) =
+        std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join("sqlite3")).find(|p| p.is_file())
+    else {
+        return; // Simulating these needs sqlite3 (not on Windows runners).
+    };
+    let sql = |wc: &Path, statement: &str| {
+        let status = std::process::Command::new(&sqlite).arg(wc.join(".svn/wc.db")).arg(statement).status().unwrap();
+        assert!(status.success());
+    };
+    let wc = repo.checkout("wc");
+    let a = write(&wc, "a.txt", "a\n");
+    wc.files_added(std::slice::from_ref(&a)).unwrap();
+    commit(&wc, &[], "a");
+    sql(wc.root(), "insert into WC_LOCK (wc_id, local_dir_relpath, locked_levels) values (1, '', -1)");
+    std::fs::write(&a, "b\n").unwrap();
+    let err = wc.commit("locked", &ide_vcs::CommitOptions::default(), &|_: &Path| Ok(utf8())).unwrap_err();
+    assert!(err.message.contains("Cleanup"), "{err:?}");
+    wc.cleanup(&CancellationToken::new()).unwrap();
+    commit(&wc, &[], "after cleanup");
+
+    let old = repo.checkout("old");
+    sql(old.root(), "pragma user_version = 29");
+    let err = ide_svn::WorkingCopy::discover(old.root(), ctx()).unwrap_err();
+    assert!(err.message.contains("svn upgrade"), "{err:?}");
+}
+
+/// A Git repository inside a working copy, and a folder with both `.git` and `.svn`, are
+/// routed by the host (crates/ide-host/tests/svn.rs); here: svn lists the Git checkout as an
+/// unversioned folder and never touches it.
+#[test]
+fn m2_git_inside_a_working_copy() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let git = wc.root().join("tool");
+    std::fs::create_dir(&git).unwrap();
+    let status = std::process::Command::new("git").arg("init").arg("-q").arg(&git).status();
+    if !status.is_ok_and(|s| s.success()) {
+        return;
+    }
+    std::fs::write(git.join("g.txt"), "g\n").unwrap();
+    assert_eq!(rows(&wc), ["tool:Untracked"]);
+    // Discarding the root, or the Git checkout's own row, never deletes another repository.
+    wc.discard(std::slice::from_ref(&wc.root().to_path_buf())).unwrap();
+    wc.discard(std::slice::from_ref(&git)).unwrap();
+    assert!(git.join(".git").exists() && git.join("g.txt").exists());
+    // An unversioned file next to it does go, as an untracked file does in Git.
+    let stray = write(&wc, "stray.txt", "s\n");
+    wc.discard(std::slice::from_ref(&wc.root().to_path_buf())).unwrap();
+    assert!(!stray.exists());
+}

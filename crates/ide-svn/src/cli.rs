@@ -577,7 +577,13 @@ pub(crate) fn classify(stderr: &str) -> IdeError {
         );
     }
     if any(WC_LOCKED) {
-        return tool(ErrorKind::Unavailable, format!("the working copy is locked; run Cleanup: {message}"));
+        return tool(
+            ErrorKind::Unavailable,
+            format!(
+                "the working copy is locked: another svn command is using it (try again when it is done), \
+                 or one was interrupted (run Cleanup): {message}"
+            ),
+        );
     }
     if any(FILE_LOCKED) {
         return tool(ErrorKind::PermissionDenied, message);
@@ -628,6 +634,12 @@ mod tests {
         assert_eq!(codes(unversioned), [200005, 200009]);
         assert_eq!(classify("svn: E155007: '/tmp' is not a working copy").kind, ErrorKind::NotFound);
         assert_eq!(classify("svn: E999999: something else").kind, ErrorKind::Internal);
+        // A working copy written by a newer client (svn 1.15 cannot make one to test against).
+        let newer = "svn: E155021: This client is too old to work with the working copy at\n'/w' (format 33).\n";
+        assert!(classify(newer).message.contains("svn upgrade") || classify(newer).message.contains("does not match"));
+        assert_eq!(classify(newer).kind, ErrorKind::Unavailable);
+        let locked = "svn: E155004: Run 'svn cleanup' to remove locks\nsvn: E155004: Working copy '/w' locked.\n";
+        assert!(classify(locked).message.contains("another svn command"));
     }
 
     #[test]

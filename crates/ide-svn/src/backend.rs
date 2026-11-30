@@ -89,6 +89,22 @@ fn outermost(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
     out
 }
 
+/// `path` is (or holds) a checkout of a version control system: `.git`, `.svn`, `.hg` in it.
+fn holds_repository(path: &Path) -> bool {
+    if !path.is_dir() {
+        return false;
+    }
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if [".git", ".svn", ".hg"].iter().any(|name| dir.join(name).exists()) {
+            return true;
+        }
+        let Ok(children) = std::fs::read_dir(&dir) else { continue };
+        stack.extend(children.flatten().filter(|c| c.file_type().is_ok_and(|t| t.is_dir())).map(|c| c.path()));
+    }
+    false
+}
+
 fn remove(path: &Path) {
     let _ =
         if path.is_dir() && !path.is_symlink() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
@@ -468,7 +484,10 @@ impl WorkingCopy {
         for e in &entries {
             let path = PathBuf::from(&e.path);
             match e.item.as_str() {
-                "unversioned" => remove(&path),
+                // Unversioned files go, as untracked ones do in Git, but never another
+                // repository's checkout (as `git clean -fd` keeps nested repositories).
+                "unversioned" if !holds_repository(&path) => remove(&path),
+                "unversioned" => {}
                 "normal" | "none" | "external" | "ignored"
                     if !e.tree_conflicted && matches!(e.props.as_str(), "none" | "normal") => {}
                 item => {
@@ -1275,6 +1294,7 @@ mod tests {
             props: props.into(),
             tree_conflicted: false,
             copied: false,
+            switched: false,
             moved_from: None,
             moved_to: None,
             revision: None,
