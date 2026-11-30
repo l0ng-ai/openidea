@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useContextKeys } from "@/platform/context";
-import type { EditorSlot } from "./model/slot";
+import type { EditorSlot as EditorSlotType } from "./model/slot";
 import type { DocModel } from "./model/document";
 
 let activeSlot: Partial<EditorSlot> | null = null;
@@ -131,7 +131,7 @@ describe("active editor appearance toggles", () => {
   type RenderedAppearance = Record<(typeof controls)[number]["key"], boolean>;
 
   let manager: InstanceType<typeof DocumentManager> | undefined;
-  const slots = new Set<EditorSlot>();
+  const slots = new Set<EditorSlotType>();
   const models = new Set<DocModel>();
   const parents: HTMLElement[] = [];
 
@@ -145,7 +145,7 @@ describe("active editor appearance toggles", () => {
           showWhitespace: value.whitespaces,
           showGutterIcons: value.gutterIcons,
           appearance: {
-            ...current.editor.appearance,
+            ...current.editor?.appearance,
             lineNumbers: value.lineNumbers,
             indentGuides: value.indentGuides,
           },
