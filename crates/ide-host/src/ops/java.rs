@@ -695,8 +695,10 @@ fn apply_library_classpath(
                 DependencyScope::Compile | DependencyScope::Runtime => true,
                 DependencyScope::Test | DependencyScope::Provided => test,
             };
-            lib.classes.iter().filter_map(move |entry| {
-                ide_sdk::apply::setting_path(root, entry).map(|path| (path.to_string_lossy().into_owned(), allowed))
+            lib.classes.iter().flat_map(move |entry| {
+                ide_sdk::libraries::library_class_paths(root, entry)
+                    .into_iter()
+                    .map(move |p| (p.to_string_lossy().into_owned(), allowed))
             })
         })
         .collect();
@@ -1492,6 +1494,26 @@ mod tests {
         let mut info = JavaLaunchInfo::default();
         apply_library_classpath(&mut info, root.path(), &libraries, false);
         assert_eq!(info.class_paths, &paths[..2]);
+
+        // Directory library roots expand to the JAR files inside them.
+        let web_lib = root.path().join("WebRoot/WEB-INF/lib");
+        std::fs::create_dir_all(&web_lib).unwrap();
+        let a_jar = web_lib.join("a.jar");
+        let b_jar = web_lib.join("b.jar");
+        std::fs::write(&a_jar, b"").unwrap();
+        std::fs::write(&b_jar, b"").unwrap();
+        let dir_libs = vec![ProjectLibrary {
+            name: "web".into(),
+            classes: vec!["WebRoot/WEB-INF/lib".into()],
+            scope: DependencyScope::Compile,
+            ..Default::default()
+        }];
+        let mut dir_info = JavaLaunchInfo::default();
+        apply_library_classpath(&mut dir_info, root.path(), &dir_libs, false);
+        assert_eq!(
+            dir_info.class_paths,
+            vec![a_jar.to_string_lossy().into_owned(), b_jar.to_string_lossy().into_owned()]
+        );
     }
 
     /// JDT LS and our build model spell a module output differently on Windows; the
