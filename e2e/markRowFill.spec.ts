@@ -148,14 +148,11 @@ baseTest("the navigation cursor covers the row's gap above and below the font", 
   );
   const gap = { x: glyph.x, y: rowTop + 1 };
   await page.mouse.move(gap.x, gap.y);
-  const cursor = await page.evaluate(
-    ([x, y]) => {
-      const el = document.elementFromPoint(x, y) as Element | null;
-      const link = el?.closest(".cm-lsp-link") as HTMLElement | null;
-      return link ? getComputedStyle(link).cursor : null;
-    },
-    [gap.x, gap.y],
-  );
+  const cursor = await page.evaluate(({ x, y }) => {
+    const el = document.elementFromPoint(x, y) as Element | null;
+    const link = el?.closest(".cm-lsp-link") as HTMLElement | null;
+    return link ? getComputedStyle(link).cursor : null;
+  }, gap);
   baseExpect(cursor, "hovering the row's gap inside the word is the link, pointer cursor and all").toBe("pointer");
   await page.keyboard.up("Meta");
 });
