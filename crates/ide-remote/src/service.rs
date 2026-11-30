@@ -5,7 +5,7 @@ use crate::deploy::{Deployment, FileStamp, SyncEntry, SyncStatus, SyncStep, Tran
 use crate::mapping::{Excludes, Mappings, ResolvedMapping, posix};
 use crate::target::{
     DEBUG_PARAM, PROBE_NO_FOLDER, RemoteDebug, RemoteRuns, RemoteStart, SyncFn, debug_interpreter, debugpy_probe,
-    remote_command, rewrite_external_classpath, ssh_debug_command,
+    remote_command, rewrite_external_classpath, ssh_debug_command, ssh_node_debug_command,
 };
 use ide_core::remote_settings::{AutoUpload, DeploymentServer, DeploymentType, RunTarget};
 use ide_core::settings::Settings;
@@ -605,14 +605,21 @@ async fn prepare_debug(
     remote_root: &str,
     debugpy_lib: Option<&Path>,
 ) -> IdeResult<(RemoteDebug, Option<SyncFn>)> {
-    if config.debug_adapter.as_deref() != Some("debugpy") {
+    let node = crate::docker::node_debug(config);
+    if config.debug_adapter.as_deref() != Some("debugpy") && !node {
         return Err(IdeError::invalid(format!(
-            "'{}' can't be debugged on an SSH run target: only Python run configurations can",
+            "'{}' can't be debugged on an SSH run target: only Python and Node.js run configurations can",
             config.name
         )));
     }
-    let dir = join(&fs.home().await?, DEBUG_FOLDER);
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
+    if node {
+        let command = ssh_node_debug_command(&remote_command(config, target, root, remote_root), port)?;
+        let tunnel = forward(session, port).await?;
+        let note = Some(format!("{}{remote_root}", crate::docker::NODE_DEBUG_FOLDER));
+        return Ok((RemoteDebug { command, tunnel, note }, None));
+    }
+    let dir = join(&fs.home().await?, DEBUG_FOLDER);
     // Unique among this machine's debug runs; other machines' runs use other temporary names too.
     let temp = |path: &str| format!("{path}.{}-{port}.tmp", std::process::id());
     // Named after its content and never rewritten: a concurrent run may be reading it.
@@ -671,13 +678,19 @@ async fn prepare_debug(
             }));
         }
     }
+    let tunnel = forward(session, port).await?;
+    Ok((RemoteDebug { command, tunnel, note: None }, upload))
+}
+
+/// Forwards local `port` to the same port on the host's loopback interface.
+async fn forward(session: &Arc<ide_ssh::Session>, port: u16) -> IdeResult<ide_ssh::Tunnel> {
     let tunnel = ide_ssh::Tunnel::listen_on(session.clone(), Some(port), "127.0.0.1", port).await?;
     if tunnel.port() != port {
         return Err(IdeError::unavailable(format!(
             "local port {port} for the debugger was taken meanwhile; try again"
         )));
     }
-    Ok((RemoteDebug { command, tunnel }, upload))
+    Ok(tunnel)
 }
 
 /// Uploads outside-root classpath entries to their mirrored remote copies,

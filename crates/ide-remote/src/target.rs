@@ -153,6 +153,18 @@ pub fn ssh_debug_command(
     })
 }
 
+/// `command` (an SSH target's Node.js command) with the inspector waiting on the host's loopback
+/// `port`, which the IDE reaches through an SSH forward.
+pub fn ssh_node_debug_command(command: &RemoteCommand, port: u16) -> IdeResult<RemoteCommand> {
+    if command.shell_line.is_some() {
+        return Err(IdeError::invalid(
+            "a shell command line can't be debugged on a run target: set the Node interpreter to node or tsx and the JavaScript file to the script",
+        ));
+    }
+    let line = crate::docker::node_debug_command(&command.program, &command.args, "127.0.0.1", port)?;
+    Ok(RemoteCommand { program: line[0].clone(), args: line[1..].to_vec(), shell_line: None, ..command.clone() })
+}
+
 /// The interpreter of an [`ssh_debug_command`] (with its options, or behind `uv run`).
 pub fn debug_interpreter(debug: &RemoteCommand, bootstrap: &str) -> RemoteCommand {
     let end = debug.args.iter().position(|a| a == bootstrap).unwrap_or(debug.args.len());
@@ -358,6 +370,8 @@ pub struct RemoteStart {
 pub struct RemoteDebug {
     pub command: RemoteCommand,
     pub tunnel: ide_ssh::Tunnel,
+    /// Printed right before the program starts (`docker::NODE_DEBUG_FOLDER`).
+    pub note: Option<String>,
 }
 
 impl RemoteRuns {
@@ -485,6 +499,9 @@ async fn run_remote(
         return Err(IdeError::cancelled());
     }
     on_output(OutputChunk::System { text: format!("{}\n", command.display()) });
+    if let Some(note) = start.debug.as_ref().and_then(|d| d.note.as_ref()) {
+        on_output(OutputChunk::System { text: format!("{note}\n") });
+    }
     let out = on_output.clone();
     let process = start
         .session
@@ -554,6 +571,24 @@ mod tests {
         assert_eq!((c.program.as_str(), c.cwd.as_str()), ("node", "/srv"));
         let c = remote_command(&config("/usr/bin/make", &["test"], None), &RunTarget::default(), root, "/srv");
         assert_eq!(c.program, "make");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn debugs_node_on_an_ssh_host_through_its_loopback_port() {
+        let target = RunTarget { node: "/opt/node/bin/node".into(), ..Default::default() };
+        let plain = remote_command(
+            &config("/usr/local/bin/node", &["--enable-source-maps", "/work/proj/src/main.js"], None),
+            &target,
+            Path::new("/work/proj"),
+            "/home/me/proj",
+        );
+        let debug = ssh_node_debug_command(&plain, 50123).unwrap();
+        assert_eq!(debug.program, "/opt/node/bin/node");
+        assert_eq!(debug.args, ["--inspect-brk=127.0.0.1:50123", "--enable-source-maps", "/home/me/proj/src/main.js"]);
+        assert_eq!((debug.cwd.as_str(), &debug.env), (plain.cwd.as_str(), &plain.env));
+        let shell = RemoteCommand { shell_line: Some("node main.js".into()), ..plain };
+        assert!(ssh_node_debug_command(&shell, 50123).is_err());
     }
 
     #[cfg(unix)]
