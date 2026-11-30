@@ -81,8 +81,8 @@ export interface DocBackend {
   onDirty(handler: (e: DocDirtyEvent) => void): () => void;
   /** Files changed on disk (used to refresh nothing but closed-file state). */
   onFsChanged?(handler: (e: { removed: string[] }) => void): () => void;
-  /** A file changed on disk while its buffer had unsaved changes, which the buffer kept. */
-  onDiskConflict?(handler: (e: { doc: DocId; path: string }) => void): () => void;
+  /** A file changed on disk (or was deleted) while its buffer had unsaved changes, which the buffer kept. */
+  onDiskConflict?(handler: (e: { doc: DocId; path: string; deleted: boolean }) => void): () => void;
   /** Load Changes from Disk: drops the buffer's unsaved changes and reads its file again. */
   reloadDiscarding?(doc: DocId): Promise<void>;
   /**
@@ -95,6 +95,10 @@ export interface DocBackend {
    * Type), or its own mode (`DocumentInfo.uiMode`).
    */
   onLanguage?(handler: (e: { doc: DocId; language: string; uiMode: string | null }) => void): () => void;
+  /** A reload from disk changed an open document's encoding, BOM or line ending. */
+  onEncoding?(
+    handler: (e: { doc: DocId; encoding: string; hasBom: boolean; lineEnding: LineEnding }) => void,
+  ): () => void;
 }
 
 export const ipcBackend: DocBackend = {
@@ -130,6 +134,7 @@ export const ipcBackend: DocBackend = {
     return () => void listener.then((unlisten) => unlisten());
   },
   onLanguage: (h) => onIdeEvent("docLanguage", (e) => h(e)),
+  onEncoding: (h) => onIdeEvent("docEncoding", (e) => h({ ...e, lineEnding: e.lineEnding as LineEnding })),
 };
 
 // ---------------------------------------------------------------------------
