@@ -136,7 +136,7 @@ describe("EditorController disk conflict notification", () => {
     ctrl = new EditorController(backend);
     ctrl.start();
     handler!({ doc: 1, path: "/p/a.ts", deleted });
-    return notify.mock.calls[0]![0] as { title: string; actions: { label: string }[] };
+    return notify.mock.calls[0]![0] as { title: string; body: string; actions: { label: string }[] };
   }
 
   it("offers Load Changes from Disk for a changed file", () => {
@@ -148,6 +148,9 @@ describe("EditorController disk conflict notification", () => {
   it("reports a deleted file without a load action", () => {
     const n = conflict(true);
     expect(n.title).toBe("a.ts was deleted on disk");
+    expect(n.body).toBe(
+      "The file was deleted while it has unsaved changes in the editor. Saving recreates it with the editor's version.",
+    );
     expect(n.actions.map((a) => a.label)).toEqual(["Keep Editor Changes"]);
   });
 });

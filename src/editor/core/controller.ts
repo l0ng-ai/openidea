@@ -2008,7 +2008,7 @@ export class EditorController implements SlotHost {
         sticky: true,
         title: tx`${basename(path)} was deleted on disk`,
         body: tx(
-          "The file was deleted outside the IDE while it has unsaved changes in the editor. Saving recreates it with the editor's version.",
+          "The file was deleted while it has unsaved changes in the editor. Saving recreates it with the editor's version.",
         ),
         actions: [{ label: tx("Keep Editor Changes"), run: () => {} }],
       });

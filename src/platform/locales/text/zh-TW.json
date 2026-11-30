@@ -9280,7 +9280,7 @@
   "Managed in {location}": "由 {location} 管理",
   "{name} changed on disk": "{name} 已在磁碟上更改",
   "{name} was deleted on disk": "{name} 已在磁碟上被刪除",
-  "The file was deleted outside the IDE while it has unsaved changes in the editor. Saving recreates it with the editor's version.": "該檔案在 IDE 外被刪除，而編輯器中還有未儲存的更改。儲存會用編輯器中的版本重新建立該檔案。",
+  "The file was deleted while it has unsaved changes in the editor. Saving recreates it with the editor's version.": "該檔案已被刪除，而編輯器中還有未儲存的更改。儲存會用編輯器中的版本重新建立該檔案。",
   "The file was changed outside the IDE while it has unsaved changes in the editor. Saving keeps the editor's version and overwrites the file.": "該檔案在 IDE 外被修改，而編輯器中還有未儲存的更改。儲存會保留編輯器中的版本並覆蓋該檔案。",
   "Load Changes from Disk": "從磁碟載入更改",
   "Keep Editor Changes": "保留編輯器中的更改",

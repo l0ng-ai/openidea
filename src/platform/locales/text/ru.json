@@ -9851,7 +9851,7 @@
   "Managed in {location}": "Управляется в {location}",
   "{name} changed on disk": "Файл {name} изменён на диске",
   "{name} was deleted on disk": "Файл {name} удалён на диске",
-  "The file was deleted outside the IDE while it has unsaved changes in the editor. Saving recreates it with the editor's version.": "Файл был удалён вне IDE, пока в редакторе есть несохранённые изменения. Сохранение создаст его заново с версией из редактора.",
+  "The file was deleted while it has unsaved changes in the editor. Saving recreates it with the editor's version.": "Файл был удалён, пока в редакторе есть несохранённые изменения. Сохранение создаст его заново с версией из редактора.",
   "The file was changed outside the IDE while it has unsaved changes in the editor. Saving keeps the editor's version and overwrites the file.": "Файл был изменён вне IDE, пока в редакторе есть несохранённые изменения. Сохранение оставит версию из редактора и перезапишет файл.",
   "Load Changes from Disk": "Загрузить изменения с диска",
   "Keep Editor Changes": "Оставить изменения редактора",
