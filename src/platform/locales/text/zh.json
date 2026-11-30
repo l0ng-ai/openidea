@@ -1395,6 +1395,7 @@
   "Base interpreter": "基础解释器",
   "Base interpreter:": "基础解释器：",
   "Based on syntax (language server not ready)": "基于语法（语言服务器尚未就绪）",
+  "Based on syntax and the project index": "基于语法和项目索引",
   "Behavior": "行为",
   "Benchmark function": "基准测试函数",
   "Binary response": "二进制响应",
@@ -10314,6 +10315,7 @@
   "Saving a Dart file of a running Flutter debug session reloads the app, unless the file has errors.": "保存正在运行的 Flutter 调试会话里的 Dart 文件时重新加载应用，文件有错误时跳过。",
   "Hot reload on save failed: {0}": "保存时热重载失败：{0}",
   "Projects can be opened in a new window, replace the current project, be attached to the already opened projects, or open as a new tab of this window.\nHow would you like to open \"{name}\"?": "项目可以在新窗口中打开、替换当前项目、附加到已打开的项目，或以新标签页在当前窗口中打开。\n要如何打开“{name}”？",
+  "Projects can be opened in a new window, replace the current project, or open as a new tab of this window.\nHow would you like to open \"{name}\"?": "项目可以在新窗口中打开、替换当前项目，或以新标签页在当前窗口中打开。\n要如何打开“{name}”？",
   "Show Only Widgets": "仅显示 Widget",
   "Update failed": "更新失败",
   "Updating branches": "正在更新分支",
@@ -11462,5 +11464,6 @@
   "{count} files aren't in the Xcode project": "{count} 个文件不在 Xcode 项目中",
   "xcodebuild doesn't compile it until it's in a target of {name}. Add it in Xcode or convert the group to a folder.": "在加入 {name} 的某个 target 之前，xcodebuild 不会编译它。请在 Xcode 中添加，或把该组转换为文件夹。",
   "xcodebuild doesn't compile {files} until they're in a target of {name}. Add them in Xcode or convert the group to a folder.": "在加入 {name} 的某个 target 之前，xcodebuild 不会编译 {files}。请在 Xcode 中添加，或把该组转换为文件夹。",
-  "Open in Xcode": "在 Xcode 中打开"
+  "Open in Xcode": "在 Xcode 中打开",
+  "Plugin navigation covers {count} of {total} files in {project}; exclude folders to narrow it": "插件导航仅覆盖 {project} 中 {total} 个文件里的 {count} 个；可排除文件夹以缩小范围"
 }

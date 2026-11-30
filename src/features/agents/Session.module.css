@@ -1632,9 +1632,11 @@
   font-size: var(--agent-fs-ui, var(--fs-ui));
   container: question-card / inline-size;
 }
-/* A question that outlived its turn waits above the composer, at the composer's width. */
+/* A question that outlived its turn waits above the composer, at the composer's width. It scrolls within at most
+   half the window, and less when the session is shorter, so the composer and the card's buttons stay in view. */
 .questionCardPinned {
-  flex: none;
+  flex: 0 1 auto;
+  min-height: 0;
   max-height: 50vh;
   overflow-y: auto;
   width: 100%;

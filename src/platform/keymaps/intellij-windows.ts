@@ -529,6 +529,7 @@ export const intellijWindows: Record<string, string[]> = {
   "db.showDiagram": ["Ctrl+Alt+Shift+U"],
   "db.showDiagramPopup": ["Ctrl+Alt+U"],
   "db.selectOpened": [],
+  "project.selectOpenedFile": [],
   "db.expandAll": [],
   "db.collapseAll": [],
   // Terminal (keyWhen: terminalFocus); after VCS Update / Go to Test so it wins there.

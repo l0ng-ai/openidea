@@ -653,6 +653,11 @@ impl PluginHost {
         .collect()
     }
 
+    /// Whether a usable plugin offers ghost text for `language`.
+    pub fn offers_inline_completion(&self, language: &str) -> bool {
+        !self.provider_plugins(ProviderKind::InlineCompletion, language).is_empty()
+    }
+
     /// Ghost text from the first plugin that has some. Not bound by the
     /// edit-path soft deadline (it may need the network) but by `cancel`:
     /// the editor cancels a request as soon as the user types on.

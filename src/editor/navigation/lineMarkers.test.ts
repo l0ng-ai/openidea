@@ -517,18 +517,22 @@ describe("library sources", () => {
     [`${SHAPE_PATH}:1`]: [loc("/p/Circle.java", 2, 18), loc("/p/Square.java", 1, 18)],
   };
 
-  it("ask for the inheritors of types only, not one project-wide search per method", async () => {
+  it("ask for no inheritors: a library type's search walks the whole project and its dependencies", async () => {
     const { deps, calls } = server(shapeImpls, {});
     const candidates = libraryCandidates(markerCandidates(SHAPE_OUTLINE, lines(SHAPE)));
     const cache = emptyCache();
     await fillMarkers(SHAPE_PATH, candidates, ALL, deps(SHAPE_PATH), cache);
-    expect(calls.implementations).toEqual([[{ line: 0, col: 17 }]]);
-    expect(cachedMarkers(candidates, ALL, cache).map((m) => [m.line, m.kind, m.tooltip])).toEqual([
-      [0, "implemented", "Is implemented by Circle, Square"],
-    ]);
+    expect(calls.implementations).toEqual([]);
+    expect(calls.subtypes).toBe(0);
+    expect(cachedMarkers(candidates, ALL, cache)).toEqual([]);
   });
 
-  it("still ask the server for inheritors and subtypes", async () => {
+  it("also drops Go's implicit interface queries", () => {
+    const candidates = libraryCandidates(markerCandidates(GO_OUTLINE, lines(GO), { implicitInterfaces: true }));
+    expect(candidates.some((c) => c.inheritable || c.implicit)).toBe(false);
+  });
+
+  it("keeps super-method queries available without enabling inheritor searches", async () => {
     const off = setLibraryRoots("test", ["/venv/site-packages"]);
     try {
       const library = {

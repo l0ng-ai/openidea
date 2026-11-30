@@ -1,6 +1,6 @@
 import { act, render } from "@testing-library/react";
 import { useRef } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Scrollbar } from "./Scrollbar";
 
 function Harness({ onScroll }: { onScroll: (top: number) => void }) {
@@ -13,7 +13,72 @@ function Harness({ onScroll }: { onScroll: (top: number) => void }) {
   );
 }
 
+/** A ResizeObserver the test fires by hand, for the elements it was told to observe. */
+function fakeResizeObserver() {
+  const observers = new Set<{ callback: () => void; targets: Set<Element> }>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      entry: { callback: () => void; targets: Set<Element> };
+      constructor(callback: () => void) {
+        this.entry = { callback, targets: new Set() };
+        observers.add(this.entry);
+      }
+      observe(target: Element) {
+        this.entry.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.entry.targets.delete(target);
+      }
+      disconnect() {
+        this.entry.targets.clear();
+      }
+    },
+  );
+  return (target: Element) => {
+    act(() => {
+      for (const o of observers) if (o.targets.has(target)) o.callback();
+    });
+  };
+}
+
 describe("Scrollbar", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("measures again when the scroller's content grows without the scroller resizing", async () => {
+    const resize = fakeResizeObserver();
+    const { getByTestId, container } = render(<Harness onScroll={() => {}} />);
+    const scroller = getByTestId("scroller");
+    const content = document.createElement("div");
+    scroller.append(content);
+    await Promise.resolve();
+    const size = { content: 100 };
+    Object.defineProperties(scroller, {
+      clientHeight: { configurable: true, value: 100 },
+      scrollHeight: { configurable: true, get: () => size.content },
+      scrollTop: { configurable: true, value: 0 },
+    });
+    const track = container.querySelector<HTMLElement>("[aria-hidden]")!;
+    const thumb = track.firstElementChild as HTMLElement;
+    resize(scroller);
+
+    // `contentHeight` stays the same, as in a Markdown preview reflowing at a late block width.
+    size.content = 200;
+    resize(content);
+    expect(thumb.style.height).toBe("50px");
+
+    const replaced = document.createElement("div");
+    act(() => {
+      scroller.replaceChildren(replaced);
+    });
+    await Promise.resolve();
+    size.content = 400;
+    resize(replaced);
+    expect(thumb.style.height).toBe("32px");
+  });
+
   it("notifies scroll listeners synchronously while the thumb is dragged", () => {
     const onScroll = vi.fn();
     const { getByTestId, container } = render(<Harness onScroll={onScroll} />);

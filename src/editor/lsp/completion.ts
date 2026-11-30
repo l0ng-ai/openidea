@@ -245,6 +245,23 @@ function applyLsp(view: EditorView, completion: Completion, from: number, to: nu
   applyLspCompletion(view, completion, from, to, replaceMode ? "replace" : "insert");
 }
 
+function completionInsertText(
+  item: CompletionItem,
+  language: string | null,
+  doc: Text,
+  from: number,
+  to: number,
+): string {
+  const { insertText } = item;
+  // JDT LS can append a space to a bare annotation name. It is useful only as a separator.
+  if (language !== "java" || item.kind !== "interface" || insertText !== `${item.label} `) return insertText;
+  const line = doc.lineAt(from);
+  const before = line.text.slice(0, from - line.from);
+  const after = doc.sliceString(to, to + 2);
+  if (!/@(?:[\p{L}\p{N}\p{M}_$]+\.)*$/u.test(before) || identifierEnd(after, 0) > 0) return insertText;
+  return item.label;
+}
+
 /** ↵ (`insert`) or ⇥ (`replace`: also overwrites the rest of the identifier). */
 export function applyLspCompletion(
   view: EditorView,
@@ -291,6 +308,7 @@ export function applyLspCompletion(
     return;
   }
 
+  const insertText = completionInsertText(item, req.language, state.doc, start, end);
   let insertedParens: ReturnType<typeof callParens> = null;
   let bareCall: number | null = null;
   if (item.isSnippet) {
@@ -300,7 +318,7 @@ export function applyLspCompletion(
       start = tr.changes.mapPos(start, 1);
       end = tr.changes.mapPos(end, 1);
     }
-    const source = lspSnippetToCm(item.insertText, snippetVariables(req.path));
+    const source = lspSnippetToCm(insertText, snippetVariables(req.path));
     applySnippet(view, [{ from: start, to: end, snippet: source }], completion);
     // A call snippet without a stop (`ArrayList<>()`): the caret goes inside until
     // signature help says there is nothing to pass.
@@ -320,7 +338,7 @@ export function applyLspCompletion(
       ? callParens(item, state.doc.lineAt(start), start, end)
       : null;
     insertedParens = parens;
-    const changes = state.changes([...extra, { from: start, to: end, insert: item.insertText + (parens ? "()" : "") }]);
+    const changes = state.changes([...extra, { from: start, to: end, insert: insertText + (parens ? "()" : "") }]);
     const caret = changes.mapPos(end, 1) - (parens === "inside" ? 1 : 0);
     view.dispatch({
       changes,
@@ -391,11 +409,13 @@ function applyAtCarets(
 
   // Parentheses depend on what follows each site: `a.cr|` gets them, `b.cr|()` does not.
   const textAt = (site: { from: number; to: number }): { text: string; caret: number } => {
-    if (item.isSnippet) return lspSnippetToPlainWithCaret(item.insertText, snippetVariables(completion.req.path));
+    const { language, path } = completion.req;
+    const insertText = completionInsertText(item, language, state.doc, site.from, site.to);
+    if (item.isSnippet) return lspSnippetToPlainWithCaret(insertText, snippetVariables(path));
     const parens = editorPrefs().completion.insertParentheses
       ? callParens(item, state.doc.lineAt(site.from), site.from, site.to)
       : null;
-    const text = item.insertText + (parens ? "()" : "");
+    const text = insertText + (parens ? "()" : "");
     return { text, caret: text.length - (parens === "inside" ? 1 : 0) };
   };
   const texts = sites.map(textAt);
