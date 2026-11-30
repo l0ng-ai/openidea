@@ -4,7 +4,8 @@
  * together in one transaction. Tables without a primary key are read-only.
  */
 import { canModifyTable } from "./objects";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import clsx from "clsx";
 import {
   call,
   commands,
@@ -22,6 +23,7 @@ import { DataView, ExtractorSelect, PanelToggle, copyFormatOf, exportMenu, type 
 import type { ExportFormat } from "./export";
 import {
   buildRowEdits,
+  colorVar,
   emptyEdits,
   formatOrderBy,
   hasEdits,
@@ -344,9 +346,15 @@ export function TableEditor({ input }: { input: EditorInput }) {
     total: null,
   });
   const singlePage = offset === 0 && !hasMore;
+  const tint = colorVar(source?.color);
   return (
-    <div className={styles.view} ref={viewRef} data-db-table-editor="">
-      <Toolbar className={styles.toolbar} aria-label="Table actions">
+    <div
+      className={styles.view}
+      ref={viewRef}
+      data-db-table-editor=""
+      style={tint ? ({ "--db-source-tint": tint } as CSSProperties) : undefined}
+    >
+      <Toolbar className={clsx(styles.toolbar, tint && styles.sourceTinted)} aria-label="Table actions">
         <IconButton
           icon="refresh"
           title="Reload Page"
