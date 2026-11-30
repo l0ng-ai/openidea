@@ -2372,6 +2372,8 @@
   "Install a plugin folder with": "安装插件文件夹：",
   "Install and Debug": "安装并调试",
   "Reinstall and Debug": "重新安装并调试",
+  "No C/C++ debugger found": "未找到 C/C++ 调试器",
+  "Install CodeLLDB and Debug": "安装 CodeLLDB 并调试",
   "Installed": "已安装",
   "Installed packages": "已安装的软件包",
   "Installed plugins": "已安装的插件",

@@ -22,6 +22,7 @@ mod jvm_memory;
 pub mod kotlin;
 pub mod kotlin_lsp;
 mod memory;
+pub mod native;
 mod session;
 mod stream_trace;
 mod swiftpm;
