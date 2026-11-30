@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useContextKeys } from "@/platform/context";
 import type { EditorSlot } from "./model/slot";
+import type { DocModel } from "./model/document";
 
 let activeSlot: Partial<EditorSlot> | null = null;
 vi.mock("./controller", async (importOriginal) => ({
@@ -30,6 +31,12 @@ const { registerEditorActions } = await import("./actions");
 const { gutterMenuItems } = await import("./gutterMenu");
 const { useProject } = await import("@/platform/project");
 const { resolveActionId } = await import("@/features/vim/rc");
+const { createMemoryBackend } = await import("./backend");
+const { DocumentManager } = await import("./model/document");
+const { EditorSlot } = await import("./model/slot");
+const { gutterIconsOn, localAppearanceField } = await import("./cm/prefs");
+const { DEFAULT_SETTINGS } = await import("@/features/settings/model/schema");
+const { resetDistractionFree } = await import("@/workbench/distractionFree");
 
 let dispose: () => void;
 beforeAll(() => {
@@ -40,6 +47,7 @@ afterEach(() => {
   activeSlot = null;
   useProject.setState({ settings: null });
   useContextKeys.setState({}, true);
+  resetDistractionFree();
   vi.clearAllMocks();
 });
 
@@ -82,6 +90,193 @@ describe("editor appearance toggle actions", () => {
     expect(resolveActionId("EditorGutterToggleGlobalIndentLines")).toBe("editor.toggleIndentGuides");
     expect(resolveActionId("EditorGutterToggleGlobalStickyLines")).toBe("editor.toggleStickyLines");
     expect(resolveActionId("EditorStickyLinesDisableForLang")).toBe("editor.disableStickyLinesForLanguage");
+    expect(resolveActionId("EditorToggleShowLineNumbers")).toBe("editor.toggleLocalLineNumbers");
+    expect(resolveActionId("EditorToggleShowWhitespaces")).toBe("editor.toggleLocalWhitespaces");
+    expect(resolveActionId("EditorToggleShowGutterIcons")).toBe("editor.toggleLocalGutterIcons");
+    expect(resolveActionId("EditorToggleShowIndentLines")).toBe("editor.toggleLocalIndentGuides");
+  });
+});
+
+describe("active editor appearance toggles", () => {
+  const source =
+    "export function outer() {\n    function inner() {\n        return 1;\n    }\n    return inner();\n}\n";
+  const path = "/p/local-appearance.ts";
+  const otherPath = "/p/local-appearance-other.ts";
+  const controls = [
+    {
+      key: "lineNumbers",
+      id: "editor.toggleLocalLineNumbers",
+      alias: "EditorToggleShowLineNumbers",
+      title: "Show Line Numbers",
+    },
+    {
+      key: "whitespaces",
+      id: "editor.toggleLocalWhitespaces",
+      alias: "EditorToggleShowWhitespaces",
+      title: "Show Whitespaces",
+    },
+    {
+      key: "gutterIcons",
+      id: "editor.toggleLocalGutterIcons",
+      alias: "EditorToggleShowGutterIcons",
+      title: "Show Gutter Icons",
+    },
+    {
+      key: "indentGuides",
+      id: "editor.toggleLocalIndentGuides",
+      alias: "EditorToggleShowIndentLines",
+      title: "Show Indent Guides",
+    },
+  ] as const;
+  type RenderedAppearance = Record<(typeof controls)[number]["key"], boolean>;
+
+  let manager: InstanceType<typeof DocumentManager> | undefined;
+  const slots = new Set<EditorSlot>();
+  const models = new Set<DocModel>();
+  const parents: HTMLElement[] = [];
+
+  const setGlobalAppearance = (value: RenderedAppearance) => {
+    const current = useProject.getState().settings ?? DEFAULT_SETTINGS;
+    useProject.setState({
+      settings: {
+        ...current,
+        editor: {
+          ...current.editor,
+          showWhitespace: value.whitespaces,
+          showGutterIcons: value.gutterIcons,
+          appearance: {
+            ...current.editor.appearance,
+            lineNumbers: value.lineNumbers,
+            indentGuides: value.indentGuides,
+          },
+        },
+      },
+    });
+  };
+
+  const rendered = (slot: EditorSlot): RenderedAppearance => {
+    const view = slot.view;
+    if (!view) throw new Error("editor is not mounted");
+    return {
+      lineNumbers: !!view.dom.querySelector(".cm-lineNumbers"),
+      whitespaces: !!view.dom.querySelector(".cm-highlightSpace"),
+      gutterIcons: !view.dom.classList.contains("cm-openidea-hideGutter-run"),
+      indentGuides: !!view.contentDOM.querySelector(".cm-openidea-guides"),
+    };
+  };
+
+  const openSlot = async (file = path) => {
+    manager ??= new DocumentManager(createMemoryBackend({ [path]: source, [otherPath]: source }), {
+      settings: () => useProject.getState().settings,
+      notify: vi.fn(),
+    });
+    const model = await manager.acquire(file);
+    models.add(model);
+    const slot = new EditorSlot(model, `${file}-${slots.size}`, {
+      onFocus: vi.fn(),
+      onBlur: vi.fn(),
+      onSelection: vi.fn(),
+      onUserEdit: vi.fn(),
+      onContextMenu: vi.fn(),
+    });
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    parents.push(parent);
+    slots.add(slot);
+    slot.mount(parent);
+    return slot;
+  };
+
+  beforeEach(() => {
+    setGlobalAppearance({ lineNumbers: true, whitespaces: false, gutterIcons: true, indentGuides: true });
+    useContextKeys.setState({ textEditorActive: true });
+  });
+
+  afterEach(() => {
+    activeSlot = null;
+    for (const slot of slots) slot.dispose();
+    slots.clear();
+    for (const model of models) model.dispose();
+    models.clear();
+    manager?.stop();
+    manager = undefined;
+    parents.splice(0).forEach((parent) => parent.remove());
+  });
+
+  it.each(controls)("$title reports effective state and changes only the active split", async (control) => {
+    const first = await openSlot();
+    const second = await openSlot();
+    expect(second.model).toBe(first.model);
+    activeSlot = first;
+    const initial = rendered(second);
+    const settingsBefore = structuredClone(useProject.getState().settings);
+    const action = getAction(control.id);
+
+    expect(action).toMatchObject({ title: control.title, category: "View", when: "textEditorActive" });
+    expect(resolveActionId(control.alias)).toBe(control.id);
+    expect(actionToggled(action)).toBe(initial[control.key]);
+
+    expect(await executeAction(control.id)).toBe(true);
+    expect(first.currentState().field(localAppearanceField)).toEqual({ [control.key]: !initial[control.key] });
+    expect(rendered(first)[control.key]).toBe(!initial[control.key]);
+    expect(rendered(second)).toEqual(initial);
+    expect(actionToggled(action)).toBe(!initial[control.key]);
+    expect(useProject.getState().settings).toEqual(settingsBefore);
+    expect(ipc.settingsSet).not.toHaveBeenCalled();
+
+    activeSlot = second;
+    expect(actionToggled(action)).toBe(initial[control.key]);
+    activeSlot = first;
+    expect(await executeAction(control.id)).toBe(true);
+    expect(rendered(first)[control.key]).toBe(initial[control.key]);
+    expect(rendered(second)).toEqual(initial);
+  });
+
+  it("keeps overrides across reconfiguration while untouched editors follow global changes", async () => {
+    const first = await openSlot();
+    const second = await openSlot();
+    activeSlot = first;
+    const initial = rendered(second);
+    expect(await Promise.all(controls.map((control) => executeAction(control.id)))).toEqual(controls.map(() => true));
+    const local = rendered(first);
+
+    setGlobalAppearance(local);
+    manager!.applySettings();
+    expect(rendered(first)).toEqual(local);
+    expect(rendered(second)).toEqual(local);
+
+    setGlobalAppearance(initial);
+    manager!.applySettings();
+    expect(rendered(first)).toEqual(local);
+    expect(rendered(second)).toEqual(initial);
+    activeSlot = second;
+    for (const control of controls) expect(actionToggled(getAction(control.id))).toBe(initial[control.key]);
+    activeSlot = first;
+    for (const control of controls) expect(actionToggled(getAction(control.id))).toBe(local[control.key]);
+  });
+
+  it("lets a local Gutter Icons override enable providers while the global setting is off", async () => {
+    setGlobalAppearance({ lineNumbers: true, whitespaces: false, gutterIcons: false, indentGuides: true });
+    const first = await openSlot();
+    const second = await openSlot();
+    activeSlot = first;
+    expect(gutterIconsOn(first.currentState(), "run")).toBe(false);
+    expect(gutterIconsOn(second.currentState(), "run")).toBe(false);
+
+    expect(await executeAction("editor.toggleLocalGutterIcons")).toBe(true);
+    expect(gutterIconsOn(first.currentState(), "run")).toBe(true);
+    expect(gutterIconsOn(second.currentState(), "run")).toBe(false);
+    expect(rendered(first).gutterIcons).toBe(true);
+    expect(rendered(second).gutterIcons).toBe(false);
+  });
+
+  it("does not run without an active text editor", async () => {
+    useContextKeys.setState({ textEditorActive: true });
+    expect(await Promise.all(controls.map((control) => executeAction(control.id)))).toEqual(controls.map(() => false));
+    await openSlot();
+    useContextKeys.setState({ textEditorActive: false });
+    expect(await Promise.all(controls.map((control) => executeAction(control.id)))).toEqual(controls.map(() => false));
+    expect(ipc.settingsSet).not.toHaveBeenCalled();
   });
 });
 
