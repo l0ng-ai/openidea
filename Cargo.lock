@@ -5116,6 +5116,7 @@ dependencies = [
  "ide-text",
  "ide-vfs",
  "parking_lot 0.12.5",
+ "quick-xml 0.42.0",
  "semver",
  "serde",
  "serde_json",

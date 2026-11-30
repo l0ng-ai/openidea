@@ -613,6 +613,7 @@ pypi_search                                  outside_restricted project_host bin
 python_requirements                          trusted            project_host bindings async
 python_route_sources                         trusted            desktop      bindings async
 recent_files                                 always             project_host bindings sync
+recent_import_jetbrains                      always             desktop      bindings async
 recent_project_groups                        always             desktop      bindings sync
 recent_projects                              always             desktop      bindings async
 redo_workspace_edit                          always             project_host bindings async

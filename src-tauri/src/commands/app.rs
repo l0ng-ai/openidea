@@ -382,6 +382,36 @@ pub async fn settings_list_jetbrains_ides() -> IdeResult<Vec<ide_host::plugins::
         .map_err(|e| IdeError::internal(e.to_string()))?
 }
 
+/// Import Recent Projects from JetBrains IDE: merges the recent projects and project groups of the IDE
+/// whose settings folder is `path` (nothing when it has none); `dry_run` only counts them.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn recent_import_jetbrains(
+    state: State<'_, AppState>,
+    path: PathBuf,
+    dry_run: bool,
+) -> IdeResult<ide_workspace::recent::JetBrainsRecentImport> {
+    let app = state.app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let xml = match std::fs::read_to_string(path.join("options").join("recentProjects.xml")) {
+            Ok(xml) => xml,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+                return Ok(Default::default());
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let state = app.state::<AppState>();
+        let summary = state.recent.import_jetbrains(&xml, dirs::home_dir().as_deref(), &path, dry_run)?;
+        if summary.imported > 0 {
+            crate::jump_list::refresh(&state.app, state.recent.list());
+        }
+        Ok(summary)
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
 pub(crate) fn project_current(window: Window) -> Option<ProjectInfo> {
     let state = window.state::<AppState>();
     state.project(window.label()).ok().filter(|p| !p.light).map(|p| project_info(&p))
@@ -466,6 +496,7 @@ ide_command::desktop_domain!(
     log_frontend,
     project_rename,
     project_trust_add_location,
+    recent_import_jetbrains,
     recent_project_groups,
     recent_projects,
     remove_recent_project,

@@ -11465,5 +11465,12 @@
   "xcodebuild doesn't compile it until it's in a target of {name}. Add it in Xcode or convert the group to a folder.": "在加入 {name} 的某个 target 之前，xcodebuild 不会编译它。请在 Xcode 中添加，或把该组转换为文件夹。",
   "xcodebuild doesn't compile {files} until they're in a target of {name}. Add them in Xcode or convert the group to a folder.": "在加入 {name} 的某个 target 之前，xcodebuild 不会编译 {files}。请在 Xcode 中添加，或把该组转换为文件夹。",
   "Open in Xcode": "在 Xcode 中打开",
+  "Import Recent Projects from JetBrains IDE": "从 JetBrains IDE 导入最近项目",
+  "Import Recent Projects from JetBrains IDE…": "从 JetBrains IDE 导入最近项目…",
+  "Recent projects imported": "已导入最近项目",
+  "No new recent projects to import": "没有可导入的新最近项目",
+  "Cannot import recent projects": "无法导入最近项目",
+  "Imported {imported} recent projects and {groups} project groups, skipped {missing} whose folder is missing.": "已导入 {imported} 个最近项目和 {groups} 个项目分组，跳过 {missing} 个文件夹已不存在的项目。",
+  "{imported} new, {groups} new project groups, {missing} skipped (folder missing)": "新增 {imported} 个，新增 {groups} 个项目分组，跳过 {missing} 个（文件夹已不存在）",
   "Plugin navigation covers {count} of {total} files in {project}; exclude folders to narrow it": "插件导航仅覆盖 {project} 中 {total} 个文件里的 {count} 个；可排除文件夹以缩小范围"
 }
