@@ -3699,6 +3699,8 @@
   "Soft Wraps": "软换行",
   "Soft-Wrap": "软换行",
   "Show Line Numbers": "显示行号",
+  "Show Breadcrumbs": "显示面包屑",
+  "Toggle display of the Breadcrumbs bar in the current editor.": "切换当前编辑器中面包屑栏的显示。",
   "Show Gutter Icons": "显示 Gutter 图标",
   "Show Indent Guides": "显示缩进参考线",
   "Disable Sticky Lines for Language": "为当前语言禁用粘滞行",
