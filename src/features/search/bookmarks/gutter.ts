@@ -38,8 +38,7 @@ class BookmarkMarker extends GutterMarker {
     el.className = "cm-openidea-bookmarkMarker";
     el.setAttribute("aria-label", tx`Bookmark: ${this.label}`);
     el.title = this.label;
-    el.innerHTML = iconMarkup("bookmark", ICON_SIZE) ?? "";
-    el.firstElementChild?.classList.add("cm-openidea-bookmark");
+    el.innerHTML = iconMarkup("bookmark", ICON_SIZE, "cm-openidea-bookmark") ?? "";
     return el;
   }
 }
