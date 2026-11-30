@@ -13,28 +13,55 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// A connection to `url`'s host and port, through the proxy System Settings › HTTP Proxy
 /// (or, in Auto mode, the system) routes that host to.
 pub async fn connect(url: &reqwest::Url) -> IdeResult<TcpStream> {
+    let route = ide_core::proxy_settings::proxy().route(url.host_str());
+    // macOS PAC, which the matcher doesn't read; a script still loading answers with the matcher's route.
+    #[cfg(target_os = "macos")]
+    let pac = if route == ProxyRoute::System {
+        let probe = system_uri(url)?.to_string();
+        tokio::task::spawn_blocking(move || crate::system_pac_route(&probe))
+            .await
+            .map_err(|error| IdeError::unavailable(format!("proxy lookup failed: {error}")))?
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "macos"))]
+    let pac = None;
+    connect_routed(url, route, pac).await
+}
+
+/// The URI the system proxy settings are asked about: the scheme reqwest would use (`ws` → `http`).
+fn system_uri(url: &reqwest::Url) -> IdeResult<http::Uri> {
     let host = url.host_str().ok_or_else(|| IdeError::invalid("the URL has no host"))?;
     let port = url.port_or_known_default().ok_or_else(|| IdeError::invalid("the URL has no port"))?;
     let target = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
-    let proxy = match ide_core::proxy_settings::proxy().route(Some(host)) {
+    let scheme = if url.scheme() == "wss" || url.scheme() == "https" { "https" } else { "http" };
+    format!("{scheme}://{target}/").parse().map_err(|_| IdeError::invalid("invalid host"))
+}
+
+/// `connect` with the proxy settings' `route` and the PAC's answer for it (`None`: no PAC applies).
+async fn connect_routed(url: &reqwest::Url, route: ProxyRoute, pac: Option<ProxyRoute>) -> IdeResult<TcpStream> {
+    let host = url.host_str().ok_or_else(|| IdeError::invalid("the URL has no host"))?;
+    let port = url.port_or_known_default().ok_or_else(|| IdeError::invalid("the URL has no port"))?;
+    let target = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
+    let proxy = match route {
         ProxyRoute::Direct => None,
         ProxyRoute::Via(via) => Some(via),
-        ProxyRoute::System => {
-            // The system proxy of the scheme reqwest would use (`ws` → `http`).
-            let scheme = if url.scheme() == "wss" || url.scheme() == "https" { "https" } else { "http" };
-            let uri: http::Uri =
-                format!("{scheme}://{target}/").parse().map_err(|_| IdeError::invalid("invalid host"))?;
-            hyper_util::client::proxy::matcher::Matcher::from_system().intercept(&uri).map(|intercept| {
-                let auth =
-                    intercept.raw_auth().map(|(user, password)| format!("{user}:{password}@")).unwrap_or_default();
-                let uri = intercept.uri();
-                format!(
-                    "{}://{auth}{}",
-                    uri.scheme_str().unwrap_or("http"),
-                    uri.authority().map(|a| a.as_str()).unwrap_or_default()
-                )
-            })
-        }
+        ProxyRoute::System => match pac {
+            Some(ProxyRoute::Via(via)) => Some(via),
+            Some(_) => None,
+            None => hyper_util::client::proxy::matcher::Matcher::from_system().intercept(&system_uri(url)?).map(
+                |intercept| {
+                    let auth =
+                        intercept.raw_auth().map(|(user, password)| format!("{user}:{password}@")).unwrap_or_default();
+                    let uri = intercept.uri();
+                    format!(
+                        "{}://{auth}{}",
+                        uri.scheme_str().unwrap_or("http"),
+                        uri.authority().map(|a| a.as_str()).unwrap_or_default()
+                    )
+                },
+            ),
+        },
     };
     let connecting = async {
         let Some(proxy) = proxy else {
@@ -155,6 +182,26 @@ mod tests {
         let stream = TcpStream::connect(&address).await.unwrap();
         let error = tunnel(stream, "hub.example.com:443", None).await.unwrap_err();
         assert!(error.message.contains("needs a login"), "{}", error.message);
+    }
+
+    #[tokio::test]
+    async fn a_pac_route_carries_the_connection_in_auto_mode() {
+        let (address, asked) = proxy("HTTP/1.1 200 Connection established\r\n\r\n").await;
+        let url = reqwest::Url::parse("ws://pac-target.invalid:8080/socket").unwrap();
+        let mut stream =
+            connect_routed(&url, ProxyRoute::System, Some(ProxyRoute::Via(format!("http://{address}")))).await.unwrap();
+        stream.write_all(b"hello").await.unwrap();
+        let mut back = [0u8; 5];
+        stream.read_exact(&mut back).await.unwrap();
+        assert!(asked.await.unwrap().starts_with("CONNECT pac-target.invalid:8080 HTTP/1.1\r\n"));
+    }
+
+    #[tokio::test]
+    async fn a_direct_pac_route_skips_the_proxy() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = reqwest::Url::parse(&format!("ws://{}/socket", listener.local_addr().unwrap())).unwrap();
+        connect_routed(&url, ProxyRoute::System, Some(ProxyRoute::Direct)).await.unwrap();
+        listener.accept().await.unwrap();
     }
 
     #[test]
