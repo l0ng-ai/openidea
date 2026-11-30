@@ -5975,6 +5975,20 @@ export type CustomKeymap = {
 	overrides?: { [key in string]: string[] },
 };
 
+/**  Editor › General › Smart Keys › Cycle Identifier Case: the styles the action goes through. */
+export type CycleCaseSettings = {
+	/**  `snake_case` */
+	snake?: boolean,
+	/**  `SCREAMING_SNAKE_CASE` */
+	screaming?: boolean,
+	/**  `kebab-case` */
+	kebab?: boolean,
+	/**  `camelCase` */
+	camel?: boolean,
+	/**  `PascalCase` */
+	pascal?: boolean,
+};
+
 /**
  *  A field watchpoint (DAP data breakpoint) on a `dataId` from [`DebugManager::data_breakpoint_info`]
  *  (java-debug ids, `Class#field`, stay valid across sessions).
@@ -15083,6 +15097,8 @@ export type SmartKeysSettings = {
 	insertDocStub?: boolean,
 	/**  Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`. */
 	backspaceUnindent?: string,
+	/**  The styles Cycle Identifier Case goes through. */
+	cycleCase?: CycleCaseSettings,
 };
 
 export type SourceFolder = {
