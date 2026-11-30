@@ -4830,5 +4830,8 @@
   "Create Library": "Create Library",
   "Library name": "Library name",
   "Library name cannot be empty.": "Library name cannot be empty.",
-  "A library with this name already exists.": "A library with this name already exists."
+  "A library with this name already exists.": "A library with this name already exists.",
+  "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, {effectiveAccount} may not have access. Check the remote URL or choose an account with access in GitHub settings, then retry.": "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, {effectiveAccount} may not have access. Check the remote URL or choose an account with access in GitHub settings, then retry.",
+  "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, check the remote URL or choose an account with access in GitHub settings, then retry.": "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, check the remote URL or choose an account with access in GitHub settings, then retry.",
+  "GitHub Settings": "GitHub Settings"
 }
