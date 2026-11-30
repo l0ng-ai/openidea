@@ -274,8 +274,17 @@ export function activate(): void | (() => void) {
         if (!path || line == null) return [];
         const on = hasBookmark(useBookmarks.getState().items, path, line);
         return [
+          ...(on
+            ? [
+                {
+                  label: "Rename Bookmark",
+                  run: () => useBookmarkPopups.setState({ editing: { path, line } }),
+                },
+              ]
+            : []),
           {
             label: on ? "Remove Bookmark" : "Add Bookmark",
+            ...(on ? {} : { icon: "bookmark" as const }),
             shortcut: shortcutLabel("navigate.toggleBookmark"),
             run: () => void executeAction("navigate.toggleBookmark", { path, line }),
           },
