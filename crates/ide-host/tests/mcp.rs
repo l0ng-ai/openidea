@@ -252,6 +252,10 @@ async fn restricted_projects_have_only_read_tools_and_remote_projects_explain_th
     assert!(!h.host.project("main").unwrap().is_trusted());
     let registry = Registry::new(h.host.clone());
     assert!(registry.tools(&h.root).unwrap().iter().all(|t| t.read_only && !t.destructive));
+    // A tool that writes, called all the same, says why it can't run.
+    let refused = h.error("create_new_file", json!({"pathInProject":"x.txt","text":"no"})).await;
+    assert_eq!(refused, "Project is in Restricted Mode. Trust the project to enable execution.");
+    assert!(!h.root.join("x.txt").exists());
     assert!(!h.host.global_settings.effective().mcp_server.enabled);
     h.host.mcp_reports.set_remote("remote", PathBuf::from("/remote/project"));
     assert_eq!(
@@ -1546,20 +1550,89 @@ async fn a_folder_without_a_window_is_opened_by_its_first_tool_call() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn with_background_projects_off_a_folder_outside_the_open_projects_is_refused() {
+async fn with_background_projects_off_a_folder_outside_the_open_projects_lists_tools_and_refuses_calls() {
     let h = Harness::new();
     let inventory = h.root.parent().unwrap().join("inventory");
     std::fs::create_dir_all(&inventory).unwrap();
     let (_server, discovery) = h.server();
     let list = rpc(1, "tools/list", json!({}));
     let read = rpc(2, "tools/call", json!({"name":"read_file","arguments":{"file_path":"a.txt"}}));
-    for reply in bridged(&discovery, &inventory, &[list, read]).await {
-        assert_eq!(reply["error"]["code"], -32001, "{reply}");
-        let message = reply["error"]["message"].as_str().unwrap();
-        assert!(message.contains("isn't served in the background"), "{message}");
-    }
+    let replies = bridged(&discovery, &inventory, &[list, read]).await;
+    let tools = replies[0]["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "create_new_file" && t["annotations"]["readOnlyHint"] == false));
+    assert_eq!(replies[1]["error"]["code"], -32001, "{}", replies[1]);
+    let message = replies[1]["error"]["message"].as_str().unwrap();
+    assert!(message.contains("isn't served in the background"), "{message}");
     assert!(h.background().is_empty());
     assert_eq!(h.host.projects().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_in_a_folder_no_project_serves_lists_the_tools_and_each_call_names_its_project() {
+    let h = Harness::new();
+    // A folder that only holds repositories: one trusted, one not.
+    let work = h.root.parent().unwrap().join("work");
+    let (inventory, ledger) = (work.join("inventory"), work.join("ledger"));
+    for project in [&inventory, &ledger] {
+        std::fs::create_dir_all(project.join("src")).unwrap();
+    }
+    std::fs::write(inventory.join("src/stock.txt"), "forty crates\n").unwrap();
+    h.set("enabled", json!(true));
+    h.set("backgroundProjects", json!("listed"));
+    h.set("backgroundProjectPaths", json!([inventory, ledger]));
+    h.host.set_project_trust(&inventory, true, false).await.unwrap();
+    let (_server, discovery) = h.server();
+
+    let requests =
+        [rpc(1, "initialize", json!({})), rpc(2, "tools/list", json!({})), rpc(3, "openidea/servesFolder", json!({}))];
+    let replies = bridged(&discovery, &work, &requests).await;
+    let instructions = replies[0]["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("no project of its own: pass `projectPath`"), "{instructions}");
+    let tools = replies[1]["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "create_new_file" && t["annotations"]["readOnlyHint"] == false));
+    assert_eq!(replies[2]["result"], json!({ "root": null }), "{}", replies[2]);
+    assert!(h.background().is_empty(), "initialize, tools/list and servesFolder open nothing");
+
+    // A tool that writes is refused for the untrusted project before it loads; a call that
+    // names no project is refused too.
+    let create = rpc(
+        4,
+        "tools/call",
+        json!({"name":"create_new_file","arguments":{
+        "projectPath":ledger,"pathInProject":"notes.txt","text":"no"}}),
+    );
+    let unnamed = rpc(5, "tools/call", json!({"name":"read_file","arguments":{"file_path":"src/stock.txt"}}));
+    let replies = bridged(&discovery, &work, &[create, unnamed]).await;
+    assert_eq!(replies[0]["result"]["isError"], true, "{}", replies[0]);
+    let refused = replies[0]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(refused.contains("Restricted Mode"), "{refused}");
+    assert!(!ledger.join("notes.txt").exists());
+    assert_eq!(replies[1]["error"]["code"], -32001, "{}", replies[1]);
+    assert!(h.background().is_empty(), "refusals open nothing");
+
+    // Inside a served project, servesFolder names it, and loads nothing either.
+    let serves = [rpc(7, "openidea/servesFolder", json!({}))];
+    let replies = bridged(&discovery, &inventory.join("src"), &serves).await;
+    assert_eq!(replies[0]["result"], json!({ "root": inventory }), "{}", replies[0]);
+    assert!(h.background().is_empty());
+
+    let read = rpc(
+        6,
+        "tools/call",
+        json!({"name":"read_file","arguments":{
+        "projectPath":inventory,"file_path":"src/stock.txt"}}),
+    );
+    let replies = bridged(&discovery, &work, &[read]).await;
+    assert_eq!(replies[0]["result"]["content"][0]["text"], "L1: forty crates\nL2: ", "{replies:?}");
+    assert_eq!(h.background(), std::slice::from_ref(&inventory));
+
+    // A remote window's root is that host's to serve.
+    let remote = work.join("remote");
+    std::fs::create_dir_all(&remote).unwrap();
+    h.host.mcp_reports.set_remote("remote", remote.clone());
+    let replies = bridged(&discovery, &remote, &serves).await;
+    assert_eq!(replies[0]["result"], json!({ "root": null }), "{}", replies[0]);
+    h.host.close_project_detached("remote");
 }
 
 #[tokio::test(flavor = "multi_thread")]
