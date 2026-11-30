@@ -222,6 +222,8 @@ impl Host {
                 ide_sdk::apply::configure_path_aliases(cfg, server_root, &data_dir);
                 let css_modules = ide_tools::managed_npm_plugin(&data_dir, "css-modules-kit");
                 ide_sdk::apply::configure_css_modules(cfg, server_root, css_modules.as_deref());
+                let styled = ide_tools::managed_npm_plugin(&data_dir, "typescript-styled-plugin");
+                ide_sdk::apply::configure_styled(cfg, server_root, styled.as_deref());
                 // After the global plugins: they keep the IDE's copies.
                 ide_sdk::apply::configure_tsconfig_plugins(cfg, server_root, &data_dir);
                 let container_python = effective.languages.python.run_target().is_some();

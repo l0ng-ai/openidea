@@ -4037,3 +4037,55 @@ fn css_modules_kit_stays_the_ides_copy_when_the_project_declares_or_installs_it(
     assert!(location.join("node_modules/project-plugin").exists());
     assert!(!location.join("node_modules/@css-modules-kit").exists());
 }
+
+#[test]
+fn vtsls_gets_the_styled_plugin_where_a_package_uses_styled_components_or_emotion() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, tools) = (tmp.path().join("app"), tmp.path().join("tools"));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("package.json"), r#"{ "dependencies": { "react": "^19.0.0" } }"#).unwrap();
+    let mut cfg = server("vtsls");
+    cfg.tsserver_project = true;
+    assert!(!crate::apply::configure_styled(&mut cfg, &root, Some(&tools)), "no CSS-in-JS library");
+    assert!(cfg.initialization_options.is_none());
+    std::fs::write(root.join("package.json"), r#"{ "dependencies": { "@emotion/styled": "^11.14.0" } }"#).unwrap();
+    assert!(!crate::apply::configure_styled(&mut cfg, &root, None), "plugin not installed");
+    let mut native = server("vtsls");
+    assert!(!crate::apply::configure_styled(&mut native, &root, Some(&tools)), "TypeScript 7 hosts no plugins");
+    for _ in 0..2 {
+        assert!(crate::apply::configure_styled(&mut cfg, &root, Some(&tools)));
+    }
+    let init = serde_json::to_value(cfg.initialization_options.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        init.pointer("/vtsls/tsserver/globalPlugins").unwrap(),
+        &serde_json::json!([{
+            "name": "@styled/typescript-styled-plugin",
+            "location": tools.to_string_lossy(),
+            "enableForWorkspaceTypeScriptVersions": true,
+        }]),
+        "once"
+    );
+}
+
+#[test]
+fn the_styled_plugin_stays_one_ides_copy_when_the_tsconfig_declares_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, tools, data) = (tmp.path().join("app"), tmp.path().join("tools"), tmp.path().join("data"));
+    std::fs::create_dir_all(root.join("node_modules/@styled/typescript-styled-plugin")).unwrap();
+    std::fs::write(root.join("package.json"), r#"{ "dependencies": { "styled-components": "^6.1.0" } }"#).unwrap();
+    std::fs::write(
+        root.join("tsconfig.json"),
+        r#"{ "compilerOptions": { "plugins": [{ "name": "@styled/typescript-styled-plugin" }] } }"#,
+    )
+    .unwrap();
+    let mut cfg = server("vtsls");
+    cfg.tsserver_project = true;
+    // In the host's order: the global plugins, then the tsconfig's.
+    assert!(crate::apply::configure_styled(&mut cfg, &root, Some(&tools)));
+    assert!(!crate::apply::configure_tsconfig_plugins(&mut cfg, &root, &data), "no probe location for it");
+    let init = serde_json::to_value(cfg.initialization_options.as_ref().unwrap()).unwrap();
+    let plugins = init.pointer("/vtsls/tsserver/globalPlugins").unwrap().as_array().unwrap();
+    assert_eq!(plugins.len(), 1);
+    assert_eq!(plugins[0]["location"], tools.to_string_lossy().as_ref());
+    assert!(init.pointer("/typescript/tsserver/pluginPaths").is_none());
+}
