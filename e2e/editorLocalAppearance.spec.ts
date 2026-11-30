@@ -1,4 +1,5 @@
-import { expect, test, type Locator, type Page } from "./fixtures";
+import type { Locator, Page } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 const source = "export function outer() {\n    function inner() {\n        return 1;\n    }\n    return inner();\n}\n";
 const path = "/dev/acme-api/local-appearance.ts";
