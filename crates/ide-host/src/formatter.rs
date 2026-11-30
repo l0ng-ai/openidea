@@ -448,16 +448,37 @@ pub async fn format(
     options: FormatOptions,
 ) -> IdeResult<Vec<TextEdit>> {
     let project = host.project(window)?;
-    let snap = project.documents.snapshot(doc)?;
-    let source = FormatSource {
-        path: snap.path,
-        language: snap.language,
-        text: snap.text,
-        doc: Some(doc),
-        version: snap.version,
-        read_only: snap.read_only,
+    // A notebook cell is a document of the language servers only: `documents` holds what the
+    // editor opened, so ⌥⌘L in a cell used to answer "document DocId#N is not open".
+    let source = match project.documents.snapshot(doc) {
+        Ok(snap) => FormatSource {
+            path: snap.path,
+            language: snap.language,
+            text: snap.text,
+            doc: Some(doc),
+            version: snap.version,
+            read_only: snap.read_only,
+        },
+        Err(e) => match project.lsp.cell_text(doc) {
+            Some(cell) => FormatSource {
+                path: cell_script_path(&cell.path).into(),
+                language: cell.language,
+                text: cell.text,
+                doc: Some(doc),
+                version: cell.version,
+                read_only: false,
+            },
+            None => return Err(e),
+        },
     };
     format_source(host, window, &project, source, range, options).await
+}
+
+/// The file name a formatter is given for a cell's text. It only picks the language and the
+/// settings: the text arrives on stdin. The notebook's own `.ipynb` would make Ruff parse the
+/// cell as notebook JSON instead of Python.
+fn cell_script_path(notebook: &Path) -> PathBuf {
+    notebook.with_extension("py")
 }
 
 /// Format a separate snapshot using the file's language, settings and formatter.
@@ -1383,6 +1404,14 @@ mod tests {
         assert!(!project_configured(Oxfmt, &root.join("c/src/app.ts")));
         std::fs::write(root.join("c/.oxfmtrc.json"), "{}").unwrap();
         assert!(project_configured(Oxfmt, &root.join("c/src/app.ts")));
+    }
+
+    #[test]
+    fn a_cell_is_formatted_as_python_rather_than_as_notebook_json() {
+        // Ruff reads the extension of `--stdin-filename` to decide what the text is; `.ipynb`
+        // made it expect notebook JSON and fail on the cell's source.
+        assert_eq!(cell_script_path(Path::new("/p/notebooks/a.ipynb")), Path::new("/p/notebooks/a.py"));
+        assert_eq!(cell_script_path(Path::new("/p/a.b.ipynb")), Path::new("/p/a.b.py"));
     }
 
     #[test]
