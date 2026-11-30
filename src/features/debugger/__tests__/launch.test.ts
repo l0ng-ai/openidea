@@ -566,11 +566,12 @@ describe("run config → launch config", () => {
       debugAdapter: "lldb-dap",
       params: { product: "greet", program: ".build/debug/greet" },
     });
-    expect(launchConfigFor(run, "/p")).toMatchObject({
-      program: "/p/pkg/.build/debug/greet",
-      args: ["--loud"],
-      cwd: "/p/pkg",
-    });
+    const launch = launchConfigFor(run, "/p")!;
+    expect(launch).toMatchObject({ args: ["--loud"], cwd: "/p/pkg" });
+    // The backend replaces `program` with `<swift build --show-bin-path>/greet`.
+    expect(extra(launch)).toEqual({ env: [], swiftpm: { product: "greet", buildArgs: [] } });
+    const release = { ...run, args: ["run", "--skip-build", "-c", "release", "greet", "--loud"] };
+    expect(extra(launchConfigFor(release, "/p")!).swiftpm).toEqual({ product: "greet", buildArgs: ["-c", "release"] });
   });
 
   it.each(["native", "cmake-application"])(

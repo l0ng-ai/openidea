@@ -80,30 +80,19 @@ A `.swift` file can be run with **Run Context Configuration** (`⌃⇧R` / `Ctrl
 
 ### SwiftPM packages
 
-There are no SwiftPM run or test configurations yet. Run `swift build`, `swift run` and `swift test` in the terminal, or create a **Shell Script** configuration for them (see [Run configurations](/en/guide/run)).
+Each executable product in `Package.swift` gets a **swift run <product>** run configuration. Its before launch task runs `swift build --product <product>`, then **Run** starts `swift run --skip-build <product>` in the package folder. Tests under `Tests/` get gutter icons that run `swift test --filter`.
 
 ### Debugging
 
-Debugging uses lldb-dap. On macOS the IDE finds Xcode's copy through `xcrun -f lldb-dap`; elsewhere it comes with the Swift toolchain on `PATH`. To debug a SwiftPM executable:
+Debugging uses lldb-dap. On macOS the IDE finds Xcode's copy through `xcrun -f lldb-dap`; elsewhere it comes with the Swift toolchain on `PATH`.
 
-<Steps>
-  <Step title="Build it">
-    Run `swift build`. The executable is written to `.build/debug/<product>`.
-  </Step>
-  <Step title="Create a Program configuration">
-    In **Run › Edit Configurations…**, add a **Program** configuration with **Executable** set to
-    `.build/debug/<product>` and **Debug adapter** set to **lldb-dap (C, C++, Swift)**.
-  </Step>
-  <Step title="Debug">
-    Start it with **Debug** (`⌃D` / `Shift+F9`).
-  </Step>
-</Steps>
+Start a **swift run <product>** configuration with **Debug** (`⌃D` / `Shift+F9`). The before launch task builds the product as for **Run**, the IDE asks `swift build --show-bin-path` where it was written (with the configuration's build options, such as `-c release`), and lldb-dap launches it with the configuration's arguments, environment and working folder. Program output goes to the **Debug** console. Debugging `swift test` runs is not supported yet.
 
-Rebuild with `swift build` after editing, as the configuration does not build first. **Attach to Process…** also attaches to a running Swift program with lldb-dap when CodeLLDB is not installed. See [Debugging](/en/guide/debugging) for breakpoints, stepping and the variables view.
+To debug another Swift executable, add a **Program** configuration with **Executable** set to its path and **Debug adapter** set to **lldb-dap (C, C++, Swift)**. **Attach to Process…** also attaches to a running Swift program with lldb-dap when CodeLLDB is not installed. See [Debugging](/en/guide/debugging) for breakpoints, stepping and the variables view.
 
 ## Limitations
 
-- There are no run, test or debug configurations for SwiftPM targets or Xcode schemes, and no test tree for XCTest or Swift Testing.
+- `swift test` runs cannot be debugged yet.
 - Xcode projects need a `buildServer.json` that you generate yourself (see [Xcode projects](#xcode-projects)).
 - **Expand Macro** does nothing: sourcekit-lsp shows the expansion in a new document, which the IDE does not open yet.
 - There is no SwiftUI Preview, Interface Builder, asset catalog editor or simulator integration. Use Xcode for those.
