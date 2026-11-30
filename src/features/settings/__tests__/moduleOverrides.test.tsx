@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { commands, type Settings } from "@/platform/ipc";
 
 const open = vi.fn();
 const imported = vi.fn();
+const fsReadDir = vi.fn(async (_path: string) => ({
+  status: "ok",
+  data: [] as Array<{ name: string; path: string; kind: string }>,
+}));
 
 vi.mock("@/platform/dialog", () => ({ open: (...args: unknown[]) => open(...args) }));
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -13,6 +17,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     isTauri: () => true,
     commands: {
       ...real.commands,
+      fsReadDir: (path: string) => fsReadDir(path),
       settingsSet: vi.fn(async () => ({ status: "ok", data: {} })),
       settingsGet: vi.fn(async () => ({})),
       settingsGetGlobal: vi.fn(async () => ({})),
@@ -44,6 +49,8 @@ let disposeAction: () => void = () => {};
 beforeEach(() => {
   open.mockReset();
   imported.mockReset();
+  fsReadDir.mockReset();
+  fsReadDir.mockResolvedValue({ status: "ok", data: [] });
   useProject.setState({
     settings: structuredClone(DEFAULT_SETTINGS) as Settings,
     project: { name: "demo", root: "/project" } as never,
@@ -139,5 +146,75 @@ describe("Project Structure module overrides", () => {
     } finally {
       vi.mocked(commands.buildModel).mockResolvedValue({ status: "error", error: "no build model" } as never);
     }
+  });
+
+  it("supports Shift and Meta/Ctrl multi-select folder marking in Module Sources", async () => {
+    act(() => useSettingsDialog.setState({ projectStructureOpen: false }));
+    fsReadDir.mockImplementation(async (path: string) => {
+      if (path === "/project") {
+        return {
+          status: "ok",
+          data: ["aps", "bi", "cs"].map((name) => ({ name, path: `/project/${name}`, kind: "dir" })),
+        };
+      }
+      return { status: "ok", data: [] };
+    });
+    await act(async () => openProjectStructure("modules"));
+
+    const tree = screen.getByRole("tree", { name: "Content root" });
+    expect(tree).toHaveAttribute("aria-multiselectable", "true");
+    const aps = await within(tree).findByRole("treeitem", { name: "aps" });
+    const bi = within(tree).getByRole("treeitem", { name: "bi" });
+    const cs = within(tree).getByRole("treeitem", { name: "cs" });
+
+    // Shift+click selects a range and marks all three directories as Sources at once.
+    fireEvent.mouseDown(aps, { button: 0 });
+    fireEvent.mouseDown(cs, { button: 0, shiftKey: true });
+    expect(aps).toHaveAttribute("aria-selected", "true");
+    expect(bi).toHaveAttribute("aria-selected", "true");
+    expect(cs).toHaveAttribute("aria-selected", "true");
+
+    const markBar = screen.getByRole("toolbar", { name: "Mark as" });
+    const sourcesBtn = within(markBar).getByRole("button", { name: "Sources" });
+    expect(sourcesBtn).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(sourcesBtn);
+
+    const marked = screen.getByRole("region", { name: "Marked folders" });
+    expect(within(marked).getByText("Source Folders")).toBeInTheDocument();
+    expect(within(marked).getByRole("button", { name: "Unmark aps" })).toBeInTheDocument();
+    expect(within(marked).getByRole("button", { name: "Unmark bi" })).toBeInTheDocument();
+    expect(within(marked).getByRole("button", { name: "Unmark cs" })).toBeInTheDocument();
+    expect(sourcesBtn).toHaveAttribute("aria-pressed", "true");
+
+    // Clicking Sources again unmarks the whole selection.
+    fireEvent.click(sourcesBtn);
+    expect(within(marked).queryByText("Source Folders")).not.toBeInTheDocument();
+
+    // Meta/Ctrl toggle selects non-contiguous folders and marks them Excluded.
+    fireEvent.mouseDown(aps, { button: 0 });
+    fireEvent.mouseUp(aps, { button: 0 });
+    fireEvent.mouseDown(cs, { button: 0, metaKey: true });
+    fireEvent.mouseUp(cs, { button: 0, metaKey: true });
+    expect(aps).toHaveAttribute("aria-selected", "true");
+    expect(bi).toHaveAttribute("aria-selected", "false");
+    expect(cs).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.click(within(markBar).getByRole("button", { name: "Excluded" }));
+    expect(within(marked).getByText("Excluded Folders")).toBeInTheDocument();
+    expect(within(marked).getByRole("button", { name: "Unmark aps" })).toBeInTheDocument();
+    expect(within(marked).queryByRole("button", { name: "Unmark bi" })).not.toBeInTheDocument();
+    expect(within(marked).getByRole("button", { name: "Unmark cs" })).toBeInTheDocument();
+
+    // Selecting only the project root keeps Excluded disabled; Shift-selecting root + subfolder excludes only the subfolder.
+    const rootItem = within(tree).getByRole("treeitem", { name: /demo/ });
+    fireEvent.mouseDown(rootItem, { button: 0 });
+    fireEvent.mouseUp(rootItem, { button: 0 });
+    expect(within(markBar).getByRole("button", { name: "Excluded" })).toBeDisabled();
+    fireEvent.mouseDown(bi, { button: 0, shiftKey: true });
+    fireEvent.mouseUp(bi, { button: 0, shiftKey: true });
+    expect(within(markBar).getByRole("button", { name: "Excluded" })).toBeEnabled();
+    fireEvent.click(within(markBar).getByRole("button", { name: "Excluded" }));
+    expect(within(marked).getByRole("button", { name: "Unmark bi" })).toBeInTheDocument();
+    expect(within(marked).queryByRole("button", { name: "Unmark demo" })).not.toBeInTheDocument();
   });
 });

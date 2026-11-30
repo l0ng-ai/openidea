@@ -416,7 +416,7 @@ function ModuleSourcesTab({ moduleKey }: { moduleKey: string }) {
   const [children, setChildren] = useState<Map<string, DirNode[]>>(new Map());
   const moduleRoot = root ? (moduleKey === "." ? root : `${root}/${moduleKey}`) : null;
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(moduleRoot ? [moduleRoot] : []));
-  const [selected, setSelected] = useState<DirNode | null>(null);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const container = useRef<HTMLDivElement>(null);
   const [stacked, setStacked] = useState(false);
 
@@ -478,6 +478,13 @@ function ModuleSourcesTab({ moduleKey }: { moduleKey: string }) {
     };
   }, [root, ps.contentRoots, moduleRoot, moduleKey]);
 
+  const nodeByPath = useMemo(() => {
+    const map = new Map<string, DirNode>();
+    for (const n of treeRoots) map.set(n.path, n);
+    for (const list of children.values()) for (const n of list) map.set(n.path, n);
+    return map;
+  }, [treeRoots, children]);
+
   if (!rootNode)
     return (
       <div className={styles.note}>
@@ -485,11 +492,21 @@ function ModuleSourcesTab({ moduleKey }: { moduleKey: string }) {
       </div>
     );
 
-  const markable = selected?.rel ?? null;
-  const role = markable !== null ? rootRole(roots, markable) : null;
+  const selectedMarkable = [...selectedKeys]
+    .map((key) => nodeByPath.get(key)?.rel ?? null)
+    .filter((rel): rel is string => rel !== null);
+  const markTargets = (r: FolderRole) => (r === "excluded" ? selectedMarkable.filter(Boolean) : selectedMarkable);
+  const isPressed = (r: FolderRole) => {
+    const targets = markTargets(r);
+    return targets.length > 0 && targets.every((rel) => rootRole(roots, rel) === r);
+  };
   const mark = (r: FolderRole) => {
-    if (markable === null) return;
-    setPs(markFolder(ps, markable, role === r ? null : r, detected));
+    const targets = markTargets(r);
+    if (!targets.length) return;
+    const nextRole = targets.every((rel) => rootRole(roots, rel) === r) ? null : r;
+    let next = ps;
+    for (const rel of targets) next = markFolder(next, rel, nextRole, detected);
+    setPs(next);
   };
   const moduleDetected =
     moduleKey === "."
@@ -549,8 +566,8 @@ function ModuleSourcesTab({ moduleKey }: { moduleKey: string }) {
                 key={r.role}
                 type="button"
                 className={styles.markButton}
-                aria-pressed={role === r.role}
-                disabled={markable === null || (!markable && r.role === "excluded")}
+                aria-pressed={isPressed(r.role)}
+                disabled={markTargets(r.role).length === 0}
                 onClick={() => mark(r.role)}
               >
                 <Icon name={folderIconName(r.kind)} size={14} />
@@ -569,9 +586,9 @@ function ModuleSourcesTab({ moduleKey }: { moduleKey: string }) {
               loadChildren={load}
               expanded={expanded}
               onExpandedChange={(set) => setExpanded(set)}
-              multiSelect={false}
-              selected={selected ? new Set([selected.path]) : new Set()}
-              onSelectionChange={(_s, lead) => setSelected(lead)}
+              multiSelect
+              selected={selectedKeys}
+              onSelectionChange={(keys) => setSelectedKeys(new Set(keys))}
               getIcon={(n) => {
                 if (n.rel === null) return n.contentRoot ? "module" : folderIconName("plain");
                 const r = rootRole(roots, n.rel);
