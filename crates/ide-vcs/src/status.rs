@@ -311,6 +311,22 @@ fn network_args(r: &Repo) -> Vec<String> {
     NETWORK_STAT_CONFIG.iter().flat_map(|(key, value)| ["-c".to_owned(), format!("{key}={value}")]).collect()
 }
 
+/// Runs `git status`; when rename detection needs a blob that cannot be fetched (Restricted Mode
+/// sets `GIT_NO_LAZY_FETCH`, or the promisor remote is unreachable), retries once without it.
+/// The message is stable because `cli::command` pins `LC_ALL=C`.
+fn run_status(r: &Repo, mut args: Vec<&str>) -> IdeResult<crate::cli::Output> {
+    let out = crate::cli::run_raw_env(r.root(), &args, None, &read_only())?;
+    if out.code == Some(0) {
+        return Ok(out);
+    }
+    if String::from_utf8_lossy(&out.stderr).contains("promisor remote") {
+        let at = args.iter().position(|a| *a == "status").map_or(args.len(), |i| i + 1);
+        args.insert(at, "--no-renames");
+        return crate::cli::run_env(r.root(), &args, None, &read_only());
+    }
+    Err(crate::cli::failure(&args, &out.stderr, &out.stdout, out.code))
+}
+
 /// `git status --porcelain=v2`: what git lists, unreadable directories skipped.
 /// In Restricted Mode git compares content without the repository's clean/process
 /// filters and doesn't ask submodules for their own status (which runs their config).
@@ -323,7 +339,7 @@ fn cli_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
     if !crate::execution_allowed() {
         args.push("--ignore-submodules=dirty");
     }
-    let out = crate::cli::run_env(r.root(), &args, None, &read_only())?;
+    let out = run_status(r, args)?;
     Ok(parse_porcelain_v2(&String::from_utf8_lossy(&out.stdout), ignored))
 }
 
@@ -340,7 +356,7 @@ fn cli_status_paths(r: &Repo, ignored: &IgnoredNames, paths: &[String]) -> IdeRe
     }
     args.push("--");
     args.extend(paths.iter().map(String::as_str));
-    let out = crate::cli::run_env(r.root(), &args, None, &read_only())?;
+    let out = run_status(r, args)?;
     Ok(parse_porcelain_v2(&String::from_utf8_lossy(&out.stdout), ignored))
 }
 

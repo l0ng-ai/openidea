@@ -7,17 +7,23 @@ on:
       tag:
         description: "Tag to release (e.g. v0.1.0); must already exist"
         required: true
+  # nightly.yml: a nightly is a prerelease whose notes start at the previous nightly, without the
+  # official plugins, the CNB mirror or the Homebrew cask.
+  workflow_call:
+    inputs:
+      tag: { type: string, required: true }
+      nightly: { type: boolean, default: false }
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  group: release-${{ inputs.tag || github.ref_name }}
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  TAG: ${{ inputs.tag || github.ref_name }}
   COMMUNITY_PLUGINS_INDEX: https://github.com/l0ng-ai/openidea-plugins/releases/download/index/index.json
 
 # The jobs that read a signing key or token, here and in the workflows called below, run in
@@ -52,6 +58,8 @@ jobs:
           fi
       - id: release
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          NIGHTLY: ${{ inputs.nightly == true }}
         with:
           script: |
             const tag = process.env.TAG;
@@ -63,8 +71,13 @@ jobs:
               core.setOutput("id", existing.id);
               return;
             }
-            // Prereleases are skipped: the notes span stable release to stable release.
-            const previous = releases.find((r) => !r.draft && !r.prerelease);
+            // Prereleases are skipped: the notes span stable release to stable release. A
+            // nightly's span from the newest published release, nightly or stable (not the
+            // rolling `nightly` release, which only holds the channel's manifest).
+            const nightly = process.env.NIGHTLY === "true";
+            const previous = releases.find(
+              (r) => !r.draft && r.tag_name !== "nightly" && (nightly || !r.prerelease),
+            );
             const { data: notes } = await github.rest.repos.generateReleaseNotes({
               owner, repo, tag_name: tag, previous_tag_name: previous?.tag_name,
             });
@@ -80,7 +93,7 @@ jobs:
     needs: create-release
     uses: ./.github/workflows/release-build.yml
     with:
-      tag: ${{ github.event.inputs.tag || github.ref_name }}
+      tag: ${{ inputs.tag || github.ref_name }}
       release_id: ${{ needs.create-release.outputs.release_id }}
     secrets: inherit
 
@@ -102,10 +115,14 @@ jobs:
     runs-on: ubuntu-22.04
     env:
       SIGNING_KEY: ${{ secrets.PLUGIN_SIGNING_KEY }}
+      NIGHTLY: ${{ inputs.nightly == true }}
     steps:
       - id: key
         run: |
-          if [ -z "$SIGNING_KEY" ]; then
+          if [ "$NIGHTLY" = true ]; then
+            echo "a nightly does not publish the official plugins"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif [ -z "$SIGNING_KEY" ]; then
             echo "::warning::PLUGIN_SIGNING_KEY is not set: the official plugins are not published"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
@@ -178,13 +195,15 @@ jobs:
   # The China mirror the updater's CNB source reads; a failure here leaves the GitHub release as is.
   cnb-mirror:
     needs: publish
+    if: ${{ !inputs.nightly }}
     uses: ./.github/workflows/cnb-mirror.yml
-    with: { tag: "${{ github.event.inputs.tag || github.ref_name }}" }
+    with: { tag: "${{ inputs.tag || github.ref_name }}" }
     secrets: inherit
 
   # The cask in l0ng-ai/homebrew-tap; skipped for prereleases and without HOMEBREW_TAP_DEPLOY_KEY.
   homebrew:
     needs: publish
+    if: ${{ !inputs.nightly }}
     uses: ./.github/workflows/homebrew.yml
-    with: { tag: "${{ github.event.inputs.tag || github.ref_name }}" }
+    with: { tag: "${{ inputs.tag || github.ref_name }}" }
     secrets: inherit

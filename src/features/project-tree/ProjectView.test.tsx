@@ -7,6 +7,7 @@ import { applyKeymapSettings, installKeyboardDispatcher, useKeymap } from "@/pla
 import { usePlatform } from "@/platform/platformInfo";
 import {
   provideEditorService,
+  registerExternalFileOpenHandler,
   registerProjectViewRoot,
   setFileDecorations,
   type EditorService,
@@ -491,6 +492,28 @@ describe("ProjectView", () => {
     expect(openFile).not.toHaveBeenCalled();
     fireEvent.doubleClick(row("README.md"));
     expect(openFile).toHaveBeenLastCalledWith("/w/acme/README.md", { preview: undefined, focus: true });
+  });
+
+  it("selects a file opened externally on single click and opens it on double click", async () => {
+    fs = new MemoryFs({ "/w/acme/notes.docx": "x" }, ROOT);
+    setProjectFsForTests(fs, ROOT);
+    initProjectTree(ROOT, "acme");
+    const disposeExternal = registerExternalFileOpenHandler({
+      id: "test.external",
+      matches: (path) => path.endsWith(".docx"),
+      open: vi.fn(async () => true),
+    });
+    try {
+      const { row, rows } = setup();
+      await waitFor(() => expect(rows()).toContain("notes.docx"));
+      const content = row("notes.docx").querySelector("[data-project-path]")!;
+      fireEvent.click(content, { detail: 1 });
+      expect(openFile).not.toHaveBeenCalled();
+      fireEvent.doubleClick(row("notes.docx"));
+      expect(openFile).toHaveBeenLastCalledWith("/w/acme/notes.docx", { preview: undefined, focus: true });
+    } finally {
+      disposeExternal();
+    }
   });
 
   it("opens a selected file in a read-only Quick Preview with Space without creating an editor tab", async () => {
