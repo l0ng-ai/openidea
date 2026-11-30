@@ -439,7 +439,7 @@ export function DiagramView({ data, onJump }: { data: DiagramData; onJump?: () =
               </marker>
             </defs>
             {arrangement &&
-              edges.map((e, i) => {
+              edges.map((e) => {
                 const [from, to] = [nodes[e.from]!, nodes[e.to]!];
                 const [a, b] = [boxOf(from.key), boxOf(to.key)];
                 if (!a || !b || arrangement.hidden.has(from.key) || arrangement.hidden.has(to.key)) return null;
@@ -447,7 +447,7 @@ export function DiagramView({ data, onJump }: { data: DiagramData; onJump?: () =
                 const toY = rowCenter(to, b, arrangement.collapsed.has(to.key), e.toColumns[0]);
                 return (
                   <path
-                    key={i}
+                    key={`${from.key}:${e.fromColumns.join(",")}→${to.key}:${e.toColumns.join(",")}`}
                     className={clsx(styles.link, e.optional && styles.optional)}
                     d={linkPath(a, fromY, b, toY)}
                     markerEnd={`url(#${markerId})`}

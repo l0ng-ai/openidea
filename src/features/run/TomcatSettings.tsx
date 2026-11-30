@@ -685,6 +685,7 @@ export function TomcatSettings({ config, onChange }: { config: RunConfig; onChan
                 <div className={styles.appServersList} role="listbox" aria-label={tx("Deploy at the server startup")}>
                   {deployments.map((d, i) => (
                     <div
+                      // oxlint-disable-next-line react/no-array-index-key -- deployments are reordered and selected by position; position is the identity
                       key={i}
                       role="option"
                       aria-selected={i === selectedIdx}
