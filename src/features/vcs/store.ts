@@ -111,6 +111,11 @@ export function useVcsKind(root?: string | null): VcsKind {
   return useVcs((s) => kindOf(s, root ?? s.repo ?? s.roots[0]));
 }
 
+/** Hook: the project has a Git repository (or no repository yet): Stash and Worktrees apply. */
+export function useAnyGit(): boolean {
+  return useVcs((s) => !s.roots.length || s.roots.some((root) => kindOf(s, root) === "git"));
+}
+
 /** The version control system of `root`, or of the selected repository. */
 export function vcsKindOf(root?: string | null): VcsKind {
   const s = useVcs.getState();
