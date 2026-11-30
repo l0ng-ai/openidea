@@ -69,14 +69,14 @@ Open the folder that contains `buildServer.json` (or `.bsp/`) as the project, or
 
 ### Several Xcode versions
 
-To run sourcekit-lsp from a specific Xcode, set `DEVELOPER_DIR` in the server's environment: in **Settings › Languages & Frameworks › Language Servers**, select sourcekit-lsp and add it under **Startup › Environment variables**, or in `settings.toml`:
+To use a specific Xcode in a project, choose it under **Xcode** in **Settings › Languages & Frameworks › Swift** (the list shows the Xcodes in `/Applications` and `~/Applications`), or in the project's `settings.toml`:
 
 ```toml
-[languageServers.sourcekit-lsp]
-env = { DEVELOPER_DIR = "/Applications/Xcode-beta.app/Contents/Developer" }
+[languages.swift]
+xcode = "/Applications/Xcode-beta.app"
 ```
 
-Set it per project to use a different Xcode in each. It applies to sourcekit-lsp only; to build or run with the same Xcode, set `DEVELOPER_DIR` in the run configuration's environment variables too.
+Everything the IDE starts in the project gets it as `DEVELOPER_DIR`: sourcekit-lsp, `xcodebuild` (run, test, Clean Build Folder), `simctl`, lldb-dap, coverage reports and new terminals. It also overrides a `DEVELOPER_DIR` from `.envrc`. Changing it restarts sourcekit-lsp. Empty uses the Xcode chosen with `xcode-select`.
 
 ## Formatting
 

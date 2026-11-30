@@ -404,6 +404,7 @@ describe("language pages", () => {
       "dprint",
       "Ruby",
       "Rust",
+      "Swift",
       "TypeScript",
       "Zig",
     ]);

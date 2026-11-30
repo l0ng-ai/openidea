@@ -893,3 +893,26 @@ export function ZigPage() {
     </div>
   );
 }
+
+// ---------------------------------------------------------------------------
+// Swift
+
+export function SwiftPage() {
+  return (
+    <div className={styles.page}>
+      <Section>
+        <SdkRow
+          k="languages.swift.xcode"
+          label="Xcode"
+          kind="xcode"
+          emptyLabel="Default"
+          emptyDetail="xcode-select"
+          directory
+          browseTitle="Select Xcode"
+          aria-label="Xcode"
+          hint="Xcode whose tools this project uses: sourcekit-lsp, xcodebuild, simctl, lldb-dap and terminals get it as DEVELOPER_DIR. Changing it restarts sourcekit-lsp."
+        />
+      </Section>
+    </div>
+  );
+}

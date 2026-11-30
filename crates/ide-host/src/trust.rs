@@ -282,6 +282,7 @@ impl crate::Host {
                     self.environment.spawn_post_start(cmd, project.root.clone(), project.sink.clone());
                 }
                 self.environment.direnv_opened(&project.root, &project.sink);
+                crate::xcode_env::apply(&project);
                 {
                     let p = project.clone();
                     self.runtime.spawn_blocking(move || {

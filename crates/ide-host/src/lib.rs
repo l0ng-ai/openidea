@@ -31,6 +31,7 @@ pub mod trust;
 mod ts_code_style;
 mod tsc_watch;
 pub mod web_server;
+mod xcode_env;
 
 pub use project::{Project, history_retention};
 

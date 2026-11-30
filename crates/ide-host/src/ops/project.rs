@@ -468,6 +468,11 @@ pub fn set_settings(
             }
         });
     }
+    if ["languages", "languages.swift", "languages.swift.xcode"].contains(&key) {
+        for project in affected() {
+            host.runtime.spawn(async move { crate::xcode_env::apply_and_restart(&project).await });
+        }
+    }
     // `flutter daemon` and DevTools run on the Flutter SDK; the next request starts DevTools again.
     if ["languages", "languages.flutter", "languages.flutter.sdk"].contains(&key) {
         for project in affected() {
