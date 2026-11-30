@@ -48,12 +48,16 @@ async fn connect_with(
         ProxyRoute::Via(via) => Some(via),
         ProxyRoute::System => {
             let uri = system_uri(url)?;
-            // The resolver may run the PAC script (`dnsResolve`), so it stays off the async threads. A script
-            // still loading answers with the matcher's route.
+            // On macOS the resolver may run the PAC script (`dnsResolve`), so it stays off the async threads. A
+            // script still loading answers with the matcher's route.
             let probe = uri.to_string();
+            #[cfg(target_os = "macos")]
             let pac = tokio::task::spawn_blocking(move || pac(&probe))
                 .await
                 .map_err(|error| IdeError::unavailable(format!("proxy lookup failed: {error}")))?;
+            // Nothing to evaluate outside macOS: no hop to the blocking pool.
+            #[cfg(not(target_os = "macos"))]
+            let pac = pac(&probe);
             match pac {
                 Some(ProxyRoute::Via(via)) if via.starts_with("http://") => Some(via),
                 Some(ProxyRoute::Direct) => None,
@@ -236,7 +240,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_direct_pac_route_skips_the_matchers_proxy() {
+    async fn a_resolved_direct_route_skips_the_matchers_proxy() {
         let (matcher_proxy, matcher_asked) = proxy("HTTP/1.1 200 Connection established\r\n\r\n").await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = reqwest::Url::parse(&format!("ws://{}/s", listener.local_addr().unwrap())).unwrap();
