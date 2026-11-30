@@ -389,6 +389,8 @@ export const intellijMacos: Record<string, string[]> = {
   "vcs.addToVcs": ["Meta+Alt+A"],
   "vcs.showDiff": ["Meta+D"],
   "vcs.log.changes.showDiff": ["Meta+D"],
+  "vcs.log.changes.createPatch": [],
+  "vcs.log.changes.copyPatch": [],
   "vcs.showDiffInNewWindow": [],
   "vcs.nextChange": ["Ctrl+Alt+Shift+Down"],
   "vcs.prevChange": ["Ctrl+Alt+Shift+Up"],
@@ -495,6 +497,7 @@ export const intellijMacos: Record<string, string[]> = {
   "agents.sendToAgent": [],
   // Agents task list (when it has focus)
   "agents.archiveTasks": ["Meta+Shift+E"],
+  "agents.deleteTasks": ["Delete", "Meta+Backspace"],
   // Database tool window (when the tree has focus; `db.openConsole` anywhere).
   "db.openConsole": ["Meta+Shift+L"],
   "db.newDataSource": [],

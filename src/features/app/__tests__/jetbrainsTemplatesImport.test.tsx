@@ -27,6 +27,7 @@ vi.mock("@/platform/ipc", async (original) => {
       settingsGetGlobal: async () => ({ editor }),
       settingsSet: (scope: string, key: string, value: string) => set(scope, key, value),
       languages: async () => [python],
+      recentImportJetbrains: async () => ({ status: "ok", data: { imported: 0, missing: 0, groups: 0 } }),
     },
   };
 });

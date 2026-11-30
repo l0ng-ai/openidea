@@ -1756,6 +1756,11 @@ export const commands = {
 	pythonRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("python_route_sources")),
 	/**  Recently opened files, most recent first (⌘E). */
 	recentFiles: () => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("recent_files")),
+	/**
+	 *  Import Recent Projects from JetBrains IDE: merges the recent projects and project groups of the IDE
+	 *  whose settings folder is `path` (nothing when it has none); `dry_run` only counts them.
+	 */
+	recentImportJetbrains: (path: string, dryRun: boolean) => typedError<JetBrainsRecentImport, IdeError>(__TAURI_INVOKE("recent_import_jetbrains", { path, dryRun })),
 	/**  The welcome screen's project groups. */
 	recentProjectGroups: () => __TAURI_INVOKE<RecentProjectGroup[]>("recent_project_groups"),
 	recentProjects: () => __TAURI_INVOKE<RecentProject[]>("recent_projects"),
@@ -10151,6 +10156,16 @@ export type JdkReleases = {
 export type JdkVendor = {
 	id: string,
 	name: string,
+};
+
+/**  What importing a JetBrains IDE's recent projects did (or, as a preview, would do). */
+export type JetBrainsRecentImport = {
+	/**  Projects added to the recent projects. */
+	imported: number,
+	/**  Projects left out because their folder no longer exists. */
+	missing: number,
+	/**  Project groups added. */
+	groups: number,
 };
 
 /**
