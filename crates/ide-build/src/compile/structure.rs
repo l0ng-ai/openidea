@@ -514,7 +514,10 @@ pub fn structure_web_artifacts(ps: &ProjectStructureSettings) -> Vec<&ArtifactCo
     ps.artifacts.iter().filter(|a| matches!(a.kind, ArtifactKind::War | ArtifactKind::WarExploded)).collect()
 }
 
-/// A build of `artifact` into the WAR `war` (Tomcat's deployment), compiling first.
+/// A build of `artifact` for Tomcat's deployment, compiling production classes first.
+/// When `war` is `Some`, packs a WAR archive at that path; when `None`, writes to the
+/// artifact's own output (`artifact_file`: a `.war` archive for `War`, or the exploded
+/// directory for `WarExploded`).
 #[allow(clippy::too_many_arguments)]
 pub fn structure_war_plan(
     root: &Path,
@@ -523,7 +526,7 @@ pub fn structure_war_plan(
     jdk: Option<&StructureJdk>,
     language_level: &str,
     artifact: &ArtifactConfig,
-    war: &Path,
+    war: Option<&Path>,
     cache: &Path,
 ) -> IdeResult<BuildPlan> {
     let mut plan = structure_plan(root, ps, roots, jdk, language_level, BuildKind::Build, cache)?
@@ -533,7 +536,7 @@ pub fn structure_war_plan(
     plan.steps.retain(|s| !s.args.iter().any(|a| a.ends_with("test.args")));
     plan.steps
         .retain(|s| !matches!(&s.action, Some((Action::CopyResources { to, .. }, _)) if !to.starts_with(&main_out)));
-    plan.steps.extend(artifact_steps(root, ps, artifact, &main_out, Some(war), cache));
+    plan.steps.extend(artifact_steps(root, ps, artifact, &main_out, war, cache));
     plan.title = artifact.name.clone();
     Ok(plan)
 }
