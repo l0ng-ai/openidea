@@ -57,6 +57,8 @@ sourcekit-lsp 读不了 `.xcodeproj` 和 `.xcworkspace`。没有构建服务器�
 
 <Tip>`buildServer.json` 里是本机的绝对路径。把它加入 `.gitignore`，不要提交。</Tip>
 
+**清理构建文件夹**（**构建 › Xcode**、Find Action，或在 `.xcodeproj` / `.xcworkspace` 上右键）会在 Run 工具窗口中对所选 Xcode scheme 运行 `xcodebuild clean`，参数与运行时相同。**删除 DerivedData** 会先询问，再把本项目的 DerivedData 文件夹（`xcodebuild -showBuildSettings` 报告的那个，以及 IDE 自己运行时的构建）移到废纸篓，然后重启 sourcekit-lsp。其他项目的 DerivedData 不受影响。
+
 ### Xcode 项目中的新文件
 
 `xcodebuild` 只编译 target 中列出的文件，而 IDE 不会修改 `project.pbxproj`。新建、重命名或删除的源文件会怎样，取决于项目如何列出文件：

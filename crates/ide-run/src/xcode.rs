@@ -335,7 +335,7 @@ pub fn prepare(dir: &Path, cache_dir: &Path, config: &mut crate::RunConfig) -> I
         Some(udid) => udid.to_owned(),
         None => default_simulator().ok_or_else(|| IdeError::unavailable("No iOS simulator is available"))?,
     };
-    let derived_data = cache_dir.join("xcode/DerivedData");
+    let derived_data = crate::xcode_clean::ide_derived_data(cache_dir);
     let args = build_args(params, &udid, &derived_data).map_err(IdeError::invalid)?;
     let settings = output("xcodebuild", &[args.as_slice(), &["-showBuildSettings".into(), "-json".into()]].concat())?;
     let (app, bundle_id) = built_app(&settings).map_err(IdeError::invalid)?;

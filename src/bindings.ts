@@ -2799,6 +2799,16 @@ export const commands = {
 	tool: string | null,
 } | null, IdeError>(__TAURI_INVOKE("xcode_bsp_setup")),
 	/**
+	 *  Moves the configuration's DerivedData folders to the Trash, then restarts sourcekit-lsp: a
+	 *  build server config (xcode-build-server's `build_root`) reads build logs and the index there.
+	 */
+	xcodeDeleteDerivedData: (cwd: string | null, params: { [key in string]: string }) => typedError<string[], IdeError>(__TAURI_INVOKE("xcode_delete_derived_data", { cwd, params })),
+	/**
+	 *  The DerivedData folders [`xcode_delete_derived_data`] would delete for an `xcode`
+	 *  configuration (its `cwd` and `params`), for the user to confirm.
+	 */
+	xcodeDerivedData: (cwd: string | null, params: { [key in string]: string }) => typedError<string[], IdeError>(__TAURI_INVOKE("xcode_derived_data", { cwd, params })),
+	/**
 	 *  What source files created, renamed or deleted in the project need in their Xcode project;
 	 *  `None` when they are in none, or it picks them up itself.
 	 */
