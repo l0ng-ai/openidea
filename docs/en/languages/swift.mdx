@@ -67,16 +67,24 @@ Open the folder that contains `buildServer.json` (or `.bsp/`) as the project, or
 - **Classic groups**: a new file must be added to a target in Xcode (**File › Add Files to…**, or drag it into the group). When a new `.swift`, `.m`, `.h` or other source file isn't named in `project.pbxproj`, the IDE says so, with **Open in Xcode**.
 - **[XcodeGen](https://github.com/yonaskolb/XcodeGen) (`project.yml`) and [Tuist](https://tuist.dev) (`Project.swift`)**: the project is generated from the spec, so after files change the IDE offers to regenerate it (`xcodegen generate` or `tuist generate --no-open`) in the Run tool window. **Regenerate Xcode Project** in **Find Action** (`⌘⇧A` / `Ctrl+Shift+A`), or in the context menu of `project.yml` and `Project.swift`, runs it any time.
 
+### CocoaPods
+
+In a project with a `Podfile`, the schemes of the `.xcodeproj` build through the `.xcworkspace` that `pod install` writes next to it, for run and test configurations alike, and the `Pods/` folder gets no run configurations of its own. Right-click the `Podfile`, or use **Build › Xcode** or **Find Action**:
+
+- **Pod Install** runs `pod install`; **Pod Update** runs `pod update`.
+
+Both run in the **Run** tool window in the folder of the `Podfile`, with the `pod` on your `PATH`; the IDE does not install CocoaPods. When the run succeeds, run configurations are detected again, and a `buildServer.json` that xcode-build-server generated for the project is generated again for the workspace. When `Pods/Manifest.lock` is missing or differs from `Podfile.lock` as the project opens, the IDE offers **Pod Install**.
+
 ### Several Xcode versions
 
-To run sourcekit-lsp from a specific Xcode, set `DEVELOPER_DIR` in the server's environment: in **Settings › Languages & Frameworks › Language Servers**, select sourcekit-lsp and add it under **Startup › Environment variables**, or in `settings.toml`:
+To use a specific Xcode in a project, choose it under **Xcode** in **Settings › Languages & Frameworks › Swift** (the list shows the Xcodes in `/Applications` and `~/Applications`), or in the project's `settings.toml`:
 
 ```toml
-[languageServers.sourcekit-lsp]
-env = { DEVELOPER_DIR = "/Applications/Xcode-beta.app/Contents/Developer" }
+[languages.swift]
+xcode = "/Applications/Xcode-beta.app"
 ```
 
-Set it per project to use a different Xcode in each. It applies to sourcekit-lsp only; to build or run with the same Xcode, set `DEVELOPER_DIR` in the run configuration's environment variables too.
+Everything the IDE starts in the project gets it as `DEVELOPER_DIR`: sourcekit-lsp, `xcodebuild` (run, test, Clean Build Folder), `simctl`, lldb-dap, coverage reports and new terminals. It also overrides a `DEVELOPER_DIR` from `.envrc`. Changing it restarts sourcekit-lsp. Empty uses the Xcode chosen with `xcode-select`.
 
 ## Formatting
 
@@ -110,6 +118,10 @@ Each scheme of a `.xcodeproj` or `.xcworkspace` in the project root gets an **Xc
 - **iOS apps** are installed and launched on the simulator chosen in the toolbar, or on the one the configuration's **Simulator** field pins.
 - **macOS apps** are built with `-destination 'platform=macOS'`, and the app's executable (`<App>.app/Contents/MacOS/<App>`) runs directly: its output shows in the Run console, and **Stop** quits it. No simulator is booted.
 - **Apps that support both** run on the simulator. Set **Simulator** to `macos` to run them on the Mac instead.
+
+### Coverage of Xcode tests
+
+**Run › Run with Coverage** on an Xcode test configuration runs `xcodebuild test -enableCodeCoverage YES` and reads the result bundle with `xcrun xccov`. The [Coverage](/en/guide/coverage) tool window and the editor gutter show the app and framework sources of the project; files that only test targets (`.xctest` bundles) compile and files outside the project, such as the SDK and DerivedData, are left out. Covered lines with a region that never ran (an `if` whose `else` was skipped) are marked partial.
 
 ### Debugging
 

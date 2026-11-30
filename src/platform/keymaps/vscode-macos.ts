@@ -402,6 +402,8 @@ export const vscodeMacos: Record<string, string[]> = {
   "vcs.addToVcs": [],
   "vcs.showDiff": [],
   "vcs.log.changes.showDiff": [],
+  "vcs.log.changes.createPatch": [],
+  "vcs.log.changes.copyPatch": [],
   "vcs.showDiffInNewWindow": [],
   "vcs.nextChange": ["Alt+F5"],
   "vcs.prevChange": ["Alt+Shift+F5"],
@@ -513,6 +515,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "db.showDiagram": [],
   "db.showDiagramPopup": [],
   "db.selectOpened": [],
+  "project.selectOpenedFile": [],
   "db.expandAll": [],
   "db.collapseAll": [],
   // Find in Files popup (findPopupOpen): after the editor's keys, so these win while it is open.
@@ -528,6 +531,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "agents.sendToAgent": [],
   // Agents task list (when it has focus)
   "agents.archiveTasks": ["Meta+Shift+E"],
+  "agents.deleteTasks": ["Meta+Backspace"],
   // Python Console: VS Code's Shift+Enter would shadow typing in Python files, so unbound.
   "python.console.executeSelection": [],
   // Search fields (find bar, Find in Files): last, so they win over editor keys while one is focused.

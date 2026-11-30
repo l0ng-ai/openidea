@@ -280,6 +280,8 @@ impl crate::Host {
                 }
                 project.lsp.set_execution_allowed(false);
             }
+            // Before anything runs `git` (a `/usr/bin` shim that follows `DEVELOPER_DIR`): set or cleared.
+            crate::xcode_env::apply(&project);
             project.repos();
             if trusted {
                 if let Some(cmd) = self.environment.project_opened(&project.root, &project.sink) {
