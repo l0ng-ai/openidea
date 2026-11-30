@@ -140,6 +140,15 @@ pub async fn debug_start(host: &Host, window: &str, config: LaunchConfig) -> Ide
         config = add_java_source_paths(config, &roots);
     }
     let root = config.cwd.clone().map(PathBuf::from).unwrap_or_default();
+    // No lldb-dap on this host (most Linux hosts): CodeLLDB, else GDB 14+.
+    if config.adapter == "lldb-dap" {
+        let (root, settings) = (root.clone(), settings.clone());
+        config = ide_dap::native::choose(config, move |command| {
+            ide_sdk::apply::tool_command(&root, &settings, command)
+                .or_else(|| ide_dap::adapter::resolve_binary(command, &root))
+        })
+        .await?;
+    }
     let mut ruby_tools = Vec::new();
     if config.adapter == "rdbg" && config.request == "launch" {
         let project_root = host.project(window).map(|p| p.root.clone()).unwrap_or_else(|_| root.clone());
