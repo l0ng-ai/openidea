@@ -247,11 +247,11 @@ export function registerProjectActions(): () => void {
     },
     {
       id: "navigate.selectInProjectView",
-      title: "Select in Project View",
+      title: "Select Opened File",
       category: "Navigate",
       icon: "locate",
       when: OPEN,
-      keywords: ["locate", "reveal", "scroll from source", "select opened file"],
+      keywords: ["locate", "reveal", "scroll from source", "select in project view"],
       run: ({ arg }) => void selectInProjectView(typeof arg === "string" ? arg : null),
     },
     {

@@ -142,7 +142,7 @@ describe("Select In (⌥F1)", () => {
     disposers.push(registerProjectActions(), () => setContext("projectOpen", false));
     setContext("projectOpen", true);
     provideEditorService({ activePath: () => "/p/src/a.ts" } as unknown as EditorService);
-    expect(getAction("navigate.selectInProjectView")?.title).toBe("Select in Project View");
+    expect(getAction("navigate.selectInProjectView")?.title).toBe("Select Opened File");
     await executeAction("navigate.selectIn");
     expect(useContextMenuStore.getState().menu?.items[1]).toMatchObject({ label: "Project View" });
     // IDEA numbers the Select In rows so a digit picks the target.
@@ -171,5 +171,17 @@ describe("Select In (⌥F1)", () => {
 
     await executeAction("navigate.selectIn", { path: "/tmp/outside-dir", expand: true, revealOutside: true });
     expect(revealItemInDir).toHaveBeenCalledExactlyOnceWith("/tmp/outside-dir");
+  });
+
+  it("exposes navigate.selectInProjectView as Select Opened File (选择已打开的文件) in Chinese keymap", async () => {
+    try {
+      await setLocale("zh");
+      disposers.push(registerProjectActions());
+      const action = getAction("navigate.selectInProjectView");
+      expect(action?.title).toBe("选择已打开的文件");
+      expect(action?.keywords).toContain("select in project view");
+    } finally {
+      _resetI18nForTests();
+    }
   });
 });

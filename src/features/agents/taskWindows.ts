@@ -321,7 +321,7 @@ function activateLightweightWindow(parent: string): () => void {
       [
         { id: "terminal.openAt", title: "Open in Terminal" },
         { id: "file.settings", title: "Settings…" },
-        { id: "navigate.selectInProjectView", title: "Select in Project View" },
+        { id: "navigate.selectInProjectView", title: "Select Opened File" },
       ].map(({ id, title }) => ({
         id,
         title,
