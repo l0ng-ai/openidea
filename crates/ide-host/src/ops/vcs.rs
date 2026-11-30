@@ -56,7 +56,9 @@ fn merged_status(project: &crate::Project, paths: Option<&[std::path::PathBuf]>)
     if backends.is_empty() {
         return Ok(status);
     }
-    status.retain(|f| project.backend_of(&f.path).is_none());
+    // Routed from these snapshots: one lookup per entry, no locks taken again.
+    let owner = |f: &FileStatus| crate::project::backend_for(&backends, &repos, &f.path).map(|b| b.root());
+    status.retain(|f| owner(f).is_none());
     let mut answered = !repos.is_empty();
     let mut failure = None;
     for backend in &backends {
@@ -74,8 +76,7 @@ fn merged_status(project: &crate::Project, paths: Option<&[std::path::PathBuf]>)
         match changes {
             Ok(changes) => {
                 answered = true;
-                let own = |f: &FileStatus| project.backend_of(&f.path).is_some_and(|b| b.root() == backend.root());
-                status.extend(changes.into_iter().filter(own));
+                status.extend(changes.into_iter().filter(|f| owner(f) == Some(backend.root())));
             }
             Err(e) => {
                 tracing::warn!("status of {}: {e}", backend.root().display());

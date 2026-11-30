@@ -469,7 +469,7 @@ fn per_backend(
         }
     }
     for (backend, mine) in &groups {
-        project.with_backend_recorded(Some(backend.root()), recorded, |b| f(b, mine))?;
+        project.backend_recorded(backend.as_ref(), recorded, |b| f(b, mine))?;
     }
     if git.is_empty() && !groups.is_empty() {
         return Ok(());
