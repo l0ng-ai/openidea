@@ -2955,16 +2955,29 @@ describe("import sessions dialog", () => {
     expect(box.getAttribute("aria-activedescendant")).toBe(row(/Add tests/).id);
   });
 
-  it("filters by title and folder", async () => {
-    backend.external = [...sessions, third];
+  it("filters by title, folder, and session id, including past the first 50 sessions", async () => {
+    const older = Array.from({ length: 55 }, (_, i) => ({
+      provider: "copilot",
+      sessionId: `older-${i}`,
+      title: i === 53 ? "Storage team work summary" : `Routine sync ${i}`,
+      cwd: "/work",
+      updatedMs: 0,
+    }));
+    backend.external = [...sessions, third, ...older];
     open();
     await listed("Login fix");
+    expect(screen.queryByText("Storage team work summary")).toBeNull();
     fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "work/api" } });
     expect(screen.queryByText("Login fix")).toBeNull();
     expect(screen.getByText("Fix flaky test")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "ADD" } });
     expect(screen.getByText("Add tests")).toBeInTheDocument();
     expect(screen.queryByText("Fix flaky test")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "THREAD-1" } });
+    expect(screen.getByText("Add tests")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "Storage team" } });
+    expect(screen.getByText("Storage team work summary")).toBeInTheDocument();
+    expect(screen.queryByText("Only the 50 most recent sessions are shown.")).toBeNull();
   });
 
   it("does not import a session that the filter hides", async () => {
@@ -3067,11 +3080,12 @@ describe("import sessions dialog", () => {
         cwd: null,
         updatedMs: 0,
       }));
-    backend.external = many(50);
+    // The backend lists every session; the dialog shows the 50 newest matches.
+    backend.external = many(51);
     open();
     await waitFor(() => expect(screen.getByText("Only the 50 most recent sessions are shown.")).toBeInTheDocument());
     act(() => hideImportSessions());
-    backend.external = many(49);
+    backend.external = many(50);
     act(() => showImportSessions());
     await listed("Session 0");
     expect(screen.queryByText("Only the 50 most recent sessions are shown.")).toBeNull();

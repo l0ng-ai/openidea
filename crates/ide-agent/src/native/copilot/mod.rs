@@ -730,7 +730,7 @@ impl CopilotShim {
         let history = match self.call("session.getMessages", json!({ "sessionId": session_id })).await {
             Ok(history) => history,
             Err(error) => {
-                tracing::info!("copilot session {session_id}: could not load history: {}", error.message);
+                tracing::warn!("copilot session {session_id}: could not load history: {}", error.message);
                 return;
             }
         };

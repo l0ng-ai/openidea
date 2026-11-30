@@ -4166,6 +4166,7 @@ dependencies = [
  "ide-tools",
  "ide-vcs",
  "ide-vfs",
+ "libsqlite3-sys",
  "parking_lot 0.12.5",
  "rustix",
  "semver",
