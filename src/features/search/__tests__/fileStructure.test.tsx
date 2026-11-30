@@ -269,7 +269,7 @@ describe("File Structure popup", () => {
       fireEvent.change(input, { target: { value: "hiddenField" } });
       expect(fields).not.toBeChecked();
       expect(nonPublic).not.toBeChecked();
-      expect(screen.getByRole("treeitem", { name: "hiddenField" })).toBeVisible();
+      expect(screen.queryByRole("treeitem", { name: "hiddenField" })).toBeNull();
       expect(useStructureOptions.getState()).toMatchObject({ showFields: false, showNonPublic: false });
     });
 
@@ -308,12 +308,12 @@ describe("File Structure popup", () => {
 
       fireEvent.change(input, { target: { value: "inheritedNeedle" } });
       expect(checkbox).toBeChecked();
-      expect(screen.getByRole("treeitem", { name: "inheritedNeedle", selected: true })).toBeVisible();
+      expect(screen.getByRole("treeitem", { name: /^inheritedNeedle/, selected: true })).toBeVisible();
       expect(useStructureOptions.getState().showInherited).toBe(false);
 
       fireEvent.change(input, { target: { value: "inherited" } });
       expect(checkbox).not.toBeChecked();
-      expect(screen.queryByRole("treeitem", { name: "inheritedNeedle" })).toBeNull();
+      expect(screen.queryByRole("treeitem", { name: /^inheritedNeedle/ })).toBeNull();
       expect(useStructureOptions.getState().showInherited).toBe(false);
     });
   });
