@@ -11,7 +11,7 @@ use ide_core::IdeResult;
 
 /// Reports which of `combos` (single-stroke `Alt+Shift+R`-style bindings) are
 /// already registered to another app. Empty everywhere but Windows.
-#[desktop_command(trust = trusted)]
+#[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
 pub fn system_probe_hotkeys(combos: Vec<String>) -> IdeResult<Vec<String>> {
