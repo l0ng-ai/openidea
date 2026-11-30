@@ -1,4 +1,5 @@
 //! macOS project tabs: native window tab groups behind the page's own tab bar.
+use crate::background_tab::{self, Return};
 use crate::windows::{Launch, WindowsState};
 use ide_core::{IdeError, IdeResult};
 use ide_workspace::window_groups::{TabbingPreference, should_group_new_project};
@@ -8,11 +9,16 @@ use objc2::{
     runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel},
 };
 use objc2_app_kit::{
-    NSApplication, NSView, NSWindow, NSWindowDidChangeOcclusionStateNotification, NSWindowOcclusionState,
-    NSWindowOrderingMode, NSWindowStyleMask, NSWindowUserTabbingPreference,
+    NSApplication, NSView, NSWindow, NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask,
+    NSWindowUserTabbingPreference,
 };
 use objc2_foundation::{NSNotificationCenter, NSObjectProtocol, NSOperationQueue};
-use std::{cell::RefCell, collections::HashMap, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    ffi::c_void,
+    time::Duration,
+};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 /// WebKit frees a page's graphics 10 s and its caches 2 min after the page leaves its window.
@@ -57,6 +63,13 @@ impl<V> BackgroundTabs<V> {
         self.tabs.remove(label);
     }
 
+    fn view(&self, label: &str) -> Option<&V> {
+        match self.tabs.get(label) {
+            Some(Background::Detached(view)) => Some(view),
+            _ => None,
+        }
+    }
+
     /// Also cancels a pending detach.
     fn attach(&mut self, label: &str) -> Option<V> {
         match self.tabs.remove(label) {
@@ -68,12 +81,14 @@ impl<V> BackgroundTabs<V> {
 
 struct DetachedView {
     view: Retained<NSView>,
-    observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+    observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
 }
 
 impl Drop for DetachedView {
     fn drop(&mut self) {
-        unsafe { NSNotificationCenter::defaultCenter().removeObserver(self.observer.as_ref()) };
+        for observer in &self.observers {
+            unsafe { NSNotificationCenter::defaultCenter().removeObserver(observer.as_ref()) };
+        }
     }
 }
 
@@ -187,43 +202,55 @@ fn detach_if_background(window: &WebviewWindow, generation: u64) {
         let background = group.windows().count() > 1
             && !std::ptr::eq(Retained::as_ptr(&selected), native)
             && native.attachedSheet().is_none();
-        let class = AnyClass::get(c"WKWebView")?;
-        background.then(|| native.contentView()?.subviews().iter().find(|v| v.isKindOfClass(class))).flatten()
+        background.then(|| background_tab::web_view(native)).flatten()
     })();
     let Some(view) = view else {
         BACKGROUND.with_borrow_mut(|tabs| tabs.cancel(window.label()));
         return;
     };
     view.removeFromSuperview();
-    // AppKit can also bring the window back by itself, e.g. when a tab it closes next to leaves the group.
     let target = window.clone();
-    let block = block2::RcBlock::new(move |_| {
-        if self::native(&target).is_some_and(|n| n.occlusionState().contains(NSWindowOcclusionState::Visible)) {
-            attach(&target);
-        }
+    let observers = background_tab::on_return(native, move |why| {
+        attach_for(&target, if why == Return::Key { "key" } else { "visible" }, true)
     });
-    let observer = unsafe {
-        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
-            Some(NSWindowDidChangeOcclusionStateNotification),
-            Some(native),
-            Some(&NSOperationQueue::mainQueue()),
-            &block,
-        )
-    };
-    BACKGROUND.with_borrow_mut(|tabs| tabs.detached(window.label(), DetachedView { view, observer }));
+    BACKGROUND.with_borrow_mut(|tabs| tabs.detached(window.label(), DetachedView { view, observers }));
 }
 
-/// Puts a detached web view back, at the bottom so the title bar views stay above it, and cancels a pending detach.
+/// Puts a detached web view back and cancels a pending detach.
 pub fn attach(window: &WebviewWindow) {
+    attach_for(window, "select", false);
+}
+
+fn attach_for(window: &WebviewWindow, reason: &str, from_observer: bool) {
     let Some(detached) = BACKGROUND.with_borrow_mut(|tabs| tabs.attach(window.label())) else {
         return;
     };
-    let Some(native) = native(window) else { return };
-    let Some(content) = native.contentView() else { return };
-    let view = &detached.view;
-    view.setFrame(content.bounds());
-    content.addSubview_positioned_relativeTo(view, NSWindowOrderingMode::Below, None);
-    native.makeFirstResponder(Some(view));
+    if let Some(native) = native(window) {
+        background_tab::put_back(native, &detached.view);
+        tracing::debug!(label = window.label(), reason, "re-attached background tab web view");
+    }
+    if from_observer {
+        // Dropping removes the observer whose block is running; wait until the post returns.
+        let detached = Cell::new(Some(detached));
+        let block = block2::RcBlock::new(move || drop(detached.take()));
+        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+    }
+}
+
+/// Calls `f` on the main thread with the window's `WKWebView`, attached or not.
+pub fn with_web_view(window: &WebviewWindow, f: impl FnOnce(*mut c_void) + Send + 'static) -> tauri::Result<()> {
+    let target = window.clone();
+    window.run_on_main_thread(move || {
+        // On the main thread tauri handles with_webview synchronously, so the tab cannot be detached between
+        // the check and the call; wry's with_webview panics on a windowless view.
+        let detached = BACKGROUND.with_borrow(|tabs| tabs.view(target.label()).map(|d| Retained::as_ptr(&d.view)));
+        match detached {
+            Some(view) => f(view as *mut c_void),
+            None => {
+                let _ = target.with_webview(move |w| f(w.inner()));
+            }
+        }
+    })
 }
 
 pub fn forget_background(label: &str) {
@@ -398,6 +425,17 @@ mod tests {
         assert_ne!(stale, fresh);
         assert!(!tabs.due("a", stale));
         assert!(tabs.due("a", fresh));
+    }
+
+    #[test]
+    fn view_is_only_there_while_detached() {
+        let mut tabs = BackgroundTabs::<&'static str>::default();
+        tabs.schedule("a").unwrap();
+        assert_eq!(tabs.view("a"), None);
+        tabs.detached("a", "view");
+        assert_eq!(tabs.view("a"), Some(&"view"));
+        tabs.attach("a");
+        assert_eq!(tabs.view("a"), None);
     }
 
     #[test]

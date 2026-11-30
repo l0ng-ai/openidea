@@ -7,6 +7,8 @@
 #![recursion_limit = "512"]
 
 mod application_focus;
+#[cfg(target_os = "macos")]
+mod background_tab;
 mod cli;
 mod commands;
 #[cfg(debug_assertions)]
