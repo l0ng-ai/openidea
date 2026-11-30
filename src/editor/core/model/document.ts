@@ -1099,6 +1099,14 @@ export class DocumentManager {
     for (const m of this.byPath.values()) m.applySettings();
   }
 
+  resetRenderedDocs() {
+    for (const model of this.byPath.values()) {
+      if (model.renderedDocsOverride === null) continue;
+      model.renderedDocsOverride = null;
+      model.applySettings();
+    }
+  }
+
   /** Saves dirty documents; failures are notified, and an explicit Save All also rejects with them. */
   async saveAll(reason: "explicit" | "auto", skipUntitled = false) {
     const errors: unknown[] = [];

@@ -1120,6 +1120,30 @@ export function registerEditorActions(): () => void {
         activeSlot()?.model.toggleRenderedDocs();
       },
     },
+    {
+      id: "editor.toggleRenderedDocsForAll",
+      title: "Render All Doc Comments",
+      category: "View",
+      keywords: ["render documentation comments", "javadoc", "rendered doc", "comments", "all editors"],
+      toggled: () => editorPrefs().appearance.renderDocComments,
+      run: async () => {
+        const on = !editorPrefs().appearance.renderDocComments;
+        try {
+          useProject.setState({
+            settings: await call(
+              commands.settingsSet("global", "editor.appearance.renderDocComments", JSON.stringify(on)),
+            ),
+          });
+          editorController().manager.resetRenderedDocs();
+        } catch (e) {
+          notifications().notify({
+            level: "error",
+            title: "Cannot change the setting",
+            body: e instanceof Error ? e.message : String(e),
+          });
+        }
+      },
+    },
     text("editor.toggleRenderedView", "Toggle Rendered View", (v) => toggleRenderedViewAtCaret(v), {
       category: "View",
       keywords: ["reader mode", "render documentation comment", "javadoc", "edit comment"],

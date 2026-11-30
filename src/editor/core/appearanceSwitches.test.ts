@@ -4,9 +4,10 @@ import type { EditorSlot as EditorSlotType } from "./model/slot";
 import type { DocModel } from "./model/document";
 
 let activeSlot: Partial<EditorSlotType> | null = null;
+let activeManager: { resetRenderedDocs(): void } | null = null;
 vi.mock("./controller", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  editorController: () => ({ activeSlot }),
+  editorController: () => ({ activeSlot, manager: activeManager }),
 }));
 
 /** Writes the dotted key into the current settings, as the host does. */
@@ -35,6 +36,7 @@ const { createMemoryBackend } = await import("./backend");
 const { DocumentManager } = await import("./model/document");
 const { EditorSlot } = await import("./model/slot");
 const { gutterIconsOn, localAppearanceField } = await import("./cm/prefs");
+const { renderDocComments } = await import("./cm/renderedDocs");
 const { DEFAULT_SETTINGS } = await import("@/features/settings/model/schema");
 const { resetDistractionFree } = await import("@/workbench/distractionFree");
 
@@ -45,6 +47,7 @@ beforeAll(() => {
 afterAll(() => dispose());
 afterEach(() => {
   activeSlot = null;
+  activeManager = null;
   useProject.setState({ settings: null });
   useContextKeys.setState({}, true);
   resetDistractionFree();
@@ -170,6 +173,7 @@ describe("active editor appearance toggles", () => {
       settings: () => useProject.getState().settings,
       notify: vi.fn(),
     });
+    activeManager = manager;
     const model = await manager.acquire(file);
     models.add(model);
     const slot = new EditorSlot(model, `${file}-${slots.size}`, {
@@ -253,6 +257,36 @@ describe("active editor appearance toggles", () => {
     for (const control of controls) expect(actionToggled(getAction(control.id))).toBe(initial[control.key]);
     activeSlot = first;
     for (const control of controls) expect(actionToggled(getAction(control.id))).toBe(local[control.key]);
+  });
+
+  it("toggles rendered doc comments globally and clears every open document's override", async () => {
+    const first = await openSlot();
+    const second = await openSlot(otherPath);
+    activeSlot = first;
+    first.model.toggleRenderedDocs();
+    second.model.toggleRenderedDocs();
+    second.model.toggleRenderedDocs();
+    expect(first.model.renderedDocsOn()).toBe(true);
+    expect(second.model.renderedDocsOn()).toBe(false);
+
+    const action = getAction("editor.toggleRenderedDocsForAll");
+    expect(action).toMatchObject({ title: "Render All Doc Comments", category: "View" });
+    expect(resolveActionId("ToggleRenderedDocPresentationForAll")).toBe("editor.toggleRenderedDocsForAll");
+    expect(actionToggled(action)).toBe(false);
+
+    expect(await executeAction("editor.toggleRenderedDocsForAll")).toBe(true);
+    expect(ipc.settingsSet).toHaveBeenLastCalledWith("global", "editor.appearance.renderDocComments", "true");
+    expect(actionToggled(action)).toBe(true);
+    expect(first.model.renderedDocsOverride).toBeNull();
+    expect(second.model.renderedDocsOverride).toBeNull();
+    expect(first.currentState().facet(renderDocComments)).toBe(true);
+    expect(second.currentState().facet(renderDocComments)).toBe(true);
+
+    expect(await executeAction("editor.toggleRenderedDocsForAll")).toBe(true);
+    expect(ipc.settingsSet).toHaveBeenLastCalledWith("global", "editor.appearance.renderDocComments", "false");
+    expect(actionToggled(action)).toBe(false);
+    expect(first.currentState().facet(renderDocComments)).toBe(false);
+    expect(second.currentState().facet(renderDocComments)).toBe(false);
   });
 
   it("lets a local Gutter Icons override enable providers while the global setting is off", async () => {

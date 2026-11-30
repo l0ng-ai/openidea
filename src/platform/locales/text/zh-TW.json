@@ -8225,6 +8225,7 @@
   "The Java language server downloads the sources of all dependencies when it imports the project. When off, a library class opens decompiled and its Download Sources banner fetches the sources of that library only.": "Java 語言伺服器匯入專案時下載所有相依性的原始碼。關閉時，庫中的類別以反編譯形式開啟，可在其「下載原始碼」橫幅中只下載該庫的原始碼。",
   "Run and Debug build Maven modules with Maven (the project's javac) instead of the Java language server. Editor problems still come from the language server.": "執行和偵錯時用 Maven（專案的 javac）建置 Maven 模組，而不是用 Java 語言伺服器。編輯器中的問題仍來自語言伺服器。",
   "Render Documentation Comments": "渲染文件註解",
+  "Render All Doc Comments": "渲染所有文件註解",
   "Render documentation comments": "渲染文件註解",
   "Toggle Rendered View": "切換渲染檢視",
   "Type params": "型別引數",

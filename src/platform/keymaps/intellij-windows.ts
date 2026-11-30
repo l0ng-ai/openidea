@@ -313,6 +313,7 @@ export const intellijWindows: Record<string, string[]> = {
   // ToggleZenMode has no default.
   "view.toggleZenMode": [],
   "editor.toggleLineNumbers": [],
+  "editor.toggleRenderedDocsForAll": [],
   "editor.toggleIndentGuides": [],
   "editor.toggleStickyLines": [],
   "editor.toggleWhitespaces": [],
