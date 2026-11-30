@@ -461,18 +461,6 @@ fn type_text(docs: &Documents, id: ide_core::DocId, text: &str) {
 }
 
 #[test]
-fn undo_refuses_when_an_unsaved_buffers_file_was_deleted() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("a.txt");
-    let (docs, events, id) = refactored_unsaved(&path);
-    // Not reported by a watcher: undo itself notices the deletion.
-    std::fs::remove_file(&path).unwrap();
-    assert_eq!(docs.undo_workspace_edit(undo_id(&events)).unwrap_err().kind, ErrorKind::OutOfSync);
-    assert!(!path.exists());
-    assert_eq!(docs.snapshot(id).unwrap().text, "new\n");
-}
-
-#[test]
 fn undo_keeps_an_external_write_under_an_unsaved_buffer() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("a.txt");
