@@ -18,6 +18,7 @@ import {
 import {
   defaultRangeExtractor,
   elementScroll,
+  measureElement,
   observeElementRect,
   useVirtualizer,
   type Range,
@@ -288,6 +289,12 @@ export function CombinedDiffView({
     // skipping `rangeExtractor`: report at least 1 px so the focused and unsaved blocks stay mounted.
     observeElementRect: (instance, cb) =>
       observeElementRect(instance, (rect) => cb({ ...rect, height: Math.max(rect.height, 1) })),
+    // While the view is hidden its blocks are 0 px tall: recording that would collapse every block onto
+    // one offset and mount them all. Keep the last known size (or the estimate) instead.
+    measureElement: (node, entry, instance) =>
+      measureElement(node, entry, instance) ||
+      instance.itemSizeCache.get(keys[instance.indexFromElement(node)]!) ||
+      ESTIMATE,
     // A correction for a block above moves the view by its delta from wherever it is now: a `scrollTo`
     // (the library's offset plus the delta) can drop wheel scrolling still in flight in WebKit.
     scrollToFn: (offset, options, instance) => {
