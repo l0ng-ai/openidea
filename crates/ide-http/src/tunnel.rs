@@ -30,11 +30,16 @@ pub async fn connect_best_effort(url: &reqwest::Url, settings: &ProxySettings) -
     connect_with(url, settings.route(url.host_str()), SYSTEM_PAC, Matcher::from_system, true).await
 }
 
+/// `host:port`; `host_str` already brackets an IPv6 address (the same rule as `pac.rs`'s `authority`).
+fn authority(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
+}
+
 /// The URI the system proxy settings are asked about: the scheme reqwest would use (`ws` → `http`).
 fn system_uri(url: &reqwest::Url) -> IdeResult<http::Uri> {
     let host = url.host_str().ok_or_else(|| IdeError::invalid("the URL has no host"))?;
     let port = url.port_or_known_default().ok_or_else(|| IdeError::invalid("the URL has no port"))?;
-    let target = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
+    let target = authority(host, port);
     let scheme = if url.scheme() == "wss" || url.scheme() == "https" { "https" } else { "http" };
     format!("{scheme}://{target}/").parse().map_err(|_| IdeError::invalid("invalid host"))
 }
@@ -50,7 +55,7 @@ async fn connect_with(
 ) -> IdeResult<TcpStream> {
     let host = url.host_str().ok_or_else(|| IdeError::invalid("the URL has no host"))?;
     let port = url.port_or_known_default().ok_or_else(|| IdeError::invalid("the URL has no port"))?;
-    let target = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
+    let target = authority(host, port);
     let proxy = match route {
         ProxyRoute::Direct => None,
         ProxyRoute::Via(via) => Some(via),
@@ -281,6 +286,15 @@ mod tests {
         assert!(connect_with(&url, socks(), |_| None, none, false).await.unwrap_err().message.contains("socks5h"));
         connect_with(&url, socks(), |_| None, none, true).await.unwrap();
         listener.accept().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_ipv6_literal_is_connected_to() {
+        let Ok(listener) = TcpListener::bind("[::1]:0").await else { return }; // no IPv6 loopback here
+        let url = reqwest::Url::parse(&format!("ws://{}/s", listener.local_addr().unwrap())).unwrap();
+        connect_with(&url, ProxyRoute::Direct, |_| None, || Matcher::builder().build(), false).await.unwrap();
+        listener.accept().await.unwrap();
+        assert_eq!(authority("[::1]", 9), "[::1]:9");
     }
 
     #[test]

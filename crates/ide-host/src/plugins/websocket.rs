@@ -135,12 +135,17 @@ impl WebSocketHub {
             let target = reqwest::Url::parse(url).map_err(|_| ConnectError::Invalid("invalid WebSocket URL".into()))?;
             // Through the IDE's proxy settings, like the HTTP Client's WebSocket requests.
             let (socket, response) = tokio::time::timeout(timeout, async {
-                let stream = open_stream(&target, &ide_core::proxy_settings::proxy()).await.map_err(|_| ())?;
-                client_async_tls_with_config(request, stream, Some(config), Some(tls)).await.map_err(|_| ())
+                // The tunnel's reason (a proxy that needs a login, refuses or is unreachable) helps the user.
+                let stream = open_stream(&target, &ide_core::proxy_settings::proxy())
+                    .await
+                    .map_err(|error| format!("WebSocket connection failed: {}", error.message))?;
+                client_async_tls_with_config(request, stream, Some(config), Some(tls))
+                    .await
+                    .map_err(|_| "WebSocket connection failed".to_owned())
             })
             .await
             .map_err(|_| ConnectError::Failed("WebSocket connection timed out".into()))?
-            .map_err(|()| ConnectError::Failed("WebSocket connection failed".into()))?;
+            .map_err(ConnectError::Failed)?;
             if !subprotocol.is_empty()
                 && response.headers().get("sec-websocket-protocol").and_then(|value| value.to_str().ok())
                     != Some(subprotocol)
@@ -453,14 +458,45 @@ mod tests {
         let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url =
             reqwest::Url::parse(&format!("ws://localhost:{}/socket", target.local_addr().unwrap().port())).unwrap();
-        // Manual, with a proxy that would otherwise take `localhost` (no "No proxy for" entry matches).
-        let settings = ProxySettings { no_proxy: String::new(), ..manual(proxy_port) };
+        let settings = manual(proxy_port);
         open_stream(&url, &settings).await.unwrap();
         tokio::time::timeout(Duration::from_secs(1), target.accept()).await.expect("no direct connection").unwrap();
         // Auto mode asks the system proxy, which may be set in the environment: loopback must not.
         open_stream(&url, &ProxySettings::default()).await.unwrap();
         tokio::time::timeout(Duration::from_secs(1), target.accept()).await.expect("no direct connection").unwrap();
         assert!(tokio::time::timeout(Duration::from_millis(200), proxy_task).await.is_err(), "the proxy was asked");
+    }
+
+    #[tokio::test]
+    async fn an_ipv6_loopback_websocket_connects() {
+        let Ok(listener) = TcpListener::bind("[::1]:0").await else { return }; // no IPv6 loopback here
+        let url = format!("ws://[::1]:{}/socket", listener.local_addr().unwrap().port());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            socket.send(Message::Binary(vec![7].into())).await.unwrap();
+            socket.close(None).await.unwrap();
+        });
+        let hub = WebSocketHub::default();
+        hub.connect("plugin", "/project", &url, &[], "", Duration::from_secs(2)).await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_refusing_proxy_says_why() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let settings = manual(listener.local_addr().unwrap().port());
+        let proxy = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let (mut client, _) = listener.accept().await.unwrap();
+            client.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n").await.unwrap();
+            // Keep the socket open until the client has read the reply.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        });
+        let url = reqwest::Url::parse("wss://ws-target.invalid/socket").unwrap();
+        let error = open_stream(&url, &settings).await.unwrap_err();
+        assert!(error.message.contains("needs a login"), "{}", error.message);
+        proxy.await.unwrap();
     }
 
     #[tokio::test]

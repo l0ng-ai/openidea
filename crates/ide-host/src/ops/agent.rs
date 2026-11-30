@@ -1165,19 +1165,21 @@ async fn probe_http_mcp_server(
         }
     };
 
-    // The shared client has no MCP headers or 12 s limit of its own.
-    let post = |client: &reqwest::Client, url: &str| {
-        client.post(url).headers(headers.clone()).timeout(std::time::Duration::from_secs(12))
+    // The shared client has no MCP headers or 12 s limit of its own. The protocol's headers win over the
+    // configured ones, as they did over the client's default headers.
+    let post = |client: &reqwest::Client, url: &str, session_id: Option<&str>| {
+        let mut headers = headers.clone();
+        headers.insert(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"));
+        if let Some(value) = session_id.and_then(|sid| reqwest::header::HeaderValue::from_str(sid).ok()) {
+            headers.insert("mcp-session-id", value);
+        }
+        client.post(url).headers(headers).timeout(std::time::Duration::from_secs(12))
     };
     let post_rpc = |session_id: Option<String>, body: serde_json::Value| {
         let client = client.clone();
         let url = url.to_owned();
         async move {
-            let mut req =
-                post(&client, &url).header(reqwest::header::CONTENT_TYPE, "application/json").body(body.to_string());
-            if let Some(sid) = session_id.as_deref() {
-                req = req.header("Mcp-Session-Id", sid);
-            }
+            let req = post(&client, &url, session_id.as_deref()).body(body.to_string());
             let resp = req
                 .send()
                 .await
@@ -1226,7 +1228,7 @@ async fn probe_http_mcp_server(
     };
 
     // Best-effort `notifications/initialized` + `tools/list`.
-    let mut not_req = post(&client, url).header(reqwest::header::CONTENT_TYPE, "application/json").body(
+    let not_req = post(&client, url, session_id.as_deref()).body(
         serde_json::json!({
             "jsonrpc": "2.0",
             "method": "notifications/initialized",
@@ -1234,9 +1236,6 @@ async fn probe_http_mcp_server(
         })
         .to_string(),
     );
-    if let Some(sid) = session_id.as_deref() {
-        not_req = not_req.header("Mcp-Session-Id", sid);
-    }
     let _ = not_req.send().await;
 
     let tools_res = post_rpc(
@@ -1911,6 +1910,73 @@ mod tests {
         assert!(head.starts_with("post http://mcp-target.invalid/mcp http/1.1"), "{head}");
         assert!(head.contains("accept: application/json, text/event-stream"), "{head}");
         assert!(head.contains("x-test: 1"), "{head}");
+    }
+
+    #[tokio::test]
+    async fn mcp_protocol_headers_win_over_configured_ones_in_all_three_requests() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut heads = Vec::new();
+            for reply in [
+                r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"t","version":"1"}}}"#,
+                "",
+                r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}"#,
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut raw = Vec::new();
+                let mut byte = [0u8; 1];
+                while !raw.ends_with(b"\r\n\r\n") {
+                    stream.read_exact(&mut byte).unwrap();
+                    raw.push(byte[0]);
+                }
+                let head = String::from_utf8(raw).unwrap().to_ascii_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .map_or(0, |value| value.trim().parse().unwrap());
+                let mut body = vec![0u8; length];
+                stream.read_exact(&mut body).unwrap();
+                heads.push(head);
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nMcp-Session-Id: s1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+            heads
+        });
+        let settings = ide_core::proxy_settings::ProxySettings {
+            mode: ide_core::proxy_settings::ProxyMode::None,
+            ..Default::default()
+        };
+        let server_config = ide_core::settings::AgentMcpServer {
+            transport: McpTransport::Http,
+            url: Some(format!("http://127.0.0.1:{port}/mcp")),
+            headers: [
+                ("Content-Type".to_owned(), "text/plain".to_owned()),
+                ("Mcp-Session-Id".to_owned(), "configured".to_owned()),
+                ("Accept".to_owned(), "text/x-configured".to_owned()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let result = probe_http_mcp_server(&server_config, &settings).await;
+        assert!(result.ok, "{:?}", result.error);
+        let heads = server.join().unwrap();
+        let values = |head: &str, name: &str| -> Vec<String> {
+            head.lines().filter_map(|line| line.strip_prefix(name)).map(|v| v.trim().to_owned()).collect()
+        };
+        for (i, head) in heads.iter().enumerate() {
+            assert_eq!(values(head, "content-type:"), ["application/json"], "request {i}: {head}");
+            assert_eq!(values(head, "accept:"), ["text/x-configured"], "request {i}: {head}");
+            // The first request has no session yet, so the configured value stands.
+            let session = if i == 0 { "configured" } else { "s1" };
+            assert_eq!(values(head, "mcp-session-id:"), [session], "request {i}: {head}");
+        }
     }
 
     #[test]
