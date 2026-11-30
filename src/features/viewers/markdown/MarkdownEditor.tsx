@@ -666,13 +666,12 @@ function MarkdownPreview({
     let waiting = false;
     let pass: ReturnType<typeof renderMermaidIn> | undefined;
     let live = true;
-    const shouldDefer = () =>
-      !!editor &&
-      editingMarkdown &&
-      sync &&
-      (nextSource !== renderedSource ||
-        (!overrideSource && editor.state.doc !== renderedSource) ||
-        editor.contentDOM.ownerDocument.activeElement === editor.contentDOM);
+    const shouldDefer = () => {
+      if (!editor || !editingMarkdown || !sync || !root.querySelector(":scope .mermaid-output")) {
+        return false;
+      }
+      return nextSource !== renderedSource || (!overrideSource && editor.state.doc !== renderedSource);
+    };
     const draw = () => {
       pass?.cancel();
       waiting = false;
