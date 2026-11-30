@@ -506,7 +506,8 @@ fn jdk_groups(root: &Path, _project: &Path, s: &Settings, cancel: &CancellationT
             let java = [".classpath", ".project"].iter().any(|f| root.join(f).is_file())
                 || idea_java_project(root)
                 || !s.languages.java.jdk.trim().is_empty()
-                || !s.project_structure.source_roots.is_empty();
+                || !s.project_structure.source_roots.is_empty()
+                || !s.project_structure.libraries.is_empty();
             if !java {
                 return Vec::new();
             }
