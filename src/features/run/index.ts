@@ -43,6 +43,7 @@ import {
 import { runWithExecutor } from "./executors";
 import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
 import { debugWithAgent, jdwpLaunch } from "./javaDebug";
+import { debugXcodeApp } from "./xcodeDebug";
 import { attachesToChild, debugAttachingToChild } from "./pluginAttach";
 import { RunDialogsOverlay } from "./dialogs";
 import { registerExternalTools } from "./externalTools";
@@ -52,6 +53,7 @@ import { registerNpmInstall } from "./npmInstall";
 import { registerXcodeFiles } from "./xcodeFiles";
 import { registerPubspecCommands } from "./pubspec";
 import { registerGoActions } from "./goActions";
+import { registerSwiftPackageActions } from "./swiftpmActions";
 import { registerRunTabActions } from "./runTabs";
 import { invalidateGoModules } from "./goModules";
 import { invalidatePythonPackages } from "./pythonPackages";
@@ -217,6 +219,11 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
   // A plugin configuration whose debugger attaches to a process the run starts.
   if (attachesToChild(config) && getAction("debug.attach")) {
     await debugAttachingToChild(config, { show, prepared: true });
+    return;
+  }
+  // An Xcode scheme: the app is launched suspended on the simulator and lldb-dap attaches to it.
+  if (config.kind === "xcode" && getAction("debug.attach")) {
+    await debugXcodeApp(config, show);
     return;
   }
   // Remote JVM Debug, Go Remote…: the debugger attaches, nothing is launched here.
@@ -476,6 +483,7 @@ export function activate(): () => void {
     registerBuiltinTypes(),
     registerRunConfigType(junitType),
     registerGoActions(),
+    registerSwiftPackageActions(),
     registerFlutterBuildActions(),
     registerRunTabActions(),
     registerComposerInstall(),

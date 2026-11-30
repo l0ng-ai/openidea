@@ -2,7 +2,7 @@
 //! Simulator (see [`crate::xcode::prepare`]). A workspace next to the projects builds them all,
 //! so its schemes and theirs are built through it.
 
-use super::config;
+use super::{ConfigExt, config};
 use crate::RunConfig;
 use crate::xcode::{XcodeScheme, schemes};
 use std::path::Path;
@@ -34,7 +34,8 @@ fn scheme_config(scheme: &XcodeScheme, container: &str) -> RunConfig {
         args.extend(["-configuration", configuration]);
     }
     let mut c =
-        config(format!("xcode:run:{container}:{}", scheme.name), scheme.name.clone(), "xcode", "xcodebuild", &args);
+        config(format!("xcode:run:{container}:{}", scheme.name), scheme.name.clone(), "xcode", "xcodebuild", &args)
+            .debug("lldb-dap");
     let params = &mut c.extras.params;
     params.insert("container".into(), container.to_owned());
     params.insert("scheme".into(), scheme.name.clone());
@@ -68,6 +69,7 @@ mod tests {
 
         let app = &out[0];
         assert_eq!((app.kind.as_str(), app.command.as_str()), ("xcode", "xcodebuild"));
+        assert_eq!(app.debug_adapter.as_deref(), Some("lldb-dap"));
         assert_eq!(app.args, ["-workspace", "App.xcworkspace", "-scheme", "App", "-configuration", "Staging"]);
         assert_eq!(app.extras.params["container"], "App.xcworkspace");
         assert_eq!(app.extras.params["configuration"], "Staging");

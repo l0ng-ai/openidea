@@ -72,6 +72,17 @@ import { LINE_INSET } from "./lineInset";
 import { codeLensPositions } from "./codeLens";
 import { stickyMove } from "./stickySelection";
 import { wheelZoomStep } from "@/platform/wheelZoom";
+export {
+  GUTTER_ICON_GROUPS,
+  gutterIconsOn,
+  localAppearanceField,
+  setLocalAppearance,
+  type EffectiveAppearance,
+  type GutterIconGroup,
+  type LocalAppearanceKey,
+  type LocalAppearanceOverride,
+} from "./localAppearance";
+import { GUTTER_ICON_GROUPS, type EffectiveAppearance, type LocalAppearanceOverride } from "./localAppearance";
 
 // --- soft wraps ---------------------------------------------------------------
 
@@ -587,20 +598,6 @@ const noSurround = EditorView.inputHandler.of((view, from, to, text) => {
 });
 
 /**
- * Gutter icon groups of Settings › Editor › General › Gutter Icons. A hidden group sets
- * `cm-openidea-hideGutter-<id>` on the editor (the theme hides the bookmark, color and
- * script/compose run columns by it); the icon area's run and inheritance icons read the
- * setting themselves.
- */
-export const GUTTER_ICON_GROUPS = [
-  { id: "run" },
-  { id: "bookmarks" },
-  { id: "inheritors" },
-  { id: "supers" },
-  { id: "colors" },
-] as const;
-
-/**
  * Languages whose outer parser is `@lezer/html`, plus JSX / TSX, where
  * simultaneous `<tag></tag>` editing works from the syntax tree. Angular
  * templates carry the `html` backend id (the Angular mode is picked per
@@ -617,6 +614,20 @@ const LINKED_TAG_LANGUAGES = new Set([
   "javascriptreact",
 ]);
 
+/** Editor settings values after applying this editor's optional local overrides. */
+export function effectiveAppearance(
+  prefs: EditorExtras,
+  showWhitespace: boolean | undefined,
+  override?: LocalAppearanceOverride | null,
+): EffectiveAppearance {
+  return {
+    lineNumbers: override?.lineNumbers ?? prefs.appearance.lineNumbers,
+    whitespaces: override?.whitespaces ?? !!showWhitespace,
+    gutterIcons: override?.gutterIcons ?? prefs.showGutterIcons,
+    indentGuides: override?.indentGuides ?? prefs.appearance.indentGuides,
+  };
+}
+
 export interface PrefsOptions {
   prefs: EditorExtras;
   path: string;
@@ -625,6 +636,8 @@ export interface PrefsOptions {
   wrapOverride?: boolean | null;
   /** Rendered doc comments toggled for the file, overriding `appearance.renderDocComments`. */
   renderedDocsOverride?: boolean | null;
+  /** Decoration switches toggled on this editor only; unset keys follow the global settings. */
+  appearanceOverride?: LocalAppearanceOverride | null;
   showWhitespace: boolean | undefined;
   /** Hard wrap column for this file's language. */
   hardWrapAt: number;
@@ -788,6 +801,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   const { prefs } = o;
   const g = prefs.general;
   const k = prefs.smartKeys;
+  const appearance = effectiveAppearance(prefs, o.showWhitespace, o.appearanceOverride);
   const out: Extension[] = [
     codeLensPositions.of({
       usages: prefs.inlay.codeVisionUsagesPosition,
@@ -798,7 +812,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
     out.push(markdownImages({ path: o.path, folder: g.markdownImageFolder, pattern: g.markdownImageNamePattern }));
   if (g.scrollPastEnd) out.push(scrollPastEnd());
   if ((o.wrapOverride ?? softWrapActive(o.softWrap, prefs, o.path)) && g.softWrapIndent) out.push(wrapIndent);
-  if (o.showWhitespace) {
+  if (appearance.whitespaces) {
     const a = prefs.appearance;
     out.push(
       whitespaceMarks({ leading: a.whitespaceLeading, inner: a.whitespaceInner, trailing: a.whitespaceTrailing }),
@@ -810,7 +824,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
     out.push(EditorView.editorAttributes.of({ class: "cm-openidea-methodSeparators" }));
   if (o.renderedDocsOverride ?? prefs.appearance.renderDocComments) out.push(renderDocComments.of(true));
   const hidden = GUTTER_ICON_GROUPS.filter(
-    (grp) => !prefs.showGutterIcons || prefs.gutterIconsDisabled.includes(grp.id),
+    (grp) => !appearance.gutterIcons || prefs.gutterIconsDisabled.includes(grp.id),
   );
   if (hidden.length)
     out.push(
