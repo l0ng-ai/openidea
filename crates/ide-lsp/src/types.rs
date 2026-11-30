@@ -109,6 +109,14 @@ pub struct Signature {
     pub parameters: Vec<(u32, u32)>,
 }
 
+/// A file vtsls opens for a document: its project's configuration or the TS Server log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TypeScriptFile {
+    ProjectConfig,
+    ServerLog,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum GotoKind {

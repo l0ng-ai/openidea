@@ -3027,6 +3027,38 @@ fn official_ai_completion_cancels_superseded_requests() {
     assert!(times[9] < Duration::from_millis(500), "{times:?}");
 }
 
+/// Installed with the optional network permission refused (it is not ticked by
+/// default), a suggestion request says so in the window instead of failing silently.
+#[test]
+fn official_ai_completion_explains_a_refused_network_permission() {
+    let f = fixture(Limits::default());
+    f.host.install_from_dir(&official("ai-completion"), &Consent::default()).unwrap();
+    let (port, seen) = http_server(r#"{"choices":[{"text":"a + b\n"}]}"#, |_| Duration::ZERO);
+    f.run("openidea.ai-completion", "set-endpoint", Some(&format!("http://localhost:{port}"))).unwrap();
+    f.take_events();
+    let doc = ide_plugin::ProviderDocument {
+        path: f.project.join("src/a.rs"),
+        language: "rust".into(),
+        version: 1,
+        text: "let x = ".into(),
+    };
+    for _ in 0..2 {
+        assert!(f.host.provide_inline_completion(&doc, ide_core::Pos::new(0, 8), &Default::default()).is_none());
+    }
+    assert!(seen.lock().is_empty(), "denied before connecting");
+    let notices: Vec<String> = f
+        .take_events()
+        .into_iter()
+        .filter_map(|(_, e)| match e {
+            PluginEvent::Notification { level: NotificationLevel::Warning, body, .. } => Some(body),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices.len(), 1, "once: {notices:?}");
+    assert!(notices[0].contains("Settings › Plugins › AI Completion"), "{notices:?}");
+    assert_eq!(f.status("openidea.ai-completion"), PluginStatus::Active, "not a crash");
+}
+
 /// Checkstyle: a save runs the approved `checkstyle` and publishes
 /// diagnostics; quick fixes come through the code-action provider; saving
 /// again cancels the check still running.

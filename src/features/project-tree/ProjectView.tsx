@@ -34,6 +34,7 @@ import { macStroke, strokeOf } from "@/platform/keymap";
 import {
   OWNS_FILE_DROP,
   getFileDecoration,
+  opensExternally,
   prepareMenuGroups,
   useFileDecoration,
   useFileDecorations,
@@ -718,6 +719,7 @@ export function ProjectView() {
       if (o.singleClickExpand) toggleExpanded(node);
       return;
     }
+    if (opensExternally(node.path)) return;
     if (!o.singleClickOpen && !previewTabEnabled()) return;
     const opts = { preview: o.singleClickOpen ? undefined : true, focus: false };
     if (node.member) void revealRange(node.path, { start: node.member.selection_range.start }, opts);

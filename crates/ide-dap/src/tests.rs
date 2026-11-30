@@ -2164,6 +2164,21 @@ fn frames_keep_their_instruction_pointer() {
     assert!(json.get("instructionPointerReference").is_none());
 }
 
+#[test]
+fn frames_drop_pseudo_paths_of_referenced_sources() {
+    let frame = |path: &str, reference: i64| {
+        frame_from(&json!({"id": 1, "name": "f", "line": 1,
+            "source": {"path": path, "sourceReference": reference}}))
+        .path
+    };
+    let lldb = "/usr/lib/swift/libswiftCore.dylib`swift_willThrow";
+    assert_eq!(frame(lldb, 1), None, "lldb-dap disassembly");
+    assert_eq!(frame(lldb, 0).as_deref(), Some(Path::new(lldb)), "no reference: kept as sent");
+    let here = env!("CARGO_MANIFEST_DIR");
+    assert_eq!(frame(here, 3).as_deref(), Some(Path::new(here)), "an existing file");
+    assert!(frame("jdt://contents/rt.jar/java.lang/String.class", 2).is_some(), "not a file path");
+}
+
 #[tokio::test]
 async fn smart_step_into_and_reset_frame() {
     let h = harness(Script::default());

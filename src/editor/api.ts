@@ -918,6 +918,11 @@ function outsideProject(path: string): boolean {
 /** Files outside the project that code navigation opened: library sources, shown read-only. */
 const navigatedLibraryFiles = new Set<string>();
 
+/** Marks `path` as a library source again, for a tab restored from a saved session. */
+export function markLibraryFile(path: string): void {
+  navigatedLibraryFiles.add(path);
+}
+
 /**
  * Opens a code location a language server or the index answered (a declaration, an
  * implementation, a documentation link) and selects `selection`. A file outside the project is a

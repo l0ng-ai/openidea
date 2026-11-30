@@ -335,6 +335,7 @@
   "Base interpreter": "기본 인터프리터",
   "Base interpreter:": "기본 인터프리터:",
   "Based on syntax (language server not ready)": "구문 기반(언어 서버가 준비되지 않음)",
+  "Based on syntax and the project index": "구문 및 프로젝트 인덱스 기반",
   "Behavior": "동작",
   "Benchmark function": "벤치마크 함수",
   "Binary response": "바이너리 응답",
