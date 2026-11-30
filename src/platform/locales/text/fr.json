@@ -5871,5 +5871,11 @@
   "Cross-file code insight for {container} needs a Build Server Protocol config. Install xcode-build-server (brew install xcode-build-server) to generate one.": "L’assistance au code entre fichiers pour {container} nécessite une configuration Build Server Protocol. Installez xcode-build-server (brew install xcode-build-server) pour en générer une.",
   "Check Again": "Vérifier à nouveau",
   "Running {tool}…": "Exécution de {tool}…",
-  "Open Module Settings": "Ouvrir les paramètres du module"
+  "Open Module Settings": "Ouvrir les paramètres du module",
+  "Add as Library…": "Ajouter en tant que bibliothèque…",
+  "Open Library Settings": "Ouvrir les paramètres de la bibliothèque",
+  "Create Library": "Créer une bibliothèque",
+  "Library name": "Nom de la bibliothèque",
+  "Library name cannot be empty.": "Le nom de la bibliothèque ne peut pas être vide.",
+  "A library with this name already exists.": "Une bibliothèque portant ce nom existe déjà."
 }

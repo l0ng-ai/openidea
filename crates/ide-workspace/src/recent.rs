@@ -276,11 +276,11 @@ fn expand_jetbrains_path(raw: &str, home: Option<&Path>, config: &Path) -> Optio
         return None;
     }
     let rest = if cfg!(windows) { rest.replace('/', "\\") } else { rest.to_owned() };
-    let path = match base {
-        Some(base) => base.join(rest.trim_start_matches(['/', '\\'])),
-        None => PathBuf::from(rest),
-    };
-    path.is_absolute().then_some(path)
+    // `home` and `config` are absolute already; only a path without a variable is checked.
+    match base {
+        Some(base) => Some(base.join(rest.trim_start_matches(['/', '\\']))),
+        None => Some(PathBuf::from(rest)).filter(|p| p.is_absolute()),
+    }
 }
 
 impl RecentProjects {

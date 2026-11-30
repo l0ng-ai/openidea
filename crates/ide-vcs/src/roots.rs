@@ -15,6 +15,12 @@ const MAX_DEPTH: usize = 4;
 /// Folders never searched for nested repositories (dependencies, build output).
 const SKIPPED: &[&str] = &["node_modules", "target", "build", "dist", "out", "vendor", "venv", "__pycache__"];
 
+/// A folder the nested-repository search neither looks at nor descends into.
+fn not_searched(path: &Path, skip: &dyn Fn(&Path) -> bool) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+    name.starts_with('.') || SKIPPED.contains(&name.as_ref()) || skip(path)
+}
+
 /// The repositories of a project, sorted by root; lookups pick the innermost one.
 #[derive(Clone, Default)]
 pub struct Repos {
@@ -46,6 +52,18 @@ impl Repos {
         Ok(Self { repos, primary })
     }
 
+    /// Whether [`Self::discover`] from `project_root` looks for a repository at `dir`, below it.
+    pub fn searched(project_root: &Path, dir: &Path, skip: &dyn Fn(&Path) -> bool) -> bool {
+        let Ok(rel) = dir.strip_prefix(project_root) else { return false };
+        let depth = rel.components().count();
+        let mut path = project_root.to_path_buf();
+        (1..=MAX_DEPTH).contains(&depth)
+            && rel.components().all(|c| {
+                path.push(c);
+                !not_searched(&path, skip)
+            })
+    }
+
     /// The repository containing `project_root` and every repository whose worktree
     /// root lies below it (up to [`MAX_DEPTH`] levels; hidden and dependency folders and
     /// folders `skip` rejects are not searched).
@@ -61,10 +79,8 @@ impl Repos {
                 if !entry.file_type().is_ok_and(|t| t.is_dir()) {
                     continue;
                 }
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
                 let path = entry.path();
-                if name.starts_with('.') || SKIPPED.contains(&name.as_ref()) || skip(&path) {
+                if not_searched(&path, skip) {
                     continue;
                 }
                 if path.join(".git").exists()
@@ -348,6 +364,24 @@ mod tests {
             .status()
             .is_ok_and(|s| s.success());
         assert!(ok, "git {args:?}");
+    }
+
+    #[test]
+    fn searched_matches_what_discover_finds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        git_init(&root);
+        let dirs = ["a", "a/b/c/d", "a/b/c/d/e", ".hidden/x", "vendor/x", "skipped/x", "a/skipped/x"];
+        for dir in dirs {
+            git_init(&root.join(dir));
+        }
+        let skip = |p: &Path| p.file_name().is_some_and(|n| n == "skipped");
+        let found = Repos::discover(&root, &skip).unwrap().roots();
+        for dir in dirs {
+            let dir = root.join(dir);
+            assert_eq!(Repos::searched(&root, &dir, &skip), found.contains(&dir), "{}", dir.display());
+        }
+        assert!(!Repos::searched(&root, &root, &skip), "the project root itself is no nested repository");
     }
 
     #[test]
