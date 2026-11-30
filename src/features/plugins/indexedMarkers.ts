@@ -134,13 +134,10 @@ export function indexedMarkers(path: string): Extension {
           this.schedule();
         }
         update(update: ViewUpdate) {
-          if (
-            update.docChanged ||
-            update.startState.field(localAppearanceField, false) !== update.state.field(localAppearanceField, false)
-          ) {
-            this.last = undefined;
-            this.schedule();
-          }
+          const appearanceChanged =
+            update.startState.field(localAppearanceField, false) !== update.state.field(localAppearanceField, false);
+          if (appearanceChanged) this.schedule();
+          if (update.docChanged || appearanceChanged) this.last = undefined;
         }
         schedule() {
           if (this.queued || this.disposed) return;
