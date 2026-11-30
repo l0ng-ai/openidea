@@ -82,6 +82,14 @@ env = { DEVELOPER_DIR = "/Applications/Xcode-beta.app/Contents/Developer" }
 
 目前还没有 SwiftPM 的运行或测试配置。在终端里执行 `swift build`、`swift run` 和 `swift test`，或者为它们新建 **Shell 脚本** 配置（见[运行配置](/zh/guide/run)）。
 
+### Xcode scheme
+
+项目根目录下 `.xcodeproj` 或 `.xcworkspace` 的每个 scheme 都会生成一个 **Xcode App** 运行配置，带上 scheme 的启动参数和环境变量。运行时先用 `xcodebuild` 构建 scheme，然后：
+
+- **iOS App** 安装到工具栏选中的模拟器上启动，或者装到配置的 **模拟器** 字段固定的模拟器上。
+- **macOS App** 用 `-destination 'platform=macOS'` 构建，然后直接运行 App 的可执行文件（`<App>.app/Contents/MacOS/<App>`）：输出显示在运行控制台里，**停止** 会退出 App。不会启动模拟器。
+- **同时支持两者的 App** 在模拟器上运行。把 **模拟器** 设为 `macos` 就改在 Mac 上运行。
+
 ### 调试
 
 调试使用 lldb-dap。在 macOS 上，IDE 通过 `xcrun -f lldb-dap` 找到 Xcode 中的副本；其他平台使用 `PATH` 上 Swift 工具链自带的副本。调试一个 SwiftPM 可执行程序：
@@ -103,7 +111,7 @@ env = { DEVELOPER_DIR = "/Applications/Xcode-beta.app/Contents/Developer" }
 
 ## 限制
 
-- 还没有针对 SwiftPM 目标或 Xcode scheme 的运行、测试和调试配置，也没有 XCTest 或 Swift Testing 的测试树。
+- 还没有针对 SwiftPM 目标的运行、测试和调试配置，也没有 XCTest 或 Swift Testing 的测试树。
 - Xcode 项目需要你自己生成 `buildServer.json`（见 [Xcode 项目](#xcode-项目)）。
 - **Expand Macro** 不起作用：sourcekit-lsp 会在新文档中显示展开结果，而 IDE 目前还不会打开它。
 - 没有 SwiftUI 预览、Interface Builder、资源目录编辑器和模拟器集成，这些请使用 Xcode。

@@ -1,5 +1,5 @@
 //! Xcode schemes: one configuration per scheme that builds its app and runs it on the iOS
-//! Simulator (see [`crate::xcode::prepare`]). A workspace next to the projects builds them all,
+//! Simulator or the Mac (see [`crate::xcode::prepare`]). A workspace next to the projects builds them all,
 //! so its schemes and theirs are built through it.
 
 use super::{ConfigExt, config};
