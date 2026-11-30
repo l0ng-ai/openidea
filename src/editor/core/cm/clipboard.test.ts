@@ -6,6 +6,7 @@ import { commands } from "@/platform/ipc";
 import { usePlatform } from "@/platform/platformInfo";
 import { EDITOR_EXTRA_DEFAULTS, type LineClipboardOptions } from "@/platform/editorSettings";
 import { isRemoteWindow } from "@/platform/remote";
+import { useWebConnection } from "@/platform/webBridge";
 import {
   clearClipboardHistory,
   clipboardHistory,
@@ -239,6 +240,19 @@ describe("macOS menu paste into Markdown reads the clipboard natively", () => {
     await vi.waitFor(() => expect(view.state.doc.toString()).toMatch(/^!\[\]\(assets\/image-\d{8}-\d{6}\.png\)$/));
     expect(create.mock.calls[0]![1]).toBe("iVBORw==");
     expect(document.execCommand).not.toHaveBeenCalled();
+  });
+
+  it("keeps the execCommand paste in web mode, where the backend has no clipboard", async () => {
+    useWebConnection.setState({ active: true });
+    try {
+      const list = vi.spyOn(commands, "clipboardFileList");
+      vi.mocked(document.execCommand).mockReturnValue(true);
+      await pasteEditorClipboard(markdownView());
+      expect(document.execCommand).toHaveBeenCalledWith("paste");
+      expect(list).not.toHaveBeenCalled();
+    } finally {
+      useWebConnection.setState({ active: false });
+    }
   });
 
   it("pastes the text when the clipboard holds no image", async () => {

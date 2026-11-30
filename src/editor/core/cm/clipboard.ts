@@ -3,6 +3,7 @@ import { EditorView } from "@codemirror/view";
 import { pasteClipboardFiles, readClipboardText } from "@/platform/clipboard";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { usePlatform } from "@/platform/platformInfo";
+import { isWebMode } from "@/platform/webBridge";
 import type { LinePasteMode } from "@/platform/editorSettings";
 import { isRemoteWindow } from "@/platform/remote";
 import { isLinewiseClipboardText } from "../clipboardHistory";
@@ -131,7 +132,7 @@ export async function pasteEditorClipboard(view: EditorView) {
   // macOS WebKit asks the user to confirm execCommand("paste") from the editor context menu with a "Paste" callout
   // (the app-menu Edit > Paste is a native paste: selector and never gets here); the
   // backend reads the image (or copied image files) without asking, so text then takes the native path below.
-  const native = markdown && isTauri() && usePlatform.getState().os === "macos";
+  const native = markdown && isTauri() && !isWebMode() && usePlatform.getState().os === "macos";
   try {
     if (native) {
       const paths: string[] = await call(commands.clipboardFileList()).catch(() => []);
