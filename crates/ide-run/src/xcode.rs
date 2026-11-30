@@ -210,6 +210,10 @@ fn pick_simulator(json: &str) -> Option<String> {
 /// [`default_simulator`]: the one place a device selector can feed its choice into.
 pub const SIMULATOR_PARAM: &str = "simulator";
 
+/// Set (to anything but empty) by Debug: the app is launched suspended
+/// (`simctl launch --wait-for-debugger`) until the debugger attaches to the pid simctl prints.
+pub const WAIT_FOR_DEBUGGER_PARAM: &str = "waitForDebugger";
+
 /// The `xcodebuild` arguments that pick what is built, and where, for a `kind = "xcode"`
 /// configuration: its `container`, `scheme` and `configuration` params and the simulator.
 pub fn build_args(params: &BTreeMap<String, String>, udid: &str, derived_data: &Path) -> Result<Vec<String>, String> {
@@ -262,8 +266,16 @@ fn sh_quote(s: &str) -> String {
 /// The script a run executes: build, boot the simulator and show it (Xcode 27 replaced the
 /// Simulator app with DeviceHub), install, then launch with the app's output on the console.
 /// The app's arguments follow the script as `$@`. `simctl` passes SIGTERM on to the app but not
-/// the SIGINT a Stop sends, so the script turns that into a SIGTERM.
-pub fn launch_script(build_args: &[String], udid: &str, app: &Path, bundle_id: &str) -> String {
+/// the SIGINT a Stop sends, so the script turns that into a SIGTERM. With `wait_for_debugger` the
+/// app stays suspended until a debugger attaches; the script prints `<bundle id>: <pid>` for it
+/// (simctl prints that line too, but holds it back until it exits when its output is a pipe).
+pub fn launch_script(
+    build_args: &[String],
+    udid: &str,
+    app: &Path,
+    bundle_id: &str,
+    wait_for_debugger: bool,
+) -> String {
     let build: Vec<String> = build_args.iter().map(|a| sh_quote(a)).collect();
     let (udid, app, bundle_id) = (sh_quote(udid), sh_quote(&app.to_string_lossy()), sh_quote(bundle_id));
     format!(
@@ -273,13 +285,29 @@ pub fn launch_script(build_args: &[String], udid: &str, app: &Path, bundle_id: &
          open -a Simulator 2>/dev/null || open -a DeviceHub 2>/dev/null || true\n\
          xcrun simctl install {udid} {app}\n\
          set +e\n\
-         xcrun simctl launch --console-pty --terminate-running-process {udid} {bundle_id} \"$@\" &\n\
+         xcrun simctl launch --console-pty --terminate-running-process{wait} {udid} {bundle_id} \"$@\" &\n\
          launch=$!\n\
          trap 'kill -TERM $launch 2>/dev/null' INT TERM\n\
+         {announce}\
          wait $launch; status=$?\n\
          while kill -0 $launch 2>/dev/null; do wait $launch; status=$?; done\n\
          exit $status\n",
-        build.join(" ")
+        build.join(" "),
+        wait = if wait_for_debugger { " --wait-for-debugger" } else { "" },
+        announce = if wait_for_debugger { announce_suspended(&udid, &bundle_id) } else { String::new() },
+    )
+}
+
+/// Script lines that wait for the app to show up suspended (`ps` state `T`) under its installed
+/// bundle, then print `<bundle id>: <pid>` (both already quoted for `sh`).
+fn announce_suspended(udid: &str, bundle_id: &str) -> String {
+    format!(
+        "app_dir=$(xcrun simctl get_app_container {udid} {bundle_id} app)/\n\
+         while kill -0 $launch 2>/dev/null; do\n\
+         pid=$(ps -axo pid=,stat=,command= | awk -v dir=\"$app_dir\" '$2 ~ /^T/ && index($0, dir) {{ print $1; exit }}')\n\
+         if [ -n \"$pid\" ]; then echo {bundle_id}\": $pid\"; break; fi\n\
+         sleep 0.2\n\
+         done\n"
     )
 }
 
@@ -312,8 +340,9 @@ pub fn prepare(dir: &Path, cache_dir: &Path, config: &mut crate::RunConfig) -> I
     let settings = output("xcodebuild", &[args.as_slice(), &["-showBuildSettings".into(), "-json".into()]].concat())?;
     let (app, bundle_id) = built_app(&settings).map_err(IdeError::invalid)?;
     let app_args = crate::import::split_args(params.get("arguments").map_or("", String::as_str));
+    let wait = params.get(WAIT_FOR_DEBUGGER_PARAM).is_some_and(|v| !v.trim().is_empty());
     config.command = "/bin/sh".into();
-    config.args = ["-c".to_owned(), launch_script(&args, &udid, &app, &bundle_id), "xcode-run".to_owned()]
+    config.args = ["-c".to_owned(), launch_script(&args, &udid, &app, &bundle_id, wait), "xcode-run".to_owned()]
         .into_iter()
         .chain(app_args)
         .collect();
@@ -515,7 +544,7 @@ mod tests {
             "[ \"$2\" = launch ] || exit 0\ntrap 'echo terminated >> \"$LOG\"; exit 0' TERM\nwhile :; do sleep 0.05; done\n",
         );
         let build = ["-project".to_owned(), "My App.xcodeproj".to_owned(), "-scheme".to_owned(), "It's".to_owned()];
-        let script = launch_script(&build, "U1", Path::new("/dd/My App.app"), "dev.example.App");
+        let script = launch_script(&build, "U1", Path::new("/dd/My App.app"), "dev.example.App", false);
         let mut child = std::process::Command::new("/bin/sh")
             .args(["-c", &script, "xcode-run", "--greeting", "hi there"])
             .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
@@ -539,5 +568,49 @@ mod tests {
              xcrun [simctl] [launch] [--console-pty] [--terminate-running-process] [U1] [dev.example.App] [--greeting] [hi there]\n\
              terminated\n"
         );
+    }
+
+    /// A debug launch passes `--wait-for-debugger` and prints the pid of the suspended app (not of
+    /// a running copy, nor of a process outside its bundle) right away, while simctl keeps running.
+    #[cfg(unix)]
+    #[test]
+    fn a_debug_launch_waits_for_the_debugger_and_prints_the_apps_pid() {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let stub = |tool: &str, body: &str| {
+            let path = dir.path().join(tool);
+            fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        stub("xcodebuild", "");
+        stub("open", "");
+        stub(
+            "xcrun",
+            "case \"$2\" in\n\
+             get_app_container) echo /apps/A.app ;;\n\
+             launch) echo \"$@\" > \"$LOG\"; trap 'exit 0' TERM; while :; do sleep 0.05; done ;;\n\
+             esac\n",
+        );
+        stub("ps", "printf ' 41 S /apps/A.app/A\\n 42 Ts /apps/B.app/B\\n 43 Ts /apps/A.app/A\\n'\n");
+        let script = launch_script(&[], "U1", Path::new("/dd/A.app"), "dev.example.App", true);
+        let log = dir.path().join("log");
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", &script, "xcode-run"])
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+            .env("LOG", &log)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line, "dev.example.App: 43\n");
+        assert_eq!(
+            fs::read_to_string(&log).unwrap(),
+            "simctl launch --console-pty --terminate-running-process --wait-for-debugger U1 dev.example.App\n"
+        );
+        unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+        assert!(child.wait().unwrap().success());
+        assert!(!launch_script(&[], "U1", Path::new("/A.app"), "a.b", false).contains("--wait-for-debugger"));
     }
 }
