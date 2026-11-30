@@ -181,6 +181,7 @@ OPENIDEA_USAGES_INDEX_STRESS=1 python3 java/java-usages/tests/read-write.py /pat
 python3 java/java-usages/tests/hierarchy.py /path/to/jdtls
 python3 java/java-usages/tests/implementations.py /path/to/jdtls
 python3 java/java-usages/tests/exception-type.py /path/to/jdtls
+python3 java/java-usages/tests/method-reference.py /path/to/jdtls
 ```
 
 The harnesses select the JDT LS configuration for the current platform. The first
