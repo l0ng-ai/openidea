@@ -1,7 +1,7 @@
 //! Xcode coverage (`xcodebuild test -enableCodeCoverage YES`), read from the result bundle:
 //!
-//! - `xcrun xccov view --report --json <bundle>`: the targets and their files. Files of test
-//!   bundles (`*.xctest`) are left out.
+//! - `xcrun xccov view --report --json <bundle>`: the targets and their files. Files that only
+//!   test bundles (`*.xctest`) compile are left out.
 //! - `xcrun xccov view --archive --json <bundle>`: `{ "<path>": [{ line, isExecutable,
 //!   executionCount, subranges? }] }` for every file. A subrange is a region of the line with its
 //!   own count; a covered line with a missed region is partial.
@@ -71,22 +71,15 @@ fn in_project(path: &Path, root: &Path, real_root: &Path) -> Option<PathBuf> {
 pub(crate) fn parse(report: &str, archive: &str, root: &Path) -> Result<Accumulator, serde_json::Error> {
     let report: Report = serde_json::from_str(report)?;
     let archive: BTreeMap<String, Vec<Line>> = serde_json::from_str(archive)?;
-    // App and framework sources; a file of a test bundle stays out even when another target has it.
-    let product_of = |t: &Target| {
+    // App and framework sources: a file listed by an app or framework target counts even when a test
+    // bundle compiles it too (sources added to the test target's membership instead of `@testable`).
+    let is_test_bundle = |t: &Target| {
         Path::new(&t.build_product_path)
             .components()
             .any(|c| matches!(c, Component::Normal(n) if Path::new(n).extension().is_some_and(|e| e == "xctest")))
     };
-    let test_files: BTreeSet<&str> =
-        report.targets.iter().filter(|t| product_of(t)).flat_map(|t| &t.files).map(|f| f.path.as_str()).collect();
-    let sources: BTreeSet<&str> = report
-        .targets
-        .iter()
-        .filter(|t| !product_of(t))
-        .flat_map(|t| &t.files)
-        .map(|f| f.path.as_str())
-        .filter(|p| !test_files.contains(p))
-        .collect();
+    let sources: BTreeSet<&str> =
+        report.targets.iter().filter(|t| !is_test_bundle(t)).flat_map(|t| &t.files).map(|f| f.path.as_str()).collect();
     let real_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let mut acc = Accumulator::default();
     for (file, lines) in &archive {
@@ -149,6 +142,18 @@ mod tests {
         let suite = parse(report, &archive, Path::new("/p")).unwrap().finish("xccov");
         assert_eq!(suite.files.len(), 1);
         assert_eq!(suite.files[0].lines[0].hits, 2);
+    }
+
+    #[test]
+    fn a_file_of_an_app_and_a_test_bundle_counts() {
+        let report = r#"{"targets":[
+            {"buildProductPath":"/d/App.app/App","files":[{"path":"/p/A.swift"}]},
+            {"buildProductPath":"/d/AppTests.xctest/AppTests","files":[{"path":"/p/A.swift"},{"path":"/p/T.swift"}]}]}"#;
+        let line = r#"[{"line":1,"isExecutable":true,"executionCount":1}]"#;
+        let archive = format!(r#"{{"/p/A.swift":{line},"/p/T.swift":{line}}}"#);
+        let suite = parse(report, &archive, Path::new("/p")).unwrap().finish("xccov");
+        let names: Vec<_> = suite.files.iter().map(|f| f.path.as_ref() as &Path).collect();
+        assert_eq!(names, [Path::new("/p/A.swift")]);
     }
 
     #[cfg(unix)]

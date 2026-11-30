@@ -102,7 +102,7 @@ env = { DEVELOPER_DIR = "/Applications/Xcode-beta.app/Contents/Developer" }
 
 ### Xcode 测试的覆盖率
 
-对 Xcode 测试配置使用 **运行 › 使用覆盖率运行**，IDE 会执行 `xcodebuild test -enableCodeCoverage YES`，再用 `xcrun xccov` 读取结果包。[覆盖率](/zh/guide/coverage)工具窗口和编辑器边栏只显示项目中 App 和框架的源文件；测试目标（`.xctest` 包）和项目之外的文件（例如 SDK 和 DerivedData）不计入。已执行、但其中有一段代码没有执行的行（例如跳过了 `else` 的 `if`）标为部分覆盖。
+对 Xcode 测试配置使用 **运行 › 使用覆盖率运行**，IDE 会执行 `xcodebuild test -enableCodeCoverage YES`，再用 `xcrun xccov` 读取结果包。[覆盖率](/zh/guide/coverage)工具窗口和编辑器边栏只显示项目中 App 和框架的源文件；只由测试目标（`.xctest` 包）编译的文件和项目之外的文件（例如 SDK 和 DerivedData）不计入。已执行、但其中有一段代码没有执行的行（例如跳过了 `else` 的 `if`）标为部分覆盖。
 
 ### 调试
 
