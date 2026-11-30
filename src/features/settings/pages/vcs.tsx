@@ -1133,7 +1133,9 @@ export const VCS_PAGES: PageSpec[] = [
             kind: "custom",
             label: "Fetch tags",
             keywords: ["Auto", "Sync", "Always", "Never", "prune"],
-            component: () => <SettingSelect k="vcs.git.fetchTagsMode" label="Fetch tags" options={FETCH_TAGS} />,
+            component: () => (
+              <SettingSelect k="vcs.git.fetchTagsMode" label="Fetch tags" options={FETCH_TAGS} alignDetails />
+            ),
           },
         ],
       },
