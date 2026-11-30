@@ -139,6 +139,7 @@ import { togglePinSelectedContent } from "@/workbench/toolwindows/content";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
 import { toggleReadOnly } from "./fileAttributes";
 import { codeVisionShown, toggleCodeVision } from "./codeVision";
+import { breadcrumbsShown, toggleBreadcrumbs } from "./breadcrumbs";
 import { appearanceSwitches, localAppearanceSwitches, toggleAppearance, type AppearanceSwitch } from "./gutterMenu";
 import { openNavBarPopup } from "./view/NavBarPopup";
 import {
@@ -779,6 +780,11 @@ export async function toggleSchemeSwitch(key: SchemeSwitch, on = !editorPrefs()[
   }
 }
 
+function activeBreadcrumbsShown(): boolean {
+  const slot = activeSlot();
+  return !!slot && breadcrumbsShown(slot.tabId, editorPrefs().breadcrumbs, slot.model.info?.id);
+}
+
 /** IDEA's StickyLinesDisableForLangAction: the active document's known base language, if enabled. */
 function activeStickyLinesLanguage(): string | null {
   // A notebook cell has no base document: never change the last text tab's language setting.
@@ -964,6 +970,20 @@ export function registerEditorActions(): () => void {
     localAppearanceSwitch("editor.toggleLocalWhitespaces", "whitespaces"),
     localAppearanceSwitch("editor.toggleLocalGutterIcons", "gutterIcons"),
     localAppearanceSwitch("editor.toggleLocalIndentGuides", "indentGuides"),
+    {
+      id: "editor.toggleBreadcrumbs",
+      title: "Show Breadcrumbs",
+      description: "Toggle display of the Breadcrumbs bar in the current editor.",
+      category: "View",
+      keywords: ["breadcrumbs", "navigation bar", "hide breadcrumbs"],
+      when: "textEditorActive",
+      enabled: () => !focusedCellEditor() && !!activeSlot(),
+      toggled: activeBreadcrumbsShown,
+      run: () => {
+        const slot = activeSlot();
+        if (slot) toggleBreadcrumbs(slot.tabId, editorPrefs().breadcrumbs, slot.model.info?.id);
+      },
+    },
     {
       id: "editor.toggleCodeVision",
       title: "Code Vision",

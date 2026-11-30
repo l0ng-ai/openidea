@@ -107,6 +107,7 @@ describe("IDEA keymap parity", () => {
     ["editor.toggleLocalWhitespaces", [], []],
     ["editor.toggleLocalGutterIcons", [], []],
     ["editor.toggleLocalIndentGuides", [], []],
+    ["editor.toggleBreadcrumbs", [], []],
     // CopyAsPlainText / CopyAsRichText have no shortcut.
     ["code.copyAsPlainText", [], []],
     ["code.copyAsRichText", [], []],
