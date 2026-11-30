@@ -33,7 +33,7 @@ const completionRowMetrics = {
 const markdown = {
   ".cm-lsp-markdown": {
     fontFamily: "var(--font-ui)",
-    fontSize: "var(--fs-ui)",
+    fontSize: "calc(var(--fs-ui) + var(--documentation-font-zoom, 0px))",
     lineHeight: "1.55",
     color: "var(--fg-strong)",
     overflowWrap: "anywhere",
@@ -44,7 +44,7 @@ const markdown = {
   ".cm-lsp-markdown p, .cm-lsp-markdown ul, .cm-lsp-markdown ol": { margin: "6px 0" },
   ".cm-lsp-markdown ul, .cm-lsp-markdown ol": { paddingLeft: "18px" },
   ".cm-lsp-markdown h1, .cm-lsp-markdown h2, .cm-lsp-markdown h3, .cm-lsp-markdown h4": {
-    fontSize: "var(--fs-ui)",
+    fontSize: "calc(var(--fs-ui) + var(--documentation-font-zoom, 0px))",
     fontWeight: "600",
     color: "var(--fg-strong)",
     margin: "8px 0 4px",
@@ -55,13 +55,13 @@ const markdown = {
   ".cm-lsp-markdown code": {
     fontFamily: "var(--openidea-editor-font, var(--font-mono))",
     fontWeight: "var(--fw-code, 400)",
-    fontSize: "var(--fs-small)",
+    fontSize: "calc(var(--fs-small) + var(--documentation-font-zoom, 0px))",
     color: "var(--fg-emphasis)",
   },
   ".cm-lsp-markdown pre, .cm-lsp-code": {
     fontFamily: "var(--openidea-editor-font, var(--font-mono))",
     fontWeight: "var(--fw-code, 400)",
-    fontSize: "var(--fs-ui)",
+    fontSize: "calc(var(--fs-ui) + var(--documentation-font-zoom, 0px))",
     lineHeight: "1.5",
     margin: "6px 0",
     whiteSpace: "pre-wrap",
