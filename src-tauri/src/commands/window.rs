@@ -1025,7 +1025,10 @@ mod tests {
     fn nightly_builds_update_from_the_nightly_manifest_only() {
         let nightly = "https://github.com/l0ng-ai/openidea/releases/download/nightly/latest.json".to_string();
         for source in [UpdateSource::Github, UpdateSource::Cnb] {
-            assert_eq!(source_endpoints(vec![nightly.clone()], source, "0.1.56-nightly.20261130"), [nightly.clone()]);
+            assert_eq!(
+                source_endpoints(vec![nightly.clone()], source, "0.1.56-nightly.20261130"),
+                std::slice::from_ref(&nightly)
+            );
         }
     }
 
