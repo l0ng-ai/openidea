@@ -647,6 +647,36 @@ describe("Agents pinned and grouped tasks", () => {
     }
   };
 
+  it("keeps Pinned and active status groups stable when activity timestamps change", () => {
+    const tasks = new Map(
+      [
+        { ...task("pin-first"), createdMs: 10, updatedMs: 10 },
+        { ...task("pin-second"), createdMs: 20, updatedMs: 20 },
+        { ...task("ready-new"), createdMs: 40, updatedMs: 40 },
+        { ...task("ready-old"), createdMs: 30, updatedMs: 30 },
+      ].map((t) => [t.id, t]),
+    );
+    useAgents.setState({ tasks, organize: { groups: [], groupOf: {}, pinned: ["pin-first", "pin-second"] } });
+    setup();
+
+    const visibleIds = () =>
+      Array.from(document.querySelectorAll<HTMLElement>("[data-tree-key]"))
+        .map((el) => el.dataset.treeKey)
+        .filter((k) => k && !k.startsWith("g:") && k !== "pinned");
+
+    expect(visibleIds()).toEqual(["pin-first", "pin-second", "ready-new", "ready-old"]);
+
+    // Activity updates on older/later-pinned tasks do not reshuffle either section.
+    act(() => {
+      const next = new Map(useAgents.getState().tasks);
+      next.set("pin-second", { ...next.get("pin-second")!, updatedMs: 999 });
+      next.set("ready-old", { ...next.get("ready-old")!, updatedMs: 999 });
+      useAgents.setState({ tasks: next });
+    });
+
+    expect(visibleIds()).toEqual(["pin-first", "pin-second", "ready-new", "ready-old"]);
+  });
+
   it("reorders tasks within a section by dragging before or after a sibling", () => {
     const tasks = new Map(
       [
