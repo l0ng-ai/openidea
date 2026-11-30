@@ -60,6 +60,7 @@
     "--syn-escape": "#7fd1c4",
     "--syn-regexp": "#7fd1c4",
     "--syn-tag": "#e0a46e",
+    "--syn-custom-tag": "#8fd4c9",
     "--syn-attribute": "#9fc0e8",
     "--syn-todo": "#7fd1c4",
     "--syn-link": "#6fc3df",
