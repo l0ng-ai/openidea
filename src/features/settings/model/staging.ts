@@ -57,6 +57,7 @@ export interface SettingsDialogState {
   open: boolean;
   projectStructureOpen: boolean;
   projectStructureSection: ProjectStructureSection;
+  projectStructureQuery: string;
   /**
    * Project-relative path (`/`-separated, `""` for the project folder) Modules should select
    * the module of, set by Open Module Settings; null keeps the page's own selection.
@@ -99,6 +100,7 @@ export const useSettingsDialog = create<SettingsDialogState>(() => ({
   open: false,
   projectStructureOpen: false,
   projectStructureSection: "project",
+  projectStructureQuery: "",
   projectStructureModule: null,
   pageId: DEFAULT_PAGE,
   focus: null,
@@ -154,7 +156,12 @@ export function openSettings(pageId?: string, opts: { newProjects?: boolean; glo
 
 export function openProjectStructure(section?: string, module: string | null = null) {
   if (useSettingsDialog.getState().projectStructureOpen) {
-    if (section) selectProjectStructureSection(parseProjectStructureSection(section));
+    if (section) {
+      useSettingsDialog.setState({
+        projectStructureSection: parseProjectStructureSection(section),
+        projectStructureQuery: "",
+      });
+    }
     if (module !== null) useSettingsDialog.setState({ projectStructureModule: module });
     return;
   }
@@ -163,6 +170,7 @@ export function openProjectStructure(section?: string, module: string | null = n
     open: false,
     projectStructureOpen: true,
     projectStructureSection: parseProjectStructureSection(section),
+    projectStructureQuery: "",
     projectStructureModule: module,
     base,
     globalBase: base,
@@ -196,6 +204,7 @@ export function openModuleSettings(path?: string) {
 export function closeProjectStructure() {
   useSettingsDialog.setState({
     projectStructureOpen: false,
+    projectStructureQuery: "",
     projectStructureModule: null,
     staged: {},
     stagedSecrets: {},
