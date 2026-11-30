@@ -176,6 +176,7 @@ test("File History creates and copies a patch for only the selected changed file
     name: /Export selected history file/,
   });
   await expect(row).toBeVisible();
+  await row.click();
   const tree = page.getByRole("tree", { name: "Changed files" });
   const selected = tree.getByText("selected.ts", { exact: true });
   await expect(selected).toBeVisible();
