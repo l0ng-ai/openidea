@@ -12,7 +12,9 @@ OpenIDEA 通过 [clangd](https://clangd.llvm.org) 支持 C、C++、Objective-C �
 | Objective-C   | `.m`                                                                                                  | clangd     | lldb-dap   |
 | Objective-C++ | `.mm`                                                                                                 | clangd     | lldb-dap   |
 
-`.h` 文件默认按 C 打开。如果希望头文件按 C++ 处理，在 **设置 › 编辑器 › 文件类型** 中修改关联。
+`.h` 文件默认按 C 打开。如果希望头文件按 C++ 处理，或把 Objective-C 头文件按 Objective-C 处理（这样结构视图能列出其中的 `@interface` 和 `@protocol`），在 **设置 › 编辑器 › 文件类型** 中修改关联。
+
+Objective-C 文件的结构视图列出 `@interface`、`@implementation`、`@protocol` 块、分类（category）、按选择器命名的方法（`initWithName:age:`）、属性、实例变量、C 函数和 `#pragma mark` 标记。Objective-C++ 文件使用同一个语法，因此 Objective-C 块之外的 C++ 声明（命名空间、类）不会列出。
 
 ## 语言服务器
 
