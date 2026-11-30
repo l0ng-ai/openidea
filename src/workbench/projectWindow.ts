@@ -40,26 +40,26 @@ export async function chooseProjectWindow(
 ): Promise<"new" | "same" | "attach" | "tab" | null> {
   const { project, lightEdit } = useProject.getState();
   if (!project && !lightEdit) return "same";
-  // Both ways of keeping this window's project: a workspace folder, or a project tab of this window.
-  const canAdd = allowAttach && !!project && !isRemoteWindow();
+  // Attach adds a local folder to this local window's workspace; a project tab is a window of its
+  // own joined to this one's group, so it takes remote projects and remote windows too.
+  const canTab = !!project;
+  const canAttach = allowAttach && canTab && !isRemoteWindow();
   const mode = openPolicy();
   // A project tab needs this window's project beside it; without one, a new window is the closest.
-  if (mode === "tab") return canAdd ? "tab" : "new";
+  if (mode === "tab") return canTab ? "tab" : "new";
   if (mode !== "ask") return mode;
   const r = await ask({
     title: t("app.window.askTitle"),
-    width: canAdd ? 640 : undefined,
-    body: canAdd
+    width: canAttach ? 640 : undefined,
+    body: canAttach
       ? tx`Projects can be opened in a new window, replace the current project, be attached to the already opened projects, or open as a new tab of this window.\nHow would you like to open "${name}"?`
-      : t("app.window.askBody", { name }),
+      : canTab
+        ? tx`Projects can be opened in a new window, replace the current project, or open as a new tab of this window.\nHow would you like to open "${name}"?`
+        : t("app.window.askBody", { name }),
     buttons: [
       { id: "cancel", label: t("common.cancel") },
-      ...(canAdd
-        ? [
-            { id: "attach", label: t("app.window.askAttach") },
-            { id: "tab", label: tx`New Tab` },
-          ]
-        : []),
+      ...(canAttach ? [{ id: "attach", label: t("app.window.askAttach") }] : []),
+      ...(canTab ? [{ id: "tab", label: tx`New Tab` }] : []),
       { id: "new", label: t("app.window.askNew") },
       { id: "same", label: t("app.window.askThis"), primary: true },
     ],
@@ -81,8 +81,8 @@ export async function chooseProjectWindow(
 
 /**
  * Opens folder `path` of `target` (an SSH host or a WSL distribution): focuses the
- * window that has it, else opens it in a new window or (`here`) this one per
- * "Open project in", or where `override` says. `false`: cancelled.
+ * window that has it, else opens it in a new window, a project tab of this window or
+ * (`here`) this one per "Open project in", or where `override` says. `false`: cancelled.
  */
 export async function openRemoteProject(
   target: RemoteTarget,
@@ -93,8 +93,10 @@ export async function openRemoteProject(
   if ((await call(commands.windowOpenRemote(target, path, false))).kind === "focused") return true;
   const mode = override ?? (await chooseProjectWindow(path.replace(/\/+$/, "").split("/").pop() || path, false));
   if (!mode) return false;
-  if (mode === "new") {
-    await call(commands.windowOpenRemote(target, path, true));
+  if (mode === "new" || mode === "tab") {
+    const outcome = await call(commands.windowOpenRemote(target, path, true));
+    // As a local project tab: the window holding the project, new or focused, joins this one's group.
+    if (mode === "tab" && outcome.kind !== "current") await call(commands.windowGroupJoin(outcome.label));
     return true;
   }
   // The remote host's project doesn't take this window's untitled buffers.
