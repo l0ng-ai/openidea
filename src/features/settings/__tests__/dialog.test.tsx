@@ -828,7 +828,9 @@ describe("Settings dialog", () => {
     render(<ProjectStructureDialog />);
     await act(async () => executeAction("file.projectStructure", "modules"));
     fireEvent.click(screen.getByRole("tab", { name: "Paths" }));
-    expect(screen.getByLabelText("Test output path")).toBeDisabled();
+    // Without Maven or Gradle, the IDE compiles against the module's custom output and test output paths.
+    expect(screen.getByLabelText("Output path")).toBeEnabled();
+    expect(screen.getByLabelText("Test output path")).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Dependencies" }));
     // Project dependencies are supported: the checklist is live, no disabled placeholder.
     expect(screen.getByRole("group", { name: "The project depends on these projects" })).toBeInTheDocument();
@@ -854,6 +856,7 @@ describe("Settings dialog", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Paths" }));
     expect(screen.getByLabelText("Module language level")).toBeDisabled();
     expect(screen.getByLabelText("Output path")).toBeDisabled();
+    expect(screen.getByLabelText("Test output path")).toBeDisabled();
   });
 });
 
