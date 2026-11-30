@@ -202,12 +202,7 @@ async function checkPods() {
       manifest === null
         ? "Pods/ is missing. Run pod install?"
         : "Pods/Manifest.lock differs from Podfile.lock. Run pod install?",
-    actions: [
-      {
-        label: "Pod Install",
-        run: () => void runPod("install", `${root}${PODFILE}`),
-      },
-    ],
+    actions: [{ label: "Pod Install", run: () => void runPod("install", `${root}${PODFILE}`) }],
   });
 }
 
