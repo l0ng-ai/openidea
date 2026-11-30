@@ -1452,6 +1452,7 @@ pub struct LanguagesSettings {
     pub arduino: ArduinoSettings,
     pub zig: ZigSettings,
     pub flutter: FlutterSettings,
+    pub swift: SwiftSettings,
 }
 
 impl Default for LanguagesSettings {
@@ -1485,6 +1486,7 @@ impl Default for LanguagesSettings {
             arduino: ArduinoSettings::default(),
             zig: ZigSettings::default(),
             flutter: FlutterSettings::default(),
+            swift: SwiftSettings::default(),
         }
     }
 }
@@ -1767,6 +1769,26 @@ impl Default for RustSettings {
 pub struct ZigSettings {
     /// Directory holding the `zig` executable; empty = the one on `PATH`.
     pub zig: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SwiftSettings {
+    /// The Xcode (`Xcode.app` or its `Contents/Developer`) whose tools the project's sourcekit-lsp,
+    /// `xcodebuild`, `xcrun` and terminals use, as `DEVELOPER_DIR`. Empty = the `xcode-select` one.
+    pub xcode: String,
+}
+
+impl SwiftSettings {
+    /// [`Self::xcode`] as a `DEVELOPER_DIR` value (`Xcode.app` gets `/Contents/Developer`); `None` when unset.
+    pub fn developer_dir(&self) -> Option<std::path::PathBuf> {
+        let xcode = self.xcode.trim();
+        if xcode.is_empty() {
+            return None;
+        }
+        let path = std::path::Path::new(xcode);
+        Some(if path.extension().is_some_and(|e| e == "app") { path.join("Contents/Developer") } else { path.into() })
+    }
 }
 
 /// The Flutter plugin's "Flutter SDK path".
@@ -2178,6 +2200,20 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_xcode_setting_becomes_a_developer_dir() {
+        let dir = |xcode: &str| SwiftSettings { xcode: xcode.into() }.developer_dir();
+        assert_eq!(dir(""), None);
+        assert_eq!(dir("  "), None);
+        assert_eq!(dir("/Applications/Xcode-beta.app"), Some("/Applications/Xcode-beta.app/Contents/Developer".into()));
+        assert_eq!(
+            dir("/Applications/Xcode.app/Contents/Developer"),
+            Some("/Applications/Xcode.app/Contents/Developer".into())
+        );
+        let s: Settings = serde_json::from_str(r#"{"languages":{"swift":{"xcode":"/X.app"}}}"#).unwrap();
+        assert_eq!(s.languages.swift.xcode, "/X.app");
+    }
 
     #[test]
     fn ruff_safe_fixes_on_save_default_off_and_round_trip() {

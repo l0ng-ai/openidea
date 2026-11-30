@@ -156,9 +156,9 @@ fn resolve(reference: &str, container: &Path) -> PathBuf {
 /// Completes an `xcodebuild test` launch: a simulator destination unless the configuration names
 /// one, and a fresh `-resultBundlePath` under `bundles` (xcodebuild refuses an existing one). The
 /// bundles of this configuration's earlier runs are removed.
-pub fn prepare_test(config: &mut crate::RunConfig, bundles: &Path) -> std::io::Result<()> {
+pub fn prepare_test(config: &mut crate::RunConfig, dir: &Path, bundles: &Path) -> std::io::Result<()> {
     if !config.args.iter().any(|a| a == "-destination")
-        && let Some(udid) = default_simulator()
+        && let Some(udid) = default_simulator(dir)
     {
         config.args.extend(["-destination".to_owned(), format!("id={udid}")]);
     }
@@ -178,10 +178,11 @@ pub fn prepare_test(config: &mut crate::RunConfig, bundles: &Path) -> std::io::R
     Ok(())
 }
 
-/// The booted iOS simulator, otherwise the first iPhone of the newest iOS runtime.
-pub fn default_simulator() -> Option<String> {
+/// The booted iOS simulator, otherwise the first iPhone of the newest iOS runtime. `dir` (inside
+/// the project) picks the project's Xcode.
+pub fn default_simulator(dir: &Path) -> Option<String> {
     let mut cmd = std::process::Command::new("xcrun");
-    cmd.args(["simctl", "list", "devices", "available", "-j"]);
+    cmd.args(["simctl", "list", "devices", "available", "-j"]).current_dir(dir);
     let out = ide_core::process::prepare(&mut cmd).output().ok()?;
     pick_simulator(&String::from_utf8_lossy(&out.stdout))
 }
@@ -380,7 +381,7 @@ pub fn destination(dir: &Path, params: &BTreeMap<String, String>, derived_data: 
     }
     let udid = match Some(simulator.trim()).filter(|s| !s.is_empty() && *s != MAC) {
         Some(udid) => udid.to_owned(),
-        None => default_simulator().ok_or_else(|| IdeError::unavailable("No iOS simulator is available"))?,
+        None => default_simulator(dir).ok_or_else(|| IdeError::unavailable("No iOS simulator is available"))?,
     };
     Ok(format!("id={udid}"))
 }
@@ -531,7 +532,7 @@ mod tests {
             allow_parallel: false,
             extras: Default::default(),
         };
-        prepare_test(&mut config, dir.path()).unwrap();
+        prepare_test(&mut config, dir.path(), dir.path()).unwrap();
         assert_eq!(config.args[..3], ["test", "-destination", "id=X"]);
         assert_eq!(config.args[3], "-resultBundlePath");
         assert!(config.args[4].contains("xcode_test_A-") && config.args[4].ends_with(".xcresult"));

@@ -10671,6 +10671,7 @@ export type LanguagesSettings_Deserialize = {
 	arduino?: ArduinoSettings,
 	zig?: ZigSettings,
 	flutter?: FlutterSettings,
+	swift?: SwiftSettings,
 };
 
 export type LanguagesSettings_Serialize = {
@@ -10695,6 +10696,7 @@ export type LanguagesSettings_Serialize = {
 	arduino: ArduinoSettings,
 	zig: ZigSettings,
 	flutter: FlutterSettings,
+	swift: SwiftSettings,
 };
 
 export type LargeCommitFile = {
@@ -14510,7 +14512,9 @@ export type SdkKind = "python" | "node" |
 /**  .NET SDKs of the `dotnet` on the search path; `version` is what `global.json` pins. */
 "dotnet" | 
 /**  Flutter SDK roots. */
-"flutter";
+"flutter" | 
+/**  `Xcode.app` bundles. */
+"xcode";
 
 /**
  *  IDEA's search context: matches anywhere, only in, or outside comments and
@@ -15460,6 +15464,14 @@ export type StubLink = {
 };
 
 export type SubmoduleRollbackSource = "head" | "index";
+
+export type SwiftSettings = {
+	/**
+	 *  The Xcode (`Xcode.app` or its `Contents/Developer`) whose tools the project's sourcekit-lsp,
+	 *  `xcodebuild`, `xcrun` and terminals use, as `DEVELOPER_DIR`. Empty = the `xcode-select` one.
+	 */
+	xcode?: string,
+};
 
 export type SymbolFilter = "all" | 
 /**  Go to Class (⌘O): classes, interfaces, structs, enums, traits, type aliases. */

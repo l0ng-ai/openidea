@@ -575,9 +575,10 @@ async fn start_inner(
     }
     if config.kind == "xcode-test" {
         let bundles = project.cache_dir.join("xcresult");
+        let dir = project.root.clone();
         config = host
             .blocking(move || {
-                ide_run::xcode::prepare_test(&mut config, &bundles)?;
+                ide_run::xcode::prepare_test(&mut config, &dir, &bundles)?;
                 Ok(config)
             })
             .await?;

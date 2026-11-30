@@ -30,6 +30,8 @@ pub async fn run_xcode_test_results(host: &Host, window: &str, bundle: std::path
         return Err(IdeError::invalid("Not an Xcode result bundle"));
     }
     let mut cmd = tokio::process::Command::new("xcrun");
+    // The project's Xcode reads the bundle its `xcodebuild` wrote.
+    cmd.current_dir(&host.project(window)?.root);
     cmd.args(["xcresulttool", "get", "test-results", "tests", "--compact", "--path"]).arg(&bundle);
     ide_core::process::prepare(cmd.as_std_mut());
     let out = cmd.output().await?;
