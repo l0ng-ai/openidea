@@ -96,11 +96,23 @@ impl Call {
             client: self.client.clone(),
             tool: self.tool.clone(),
             subject: subject.into(),
-            project: self.root().to_string_lossy().into_owned(),
+            project: ide_core::ipc_path::to_ipc(self.root()),
             detail,
+            background: super::BackgroundProjects::is_key(&self.window),
         })
         .await?;
         self.project.require_trust()
+    }
+    /// Refuses a tool that works through the project's window (its editors, Problems view, Run
+    /// tool window or breakpoints) when the project is served in the background without one.
+    pub fn needs_window(&self) -> IdeResult<()> {
+        if !super::BackgroundProjects::is_key(&self.window) {
+            return Ok(());
+        }
+        let (tool, root) = (&self.tool, self.root().display());
+        Err(IdeError::unavailable(format!(
+            "{tool} needs the project open in a window: {root} is served in the background."
+        )))
     }
     pub fn host(&self) -> Arc<Host> {
         self.host.clone()

@@ -8530,6 +8530,7 @@
   "{0} more waiting": "还有 {0} 项等待中",
   "Project: {0}": "项目：{0}",
   "Tool: {0}": "工具：{0}",
+  "Background project {0}": "后台项目 {0}",
   "Could not send the answer: {0}": "无法发送回复：{0}",
   "Deny": "拒绝",
   "OpenIDEA could not start": "OpenIDEA 无法启动",

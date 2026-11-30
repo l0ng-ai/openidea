@@ -1692,6 +1692,7 @@
   "{0} more waiting": "{0} more waiting",
   "Project: {0}": "Project: {0}",
   "Tool: {0}": "Tool: {0}",
+  "Background project {0}": "Background project {0}",
   "Could not send the answer: {0}": "Could not send the answer: {0}",
   "Allow": "Allow",
   "Deny": "Deny",
