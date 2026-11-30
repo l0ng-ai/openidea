@@ -8,7 +8,7 @@ async function selectPage(page: Page, id: string) {
   }, id);
 }
 
-test("Git settings expose fetch tag modes and the check-only mode", async ({ workbench: page }) => {
+test("Git settings expose fetch tag modes and the check-only mode", async ({ workbench: page }, testInfo) => {
   await page.keyboard.press("Meta+,");
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
   await expect(dialog).toBeVisible();
@@ -20,6 +20,13 @@ test("Git settings expose fetch tag modes and the check-only mode", async ({ wor
   for (const label of ["Auto", "Sync", "Always", "Never"]) {
     await expect(choices.getByRole("option", { name: new RegExp(`^${label}`) })).toBeVisible();
   }
+  const starts = await choices
+    .getByRole("option")
+    .evaluateAll((rows) =>
+      rows.map((row) => row.querySelectorAll<HTMLElement>("[title]")[1]!.getBoundingClientRect().left),
+    );
+  for (const start of starts) expect(start).toBeCloseTo(starts[0]!);
+  await choices.screenshot({ path: testInfo.outputPath("fetch-tags-descriptions.png") });
   const sync = choices.getByRole("option", { name: /^Sync/ });
   await expect(sync).toContainText("Delete local tags missing on remote");
   await sync.click();
@@ -116,7 +123,7 @@ test("Git Log settings group display and column options with aligned checkboxes"
   const columns = dialog.getByRole("region", { name: "Visible columns" });
   const tagNames = view.getByRole("checkbox", { name: "Show tag names" });
   const hash = columns.getByRole("checkbox", { name: "Hash" });
-  await expect(view.getByRole("checkbox")).toHaveCount(5);
+  await expect(view.getByRole("checkbox")).toHaveCount(4);
   await expect(columns.getByRole("checkbox")).toHaveCount(4);
 
   for (const width of [1000, 520]) {

@@ -122,7 +122,9 @@ export function basename(path: string): string {
 
 export function dirname(path: string): string {
   if (isVirtualUri(path)) return virtualParent(path);
-  const i = path.lastIndexOf("/");
+  // Windows paths (`C:\p\src`, `\\server\share`) separate with `\` too; on POSIX it is a file-name character.
+  const windows = /^([A-Za-z]:[\\/]|\\\\)/.test(path);
+  const i = windows ? Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) : path.lastIndexOf("/");
   return i <= 0 ? "/" : path.slice(0, i);
 }
 

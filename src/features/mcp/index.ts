@@ -42,7 +42,9 @@ export function activate(): () => void {
   const report = () => {
     if (timer) clearTimeout(timer);
     timer = null;
-    if (!useProject.getState().project) return;
+    const project = useProject.getState().project;
+    // Restricted Mode refuses these commands; the trust change below reschedules the report.
+    if (!project || project.trusted === false) return;
     const paths = openEditorPaths();
     const editor = activeEditor();
     const focused = document.hasFocus();

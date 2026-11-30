@@ -1166,8 +1166,12 @@ async fn agent_commands_run_in_named_tabs_and_report_what_the_user_did() {
     assert_eq!(stopped["state"], "stoppedByAgent", "{stopped}");
     assert!(stopped.get("interventions").is_none());
 
-    // The user's Stop, rerun and closing the tab are reported with their time.
-    h.json("run_command", json!({"name": "server", "command": "sleep 30", "timeout": 0})).await;
+    // The user's Stop, rerun and closing the tab are reported with their time. A stop waits for the command
+    // itself: a Ctrl+C while the login shell still reads its profile can be taken by a profile command that
+    // handles it, and the shell then runs the command anyway.
+    let ready = json!({"name": "server", "command": "echo ready; sleep 30", "pattern": "(?m)^ready", "timeout": 10000});
+    let ready = h.json("run_command", ready).await;
+    assert_eq!((&ready["waitEnded"], &ready["state"]), (&json!("matched"), &json!("running")), "{ready}");
     ide_host::ops::run::run_stop(&h.host, "main", agent_process(&h, "_agent_server")).unwrap();
     let stop = h.json("wait_for_run", json!({"name": "server", "timeout": 10000})).await;
     assert!(stop["interventions"][0]["message"].as_str().unwrap().starts_with("The user stopped this command at"));
@@ -1217,7 +1221,10 @@ async fn agent_commands_run_in_named_tabs_and_report_what_the_user_did() {
     assert_eq!(head["output"], "one\n<<<...content truncated...>>>\n", "{head}");
 
     // Ctrl+C stops the command as stop_run does; terminal keys have no meaning on pipes.
-    h.json("run_command", json!({"name": "interrupt", "command": "sleep 30", "timeout": 0})).await;
+    let ready =
+        json!({"name": "interrupt", "command": "echo ready; sleep 30", "pattern": "(?m)^ready", "timeout": 10000});
+    let ready = h.json("run_command", ready).await;
+    assert_eq!((&ready["waitEnded"], &ready["state"]), (&json!("matched"), &json!("running")), "{ready}");
     let key = h.error("send_run_input", json!({"name": "interrupt", "keys": ["Up"]})).await;
     assert!(key.contains("runs on pipes"), "{key}");
     h.json("send_run_input", json!({"name": "interrupt", "keys": ["Ctrl+C"]})).await;
@@ -1596,14 +1603,15 @@ async fn post(server: &ide_mcp::McpServer, body: &Value) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_project_open_in_a_window_answers_before_any_background_project() {
+async fn a_project_open_in_a_window_answers_for_its_folders_that_no_nested_project_holds() {
     let h = Harness::new();
     let inventory = h.serve_inventory();
-    // A listed folder inside the open project: the window's project answers for it.
-    h.set("backgroundProjectPaths", json!([inventory, h.root.join("src")]));
+    // A listed folder around the open project leaves the project's folders to its window.
+    let around = h.root.parent().unwrap().to_path_buf();
+    h.set("backgroundProjectPaths", json!([inventory, around]));
     let (server, discovery) = h.server();
     let inside = json!({"projectPath": h.root.join("src"), "file_path": "src/b.txt"});
-    let read = rpc(1, "tools/call", json!({"name":"read_file","arguments":inside.clone()}));
+    let read = rpc(1, "tools/call", json!({"name":"read_file","arguments":inside}));
     let replies = bridged(&discovery, &inventory, &[read]).await;
     assert_eq!(replies[0]["result"]["content"][0]["text"], "L1: needle\nL2: ", "{replies:?}");
     assert!(h.background().is_empty());
@@ -1614,13 +1622,13 @@ async fn a_project_open_in_a_window_answers_before_any_background_project() {
     let unnamed = rpc(2, "tools/call", json!({"name":"read_file","arguments":{"file_path":"src/b.txt"}}));
     let reply = post(&server, &unnamed).await;
     assert_eq!(reply["result"]["content"][0]["text"], "L1: needle\nL2: ", "{reply}");
-    // Nor does a background project loaded inside the window's project take its folder over.
+    // A folder listed inside the window's project is a project of its own (#7040).
     let nested = h.root.join("src");
-    h.call_at(&nested, "read_file", json!({"file_path":"b.txt"})).await.unwrap();
-    assert_eq!(h.background(), [inventory.clone(), nested]);
-    let read = rpc(3, "tools/call", json!({"name":"read_file","arguments":inside}));
+    h.set("backgroundProjectPaths", json!([inventory, around, nested]));
+    let read = rpc(3, "tools/call", json!({"name":"read_file","arguments":{"projectPath":nested,"file_path":"b.txt"}}));
     let replies = bridged(&discovery, &inventory, &[read]).await;
     assert_eq!(replies[0]["result"]["content"][0]["text"], "L1: needle\nL2: ", "{replies:?}");
+    assert_eq!(h.background(), [inventory.clone(), nested]);
     // A second window on another root is served as before.
     let second = h.root.parent().unwrap().join("second");
     std::fs::create_dir_all(&second).unwrap();
@@ -1629,6 +1637,61 @@ async fn a_project_open_in_a_window_answers_before_any_background_project() {
     let read = h.call_at(&second, "read_file", json!({"file_path":"unique.txt"})).await.unwrap();
     assert_eq!(read, "L1: second project");
     assert_eq!(h.background().len(), 2);
+}
+
+/// The layout of #7040: `marker.txt` in the window's project and in `contracts`, a trusted
+/// repository inside it that trusted mode serves in the background.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nested_trusted_project_answers_for_its_folders_whether_or_not_a_window_is_open_around_it() {
+    let h = Harness::new();
+    std::fs::write(h.root.join("marker.txt"), "from packages").unwrap();
+    let contracts = h.root.join("contracts");
+    std::fs::create_dir_all(contracts.join(".git")).unwrap();
+    std::fs::create_dir_all(contracts.join("src")).unwrap();
+    std::fs::write(contracts.join("marker.txt"), "from contracts").unwrap();
+    std::fs::write(contracts.join("src/only.txt"), "only in contracts").unwrap();
+    h.trust().await;
+    h.host.trust.decide(&contracts, true, false).unwrap();
+    h.set("enabled", json!(true));
+    h.set("backgroundProjects", json!("trusted"));
+    let (server, discovery) = h.server();
+    let read = |file: &str| {
+        let arguments = json!({"projectPath": contracts, "file_path": file});
+        rpc(1, "tools/call", json!({"name":"read_file","arguments":arguments}))
+    };
+    let text = |reply: Value| reply["result"]["content"][0]["text"].as_str().map(str::to_owned).ok_or(reply);
+
+    h.host.close_project("main");
+    assert_eq!(text(post(&server, &read("marker.txt")).await), Ok("L1: from contracts".to_owned()));
+    // A window opens on the folder around it between two calls.
+    h.host.open_project("main", &h.root).unwrap();
+    assert_eq!(text(post(&server, &read("marker.txt")).await), Ok("L1: from contracts".to_owned()));
+    assert_eq!(text(post(&server, &read("src/only.txt")).await), Ok("L1: only in contracts".to_owned()));
+    let roots = rpc(2, "tools/call", json!({"name":"get_workspace_roots","arguments":{"projectPath":contracts}}));
+    let roots = post(&server, &roots).await;
+    assert_eq!(roots["result"]["structuredContent"]["projectRoot"], json!(contracts), "{roots}");
+    // The stdio bridge started in the nested project reaches it too.
+    let unnamed = rpc(3, "tools/call", json!({"name":"read_file","arguments":{"file_path":"marker.txt"}}));
+    let replies = bridged(&discovery, &contracts.join("src"), &[unnamed]).await;
+    assert_eq!(replies[0]["result"]["content"][0]["text"], "L1: from contracts", "{replies:?}");
+    assert_eq!(h.background(), std::slice::from_ref(&contracts));
+
+    // A folder of the window's project that no nested project holds stays with the window.
+    let outside = json!({"projectPath": h.root.join("src"), "file_path": "marker.txt"});
+    let reply = post(&server, &rpc(4, "tools/call", json!({"name":"read_file","arguments":outside}))).await;
+    assert_eq!(text(reply), Ok("L1: from packages".to_owned()));
+    assert_eq!(h.background(), std::slice::from_ref(&contracts), "it loads nothing");
+
+    // A remote window's project at the same path keeps its folders, the nested one included:
+    // they are that host's.
+    h.host.close_project("main");
+    h.host.mcp_reports.set_remote("remote", h.root.clone());
+    let reply = post(&server, &read("marker.txt")).await;
+    assert_eq!(
+        reply["result"]["content"][0]["text"],
+        "project is on a remote host; connect to the MCP server on that host"
+    );
+    h.host.close_project_detached("remote");
 }
 
 #[tokio::test(flavor = "multi_thread")]

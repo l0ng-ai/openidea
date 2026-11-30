@@ -8,6 +8,7 @@ describe("IDEA keymap parity", () => {
     ["code.splitLine", ["Meta+Enter"], ["Ctrl+Enter"]],
     ["code.smartTypeCompletion", ["Ctrl+Shift+Space"], ["Ctrl+Shift+Space"]],
     ["editor.scrollToCenter", ["Ctrl+L"], ["Ctrl+M"]],
+    ["tree.scrollToCenter", [], []],
     ["editor.codeBlockStart", ["Meta+Alt+["], ["Ctrl+["]],
     ["editor.codeBlockEnd", ["Meta+Alt+]"], ["Ctrl+]"]],
     ["view.zoomIn", ["Ctrl+Alt+="], ["Alt+Shift+="]],
@@ -102,11 +103,13 @@ describe("IDEA keymap parity", () => {
     ["editor.toggleStickySelection", [], []],
     // EditorSelectLine has no shortcut.
     ["editor.selectLine", [], []],
-    // EditorToggleShow* actions have no shortcut.
+    // ToggleRenderedDocPresentationForAll and EditorToggleShow* actions have no shortcut.
+    ["editor.toggleRenderedDocsForAll", [], []],
     ["editor.toggleLocalLineNumbers", [], []],
     ["editor.toggleLocalWhitespaces", [], []],
     ["editor.toggleLocalGutterIcons", [], []],
     ["editor.toggleLocalIndentGuides", [], []],
+    ["editor.toggleBreadcrumbs", [], []],
     // CopyAsPlainText / CopyAsRichText have no shortcut.
     ["code.copyAsPlainText", [], []],
     ["code.copyAsRichText", [], []],
@@ -122,6 +125,8 @@ describe("IDEA keymap parity", () => {
     // Vcs.Log.GoToRef: Find in the Git Log table.
     ["vcs.log.goToRef", ["Meta+F"], ["Ctrl+F"]],
     ["vcs.log.maximizeCommitMessage", [], []],
+    ["vcs.log.changes.createPatch", [], []],
+    ["vcs.log.changes.copyPatch", [], []],
     ["vcs.log.refresh", ["Meta+R"], ["Ctrl+F5"]],
     ["vcs.log.focusTextFilter", ["Ctrl+L"], ["Ctrl+L"]],
     // Back / Forward also carry the mouse side buttons (`<mouse-shortcut keystroke="button4"/>`).
@@ -161,6 +166,7 @@ describe("IDEA keymap parity", () => {
     ["navigate.back", ["Meta+[", "Meta+Alt+Left", "Button4", "SwipeRight"], ["Ctrl+Alt+Left", "Button4"]],
     ["navigate.forward", ["Meta+]", "Meta+Alt+Right", "Button5", "SwipeLeft"], ["Ctrl+Alt+Right", "Button5"]],
     ["file.saveAs", ["Meta+Shift+S"], ["Ctrl+Shift+S"]],
+    ["settings.copyPath", [], []],
     ["file.projectStructure", ["Meta+;"], ["Ctrl+Alt+Shift+S"]],
     ["build.compileFile", ["Meta+Shift+F9"], ["Ctrl+Shift+F9"]],
     ["build.buildModule", [], []],

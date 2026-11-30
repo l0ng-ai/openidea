@@ -464,11 +464,16 @@ fn renamed_from(
     Ok(None)
 }
 
+/// The log index, locked only around reads and writes: Git runs without it, so commit
+/// details and one-commit queries need not wait for a long history walk.
+fn lock(index: &std::sync::Mutex<crate::log_index::LogIndex>) -> std::sync::MutexGuard<'_, crate::log_index::LogIndex> {
+    index.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 pub(crate) fn log(r: &Repo, q: &LogQuery, cancel: &CancellationToken) -> IdeResult<Vec<Commit>> {
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
-    let mut index = r.log_index.lock().unwrap_or_else(|p| p.into_inner());
     let result = if q.summary_only {
         let mut all = q.clone();
         all.skip = 0;
@@ -483,14 +488,19 @@ pub(crate) fn log(r: &Repo, q: &LogQuery, cancel: &CancellationToken) -> IdeResu
             repo.shallow_commits().map_err(gx)?.map(|ids| ids.iter().copied().collect::<Vec<_>>()).unwrap_or_default();
         let shallow: HashSet<ObjectId> = shallow_vec.iter().copied().collect();
         let key = format!("{}:{generation}:{shallow_vec:?}", serde_json::to_string(&all).map_err(gx)?);
-        let cached = index.views.get(&key).cloned();
+        let cached = lock(&r.log_index).views.get(&key).cloned();
         let view = if let Some(cached) = cached {
             cached
         } else {
             // Immutable metadata is reused across roots, filters, merges and ref changes.
             all.request = q.request;
-            let rows =
-                std::sync::Arc::new(crate::log_index::IndexedView::new(log_indexed_rows(r, &all, cancel, &mut index)?));
+            let rows = std::sync::Arc::new(crate::log_index::IndexedView::new(log_indexed_rows(
+                r,
+                &all,
+                cancel,
+                &r.log_index,
+            )?));
+            let mut index = lock(&r.log_index);
             if index.views.len() >= 4 {
                 index.views.clear();
             }
@@ -512,6 +522,7 @@ pub(crate) fn log(r: &Repo, q: &LogQuery, cancel: &CancellationToken) -> IdeResu
         let retain = q.retain_until.as_ref().and_then(|id| find_pos(id)).map(|i| i + 1).unwrap_or(0);
         let limit = if q.limit == 0 { usize::MAX } else { (q.limit as usize).max(retain.saturating_sub(start)) };
         let total = view.rows.len() as u32;
+        let mut index = lock(&r.log_index);
         let db = index.db().cloned();
         let txn = db.as_ref().and_then(|db| db.begin_read().ok());
         let table = txn.as_ref().and_then(|t| t.open_table(crate::log_index::COMMITS).ok());
@@ -538,9 +549,9 @@ pub(crate) fn log(r: &Repo, q: &LogQuery, cancel: &CancellationToken) -> IdeResu
         }
         Ok(result)
     } else {
-        log_indexed(r, q, cancel, &mut index)
+        log_indexed(r, q, cancel, &r.log_index)
     };
-    index.flush();
+    lock(&r.log_index).flush();
     result
 }
 
@@ -640,7 +651,7 @@ fn log_indexed(
     r: &Repo,
     q: &LogQuery,
     cancel: &CancellationToken,
-    index: &mut crate::log_index::LogIndex,
+    shared: &std::sync::Mutex<crate::log_index::LogIndex>,
 ) -> IdeResult<Vec<Commit>> {
     let repo = r.gix()?;
     let shallow: HashSet<ObjectId> =
@@ -676,6 +687,8 @@ fn log_indexed(
         && q.since_ms.is_none()
         && q.until_ms.is_none()
     {
+        let mut guard = lock(shared);
+        let index = &mut *guard;
         update_head_reachable(&repo, index, cancel)?;
         let id = tips[0];
         let record = index.get(&repo, id)?;
@@ -706,7 +719,9 @@ fn log_indexed(
         commit.message_truncated = false;
         return Ok(vec![commit]);
     }
-    let rows = log_indexed_rows(r, q, cancel, index)?;
+    let rows = log_indexed_rows(r, q, cancel, shared)?;
+    let mut guard = lock(shared);
+    let index = &mut *guard;
     let db = index.db().cloned();
     let txn = db.as_ref().and_then(|db| db.begin_read().ok());
     let table = txn.as_ref().and_then(|t| t.open_table(crate::log_index::COMMITS).ok());
@@ -724,7 +739,7 @@ fn log_indexed_rows(
     r: &Repo,
     q: &LogQuery,
     cancel: &CancellationToken,
-    index: &mut crate::log_index::LogIndex,
+    shared: &std::sync::Mutex<crate::log_index::LogIndex>,
 ) -> IdeResult<Vec<crate::log_index::IndexedRow>> {
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
@@ -775,7 +790,7 @@ fn log_indexed_rows(
                 }
             }
         }
-        Some(sort_subset(&repo, ids, q.order, q.first_parent, &shallow, cancel, &index.nodes)?)
+        Some(sort_shared(&repo, ids, q, &shallow, cancel, shared)?)
     } else {
         None
     };
@@ -802,14 +817,17 @@ fn log_indexed_rows(
     };
     let authors: Vec<_> =
         q.author.iter().chain(&q.authors).map(|a| a.trim().to_lowercase()).filter(|a| !a.is_empty()).collect();
-    update_head_reachable(&repo, index, cancel)?;
     let mut range_ids_set = range_ids.as_ref().map(|ids| ids.iter().copied().collect::<HashSet<_>>());
     type Walk<'a> = Box<dyn Iterator<Item = IdeResult<ObjectId>> + 'a>;
     let walk: Walk<'_> = if let Some(ids) = range_ids {
         Box::new(ids.into_iter().map(Ok))
     } else if q.summary_only {
-        let ids = index.graph(&repo, &tips, &shallow, q.first_parent, cancel)?;
-        Box::new(sort_subset(&repo, ids, q.order, q.first_parent, &shallow, cancel, &index.nodes)?.into_iter().map(Ok))
+        // One guard for both: a concurrent query with another shallow set resets `nodes`.
+        let mut guard = lock(shared);
+        let ids = guard.graph(&repo, &tips, &shallow, q.first_parent, cancel)?;
+        let sorted = sort_subset(&repo, ids, q.order, q.first_parent, &shallow, cancel, &guard.nodes)?;
+        drop(guard);
+        Box::new(sorted.into_iter().map(Ok))
     } else if repo.is_shallow().unwrap_or(false) || q.request.is_some() {
         // The process can be interrupted even during indegree preparation. Git also
         // respects shallow boundaries while retaining a topological order.
@@ -866,7 +884,7 @@ fn log_indexed_rows(
             LogOrder::Topo | LogOrder::Standard => topo::Sorting::TopoOrder,
             LogOrder::Date => topo::Sorting::DateOrder,
         };
-        let topo = topo::Builder::from_iters(&repo.objects, tips, None::<Vec<ObjectId>>)
+        let topo = topo::Builder::from_iters(&repo.objects, tips.clone(), None::<Vec<ObjectId>>)
             .sorting(sorting)
             .parents(if q.first_parent { Parents::First } else { Parents::All })
             .with_commit_graph(graph)
@@ -876,11 +894,20 @@ fn log_indexed_rows(
     };
     let walk: Walk<'_> = if q.order == LogOrder::Standard {
         let ids = walk.collect::<IdeResult<Vec<_>>>()?;
-        Box::new(sort_subset(&repo, ids, q.order, q.first_parent, &shallow, cancel, &index.nodes)?.into_iter().map(Ok))
+        Box::new(sort_shared(&repo, ids, q, &shallow, cancel, shared)?.into_iter().map(Ok))
     } else {
         walk
     };
     let text = q.text.as_deref().map(|t| TextFilter::new(r, &scopes, q, t, cancel)).transpose()?.flatten();
+    let mut guard = lock(shared);
+    let index = &mut *guard;
+    // Under the guard that builds the rows: a query run meanwhile (after a branch switch)
+    // may have moved the shared set to another HEAD.
+    update_head_reachable(&repo, index, cancel)?;
+    // A query started before a shallow change may have reset `nodes` to its older set.
+    if index.shallow != shallow {
+        index.ensure_nodes(&repo, &tips, &shallow, cancel)?;
+    }
     let db = index.db().cloned();
     let txn = db.as_ref().and_then(|db| db.begin_read().ok());
     let table = txn.as_ref().and_then(|t| t.open_table(crate::log_index::COMMITS).ok());
@@ -893,6 +920,7 @@ fn log_indexed_rows(
         text,
         matches: HashMap::new(),
         projected: HashMap::new(),
+        pruned: HashMap::new(),
         cancel,
         index,
         table: table.as_ref(),
@@ -952,6 +980,21 @@ fn log_indexed_rows(
     Ok(out)
 }
 
+/// Sorts with the shared nodes only when they were built for this query's shallow set.
+fn sort_shared(
+    repo: &gix::Repository,
+    ids: Vec<ObjectId>,
+    q: &LogQuery,
+    shallow: &HashSet<ObjectId>,
+    cancel: &CancellationToken,
+    shared: &std::sync::Mutex<crate::log_index::LogIndex>,
+) -> IdeResult<Vec<ObjectId>> {
+    let guard = lock(shared);
+    let empty = HashMap::new();
+    let nodes = if &guard.shallow == shallow { &guard.nodes } else { &empty };
+    sort_subset(repo, ids, q.order, q.first_parent, shallow, cancel, nodes)
+}
+
 /// A ready-node stack gives incoming merge parents priority, while child counts
 /// prevent an ancestor shared with another branch from moving ahead of its children.
 fn sort_subset(
@@ -968,6 +1011,7 @@ fn sort_subset(
     let mut children = vec![0usize; ids.len()];
     let mut times = Vec::with_capacity(ids.len());
     let mut projected: HashMap<ObjectId, Vec<usize>> = HashMap::new();
+    let mut pruned: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
     for id in &ids {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
@@ -1029,11 +1073,27 @@ fn sort_subset(
                                 .collect()
                         };
                         if !expanded {
+                            let ancestors = without_redundant_parents(ancestors, cancel, |id| {
+                                if let Some((ps, time)) = nodes.get(&id) {
+                                    return Ok(Some((
+                                        if shallow.contains(&id) { Vec::new() } else { ps.clone() },
+                                        *time,
+                                    )));
+                                }
+                                let Ok(commit) = repo.find_commit(id) else { return Ok(None) };
+                                let parents = if shallow.contains(&id) {
+                                    Vec::new()
+                                } else {
+                                    commit.parent_ids().map(|p| p.detach()).collect()
+                                };
+                                Ok(Some((parents, commit.time().map(|t| t.seconds).unwrap_or(0))))
+                            })?;
                             stack.push((curr, true));
                             stack.extend(ancestors.iter().rev().map(|&p| (p, false)));
+                            pruned.insert(curr, ancestors);
                         } else {
                             let mut combined = Vec::new();
-                            for a in ancestors {
+                            for a in pruned.remove(&curr).unwrap_or(ancestors) {
                                 for &p in projected.get(&a).into_iter().flatten() {
                                     if !combined.contains(&p) {
                                         combined.push(p);
@@ -1135,6 +1195,70 @@ fn sort_subset(
 /// Visibility and graph projection share exactly the same predicates. Revision parents
 /// remain immutable; only graph parents skip hidden commits. Memoisation avoids walking
 /// the same hidden ancestry for each visible child, without a truncation limit.
+/// How many commits one ancestry check of [`without_redundant_parents`] may walk.
+const REDUNDANT_PARENT_WALK: usize = 2_000;
+
+/// `parents` of a commit the graph hides, without those that are ancestors of another of them:
+/// whatever such a parent leads to is reached through the other one too. Without this, hiding the
+/// merges of a pull-request history (`M_k = merge(M_k-1, F_k)`) projects every merge onto all older
+/// features, so the projection grows with each merge and a long history never finishes.
+/// `lookup` gives a commit's parents and time (`None`: not available). Each check walks back from
+/// the other parent, skipping commits older than the candidate, for at most
+/// [`REDUNDANT_PARENT_WALK`] commits; when unsure the parent is kept.
+fn without_redundant_parents(
+    mut parents: Vec<ObjectId>,
+    cancel: &CancellationToken,
+    mut lookup: impl FnMut(ObjectId) -> IdeResult<Option<(Vec<ObjectId>, i64)>>,
+) -> IdeResult<Vec<ObjectId>> {
+    let mut seen = HashSet::new();
+    parents.retain(|p| seen.insert(*p));
+    if parents.len() < 2 {
+        return Ok(parents);
+    }
+    let mut times = Vec::with_capacity(parents.len());
+    for p in &parents {
+        times.push(lookup(*p)?.map(|(_, t)| t));
+    }
+    let mut keep = vec![true; parents.len()];
+    for i in 0..parents.len() {
+        let Some(target_time) = times[i] else { continue };
+        for j in 0..parents.len() {
+            if i == j || !keep[j] || times[j].is_some_and(|t| t < target_time) {
+                continue;
+            }
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            let (mut stack, mut visited) = (vec![parents[j]], HashSet::new());
+            let mut found = false;
+            while let Some(id) = stack.pop() {
+                if visited.len() >= REDUNDANT_PARENT_WALK {
+                    break;
+                }
+                if !visited.insert(id) {
+                    continue;
+                }
+                let Some((ps, time)) = lookup(id)? else { continue };
+                if id != parents[j] && time < target_time {
+                    continue;
+                }
+                if ps.contains(&parents[i]) {
+                    found = true;
+                    break;
+                }
+                stack.extend(ps);
+            }
+            if found {
+                keep[i] = false;
+                break;
+            }
+        }
+    }
+    let mut keep = keep.into_iter();
+    parents.retain(|_| keep.next().unwrap_or(true));
+    Ok(parents)
+}
+
 struct Visibility<'a> {
     speed_refs: &'a HashMap<ObjectId, Vec<String>>,
     query: &'a LogQuery,
@@ -1144,6 +1268,8 @@ struct Visibility<'a> {
     text: Option<TextFilter>,
     matches: HashMap<ObjectId, bool>,
     projected: HashMap<ObjectId, Vec<ObjectId>>,
+    /// The parents a hidden commit projects through, between its two visits.
+    pruned: HashMap<ObjectId, Vec<ObjectId>>,
     cancel: &'a CancellationToken,
     index: &'a mut crate::log_index::LogIndex,
     table: Option<&'a redb::ReadOnlyTable<&'static str, &'static [u8]>>,
@@ -1230,6 +1356,26 @@ impl Visibility<'_> {
         Ok(shown)
     }
 
+    /// `parents` of a hidden commit without those reachable through another of them.
+    fn prune(&mut self, repo: &gix::Repository, parents: Vec<ObjectId>) -> IdeResult<Vec<ObjectId>> {
+        let (index, table, shallow) = (&mut *self.index, self.table, &self.shallow);
+        without_redundant_parents(parents, self.cancel, |id| {
+            if let Some((ps, time)) = index.nodes.get(&id) {
+                return Ok(Some((if shallow.contains(&id) { Vec::new() } else { ps.clone() }, *time)));
+            }
+            if !index.has_cached(&id) && !repo.has_object(id) {
+                return Ok(None);
+            }
+            let commit = index.get_with_table(repo, id, table)?;
+            let parents = if shallow.contains(&id) {
+                Vec::new()
+            } else {
+                commit.parents.iter().map(|p| ObjectId::from_hex(p.as_bytes()).map_err(gx)).collect::<IdeResult<_>>()?
+            };
+            Ok(Some((parents, (commit.commit_time_ms / 1000.0) as i64)))
+        })
+    }
+
     fn parents(&mut self, repo: &gix::Repository, parents: &[ObjectId]) -> IdeResult<Vec<ObjectId>> {
         let parents = if self.query.first_parent { &parents[..parents.len().min(1)] } else { parents };
         let mut out = Vec::new();
@@ -1259,11 +1405,13 @@ impl Visibility<'_> {
                             .collect::<IdeResult<Vec<_>>>()?
                     };
                     if !expanded {
+                        let ancestors = self.prune(repo, ancestors)?;
                         stack.push((id, true));
                         stack.extend(ancestors.iter().rev().map(|p| (*p, false)));
+                        self.pruned.insert(id, ancestors);
                     } else {
                         let mut nearest = Vec::new();
-                        for p in ancestors {
+                        for p in self.pruned.remove(&id).unwrap_or(ancestors) {
                             for ancestor in self.projected.get(&p).into_iter().flatten() {
                                 if !nearest.contains(ancestor) {
                                     nearest.push(*ancestor);

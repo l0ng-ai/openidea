@@ -109,6 +109,21 @@ describe("Show Usages popup", () => {
     });
   });
 
+  it("is resizable and opens at the size it was left at", () => {
+    localStorage.setItem("openidea.usages.popupSize.v1", JSON.stringify({ w: 900, h: 120 }));
+    try {
+      open();
+      expect(screen.getByRole("separator", { name: "Resize" })).toBeInTheDocument();
+      const popup = screen.getByRole("dialog", { name: "Usages" });
+      expect(popup).toHaveAttribute("data-resized");
+      // Clamped to the minimum height.
+      expect(popup.style.width).toBe("900px");
+      expect(popup.style.height).toBe("160px");
+    } finally {
+      localStorage.removeItem("openidea.usages.popupSize.v1");
+    }
+  });
+
   it("the preview pane toggles", () => {
     open();
     expect(screen.queryByRole("region", { name: "Preview" })).toBeNull();

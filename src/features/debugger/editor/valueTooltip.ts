@@ -3,6 +3,7 @@
  * while suspended, hovering an expression (or the selection under the mouse)
  * evaluates it in the selected frame.
  */
+import { syntaxTree } from "@codemirror/language";
 import type { EditorState, Extension } from "@codemirror/state";
 import type { DebugSessionId, Variable } from "@/bindings";
 import { closeHoverTooltips, hoverTooltip, ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
@@ -49,10 +50,29 @@ function openOf(t: string, i: number): number {
   return -1;
 }
 
+/** Syntax nodes of an operator's expression (Lezer's Java, JS, Python, C++, Rust, Go grammars). */
+const OPERATOR_EXPRESSION = /^(Binary|Unary|Ternary|Conditional)Expr(ession)?$/;
+/** A call, an increment or an assignment: a plain hover doesn't evaluate those. */
+const SIDE_EFFECTS = /[\p{L}\p{N}_$)\]]\s*\(|\+\+|--|(^|[^=!<>])=(?!=)/u;
+
+/**
+ * As in IDEA, on an operator the expression it belongs to: `&&` gives `a > 1 && !flag`, `>` gives
+ * `a > 1`, `!` gives `!flag`. Without `calls` (a hover), not when evaluating it could change state.
+ */
+function operatorExpressionAt(state: EditorState, pos: number, calls: boolean) {
+  const token = syntaxTree(state).resolveInner(pos, 1);
+  const parent = token.parent;
+  if (token.firstChild || !parent || !OPERATOR_EXPRESSION.test(parent.name)) return null;
+  const text = state.sliceDoc(parent.from, parent.to);
+  if (text.includes("\n") || (!calls && SIDE_EFFECTS.test(text))) return null;
+  return { from: parent.from, to: parent.to, text };
+}
+
 /**
  * Identifier (with `a.b.c` member access) around `pos`, or the selection containing it. With
  * `calls`, as for Quick Evaluate: member chains through calls and indexing (`a.getB().c`,
- * `items[i].name`) and the call of the identifier itself (`o.getX()`, `f(a, b)`).
+ * `items[i].name`) and the call of the identifier itself (`o.getX()`, `f(a, b)`). On an operator,
+ * the expression it belongs to.
  */
 export function expressionAt(
   view: EditorView,
@@ -69,7 +89,9 @@ export function expressionAt(
   const t = line.text;
   let start = pos - line.from;
   let end = start;
-  if (!IDENT.test(t[end] ?? "") && !IDENT.test(t[start - 1] ?? "")) return null;
+  if (!IDENT.test(t[end] ?? "") && !IDENT.test(t[start - 1] ?? "")) {
+    return /\s/.test(t[end] ?? " ") ? null : operatorExpressionAt(state, pos, calls);
+  }
   while (end < t.length && IDENT.test(t[end]!)) end++;
   for (;;) {
     while (start > 0 && IDENT.test(t[start - 1]!)) start--;

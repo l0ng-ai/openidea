@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Diagnostic } from "@/bindings";
+import { setLibraryRoots } from "@/editor/api";
 import { useProject } from "@/platform/project";
 import {
   applyDiagnosticsEvent,
@@ -298,5 +299,17 @@ describe("incremental bookkeeping", () => {
       useProject.setState({ settings: {} as never });
       clearProblems();
     }
+  });
+});
+
+describe("library sources", () => {
+  beforeEach(() => clearProblems());
+
+  it("are not the project's problems", () => {
+    const dispose = setLibraryRoots("test", ["/sdk"]);
+    applyDiagnosticsEvent("/sdk/Foundation.swiftinterface", "sk", [d(1)]);
+    applyDiagnosticsEvent("/p/main.swift", "sk", [d(2)]);
+    expect([...useProblems.getState().map.keys()]).toEqual(["/p/main.swift"]);
+    dispose();
   });
 });

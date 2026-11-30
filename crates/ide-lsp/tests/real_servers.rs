@@ -428,6 +428,7 @@ async fn missing_binary_is_reported_with_install_hint() {
         tsserver_project: false,
         tsserver_project_extras: Default::default(),
         resync_on_configuration: false,
+        ignored_progress_token_prefixes: vec![],
         display_name: None,
         pinned: None,
     };
@@ -721,6 +722,7 @@ async fn typescript_language_server_end_to_end() {
         tsserver_project: false,
         tsserver_project_extras: Default::default(),
         resync_on_configuration: false,
+        ignored_progress_token_prefixes: vec![],
         display_name: None,
         pinned: None,
     };
@@ -775,6 +777,7 @@ fn npm_server(tools: &Path, name: &str, bin: &str, init: Option<serde_json::Valu
         tsserver_project: false,
         tsserver_project_extras: Default::default(),
         resync_on_configuration: false,
+        ignored_progress_token_prefixes: vec![],
         display_name: None,
         pinned: None,
     }
@@ -966,6 +969,135 @@ async fn bundler_path_aliases_resolve_below_tsconfig_paths() {
     })
     .await;
     assert_eq!(defs.len(), 1);
+    tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
+}
+
+/// vtsls' own commands (#6922): Go to Source Definition opens a library's JavaScript instead
+/// of its `.d.ts`, Go to Project Configuration and Open TS Server Log answer with
+/// `window/showDocument`, JSDoc `{@link}` in hovers is a `file://…#L1,1` link, and Move to File
+/// suggests the project's files and moves a function with its imports in one applied edit. Set
+/// `OPENIDEA_TEST_NPM_TOOLS` to a dir with `npm i @vtsls/language-server@0.3.0 typescript@6`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires @vtsls/language-server and typescript@6 (OPENIDEA_TEST_NPM_TOOLS)"]
+async fn vtsls_commands_open_sources_configs_logs_and_move_to_file() {
+    let tools = std::path::PathBuf::from(std::env::var("OPENIDEA_TEST_NPM_TOOLS").expect("OPENIDEA_TEST_NPM_TOOLS"));
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    for dir in ["src", "node_modules/greeting"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    let files = [
+        ("package.json", "{\"name\":\"app\",\"private\":true}"),
+        ("tsconfig.json", "{\"files\":[],\"references\":[{\"path\":\"./src/tsconfig.app.json\"}]}"),
+        (
+            "src/tsconfig.app.json",
+            "{\"compilerOptions\":{\"strict\":true,\"composite\":true,\"module\":\"ESNext\",\"moduleResolution\":\"Bundler\"},\"include\":[\"./**/*.ts\"]}",
+        ),
+        (
+            "node_modules/greeting/package.json",
+            "{\"name\":\"greeting\",\"main\":\"index.js\",\"types\":\"index.d.ts\"}",
+        ),
+        ("node_modules/greeting/index.d.ts", "export declare function shout(s: string): string;\n"),
+        ("node_modules/greeting/index.js", "export function shout(s) {\n  return s.toUpperCase();\n}\n"),
+        (
+            "src/main.ts",
+            "import { shout } from \"greeting\";\nimport { greet, Greeter } from \"./util\";\n\n/** Uses {@link Greeter} to say hello. */\nexport function hello(name: string) {\n  return shout(greet(name));\n}\n\nexport const g = new Greeter();\n",
+        ),
+        (
+            "src/util.ts",
+            "export class Greeter {\n  greet(name: string) {\n    return `Hello, ${name}`;\n  }\n}\n\nexport function greet(name: string) {\n  return new Greeter().greet(name);\n}\n",
+        ),
+        ("src/strings.ts", "export const upper = (s: string) => s.toUpperCase();\n"),
+        ("src/app.ts", "import { greet } from \"./util\";\n\nconsole.log(greet(\"app\"));\n"),
+    ];
+    for (path, text) in files {
+        std::fs::write(root.join(path), text).unwrap();
+    }
+    // The IDE's settings hook: Move to File on, a TypeScript 6 lib, the log on.
+    let init = serde_json::json!({
+        "vtsls": { "enableMoveToFileCodeAction": true, "autoUseWorkspaceTsdk": true },
+        "typescript": {
+            "tsdk": tools.join("node_modules/typescript/lib").to_string_lossy(),
+            "tsserver": { "log": "verbose" },
+        },
+    });
+    let ts = lang("typescript", "ts", npm_server(&tools, "vtsls", "vtsls", Some(init)));
+    let (mgr, events) = manager(&root, LanguageRegistry::from_configs(vec![ts]));
+    let applied: Arc<Mutex<Vec<ide_core::WorkspaceEdit>>> = Arc::default();
+    mgr.set_apply_edit_hook(Box::new({
+        let applied = applied.clone();
+        move |edit| {
+            applied.lock().push(edit);
+            true
+        }
+    }));
+    let open = |path: &str| {
+        let doc = DocId::next();
+        let file = root.join(path);
+        mgr.did_open(doc, &file, &LanguageId::new("typescript"), 1, &std::fs::read_to_string(&file).unwrap());
+        doc
+    };
+    let (main, util) = (open("src/main.ts"), open("src/util.ts"));
+
+    // `shout`: Go to Declaration is the `.d.ts`, Go to Source Definition the `.js`.
+    let at = Pos::new(0, 10);
+    // The syntax server answers with the import itself until the project is loaded.
+    let dts = |d: &ide_core::Location| d.path.to_string_lossy().ends_with("greeting/index.d.ts");
+    let declaration = retry("declaration", Duration::from_secs(90), || {
+        let mgr = mgr.clone();
+        async move { mgr.goto(main, at, GotoKind::Definition).await.ok().filter(|d| d.iter().any(dts)) }
+    })
+    .await;
+    assert!(declaration.iter().all(dts), "{declaration:?}");
+    let source = mgr.source_definition(main, at, Default::default()).await.unwrap();
+    assert_eq!(source.len(), 1, "{source:?}");
+    assert_eq!(*source[0].path, *root.join("node_modules/greeting/index.js"));
+    assert_eq!(source[0].range.start, Pos::new(0, 16));
+
+    let shown = |events: &Events, suffix: &str| {
+        events
+            .lock()
+            .iter()
+            .any(|e| matches!(e, IdeEvent::LspShowDocument { path: Some(path), .. } if path.to_string_lossy().ends_with(suffix)))
+    };
+    mgr.open_typescript_file(main, ide_lsp::types::TypeScriptFile::ProjectConfig).await.unwrap();
+    retry("tsconfig.app.json shown", Duration::from_secs(10), || {
+        let found = shown(&events, "src/tsconfig.app.json").then_some(());
+        async move { found }
+    })
+    .await;
+    mgr.open_typescript_file(main, ide_lsp::types::TypeScriptFile::ServerLog).await.unwrap();
+    retry("tsserver.log shown", Duration::from_secs(10), || {
+        let found = shown(&events, "tsserver.log").then_some(());
+        async move { found }
+    })
+    .await;
+
+    let hover = mgr.hover(main, Pos::new(4, 17), Default::default()).await.unwrap();
+    let hover = format!("{hover:?}");
+    assert!(hover.contains("src/util.ts#L1%2C1"), "{hover}");
+
+    // Move to File on `greet`: tsserver suggests the other files, the move updates the importers.
+    let caret = Pos::new(6, 16);
+    let actions = mgr.code_actions(util, Range::new(caret, caret), vec!["refactor.move".into()]).await.unwrap();
+    let command = actions
+        .iter()
+        .find_map(|a| a.command.clone().filter(|c| c.command == "_typescript.moveToFileRefactoring"))
+        .unwrap_or_else(|| panic!("no Move to File: {actions:?}"));
+    let targets = mgr.move_to_file_targets(util, command.clone(), Default::default()).await.unwrap();
+    let strings = root.join("src/strings.ts");
+    assert!(targets.contains(&strings) && targets.contains(&root.join("src/app.ts")), "{targets:?}");
+    let mut moving = command;
+    moving.arguments.push(serde_json::json!(strings));
+    mgr.execute_command(util, moving).await.unwrap();
+    let edits = applied.lock().clone();
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    let edit = format!("{:?}", edits[0]);
+    for file in ["src/util.ts", "src/strings.ts", "src/app.ts", "src/main.ts"] {
+        assert!(edit.contains(&*root.join(file).to_string_lossy()), "{file}: {edit}");
+    }
+    assert!(edit.contains("export function greet(name: string)"), "{edit}");
+    assert!(edit.contains("import { greet } from \\\"./strings\\\""), "{edit}");
     tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
 }
 

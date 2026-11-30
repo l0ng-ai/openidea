@@ -194,6 +194,8 @@ export interface LanguagesValid {
   zig: { zig: string };
   /** Flutter SDK root; empty = `flutter` / `dart` on PATH. */
   flutter: { sdk: string };
+  /** `Xcode.app` (or its `Contents/Developer`) the project's Apple tools use; empty = `xcode-select`'s. */
+  swift: { xcode: string };
   node: {
     runTarget: string;
     interpreter: string;
@@ -339,6 +341,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
   ruby: { interpreter: "" },
   zig: { zig: "" },
   flutter: { sdk: "" },
+  swift: { xcode: "" },
   node: { runTarget: "", interpreter: "", packageManager: "", runtime: "" },
   php: { runTarget: "", interpreter: "", languageLevel: "", includePaths: [], stubs: [], phpstanConfig: "" },
   rust: { toolchain: "", stdlib: "", checkOnSave: true, checkCommand: "check", rustfmtArgs: "" },
@@ -420,6 +423,24 @@ export function normalizeFolder(path: string): string {
     .replace(/^\/+|\/+$/g, "");
 }
 
+/**
+ * A Project Structure library class entry (a jar, a folder, or a folder with a `*.jar` or recursive
+ * jar glob; absolute or relative) as a `/` path relative to `root` when inside it, plus its glob.
+ */
+export function libraryClassEntry(
+  entry: string,
+  root: string,
+): { path: string; glob: "none" | "shallow" | "recursive" } | null {
+  let s = entry.trim().replace(/\\/g, "/");
+  if (!s) return null;
+  let glob: "none" | "shallow" | "recursive" = "none";
+  if (s.endsWith("/**/*.jar")) [s, glob] = [s.slice(0, -"/**/*.jar".length), "recursive"];
+  else if (s.endsWith("/*.jar")) [s, glob] = [s.slice(0, -"/*.jar".length), "shallow"];
+  const base = root.replace(/\\/g, "/").replace(/\/+$/, "");
+  const path = s === base ? "" : s.startsWith(`${base}/`) ? s.slice(base.length + 1) : s;
+  return { path: normalizeFolder(path), glob };
+}
+
 /** A stored preview font size within IDEA's 8..72, or `null` (follow the editor font). */
 const previewSize = (v: unknown): number | null =>
   typeof v === "number" && Number.isFinite(v) ? Math.min(72, Math.max(8, Math.round(v))) : null;
@@ -472,6 +493,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
   const ruby = obj(l.ruby);
   const zig = obj(l.zig);
   const flutter = obj(l.flutter);
+  const swift = obj(l.swift);
   const node = obj(l.node);
   const php = obj(l.php);
   const rust = obj(l.rust);
@@ -506,6 +528,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
     ruby: { interpreter: text(ruby.interpreter, d.ruby.interpreter) },
     zig: { zig: text(zig.zig, d.zig.zig) },
     flutter: { sdk: text(flutter.sdk, d.flutter.sdk) },
+    swift: { xcode: text(swift.xcode, d.swift.xcode) },
     node: {
       runTarget: text(node.runTarget, ""),
       interpreter: text(node.interpreter, d.node.interpreter),

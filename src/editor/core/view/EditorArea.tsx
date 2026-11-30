@@ -399,6 +399,8 @@ function PaneView({ paneId }: { paneId: string }) {
       onCloseOthers={(id) => void ctrl.closeOthers(paneId, id)}
       onTogglePin={(id) => ctrl.togglePin(paneId, id)}
       closeOnShiftClick
+      // IDEA: a double click on the strip's empty part maximizes the editor, as on a tab.
+      onBlankDoubleClick={() => void executeAction("toolwindow.hideAll")}
       onDoubleClick={(id) => {
         // IDEA: a preview tab becomes a regular one; any other tab maximizes the editor.
         if (pane.tabs.find((t) => t.id === id)?.preview) ctrl.keepTab(paneId, id);
@@ -528,7 +530,7 @@ function PaneContent({ paneId, tab, tabsVisible }: { paneId: string; tab: Tab; t
   const wrappers = useTextEditorWrappers((s) => s.wrappers);
   if (isTextInput(tab.input)) {
     const virtual = tab.input.kind === "virtual" ? virtualData(tab.input) : undefined;
-    const wrapper = tab.input.kind === "file" ? textEditorWrapperFor(wrappers, tab.input.path) : undefined;
+    const wrapper = wrapperForInput(wrappers, tab.input);
     const host = shown && <TextEditorHost key={tab.id} tabId={tab.id} />;
     return (
       <>
@@ -591,12 +593,7 @@ function keptTabs(
   const recent = mru
     .map((id) => tabs.find((t) => t.id === id))
     .filter(
-      (t): t is Tab =>
-        !!t &&
-        (!!kinds.get(t.input.kind)?.keepAlive ||
-          (t.input.kind === "file" &&
-            t.input.path !== undefined &&
-            !!textEditorWrapperFor(wrappers, t.input.path)?.keepAlive)),
+      (t): t is Tab => !!t && (!!kinds.get(t.input.kind)?.keepAlive || !!wrapperForInput(wrappers, t.input)?.keepAlive),
     )
     .slice(0, KEPT_TABS);
   // In tab order, so switching tabs doesn't move their DOM (which would lose scroll offsets).
@@ -662,10 +659,7 @@ function KindEditor({ tab }: { tab: Tab }) {
 function EditorTabActions({ paneId, tab }: { paneId: string; tab: Tab }) {
   const ctrl = editorController();
   const wrappers = useTextEditorWrappers((s) => s.wrappers);
-  const LayoutActions =
-    tab.input.kind === "file" && tab.input.path
-      ? textEditorWrapperFor(wrappers, tab.input.path)?.tabActions
-      : undefined;
+  const LayoutActions = wrapperForInput(wrappers, tab.input)?.tabActions;
   const [open, setOpen] = useState(false);
   const moreRef = useRef<HTMLButtonElement>(null);
   return (
@@ -701,4 +695,10 @@ function EditorTabActions({ paneId, tab }: { paneId: string; tab: Tab }) {
       />
     </div>
   );
+}
+
+function wrapperForInput(wrappers: ReadonlyMap<string, TextEditorWrapperContribution>, input: EditorInput) {
+  if (input.path && (input.kind === "file" || input.kind === "virtual")) {
+    return textEditorWrapperFor(wrappers, input.path, input.kind === "virtual");
+  }
 }

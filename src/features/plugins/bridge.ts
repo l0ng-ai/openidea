@@ -130,7 +130,7 @@ function scheduleRefresh() {
  * Fires `on-language:<id>` and `on-file:<project-relative path>` for files
  * opened in the editor; the backend activates the plugins waiting for them.
  */
-function trackActivationEvents(): () => void {
+export function trackActivationEvents(): () => void {
   const seenLanguages = new Set<string>();
   const report = (ctx: { path: string | null; language: string } | undefined) => {
     if (!ctx?.path) return;
@@ -148,8 +148,11 @@ function trackActivationEvents(): () => void {
     }
   };
   report(useEditorRegistry.getState().active?.ctx);
+  // Also when the open file's language changes: a remote project learns plugin languages after the
+  // window restored its tabs, so a `.twig` file is plain text until the server redetects it.
   return useEditorRegistry.subscribe((s, prev) => {
-    if (s.active?.ctx.path !== prev.active?.ctx.path) report(s.active?.ctx);
+    if (s.active?.ctx.path !== prev.active?.ctx.path || s.active?.ctx.language !== prev.active?.ctx.language)
+      report(s.active?.ctx);
   });
 }
 

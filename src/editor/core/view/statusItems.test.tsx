@@ -1,5 +1,5 @@
 import { Profiler } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { OutlineItem, Settings } from "@/platform/ipc";
 import type { EditorStatus } from "../controller";
@@ -24,6 +24,9 @@ const { clearProjectViewLead, setProjectViewLead } = await import("@/workbench/c
 const { Breadcrumbs, CodeBreadcrumbs } = await import("./StatusItems");
 const { NavBarPopup, openNavBarPopup, useNavBarPopup } = await import("./NavBarPopup");
 const { useContextMenuStore } = await import("@/ui");
+const { clearBreadcrumbOverrides, useBreadcrumbOverrides } = await import("../breadcrumbs");
+
+afterEach(() => clearBreadcrumbOverrides());
 
 const PATH = "/p/Orders.ts";
 const span = (from: number, to: number) => ({ start: { line: from, col: 0 }, end: { line: to, col: 0 } });
@@ -90,6 +93,31 @@ describe("caret-driven status widgets", () => {
     expect(screen.getAllByText("cancel")).toHaveLength(2);
     expect(screen.queryByText("place")).toBeNull();
     expect(commits).toBeGreaterThan(0);
+  });
+
+  it("renders the active editor's forced breadcrumb visibility", () => {
+    useProject.setState({
+      settings: {
+        appearance: { navigationBar: "top" },
+        editor: { breadcrumbs: { show: false, placement: "bottom", disabledLanguages: ["typescript"] } },
+      } as never,
+    });
+    useOutline.setState({ [PATH]: [item("Orders", 0, 40, [item("place", 2, 10)])] });
+    act(() => useEditorStatus.setState({ status: caret(3, 4) }));
+    render(
+      <>
+        <CodeBreadcrumbs path={PATH} tabId="t1" position="bottom" />
+        <CodeBreadcrumbs path={PATH} tabId="t2" position="bottom" />
+      </>,
+    );
+    expect(screen.queryByRole("navigation", { name: "Code breadcrumbs" })).toBeNull();
+
+    act(() => useBreadcrumbOverrides.setState({ t1: true }));
+    expect(screen.getAllByRole("navigation", { name: "Code breadcrumbs" })).toHaveLength(1);
+    expect(screen.getByRole("navigation", { name: "Code breadcrumbs" }).textContent).toContain("place");
+
+    act(() => useBreadcrumbOverrides.setState({ t1: false }));
+    expect(screen.queryByRole("navigation", { name: "Code breadcrumbs" })).toBeNull();
   });
 
   it("follows the caret into a Vue component's <script> declarations", () => {

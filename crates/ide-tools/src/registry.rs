@@ -210,6 +210,28 @@ pub static TOOLS: &[ToolSpec] = &[
         needs: &[],
         homepage: "https://cli.github.com",
     },
+    // Run by the IDE on Swift files below a `.swiftlint.yml` (not a language server).
+    ToolSpec {
+        name: "swiftlint",
+        display: "SwiftLint",
+        kind: Cli,
+        commands: &["swiftlint"],
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "realm/SwiftLint" },
+            assets: &[
+                any_arch(Mac, "portable_swiftlint.zip"),
+                rule(Linux, X64, "swiftlint_linux_amd64.zip"),
+                rule(Linux, Arm64, "swiftlint_linux_arm64.zip"),
+                rule(Windows, X64, "SwiftLint.amd64.zip"),
+                rule(Windows, Arm64, "SwiftLint.arm64.zip"),
+            ],
+            locate: &["swiftlint"],
+        },
+        fallback: None,
+        version: ver("swiftlint"),
+        needs: &[],
+        homepage: "https://realm.github.io/SwiftLint/",
+    },
     ToolSpec {
         name: "oxfmt",
         display: "oxfmt",
@@ -657,6 +679,28 @@ pub static TOOLS: &[ToolSpec] = &[
         fallback: None,
         version: ver("laravel-lsp"),
         homepage: "https://github.com/laravel/lsp",
+        needs: &[],
+    },
+    ToolSpec {
+        name: "phpantom",
+        display: "PHPantom",
+        kind: LanguageServer,
+        commands: &["phpantom_lsp"],
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "PHPantom-dev/phpantom_lsp" },
+            assets: &[
+                rule(Mac, Arm64, "phpantom_lsp-aarch64-apple-darwin.tar.gz"),
+                rule(Mac, X64, "phpantom_lsp-x86_64-apple-darwin.tar.gz"),
+                rule(Linux, Arm64, "phpantom_lsp-aarch64-unknown-linux-gnu.tar.gz"),
+                rule(Linux, X64, "phpantom_lsp-x86_64-unknown-linux-gnu.tar.gz"),
+                rule(Windows, Arm64, "phpantom_lsp-aarch64-pc-windows-msvc.zip"),
+                rule(Windows, X64, "phpantom_lsp-x86_64-pc-windows-msvc.zip"),
+            ],
+            locate: &["phpantom_lsp"],
+        },
+        fallback: None,
+        version: ver("phpantom_lsp"),
+        homepage: "https://github.com/PHPantom-dev/phpantom_lsp",
         needs: &[],
     },
     ToolSpec {
@@ -1409,6 +1453,9 @@ pub static TOOLS: &[ToolSpec] = &[
 /// Plugin tools and the tool that loads them.
 pub const PLUGIN_HOSTS: &[(&str, &str)] =
     &[("lombok", "jdtls"), ("css-modules-kit", "vtsls"), ("typescript-styled-plugin", "vtsls")];
+
+/// Command-line tools the IDE runs on one language's files, listed with that language.
+pub const LANGUAGE_CLIS: &[(&str, &str)] = &[("swiftlint", "Swift")];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
     TOOLS.iter().find(|t| t.name == name)

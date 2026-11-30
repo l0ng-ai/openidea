@@ -57,24 +57,18 @@
 }
 .separator {
   height: 1px;
-  margin: 5px 12px;
+  margin: var(--space-1-5) calc(var(--space-1-5) + var(--space-2));
   background: var(--border);
 }
 .header {
-  padding: 4px 16px 2px;
+  display: flex;
+  align-items: center;
+  min-height: var(--h-list-row);
+  padding: var(--space-0-5) calc(var(--space-1-5) + var(--space-2));
   color: var(--fg-muted);
   font-size: var(--fs-small);
   font-weight: 600;
-}
-.groupHeader {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  padding: 6px 16px 2px;
-  color: var(--fg);
-  font-weight: 600;
   white-space: nowrap;
-  --icon-color: var(--fg-muted);
 }
 .badge {
   align-self: flex-start;
