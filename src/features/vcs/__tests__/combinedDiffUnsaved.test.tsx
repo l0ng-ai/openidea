@@ -144,6 +144,82 @@ describe("the all-in-one diff, staged edits", () => {
     expect(block(paths[0]!)).not.toBeNull();
   });
 
+  it("with autosave off, keeps them while the view has no height, as when a maximized tool window hides it", async () => {
+    let height = 600;
+    const observers: Array<(entries: unknown[]) => void> = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: (entries: unknown[]) => void) {
+          observers.push(cb);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const heightOf = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight")!;
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => height });
+    try {
+      await editAndScrollAway(false);
+      height = 0;
+      act(() => observers.forEach((cb) => cb([])));
+      await act(() => new Promise((r) => setTimeout(r, 20)));
+      expect(savedStaged).toEqual([]);
+      expect(block(paths[0]!)).not.toBeNull();
+    } finally {
+      Object.defineProperty(HTMLElement.prototype, "clientHeight", heightOf);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("with autosave off, keeps them and mounts only a few blocks while the blocks themselves have no height", async () => {
+    let height = 600;
+    const watched = new Set<Element>();
+    const observers: Array<(entries: unknown[]) => void> = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: (entries: unknown[]) => void) {
+          observers.push(cb);
+        }
+        observe(el: Element) {
+          watched.add(el);
+        }
+        unobserve(el: Element) {
+          watched.delete(el);
+        }
+        disconnect() {}
+      },
+    );
+    const descriptors = (["clientHeight", "offsetHeight"] as const).map(
+      (name) => [name, Object.getOwnPropertyDescriptor(HTMLElement.prototype, name)!] as const,
+    );
+    for (const [name] of descriptors)
+      Object.defineProperty(HTMLElement.prototype, name, { configurable: true, get: () => height });
+    try {
+      savedStaged.length = 0;
+      useProject.setState({ settings: { files: { autoSave: false } } as never });
+      render(<CombinedDiffTab input={combinedDiffInput({ items: staged })} />);
+      const view = await editableSide(paths[0]!, "b");
+      act(() => view.dispatch({ changes: { from: 0, insert: "EDIT " }, userEvent: "input" }));
+      // `display: none` on the island: the container and every block measure 0 px.
+      height = 0;
+      act(() =>
+        observers.forEach((cb) =>
+          cb([...watched].map((target) => ({ target, borderBoxSize: [{ blockSize: 0, inlineSize: 0 }] }))),
+        ),
+      );
+      await act(() => new Promise((r) => setTimeout(r, 20)));
+      expect(savedStaged).toEqual([]);
+      expect(block(paths[0]!)).not.toBeNull();
+      expect(document.querySelectorAll("[data-combined-block]").length).toBeLessThanOrEqual(6);
+    } finally {
+      for (const [name, descriptor] of descriptors) Object.defineProperty(HTMLElement.prototype, name, descriptor);
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("with autosave on, saves them to the index once scrolled away", async () => {
     await editAndScrollAway(true);
     expect(block(paths[0]!)).toBeNull();
