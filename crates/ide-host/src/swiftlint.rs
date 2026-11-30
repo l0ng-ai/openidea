@@ -96,6 +96,7 @@ impl SwiftLint {
     /// Deleted files and folders lose their diagnostics.
     pub(crate) fn files_removed<'a>(&self, removed: impl Iterator<Item = &'a PathBuf>) {
         let removed: Vec<&PathBuf> = removed.collect();
+        self.excluded.lock().retain(|p| !removed.iter().any(|r| p.starts_with(r)));
         let gone: Vec<PathBuf> =
             self.shown.lock().iter().filter(|p| removed.iter().any(|r| p.starts_with(r))).cloned().collect();
         for path in gone {
@@ -143,8 +144,9 @@ impl SwiftLint {
                     Job::Buffer(text) => Some(text.as_str()),
                 };
                 let Some(output) = lint(&dir, &path, text, &self.lifetime).await else { return };
-                // Edited again meanwhile: the newer job's result replaces this one.
-                if self.pending.lock().contains_key(&path) {
+                // Edited again meanwhile: the newer job's result replaces this one. Restricted
+                // meanwhile: `trust_changed` already cleared the findings.
+                if self.pending.lock().contains_key(&path) || !self.trusted.load(Ordering::Acquire) {
                     continue;
                 }
                 let result = output.map_err(|e| {
