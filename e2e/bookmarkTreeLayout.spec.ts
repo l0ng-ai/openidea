@@ -68,7 +68,7 @@ test("selecting a bookmark shows its code in the Bookmarks tool window preview",
     docBackend().files.set(path, "const previewBookmark = true;");
     const store = "/src/features/search/bookmarks/store.ts";
     const { updateBookmarks, toggleBookmark } = await import(/* @vite-ignore */ store);
-    updateBookmarks((items) => toggleBookmark(items, path, 0, "const previewBookmark = true;"));
+    updateBookmarks((items: unknown[]) => toggleBookmark(items, path, 0, "const previewBookmark = true;"));
     const actions = "/src/platform/actions.ts";
     await (await import(/* @vite-ignore */ actions)).executeAction("toolwindow.bookmarks");
   }, path);
