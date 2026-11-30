@@ -11614,7 +11614,12 @@ export type McpTransport = "stdio" | "http" | "sse";
  *  the window's own Debug action builds the launch. `Breakpoints` replaces the window's
  *  breakpoints, which the editor owns, persists and mirrors to the backend.
  */
-export type McpUiRequest = { type: "confirm"; client: string; tool: string; subject: string; project: string; detail: string | null } | { type: "openFile"; path: IpcPath; line: number | null; column: number | null } | { type: "agentRun"; name: string; command: string; cwd: IpcPath; env: { [key in string]: string } } | { type: "runConfiguration"; config: unknown } | 
+export type McpUiRequest = { type: "confirm"; client: string; tool: string; subject: string; project: string; detail: string | null; 
+/**
+ *  The project is served without a window: the request shows in another project's window,
+ *  which names it and keeps the keyboard focus where it is.
+ */
+background?: boolean } | { type: "openFile"; path: IpcPath; line: number | null; column: number | null } | { type: "agentRun"; name: string; command: string; cwd: IpcPath; env: { [key in string]: string } } | { type: "runConfiguration"; config: unknown } | 
 /**  Start a run configuration in Debug mode as the IDE's Debug action would. */
 { type: "debugConfiguration"; config: unknown } | 
 /**

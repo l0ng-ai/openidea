@@ -1,6 +1,8 @@
 mod common;
 
-use ide_core::{CancellationToken, ChangeSet, Diagnostic, IdeEvent, Pos, Range, Severity, TextChange};
+use ide_core::{
+    CancellationToken, ChangeSet, Diagnostic, IdeEvent, Pos, Range, Severity, TextChange, event::McpUiRequest,
+};
 use ide_host::mcp::{BackgroundProjects, FileProblems, FocusedEditor, Registry};
 use ide_host::{Host, HostConfig};
 use ide_mcp::ToolRegistry;
@@ -12,7 +14,8 @@ struct Harness {
     host: Arc<Host>,
     root: PathBuf,
     tmp: tempfile::TempDir,
-    events: Arc<std::sync::Mutex<Vec<IdeEvent>>>,
+    /// Every event, with the window whose sink it was emitted on.
+    events: Arc<std::sync::Mutex<Vec<(String, IdeEvent)>>>,
 }
 impl Harness {
     fn new() -> Self {
@@ -27,9 +30,9 @@ impl Harness {
         let events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = events.clone();
         let host = Arc::new(Host::new(HostConfig {
-            sink_for: Box::new(move |_| {
-                let events = sink.clone();
-                Arc::new(move |e| events.lock().unwrap().push(e))
+            sink_for: Box::new(move |window| {
+                let (window, events) = (window.to_owned(), sink.clone());
+                Arc::new(move |e| events.lock().unwrap().push((window.clone(), e)))
             }),
             local_data_dir: tmp.path().join("local"),
             ..common::host_config(tmp.path())
@@ -55,7 +58,7 @@ impl Harness {
     async fn request(&self) -> u32 {
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
-                if let Some(id) = self.events.lock().unwrap().iter().rev().find_map(|e| match e {
+                if let Some(id) = self.events.lock().unwrap().iter().rev().find_map(|(_, e)| match e {
                     IdeEvent::McpRequest { id, .. } => Some(*id),
                     _ => None,
                 }) {
@@ -66,6 +69,54 @@ impl Harness {
         })
         .await
         .unwrap()
+    }
+    /// The requests `window` shows: asked there and not closed since.
+    fn shown(&self, window: &str) -> Vec<(u32, McpUiRequest)> {
+        let mut shown = Vec::new();
+        for (_, event) in self.events.lock().unwrap().iter().filter(|(w, _)| w == window) {
+            match event {
+                IdeEvent::McpRequest { id, request } => shown.push((*id, request.clone())),
+                IdeEvent::McpRequestClosed { id } => shown.retain(|(open, _)| open != id),
+                _ => {}
+            }
+        }
+        shown
+    }
+    /// Waits until `window` shows `count` requests, and returns them.
+    async fn shown_in(&self, window: &str, count: usize) -> Vec<(u32, McpUiRequest)> {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let shown = self.shown(window);
+                if shown.len() >= count {
+                    return shown;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{window} shows no {count} requests"))
+    }
+    /// The request `window` shows, once it shows one.
+    async fn request_in(&self, window: &str) -> (u32, McpUiRequest) {
+        self.shown_in(window, 1).await.pop().unwrap()
+    }
+    /// Whether `window` was told that request `id` closed.
+    fn closed_in(&self, window: &str, id: u32) -> bool {
+        let events = self.events.lock().unwrap();
+        events
+            .iter()
+            .any(|(w, e)| w == window && matches!(e, IdeEvent::McpRequestClosed { id: closed } if *closed == id))
+    }
+    /// Reports `window` focused, as its frontend does when the user brings it to the front.
+    fn focus(&self, window: &str) {
+        self.host.mcp_reports.set_focused_editor(window, None, true);
+    }
+    /// Opens the window `second` on the folder `second` next to the open project.
+    fn open_second(&self) -> PathBuf {
+        let second = self.root.parent().unwrap().join("second");
+        std::fs::create_dir_all(&second).unwrap();
+        self.host.open_project("second", &second).unwrap();
+        second
     }
     async fn call(&self, name: &str, args: Value) -> String {
         let (host, root, name) = (self.host.clone(), self.root.clone(), name.to_owned());
@@ -395,7 +446,11 @@ async fn mutations_preserve_unsaved_text_and_reject_metadata_and_escapes() {
     assert!(p.documents.is_dirty(doc.id).unwrap());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "old text\nneedle needle\n");
     assert!(
-        h.events.lock().unwrap().iter().any(|e| matches!(e, IdeEvent::DocPatched { doc: id, .. } if *id == doc.id))
+        h.events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, e)| matches!(e, IdeEvent::DocPatched { doc: id, .. } if *id == doc.id))
     );
     let edit_id = h
         .events
@@ -403,7 +458,7 @@ async fn mutations_preserve_unsaved_text_and_reject_metadata_and_escapes() {
         .unwrap()
         .iter()
         .rev()
-        .find_map(|event| match event {
+        .find_map(|(_, event)| match event {
             // Undoable like a refactoring, but marked as the agent's, so it isn't announced as one.
             IdeEvent::WorkspaceEditApplied { id, by_agent, .. } => {
                 assert!(*by_agent, "an MCP edit is the agent's");
@@ -442,14 +497,16 @@ async fn execution_requires_a_window_and_denial_never_runs_a_build() {
     h.host.mcp_requests.set_ready("main", true);
     let denied = h.error("build_project", json!({}));
     let answer = async {
-        let id = h.request().await;
+        let (id, request) = h.request_in("main").await;
+        // A window's own project is not a background one.
+        assert!(matches!(request, McpUiRequest::Confirm { background: false, .. }), "{request:?}");
         assert!(h.host.mcp_requests.answer("other", id, true, None).is_err());
         h.host.mcp_requests.answer("main", id, false, None).unwrap();
     };
     let (error, ()) = tokio::join!(denied, answer);
     assert!(error.contains("denied by the user"), "{error}");
     assert!(h.host.processes.list().is_empty());
-    assert!(h.events.lock().unwrap().iter().any(|e| matches!(e, IdeEvent::McpRequestClosed { .. })));
+    assert!(h.events.lock().unwrap().iter().any(|(_, e)| matches!(e, IdeEvent::McpRequestClosed { .. })));
     h.events.lock().unwrap().clear();
     let closed = h.error("build_project", json!({}));
     let close = async {
@@ -778,7 +835,7 @@ fn config_run_window(h: &Harness) -> Arc<std::sync::Mutex<Vec<ide_run::RunConfig
     tokio::spawn(async move {
         let mut handled = std::collections::HashSet::new();
         loop {
-            let request = events.lock().unwrap().iter().find_map(|e| match e {
+            let request = events.lock().unwrap().iter().find_map(|(_, e)| match e {
                 IdeEvent::McpRequest { id, request: ide_core::event::McpUiRequest::RunConfiguration { config } }
                     if !handled.contains(id) =>
                 {
@@ -851,11 +908,9 @@ async fn execute_reports_output_exit_code_and_requires_confirmation() {
     assert_eq!(tabs[0].name, "MCP test");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_project_without_a_window_runs_a_configuration_on_its_own() {
-    let h = Harness::new();
-    h.trust().await;
-    let config = ide_run::RunConfig {
+/// A shell configuration named `MCP test` that prints `windowless` and exits with 3.
+fn windowless_config() -> ide_run::RunConfig {
+    ide_run::RunConfig {
         id: "test".into(),
         name: "MCP test".into(),
         kind: "shell".into(),
@@ -868,8 +923,14 @@ async fn a_project_without_a_window_runs_a_configuration_on_its_own() {
         debug_adapter: None,
         allow_parallel: false,
         extras: Default::default(),
-    };
-    ide_run::save_user_configs(&h.root, &[config]).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_without_a_window_runs_a_configuration_on_its_own() {
+    let h = Harness::new();
+    h.trust().await;
+    ide_run::save_user_configs(&h.root, &[windowless_config()]).unwrap();
     h.host
         .global_settings
         .set(ide_workspace::SettingsScope::Global, "mcpServer.runWithoutConfirmation", json!(true))
@@ -877,7 +938,7 @@ async fn a_project_without_a_window_runs_a_configuration_on_its_own() {
     let result = h.json("execute_run_configuration", json!({"configurationName":"MCP test","timeout":10000})).await;
     assert_eq!(result["exitCode"], 3, "{result}");
     assert!(result["output"].as_str().unwrap().contains("windowless"));
-    assert!(!h.events.lock().unwrap().iter().any(|e| matches!(e, IdeEvent::McpRequest { .. })), "nothing asked");
+    assert!(!h.events.lock().unwrap().iter().any(|(_, e)| matches!(e, IdeEvent::McpRequest { .. })), "nothing asked");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1024,7 +1085,7 @@ async fn brave_mode_runs_tools_without_asking_only_from_the_global_settings() {
     .expect("ran without waiting for an answer")
     .unwrap();
     assert!(!format!("{result:?}").contains("denied"), "{result:?}");
-    assert!(!h.events.lock().unwrap().iter().any(|e| matches!(e, IdeEvent::McpRequest { .. })), "nothing asked");
+    assert!(!h.events.lock().unwrap().iter().any(|(_, e)| matches!(e, IdeEvent::McpRequest { .. })), "nothing asked");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1056,7 +1117,7 @@ fn run_tool_window(h: &Harness) -> Arc<std::sync::Mutex<Vec<ide_run::RunConfig>>
     tokio::spawn(async move {
         let mut handled = std::collections::HashSet::new();
         loop {
-            let request = events.lock().unwrap().iter().find_map(|e| match e {
+            let request = events.lock().unwrap().iter().find_map(|(_, e)| match e {
                 IdeEvent::McpRequest {
                     id,
                     request: ide_core::event::McpUiRequest::AgentRun { name, command, cwd, env },
@@ -1793,29 +1854,213 @@ async fn tools_fed_by_a_window_say_that_a_background_project_has_none() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn tools_that_ask_the_user_fail_closed_in_a_background_project() {
+async fn tools_that_need_a_window_refuse_in_a_background_project_before_asking() {
     let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
     let inventory = h.serve_inventory();
     h.host.trust.decide(&inventory, true, false).unwrap();
-    for (tool, args) in [
-        ("build_project", json!({})),
-        ("run_command", json!({"name":"check","command":"true"})),
-        ("open_file_in_editor", json!({"filePath":"src/stock.txt"})),
-    ] {
-        let error = h.call_at(&inventory, tool, args).await.unwrap_err();
-        assert!(error.contains("no project window"), "{tool}: {error}");
+    let root = inventory.display();
+    // Running without confirmation does not give them a window either.
+    for brave in [false, true] {
+        h.set("runWithoutConfirmation", json!(brave));
+        for (tool, args) in [
+            ("run_command", json!({"name":"check","command":"true"})),
+            ("open_file_in_editor", json!({"filePath":"src/stock.txt"})),
+            ("xdebug_start_debugger_session", json!({"filePath":"src/stock.txt","line":1})),
+            ("xdebug_set_breakpoint", json!({"filePath":"src/stock.txt","line":1})),
+            ("xdebug_remove_breakpoint", json!({})),
+            ("xdebug_list_breakpoints", json!({})),
+        ] {
+            let error = h.call_at(&inventory, tool, args).await.unwrap_err();
+            assert_eq!(
+                error,
+                format!("{tool} needs the project open in a window: {root} is served in the background.")
+            );
+        }
     }
+    assert!(!h.events.lock().unwrap().iter().any(|(_, e)| matches!(e, IdeEvent::McpRequest { .. })), "nothing asked");
     assert!(h.host.processes.list().is_empty());
-    // Running without confirmation does not give `run_command` or the editor a window.
-    h.set("runWithoutConfirmation", json!(true));
-    for (tool, args) in [
-        ("run_command", json!({"name":"check","command":"true"})),
-        ("open_file_in_editor", json!({"filePath":"src/stock.txt"})),
-    ] {
-        let error = h.call_at(&inventory, tool, args).await.unwrap_err();
-        assert!(error.contains("no project window"), "{tool}: {error}");
-    }
     assert_eq!(h.background(), [inventory]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_background_project_asks_in_the_most_recently_focused_project_window() {
+    let h = Harness::new();
+    h.trust().await;
+    let second = h.open_second();
+    h.host.set_project_trust(&second, true, false).await.unwrap();
+    let inventory = h.serve_inventory();
+    h.host.trust.decide(&inventory, true, false).unwrap();
+    let error = h.call_at(&inventory, "build_project", json!({})).await.unwrap_err();
+    assert!(error.contains("no project window is available"), "{error}");
+    for window in ["main", "second"] {
+        h.host.mcp_requests.set_ready(window, true);
+    }
+    h.focus("second");
+    h.focus("main");
+    let denied = h.call_at(&inventory, "build_project", json!({}));
+    let deny = async {
+        let (id, request) = h.request_in("main").await;
+        let McpUiRequest::Confirm { background, project, .. } = request else { panic!("{request:?}") };
+        assert!(background);
+        assert_eq!(project, ide_core::ipc_path::to_ipc(&inventory));
+        assert!(h.shown("second").is_empty());
+        assert!(h.host.mcp_requests.answer("second", id, true, None).is_err());
+        h.host.mcp_requests.answer("main", id, false, None).unwrap();
+    };
+    let (error, ()) = tokio::join!(denied, deny);
+    assert!(error.unwrap_err().contains("denied by the user"));
+    assert!(h.host.processes.list().is_empty());
+
+    // Allowed there, a configuration runs on its own, as without a window under brave mode.
+    ide_run::save_user_configs(&inventory, &[windowless_config()]).unwrap();
+    let run =
+        h.call_at(&inventory, "execute_run_configuration", json!({"configurationName":"MCP test","timeout":10000}));
+    let allow = async {
+        let (id, request) = h.request_in("main").await;
+        assert!(matches!(request, McpUiRequest::Confirm { background: true, .. }), "{request:?}");
+        h.host.mcp_requests.answer("main", id, true, None).unwrap();
+    };
+    let (result, ()) = tokio::join!(run, allow);
+    let result: Value = serde_json::from_str(&result.unwrap()).unwrap();
+    assert_eq!(result["exitCode"], 3, "{result}");
+    assert!(result["output"].as_str().unwrap().contains("windowless"));
+
+    std::fs::write(inventory.join("api.http"), "### Health\nGET http://127.0.0.1:9/health\n").unwrap();
+    let denied = h.call_at(&inventory, "http_run_request", json!({"path":"api.http","index":0}));
+    let deny = async {
+        let (id, request) = h.request_in("main").await;
+        assert!(matches!(request, McpUiRequest::Confirm { background: true, .. }), "{request:?}");
+        h.host.mcp_requests.answer("main", id, false, None).unwrap();
+    };
+    let (error, ()) = tokio::join!(denied, deny);
+    assert!(error.unwrap_err().contains("denied by the user"));
+    assert!(h.shown("second").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_for_two_background_projects_queue_in_one_window() {
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    let inventory = h.serve_inventory();
+    let ledger = h.root.parent().unwrap().join("ledger");
+    std::fs::create_dir_all(&ledger).unwrap();
+    h.set("backgroundProjectPaths", json!([inventory, ledger]));
+    for root in [&inventory, &ledger] {
+        h.host.trust.decide(root, true, false).unwrap();
+    }
+    let first = h.call_at(&inventory, "build_project", json!({}));
+    let second = h.call_at(&ledger, "build_project", json!({}));
+    let deny = async {
+        let shown = h.shown_in("main", 2).await;
+        let mut projects: Vec<_> = shown
+            .iter()
+            .map(|(_, request)| match request {
+                McpUiRequest::Confirm { project, background: true, .. } => PathBuf::from(project),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        projects.sort();
+        assert_eq!(projects, [inventory.clone(), ledger.clone()]);
+        for (id, _) in shown {
+            h.host.mcp_requests.answer("main", id, false, None).unwrap();
+        }
+    };
+    let (first, second, ()) = tokio::join!(first, second, deny);
+    for error in [first.unwrap_err(), second.unwrap_err()] {
+        assert!(error.contains("denied by the user"), "{error}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_moves_when_its_window_closes_and_fails_when_none_is_left() {
+    let h = Harness::new();
+    h.trust().await;
+    let second = h.open_second();
+    h.host.set_project_trust(&second, true, false).await.unwrap();
+    let inventory = h.serve_inventory();
+    h.host.trust.decide(&inventory, true, false).unwrap();
+    for window in ["second", "main"] {
+        h.host.mcp_requests.set_ready(window, true);
+        h.focus(window);
+    }
+    let denied = h.call_at(&inventory, "build_project", json!({}));
+    let moves = async {
+        let (id, _) = h.request_in("main").await;
+        h.host.close_project_detached("main");
+        let (moved, _) = h.request_in("second").await;
+        assert_eq!(moved, id);
+        assert!(h.closed_in("main", id));
+        h.host.mcp_requests.answer("second", id, false, None).unwrap();
+    };
+    let (error, ()) = tokio::join!(denied, moves);
+    assert!(error.unwrap_err().contains("denied by the user"));
+
+    let closed = h.call_at(&inventory, "build_project", json!({}));
+    let close = async {
+        let (id, _) = h.request_in("second").await;
+        h.host.close_project_detached("second");
+        id
+    };
+    let (error, id) = tokio::join!(closed, close);
+    assert!(error.unwrap_err().contains("project window closed"));
+    assert!(h.closed_in("second", id));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_leaves_the_window_when_its_project_unloads_or_the_call_is_cancelled() {
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    let inventory = h.serve_inventory();
+    h.host.trust.decide(&inventory, true, false).unwrap();
+    let unloaded = h.call_at(&inventory, "build_project", json!({}));
+    let unload = async {
+        let (id, _) = h.request_in("main").await;
+        assert!(h.host.mcp_background.detach(&h.host, &inventory, None));
+        id
+    };
+    let (error, id) = tokio::join!(unloaded, unload);
+    assert!(error.unwrap_err().contains("project window closed"));
+    assert!(h.closed_in("main", id));
+
+    let (host, root, cancel) = (h.host.clone(), inventory.clone(), CancellationToken::new());
+    let token = cancel.clone();
+    let cancelled = tokio::task::spawn_blocking(move || Registry::new(host).call(&root, "build_project", "{}", token));
+    let (id, _) = h.request_in("main").await;
+    cancel.cancel();
+    assert!(cancelled.await.unwrap().is_err());
+    assert!(h.closed_in("main", id));
+    assert!(h.shown("main").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_untrusted_window_never_shows_a_background_request() {
+    let h = Harness::new();
+    h.trust().await;
+    let second = h.open_second();
+    let inventory = h.serve_inventory();
+    h.host.trust.decide(&inventory, true, false).unwrap();
+    // `second` is untrusted and focused last; its ready mark is a stale one.
+    for window in ["main", "second"] {
+        h.host.mcp_requests.set_ready(window, true);
+        h.focus(window);
+    }
+    let call = h.call_at(&inventory, "build_project", json!({}));
+    let moves = async {
+        let (id, _) = h.request_in("main").await;
+        assert!(h.shown("second").is_empty());
+        h.host.set_project_trust(&second, true, false).await.unwrap();
+        h.host.set_project_trust(&h.root, false, false).await.unwrap();
+        let (moved, _) = h.request_in("second").await;
+        assert_eq!(moved, id);
+        assert!(h.closed_in("main", id));
+        h.host.set_project_trust(&second, false, false).await.unwrap();
+    };
+    let (error, ()) = tokio::join!(call, moves);
+    assert!(error.unwrap_err().contains("project window closed"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1923,7 +2168,7 @@ fn debugger_window(h: &Harness) {
     tokio::spawn(async move {
         let mut handled = std::collections::HashSet::new();
         loop {
-            let request = events.lock().unwrap().iter().find_map(|e| match e {
+            let request = events.lock().unwrap().iter().find_map(|(_, e)| match e {
                 IdeEvent::McpRequest { id, request }
                     if !handled.contains(id)
                         && matches!(
