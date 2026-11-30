@@ -60,7 +60,7 @@ const MIN_WIDTH = 360;
 const MIN_HEIGHT = 160;
 
 /** The size the popup was last resized to, if any (IDEA remembers Show Usages' size). */
-export function loadUsagesPopupSize(): { w: number; h: number } | null {
+function loadUsagesPopupSize(): { w: number; h: number } | null {
   try {
     const saved = JSON.parse(localStorage.getItem(SIZE_KEY) ?? "null") as { w?: unknown; h?: unknown } | null;
     return typeof saved?.w === "number" && typeof saved.h === "number" && Number.isFinite(saved.w + saved.h)
