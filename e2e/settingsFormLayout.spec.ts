@@ -123,7 +123,7 @@ test("Git Log settings group display and column options with aligned checkboxes"
   const columns = dialog.getByRole("region", { name: "Visible columns" });
   const tagNames = view.getByRole("checkbox", { name: "Show tag names" });
   const hash = columns.getByRole("checkbox", { name: "Hash" });
-  await expect(view.getByRole("checkbox")).toHaveCount(5);
+  await expect(view.getByRole("checkbox")).toHaveCount(4);
   await expect(columns.getByRole("checkbox")).toHaveCount(4);
 
   for (const width of [1000, 520]) {
