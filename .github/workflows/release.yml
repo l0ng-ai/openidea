@@ -20,6 +20,8 @@ env:
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
   COMMUNITY_PLUGINS_INDEX: https://github.com/l0ng-ai/openidea-plugins/releases/download/index/index.json
 
+# The jobs that read a signing key or token, here and in the workflows called below, run in
+# the `release` environment, which holds those secrets.
 jobs:
   # Creates (or reuses) one draft release that every platform build uploads into.
   create-release:
@@ -96,6 +98,7 @@ jobs:
       contents: write
     needs: create-release
     name: Official plugins
+    environment: release
     runs-on: ubuntu-22.04
     env:
       SIGNING_KEY: ${{ secrets.PLUGIN_SIGNING_KEY }}
