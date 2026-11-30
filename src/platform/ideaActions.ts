@@ -109,6 +109,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   SaveAs: "file.saveAs",
   SaveAll: "file.save",
   ShowSettings: "file.settings",
+  CopySettingsPath: "settings.copyPath",
   NewScratchFile: "file.newScratchFile",
   NewScratchBuffer: "file.newScratchBuffer",
   CloseContent: "editor.closeTab",

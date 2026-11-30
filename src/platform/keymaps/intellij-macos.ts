@@ -234,6 +234,7 @@ export const intellijMacos: Record<string, string[]> = {
   "file.saveAs": ["Meta+Shift+S"],
   "file.save": ["Meta+S"],
   "file.settings": ["Meta+,"],
+  "settings.copyPath": [],
   "file.projectStructure": ["Meta+;"],
   "file.openProject": ["Meta+Shift+Alt+O"],
   "file.newScratchFile": ["Meta+Shift+N"],
