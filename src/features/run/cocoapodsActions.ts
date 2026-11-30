@@ -63,10 +63,21 @@ export function podsOutOfDate(podfileLock: string | null, manifestLock: string |
 }
 
 /**
- * What the build server config needs after `pod install` wrote `workspace`, given the root's
- * `buildServer.json` (null: none). xcode-build-server's config names the workspace or project it
- * was generated for, so one generated for the project is generated again; without any BSP config
- * the usual hint is offered.
+ * The workspace `pod install` wrote in a folder with these entries: the one named after an
+ * `.xcodeproj`, else the first by name. Same rule as `ide_run::xcode::pods_workspace`.
+ */
+export function podsWorkspace(names: readonly string[]): string | null {
+  const workspaces = names.filter((n) => n.endsWith(".xcworkspace")).sort();
+  const projects = new Set(names.filter((n) => n.endsWith(".xcodeproj")).map((n) => n.slice(0, -".xcodeproj".length)));
+  return workspaces.find((w) => projects.has(w.slice(0, -".xcworkspace".length))) ?? workspaces[0] ?? null;
+}
+
+/**
+ * What the build server config needs after `pod install` wrote `workspace` (an absolute path),
+ * given the root's `buildServer.json` (null: none). Only xcode-build-server's config names the
+ * workspace or project it was generated for (`workspace`), so only one naming another path is
+ * generated again; other configs (sourcekit-xcode-bsp's, hand-written ones) are left alone.
+ * Without any BSP config the usual hint is offered.
  */
 export function bspAfterInstall(
   workspace: string | null,
@@ -74,8 +85,14 @@ export function bspAfterInstall(
   hasBspDir: boolean,
 ): "regenerate" | "offer" | null {
   if (!workspace) return null;
-  if (buildServer !== null) return buildServer.includes(`/${workspace}"`) ? null : "regenerate";
-  return hasBspDir ? null : "offer";
+  if (buildServer === null) return hasBspDir ? null : "offer";
+  let named: unknown;
+  try {
+    named = (JSON.parse(buildServer) as { workspace?: unknown } | null)?.workspace;
+  } catch {
+    return null;
+  }
+  return typeof named === "string" && named !== workspace ? "regenerate" : null;
 }
 
 const readText = (path: string) => call(commands.fsReadText(path)).catch(() => null);
@@ -89,9 +106,9 @@ async function refreshBsp(dir: string) {
   const project = useProject.getState().project;
   if (!project || project.root !== dir) return;
   const names = (await call(commands.fsReadDir(dir)).catch(() => [])).map((e) => e.name);
-  const workspace = names.filter((n) => n.endsWith(".xcworkspace")).sort()[0] ?? null;
+  const workspace = podsWorkspace(names);
   const buildServer = names.includes("buildServer.json") ? await readText(`${dir}/buildServer.json`) : null;
-  const next = bspAfterInstall(workspace, buildServer, names.includes(".bsp"));
+  const next = bspAfterInstall(workspace && `${dir}/${workspace}`, buildServer, names.includes(".bsp"));
   if (next === "offer") {
     if (getAction("xcode.bsp.check")) void executeAction("xcode.bsp.check");
     return;
@@ -122,9 +139,20 @@ async function runPod(operation: PodOperation, path: string) {
     return;
   }
   const dir = dirOf(podfile);
-  const located = await call(commands.sdkLocateTools(["pod"], dir)).catch(() => null);
-  const pod = located?.tools.find((t) => t.name === "pod");
-  if (located && !pod?.path) {
+  let located;
+  try {
+    located = await call(commands.sdkLocateTools(["pod"], dir));
+  } catch (e) {
+    notifications().notify({
+      group: "run",
+      level: "warning",
+      title: "Could not look up pod",
+      body: e instanceof Error ? e.message : String(e),
+    });
+    return;
+  }
+  const pod = located.tools.find((t) => t.name === "pod");
+  if (!pod?.path) {
     notifications().notify({
       group: "run",
       level: "warning",
@@ -133,11 +161,12 @@ async function runPod(operation: PodOperation, path: string) {
     });
     return;
   }
-  const config = podCommand(operation, podfile, pod?.path ?? "pod");
+  const config = podCommand(operation, podfile, pod.path);
   if (!config) return;
   await startRun(config, undefined, undefined, {
-    onExit: (code) => {
-      if (code !== 0) return;
+    onExit: (code, stopped) => {
+      // A stopped or failed run (including a `null` code) changed nothing worth detecting again.
+      if (stopped || code !== 0) return;
       void loadConfigs();
       void refreshBsp(dir);
     },
@@ -147,11 +176,7 @@ async function runPod(operation: PodOperation, path: string) {
 export function podMenu(ctx: MenuGroupContext) {
   const path = ctx.paths.length === 1 ? ctx.paths[0]! : "";
   if (!path.endsWith(PODFILE)) return [];
-  return Object.values(ACTIONS).map((a) => ({
-    kind: "action" as const,
-    action: a.id,
-    arg: path,
-  }));
+  return Object.values(ACTIONS).map((a) => ({ kind: "action" as const, action: a.id, arg: path }));
 }
 
 /** The native Build menu's Xcode submenu (`ide_host::menu::DYNAMIC_XCODE_BUILD`). */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bspAfterInstall, podCommand, podfileFor, podMenu, podsOutOfDate } from "./cocoapodsActions";
+import { bspAfterInstall, podCommand, podfileFor, podMenu, podsOutOfDate, podsWorkspace } from "./cocoapodsActions";
 
 describe("CocoaPods actions", () => {
   it("runs pod install and update in the Podfile's folder", () => {
@@ -36,12 +36,24 @@ describe("CocoaPods actions", () => {
     expect(podsOutOfDate(null, null)).toBe(false);
   });
   it("points the build server config at the new workspace", () => {
-    const project = '{"workspace": "/p/App.xcodeproj/project.xcworkspace"}';
-    const workspace = '{"workspace": "/p/App.xcworkspace"}';
-    expect(bspAfterInstall("App.xcworkspace", project, false)).toBe("regenerate");
-    expect(bspAfterInstall("App.xcworkspace", workspace, false)).toBeNull();
-    expect(bspAfterInstall("App.xcworkspace", null, false)).toBe("offer");
-    expect(bspAfterInstall("App.xcworkspace", null, true)).toBeNull();
-    expect(bspAfterInstall(null, project, false)).toBeNull();
+    const ws = "/p/App.xcworkspace";
+    const config = (workspace: string) => JSON.stringify({ name: "xcode build server", workspace });
+    expect(bspAfterInstall(ws, config("/p/App.xcodeproj/project.xcworkspace"), false)).toBe("regenerate");
+    // A different workspace whose path contains this one's name.
+    expect(bspAfterInstall(ws, config("/p/Old/App.xcworkspace"), false)).toBe("regenerate");
+    expect(bspAfterInstall(ws, config("/p/MyApp.xcworkspace"), false)).toBe("regenerate");
+    expect(bspAfterInstall(ws, config(ws), false)).toBeNull();
+    // sourcekit-xcode-bsp's config names no workspace; broken JSON is left alone too.
+    expect(bspAfterInstall(ws, JSON.stringify({ name: "sourcekit-xcode-bsp", platform: "iOS" }), false)).toBeNull();
+    expect(bspAfterInstall(ws, "{ not json", false)).toBeNull();
+    expect(bspAfterInstall(ws, null, false)).toBe("offer");
+    expect(bspAfterInstall(ws, null, true)).toBeNull();
+    expect(bspAfterInstall(null, config("/p/App.xcodeproj/project.xcworkspace"), false)).toBeNull();
+  });
+  it("picks the workspace named after the app's project", () => {
+    expect(podsWorkspace(["App.xcodeproj", "App.xcworkspace", "Old.xcworkspace", "Podfile"])).toBe("App.xcworkspace");
+    expect(podsWorkspace(["Zed.xcodeproj", "Old.xcworkspace", "Zed.xcworkspace"])).toBe("Zed.xcworkspace");
+    expect(podsWorkspace(["App.xcodeproj", "B.xcworkspace", "A.xcworkspace"])).toBe("A.xcworkspace");
+    expect(podsWorkspace(["App.xcodeproj", "Podfile"])).toBeNull();
   });
 });

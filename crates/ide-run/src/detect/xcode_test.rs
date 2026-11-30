@@ -7,6 +7,8 @@ use crate::RunConfig;
 use std::path::Path;
 
 pub(super) fn detect(root: &Path, out: &mut Vec<RunConfig>) {
+    // With a Podfile every scheme is built through the Pods workspace, assuming one app project
+    // per folder: the workspace `pod install` writes links that project's targets.
     let pods = crate::xcode::pods_workspace(root);
     for scheme in crate::xcode::schemes(root) {
         if !scheme.has_tests {

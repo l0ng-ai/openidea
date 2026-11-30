@@ -116,5 +116,16 @@ mod tests {
         let mut tests = Vec::new();
         super::super::xcode_test::detect(root, &mut tests);
         assert_eq!(args(&tests), ["test -workspace App.xcworkspace -scheme App"]);
+
+        // A leftover workspace that sorts first: the one named after the project still wins.
+        std::fs::create_dir(root.join("Aardvark.xcworkspace")).unwrap();
+        let mut out = Vec::new();
+        detect(root, &mut out);
+        assert_eq!(args(&out), ["-workspace App.xcworkspace -scheme App -configuration Staging"]);
+        assert_eq!(crate::xcode::pods_workspace(root), Some(root.join("App.xcworkspace")));
+        // Without a workspace named after a project, the first by name.
+        std::fs::remove_dir(root.join("App.xcworkspace")).unwrap();
+        std::fs::create_dir(root.join("Old.xcworkspace")).unwrap();
+        assert_eq!(crate::xcode::pods_workspace(root), Some(root.join("Aardvark.xcworkspace")));
     }
 }

@@ -46,21 +46,22 @@ pub fn schemes(root: &Path) -> Vec<XcodeScheme> {
     containers.iter().flat_map(|c| container_schemes(c)).collect()
 }
 
-/// The `.xcworkspace` `pod install` wrote next to the app's project, when `root` has a `Podfile`.
-/// The project alone doesn't link the pods, so its schemes are built through this workspace, which
-/// usually has no schemes of its own.
+/// The `.xcworkspace` `pod install` wrote next to the app's project, when `root` has a `Podfile`:
+/// the one named after an `.xcodeproj` in `root`, else the first by name (a leftover workspace
+/// may sit beside it). The project alone doesn't link the pods, so its schemes are built through
+/// this workspace, which usually has no schemes of its own. The frontend picks the same one
+/// (`podsWorkspace` in `src/features/run/cocoapodsActions.ts`).
 pub fn pods_workspace(root: &Path) -> Option<PathBuf> {
     if !root.join("Podfile").is_file() {
         return None;
     }
-    let mut found: Vec<PathBuf> = fs::read_dir(root)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir() && p.extension().is_some_and(|ext| ext == "xcworkspace"))
-        .collect();
-    found.sort();
-    found.into_iter().next()
+    let mut dirs: Vec<PathBuf> = fs::read_dir(root).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    dirs.sort();
+    let has_ext = |p: &Path, ext: &str| p.extension().is_some_and(|e| e == ext);
+    let projects: Vec<_> = dirs.iter().filter(|p| has_ext(p, "xcodeproj")).filter_map(|p| p.file_stem()).collect();
+    let workspaces: Vec<&PathBuf> = dirs.iter().filter(|p| has_ext(p, "xcworkspace")).collect();
+    let named = workspaces.iter().find(|w| w.file_stem().is_some_and(|s| projects.contains(&s)));
+    named.or(workspaces.first()).map(|w| (*w).clone())
 }
 
 /// The `Pods/` folder of a CocoaPods project: its `Pods.xcodeproj` is generated, not the app.
