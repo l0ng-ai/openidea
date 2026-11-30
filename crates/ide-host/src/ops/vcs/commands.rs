@@ -1161,7 +1161,11 @@ pub async fn vcs_commit_selection_changes(
 #[command(trust = always)]
 pub async fn vcs_branches(host: &Host, window: &str, repo: Option<PathBuf>) -> IdeResult<Vec<Branch>> {
     let project = LogAccess::new(host, window, repo.as_deref());
-    blocking(move || project.with_git_log_or_default(repo.as_deref(), |r| r.branches())).await
+    blocking(move || match project.backend(repo.as_deref()) {
+        Some(backend) => backend.branches(),
+        None => project.with_log_repo_at(repo.as_deref(), |r| r.branches()),
+    })
+    .await
 }
 
 #[command(trust = always)]
@@ -1377,6 +1381,15 @@ pub async fn vcs_checkout(
     let options = options.unwrap_or_default();
     blocking(move || {
         with_shelf_batch(&project, shelf_batch, || {
+            // A non-Git working copy switches to another line of development (`svn switch`).
+            if project.backend_at(repo.as_deref()).is_some() {
+                if create {
+                    return Err(ide_core::IdeError::unavailable("creating a branch is not supported here"));
+                }
+                return project.with_backend_recorded(repo.as_deref(), Some("Switch"), |b| {
+                    b.switch_to(&branch).map(|()| CheckoutOutcome::Done)
+                });
+            }
             project.with_repo_recorded(repo.as_deref(), Some("Git checkout"), |r| {
                 r.checkout_with(&branch, create, &options)
             })
@@ -1876,6 +1889,15 @@ pub async fn vcs_remote(
             RemoteOp::PullLfs => Some("Git LFS pull"),
             _ => None,
         };
+        // Update Project on a non-Git working copy is its own update (`svn update`, `p4 sync`).
+        if matches!(op, RemoteOp::Pull { .. } | RemoteOp::UpdateProjectBranch { .. })
+            && project.backend_at(repo.as_deref()).is_some()
+        {
+            return with_shelf_batch(&project, shelf_batch, || {
+                project
+                    .with_backend_recorded(repo.as_deref(), Some("Update"), |b| b.update(&cancel, &out).map(|()| None))
+            });
+        }
         with_shelf_batch(&project, shelf_batch, || {
             project.with_repo_recorded(repo.as_deref(), recorded, |r| match op {
                 RemoteOp::Fetch { background: true, report, skip_remotes } => {

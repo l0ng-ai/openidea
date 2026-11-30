@@ -102,9 +102,13 @@ export function currentRepo(): string | null {
   return useVcs.getState().repo;
 }
 
-/** Hook: the version control system of the selected repository (the `vcsKind` context key). */
-export function useVcsKind(): VcsKind {
-  return useVcs((s) => kindOf(s, s.repo ?? s.roots[0]));
+/**
+ * Hook: the version control system of `root`, or of the selected repository (the `vcsKind`
+ * context key). Actions of the selected repository go by it; actions over every repository
+ * (Stash, Worktrees) by the `vcsAnyGit` key.
+ */
+export function useVcsKind(root?: string | null): VcsKind {
+  return useVcs((s) => kindOf(s, root ?? s.repo ?? s.roots[0]));
 }
 
 function kindOf(s: Pick<VcsState, "kinds">, root: string | null | undefined): VcsKind {
@@ -300,6 +304,7 @@ export function refreshNow(): Promise<void> {
         useVcs.setState({ ...initial, root: s.root, version: s.version });
         setContext("vcsAvailable", false);
         setContext("vcsKind", "git");
+        setContext("vcsAnyGit", true);
         setContext("vcsShallowRepositories", "");
         setContext("vcsLfsRepositories", false);
         setContext("vcsUninitializedSubmodules", false);
@@ -352,6 +357,10 @@ export function refreshNow(): Promise<void> {
       });
       if (repo !== s.repo || !sameRoots) useVcs.setState({ roots: sameRoots ? s.roots : roots, repo });
       setContext("vcsKind", kindOf({ kinds }, repo));
+      setContext(
+        "vcsAnyGit",
+        vcsRoots.some((r) => r.kind === "git"),
+      );
       setContext(
         "vcsLfsRepositories",
         vcsRoots.some((r) => r.lfs),
@@ -549,6 +558,7 @@ export function installVcsStore(): () => void {
     useVcs.setState({ ...initial, available, root, version: useVcs.getState().version + 1 });
     setContext("vcsAvailable", available);
     setContext("vcsKind", "git");
+    setContext("vcsAnyGit", true);
     setContext("vcsShallowRepositories", "");
     setContext("vcsLfsRepositories", false);
     setContext("vcsUninitializedSubmodules", false);

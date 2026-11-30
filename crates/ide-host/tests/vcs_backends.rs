@@ -9,8 +9,8 @@ use ide_host::{
     ops::{fs, vcs},
 };
 use ide_vcs::{
-    Backend, BackendProvider, BlameLine, BlockHistory, ChangeKind, ChangedFile, Commit, CommitOptions, FileStatus,
-    LineHunk, LogDetails, LogQuery, PendingChange, RevisionChange, TextEncoding, VcsKind,
+    Backend, BackendProvider, BlameLine, BlockHistory, Branch, ChangeKind, ChangedFile, Commit, CommitOptions,
+    FileStatus, LineHunk, LogDetails, LogQuery, PendingChange, RevisionChange, TextEncoding, VcsKind,
 };
 use parking_lot::Mutex;
 use std::collections::BTreeSet;
@@ -28,6 +28,8 @@ struct Fake {
     unreachable: AtomicBool,
     staged: Mutex<Vec<PathBuf>>,
     opened: Mutex<Vec<PathBuf>>,
+    /// The line of development checked out (`trunk` until switched).
+    head: Mutex<String>,
 }
 
 impl Backend for Fake {
@@ -38,7 +40,33 @@ impl Backend for Fake {
         VcsKind::Perforce
     }
     fn head_label(&self) -> Option<String> {
-        Some("//depot/main".into())
+        Some(self.head.lock().clone())
+    }
+    fn update(&self, _: &CancellationToken, output: &dyn Fn(String)) -> IdeResult<()> {
+        std::fs::write(self.root.join("a.txt"), "updated\n")?;
+        output("Updated to revision 8.".into());
+        Ok(())
+    }
+    fn branches(&self) -> IdeResult<Vec<Branch>> {
+        let head = self.head.lock().clone();
+        Ok(["trunk", "branches/x"]
+            .map(|name| Branch {
+                name: name.into(),
+                remote: false,
+                current: name == head,
+                upstream: None,
+                tracked_tip: None,
+                ahead: 0,
+                behind: 0,
+                outgoing: None,
+                last_commit_ms: 0.0,
+                commit: String::new(),
+            })
+            .into())
+    }
+    fn switch_to(&self, branch: &str) -> IdeResult<()> {
+        *self.head.lock() = branch.into();
+        Ok(())
     }
     fn status(&self) -> IdeResult<Vec<FileStatus>> {
         if self.unreachable.load(Ordering::Acquire) {
@@ -181,6 +209,7 @@ impl BackendProvider for Provider {
                     unreachable: AtomicBool::new(false),
                     staged: Mutex::default(),
                     opened: Mutex::default(),
+                    head: Mutex::new("trunk".into()),
                 });
                 found.push(fake.clone());
                 fake
@@ -236,14 +265,13 @@ async fn a_working_copy_answers_the_shared_vcs_commands() {
     let roots = vcs::vcs_roots(&host, "main").await.unwrap();
     assert_eq!(roots.len(), 1);
     assert_eq!((roots[0].root.0.as_path(), roots[0].kind), (root.as_path(), VcsKind::Perforce));
-    assert_eq!(roots[0].head.as_deref(), Some("//depot/main"));
+    assert_eq!(roots[0].head.as_deref(), Some("trunk"));
     let info = vcs::vcs_branch_info(&host, "main", None).await.unwrap();
-    assert_eq!(info.head.as_deref(), Some("//depot/main"));
-    // The log comes from the working copy; Git-only reads answer nothing instead of failing.
+    assert_eq!(info.head.as_deref(), Some("trunk"));
+    // The log comes from the working copy; Git-only reads (refs, stashes) answer nothing.
     assert!(vcs::vcs_log(&host, "main", None, LogQuery::default()).await.unwrap().is_empty());
     assert_eq!(vcs::vcs_log_details(&host, "main", None, "7".into()).await.unwrap().message, "change 7");
     assert!(vcs::vcs_log_refs(&host, "main", Some(root.clone())).await.unwrap().is_empty());
-    assert!(vcs::vcs_branches(&host, "main", None).await.unwrap().is_empty());
     assert!(vcs::vcs_stashes(&host, "main", None).await.unwrap().is_empty());
 
     vcs::vcs_stage(&host, "main", vec![file.clone()]).await.unwrap();
@@ -259,6 +287,27 @@ async fn a_working_copy_answers_the_shared_vcs_commands() {
     assert!(labels.contains(&"After Rollback") && labels.contains(&"Before Rollback"), "{labels:?}");
     let snapshot = history.iter().find(|e| !e.id.is_empty() && e.label == "Before Rollback").expect("a snapshot");
     assert_eq!(project.history.content(&snapshot.id).unwrap(), "edited\n");
+
+    // Update Project and the branch widget use the shared commands too.
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let lines = output.clone();
+    let channel = ide_host::ops::Channel::new(move |line: String| lines.lock().push(line));
+    let op = vcs::RemoteOp::UpdateProjectBranch { rebase: false };
+    let report = vcs::vcs_remote(&host, "main", None, ide_core::RequestId::next(), op, channel, None).await.unwrap();
+    assert!(report.is_none());
+    assert_eq!(*output.lock(), ["Updated to revision 8."]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "updated\n");
+    let labels: Vec<String> = project.history.list(&file).unwrap().into_iter().map(|e| e.label).collect();
+    assert!(labels.iter().any(|l| l == "Before Update") && labels.iter().any(|l| l == "After Update"), "{labels:?}");
+    let branches = vcs::vcs_branches(&host, "main", None).await.unwrap();
+    assert_eq!(
+        branches.iter().map(|b| (b.name.as_str(), b.current)).collect::<Vec<_>>(),
+        [("trunk", true), ("branches/x", false)]
+    );
+    let outcome = vcs::vcs_checkout(&host, "main", None, "branches/x".into(), false, None, None).await.unwrap();
+    assert_eq!(outcome, ide_vcs::CheckoutOutcome::Done);
+    assert_eq!(vcs::vcs_branch_info(&host, "main", None).await.unwrap().head.as_deref(), Some("branches/x"));
+    assert!(vcs::vcs_checkout(&host, "main", None, "branches/y".into(), true, None, None).await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -304,6 +353,33 @@ async fn git_inside_a_working_copy_keeps_its_files_and_its_changes() {
     fake.unreachable.store(true, Ordering::Release);
     let status = vcs::vcs_status(&host, "main").await.unwrap();
     assert_eq!(paths(&status), BTreeSet::from([untracked.clone()]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_working_copy_at_a_git_root_is_left_to_git() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join(".fake-vcs"), "").unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    let untracked = root.join("new.txt");
+    std::fs::write(&untracked, "new\n").unwrap();
+    let provider = Arc::new(Provider::default());
+    let host = host(&base, &provider);
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    until("the working copy", || !project.backends.read().is_empty()).await;
+    provider.fake().changed.lock().push(untracked.clone());
+
+    // Found, but shadowed: the root is reported once, as Git's, and Git answers for it.
+    assert!(project.backends().is_empty() && project.backend_at(Some(&root)).is_none());
+    let roots = vcs::vcs_roots(&host, "main").await.unwrap();
+    let roots: Vec<_> = roots.iter().map(|r| (r.root.0.clone(), r.kind)).collect();
+    assert_eq!(roots, [(root.clone(), VcsKind::Git)]);
+    let status = vcs::vcs_status(&host, "main").await.unwrap();
+    assert_eq!(paths(&status), BTreeSet::from([root.join(".fake-vcs"), untracked.clone()]));
+    assert!(status.iter().all(|f| f.unstaged == Some(ChangeKind::Untracked)));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
