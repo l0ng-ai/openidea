@@ -1,14 +1,15 @@
 /**
  * Xcode's Product › Clean Build Folder and deleting the project's DerivedData (#6665 C6), for the
  * selected `xcode` configuration (else the first one), or the right-clicked `.xcodeproj` /
- * `.xcworkspace`. Clean runs `xcodebuild clean` in the Run tool window with the build flags a run
- * uses (host: `ide_run::xcode_clean`); Delete DerivedData asks first, then moves Xcode's
- * `<Name>-<hash>` folder and the IDE's run builds to the Trash.
+ * `.xcworkspace`; in Build › Xcode, Find Action and the Project view's context menu. Clean runs
+ * `xcodebuild clean` in the Run tool window with the build flags a run uses (host:
+ * `ide_run::xcode_clean`); Delete DerivedData asks first, then moves Xcode's `<Name>-<hash>`
+ * folder and the IDE's run builds to the Trash.
  */
 import { registerActions } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, commands, type RunConfig } from "@/platform/ipc";
-import { notifications, registerMenuGroup } from "@/workbench/contributions";
+import { notifications, registerMenuGroup, registerMenuSlotItem } from "@/workbench/contributions";
 import { iosSimulatorFor } from "@/workbench/iosSimulators";
 import { confirm } from "@/workbench/messages";
 import { startRun, useRun } from "./store";
@@ -85,10 +86,38 @@ async function deleteDerivedData(arg?: unknown) {
   }
 }
 
+/** The native Build menu's Xcode submenu (`ide_host::menu::DYNAMIC_XCODE_BUILD`). */
+const XCODE_BUILD_SLOT = "xcodeBuild";
+
+/** Lists the actions in Build › Xcode while the project has an `xcode` configuration. */
+function syncBuildMenu(): () => void {
+  let inMenu: (() => void)[] = [];
+  const sync = () => {
+    const xcode = !!target();
+    if (xcode === inMenu.length > 0) return;
+    inMenu.forEach((d) => d());
+    inMenu = xcode
+      ? [
+          registerMenuSlotItem(XCODE_BUILD_SLOT, { action: CLEAN, label: "Clean Build Folder" }),
+          registerMenuSlotItem(XCODE_BUILD_SLOT, { action: DERIVED_DATA, label: "Delete DerivedData" }),
+        ]
+      : [];
+  };
+  sync();
+  const off = useRun.subscribe((s, old) => {
+    if (s.configs !== old.configs) sync();
+  });
+  return () => {
+    off();
+    inMenu.forEach((d) => d());
+  };
+}
+
 const isContainer = (path: string) => /\.(xcodeproj|xcworkspace)\/?$/.test(path);
 
 export function registerXcodeCleanActions(): () => void {
   const disposers = [
+    syncBuildMenu(),
     registerActions([
       {
         id: CLEAN,

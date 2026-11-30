@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
-import { cleanConfig, xcodeConfigFor } from "./xcodeClean";
+import { useMenuSlotItems } from "@/workbench/contributions";
+import { useRun } from "./store";
+import { cleanConfig, registerXcodeCleanActions, xcodeConfigFor } from "./xcodeClean";
 
 const config = (id: string, kind: string, container: string, scheme = id): RunConfig => ({
   id,
@@ -45,5 +47,19 @@ describe("xcode clean", () => {
       env: {},
       params: { container: "App.xcodeproj", scheme: "a", configuration: "Debug", simulator: "UDID" },
     });
+  });
+
+  it("lists Build › Xcode only while the project has an Xcode configuration", () => {
+    const listed = () => (useMenuSlotItems.getState().slots.xcodeBuild ?? []).map((i) => i.label);
+    useRun.setState({ configs: [configs[0]!] });
+    const dispose = registerXcodeCleanActions();
+    expect(listed()).toEqual([]);
+    useRun.setState({ configs });
+    expect(listed()).toEqual(["Clean Build Folder", "Delete DerivedData"]);
+    useRun.setState({ configs: [configs[0]!] });
+    expect(listed()).toEqual([]);
+    useRun.setState({ configs });
+    dispose();
+    expect(listed()).toEqual([]);
   });
 });

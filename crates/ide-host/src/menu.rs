@@ -173,6 +173,21 @@ pub const DYNAMIC_PLUGIN_TOOLS: &str = "pluginTools";
 pub const DYNAMIC_FLUTTER_BUILD: &str = "flutterBuild";
 /// Id (and `menu.` label key) of the Build › Flutter submenu.
 pub const FLUTTER_BUILD_MENU: &str = "build.flutter";
+/// Build › Xcode: Clean Build Folder and Delete DerivedData, filled only when the project has
+/// Xcode schemes. A submenu after Build › Flutter when it has items, like it.
+pub const DYNAMIC_XCODE_BUILD: &str = "xcodeBuild";
+/// Id (and `menu.` label key) of the Build › Xcode submenu.
+pub const XCODE_BUILD_MENU: &str = "build.xcode";
+
+/// The submenu (id, English label) a dynamic slot is shown as when it has items, followed by a
+/// separator; `None`: its items are listed in place.
+pub fn dynamic_submenu(slot: &str) -> Option<(&'static str, &'static str)> {
+    match slot {
+        DYNAMIC_FLUTTER_BUILD => Some((FLUTTER_BUILD_MENU, "Flutter")),
+        DYNAMIC_XCODE_BUILD => Some((XCODE_BUILD_MENU, "Xcode")),
+        _ => None,
+    }
+}
 
 /// The menu bar for `os`. Labels are English defaults; the frontend replaces
 /// them with `menu.<id>` strings from the active locale catalog.
@@ -617,6 +632,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
         "Build",
         vec![
             Entry::Dynamic(DYNAMIC_FLUTTER_BUILD),
+            Entry::Dynamic(DYNAMIC_XCODE_BUILD),
             act("build.buildProject", "Build Project"),
             act("build.buildModule", "Build Module"),
             act("build.compileFile", "Recompile"),
@@ -1293,12 +1309,12 @@ pub fn model(spec: &[Entry], recent: &[RecentItem], config: &MenuConfig) -> Vec<
                     }
                 }));
             }
-            Entry::Dynamic(DYNAMIC_FLUTTER_BUILD) => {
-                let items = config.dynamic_items(DYNAMIC_FLUTTER_BUILD);
+            Entry::Dynamic(slot) if let Some((id, label)) = dynamic_submenu(slot) => {
+                let items = config.dynamic_items(slot);
                 if !items.is_empty() {
                     out.push(MenuNode::Submenu {
-                        id: FLUTTER_BUILD_MENU.into(),
-                        label: "Flutter".into(),
+                        id: id.into(),
+                        label: label.into(),
                         current: None,
                         children: items.iter().map(DynamicItem::model).collect(),
                     });
