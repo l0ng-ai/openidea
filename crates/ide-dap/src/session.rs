@@ -1134,21 +1134,27 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
     // CodeLLDB's launcher clears the terminal first; the console keeps the session's earlier output.
     cmd.args(rest.iter().filter(|a| *a != "--clear-screen"));
     let cwd = args.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()).map_or(s.spec.cwd.as_path(), Path::new);
-    for (k, v) in ide_core::process::host_env_fixes_in(cwd) {
-        match v {
-            Some(v) => cmd.env(k, v),
-            None => cmd.env_remove(k),
-        }
+    // See #6806: do not inherit portable-pty's registry-built Windows env block.
+    cmd.env_clear();
+    for (k, v) in ide_core::process::spawnable_host_vars_in(cwd) {
+        cmd.env(k, v);
     }
     for (k, v) in ide_core::process::shell_env_in(cwd) {
-        cmd.env(k, v);
+        if ide_core::process::is_spawnable_env_pair(&k, &v) {
+            cmd.env(k, v);
+        }
     }
     cmd.env("TERM", "xterm-256color");
     cmd.cwd(cwd);
     if let Some(env) = args.get("env").and_then(Value::as_object) {
         for (k, v) in env {
             match v.as_str() {
-                Some(v) => cmd.env(k, v),
+                Some(v)
+                    if ide_core::process::is_spawnable_env_pair(std::ffi::OsStr::new(k), std::ffi::OsStr::new(v)) =>
+                {
+                    cmd.env(k, v)
+                }
+                Some(_) => {}
                 None => cmd.env_remove(k),
             };
         }
