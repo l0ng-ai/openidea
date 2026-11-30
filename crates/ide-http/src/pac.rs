@@ -50,13 +50,39 @@ fn with_pac_from(
     no_proxy: &str,
     slot_for: impl FnOnce(String) -> Arc<ScriptSlot>,
 ) -> reqwest::ClientBuilder {
-    let Some((settings, url)) =
-        (!has_env_proxy).then(read_settings).flatten().and_then(|s| configured_pac(&s).map(|u| (s, u)))
-    else {
+    let Some((settings, url)) = active_pac(has_env_proxy, read_settings) else {
         return builder;
     };
     let resolver = PacResolver::new(slot_for(url), manual_matcher(&settings, no_proxy), no_proxy);
     builder.proxy(reqwest::Proxy::custom(move |url| resolver.resolve(url)))
+}
+
+fn active_pac(
+    has_env_proxy: bool,
+    read_settings: impl FnOnce() -> Option<CFRetained<CFDictionary>>,
+) -> Option<(CFRetained<CFDictionary>, String)> {
+    (!has_env_proxy).then(read_settings).flatten().and_then(|s| configured_pac(&s).map(|u| (s, u)))
+}
+
+/// The route `with_system_pac` would give `url`, for one-shot callers such as `curl`, or `None`
+/// when no PAC applies. A script still loading or failed never waits: the resolver then answers
+/// with the manual proxy, i.e. the route `Matcher::from_system` gives.
+pub fn system_pac_route(url: &str) -> Option<ProxyRoute> {
+    pac_route_from(url, env_proxy_set(), system_settings, &env_no_proxy(), ScriptSlot::shared)
+}
+
+fn pac_route_from(
+    url: &str,
+    has_env_proxy: bool,
+    read_settings: impl FnOnce() -> Option<CFRetained<CFDictionary>>,
+    no_proxy: &str,
+    slot_for: impl FnOnce(String) -> Arc<ScriptSlot>,
+) -> Option<ProxyRoute> {
+    let url = reqwest::Url::parse(url).ok()?;
+    let (settings, pac) = active_pac(has_env_proxy, read_settings)?;
+    let slot = slot_for(pac);
+    let resolver = PacResolver::new(slot, manual_matcher(&settings, no_proxy), no_proxy);
+    Some(resolver.resolve(&url).map_or(ProxyRoute::Direct, ProxyRoute::Via))
 }
 
 /// Fingerprint of the active macOS PAC URL, or `None`.
@@ -445,6 +471,89 @@ mod tests {
             assert!(Instant::now() < deadline, "PAC script did not finish loading in time");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+    }
+
+    /// Like `serve_pac`, but holds the answer until `gate` is set, so the script stays pending.
+    fn serve_gated_pac(body: String, gate: Arc<AtomicBool>) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                while !gate.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body.as_bytes());
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn one_shot_route_keeps_the_manual_route_until_the_script_loads() {
+        let pac_proxy = "http://127.0.0.1:3128";
+        let pac_script = r#"function FindProxyForURL(url, host) {
+            if (host == "github.com") return "PROXY 127.0.0.1:3128";
+            return "DIRECT";
+        }"#
+        .to_owned();
+        let gate = Arc::new(AtomicBool::new(false));
+        let pac_url = format!("http://127.0.0.1:{}/proxy.pac", serve_gated_pac(pac_script, Arc::clone(&gate)));
+        let slot = ScriptSlot::new(pac_url.clone(), SCRIPT_TTL, RETRY_BACKOFF, ROUTE_TTL);
+        let route = |url: &str, env: bool, enabled: bool, manual: bool| {
+            let settings = || {
+                let mut entries = vec![
+                    (
+                        unsafe { cf::kCFNetworkProxiesProxyAutoConfigEnable },
+                        as_cf_type(CFNumber::new_i32(i32::from(enabled))),
+                    ),
+                    (
+                        unsafe { cf::kCFNetworkProxiesProxyAutoConfigURLString },
+                        as_cf_type(CFString::from_str(&pac_url)),
+                    ),
+                ];
+                if manual {
+                    entries.push((unsafe { cf::kCFNetworkProxiesHTTPSEnable }, as_cf_type(CFNumber::new_i32(1))));
+                    entries.push((
+                        unsafe { cf::kCFNetworkProxiesHTTPSProxy },
+                        as_cf_type(CFString::from_str("127.0.0.1")),
+                    ));
+                    entries.push((unsafe { cf::kCFNetworkProxiesHTTPSPort }, as_cf_type(CFNumber::new_i32(7890))));
+                }
+                Some(settings_dict(entries))
+            };
+            pac_route_from(url, env, settings, "", |_| Arc::clone(&slot))
+        };
+        let github = "https://github.com/o/r/releases/download/v1/x.zip";
+        let manual = Some(ProxyRoute::Via("http://127.0.0.1:7890/".into()));
+
+        // Pending: no waiting, the manual proxy main used is answered.
+        let started = Instant::now();
+        assert_eq!(route(github, false, true, true), manual);
+        assert!(started.elapsed() < Duration::from_secs(2), "must not wait for the script");
+
+        gate.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while slot.script().is_none() {
+            assert!(Instant::now() < deadline, "PAC script did not finish loading in time");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(route(github, false, true, true), Some(ProxyRoute::Via(pac_proxy.into())));
+        // A DIRECT answer falls through to the manual proxy as in the HTTP client, else goes direct.
+        assert_eq!(route("https://elsewhere.example/x", false, true, true), manual);
+        assert_eq!(route("https://elsewhere.example/x", false, true, false), Some(ProxyRoute::Direct));
+        // No PAC applies: the caller keeps its own lookup.
+        assert_eq!(route(github, false, false, true), None);
+        assert_eq!(route(github, true, true, true), None);
     }
 
     #[tokio::test]

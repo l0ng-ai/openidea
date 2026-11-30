@@ -5023,6 +5023,7 @@ dependencies = [
  "http",
  "hyper-util",
  "ide-core",
+ "ide-http",
  "ide-language",
  "libc",
  "minisign-verify",
