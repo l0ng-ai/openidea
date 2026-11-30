@@ -3405,10 +3405,17 @@ impl LspManager {
             if changes.is_empty() {
                 continue;
             }
+            // jdtls rebuilds a source file that changed on disk but keeps the diagnostics of the
+            // open files it checked before: a reference to a class another tool adds after
+            // rewriting the open file stays "cannot be resolved" until the file is reopened.
+            // Sending the open files again makes it check them against the new sources.
+            let recheck_open = jdtls && changes.iter().any(|(p, _)| p.extension().is_some_and(|e| e == "java"));
             let changes: Vec<Value> =
                 changes.iter().map(|(p, c)| json!({ "uri": uri::path_to_uri(p), "type": *c as u8 })).collect();
             if let Err(e) = run.peer.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes })) {
                 tracing::debug!("{}: didChangeWatchedFiles: {e}", s.name);
+            } else if recheck_open {
+                self.resync_documents(&s, run.generation);
             }
         }
     }

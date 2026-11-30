@@ -482,6 +482,31 @@ async fn dart_file_watching_requires_an_explicit_registration() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn java_sources_changed_on_disk_send_the_open_files_to_jdtls_again() {
+    let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
+    let (_, main) = h.open("Main.java", "class Main { String s = Helper.greet(); }");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let s = h.launcher.state("jdtls");
+    let resent = || {
+        s.notified("textDocument/didChange")
+            .iter()
+            .filter(|v| v["textDocument"]["uri"] == uri_of(&main) && v["contentChanges"][0]["text"].is_string())
+            .count()
+    };
+    // Another tool adds the class the open file refers to.
+    let helper = h.root.join("Helper.java");
+    h.mgr.watched_files_changed(std::slice::from_ref(&helper), &[], &[], &[]);
+    eventually(|| s.notified("workspace/didChangeWatchedFiles").len() == 1).await;
+    eventually(|| resent() == 1).await;
+    // Files that are not Java sources leave the open files alone.
+    h.mgr.watched_files_changed(&[], &[h.root.join("notes.txt")], &[], &[]);
+    h.mgr.watched_files_changed(&[], &[h.root.join("pom.xml")], &[], &[]);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(resent(), 1);
+    h.mgr.shutdown_all().await;
+}
+
 // ------------------------------------------------------------------ tests
 
 #[tokio::test(flavor = "multi_thread")]
