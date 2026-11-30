@@ -54,6 +54,20 @@
 .description {
   width: 100%;
 }
+.renameForm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 14px;
+}
+.renameLabel {
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+}
+.renameError {
+  color: var(--danger);
+  font-size: var(--fs-small);
+}
 .legend {
   display: flex;
   align-items: center;
