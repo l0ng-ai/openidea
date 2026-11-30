@@ -398,10 +398,15 @@ function godotLaunch(rc: RunConfig, cwd: string): LaunchConfig {
 /** A native program under CodeLLDB, lldb-dap or GDB: program, args, cwd, env. */
 function nativeLaunch(rc: RunConfig, cwd: string, adapter: string): LaunchConfig {
   const out: LaunchConfig = { ...base(rc, adapter, cwd), program: resolveCommand(rc.command, cwd), args: [...rc.args] };
-  // `swift run <product> <args…>`: debug the product its before launch build left behind.
-  if (rc.kind === "swiftpm" && rc.params?.program && rc.params.product) {
-    out.program = join(cwd, rc.params.program);
-    out.args = rc.args.slice(rc.args.indexOf(rc.params.product) + 1);
+  // `swift run [flags] <product> <args…>`: debug the product its before launch build left behind,
+  // found by the backend with `swift build [flags] --show-bin-path`.
+  let swiftpm: { product: string; buildArgs: string[] } | undefined;
+  const product = rc.kind === "swiftpm" ? rc.params?.product : undefined;
+  if (product && rc.args.includes(product)) {
+    const at = rc.args.indexOf(product);
+    out.program = join(cwd, rc.params?.program || product);
+    out.args = rc.args.slice(at + 1);
+    swiftpm = { product, buildArgs: rc.args.slice(1, at).filter((a) => a !== "--skip-build") };
   }
   // lldb-dap takes the environment as `KEY=VALUE` strings.
   if (adapter === "lldb-dap") {
@@ -409,6 +414,7 @@ function nativeLaunch(rc: RunConfig, cwd: string, adapter: string): LaunchConfig
     const to = rc.params?.cmakeCanonicalSourceRoot;
     out.extraJson = JSON.stringify({
       env: Object.entries(rc.env).map(([k, v]) => `${k}=${v}`),
+      ...(swiftpm ? { swiftpm } : {}),
       ...(from && to && from !== to ? { sourceMap: [[from, to]] } : {}),
     });
   } else if (rc.kind === "zig-application" || rc.params?.language === "zig") {
