@@ -72,8 +72,33 @@ function readAttr(attrs: string, name: string): string | null {
   if (dq) return dq[1]!;
   const sq = new RegExp(`\\b${name}\\s*=\\s*'([^']*)'`).exec(attrs);
   if (sq) return sq[1]!;
-  const expr = new RegExp(`\\b${name}\\s*=\\s*\\{([^}]*)\\}`).exec(attrs);
-  if (expr) return expr[1]!.trim().replace(/^["']|["']$/g, "");
+  const exprStart = new RegExp(`\\b${name}\\s*=\\s*\\{`).exec(attrs);
+  if (exprStart) {
+    let depth = 1;
+    let i = exprStart.index + exprStart[0].length;
+    const start = i;
+    while (i < attrs.length && depth > 0) {
+      const ch = attrs[i]!;
+      if (ch === '"' || ch === "'") {
+        i++;
+        while (i < attrs.length && attrs[i] !== ch) {
+          if (attrs[i] === "\\") i++;
+          i++;
+        }
+      } else if (ch === "{") {
+        depth++;
+      } else if (ch === "}") {
+        depth--;
+        if (depth === 0) {
+          return attrs
+            .slice(start, i)
+            .trim()
+            .replace(/^["']|["']$/g, "");
+        }
+      }
+      i++;
+    }
+  }
   return null;
 }
 
@@ -260,7 +285,7 @@ function processNonFenceChunk(chunk: string): { out: string; executable: boolean
   // 4. Rewrite built-in documentation MDX tags (`<Note>`, `<CardGroup>`, `<Steps>`, `<Tabs>`, etc.)
   // into sanitized container HTML while keeping exact newline counts.
   text = text.replace(
-    /([ \t]*)<(\/?)([A-Z][A-Za-z0-9]*)((?:\s+[A-Za-z_][\w:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|\{[^{}]*\}|[^\s"'=<>`]+))?)*\s*)(\/?)>/g,
+    /([ \t]*)<(\/?)([A-Z][A-Za-z0-9]*)((?:\s+[A-Za-z_][\w:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|\{(?:[^{}"']|"[^"]*"|'[^']*'|\{[^{}]*\})*\}|[^\s"'=<>`]+))?)*\s*)(\/?)>/g,
     (full, leadSpaces: string, slash: string, tagName: string, attrs: string, selfSlash: string) => {
       const html = transformDocTag(slash === "/", tagName, attrs ?? "", selfSlash === "/");
       if (html === null) return full;

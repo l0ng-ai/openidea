@@ -92,6 +92,7 @@ import { applyImageZoomWidth, svgDataUrlSize } from "@/ui/svgSize";
 import styles from "./Markdown.module.css";
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
+import { isVirtualUri } from "@/platform/virtualDocs";
 import { wheelZoomStep } from "@/platform/wheelZoom";
 import { iconNode } from "@/ui/iconNode";
 import { create } from "zustand";
@@ -461,8 +462,10 @@ function MdxPreviewPane({
   const analysis = useMemo(() => analyzeAndPreprocessMdx(rawString), [rawString]);
   const staticText = useMemo(() => Text.of(analysis.markdownText.split("\n")), [analysis.markdownText]);
 
+  const virtualDoc = isVirtualUri(path);
   const restricted = project?.trusted === false;
   const liveActive =
+    !virtualDoc &&
     !restricted &&
     policy !== "off" &&
     (tabChoice === "run" ||
@@ -479,7 +482,7 @@ function MdxPreviewPane({
     );
   }
 
-  const showBanner = policy !== "off" && (!restricted || analysis.hasExecutableCode);
+  const showBanner = !virtualDoc && policy !== "off" && (!restricted || analysis.hasExecutableCode);
 
   return (
     <div className={styles.mdxPreviewStack}>

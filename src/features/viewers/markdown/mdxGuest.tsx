@@ -437,18 +437,21 @@ function TabsGuest({ children }: { children?: React.ReactNode }) {
   return (
     <div data-mdx-tabs="">
       <div className="mdx-guest-tabbar" role="tablist">
-        {items.map((item, i) => (
-          <button
-            key={i}
-            type="button"
-            role="tab"
-            aria-selected={i === idx}
-            className={i === idx ? "active" : undefined}
-            onClick={() => setActive(i)}
-          >
-            {item.props.title || item.props.label || item.props.value || `Tab ${i + 1}`}
-          </button>
-        ))}
+        {items.map((item, i) => {
+          const tabLabel = item.props.title || item.props.label || item.props.value || `Tab ${i + 1}`;
+          return (
+            <button
+              key={`${String(item.key)}:${tabLabel}`}
+              type="button"
+              role="tab"
+              aria-selected={i === idx}
+              className={i === idx ? "active" : undefined}
+              onClick={() => setActive(i)}
+            >
+              {tabLabel}
+            </button>
+          );
+        })}
       </div>
       <div className="mdx-guest-tabpanel">{items[idx]}</div>
     </div>

@@ -525,4 +525,48 @@ describe("Dynamic execution opt-in and Restricted Mode in MarkdownEditor", () =>
     );
     expect(screen.getByRole("button", { name: "Run JSX" })).toBeInTheDocument();
   });
+
+  it("keeps virtual Git revision .mdx tabs in Safe Static Mode even when mdxExecution is trusted", () => {
+    const revPayload = Array.from(
+      new TextEncoder().encode(JSON.stringify({ repo: "/p", revision: "HEAD", path: "docs/guide.mdx" })),
+      (b) => b.toString(16).padStart(2, "0"),
+    ).join("");
+    const revUri = `git-revision:${revPayload}/guide.mdx`;
+
+    useProject.setState({
+      project: { root: "/p", trusted: true } as ProjectInfo,
+      settings: { languages: { markdown: { mdxExecution: "trusted" } } } as Settings,
+    });
+    useLiveMarkdown.setState({
+      [revUri]: {
+        text: Text.of([
+          'import { Widget } from "./Widget";',
+          "",
+          '<Note title="Arrow -> Note">Historical revision</Note>',
+          "",
+          "<Widget />",
+        ]),
+        topLine: 0,
+        sourceAtEnd: false,
+        scrollSeq: 0,
+        caretLine: 0,
+        caretSeq: 0,
+        previewTop: 0,
+        fontZoom: 0,
+        find: null,
+        editorSelection: "",
+      },
+    });
+
+    render(
+      <MarkdownEditor path={revUri} tabId="tab-git-rev">
+        <div>editor</div>
+      </MarkdownEditor>,
+    );
+
+    expect(screen.getByText("Arrow -> Note")).toBeInTheDocument();
+    expect(screen.getByText("Historical revision")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Run JSX" })).toBeNull();
+    expect(screen.queryByText("Running JSX in sandbox")).toBeNull();
+  });
 });
