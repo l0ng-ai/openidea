@@ -3,7 +3,7 @@
 
 use base64::Engine;
 use hyper_util::client::proxy::matcher::Matcher;
-use ide_core::proxy_settings::ProxyRoute;
+use ide_core::proxy_settings::{ProxyRoute, ProxySettings};
 use ide_core::{IdeError, IdeResult};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -21,28 +21,41 @@ const SYSTEM_PAC: fn(&str) -> Option<ProxyRoute> = |_| None;
 /// (or, in Auto mode, the system) routes that host to.
 pub async fn connect(url: &reqwest::Url) -> IdeResult<TcpStream> {
     let route = ide_core::proxy_settings::proxy().route(url.host_str());
-    connect_with(url, route, SYSTEM_PAC, Matcher::from_system).await
+    connect_with(url, route, SYSTEM_PAC, Matcher::from_system, false).await
+}
+
+/// [`connect`] under explicit proxy `settings`; a proxy the tunnel cannot speak to (SOCKS) is skipped and
+/// the connection goes direct, as it did before the proxy was consulted at all.
+pub async fn connect_best_effort(url: &reqwest::Url, settings: &ProxySettings) -> IdeResult<TcpStream> {
+    connect_with(url, settings.route(url.host_str()), SYSTEM_PAC, Matcher::from_system, true).await
+}
+
+/// `host:port`; `host_str` already brackets an IPv6 address (the same rule as `pac.rs`'s `authority`).
+fn authority(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
 }
 
 /// The URI the system proxy settings are asked about: the scheme reqwest would use (`ws` → `http`).
 fn system_uri(url: &reqwest::Url) -> IdeResult<http::Uri> {
     let host = url.host_str().ok_or_else(|| IdeError::invalid("the URL has no host"))?;
     let port = url.port_or_known_default().ok_or_else(|| IdeError::invalid("the URL has no port"))?;
-    let target = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
+    let target = authority(host, port);
     let scheme = if url.scheme() == "wss" || url.scheme() == "https" { "https" } else { "http" };
     format!("{scheme}://{target}/").parse().map_err(|_| IdeError::invalid("invalid host"))
 }
 
-/// `connect` with the proxy settings' `route`, the PAC lookup and the system matcher injected.
+/// `connect` with the proxy settings' `route`, the PAC lookup and the system matcher injected;
+/// `skip_unusable` sends a route the tunnel cannot speak to direct instead of failing.
 async fn connect_with(
     url: &reqwest::Url,
     route: ProxyRoute,
     pac: impl FnOnce(&str) -> Option<ProxyRoute> + Send + 'static,
     matcher: impl FnOnce() -> Matcher,
+    skip_unusable: bool,
 ) -> IdeResult<TcpStream> {
     let host = url.host_str().ok_or_else(|| IdeError::invalid("the URL has no host"))?;
     let port = url.port_or_known_default().ok_or_else(|| IdeError::invalid("the URL has no port"))?;
-    let target = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
+    let target = authority(host, port);
     let proxy = match route {
         ProxyRoute::Direct => None,
         ProxyRoute::Via(via) => Some(via),
@@ -75,6 +88,7 @@ async fn connect_with(
             }
         }
     };
+    let proxy = proxy.filter(|proxy| !skip_unusable || proxy.starts_with("http://"));
     let connecting = async {
         let Some(proxy) = proxy else {
             return TcpStream::connect(&target).await.map_err(|error| reach(&target, &error));
@@ -219,7 +233,7 @@ mod tests {
             Some(ProxyRoute::Via(format!("http://{pac_proxy}")))
         };
         let url = reqwest::Url::parse("ws://pac-target.invalid:8080/s").unwrap();
-        connect_with(&url, ProxyRoute::System, pac, matcher_via(&matcher_proxy)).await.unwrap();
+        connect_with(&url, ProxyRoute::System, pac, matcher_via(&matcher_proxy), false).await.unwrap();
         assert_eq!(*seen.lock().unwrap(), "http://pac-target.invalid:8080/");
         assert!(asked(pac_asked).await.unwrap().starts_with("CONNECT pac-target.invalid:8080 HTTP/1.1\r\n"));
         assert_eq!(asked(matcher_asked).await, None, "the matcher's proxy must not be used");
@@ -235,7 +249,7 @@ mod tests {
             Some(ProxyRoute::Via(format!("http://{pac_proxy}")))
         };
         let url = reqwest::Url::parse("wss://pac-target.invalid/s").unwrap();
-        connect_with(&url, ProxyRoute::System, pac, || Matcher::builder().build()).await.unwrap();
+        connect_with(&url, ProxyRoute::System, pac, || Matcher::builder().build(), false).await.unwrap();
         assert_eq!(*seen.lock().unwrap(), "https://pac-target.invalid:443/");
     }
 
@@ -244,7 +258,7 @@ mod tests {
         let (matcher_proxy, matcher_asked) = proxy("HTTP/1.1 200 Connection established\r\n\r\n").await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = reqwest::Url::parse(&format!("ws://{}/s", listener.local_addr().unwrap())).unwrap();
-        connect_with(&url, ProxyRoute::System, |_| Some(ProxyRoute::Direct), matcher_via(&matcher_proxy))
+        connect_with(&url, ProxyRoute::System, |_| Some(ProxyRoute::Direct), matcher_via(&matcher_proxy), false)
             .await
             .unwrap();
         tokio::time::timeout(Duration::from_millis(300), listener.accept())
@@ -259,8 +273,28 @@ mod tests {
         let (matcher_proxy, matcher_asked) = proxy("HTTP/1.1 200 Connection established\r\n\r\n").await;
         let url = reqwest::Url::parse("ws://pac-target.invalid:8080/s").unwrap();
         let pac = |_: &str| Some(ProxyRoute::Via("socks5h://127.0.0.1:1080".into()));
-        connect_with(&url, ProxyRoute::System, pac, matcher_via(&matcher_proxy)).await.unwrap();
+        connect_with(&url, ProxyRoute::System, pac, matcher_via(&matcher_proxy), false).await.unwrap();
         assert!(asked(matcher_asked).await.unwrap().starts_with("CONNECT pac-target.invalid:8080 HTTP/1.1\r\n"));
+    }
+
+    #[tokio::test]
+    async fn an_unusable_proxy_is_skipped_only_when_asked() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = reqwest::Url::parse(&format!("ws://{}/s", listener.local_addr().unwrap())).unwrap();
+        let socks = || ProxyRoute::Via("socks5h://127.0.0.1:1".into());
+        let none = || Matcher::builder().build();
+        assert!(connect_with(&url, socks(), |_| None, none, false).await.unwrap_err().message.contains("socks5h"));
+        connect_with(&url, socks(), |_| None, none, true).await.unwrap();
+        listener.accept().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_ipv6_literal_is_connected_to() {
+        let Ok(listener) = TcpListener::bind("[::1]:0").await else { return }; // no IPv6 loopback here
+        let url = reqwest::Url::parse(&format!("ws://{}/s", listener.local_addr().unwrap())).unwrap();
+        connect_with(&url, ProxyRoute::Direct, |_| None, || Matcher::builder().build(), false).await.unwrap();
+        listener.accept().await.unwrap();
+        assert_eq!(authority("[::1]", 9), "[::1]:9");
     }
 
     #[test]

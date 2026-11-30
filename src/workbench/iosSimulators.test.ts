@@ -10,7 +10,13 @@ vi.mock("@/platform/ipc", async (original) => ({
   commands: { iosSimulators: () => iosSimulators() },
 }));
 
-const sim = (udid: string, state = "Shutdown"): IosSimulator => ({ udid, name: udid, runtime: "iOS 27.0", state });
+const sim = (udid: string, state = "Shutdown"): IosSimulator => ({
+  udid,
+  name: udid,
+  runtime: "iOS 27.0",
+  state,
+  physical: false,
+});
 const config = (params?: Record<string, string>) =>
   ({ id: "xcode:App", kind: "xcode", params }) as unknown as RunConfig;
 

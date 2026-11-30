@@ -25,7 +25,7 @@ describe("Xcode run configurations", () => {
         kind: "xcode",
         params: { container: "App.xcodeproj", scheme: "App", ...(simulator ? { simulator } : {}) },
       }) as unknown as RunConfig;
-    const sim = (udid: string) => ({ udid, name: udid, runtime: "iOS 27.0", state: "Shutdown" });
+    const sim = (udid: string) => ({ udid, name: udid, runtime: "iOS 27.0", state: "Shutdown", physical: false });
 
     it("runs an unpinned configuration on the toolbar's simulator", async () => {
       useIosSimulators.setState({ list: [sim("A"), sim("B")], preferred: "B" });

@@ -202,6 +202,8 @@ html[data-os="windows"] {
   --syn-escape: #cf8e6d;
   --syn-regexp: #42c3d4;
   --syn-tag: #d5b778;
+  /* Component tags of Vue templates (IDEA: HTML_CUSTOM_TAG_NAME). */
+  --syn-custom-tag: #2fbaa3;
   --syn-attribute: #bcbec4;
   --syn-todo: #8bb33d;
   --syn-link: #548af7;
@@ -479,6 +481,9 @@ html[data-os="windows"] {
   --bg-search-match: #ba9752;
   --bg-search-match-current: #f2c55c;
   --fg-search-match: #191a1c;
+  /* SearchMatch for lists/popups; editor schemes recolour --bg-search-match, not this. */
+  --bg-list-match: #ba9752;
+  --fg-list-match: #191a1c;
   --bg-dialog: #191a1c;
   --bg-popup-inline: #26282c;
   --bg-popup-advertiser: #26282c;
@@ -688,6 +693,7 @@ html[data-os="windows"] {
   --syn-escape: #0037a6;
   --syn-regexp: #264eff;
   --syn-tag: #0033b3;
+  --syn-custom-tag: #b21dbf;
   --syn-attribute: #174ad4;
   --syn-todo: #008dde;
   --syn-link: #006dcc;
@@ -850,6 +856,8 @@ html[data-os="windows"] {
   --bg-search-match: #fee6b1;
   --bg-search-match-current: #fcd47e;
   --fg-search-match: #000000;
+  --bg-list-match: #fee6b1;
+  --fg-list-match: #000000;
   --bg-dialog: #f7f8f9;
   --bg-popup-inline: #f7f8f9;
   --bg-popup-advertiser: #f7f8f9;
@@ -991,6 +999,7 @@ html[data-os="windows"] {
   --syn-escape: #e8a885;
   --syn-regexp: #6ad8e6;
   --syn-tag: #ecd39a;
+  --syn-custom-tag: #4fe0c8;
   --syn-attribute: #e3e4e8;
   --syn-todo: #aad35a;
   --syn-link: #8fb3ff;
@@ -1132,6 +1141,8 @@ html[data-os="windows"] {
   --bg-search-match: #e5bf5c;
   --bg-search-match-current: #ffd36b;
   --fg-search-match: #000000;
+  --bg-list-match: #e5bf5c;
+  --fg-list-match: #000000;
   --bg-dialog: #0e0f11;
   --traffic-close: #ff5f57;
   --traffic-close-border: #e0443e;
@@ -1294,6 +1305,8 @@ html[data-os="windows"] {
   --bg-text-search-result-current: color-mix(in srgb, var(--palette-yellow) 36%, var(--palette-bg));
   --bg-search-result: color-mix(in srgb, var(--palette-green) 22%, var(--palette-bg));
   --fg-search-match: var(--palette-fg);
+  --bg-list-match: color-mix(in srgb, var(--palette-yellow) 22%, var(--palette-bg));
+  --fg-list-match: var(--palette-fg);
   --border-tab-selected: var(--palette-accent);
   --border-indent-guide-active: var(--palette-accent);
   --focus-ring-soft: var(--palette-accent);
@@ -1383,6 +1396,7 @@ html[data-os="windows"] {
   --syn-escape: var(--palette-cyan);
   --syn-regexp: var(--palette-cyan);
   --syn-tag: var(--palette-red);
+  --syn-custom-tag: var(--palette-cyan);
   --syn-attribute: var(--palette-orange);
   --syn-todo: var(--palette-magenta);
   --syn-markup-heading: var(--palette-blue);

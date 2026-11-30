@@ -135,6 +135,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   EditorScrollDown: "editor.scrollDown",
   EditorScrollLeft: "editor.scrollLeft",
   EditorScrollRight: "editor.scrollRight",
+  ScrollTreeToCenter: "tree.scrollToCenter",
   EditorScrollUpAndMove: "editor.scrollUpAndMove",
   EditorScrollDownAndMove: "editor.scrollDownAndMove",
   EditorMoveUpAndScroll: "editor.moveUpAndScroll",

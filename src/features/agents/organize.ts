@@ -6,7 +6,14 @@
 import type { AgentTask } from "@/bindings";
 import { tx } from "@/platform/i18n";
 import { parseRemoteLocation } from "@/platform/remote";
-import { groupTasks, taskAttentionRank, taskGroupStatus, type TaskGroup } from "./model";
+import {
+  compareTaskCreated,
+  compareTaskUpdated,
+  groupTasks,
+  taskAttentionRank,
+  taskGroupStatus,
+  type TaskGroup,
+} from "./model";
 
 /** Section key of the pinned group, above every other group. */
 export const PINNED_SECTION = "pinned";
@@ -208,12 +215,16 @@ export function applyOrder(defaultSorted: AgentTask[], manual: readonly string[]
   return [...fresh, ...ordered];
 }
 
-/** The tasks of `group`, what waits for the user first, then the most recently active (or manual order). */
+/** The tasks of `group`, what waits for the user first, then creation order for active tasks (or manual order). */
 export function groupMembers(tasks: Iterable<AgentTask>, organize: TaskOrganize, group: string): AgentTask[] {
   const pinned = new Set(organize.pinned);
   const sorted = [...tasks]
     .filter((t) => organize.groupOf[t.id] === group && !pinned.has(t.id))
-    .sort((a, b) => taskAttentionRank(a) - taskAttentionRank(b) || (b.updatedMs ?? 0) - (a.updatedMs ?? 0));
+    .sort(
+      (a, b) =>
+        taskAttentionRank(a) - taskAttentionRank(b) ||
+        (taskGroupStatus(a) === "archived" ? compareTaskUpdated(a, b) : compareTaskCreated(a, b)),
+    );
   return applyOrder(sorted, organize.order?.[customSection(group)]);
 }
 
@@ -236,11 +247,19 @@ export function statusGroups(tasks: Iterable<AgentTask>, organize: TaskOrganize)
   }));
 }
 
-/** The pinned tasks, most recently active first (or manual order). */
+/** The pinned tasks, in pinned order (or manual order when rearranged). */
 export function pinnedMembers(tasks: Iterable<AgentTask>, organize: TaskOrganize): AgentTask[] {
-  const pinned = new Set(organize.pinned);
-  const sorted = [...tasks].filter((t) => pinned.has(t.id)).sort((a, b) => (b.updatedMs ?? 0) - (a.updatedMs ?? 0));
-  return applyOrder(sorted, organize.order?.[PINNED_SECTION]);
+  const byId = new Map<string, AgentTask>();
+  for (const task of tasks) byId.set(task.id, task);
+  const seen = new Set<string>();
+  const ordered: AgentTask[] = [];
+  for (const id of organize.pinned) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const task = byId.get(id);
+    if (task) ordered.push(task);
+  }
+  return applyOrder(ordered, organize.order?.[PINNED_SECTION]);
 }
 
 function placeId(
