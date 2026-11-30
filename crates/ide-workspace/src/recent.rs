@@ -631,10 +631,7 @@ mod tests {
 
     #[test]
     fn expands_jetbrains_path_variables() {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path();
-        let config = home.join("config");
-        let config = config.as_path();
+        let (home, config) = (Path::new("/home/me"), Path::new("/cfg/IDE"));
         assert_eq!(expand_jetbrains_path("$USER_HOME$/a/b", Some(home), config), Some(home.join("a").join("b")));
         assert_eq!(expand_jetbrains_path("$APPLICATION_CONFIG_DIR$/x", Some(home), config), Some(config.join("x")));
         assert_eq!(expand_jetbrains_path("$USER_HOME$", Some(home), config), Some(home.to_path_buf()));
