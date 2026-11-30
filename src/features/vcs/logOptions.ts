@@ -86,6 +86,24 @@ export const DEFAULT_LOG_OPTIONS: LogOptions = {
 /** Options that change which commits the backend returns (a reload is needed). */
 export const QUERY_OPTIONS: ReadonlyArray<keyof LogOptions> = ["sort", "firstParent", "noMerges"];
 
+const APPLICATION_LOG_OPTION_KEYS = [
+  "compactRefs",
+  "tagNames",
+  "commitTimestamp",
+  "refsOnLeft",
+  "showAuthor",
+  "showDate",
+  "showHash",
+  "showSignature",
+  "showGitHubChecks",
+  "diffPreview",
+  "changesFromParents",
+  "diffLocation",
+  "columnOrder",
+] as const satisfies readonly (keyof LogOptions)[];
+
+export type ApplicationLogOptions = Pick<LogOptions, (typeof APPLICATION_LOG_OPTION_KEYS)[number]>;
+
 const KEY = "openidea.vcs.logOptions";
 
 export function parseLogOptions(raw: unknown): LogOptions {
@@ -112,16 +130,20 @@ export function parseLogOptions(raw: unknown): LogOptions {
   return out;
 }
 
-function load(): LogOptions {
+function pickApplicationOptions(options: LogOptions): ApplicationLogOptions {
+  return Object.fromEntries(APPLICATION_LOG_OPTION_KEYS.map((key) => [key, options[key]])) as ApplicationLogOptions;
+}
+
+function loadApplicationOptions(): ApplicationLogOptions {
   try {
     const raw = localStorage.getItem(KEY);
-    return parseLogOptions(raw ? JSON.parse(raw) : null);
+    return pickApplicationOptions(parseLogOptions(raw ? JSON.parse(raw) : null));
   } catch {
-    return { ...DEFAULT_LOG_OPTIONS };
+    return pickApplicationOptions(DEFAULT_LOG_OPTIONS);
   }
 }
 
-export const rootLogOptions = create<LogOptions>(() => load());
+export const rootLogOptions = create<LogOptions>(() => ({ ...DEFAULT_LOG_OPTIONS, ...loadApplicationOptions() }));
 export const useLogOptions = Object.assign(function useScopedLogOptions<T = LogOptions>(
   selector?: (state: LogOptions) => T,
 ): T {
@@ -129,13 +151,25 @@ export const useLogOptions = Object.assign(function useScopedLogOptions<T = LogO
   return rootLogOptions((state) => (selector ? selector(scoped ?? state) : ((scoped ?? state) as T)));
 }, rootLogOptions);
 
+export function applicationLogOptions(options: LogOptions = rootLogOptions.getState()): ApplicationLogOptions {
+  return pickApplicationOptions(options);
+}
+
+export function withApplicationLogOptions(options: Partial<LogOptions>): LogOptions {
+  return { ...DEFAULT_LOG_OPTIONS, ...options, ...applicationLogOptions() };
+}
+
+export function setActiveLogOptions(options: Partial<LogOptions>): void {
+  rootLogOptions.setState(withApplicationLogOptions(options));
+}
+
 // Settings › Version Control › Log edits them from the Settings window too.
 if (typeof window !== "undefined")
   window.addEventListener("storage", (e) => {
-    if (e.key === KEY) useLogOptions.setState(load());
+    if (e.key === KEY) rootLogOptions.setState((state) => ({ ...state, ...loadApplicationOptions() }));
   });
 
-export const logOptions = () => useLogOptions.getState();
+export const logOptions = () => rootLogOptions.getState();
 
 export type RefKind = "head" | "local" | "remote" | "tag";
 
@@ -184,13 +218,14 @@ export function refLabels(
   return out;
 }
 
-/** Updates options and persists them; returns whether the log has to be reloaded. */
+/** Updates options and persists application-level properties; returns whether the log has to be reloaded. */
 export function setLogOptions(patch: Partial<LogOptions>): boolean {
-  const before = useLogOptions.getState();
-  useLogOptions.setState(patch);
-  const after = useLogOptions.getState();
+  const before = rootLogOptions.getState();
+  const after = { ...before, ...patch };
+  rootLogOptions.setState(after);
   try {
-    localStorage.setItem(KEY, JSON.stringify(after));
+    // Per-tab properties are saved in the log session, not in the application store.
+    localStorage.setItem(KEY, JSON.stringify(applicationLogOptions(after)));
   } catch {
     // Storage unavailable: the options last for this session.
   }
