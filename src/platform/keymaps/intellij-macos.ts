@@ -389,6 +389,8 @@ export const intellijMacos: Record<string, string[]> = {
   "vcs.addToVcs": ["Meta+Alt+A"],
   "vcs.showDiff": ["Meta+D"],
   "vcs.log.changes.showDiff": ["Meta+D"],
+  "vcs.log.changes.createPatch": [],
+  "vcs.log.changes.copyPatch": [],
   "vcs.showDiffInNewWindow": [],
   "vcs.nextChange": ["Ctrl+Alt+Shift+Down"],
   "vcs.prevChange": ["Ctrl+Alt+Shift+Up"],
