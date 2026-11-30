@@ -26,7 +26,8 @@ import { selectionMarks } from "@/editor/core/cm/selectionMarks";
 import { seamlessSelection } from "@/editor/core/cm/selectionLayer";
 import { multiCaretMouse } from "@/editor/core/cm/multiCaret";
 import { findLanguageDescription, loadSupport } from "@/editor/core/cm/languages";
-import { tooltipBounds } from "@/editor/core/cm/setup";
+import { effectiveIndent, indentExtension, tooltipBounds } from "@/editor/core/cm/setup";
+import { useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
 import { setContext } from "@/platform/context";
 import type { CellReveal, NotebookSession } from "./session";
@@ -67,6 +68,7 @@ export function CellEditor({
 }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
+  const editorSettings = useProject((s) => s.settings?.editor);
   const readonly = useRef(new Compartment());
   const services = useRef(new Compartment());
   const initialSource = useRef(source);
@@ -88,6 +90,7 @@ export function CellEditor({
       highlightSpecialChars(),
       bracketMatching(),
       indentOnInput(),
+      indentExtension(effectiveIndent(editorSettings, undefined)),
       Prec.highest(
         keymap.of([
           {
@@ -172,7 +175,7 @@ export function CellEditor({
       view.current = null;
       editor.destroy();
     };
-  }, [session, id, type]);
+  }, [session, id, type, editorSettings]);
   useLayoutEffect(() => {
     const editor = view.current;
     if (!editor) return;
