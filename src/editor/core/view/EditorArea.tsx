@@ -225,6 +225,11 @@ function PaneView({ paneId }: { paneId: string }) {
     return tabs.map((t, i) => {
       const full = names[i]!;
       const dot = full.lastIndexOf(".");
+      const kindTint = tabTint(t.input, kinds);
+      const tint =
+        tints[i] ||
+        kindTint ||
+        (fileColors && t.input.kind === "file" && t.input.path ? fileColors(t.input.path) : undefined);
       const name = tabLabels[i] ?? (t.input.kind === "file" && !showExtension && dot > 0 ? full.slice(0, dot) : full);
       const dupe = !showDirectoryForNonUnique
         ? null
@@ -267,11 +272,10 @@ function PaneView({ paneId }: { paneId: string }) {
         // (middle click, Shift+click, Delete) alive when its position is None.
         showCloseButton,
         color: colors[i] || undefined,
-        tint:
-          tints[i] ||
-          tabTint(t.input, kinds) ||
-          (fileColors && t.input.kind === "file" && t.input.path ? fileColors(t.input.path) : undefined),
-        tintStrength: tints[i] ? undefined : "var(--file-tint-strength)",
+        tint,
+        // A decoration-tinted tab keeps the full `--tint-strength`; only the softer file
+        // colour drops to `--file-tint-strength`, so a table matches its console.
+        tintStrength: tints[i] || kindTint ? undefined : "var(--file-tint-strength)",
         tooltip: virtualTooltip(t.input) ?? (showFullPathOnHover ? (t.input.path ?? name) : undefined),
         trailing: kindMark,
       };
