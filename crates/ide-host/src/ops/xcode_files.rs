@@ -97,7 +97,7 @@ pub fn file_sync(root: &Path, created: &[PathBuf], removed: &[PathBuf]) -> Optio
         }
     }
     let (projects, files) = classic?;
-    // ponytail: plain string checks on project.pbxproj, no parsing; a project mixing groups and
+    // Plain string checks on project.pbxproj, no parsing; a project mixing groups and
     // synchronized folders counts as synchronized, as does a name that's taken by another file.
     let texts: Vec<String> =
         projects.iter().filter_map(|p| std::fs::read_to_string(p.join("project.pbxproj")).ok()).collect();
