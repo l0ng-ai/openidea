@@ -1598,10 +1598,20 @@ impl LspManager {
         cancel: Option<&CancellationToken>,
         timeout: Duration,
     ) -> IdeResult<R> {
-        let params = serde_json::to_value(params).map_err(|e| IdeError::internal(e.to_string()))?;
+        let mut params = serde_json::to_value(params).map_err(|e| IdeError::internal(e.to_string()))?;
+        // ImplementationParams accepts an optional client work-done token. Servers
+        // may report on it even when implementationProvider is advertised as `true`.
+        let progress = (method == "textDocument/implementation")
+            .then(|| t.server.track_request_progress(t.run.generation, self.sink(), cancel));
+        let cancel = if let Some(progress) = &progress {
+            params["workDoneToken"] = json!(progress.wire_token());
+            Some(progress.cancel.clone())
+        } else {
+            cancel.cloned()
+        };
         let stamp = self.injected_request_stamp(&params);
         let fut = async {
-            let mut value = t.run.peer.request::<Value, Value>(method, params, cancel.cloned()).await?;
+            let mut value = t.run.peer.request::<Value, Value>(method, params, cancel).await?;
             virtual_doc::normalize_uris(&mut value);
             serde_json::from_value(value).map_err(|e| RpcError::Protocol(format!("{method}: {e}")))
         };
