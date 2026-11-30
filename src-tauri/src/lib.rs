@@ -324,7 +324,7 @@ pub fn run() {
                         Some(w) if w.quitting() => ide_agent::AgentShutdownReason::Quit,
                         _ => ide_agent::AgentShutdownReason::WindowClose,
                     };
-                    state.updates.forget_window(window.label());
+                    crate::updates::window_closed(window.app_handle(), window.label());
                     state.close_project_with(window.label(), reason);
                     state.plugins.forget_client(window.label());
                 }

@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, State, WebviewWindow, Window};
 
@@ -749,8 +748,14 @@ pub fn app_update_status(state: State<'_, AppState>) -> IdeResult<UpdateStatus> 
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub fn app_update_announcement(state: State<'_, AppState>, version: String, automatic: bool) -> IdeResult<bool> {
-    let claimed = state.updates.state.lock().policy.announce(&version);
+pub fn app_update_announcement(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    version: String,
+    automatic: bool,
+) -> IdeResult<bool> {
+    let owner = automatic.then(|| window.label());
+    let claimed = state.updates.state.lock().policy.announce_for_window(&version, owner);
     Ok(!automatic || claimed)
 }
 
@@ -766,7 +771,7 @@ pub enum UpdateProgress {
 
 /// Limits download events to one per whole percent (or per 256 KiB without a length).
 #[derive(Default)]
-struct ProgressThrottle {
+pub(crate) struct ProgressThrottle {
     last_step: Option<u64>,
 }
 
@@ -774,7 +779,7 @@ impl ProgressThrottle {
     const UNKNOWN_STEP: u64 = 256 * 1024;
 
     /// Converts the downloader's absolute byte count into a throttled event.
-    fn report(&mut self, downloaded: u64, total: Option<u64>) -> Option<UpdateProgress> {
+    pub(crate) fn report(&mut self, downloaded: u64, total: Option<u64>) -> Option<UpdateProgress> {
         let step = match total {
             Some(t) if t > 0 => downloaded.min(t) * 100 / t,
             _ => downloaded / Self::UNKNOWN_STEP,
@@ -787,73 +792,20 @@ impl ProgressThrottle {
     }
 }
 
-/// Set while an update is being downloaded or installed (by any window).
-static INSTALLING: AtomicBool = AtomicBool::new(false);
-
-struct InstallingGuard;
-
-impl InstallingGuard {
-    fn acquire() -> Option<Self> {
-        (!INSTALLING.swap(true, Ordering::SeqCst)).then_some(Self)
-    }
-}
-
-impl Drop for InstallingGuard {
-    fn drop(&mut self) {
-        INSTALLING.store(false, Ordering::SeqCst);
-    }
-}
-
 /// Downloads and installs the available update, streaming progress to `on_progress`.
 /// Cancellable through `request` until the download completes; the UI then restarts
-/// with `app_restart`. One install runs at a time.
+/// with `app_restart`. One install runs at a time; additional callers join the active install.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
 pub async fn app_install_update(
     app: AppHandle,
-    state: State<'_, AppState>,
+    window: WebviewWindow,
     source: UpdateSource,
     request: RequestId,
     on_progress: Channel<UpdateProgress>,
 ) -> IdeResult<()> {
-    let _guard =
-        InstallingGuard::acquire().ok_or_else(|| IdeError::unavailable("an update is already being installed"))?;
-    let token = state.host.begin_request(request);
-    let result = async {
-        let mut throttle = ProgressThrottle::default();
-        let progress = on_progress.clone();
-        let downloaded = tokio::select! {
-            result = crate::updates::download_update(&app, source, &token, move |done, total| {
-                if let Some(p) = throttle.report(done, total) {
-                    let _ = progress.send(p);
-                }
-            }) => result?,
-            _ = token.cancelled() => return Err(IdeError::cancelled()),
-        };
-        let crate::updates::DownloadedUpdate { update, bytes, path } = downloaded;
-        if token.is_cancelled() {
-            return Err(IdeError::cancelled());
-        }
-        let _ = on_progress.send(UpdateProgress::Installing);
-        let installed = tauri::async_runtime::spawn_blocking(move || {
-            #[cfg(windows)]
-            if update.target.ends_with("-portable") {
-                let exe = tauri::utils::platform::current_exe()?;
-                return ide_tools::portable_update::install(&exe, &bytes);
-            }
-            update.install(bytes).map_err(|e| IdeError::internal(e.to_string()))
-        })
-        .await
-        .map_err(|e| IdeError::internal(e.to_string()))?;
-        if installed.is_ok() {
-            let _ = tokio::fs::remove_file(path).await;
-        }
-        installed
-    }
-    .await;
-    state.host.end_request(request);
-    result
+    crate::updates::install_update(&app, window.label(), source, request, on_progress).await
 }
 
 /// Release notes of `version` from the update manifest (`latest.json`), read

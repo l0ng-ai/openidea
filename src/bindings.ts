@@ -16061,10 +16061,23 @@ export type UpdateProgress =
 
 export type UpdateSource = "github" | "cnb";
 
+/**  Stage of an application-wide update installation, broadcast to every window. */
+export type UpdateInstallPhase = { phase: "downloading"; downloaded: number | null; total: number | null } | { phase: "installing" } | { phase: "installed" } | { phase: "cancelled" } | { phase: "failed"; message: string };
+
+/**  Process-wide state of the active or most recent update installation. */
+export type UpdateInstallState = {
+	version: string,
+	source: UpdateSource,
+	requestId: number,
+	phase: UpdateInstallPhase,
+};
+
 export type UpdateStatus = {
 	/**  Unix milliseconds of the last successful check in this process. */
 	lastChecked: number | null,
 	checking: boolean,
+	/**  Process-wide state of the active or most recent update installation. */
+	install?: UpdateInstallState | null,
 };
 
 export type UpstreamTracking = {
