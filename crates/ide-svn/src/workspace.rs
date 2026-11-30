@@ -211,7 +211,7 @@ impl WorkingCopy {
         self.entries_at(paths, &[])
     }
 
-    fn entries_at(&self, paths: &[PathBuf], flags: &[&str]) -> IdeResult<Vec<StatusEntry>> {
+    pub(crate) fn entries_at(&self, paths: &[PathBuf], flags: &[&str]) -> IdeResult<Vec<StatusEntry>> {
         let head = [&["status", "--xml", "--ignore-externals"], flags].concat();
         let outputs = if paths.is_empty() {
             self.each_batch(&head, std::slice::from_ref(&self.root))?

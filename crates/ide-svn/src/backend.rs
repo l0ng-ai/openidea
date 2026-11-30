@@ -472,6 +472,46 @@ impl WorkingCopy {
         for path in outermost(gone) {
             remove(&path);
         }
+        self.unschedule_emptied_folders(&targets, false)
+    }
+
+    /// Added folders above `paths` with nothing scheduled left in them go back to
+    /// unversioned too, as a Git folder is nothing without its files; svn would otherwise
+    /// commit them empty. `remove_empty`: a discard also removes them when nothing is in them.
+    fn unschedule_emptied_folders(&self, paths: &[PathBuf], remove_empty: bool) -> IdeResult<()> {
+        let mut dirs: Vec<PathBuf> = paths
+            .iter()
+            .flat_map(|p| p.ancestors().skip(1))
+            .filter(|d| d.starts_with(self.root()) && *d != self.wc_root())
+            .map(Path::to_path_buf)
+            .collect();
+        dirs.sort();
+        dirs.dedup();
+        if dirs.is_empty() {
+            return Ok(());
+        }
+        let added: HashSet<String> = self
+            .entries_at(&dirs, &["--depth", "empty"])?
+            .into_iter()
+            .filter(|e| e.item == "added" && !e.copied)
+            .map(|e| e.path)
+            .collect();
+        dirs.retain(|d| added.contains(d.to_string_lossy().as_ref()));
+        // The deepest first: a folder is empty of changes only once those below it are.
+        dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+        for dir in dirs {
+            let scheduled = self
+                .entries(std::slice::from_ref(&dir))?
+                .iter()
+                .any(|e| Path::new(&e.path) != dir && !matches!(e.item.as_str(), "unversioned" | "ignored"));
+            if scheduled {
+                continue;
+            }
+            self.run(&[args(["revert", "--depth", "infinity"]), vec![target(&dir)]].concat())?;
+            if remove_empty && std::fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_none()) {
+                let _ = std::fs::remove_dir(&dir);
+            }
+        }
         Ok(())
     }
 
@@ -510,10 +550,11 @@ impl WorkingCopy {
             }
         }
         // An added file has no base to return to: svn keeps it as unversioned, discard removes it.
-        for path in outermost(added) {
-            remove(&path);
+        let added = outermost(added);
+        for path in &added {
+            remove(path);
         }
-        Ok(())
+        self.unschedule_emptied_folders(&added, true)
     }
 
     fn submit(&self, message: &str, options: &CommitOptions) -> IdeResult<String> {
@@ -793,14 +834,32 @@ impl Backend for WorkingCopy {
         self.merge_versions(path, encoding)
     }
 
+    /// Accept Yours / Accept Theirs. svn takes `mine-full` / `theirs-full` for text and
+    /// property conflicts, but only `working` for a tree conflict: there Yours keeps the
+    /// working copy as it is, and Theirs discards the local side, leaving what the update or
+    /// switch brought (as IntelliJ's svn4idea does).
     fn accept_conflict_side(&self, paths: &[PathBuf], side: ConflictSide) -> IdeResult<()> {
-        self.resolve(
-            paths,
-            match side {
-                ConflictSide::Ours => crate::ResolveAccept::MineFull,
-                ConflictSide::Theirs => crate::ResolveAccept::TheirsFull,
-            },
-        )
+        let tree: Vec<PathBuf> = self
+            .entries_at(&self.inside(paths), &["--depth", "empty"])?
+            .into_iter()
+            .filter(|e| e.tree_conflicted)
+            .map(|e| PathBuf::from(e.path))
+            .collect();
+        let rest: Vec<PathBuf> = paths.iter().filter(|p| !tree.contains(p)).cloned().collect();
+        if !rest.is_empty() {
+            self.resolve(
+                &rest,
+                match side {
+                    ConflictSide::Ours => crate::ResolveAccept::MineFull,
+                    ConflictSide::Theirs => crate::ResolveAccept::TheirsFull,
+                },
+            )?;
+        }
+        match side {
+            _ if tree.is_empty() => Ok(()),
+            ConflictSide::Ours => self.resolve(&tree, crate::ResolveAccept::Working),
+            ConflictSide::Theirs => self.revert(&tree),
+        }
     }
 
     fn mark_resolved(&self, paths: &[PathBuf]) -> IdeResult<()> {

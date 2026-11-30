@@ -444,11 +444,8 @@ fn m2_git_inside_a_working_copy() {
 
 // ---- 3. status codes ----
 
-/// Every state `svn status` reports, and how the Changes view shows it. Columns per
-/// `svn help status`; stat_tests.py is svn's own authority.
-#[test]
-fn m3_status_codes() {
-    let Some(repo) = repo() else { return };
+/// A working copy with one file or folder in every state `svn status` reports.
+fn every_state(repo: &Repo) -> ide_svn::WorkingCopy {
     let cancel = CancellationToken::new();
     let wc = repo.checkout("wc");
     let names = [
@@ -510,7 +507,16 @@ fn m3_status_codes() {
     std::fs::write(other2.root().join("conflicted.txt"), "theirs again\n").unwrap();
     commit(&other2, &[], "theirs again");
     wc.update(&[p("conflicted.txt")], None, &cancel).unwrap();
+    wc
+}
 
+/// Every state `svn status` reports, and how the Changes view shows it. Columns per
+/// `svn help status`; stat_tests.py is svn's own authority.
+#[test]
+fn m3_status_codes() {
+    let Some(repo) = repo() else { return };
+    let wc = every_state(&repo);
+    let p = |n: &str| wc.root().join(n);
     let svn = svn_status(&repo, &wc);
     for (letters, name) in [
         ("A       added.txt", "added"),
@@ -579,4 +585,642 @@ fn m3_locked_working_copy_is_no_change() {
     assert!(status.success());
     assert!(svn_status(&repo, &wc).starts_with("  L"));
     assert!(wc.status().unwrap().is_empty(), "{:?}", rows(&wc));
+}
+
+// ---- 4. write operations ----
+
+fn message_of(repo: &Repo, revision: &str) -> String {
+    let xml = repo.svn(&repo.base, &["log", "--xml", "-r", revision, &repo.url]);
+    let start = xml.find("<msg>").map(|i| i + 5);
+    start.map(|s| xml[s..xml.find("</msg>").unwrap()].to_owned()).unwrap_or_default()
+}
+
+/// Commit shapes: a move (both halves), a copy, a property change, and messages svn and
+/// a command line could take apart. commit_tests.py, move_tests.py, copy_tests.py.
+#[test]
+fn m4_commit_shapes_and_messages() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        write(&wc, name, &format!("{name}\n"));
+    }
+    wc.files_added(&[p("a.txt"), p("b.txt"), p("c.txt")]).unwrap();
+    commit(&wc, &[], "base");
+
+    // The destination of a move alone: its source goes with it.
+    std::fs::create_dir(p("dir")).unwrap();
+    std::fs::rename(p("a.txt"), p("dir/a2.txt")).unwrap();
+    wc.file_moved(&p("a.txt"), &p("dir/a2.txt")).unwrap();
+    let r = commit(&wc, &[p("dir/a2.txt")], "move");
+    let changed = repo.svn(&repo.base, &["log", "-v", "-q", "-r", &r, &repo.url]);
+    assert!(
+        changed.contains("D /trunk/a.txt") && changed.contains("A /trunk/dir/a2.txt (from /trunk/a.txt:"),
+        "{changed}"
+    );
+    assert!(wc.status().unwrap().is_empty(), "{:?}", rows(&wc));
+
+    // A copy, with history.
+    repo.svn(wc.root(), &["copy", "-q", "b.txt", "b-copy.txt"]);
+    let r = commit(&wc, &[p("b-copy.txt")], "copy");
+    assert!(
+        repo.svn(&repo.base, &["log", "-v", "-q", "-r", &r, &repo.url])
+            .contains("A /trunk/b-copy.txt (from /trunk/b.txt:")
+    );
+
+    // Properties only.
+    wc.set_property(&p("c.txt"), "review", Some("done")).unwrap();
+    let r = commit(&wc, &[p("c.txt")], "props");
+    assert!(repo.svn(&repo.base, &["log", "-v", "-q", "-r", &r, &repo.url]).contains("M /trunk/c.txt"));
+    assert_eq!(std::fs::read_to_string(p("c.txt")).unwrap(), "c.txt\n");
+
+    // Messages: each comes back as written (svn stores a message without its trailing newline as is).
+    for message in
+        ["中文说明 日本語", "emoji 🎉 done", "subject\n\nbody line 1\nbody line 2", "-m --not-an-option", "--", ""]
+    {
+        std::fs::write(p("b.txt"), format!("{message:?}\n")).unwrap();
+        let r = commit(&wc, &[p("b.txt")], message);
+        assert_eq!(message_of(&repo, &r), message, "{message:?}");
+    }
+}
+
+/// A commit svn refuses: the file was deleted or changed on the server, or someone else
+/// holds its lock. svn:needs-lock files go back to read-only once committed.
+/// commit_tests.py (out-of-date), lock_tests.py.
+#[test]
+fn m4_commits_svn_refuses() {
+    let Some(repo) = repo() else { return };
+    let cancel = CancellationToken::new();
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "gone.txt", "g\n");
+    write(&wc, "locked.txt", "l\n");
+    wc.files_added(&[p("gone.txt"), p("locked.txt")]).unwrap();
+    wc.set_property(&p("locked.txt"), "svn:needs-lock", Some("*")).unwrap();
+    commit(&wc, &[], "base");
+    let other = repo.checkout("other");
+    repo.svn(other.root(), &["delete", "-q", "gone.txt"]);
+    commit(&other, &[], "delete");
+
+    std::fs::write(p("gone.txt"), "edited\n").unwrap();
+    let err = wc.commit("edit", &Default::default(), &|_: &Path| Ok(utf8())).unwrap_err();
+    assert!(err.message.starts_with("out of date"), "{err:?}");
+
+    // needs-lock: locked by the other working copy, so this one cannot commit.
+    other.lock(&[other.root().join("locked.txt")], "theirs", false, &cancel).unwrap();
+    wc.discard(&[p("gone.txt")]).unwrap();
+    wc.update(&[], None, &cancel).unwrap();
+    assert!(std::fs::metadata(p("locked.txt")).unwrap().permissions().readonly());
+    let mut perms = std::fs::metadata(p("locked.txt")).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    std::fs::set_permissions(p("locked.txt"), perms).unwrap();
+    std::fs::write(p("locked.txt"), "mine\n").unwrap();
+    let err = wc.commit("edit", &Default::default(), &|_: &Path| Ok(utf8())).unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::PermissionDenied, "{err:?}");
+    // Stealing the lock, committing, and the file is read-only and unlocked again.
+    wc.lock(&[p("locked.txt")], "stolen", true, &cancel).unwrap();
+    assert!(repo.svn(other.root(), &["status", "-u"]).contains("     T  "), "the other lock is stolen");
+    commit(&wc, &[], "with the lock");
+    assert!(std::fs::metadata(p("locked.txt")).unwrap().permissions().readonly());
+    assert!(wc.entries(&[p("locked.txt")]).unwrap().iter().all(|e| e.lock.is_none()), "the commit released the lock");
+    // Unlock by force of someone else's lock.
+    other.update(&[], None, &cancel).unwrap();
+    other.lock(&[other.root().join("locked.txt")], "again", false, &cancel).unwrap();
+    assert!(wc.unlock(&[p("locked.txt")], false, &cancel).is_err(), "not my lock");
+    wc.unlock(&[p("locked.txt")], true, &cancel).unwrap();
+    assert!(!repo.svn(&repo.base, &["info", &format!("{}/trunk/locked.txt", repo.url)]).contains("Lock Owner"));
+}
+
+/// Discard, unstage and stage of every state `svn status` reports. revert_tests.py.
+#[test]
+fn m4_discard_unstage_and_stage_every_state() {
+    let Some(repo) = repo() else { return };
+    let wc = every_state(&repo);
+    let p = |n: &str| wc.root().join(n);
+
+    // Stage: unversioned and missing files become additions and deletions.
+    wc.stage(&[p("unversioned.txt"), p("missing.txt")]).unwrap();
+    let after = rows(&wc);
+    assert!(
+        after.contains(&"unversioned.txt:Added".to_owned()) && after.contains(&"missing.txt:Deleted".to_owned()),
+        "{after:?}"
+    );
+    // Unstage: additions become unversioned, the disk stays.
+    wc.unstage(&[p("unversioned.txt"), p("added.txt"), p("newdir/a.txt")]).unwrap();
+    let after = rows(&wc);
+    for row in ["unversioned.txt:Untracked", "added.txt:Untracked"] {
+        assert!(after.contains(&row.to_owned()), "{row} in {after:?}");
+    }
+    assert!(p("added.txt").exists() && p("newdir/a.txt").exists());
+    wc.unstage(&[p("newdir/deep/b.txt")]).unwrap();
+    assert!(
+        rows(&wc).contains(&"newdir:Untracked".to_owned()),
+        "an added folder with nothing added in it is new again: {:?}",
+        rows(&wc)
+    );
+
+    // Discard of every row: back to the base revision, new files gone.
+    let all: Vec<PathBuf> = wc.status().unwrap().into_iter().map(|f| f.path.into()).collect();
+    wc.discard(&all).unwrap();
+    assert!(wc.status().unwrap().is_empty(), "{:?}\n{}", rows(&wc), svn_status(&repo, &wc));
+    for name in
+        ["modified.txt", "deleted.txt", "missing.txt", "obstructed.txt", "props.txt", "moved-from.txt", "replaced.txt"]
+    {
+        assert!(p(name).is_file(), "{name}");
+    }
+    assert_eq!(std::fs::read_to_string(p("modified.txt")).unwrap(), "base\n");
+    assert_eq!(std::fs::read_to_string(p("replaced.txt")).unwrap(), "base\n");
+    assert!(p("olddir/sub/deeper.txt").is_file());
+    for gone in ["added.txt", "newdir", "unversioned.txt", "moved-to.txt", "copied-to.txt", "conflicted.txt.mine"] {
+        assert!(!p(gone).exists(), "{gone}");
+    }
+    assert!(wc.properties(&p("props.txt")).unwrap().is_empty());
+    // What is no change stays: the lock, the switch, ignored files.
+    assert!(wc.entries(&[p("locked.txt")]).unwrap()[0].lock.is_some());
+    assert!(svn_status(&repo, &wc).contains("    S   switched"));
+    assert!(p("build.log").exists() && p("ignored-dir/inside.txt").exists());
+}
+
+/// A folder whose only change is a property: discard and unstage of it leave its files' own
+/// changes alone.
+#[test]
+fn m4_folder_property_change_alone() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "d/f.txt", "f\n");
+    wc.files_added(&[p("d")]).unwrap();
+    commit(&wc, &[], "base");
+    wc.set_property(&p("d"), "svn:ignore", Some("*.tmp")).unwrap();
+    std::fs::write(p("d/f.txt"), "edited\n").unwrap();
+    write(&wc, "d/new.txt", "n\n");
+    wc.files_added(&[p("d/new.txt")]).unwrap();
+    assert_eq!(rows(&wc), ["d/f.txt:Modified", "d/new.txt:Added", "d:Modified"]);
+    wc.unstage(&[p("d")]).unwrap();
+    assert_eq!(rows(&wc), ["d/f.txt:Modified", "d/new.txt:Added", "d:Modified"], "a property change is no addition");
+    wc.discard(&[p("d")]).unwrap();
+    assert_eq!(rows(&wc), ["d/f.txt:Modified", "d/new.txt:Added"]);
+    assert_eq!(std::fs::read_to_string(p("d/f.txt")).unwrap(), "edited\n");
+}
+
+/// What the project tree does on disk, and what svn records. move_tests.py, IntelliJ
+/// SvnAddTest / SvnDeleteTest / SvnRenameTest.
+#[test]
+fn m4_ide_file_operations() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "a/one.txt", "1\n");
+    write(&wc, "a/two.txt", "2\n");
+    write(&wc, "b/three.txt", "3\n");
+    write(&wc, "c/four.txt", "4\n");
+    wc.files_added(&[p("a"), p("b"), p("c")]).unwrap();
+    wc.set_property(wc.root(), "svn:ignore", Some("build\n*.log")).unwrap();
+    commit(&wc, &[], "base");
+
+    // New files where svn:ignore covers them are left unversioned and out of sight.
+    write(&wc, "build/out.txt", "o\n");
+    write(&wc, "x.log", "l\n");
+    write(&wc, "a/fresh.txt", "f\n");
+    wc.files_added(&[p("build/out.txt"), p("build"), p("x.log"), p("a/fresh.txt")]).unwrap();
+    assert_eq!(rows(&wc), ["a/fresh.txt:Added"]);
+    assert!(!svn_status(&repo, &wc).contains("build"));
+
+    // Across folders, and into a folder that is new.
+    std::fs::rename(p("a/one.txt"), p("b/one.txt")).unwrap();
+    wc.file_moved(&p("a/one.txt"), &p("b/one.txt")).unwrap();
+    std::fs::create_dir_all(p("new/deeper")).unwrap();
+    std::fs::rename(p("a/two.txt"), p("new/deeper/two.txt")).unwrap();
+    wc.file_moved(&p("a/two.txt"), &p("new/deeper/two.txt")).unwrap();
+    let status = wc.status().unwrap();
+    let renamed: Vec<(&str, Option<&str>)> = status
+        .iter()
+        .filter(|f| f.unstaged == Some(ChangeKind::Renamed))
+        .map(|f| (f.rel_path.as_str(), f.renamed_from.as_deref()))
+        .collect();
+    assert_eq!(
+        renamed,
+        [("b/one.txt", Some("a/one.txt")), ("new/deeper/two.txt", Some("a/two.txt"))],
+        "{:?}",
+        rows(&wc)
+    );
+
+    // Out of the working copy: a deletion here.
+    let outside = repo.base.join("outside.txt");
+    std::fs::rename(p("b/three.txt"), &outside).unwrap();
+    wc.file_moved(&p("b/three.txt"), &outside).unwrap();
+    assert!(rows(&wc).contains(&"b/three.txt:Deleted".to_owned()), "{:?}", rows(&wc));
+
+    // A folder deleted with its files: one deletion.
+    std::fs::remove_dir_all(p("c")).unwrap();
+    wc.files_deleted(&[p("c")]).unwrap();
+    assert!(rows(&wc).contains(&"c:Deleted".to_owned()), "{:?}", rows(&wc));
+    assert!(!rows(&wc).iter().any(|r| r.starts_with("c/")), "{:?}", rows(&wc));
+
+    commit(&wc, &[], "all of it");
+    assert!(wc.status().unwrap().is_empty(), "{:?}", rows(&wc));
+    let fresh = repo.checkout("fresh");
+    let has = |n: &str| fresh.root().join(n).exists();
+    assert!(has("b/one.txt") && has("new/deeper/two.txt") && has("a/fresh.txt"));
+    assert!(!has("a/one.txt") && !has("b/three.txt") && !has("c") && !has("build"));
+}
+
+/// Update to a revision, and a switch to a tag with changes of one's own.
+/// update_tests.py, switch_tests.py.
+#[test]
+fn m4_update_to_a_revision_and_switch_with_changes() {
+    let Some(repo) = repo() else { return };
+    let cancel = CancellationToken::new();
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "a.txt", "1\n");
+    wc.files_added(&[p("a.txt")]).unwrap();
+    let r2 = commit(&wc, &[], "one");
+    std::fs::write(p("a.txt"), "2\n").unwrap();
+    commit(&wc, &[], "two");
+    wc.create_line("branches/tag-1", "tag", &cancel).unwrap();
+
+    assert_eq!(wc.update(&[], Some(&r2), &cancel).unwrap().to_string(), r2);
+    assert_eq!(std::fs::read_to_string(p("a.txt")).unwrap(), "1\n");
+    wc.update(&[], None, &cancel).unwrap();
+    assert_eq!(std::fs::read_to_string(p("a.txt")).unwrap(), "2\n");
+
+    write(&wc, "b.txt", "local\n");
+    wc.files_added(&[p("b.txt")]).unwrap();
+    std::fs::write(p("a.txt"), "2\nlocal\n").unwrap();
+    wc.switch_line("branches/tag-1", &cancel).unwrap();
+    assert_eq!(wc.repository().path, "/branches/tag-1");
+    assert_eq!(rows(&wc), ["a.txt:Modified", "b.txt:Added"], "local changes come along");
+    assert_eq!(std::fs::read_to_string(p("a.txt")).unwrap(), "2\nlocal\n");
+}
+
+/// One step of a tree-conflict scenario.
+#[derive(Clone, Copy)]
+enum Op {
+    Write(&'static str, &'static str),
+    Svn(&'static [&'static str]),
+}
+
+/// A row of IntelliJ's TreeConflictData (svn4idea tests): what the other working copy
+/// commits, what this one has, the conflicted path, and, after Accept Yours, what `svn
+/// status` shows at given paths (`'_'`: nothing; several letters: any of them).
+struct TreeRow {
+    name: &'static str,
+    theirs: &'static [Op],
+    mine: &'static [Op],
+    victim: &'static str,
+    ours: &'static [(&'static str, &'static str)],
+    /// Paths Accept Theirs need not bring to the other side's state (the local move's source).
+    excluded: &'static [&'static str],
+}
+
+fn apply(repo: &Repo, wc: &ide_svn::WorkingCopy, ops: &[Op]) {
+    for op in ops {
+        match *op {
+            Op::Write(rel, text) => {
+                write(wc, rel, text);
+            }
+            Op::Svn(args) => {
+                repo.svn(wc.root(), args);
+            }
+        }
+    }
+}
+
+/// `path -> first column` of `svn status`, `_` when svn lists nothing there.
+fn status_letter(repo: &Repo, wc: &ide_svn::WorkingCopy, rel: &str) -> char {
+    let out = repo.svn(wc.root(), &["status", "--depth", "empty", rel]);
+    out.lines()
+        .find(|l| l.len() > 8 && &l[8..] == rel)
+        .and_then(|l| l.chars().next())
+        .map_or('_', |c| if c == ' ' { '_' } else { c })
+}
+
+/// Every file under `dir` (not `.svn`), relative, with its text.
+fn files_of(dir: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let path = e.unwrap().path();
+            if path.file_name().is_some_and(|n| n == ".svn") {
+                continue;
+            }
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let rel = path.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/");
+                out.push((rel, std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+const TREE_ROWS: &[TreeRow] = &[
+    TreeRow {
+        name: "FileToFile.MINE_UNV_THEIRS_ADD",
+        theirs: &[Op::Write("source/added.txt", "added\n"), Op::Svn(&["add", "-q", "source/added.txt"])],
+        mine: &[Op::Write("source/added.txt", "unversioned text\n")],
+        victim: "source/added.txt",
+        ours: &[("source/added.txt", "_DMR")],
+        excluded: &[],
+    },
+    TreeRow {
+        name: "FileToFile.MINE_EDIT_THEIRS_DELETE",
+        theirs: &[Op::Svn(&["delete", "-q", "source/s1.txt"])],
+        mine: &[Op::Write("source/s1.txt", "1*2*3\n")],
+        victim: "source/s1.txt",
+        ours: &[("source/s1.txt", "A")],
+        excluded: &[],
+    },
+    TreeRow {
+        name: "FileToFile.MINE_DELETE_THEIRS_EDIT",
+        theirs: &[Op::Write("source/s1.txt", "edited\n")],
+        mine: &[Op::Svn(&["delete", "-q", "source/s1.txt"])],
+        victim: "source/s1.txt",
+        ours: &[("source/s1.txt", "D")],
+        excluded: &[],
+    },
+    TreeRow {
+        name: "FileToFile.MINE_EDIT_THEIRS_MOVE",
+        theirs: &[Op::Svn(&["move", "-q", "source/s1.txt", "source/s1renamed.txt"])],
+        mine: &[Op::Write("source/s1.txt", "1*2*3\n")],
+        victim: "source/s1.txt",
+        ours: &[("source/s1.txt", "A")],
+        excluded: &[],
+    },
+    TreeRow {
+        name: "FileToFile.MINE_UNV_THEIRS_MOVE",
+        theirs: &[Op::Svn(&["move", "-q", "source/s1.txt", "source/s1renamed.txt"])],
+        mine: &[Op::Write("source/s1renamed.txt", "1*2*3\n")],
+        victim: "source/s1renamed.txt",
+        ours: &[("source/s1renamed.txt", "_DMR")],
+        excluded: &[],
+    },
+    TreeRow {
+        name: "FileToFile.MINE_MOVE_THEIRS_EDIT",
+        theirs: &[Op::Write("source/s1.txt", "edited\n")],
+        mine: &[Op::Svn(&["move", "-q", "source/s1.txt", "source/s1moved.txt"])],
+        victim: "source/s1.txt",
+        ours: &[("source/s1moved.txt", "A"), ("source/s1.txt", "D")],
+        excluded: &[],
+    },
+    TreeRow {
+        name: "FileToFile.MINE_MOVE_THEIRS_ADD",
+        theirs: &[Op::Write("source/s1moved.txt", "added\n"), Op::Svn(&["add", "-q", "source/s1moved.txt"])],
+        mine: &[
+            Op::Svn(&["copy", "-q", "source/s1.txt", "source/s1moved.txt"]),
+            Op::Svn(&["delete", "-q", "source/s1.txt"]),
+        ],
+        victim: "source/s1moved.txt",
+        ours: &[("source/s1moved.txt", "R"), ("source/s1.txt", "D")],
+        excluded: &["source/s1.txt"],
+    },
+    TreeRow {
+        name: "DirToDir.MINE_UNV_THEIRS_ADD",
+        theirs: &[Op::Write("source/addedDir/added.txt", "added\n"), Op::Svn(&["add", "-q", "source/addedDir"])],
+        mine: &[Op::Write("source/addedDir/unv.txt", "unversioned\n")],
+        victim: "source/addedDir",
+        ours: &[("source/addedDir", "_DMR"), ("source/addedDir/unv.txt", "_?")],
+        excluded: &[],
+    },
+    TreeRow {
+        name: "DirToDir.MINE_DELETE_THEIRS_EDIT",
+        theirs: &[Op::Write("source/s1.txt", "edited\n")],
+        mine: &[Op::Svn(&["delete", "-q", "source"])],
+        victim: "source",
+        ours: &[("source", "D")],
+        excluded: &[],
+    },
+    TreeRow {
+        name: "DirToDir.MINE_EDIT_THEIRS_MOVE",
+        theirs: &[Op::Svn(&["move", "-q", "source", "source1"])],
+        mine: &[Op::Write("source/s1.txt", "1*2*3\n")],
+        victim: "source",
+        ours: &[("source/s1.txt", "AM")],
+        excluded: &[],
+    },
+    TreeRow {
+        name: "DirToDir.MINE_UNV_THEIRS_MOVE",
+        theirs: &[Op::Svn(&["move", "-q", "source", "source1"])],
+        mine: &[Op::Write("source1/unv.txt", "unversioned\n")],
+        victim: "source1",
+        ours: &[("source1", "_DMR"), ("source1/unv.txt", "_?")],
+        excluded: &[],
+    },
+    TreeRow {
+        name: "DirToDir.MINE_MOVE_THEIRS_EDIT",
+        theirs: &[Op::Write("source/s1.txt", "edited\n")],
+        mine: &[Op::Svn(&["copy", "-q", "source", "sourceNew"]), Op::Svn(&["delete", "-q", "source"])],
+        victim: "source",
+        ours: &[("sourceNew", "A"), ("source", "D")],
+        // A copy, not a move: a change of its own, which Accept Theirs on `source` keeps.
+        excluded: &["sourceNew"],
+    },
+    TreeRow {
+        name: "DirToDir.MINE_MOVE_THEIRS_ADD",
+        theirs: &[Op::Write("sourceNew/added.txt", "added\n"), Op::Svn(&["add", "-q", "sourceNew"])],
+        mine: &[Op::Svn(&["copy", "-q", "source", "sourceNew"]), Op::Svn(&["delete", "-q", "source"])],
+        victim: "sourceNew",
+        ours: &[("sourceNew", "R"), ("source", "D")],
+        excluded: &["source", "source/s1.txt", "source/s2.txt"],
+    },
+    TreeRow {
+        name: "FileToDir.MINE_UNV_THEIRS_ADD",
+        theirs: &[Op::Write("addedDir/added.txt", "added\n"), Op::Svn(&["add", "-q", "addedDir"])],
+        mine: &[Op::Write("addedDir", "unversioned\n")],
+        victim: "addedDir",
+        ours: &[("addedDir", "_DMR~")],
+        excluded: &[],
+    },
+    TreeRow {
+        name: "FileToDir.MINE_ADD_THEIRS_ADD",
+        theirs: &[Op::Write("addedDir/added.txt", "added\n"), Op::Svn(&["add", "-q", "addedDir"])],
+        mine: &[Op::Write("addedDir", "unversioned\n"), Op::Svn(&["add", "-q", "addedDir"])],
+        victim: "addedDir",
+        ours: &[("addedDir", "R")],
+        excluded: &[],
+    },
+    TreeRow {
+        name: "FileToDir.MINE_UNV_THEIRS_MOVE",
+        theirs: &[Op::Svn(&["move", "-q", "source", "source1"])],
+        mine: &[Op::Write("source1", "unversioned\n")],
+        victim: "source1",
+        ours: &[("source1", "_DMR~")],
+        excluded: &[],
+    },
+    TreeRow {
+        name: "FileToDir.MINE_ADD_THEIRS_MOVE",
+        theirs: &[Op::Svn(&["move", "-q", "source", "source1"])],
+        mine: &[Op::Write("source1", "unversioned\n"), Op::Svn(&["add", "-q", "source1"])],
+        victim: "source1",
+        ours: &[("source1", "R")],
+        excluded: &[],
+    },
+    TreeRow {
+        name: "FileToDir.MINE_MOVE_THEIRS_ADD",
+        theirs: &[Op::Write("addedDir/added.txt", "added\n"), Op::Svn(&["add", "-q", "addedDir"])],
+        mine: &[Op::Svn(&["copy", "-q", "source/s1.txt", "addedDir"]), Op::Svn(&["delete", "-q", "source/s1.txt"])],
+        victim: "addedDir",
+        ours: &[("addedDir", "R"), ("source/s1.txt", "D")],
+        excluded: &["source/s1.txt"],
+    },
+    TreeRow {
+        name: "DirToFile.MINE_UNV_THEIRS_ADD",
+        theirs: &[Op::Write("addedDir.txt", "added\n"), Op::Svn(&["add", "-q", "addedDir.txt"])],
+        mine: &[Op::Write("addedDir.txt/unv.txt", "unversioned\n")],
+        victim: "addedDir.txt",
+        ours: &[("addedDir.txt", "_DMR~"), ("addedDir.txt/unv.txt", "_?")],
+        excluded: &[],
+    },
+    TreeRow {
+        name: "DirToFile.MINE_ADD_THEIRS_ADD",
+        theirs: &[Op::Write("addedDir.txt", "added\n"), Op::Svn(&["add", "-q", "addedDir.txt"])],
+        mine: &[Op::Write("addedDir.txt/unv.txt", "unversioned\n"), Op::Svn(&["add", "-q", "addedDir.txt"])],
+        victim: "addedDir.txt",
+        ours: &[("addedDir.txt", "R"), ("addedDir.txt/unv.txt", "A")],
+        excluded: &[],
+    },
+    TreeRow {
+        name: "DirToFile.MINE_UNV_THEIRS_MOVE",
+        theirs: &[Op::Svn(&["move", "-q", "source/s1.txt", "source/s1renamed.txt"])],
+        mine: &[Op::Write("source/s1renamed.txt/file.txt", "unversioned\n")],
+        victim: "source/s1renamed.txt",
+        ours: &[("source/s1renamed.txt", "_DMR~"), ("source/s1renamed.txt/file.txt", "_?")],
+        excluded: &[],
+    },
+    TreeRow {
+        name: "DirToFile.MINE_ADD_THEIRS_MOVE",
+        theirs: &[Op::Svn(&["move", "-q", "source/s1.txt", "source/s1renamed.txt"])],
+        mine: &[
+            Op::Write("source/s1renamed.txt/file.txt", "unversioned\n"),
+            Op::Svn(&["add", "-q", "source/s1renamed.txt"]),
+        ],
+        victim: "source/s1renamed.txt",
+        ours: &[("source/s1renamed.txt", "R"), ("source/s1renamed.txt/file.txt", "A")],
+        excluded: &[],
+    },
+    TreeRow {
+        name: "DirToFile.MINE_MOVE_THEIRS_ADD",
+        theirs: &[Op::Write("addedDir.txt", "added\n"), Op::Svn(&["add", "-q", "addedDir.txt"])],
+        mine: &[Op::Svn(&["copy", "-q", "source", "addedDir.txt"]), Op::Svn(&["delete", "-q", "source"])],
+        victim: "addedDir.txt",
+        ours: &[("addedDir.txt", "R"), ("source", "D")],
+        excluded: &["source", "source/s1.txt", "source/s2.txt"],
+    },
+];
+
+/// Every row of TreeConflictData: the update leaves a tree conflict the Changes view and the
+/// conflicts dialog show, which blocks the commit; Accept Yours keeps the working copy as it
+/// is (svn's `--accept working`), Accept Theirs brings the other side's state.
+/// Cross-checked with tree_conflict_tests.py and update_tests.py.
+#[test]
+fn m4_tree_conflicts_of_every_kind() {
+    let Some(repo) = repo() else { return };
+    let seed = repo.checkout("seed");
+    write(&seed, "source/s1.txt", "123\n");
+    write(&seed, "source/s2.txt", "abc\n");
+    for t in ["t10", "t11", "t12"] {
+        write(&seed, &format!("target/{t}.txt"), &format!("{t}\n"));
+    }
+    seed.files_added(&[seed.root().join("source"), seed.root().join("target")]).unwrap();
+    let base = commit(&seed, &[], "tree");
+    // The rows are independent (a branch each): run them side by side.
+    let failures: Vec<String> = std::thread::scope(|s| {
+        let handles: Vec<_> = TREE_ROWS
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let (repo, base) = (&repo, &base);
+                s.spawn(move || tree_row(repo, base, i, row))
+            })
+            .collect();
+        handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    assert!(failures.is_empty(), "{} of {} rows:\n{}", failures.len(), TREE_ROWS.len(), failures.join("\n"));
+}
+
+/// One TreeConflictData row on a branch of its own; returns what went wrong.
+fn tree_row(repo: &Repo, base: &str, i: usize, row: &TreeRow) -> Vec<String> {
+    let cancel = CancellationToken::new();
+    let mut failures = Vec::new();
+    // Each row on a branch of its own, from the same base.
+    let line = format!("branches/row{i}");
+    repo.svn(
+        &repo.base,
+        &["copy", "-q", "-m", row.name, &format!("{}/trunk@{base}", repo.url), &format!("{}/{line}", repo.url)],
+    );
+    let get = |name: &str| {
+        let dest = repo.base.join(format!("{name}{i}"));
+        repo.svn(&repo.base, &["checkout", "-q", &format!("{}/{line}", repo.url), dest.to_str().unwrap()]);
+        ide_svn::WorkingCopy::discover(&dest, ctx()).unwrap().unwrap()
+    };
+    let (theirs, ours, other) = (get("theirs"), get("ours"), get("other"));
+    apply(&repo, &theirs, row.theirs);
+    repo.svn(theirs.root(), &["commit", "-q", "-m", "theirs"]);
+    for wc in [&ours, &other] {
+        apply(&repo, wc, row.mine);
+        wc.update(&[], None, &cancel).unwrap();
+    }
+    let mut check = |what: &str, ok: bool, detail: String| {
+        if !ok {
+            failures.push(format!("{}: {what}: {detail}", row.name));
+        }
+    };
+    let victim = ours.root().join(row.victim);
+    let shown = rows(&ours);
+    check(
+        "conflicted row",
+        shown.contains(&format!("{}:Conflicted", row.victim)),
+        format!("{shown:?}\n{}", svn_status(&repo, &ours)),
+    );
+    let details = ours.conflict_details(&victim).unwrap();
+    check(
+        "tree detail",
+        details.iter().any(|d| d.kind == ide_vcs::ConflictKind::Tree && d.description.ends_with("upon update")),
+        format!("{details:?}"),
+    );
+    check("commit refused", ours.commit("x", &Default::default(), &|_: &Path| Ok(utf8())).is_err(), String::new());
+
+    // Accept Yours.
+    match ours.accept_conflict_side(&[victim.clone()], ide_vcs::ConflictSide::Ours) {
+        Err(e) => check("accept yours", false, e.message),
+        Ok(()) => {
+            let left = svn_status(&repo, &ours);
+            check(
+                "yours resolved",
+                !left.lines().any(|l| l.as_bytes().get(6) == Some(&b'C') || l.starts_with('C')),
+                left.clone(),
+            );
+            for (rel, allowed) in row.ours {
+                let got = status_letter(&repo, &ours, rel);
+                check(&format!("yours {rel}"), allowed.contains(got), format!("{got} not in {allowed:?}\n{left}"));
+            }
+        }
+    }
+    // Accept Theirs.
+    let victim = other.root().join(row.victim);
+    match other.accept_conflict_side(&[victim], ide_vcs::ConflictSide::Theirs) {
+        Err(e) => check("accept theirs", false, e.message),
+        Ok(()) => {
+            let left = svn_status(&repo, &other);
+            check(
+                "theirs resolved",
+                !left.lines().any(|l| l.as_bytes().get(6) == Some(&b'C') || l.starts_with('C')),
+                left.clone(),
+            );
+            let keep = |files: Vec<(String, String)>| -> Vec<(String, String)> {
+                files
+                    .into_iter()
+                    .filter(|(p, _)| !row.excluded.iter().any(|x| p == x || p.starts_with(&format!("{x}/"))))
+                    .collect()
+            };
+            let (want, got) = (keep(files_of(theirs.root())), keep(files_of(other.root())));
+            check("theirs files", want == got, format!("want {want:?}\n got {got:?}\n{left}"));
+        }
+    }
+    failures
 }
