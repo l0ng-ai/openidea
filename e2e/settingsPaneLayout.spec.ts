@@ -128,6 +128,24 @@ test("Project Structure keeps every details pane usable in a compact window", as
     await expect(details).toBeAttached();
     expect((await details.boundingBox())!.width).toBeGreaterThan(200);
   }
+
+  const root = `/external/${"long-content-root/".repeat(12)}sources`;
+  await page.evaluate(async (root) => {
+    const path = "/src/features/settings/model/staging.ts";
+    const { stage } = await import(/* @vite-ignore */ path);
+    stage("projectStructure", "project", "projectStructure.contentRoots", [root]);
+  }, root);
+  await dialog.getByRole("textbox", { name: "Search settings" }).fill("Add Content Root");
+  await expect(dialog.getByRole("tab", { name: "Sources" })).toHaveAttribute("aria-selected", "true");
+  const path = dialog.getByRole("region", { name: "Marked folders" }).getByText(root, { exact: true });
+  await expect(path).toBeVisible();
+  expect(
+    await path.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return range.getClientRects().length;
+    }),
+  ).toBeGreaterThan(1);
 });
 
 test("Project Structure starts with compact navigation and remembers the divider", async ({ workbench: page }) => {

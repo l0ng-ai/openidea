@@ -28,6 +28,7 @@ vi.mock("@/platform/clipboard", async (importOriginal) => ({
 
 import { getAction, registerAction, executeAction } from "@/platform/actions";
 import { writeClipboardText } from "@/platform/clipboard";
+import { setLocale } from "@/platform/i18n";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { useKeymap } from "@/platform/keymap";
@@ -823,6 +824,60 @@ describe("Settings dialog", () => {
     expect(settingsSet).toHaveBeenCalledWith("project", "projectStructure.compilerOutput", '"out/classes"');
   });
 
+  it("searches Project Structure settings, opens the matching module tab and keeps a draft", async () => {
+    useProject.setState({ project: { name: "demo", root: "/project" } as never });
+    render(<ProjectStructureDialog />);
+    await act(async () => executeAction("file.projectStructure"));
+
+    fireEvent.change(screen.getByLabelText("Compiler output"), { target: { value: "out/classes" } });
+    const nav = screen.getByRole("navigation", { name: "Project Structure sections" });
+    const search = within(nav).getByRole("textbox", { name: "Search settings" });
+    fireEvent.change(search, { target: { value: "test output path" } });
+    expect(within(nav).getByRole("button", { name: "Modules" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("tab", { name: "Paths" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByLabelText("Test output path").closest("[data-search-match]")).toBeInTheDocument();
+    expect(within(nav).queryByRole("button", { name: "Project" })).toBeNull();
+
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(settingsSet).not.toHaveBeenCalled();
+    await act(async () => search.focus());
+    fireEvent.change(search, { target: { value: "jdk" } });
+    expect(within(nav).getByRole("button", { name: "Project" })).toHaveAttribute("aria-current", "page");
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(within(nav).getByRole("button", { name: "SDKs" })).toHaveAttribute("aria-current", "page");
+    expect(search).toHaveFocus();
+
+    fireEvent.change(search, { target: { value: "missing setting" } });
+    expect(within(nav).getByText("No matches")).toBeInTheDocument();
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(search).toHaveValue("");
+
+    fireEvent.click(within(nav).getByRole("button", { name: "Project" }));
+    expect(screen.getByLabelText("Compiler output")).toHaveValue("out/classes");
+  });
+
+  it("matches translated Project Structure labels and clears the filter for a direct navigation", async () => {
+    try {
+      await act(async () => setLocale("zh"));
+      useProject.setState({ project: { name: "demo", root: "/project" } as never });
+      render(<ProjectStructureDialog />);
+      await act(async () => executeAction("file.projectStructure"));
+
+      const nav = screen.getByRole("navigation", { name: "项目结构分区" });
+      const search = within(nav).getByRole("textbox", { name: "搜索设置" });
+      fireEvent.change(search, { target: { value: "测试输出路径" } });
+      expect(within(nav).getByRole("button", { name: "模块" })).toHaveAttribute("aria-current", "page");
+      expect(screen.getByRole("tab", { name: "路径" })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByLabelText("测试输出路径").closest("[data-search-match]")).toBeInTheDocument();
+
+      await act(async () => executeAction("file.projectStructure", "project"));
+      expect(search).toHaveValue("");
+      expect(within(nav).getByRole("button", { name: "项目" })).toHaveAttribute("aria-current", "page");
+    } finally {
+      await act(async () => setLocale("en"));
+    }
+  });
+
   it("disables Project Structure controls whose settings have no execution support", async () => {
     useProject.setState({ project: { name: "demo", root: "/project" } as never });
     render(<ProjectStructureDialog />);
@@ -857,6 +912,60 @@ describe("Settings dialog", () => {
     expect(screen.getByLabelText("Module language level")).toBeDisabled();
     expect(screen.getByLabelText("Output path")).toBeDisabled();
     expect(screen.getByLabelText("Test output path")).toBeDisabled();
+  });
+
+  it.each([
+    { os: "windows", modifier: { ctrlKey: true } },
+    { os: "macos", modifier: { metaKey: true } },
+  ] as const)("marks and unmarks multiple selected module folders on $os", async ({ os, modifier }) => {
+    current = setAt(current, "projectStructure.sourceRoots", ["alpha", "beta"]);
+    useProject.setState({ settings: current, project: { name: "demo", root: "/project" } as never });
+    const platform = usePlatform.getState();
+    usePlatform.setState({ os });
+    const readDir = vi.spyOn(commands, "fsReadDir").mockResolvedValue({
+      status: "ok",
+      data: ["alpha", "beta", "gamma"].map((name) => ({
+        name,
+        path: `/project/${name}`,
+        kind: "dir",
+        size: 0,
+        mtimeMs: null,
+        ignored: false,
+        excluded: false,
+        hidden: false,
+      })),
+    });
+    try {
+      render(<ProjectStructureDialog />);
+      await act(async () => executeAction("file.projectStructure", "modules"));
+      const tree = within(screen.getByRole("tree", { name: "Content root" }));
+      const alpha = await tree.findByRole("treeitem", { name: "alpha" });
+      const beta = tree.getByRole("treeitem", { name: "beta" });
+      const gamma = tree.getByRole("treeitem", { name: "gamma" });
+      fireEvent.mouseDown(alpha);
+      fireEvent.mouseDown(gamma, { shiftKey: true });
+      expect(beta).toHaveAttribute("aria-selected", "true");
+      fireEvent.mouseDown(beta, modifier);
+      expect(beta).toHaveAttribute("aria-selected", "false");
+
+      const mark = within(screen.getByRole("toolbar", { name: "Mark as" })).getByRole("button", { name: "Sources" });
+      const marked = within(screen.getByRole("region", { name: "Marked folders" }));
+      expect(mark).toHaveAttribute("aria-pressed", "false");
+      fireEvent.click(mark);
+      expect(mark).toHaveAttribute("aria-pressed", "true");
+      expect(marked.getByText("gamma")).toBeInTheDocument();
+      fireEvent.click(mark);
+      expect(marked.queryByText("alpha")).toBeNull();
+      expect(marked.queryByText("gamma")).toBeNull();
+      expect(marked.getByText("beta")).toBeInTheDocument();
+      expect(settingsSet).not.toHaveBeenCalled();
+
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Apply" })));
+      expect(settingsSet).toHaveBeenCalledWith("project", "projectStructure.sourceRoots", '["beta"]');
+    } finally {
+      readDir.mockRestore();
+      act(() => usePlatform.setState(platform));
+    }
   });
 });
 
