@@ -6,6 +6,7 @@ import { useProject } from "@/platform/project";
 import { menuGroupItems } from "@/workbench/contributions";
 import type { MenuItem } from "@/ui";
 import type { EditorSlot } from "./model/slot";
+import type { LocalAppearanceKey } from "./cm/prefs";
 
 /** Whether a right-click on `target` belongs to the gutter menu (contributed gutters with their own menu handle theirs). */
 export function inGutterMenuArea(target: EventTarget | null): boolean {
@@ -48,6 +49,36 @@ export const appearanceSwitches = {
 } satisfies Record<string, AppearanceSwitch>;
 
 export const toggleAppearance = (s: AppearanceSwitch): Promise<void> => setEditorSetting(s.key, !s.on());
+
+/** IDEA's EditorToggleShow* actions: the same labels, scoped to the active editor. */
+export interface LocalAppearanceSwitch {
+  title: string;
+  key: LocalAppearanceKey;
+  keywords: string[];
+}
+
+export const localAppearanceSwitches = {
+  lineNumbers: {
+    title: appearanceSwitches.lineNumbers.title,
+    key: "lineNumbers",
+    keywords: ["gutter", "hide line numbers", "active editor"],
+  },
+  whitespaces: {
+    title: appearanceSwitches.whitespaces.title,
+    key: "whitespaces",
+    keywords: ["render whitespace", "spaces", "tabs", "active editor"],
+  },
+  gutterIcons: {
+    title: "Show Gutter Icons",
+    key: "gutterIcons",
+    keywords: ["gutter", "icons", "active editor"],
+  },
+  indentGuides: {
+    title: appearanceSwitches.indentGuides.title,
+    key: "indentGuides",
+    keywords: ["indent lines", "indentation", "active editor"],
+  },
+} satisfies Record<LocalAppearanceKey, LocalAppearanceSwitch>;
 
 const switchItem = (s: AppearanceSwitch) => toggle(s.title, s.key, s.on());
 

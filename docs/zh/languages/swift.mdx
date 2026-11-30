@@ -28,6 +28,15 @@ sourcekit-lsp 从当前文件向上查找以下文件来确定工作区根目录
 - **构建服务器**：根目录中的 `.bsp/*.json` 或 `buildServer.json` 让 sourcekit-lsp 连接一个 Build Server Protocol 服务器。Xcode 项目就用这种方式（见 [Xcode 项目](#xcode-项目)）。
 - **`compile_commands.json`**：编译数据库，例如由 CMake 生成。
 
+### 包依赖
+
+在项目视图或编辑器里右键 `Package.swift`，或者在查找操作（`⇧⌘A` / `Ctrl+Shift+A`）中执行：
+
+- **解析 Swift 包依赖**执行 `swift package resolve`：拉取依赖并写入 `Package.resolved`。
+- **更新 Swift 包依赖**执行 `swift package update`：把依赖升级到 `Package.swift` 允许的最新版本。
+
+两者都在 `Package.swift` 所在目录执行，输出显示在运行工具窗口。sourcekit-lsp 会监听 `Package.swift` 和 `Package.resolved`，任一变化（包括 `git pull` 之后）都会重新加载包，所以新依赖的补全不用重启语言服务器就能用。
+
 `.sourcekit-lsp/config.json` 存放 sourcekit-lsp 自己的选项，见 [sourcekit-lsp 配置文件说明](https://github.com/swiftlang/sourcekit-lsp/blob/main/Documentation/Configuration%20File.md)。
 
 ### Xcode 项目
@@ -49,6 +58,14 @@ sourcekit-lsp 读不了 `.xcodeproj` 和 `.xcworkspace`。没有构建服务器�
 <Tip>`buildServer.json` 里是本机的绝对路径。把它加入 `.gitignore`，不要提交。</Tip>
 
 **清理构建文件夹**（**构建 › Xcode**、Find Action，或在 `.xcodeproj` / `.xcworkspace` 上右键）会在 Run 工具窗口中对所选 Xcode scheme 运行 `xcodebuild clean`，参数与运行时相同。**删除 DerivedData** 会先询问，再把本项目的 DerivedData 文件夹（`xcodebuild -showBuildSettings` 报告的那个，以及 IDE 自己运行时的构建）移到废纸篓，然后重启 sourcekit-lsp。其他项目的 DerivedData 不受影响。
+
+### Xcode 项目中的新文件
+
+`xcodebuild` 只编译 target 中列出的文件，而 IDE 不会修改 `project.pbxproj`。新建、重命名或删除的源文件会怎样，取决于项目如何列出文件：
+
+- **同步文件夹**（Xcode 16 及以上）：在 Xcode 导航器中显示为蓝色文件夹图标的文件夹，其中的文件一写入磁盘就属于该文件夹的 target。要把传统的组转换成同步文件夹，在 Xcode 中右键点击它并选择 **Convert to Folder**。Xcode 16 新建的项目默认使用同步文件夹。
+- **传统的组**：新文件需要在 Xcode 中加入 target（**File › Add Files to…**，或拖进对应的组）。新建的 `.swift`、`.m`、`.h` 等源文件没有出现在 `project.pbxproj` 中时，IDE 会提示，并提供 **在 Xcode 中打开**。
+- **[XcodeGen](https://github.com/yonaskolb/XcodeGen)（`project.yml`）和 [Tuist](https://tuist.dev)（`Project.swift`）**：项目由配置文件生成，所以文件变更后 IDE 会提示重新生成（`xcodegen generate` 或 `tuist generate --no-open`），在运行工具窗口中执行。也可以随时通过 **查找操作**（`⌘⇧A` / `Ctrl+Shift+A`）或 `project.yml`、`Project.swift` 的右键菜单中的 **重新生成 Xcode 项目** 来运行。
 
 ### 多个 Xcode 版本
 

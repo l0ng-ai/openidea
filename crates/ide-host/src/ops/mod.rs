@@ -53,6 +53,7 @@ pub mod vcs;
 pub mod web;
 pub mod xcode_bsp;
 pub mod xcode_clean;
+pub mod xcode_files;
 
 use crate::Host;
 use ide_core::{IdeError, IdeResult};
@@ -142,6 +143,7 @@ ide_command::domains!(
     web: crate::ops::web,
     xcode_bsp: crate::ops::xcode_bsp,
     xcode_clean: crate::ops::xcode_clean,
+    xcode_files: crate::ops::xcode_files,
 );
 
 /// A blocking task that panicked or was cancelled, as the error a command returns.

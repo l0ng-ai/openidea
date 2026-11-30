@@ -28,6 +28,15 @@ sourcekit-lsp then reads the build settings for that root:
 - **Build server**: a `.bsp/*.json` file or a `buildServer.json` in the root points sourcekit-lsp at a Build Server Protocol server. Xcode projects use this (see [Xcode projects](#xcode-projects)).
 - **`compile_commands.json`**: a compilation database, for example from CMake.
 
+### Package dependencies
+
+Right-click `Package.swift` in the Project view or the editor, or use **Find Action** (`⇧⌘A` / `Ctrl+Shift+A`):
+
+- **Resolve Swift Packages** runs `swift package resolve`: it fetches the dependencies and writes `Package.resolved`.
+- **Update Swift Packages** runs `swift package update`: it moves the dependencies to the newest versions `Package.swift` allows.
+
+Both run in the **Run** tool window in the folder of `Package.swift`. sourcekit-lsp watches `Package.swift` and `Package.resolved` and reloads the package when either changes, including after `git pull`, so completion for a new dependency works without restarting the server.
+
 `.sourcekit-lsp/config.json` holds sourcekit-lsp's own options; see the [sourcekit-lsp configuration reference](https://github.com/swiftlang/sourcekit-lsp/blob/main/Documentation/Configuration%20File.md).
 
 ### Xcode projects
@@ -49,6 +58,14 @@ Open the folder that contains `buildServer.json` (or `.bsp/`) as the project, or
 <Tip>`buildServer.json` holds absolute paths for your machine. Add it to `.gitignore` instead of committing it.</Tip>
 
 **Clean Build Folder** (**Build › Xcode**, Find Action, or right-click the `.xcodeproj` / `.xcworkspace`) runs `xcodebuild clean` for the selected Xcode scheme in the Run tool window, with the same flags a run uses. **Delete DerivedData** moves this project's DerivedData folder (the one `xcodebuild -showBuildSettings` reports, plus the IDE's own run builds) to the Trash after asking, then restarts sourcekit-lsp. Other projects' DerivedData is left alone.
+
+### New files in Xcode projects
+
+`xcodebuild` compiles only the files a target lists, and the IDE does not edit `project.pbxproj`. What happens to a source file you create, rename or delete depends on how the project lists its files:
+
+- **Synchronized folders** (Xcode 16 and newer): files in a folder shown with a blue folder icon in Xcode's navigator belong to the folder's targets as soon as they are on disk. To turn a classic group into one, right-click it in Xcode and choose **Convert to Folder**. New Xcode 16 projects use synchronized folders.
+- **Classic groups**: a new file must be added to a target in Xcode (**File › Add Files to…**, or drag it into the group). When a new `.swift`, `.m`, `.h` or other source file isn't named in `project.pbxproj`, the IDE says so, with **Open in Xcode**.
+- **[XcodeGen](https://github.com/yonaskolb/XcodeGen) (`project.yml`) and [Tuist](https://tuist.dev) (`Project.swift`)**: the project is generated from the spec, so after files change the IDE offers to regenerate it (`xcodegen generate` or `tuist generate --no-open`) in the Run tool window. **Regenerate Xcode Project** in **Find Action** (`⌘⇧A` / `Ctrl+Shift+A`), or in the context menu of `project.yml` and `Project.swift`, runs it any time.
 
 ### Several Xcode versions
 

@@ -7,7 +7,7 @@
 import { RangeSet, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { iconAreaSource, rangeToOffsets, registerEditorContribution } from "@/editor/api";
-import { editorPrefs } from "@/platform/editorSettings";
+import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/localAppearance";
 import { useProject } from "@/platform/project";
 import type { FileMarkers, IndexedMarker, Location } from "@/platform/ipc";
 import { markerIcon } from "./lineMarkerGutter";
@@ -65,7 +65,7 @@ export function markersOf(
   entry: FileMarkers | undefined,
   icons: ReadonlyMap<string, IndexedMarkerIcon> = new Map(),
 ): RangeSet<GutterMarker> {
-  if (!entry || !editorPrefs().showGutterIcons) return RangeSet.empty;
+  if (!entry || !gutterIconsOn(view.state)) return RangeSet.empty;
   const doc = view.state.doc;
   const rows = new Map<number, { targets: Location[]; icon?: IndexedMarkerIcon }>();
   for (const marker of entry.markers) {
@@ -104,8 +104,8 @@ export function indexedMarkers(path: string): Extension {
     // In the shared icon area, after the plugins' line markers and gutter actions.
     iconAreaSource.of({
       order: 70,
-      markers: (view) => view.state.field(markersField),
-      reserve: (state) => state.field(markersField).size > 0,
+      markers: (view) => (gutterIconsOn(view.state) ? view.state.field(markersField) : RangeSet.empty),
+      reserve: (state) => gutterIconsOn(state) && state.field(markersField).size > 0,
     }),
     INDEXED_MARKERS_THEME,
     ViewPlugin.fromClass(
@@ -134,7 +134,10 @@ export function indexedMarkers(path: string): Extension {
           this.schedule();
         }
         update(update: ViewUpdate) {
-          if (update.docChanged) this.last = undefined;
+          const appearanceChanged =
+            update.startState.field(localAppearanceField, false) !== update.state.field(localAppearanceField, false);
+          if (appearanceChanged) this.schedule();
+          if (update.docChanged || appearanceChanged) this.last = undefined;
         }
         schedule() {
           if (this.queued || this.disposed) return;

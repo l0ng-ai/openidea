@@ -32,7 +32,8 @@ import {
   type TextEditorHandle,
 } from "@/editor/api";
 import { showContextMenu } from "@/ui";
-import { baseExtensions, compartments, contributionExtensions } from "../cm/setup";
+import { appearanceEffects, baseExtensions, compartments, contributionExtensions, prefsOf } from "../cm/setup";
+import { effectiveAppearance, localAppearanceField, setLocalAppearance, type LocalAppearanceKey } from "../cm/prefs";
 import { markdownImageFolds } from "../cm/folding";
 import { gutterMenuItems, inGutterMenuArea } from "../gutterMenu";
 import { offerMakeWritable } from "../fileAttributes";
@@ -161,6 +162,35 @@ export class EditorSlot {
 
   get ctx(): EditorDocContext {
     return this.model.ctx();
+  }
+
+  /** Effective state of one IDEA decoration switch on this editor, not its split siblings. */
+  appearanceOn(key: LocalAppearanceKey): boolean {
+    const settings = this.model.settings();
+    return effectiveAppearance(
+      prefsOf(settings),
+      settings?.showWhitespace,
+      this.currentState().field(localAppearanceField, false),
+    )[key];
+  }
+
+  /** Toggle one decoration on this editor and rebuild all appearance compartments together. */
+  toggleLocalAppearance(key: LocalAppearanceKey): void {
+    const previous = this.currentState().field(localAppearanceField, false);
+    const next = { ...(previous ?? {}), [key]: !this.appearanceOn(key) };
+    this.reconfigure([
+      setLocalAppearance.of(next),
+      ...appearanceEffects({
+        settings: this.model.settings(),
+        path: this.model.path,
+        info: this.model.info,
+        readOnly: this.model.getMeta().readOnly,
+        docLength: this.model.sync.localText.length,
+        appearanceOverride: next,
+        wrapOverride: this.model.softWrapOverride,
+        renderedDocsOverride: this.model.renderedDocsOverride,
+      }),
+    ]);
   }
 
   /** The visible or kept view: the one holding the tab's state. */

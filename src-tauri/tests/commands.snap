@@ -103,9 +103,9 @@ build_compile_file                           trusted            project_host bin
 build_model                                  trusted            project_host bindings async
 build_run                                    trusted            project_host bindings async
 build_sync                                   trusted            project_host bindings async
-caches_local_data_info                       trusted            desktop      bindings sync
+caches_local_data_info                       always             desktop      bindings sync
 caches_schedule_invalidation                 always             desktop      bindings sync
-caches_set_local_data_dir                    trusted            desktop      bindings sync
+caches_set_local_data_dir                    outside_restricted desktop      bindings sync
 cancel_request                               always             project_host bindings sync
 cancel_task                                  always             project_host bindings sync
 clear_caches                                 always             desktop      bindings async
@@ -307,7 +307,7 @@ docker_snapshot                              trusted            project_host bin
 docker_volume_sizes                          trusted            project_host bindings async
 end_process                                  trusted            desktop      bindings async
 env_reload                                   always             project_host bindings async
-file_dialog_needs_gtk                        trusted            desktop      bindings async
+file_dialog_needs_gtk                        always             desktop      bindings async
 find_dirs                                    always             project_host bindings async
 find_files                                   always             project_host bindings async
 find_files_named                             always             project_host bindings async
@@ -359,7 +359,7 @@ gradle_dependencies                          trusted            project_host bin
 gradle_link_projects                         trusted            project_host bindings async
 gradle_published_catalog                     trusted            project_host bindings async
 gradle_unlink_projects                       trusted            project_host bindings async
-gtk_pick_paths                               trusted            desktop      bindings async
+gtk_pick_paths                               always             desktop      bindings async
 history_content                              always             project_host bindings async
 history_list                                 always             project_host bindings async
 history_list_dir                             always             project_host bindings async
@@ -749,7 +749,7 @@ syntax_node_at                               always             project_host bin
 syntax_structural_ranges                     always             project_host bindings async
 syntax_support                               always             project_host bindings sync
 system_font_families                         always             desktop      bindings async
-system_probe_hotkeys                         trusted            desktop      bindings sync
+system_probe_hotkeys                         always             desktop      bindings sync
 term_attach                                  always             project_host bindings async
 term_available_shells                        always             project_host bindings sync
 term_default_shell                           always             project_host bindings sync
@@ -967,3 +967,4 @@ xcode_bsp_generate                           trusted            project_host bin
 xcode_bsp_setup                              trusted            project_host bindings sync
 xcode_delete_derived_data                    trusted            project_host bindings async
 xcode_derived_data                           trusted            project_host bindings async
+xcode_file_sync                              trusted            project_host bindings async

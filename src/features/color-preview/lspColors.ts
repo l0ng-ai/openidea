@@ -15,6 +15,7 @@ import {
 } from "@/editor/api";
 import { onServerSettled } from "@/editor/lsp/availability";
 import { comparePos } from "@/editor/lsp/positions";
+import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/localAppearance";
 import { editorPrefs } from "@/platform/editorSettings";
 import { call, commands, type DocumentColor } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -32,9 +33,8 @@ const colors = StateField.define<DocumentColor[]>({
 });
 
 /** Settings › Editor › General › Gutter Icons › Color preview. */
-function colorsShown(settings?: unknown): boolean {
-  const prefs = editorPrefs(settings);
-  return prefs.showGutterIcons && !prefs.gutterIconsDisabled.includes("colors");
+function colorsShown(state: EditorState, settings?: unknown): boolean {
+  return gutterIconsOn(state, "colors", editorPrefs(settings));
 }
 
 /**
@@ -68,15 +68,17 @@ export function lspColorPreview(ctx: EditorDocContext): Extension {
     gutter({
       class: `${styles.gutter} cm-openidea-gutter-colors cm-lsp-color-preview`,
       markers: (view) =>
-        RangeSet.of(
-          view.state.field(colors).map((c) =>
-            new ProviderSwatch(`lsp:${c.server}`, c, view, async (chosen) => {
-              const list = await call(commands.lspColorPresentations(ctx.doc, chosen));
-              return list.map((p) => ({ label: p.label, changes: textEditsToChanges(view.state.doc, p.edits) }));
-            }).range(view.state.doc.line(c.range.start.line + 1).from),
-          ),
-          true,
-        ),
+        gutterIconsOn(view.state, "colors")
+          ? RangeSet.of(
+              view.state.field(colors).map((c) =>
+                new ProviderSwatch(`lsp:${c.server}`, c, view, async (chosen) => {
+                  const list = await call(commands.lspColorPresentations(ctx.doc, chosen));
+                  return list.map((p) => ({ label: p.label, changes: textEditsToChanges(view.state.doc, p.edits) }));
+                }).range(view.state.doc.line(c.range.start.line + 1).from),
+              ),
+              true,
+            )
+          : RangeSet.empty,
     }),
     ViewPlugin.define(
       (view) =>
@@ -84,13 +86,13 @@ export function lspColorPreview(ctx: EditorDocContext): Extension {
           timer: ReturnType<typeof setTimeout> | undefined;
           generation = 0;
           skipped = false;
-          shown = colorsShown();
+          shown = colorsShown(view.state);
           off: () => void;
           constructor() {
             const offs = [
               onServerSettled(() => this.schedule()),
               useProject.subscribe((s, prev) => {
-                if (s.settings !== prev.settings && colorsShown(s.settings) !== this.shown) this.schedule();
+                if (s.settings !== prev.settings && colorsShown(view.state, s.settings) !== this.shown) this.schedule();
               }),
             ];
             this.off = () => offs.forEach((f) => f());
@@ -102,7 +104,12 @@ export function lspColorPreview(ctx: EditorDocContext): Extension {
             this.timer = setTimeout(() => void this.run(), 300);
           }
           update(u: ViewUpdate) {
-            if (u.docChanged || (this.skipped && shownAgain(u))) this.schedule();
+            if (
+              u.docChanged ||
+              (this.skipped && shownAgain(u)) ||
+              u.startState.field(localAppearanceField, false) !== u.state.field(localAppearanceField, false)
+            )
+              this.schedule();
           }
           clear() {
             if (view.dom.isConnected && view.state.field(colors).length) view.dispatch({ effects: setColors.of([]) });
@@ -110,7 +117,7 @@ export function lspColorPreview(ctx: EditorDocContext): Extension {
           async run() {
             const gen = this.generation;
             const text = view.state.doc;
-            this.shown = colorsShown();
+            this.shown = colorsShown(view.state);
             if (!this.shown) return this.clear();
             try {
               await whenSynced(view);
