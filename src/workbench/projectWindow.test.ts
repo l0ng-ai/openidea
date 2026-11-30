@@ -7,9 +7,11 @@ import { ask } from "./messages";
 import { commands } from "@/platform/ipc";
 
 const windowOpenRemote = vi.fn();
+const windowGroupJoin = vi.fn();
+const remoteWindow = vi.hoisted(() => ({ value: false }));
 vi.mock("./messages", () => ({ ask: vi.fn() }));
 vi.mock("@/platform/remote", () => ({
-  isRemoteWindow: () => false,
+  isRemoteWindow: () => remoteWindow.value,
   connectRemote: vi.fn(),
 }));
 vi.mock("@/platform/ipc", () => ({
@@ -18,10 +20,12 @@ vi.mock("@/platform/ipc", () => ({
   commands: {
     settingsSet: vi.fn(async () => ({ general: { openProjectIn: "attach" } })),
     windowOpenRemote: (...a: unknown[]) => windowOpenRemote(...a),
+    windowGroupJoin: (...a: unknown[]) => windowGroupJoin(...a),
   },
 }));
 beforeEach(() => {
   vi.clearAllMocks();
+  remoteWindow.value = false;
   useProject.setState({
     project: { root: "/a", name: "A", settings: {}, trusted: true, isGit: false },
     settings: {},
@@ -40,14 +44,20 @@ it("offers attach for this open without remembering it", async () => {
   expect(await chooseProjectWindow("C")).toBe(button);
   expect(ask).toHaveBeenCalledTimes(2);
 });
-it("does not attach without a project or when opening a remote project", async () => {
+it("offers a new tab but no attach for a remote project or from a remote window", async () => {
   useProject.setState({
     settings: { general: { openProjectIn: "attach" } } as never,
   });
   vi.mocked(ask).mockResolvedValue({ button: "cancel", checked: false });
   expect(await chooseProjectWindow("remote", false)).toBeNull();
-  expect(vi.mocked(ask).mock.calls[0]![0].buttons.map((b) => b.id)).toEqual(["cancel", "new", "same"]);
-  useProject.setState({ project: null });
+  expect(vi.mocked(ask).mock.calls[0]![0].buttons.map((b) => b.id)).toEqual(["cancel", "tab", "new", "same"]);
+  remoteWindow.value = true;
+  expect(await chooseProjectWindow("B")).toBeNull();
+  expect(vi.mocked(ask).mock.calls[1]![0].buttons.map((b) => b.id)).toEqual(["cancel", "tab", "new", "same"]);
+  useProject.setState({ project: null, lightEdit: true });
+  expect(await chooseProjectWindow("B")).toBeNull();
+  expect(vi.mocked(ask).mock.calls[2]![0].buttons.map((b) => b.id)).toEqual(["cancel", "new", "same"]);
+  useProject.setState({ project: null, lightEdit: false });
   expect(await chooseProjectWindow("B")).toBe("same");
 });
 
@@ -65,7 +75,7 @@ it("opens a project tab by policy, or a new window when this one can't take one"
   useProject.setState({ settings: { general: { openProjectIn: "tab" } } } as never);
   expect(openPolicy()).toBe("tab");
   expect(await chooseProjectWindow("B")).toBe("tab");
-  expect(await chooseProjectWindow("remote", false)).toBe("new");
+  expect(await chooseProjectWindow("remote", false)).toBe("tab");
   useProject.setState({ project: null, lightEdit: true });
   expect(await chooseProjectWindow("B")).toBe("new");
   expect(ask).not.toHaveBeenCalled();
@@ -89,6 +99,16 @@ describe("a recent project opened with a modifier key", () => {
     usePlatform.setState({ os: "windows" });
     expect(projectWindowOverride({ ...mods, metaKey: true })).toBeNull();
     usePlatform.setState({ os });
+  });
+
+  it("opens a remote project as a project tab of this window", async () => {
+    windowOpenRemote.mockResolvedValueOnce({ kind: "current" }).mockResolvedValueOnce({ kind: "opened", label: "w2" });
+    const here = vi.fn(async () => {});
+    useProject.setState({ settings: { general: { openProjectIn: "tab" } } as never });
+    expect(await openRemoteProject(target, "/home/me/app", here)).toBe(true);
+    expect(windowOpenRemote).toHaveBeenLastCalledWith(target, "/home/me/app", true);
+    expect(windowGroupJoin).toHaveBeenCalledWith("w2");
+    expect(here).not.toHaveBeenCalled();
   });
 
   it("opens a remote project in that window without asking", async () => {

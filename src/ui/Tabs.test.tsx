@@ -103,6 +103,16 @@ describe("Tabs interactions", () => {
     expect(onClose).toHaveBeenCalledWith("b");
   });
 
+  it("double click on the empty strip calls onBlankDoubleClick, not on a tab", () => {
+    const onBlank = vi.fn();
+    const { container } = render(<Tabs items={items} activeId="a" onSelect={() => {}} onBlankDoubleClick={onBlank} />);
+    fireEvent.doubleClick(screen.getByRole("tab", { name: "A" }));
+    expect(onBlank).not.toHaveBeenCalled();
+    fireEvent.doubleClick(screen.getByRole("tablist"));
+    fireEvent.doubleClick(container.firstElementChild!);
+    expect(onBlank).toHaveBeenCalledTimes(2);
+  });
+
   it("Shift+left-click closes an editor tab without selecting it", () => {
     const onClose = vi.fn();
     const onSelect = vi.fn();

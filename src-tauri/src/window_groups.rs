@@ -201,9 +201,19 @@ pub fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
     select(app, caller, caller)
 }
 
+#[cfg(target_os = "macos")]
+static DEFERRED_DETACH: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+
 pub fn detach(app: &AppHandle, caller: &str) -> IdeResult<()> {
     let err = |e: tauri::Error| IdeError::internal(e.to_string());
     let state = app.state::<WindowsState>();
+    #[cfg(target_os = "macos")]
+    if state.groups.lock().group(caller).is_some()
+        && app.get_webview_window(caller).is_some_and(|w| crate::macos::fullscreen_in_background(&w))
+    {
+        DEFERRED_DETACH.lock().push(caller.to_owned());
+        return Ok(());
+    }
     let Some(next) = state.groups.lock().detach(caller) else {
         changed(app);
         return Ok(());
@@ -232,6 +242,14 @@ pub fn detach(app: &AppHandle, caller: &str) -> IdeResult<()> {
     }
     changed(app);
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub fn detach_deferred(app: &AppHandle) {
+    let labels = std::mem::take(&mut *DEFERRED_DETACH.lock());
+    for label in labels {
+        let _ = detach(app, &label);
+    }
 }
 
 pub fn destroyed(app: &AppHandle, caller: &str) {

@@ -6,6 +6,8 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   GotoDeclaration: "navigate.declaration",
   GotoImplementation: "navigate.implementation",
   GotoTypeDeclaration: "navigate.typeDeclaration",
+  SelectInProjectView: "navigate.selectInProjectView",
+  SelectOpenedFileInProjectView: "project.selectOpenedFile",
   GotoSuperMethod: "navigate.superMethod",
   GotoTest: "navigate.gotoTest",
   GotoRelated: "navigate.relatedSymbol",

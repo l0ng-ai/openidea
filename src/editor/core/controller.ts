@@ -1007,6 +1007,9 @@ export class EditorController implements SlotHost {
           { kind: "action", action: "navigate.declaration", label: "Declaration or Usages" },
           { kind: "action", action: "navigate.implementation", label: "Implementation(s)" },
           { kind: "action", action: "navigate.typeDeclaration", label: "Type Declaration" },
+          ...(/^(java|type)script(react)?$/.test(slot.model.getMeta()?.language ?? "")
+            ? [{ kind: "action" as const, action: "navigate.sourceDefinition", label: "Source Definition" }]
+            : []),
           { kind: "action", action: "navigate.superMethod", label: "Super Method" },
           { kind: "action", action: "navigate.relatedSymbol", label: "Related Symbol…" },
           { kind: "action", action: "navigate.gotoTest", label: "Test" },

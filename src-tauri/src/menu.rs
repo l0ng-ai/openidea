@@ -1533,6 +1533,7 @@ mod tests {
                 "file.exportSettings",
                 "file.importSettings",
                 "file.importJetBrainsSettings",
+                "file.importJetBrainsRecentProjects",
                 "file.syncSettings",
                 "file.togglePowerSave",
                 "macro.startRecording",

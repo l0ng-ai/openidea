@@ -3,7 +3,8 @@
 //! projects without any, but it takes a second or two, too slow for detection.
 //!
 //! A scheme's run configuration builds it for the iOS Simulator and launches the app there with
-//! `simctl`, or, for a macOS app, builds it for the Mac and runs its executable;
+//! `simctl`, for a connected iPhone or iPad and launches it there with `devicectl`, or, for a
+//! macOS app, builds it for the Mac and runs its executable;
 //! [`prepare`] turns the configuration into that process when it starts.
 
 use ide_core::{IdeError, IdeResult};
@@ -44,6 +45,29 @@ pub fn schemes(root: &Path) -> Vec<XcodeScheme> {
         .collect();
     containers.sort();
     containers.iter().flat_map(|c| container_schemes(c)).collect()
+}
+
+/// The `.xcworkspace` `pod install` wrote next to the app's project, when `root` has a `Podfile`:
+/// the one named after an `.xcodeproj` in `root`, else the first by name (a leftover workspace
+/// may sit beside it). The project alone doesn't link the pods, so its schemes are built through
+/// this workspace, which usually has no schemes of its own. The frontend picks the same one
+/// (`podsWorkspace` in `src/features/run/cocoapodsActions.ts`).
+pub fn pods_workspace(root: &Path) -> Option<PathBuf> {
+    if !root.join("Podfile").is_file() {
+        return None;
+    }
+    let mut dirs: Vec<PathBuf> = fs::read_dir(root).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    dirs.sort();
+    let has_ext = |p: &Path, ext: &str| p.extension().is_some_and(|e| e == ext);
+    let projects: Vec<_> = dirs.iter().filter(|p| has_ext(p, "xcodeproj")).filter_map(|p| p.file_stem()).collect();
+    let workspaces: Vec<&PathBuf> = dirs.iter().filter(|p| has_ext(p, "xcworkspace")).collect();
+    let named = workspaces.iter().find(|w| w.file_stem().is_some_and(|s| projects.contains(&s)));
+    named.or(workspaces.first()).map(|w| (*w).clone())
+}
+
+/// The `Pods/` folder of a CocoaPods project: its `Pods.xcodeproj` is generated, not the app.
+pub fn is_pods_dir(dir: &Path) -> bool {
+    dir.file_name().is_some_and(|n| n == "Pods") && dir.parent().is_some_and(|p| p.join("Podfile").is_file())
 }
 
 fn container_schemes(container: &Path) -> Vec<XcodeScheme> {
@@ -155,15 +179,20 @@ fn resolve(reference: &str, container: &Path) -> PathBuf {
 
 /// Completes an `xcodebuild test` launch: a simulator destination unless the configuration names
 /// one, and a fresh `-resultBundlePath` under `bundles` (xcodebuild refuses an existing one). The
-/// bundles of this configuration's earlier runs are removed.
-pub fn prepare_test(config: &mut crate::RunConfig, bundles: &Path) -> std::io::Result<()> {
+/// bundles of this configuration's earlier runs are removed. Run with Coverage names the bundle
+/// itself in [`RESULT_BUNDLE_PARAM`].
+pub fn prepare_test(config: &mut crate::RunConfig, dir: &Path, bundles: &Path) -> std::io::Result<()> {
     if !config.args.iter().any(|a| a == "-destination")
-        && let Some(udid) = default_simulator()
+        && let Some(udid) = default_simulator(dir)
     {
         config.args.extend(["-destination".to_owned(), format!("id={udid}")]);
     }
     if let Some(at) = config.args.iter().position(|a| a == "-resultBundlePath") {
         config.args.drain(at..(at + 2).min(config.args.len()));
+    }
+    if let Some(bundle) = config.extras.params.get(RESULT_BUNDLE_PARAM).cloned() {
+        config.args.extend(["-resultBundlePath".to_owned(), bundle]);
+        return Ok(());
     }
     let prefix: String = config.id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
     fs::create_dir_all(bundles)?;
@@ -178,10 +207,11 @@ pub fn prepare_test(config: &mut crate::RunConfig, bundles: &Path) -> std::io::R
     Ok(())
 }
 
-/// The booted iOS simulator, otherwise the first iPhone of the newest iOS runtime.
-pub fn default_simulator() -> Option<String> {
+/// The booted iOS simulator, otherwise the first iPhone of the newest iOS runtime. `dir` (inside
+/// the project) picks the project's Xcode.
+pub fn default_simulator(dir: &Path) -> Option<String> {
     let mut cmd = std::process::Command::new("xcrun");
-    cmd.args(["simctl", "list", "devices", "available", "-j"]);
+    cmd.args(["simctl", "list", "devices", "available", "-j"]).current_dir(dir);
     let out = ide_core::process::prepare(&mut cmd).output().ok()?;
     pick_simulator(&String::from_utf8_lossy(&out.stdout))
 }
@@ -211,6 +241,8 @@ fn pick_simulator(json: &str) -> Option<String> {
 /// [`default_simulator`]: the one place a device selector can feed its choice into.
 /// [`MAC`] runs an app that supports both on the Mac instead.
 pub const SIMULATOR_PARAM: &str = "simulator";
+/// The result bundle an `xcodebuild test` launch writes, when the caller reads it afterwards.
+pub const RESULT_BUNDLE_PARAM: &str = "resultBundle";
 
 /// Set (to anything but empty) by Debug: the app is launched suspended
 /// (`simctl launch --wait-for-debugger`) until the debugger attaches to the pid simctl prints.
@@ -274,17 +306,32 @@ pub fn mac_executable(settings: &str) -> Result<PathBuf, String> {
 }
 
 /// The built `.app` and its bundle id, from `xcodebuild -showBuildSettings -json`: the
-/// scheme's first application target.
-pub fn built_app(settings: &str) -> Result<(PathBuf, String), String> {
+/// scheme's first application target for the iOS Simulator, or with `device` for an iPhone or
+/// iPad, which runs only an app signed with a development team.
+pub fn built_app(settings: &str, device: bool) -> Result<(PathBuf, String), String> {
     let apps = app_settings(settings)?;
-    let Some(app) = apps.iter().find(|b| b["PLATFORM_NAME"] == "iphonesimulator") else {
+    let (platform, target) =
+        if device { ("iphoneos", "an iOS device") } else { ("iphonesimulator", "the iOS Simulator") };
+    let Some(app) = apps.iter().find(|b| b["PLATFORM_NAME"] == platform) else {
         return Err(match apps.first().and_then(|b| b["PLATFORM_NAME"].as_str()) {
-            Some(platform) => format!("The scheme builds an app for {platform}, not the iOS Simulator"),
+            Some(platform) => format!("The scheme builds an app for {platform}, not {target}"),
             None => "The scheme builds no application".to_owned(),
         });
     };
     let get =
         |key: &str| app[key].as_str().filter(|v| !v.is_empty()).ok_or(format!("The build settings have no {key}"));
+    if device && app["CODE_SIGNING_ALLOWED"] == "NO" {
+        return Err(format!(
+            "{} is built unsigned (CODE_SIGNING_ALLOWED = NO), and an iOS device runs only signed apps",
+            get("WRAPPER_NAME")?
+        ));
+    }
+    if device && app["CODE_SIGN_STYLE"] == "Automatic" && get("DEVELOPMENT_TEAM").is_err() {
+        return Err(format!(
+            "Signing {} for a device needs a development team: choose one under Signing & Capabilities in Xcode",
+            get("WRAPPER_NAME")?
+        ));
+    }
     Ok((Path::new(get("TARGET_BUILD_DIR")?).join(get("WRAPPER_NAME")?), get("PRODUCT_BUNDLE_IDENTIFIER")?.to_owned()))
 }
 
@@ -341,6 +388,49 @@ fn announce_suspended(udid: &str, bundle_id: &str) -> String {
     )
 }
 
+/// The script a run on a physical device executes: build with the project's signing (letting
+/// Xcode register the device and fetch profiles, as its own Run does), install, then launch with
+/// the app's output on the console. The app's arguments follow the script as `$@`. A Stop's
+/// SIGINT becomes a SIGTERM to `devicectl` (a background job ignores SIGINT), which passes it on
+/// to the app. When `devicectl` itself fails to launch the app
+/// (its JSON outcome is not `success`) and no Stop was asked for, a hint about a locked device
+/// follows its error.
+pub fn device_launch_script(build_args: &[String], udid: &str, name: &str, app: &Path, bundle_id: &str) -> String {
+    let build: Vec<String> = build_args.iter().map(|a| sh_quote(a)).collect();
+    let (udid, app, bundle_id) = (sh_quote(udid), sh_quote(&app.to_string_lossy()), sh_quote(bundle_id));
+    let hint = sh_quote(&format!("Could not launch the app on {name}. If it is locked, unlock it and run again."));
+    format!(
+        "set -e\n\
+         xcodebuild {} -allowProvisioningUpdates build\n\
+         xcrun devicectl device install app --device {udid} {app}\n\
+         set +e\n\
+         result=$(mktemp)\n\
+         xcrun devicectl device process launch --console --terminate-existing --json-output \"$result\" --device {udid} {bundle_id} -- \"$@\" &\n\
+         launch=$!\n\
+         trap 'stopped=1; kill -TERM $launch 2>/dev/null' INT TERM\n\
+         wait $launch; status=$?\n\
+         while kill -0 $launch 2>/dev/null; do wait $launch; status=$?; done\n\
+         if [ -z \"$stopped\" ] && ! grep -q '\"outcome\" *: *\"success\"' \"$result\" 2>/dev/null; then echo {hint} >&2; fi\n\
+         rm -f \"$result\"\n\
+         exit $status\n",
+        build.join(" "),
+    )
+}
+
+/// Why a run cannot start on `device`, a physical one [`crate::simulator::devices`] listed.
+fn device_unready(device: &crate::simulator::IosSimulator) -> Option<String> {
+    let name = &device.name;
+    match device.state.as_str() {
+        crate::simulator::UNAVAILABLE => Some(format!(
+            "{name} is not connected. Connect it with a cable or to this Mac's network, unlock it, and run again."
+        )),
+        crate::simulator::DEVELOPER_MODE_OFF => Some(format!(
+            "Developer Mode is off on {name}. Turn it on in Settings > Privacy & Security > Developer Mode, restart the device, and run again."
+        )),
+        _ => None,
+    }
+}
+
 /// The script a macOS run executes: build, then become the app's executable, so its output
 /// reaches the console and a Stop's SIGINT reaches the app. Its arguments follow as `$@`.
 pub fn mac_launch_script(build_args: &[String], executable: &Path) -> String {
@@ -380,13 +470,13 @@ pub fn destination(dir: &Path, params: &BTreeMap<String, String>, derived_data: 
     }
     let udid = match Some(simulator.trim()).filter(|s| !s.is_empty() && *s != MAC) {
         Some(udid) => udid.to_owned(),
-        None => default_simulator().ok_or_else(|| IdeError::unavailable("No iOS simulator is available"))?,
+        None => default_simulator(dir).ok_or_else(|| IdeError::unavailable("No iOS simulator is available"))?,
     };
     Ok(format!("id={udid}"))
 }
 
 /// Turns a `kind = "xcode"` configuration into the process that builds, installs and launches
-/// its scheme on the simulator. `dir` is the run's working directory; DerivedData goes under
+/// its scheme on the simulator, or on the physical device whose UDID [`SIMULATOR_PARAM`] holds. `dir` is the run's working directory; DerivedData goes under
 /// `cache_dir`. The configuration's environment reaches a simulator app as `SIMCTL_CHILD_*`.
 /// A macOS app ([`runs_on_mac`]) is built for `platform=macOS` and run directly, with no simulator.
 pub fn prepare(dir: &Path, cache_dir: &Path, config: &mut crate::RunConfig) -> IdeResult<()> {
@@ -412,11 +502,32 @@ pub fn prepare(dir: &Path, cache_dir: &Path, config: &mut crate::RunConfig) -> I
         return Ok(());
     }
     let udid = destination.trim_start_matches("id=").to_owned();
+    let device = crate::simulator::devices(dir).into_iter().find(|d| d.udid == udid);
+    if let Some(reason) = device.as_ref().and_then(device_unready) {
+        return Err(IdeError::unavailable(reason));
+    }
     let args = build_args(params, Some(&destination), &derived_data).map_err(IdeError::invalid)?;
     let settings = show(&args)?;
-    let (app, bundle_id) = built_app(&settings).map_err(IdeError::invalid)?;
+    let (app, bundle_id) = built_app(&settings, device.is_some()).map_err(IdeError::invalid)?;
     let app_args = crate::import::split_args(params.get("arguments").map_or("", String::as_str));
     let wait = params.get(WAIT_FOR_DEBUGGER_PARAM).is_some_and(|v| !v.trim().is_empty());
+    if let Some(device) = device {
+        if wait {
+            return Err(IdeError::unavailable("Debugging an app on a physical device is not supported yet"));
+        }
+        config.command = "/bin/sh".into();
+        config.args = [
+            "-c".to_owned(),
+            device_launch_script(&args, &udid, &device.name, &app, &bundle_id),
+            "xcode-run".to_owned(),
+        ]
+        .into_iter()
+        .chain(app_args)
+        .collect();
+        let env = std::mem::take(&mut config.env);
+        config.env = env.into_iter().map(|(k, v)| (format!("DEVICECTL_CHILD_{k}"), v)).collect();
+        return Ok(());
+    }
     config.command = "/bin/sh".into();
     config.args = ["-c".to_owned(), launch_script(&args, &udid, &app, &bundle_id, wait), "xcode-run".to_owned()]
         .into_iter()
@@ -531,12 +642,16 @@ mod tests {
             allow_parallel: false,
             extras: Default::default(),
         };
-        prepare_test(&mut config, dir.path()).unwrap();
+        prepare_test(&mut config, dir.path(), dir.path()).unwrap();
         assert_eq!(config.args[..3], ["test", "-destination", "id=X"]);
         assert_eq!(config.args[3], "-resultBundlePath");
         assert!(config.args[4].contains("xcode_test_A-") && config.args[4].ends_with(".xcresult"));
         assert_eq!(config.args.len(), 5);
         assert!(!old.exists() && other.exists());
+
+        config.extras.params.insert(RESULT_BUNDLE_PARAM.into(), "/cov/r.xcresult".into());
+        prepare_test(&mut config, dir.path(), dir.path()).unwrap();
+        assert_eq!(config.args[3..], ["-resultBundlePath", "/cov/r.xcresult"]);
     }
 
     #[test]
@@ -590,14 +705,66 @@ mod tests {
             )
         };
         assert_eq!(
-            built_app(&settings("iphonesimulator")).unwrap(),
+            built_app(&settings("iphonesimulator"), false).unwrap(),
             (PathBuf::from("/dd/Build/Products/Debug-iphonesimulator/App.app"), "dev.example.App".to_owned())
         );
         assert_eq!(
-            built_app(&settings("macosx")).unwrap_err(),
+            built_app(&settings("macosx"), false).unwrap_err(),
             "The scheme builds an app for macosx, not the iOS Simulator"
         );
-        assert_eq!(built_app("[]").unwrap_err(), "The scheme builds no application");
+        assert_eq!(built_app("[]", false).unwrap_err(), "The scheme builds no application");
+        assert_eq!(
+            built_app(&settings("iphonesimulator"), true).unwrap_err(),
+            "The scheme builds an app for iphonesimulator, not an iOS device"
+        );
+    }
+
+    #[test]
+    fn a_device_app_must_be_signed_with_a_team() {
+        let settings = |signing: &str| {
+            format!(
+                r#"[{{"target": "App", "buildSettings": {{"PRODUCT_TYPE": "com.apple.product-type.application",
+                  "PLATFORM_NAME": "iphoneos", "TARGET_BUILD_DIR": "/dd/Debug-iphoneos", "WRAPPER_NAME": "App.app",
+                  "PRODUCT_BUNDLE_IDENTIFIER": "dev.example.App", {signing}}}}}]"#
+            )
+        };
+        let signed = settings(r#""CODE_SIGN_STYLE": "Automatic", "DEVELOPMENT_TEAM": "ABCDE12345""#);
+        assert_eq!(
+            built_app(&signed, true).unwrap(),
+            (PathBuf::from("/dd/Debug-iphoneos/App.app"), "dev.example.App".to_owned())
+        );
+        let manual = settings(r#""CODE_SIGN_STYLE": "Manual", "DEVELOPMENT_TEAM": """#);
+        assert!(built_app(&manual, true).is_ok(), "manual signing names its profile; xcodebuild checks it");
+        assert_eq!(
+            built_app(&settings(r#""CODE_SIGN_STYLE": "Automatic", "DEVELOPMENT_TEAM": """#), true).unwrap_err(),
+            "Signing App.app for a device needs a development team: choose one under Signing & Capabilities in Xcode"
+        );
+        assert_eq!(
+            built_app(&settings(r#""CODE_SIGNING_ALLOWED": "NO""#), true).unwrap_err(),
+            "App.app is built unsigned (CODE_SIGNING_ALLOWED = NO), and an iOS device runs only signed apps"
+        );
+    }
+
+    #[test]
+    fn an_unready_device_says_what_to_do() {
+        let device = |state: &str| crate::simulator::IosSimulator {
+            udid: "U".into(),
+            name: "Test iPhone".into(),
+            runtime: "iOS 27.3".into(),
+            state: state.into(),
+            physical: true,
+        };
+        assert_eq!(device_unready(&device(crate::simulator::AVAILABLE)), None);
+        assert!(
+            device_unready(&device(crate::simulator::UNAVAILABLE))
+                .unwrap()
+                .starts_with("Test iPhone is not connected.")
+        );
+        assert!(
+            device_unready(&device(crate::simulator::DEVELOPER_MODE_OFF))
+                .unwrap()
+                .starts_with("Developer Mode is off on Test iPhone.")
+        );
     }
 
     #[test]
@@ -735,6 +902,82 @@ mod tests {
              xcrun [simctl] [launch] [--console-pty] [--terminate-running-process] [U1] [dev.example.App] [--greeting] [hi there]\n\
              terminated\n"
         );
+    }
+
+    /// The device script builds, installs and launches through devicectl, turns a Stop's SIGINT
+    /// into a SIGTERM to it, and adds the locked-device hint only when devicectl itself failed to launch.
+    #[cfg(unix)]
+    #[test]
+    fn device_launch_script_installs_launches_and_explains_a_failed_launch() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let stub = |tool: &str, then: &str| {
+            let path = dir.path().join(tool);
+            let body = format!(
+                "#!/bin/sh\nprintf '{tool}' >> \"$LOG\"; printf ' [%s]' \"$@\" >> \"$LOG\"; echo >> \"$LOG\"\n{then}"
+            );
+            fs::write(&path, body).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        stub("xcodebuild", "");
+        // `launch` writes its JSON result to the path after `--json-output` ($8), then either
+        // fails at once or runs until a SIGINT reaches it.
+        stub(
+            "xcrun",
+            "[ \"$4\" = launch ] || exit 0\n\
+             printf '{\"info\" : {\"outcome\" : \"%s\"}}' \"$OUTCOME\" > \"$8\"\n\
+             [ \"$OUTCOME\" = success ] || { echo 'ERROR: the device was not unlocked' >&2; exit 1; }\n\
+             trap 'echo terminated >> \"$LOG\"; exit 0' TERM\n\
+             while :; do sleep 0.05; done\n",
+        );
+        let build = ["-project".to_owned(), "App.xcodeproj".to_owned()];
+        let script =
+            device_launch_script(&build, "00008110-AAA", "Test iPhone", Path::new("/dd/My App.app"), "dev.example.App");
+        let run = |outcome: &str| {
+            let _ = fs::remove_file(&log);
+            std::process::Command::new("/bin/sh")
+                .args(["-c", &script, "xcode-run", "--greeting", "hi there"])
+                .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+                .env("LOG", &log)
+                .env("OUTCOME", outcome)
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+
+        let failed = run("failed").wait_with_output().unwrap();
+        assert_eq!(failed.status.code(), Some(1));
+        assert_eq!(
+            String::from_utf8_lossy(&failed.stderr),
+            "ERROR: the device was not unlocked\n\
+             Could not launch the app on Test iPhone. If it is locked, unlock it and run again.\n"
+        );
+
+        let child = run("success");
+        let launched = || fs::read_to_string(&log).unwrap_or_default().contains("[launch]");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !launched() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+        let stopped = child.wait_with_output().unwrap();
+        assert!(stopped.status.success());
+        assert_eq!(String::from_utf8_lossy(&stopped.stderr), "");
+        let log = fs::read_to_string(&log).unwrap();
+        let json = log.split("[--json-output] [").nth(1).unwrap().split(']').next().unwrap().to_owned();
+        assert_eq!(
+            log,
+            format!(
+                "xcodebuild [-project] [App.xcodeproj] [-allowProvisioningUpdates] [build]\n\
+                 xcrun [devicectl] [device] [install] [app] [--device] [00008110-AAA] [/dd/My App.app]\n\
+                 xcrun [devicectl] [device] [process] [launch] [--console] [--terminate-existing] [--json-output] [{json}] \
+                 [--device] [00008110-AAA] [dev.example.App] [--] [--greeting] [hi there]\n\
+                 terminated\n"
+            )
+        );
+        assert!(!Path::new(&json).exists(), "the launch result file is removed");
     }
 
     /// A debug launch passes `--wait-for-debugger` and prints the pid of the suspended app (not of

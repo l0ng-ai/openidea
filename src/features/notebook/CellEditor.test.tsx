@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as TauriCore from "@tauri-apps/api/core";
 import type * as Ipc from "@/platform/ipc";
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
+import { indentUnit } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
-import type { IdeEvent, NotebookSnapshot } from "@/bindings";
+import type { IdeEvent, NotebookSnapshot, Settings } from "@/bindings";
+import { useProject } from "@/platform/project";
 import { focusedCellEditor } from "@/editor/api";
 import { getContext, useContextKeys } from "@/platform/context";
 import { CellEditor } from "./CellEditor";
@@ -138,5 +140,30 @@ describe("cell editor theme", () => {
     expect(cssRules()).toBe(after);
     [first, ...others].forEach((r) => r.unmount());
     await session.close();
+  });
+});
+
+describe("cell editor indentation", () => {
+  it("follows the editor tab size and updates it in place", async () => {
+    const session = makeSession();
+    await session.load();
+    const before = useProject.getState().settings;
+    useProject.setState({ settings: { ...before, editor: { ...before?.editor, tabSize: 8 } } as Settings });
+    try {
+      const { container, unmount } = render(
+        <CellEditor session={session} id="cell-a" source="typed text" type="code" frozen={false} />,
+      );
+      const view = EditorView.findFromDOM(container.querySelector(".cm-editor")!)!;
+      expect(view.state.tabSize).toBe(8);
+      expect(view.state.facet(indentUnit)).toBe(" ".repeat(8));
+      act(() =>
+        useProject.setState({ settings: { ...before, editor: { ...before?.editor, tabSize: 2 } } as Settings }),
+      );
+      expect(EditorView.findFromDOM(container.querySelector(".cm-editor")!)).toBe(view);
+      expect(view.state.tabSize).toBe(2);
+      unmount();
+    } finally {
+      useProject.setState({ settings: before });
+    }
   });
 });
