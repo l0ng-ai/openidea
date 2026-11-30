@@ -363,24 +363,40 @@ fn is_python(program: &str) -> bool {
     name == "python" || name == "python2" || name.starts_with("python3")
 }
 
+/// Why tsx can't be debugged on a run target yet: js-debug's attach never lets the program start
+/// past tsx's loader worker.
+const TSX_UNSUPPORTED: &str = "tsx can't be debugged on a run target yet: the program does not start once the debugger attaches. For TypeScript, set the Node interpreter to node and add --experimental-strip-types to the Node options";
+
 /// `program args` (a Node.js command on a run target) with the inspector waiting for the debugger
-/// on `host:port`: `--inspect-brk` goes right after `node` or `tsx` (which hands it to Node), or
-/// after the `tsx` of `npx tsx`, so the configuration's Node options keep applying.
+/// on `host:port`: `--inspect-brk` goes right after `node`, so the configuration's Node options keep
+/// applying.
 pub(crate) fn node_debug_command(program: &str, args: &[String], host: &str, port: u16) -> IdeResult<Vec<String>> {
     let name = |s: &str| s.rsplit(['/', '\\']).next().unwrap_or(s).trim_end_matches(".exe").to_owned();
-    let at = match name(program).as_str() {
-        "node" | "tsx" => 0,
-        "npx" if args.first().is_some_and(|a| a == "tsx") => 1,
+    // `node --import tsx` registers the same loader worker (`--loader tsx` fails on its own).
+    let tsx_import = |value: &str| value == "tsx" || value.starts_with("tsx/") || value.contains("/tsx/");
+    let mut imports_tsx = false;
+    let mut i = 0;
+    while let Some(a) = args.get(i).filter(|a| a.starts_with('-')) {
+        if a == "--import" {
+            imports_tsx |= args.get(i + 1).is_some_and(|v| tsx_import(v));
+            i += 1;
+        }
+        imports_tsx |= a.strip_prefix("--import=").is_some_and(tsx_import);
+        i += 1;
+    }
+    match name(program).as_str() {
+        "node" if imports_tsx => return Err(IdeError::invalid(TSX_UNSUPPORTED)),
+        "node" => {}
+        "tsx" => return Err(IdeError::invalid(TSX_UNSUPPORTED)),
+        "npx" if args.first().is_some_and(|a| a == "tsx") => return Err(IdeError::invalid(TSX_UNSUPPORTED)),
         _ => {
             return Err(IdeError::invalid(format!(
-                "`{program}` can't be debugged on a run target: set the Node interpreter to node or tsx"
+                "`{program}` can't be debugged on a run target: set the Node interpreter to node"
             )));
         }
-    };
-    let mut line = vec![program.to_owned()];
-    line.extend(args[..at].iter().cloned());
-    line.push(format!("--inspect-brk={host}:{port}"));
-    line.extend(args[at..].iter().cloned());
+    }
+    let mut line = vec![program.to_owned(), format!("--inspect-brk={host}:{port}")];
+    line.extend(args.iter().cloned());
     Ok(line)
 }
 
@@ -796,17 +812,28 @@ mod tests {
             "the configuration's Node options stay"
         );
         assert_eq!(
+            line("node", &["--import", "./setup.mjs", "main.js", "--import", "tsx"]),
+            format!("node {inspect} --import ./setup.mjs main.js --import tsx"),
+            "other imports, and the program's own arguments, don't count"
+        );
+        assert_eq!(
             line("node", &["--experimental-strip-types", "main.ts"]),
             format!("node {inspect} --experimental-strip-types main.ts")
         );
-        assert_eq!(
-            line("/work/proj/node_modules/.bin/tsx", &["main.ts"]),
-            format!("/workspaces/proj/node_modules/.bin/tsx {inspect} main.ts")
-        );
-        assert_eq!(line("npx", &["tsx", "main.ts"]), format!("npx tsx {inspect} main.ts"));
-        for (command, args, error) in
-            [("npm", &["run", "dev"][..], "set the Node interpreter"), ("node main.js", &[][..], "shell command line")]
-        {
+        // tsx hangs once js-debug attaches: refused, pointing to type stripping.
+        for (command, args, error) in [
+            ("/work/proj/node_modules/.bin/tsx", &["main.ts"][..], "--experimental-strip-types"),
+            ("npx", &["tsx", "main.ts"][..], "tsx can't be debugged"),
+            ("node", &["--import", "tsx", "main.ts"][..], "tsx can't be debugged"),
+            ("node", &["--import=tsx/esm", "main.ts"][..], "tsx can't be debugged"),
+            (
+                "node",
+                &["--env-file=.env", "--import", "/opt/lib/node_modules/tsx/dist/loader.mjs", "main.ts"][..],
+                "tsx",
+            ),
+            ("npm", &["run", "dev"][..], "set the Node interpreter to node"),
+            ("node main.js", &[][..], "shell command line"),
+        ] {
             let c = RunConfig { debug_adapter: Some("js-debug".into()), ..config(command, args) };
             let err = debugged(&target, &c).unwrap_err();
             assert!(err.message.contains(error), "{command}: {}", err.message);

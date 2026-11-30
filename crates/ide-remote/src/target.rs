@@ -158,7 +158,7 @@ pub fn ssh_debug_command(
 pub fn ssh_node_debug_command(command: &RemoteCommand, port: u16) -> IdeResult<RemoteCommand> {
     if command.shell_line.is_some() {
         return Err(IdeError::invalid(
-            "a shell command line can't be debugged on a run target: set the Node interpreter to node or tsx and the JavaScript file to the script",
+            "a shell command line can't be debugged on a run target: set the Node interpreter to node and the JavaScript file to the script",
         ));
     }
     let line = crate::docker::node_debug_command(&command.program, &command.args, "127.0.0.1", port)?;
@@ -587,6 +587,8 @@ mod tests {
         assert_eq!(debug.program, "/opt/node/bin/node");
         assert_eq!(debug.args, ["--inspect-brk=127.0.0.1:50123", "--enable-source-maps", "/home/me/proj/src/main.js"]);
         assert_eq!((debug.cwd.as_str(), &debug.env), (plain.cwd.as_str(), &plain.env));
+        let tsx = RemoteCommand { program: "tsx".into(), ..plain.clone() };
+        assert!(ssh_node_debug_command(&tsx, 50123).unwrap_err().message.contains("--experimental-strip-types"));
         let shell = RemoteCommand { shell_line: Some("node main.js".into()), ..plain };
         assert!(ssh_node_debug_command(&shell, 50123).is_err());
     }

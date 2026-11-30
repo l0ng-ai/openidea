@@ -262,8 +262,8 @@ describe("remote debugging", () => {
       const node = cfg("app", {
         target: "box",
         kind: "node",
-        command: "tsx",
-        args: ["main.ts"],
+        command: "node",
+        args: ["--experimental-strip-types", "main.ts"],
         debugAdapter: "js-debug",
       });
       useRun.setState({ configs: [node], loaded: true });
