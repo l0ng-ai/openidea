@@ -10,7 +10,13 @@ import { useBuildPresentation } from "@/platform/projectPresentation";
 import { attachedProjectOf, currentDetectedRoots, currentRoots } from "@/platform/projectRoots";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import type { MenuItem } from "@/ui";
-import { menuGroupItems, gitMenuItems, toolWindowService, type MenuGroupContext } from "@/workbench/contributions";
+import {
+  menuGroupItems,
+  gitMenuItems,
+  toolWindowService,
+  vcsMenuLabel,
+  type MenuGroupContext,
+} from "@/workbench/contributions";
 import type { FolderRole } from "@/platform/languageSettings";
 import { directoryRole, markDirectory } from "./markDirectory";
 import { fileColorMenu } from "./fileColor";
@@ -392,7 +398,7 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
     push(
       submenu(
         "git",
-        "Git",
+        vcsMenuLabel(),
         [
           // Shared with the editor and editor tab menus (IDEA keeps the per-menu groups in sync).
           ...gitMenuItems({

@@ -405,11 +405,22 @@ impl WorkingCopy {
         Ok(xml::info(&out)?.into_iter().next().map(|info| info.conflicts).unwrap_or_default())
     }
 
-    /// The property and tree conflicts of `path`, for the conflicts dialog.
+    /// The conflicts of `path`, for the conflicts dialog: a text conflict (the merge
+    /// editor's), each property in conflict with both values, a tree conflict in svn's words.
     pub fn conflict_details(&self, path: &Path) -> IdeResult<Vec<ide_vcs::ConflictDetail>> {
         let mut details = Vec::new();
         for conflict in self.conflicts_of(path)? {
             match conflict.kind.as_str() {
+                "text" => details.push(ide_vcs::ConflictDetail {
+                    kind: ide_vcs::ConflictKind::Text,
+                    description: format!("text conflict upon {}", conflict.operation),
+                    property: None,
+                    mine: None,
+                    theirs: None,
+                    incoming_delete: false,
+                    left: None,
+                    right: None,
+                }),
                 "property" => {
                     let report = conflict.prop_file.as_ref().and_then(|f| std::fs::read(self.abs(f)).ok());
                     let report = String::from_utf8_lossy(&report.unwrap_or_default()).into_owned();

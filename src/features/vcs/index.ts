@@ -4,6 +4,8 @@
  * merge and Local History editors, remote operations.
  */
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
+import { installBackendChangelists } from "./backendChangelists";
+import { gateByVcsKind } from "./vcsKind";
 import { installGitEnabledContext, whileGitEnabled } from "@/platform/gitEnabled";
 import { useTodoSettings } from "@/platform/todo";
 import { editorsFor, registerEditorContribution } from "@/editor/api";
@@ -198,7 +200,7 @@ function conflictsBody(names: string[]): string {
 function registerGitContributions(): () => void {
   const disposers = [
     installIncomingCheck(),
-    registerActions(openOnRemoteActions),
+    registerActions(gateByVcsKind(openOnRemoteActions)),
     registerOpenOnRemote(),
     registerActions(copyRepositoryPathActions),
     registerActions(copyBranchNameActions),
@@ -389,6 +391,7 @@ export function activate(): () => void {
     activateSettingsPages(),
     registerLocalHistoryActions(),
     installChangelists(),
+    installBackendChangelists(),
     trackOperationContext(),
     registerCompareActions(),
     registerMergeActions(),

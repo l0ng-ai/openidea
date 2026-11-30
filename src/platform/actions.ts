@@ -36,6 +36,11 @@ export interface Action {
   icon?: string;
   /** Enablement; evaluated against context keys. */
   when?: string;
+  /**
+   * Menus and popups leave the action out while this is false (a Git-only action in a
+   * Subversion working copy); a false `when` only disables it.
+   */
+  visibleWhen?: string;
   /** Additional enablement for a parameterised action or the current selection. */
   enabled?: (c: ActionContext) => boolean;
   /**
@@ -226,6 +231,11 @@ export function isActionEnabled(action: Action, ctx: ContextKeys = getContext(),
   )
     return false;
   return evaluateWhen(action.when, ctx) && (action.enabled?.({ ctx, arg }) ?? true);
+}
+
+/** Whether menus and popups list `action` (`visibleWhen`). */
+export function isActionVisible(action: Action, ctx: ContextKeys = getContext()): boolean {
+  return evaluateWhen(action.visibleWhen, ctx);
 }
 
 /** Whether a keyboard shortcut may run `action` (`when` and `keyWhen`). */

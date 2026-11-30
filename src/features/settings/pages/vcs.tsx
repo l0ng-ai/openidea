@@ -341,6 +341,118 @@ function GitExecutableRow() {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Subversion
+
+function SvnExecutableRow() {
+  const [path, setPath] = useSetting<string>("vcs.svn.executable");
+  const [detected, setDetected] = useState<string | null>(null);
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testing, setTesting] = useState(false);
+  const id = useId();
+  useEffect(() => {
+    if (!isTauri()) return;
+    void call(commands.svnVersion("")).then(
+      (info) => setDetected(info.detected),
+      () => undefined,
+    );
+  }, []);
+  const test = async () => {
+    setTesting(true);
+    setResult(null);
+    try {
+      const info = await call(commands.svnVersion(path));
+      setResult(
+        info.version && !info.error
+          ? { ok: true, text: tx`Subversion version is ${info.version}` }
+          : { ok: false, text: info.error ?? tx`Subversion was not found` },
+      );
+    } catch (e) {
+      setResult({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setTesting(false);
+    }
+  };
+  return (
+    <div className={gitStyles.executable}>
+      <Row
+        label="Path to Subversion executable"
+        htmlFor={id}
+        hint={
+          result ? (
+            <span className={clsx(gitStyles.testResult, result.ok ? styles.ok : styles.error)} role="status">
+              {result.text}
+            </span>
+          ) : undefined
+        }
+      >
+        <div className={gitStyles.executableControls}>
+          <Input
+            id={id}
+            mono
+            value={path}
+            placeholder={detected ? tx`Auto-detected: ${detected}` : "Auto-detected"}
+            onChange={(e) => {
+              setPath(e.target.value);
+              setResult(null);
+            }}
+          />
+          <IconButton
+            icon="folder-open"
+            size="small"
+            title="Browse…"
+            onClick={async () => {
+              const chosen = await choosePath({ directory: false, defaultPath: path || detected || undefined });
+              if (chosen) {
+                setPath(chosen);
+                setResult(null);
+              }
+            }}
+          />
+          <Button disabled={testing || !isTauri()} onClick={() => void test()}>
+            <T>Test</T>
+          </Button>
+        </div>
+      </Row>
+    </div>
+  );
+}
+
+function SvnConfigDirRow() {
+  const [custom] = useSetting<boolean>("vcs.svn.useCustomConfigDir");
+  const [dir, setDir] = useSetting<string>("vcs.svn.configDir");
+  const id = useId();
+  return (
+    <>
+      <BoundToggle k="vcs.svn.useCustomConfigDir" label="Use custom configuration directory" />
+      <Indented>
+        <Row label="Configuration directory" htmlFor={id}>
+          <div className={gitStyles.executableControls}>
+            <Input
+              id={id}
+              mono
+              disabled={!custom}
+              value={dir}
+              placeholder="~/.subversion"
+              onChange={(e) => setDir(e.target.value)}
+            />
+            <IconButton
+              icon="folder-open"
+              size="small"
+              title="Browse…"
+              disabled={!custom}
+              onClick={async () => {
+                const chosen = await choosePath({ directory: true, defaultPath: dir || undefined });
+                if (chosen) setDir(chosen);
+              }}
+            />
+          </div>
+        </Row>
+      </Indented>
+    </>
+  );
+}
+
 function ProtectedBranchesRow() {
   const [value, set] = useSetting<string>("vcs.git.protectedBranches");
   const id = useId();
@@ -943,6 +1055,37 @@ export const VCS_PAGES: PageSpec[] = [
     component: MappingsTable,
     sections: [
       { options: [{ kind: "custom", label: "Directory", keywords: ["VCS", "Git"], component: MappingsTable }] },
+    ],
+  },
+  {
+    id: "vcs.svn",
+    title: "Subversion",
+    order: 9,
+    projectScope: true,
+    keywords: ["svn", "subversion", "executable", "interactive", "configuration directory", "certificate"],
+    sections: [
+      {
+        options: [
+          {
+            kind: "custom",
+            label: "Path to Subversion executable",
+            keywords: ["Test", "svn version", "Browse"],
+            component: SvnExecutableRow,
+          },
+          {
+            kind: "toggle",
+            key: "vcs.svn.interactive",
+            label: "Enable interactive mode",
+            hint: "Runs svn as it runs in a terminal. Password and passphrase prompts of svn+ssh repositories and untrusted server certificates of https repositories are then answered in dialogs. Off, svn never asks: a rejected login opens a login dialog once.",
+          },
+          {
+            kind: "custom",
+            label: "Use custom configuration directory",
+            keywords: ["config-dir", "~/.subversion"],
+            component: SvnConfigDirRow,
+          },
+        ],
+      },
     ],
   },
   {

@@ -233,7 +233,9 @@ pub trait Backend: Send + Sync + Any {
         self.stage(paths)
     }
 
-    /// The conflicts of `path` the merge editor does not show: property and tree conflicts.
+    /// What is in conflict at `path`, where a backend has more than text conflicts
+    /// (Subversion's property and tree conflicts). Empty for Git: a conflicted file is a
+    /// text conflict.
     fn conflict_details(&self, _path: &Path) -> IdeResult<Vec<ConflictDetail>> {
         Ok(Vec::new())
     }

@@ -29,7 +29,7 @@ import type {
   SymbolKind,
 } from "@/bindings";
 import { getContext } from "@/platform/context";
-import { getAction } from "@/platform/actions";
+import { getAction, isActionVisible } from "@/platform/actions";
 import { notifyEach } from "@/platform/listeners";
 import type { ProjectType } from "@/ui/projectType";
 import type { MenuItem } from "@/ui/Menu";
@@ -1663,15 +1663,26 @@ export interface GitMenuContext {
  * per-menu groups in sync). Items are plain action rows, so unregistered actions
  * disappear and `vcsAvailable` gates enablement on its own.
  */
+/** The label of the shared version control submenu: the selected root's system. */
+export function vcsMenuLabel(): string {
+  return getContext().vcsKind === "subversion" ? "Subversion" : "Git";
+}
+
 export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: GitMenuContext): MenuItem[] {
   const arg = paths.length === 1 ? paths[0]! : paths;
   const some = paths.length > 0;
   const single = paths.length === 1 ? paths[0]! : null;
   // Unregistered actions drop out (the project view's submenu() never shows an empty menu).
+  // So do actions the root's version control system does not have (`visibleWhen`).
+  const listed = (id: string): boolean => {
+    const a = getAction(id);
+    return !!a && isActionVisible(a);
+  };
   const act = (action: string, label?: string): MenuItem | null =>
-    getAction(action) ? { kind: "action", action, arg, ...(label ? { label } : {}) } : null;
+    listed(action) ? { kind: "action", action, arg, ...(label ? { label } : {}) } : null;
   const action = (id: string, label?: string): MenuItem | null =>
-    getAction(id) ? { kind: "action", action: id, ...(label ? { label } : {}) } : null;
+    listed(id) ? { kind: "action", action: id, ...(label ? { label } : {}) } : null;
+  const svn = getContext().vcsKind === "subversion";
   const nonNull = (items: (MenuItem | null)[]): MenuItem[] => items.filter((i): i is MenuItem => i !== null);
   const ignoreSubmenu = ignore
     ? nonNull([act("vcs.ignoreShared", ".gitignore"), act("vcs.ignoreLocal", ".git/info/exclude")])
@@ -1691,7 +1702,7 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     act("vcs.addToVcs", "Add"),
     ...(ignoreSubmenu.length ? [{ label: "Add to .gitignore", submenu: ignoreSubmenu } as MenuItem] : []),
     { kind: "separator" },
-    ...(file ? ([act("vcs.annotate", "Annotate with Git Blame")] as (MenuItem | null)[]) : []),
+    ...(file ? ([act("vcs.annotate", svn ? "Annotate" : "Annotate with Git Blame")] as (MenuItem | null)[]) : []),
     act("vcs.showDiff", "Show Diff"),
     ...(some ? ([act("vcs.compareWithBranch", "Compare with Branch…")] as (MenuItem | null)[]) : []),
     ...(file ? ([act("vcs.compareWithRevision", "Compare with Revision…")] as (MenuItem | null)[]) : []),
@@ -1715,7 +1726,18 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     action("vcs.stash", "Stash Changes…"),
     action("vcs.unstash", "Unstash Changes…"),
     { kind: "separator" },
-    ...(github.length ? [{ label: "GitHub", icon: "github", submenu: github } as MenuItem] : []),
+    // What only Subversion has.
+    ...(svn
+      ? [
+          act("svn.lock", "Lock…"),
+          act("svn.unlock", "Unlock"),
+          act("svn.properties", "Properties…"),
+          action("svn.cleanup", "Cleanup"),
+          action("svn.relocate", "Relocate…"),
+          { kind: "separator" } as MenuItem,
+        ]
+      : []),
+    ...(github.length && !svn ? [{ label: "GitHub", icon: "github", submenu: github } as MenuItem] : []),
     action("vcs.manageRemotes", "Manage Remotes…"),
     action("vcs.clone", "Get from Version Control…"),
   ];

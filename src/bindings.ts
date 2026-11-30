@@ -2224,6 +2224,33 @@ export const commands = {
 	structuralSearch: (request: RequestId, scope: SearchScope, query: StructuralQuery, onEvent: Channel<StructuralEvent>) => typedError<null, IdeError>(__TAURI_INVOKE("structural_search", { request, scope, query, onEvent })),
 	/**  Checks a structural search template (and language) while the user types. */
 	structuralValidate: (query: StructuralQuery) => typedError<null, IdeError>(__TAURI_INVOKE("structural_validate", { query })),
+	/**
+	 *  The conflicts dialog's Accept Deletion on a tree conflict whose incoming change deleted
+	 *  `path`: the conflict is resolved and the local item removed.
+	 */
+	svnAcceptIncomingDelete: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("svn_accept_incoming_delete", { path })),
+	/**
+	 *  Get from Version Control › Subversion: `svn checkout` of `url` into `dest`, with the
+	 *  window's project settings when it has a project, the global ones otherwise.
+	 */
+	svnCheckout: (url: string, dest: string) => typedError<null, IdeError>(__TAURI_INVOKE("svn_checkout", { url, dest })),
+	/**
+	 *  VCS › Subversion › Cleanup: finishes or undoes an interrupted operation and
+	 *  releases the working copy's lock.
+	 */
+	svnCleanup: (repo: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("svn_cleanup", { repo })),
+	/**  VCS › Subversion › Lock: `svn lock` with a comment; `steal` takes a lock someone else holds. */
+	svnLock: (paths: string[], comment: string, steal: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("svn_lock", { paths, comment, steal })),
+	/**  VCS › Subversion › Properties: the properties of a file or folder. */
+	svnProperties: (path: string) => typedError<SvnProperty[], IdeError>(__TAURI_INVOKE("svn_properties", { path })),
+	/**  VCS › Subversion › Relocate: the same repository at a new URL (another host or scheme). */
+	svnRelocate: (repo: string | null, url: string) => typedError<null, IdeError>(__TAURI_INVOKE("svn_relocate", { repo, url })),
+	svnRepositoryInfo: (repo: string | null) => typedError<SvnRepositoryInfo, IdeError>(__TAURI_INVOKE("svn_repository_info", { repo })),
+	/**  Sets property `name` of `path`, or deletes it when `value` is `None`. */
+	svnSetProperty: (path: string, name: string, value: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("svn_set_property", { path, name, value })),
+	/**  VCS › Subversion › Unlock; `force` breaks a lock this working copy does not hold. */
+	svnUnlock: (paths: string[], force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("svn_unlock", { paths, force })),
+	svnVersion: (executable: string) => typedError<SvnVersion, IdeError>(__TAURI_INVOKE("svn_version", { executable })),
 	/**  `ERROR` / `MISSING` nodes (e.g. a missing `;`) in document order. */
 	syntaxErrors: (doc: DocId, request: number | null) => typedError<SyntaxErrors, IdeError>(__TAURI_INVOKE("syntax_errors", { doc, request })),
 	/**
@@ -2373,6 +2400,11 @@ export const commands = {
 	/**  `git config --get <key>` in the project repository; `None` when unset. */
 	vcsConfigGet: (repo: string | null, key: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("vcs_config_get", { repo, key })),
 	vcsConfigGetBool: (repo: string | null, key: string) => typedError<boolean | null, IdeError>(__TAURI_INVOKE("vcs_config_get_bool", { repo, key })),
+	/**
+	 *  The conflicts of `path` the merge editor does not show (property and tree conflicts of
+	 *  a Subversion working copy); none for a Git repository.
+	 */
+	vcsConflictDetails: (path: string) => typedError<ConflictDetail[], IdeError>(__TAURI_INVOKE("vcs_conflict_details", { path })),
 	/**  The user's side is `ours` (sides swapped during a rebase, as in IDEA). */
 	vcsConflictVersions: (path: string) => typedError<MergeVersions, IdeError>(__TAURI_INVOKE("vcs_conflict_versions", { path })),
 	/**  New Branch: creates `name` at `start` (HEAD when absent), optionally checking it out. */
@@ -2464,6 +2496,11 @@ export const commands = {
 	vcsLogDetailsBatch: (repo: string | null, revisions: string[], request: RequestId) => typedError<LogDetails[], IdeError>(__TAURI_INVOKE("vcs_log_details_batch", { repo, revisions, request })),
 	vcsLogRefs: (repo: string | null) => typedError<{ [key in string]: string }, IdeError>(__TAURI_INVOKE("vcs_log_refs", { repo })),
 	vcsLogUsers: (repo: string | null) => typedError<string[], IdeError>(__TAURI_INVOKE("vcs_log_users", { repo })),
+	/**
+	 *  Marks the conflicts of `paths` resolved with the files as they are (the merge editor
+	 *  saved its result): `git add`, `svn resolve --accept working`.
+	 */
+	vcsMarkResolved: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_mark_resolved", { paths })),
 	vcsMerge: (repo: string | null, branch: string, shelfBatch: string | null, smart: boolean) => typedError<MergeOutcome, IdeError>(__TAURI_INVOKE("vcs_merge", { repo, branch, shelfBatch, smart })),
 	vcsMergeAffectedFiles: (repositories: IpcPath[], branch: string) => typedError<([IpcPath, string[]])[], IdeError>(__TAURI_INVOKE("vcs_merge_affected_files", { repositories, branch })),
 	/**  The best common ancestor of `a` and `b` (`git merge-base`), if any. */
@@ -5749,6 +5786,37 @@ export type ComposerInstallState = {
 	root: IpcPath,
 	reason: ComposerInstall,
 };
+
+/**
+ *  One conflict at a path, for the conflicts dialog: what a backend knows beyond the
+ *  three versions of [`MergeVersions`]. Git reports none (its conflicts are all text).
+ */
+export type ConflictDetail = {
+	kind: ConflictKind,
+	/**
+	 *  What happened, in the version control system's terms: `local file edit, incoming
+	 *  file delete upon update`.
+	 */
+	description: string,
+	/**  The property in conflict, with its local and incoming values (`None`: not set there). */
+	property: string | null,
+	mine: string | null,
+	theirs: string | null,
+	/**  A tree conflict whose incoming change deletes the item. */
+	incomingDelete: boolean,
+	/**  The revisions holding the incoming change's two sides, for a diff of what came in. */
+	left: string | null,
+	right: string | null,
+};
+
+/**  What is in conflict at a path. */
+export type ConflictKind = 
+/**  The file's content: the merge editor resolves it. */
+"text" | 
+/**  A versioned property (Subversion's `svn:ignore`…): pick a value. */
+"property" | 
+/**  The item itself: edited here and deleted there, added on both sides… */
+"tree";
 
 /**  Which version the user accepts, relative to the merge editor's labels. */
 export type ConflictSide = "ours" | "theirs";
@@ -15489,6 +15557,43 @@ export type StubLink = {
 
 export type SubmoduleRollbackSource = "head" | "index";
 
+/**  One versioned property (`svn:ignore`, `svn:needs-lock`, or the user's own). */
+export type SvnProperty = {
+	name: string,
+	value: string,
+};
+
+/**  Where a working copy points: VCS › Subversion › Relocate shows the current URL. */
+export type SvnRepositoryInfo = {
+	url: string,
+	rootUrl: string,
+	revision: number | null,
+};
+
+/**  Settings › Version Control › Subversion (`vcs.svn`). */
+export type SvnSettings = {
+	/**  Path to the svn executable; empty = auto-detect. */
+	executable?: string,
+	/**
+	 *  Run svn as if in a terminal: its password, passphrase and certificate prompts open
+	 *  dialogs. Off, svn runs with `--non-interactive` and a rejected login asks once.
+	 */
+	interactive?: boolean,
+	/**  Pass `--config-dir config_dir` to every svn command. */
+	useCustomConfigDir?: boolean,
+	configDir?: string,
+};
+
+/**
+ *  Settings › Version Control › Subversion: the svn found on `PATH` or in a usual
+ *  install folder, and the version of `executable` (that one when empty).
+ */
+export type SvnVersion = {
+	detected: string | null,
+	version: string | null,
+	error: string | null,
+};
+
 export type SwiftSettings = {
 	/**
 	 *  The Xcode (`Xcode.app` or its `Contents/Developer`) whose tools the project's sourcekit-lsp,
@@ -16307,6 +16412,8 @@ export type VcsSettings = {
 	mappings?: VcsMappings,
 	/**  Settings › Version Control › GitHub: per-project GitHub CLI account selection. */
 	github?: GithubSettings,
+	/**  Settings › Version Control › Subversion. */
+	svn?: SvnSettings,
 };
 
 /**  The tool that creates a new Python environment in "Add Python Interpreter". */

@@ -36,7 +36,16 @@ import {
   type RepoBranchUpdate,
   type RemoteTarget,
 } from "./ops";
-import { beginGitWork, conflictedFiles, currentRepo, currentRepoRoot, refreshNow, repoName, useVcs } from "./store";
+import {
+  beginGitWork,
+  conflictedFiles,
+  currentRepo,
+  currentRepoRoot,
+  refreshNow,
+  repoName,
+  useVcs,
+  vcsKindOf,
+} from "./store";
 import { renameBranchInLogFilters } from "./logStore";
 import { tx, txTemplate } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
@@ -345,6 +354,11 @@ type BranchSource = string | NamedBranch | { tag: string };
 
 /** New Branch from the current HEAD or a selected revision. */
 export async function newBranch(from?: BranchSource, repo = currentRepo()) {
+  // A Subversion working copy has no local branches: New Branch is Create Branch or Tag.
+  if (vcsKindOf(repo) === "subversion") {
+    const { createSvnLine } = await import("./svn");
+    return createSvnLine(repo);
+  }
   const roots = useVcs.getState().roots;
   if (!from && roots.length > 1) return createBranch(roots, from, repo ?? roots[0]);
   return createBranch([repo], from);

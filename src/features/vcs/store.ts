@@ -111,6 +111,12 @@ export function useVcsKind(root?: string | null): VcsKind {
   return useVcs((s) => kindOf(s, root ?? s.repo ?? s.roots[0]));
 }
 
+/** The version control system of `root`, or of the selected repository. */
+export function vcsKindOf(root?: string | null): VcsKind {
+  const s = useVcs.getState();
+  return kindOf(s, root ?? s.repo ?? s.roots[0]);
+}
+
 function kindOf(s: Pick<VcsState, "kinds">, root: string | null | undefined): VcsKind {
   return (root && s.kinds[root]) || "git";
 }

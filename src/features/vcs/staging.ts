@@ -10,7 +10,7 @@ import { addedThenDeleted, filesOf, groupOf, renamedFromPath, type ChangeNode, t
 import { withListDefaults } from "./changelists";
 import { rootOf, stripSlash } from "./model";
 import { useCommit } from "./commitStore";
-import { useVcs } from "./store";
+import { useVcs, useVcsKind, vcsKindOf } from "./store";
 
 export const STAGE_WITHOUT_CONTENT = "vcs.stageWithoutContent";
 export const STAGE_ALL_TRACKED = "vcs.stageAllTracked";
@@ -21,10 +21,16 @@ export const ROLLBACK_UNSTAGED = "vcs.rollbackUnstaged";
 const enabled = (vcs: { git: { stagingArea: boolean }; commit: { nonModal: boolean } }) =>
   vcs.git.stagingArea && vcs.commit.nonModal;
 
-/** Whether the Commit tool window works on the index (only with the non-modal commit interface). */
-export const stagingAreaOn = () => enabled(workflowSettings().vcs);
+/**
+ * Whether the Commit tool window works on the index (only with the non-modal commit interface,
+ * and only for Git: a Subversion working copy has no index).
+ */
+export const stagingAreaOn = () => enabled(workflowSettings().vcs) && vcsKindOf() === "git";
 
-export const useStagingArea = () => useWorkflowSettings((s) => enabled(s.vcs));
+export const useStagingArea = () => {
+  const git = useVcsKind() === "git";
+  return useWorkflowSettings((s) => enabled(s.vcs)) && git;
+};
 export const onStagingAreaChange = (listener: () => void) => onWorkflowSettingsChange((s) => enabled(s.vcs), listener);
 
 export const isIntentToAdd = (file: FileStatus) => file.staged === null && file.unstaged === "added";

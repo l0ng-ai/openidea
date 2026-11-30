@@ -13,7 +13,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import { create } from "zustand";
-import { getAction, isActionEnabled, executeActionFrom, actionToggled } from "@/platform/actions";
+import { getAction, isActionEnabled, isActionVisible, executeActionFrom, actionToggled } from "@/platform/actions";
 import { useContextKeys } from "@/platform/context";
 import { hasPrimaryModifier, shortcutLabel } from "@/platform/keymap";
 import { Icon, type IconName } from "./icons";
@@ -104,7 +104,7 @@ export function resolveMenuItems(items: MenuItem[]): Resolved[] {
     }
     if (item.kind === "action") {
       const a = getAction(item.action);
-      if (!a) return;
+      if (!a || !isActionVisible(a)) return;
       out.push({
         kind: "item",
         key: typeof item.arg === "string" ? `${item.action}|${item.arg}` : item.action,

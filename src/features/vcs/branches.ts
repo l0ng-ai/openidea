@@ -1,5 +1,6 @@
 /** Branch protection and the Branches popup model. */
 import type { Branch } from "@/bindings";
+import { getAction, isActionVisible } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { wordMatch } from "@/ui/match";
@@ -175,6 +176,9 @@ export function actionRows(
   const rows: ActionRow[] = [];
   let last: string | undefined;
   for (const a of actions) {
+    // An action the root's version control system does not have (Push for Subversion).
+    const registered = getAction(a.id);
+    if (registered && !isActionVisible(registered)) continue;
     const m = match(tx(a.label));
     if (m === false) continue;
     if (separators && rows.length && a.group !== last)

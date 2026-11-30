@@ -134,6 +134,8 @@ import { showSyncCommitsForCurrent } from "./SyncCommitsPopup";
 import { tx } from "@/platform/i18n";
 
 import { addToIgnore } from "./ignore";
+import { gateByVcsKind, SUBVERSION } from "./vcsKind";
+import { showSvnProperties, svnCleanup, svnLock, svnRelocate, svnUnlock } from "./svn";
 import { hasFileHistory, showCurrentRevision, trackFileHistory } from "./fileRevisions";
 
 const VCS = "vcsAvailable";
@@ -1257,6 +1259,54 @@ export function registerVcsActions(): () => void {
       run: ({ arg, ctx }) => addToIgnore(focusedPaths(arg, ctx), destination),
     })),
     {
+      id: "svn.cleanup",
+      title: "Cleanup",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "working copy locked"],
+      run: ({ arg }) => void svnCleanup(operationRepo(arg)),
+    },
+    {
+      id: "svn.lock",
+      title: "Lock…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "needs-lock"],
+      run: ({ arg, ctx }) => void svnLock(focusedPaths(arg, ctx)),
+    },
+    {
+      id: "svn.unlock",
+      title: "Unlock",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn"],
+      run: ({ arg, ctx }) => void svnUnlock(focusedPaths(arg, ctx)),
+    },
+    {
+      id: "svn.relocate",
+      title: "Relocate…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "repository url"],
+      run: ({ arg }) => void svnRelocate(operationRepo(arg)),
+    },
+    {
+      id: "svn.properties",
+      title: "Properties…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "svn:ignore", "svn:needs-lock", "propset"],
+      run: ({ arg, ctx }) => {
+        const [path] = focusedPaths(arg, ctx);
+        if (path) showSvnProperties(path);
+      },
+    },
+    {
       id: "vcs.addToVcs",
       title: "Add to VCS",
       category: "Git",
@@ -1429,8 +1479,10 @@ export function registerVcsActions(): () => void {
     },
   ];
   const stopTracking = trackFileHistory();
-  const unregister = registerActions(actions.filter((a) => KEPT_WITHOUT_GIT.has(a.id)));
-  const unregisterGit = whileGitEnabled(() => registerActions(actions.filter((a) => !KEPT_WITHOUT_GIT.has(a.id))));
+  // What only Git has is disabled and hidden for a root of another system (`vcsKind`).
+  const gated = gateByVcsKind(actions);
+  const unregister = registerActions(gated.filter((a) => KEPT_WITHOUT_GIT.has(a.id)));
+  const unregisterGit = whileGitEnabled(() => registerActions(gated.filter((a) => !KEPT_WITHOUT_GIT.has(a.id))));
   return () => {
     unregisterGit();
     unregister();

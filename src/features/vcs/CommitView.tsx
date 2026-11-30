@@ -144,7 +144,7 @@ import type { FileStatus } from "@/bindings";
 import { OperationBanner } from "./operations";
 import { runOp } from "./ops";
 import { ShelfPanel, loadShelves, useShelf } from "./shelf";
-import { existsOnDisk, refreshNow, useVcs } from "./store";
+import { existsOnDisk, refreshNow, useVcs, useVcsKind } from "./store";
 import { StashesPanel } from "./StashesPanel";
 import { saveVcsSetting } from "./settingsUi";
 import { TOGGLE_IGNORED_FILES, useIgnoredFiles } from "./ignoredFiles";
@@ -1449,6 +1449,7 @@ export function CommitMessageField({
   chooseAmendTarget?: boolean;
   onOpenToolWindow?: () => void;
 }) {
+  const git = useVcsKind() === "git";
   const message = useCommit((s) => s.message);
   const amend = useCommit((s) => s.amend);
   const focusTick = useCommit((s) => s.focusTick);
@@ -1486,8 +1487,8 @@ export function CommitMessageField({
   return (
     <>
       <div className={styles.commitBar}>
-        <Checkbox checked={amend} onChange={(v) => void setAmend(v)} label="Amend" />
-        {chooseAmendTarget && amendRoot && <AmendTargetMenu root={amendRoot} />}
+        {git && <Checkbox checked={amend} onChange={(v) => void setAmend(v)} label="Amend" />}
+        {git && chooseAmendTarget && amendRoot && <AmendTargetMenu root={amendRoot} />}
         <IconButton
           icon="history"
           title="Commit Message History"
@@ -1652,6 +1653,7 @@ export const commitAndPushLabel = (amend: boolean) => (amend ? "Amend and Push�
 
 /** The message and the Commit buttons of the Commit tool window. */
 function CommitPanel({ included }: { included: number }) {
+  const git = useVcsKind() === "git";
   const amend = useCommit((s) => s.amend);
   const author = useCommit((s) => s.author.trim());
   const authorDate = useCommit((s) => s.authorDate);
@@ -1713,16 +1715,19 @@ function CommitPanel({ included }: { included: number }) {
             </span>
           </Button>
         ) : (
-          <Button
-            className={styles.pushButton}
-            disabled={!canCommit || !!remoteBusy}
-            onClick={() => void runner.run(true)}
-            title={`${tx(commitAndPushLabel(amend))} (⌥⌘↩)`}
-          >
-            <span>
-              <T>{commitAndPushLabel(amend)}</T>
-            </span>
-          </Button>
+          // A Subversion commit already is on the server: there is nothing to push.
+          git && (
+            <Button
+              className={styles.pushButton}
+              disabled={!canCommit || !!remoteBusy}
+              onClick={() => void runner.run(true)}
+              title={`${tx(commitAndPushLabel(amend))} (⌥⌘↩)`}
+            >
+              <span>
+                <T>{commitAndPushLabel(amend)}</T>
+              </span>
+            </Button>
+          )
         )}
         <span className={styles.grow} />
         <IconButton

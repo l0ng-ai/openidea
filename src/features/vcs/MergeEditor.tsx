@@ -296,13 +296,13 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     await editorService().closeInput?.(input.key);
   };
 
-  /** Saves the edited merge result as text and stages it. */
+  /** Saves the edited merge result as text and marks the conflict resolved (`git add`, `svn resolve`). */
   const writeResolved = async (text: string) => {
     const ok = await runOp(
       tx`Resolve ${baseName(path)}`,
       async () => {
         await writeFileText(path, text, { save: true, exact: true });
-        await call(commands.vcsStage([path]));
+        await call(commands.vcsMarkResolved([path]));
         return true;
       },
       { success: tx`${baseName(path)}: conflicts resolved` },

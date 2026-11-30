@@ -25,7 +25,7 @@ import { sameCommitDraft, useCommit } from "./commitStore";
 import { currentHunkText, hunkKeys } from "./hunks";
 import { baseName, rootOf, stripSlash } from "./model";
 import { saveAll } from "./ops";
-import { currentRepo, refreshNow, useVcs, type VcsState } from "./store";
+import { currentRepo, refreshNow, useVcs, vcsKindOf, type VcsState } from "./store";
 import { staleDiff } from "./stagingDiffEdits";
 
 let revision = 1;
@@ -237,12 +237,14 @@ export async function selectionOf(plan: PlannedCommit): Promise<CommitSelection>
       const root = rootOf(path, roots);
       return root === null ? repos.length === 1 : root === repo;
     };
+    // Amend, sign-off and another author are Git's: a Subversion commit is the user's own, now.
+    const git = vcsKindOf(repo ?? fallback) === "git";
     const options: CommitOptions = {
-      amend,
-      ...(target && { amendTarget: target }),
-      signOff,
-      author: author.trim() || null,
-      ...(authorDate && { authorDate }),
+      amend: git && amend,
+      ...(git && target && { amendTarget: target }),
+      signOff: git && signOff,
+      author: git ? author.trim() || null : null,
+      ...(git && authorDate && { authorDate }),
       runHooks,
       partial: partial.files.filter((f) => inRepo(f.path)),
       stage: stage.filter(inRepo),

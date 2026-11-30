@@ -36,6 +36,7 @@ import {
   opensExternally,
   resolveFileEditor,
   textEditorWrapperFor,
+  vcsMenuLabel,
   uriOpenerFor,
   useContributions,
   useEditorDocuments,
@@ -1071,7 +1072,7 @@ export class EditorController implements SlotHost {
             { kind: "separator" },
             localHistoryMenu(slot.model.path),
             {
-              label: "Git",
+              label: vcsMenuLabel(),
               submenu: gitMenuItems({ paths: [slot.model.path], file: true, ignore: true, editorSelection: true }),
             },
             { kind: "separator" },
@@ -2680,7 +2681,9 @@ export class EditorController implements SlotHost {
             { kind: "separator" },
             localHistoryMenu(path),
             ...(inProject
-              ? ([{ label: "Git", submenu: gitMenuItems({ paths: [path], file: true, ignore: true }) }] as MenuItem[])
+              ? ([
+                  { label: vcsMenuLabel(), submenu: gitMenuItems({ paths: [path], file: true, ignore: true }) },
+                ] as MenuItem[])
               : []),
             { kind: "separator" },
             { kind: "action", action: "diff.compareWith", arg: path, label: "Compare With…" },

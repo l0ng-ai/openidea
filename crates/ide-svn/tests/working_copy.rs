@@ -649,6 +649,7 @@ fn text_property_and_tree_conflicts() {
     );
 
     // Text: base / yours / theirs from the files svn names, the marked file as the merge.
+    assert_eq!(mine.conflict_details(&path("text.txt")).unwrap()[0].kind, ide_vcs::ConflictKind::Text);
     let versions = mine.conflict_versions(&path("text.txt"), utf8()).unwrap();
     assert_eq!(
         (versions.base.as_deref(), versions.ours.as_deref(), versions.theirs.as_deref()),
