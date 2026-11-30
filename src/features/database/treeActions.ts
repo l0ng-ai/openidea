@@ -246,7 +246,7 @@ async function ddlOf(n: DbNode): Promise<{ id: string; text: string } | null> {
   if (!id) return null;
   const current = databaseRequest(id);
   const one = async (schema: string, table: string) =>
-    readableDdl(await withConnection(id, () => call(commands.dbDdl(id, schema, table))), driverOf(id));
+    readableDdl(await withConnection(id, () => call(commands.dbDdl(id, schema, table, null))), driverOf(id));
   try {
     const o = schemaObjectOf(n);
     if (o) {

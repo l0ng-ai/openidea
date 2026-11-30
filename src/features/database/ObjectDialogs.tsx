@@ -1385,7 +1385,7 @@ function QuickDoc({ node, anchor }: { node: DbNode; anchor: { x: number; y: numb
     let live = true;
     const read = object
       ? withConnection(object.id, () => call(commands.dbObjectDdl(object.id, object.schema, object.kind, object.name)))
-      : withConnection(t!.id, () => call(commands.dbDdl(t!.id, t!.schema, t!.table))).then((d) =>
+      : withConnection(t!.id, () => call(commands.dbDdl(t!.id, t!.schema, t!.table, null))).then((d) =>
           readableDdl(d, driverOf(t!.id)),
         );
     read

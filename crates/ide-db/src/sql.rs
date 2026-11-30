@@ -249,7 +249,7 @@ pub fn table_properties(driver: DbDriver, schema: &str, table: &str) -> Option<S
              JOIN pg_tablespace dt ON dt.oid = d.dattablespace WHERE d.datname = current_database())), \
              am.amname, array_to_string(array_cat(c.reloptions, \
              (SELECT array_agg('toast.' || o) FROM unnest(tc.reloptions) o)), chr(10)), \
-             pg_get_partkeydef(c.oid), c.relpersistence \
+             pg_get_partkeydef(c.oid), c.relpersistence, obj_description(c.oid, 'pg_class') \
              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
              LEFT JOIN pg_class tc ON tc.oid = c.reltoastrelid \
              LEFT JOIN pg_tablespace ts ON ts.oid = c.reltablespace LEFT JOIN pg_am am ON am.oid = c.relam \
@@ -705,16 +705,6 @@ pub fn postgres_relation(schema: &str, name: &str) -> String {
          WHERE n.nspname = {} AND c.relname = {}",
         quote_literal(DbDriver::Postgres, schema),
         quote_literal(DbDriver::Postgres, name)
-    )
-}
-
-/// Rows: `name, type, not null (0/1), default, comment` of relation `oid`.
-pub fn postgres_ddl_columns(oid: u32) -> String {
-    format!(
-        "SELECT a.attname, format_type(a.atttypid, a.atttypmod), CASE WHEN a.attnotnull THEN 1 ELSE 0 END, \
-         pg_get_expr(d.adbin, d.adrelid), col_description(a.attrelid, a.attnum) FROM pg_attribute a \
-         LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
-         WHERE a.attrelid = {oid} AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum"
     )
 }
 

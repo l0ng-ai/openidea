@@ -235,6 +235,12 @@ interface DatabaseState {
   objects: Record<string, DbSchemaObjects>;
   /** Console / SQL file path → data source id. */
   consoles: Record<string, string>;
+  /**
+   * DDL file path → the table it was generated for, so the editor's Reload can regenerate it.
+   * The path itself is lossy (`openDdl` replaces characters outside `[\w.-]`), so the table is
+   * recorded rather than parsed back out of the name.
+   */
+  ddlFiles: Record<string, { id: string; schema: string; table: string; catalog?: string }>;
   /** Console path → its active schema (unqualified names resolve there; see `consoleSchema`). */
   consoleSchemas: Record<string, string>;
   separateProceduresAndFunctions: boolean;
@@ -335,6 +341,7 @@ export const useDatabase = create<DatabaseState>(() => ({
   details: {},
   objects: {},
   consoles: readBindings(),
+  ddlFiles: {},
   consoleSchemas: readConsoleSchemas(),
   ...initialViewOptions,
   completion: {},
@@ -1230,6 +1237,23 @@ export function loadGrants(id: string, schema: string, table: string): Promise<D
 }
 
 /**
+ * Files the table structure a page request already returned into the details cache, so Modify
+ * Table and Go to DDL do not query the same catalog rows again. `dbTablePage` carries the whole
+ * `TableDetails` (`crates/ide-db`'s `table_page_on` reads it to know the primary key), so the
+ * only thing missing was keeping it.
+ */
+export function rememberDetails(
+  id: string,
+  schema: string,
+  table: string,
+  details: DbTableDetails,
+  catalog?: string,
+): void {
+  const key = detailsKey(id, schema, table, catalog);
+  useDatabase.setState((s) => ({ details: { ...s.details, [key]: { status: "ok", value: details } } }));
+}
+
+/**
  * Selects a table (or one of its columns) in the Database tool window,
  * loading and expanding the nodes that lead to it. Without `kind` the loaded
  * tables tell whether it is a table or a view.
@@ -2023,19 +2047,47 @@ export function readableDdl(text: string, driver: DbDriver | undefined): string 
 }
 
 /** Go to DDL: the definition of a table / view, in a SQL file next to the data source's console. */
-export async function openDdl(id: string, schema: string, name: string): Promise<void> {
+export async function openDdl(id: string, schema: string, name: string, catalog?: string): Promise<void> {
   try {
+    // The open data view already holds this table's structure; handing it over is what makes the
+    // action open at once instead of waiting on a catalog read per table it describes.
+    const cached = useDatabase.getState().details[detailsKey(id, schema, name, catalog)];
+    const known = cached?.status === "ok" ? cached.value : null;
     const [text, console] = await Promise.all([
-      withConnection(id, () => call(commands.dbDdl(id, schema, name))),
+      withConnection(id, () => call(commands.dbDdl(id, schema, name, known))),
       call(commands.dbConsolePath(id)),
     ]);
     const safe = (s: string) => s.replace(/[^\w.-]+/g, "_");
     const path = console.replace(/[^\\/]*$/, `${safe(schema)}.${safe(name)}.sql`);
     await call(commands.dbExportFile(path, readableDdl(text, sourceById(id)?.driver)));
     bindConsole(path, id);
+    // Reload on the generated file needs the table it came from; the path cannot be parsed back
+    // into one (`safe` above is lossy).
+    useDatabase.setState((s) => ({ ddlFiles: { ...s.ddlFiles, [path]: { id, schema, table: name, catalog } } }));
     await editorService().openFile(path, { focus: true });
   } catch (e) {
     notifications().notify({ level: "error", title: `Cannot get the DDL of ${name}`, body: message(e) });
+  }
+}
+
+/**
+ * Re-reads the table's DDL into the file `openDdl` generated, replacing what it holds. Used by
+ * the Reload in the generated file's tab: the text there is a snapshot of the catalog at the
+ * time it was generated, so it goes stale as soon as anything changes on the server.
+ */
+export async function reloadDdl(path: string): Promise<void> {
+  const target = useDatabase.getState().ddlFiles[path];
+  if (!target) return;
+  try {
+    const cached = useDatabase.getState().details[detailsKey(target.id, target.schema, target.table, target.catalog)];
+    const known = cached?.status === "ok" ? cached.value : null;
+    const text = await withConnection(target.id, () =>
+      call(commands.dbDdl(target.id, target.schema, target.table, known)),
+    );
+    await call(commands.dbExportFile(path, readableDdl(text, sourceById(target.id)?.driver)));
+    notifications().notify({ level: "info", title: `Reloaded the DDL of ${target.table}`, key: "db-ddl-reload" });
+  } catch (e) {
+    notifications().notify({ level: "error", title: `Cannot get the DDL of ${target.table}`, body: message(e) });
   }
 }
 

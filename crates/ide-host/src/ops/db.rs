@@ -390,10 +390,18 @@ pub async fn db_table_grants(
 }
 
 #[command(trust = trusted)]
-pub async fn db_ddl(host: &Host, window: &str, id: String, schema: String, table: String) -> IdeResult<String> {
-    // The DDL of table or view `table` (Go to DDL, Generate DDL).
+pub async fn db_ddl(
+    host: &Host,
+    window: &str,
+    id: String,
+    schema: String,
+    table: String,
+    details: Option<TableDetails>,
+) -> IdeResult<String> {
+    // The DDL of table or view `table` (Go to DDL, Generate DDL). `details` is the structure
+    // the caller already has (the open data view); passing it saves a second catalog read.
     let db = host.project(window)?.db.clone();
-    db.ddl(&id, &schema, &table).await
+    db.ddl_with(&id, &schema, &table, details.as_ref()).await
 }
 
 #[command(trust = trusted)]
