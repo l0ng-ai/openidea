@@ -7385,6 +7385,7 @@
   "Cannot copy the value": "無法複製該值",
   "The check could not run: {reason}": "檢查無法執行：{reason}",
   "Custom test output paths are not supported yet. Maven and Gradle manage their own test output.": "暫不支援自訂測試輸出路徑。測試輸出由 Maven 和 Gradle 管理。",
+  "Directory for test classes when not managed by Maven or Gradle.": "非 Maven 或 Gradle 管理時存放測試類別檔案的目錄。",
   "This project is built by Maven or Gradle: build and deploy the artifacts they define.": "此專案由 Maven 或 Gradle 建置：請建置和部署它們定義的構件。",
   "Add Module Overrides…": "新增模組覆蓋設定…",
   "Module overrides only apply to a directory inside the opened project. To import an existing module from outside it, use Import Module from Existing Sources.": "模組覆蓋設定只適用於目前開啟專案內的目錄。要從外部匯入已有模組，請使用「匯入已有模組」。",

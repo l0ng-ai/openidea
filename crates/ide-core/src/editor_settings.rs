@@ -314,6 +314,30 @@ pub struct SmartKeysSettings {
     pub insert_doc_stub: bool,
     /// Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`.
     pub backspace_unindent: String,
+    /// The styles Cycle Identifier Case goes through.
+    pub cycle_case: CycleCaseSettings,
+}
+
+/// Editor › General › Smart Keys › Cycle Identifier Case: the styles the action goes through.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CycleCaseSettings {
+    /// `snake_case`
+    pub snake: bool,
+    /// `SCREAMING_SNAKE_CASE`
+    pub screaming: bool,
+    /// `kebab-case`
+    pub kebab: bool,
+    /// `camelCase`
+    pub camel: bool,
+    /// `PascalCase`
+    pub pascal: bool,
+}
+
+impl Default for CycleCaseSettings {
+    fn default() -> Self {
+        Self { snake: true, screaming: true, kebab: true, camel: true, pascal: true }
+    }
 }
 
 impl Default for SmartKeysSettings {
@@ -335,6 +359,7 @@ impl Default for SmartKeysSettings {
             smart_indent: true,
             insert_doc_stub: true,
             backspace_unindent: "autoindent".into(),
+            cycle_case: CycleCaseSettings::default(),
         }
     }
 }
