@@ -31,6 +31,7 @@ import {
   untitledTitle,
 } from "@/platform/virtualDocs";
 import { editorController, isTextInput, useEditorStatus, useGotoLine, useTabs } from "../controller";
+import { useBreadcrumbOverrides } from "../breadcrumbs";
 import { languageInfo } from "../cm/languages";
 import { useDocMeta, useOutline, type DocMeta } from "../model/document";
 import { symbolChain } from "./outline";
@@ -365,6 +366,7 @@ export function CodeBreadcrumbs({
   position: "top" | "bottom";
 }) {
   const { breadcrumbs: prefs, fallbackFont } = useEditorPrefs();
+  const forced = useBreadcrumbOverrides((s) => s[tabId]);
   const editorSettings = useProject((s) => s.settings?.editor);
   const language = useDocMeta((s) => s[path]?.language);
   const outline = useOutline((s) => s[path]);
@@ -375,13 +377,8 @@ export function CodeBreadcrumbs({
     const caret = editorController().slots.get(tabId)?.caret();
     chain = outline ? symbolChain(outline, caret?.line ?? 0, caret?.col ?? 0) : NO_SYMBOLS;
   }
-  if (
-    !prefs.show ||
-    prefs.placement !== position ||
-    (language && prefs.disabledLanguages.includes(language)) ||
-    !chain.length
-  )
-    return null;
+  const shown = forced ?? (prefs.show && (!language || !prefs.disabledLanguages.includes(language)));
+  if (!shown || prefs.placement !== position || !chain.length) return null;
   const family = editorSettings?.fontFamily;
   const fontFamily =
     (family && family !== BUNDLED_MONO_FAMILY) || fallbackFont.trim()

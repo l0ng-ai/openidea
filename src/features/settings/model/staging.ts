@@ -5,6 +5,7 @@
  */
 import { create } from "zustand";
 import { overrideActions } from "@/platform/actions";
+import { setContext } from "@/platform/context";
 import { call, commands, isTauri, type Settings } from "@/platform/ipc";
 import { loadSettings, useProject } from "@/platform/project";
 import { lastSettingsPage, rememberSettingsPage } from "./lastPage";
@@ -148,6 +149,7 @@ export function openSettings(pageId?: string, opts: { newProjects?: boolean; glo
     saving: false,
     error: null,
   });
+  setContext("settingsOpen", true);
   if (!newProjects) rememberSettingsPage(target.pageId);
   if (!opts.globalBase) void loadGlobalBase();
 }
@@ -174,6 +176,7 @@ export function openProjectStructure(section?: string, module: string | null = n
     saving: false,
     error: null,
   });
+  setContext("settingsOpen", false);
   void loadGlobalBase();
 }
 
@@ -249,6 +252,7 @@ export function closeSettings() {
     saving: false,
     pagesLoading: false,
   });
+  setContext("settingsOpen", false);
 }
 
 let disposePageHistoryActions: (() => void) | null = null;

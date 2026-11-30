@@ -9,7 +9,15 @@ import { tx } from "@/platform/i18n";
 import type { Branch, BranchInfo, Commit, LogQuery } from "@/bindings";
 import { call, commands, nextRequestId, type RequestId } from "@/platform/ipc";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { logOptions, parseLogOptions, setLogOptions, useLogOptions, type LogOptions } from "./logOptions";
+import {
+  logOptions,
+  parseLogOptions,
+  setActiveLogOptions,
+  setLogOptions,
+  useLogOptions,
+  withApplicationLogOptions,
+  type LogOptions,
+} from "./logOptions";
 import { clearConsole, errorMessage } from "./ops";
 import { currentRepo, currentRepoRoot, repoName, repoOf, useVcs } from "./store";
 import { chooseLogCommit } from "./CommitChooser";
@@ -382,6 +390,7 @@ function freshView(filters: LogFilters): LogView {
 
 /** Views of the log tabs not shown now. */
 const parked = new Map<string, LogView>();
+let switchingLogView = false;
 
 function currentView(): LogView {
   const {
@@ -438,12 +447,19 @@ function setViewState(id: string, patch: Partial<LogState> | ((state: LogState) 
 function showLogView(id: string) {
   const s = useGitLog.getState();
   if (s.shownLog === id) return;
-  parked.set(s.shownLog, currentView());
-  const view = parked.get(id) ?? freshView(emptyFilters());
-  parked.delete(id);
-  const { options, ...state } = view;
-  setLogOptions(options);
-  useGitLog.setState({ ...state, shownLog: id });
+  switchingLogView = true;
+  try {
+    parked.set(s.shownLog, currentView());
+    const view = parked.get(id) ?? freshView(emptyFilters());
+    parked.delete(id);
+    const { options, ...state } = view;
+    useGitLog.setState({ ...state, shownLog: id });
+    setActiveLogOptions(options);
+  } finally {
+    switchingLogView = false;
+  }
+  saveLogSession(useVcs.getState().root);
+  const view = logState(id);
   if (!view.commits.length && !view.done && !view.loading) void reloadLog();
 }
 
@@ -626,7 +642,7 @@ export function installGitLog(): () => void {
       const comparisons = new Set(logTabs.filter((tab) => tab.comparison).map((tab) => tab.id));
       for (const [id, view] of parked) {
         if (comparisons.has(id)) void reloadLog({ preserve: true }, id);
-        else parked.set(id, { ...freshView(view.filters), options: view.options });
+        else parked.set(id, { ...freshView(view.filters), options: withApplicationLogOptions(view.options) });
       }
       void reloadLog({ preserve: comparisons.has(shownLog) });
     }
@@ -699,7 +715,7 @@ function parseFilters(value: unknown): LogFilters {
 }
 
 function saveLogSession(root: string | null) {
-  if (!root || restoring) return;
+  if (!root || restoring || switchingLogView) return;
   const state = useGitLog.getState();
   const views = new Map(parked).set(state.shownLog, currentView());
   try {
@@ -757,7 +773,7 @@ function restoreLogSession(root: string | null) {
                 tabs.find((tab) => tab.id === view.id),
               ),
             ),
-            options: parseLogOptions(view.options),
+            options: withApplicationLogOptions(parseLogOptions(view.options)),
             fragments: parseFragments(view.fragments),
             selected: typeof view.selected === "string" ? view.selected : null,
             selection: Array.isArray(view.selection)
@@ -772,7 +788,7 @@ function restoreLogSession(root: string | null) {
     const view = parked.get(id) ?? freshView(emptyFilters());
     parked.delete(id);
     const { options, ...state } = view;
-    setLogOptions(options);
+    setActiveLogOptions(options);
     const bookmarks =
       value.bookmarks && typeof value.bookmarks === "object"
         ? Object.fromEntries(

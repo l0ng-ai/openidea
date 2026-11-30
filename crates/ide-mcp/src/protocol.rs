@@ -223,9 +223,7 @@ impl Session<'_> {
         roots.sort();
         roots.dedup();
         if let Some(requested) = requested.filter(|p| !p.trim().is_empty()) {
-            let path = Path::new(requested);
-            // An open project wins; the registry is asked only for a folder outside all of them.
-            return resolve(&roots, path).or_else(|| self.registry.resolve(path)).ok_or_else(|| {
+            return self.serving_root(&roots, Path::new(requested)).ok_or_else(|| {
                 RpcError::new(
                     NOT_OPEN,
                     format!(
@@ -247,10 +245,30 @@ impl Session<'_> {
             ),
         ))
     }
+
+    /// The innermost project containing `path`, whether a window has it open (one of `roots`)
+    /// or the registry serves it in the background, so the answer doesn't depend on which
+    /// windows are open. Inside an open project the registry is asked only for a path below
+    /// its root, about the folders inside that root: a folder of a window's project that no
+    /// nested project holds loads nothing.
+    fn serving_root(&self, roots: &[PathBuf], path: &Path) -> Option<PathBuf> {
+        let Some(open) = resolve(roots, path) else { return self.registry.resolve(path, None) };
+        let nested = if open.below { self.registry.resolve(path, Some(&open.root)) } else { None };
+        Some(nested.unwrap_or(open.root))
+    }
+}
+
+/// The innermost open project containing a path.
+#[derive(Debug, PartialEq)]
+struct OpenRoot {
+    /// As the registry lists it.
+    root: PathBuf,
+    /// Whether the path lies below the root rather than at it.
+    below: bool,
 }
 
 /// The project among `roots` containing `path` (the innermost one).
-fn resolve(roots: &[PathBuf], path: &Path) -> Option<PathBuf> {
+fn resolve(roots: &[PathBuf], path: &Path) -> Option<OpenRoot> {
     if !path.is_absolute() {
         return None;
     }
@@ -274,7 +292,7 @@ fn resolve(roots: &[PathBuf], path: &Path) -> Option<PathBuf> {
             path.starts_with(&canonical).then(|| (canonical.components().count(), root))
         })
         .max_by_key(|(depth, _)| *depth)
-        .map(|(_, root)| root.clone())
+        .map(|(depth, root)| OpenRoot { root: root.clone(), below: path.components().count() > depth })
 }
 
 fn tool_json(tool: &Tool) -> Value {
@@ -299,11 +317,15 @@ mod tests {
         let inner = outer.join("inner");
         std::fs::create_dir_all(inner.join("src")).unwrap();
         let roots = [outer.clone(), inner.clone()];
-        assert_eq!(resolve(&roots, &inner.join("src")), Some(inner.clone()));
-        assert_eq!(resolve(&roots, &outer.join("other")), Some(outer.clone()));
-        assert_eq!(resolve(&roots[1..], &outer), None);
-        assert_eq!(resolve(&roots, Path::new("relative/path")), None);
+        let root = |roots: &[PathBuf], path: &Path| resolve(roots, path).map(|open| open.root);
+        assert_eq!(root(&roots, &inner.join("src")), Some(inner.clone()));
+        assert_eq!(root(&roots, &outer.join("other")), Some(outer.clone()));
+        assert_eq!(root(&roots[1..], &outer), None);
+        assert_eq!(root(&roots, Path::new("relative/path")), None);
         // Siblings sharing a prefix are not inside.
-        assert_eq!(resolve(&roots[1..], &outer.join("inner-two")), None);
+        assert_eq!(root(&roots[1..], &outer.join("inner-two")), None);
+        // Only a path below the root is below it.
+        assert_eq!(resolve(&roots, &inner), Some(OpenRoot { root: inner.clone(), below: false }));
+        assert_eq!(resolve(&roots, &inner.join("src")), Some(OpenRoot { root: inner.clone(), below: true }));
     }
 }

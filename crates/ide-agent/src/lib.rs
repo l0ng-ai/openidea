@@ -2762,7 +2762,6 @@ impl AgentManager {
             }
             s.task.title = title;
             s.title_renamed = true;
-            s.task.updated_ms = now_ms();
         }
         task.persist();
         task.emit_task();
@@ -3126,7 +3125,6 @@ impl AgentManager {
             let changed = s.task.mcp_overrides != cleaned;
             if changed {
                 s.task.mcp_overrides = cleaned;
-                s.task.updated_ms = now_ms();
             }
             (changed, s.busy, !s.background_tasks.is_empty(), s.snapshot())
         };
@@ -3158,7 +3156,6 @@ impl AgentManager {
             let changed = s.task.skill_overrides != cleaned;
             if changed {
                 s.task.skill_overrides = cleaned;
-                s.task.updated_ms = now_ms();
             }
             (changed, s.busy, !s.background_tasks.is_empty(), s.task.clone())
         };
@@ -3194,7 +3191,6 @@ impl AgentManager {
             let changed = s.task.memory_overrides != next_boxed;
             if changed {
                 s.task.memory_overrides = next_boxed;
-                s.task.updated_ms = now_ms();
             }
             (changed, s.busy, !s.background_tasks.is_empty(), s.task.clone())
         };

@@ -26,6 +26,7 @@ pub async fn doc_close(host: &Host, window: &str, doc: DocId) -> IdeResult<()> {
     let project = host.project(window)?;
     blocking(move || {
         project.documents.close(doc);
+        ide_core::memory::release_free_pages_soon();
         Ok(())
     })
     .await

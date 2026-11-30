@@ -76,6 +76,40 @@ test("opens a repository version with all three read-only Markdown layouts", asy
   await expect(preview).toBeHidden();
 });
 
+test("follows explicit Markdown anchors before generated heading IDs", async ({ workbench: page }) => {
+  const source = [
+    "[Reference](#ref-1) and [Heading](#ref-1-heading)",
+    ...Array.from({ length: 30 }, (_, index) => `Paragraph ${index + 1}`),
+    "## Ref 1",
+    ...Array.from({ length: 30 }, (_, index) => `More text ${index + 1}`),
+    '<a id="ref-1"></a>',
+    "Reference text",
+    ...Array.from({ length: 30 }, (_, index) => `Further text ${index + 1}`),
+    "## Ref 1 heading",
+  ].join("\n\n");
+  await page.evaluate(async (source) => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(servicePath);
+    const path = "/dev/acme-api/references.md";
+    docBackend().files.set(path, source);
+    await editorService().openFile(path);
+  }, source);
+
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  const referenceText = preview.getByText("Reference text", { exact: true });
+  const heading = preview.getByRole("heading", { name: "Ref 1 heading", exact: true });
+  await expect(preview.locator('[id="ref-1"]')).toHaveCount(1);
+  await expect(referenceText).not.toBeInViewport();
+  await preview.getByRole("link", { name: "Reference", exact: true }).click();
+  await expect(referenceText).toBeInViewport();
+  await expect(heading).not.toBeInViewport();
+  await preview.getByRole("link", { name: "Heading", exact: true }).click();
+  await expect(heading).toBeInViewport();
+});
+
 test("copies fenced Markdown code with hover or keyboard in both preview layouts", async ({
   workbench: page,
   context,

@@ -21,7 +21,13 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   };
 });
 
-import { registerAction, executeAction } from "@/platform/actions";
+vi.mock("@/platform/clipboard", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/platform/clipboard")>()),
+  writeClipboardText: vi.fn(async () => {}),
+}));
+
+import { getAction, registerAction, executeAction } from "@/platform/actions";
+import { writeClipboardText } from "@/platform/clipboard";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { useKeymap } from "@/platform/keymap";
@@ -34,13 +40,16 @@ import { ProjectStructureDialog } from "../languages/ProjectStructurePage";
 import { SettingsWindow } from "../window/SettingsWindow";
 import dialogStyles from "../dialog/SettingsDialog.module.css";
 import { activate } from "..";
+import { copySettingsPath } from "../actions";
 import { MessagesHost } from "@/workbench/messages";
+import { resolveActionId } from "@/features/vim/rc";
 
 let current: Settings;
 let dispose: () => void = () => {};
 const HTTP_PROXY_CONTEXT = { pageId: "general.httpProxy", scope: "global" } as const;
 
 beforeEach(() => {
+  vi.mocked(writeClipboardText).mockClear();
   current = structuredClone(DEFAULT_SETTINGS) as Settings;
   settingsSet.mockReset().mockImplementation(async (_scope: string, key: string, json: string) => {
     current = setAt(current, key, JSON.parse(json));
@@ -53,7 +62,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  act(() => useSettingsDialog.setState({ open: false, projectStructureOpen: false }));
+  act(() => {
+    closeSettings();
+    useSettingsDialog.setState({ projectStructureOpen: false });
+  });
   act(hideContextMenu);
   dispose();
 });
@@ -72,6 +84,32 @@ async function openDialog(page?: string) {
 }
 
 describe("Settings dialog", () => {
+  it("copies the current Settings page path through the IDEA action", async () => {
+    expect(getAction("settings.copyPath")).toMatchObject({
+      title: "Copy Settings Path",
+      description: "Copy the relative path to the selected configurable option",
+      category: "Settings",
+      when: "settingsOpen",
+    });
+    expect(resolveActionId("CopySettingsPath")).toBe("settings.copyPath");
+    expect(await executeAction("settings.copyPath")).toBe(false);
+    expect(writeClipboardText).not.toHaveBeenCalled();
+
+    await openDialog("editor.font");
+    await act(async () => expect(await executeAction("settings.copyPath")).toBe(true));
+    expect(writeClipboardText).toHaveBeenCalledWith("Settings | Editor | Font");
+    expect(await copySettingsPath("missing.page")).toBe(false);
+    expect(writeClipboardText).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Copy Settings Path in the page tree context menu", async () => {
+    const dialog = await openDialog("editor.font");
+    render(<ContextMenuHost />);
+    fireEvent.contextMenu(within(dialog).getByRole("treeitem", { name: "Font" }), { button: 2 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy Settings Path" }));
+    await vi.waitFor(() => expect(writeClipboardText).toHaveBeenCalledWith("Settings | Editor | Font"));
+  });
+
   it("offers new window, current window, a new tab and ask, but not attach", async () => {
     current = setAt(current, "general.openProjectIn", "attach");
     const dialog = await openDialog("general");
