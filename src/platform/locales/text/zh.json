@@ -11527,5 +11527,8 @@
   "Create Library": "创建库",
   "Library name": "库名称",
   "Library name cannot be empty.": "库名称不能为空。",
-  "A library with this name already exists.": "已存在同名的库。"
+  "A library with this name already exists.": "已存在同名的库。",
+  "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, {effectiveAccount} may not have access. Check the remote URL or choose an account with access in GitHub settings, then retry.": "GitHub CLI 登录了多个账号。如果 Git 通过 gh 获取 HTTPS 凭据，{effectiveAccount} 可能没有访问权限。请检查远程 URL，或在 GitHub 设置中选择有权限的账号后重试。",
+  "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, check the remote URL or choose an account with access in GitHub settings, then retry.": "GitHub CLI 登录了多个账号。如果 Git 通过 gh 获取 HTTPS 凭据，请检查远程 URL，或在 GitHub 设置中选择有权限的账号后重试。",
+  "GitHub Settings": "GitHub 设置"
 }
