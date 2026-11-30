@@ -257,7 +257,7 @@ describe("File Structure popup", () => {
       expect(input).toHaveValue("");
       expect(fields).not.toBeChecked();
       expect(nonPublic).not.toBeChecked();
-      expect(screen.getByRole("treeitem", { name: "visible", exact: true })).toBeVisible();
+      expect(screen.getByRole("treeitem", { name: "visible" })).toBeVisible();
     });
 
     it("does not auto-enable filters when Narrow down on typing is off", () => {
@@ -269,7 +269,7 @@ describe("File Structure popup", () => {
       fireEvent.change(input, { target: { value: "hiddenField" } });
       expect(fields).not.toBeChecked();
       expect(nonPublic).not.toBeChecked();
-      expect(screen.getByRole("treeitem", { name: "hiddenField", exact: true })).toBeVisible();
+      expect(screen.getByRole("treeitem", { name: "hiddenField" })).toBeVisible();
       expect(useStructureOptions.getState()).toMatchObject({ showFields: false, showNonPublic: false });
     });
 
@@ -289,7 +289,7 @@ describe("File Structure popup", () => {
       expect(fields).not.toBeChecked();
       expect(nonPublic).toBeChecked();
       expect(screen.getByRole("treeitem", { name: "visible", selected: true })).toBeVisible();
-      expect(screen.queryByRole("treeitem", { name: "hiddenField", exact: true })).toBeNull();
+      expect(screen.queryByRole("treeitem", { name: "hiddenField" })).toBeNull();
       expect(useStructureOptions.getState()).toMatchObject({ showFields: false, showNonPublic: true });
 
       fireEvent.keyDown(input, { key: "Escape" });
@@ -313,7 +313,7 @@ describe("File Structure popup", () => {
 
       fireEvent.change(input, { target: { value: "inherited" } });
       expect(checkbox).not.toBeChecked();
-      expect(screen.queryByRole("treeitem", { name: "inheritedNeedle", exact: true })).toBeNull();
+      expect(screen.queryByRole("treeitem", { name: "inheritedNeedle" })).toBeNull();
       expect(useStructureOptions.getState().showInherited).toBe(false);
     });
   });
