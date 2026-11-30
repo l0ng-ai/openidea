@@ -383,6 +383,8 @@ export const intellijWindows: Record<string, string[]> = {
   "vcs.addToVcs": ["Ctrl+Alt+A"],
   "vcs.showDiff": ["Ctrl+D"],
   "vcs.log.changes.showDiff": ["Ctrl+D"],
+  "vcs.log.changes.createPatch": [],
+  "vcs.log.changes.copyPatch": [],
   "vcs.showDiffInNewWindow": [],
   "vcs.nextChange": ["Ctrl+Alt+Shift+Down"],
   "vcs.prevChange": ["Ctrl+Alt+Shift+Up"],
@@ -493,6 +495,7 @@ export const intellijWindows: Record<string, string[]> = {
   "agents.sendToAgent": [],
   // Agents task list (when it has focus)
   "agents.archiveTasks": ["Ctrl+Shift+E"],
+  "agents.deleteTasks": ["Delete"],
   // Database tool window (when the tree has focus; `db.openConsole` anywhere).
   "db.openConsole": ["Ctrl+Shift+Q"],
   "db.newDataSource": [],
@@ -529,6 +532,7 @@ export const intellijWindows: Record<string, string[]> = {
   "db.showDiagram": ["Ctrl+Alt+Shift+U"],
   "db.showDiagramPopup": ["Ctrl+Alt+U"],
   "db.selectOpened": [],
+  "project.selectOpenedFile": [],
   "db.expandAll": [],
   "db.collapseAll": [],
   // Terminal (keyWhen: terminalFocus); after VCS Update / Go to Test so it wins there.

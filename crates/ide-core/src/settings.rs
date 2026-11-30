@@ -1997,6 +1997,10 @@ pub struct TypeScriptSettings {
     /// plugin (hybrid mode; a Vue project's program alone needs ~3 GiB, and the
     /// vtsls default 3072 dies in a GC death spiral), else unset (vtsls default).
     pub tsserver_max_memory: u32,
+    /// tsserver's log (`typescript.tsserver.log`). TypeScript: Open TS Server Log opens it.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = TsServerLog)]
+    pub tsserver_log: TsServerLog,
     /// Problems › TypeScript project errors: the project's own `tsc --watch` per root
     /// `tsconfig.json` reports the errors of files that are not open.
     pub watch_problems: bool,
@@ -2004,8 +2008,25 @@ pub struct TypeScriptSettings {
 
 impl Default for TypeScriptSettings {
     fn default() -> Self {
-        Self { version: "bundled".into(), tsserver_max_memory: 0, watch_problems: false }
+        Self {
+            version: "bundled".into(),
+            tsserver_max_memory: 0,
+            tsserver_log: TsServerLog::Off,
+            watch_problems: false,
+        }
     }
+}
+
+/// tsserver's log verbosity, as vtsls' `typescript.tsserver.log` spells it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TsServerLog {
+    #[default]
+    Off,
+    Terse,
+    Normal,
+    RequestTime,
+    Verbose,
 }
 
 /// Dependency scope for a module dependency or project library (IDEA's Modules › Dependencies).
@@ -2202,6 +2223,20 @@ mod tests {
         let on: Settings = serde_json::from_str(r#"{"languages":{"ruff":{"fixOnSave":true}}}"#).unwrap();
         assert!(on.languages.ruff.fix_on_save);
         assert_eq!(serde_json::to_value(&on).unwrap()["languages"]["ruff"]["fixOnSave"], true);
+    }
+
+    #[test]
+    fn tsserver_log_reads_known_levels_and_drops_anything_else() {
+        let log = |v: &str| {
+            let s: Settings =
+                serde_json::from_str(&format!(r#"{{"languages":{{"typescript":{{"tsserverLog":{v}}}}}}}"#)).unwrap();
+            s.languages.typescript.tsserver_log
+        };
+        assert_eq!(log(r#""requestTime""#), TsServerLog::RequestTime);
+        assert_eq!(log(r#""verbose""#), TsServerLog::Verbose);
+        assert_eq!(log(r#""--trace""#), TsServerLog::Off);
+        assert_eq!(log("3"), TsServerLog::Off);
+        assert_eq!(serde_json::to_value(TsServerLog::RequestTime).unwrap(), "requestTime");
     }
 
     #[test]
