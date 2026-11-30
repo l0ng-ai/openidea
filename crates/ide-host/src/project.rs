@@ -1278,7 +1278,8 @@ impl BackendScan<'_> {
     /// Asks the providers for the working copies holding the project root and its content
     /// roots; emits `VcsChanged` when the set changed. An untrusted project gets none and runs
     /// nothing. Scans run one at a time, each reading the trust when it starts, so a scan
-    /// started before a trust change can't overwrite the one after it.
+    /// started before a trust change can't overwrite the one after it. Providers are asked in
+    /// registration order and the first to answer for a folder wins it.
     fn run(&self, root: &Path, settings: &SettingsStore, sink: &SharedSink, build_cache: &Path) {
         let _scan = self.lock.lock();
         let trusted = self.trusted.load(Ordering::Acquire);

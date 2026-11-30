@@ -128,6 +128,47 @@ it("tells each root's version control system and keys the selected one", async (
   expect(getContext()).toMatchObject({ vcsKind: "perforce", vcsAnyGit: false });
 });
 
+it("serves a Subversion-only project with a working copy's default root fields", async () => {
+  // What the host sends for a non-Git root: `VcsRoot::default()` plus kind, root and head.
+  const wc: VcsRoot = {
+    root: nonGit.root,
+    branchRoot: nonGit.root,
+    kind: "subversion",
+    operation: null,
+    interactiveRebase: false,
+    head: "trunk",
+    headCommit: null,
+    shallow: false,
+    lfs: false,
+    uninitializedSubmodules: [],
+    hasRemotes: null,
+    resolvedConflicts: [],
+  };
+  const edited: FileStatus = { ...modified, path: "/b/src/edited.ts" };
+  const trunk: BranchInfo = { head: "trunk", headCommit: null, upstream: null, ahead: 0, behind: 0, operation: null };
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok([wc]));
+  vi.mocked(commands.vcsStatus).mockResolvedValue(ok([edited]));
+  vi.mocked(commands.vcsBranchInfo).mockResolvedValue(ok(trunk));
+  vi.mocked(isTauri).mockReturnValue(true);
+  useProject.setState({ project: nonGit });
+
+  await vi.waitFor(() => expect(useVcs.getState().statusLoaded).toBe(true));
+  expect(useVcs.getState()).toMatchObject({
+    available: true,
+    roots: [nonGit.root],
+    repo: nonGit.root,
+    kinds: { [nonGit.root]: "subversion" },
+    heads: { [nonGit.root]: { head: "trunk", headCommit: null, shallow: false } },
+    operations: {},
+    hasRemotes: null,
+    branch: trunk,
+    error: null,
+  });
+  expect(useVcs.getState().byPath.get(edited.path)).toEqual(edited);
+  expect(getContext()).toMatchObject({ vcsAvailable: true, vcsKind: "subversion", vcsAnyGit: false });
+  expect(getContext()).toMatchObject({ vcsShallowRepositories: "", vcsLfsRepositories: false });
+});
+
 describe("VCS status ownership", () => {
   it.each([
     { command: "status", reopen: false },

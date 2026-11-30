@@ -48,10 +48,13 @@ fn merged_status(project: &crate::Project, paths: Option<&[std::path::PathBuf]>)
         r.set_ignored_names(settings.ignored_names());
         r.set_cli_status(settings.vcs.git.cli_status);
     }
-    let mut status = match paths {
-        _ if repos.is_empty() => Vec::new(),
-        Some(paths) => repos.status_paths(paths)?,
-        None => repos.status()?,
+    let mut status = if repos.is_empty() {
+        Vec::new()
+    } else {
+        match paths {
+            Some(paths) => repos.status_paths(paths)?,
+            None => repos.status()?,
+        }
     };
     if backends.is_empty() {
         return Ok(status);

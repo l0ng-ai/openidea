@@ -403,6 +403,14 @@ async fn git_inside_a_working_copy_keeps_its_files_and_its_changes() {
         .unwrap();
     vcs::vcs_backend_changelist_move(&host, "main", vec![outside.clone()], id.clone()).await.unwrap();
     assert!(vcs::vcs_backend_changelist_move(&host, "main", vec![untracked.clone()], id.clone()).await.is_err());
+    // A list with a path in no working copy is refused whole: nothing moves, not even the
+    // paths that would have been valid on their own.
+    vcs::vcs_backend_changelist_move(&host, "main", vec![outside.clone()], "default".into()).await.unwrap();
+    let mixed = vec![outside.clone(), untracked.clone()];
+    assert!(vcs::vcs_backend_changelist_move(&host, "main", mixed, id.clone()).await.is_err());
+    let lists = vcs::vcs_backend_changelists(&host, "main", Some(root.clone())).await.unwrap().unwrap();
+    assert!(lists.iter().all(|l| l.files.is_empty()), "{lists:?}");
+    vcs::vcs_backend_changelist_move(&host, "main", vec![outside.clone()], id.clone()).await.unwrap();
     vcs::vcs_backend_changelist_edit(&host, "main", Some(root.clone()), id.clone(), "UI".into(), "menus".into())
         .await
         .unwrap();
