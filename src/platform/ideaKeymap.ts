@@ -31,11 +31,13 @@ export interface ImportedIdeaKeymap {
 /** IDEA's bundled keymap names (`<keymap name=…>`) → our presets. */
 function presetOf(parent: string | null): string {
   const p = parent ?? "";
-  const mac = /mac/i.test(p);
+  // "Mac OS X 10.5+", "Eclipse (Mac OS X)", "VSCode (macOS)"; not the "mac" inside "Emacs".
+  const mac = /\bmac(?: ?os)?\b/i.test(p);
   if (/^eclipse/i.test(p)) return mac ? "eclipse-macos" : "eclipse-windows";
   if (/^vs ?code/i.test(p)) return mac ? "vscode-macos" : "vscode-windows";
   if (mac) return "intellij-macos";
-  if (p === "$default" || /^default for/i.test(p)) return "intellij-windows";
+  // IDEA's Emacs keymap (and copies of it) inherits $default.
+  if (p === "$default" || /^default for/i.test(p) || /^emacs\b/i.test(p)) return "intellij-windows";
   return defaultPreset();
 }
 

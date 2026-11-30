@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { viewShown, type EditorDocContext } from "@/editor/api";
+import { setLibraryRoots, viewShown, type EditorDocContext } from "@/editor/api";
 import { lspDoc } from "./lsp";
 import type { Diagnostic } from "@/bindings";
 import {
@@ -59,6 +59,20 @@ describe("editor diagnostics store", () => {
     setFileDiagnostics("/p/x.rs", "unknown", []);
     expect(calls).toBe(3);
     off();
+  });
+  it("keeps no diagnostics for library sources", () => {
+    const dispose = setLibraryRoots("test", ["/sdk"]);
+    const stop = installDiagnosticsEvents();
+    emitLocalIdeEvent({
+      type: "diagnostics",
+      path: "/sdk/Swift.String.swiftinterface",
+      source: "sk",
+      items: [d(0, 0, 1)],
+    });
+    setFileDiagnostics("/sdk/Swift.String.swiftinterface", "local", [d(1, 0, 1)]);
+    expect(diagnosticsFor("/sdk/Swift.String.swiftinterface")).toEqual([]);
+    stop();
+    dispose();
   });
 });
 
