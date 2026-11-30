@@ -216,6 +216,9 @@ impl Backend for Fake {
 #[derive(Default)]
 struct Provider {
     asked: AtomicUsize,
+    /// While set, `discover` waits (a slow client); `answered` counts the answers given.
+    hold: AtomicBool,
+    answered: AtomicUsize,
     found: Mutex<Vec<Arc<Fake>>>,
 }
 
@@ -228,6 +231,10 @@ impl Provider {
 impl BackendProvider for Provider {
     fn discover(&self, folder: &Path) -> IdeResult<Option<Arc<dyn Backend>>> {
         self.asked.fetch_add(1, Ordering::AcqRel);
+        while self.hold.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _answered = Answered(&self.answered);
         let Some(root) = folder.ancestors().find(|dir| dir.join(".fake-vcs").is_file()) else { return Ok(None) };
         let mut found = self.found.lock();
         let fake = match found.iter().find(|f| f.root == root) {
@@ -247,6 +254,15 @@ impl BackendProvider for Provider {
             }
         };
         Ok(Some(fake))
+    }
+}
+
+/// Counts an answer when `discover` returns, whichever way.
+struct Answered<'a>(&'a AtomicUsize);
+
+impl Drop for Answered<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -457,4 +473,28 @@ async fn restricted_mode_asks_no_provider_until_the_project_is_trusted() {
     host.set_project_trust(&root, false, false).await.unwrap();
     assert!(project.backends().is_empty());
     until("the working copy to go", || project.backends.read().is_empty()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_scan_started_before_restricting_does_not_bring_the_working_copy_back() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join(".fake-vcs"), "").unwrap();
+    let provider = Arc::new(Provider::default());
+    provider.hold.store(true, Ordering::Release);
+    let host = host(&base, &provider);
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    until("the opening scan to ask", || provider.asked.load(Ordering::Acquire) > 0).await;
+
+    // Restricted while the opening scan still waits for its answer: the rescan this starts
+    // must come after it, not before.
+    host.set_project_trust(&root, false, false).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    provider.hold.store(false, Ordering::Release);
+    until("the opening scan's answer", || provider.answered.load(Ordering::Acquire) > 0).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(project.backends.read().is_empty());
 }
