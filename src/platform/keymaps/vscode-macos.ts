@@ -515,6 +515,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "db.showDiagram": [],
   "db.showDiagramPopup": [],
   "db.selectOpened": [],
+  "project.selectOpenedFile": [],
   "db.expandAll": [],
   "db.collapseAll": [],
   // Find in Files popup (findPopupOpen): after the editor's keys, so these win while it is open.
