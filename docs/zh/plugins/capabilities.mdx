@@ -35,7 +35,7 @@ optional = ["net:127.0.0.1", "clipboard.read"]
 "clipboard.read" = "Imports a log you copied, on the Log to SQL tab only."
 ```
 
-授权对话框和 **设置 › 插件** 的插件详情会把这句话显示在 IDE 说明的下方，并标明是插件自己的说法；它不会替换 IDE 的说明。键必须是 `required` 或 `optional` 里列出的能力，每条 1 到 500 个字符。翻译方式与插件的其他字符串相同：在 `locales/<tag>.json` 里以英文原文为键。
+授权对话框和 **设置 › 插件** 的插件详情会把这句话显示在 IDE 说明的下方，并标明是插件自己的说法；它不会替换 IDE 的说明。键必须是 `required` 或 `optional` 里列出的能力，或者由贡献点带来的能力（`[[contributes.javaAgents]]` 带来的 `java.agent`、`[[contributes.documentIndexers]]` 带来的 `project.read`），每条 1 到 500 个字符。翻译方式与插件的其他字符串相同：在 `locales/<tag>.json` 里以英文原文为键。
 
 代码发现某个 optional 能力被拒绝时，可以调用 `host::open_permissions()` 打开 **设置 › 插件** 并定位到本插件的权限，这样通知里可以放一个直接跳过去的按钮（仅限命令或事件中调用）。
 
