@@ -46,8 +46,8 @@ fn main() {
     let view = background_tab::web_view(&window).expect("web view in content view");
     view.removeFromSuperview();
     assert!(view.window().is_none());
-    let ids = unsafe { ide_workspace::memory::webkit_process_ids(Retained::as_ptr(&view) as *mut _) };
-    println!("ok: detached web view answers process ids ({:?})", ids.web_content);
+    // Not asked for its process ids: on a web view that never loaded a page, WebKit asserts in
+    // `_networkProcessIdentifier` (macOS 15), which a real tab never is.
 
     let reason = Rc::new(Cell::new(None));
     let observers = {
