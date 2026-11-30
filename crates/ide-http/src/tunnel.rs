@@ -2,6 +2,7 @@
 //! speak (a WebSocket): direct, or through an HTTP proxy's `CONNECT` tunnel.
 
 use base64::Engine;
+use hyper_util::client::proxy::matcher::Matcher;
 use ide_core::proxy_settings::ProxyRoute;
 use ide_core::{IdeError, IdeResult};
 use std::time::Duration;
@@ -10,23 +11,17 @@ use tokio::net::TcpStream;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The PAC lookup of the system proxy settings; none outside macOS.
+#[cfg(target_os = "macos")]
+const SYSTEM_PAC: fn(&str) -> Option<ProxyRoute> = crate::system_pac_route;
+#[cfg(not(target_os = "macos"))]
+const SYSTEM_PAC: fn(&str) -> Option<ProxyRoute> = |_| None;
+
 /// A connection to `url`'s host and port, through the proxy System Settings › HTTP Proxy
 /// (or, in Auto mode, the system) routes that host to.
 pub async fn connect(url: &reqwest::Url) -> IdeResult<TcpStream> {
     let route = ide_core::proxy_settings::proxy().route(url.host_str());
-    // macOS PAC, which the matcher doesn't read; a script still loading answers with the matcher's route.
-    #[cfg(target_os = "macos")]
-    let pac = if route == ProxyRoute::System {
-        let probe = system_uri(url)?.to_string();
-        tokio::task::spawn_blocking(move || crate::system_pac_route(&probe))
-            .await
-            .map_err(|error| IdeError::unavailable(format!("proxy lookup failed: {error}")))?
-    } else {
-        None
-    };
-    #[cfg(not(target_os = "macos"))]
-    let pac = None;
-    connect_routed(url, route, pac).await
+    connect_with(url, route, SYSTEM_PAC, Matcher::from_system).await
 }
 
 /// The URI the system proxy settings are asked about: the scheme reqwest would use (`ws` → `http`).
@@ -38,19 +33,32 @@ fn system_uri(url: &reqwest::Url) -> IdeResult<http::Uri> {
     format!("{scheme}://{target}/").parse().map_err(|_| IdeError::invalid("invalid host"))
 }
 
-/// `connect` with the proxy settings' `route` and the PAC's answer for it (`None`: no PAC applies).
-async fn connect_routed(url: &reqwest::Url, route: ProxyRoute, pac: Option<ProxyRoute>) -> IdeResult<TcpStream> {
+/// `connect` with the proxy settings' `route`, the PAC lookup and the system matcher injected.
+async fn connect_with(
+    url: &reqwest::Url,
+    route: ProxyRoute,
+    pac: impl FnOnce(&str) -> Option<ProxyRoute> + Send + 'static,
+    matcher: impl FnOnce() -> Matcher,
+) -> IdeResult<TcpStream> {
     let host = url.host_str().ok_or_else(|| IdeError::invalid("the URL has no host"))?;
     let port = url.port_or_known_default().ok_or_else(|| IdeError::invalid("the URL has no port"))?;
     let target = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
     let proxy = match route {
         ProxyRoute::Direct => None,
         ProxyRoute::Via(via) => Some(via),
-        ProxyRoute::System => match pac {
-            Some(ProxyRoute::Via(via)) => Some(via),
-            Some(_) => None,
-            None => hyper_util::client::proxy::matcher::Matcher::from_system().intercept(&system_uri(url)?).map(
-                |intercept| {
+        ProxyRoute::System => {
+            let uri = system_uri(url)?;
+            // The resolver may run the PAC script (`dnsResolve`), so it stays off the async threads. A script
+            // still loading answers with the matcher's route.
+            let probe = uri.to_string();
+            let pac = tokio::task::spawn_blocking(move || pac(&probe))
+                .await
+                .map_err(|error| IdeError::unavailable(format!("proxy lookup failed: {error}")))?;
+            match pac {
+                Some(ProxyRoute::Via(via)) if via.starts_with("http://") => Some(via),
+                Some(ProxyRoute::Direct) => None,
+                // No PAC applies, or it names a proxy this tunnel cannot speak to (SOCKS): the matcher's route.
+                _ => matcher().intercept(&uri).map(|intercept| {
                     let auth =
                         intercept.raw_auth().map(|(user, password)| format!("{user}:{password}@")).unwrap_or_default();
                     let uri = intercept.uri();
@@ -59,9 +67,9 @@ async fn connect_routed(url: &reqwest::Url, route: ProxyRoute, pac: Option<Proxy
                         uri.scheme_str().unwrap_or("http"),
                         uri.authority().map(|a| a.as_str()).unwrap_or_default()
                     )
-                },
-            ),
-        },
+                }),
+            }
+        }
     };
     let connecting = async {
         let Some(proxy) = proxy else {
@@ -184,24 +192,71 @@ mod tests {
         assert!(error.message.contains("needs a login"), "{}", error.message);
     }
 
-    #[tokio::test]
-    async fn a_pac_route_carries_the_connection_in_auto_mode() {
-        let (address, asked) = proxy("HTTP/1.1 200 Connection established\r\n\r\n").await;
-        let url = reqwest::Url::parse("ws://pac-target.invalid:8080/socket").unwrap();
-        let mut stream =
-            connect_routed(&url, ProxyRoute::System, Some(ProxyRoute::Via(format!("http://{address}")))).await.unwrap();
-        stream.write_all(b"hello").await.unwrap();
-        let mut back = [0u8; 5];
-        stream.read_exact(&mut back).await.unwrap();
-        assert!(asked.await.unwrap().starts_with("CONNECT pac-target.invalid:8080 HTTP/1.1\r\n"));
+    use std::sync::{Arc, Mutex};
+
+    fn matcher_via(address: &str) -> impl FnOnce() -> Matcher {
+        let address = address.to_owned();
+        move || Matcher::builder().all(format!("http://{address}")).build()
+    }
+
+    /// The CONNECT line a proxy was asked for, or `None` when nothing connected within a moment.
+    async fn asked(task: tokio::task::JoinHandle<String>) -> Option<String> {
+        tokio::time::timeout(Duration::from_millis(300), task).await.ok().map(|head| head.unwrap())
     }
 
     #[tokio::test]
-    async fn a_direct_pac_route_skips_the_proxy() {
+    async fn the_pac_route_wins_over_the_matcher_and_ws_is_looked_up_as_http() {
+        let (pac_proxy, pac_asked) = proxy("HTTP/1.1 200 Connection established\r\n\r\n").await;
+        let (matcher_proxy, matcher_asked) = proxy("HTTP/1.1 200 Connection established\r\n\r\n").await;
+        let seen = Arc::new(Mutex::new(String::new()));
+        let recorded = Arc::clone(&seen);
+        let pac = move |probe: &str| {
+            *recorded.lock().unwrap() = probe.to_owned();
+            Some(ProxyRoute::Via(format!("http://{pac_proxy}")))
+        };
+        let url = reqwest::Url::parse("ws://pac-target.invalid:8080/s").unwrap();
+        connect_with(&url, ProxyRoute::System, pac, matcher_via(&matcher_proxy)).await.unwrap();
+        assert_eq!(*seen.lock().unwrap(), "http://pac-target.invalid:8080/");
+        assert!(asked(pac_asked).await.unwrap().starts_with("CONNECT pac-target.invalid:8080 HTTP/1.1\r\n"));
+        assert_eq!(asked(matcher_asked).await, None, "the matcher's proxy must not be used");
+    }
+
+    #[tokio::test]
+    async fn wss_is_looked_up_as_https() {
+        let (pac_proxy, _) = proxy("HTTP/1.1 200 Connection established\r\n\r\n").await;
+        let seen = Arc::new(Mutex::new(String::new()));
+        let recorded = Arc::clone(&seen);
+        let pac = move |probe: &str| {
+            *recorded.lock().unwrap() = probe.to_owned();
+            Some(ProxyRoute::Via(format!("http://{pac_proxy}")))
+        };
+        let url = reqwest::Url::parse("wss://pac-target.invalid/s").unwrap();
+        connect_with(&url, ProxyRoute::System, pac, || Matcher::builder().build()).await.unwrap();
+        assert_eq!(*seen.lock().unwrap(), "https://pac-target.invalid:443/");
+    }
+
+    #[tokio::test]
+    async fn a_direct_pac_route_skips_the_matchers_proxy() {
+        let (matcher_proxy, matcher_asked) = proxy("HTTP/1.1 200 Connection established\r\n\r\n").await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = reqwest::Url::parse(&format!("ws://{}/socket", listener.local_addr().unwrap())).unwrap();
-        connect_routed(&url, ProxyRoute::System, Some(ProxyRoute::Direct)).await.unwrap();
-        listener.accept().await.unwrap();
+        let url = reqwest::Url::parse(&format!("ws://{}/s", listener.local_addr().unwrap())).unwrap();
+        connect_with(&url, ProxyRoute::System, |_| Some(ProxyRoute::Direct), matcher_via(&matcher_proxy))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_millis(300), listener.accept())
+            .await
+            .expect("no direct connection")
+            .unwrap();
+        assert_eq!(asked(matcher_asked).await, None, "the matcher's proxy must not be used");
+    }
+
+    #[tokio::test]
+    async fn a_socks_pac_route_keeps_the_matchers_route() {
+        let (matcher_proxy, matcher_asked) = proxy("HTTP/1.1 200 Connection established\r\n\r\n").await;
+        let url = reqwest::Url::parse("ws://pac-target.invalid:8080/s").unwrap();
+        let pac = |_: &str| Some(ProxyRoute::Via("socks5h://127.0.0.1:1080".into()));
+        connect_with(&url, ProxyRoute::System, pac, matcher_via(&matcher_proxy)).await.unwrap();
+        assert!(asked(matcher_asked).await.unwrap().starts_with("CONNECT pac-target.invalid:8080 HTTP/1.1\r\n"));
     }
 
     #[test]
