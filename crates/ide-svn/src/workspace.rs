@@ -104,40 +104,57 @@ impl Rev {
 /// configured directory) and cached logins apply as they do in a terminal.
 #[derive(Debug)]
 pub struct WorkingCopy {
+    /// The folder this was found for: status, commit and update cover it, not the
+    /// whole checkout when it is a folder inside one.
     root: PathBuf,
+    /// The checkout's own root (the folder holding `.svn`), for what svn does only there.
+    wc_root: PathBuf,
     pub(crate) svn: Svn,
     repository: RwLock<Repository>,
 }
 
 impl WorkingCopy {
-    /// The working copy `path` lies in: the nearest folder above it holding
-    /// `.svn`, confirmed by `svn info`. `Ok(None)` when there is none; an error
-    /// when there is one but `svn` is missing, too old, or cannot read its format.
+    /// The working copy of `path`: `path` itself when it is a versioned folder
+    /// inside a checkout (the nearest folder above it holding `.svn`), else the
+    /// nearest versioned folder above it. Opening `checkout/sub/project` gives
+    /// a working copy of that folder: its status, commits and updates stay
+    /// inside it. `Ok(None)` when there is no checkout; an error when there is
+    /// one but `svn` is missing, too old, or cannot read its format.
     /// Its commands run with `ctx`, the project's settings and prompt handler.
     /// Runs `svn info` and nothing that changes the working copy.
     pub fn discover(path: &Path, ctx: Arc<SvnContext>) -> IdeResult<Option<Self>> {
         let start = if path.is_file() { path.parent().unwrap_or(path) } else { path };
         let start = dunce::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
-        let Some(dir) = start.ancestors().find(|d| d.join(".svn").is_dir()) else { return Ok(None) };
-        let svn = Svn::new(ctx, dir)?;
-        let info = match svn.run(&[args(["info", "--xml"]), vec![target(dir)]].concat(), LOCAL, None) {
-            Ok(out) => xml::info(&out)?,
-            Err(e) if is_absent(&e) => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        let Some(info) = info.into_iter().next() else { return Ok(None) };
-        let root = info.wc_root.as_deref().map(PathBuf::from).unwrap_or_else(|| dir.to_path_buf());
-        let root = dunce::canonicalize(&root).unwrap_or(root);
-        let svn = Svn { cwd: root.clone(), ..svn };
-        let wc = Self { root, svn, repository: RwLock::new(repository(&info)) };
-        if wc.root != dir {
-            wc.refresh()?;
+        let Some(top) = start.ancestors().find(|d| d.join(".svn").is_dir()) else { return Ok(None) };
+        let svn = Svn::new(ctx, top)?;
+        // An unversioned folder inside the checkout belongs to the versioned one above it.
+        for root in start.ancestors().take_while(|d| d.starts_with(top)) {
+            let info = match svn.run(&[args(["info", "--xml"]), vec![target(root)]].concat(), LOCAL, None) {
+                Ok(out) => xml::info(&out)?,
+                Err(e) if is_absent(&e) => continue,
+                Err(e) => return Err(e),
+            };
+            let Some(info) = info.into_iter().next() else { continue };
+            let wc_root = info.wc_root.as_deref().map(PathBuf::from).unwrap_or_else(|| top.to_path_buf());
+            let wc_root = dunce::canonicalize(&wc_root).unwrap_or(wc_root);
+            let svn = Svn { cwd: root.to_path_buf(), ..svn };
+            return Ok(Some(Self {
+                root: root.to_path_buf(),
+                wc_root,
+                svn,
+                repository: RwLock::new(repository(&info)),
+            }));
         }
-        Ok(Some(wc))
+        Ok(None)
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The root of the checkout this is in: [`root`](Self::root), or a folder above it.
+    pub fn wc_root(&self) -> &Path {
+        &self.wc_root
     }
 
     /// The settings and prompt handler its commands run with.
@@ -191,7 +208,11 @@ impl WorkingCopy {
     /// `svn status` of `paths` (absolute; empty = the whole working copy), with
     /// every path made absolute. Externals are left out: they are working copies of their own.
     pub fn entries(&self, paths: &[PathBuf]) -> IdeResult<Vec<StatusEntry>> {
-        let head = ["status", "--xml", "--ignore-externals"];
+        self.entries_at(paths, &[])
+    }
+
+    fn entries_at(&self, paths: &[PathBuf], flags: &[&str]) -> IdeResult<Vec<StatusEntry>> {
+        let head = [&["status", "--xml", "--ignore-externals"], flags].concat();
         let outputs = if paths.is_empty() {
             self.each_batch(&head, std::slice::from_ref(&self.root))?
         } else {
@@ -217,6 +238,49 @@ impl WorkingCopy {
     pub(crate) fn entries_of(&self, paths: &[PathBuf]) -> IdeResult<Vec<StatusEntry>> {
         let inside = self.inside(paths);
         if inside.is_empty() { Ok(Vec::new()) } else { self.entries(&inside) }
+    }
+
+    /// The entries the rows `paths` stand for in an operation on them (stage,
+    /// unstage, discard). A file is itself. A folder that is unversioned, added,
+    /// deleted or missing is everything in it, and so is a folder with no change
+    /// of its own (the caller means what is below it). A versioned folder whose
+    /// change is its own (a property, a conflict) is only that: reverting such a
+    /// row must not revert, and delete, everything below it.
+    pub(crate) fn entries_selected(&self, paths: &[PathBuf]) -> IdeResult<Vec<StatusEntry>> {
+        let inside = self.inside(paths);
+        if inside.is_empty() {
+            return Ok(Vec::new());
+        }
+        let own = self.entries_at(&inside, &["--depth", "empty"])?;
+        let whole: Vec<PathBuf> = inside
+            .iter()
+            .filter(|path| match own.iter().find(|e| Path::new(&e.path) == path.as_path()) {
+                Some(e) => matches!(e.item.as_str(), "unversioned" | "added" | "deleted" | "missing" | "replaced"),
+                None => path.is_dir(),
+            })
+            .cloned()
+            .collect();
+        let mut entries = own;
+        if !whole.is_empty() {
+            entries.extend(self.entries(&whole)?);
+            entries.sort_by(|a, b| a.path.cmp(&b.path));
+            entries.dedup_by(|a, b| a.path == b.path);
+        }
+        Ok(entries)
+    }
+
+    /// Whether svn ignores `path` (`svn:ignore`, `global-ignores`), itself or through a
+    /// folder above it.
+    pub(crate) fn is_ignored(&self, path: &Path) -> IdeResult<bool> {
+        let chain: Vec<PathBuf> = path
+            .ancestors()
+            .take_while(|p| p.starts_with(&self.root) && *p != self.root)
+            .map(Path::to_path_buf)
+            .collect();
+        if chain.is_empty() {
+            return Ok(false);
+        }
+        Ok(self.entries_at(&chain, &["--depth", "empty", "--no-ignore"])?.iter().any(|e| e.item == "ignored"))
     }
 
     /// The bytes of `path` at `rev`; `None` when absent there (not versioned,

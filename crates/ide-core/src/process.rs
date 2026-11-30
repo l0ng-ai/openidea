@@ -83,6 +83,24 @@ pub fn own_group(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+/// Starts the child as the leader of a session of its own on Unix. Like [`own_group`] it leads
+/// its process group, so [`kill_tree`] and [`terminate_tree`] reach what it starts; unlike it,
+/// the child has no controlling terminal, so a tool that would ask on `/dev/tty` (and be
+/// stopped there as a background job when the app was started from a shell) falls back to
+/// its pipes. Use it in place of `own_group`: a group leader cannot start a session. A no-op
+/// elsewhere.
+pub fn own_session(cmd: &mut Command) -> &mut Command {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: `setsid` is async-signal-safe and touches none of the parent's memory.
+        unsafe {
+            cmd.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+        }
+    }
+    cmd
+}
+
 /// Kills the child and everything it started, then reaps it.
 ///
 /// - Unix: `SIGKILL` to its process group, so spawn it with [`own_group`].

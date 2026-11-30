@@ -698,3 +698,170 @@ fn text_property_and_tree_conflicts() {
     assert_eq!(versions.sides.other_branch.as_deref(), Some("branches/b"));
     assert_eq!(kinds(&mine).iter().filter(|(_, k)| *k == ChangeKind::Conflicted).count(), 1);
 }
+
+#[test]
+fn a_case_only_rename_keeps_the_file_and_its_history() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let a = write(&wc, "name.txt", "base\n");
+    wc.files_added(std::slice::from_ref(&a)).unwrap();
+    commit(&wc, &[], "base");
+    // The IDE renames on disk first; the file also has edits not committed yet.
+    std::fs::write(&a, "edited\n").unwrap();
+    let renamed = wc.root().join("Name.txt");
+    std::fs::rename(&a, &renamed).unwrap();
+    if !a.exists() {
+        return; // A case-sensitive file system: an ordinary move, covered elsewhere.
+    }
+    wc.file_moved(&a, &renamed).unwrap();
+    assert_eq!(std::fs::read_to_string(&renamed).unwrap(), "edited\n", "the file and its edits are kept");
+    let names: Vec<String> =
+        std::fs::read_dir(wc.root()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(names.contains(&"Name.txt".to_owned()) && !names.contains(&"name.txt".to_owned()), "{names:?}");
+    let status = wc.status().unwrap();
+    assert_eq!(status.len(), 1, "{status:?}");
+    assert_eq!((status[0].rel_path.as_str(), status[0].unstaged), ("Name.txt", Some(ChangeKind::Renamed)));
+    assert_eq!(status[0].renamed_from.as_deref(), Some("name.txt"));
+}
+
+#[test]
+fn a_folder_row_is_its_own_change_not_everything_below_it() {
+    let Some(repo) = repo() else { return };
+    let cancel = CancellationToken::new();
+    let wc = repo.checkout("wc");
+    let f = write(&wc, "dir/f.txt", "base\n");
+    let g = write(&wc, "dir/g.txt", "base\n");
+    wc.files_added(&[wc.root().join("dir")]).unwrap();
+    commit(&wc, &[], "base");
+    wc.update(&[], None, &cancel).unwrap();
+    let dir = wc.root().join("dir");
+
+    // The folder's own change (a property), an edited file, an unversioned file and a nested
+    // Git repository below it; `g.txt` in conflict.
+    let other = repo.checkout("other");
+    std::fs::write(other.root().join("dir/g.txt"), "theirs\n").unwrap();
+    commit(&other, &[], "theirs");
+    std::fs::write(&g, "mine\n").unwrap();
+    wc.update(&[], None, &cancel).unwrap();
+    wc.ignore(&dir, "*.tmp").unwrap();
+    std::fs::write(&f, "edited\n").unwrap();
+    let notes = write(&wc, "dir/notes.txt", "mine\n");
+    let nested = write(&wc, "dir/tool/.git/HEAD", "ref: refs/heads/main\n");
+
+    // Staging the folder row neither adds what is below it nor resolves the conflict there.
+    wc.stage(std::slice::from_ref(&dir)).unwrap();
+    wc.unstage(std::slice::from_ref(&dir)).unwrap();
+    let by_name = |name: &str| kinds(&wc).into_iter().find(|(p, _)| p == name).map(|(_, k)| k);
+    assert_eq!(by_name("dir/notes.txt"), Some(ChangeKind::Untracked));
+    assert_eq!(by_name("dir/g.txt"), Some(ChangeKind::Conflicted));
+
+    // Discarding it reverts the property and nothing else.
+    wc.discard(std::slice::from_ref(&dir)).unwrap();
+    assert!(wc.ignore_patterns(&dir).unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "edited\n");
+    assert!(notes.exists() && nested.exists(), "unversioned files and a nested repository stay");
+    assert_eq!(by_name("dir"), None);
+    assert_eq!(by_name("dir/g.txt"), Some(ChangeKind::Conflicted));
+
+    // A folder without a change of its own stands for what is below it.
+    wc.accept_conflict_side(std::slice::from_ref(&g), ide_vcs::ConflictSide::Ours).unwrap();
+    std::fs::remove_dir_all(wc.root().join("dir/tool")).unwrap();
+    wc.discard(std::slice::from_ref(&dir)).unwrap();
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "base\n");
+    assert!(!notes.exists());
+    assert!(wc.status().unwrap().is_empty(), "{:?}", kinds(&wc));
+}
+
+#[test]
+fn commits_of_new_and_deleted_folders_and_ignored_files() {
+    let Some(repo) = repo() else { return };
+    let cancel = CancellationToken::new();
+    let wc = repo.checkout("wc");
+    // An unversioned folder chosen in the Commit window goes in with its files.
+    write(&wc, "new/a.txt", "a\n");
+    write(&wc, "new/deep/b.txt", "b\n");
+    let rev = commit(&wc, &[wc.root().join("new")], "new folder");
+    let files: Vec<String> = wc.commit_files(&rev).unwrap().into_iter().map(|f| f.path).collect();
+    assert_eq!(files, ["new/a.txt", "new/deep/b.txt"]);
+    assert!(wc.status().unwrap().is_empty());
+
+    // Files the IDE creates where svn:ignore applies are not added.
+    wc.update(&[], None, &cancel).unwrap();
+    wc.ignore(wc.root(), "build").unwrap();
+    wc.ignore(&wc.root().join("new"), "*.log").unwrap();
+    commit(&wc, &[], "ignores");
+    let built = write(&wc, "build/out/x.o", "o\n");
+    let log = write(&wc, "new/run.log", "l\n");
+    let kept = write(&wc, "new/c.txt", "c\n");
+    wc.files_added(&[built, log, kept]).unwrap();
+    assert_eq!(kinds(&wc), [("new/c.txt".to_owned(), ChangeKind::Added)]);
+    commit(&wc, &[], "c");
+
+    // A deleted folder is one change: leaving a file of it out is refused.
+    wc.update(&[], None, &cancel).unwrap();
+    repo.svn(wc.root(), &["delete", "-q", "new"]);
+    let options = CommitOptions {
+        stage: vec![wc.root().join("new").into()],
+        exclude: vec![wc.root().join("new/a.txt").into()],
+        ..Default::default()
+    };
+    let err = wc.commit("partial deletion", &options, &|_: &Path| Ok(utf8())).unwrap_err();
+    assert!(err.message.contains("cannot be left out of the deletion"), "{err:?}");
+    let options = CommitOptions { stage: vec![wc.root().join("new/a.txt").into()], ..Default::default() };
+    let err = wc.commit("one file of it", &options, &|_: &Path| Ok(utf8())).unwrap_err();
+    assert!(err.message.contains("no changes") || err.message.contains("deleted folder"), "{err:?}");
+    // Git-only commit options are refused, not ignored.
+    let options = CommitOptions { sign_off: true, ..Default::default() };
+    assert!(wc.commit("signed", &options, &|_: &Path| Ok(utf8())).is_err());
+    let options = CommitOptions { author: Some("Ann <ann@example.com>".into()), ..Default::default() };
+    assert!(wc.commit("as ann", &options, &|_: &Path| Ok(utf8())).is_err());
+    commit(&wc, &[], "delete the folder");
+    assert!(wc.status().unwrap().is_empty());
+}
+
+#[test]
+fn a_folder_inside_a_checkout_is_a_working_copy_of_that_folder() {
+    let Some(repo) = repo() else { return };
+    let cancel = CancellationToken::new();
+    let whole = repo.checkout("wc");
+    write(&whole, "outside.txt", "base\n");
+    write(&whole, "sub/project/in.txt", "base\n");
+    whole.files_added(&[whole.root().join("outside.txt"), whole.root().join("sub")]).unwrap();
+    commit(&whole, &[], "base");
+
+    let project = WorkingCopy::discover(&whole.root().join("sub/project"), ctx()).unwrap().unwrap();
+    assert_eq!(project.root(), whole.root().join("sub/project"));
+    assert_eq!(project.wc_root(), whole.root());
+    assert_eq!(project.repository().path, "/trunk/sub/project");
+    assert_eq!(project.head_label().as_deref(), Some("trunk"));
+    // An unversioned folder belongs to the versioned one above it.
+    std::fs::create_dir(project.root().join("fresh")).unwrap();
+    assert_eq!(WorkingCopy::discover(&project.root().join("fresh"), ctx()).unwrap().unwrap().root(), project.root());
+    std::fs::remove_dir(project.root().join("fresh")).unwrap();
+
+    // Status, commit-all, the log and update stay inside the opened folder.
+    std::fs::write(whole.root().join("outside.txt"), "edited outside\n").unwrap();
+    std::fs::write(project.root().join("in.txt"), "edited inside\n").unwrap();
+    assert_eq!(kinds(&project), [("in.txt".to_owned(), ChangeKind::Modified)]);
+    assert!(
+        project
+            .diff_text(&project.root().join("in.txt"), false, utf8())
+            .unwrap()
+            .starts_with("diff --git a/in.txt b/in.txt\n")
+    );
+    let rev = commit(&project, &[], "inside only");
+    assert_eq!(wc_paths(&project, &rev), ["in.txt"]);
+    assert_eq!(kinds(&whole), [("outside.txt".to_owned(), ChangeKind::Modified)]);
+    let other = repo.checkout("other");
+    std::fs::write(other.root().join("outside.txt"), "theirs\n").unwrap();
+    std::fs::write(other.root().join("sub/project/in.txt"), "theirs\n").unwrap();
+    commit(&other, &[], "both");
+    project.update(&[], None, &cancel).unwrap();
+    assert_eq!(std::fs::read_to_string(project.root().join("in.txt")).unwrap(), "theirs\n");
+    assert_eq!(std::fs::read_to_string(whole.root().join("outside.txt")).unwrap(), "edited outside\n");
+    assert!(project.update(&[repo.base.join("elsewhere")], None, &cancel).is_err(), "not the whole working copy");
+}
+
+fn wc_paths(wc: &WorkingCopy, rev: &str) -> Vec<String> {
+    wc.commit_files(rev).unwrap().into_iter().map(|f| f.path).collect()
+}

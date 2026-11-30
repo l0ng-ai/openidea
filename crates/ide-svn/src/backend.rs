@@ -6,7 +6,7 @@
 //! unversioned file, `svn rm` for a missing one); the commit is `svn commit` of
 //! the chosen paths.
 
-use crate::cli::{args, is_absent, target};
+use crate::cli::{args, is_absent, target, url_target};
 use crate::workspace::{BATCH, Layout, Rev, WorkingCopy, decode};
 use crate::xml::{self, LogEntry, StatusEntry};
 use ide_core::{CancellationToken, IdeError, IdeResult, error::ErrorKind};
@@ -19,6 +19,10 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+
+/// Bytes of commit targets passed as arguments; beyond it they go in a `--targets` file.
+/// Windows allows a command line of 32767 characters.
+const MAX_TARGET_ARGUMENTS: usize = 20_000;
 
 /// Revisions read to answer a filtered log page, at most.
 const LOG_SCAN: u32 = 5000;
@@ -279,7 +283,7 @@ impl WorkingCopy {
         let mut out = HashMap::new();
         for chunk in revisions.chunks(BATCH) {
             let list = chunk.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
-            let log = self.remote(&args(["log", "--xml", "-c", &list, &url]), None)?;
+            let log = self.remote(&[args(["log", "--xml", "-c", &list]), vec![url_target(&url)]].concat(), None)?;
             out.extend(xml::log(&log)?.into_iter().map(|e| (e.revision, e)));
         }
         Ok(out)
@@ -287,7 +291,8 @@ impl WorkingCopy {
 
     fn revision_entry(&self, revision: u64) -> IdeResult<LogEntry> {
         let url = self.repository().root_url;
-        let out = self.remote(&args(["log", "--xml", "-v", "-c", &revision.to_string(), &url]), None)?;
+        let argv = [args(["log", "--xml", "-v", "-c", &revision.to_string()]), vec![url_target(&url)]].concat();
+        let out = self.remote(&argv, None)?;
         xml::log(&out)?
             .into_iter()
             .next()
@@ -399,6 +404,8 @@ impl WorkingCopy {
         let excluded: Vec<&PathBuf> = options.exclude.iter().map(|p| &p.0).collect();
         let entries = self.entries(&wanted)?;
         let parents = parents(&entries);
+        let deleted: HashSet<PathBuf> =
+            entries.iter().filter(|e| e.item == "deleted").map(|e| PathBuf::from(&e.path)).collect();
         Ok(entries
             .into_iter()
             .filter(|e| {
@@ -408,9 +415,12 @@ impl WorkingCopy {
                     // A chosen folder is its own change (properties, a new folder), not everything below it.
                     return wanted.iter().any(|w| w == path);
                 }
-                // Unversioned files are committed only when chosen; an added or deleted
-                // folder comes in with its files (see `submit`).
-                kind != ChangeKind::Untracked && (!parents.contains(path) || own_change(e))
+                // Unversioned files are committed only when chosen. A new folder comes in with
+                // its files (see `submit`); a deleted one is one change, with what was in it.
+                let folder_kept = own_change(e) || e.item == "deleted";
+                kind != ChangeKind::Untracked
+                    && (!parents.contains(path) || folder_kept)
+                    && !path.ancestors().skip(1).any(|dir| deleted.contains(dir))
             })
             .filter(|e| !excluded.iter().any(|x| Path::new(&e.path).starts_with(x)))
             .collect())
@@ -420,7 +430,7 @@ impl WorkingCopy {
     /// path) or missing (a deleted one whose file is gone); the files on disk
     /// stay as they are. Content changes, copies and moves have nothing to unstage.
     fn unschedule(&self, paths: &[PathBuf]) -> IdeResult<()> {
-        let entries = self.entries_of(paths)?;
+        let entries = self.entries_selected(paths)?;
         let mut gone = Vec::new();
         let mut targets = Vec::new();
         for e in &entries {
@@ -447,26 +457,35 @@ impl WorkingCopy {
     }
 
     fn revert(&self, paths: &[PathBuf]) -> IdeResult<()> {
-        let entries = self.entries_of(paths)?;
-        let mut targets = Vec::new();
+        let entries = self.entries_selected(paths)?;
+        // New, deleted and replaced items revert with what is in them; a changed file or a
+        // folder's own change (properties, a conflict) reverts alone.
+        let (mut whole, mut alone) = (Vec::new(), Vec::new());
         let mut added = Vec::new();
         for e in &entries {
             let path = PathBuf::from(&e.path);
             match e.item.as_str() {
                 "unversioned" => remove(&path),
-                "normal" | "none" | "external" | "ignored" if !e.tree_conflicted && e.props != "modified" => {}
+                "normal" | "none" | "external" | "ignored"
+                    if !e.tree_conflicted && matches!(e.props.as_str(), "none" | "normal") => {}
                 item => {
+                    let recursive = matches!(item, "added" | "deleted" | "missing" | "replaced");
                     if item == "added" {
                         added.push(path.clone());
                     }
+                    let targets = if recursive { &mut whole } else { &mut alone };
                     // Both halves of a move return together.
                     targets.extend(e.moved_from.iter().chain(&e.moved_to).map(PathBuf::from));
                     targets.push(path);
                 }
             }
         }
-        for chunk in outermost(targets).chunks(BATCH) {
-            self.run(&[args(["revert", "--depth", "infinity"]), chunk.iter().map(|p| target(p)).collect()].concat())?;
+        let whole = outermost(whole);
+        alone.retain(|path| !whole.iter().any(|w| path.starts_with(w)));
+        for (depth, targets) in [("infinity", whole), ("empty", alone)] {
+            for chunk in targets.chunks(BATCH) {
+                self.run(&[args(["revert", "--depth", depth]), chunk.iter().map(|p| target(p)).collect()].concat())?;
+            }
         }
         // An added file has no base to return to: svn keeps it as unversioned, discard removes it.
         for path in outermost(added) {
@@ -489,37 +508,77 @@ impl WorkingCopy {
         self.stage(&schedule)?;
         let all = self.entries(&[])?;
         let by_path: HashMap<&str, &StatusEntry> = all.iter().map(|e| (e.path.as_str(), e)).collect();
+        let chosen: HashSet<&str> = selection.iter().map(|e| e.path.as_str()).collect();
         let mut targets: Vec<PathBuf> = Vec::new();
         for e in &selection {
             let path = PathBuf::from(&e.path);
-            // A move commits with its other half; a new or deleted folder with the files in it.
+            // A move commits with its other half.
             targets.extend(e.moved_from.iter().chain(&e.moved_to).map(PathBuf::from));
             for dir in path.ancestors().skip(1).take_while(|d| d.starts_with(self.root()) && *d != self.root()) {
-                let scheduled = by_path
-                    .get(dir.to_string_lossy().as_ref())
-                    .is_some_and(|d| matches!(d.item.as_str(), "added" | "deleted" | "replaced"));
-                if scheduled {
-                    targets.push(dir.to_path_buf());
+                let Some(above) = by_path.get(dir.to_string_lossy().as_ref()) else { continue };
+                match above.item.as_str() {
+                    // A new folder comes in with the files chosen in it.
+                    "added" | "replaced" => targets.push(dir.to_path_buf()),
+                    // A deleted folder is one change: a file in it cannot be committed apart from it.
+                    "deleted" if !chosen.contains(above.path.as_str()) => {
+                        return Err(IdeError::invalid(format!(
+                            "{} is in the deleted folder {}; commit the folder's deletion instead",
+                            self.rel(&path),
+                            self.rel(dir)
+                        )));
+                    }
+                    _ => {}
                 }
+            }
+            // A folder that was unversioned is committed with everything `svn add` took from it.
+            if e.item == "unversioned" && path.is_dir() {
+                targets.extend(
+                    all.iter()
+                        .filter(|a| a.item == "added" && Path::new(&a.path).starts_with(&path))
+                        .map(|a| PathBuf::from(&a.path)),
+                );
+            }
+            // A deleted folder takes what was in it: nothing in it can be left out.
+            if e.item == "deleted"
+                && let Some(excluded) = options.exclude.iter().find(|x| x.0.starts_with(&path) && x.0 != path)
+            {
+                return Err(IdeError::invalid(format!(
+                    "{} cannot be left out of the deletion of the folder {}",
+                    self.rel(&excluded.0),
+                    self.rel(&path)
+                )));
             }
             targets.push(path);
         }
         targets.sort();
         targets.dedup();
-        let mut list = tempfile::NamedTempFile::new()?;
-        for t in &targets {
-            list.write_all(target(t).to_string_lossy().as_bytes())?;
-            list.write_all(b"\n")?;
-        }
-        list.flush()?;
         let mut text = tempfile::NamedTempFile::new()?;
         text.write_all(message.as_bytes())?;
         text.flush()?;
+        // Targets go as arguments, which svn reads as Unicode on every platform; a list too
+        // long for a command line goes in a file (read in the system's code page on Windows).
+        let as_arguments: Vec<OsString> = targets.iter().map(|t| target(t)).collect();
+        let list = if as_arguments.iter().map(|a| a.len() + 1).sum::<usize>() > MAX_TARGET_ARGUMENTS {
+            let mut list = tempfile::NamedTempFile::new()?;
+            for t in &as_arguments {
+                list.write_all(t.to_string_lossy().as_bytes())?;
+                list.write_all(b"\n")?;
+            }
+            list.flush()?;
+            Some(list)
+        } else {
+            None
+        };
         let commit = |depth: &str| {
-            let mut argv = args(["commit", "--depth", depth, "--encoding", "UTF-8", "--targets"]);
-            argv.push(list.path().into());
-            argv.push("-F".into());
+            let mut argv = args(["commit", "--depth", depth, "--encoding", "UTF-8", "-F"]);
             argv.push(text.path().into());
+            match &list {
+                Some(list) => {
+                    argv.push("--targets".into());
+                    argv.push(list.path().into());
+                }
+                None => argv.extend(as_arguments.iter().cloned()),
+            }
             self.remote(&argv, None)
         };
         let out = match commit("empty") {
@@ -542,31 +601,58 @@ impl WorkingCopy {
     /// is recorded as a deletion and an addition (history does not follow then).
     /// While that runs the file is briefly at `from` again: a file watcher may
     /// report it there and then gone.
+    ///
+    /// A rename that only changes case on a case-insensitive file system
+    /// (`a.txt` → `A.txt`) leaves `from` resolving to the renamed file: it is
+    /// moved through a temporary name, and nothing is ever deleted from disk.
     fn record_move(&self, from: &Path, to: &Path) -> IdeResult<()> {
         let (from_inside, to_inside) = (from.starts_with(self.root()), to.starts_with(self.root()));
         if !from_inside || !to_inside {
+            // Moved out of the working copy: a deletion here. Moved in: a new file, left unversioned.
             if from_inside {
                 self.files_deleted(&[from.to_path_buf()])?;
             }
             return Ok(());
         }
-        let versioned = self
-            .entries_of(&[from.to_path_buf()])?
-            .iter()
-            .any(|e| e.path == from.to_string_lossy() && e.item != "unversioned");
+        let versioned = match self.run(&[args(["info", "--xml"]), vec![target(from)]].concat()) {
+            Ok(_) => true,
+            Err(e) if is_absent(&e) => false,
+            Err(e) => return Err(e),
+        };
         if !versioned {
             return Ok(());
         }
-        if from.symlink_metadata().is_err()
+        let svn_move = |from: &Path, to: &Path| {
+            // The destination of `svn move` is taken as written: no peg revision there.
+            self.run(&[args(["move", "--parents"]), vec![target(from), to.as_os_str().to_owned()]].concat())
+        };
+        if same_file(from, to) {
+            let name = from.file_name().unwrap_or_default().to_string_lossy();
+            let temp = from.with_file_name(format!(".{name}.{}.svn-rename", std::process::id()));
+            // Back to the name svn knows, then to the new one by way of a third.
+            std::fs::rename(to, from)?;
+            if let Err(e) = svn_move(from, &temp) {
+                let _ = std::fs::rename(from, to);
+                return Err(e);
+            }
+            return match svn_move(&temp, to) {
+                Ok(_) => Ok(()),
+                Err(e) => {
+                    // Undo the first half; the file ends where the IDE put it.
+                    let _ = svn_move(&temp, from);
+                    let _ = std::fs::rename(from, to);
+                    Err(e)
+                }
+            };
+        }
+        let from_gone = from.symlink_metadata().is_err();
+        if from_gone
             && to.symlink_metadata().is_ok()
             && let Some(parent) = from.parent()
         {
             let created = !parent.exists();
             if std::fs::create_dir_all(parent).is_ok() && std::fs::rename(to, from).is_ok() {
-                // The destination of `svn move` is taken as written: no peg revision there.
-                let moved =
-                    self.run(&[args(["move", "--parents"]), vec![target(from), to.as_os_str().to_owned()]].concat());
-                if moved.is_ok() {
+                if svn_move(from, to).is_ok() {
                     return Ok(());
                 }
                 // Put the file back where the IDE moved it.
@@ -578,8 +664,30 @@ impl WorkingCopy {
                 let _ = std::fs::remove_dir(parent);
             }
         }
-        self.run(&[args(["delete", "--force"]), vec![target(from)]].concat())?;
+        // Only what is gone from disk is recorded as deleted, and `--keep-local` never removes a file.
+        if from.symlink_metadata().is_err() {
+            self.run(&[args(["delete", "--keep-local", "--force"]), vec![target(from)]].concat())?;
+        }
         self.run(&[args(["add", "--parents", "--force"]), vec![target(to)]].concat()).map(|_| ())
+    }
+}
+
+/// `a` and `b` are different names of one file: a rename that only changed case on a
+/// case-insensitive file system.
+fn same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return false;
+    }
+    let (Ok(ma), Ok(mb)) = (a.symlink_metadata(), b.symlink_metadata()) else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ma.dev() == mb.dev() && ma.ino() == mb.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (ma, mb);
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
     }
 }
 
@@ -688,7 +796,7 @@ impl Backend for WorkingCopy {
             self.inside(paths).into_iter().filter(|p| p.is_file() && !versioned.contains(p)).collect();
         let mut chosen = versioned;
         for path in unchanged {
-            if self.run(&[args(["info", "--show-item", "kind"]), vec![target(&path)]].concat()).is_ok() {
+            if self.run(&[args(["info", "--xml"]), vec![target(&path)]].concat()).is_ok() {
                 chosen.push(path);
             }
         }
@@ -866,12 +974,12 @@ impl Backend for WorkingCopy {
         let mut argv = args(["log", "--xml", "-r", "HEAD:0", "--limit", &fetch.to_string()]);
         match paths.as_slice() {
             // The whole working copy, as the repository has it.
-            [] => argv.push(self.repository().url.into()),
+            [] => argv.push(url_target(&self.repository().url)),
             // One path follows its own history back through renames.
             [one] => argv.push(target(one)),
             // Several: `svn log URL relative-path…`.
             many => {
-                argv.push(self.repository().url.into());
+                argv.push(url_target(&self.repository().url));
                 argv.extend(many.iter().map(|p| self.rel(p).into()).collect::<Vec<OsString>>());
             }
         }
@@ -979,7 +1087,7 @@ impl Backend for WorkingCopy {
     /// resolve --accept working` for conflicted ones; changed files need nothing
     /// (there is no index).
     fn stage(&self, paths: &[PathBuf]) -> IdeResult<()> {
-        let entries = self.entries_of(paths)?;
+        let entries = self.entries_selected(paths)?;
         let pick =
             |item: &str| outermost(entries.iter().filter(|e| e.item == item).map(|e| PathBuf::from(&e.path)).collect());
         let (new, missing) = (pick("unversioned"), pick("missing"));
@@ -988,6 +1096,8 @@ impl Backend for WorkingCopy {
             .iter()
             .filter(|e| e.item == "conflicted" || e.tree_conflicted || e.props == "conflicted")
             .map(|e| PathBuf::from(&e.path))
+            // Only a file that was named: staging a folder resolves nothing below it.
+            .filter(|path| paths.contains(path))
             .collect();
         if !conflicted.is_empty() {
             self.resolve(&conflicted, crate::ResolveAccept::Working)?;
@@ -1020,6 +1130,13 @@ impl Backend for WorkingCopy {
         }
         if !options.partial.is_empty() {
             return Err(unsupported("Committing only some changes of a file"));
+        }
+        // A commit is the logged-in user's, at the server's time: nothing to sign off or override.
+        if options.sign_off {
+            return Err(unsupported("Sign-off"));
+        }
+        if options.author.as_deref().is_some_and(|a| !a.trim().is_empty()) || options.author_date.is_some() {
+            return Err(unsupported("Another author or date"));
         }
         self.submit(message, options)
     }
@@ -1062,8 +1179,15 @@ impl Backend for WorkingCopy {
     }
 
     fn files_added(&self, paths: &[PathBuf]) -> IdeResult<()> {
-        let paths = outermost(self.inside(paths));
-        for chunk in paths.chunks(BATCH) {
+        // `svn add` of a named path adds it even where `svn:ignore` covers it (a build folder).
+        let mut paths = outermost(self.inside(paths));
+        let mut kept = Vec::with_capacity(paths.len());
+        for path in paths.drain(..) {
+            if !self.is_ignored(&path)? {
+                kept.push(path);
+            }
+        }
+        for chunk in kept.chunks(BATCH) {
             self.run(&[args(["add", "--parents", "--force"]), chunk.iter().map(|p| target(p)).collect()].concat())?;
         }
         Ok(())

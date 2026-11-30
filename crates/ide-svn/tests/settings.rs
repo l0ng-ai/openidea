@@ -147,3 +147,28 @@ fn interactive_and_non_interactive_logins() {
         .unwrap_err();
     assert!(err.message.starts_with("Subversion server is unreachable"), "{err:?}");
 }
+
+/// A question no prompt handler knows fails the command with its text instead of
+/// waiting for the timeout.
+#[cfg(unix)]
+#[test]
+fn an_unknown_prompt_fails_the_command() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(dir.path()).unwrap();
+    // A stand-in for svn that asks what a keyring would.
+    let fake = base.join("svn");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 1.14.0; exit 0; fi\nprintf \"Password for 'login' GNOME keyring: \" >&2\nsleep 60\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::create_dir(base.join(".svn")).unwrap();
+    let ctx = Arc::new(SvnContext::new(Settings { executable: Some(fake), ..Settings::default() }));
+    ctx.set_prompt_handler(Some(Arc::new(Nobody)));
+    let started = Instant::now();
+    let err = WorkingCopy::discover(&base, ctx).unwrap_err();
+    assert!(err.message.contains("GNOME keyring"), "{err:?}");
+    assert!(started.elapsed() < Duration::from_secs(30));
+}

@@ -4,7 +4,7 @@
 //! Commands that may meet a conflict pass `--accept postpone`: in interactive
 //! mode svn would otherwise ask how to resolve it on the terminal it does not have.
 
-use crate::cli::{REMOTE, Svn, SvnContext, args, target};
+use crate::cli::{REMOTE, Svn, SvnContext, args, target, url_target};
 use crate::workspace::{BATCH, Layout, WorkingCopy};
 use crate::xml;
 use ide_core::{CancellationToken, IdeError, IdeResult};
@@ -70,6 +70,8 @@ impl Depth {
 pub(crate) fn reached_revision(output: &str) -> Option<u64> {
     output
         .lines()
+        // An external reports its own repository's revision.
+        .filter(|line| !line.contains("external"))
         .filter_map(|line| {
             let line = line.trim().trim_end_matches('.');
             line.rsplit_once(" revision ")
@@ -127,9 +129,17 @@ fn targets(paths: &[PathBuf]) -> Vec<OsString> {
 }
 
 impl WorkingCopy {
-    fn paths_or_root(&self, paths: &[PathBuf]) -> Vec<PathBuf> {
+    /// `paths` inside the working copy, or its root for none given. Paths that are all
+    /// outside it are an error, not the whole working copy.
+    fn paths_or_root(&self, paths: &[PathBuf]) -> IdeResult<Vec<PathBuf>> {
+        if paths.is_empty() {
+            return Ok(vec![self.root().to_path_buf()]);
+        }
         let inside = self.inside(paths);
-        if inside.is_empty() { vec![self.root().to_path_buf()] } else { inside }
+        if inside.is_empty() {
+            return Err(IdeError::invalid(format!("no path is in the working copy {}", self.root().display())));
+        }
+        Ok(inside)
     }
 
     /// `svn update` of `paths` (empty = the whole working copy) to `revision`
@@ -137,7 +147,7 @@ impl WorkingCopy {
     /// for [`resolve`](Self::resolve).
     pub fn update(&self, paths: &[PathBuf], revision: Option<&str>, cancel: &CancellationToken) -> IdeResult<u64> {
         let mut argv = args(["update", "--accept", "postpone", "-r", revision.unwrap_or("HEAD")]);
-        argv.extend(targets(&self.paths_or_root(paths)));
+        argv.extend(targets(&self.paths_or_root(paths)?));
         let out = String::from_utf8_lossy(&self.remote(&argv, Some(cancel))?).into_owned();
         let _ = self.refresh();
         reached_revision(&out).ok_or_else(|| IdeError::internal(format!("unexpected `svn update` output: {out}")))
@@ -145,14 +155,16 @@ impl WorkingCopy {
 
     /// `svn cleanup`: finishes or rolls back an interrupted operation and releases its lock.
     pub fn cleanup(&self, cancel: &CancellationToken) -> IdeResult<()> {
-        self.remote(&[args(["cleanup"]), vec![target(self.root())]].concat(), Some(cancel)).map(|_| ())
+        // The lock an interrupted operation leaves is the checkout's, wherever this folder is in it.
+        self.remote(&[args(["cleanup"]), vec![target(self.wc_root())]].concat(), Some(cancel)).map(|_| ())
     }
 
     /// Marks the conflicts of `paths` resolved, keeping `accept`'s side.
     pub fn resolve(&self, paths: &[PathBuf], accept: ResolveAccept) -> IdeResult<()> {
         self.require_inside(paths)?;
         for chunk in paths.chunks(BATCH) {
-            self.run(&[args(["resolve", "--depth", "infinity", "--accept", accept.arg()]), targets(chunk)].concat())?;
+            // The default depth: a folder's own conflict, not every conflict below it.
+            self.run(&[args(["resolve", "--accept", accept.arg()]), targets(chunk)].concat())?;
         }
         Ok(())
     }
@@ -228,7 +240,8 @@ impl WorkingCopy {
     /// `svn switch` of the whole working copy to `url` (another branch);
     /// returns the revision reached.
     pub fn switch(&self, url: &str, revision: Option<&str>, cancel: &CancellationToken) -> IdeResult<u64> {
-        let mut argv = args(["switch", "--accept", "postpone", "-r", revision.unwrap_or("HEAD"), url]);
+        let mut argv = args(["switch", "--accept", "postpone", "-r", revision.unwrap_or("HEAD")]);
+        argv.push(url_target(url));
         // `switch`, `merge` and `relocate` take their working-copy path as written: no peg revision.
         argv.push(self.root().into());
         let out = String::from_utf8_lossy(&self.remote(&argv, Some(cancel))?).into_owned();
@@ -244,14 +257,24 @@ impl WorkingCopy {
         if let Some(revisions) = revisions {
             argv.extend(args(["-c", revisions]));
         }
-        argv.push(source.into());
+        argv.push(url_target(source));
         argv.push(self.root().into());
         self.remote(&argv, Some(cancel)).map(|_| ())
     }
 
-    /// `svn relocate`: the same repository moved to `url` (new host or scheme).
+    /// `svn relocate`: the same repository moved, `url` being this working copy's
+    /// new URL (another host or scheme, the same path in the repository).
     pub fn relocate(&self, url: &str, cancel: &CancellationToken) -> IdeResult<()> {
-        self.remote(&[args(["relocate", url]), vec![self.root().into()]].concat(), Some(cancel))?;
+        let repository = self.repository();
+        let path = if repository.path == "/" { "" } else { repository.path.as_str() };
+        // The whole checkout moves: its URLs change from the old repository root to the new one.
+        let new_root = url
+            .trim_end_matches('/')
+            .strip_suffix(&repository.url[repository.root_url.len()..])
+            .ok_or_else(|| IdeError::invalid(format!("the new URL must end with {path}, like the current one")))?;
+        let argv =
+            [args(["relocate", &repository.root_url, new_root]), vec![self.wc_root().as_os_str().to_owned()]].concat();
+        self.remote(&argv, Some(cancel))?;
         self.refresh()
     }
 
@@ -263,7 +286,8 @@ impl WorkingCopy {
         let Some(layout) = Layout::of(&repository.path) else { return Ok(Vec::new()) };
         let base = format!("{}{}", repository.root_url, layout.base);
         let mut lines = Vec::new();
-        let top = xml::lists(&self.remote(&args(["list", "--xml", &base]), Some(cancel))?)?;
+        let list = |url: &str| self.remote(&[args(["list", "--xml"]), vec![url_target(url)]].concat(), Some(cancel));
+        let top = xml::lists(&list(&base)?)?;
         let folders: Vec<xml::ListEntry> = top.into_iter().flat_map(|(_, e)| e).filter(|e| e.kind == "dir").collect();
         let line = |name: String, entry: &xml::ListEntry| ide_vcs::Branch {
             current: name == layout.line,
@@ -284,7 +308,7 @@ impl WorkingCopy {
             if !folders.iter().any(|e| e.name == group) {
                 continue;
             }
-            let out = self.remote(&args(["list", "--xml", &format!("{base}/{group}")]), Some(cancel))?;
+            let out = list(&format!("{base}/{group}"))?;
             for (_, entries) in xml::lists(&out)? {
                 for entry in entries.iter().filter(|e| e.kind == "dir") {
                     lines.push(line(format!("{group}/{}", entry.name), entry));
@@ -328,7 +352,7 @@ impl WorkingCopy {
         text.flush()?;
         let mut argv = args(["copy", "--parents", "--encoding", "UTF-8", "-F"]);
         argv.push(text.path().into());
-        argv.extend(args([format!("{source}@HEAD"), to]));
+        argv.extend([format!("{source}@HEAD").into(), url_target(&to)]);
         let out = String::from_utf8_lossy(&self.remote(&argv, Some(cancel))?).into_owned();
         committed_revision(&out).ok_or_else(|| IdeError::internal(format!("unexpected `svn copy` output: {out}")))
     }
@@ -466,8 +490,8 @@ impl WorkingCopy {
         let parent = dest.parent().filter(|p| p.is_dir()).unwrap_or(Path::new("."));
         let svn = Svn::new(ctx.clone(), parent)?;
         let argv = [
-            args(["checkout", "--depth", depth.arg(), "-r", revision.unwrap_or("HEAD"), url]),
-            vec![dest.as_os_str().to_owned()],
+            args(["checkout", "--depth", depth.arg(), "-r", revision.unwrap_or("HEAD")]),
+            vec![url_target(url), dest.as_os_str().to_owned()],
         ]
         .concat();
         svn.run(&argv, REMOTE, Some(cancel))?;
@@ -500,5 +524,7 @@ mod tests {
         assert_eq!(reached_revision("Summary of updates:\n  Updated 'a' to r5.\n  Updated 'b' to r6.\n"), Some(6));
         assert_eq!(reached_revision("A    wc/a.txt\nChecked out revision 3.\n"), Some(3));
         assert_eq!(reached_revision("nothing"), None);
+        let externals = "Updating '.':\nFetching external item into 'ext':\nUpdated external to revision 90.\n\nUpdated to revision 7.\n";
+        assert_eq!(reached_revision(externals), Some(7));
     }
 }

@@ -22,7 +22,7 @@
 //! below; error codes are matched where svn has them) and a UTF-8 `LC_CTYPE`, so
 //! non-ASCII paths are neither escaped nor rejected.
 
-use ide_core::process::{own_group, prepare, terminate_tree};
+use ide_core::process::{own_group, own_session, prepare, terminate_tree};
 use ide_core::{CancellationToken, IdeError, IdeResult, error::ErrorKind};
 use parking_lot::{Mutex, RwLock};
 use std::cell::RefCell;
@@ -30,7 +30,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 /// The oldest client supported: one `.svn` folder at the working-copy root, moves in `status --xml`.
@@ -43,6 +43,10 @@ pub(crate) const LOCAL: Duration = Duration::from_secs(120);
 /// Commands that may talk to the repository (log, blame, commit, update…). Time
 /// spent waiting for the user to answer a prompt does not count.
 pub(crate) const REMOTE: Duration = Duration::from_secs(30 * 60);
+
+/// How long svn may sit on an unfinished line of stderr that is no known prompt before the
+/// command fails with it.
+const UNKNOWN_PROMPT: Duration = Duration::from_secs(5);
 
 /// How long a cancelled or timed-out svn gets to release its working-copy lock on `SIGTERM`.
 const KILL_GRACE: Duration = Duration::from_millis(500);
@@ -148,10 +152,15 @@ impl SvnContext {
 /// (`--username`, `--password-from-stdin`): the retry after a login failure in
 /// non-interactive mode. svn stores the login as it does in a terminal.
 pub fn with_credentials<T>(username: &str, password: &str, f: impl FnOnce() -> T) -> T {
-    let previous = CREDENTIALS.with(|c| c.replace(Some((username.to_owned(), password.to_owned()))));
-    let out = f();
-    CREDENTIALS.with(|c| *c.borrow_mut() = previous);
-    out
+    /// Puts the previous login back, also when `f` panics.
+    struct Restore(Option<(String, String)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CREDENTIALS.with(|c| *c.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(CREDENTIALS.with(|c| c.replace(Some((username.to_owned(), password.to_owned())))));
+    f()
 }
 
 fn executable(settings: &Settings) -> IdeResult<PathBuf> {
@@ -210,6 +219,12 @@ pub fn target(path: &Path) -> OsString {
     let mut arg = path.as_os_str().to_owned();
     arg.push("@");
     arg
+}
+
+/// A URL as a command argument: with the `@` that ends it, so an `@` inside the
+/// URL is not read as a peg revision. (`svn relocate` takes its URLs as written.)
+pub fn url_target(url: &str) -> OsString {
+    format!("{url}@").into()
 }
 
 /// `path` pegged at `rev` (`a.txt@BASE`).
@@ -314,7 +329,8 @@ fn exec(
 ) -> IdeResult<Vec<u8>> {
     let piped_stdin = input.is_some() || prompts.is_some();
     cmd.stdin(if piped_stdin { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-    prepare(own_group(&mut cmd));
+    // Interactive svn must not find the app's terminal: it would prompt there, not on its pipes.
+    prepare(if prompts.is_some() { own_session(&mut cmd) } else { own_group(&mut cmd) });
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound { IdeError::missing_tool("svn") } else { IdeError::from(e) }
     })?;
@@ -346,9 +362,11 @@ fn exec(
     }
     let mut stderr = Prompter::default();
     let mut deadline = Instant::now() + timeout;
+    let mut heard = Instant::now();
     let status = loop {
         while let Ok(chunk) = rx.try_recv() {
             stderr.push(&chunk);
+            heard = Instant::now();
             let Some(prompt) = stderr.prompt() else { continue };
             let asked = Instant::now();
             let answer = prompts.as_ref().and_then(|handler| handler.answer(&prompt));
@@ -374,6 +392,16 @@ fn exec(
             terminate_tree(&mut child, KILL_GRACE);
             return Err(IdeError::new(ErrorKind::TimedOut, "svn did not respond in time").with_tool("svn"));
         }
+        // A question nobody here can answer (a keyring's own prompt): fail with its text
+        // instead of waiting for the timeout.
+        if prompts.is_some()
+            && heard.elapsed() >= UNKNOWN_PROMPT
+            && let Some(question) = stderr.unanswered()
+        {
+            terminate_tree(&mut child, KILL_GRACE);
+            return Err(IdeError::unavailable(format!("svn asks something OpenIDEA cannot answer: {question}"))
+                .with_tool("svn"));
+        }
         std::thread::sleep(Duration::from_millis(10));
     };
     drop(stdin);
@@ -387,17 +415,41 @@ fn exec(
 
 /// English messages for matching, a UTF-8 character set for paths.
 fn locale(cmd: &mut Command) {
-    let utf8 = |key: &str| {
-        std::env::var(key).ok().filter(|v| {
-            let v = v.to_ascii_lowercase();
-            v.contains("utf-8") || v.contains("utf8")
-        })
+    cmd.env_remove("LC_ALL").env_remove("LANGUAGE").env("LC_MESSAGES", "C").env("LC_CTYPE", utf8_locale());
+}
+
+/// A UTF-8 locale this machine has: the user's own when it is one, else one of `locale -a`.
+fn utf8_locale() -> &'static str {
+    static LOCALE: OnceLock<String> = OnceLock::new();
+    LOCALE.get_or_init(|| {
+        let utf8 = |name: &str| {
+            let name = name.to_ascii_lowercase();
+            name.contains("utf-8") || name.contains("utf8")
+        };
+        if let Some(own) = ["LC_ALL", "LC_CTYPE", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| utf8(v))
+        {
+            return own;
+        }
+        if cfg!(target_os = "macos") {
+            return "en_US.UTF-8".into();
+        }
+        // `C.UTF-8` is missing from older glibc: take what is installed.
+        let installed =
+            Command::new("locale").arg("-a").output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+        pick_utf8_locale(&installed.unwrap_or_default()).unwrap_or_else(|| "C.UTF-8".into())
+    })
+}
+
+/// The preferred UTF-8 locale among the lines of `locale -a`.
+fn pick_utf8_locale(installed: &str) -> Option<String> {
+    let names: Vec<&str> = installed.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let find = |wanted: &str| {
+        names.iter().find(|n| n.to_ascii_lowercase().replace('-', "") == wanted.to_ascii_lowercase().replace('-', ""))
     };
-    let ctype = utf8("LC_ALL")
-        .or_else(|| utf8("LC_CTYPE"))
-        .or_else(|| utf8("LANG"))
-        .unwrap_or_else(|| if cfg!(target_os = "macos") { "en_US.UTF-8".into() } else { "C.UTF-8".into() });
-    cmd.env_remove("LC_ALL").env_remove("LANGUAGE").env("LC_MESSAGES", "C").env("LC_CTYPE", ctype);
+    find("C.UTF-8")
+        .or_else(|| find("en_US.UTF-8"))
+        .or_else(|| names.iter().find(|n| n.to_ascii_lowercase().replace('-', "").ends_with("utf8")))
+        .map(|n| (*n).to_owned())
 }
 
 /// svn's stderr as it arrives, and the prompt its unfinished last line is.
@@ -411,6 +463,13 @@ struct Prompter {
 impl Prompter {
     fn push(&mut self, chunk: &[u8]) {
         self.all.extend_from_slice(chunk);
+    }
+
+    /// The unfinished last line of stderr that [`prompt`](Self::prompt) did not recognize.
+    fn unanswered(&self) -> Option<String> {
+        let text = String::from_utf8_lossy(&self.all[self.seen..]);
+        let last = text.rsplit('\n').next().unwrap_or_default();
+        (!last.trim().is_empty()).then(|| last.trim().to_owned())
     }
 
     /// The prompt svn is waiting on, once per prompt.
@@ -458,7 +517,9 @@ pub(crate) fn parse_prompt(text: &str) -> Option<Prompt> {
 }
 
 // svn error codes (`svn: E170001: …`), from subversion/include/svn_error_codes.h and APR.
-const AUTH: &[u32] = &[170001, 215004, 175013, 220001];
+const AUTH: &[u32] = &[170001, 215004];
+/// The login worked; the server refuses this path to it.
+const FORBIDDEN: &[u32] = &[175013, 220001];
 const CERTIFICATE: &[u32] = &[230001];
 const UNREACHABLE: &[u32] = &[170013, 175012, 210002, 670002, 670008, 120108, 60, 61, 51, 54, 65];
 const NOT_WORKING_COPY: &[u32] = &[155007];
@@ -499,6 +560,9 @@ pub(crate) fn classify(stderr: &str) -> IdeError {
     }
     if any(AUTH) {
         return tool(ErrorKind::Unavailable, format!("{LOGIN_REQUIRED}: {message}"));
+    }
+    if any(FORBIDDEN) {
+        return tool(ErrorKind::PermissionDenied, format!("the Subversion server denies access: {message}"));
     }
     if any(UNREACHABLE) {
         return tool(ErrorKind::Unavailable, format!("Subversion server is unreachable: {message}"));
@@ -598,5 +662,24 @@ mod tests {
         assert_eq!(target(Path::new("/w/a@b.txt")), "/w/a@b.txt@");
         assert_eq!(pegged(Path::new("/w/a.txt"), "BASE"), "/w/a.txt@BASE");
         assert_eq!(parse_version("1.15.0\n"), Some((1, 15)));
+        assert_eq!(url_target("svn+ssh://ann@host/repo/a@b"), "svn+ssh://ann@host/repo/a@b@");
+    }
+
+    #[test]
+    fn picks_an_installed_utf8_locale() {
+        assert_eq!(pick_utf8_locale("C\nC.utf8\nPOSIX\nen_US.utf8\n").as_deref(), Some("C.utf8"));
+        assert_eq!(pick_utf8_locale("C\nPOSIX\nen_US.utf8\nde_DE.UTF-8\n").as_deref(), Some("en_US.utf8"));
+        assert_eq!(pick_utf8_locale("C\nPOSIX\nja_JP.UTF-8\n").as_deref(), Some("ja_JP.UTF-8"));
+        assert_eq!(pick_utf8_locale("C\nPOSIX\n"), None);
+    }
+
+    #[test]
+    fn restores_the_login_after_a_panic() {
+        let caught = std::panic::catch_unwind(|| with_credentials("ann", "secret", || panic!("boom")));
+        assert!(caught.is_err());
+        assert!(CREDENTIALS.with(|c| c.borrow().is_none()));
+        let forbidden = classify("svn: E175013: Access to '/svn/x' forbidden");
+        assert_eq!(forbidden.kind, ErrorKind::PermissionDenied);
+        assert!(!is_login_required(&forbidden));
     }
 }
