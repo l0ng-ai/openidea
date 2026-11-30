@@ -13,6 +13,7 @@ const backend = vi.hoisted(() => ({
   page: vi.fn(),
   catalogPage: vi.fn(),
   applyEdits: vi.fn(),
+  openDdl: vi.fn(),
 }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -32,6 +33,7 @@ vi.mock("./store", () => ({
   sourceById: () => ({ driver: backend.driver, readOnly: false }),
   withConnection: (_id: string, run: () => unknown) => run(),
   openDialog: vi.fn(),
+  openDdl: backend.openDdl,
 }));
 
 vi.mock("@tanstack/react-virtual", () => ({
@@ -125,6 +127,27 @@ describe("table editor capabilities", () => {
       expect(backend.applyEdits).not.toHaveBeenCalled();
     },
   );
+
+  it("opens the table's DDL from the data view's toolbar", async () => {
+    backend.driver = "postgres";
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "public", "users")} />);
+    });
+    const button = await screen.findByRole("button", { name: "DDL" });
+    fireEvent.click(button);
+    expect(backend.openDdl).toHaveBeenCalledWith("source", "public", "users");
+  });
+
+  it("does not offer DDL where the source cannot report it", async () => {
+    // A custom JDBC source answers no vendor DDL, and a catalog-qualified table is not the
+    // connection's own database, so neither can ask `db_ddl` for a definition.
+    backend.driver = "jdbc";
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "public", "users")} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    expect(screen.getByRole("button", { name: "DDL" })).toHaveProperty("disabled", true);
+  });
 
   it("keeps keyed PostgreSQL rows editable", async () => {
     backend.driver = "postgres";
