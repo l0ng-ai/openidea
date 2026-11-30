@@ -639,6 +639,26 @@ pub async fn lsp_file_references(
     result
 }
 
+/// The header of the document's source file or the source of its header (C, C++,
+/// Objective-C) as clangd finds it; `None` without clangd or an answer. Cancel with
+/// `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn lsp_switch_source_header(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+) -> IdeResult<Option<String>> {
+    let lsp = host.project(window)?.lsp.clone();
+    let cancel = host.begin_request(request);
+    let result = tokio::select! {
+        result = lsp.switch_source_header(doc, cancel.clone()) => result,
+        _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
+    };
+    host.end_request(request);
+    Ok(result?.map(|path| path.to_string_lossy().into_owned()))
+}
+
 /// Implementations of the symbols at `positions`, one list per position (the
 /// editor's "is implemented / overridden" gutter markers). Cancel with
 /// `cancel_request(request)`.
@@ -3294,6 +3314,7 @@ ide_command::domain!(
     lsp_hover,
     lsp_implementation_locations,
     lsp_file_references,
+    lsp_switch_source_header,
     lsp_implementations,
     lsp_inlay_hints,
     lsp_inline_completion,

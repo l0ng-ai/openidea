@@ -9771,6 +9771,8 @@
   "Choose Inheritance Target ({count} found)": "选择继承目标（找到 {count} 个）",
   "Choose Target": "选择目标",
   "No related symbols": "没有相关符号",
+  "Switch Header/Source": "切换头文件/源文件",
+  "No header or source file found": "未找到对应的头文件或源文件",
   "Header": "头文件",
   "Source File": "源文件",
   "Template": "模板",

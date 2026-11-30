@@ -3134,6 +3134,8 @@
   "Choose Inheritance Target ({count} found)": "Choose Inheritance Target ({count} found)",
   "Choose Target": "Choose Target",
   "No related symbols": "No related symbols",
+  "Switch Header/Source": "Switch Header/Source",
+  "No header or source file found": "No header or source file found",
   "Header": "Header",
   "Source File": "Source File",
   "Template": "Template",

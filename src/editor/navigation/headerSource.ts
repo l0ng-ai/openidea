@@ -51,3 +51,17 @@ export async function headerSourceItems(
   const found = await Promise.all(counterpart.names.map((n) => findNamed(n).catch(() => [] as string[])));
   return rankCounterparts(path, found.flat()).map((p) => ({ path: p, group: counterpart.group }));
 }
+
+/**
+ * Switch Header/Source: `ask` (clangd's `textDocument/switchSourceHeader`) first, else the
+ * nearest file of the same name on the other side; `null` when there is none.
+ */
+export async function switchHeaderSource(
+  path: string,
+  ask: () => Promise<string | null>,
+  findNamed: (name: string) => Promise<string[]>,
+): Promise<string | null> {
+  const fromServer = await ask().catch(() => null);
+  if (fromServer) return fromServer;
+  return (await headerSourceItems(path, findNamed))[0]?.path ?? null;
+}

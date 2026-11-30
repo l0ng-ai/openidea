@@ -58,6 +58,7 @@ export const intellijMacos: Record<string, string[]> = {
   "navigate.gotoTest": ["Meta+Shift+T"],
   "navigate.superMethod": ["Meta+U"],
   "navigate.relatedSymbol": ["Ctrl+Meta+Up"],
+  "navigate.headerSource": ["F10"],
   "navigate.nextMethod": ["Ctrl+Shift+Down"],
   "navigate.previousMethod": ["Ctrl+Shift+Up"],
   "navigate.nextOccurrence": ["Meta+Alt+Down"],
