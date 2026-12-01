@@ -15716,6 +15716,8 @@ export type TerminalSettings = {
 	closeOnExit?: boolean,
 	mouseReporting?: boolean,
 	copyOnSelection?: boolean,
+	/**  Programs may set the clipboard with OSC 52 (tmux, Neovim, TUIs over SSH); never read it. */
+	osc52Clipboard?: boolean,
 	pasteOnMiddleClick?: boolean,
 	/**  Right-click pastes instead of opening the context menu (Ctrl or Shift + right-click still opens it). */
 	rightClickPaste?: boolean,
