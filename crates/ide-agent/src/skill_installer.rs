@@ -1280,10 +1280,12 @@ fn create_parent_dirs_no_follow(root: &Path, rel: &Path) -> IdeResult<()> {
     Ok(())
 }
 
-/// Creates `target` below the validated `anchor` without following symlinks in any directory
-/// between them, so writes stay inside the store `anchor` names.
+/// Creates `target` below the existing `anchor` (the home or project folder) without following a
+/// symlink in any directory between them, the harness store root included.
 fn create_dirs_below_anchor(anchor: &Path, target: &Path) -> IdeResult<()> {
-    std::fs::create_dir_all(anchor)?;
+    if !anchor.is_dir() {
+        return Err(IdeError::not_found(format!("{} does not exist", anchor.display())));
+    }
     let rel = target
         .strip_prefix(anchor)
         .map_err(|_| IdeError::invalid(format!("{} is outside {}", target.display(), anchor.display())))?;
@@ -1385,15 +1387,16 @@ pub fn install_skill(
     workspace_root: Option<&Path>,
     cancel: &CancellationToken,
 ) -> IdeResult<PathBuf> {
-    let target_root = match req.scope {
+    // Anchored at the home or project folder: nothing below it may be a symlink, store included.
+    let (anchor, target_root) = match req.scope {
         McpScope::User => {
             let home = user_home.ok_or_else(|| IdeError::unavailable("Cannot locate user home directory"))?;
-            home.join(".agents").join("skills")
+            (home.to_path_buf(), home.join(".agents").join("skills"))
         }
         McpScope::Workspace => {
             let ws = workspace_root
                 .ok_or_else(|| IdeError::invalid("Open a trusted project to install workspace skills"))?;
-            ws.join(".agents").join("skills")
+            (ws.to_path_buf(), ws.join(".agents").join("skills"))
         }
     };
 
@@ -1411,7 +1414,7 @@ pub fn install_skill(
     }
 
     write_staged_subtree(
-        &target_root,
+        &anchor,
         &target_root,
         &bundle.skill_name,
         req.overwrite,
@@ -1843,7 +1846,9 @@ mod tests {
         let cancel = CancellationToken::new();
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
         let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
 
         // Bare `owner/repo` lists both skills; `owner/repo@clean-skill` falls back from ref lookup to skill filter!
         let all = browse_skills(&fetcher, "acme/skills", &cancel).unwrap();
@@ -2241,6 +2246,17 @@ mod tests {
         };
         assert!(err.to_string().contains("symlink"), "{err}");
         assert!(std::fs::read_dir(&outside).unwrap().next().is_none(), "nothing was written outside the store");
+
+        // The store root itself (`<home>/.claude/plugins` → elsewhere) is checked as well.
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::os::unix::fs::symlink(&outside, home.join(".claude/plugins")).unwrap();
+        let store_root = home.join(".claude/plugins/cache/mkt");
+        let Err(err) = write_staged_subtree(&home, &store_root, "plugin", false, "Plugin", &files, &[], &[]) else {
+            panic!("a symlinked store root must not be written through")
+        };
+        assert!(err.to_string().contains("symlink"), "{err}");
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
 
         std::fs::create_dir_all(store.join("real")).unwrap();
         std::os::unix::fs::symlink(&outside, store.join("real/plugin")).unwrap();

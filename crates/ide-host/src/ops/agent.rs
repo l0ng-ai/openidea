@@ -1972,6 +1972,7 @@ pub async fn agent_plugins_set_enabled(
     scope: McpScope,
     enabled: bool,
     approve_capabilities: bool,
+    capability_hash: Option<String>,
 ) -> IdeResult<AgentPluginCatalog> {
     let id = id.trim().to_owned();
     if id.is_empty() {
@@ -1985,18 +1986,8 @@ pub async fn agent_plugins_set_enabled(
     let home_for_discovery = home.clone();
     let found_plugin = blocking(move || {
         let discovered = ide_agent::plugins::discover_plugins(&policy.workspace_roots, home_for_discovery.as_deref());
-        let in_scope = discovered.into_iter().filter(|p| p.scope == scope).collect::<Vec<_>>();
-        let by_id = in_scope.iter().position(|p| p.id == lookup_id);
-        if let Some(index) = by_id {
-            return Ok(in_scope.into_iter().nth(index));
-        }
-        let mut by_name = in_scope.into_iter().filter(|p| p.name == lookup_id).collect::<Vec<_>>();
-        if by_name.len() > 1 {
-            return Err(IdeError::invalid(format!(
-                "Plugin `{lookup_id}` matches several installed plugins; refresh and choose one"
-            )));
-        }
-        Ok(by_name.pop())
+        // Ids are owner-qualified and stable, so only an exact match may be toggled.
+        Ok(discovered.into_iter().find(|p| p.scope == scope && p.id == lookup_id))
     })
     .await?;
 
@@ -2010,6 +2001,12 @@ pub async fn agent_plugins_set_enabled(
         return Err(IdeError::invalid("Approve the plugin's executable capabilities before enabling it"));
     }
     if approve_capabilities && let Some(key) = approval_key {
+        // Approve only the capabilities the user was shown; re-inspection may have found others.
+        if capability_hash.as_deref() != plugin.capabilities.capability_hash.as_deref() {
+            return Err(IdeError::invalid(
+                "The plugin's executable capabilities changed since they were shown; review them again",
+            ));
+        }
         host.plugin_approvals.approve(key)?;
     }
     let plugin_for_write = plugin.clone();

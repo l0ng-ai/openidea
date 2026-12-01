@@ -146,7 +146,7 @@ export const commands = {
 	/**  Removes a registered marketplace source from `scope`. */
 	agentPluginsRemoveMarketplace: (scope: McpScope, source: string) => typedError<AgentPluginCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_remove_marketplace", { scope, source })),
 	/**  Enables or disables an installed plugin in that harness's native configuration. */
-	agentPluginsSetEnabled: (id: string, scope: McpScope, enabled: boolean, approveCapabilities: boolean) => typedError<AgentPluginCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_set_enabled", { id, scope, enabled, approveCapabilities })),
+	agentPluginsSetEnabled: (id: string, scope: McpScope, enabled: boolean, approveCapabilities: boolean, capabilityHash: string | null) => typedError<AgentPluginCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_set_enabled", { id, scope, enabled, approveCapabilities, capabilityHash })),
 	/**  Wakes any task waiting in the transient network outage loop so reachability is probed now. */
 	agentPokeNetwork: () => typedError<null, IdeError>(__TAURI_INVOKE("agent_poke_network")),
 	/**  Probes Copilot's model catalog for a staged GitHub account without persisting until Apply. */
@@ -10546,6 +10546,11 @@ export type InstallAgentPluginRequest = {
 	/**  Native harness the plugin is installed for (`claude`, `copilot`, `codex`, or `gemini`). */
 	harness: string,
 	approveCapabilities?: boolean,
+	/**
+	 *  The preview's `capabilityHash` the user approved; the install is refused if the installed
+	 *  folder resolves to different executable capabilities.
+	 */
+	approvedCapabilityHash?: string | null,
 	confirmWarnings?: boolean,
 	overwrite?: boolean,
 };

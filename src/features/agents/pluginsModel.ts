@@ -24,7 +24,13 @@ export const EMPTY_PLUGIN_CATALOG: AgentPluginCatalog = {
 
 export interface PluginsBackend {
   list(): Promise<AgentPluginCatalog>;
-  setEnabled(id: string, scope: McpScope, enabled: boolean, approveCapabilities?: boolean): Promise<AgentPluginCatalog>;
+  setEnabled(
+    id: string,
+    scope: McpScope,
+    enabled: boolean,
+    approveCapabilities?: boolean,
+    capabilityHash?: string | null,
+  ): Promise<AgentPluginCatalog>;
   addMarketplace?(scope: McpScope, source: string): Promise<AgentPluginCatalog>;
   removeMarketplace?(scope: McpScope, source: string): Promise<AgentPluginCatalog>;
   browseMarketplace?(source: string, requestId?: number): Promise<AgentMarketplaceBrowseResult>;
@@ -42,8 +48,8 @@ export const defaultPluginsBackend: PluginsBackend = {
     isTauri() && typeof commands.agentPluginsList === "function"
       ? call(commands.agentPluginsList())
       : Promise.resolve(usePluginsCatalog.getState().catalog),
-  setEnabled: (id, scope, enabled, approveCapabilities = false) =>
-    call(commands.agentPluginsSetEnabled(id, scope, enabled, approveCapabilities)),
+  setEnabled: (id, scope, enabled, approveCapabilities = false, capabilityHash = null) =>
+    call(commands.agentPluginsSetEnabled(id, scope, enabled, approveCapabilities, capabilityHash)),
   addMarketplace: (scope, source) => call(commands.agentPluginsAddMarketplace(scope, source)),
   removeMarketplace: (scope, source) => call(commands.agentPluginsRemoveMarketplace(scope, source)),
   browseMarketplace: (source, req = nextRequestId()) => call(commands.agentPluginsBrowseMarketplace(source, req)),
@@ -98,7 +104,7 @@ export function pluginGroupPath(source: AgentPluginSource, scope: McpScope): str
     case "claudeUser":
       return ".claude/settings.json";
     case "copilotUser":
-      return ".github/plugins";
+      return ".github/copilot/settings.json";
     case "codexUser":
       return ".codex/config.toml";
     case "geminiUser":

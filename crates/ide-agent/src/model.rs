@@ -1776,6 +1776,11 @@ pub struct InstallAgentPluginRequest {
     pub harness: String,
     #[serde(default)]
     pub approve_capabilities: bool,
+    /// The preview's `capabilityHash` the user approved; the install is refused if the installed
+    /// folder resolves to different executable capabilities.
+    #[serde(default)]
+    #[specta(optional)]
+    pub approved_capability_hash: Option<String>,
     #[serde(default)]
     pub confirm_warnings: bool,
     #[serde(default)]

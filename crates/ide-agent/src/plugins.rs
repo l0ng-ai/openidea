@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
 
-use ide_core::settings::{AgentMcpServer, AgentPluginEntryPolicy, AgentPluginSettings, McpTransport};
+use ide_core::settings::{AgentMcpServer, AgentPluginEntryPolicy, AgentPluginSettings};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -46,7 +46,7 @@ const MARKETPLACE_MANIFEST_PATHS: &[&str] = &[
     ".github/plugin/marketplace.json",
 ];
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledPluginProvenance {
     pub source_kind: String,
@@ -127,7 +127,6 @@ pub fn normalize_provider_id(provider: &str) -> &str {
 pub fn discover_plugins(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<AgentPlugin> {
     let mut out: Vec<AgentPlugin> = Vec::new();
     let mut path_index: Vec<(PathBuf, AgentPluginSource, McpScope, Option<PathBuf>)> = Vec::new();
-    let mut used_ids: HashSet<String> = HashSet::new();
 
     let mut seen_ws: HashSet<PathBuf> = HashSet::new();
     let mut all_ws: Vec<PathBuf> = Vec::new();
@@ -156,21 +155,7 @@ pub fn discover_plugins(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Agen
         }) {
             return;
         }
-        let base_id = plugin.id.clone();
-        let mut unique_id = base_id.clone();
-        if !used_ids.insert(unique_id.clone()) {
-            let qualified = match plugin.marketplace.as_deref() {
-                Some(m) if !m.is_empty() && !base_id.contains('@') => format!("{base_id}@{m}"),
-                _ => format!("{base_id}@{}", source_slug(plugin.source)),
-            };
-            unique_id = qualified.clone();
-            let mut n = 2usize;
-            while !used_ids.insert(unique_id.clone()) {
-                unique_id = format!("{qualified}#{n}");
-                n += 1;
-            }
-        }
-        plugin.id = unique_id;
+        plugin.id = stable_plugin_id(&plugin);
         path_index.push((canon, plugin.source, plugin.scope, owner));
         out.push(plugin);
     };
@@ -649,6 +634,12 @@ fn insert_json_object_member(text: &mut String, object: &JsonObject, key: &str, 
     text.insert_str(insertion.0, &insertion.1);
 }
 
+/// Leading whitespace of the line containing byte `at`.
+fn line_indent_at(text: &str, at: usize) -> String {
+    let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    text[line_start..].chars().take_while(|c| *c == ' ' || *c == '\t').collect()
+}
+
 /// Indents every line of a multi-line JSON value after the first by `indent`.
 fn indent_continuation_lines(value: &str, indent: &str, newline: &str) -> String {
     let mut lines = value.lines();
@@ -803,6 +794,22 @@ fn gemini_rule_base(rule: &str) -> (String, bool, bool) {
     (base.to_owned(), disabled, include_subdirs)
 }
 
+/// Whether `extension-enablement.json` has a rule of the workspace's own (what
+/// `gemini extensions enable/disable --scope workspace` writes there), as opposed to one it
+/// inherits, such as the user-scope rule for the home folder.
+fn gemini_workspace_owns_rule(path: &Path, name: &str, workspace: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else { return false };
+    let Ok(root) = parse_jsonc(&text) else { return false };
+    let (own_base, _, _) = gemini_rule_base(&gemini_enablement_rule(workspace, true));
+    root.get(name)
+        .and_then(|e| e.get("overrides"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|rule| gemini_rule_base(rule).0 == own_base)
+}
+
 fn read_gemini_plugin_enabled(path: &Path, name: &str, scope_path: &Path) -> Option<bool> {
     let text = std::fs::read_to_string(path).ok()?;
     let root = parse_jsonc(&text).ok()?;
@@ -942,13 +949,6 @@ fn register_copilot_installed_record(
     enabled: bool,
 ) -> IdeResult<()> {
     let config = home.join(".copilot/config.json");
-    let mut root = read_json_object(&config)?;
-    let records = root
-        .entry("installedPlugins")
-        .or_insert_with(|| json!([]))
-        .as_array_mut()
-        .ok_or_else(|| IdeError::invalid(format!("{}.installedPlugins is not an array", config.display())))?;
-    records.retain(|record| !copilot_record_matches(record, plugin));
     let installed_source = match (provenance.source_kind.as_str(), &provenance.owner, &provenance.repo) {
         ("github", Some(owner), Some(repo)) => {
             let mut source = json!({ "source": "github", "repo": format!("{owner}/{repo}") });
@@ -959,7 +959,7 @@ fn register_copilot_installed_record(
         }
         _ => json!({ "source": "local", "path": provenance.local_path.clone().unwrap_or_default() }),
     };
-    records.push(json!({
+    let record = json!({
         "name": plugin.name,
         "marketplace": plugin.marketplace.as_deref().filter(|m| *m != "_direct").unwrap_or_default(),
         "version": plugin.version,
@@ -967,9 +967,58 @@ fn register_copilot_installed_record(
         "cache_path": plugin.root_path.0,
         "installed_source": installed_source,
         "enabled": enabled && plugin.scope == McpScope::User,
-    }));
-    let records = Value::Array(records.clone());
-    set_json_top_level_value(&config, "installedPlugins", &records)
+    });
+    let record_text = serde_json::to_string_pretty(&record).map_err(|e| IdeError::internal(e.to_string()))?;
+    let mut text = match std::fs::read_to_string(&config) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}\n".to_owned(),
+        Err(e) => return Err(e.into()),
+    };
+    let invalid = |e: String| IdeError::invalid(format!("Invalid {}: {e}", config.display()));
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    match installed_plugin_items(&text).map_err(invalid)? {
+        None => {
+            let root = json_object_info(&text, 0).map_err(invalid)?;
+            let array = format!("[\n  {}\n]", indent_continuation_lines(&record_text, "  ", "\n"));
+            insert_json_object_member(&mut text, &root, "installedPlugins", &array);
+        }
+        Some(items) => {
+            // Replace this plugin's record in place (dropping duplicates), or append it; every
+            // other record and comment in the array stays as it is.
+            let matching: Vec<(usize, usize)> = items
+                .iter()
+                .copied()
+                .filter(|(start, end)| {
+                    parse_jsonc(&text[*start..*end]).is_ok_and(|r| copilot_record_matches(&r, plugin))
+                })
+                .collect();
+            if let Some(&(first_start, first_end)) = matching.first() {
+                // Extra matches come after the first, so each has a previous element whose end
+                // starts the `,` separator to remove with it.
+                for &(start, end) in matching.iter().skip(1).rev() {
+                    let previous_end = items.iter().map(|(_, e)| *e).filter(|e| *e <= start).max().unwrap_or(start);
+                    text.replace_range(previous_end..end, "");
+                }
+                let indent = line_indent_at(&text, first_start);
+                text.replace_range(first_start..first_end, &indent_continuation_lines(&record_text, &indent, newline));
+            } else if let Some(&(last_start, last_end)) = items.last() {
+                let indent = line_indent_at(&text, last_start);
+                let value = indent_continuation_lines(&record_text, &indent, newline);
+                text.insert_str(last_end, &format!(",{newline}{indent}{value}"));
+            } else {
+                let root = json_object_info(&text, 0).map_err(invalid)?;
+                let member =
+                    root.member("installedPlugins").ok_or_else(|| invalid("missing installedPlugins".into()))?;
+                let (close, _) = json_array_items(&text, member.start).map_err(invalid)?;
+                let close_indent = line_indent_at(&text, member.start);
+                let indent = format!("{close_indent}  ");
+                let value = indent_continuation_lines(&record_text, &indent, newline);
+                text.insert_str(close, &format!("{newline}{indent}{value}{newline}{close_indent}"));
+            }
+        }
+    }
+    parse_jsonc(&text).map_err(|e| invalid(format!("after update: {e}")))?;
+    write_native_text(&config, &text)
 }
 
 fn register_copilot_marketplace(
@@ -1046,19 +1095,62 @@ fn copilot_record_matches(record: &Value, plugin: &AgentPlugin) -> bool {
 }
 
 fn set_copilot_installed_enabled(config_path: &Path, plugin: &AgentPlugin, enabled: bool) -> IdeResult<bool> {
-    let mut config = read_json_object(config_path)?;
-    let Some(records) = config.get_mut("installedPlugins").and_then(Value::as_array_mut) else {
-        return Ok(false);
-    };
+    let Ok(mut text) = std::fs::read_to_string(config_path) else { return Ok(false) };
+    let invalid = |e: String| IdeError::invalid(format!("Invalid {}: {e}", config_path.display()));
+    let Some(items) = installed_plugin_items(&text).map_err(invalid)? else { return Ok(false) };
     let mut updated = false;
-    for record in records.iter_mut().filter(|record| copilot_record_matches(record, plugin)) {
-        record["enabled"] = json!(enabled);
+    // Edit each matching record's `enabled` in place, last first so earlier offsets stay valid.
+    for (start, end) in items.into_iter().rev() {
+        let Ok(record) = parse_jsonc(&text[start..end]) else { continue };
+        if !copilot_record_matches(&record, plugin) {
+            continue;
+        }
+        let object = json_object_info(&text, start).map_err(invalid)?;
+        let value = if enabled { "true" } else { "false" };
+        match object.member("enabled") {
+            Some(member) => text.replace_range(member.start..member.end, value),
+            None => insert_json_object_member(&mut text, &object, "enabled", value),
+        }
         updated = true;
     }
     if updated {
-        set_json_top_level_value(config_path, "installedPlugins", &Value::Array(records.clone()))?;
+        parse_jsonc(&text).map_err(|e| invalid(format!("after update: {e}")))?;
+        write_native_text(config_path, &text)?;
     }
     Ok(updated)
+}
+
+/// Spans of the `installedPlugins` array's elements, or `None` when the file has no such array.
+fn installed_plugin_items(text: &str) -> Result<Option<Vec<(usize, usize)>>, String> {
+    let root = json_object_info(text, 0)?;
+    let Some(member) = root.member("installedPlugins") else { return Ok(None) };
+    json_array_items(text, member.start).map(|(_, items)| Some(items))
+}
+
+/// The closing bracket and element spans of the JSON array starting at `from`.
+fn json_array_items(text: &str, from: usize) -> Result<(usize, Vec<(usize, usize)>), String> {
+    let open = skip_json_trivia(text, from);
+    if text.as_bytes().get(open) != Some(&b'[') {
+        return Err("expected a JSON array".to_owned());
+    }
+    let bytes = text.as_bytes();
+    let mut i = skip_json_trivia(text, open + 1);
+    let mut items = Vec::new();
+    loop {
+        match bytes.get(i) {
+            Some(b']') => return Ok((i, items)),
+            Some(b',') => i = skip_json_trivia(text, i + 1),
+            Some(_) => {
+                let end = scan_json_value(text, i)?;
+                items.push((i, end));
+                i = skip_json_trivia(text, end);
+                if !matches!(bytes.get(i), Some(b',') | Some(b']')) {
+                    return Err(format!("expected `,` or `]` after array element at byte {i}"));
+                }
+            }
+            None => return Err("unterminated JSON array".to_owned()),
+        }
+    }
 }
 
 fn register_native_plugin(
@@ -1277,12 +1369,25 @@ pub fn discover_marketplaces(policy: &PluginsPolicy, home: Option<&Path>) -> Vec
 }
 
 /// Returns skill directories projected by enabled agent plugins (optionally filtered for `provider`).
+/// The rows whose enablement decides what a plugin contributes: a workspace override (a row from a
+/// project's native settings) replaces the user-scope row of the same installed plugin, so a
+/// plugin disabled for the workspace is not projected through its globally enabled row.
+fn effective_projection_states(states: &[AgentPluginState]) -> impl Iterator<Item = &AgentPluginState> {
+    let overridden: HashSet<(&'static str, PathBuf)> = states
+        .iter()
+        .filter(|state| state.plugin.scope == McpScope::Workspace)
+        .map(|state| (source_slug(state.plugin.source), state.plugin.root_path.0.clone()))
+        .collect();
+    states.iter().filter(move |state| {
+        state.enabled
+            && !(state.plugin.scope == McpScope::User
+                && overridden.contains(&(source_slug(state.plugin.source), state.plugin.root_path.0.clone())))
+    })
+}
+
 pub fn projected_skill_roots(states: &[AgentPluginState], provider: Option<&str>) -> Vec<ProjectedSkillRoot> {
     let mut roots = Vec::new();
-    for state in states {
-        if !state.enabled {
-            continue;
-        }
+    for state in effective_projection_states(states) {
         if let Some(provider) = provider
             && !matches!(
                 (state.plugin.source, normalize_provider_id(provider)),
@@ -1325,10 +1430,7 @@ pub fn projected_mcp_servers(
     _secrets: Option<&dyn EnvSecrets>,
 ) -> Vec<McpServer> {
     let mut out = Vec::new();
-    for state in states {
-        if !state.enabled {
-            continue;
-        }
+    for state in effective_projection_states(states) {
         let ws_root = plugin_workspace_root(&state.plugin, &policy.workspace_roots);
         let resolved_cfg = resolved_config_map(&state.plugin, policy, _secrets);
         let raw_servers = read_plugin_mcp_servers(
@@ -1369,10 +1471,7 @@ pub fn projected_mcp_servers(
 /// `com.github.copilot/rules/*.md`, `GEMINI.md`) from enabled agent plugins into `memory.rs`.
 pub fn projected_memory_entries(states: &[AgentPluginState]) -> Vec<AgentMemoryEntry> {
     let mut out = Vec::new();
-    for state in states {
-        if !state.enabled {
-            continue;
-        }
+    for state in effective_projection_states(states) {
         let source = if state.plugin.scope == McpScope::Workspace {
             AgentMemorySource::Workspace
         } else {
@@ -1837,7 +1936,10 @@ pub fn install_plugin(
         }
         _ => None,
     };
-    if inspected.capabilities.requires_consent && !req.approve_capabilities {
+    if inspected.capabilities.requires_consent
+        && (!req.approve_capabilities
+            || req.approved_capability_hash.as_deref() != inspected.capabilities.capability_hash.as_deref())
+    {
         return Err(IdeError::invalid(
             "Approve the plugin's MCP server / lifecycle hook execution capabilities before installing",
         ));
@@ -1845,7 +1947,7 @@ pub fn install_plugin(
 
     let copilot_live =
         copilot_installs_live(source, &req.source_kind, req.marketplace.as_deref(), req.marketplace_source.as_deref());
-    let store = native_store_root(source, user_home)?;
+    let home = user_home.ok_or_else(|| IdeError::unavailable("Cannot locate user home directory"))?;
     let target_container = native_plugin_dir(source, user_home, req.marketplace.as_deref())?;
     let (target_parent, folder_name) = match source {
         AgentPluginSource::ClaudeUser | AgentPluginSource::CodexUser => {
@@ -1859,8 +1961,9 @@ pub fn install_plugin(
     let final_dir = if copilot_live {
         PathBuf::from(prov.local_path.as_deref().unwrap_or_default())
     } else {
+        // Anchored at home, so a symlinked store root (e.g. `~/.claude/plugins`) is refused too.
         write_staged_subtree(
-            &store,
+            home,
             &target_parent,
             &folder_name,
             req.overwrite,
@@ -1884,6 +1987,15 @@ pub fn install_plugin(
             normalize_provider_id(&req.harness)
         )));
     };
+    // The installed folder must run exactly what the preview showed and the user approved.
+    if plugin.capabilities.capability_hash != inspected.capabilities.capability_hash {
+        if !copilot_live {
+            let _ = std::fs::remove_dir_all(&final_dir);
+        }
+        return Err(IdeError::invalid(
+            "The installed plugin's executable capabilities differ from the preview; nothing was registered",
+        ));
+    }
     let approval_key = capability_approval_key(&plugin);
     if matches!(source, AgentPluginSource::ClaudeUser | AgentPluginSource::CodexUser) {
         plugin.version = Some(folder_name.clone());
@@ -1956,11 +2068,11 @@ fn inspect_fetched_subtree(scanned: &FetchedSubtree, fallback_name: &str) -> Ide
     let mut version: Option<String> = None;
     let mut description = String::new();
     let mut native_harnesses = BTreeSet::new();
-    let mut mcp_names = BTreeSet::new();
-    let mut stdio_commands = BTreeSet::new();
 
     let file_map: BTreeMap<String, &[u8]> =
         scanned.regular_files.iter().map(|(p, b, _)| (p.to_string_lossy().replace('\\', "/"), b.as_slice())).collect();
+    let executable = resolve_executable_capabilities(&ScannedPluginFiles(&file_map));
+    native_harnesses.extend(executable.hook_harnesses.iter().cloned());
 
     for (rel, fmt) in MANIFEST_CANDIDATES {
         let Some(bytes) = file_map.get(*rel) else { continue };
@@ -1996,24 +2108,12 @@ fn inspect_fetched_subtree(scanned: &FetchedSubtree, fallback_name: &str) -> Ide
         {
             description = d.trim().to_owned();
         }
-        if let Some(mcp_val) = val.get("mcpServers") {
-            collect_in_memory_mcp_summary(mcp_val, &file_map, &mut mcp_names, &mut stdio_commands);
-        }
-    }
-
-    for default_mcp in [".mcp.json", "mcp.json", ".github/mcp.json"] {
-        if let Some(bytes) = file_map.get(default_mcp)
-            && let Ok(val) = parse_jsonc(&String::from_utf8_lossy(bytes))
-        {
-            collect_in_memory_mcp_summary(&val, &file_map, &mut mcp_names, &mut stdio_commands);
-        }
     }
 
     let mut skill_names = Vec::new();
     let mut rule_count = 0u32;
     let mut subagent_count = 0u32;
     let mut command_count = 0u32;
-    let mut hook_files = Vec::new();
     let mut has_lsp = false;
     let mut has_canvas_or_app = false;
 
@@ -2031,9 +2131,6 @@ fn inspect_fetched_subtree(scanned: &FetchedSubtree, fallback_name: &str) -> Ide
             native_harnesses.insert(if rel.starts_with("com.github.copilot/") { "copilot" } else { "claude" }.into());
         } else if is_command_rel_path(rel) {
             command_count = command_count.saturating_add(1);
-        } else if is_hook_rel_path(rel) {
-            classify_hook_harness(rel, &mut native_harnesses);
-            hook_files.push(rel.clone());
         } else if rel == ".lsp.json" || rel == "lsp.json" {
             has_lsp = true;
             native_harnesses.insert("claude".into());
@@ -2041,24 +2138,9 @@ fn inspect_fetched_subtree(scanned: &FetchedSubtree, fallback_name: &str) -> Ide
             has_canvas_or_app = true;
         }
     }
-    let mut inline_hooks: Vec<(String, Vec<u8>)> = Vec::new();
-    for (rel, _) in MANIFEST_CANDIDATES {
-        let Some(bytes) = file_map.get(*rel) else { continue };
-        let Ok(val) = parse_jsonc(&String::from_utf8_lossy(bytes)) else { continue };
-        let (paths, objects) = manifest_hook_declarations(rel, &val);
-        for path in paths {
-            if file_map.contains_key(path.as_str()) {
-                classify_hook_harness(&path, &mut native_harnesses);
-                hook_files.push(path);
-            }
-        }
-        inline_hooks.extend(objects);
-    }
-    hook_files.extend(inline_hooks.iter().map(|(label, _)| label.clone()));
     skill_names.sort();
     skill_names.dedup();
-    hook_files.sort();
-    hook_files.dedup();
+    let ExecutableCapabilities { mcp_names, stdio_commands, hook_files, capability_hash, .. } = executable;
 
     if formats.is_empty()
         && skill_names.is_empty()
@@ -2072,28 +2154,6 @@ fn inspect_fetched_subtree(scanned: &FetchedSubtree, fallback_name: &str) -> Ide
             "Selected directory does not contain an agent plugin manifest (`plugin.json`, `.claude-plugin/plugin.json`, etc.), skills, MCP configuration, hooks, subagents, or commands",
         ));
     }
-    let stdio_vec: Vec<String> = stdio_commands.into_iter().collect();
-    let mut hook_refs: Vec<(String, Vec<u8>)> = hook_files
-        .iter()
-        .filter_map(|rel| file_map.get(rel.as_str()).map(|b| (rel.clone(), b.to_vec())))
-        .chain(inline_hooks)
-        .collect();
-    let mut referenced_paths = BTreeSet::new();
-    for (_, bytes) in &hook_refs {
-        if let Ok(value) = parse_jsonc(&String::from_utf8_lossy(bytes)) {
-            collect_hook_reference_paths(&value, &mut referenced_paths);
-        }
-    }
-    for rel in referenced_paths {
-        if let Some(bytes) = file_map.get(rel.as_str()) {
-            hook_refs.push((rel, bytes.to_vec()));
-        }
-    }
-    hook_refs.sort_by(|a, b| a.0.cmp(&b.0));
-    hook_refs.dedup_by(|a, b| a.0 == b.0);
-    let hook_digests: Vec<(&str, &[u8])> =
-        hook_refs.iter().map(|(rel, bytes)| (rel.as_str(), bytes.as_slice())).collect();
-    let capability_hash = compute_capability_hash(&stdio_vec, &hook_digests);
     let requires_consent = capability_hash.is_some();
 
     let final_name = name.unwrap_or_else(|| sanitize_plugin_slug(fallback_name));
@@ -2114,7 +2174,7 @@ fn inspect_fetched_subtree(scanned: &FetchedSubtree, fallback_name: &str) -> Ide
             subagent_count,
             command_count,
             hook_files,
-            stdio_commands: stdio_vec,
+            stdio_commands,
             has_lsp,
             has_canvas_or_app,
             native_harnesses: native_harnesses.into_iter().collect(),
@@ -2124,18 +2184,180 @@ fn inspect_fetched_subtree(scanned: &FetchedSubtree, fallback_name: &str) -> Ide
     })
 }
 
+/// A plugin's files as capability resolution reads them: the scanned preview, or the installed
+/// folder. Both expose regular files only, so preview and install resolve the same capabilities.
+trait PluginFiles {
+    fn read(&self, rel: &str) -> Option<Vec<u8>>;
+    /// Regular files below `dir` (plugin-relative, `/`-separated), sorted.
+    fn files_under(&self, dir: &str) -> Vec<String>;
+}
+
+struct ScannedPluginFiles<'a>(&'a BTreeMap<String, &'a [u8]>);
+
+impl PluginFiles for ScannedPluginFiles<'_> {
+    fn read(&self, rel: &str) -> Option<Vec<u8>> {
+        self.0.get(rel).map(|bytes| bytes.to_vec())
+    }
+
+    fn files_under(&self, dir: &str) -> Vec<String> {
+        let prefix = format!("{dir}/");
+        self.0.keys().filter(|rel| rel.starts_with(&prefix)).cloned().collect()
+    }
+}
+
+struct DiskPluginFiles<'a>(&'a Path);
+
+const MAX_CAPABILITY_FILE_BYTES: u64 = 1 << 20;
+const MAX_CAPABILITY_WALK_FILES: usize = 2_000;
+
+impl DiskPluginFiles<'_> {
+    /// `rel` as a regular file inside the plugin, reached without following any symlink.
+    fn regular_file(&self, rel: &str) -> Option<PathBuf> {
+        let rel = Path::new(rel);
+        if rel.as_os_str().is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+            return None;
+        }
+        let mut path = self.0.to_path_buf();
+        let count = rel.components().count();
+        for (index, component) in rel.components().enumerate() {
+            path.push(component);
+            let meta = std::fs::symlink_metadata(&path).ok()?;
+            let last = index + 1 == count;
+            if meta.file_type().is_symlink() || (last && !meta.is_file()) || (!last && !meta.is_dir()) {
+                return None;
+            }
+        }
+        Some(path)
+    }
+}
+
+impl PluginFiles for DiskPluginFiles<'_> {
+    fn read(&self, rel: &str) -> Option<Vec<u8>> {
+        let path = self.regular_file(rel)?;
+        let meta = std::fs::metadata(&path).ok()?;
+        (meta.len() <= MAX_CAPABILITY_FILE_BYTES).then(|| std::fs::read(path).ok()).flatten()
+    }
+
+    fn files_under(&self, dir: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack = vec![dir.to_owned()];
+        while let Some(rel_dir) = stack.pop() {
+            let path = self.0.join(&rel_dir);
+            let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+            if !meta.is_dir() {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(&path) else { continue };
+            for entry in entries.filter_map(Result::ok) {
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+                let Ok(file_type) = entry.file_type() else { continue };
+                let rel = format!("{rel_dir}/{name}");
+                if file_type.is_dir() {
+                    stack.push(rel);
+                } else if file_type.is_file() {
+                    out.push(rel);
+                }
+                if out.len() >= MAX_CAPABILITY_WALK_FILES {
+                    break;
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+}
+
+/// What a plugin can execute, resolved identically for previews and installed folders.
+struct ExecutableCapabilities {
+    mcp_names: BTreeSet<String>,
+    stdio_commands: Vec<String>,
+    hook_files: Vec<String>,
+    hook_harnesses: BTreeSet<String>,
+    capability_hash: Option<String>,
+}
+
+fn resolve_executable_capabilities(files: &dyn PluginFiles) -> ExecutableCapabilities {
+    let mut mcp_names = BTreeSet::new();
+    let mut stdio_commands = BTreeSet::new();
+    let mut hook_files = BTreeSet::new();
+    let mut hook_harnesses = BTreeSet::new();
+    let mut hook_contents: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+
+    let mut add_hook_file = |rel: String, hook_contents: &mut BTreeMap<String, Vec<u8>>| {
+        if let Some(bytes) = files.read(&rel) {
+            classify_hook_harness(&rel, &mut hook_harnesses);
+            hook_files.insert(rel.clone());
+            hook_contents.insert(rel, bytes);
+        }
+    };
+    for rel in ["hooks.json", "com.github.copilot/hooks/hooks.json"] {
+        add_hook_file(rel.to_owned(), &mut hook_contents);
+    }
+    for rel in files.files_under("hooks").into_iter().filter(|rel| rel.ends_with(".json")) {
+        add_hook_file(rel, &mut hook_contents);
+    }
+    let mut inline_hooks = Vec::new();
+    for (rel, _) in MANIFEST_CANDIDATES {
+        let Some(bytes) = files.read(rel) else { continue };
+        let Ok(manifest) = parse_jsonc(&String::from_utf8_lossy(&bytes)) else { continue };
+        if let Some(mcp) = manifest.get("mcpServers") {
+            collect_in_memory_mcp_summary(mcp, files, &mut mcp_names, &mut stdio_commands);
+        }
+        let (paths, objects) = manifest_hook_declarations(rel, &manifest);
+        for path in paths {
+            add_hook_file(path, &mut hook_contents);
+        }
+        inline_hooks.extend(objects);
+    }
+    for rel in [".mcp.json", "mcp.json", ".github/mcp.json"] {
+        if let Some(bytes) = files.read(rel)
+            && let Ok(value) = parse_jsonc(&String::from_utf8_lossy(&bytes))
+        {
+            collect_in_memory_mcp_summary(&value, files, &mut mcp_names, &mut stdio_commands);
+        }
+    }
+    for (label, bytes) in inline_hooks {
+        hook_files.insert(label.clone());
+        hook_contents.insert(label, bytes);
+    }
+    let mut referenced = BTreeSet::new();
+    for bytes in hook_contents.values() {
+        if let Ok(value) = parse_jsonc(&String::from_utf8_lossy(bytes)) {
+            collect_hook_reference_paths(&value, &mut referenced);
+        }
+    }
+    for rel in referenced {
+        if !hook_contents.contains_key(&rel)
+            && let Some(bytes) = files.read(&rel)
+        {
+            hook_contents.insert(rel, bytes);
+        }
+    }
+    let stdio_commands: Vec<String> = stdio_commands.into_iter().collect();
+    let digests: Vec<(&str, &[u8])> =
+        hook_contents.iter().map(|(rel, bytes)| (rel.as_str(), bytes.as_slice())).collect();
+    let capability_hash = compute_capability_hash(&stdio_commands, &digests);
+    ExecutableCapabilities {
+        mcp_names,
+        stdio_commands,
+        hook_files: hook_files.into_iter().collect(),
+        hook_harnesses,
+        capability_hash,
+    }
+}
+
 fn collect_in_memory_mcp_summary(
     val: &Value,
-    file_map: &BTreeMap<String, &[u8]>,
+    files: &dyn PluginFiles,
     mcp_names: &mut BTreeSet<String>,
     stdio_commands: &mut BTreeSet<String>,
 ) {
-    collect_in_memory_mcp_summary_inner(val, file_map, mcp_names, stdio_commands, &mut HashSet::new());
+    collect_in_memory_mcp_summary_inner(val, files, mcp_names, stdio_commands, &mut HashSet::new());
 }
 
 fn collect_in_memory_mcp_summary_inner(
     val: &Value,
-    file_map: &BTreeMap<String, &[u8]>,
+    files: &dyn PluginFiles,
     mcp_names: &mut BTreeSet<String>,
     stdio_commands: &mut BTreeSet<String>,
     visited_files: &mut HashSet<String>,
@@ -2144,15 +2366,15 @@ fn collect_in_memory_mcp_summary_inner(
         Value::String(rel) => {
             let clean = rel.trim().trim_start_matches("./").trim_start_matches('/');
             if visited_files.insert(clean.to_owned())
-                && let Some(bytes) = file_map.get(clean)
-                && let Ok(parsed) = parse_jsonc(&String::from_utf8_lossy(bytes))
+                && let Some(bytes) = files.read(clean)
+                && let Ok(parsed) = parse_jsonc(&String::from_utf8_lossy(&bytes))
             {
-                collect_in_memory_mcp_summary_inner(&parsed, file_map, mcp_names, stdio_commands, visited_files);
+                collect_in_memory_mcp_summary_inner(&parsed, files, mcp_names, stdio_commands, visited_files);
             }
         }
         Value::Array(items) => {
             for item in items {
-                collect_in_memory_mcp_summary_inner(item, file_map, mcp_names, stdio_commands, visited_files);
+                collect_in_memory_mcp_summary_inner(item, files, mcp_names, stdio_commands, visited_files);
             }
         }
         Value::Object(obj) => {
@@ -2409,23 +2631,14 @@ pub fn inspect_plugin_dir(
     // Discover bundled MCP servers (with default config values for token & stdio command summary):
     let raw_mcp = read_plugin_mcp_servers(dir, folder_name, None, None, &config_fields, &BTreeMap::new());
     let mut mcp_names = Vec::new();
-    let mut stdio_commands = Vec::new();
-    for (srv_name, srv) in &raw_mcp {
+    for srv_name in raw_mcp.keys() {
         mcp_names.push(srv_name.clone());
         approx_tokens = approx_tokens.saturating_add(180);
-        if srv.transport == McpTransport::Stdio
-            && let Some(cmd) = srv.command.as_deref()
-        {
-            let mut parts = vec![cmd.to_owned()];
-            parts.extend(srv.args.iter().cloned());
-            if !srv.env.is_empty() {
-                let env = srv.env.iter().map(|(key, value)| format!("{key}={value}")).collect::<Vec<_>>().join(" ");
-                parts.push(format!("env:{env}"));
-            }
-            let formatted = format!("{srv_name}: {}", parts.join(" "));
-            stdio_commands.push(formatted);
-        }
     }
+    // Executable capabilities come from the same resolution a preview uses, so an approval given
+    // at install time matches what the installed folder runs.
+    let executable = resolve_executable_capabilities(&DiskPluginFiles(dir));
+    native_harnesses.extend(executable.hook_harnesses.iter().cloned());
 
     // Rules, subagents, commands, hooks, LSP, apps:
     let rule_files = collect_plugin_rule_files(dir);
@@ -2446,28 +2659,7 @@ pub fn inspect_plugin_dir(
     let command_count = count_files_with_exts(&dir.join("commands"), &["md", "toml", "txt"])
         + count_files_with_exts(&dir.join("com.github.copilot/commands"), &["md"]);
 
-    let (hook_paths, inline_hooks) = collect_plugin_hook_files(dir);
-    let canon_dir = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let mut hook_rel_names = Vec::new();
-    let mut hook_bytes_owned: Vec<(String, Vec<u8>)> = Vec::new();
-    for hp in hook_paths {
-        let canon_hook = dunce::canonicalize(&hp).unwrap_or_else(|_| hp.clone());
-        if let Ok(rel) = canon_hook.strip_prefix(&canon_dir) {
-            let rel_s = rel.to_string_lossy().replace('\\', "/");
-            classify_hook_harness(&rel_s, &mut native_harnesses);
-            if let Ok(bytes) = std::fs::read(&hp) {
-                hook_bytes_owned.push((rel_s.clone(), bytes));
-            }
-            hook_rel_names.push(rel_s);
-        }
-    }
-    for (label, bytes) in inline_hooks {
-        hook_rel_names.push(label.clone());
-        hook_bytes_owned.push((label, bytes));
-    }
-    hook_rel_names.sort();
-    hook_rel_names.dedup();
-    hook_bytes_owned.sort_by(|a, b| a.0.cmp(&b.0));
+    let hook_rel_names = executable.hook_files.clone();
 
     if dir.join(".lsp.json").is_file() || dir.join("lsp.json").is_file() {
         has_lsp = true;
@@ -2487,7 +2679,7 @@ pub fn inspect_plugin_dir(
             || (skill_names.is_empty()
                 && mcp_names.is_empty()
                 && rule_files.is_empty()
-                && hook_bytes_owned.is_empty()
+                && hook_rel_names.is_empty()
                 && subagent_count == 0
                 && command_count == 0)
         {
@@ -2496,23 +2688,7 @@ pub fn inspect_plugin_dir(
         formats.push(AgentPluginFormat::Copilot);
     }
 
-    let mut referenced_paths = BTreeSet::new();
-    for (_, bytes) in &hook_bytes_owned {
-        if let Ok(value) = parse_jsonc(&String::from_utf8_lossy(bytes)) {
-            collect_hook_reference_paths(&value, &mut referenced_paths);
-        }
-    }
-    for rel in referenced_paths {
-        if let Some(path) = resolve_file_within(dir, &rel)
-            && let Ok(bytes) = std::fs::read(path)
-        {
-            hook_bytes_owned.push((rel, bytes));
-        }
-    }
-    hook_bytes_owned.sort_by(|a, b| a.0.cmp(&b.0));
-    hook_bytes_owned.dedup_by(|a, b| a.0 == b.0);
-    let hook_refs: Vec<(&str, &[u8])> = hook_bytes_owned.iter().map(|(k, b)| (k.as_str(), b.as_slice())).collect();
-    let capability_hash = compute_capability_hash(&stdio_commands, &hook_refs);
+    let capability_hash = executable.capability_hash.clone();
     let requires_consent = capability_hash.is_some();
 
     let resolved_name = name.unwrap_or_else(|| sanitize_plugin_slug(folder_name));
@@ -2560,7 +2736,7 @@ pub fn inspect_plugin_dir(
             subagent_count,
             command_count,
             hook_files: hook_rel_names,
-            stdio_commands,
+            stdio_commands: executable.stdio_commands,
             has_lsp,
             has_canvas_or_app,
             native_harnesses: native_harnesses.into_iter().collect(),
@@ -2762,41 +2938,6 @@ fn manifest_hook_declarations(manifest_rel: &str, manifest: &Value) -> (Vec<Stri
         }
     }
     (paths, inline)
-}
-
-fn collect_plugin_hook_files(root: &Path) -> (Vec<PathBuf>, Vec<(String, Vec<u8>)>) {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let mut push = |p: PathBuf| {
-        if p.is_file() {
-            let c = dunce::canonicalize(&p).unwrap_or_else(|_| p.clone());
-            if seen.insert(c) {
-                out.push(p);
-            }
-        }
-    };
-
-    for rel in ["hooks.json", "hooks/hooks.json", "com.github.copilot/hooks/hooks.json"] {
-        push(root.join(rel));
-    }
-    for f in sorted_files_with_exts(&root.join("hooks"), &["json"]) {
-        push(f);
-    }
-    let mut inline = Vec::new();
-    for (rel, _) in MANIFEST_CANDIDATES {
-        if let Ok(raw) = std::fs::read_to_string(root.join(rel))
-            && let Ok(val) = parse_jsonc(&raw)
-        {
-            let (paths, objects) = manifest_hook_declarations(rel, &val);
-            for path in paths {
-                if let Some(p) = resolve_file_within(root, &path) {
-                    push(p);
-                }
-            }
-            inline.extend(objects);
-        }
-    }
-    (out, inline)
 }
 
 fn read_plugin_mcp_servers(
@@ -3409,6 +3550,9 @@ fn native_plugin_enabled(
     let path = native_settings_path(source, scope, home, workspace_root).ok()?;
     if source == AgentPluginSource::GeminiUser {
         let scope_path = gemini_scope_path(scope, home, workspace_root).ok()?;
+        if scope == McpScope::Workspace && !gemini_workspace_owns_rule(&path, name, &scope_path) {
+            return None;
+        }
         return read_gemini_plugin_enabled(&path, name, &scope_path);
     }
     if source == AgentPluginSource::CopilotUser {
@@ -3900,8 +4044,7 @@ fn plugin_installed_in(
             let installed = home.join(".gemini/extensions").join(name).is_dir();
             let workspace = installed
                 && workspace_root.is_some_and(|ws| {
-                    read_gemini_plugin_enabled(&home.join(".gemini/extensions/extension-enablement.json"), name, ws)
-                        .is_some()
+                    gemini_workspace_owns_rule(&home.join(".gemini/extensions/extension-enablement.json"), name, ws)
                 });
             (installed, workspace)
         }
@@ -4180,6 +4323,28 @@ fn plugin_base_id(name: &str, marketplace: Option<&str>) -> String {
     }
 }
 
+/// A row's id: harness, scope, `name@marketplace`, and a digest of the installed folder and the
+/// owning workspace, so ids never depend on discovery order and a stale id cannot reach another
+/// owner's row.
+fn stable_plugin_id(plugin: &AgentPlugin) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(plugin.root_path.0.to_string_lossy().as_bytes());
+    hasher.update(b"\0");
+    if let Some(root) = &plugin.workspace_root {
+        hasher.update(root.0.to_string_lossy().as_bytes());
+    }
+    let scope = match plugin.scope {
+        McpScope::User => "user",
+        McpScope::Workspace => "workspace",
+    };
+    format!(
+        "{}:{scope}:{}#{}",
+        source_slug(plugin.source),
+        plugin_base_id(&plugin.name, plugin.marketplace.as_deref()),
+        &hasher.finalize().to_hex()[..10]
+    )
+}
+
 /// Stable `agents.plugins.entries` key (`<harness>:<plugin>@<marketplace>`). Unlike
 /// [`AgentPlugin::id`], it does not depend on discovery order or on which other plugins exist.
 pub fn plugin_policy_key(plugin: &AgentPlugin) -> String {
@@ -4303,12 +4468,6 @@ fn is_subagent_rel_path(rel: &str) -> bool {
 fn is_command_rel_path(rel: &str) -> bool {
     (rel.starts_with("commands/") || rel.starts_with("com.github.copilot/commands/"))
         && (rel.ends_with(".md") || rel.ends_with(".toml") || rel.ends_with(".txt"))
-}
-
-fn is_hook_rel_path(rel: &str) -> bool {
-    rel == "hooks.json"
-        || rel == "com.github.copilot/hooks/hooks.json"
-        || (rel.starts_with("hooks/") && rel.ends_with(".json"))
 }
 
 fn estimate_skill_header_tokens(markdown: &str) -> u32 {
@@ -4832,7 +4991,8 @@ mod tests {
         let mcp = projected_mcp_servers(&states_approved, &approved_policy, Some(&home), Some(&secrets));
         assert_eq!(mcp.len(), 1);
         assert_eq!(mcp[0].name, "pg-guard");
-        assert_eq!(mcp[0].plugin_id.as_deref(), Some("db-guard@acme"));
+        assert_eq!(mcp[0].plugin_id.as_deref(), Some(dg_on.plugin.id.as_str()));
+        assert!(dg_on.plugin.id.starts_with("claude:workspace:db-guard@acme#"), "{}", dg_on.plugin.id);
         assert!(mcp[0].args.iter().any(|a| a == "--max=16"));
         assert!(mcp[0].args[0].ends_with("srv.js") && !mcp[0].args[0].contains("${"));
         assert!(mcp[0].env.iter().any(|kv| kv.name == "PG_TOKEN" && kv.value == "${user_config.dbToken}"));
@@ -4859,6 +5019,14 @@ mod tests {
             })
             .expect("a workspace row owned by the second project");
         assert!(!ws2_row.default_enabled);
+        let ids =
+            |roots: &[PathBuf]| discover_plugins(roots, Some(&home)).into_iter().map(|p| p.id).collect::<BTreeSet<_>>();
+        assert_eq!(ids(&[ws.clone(), ws2.clone()]), ids(&[ws2.clone(), ws.clone()]), "ids ignore discovery order");
+        let ws1_row = discover_plugins(&roots, Some(&home))
+            .into_iter()
+            .find(|p| p.name == "db-guard" && p.workspace_root.as_ref().is_some_and(|root| root.0 == ws))
+            .unwrap();
+        assert_ne!(ws1_row.id, ws2_row.id, "each owner's row has its own id");
         assert_eq!(plugin_workspace_root(&ws2_row, &roots), Some(ws2.as_path()));
         set_plugin_enabled(&ws2_row, true, Some(&home), Some(&ws)).unwrap();
         assert!(json_plugin_enabled_map(&ws2.join(".claude/settings.json"))["db-guard@acme"]);
@@ -4887,7 +5055,7 @@ mod tests {
 
         let proj_rules = projected_memory_entries(&states_approved);
         assert_eq!(proj_rules.len(), 1);
-        assert_eq!(proj_rules[0].plugin_id.as_deref(), Some("db-guard@acme"));
+        assert_eq!(proj_rules[0].plugin_id.as_deref(), Some(dg_on.plugin.id.as_str()));
         assert_eq!(proj_rules[0].paths, ["db/**/*.sql"]);
     }
 
@@ -4910,6 +5078,31 @@ mod tests {
     }
 
     #[test]
+    fn a_workspace_override_decides_what_a_globally_enabled_plugin_projects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let ws = tmp.path().join("ws");
+        let dir = home.join(".copilot/installed-plugins/m/tool");
+        write(&dir.join("plugin.json"), r#"{"name":"tool"}"#);
+        write(&dir.join("skills/tool-skill/SKILL.md"), "---\nname: tool-skill\ndescription: x\n---\n");
+        write(
+            &home.join(".copilot/config.json"),
+            &json!({ "installedPlugins": [{ "name": "tool", "marketplace": "m", "enabled": true, "cache_path": dir }] })
+                .to_string(),
+        );
+        let policy = PluginsPolicy { workspace_roots: vec![ws.clone()], ..Default::default() };
+        let projected = || {
+            let states = resolve_plugins(discover_plugins(std::slice::from_ref(&ws), Some(&home)), &policy, None);
+            projected_skill_roots(&states, None).len()
+        };
+        assert_eq!(projected(), 1, "globally enabled, no workspace override");
+        write(&ws.join(".github/copilot/settings.json"), r#"{"enabledPlugins":{"tool@m":false}}"#);
+        assert_eq!(projected(), 0, "disabled for the workspace");
+        write(&ws.join(".github/copilot/settings.json"), r#"{"enabledPlugins":{"tool@m":true}}"#);
+        assert_eq!(projected(), 1, "enabled for the workspace, projected once");
+    }
+
+    #[test]
     fn copilot_and_codex_toggles_touch_only_the_plugins_own_records() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
@@ -4922,7 +5115,17 @@ mod tests {
             write(&dir.join("plugin.json"), &format!(r#"{{"name":"{name}"}}"#));
             records.push(json!({ "name": name, "marketplace": marketplace, "enabled": true, "cache_path": dir }));
         }
-        write(&home.join(".copilot/config.json"), &json!({ "installedPlugins": records }).to_string());
+        let commented = records
+            .iter()
+            .map(|record| format!("    // managed by copilot\n    {record}"))
+            .collect::<Vec<_>>()
+            .join(",\n");
+        write(
+            &home.join(".copilot/config.json"),
+            &format!(
+                "// User settings belong in settings.json.\n{{\n  \"installedPlugins\": [\n{commented}\n  ]\n}}\n"
+            ),
+        );
         let settings = "{\n  // mine\n  \"enabledPlugins\": { \"tool@alpha\": true, \"tool@beta\": true }\n}\n";
         write(&home.join(".copilot/settings.json"), settings);
         write(&ws.join(".github/copilot/settings.json"), r#"{"enabledPlugins":{"tool@alpha":true}}"#);
@@ -4954,10 +5157,27 @@ mod tests {
                 .unwrap()["enabled"]
                 .clone()
         };
+        let config_text = std::fs::read_to_string(home.join(".copilot/config.json")).unwrap();
+        assert_eq!(config_text.matches("// managed by copilot").count(), 3, "{config_text}");
+        assert!(config_text.starts_with("// User settings belong in settings.json."));
         assert_eq!(enabled("tool", "alpha"), false);
         assert_eq!(enabled("tool", "beta"), true);
         assert_eq!(enabled("solo", ""), false);
         assert!(!json_plugin_enabled_map(&ws.join(".github/copilot/settings.json"))["tool@alpha"]);
+
+        // Re-registering a plugin replaces only its own record.
+        let beta = row("tool", Some("beta"), McpScope::User);
+        let provenance = InstalledPluginProvenance {
+            source_kind: "local".into(),
+            local_path: Some("/src/tool".into()),
+            ..Default::default()
+        };
+        register_copilot_installed_record(&home, &beta, &provenance, true).unwrap();
+        let config_text = std::fs::read_to_string(home.join(".copilot/config.json")).unwrap();
+        assert_eq!(config_text.matches("// managed by copilot").count(), 3, "{config_text}");
+        let config = parse_jsonc(&config_text).unwrap();
+        assert_eq!(config["installedPlugins"].as_array().unwrap().len(), 3);
+        assert!(config_text.contains("\"installed_source\""));
 
         let codex = home.join(".codex/plugins/cache/m/codexy/1.0.0");
         write(&codex.join(".codex-plugin/plugin.json"), r#"{"name":"codexy"}"#);
@@ -4968,6 +5188,33 @@ mod tests {
         let codex_text = std::fs::read_to_string(home.join(".codex/config.toml")).unwrap();
         assert!(codex_text.starts_with("# keep\n") && !codex_text.contains("[marketplaces"), "{codex_text}");
         assert!(!read_codex_plugin_states(&home.join(".codex/config.toml"))["codexy@m"]);
+    }
+
+    #[test]
+    fn an_inherited_gemini_user_rule_is_not_a_workspace_install() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let ws = home.join("projects/app");
+        std::fs::create_dir_all(&ws).unwrap();
+        let ext = home.join(".gemini/extensions/notes");
+        write(&ext.join("gemini-extension.json"), r#"{"name":"notes","version":"1.0.0"}"#);
+        let enablement = home.join(".gemini/extensions/extension-enablement.json");
+        let user_rule = gemini_enablement_rule(&home, false);
+        write(&enablement, &json!({ "notes": { "overrides": [user_rule] } }).to_string());
+
+        let workspace_rows = || {
+            discover_plugins(std::slice::from_ref(&ws), Some(&home))
+                .into_iter()
+                .filter(|p| p.source == AgentPluginSource::GeminiUser && p.scope == McpScope::Workspace)
+                .count()
+        };
+        assert_eq!(workspace_rows(), 0, "the home rule applies to the project but is not the project's own");
+        assert!(!plugin_installed_in(AgentPluginSource::GeminiUser, "notes", None, Some(&home), Some(&ws)).1);
+
+        let ws_rule = gemini_enablement_rule(&ws, true);
+        write(&enablement, &json!({ "notes": { "overrides": [user_rule, ws_rule] } }).to_string());
+        assert_eq!(workspace_rows(), 1);
+        assert!(plugin_installed_in(AgentPluginSource::GeminiUser, "notes", None, Some(&home), Some(&ws)).1);
     }
 
     #[test]
@@ -5127,6 +5374,7 @@ mod tests {
             scope: McpScope::User,
             harness: "claude".into(),
             approve_capabilities: false,
+            approved_capability_hash: preview.capabilities.capability_hash.clone(),
             confirm_warnings: false,
             overwrite: false,
         };
@@ -5175,6 +5423,15 @@ mod tests {
         .to_string();
         assert!(mismatch.contains("does not contain the pinned plugin tree"), "{mismatch}");
         assert!(!home.join(".claude/plugins/cache/acme-mkt").exists());
+
+        // Approving a different capability set than the preview showed is refused.
+        let wrong_hash = InstallAgentPluginRequest {
+            confirm_warnings: true,
+            approve_capabilities: true,
+            approved_capability_hash: Some("0000".into()),
+            ..base_req.clone()
+        };
+        assert!(install_plugin(&gh_v1, &wrong_hash, Some(&home), Some(&ws), &cancel).is_err());
 
         // 4. Approved install succeeds and writes the native harness registration.
         let (installed_dir, approval_key) = install_plugin(
@@ -5313,6 +5570,7 @@ mod tests {
     fn install_targets_follow_each_harness_manifest_and_codex_local_marketplace_registration() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
         let market = tmp.path().join("market");
         write(
             &market.join(".claude-plugin/marketplace.json"),
@@ -5347,6 +5605,7 @@ mod tests {
             scope: McpScope::User,
             harness: "codex".into(),
             approve_capabilities: false,
+            approved_capability_hash: None,
             confirm_warnings: false,
             overwrite: false,
         };
@@ -5516,6 +5775,7 @@ mod tests {
             scope: McpScope::User,
             harness: "claude".into(),
             approve_capabilities: false,
+            approved_capability_hash: None,
             confirm_warnings: false,
             overwrite: false,
         };
@@ -5541,6 +5801,7 @@ mod tests {
             scope: McpScope::Workspace,
             harness: "gemini".into(),
             approve_capabilities: false,
+            approved_capability_hash: None,
             confirm_warnings: false,
             overwrite: false,
         };

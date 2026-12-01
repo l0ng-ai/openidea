@@ -623,7 +623,7 @@ function CapabilityConsentDialog({
     setSaving(true);
     setError(null);
     try {
-      const next = await backend.setEnabled(state.plugin.id, scope, true, true);
+      const next = await backend.setEnabled(state.plugin.id, scope, true, true, cap.capabilityHash ?? null);
       onApproved(next);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -953,6 +953,7 @@ function InstallPluginDialog({
         scope,
         harness,
         approveCapabilities: approveCaps,
+        approvedCapabilityHash: approveCaps ? (preview.capabilities.capabilityHash ?? null) : null,
         confirmWarnings,
         overwrite,
       });

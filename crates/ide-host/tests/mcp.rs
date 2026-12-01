@@ -2373,6 +2373,7 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
             scope: ide_agent::McpScope::Workspace,
             harness: "claude".into(),
             approve_capabilities: true,
+            approved_capability_hash: None,
             confirm_warnings: true,
             overwrite: false,
         },
@@ -2398,6 +2399,7 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
             scope: ide_agent::McpScope::User,
             harness: "claude".into(),
             approve_capabilities: true,
+            approved_capability_hash: None,
             confirm_warnings: true,
             overwrite: false,
         },
@@ -2436,6 +2438,7 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
             scope: ide_agent::McpScope::Workspace,
             harness: "claude".into(),
             approve_capabilities: true,
+            approved_capability_hash: preview.capabilities.capability_hash.clone(),
             confirm_warnings: true,
             overwrite: true,
         },
@@ -2460,18 +2463,16 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
     // Projected into Skills, MCP Connections, and Memory for inspectability:
     let skills = ide_host::ops::agent::agent_skills_list(&h.host, "main").await.unwrap();
     assert!(
-        skills
-            .iter()
-            .any(|s| s.skill.name == "cloud-diag" && s.skill.plugin_id.as_deref() == Some("cloud-kit@local-mkt"))
+        skills.iter().any(|s| s.skill.name == "cloud-diag" && s.skill.plugin_id.as_deref() == Some(plug_id.as_str()))
     );
 
     let mcps = ide_host::ops::agent::agent_mcp_list(&h.host, "main").unwrap();
     let cloud_mcp = mcps.iter().find(|m| m.name == "cloud-mcp").expect("projected MCP server");
-    assert_eq!(cloud_mcp.plugin_id.as_deref(), Some("cloud-kit@local-mkt"));
+    assert_eq!(cloud_mcp.plugin_id.as_deref(), Some(plug_id.as_str()));
     assert!(cloud_mcp.args.iter().any(|a| a == "--region=us-west-2"));
 
     let mems = ide_host::ops::agent::agent_memory_list(&h.host, "main").await.unwrap();
-    assert!(mems.entries.iter().any(|e| e.entry.plugin_id.as_deref() == Some("cloud-kit@local-mkt")));
+    assert!(mems.entries.iter().any(|e| e.entry.plugin_id.as_deref() == Some(plug_id.as_str())));
 
     // 3. Disabling the parent bundle atomically drops its projected skill, MCP server, and rule!
     ide_host::ops::agent::agent_plugins_set_enabled(
@@ -2481,6 +2482,7 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
         ide_agent::McpScope::Workspace,
         false,
         false,
+        None,
     )
     .await
     .unwrap();
@@ -2497,6 +2499,20 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
             .entry
             .plugin_id
             .as_deref()
-            == Some("cloud-kit@local-mkt"))
+            == Some(plug_id.as_str()))
     );
+
+    // 4. Approving capabilities other than the ones shown is refused.
+    let stale = ide_host::ops::agent::agent_plugins_set_enabled(
+        &h.host,
+        "main",
+        plug_id.clone(),
+        ide_agent::McpScope::Workspace,
+        true,
+        true,
+        Some("0000".into()),
+    )
+    .await
+    .unwrap_err();
+    assert!(stale.message.contains("changed since they were shown"), "{stale:?}");
 }
