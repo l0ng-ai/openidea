@@ -23,6 +23,7 @@ import {
   resolveLogBranches,
   selectGitTab,
   setLogBranches,
+  setLogFilters,
   useGitLog,
 } from "../logStore";
 import { useVcs } from "../store";
@@ -148,5 +149,55 @@ describe("renameBranchInLogFilters", () => {
     expect(useGitLog.getState().filters.branches).toEqual(["main"]);
     expect(useGitLog.getState().logTabs[0]!.target).toBe("main");
     expect(rememberedLogBranches("/mem-rename-keep")).toBeUndefined();
+  });
+
+  it("keeps another repository's tab of the same branch", () => {
+    project("/B");
+    useVcs.setState({ roots: ["/A", "/B"] });
+    const tab = openLogTab("branch", "feature");
+    selectGitTab("log");
+    renameBranchInLogFilters("/A", "feature", "renamed");
+    const record = useGitLog.getState().logTabs.find((t) => t.id === tab)!;
+    expect([record.repo, record.target, logState(tab).filters.branches]).toEqual(["/B", "feature", ["feature"]]);
+  });
+
+  it("renames the tab of a linked worktree sharing the repository's branches", () => {
+    project("/W", "/W-wt");
+    useVcs.setState({ roots: ["/W", "/W-wt"], branchRoots: { "/W-wt": "/W" } });
+    const tab = openLogTab("branch", "feature");
+    selectGitTab("log");
+    renameBranchInLogFilters("/W", "feature", "renamed");
+    expect(useGitLog.getState().logTabs.find((t) => t.id === tab)!.target).toBe("renamed");
+    expect(logState(tab).filters.branches).toEqual(["renamed"]);
+    useVcs.setState({ branchRoots: {} });
+  });
+
+  it("queries the renamed branch of a target in that repository only", () => {
+    project("/A");
+    useVcs.setState({ roots: ["/A", "/B"] });
+    const branchTargets = [
+      { repo: "/A", ref: "feature" },
+      { repo: "/B", ref: "feature" },
+    ];
+    setLogFilters({ branches: ["feature"], branchTargets: [branchTargets[0]!] });
+    renameBranchInLogFilters("/A", "feature", "renamed");
+    expect(useGitLog.getState().filters.branchTargets).toEqual([{ repo: "/A", ref: "renamed" }]);
+    expect(useGitLog.getState().filters.branches).toEqual(["renamed"]);
+    // With the Repository filter narrowed to B, A's target still follows; B's keeps its name.
+    setLogFilters({ branches: ["feature"], branchTargets, repositories: ["/B"] });
+    renameBranchInLogFilters("/A", "feature", "renamed");
+    expect(useGitLog.getState().filters.branchTargets).toEqual([
+      { repo: "/A", ref: "renamed" },
+      { repo: "/B", ref: "feature" },
+    ]);
+    expect(useGitLog.getState().filters.branches).toEqual(["renamed", "feature"]);
+  });
+
+  it("keeps a branch filter that queries only other repositories", () => {
+    project("/A");
+    useVcs.setState({ roots: ["/A", "/B"] });
+    useGitLog.setState({ filters: { ...emptyFilters(), branches: ["feature"], repositories: ["/B"] } });
+    renameBranchInLogFilters("/A", "feature", "renamed");
+    expect(useGitLog.getState().filters.branches).toEqual(["feature"]);
   });
 });
