@@ -39,16 +39,17 @@ pub(crate) fn detect_with_cmake(
     root: &Path,
     excluded_poms: &[PathBuf],
     settings: &ide_core::settings::CMakeSettings,
+    toolchains: &[ide_core::settings::Toolchain],
 ) -> Vec<RunConfig> {
-    let profiles = cmake::presets::profiles(root, settings);
-    detect_with_cmake_settings(root, excluded_poms, profiles.as_deref(), Some(settings))
+    let profiles = cmake::presets::profiles(root, settings, toolchains);
+    detect_with_cmake_settings(root, excluded_poms, profiles.as_deref(), Some((settings, toolchains)))
 }
 
 fn detect_with_cmake_settings(
     root: &Path,
     excluded_poms: &[PathBuf],
     profiles: Option<&[ide_core::settings::CMakeProfile]>,
-    cmake_settings: Option<&ide_core::settings::CMakeSettings>,
+    cmake_settings: Option<(&ide_core::settings::CMakeSettings, &[ide_core::settings::Toolchain])>,
 ) -> Vec<RunConfig> {
     let mut out = Vec::new();
     detect_node(root, &mut out);
@@ -95,9 +96,9 @@ fn detect_with_cmake_settings(
             cmake::detect(&dir, profiles, &mut out);
         } else {
             // The settings' own profiles describe the root project's build directories only.
-            let nested = cmake_settings.and_then(|settings| {
+            let nested = cmake_settings.and_then(|(settings, toolchains)| {
                 let presets_only = ide_core::settings::CMakeSettings { profiles: None, ..settings.clone() };
-                cmake::presets::profiles(&dir, &presets_only)
+                cmake::presets::profiles(&dir, &presets_only, toolchains)
             });
             cmake::detect(&dir, nested.as_deref(), &mut out);
         }

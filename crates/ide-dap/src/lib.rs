@@ -1055,6 +1055,15 @@ impl DebugManager {
         if let Some(command) = custom_command(&spec.command) {
             spec.command = command;
         }
+        // The debugger of the run configuration's toolchain (a MinGW gdb), over every other choice.
+        if let Some(command) = arguments
+            .as_object_mut()
+            .and_then(|o| o.remove(native::ADAPTER_COMMAND))
+            .and_then(|v| v.as_str().map(str::to_owned))
+        {
+            spec.command = command;
+            spec.pinned = None;
+        }
         // debugpy: run the adapter with the debuggee's interpreter (venvs carry their own debugpy),
         // or with the launcher's when the debuggee runs through a manager (`uv run python`).
         if config.adapter == "debugpy" {

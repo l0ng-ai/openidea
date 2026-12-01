@@ -10,7 +10,8 @@
 //! environment, which build/test preset goes with which configure preset); CMake itself still
 //! evaluates the presets when it runs.
 
-use ide_core::settings::{CMakePresetRef, CMakeProfile, CMakeSettings};
+use super::toolchain;
+use ide_core::settings::{CMakePresetRef, CMakeProfile, CMakeSettings, Toolchain};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -23,22 +24,41 @@ const NOT_INHERITED: [&str; 5] = ["name", "hidden", "inherits", "description", "
 /// Object fields merged key by key, the inheriting preset's entries winning.
 const MERGED: [&str; 2] = ["cacheVariables", "environment"];
 
-/// The explicit profiles of `settings`, then one per usable configure preset of `root`.
-/// `None` keeps the automatic discovery of configured build directories (no profile, no preset).
-/// A broken presets file is logged and contributes nothing: detection never fails.
-pub fn profiles(root: &Path, settings: &CMakeSettings) -> Option<Vec<CMakeProfile>> {
+/// Every profile Settings › CMake lists: the explicit ones, then one per usable configure preset
+/// of `root`, enabled when `enabled_presets` names it. A broken presets file is logged and lists
+/// no preset: detection never fails.
+pub fn listed(root: &Path, settings: &CMakeSettings) -> Vec<CMakeProfile> {
     let mut out = settings.profiles.clone().unwrap_or_default();
     if !settings.ignore_presets {
         match load(root) {
-            Ok(presets) => {
-                out.extend(presets.into_iter().filter(|p| {
-                    !settings.disabled_presets.iter().any(|d| p.preset.as_ref().is_some_and(|r| r.configure == *d))
-                }));
-            }
+            Ok(presets) => out.extend(presets.into_iter().map(|mut p| {
+                p.enabled = settings.enabled_presets.iter().any(|e| Some(e) == p.preset.as_ref().map(|r| &r.configure));
+                p
+            })),
             Err(e) => warn_once(root, e),
         }
     }
-    (settings.profiles.is_some() || !out.is_empty()).then_some(out)
+    out
+}
+
+/// The profiles build, run and debug use: the enabled ones, the active one first (CLion's
+/// switcher; else the first enabled), each with its toolchain applied. `None` keeps the
+/// automatic discovery of configured build directories: no saved profile and no enabled preset.
+pub fn profiles(root: &Path, settings: &CMakeSettings, toolchains: &[Toolchain]) -> Option<Vec<CMakeProfile>> {
+    let mut enabled: Vec<_> = listed(root, settings).into_iter().filter(|p| p.enabled).collect();
+    if settings.profiles.is_none() && enabled.is_empty() {
+        return None;
+    }
+    if let Some(at) = enabled.iter().position(|p| p.name == settings.active_profile) {
+        let active = enabled.remove(at);
+        enabled.insert(0, active);
+    }
+    for profile in &mut enabled {
+        if let Some(toolchain) = toolchain::find(toolchains, &profile.toolchain) {
+            toolchain::apply(profile, toolchain);
+        }
+    }
+    Some(enabled)
 }
 
 /// Detection runs often; a broken presets file is logged when its problem first shows up.
@@ -127,6 +147,12 @@ pub fn load(root: &Path) -> Result<Vec<CMakeProfile>, String> {
             build_dir,
             build_args,
             env: context.environment(),
+            // Listed but disabled until enabled in the settings, as CLion imports presets.
+            enabled: false,
+            // CLion's vendor field picks the toolchain of a preset.
+            toolchain: preset.value["vendor"]["jetbrains.com/clion"]["toolchain"].as_str().unwrap_or_default().into(),
+            cmake_program: None,
+            debugger: None,
             preset: Some(CMakePresetRef {
                 configure: name.clone(),
                 build: build_preset.map(|(name, _)| name),
@@ -516,8 +542,8 @@ mod tests {
         assert!(load(root.path()).unwrap_err().contains("cycle"));
         let explicit = CMakeProfile::default();
         let settings = CMakeSettings { profiles: Some(vec![explicit.clone()]), ..Default::default() };
-        assert_eq!(profiles(root.path(), &settings), Some(vec![explicit]));
-        assert_eq!(profiles(root.path(), &CMakeSettings::default()), None);
+        assert_eq!(profiles(root.path(), &settings, &[]), Some(vec![explicit]));
+        assert_eq!(profiles(root.path(), &CMakeSettings::default(), &[]), None);
         write(root.path(), PROJECT, json!({"version": 3, "configurePresets": [{"name": "a"}, {"name": "a"}]}));
         assert!(load(root.path()).unwrap_err().contains("duplicate"));
         fs::write(root.path().join(PROJECT), "{").unwrap();
@@ -552,22 +578,52 @@ mod tests {
     }
 
     #[test]
-    fn settings_order_disable_and_ignore_presets() {
+    fn presets_are_listed_disabled_until_enabled_and_the_active_profile_comes_first() {
         let root = tempfile::tempdir().unwrap();
-        assert_eq!(profiles(root.path(), &CMakeSettings::default()), None);
+        assert_eq!(profiles(root.path(), &CMakeSettings::default(), &[]), None);
         write(
             root.path(),
             PROJECT,
-            json!({"version": 3, "configurePresets": [{"name": "one", "binaryDir": "b1"}, {"name": "two", "binaryDir": "b2"}]}),
+            json!({"version": 3, "configurePresets": [
+                {"name": "one", "binaryDir": "b1", "vendor": {"jetbrains.com/clion": {"toolchain": "MinGW"}}},
+                {"name": "two", "binaryDir": "b2"}]}),
         );
-        let explicit = CMakeProfile { name: "Mine".into(), ..Default::default() };
-        let mut settings = CMakeSettings { profiles: Some(vec![explicit]), ..Default::default() };
-        assert_eq!(names(&profiles(root.path(), &settings).unwrap()), ["Mine", "one", "two"]);
-        settings.disabled_presets = vec!["one".into()];
-        assert_eq!(names(&profiles(root.path(), &settings).unwrap()), ["Mine", "two"]);
+        let mut settings = CMakeSettings::default();
+        // Listed, but like CLion's imported presets disabled: automatic discovery stays.
+        let listed_names = listed(root.path(), &settings);
+        assert_eq!(names(&listed_names), ["one", "two"]);
+        assert!(listed_names.iter().all(|p| !p.enabled));
+        assert_eq!(listed_names[0].toolchain, "MinGW");
+        assert_eq!(profiles(root.path(), &settings, &[]), None);
+        settings.enabled_presets = vec!["two".into(), "one".into()];
+        let explicit = |name: &str, enabled| CMakeProfile { name: name.into(), enabled, ..Default::default() };
+        settings.profiles = Some(vec![explicit("Mine", true), explicit("Off", false)]);
+        assert_eq!(names(&listed(root.path(), &settings)), ["Mine", "Off", "one", "two"]);
+        assert_eq!(names(&profiles(root.path(), &settings, &[]).unwrap()), ["Mine", "one", "two"]);
+        settings.active_profile = "two".into();
+        assert_eq!(names(&profiles(root.path(), &settings, &[]).unwrap()), ["two", "Mine", "one"]);
+        // An unknown or disabled active profile leaves the order alone.
+        settings.active_profile = "Off".into();
+        assert_eq!(names(&profiles(root.path(), &settings, &[]).unwrap())[0], "Mine");
+        let toolchains = [
+            Toolchain { name: "System".into(), ..Default::default() },
+            Toolchain {
+                name: "MinGW".into(),
+                kind: ide_core::settings::ToolchainKind::MinGw,
+                path: "/mingw".into(),
+                ..Default::default()
+            },
+        ];
+        let used = profiles(root.path(), &settings, &toolchains).unwrap();
+        let one = used.iter().find(|p| p.name == "one").unwrap();
+        assert!(one.cmake_args.iter().any(|a| a.starts_with("-DCMAKE_C_COMPILER=")), "{:?}", one.cmake_args);
+        assert!(used[0].cmake_args.is_empty(), "the default System toolchain adds nothing");
         settings.ignore_presets = true;
-        assert_eq!(names(&profiles(root.path(), &settings).unwrap()), ["Mine"]);
+        assert_eq!(names(&profiles(root.path(), &settings, &[]).unwrap()), ["Mine"]);
+        // Every saved profile disabled: nothing is built, no fallback to discovery.
+        settings.profiles = Some(vec![explicit("Off", false)]);
+        assert_eq!(profiles(root.path(), &settings, &[]), Some(vec![]));
         settings.profiles = None;
-        assert_eq!(profiles(root.path(), &settings), None);
+        assert_eq!(profiles(root.path(), &settings, &[]), None);
     }
 }

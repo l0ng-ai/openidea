@@ -25,7 +25,8 @@ pub mod wrap;
 pub mod xcode;
 pub mod xcode_clean;
 
-pub use detect::cmake::presets::{load as cmake_presets, profiles as cmake_profiles};
+pub use detect::cmake::presets::{listed as cmake_listed_profiles, load as cmake_presets, profiles as cmake_profiles};
+pub use detect::cmake::toolchain as cmake_toolchain;
 pub use detect::cmake::{build_configs as cmake_build_configs, file_api as cmake_file_api, prepare as prepare_cmake};
 pub use process::{DetachedProcessKills, ProcessManager, StartOptions};
 
@@ -302,8 +303,9 @@ pub fn detect_with_cmake(
     root: &Path,
     excluded_poms: &[PathBuf],
     cmake: &ide_core::settings::CMakeSettings,
+    toolchains: &[ide_core::settings::Toolchain],
 ) -> Vec<RunConfig> {
-    detect::detect_with_cmake(root, excluded_poms, cmake)
+    detect::detect_with_cmake(root, excluded_poms, cmake, toolchains)
 }
 
 /// Configurations of the Maven / Gradle builds a user linked in `dirs`, at any depth below `root` or outside it.

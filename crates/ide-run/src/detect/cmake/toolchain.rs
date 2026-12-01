@@ -1,0 +1,159 @@
+//! Toolchains (Settings › Build, Execution, Deployment › Toolchains) applied to CMake profiles,
+//! as CLion does: the toolchain's compilers and build tool become cache variables of the
+//! configure step, its `cmake` runs configure, build and CTest, a MinGW `bin` goes first on
+//! `PATH`, and its debugger is the one C/C++ launches prefer.
+
+use ide_core::settings::{CMakeProfile, Toolchain, ToolchainKind};
+use std::path::{Path, PathBuf};
+
+/// The toolchain named `name`, else the default one (the first); `None` without toolchains,
+/// which keeps everything from `PATH`.
+pub fn find<'a>(toolchains: &'a [Toolchain], name: &str) -> Option<&'a Toolchain> {
+    toolchains.iter().find(|t| !name.is_empty() && t.name == name).or_else(|| toolchains.first())
+}
+
+fn exe(name: &str) -> String {
+    if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() }
+}
+
+/// What a toolchain contributes once its empty fields are filled from its kind.
+#[derive(Debug, Default, PartialEq)]
+pub struct Tools {
+    pub cmake: Option<PathBuf>,
+    pub c_compiler: Option<String>,
+    pub cxx_compiler: Option<String>,
+    pub build_tool: Option<String>,
+    pub debugger: Option<PathBuf>,
+    /// Put first on `PATH`.
+    pub path: Option<PathBuf>,
+}
+
+pub fn tools(toolchain: &Toolchain) -> Tools {
+    let given = |field: &str| Some(field.trim()).filter(|f| !f.is_empty()).map(String::from);
+    let bin = (toolchain.kind == ToolchainKind::MinGw && !toolchain.path.trim().is_empty())
+        .then(|| Path::new(toolchain.path.trim()).join("bin"));
+    let from_bin = |name: &str| bin.as_ref().map(|b| b.join(exe(name)).to_string_lossy().into_owned());
+    Tools {
+        cmake: given(&toolchain.cmake).map(PathBuf::from),
+        c_compiler: given(&toolchain.c_compiler).or_else(|| from_bin("gcc")),
+        cxx_compiler: given(&toolchain.cxx_compiler).or_else(|| from_bin("g++")),
+        build_tool: given(&toolchain.build_tool).or_else(|| from_bin("mingw32-make")),
+        debugger: given(&toolchain.debugger).or_else(|| from_bin("gdb")).map(PathBuf::from),
+        path: bin,
+    }
+}
+
+/// Folds `toolchain` into `profile`: cache variables the profile's own CMake options do not
+/// already set, the generator a MinGW build tool needs, `PATH`, and the programs to run.
+pub fn apply(profile: &mut CMakeProfile, toolchain: &Toolchain) {
+    let tools = tools(toolchain);
+    let sets = |name: &str| {
+        profile.cmake_args.iter().any(|a| {
+            a.strip_prefix("-D")
+                .is_some_and(|d| d.starts_with(&format!("{name}=")) || d.starts_with(&format!("{name}:")))
+        })
+    };
+    let defines: Vec<String> = [
+        ("CMAKE_C_COMPILER", &tools.c_compiler),
+        ("CMAKE_CXX_COMPILER", &tools.cxx_compiler),
+        ("CMAKE_MAKE_PROGRAM", &tools.build_tool),
+    ]
+    .into_iter()
+    .filter(|(name, _)| !sets(name))
+    .filter_map(|(name, value)| Some(format!("-D{name}={}", value.as_ref()?)))
+    .collect();
+    profile.cmake_args.splice(0..0, defines);
+    // A preset names its own generator; otherwise MinGW's make needs its generator (CMake would
+    // pick Visual Studio or NMake on Windows).
+    let sets_generator = profile.cmake_args.iter().any(|a| a == "-G" || a.starts_with("-G"));
+    if toolchain.kind == ToolchainKind::MinGw
+        && profile.preset.is_none()
+        && profile.generator.trim().is_empty()
+        && !sets_generator
+    {
+        let ninja = tools.build_tool.as_deref().is_some_and(|t| {
+            Path::new(t).file_stem().is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case("ninja"))
+        });
+        profile.generator = if ninja { "Ninja" } else { "MinGW Makefiles" }.into();
+    }
+    if let Some(dir) = tools.path {
+        let inherited = profile.env.get("PATH").cloned().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
+        let joined = std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&inherited)))
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or(inherited);
+        profile.env.insert("PATH".into(), joined);
+    }
+    profile.cmake_program = tools.cmake;
+    profile.debugger = tools.debugger;
+}
+
+/// `ctest` next to the toolchain's `cmake`.
+pub fn ctest_next_to(cmake: &Path) -> PathBuf {
+    cmake.with_file_name(exe("ctest"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mingw() -> Toolchain {
+        Toolchain { name: "MinGW".into(), kind: ToolchainKind::MinGw, path: "/opt/mingw".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn finds_by_name_else_the_default() {
+        let list = [Toolchain { name: "A".into(), ..Default::default() }, mingw()];
+        assert_eq!(find(&list, "MinGW").unwrap().name, "MinGW");
+        assert_eq!(find(&list, "").unwrap().name, "A");
+        assert_eq!(find(&list, "gone").unwrap().name, "A");
+        assert!(find(&[], "A").is_none());
+    }
+
+    #[test]
+    fn mingw_fills_compilers_make_generator_path_and_gdb() {
+        let mut profile = CMakeProfile {
+            cmake_args: vec!["-DCMAKE_CXX_COMPILER=clang++".into()],
+            env: [("PATH".into(), "/usr/bin".into())].into(),
+            ..Default::default()
+        };
+        apply(&mut profile, &mingw());
+        let bin = Path::new("/opt/mingw").join("bin");
+        let at = |name: &str| bin.join(exe(name)).to_string_lossy().into_owned();
+        assert_eq!(
+            profile.cmake_args,
+            [
+                format!("-DCMAKE_C_COMPILER={}", at("gcc")),
+                format!("-DCMAKE_MAKE_PROGRAM={}", at("mingw32-make")),
+                // The profile's own option wins over the toolchain's.
+                "-DCMAKE_CXX_COMPILER=clang++".into(),
+            ]
+        );
+        assert_eq!(profile.generator, "MinGW Makefiles");
+        assert_eq!(std::env::split_paths(&profile.env["PATH"]).next(), Some(bin.clone()));
+        assert_eq!(profile.debugger, Some(bin.join(exe("gdb"))));
+        assert!(profile.cmake_program.is_none());
+    }
+
+    #[test]
+    fn system_uses_given_paths_and_keeps_presets_and_generators() {
+        let system = Toolchain {
+            name: "Custom".into(),
+            cmake: "/opt/cmake/bin/cmake".into(),
+            build_tool: "/usr/bin/ninja".into(),
+            debugger: "/usr/bin/gdb".into(),
+            ..Default::default()
+        };
+        let mut profile = CMakeProfile { generator: "Ninja".into(), ..Default::default() };
+        apply(&mut profile, &system);
+        assert_eq!(profile.cmake_args, ["-DCMAKE_MAKE_PROGRAM=/usr/bin/ninja"]);
+        assert_eq!(profile.cmake_program.as_deref(), Some(Path::new("/opt/cmake/bin/cmake")));
+        assert!(!profile.env.contains_key("PATH"));
+        assert_eq!(ctest_next_to(Path::new("/opt/cmake/bin/cmake")), Path::new("/opt/cmake/bin").join(exe("ctest")));
+        let mut preset = CMakeProfile { preset: Some(Default::default()), ..Default::default() };
+        apply(&mut preset, &mingw());
+        assert!(preset.generator.is_empty(), "a preset names its own generator");
+        let mut ninja = CMakeProfile::default();
+        apply(&mut ninja, &Toolchain { build_tool: "C:/tools/ninja.exe".into(), ..mingw() });
+        assert_eq!(ninja.generator, "Ninja");
+    }
+}

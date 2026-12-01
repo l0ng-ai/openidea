@@ -445,12 +445,15 @@ fn cmake_steps(dir: &Path, kind: BuildKind, profile: Option<&CMakeProfile>) -> V
     let env = profile.map(|p| p.env.clone()).unwrap_or_default();
     let mut steps = Vec::new();
     let preset = profile.and_then(|p| p.preset.as_ref());
+    // The profile's toolchain may bring its own cmake.
+    let cmake = profile.and_then(|p| p.cmake_program.as_ref()).map_or("cmake".into(), |c| c.to_string_lossy());
+    let cmake = cmake.as_ref();
     if !dir.join(&build_dir).join("CMakeCache.txt").is_file() {
         let mut configure = match preset {
             // The preset sets the generator and cache variables.
-            Some(preset) => BuildStep::new("cmake", &["--preset", &preset.configure], dir, Format::Gcc),
+            Some(preset) => BuildStep::new(cmake, &["--preset", &preset.configure], dir, Format::Gcc),
             None => {
-                let mut configure = BuildStep::new("cmake", &["-S", ".", "-B", &build_dir], dir, Format::Gcc);
+                let mut configure = BuildStep::new(cmake, &["-S", ".", "-B", &build_dir], dir, Format::Gcc);
                 if let Some(p) = profile.filter(|p| !p.generator.trim().is_empty()) {
                     configure.args.extend(["-G".into(), p.generator.clone()]);
                 }
@@ -464,8 +467,8 @@ fn cmake_steps(dir: &Path, kind: BuildKind, profile: Option<&CMakeProfile>) -> V
         steps.push(configure);
     }
     let mut build = match preset.and_then(|p| p.build.as_deref()) {
-        Some(build) => BuildStep::new("cmake", &["--build", "--preset", build], dir, Format::Gcc),
-        None => BuildStep::new("cmake", &["--build", &build_dir, "--config", build_type], dir, Format::Gcc),
+        Some(build) => BuildStep::new(cmake, &["--build", "--preset", build], dir, Format::Gcc),
+        None => BuildStep::new(cmake, &["--build", &build_dir, "--config", build_type], dir, Format::Gcc),
     };
     if kind == BuildKind::Rebuild {
         build.args.push("--clean-first".into());

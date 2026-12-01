@@ -201,15 +201,23 @@ pub async fn build_model(host: &Host, window: &str) -> IdeResult<BuildModel> {
     blocking(move || workspace::load_project(&project, &config)).await
 }
 
-/// The configure presets of the project that would become CMake profiles (visible, condition
-/// true), ignoring the settings; a broken presets file is an error naming the problem.
-/// Reading the presets runs nothing, so an untrusted project lists them too.
+/// Settings › CMake and the toolbar switcher: every profile, saved ones then presets (with
+/// whether each is enabled), and why the presets file cannot be read, if it cannot.
+#[derive(Clone, Debug, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CMakeProfileList {
+    pub profiles: Vec<ide_core::settings::CMakeProfile>,
+    pub presets_error: Option<String>,
+}
+
+/// Reading the profiles runs nothing, so an untrusted project lists them too.
 #[command(trust = always)]
-pub async fn cmake_presets(host: &Host, window: &str) -> IdeResult<Vec<String>> {
-    let root = host.project(window)?.root.clone();
+pub async fn cmake_profiles(host: &Host, window: &str) -> IdeResult<CMakeProfileList> {
+    let project = host.project(window)?;
+    let (root, settings) = (project.root.clone(), project.settings.effective());
     blocking(move || {
-        let profiles = ide_run::cmake_presets(&root).map_err(IdeError::invalid)?;
-        Ok(profiles.into_iter().filter_map(|p| Some(p.preset?.configure)).collect())
+        let presets_error = if settings.cmake.ignore_presets { None } else { ide_run::cmake_presets(&root).err() };
+        Ok(CMakeProfileList { profiles: ide_run::cmake_listed_profiles(&root, &settings.cmake), presets_error })
     })
     .await
 }
@@ -1036,7 +1044,7 @@ pub async fn build_run(
                         &model,
                         kind,
                         file.as_deref(),
-                        ide_run::cmake_profiles(&root, &settings.cmake).as_deref(),
+                        ide_run::cmake_profiles(&root, &settings.cmake, &settings.toolchains).as_deref(),
                         None,
                         &token,
                     )?,
@@ -1084,7 +1092,7 @@ pub async fn build_run(
                         &model,
                         kind,
                         file.as_deref(),
-                        ide_run::cmake_profiles(member, &settings.cmake).as_deref(),
+                        ide_run::cmake_profiles(member, &settings.cmake, &settings.toolchains).as_deref(),
                         None,
                         &token,
                     )?,
@@ -1107,7 +1115,7 @@ pub async fn build_run(
                 &model,
                 kind,
                 file.as_deref(),
-                ide_run::cmake_profiles(&root, &settings.cmake).as_deref(),
+                ide_run::cmake_profiles(&root, &settings.cmake, &settings.toolchains).as_deref(),
                 Some(&cache),
                 &token,
             ) {
@@ -1694,7 +1702,7 @@ ide_command::domain!(
     build:
     build_compile_file,
     build_model,
-    cmake_presets,
+    cmake_profiles,
     build_run,
     build_sync,
     gradle_dependencies,

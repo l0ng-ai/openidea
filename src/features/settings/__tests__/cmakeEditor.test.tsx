@@ -8,17 +8,21 @@ import { validateSettings } from "../model/schema";
 import { useSettingsDialog } from "../model/staging";
 import { CMakeProfiles } from "../pages/cmake";
 
-const presets = vi.hoisted(() => ({ result: { status: "ok", data: [] as string[] } as object }));
+const presets = vi.hoisted(() => ({ result: { status: "ok", data: { profiles: [], presetsError: null } } as object }));
+const presetProfiles = (names: string[]) => ({
+  status: "ok",
+  data: { profiles: names.map((name) => ({ name, enabled: false, preset: { configure: name } })), presetsError: null },
+});
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
-  return { ...real, commands: { ...real.commands, cmakePresets: vi.fn(async () => presets.result) } };
+  return { ...real, commands: { ...real.commands, cmakeProfiles: vi.fn(async () => presets.result) } };
 });
 
 const savedDialog = useSettingsDialog.getState();
 const CMAKE_CONTEXT = { pageId: "build.cmake", scope: "project" } as const;
 afterEach(() => {
   cleanup();
-  presets.result = { status: "ok", data: [] };
+  presets.result = { status: "ok", data: { profiles: [], presetsError: null } };
   useSettingsDialog.setState(savedDialog, true);
 });
 
@@ -80,8 +84,8 @@ it("displays each profile's arguments when switching profiles", () => {
 });
 
 it("lists the project's presets and saves which ones are used", async () => {
-  presets.result = { status: "ok", data: ["dev", "release"] };
-  useSettingsDialog.setState({ base: validateSettings({ cmake: { disabledPresets: ["release"] } }), staged: {} });
+  presets.result = presetProfiles(["dev", "release"]);
+  useSettingsDialog.setState({ base: validateSettings({ cmake: { enabledPresets: ["dev"] } }), staged: {} });
   render(
     <PageContext.Provider value={CMAKE_CONTEXT}>
       <CMakeProfiles />
@@ -90,15 +94,16 @@ it("lists the project's presets and saves which ones are used", async () => {
   const dev = await screen.findByRole("checkbox", { name: "dev" });
   expect(dev).toBeChecked();
   expect(screen.getByRole("checkbox", { name: "release" })).not.toBeChecked();
-  await userEvent.click(dev);
-  expect(useSettingsDialog.getState().staged["project|cmake.disabledPresets"]?.value).toEqual(["release", "dev"]);
+  // Presets are disabled until checked, as in CLion.
+  await userEvent.click(screen.getByRole("checkbox", { name: "release" }));
+  expect(useSettingsDialog.getState().staged["project|cmake.enabledPresets"]?.value).toEqual(["dev", "release"]);
   await userEvent.click(screen.getByRole("switch", { name: "Use CMakePresets.json" }));
   expect(useSettingsDialog.getState().staged["project|cmake.ignorePresets"]?.value).toBe(true);
   expect(screen.getByRole("checkbox", { name: "release" })).toBeDisabled();
 });
 
 it("shows why the presets file cannot be used", async () => {
-  presets.result = { status: "error", error: { kind: "invalid", message: "duplicate preset 'dev'" } };
+  presets.result = { status: "ok", data: { profiles: [], presetsError: "duplicate preset 'dev'" } };
   useSettingsDialog.setState({ base: validateSettings({}), staged: {} });
   render(
     <PageContext.Provider value={CMAKE_CONTEXT}>
@@ -129,7 +134,7 @@ it("says the default profile is not used until it is saved", () => {
 it("hides the presets of a remote server that predates them", async () => {
   presets.result = {
     status: "error",
-    error: { kind: "protocol", message: "command cmake_presets is not available remotely", data: null },
+    error: { kind: "protocol", message: "command cmake_profiles is not available remotely", data: null },
   };
   useSettingsDialog.setState({ base: validateSettings({}), staged: {} });
   render(

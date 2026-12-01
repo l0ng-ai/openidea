@@ -2,6 +2,7 @@
 
 pub mod file_api;
 pub mod presets;
+pub mod toolchain;
 
 use super::{ConfigExt, config};
 use crate::{BeforeLaunchTask, RunConfig};
@@ -61,8 +62,11 @@ fn detect_configs(root: &Path, profiles: Option<&[CMakeProfile]>, out: &mut Vec<
         return;
     }
     if let Some(profiles) = profiles {
-        for (index, profile) in profiles.iter().enumerate() {
-            detect_profile(root, profile, index, out, names);
+        // As in CLion, only the active profile (the first: see `presets::profiles`) builds and
+        // runs; its configurations keep the same ids whichever profile is active, so their
+        // customizations survive switching.
+        if let Some(profile) = profiles.first() {
+            detect_profile(root, profile, out, names);
         }
         return;
     }
@@ -122,7 +126,8 @@ fn detect_configs(root: &Path, profiles: Option<&[CMakeProfile]>, out: &mut Vec<
     }
 }
 
-fn detect_profile(root: &Path, profile: &CMakeProfile, index: usize, out: &mut Vec<RunConfig>, names: &mut Names) {
+/// Configurations of the active profile; ids start with [`ACTIVE`].
+fn detect_profile(root: &Path, profile: &CMakeProfile, out: &mut Vec<RunConfig>, names: &mut Names) {
     let dir = if profile.build_dir.trim().is_empty() {
         format!("cmake-build-{}", profile.build_type.to_lowercase())
     } else {
@@ -130,11 +135,7 @@ fn detect_profile(root: &Path, profile: &CMakeProfile, index: usize, out: &mut V
     };
     let build = root.join(&dir);
     let preset = profile.preset.as_ref();
-    // Preset profiles are keyed by name, so their ids survive edits of the presets file.
-    let prefix = match preset {
-        Some(preset) => format!("cmake:preset:{}", preset.configure),
-        None => format!("cmake:profile:{index}"),
-    };
+    let prefix = ACTIVE;
     let configure_id = format!("{prefix}:configure");
     let build_id = format!("{prefix}:build");
     let start = out.len();
@@ -178,11 +179,26 @@ fn detect_profile(root: &Path, profile: &CMakeProfile, index: usize, out: &mut V
     test.args.push("--output-on-failure".into());
     before(&mut test, &build_id);
     names.push(out, test, &dir, &profile.name);
-    targets(root, &build, &dir, &prefix, Some(profile), out, names);
+    targets(root, &build, &dir, prefix, Some(profile), out, names);
     for config in &mut out[start..] {
         config.env = profile.env.clone();
+        config.extras.params.insert("cmakeProfile".into(), profile.name.clone());
+        // The toolchain's own cmake (and the ctest next to it).
+        if let Some(cmake) = &profile.cmake_program {
+            match config.command.as_str() {
+                "cmake" => config.command = cmake.to_string_lossy().into_owned(),
+                "ctest" => config.command = toolchain::ctest_next_to(cmake).to_string_lossy().into_owned(),
+                _ => {}
+            }
+        }
+        if let (Some(debugger), "cmake-application") = (&profile.debugger, config.kind.as_str()) {
+            config.extras.params.insert("debugger".into(), debugger.to_string_lossy().into_owned());
+        }
     }
 }
+
+/// Id prefix of the active profile's configurations.
+pub const ACTIVE: &str = "cmake:profile";
 
 /// `cmake --build` with the profile's build preset, else with its directory.
 fn build_head(profile: Option<&CMakeProfile>, dir: &str) -> Vec<String> {
@@ -223,7 +239,12 @@ fn targets(
             if target.generator_provided || !(runnable || target.kind.is_buildable_library()) {
                 continue;
             }
-            let id = format!("{prefix}:{name}:{}", target.name);
+            // One configuration per target for the active profile; automatic discovery can see
+            // several configurations of a multi-config build directory.
+            let id = match profile {
+                Some(_) => format!("{prefix}:{}", target.name),
+                None => format!("{prefix}:{name}:{}", target.name),
+            };
             let target_build_id = format!("{id}:build");
             let mut build_config = config(&target_build_id, format!("Build {}", target.name), "cmake", "cmake", &[]);
             build_config.args = build_head(profile, dir);
@@ -371,11 +392,11 @@ mod tests {
             ["--build", "output", "--target", "app", "--config", "Release", "-j", "8", "--", "verbose=1"]
         );
         assert_eq!(build.env, profile.env);
-        assert_eq!(build.extras.before_launch[0].target, "cmake:profile:0:configure");
+        assert_eq!(build.extras.before_launch[0].target, "cmake:profile:configure");
         fs::write(root.path().join("output/CMakeCache.txt"), "CMAKE_GENERATOR:INTERNAL=Ninja\n").unwrap();
         let mut configured = Vec::new();
         detect(root.path(), Some(std::slice::from_ref(&profile)), &mut configured);
-        for id in ["cmake:profile:0:build", build.id.as_str()] {
+        for id in ["cmake:profile:build", build.id.as_str()] {
             let build = configured.iter().find(|c| c.id == id).unwrap();
             assert!(build.extras.before_launch.is_empty(), "{id} should use CMake's automatic regeneration");
         }
@@ -457,24 +478,48 @@ mod tests {
                 serde_json::json!({"id": "app", "name": "app", "type": "EXECUTABLE", "artifacts": [{"path": "app"}]}),
             )],
         );
-        let profiles = presets::profiles(root.path(), &Default::default()).unwrap();
-        let mut configs = Vec::new();
-        detect(root.path(), Some(&profiles), &mut configs);
-        let args = |id: &str| configs.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("{id}")).args.clone();
-        assert_eq!(args("cmake:preset:dev:configure"), ["--preset", "dev", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]);
-        assert_eq!(args("cmake:preset:dev:build")[..3], ["--build", "--preset", "dev-build"]);
-        assert_eq!(args("cmake:preset:dev:test"), ["--preset", "dev-test", "--output-on-failure"]);
-        assert_eq!(
-            args("cmake:preset:dev:Debug:app:build")[..5],
-            ["--build", "--preset", "dev-build", "--target", "app"]
-        );
-        assert_eq!(args("cmake:preset:bare:build")[..4], ["--build", "out/bare", "--config", "Debug"]);
-        assert_eq!(args("cmake:preset:bare:test")[..2], ["--test-dir", "out/bare"]);
+        let mut settings = ide_core::settings::CMakeSettings {
+            enabled_presets: vec!["dev".into(), "bare".into()],
+            ..Default::default()
+        };
+        let detect_active = |settings: &ide_core::settings::CMakeSettings, toolchains: &[_]| {
+            let profiles = presets::profiles(root.path(), settings, toolchains).unwrap();
+            let mut configs = Vec::new();
+            detect(root.path(), Some(&profiles), &mut configs);
+            configs
+        };
+        let configs = detect_active(&settings, &[]);
+        let find = |configs: &[RunConfig], id: &str| -> RunConfig {
+            configs.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("{id}")).clone()
+        };
+        let args = |id: &str| find(&configs, id).args;
+        assert_eq!(args("cmake:profile:configure"), ["--preset", "dev", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]);
+        assert_eq!(args("cmake:profile:build")[..3], ["--build", "--preset", "dev-build"]);
+        assert_eq!(args("cmake:profile:test"), ["--preset", "dev-test", "--output-on-failure"]);
+        assert_eq!(args("cmake:profile:app:build")[..5], ["--build", "--preset", "dev-build", "--target", "app"]);
+        assert_eq!(find(&configs, "cmake:profile:app").extras.params["cmakeProfile"], "dev");
+        // Only the active profile: no configuration of `bare` until it is switched to.
+        assert!(configs.iter().all(|c| c.extras.params.get("cmakeProfile").is_some_and(|p| p == "dev")));
         let run = configs.iter().find(|c| c.kind == "cmake-application").unwrap();
         assert!(run.command.replace('\\', "/").ends_with("out/dev/app"));
         // Building a target still goes through the preset's configure first.
-        let ordered = build_configs(&configs, "cmake:preset:dev:build").unwrap();
+        let ordered = build_configs(&configs, "cmake:profile:build").unwrap();
         assert_eq!(ordered[0].args[0], "--preset");
+        settings.active_profile = "bare".into();
+        let toolchain = ide_core::settings::Toolchain {
+            name: "Mine".into(),
+            cmake: "/opt/cmake/bin/cmake".into(),
+            debugger: "/opt/gdb".into(),
+            ..Default::default()
+        };
+        let bare = detect_active(&settings, std::slice::from_ref(&toolchain));
+        // The same ids for the other profile, so customizations follow the switch.
+        assert_eq!(find(&bare, "cmake:profile:build").args[..4], ["--build", "out/bare", "--config", "Debug"]);
+        assert_eq!(find(&bare, "cmake:profile:test").args[..2], ["--test-dir", "out/bare"]);
+        // The toolchain's cmake, and the ctest next to it.
+        assert_eq!(find(&bare, "cmake:profile:configure").command, "/opt/cmake/bin/cmake");
+        let ctest = std::path::PathBuf::from(find(&bare, "cmake:profile:test").command);
+        assert_eq!(ctest, toolchain::ctest_next_to(std::path::Path::new("/opt/cmake/bin/cmake")));
         prepare(&ordered[0], root.path()).unwrap();
         assert!(root.path().join("out/dev/.cmake/api/v1/query/client-openidea/codemodel-v2").is_file());
     }

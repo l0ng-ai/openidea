@@ -1030,37 +1030,31 @@ fn cmake_multiconfig_names_use_configuration_without_redundant_directory() {
 }
 
 #[test]
-fn cmake_profile_names_disambiguate_before_adding_directory_locations() {
+fn only_the_active_cmake_profile_is_detected_under_the_same_ids() {
     use ide_core::settings::CMakeProfile;
     let root = project(&[("CMakeLists.txt", "project(demo)")]);
     cmake_reply(root.path(), "out/debug", &[("Debug", &["hello"])]);
     cmake_reply(root.path(), "out/release", &[("Release", &["hello"])]);
-    for same_name in [false, true] {
-        let profiles = [
-            CMakeProfile { name: "Development".into(), build_dir: "out/debug".into(), ..Default::default() },
-            CMakeProfile {
-                name: if same_name { "Development" } else { "Production" }.into(),
-                build_type: "Release".into(),
-                build_dir: "out/release".into(),
-                ..Default::default()
-            },
-        ];
+    let development = CMakeProfile { name: "Development".into(), build_dir: "out/debug".into(), ..Default::default() };
+    let production = CMakeProfile {
+        name: "Production".into(),
+        build_type: "Release".into(),
+        build_dir: "out/release".into(),
+        ..Default::default()
+    };
+    // The active profile comes first (`cmake_profiles` puts it there).
+    for profiles in [[development.clone(), production.clone()], [production, development]] {
         let configs = ide_run::detect_with_profiles(root.path(), &[], Some(&profiles));
-        for (index, profile) in profiles.iter().enumerate() {
-            let context =
-                if same_name { format!("{} · {}/", profile.name, profile.build_dir) } else { profile.name.clone() };
-            for (id, name) in [("configure", "CMake Configure"), ("build", "CMake Build"), ("test", "CTest")] {
-                assert_eq!(find(&configs, &format!("cmake:profile:{index}:{id}")).name, format!("{name} [{context}]"));
-            }
-            assert_eq!(
-                find(&configs, &format!("cmake:profile:{index}:{}:hello", profile.build_type)).name,
-                format!("hello [{context}]")
-            );
-            assert_eq!(
-                find(&configs, &format!("cmake:profile:{index}:{}:hello:build", profile.build_type)).name,
-                format!("Build hello [{context}]")
-            );
+        let active = &profiles[0];
+        for (id, name) in [("configure", "CMake Configure"), ("build", "CMake Build"), ("test", "CTest")] {
+            assert_eq!(find(&configs, &format!("cmake:profile:{id}")).name, name);
         }
+        let hello = find(&configs, "cmake:profile:hello");
+        assert_eq!(hello.name, "hello");
+        assert!(hello.command.replace('\\', "/").contains(&active.build_dir), "{}", hello.command);
+        assert_eq!(hello.extras.params["cmakeProfile"], active.name);
+        assert_eq!(find(&configs, "cmake:profile:hello:build").name, "Build hello");
+        assert!(configs.iter().all(|c| c.extras.params["cmakeProfile"] == active.name));
     }
 }
 
@@ -1181,10 +1175,10 @@ fn cmake_profiles_control_commands_names_and_environment() {
             build_dir: "output dir".into(),
             build_args: ["-j", "8", "--", "VERBOSE=1"].map(String::from).into(),
             env: [("MY_ENV".into(), "yes".into())].into(),
-            preset: None,
+            ..Default::default()
         };
         let configs = ide_run::detect_with_profiles(dir.path(), &[], Some(std::slice::from_ref(&profile)));
-        let configure = find(&configs, "cmake:profile:0:configure");
+        let configure = find(&configs, "cmake:profile:configure");
         let mut expected = vec!["-S", ".", "-B", "output dir"];
         if !generator.is_empty() {
             expected.extend(["-G", generator]);
@@ -1199,14 +1193,14 @@ fn cmake_profiles_control_commands_names_and_environment() {
         ]);
         assert_eq!(configure.args, expected);
         assert_eq!(configure.name, "CMake Configure");
-        let build = find(&configs, "cmake:profile:0:build");
+        let build = find(&configs, "cmake:profile:build");
         assert_eq!(build.args, ["--build", "output dir", "--config", "Release", "-j", "8", "--", "VERBOSE=1"]);
         assert_eq!(build.extras.before_launch[0].target, configure.id);
         assert!(configs.iter().all(|c| c.env == profile.env));
+        // Only the first (active) profile builds.
         let configs = ide_run::detect_with_profiles(dir.path(), &[], Some(&[CMakeProfile::default(), profile]));
-        assert!(find(&configs, "cmake:profile:0:build").name.ends_with("[Debug]"));
-        assert!(find(&configs, "cmake:profile:1:build").name.ends_with("[Production]"));
-        assert_eq!(find(&configs, "cmake:profile:0:build").args[1], "cmake-build-debug");
+        assert_eq!(find(&configs, "cmake:profile:build").args[1], "cmake-build-debug");
+        assert!(configs.iter().all(|c| c.extras.params["cmakeProfile"] == "Debug"));
     }
     assert_eq!(ide_run::detect_with_profiles(dir.path(), &[], None), detect(dir.path()));
     assert!(ide_run::detect_with_profiles(dir.path(), &[], Some(&[])).is_empty());
@@ -1226,14 +1220,14 @@ fn cmake_profile_build_configures_only_without_a_cache() {
                 fs::write(build_dir.join("CMakeCache.txt"), "CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n").unwrap();
             }
             let configs = ide_run::detect_with_profiles(root.path(), &[], Some(std::slice::from_ref(&profile)));
-            let build = find(&configs, "cmake:profile:0:build");
+            let build = find(&configs, "cmake:profile:build");
             if cached {
                 assert!(build.extras.before_launch.is_empty());
             } else {
                 assert_eq!(build.extras.before_launch.len(), 1);
-                assert_eq!(build.extras.before_launch[0].target, "cmake:profile:0:configure");
+                assert_eq!(build.extras.before_launch[0].target, "cmake:profile:configure");
             }
-            assert_eq!(find(&configs, "cmake:profile:0:test").extras.before_launch[0].target, build.id);
+            assert_eq!(find(&configs, "cmake:profile:test").extras.before_launch[0].target, build.id);
         }
     }
 }
@@ -1563,18 +1557,22 @@ fn nested_cmake_projects_use_their_own_presets() {
         ids
     };
     // The settings' explicit profiles describe the root project only, never nested ones.
-    let settings = CMakeSettings { profiles: Some(vec![CMakeProfile::default()]), ..Default::default() };
-    let configs = ide_run::detect_with_cmake(dir.path(), &[], &settings);
+    let settings = CMakeSettings {
+        profiles: Some(vec![CMakeProfile::default()]),
+        enabled_presets: vec!["dev".into()],
+        ..Default::default()
+    };
+    let configs = ide_run::detect_with_cmake(dir.path(), &[], &settings, &[]);
     let ids = preset_configures(&configs);
     assert_eq!(ids.len(), 1, "{ids:?}");
-    assert!(ids[0].contains("cmake:preset:dev:configure") && ids[0].contains("one"), "{ids:?}");
-    assert!(!configs.iter().any(|c| c.id.contains("cmake:profile:")));
+    assert!(ids[0].contains("cmake:profile:configure") && ids[0].contains("one"), "{ids:?}");
     // Without presets, the nested project without any keeps the automatic discovery.
     assert!(configs.iter().any(|c| c.id.contains("two") && c.args.first().is_some_and(|a| a == "-S")));
+    // Presets are disabled until enabled (as in CLion), and can all be ignored.
     for settings in [
-        CMakeSettings { ignore_presets: true, ..Default::default() },
-        CMakeSettings { disabled_presets: vec!["dev".into()], ..Default::default() },
+        CMakeSettings { ignore_presets: true, enabled_presets: vec!["dev".into()], ..Default::default() },
+        CMakeSettings::default(),
     ] {
-        assert!(preset_configures(&ide_run::detect_with_cmake(dir.path(), &[], &settings)).is_empty());
+        assert!(preset_configures(&ide_run::detect_with_cmake(dir.path(), &[], &settings, &[])).is_empty());
     }
 }

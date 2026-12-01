@@ -29,19 +29,23 @@ function ArgumentsInput({ id, value, onChange }: { id: string; value: string[]; 
 /** The project's configure presets, each one a profile unless unchecked. */
 function CMakePresets() {
   const [ignore, setIgnore] = useSetting<boolean | undefined>("cmake.ignorePresets");
-  const [disabled, setDisabled] = useSetting<string[] | undefined>("cmake.disabledPresets");
+  const [enabledPresets, setEnabled] = useSetting<string[] | undefined>("cmake.enabledPresets");
   const [presets, setPresets] = useState<{ names: string[] } | { error: string }>();
   useEffect(() => {
     let live = true;
-    call(commands.cmakePresets())
-      .then((names) => live && setPresets({ names }))
+    call(commands.cmakeProfiles())
+      .then(({ profiles, presetsError }) => {
+        if (!live) return;
+        const names = profiles.flatMap((p) => (p.preset ? [p.preset.configure] : []));
+        setPresets(presetsError ? { error: presetsError } : { names });
+      })
       .catch((e: unknown) => {
         if (!live) return;
         // A remote server older than this app has no presets support at all: nothing to show.
         const older =
           e instanceof IpcError &&
           e.kind === "protocol" &&
-          e.message === "command cmake_presets is not available remotely";
+          e.message === "command cmake_profiles is not available remotely";
         setPresets(older ? { names: [] } : { error: e instanceof Error ? e.message : String(e) });
       });
     return () => {
@@ -49,7 +53,7 @@ function CMakePresets() {
     };
   }, []);
   if (!presets || ("names" in presets && presets.names.length === 0)) return null;
-  const off = disabled ?? [];
+  const on = enabledPresets ?? [];
   return (
     <Section title="CMake presets">
       <Toggle label="Use CMakePresets.json" checked={!ignore} onChange={(use) => setIgnore(!use)} />
@@ -61,9 +65,9 @@ function CMakePresets() {
             <Checkbox
               key={name}
               label={name}
-              checked={!off.includes(name)}
+              checked={on.includes(name)}
               disabled={ignore}
-              onChange={(on) => setDisabled(on ? off.filter((n) => n !== name) : [...off, name])}
+              onChange={(enable) => setEnabled(enable ? [...on, name] : on.filter((n) => n !== name))}
             />
           ))}
         </div>
