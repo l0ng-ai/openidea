@@ -4877,5 +4877,7 @@
   "Import \"{rawSpec}\" resolves outside the project root": "Import \"{rawSpec}\" resolves outside the project root",
   "Cannot find module \"{rawSpec}\" from {importerPath}": "Cannot find module \"{rawSpec}\" from {importerPath}",
   "Cannot find root-relative module \"{rawSpec}\"": "Cannot find root-relative module \"{rawSpec}\"",
-  "Cannot resolve module \"{rawSpec}\" from {importerPath}": "Cannot resolve module \"{rawSpec}\" from {importerPath}"
+  "Cannot resolve module \"{rawSpec}\" from {importerPath}": "Cannot resolve module \"{rawSpec}\" from {importerPath}",
+  "Open External Link?": "Open External Link?",
+  "This MDX preview wants to open an external URL in your browser:": "This MDX preview wants to open an external URL in your browser:"
 }

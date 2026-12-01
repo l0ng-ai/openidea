@@ -1011,6 +1011,10 @@ function applyGuestTheme(theme: { dark: boolean; vars: Record<string, string> },
 function startSandboxGuest(): void {
   const mountEl = document.getElementById("mdx-mount");
   if (!mountEl) return;
+  const win = window as unknown as { __OPENIDEA_MDX_NONCE__?: unknown };
+  const channelNonce = typeof win.__OPENIDEA_MDX_NONCE__ === "string" ? win.__OPENIDEA_MDX_NONCE__ : "";
+  delete win.__OPENIDEA_MDX_NONCE__;
+
   const reactRoot = ReactDOMClient.createRoot(mountEl);
   let seq = 0;
   let reqSeq = 1;
@@ -1019,7 +1023,7 @@ function startSandboxGuest(): void {
   const pendingMermaid = new Map<number, (res: MdxMermaidResult | null) => void>();
 
   const postToHost = (payload: Record<string, unknown>) => {
-    window.parent.postMessage({ tag: MDX_FRAME_TAG, ...payload }, "*");
+    window.parent.postMessage({ tag: MDX_FRAME_TAG, nonce: channelNonce, ...payload }, "*");
   };
 
   const components = createGuestDocsComponents({
@@ -1048,6 +1052,7 @@ function startSandboxGuest(): void {
     if (event.source !== window.parent) return;
     const data = event.data as {
       tag?: unknown;
+      nonce?: unknown;
       op?: unknown;
       theme?: { dark: boolean; vars: Record<string, string> };
       fontSize?: number;
@@ -1058,7 +1063,7 @@ function startSandboxGuest(): void {
       mime?: string | null;
       result?: MdxMermaidResult | null;
     } | null;
-    if (!data || data.tag !== MDX_FRAME_TAG) return;
+    if (!data || data.tag !== MDX_FRAME_TAG || data.nonce !== channelNonce) return;
 
     if (data.op === "ping") {
       postToHost({ op: "guestReady" });

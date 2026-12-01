@@ -60,7 +60,7 @@ describe("view helpers", () => {
     const doc = frameDocument("<p>hi</p>", { dark: true, vars: {} });
     expect(doc).toContain(`content="${FRAME_CSP}"`);
     expect(FRAME_CSP).toContain("default-src 'none'");
-    expect(FRAME_CSP).not.toMatch(/https?:|connect-src/);
+    expect(FRAME_CSP).not.toMatch(/https?:|connect-src|blob:/);
     expect(doc).toContain("window.openidea = Object.freeze");
     expect(doc.indexOf("Content-Security-Policy")).toBeLessThan(doc.indexOf("<p>hi</p>"));
   });

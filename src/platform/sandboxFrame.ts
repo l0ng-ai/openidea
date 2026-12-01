@@ -4,12 +4,12 @@
  */
 import { resolveTokenColor, toRgb } from "./cssColor";
 
-export const SANDBOX_FRAME_CSP =
+export const MDX_FRAME_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:";
 
 export const SANDBOX_FRAME_TAG = "openidea-view";
 
-export const SANDBOX_FRAME_HOST_PATH = ".frame";
+export const MDX_FRAME_HOST_PATH = ".mdx-frame";
 
 const SANDBOX_THEME_TOKENS = {
   "--openidea-bg": "--bg-island",

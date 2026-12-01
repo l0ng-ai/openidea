@@ -11669,5 +11669,7 @@
   "Import \"{rawSpec}\" resolves outside the project root": "导入 \"{rawSpec}\" 解析到了项目根目录之外",
   "Cannot find module \"{rawSpec}\" from {importerPath}": "无法从 {importerPath} 找到模块 \"{rawSpec}\"",
   "Cannot find root-relative module \"{rawSpec}\"": "无法找到根相对模块 \"{rawSpec}\"",
-  "Cannot resolve module \"{rawSpec}\" from {importerPath}": "无法从 {importerPath} 解析模块 \"{rawSpec}\""
+  "Cannot resolve module \"{rawSpec}\" from {importerPath}": "无法从 {importerPath} 解析模块 \"{rawSpec}\"",
+  "Open External Link?": "打开外部链接？",
+  "This MDX preview wants to open an external URL in your browser:": "此 MDX 预览请求在浏览器中打开外部链接："
 }

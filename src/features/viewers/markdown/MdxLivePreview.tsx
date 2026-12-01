@@ -10,21 +10,20 @@ import clsx from "clsx";
 import guestBundleCode from "virtual:mdx-guest-bundle";
 import { tx } from "@/platform/i18n";
 import { isTauri, onIdeEvent } from "@/platform/ipc";
-import { openExternalUrl } from "@/platform/openUrl";
+import { isOpenable, openExternalUrl } from "@/platform/openUrl";
 import { dirname, useProject } from "@/platform/project";
 import {
-  SANDBOX_FRAME_CSP,
-  SANDBOX_FRAME_HOST_PATH,
+  MDX_FRAME_CSP,
+  MDX_FRAME_HOST_PATH,
   SANDBOX_FRAME_TAG,
   sandboxFrameTheme,
   sandboxFrameUrl,
   type SandboxFrameTheme,
 } from "@/platform/sandboxFrame";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
-import { Button, IconButton, T } from "@/ui";
+import { Button, Dialog, IconButton, T } from "@/ui";
 import { maybeEditorService } from "@/workbench/contributions";
-import { imageUrl } from "../previewImages";
-import { invalidateMediaCache, readMediaBytes } from "../previewMedia";
+import { invalidateMediaCache } from "../previewMedia";
 import {
   createDefaultMdxFs,
   resolveAndBundleMdx,
@@ -103,7 +102,13 @@ summary{font-weight:600;cursor:pointer;color:var(--openidea-fg-strong)}
 [data-mdx-param-head]>span{color:var(--openidea-fg-muted);font-size:0.9em}
 `;
 
-function buildGuestHtml(initialTheme: SandboxFrameTheme, fontSize: number): string {
+function createChannelNonce(): string {
+  const bytes = new Uint32Array(4);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (n) => n.toString(16).padStart(8, "0")).join("");
+}
+
+function buildGuestHtml(initialTheme: SandboxFrameTheme, fontSize: number, channelNonce: string): string {
   const safeScript = guestBundleCode.replace(/<\/(script)/gi, "<\\/$1");
   const varsStyle = Object.entries(initialTheme.vars)
     .filter(([k]) => k.startsWith("--openidea-"))
@@ -112,9 +117,10 @@ function buildGuestHtml(initialTheme: SandboxFrameTheme, fontSize: number): stri
   const darkCls = initialTheme.dark ? ' class="dark"' : "";
   return [
     `<!doctype html><html${darkCls} data-theme="${initialTheme.dark ? "dark" : "light"}" style="${varsStyle};--mdx-preview-font-size:${fontSize}px">`,
-    `<head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${SANDBOX_FRAME_CSP}">`,
+    `<head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${MDX_FRAME_CSP}">`,
     `<style>${GUEST_STYLES}</style></head>`,
     `<body><div id="mdx-stage"><div id="root"></div><div id="mdx-mount"></div></div>`,
+    `<script>window.__OPENIDEA_MDX_NONCE__=${JSON.stringify(channelNonce)};</script>`,
     `<script>${safeScript}</script></body></html>`,
   ].join("");
 }
@@ -146,18 +152,30 @@ export function MdxLivePreview({
   const guestReadyRef = useRef(false);
   const latestBundleRef = useRef<MdxBundlePayload | null>(null);
   const evalSeqRef = useRef(0);
+  const fontSizeRef = useRef(fontSize);
 
   const [refreshTick, setRefreshTick] = useState(0);
   const [depCount, setDepCount] = useState(0);
   const [error, setError] = useState<MdxPreviewError | null>(null);
+  const [pendingExternalUrl, setPendingExternalUrl] = useState<string | null>(null);
 
   const themeSnap = useSyncExternalStore(subscribeTheme, themeKey, () => "");
-  const [initialDoc] = useState(() => buildGuestHtml(sandboxFrameTheme(), fontSize));
-  const frameHostUrl = isTauri() ? sandboxFrameUrl(SANDBOX_FRAME_HOST_PATH) : null;
+  const [initialFrame] = useState(() => {
+    const nonce = createChannelNonce();
+    return { nonce, html: buildGuestHtml(sandboxFrameTheme(), fontSize, nonce) };
+  });
+  const channelNonceRef = useRef<string>(initialFrame.nonce);
+  const frameHostUrl = isTauri() ? sandboxFrameUrl(MDX_FRAME_HOST_PATH) : null;
 
-  const postToGuest = useCallback((payload: Record<string, unknown>) => {
-    frameRef.current?.contentWindow?.postMessage({ tag: MDX_FRAME_TAG, ...payload }, "*");
+  const postToGuest = useCallback((payload: Record<string, unknown>, expectedNonce?: string) => {
+    const activeNonce = channelNonceRef.current;
+    if (expectedNonce !== undefined && expectedNonce !== activeNonce) return;
+    frameRef.current?.contentWindow?.postMessage({ tag: MDX_FRAME_TAG, nonce: activeNonce, ...payload }, "*");
   }, []);
+
+  useEffect(() => {
+    fontSizeRef.current = fontSize;
+  }, [fontSize]);
 
   useEffect(() => {
     if (!guestReadyRef.current) return;
@@ -188,7 +206,7 @@ export function MdxLivePreview({
           setDepCount(bundle.dependencyCount);
           setError(null);
           if (guestReadyRef.current) {
-            postToGuest({ op: "evaluate", bundle, theme: sandboxFrameTheme(), fontSize });
+            postToGuest({ op: "evaluate", bundle, theme: sandboxFrameTheme(), fontSize: fontSizeRef.current });
           }
         },
         (err: unknown) => {
@@ -202,13 +220,14 @@ export function MdxLivePreview({
       );
     }, 100);
     return () => window.clearTimeout(timer);
-  }, [allowedRoots, fontSize, path, postToGuest, refreshTick, text]);
+  }, [allowedRoots, path, postToGuest, refreshTick, text]);
 
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       if (e.source !== frameRef.current?.contentWindow) return;
       const d = e.data as {
         tag?: unknown;
+        nonce?: unknown;
         ready?: unknown;
         op?: unknown;
         href?: unknown;
@@ -220,21 +239,29 @@ export function MdxLivePreview({
       if (!d) return;
 
       if (d.tag === SANDBOX_FRAME_TAG && d.ready === true) {
-        frameRef.current?.contentWindow?.postMessage({ tag: SANDBOX_FRAME_TAG, document: initialDoc }, "*");
+        const nextNonce = createChannelNonce();
+        channelNonceRef.current = nextNonce;
+        guestReadyRef.current = false;
+        const nextDoc = buildGuestHtml(sandboxFrameTheme(), fontSizeRef.current, nextNonce);
+        frameRef.current?.contentWindow?.postMessage({ tag: SANDBOX_FRAME_TAG, document: nextDoc }, "*");
         return;
       }
 
-      if (d.tag !== MDX_FRAME_TAG) return;
+      if (d.tag !== MDX_FRAME_TAG || d.nonce !== channelNonceRef.current) return;
+      const expectedNonce = channelNonceRef.current;
 
       if (d.op === "guestReady") {
         guestReadyRef.current = true;
         if (latestBundleRef.current) {
-          postToGuest({
-            op: "evaluate",
-            bundle: latestBundleRef.current,
-            theme: sandboxFrameTheme(),
-            fontSize,
-          });
+          postToGuest(
+            {
+              op: "evaluate",
+              bundle: latestBundleRef.current,
+              theme: sandboxFrameTheme(),
+              fontSize: fontSizeRef.current,
+            },
+            expectedNonce,
+          );
         }
       } else if (d.op === "rendered") {
         setError(null);
@@ -244,75 +271,66 @@ export function MdxLivePreview({
         const href = d.href;
         const target = resolveLink(path, href);
         if (target?.kind === "external") {
-          void openExternalUrl(target.url);
+          if (isOpenable(target.url)) {
+            setPendingExternalUrl((cur) => cur ?? target.url);
+          }
           return;
         }
         const fs = createDefaultMdxFs(allowedRoots);
         void resolveMdxWorkspaceLink(fs, path, href).then((wsTarget) => {
-          const dest = wsTarget ?? (target?.kind === "file" ? target : null);
-          if (!dest) return;
-          void maybeEditorService()?.openFile(dest.path, {
+          if (channelNonceRef.current !== expectedNonce || !wsTarget) return;
+          void maybeEditorService()?.openFile(wsTarget.path, {
             focus: true,
-            ...(dest.line !== undefined ? { selection: { line: dest.line, col: 0 } } : {}),
+            ...(wsTarget.line !== undefined ? { selection: { line: wsTarget.line, col: 0 } } : {}),
           });
         });
       } else if (d.op === "resolveImage" && typeof d.reqId === "number" && typeof d.src === "string") {
         const reqId = d.reqId;
         const src = d.src;
         const fs = createDefaultMdxFs(allowedRoots);
-        void resolveMdxImageDataUrl(fs, path, src).then((resolved) => {
-          if (resolved) {
-            postToGuest({ op: "imageResolved", reqId, dataUrl: resolved });
-            return;
-          }
-          const target = resolveLink(path, src);
-          if (target?.kind === "file") {
-            void imageUrl(target.path).then(
-              (dataUrl) => postToGuest({ op: "imageResolved", reqId, dataUrl }),
-              () => postToGuest({ op: "imageResolved", reqId, dataUrl: null }),
-            );
-          } else {
-            postToGuest({ op: "imageResolved", reqId, dataUrl: null });
-          }
-        });
+        void resolveMdxImageDataUrl(fs, path, src).then(
+          (resolved) => postToGuest({ op: "imageResolved", reqId, dataUrl: resolved }, expectedNonce),
+          () => postToGuest({ op: "imageResolved", reqId, dataUrl: null }, expectedNonce),
+        );
       } else if (d.op === "resolveMedia" && typeof d.reqId === "number" && typeof d.src === "string") {
         const reqId = d.reqId;
         const src = d.src;
         const fs = createDefaultMdxFs(allowedRoots);
-        void resolveMdxMediaBytes(fs, path, src).then((resolved) => {
-          if (resolved) {
-            postToGuest({ op: "mediaResolved", reqId, bytes: resolved.bytes, mime: resolved.mime });
-            return;
-          }
-          const target = resolveLink(path, src);
-          if (target?.kind === "file") {
-            void readMediaBytes(target.path).then(
-              (loaded) => postToGuest({ op: "mediaResolved", reqId, bytes: loaded.bytes, mime: loaded.mime }),
-              () => postToGuest({ op: "mediaResolved", reqId, bytes: null, mime: null }),
-            );
-          } else {
-            postToGuest({ op: "mediaResolved", reqId, bytes: null, mime: null });
-          }
-        });
+        void resolveMdxMediaBytes(fs, path, src).then(
+          (resolved) =>
+            postToGuest(
+              {
+                op: "mediaResolved",
+                reqId,
+                bytes: resolved?.bytes ?? null,
+                mime: resolved?.mime ?? null,
+              },
+              expectedNonce,
+            ),
+          () => postToGuest({ op: "mediaResolved", reqId, bytes: null, mime: null }, expectedNonce),
+        );
       } else if (d.op === "renderMermaid" && typeof d.reqId === "number" && typeof d.source === "string") {
         const reqId = d.reqId;
         void renderMermaidSvg(d.source).then(
-          (result) => postToGuest({ op: "mermaidRendered", reqId, result }),
+          (result) => postToGuest({ op: "mermaidRendered", reqId, result }, expectedNonce),
           (err: unknown) =>
-            postToGuest({
-              op: "mermaidRendered",
-              reqId,
-              result: { error: err instanceof Error ? err.message : String(err) },
-            }),
+            postToGuest(
+              {
+                op: "mermaidRendered",
+                reqId,
+                result: { error: err instanceof Error ? err.message : String(err) },
+              },
+              expectedNonce,
+            ),
         );
       }
     };
     window.addEventListener("message", onMessage);
-    postToGuest({ op: "ping" });
+    if (!frameHostUrl) postToGuest({ op: "ping" });
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [allowedRoots, fontSize, initialDoc, path, postToGuest]);
+  }, [allowedRoots, frameHostUrl, path, postToGuest]);
 
   const locationSuffix =
     error?.line !== undefined ? `:${error.line}${error.column !== undefined ? `:${error.column}` : ""}` : "";
@@ -366,7 +384,6 @@ export function MdxLivePreview({
           title={tx("MDX preview")}
           sandbox="allow-scripts"
           src={frameHostUrl}
-          onLoad={() => postToGuest({ op: "ping" })}
         />
       ) : (
         <iframe
@@ -375,10 +392,36 @@ export function MdxLivePreview({
           data-mdx-path={path}
           title={tx("MDX preview")}
           sandbox="allow-scripts"
-          srcDoc={initialDoc}
+          srcDoc={initialFrame.html}
           onLoad={() => postToGuest({ op: "ping" })}
         />
       )}
+
+      <Dialog
+        open={pendingExternalUrl !== null}
+        icon="warning"
+        title="Open External Link?"
+        onClose={() => setPendingExternalUrl(null)}
+        buttons={[
+          { label: "Cancel", role: "cancel", autoFocus: true },
+          {
+            label: "Open",
+            role: "default",
+            onClick: () => {
+              const url = pendingExternalUrl;
+              setPendingExternalUrl(null);
+              if (url) void openExternalUrl(url);
+            },
+          },
+        ]}
+      >
+        <p>
+          <T>This MDX preview wants to open an external URL in your browser:</T>
+        </p>
+        <p style={{ wordBreak: "break-all", fontFamily: "var(--font-mono)", fontSize: "0.9em" }}>
+          {pendingExternalUrl}
+        </p>
+      </Dialog>
     </div>
   );
 }

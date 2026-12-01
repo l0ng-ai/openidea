@@ -319,7 +319,11 @@ export interface MermaidPass {
  * output per block index of the same preview (updated in place) and stands in
  * while a changed diagram renders. Cached results are applied synchronously.
  */
-export function renderMermaidIn(root: HTMLElement, previous: Node[] = [], defer?: () => boolean): MermaidPass {
+export function renderMermaidIn(
+  root: HTMLElement,
+  previous: Node[] = [],
+  defer?: (hasPrevious: boolean) => boolean,
+): MermaidPass {
   const blocks = [...root.querySelectorAll<HTMLElement>(MERMAID_SELECTOR)];
   let live = true;
   if (!blocks.length) return { async: false, done: Promise.resolve(), cancel: () => {} };
@@ -346,14 +350,15 @@ export function renderMermaidIn(root: HTMLElement, previous: Node[] = [], defer?
       return;
     }
     drawn.delete(block);
-    if (defer?.()) {
+    const hasPrevious = Boolean(previous[i] || block.querySelector(`:scope > .${OUTPUT_CLASS}`));
+    if (defer?.(hasPrevious)) {
       if (!block.querySelector(`:scope > .${OUTPUT_CLASS}`)) show(block, null, previous[i]);
       return;
     }
     show(block, null, previous[i]);
     let result = rendering.get(k);
     if (!result) {
-      result = enqueue(source, key, () => live && !defer?.());
+      result = enqueue(source, key, () => live && !defer?.(hasPrevious));
       rendering.set(k, result);
     }
     pending.push(

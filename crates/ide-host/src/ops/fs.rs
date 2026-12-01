@@ -15,6 +15,12 @@ pub async fn fs_entry_kind(host: &Host, path: PathBuf) -> IdeResult<ide_vfs::Ent
     .await
 }
 
+/// Resolves symlinks and returns the canonical path on disk.
+#[command(trust = always)]
+pub async fn fs_canonicalize(host: &Host, path: PathBuf) -> IdeResult<ide_core::IpcPath> {
+    host.blocking(move || Ok(dunce::canonicalize(&path)?.into())).await
+}
+
 #[command(trust = always)]
 pub async fn fs_compare_directories(
     host: &Host,
@@ -421,10 +427,29 @@ mod tests {
         assert!(!inside_any_root(Path::new("/home/me/.ssh/id_rsa"), &roots));
         assert!(!inside_any_root(Path::new("/work/spec.pdf"), &[]));
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonicalize_detects_symlink_escape_outside_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let secret = outside.join("secret.ts");
+        std::fs::write(&secret, "export const secret = 1;").unwrap();
+        let link = root.join("link.ts");
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+
+        let canon_root = dunce::canonicalize(&root).unwrap();
+        let canon_link = dunce::canonicalize(&link).unwrap();
+        assert!(!inside_any_root(&canon_link, &[canon_root]));
+    }
 }
 
 ide_command::domain!(
     fs:
+    fs_canonicalize,
     fs_compare_directories,
     fs_copy,
     fs_copy_merge,

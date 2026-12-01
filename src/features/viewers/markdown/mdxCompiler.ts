@@ -109,6 +109,8 @@ export interface MdxFsAdapter {
   readImageDataUrl(absPath: string): Promise<string>;
   readMediaBytes?(absPath: string): Promise<MdxMediaPayload>;
   listDirCss?(dirPath: string): Promise<string[]>;
+  /** Resolves symlinks to a canonical POSIX path, or null when the path cannot be resolved. */
+  realpath?(absPath: string): Promise<string | null>;
 }
 
 interface HastNode {
@@ -143,6 +145,14 @@ function isDeclarationFile(p: string): boolean {
   return lower.endsWith(".d.ts") || lower.endsWith(".d.mts") || lower.endsWith(".d.cts");
 }
 
+function decodeLenient(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
 export function withinAllowedRoots(candidate: string, allowedRoots: readonly string[]): boolean {
   const norm = normalizePosix(candidate);
   return allowedRoots.some((rawRoot) => {
@@ -152,8 +162,43 @@ export function withinAllowedRoots(candidate: string, allowedRoots: readonly str
   });
 }
 
+async function resolveRealpath(fs: MdxFsAdapter, absPath: string): Promise<string | null> {
+  const norm = normalizePosix(absPath);
+  if (!fs.realpath) return norm;
+  const resolved = await fs.realpath(norm).catch(() => null);
+  return resolved ? normalizePosix(resolved) : null;
+}
+
+async function isWithinAllowedRootsCanonical(fs: MdxFsAdapter, candidate: string): Promise<boolean> {
+  const norm = normalizePosix(candidate);
+  if (!withinAllowedRoots(norm, fs.allowedRoots)) return false;
+  if (!fs.realpath) return true;
+  const canonCandidate = await resolveRealpath(fs, norm);
+  if (!canonCandidate) return false;
+  const canonRoots = (await Promise.all(fs.allowedRoots.map((root) => resolveRealpath(fs, root)))).filter(
+    (r): r is string => r !== null,
+  );
+  if (canonRoots.length === 0) return false;
+  return withinAllowedRoots(canonCandidate, canonRoots);
+}
+
+async function isWithinDirCanonical(fs: MdxFsAdapter, candidate: string, dir: string): Promise<boolean> {
+  const normCandidate = normalizePosix(candidate);
+  const normDir = normalizePosix(dir);
+  if (!withinAllowedRoots(normCandidate, [normDir])) return false;
+  if (!fs.realpath) return true;
+  const [canonCandidate, canonDir] = await Promise.all([
+    resolveRealpath(fs, normCandidate),
+    resolveRealpath(fs, normDir),
+  ]);
+  if (!canonCandidate || !canonDir) return false;
+  return withinAllowedRoots(canonCandidate, [canonDir]);
+}
+
 export function createDefaultMdxFs(allowedRoots: readonly string[]): MdxFsAdapter {
   const probeCache = new Map<string, Promise<{ isFile: boolean }>>();
+  const realpathCache = new Map<string, Promise<string | null>>();
+  let canonicalRootsPromise: Promise<string[]> | null = null;
 
   const readMemFile = async (absPath: string): Promise<string | undefined> => {
     if (isTauri()) return undefined;
@@ -162,15 +207,59 @@ export function createDefaultMdxFs(allowedRoots: readonly string[]): MdxFsAdapte
     return mem.files?.get(absPath);
   };
 
+  const realpath = (absPath: string): Promise<string | null> => {
+    const norm = normalizePosix(absPath);
+    if (!isTauri()) return Promise.resolve(norm);
+    let pending = realpathCache.get(norm);
+    if (!pending) {
+      pending = call(commands.fsCanonicalize(norm)).then(
+        (resolved) => normalizePosix(resolved),
+        async () => {
+          // Allow an open unsaved buffer whose file is not yet on disk if its parent dir resolves cleanly.
+          if (editorsFor(norm)[0]) {
+            const parent = dirnamePosix(norm);
+            const base = norm.slice(norm.lastIndexOf("/") + 1);
+            if (parent !== norm && base) {
+              const canonParent = await call(commands.fsCanonicalize(parent)).then(
+                (p) => normalizePosix(p),
+                () => null,
+              );
+              if (canonParent) return joinPath(canonParent, base);
+            }
+          }
+          return null;
+        },
+      );
+      realpathCache.set(norm, pending);
+    }
+    return pending;
+  };
+
+  const getCanonicalRoots = (): Promise<string[]> => {
+    canonicalRootsPromise ??= Promise.all(allowedRoots.map((r) => realpath(r))).then((resolved) =>
+      resolved.filter((r): r is string => r !== null),
+    );
+    return canonicalRootsPromise;
+  };
+
+  const isAllowedPath = async (absPath: string): Promise<boolean> => {
+    const norm = normalizePosix(absPath);
+    if (!withinAllowedRoots(norm, allowedRoots)) return false;
+    if (!isTauri()) return true;
+    const [canon, roots] = await Promise.all([realpath(norm), getCanonicalRoots()]);
+    return canon !== null && roots.length > 0 && withinAllowedRoots(canon, roots);
+  };
+
   const statFile = (absPath: string): Promise<{ isFile: boolean }> => {
     if (!withinAllowedRoots(absPath, allowedRoots)) {
       return Promise.resolve({ isFile: false });
     }
-    const open = editorsFor(absPath)[0];
-    if (open) return Promise.resolve({ isFile: true });
     let pending = probeCache.get(absPath);
     if (!pending) {
       pending = (async () => {
+        if (!(await isAllowedPath(absPath))) return { isFile: false };
+        const open = editorsFor(absPath)[0];
+        if (open) return { isFile: true };
         const memHit = await readMemFile(absPath);
         if (memHit !== undefined) return { isFile: true };
         return call(commands.fsProbe(absPath)).then(
@@ -185,9 +274,10 @@ export function createDefaultMdxFs(allowedRoots: readonly string[]): MdxFsAdapte
 
   return {
     allowedRoots,
+    realpath,
     existsFile: async (absPath) => (await statFile(absPath)).isFile,
     readText: async (absPath) => {
-      if (!withinAllowedRoots(absPath, allowedRoots)) {
+      if (!(await isAllowedPath(absPath))) {
         throw new Error(`Import path escapes project root: ${absPath}`);
       }
       const open = editorsFor(absPath)[0];
@@ -197,20 +287,20 @@ export function createDefaultMdxFs(allowedRoots: readonly string[]): MdxFsAdapte
       return call(commands.fsReadText(absPath));
     },
     readImageDataUrl: async (absPath) => {
-      if (!withinAllowedRoots(absPath, allowedRoots)) {
+      if (!(await isAllowedPath(absPath))) {
         throw new Error(`Asset path escapes project root: ${absPath}`);
       }
       return imageUrl(absPath);
     },
     readMediaBytes: async (absPath) => {
-      if (!withinAllowedRoots(absPath, allowedRoots)) {
+      if (!(await isAllowedPath(absPath))) {
         throw new Error(`Media path escapes project root: ${absPath}`);
       }
       return readMediaBytes(absPath);
     },
     listDirCss: async (dirPath) => {
       const normDir = normalizePosix(dirPath).replace(/\/+$/, "");
-      if (!withinAllowedRoots(normDir, allowedRoots)) return [];
+      if (!(await isAllowedPath(normDir))) return [];
       if (!isTauri()) {
         const { docBackend } = await import("@/editor/core/backend");
         const mem = docBackend() as { files?: Map<string, string> };
@@ -223,10 +313,12 @@ export function createDefaultMdxFs(allowedRoots: readonly string[]): MdxFsAdapte
           .sort();
       }
       const entries = await call(commands.fsReadDir(normDir)).catch(() => []);
-      return entries
+      const candidates = entries
         .filter((e) => e.kind === "file" && e.name.toLowerCase().endsWith(".css"))
         .map((e) => normalizePosix(e.path))
         .sort();
+      const checked = await Promise.all(candidates.map(async (p) => ((await isAllowedPath(p)) ? p : null)));
+      return checked.filter((p): p is string => p !== null);
     },
   };
 }
@@ -586,13 +678,21 @@ function ancestorDirs(startDir: string, allowedRoots: readonly string[]): string
   return dirs;
 }
 
-async function probeCandidate(fs: MdxFsAdapter, baseCandidate: string): Promise<string | null> {
+async function probeCandidate(fs: MdxFsAdapter, baseCandidate: string, containingDir?: string): Promise<string | null> {
   const norm = normalizePosix(baseCandidate);
   if (!withinAllowedRoots(norm, fs.allowedRoots)) return null;
+  if (containingDir && !withinAllowedRoots(norm, [containingDir])) return null;
 
-  if (!isDeclarationFile(norm) && (await fs.existsFile(norm))) {
-    return norm;
-  }
+  const accept = async (candidate: string): Promise<string | null> => {
+    if (isDeclarationFile(candidate)) return null;
+    if (!(await fs.existsFile(candidate))) return null;
+    if (!(await isWithinAllowedRootsCanonical(fs, candidate))) return null;
+    if (containingDir && !(await isWithinDirCanonical(fs, candidate, containingDir))) return null;
+    return candidate;
+  };
+
+  const direct = await accept(norm);
+  if (direct) return direct;
 
   const tsRemaps: Array<[string, readonly string[]]> = [
     [".js", [".tsx", ".ts", ".jsx"]],
@@ -605,21 +705,22 @@ async function probeCandidate(fs: MdxFsAdapter, baseCandidate: string): Promise<
       const stem = norm.slice(0, -jsExt.length);
       for (const ext of tsExts) {
         // oxlint-disable-next-line no-await-in-loop -- sequential priority order mirrors TypeScript resolution
-        if (await fs.existsFile(`${stem}${ext}`)) return `${stem}${ext}`;
+        const hit = await accept(`${stem}${ext}`);
+        if (hit) return hit;
       }
     }
   }
 
   for (const ext of CODE_EXTENSIONS) {
-    const withExt = `${norm}${ext}`;
     // oxlint-disable-next-line no-await-in-loop -- deterministic extension precedence
-    if (!isDeclarationFile(withExt) && (await fs.existsFile(withExt))) return withExt;
+    const hit = await accept(`${norm}${ext}`);
+    if (hit) return hit;
   }
 
   for (const idx of INDEX_FILES) {
-    const idxPath = joinPath(norm, idx);
     // oxlint-disable-next-line no-await-in-loop -- deterministic index file precedence
-    if (await fs.existsFile(idxPath)) return idxPath;
+    const hit = await accept(joinPath(norm, idx));
+    if (hit) return hit;
   }
 
   return null;
@@ -630,7 +731,7 @@ async function loadTsconfigOptions(
   cfgPath: string,
   depth = 0,
 ): Promise<{ baseDir: string; compilerOptions: Record<string, unknown> } | null> {
-  if (depth > 5 || !(await fs.existsFile(cfgPath))) return null;
+  if (depth > 5 || !(await fs.existsFile(cfgPath)) || !(await isWithinAllowedRootsCanonical(fs, cfgPath))) return null;
   let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse(stripJsonc(await fs.readText(cfgPath))) as Record<string, unknown>;
@@ -794,7 +895,7 @@ async function resolveNodeModules(
     const pkgDir = joinPath(dir, `node_modules/${pkgName}`);
     const pkgJsonPath = joinPath(pkgDir, "package.json");
     // oxlint-disable-next-line no-await-in-loop -- walks nearest node_modules upward
-    const hasPkgJson = await fs.existsFile(pkgJsonPath);
+    const hasPkgJson = (await fs.existsFile(pkgJsonPath)) && (await isWithinAllowedRootsCanonical(fs, pkgJsonPath));
     let pkgJson: Record<string, unknown> | null = null;
     if (hasPkgJson) {
       try {
@@ -805,7 +906,7 @@ async function resolveNodeModules(
       }
     }
 
-    const applyBrowserRemap = async (resolved: string): Promise<{ path: string; disabled?: boolean }> => {
+    const applyBrowserRemap = async (resolved: string): Promise<{ path: string; disabled?: boolean } | null> => {
       if (pkgJson?.browser && typeof pkgJson.browser === "object") {
         const browserMap = pkgJson.browser as Record<string, unknown>;
         const match = Object.entries(browserMap).find(([fromRel]) => {
@@ -816,8 +917,8 @@ async function resolveNodeModules(
           const [, toVal] = match;
           if (toVal === false) return { path: resolved, disabled: true };
           if (typeof toVal === "string") {
-            const mapped = (await probeCandidate(fs, joinPath(pkgDir, toVal))) ?? joinPath(pkgDir, toVal);
-            return { path: mapped };
+            const mapped = await probeCandidate(fs, joinPath(pkgDir, toVal), pkgDir);
+            return mapped ? { path: mapped } : null;
           }
         }
       }
@@ -827,12 +928,16 @@ async function resolveNodeModules(
     if (pkgJson && "exports" in pkgJson) {
       const expTarget = resolveExportsField(pkgJson.exports, subpath);
       if (expTarget) {
-        // oxlint-disable-next-line no-await-in-loop -- resolves matched exports target
-        const found = await probeCandidate(fs, joinPath(pkgDir, expTarget));
-        if (found) {
-          // oxlint-disable-next-line no-await-in-loop -- applies browser field remapping
-          return applyBrowserRemap(found);
+        const trimmedTarget = expTarget.trim();
+        const candidate = joinPath(pkgDir, trimmedTarget);
+        if (!(trimmedTarget === "." || trimmedTarget.startsWith("./")) || !withinAllowedRoots(candidate, [pkgDir])) {
+          return null;
         }
+        // oxlint-disable-next-line no-await-in-loop -- resolves matched exports target within package dir
+        const found = await probeCandidate(fs, candidate, pkgDir);
+        if (!found) return null;
+        // oxlint-disable-next-line no-await-in-loop -- applies browser field remapping
+        return applyBrowserRemap(found);
       }
     }
 
@@ -842,25 +947,28 @@ async function resolveNodeModules(
         for (const entry of entries) {
           if (typeof entry !== "string") continue;
           // oxlint-disable-next-line no-await-in-loop -- tries package entry fields in priority order
-          const found = await probeCandidate(fs, joinPath(pkgDir, entry));
+          const found = await probeCandidate(fs, joinPath(pkgDir, entry), pkgDir);
           if (found) {
             // oxlint-disable-next-line no-await-in-loop -- applies browser field remapping
-            return applyBrowserRemap(found);
+            const remapped = await applyBrowserRemap(found);
+            if (remapped) return remapped;
           }
         }
       }
       // oxlint-disable-next-line no-await-in-loop -- probes package index fallback
-      const idxFound = await probeCandidate(fs, pkgDir);
+      const idxFound = await probeCandidate(fs, pkgDir, pkgDir);
       if (idxFound) {
         // oxlint-disable-next-line no-await-in-loop -- applies browser field remapping
-        return applyBrowserRemap(idxFound);
+        const remapped = await applyBrowserRemap(idxFound);
+        if (remapped) return remapped;
       }
     } else {
       // oxlint-disable-next-line no-await-in-loop -- probes package subpath
-      const subFound = await probeCandidate(fs, joinPath(pkgDir, subpath));
+      const subFound = await probeCandidate(fs, joinPath(pkgDir, subpath), pkgDir);
       if (subFound) {
         // oxlint-disable-next-line no-await-in-loop -- applies browser field remapping
-        return applyBrowserRemap(subFound);
+        const remapped = await applyBrowserRemap(subFound);
+        if (remapped) return remapped;
       }
     }
   }
@@ -1087,7 +1195,7 @@ export async function resolveAndBundleMdx(options: {
     const loadedCss = await Promise.all(
       cssFiles.map(async (cssPath) => ({
         id: cssPath,
-        cssText: await fs.readText(cssPath).catch(() => ""),
+        cssText: (await isWithinAllowedRootsCanonical(fs, cssPath)) ? await fs.readText(cssPath).catch(() => "") : "",
       })),
     );
     for (const item of loadedCss) {
@@ -1110,14 +1218,16 @@ export async function resolveAndBundleMdx(options: {
 
 export async function resolveMdxImageDataUrl(fs: MdxFsAdapter, entryPath: string, src: string): Promise<string | null> {
   const clean = stripResourceQuery(src.trim());
-  if (!clean) return null;
+  if (!clean || /^[a-z][a-z0-9+.-]*:/i.test(clean) || clean.startsWith("//")) return null;
+  const decoded = decodeLenient(clean);
   const normEntry = normalizePosix(entryPath);
   const entryDir = dirnamePosix(normEntry);
-  const candidates = clean.startsWith("/")
-    ? await resolveRootRelativeCandidates(fs, clean, entryDir, entryDir)
-    : [joinPath(entryDir, clean)];
+  const candidates = decoded.startsWith("/")
+    ? await resolveRootRelativeCandidates(fs, decoded, entryDir, entryDir)
+    : [joinPath(entryDir, decoded)];
   for (const cand of candidates) {
-    if (!withinAllowedRoots(cand, fs.allowedRoots)) continue;
+    // oxlint-disable-next-line no-await-in-loop -- checks canonical root containment before reading
+    if (!(await isWithinAllowedRootsCanonical(fs, cand))) continue;
     // oxlint-disable-next-line no-await-in-loop -- tries docs root before workspace root
     if (await fs.existsFile(cand)) {
       // oxlint-disable-next-line no-await-in-loop -- reads matched image
@@ -1138,20 +1248,25 @@ export async function resolveMdxMediaBytes(
 
   if (trimmed.startsWith(MDX_MEDIA_SENTINEL_PREFIX)) {
     const abs = normalizePosix(trimmed.slice(MDX_MEDIA_SENTINEL_PREFIX.length));
-    if (!withinAllowedRoots(abs, fs.allowedRoots) || !(await fs.existsFile(abs))) return null;
+    if (!isMediaPath(abs) || !(await isWithinAllowedRootsCanonical(fs, abs)) || !(await fs.existsFile(abs))) {
+      return null;
+    }
     return load(abs).catch(() => null);
   }
 
   const clean = stripResourceQuery(trimmed);
   if (!clean || /^[a-z][a-z0-9+.-]*:/i.test(clean) || clean.startsWith("//")) return null;
+  const decoded = decodeLenient(clean);
   const normEntry = normalizePosix(entryPath);
   const entryDir = dirnamePosix(normEntry);
-  const candidates = clean.startsWith("/")
-    ? await resolveRootRelativeCandidates(fs, clean, entryDir, entryDir)
-    : [joinPath(entryDir, clean)];
+  const candidates = decoded.startsWith("/")
+    ? await resolveRootRelativeCandidates(fs, decoded, entryDir, entryDir)
+    : [joinPath(entryDir, decoded)];
 
   for (const cand of candidates) {
-    if (!withinAllowedRoots(cand, fs.allowedRoots) || !isMediaPath(cand)) continue;
+    if (!isMediaPath(cand)) continue;
+    // oxlint-disable-next-line no-await-in-loop -- checks canonical root containment before reading
+    if (!(await isWithinAllowedRootsCanonical(fs, cand))) continue;
     // oxlint-disable-next-line no-await-in-loop -- tries docs root before workspace root
     if (await fs.existsFile(cand)) {
       // oxlint-disable-next-line no-await-in-loop -- loads matched media file
@@ -1167,22 +1282,26 @@ export async function resolveMdxWorkspaceLink(
   href: string,
 ): Promise<{ path: string; line?: number } | null> {
   const trimmed = href.trim();
-  if (!trimmed || trimmed.startsWith("#") || /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return null;
+  if (!trimmed || trimmed.startsWith("#") || /^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.startsWith("//")) {
+    return null;
+  }
   const [rawPath, frag] = trimmed.split("#", 2);
   if (!rawPath) return null;
+  const decodedPath = decodeLenient(rawPath);
   const lineMatch = frag ? /^L?(\d+)/i.exec(frag) : null;
   const line = lineMatch ? Math.max(0, Number.parseInt(lineMatch[1]!, 10) - 1) : undefined;
 
   const normEntry = normalizePosix(entryPath);
   const entryDir = dirnamePosix(normEntry);
-  const bases = rawPath.startsWith("/")
-    ? await resolveRootRelativeCandidates(fs, rawPath, entryDir, entryDir)
-    : [joinPath(entryDir, rawPath)];
+  const bases = decodedPath.startsWith("/")
+    ? await resolveRootRelativeCandidates(fs, decodedPath, entryDir, entryDir)
+    : [joinPath(entryDir, decodedPath)];
 
   for (const base of bases) {
     for (const suffix of ["", ".mdx", ".md", "/index.mdx", "/index.md"]) {
       const cand = `${base.replace(/\/+$/, "")}${suffix}`;
-      if (!withinAllowedRoots(cand, fs.allowedRoots)) continue;
+      // oxlint-disable-next-line no-await-in-loop -- checks canonical root containment
+      if (!(await isWithinAllowedRootsCanonical(fs, cand))) continue;
       // oxlint-disable-next-line no-await-in-loop -- deterministic doc link extension order
       if (await fs.existsFile(cand)) {
         return { path: cand, ...(line !== undefined ? { line } : {}) };

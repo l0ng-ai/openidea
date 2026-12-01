@@ -2,18 +2,28 @@
 // @vitest-environment-options { "url": "http://localhost:3000/index.html", "runScripts": "dangerously" }
 import { MDXProvider } from "@mdx-js/react";
 import { Text } from "@codemirror/state";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerAction } from "@/platform/actions";
-import type { ProjectInfo, Settings } from "@/platform/ipc";
+import { commands, type ProjectInfo, type Settings } from "@/platform/ipc";
+import * as openUrlModule from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
+import { MDX_FRAME_CSP, MDX_FRAME_HOST_PATH, SANDBOX_FRAME_TAG } from "@/platform/sandboxFrame";
+import { FRAME_CSP } from "@/features/plugins/views/frame";
 import { MarkdownEditor, useMdxTabExecution } from "./MarkdownEditor";
+import { MdxLivePreview } from "./MdxLivePreview";
 import { useLiveMarkdown } from "./live";
-import { type MdxFsAdapter, resolveAndBundleMdx, resolveMdxMediaBytes } from "./mdxCompiler";
+import {
+  type MdxFsAdapter,
+  resolveAndBundleMdx,
+  resolveMdxImageDataUrl,
+  resolveMdxMediaBytes,
+  resolveMdxWorkspaceLink,
+} from "./mdxCompiler";
 import { createGuestDocsComponents, evaluateMdxBundle } from "./mdxGuest";
 import { analyzeAndPreprocessMdx } from "./mdxStatic";
-import type { MdxMediaPayload } from "./mdxTypes";
+import { MDX_FRAME_TAG, type MdxMediaPayload } from "./mdxTypes";
 import { renderMarkdown } from "./render";
 
 function createMemMdxFs(
@@ -21,9 +31,18 @@ function createMemMdxFs(
   files: Record<string, string>,
   images: Record<string, string> = {},
   media: Record<string, MdxMediaPayload> = {},
+  symlinks: Record<string, string> = {},
 ): MdxFsAdapter {
+  const realpath = async (p: string): Promise<string | null> => {
+    for (const [link, target] of Object.entries(symlinks)) {
+      if (p === link) return target;
+      if (p.startsWith(`${link}/`)) return `${target}${p.slice(link.length)}`;
+    }
+    return p;
+  };
   return {
     allowedRoots,
+    realpath,
     existsFile: async (p) =>
       Object.prototype.hasOwnProperty.call(files, p) ||
       Object.prototype.hasOwnProperty.call(images, p) ||
@@ -400,6 +419,222 @@ describe("Sandboxed MDX bundler and guest evaluation", () => {
       }),
     ).rejects.toMatchObject({ kind: "module" });
   });
+
+  it("rejects symlinks resolving outside allowed roots for imports, assets, media, and workspace links", async () => {
+    const mp4Bytes = new Uint8Array([0x00, 0x00, 0x00, 0x18]);
+    const fs = createMemMdxFs(
+      ["/repo"],
+      {
+        "/repo/leak.ts": "export const s = 'secret';",
+        "/repo/docs/leak.mdx": "# Secret",
+      },
+      { "/repo/img.png": "data:image/png;base64,AAAA" },
+      { "/repo/clip.mp4": { bytes: mp4Bytes, mime: "video/mp4" } },
+      {
+        "/repo/leak.ts": "/outside/secret.ts",
+        "/repo/docs/leak.mdx": "/outside/secret.mdx",
+        "/repo/img.png": "/outside/secret.png",
+        "/repo/clip.mp4": "/outside/secret.mp4",
+      },
+    );
+
+    await expect(
+      resolveAndBundleMdx({
+        sourceText: 'import { s } from "./leak";\n\n{s}',
+        entryPath: "/repo/doc.mdx",
+        fs,
+      }),
+    ).rejects.toMatchObject({ kind: "module" });
+
+    expect(await resolveMdxImageDataUrl(fs, "/repo/doc.mdx", "./img.png")).toBeNull();
+    expect(await resolveMdxMediaBytes(fs, "/repo/doc.mdx", "./clip.mp4")).toBeNull();
+    expect(await resolveMdxWorkspaceLink(fs, "/repo/docs/guide.mdx", "./leak.mdx")).toBeNull();
+  });
+
+  it("requires package exports targets to stay inside their package directory (lexically and canonically)", async () => {
+    const fs = createMemMdxFs(
+      ["/repo", "/other-root"],
+      {
+        "/repo/node_modules/escape-lex/package.json": JSON.stringify({
+          name: "escape-lex",
+          exports: { ".": "../../secret.ts" },
+        }),
+        "/repo/secret.ts": "export const secret = 1;",
+        "/repo/node_modules/escape-sym/package.json": JSON.stringify({
+          name: "escape-sym",
+          exports: { ".": "./index.js" },
+        }),
+        "/repo/node_modules/escape-sym/index.js": "export const secret = 2;",
+      },
+      {},
+      {},
+      {
+        "/repo/node_modules/escape-sym/index.js": "/other-root/secret.js",
+      },
+    );
+
+    await expect(
+      resolveAndBundleMdx({
+        sourceText: 'import { secret } from "escape-lex";\n\n{secret}',
+        entryPath: "/repo/doc.mdx",
+        fs,
+      }),
+    ).rejects.toMatchObject({ kind: "module" });
+
+    await expect(
+      resolveAndBundleMdx({
+        sourceText: 'import { secret } from "escape-sym";\n\n{secret}',
+        entryPath: "/repo/doc.mdx",
+        fs,
+      }),
+    ).rejects.toMatchObject({ kind: "module" });
+  });
+});
+
+describe("Guest-to-host bridge security and frame CSP separation", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useProject.setState({ project: null, settings: null });
+  });
+
+  it("keeps blob: scoped to MDX_FRAME_CSP and off plugin FRAME_CSP", () => {
+    expect(FRAME_CSP).not.toContain("blob:");
+    expect(MDX_FRAME_CSP).toContain("img-src data: blob:");
+    expect(MDX_FRAME_CSP).toContain("media-src data: blob:");
+    expect(MDX_FRAME_HOST_PATH).toBe(".mdx-frame");
+  });
+
+  it("confirms external links in a host dialog, enforces per-document nonce, and drops out-of-root asset fallbacks", async () => {
+    const openSpy = vi.spyOn(openUrlModule, "openExternalUrl").mockResolvedValue();
+    useProject.setState({ project: { root: "/repo", trusted: true } as ProjectInfo });
+
+    render(<MdxLivePreview path="/repo/docs/guide.mdx" text="# Hello" fontSize={14} onExitLive={() => {}} />);
+
+    const iframe = screen.getByTitle("MDX preview") as HTMLIFrameElement;
+    const srcDoc = iframe.getAttribute("srcdoc") ?? "";
+    const nonceMatch = /__OPENIDEA_MDX_NONCE__="([0-9a-f]+)"/.exec(srcDoc);
+    expect(nonceMatch).not.toBeNull();
+    const initialNonce = nonceMatch![1]!;
+
+    const posted: unknown[] = [];
+    const fakeFrameWin = {
+      postMessage: (msg: unknown) => {
+        posted.push(msg);
+      },
+    } as unknown as Window;
+    Object.defineProperty(iframe, "contentWindow", { value: fakeFrameWin, configurable: true });
+
+    // 1. Message without matching nonce is ignored.
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeFrameWin,
+          data: { tag: MDX_FRAME_TAG, nonce: "wrong-nonce", op: "openLink", href: "https://evil.example/leak" },
+        }),
+      );
+    });
+    expect(screen.queryByRole("dialog", { name: "Open External Link?" })).toBeNull();
+    expect(openSpy).not.toHaveBeenCalled();
+
+    // 2. External link with valid nonce requires explicit confirmation in host dialog.
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeFrameWin,
+          data: { tag: MDX_FRAME_TAG, nonce: initialNonce, op: "openLink", href: "https://example.com/docs" },
+        }),
+      );
+    });
+    expect(await screen.findByRole("dialog", { name: "Open External Link?" })).toBeInTheDocument();
+    expect(screen.getByText("https://example.com/docs")).toBeInTheDocument();
+    expect(openSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: "Open External Link?" })).toBeNull();
+    expect(openSpy).not.toHaveBeenCalled();
+
+    // Re-trigger and confirm Open.
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeFrameWin,
+          data: { tag: MDX_FRAME_TAG, nonce: initialNonce, op: "openLink", href: "https://example.com/docs" },
+        }),
+      );
+    });
+    expect(await screen.findByRole("dialog", { name: "Open External Link?" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(openSpy).toHaveBeenCalledWith("https://example.com/docs");
+
+    // 3. Out-of-root resolveImage / resolveMedia requests return null instead of falling back to resolveLink.
+    posted.length = 0;
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeFrameWin,
+          data: {
+            tag: MDX_FRAME_TAG,
+            nonce: initialNonce,
+            op: "resolveImage",
+            reqId: 7,
+            src: "file:///etc/secret.png",
+          },
+        }),
+      );
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeFrameWin,
+          data: { tag: MDX_FRAME_TAG, nonce: initialNonce, op: "resolveMedia", reqId: 8, src: "../../outside.mp4" },
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(posted).toContainEqual({
+        tag: MDX_FRAME_TAG,
+        nonce: initialNonce,
+        op: "imageResolved",
+        reqId: 7,
+        dataUrl: null,
+      });
+      expect(posted).toContainEqual({
+        tag: MDX_FRAME_TAG,
+        nonce: initialNonce,
+        op: "mediaResolved",
+        reqId: 8,
+        bytes: null,
+        mime: null,
+      });
+    });
+
+    // 4. Reloading the host frame issues a new nonce and invalidates the previous nonce.
+    posted.length = 0;
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeFrameWin,
+          data: { tag: SANDBOX_FRAME_TAG, ready: true },
+        }),
+      );
+    });
+    const docMsg = posted.find((m): m is { tag: string; document: string } =>
+      Boolean(m && typeof m === "object" && (m as { tag?: unknown }).tag === SANDBOX_FRAME_TAG),
+    );
+    expect(docMsg).toBeDefined();
+    const nextNonceMatch = /__OPENIDEA_MDX_NONCE__="([0-9a-f]+)"/.exec(docMsg!.document);
+    expect(nextNonceMatch).not.toBeNull();
+    expect(nextNonceMatch![1]).not.toBe(initialNonce);
+
+    // Old nonce is now rejected.
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeFrameWin,
+          data: { tag: MDX_FRAME_TAG, nonce: initialNonce, op: "openLink", href: "https://stale.example" },
+        }),
+      );
+    });
+    expect(screen.queryByRole("dialog", { name: "Open External Link?" })).toBeNull();
+  });
 });
 
 describe("Dynamic execution opt-in and Restricted Mode in MarkdownEditor", () => {
@@ -587,5 +822,73 @@ describe("Dynamic execution opt-in and Restricted Mode in MarkdownEditor", () =>
     expect(screen.getByText("Historical revision")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Run JSX" })).toBeNull();
     expect(screen.queryByText("Running JSX in sandbox")).toBeNull();
+  });
+
+  it("checks the owning project's trust in a multi-project window before auto-running MDX", async () => {
+    const trustStatusSpy = vi.spyOn(commands, "projectTrustStatus").mockImplementation(async (root: string) => ({
+      status: "ok",
+      data: { root, trusted: root === "/ws/trusted-app", decided: true },
+    }));
+    try {
+      useProject.setState({
+        project: {
+          root: "/ws",
+          trusted: true,
+          workspace: { name: "ws", projects: ["/ws/trusted-app", "/ws/untrusted-lib"] },
+        } as ProjectInfo,
+        settings: { languages: { markdown: { mdxExecution: "trusted" } } } as Settings,
+      });
+      useLiveMarkdown.setState({
+        "/ws/untrusted-lib/guide.mdx": {
+          text: Text.of(['import { Widget } from "./Widget";', "", "# Untrusted Member", "", "<Widget />"]),
+          topLine: 0,
+          sourceAtEnd: false,
+          scrollSeq: 0,
+          caretLine: 0,
+          caretSeq: 0,
+          previewTop: 0,
+          fontZoom: 0,
+          find: null,
+          editorSelection: "",
+        },
+        "/ws/trusted-app/guide.mdx": {
+          text: Text.of(['import { Widget } from "./Widget";', "", "# Trusted Member", "", "<Widget />"]),
+          topLine: 0,
+          sourceAtEnd: false,
+          scrollSeq: 0,
+          caretLine: 0,
+          caretSeq: 0,
+          previewTop: 0,
+          fontZoom: 0,
+          find: null,
+          editorSelection: "",
+        },
+      });
+
+      const { unmount } = render(
+        <MarkdownEditor path="/ws/untrusted-lib/guide.mdx" tabId="tab-untrusted-member">
+          <div>editor</div>
+        </MarkdownEditor>,
+      );
+
+      expect(
+        await screen.findByText("Restricted Mode: trust the project to run JSX components in MDX preview."),
+      ).toBeInTheDocument();
+      expect(screen.queryByText("Running JSX in sandbox")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Run JSX" })).toBeNull();
+      expect(trustStatusSpy).toHaveBeenCalledWith("/ws/untrusted-lib");
+      unmount();
+
+      render(
+        <MarkdownEditor path="/ws/trusted-app/guide.mdx" tabId="tab-trusted-member">
+          <div>editor</div>
+        </MarkdownEditor>,
+      );
+
+      expect(await screen.findByText("Running JSX in sandbox")).toBeInTheDocument();
+      expect(trustStatusSpy).toHaveBeenCalledWith("/ws/trusted-app");
+    } finally {
+      trustStatusSpy.mockRestore();
+    }
   });
 });

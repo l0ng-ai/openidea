@@ -22,7 +22,7 @@ import clsx from "clsx";
 import { Text } from "@codemirror/state";
 import { editorController } from "@/editor/core/controller";
 import { Direction, EditorView } from "@codemirror/view";
-import { call, commands, isTauri } from "@/platform/ipc";
+import { call, commands, isTauri, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
 import { executeAction } from "@/platform/actions";
 import {
@@ -440,6 +440,29 @@ function attachCodeCopy(pre: HTMLElement, source: string) {
   block.append(pre, button);
 }
 
+function normalizeRootPath(p: string): string {
+  const norm = p.replace(/\\/g, "/").replace(/\/+$/, "");
+  return norm || "/";
+}
+
+function isPathInsideRoot(path: string, root: string): boolean {
+  const normPath = normalizeRootPath(path);
+  const normRoot = normalizeRootPath(root);
+  if (normRoot === "/") return normPath.startsWith("/");
+  return normPath === normRoot || normPath.startsWith(`${normRoot}/`);
+}
+
+function owningProjectRoot(project: ProjectInfo | null, path: string): string | null {
+  if (!project || isVirtualUri(path)) return null;
+  if (project.workspace) {
+    const member = project.workspace.projects
+      .filter((r) => isPathInsideRoot(path, r))
+      .sort((a, b) => b.length - a.length)[0];
+    if (member) return member;
+  }
+  return isPathInsideRoot(path, project.root) ? project.root : null;
+}
+
 function MdxPreviewPane({
   path,
   filePath,
@@ -462,18 +485,48 @@ function MdxPreviewPane({
   const analysis = useMemo(() => analyzeAndPreprocessMdx(rawString), [rawString]);
   const staticText = useMemo(() => Text.of(analysis.markdownText.split("\n")), [analysis.markdownText]);
 
-  const virtualDoc = isVirtualUri(path);
-  const restricted = project?.trusted === false;
+  const virtualDoc = isVirtualUri(filePath);
+  const ownerRoot = useMemo(() => owningProjectRoot(project, filePath), [filePath, project]);
+  const needsOwnerTrustCheck =
+    project?.trusted === true && ownerRoot !== null && (Boolean(project.workspace) || ownerRoot !== project.root);
+  const [ownerTrust, setOwnerTrust] = useState<{ root: string; trusted: boolean } | null>(null);
+
+  useEffect(() => {
+    if (!needsOwnerTrustCheck || !ownerRoot) return;
+    let active = true;
+    const check = () => {
+      void call(commands.projectTrustStatus(ownerRoot)).then(
+        (status) => {
+          if (active) setOwnerTrust({ root: ownerRoot, trusted: status.trusted });
+        },
+        () => {
+          if (active) setOwnerTrust({ root: ownerRoot, trusted: false });
+        },
+      );
+    };
+    check();
+    const off = onIdeEvent("projectTrustChanged", () => check());
+    return () => {
+      active = false;
+      off();
+    };
+  }, [needsOwnerTrustCheck, ownerRoot]);
+
+  const resolvedOwnerTrust = ownerTrust && ownerTrust.root === ownerRoot ? ownerTrust.trusted : null;
+  const ownerTrusted =
+    project?.trusted === true && ownerRoot !== null && (needsOwnerTrustCheck ? resolvedOwnerTrust === true : true);
+  const restricted = project?.trusted === false || (needsOwnerTrustCheck && resolvedOwnerTrust === false);
   const liveActive =
     !virtualDoc &&
     !restricted &&
     policy !== "off" &&
     (tabChoice === "run" ||
-      (tabChoice === undefined && policy === "trusted" && project?.trusted === true && analysis.hasExecutableCode));
+      (tabChoice === undefined && policy === "trusted" && ownerTrusted && analysis.hasExecutableCode));
 
   if (liveActive) {
     return (
       <LazyMdxLivePreview
+        key={filePath}
         path={filePath}
         text={rawString}
         fontSize={Math.max(4, fontSize + fontZoom)}
@@ -481,6 +534,17 @@ function MdxPreviewPane({
       />
     );
   }
+
+  const trustOwner = () => {
+    if (project?.trusted !== false && ownerRoot && ownerRoot !== project?.root) {
+      void call(commands.projectTrustSet(ownerRoot, true, false)).then(
+        () => setOwnerTrust({ root: ownerRoot, trusted: true }),
+        () => {},
+      );
+      return;
+    }
+    void executeAction("project.trust");
+  };
 
   const showBanner = !virtualDoc && policy !== "off" && (!restricted || analysis.hasExecutableCode);
 
@@ -499,7 +563,7 @@ function MdxPreviewPane({
           </span>
           <div className={styles.mdxBannerActions}>
             {restricted ? (
-              <Button size="small" onClick={() => void executeAction("project.trust")}>
+              <Button size="small" onClick={trustOwner}>
                 <T>Trust Project</T>
               </Button>
             ) : (
@@ -666,17 +730,21 @@ function MarkdownPreview({
     let waiting = false;
     let pass: ReturnType<typeof renderMermaidIn> | undefined;
     let live = true;
-    const shouldDefer = () => {
-      if (!editor || !editingMarkdown || !sync || !root.querySelector(":scope .mermaid-output")) {
+    const shouldDefer = (hasPrevious: boolean) => {
+      if (!hasPrevious || !editor || !editingMarkdown || !sync) {
         return false;
       }
-      return nextSource !== renderedSource || (!overrideSource && editor.state.doc !== renderedSource);
+      return (
+        nextSource !== renderedSource ||
+        (!overrideSource && editor.state.doc !== renderedSource) ||
+        editor.contentDOM.ownerDocument.activeElement === editor.contentDOM
+      );
     };
     const draw = () => {
       pass?.cancel();
       waiting = false;
-      const next = renderMermaidIn(root, diagrams.current, () => {
-        if (!shouldDefer()) return false;
+      const next = renderMermaidIn(root, diagrams.current, (hasPrevious) => {
+        if (!shouldDefer(hasPrevious)) return false;
         waiting = true;
         return true;
       });
@@ -686,7 +754,7 @@ function MarkdownPreview({
     const resume = () => {
       if (!live) return;
       worker.current?.flush();
-      if (waiting && !shouldDefer()) draw();
+      if (waiting && !shouldDefer(true)) draw();
     };
     const afterBlur = () => queueMicrotask(resume);
     const off = useLiveMarkdown.subscribe((next, previous) => {
