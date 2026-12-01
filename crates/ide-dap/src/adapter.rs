@@ -585,8 +585,9 @@ async fn prepare_gdb(spec: &AdapterSpec, binary: &Path) -> IdeResult<bool> {
         return Ok(major == 15);
     }
     let mut msg = format!(
-        "debugging with GDB needs GDB {GDB_MIN_MAJOR} or newer (found {major}.{minor}): \
-         this one has no DAP interpreter (`gdb -i dap`)"
+        "debugging with GDB needs GDB {GDB_MIN_MAJOR} or newer (found {major}.{minor} at {}): \
+         this one has no DAP interpreter (`gdb -i dap`)",
+        binary.display(),
     );
     if let Some(hint) = &spec.install_hint {
         msg.push_str(". ");
@@ -1066,6 +1067,26 @@ mod tests {
         assert!(gdb.install_hint.as_deref().is_some_and(|h| h.contains("14")), "{gdb:?}");
         assert_eq!(default_type("gdb"), Some("gdb"));
         assert!(builtin("nope").is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn gdb_version_check_probes_the_adapter_command() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("custom gdb");
+        std::fs::write(&binary, "#!/bin/sh\n[ \"$1\" = --version ] && echo 'GNU gdb (GDB) 13.2'\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut spec = resolve(&builtin("gdb").unwrap(), dir.path().to_path_buf());
+        spec.command = binary.to_str().unwrap().to_owned();
+
+        let Err(error) = ProcessLauncher.launch(spec, None).await else {
+            panic!("GDB 13 was started as a DAP adapter");
+        };
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Unavailable);
+        assert!(error.message.contains("needs GDB 14 or newer (found 13.2 at "), "{}", error.message);
+        assert!(error.message.contains(binary.to_str().unwrap()), "{}", error.message);
     }
 
     /// Debian/Ubuntu's versioned lldb-dap (and lldb-vscode before LLVM 18): the newest LLVM wins.

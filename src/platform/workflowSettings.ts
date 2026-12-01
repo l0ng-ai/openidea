@@ -161,6 +161,7 @@ export interface DebuggerSettingsValid {
   flutterHotReloadOnSave: boolean;
   hotSwapAfterCompile: HotSwapPolicy;
   python: { attachSubprocess: boolean; gevent: boolean };
+  cpp: { gdbExecutable: string; lldbDapExecutable: string };
 }
 
 export interface RunSettingsValid {
@@ -424,6 +425,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     debugServerPage: false,
     flutterHotReloadOnSave: true,
     hotSwapAfterCompile: "ask",
+    cpp: { gdbExecutable: "", lldbDapExecutable: "" },
     python: { attachSubprocess: true, gevent: false },
   },
   run: {
@@ -624,6 +626,7 @@ export function validateDebugger(raw: unknown): DebuggerSettingsValid {
   const d = DEFAULT_WORKFLOW.debugger;
   const v = obj(raw);
   const py = obj(v.python);
+  const cpp = obj(v.cpp);
   return {
     showOnBreakpoint: bool(v.showOnBreakpoint, d.showOnBreakpoint),
     focusAppOnBreakpoint: bool(v.focusAppOnBreakpoint, d.focusAppOnBreakpoint),
@@ -644,6 +647,10 @@ export function validateDebugger(raw: unknown): DebuggerSettingsValid {
     python: {
       attachSubprocess: bool(py.attachSubprocess, d.python.attachSubprocess),
       gevent: bool(py.gevent, d.python.gevent),
+    },
+    cpp: {
+      gdbExecutable: text(cpp.gdbExecutable, d.cpp.gdbExecutable),
+      lldbDapExecutable: text(cpp.lldbDapExecutable, d.cpp.lldbDapExecutable),
     },
   };
 }
