@@ -145,20 +145,31 @@ impl StatusEntry {
 pub(crate) fn status(xml: &[u8]) -> IdeResult<Vec<StatusEntry>> {
     let root = parse(xml)?;
     let mut out = Vec::new();
-    let mut target = "";
+    let targets: Vec<&str> =
+        root.children.iter().filter(|g| g.name == "target").map(|g| g.attr("path").unwrap_or_default()).collect();
     for group in &root.children {
         let changelist = (group.name == "changelist").then(|| group.attr("name").unwrap_or_default().to_owned());
-        if group.name == "target" {
-            target = group.attr("path").unwrap_or_default();
-        }
-        // `moved-from="../a.txt"` is relative to the target path itself.
-        let moved = |path: Option<&str>| {
-            path.map(|p| if Path::new(p).is_absolute() { p.to_owned() } else { format!("{target}/{p}") })
-        };
         for entry in group.all("entry") {
             let Some(wc) = entry.child("wc-status") else { continue };
+            let path = entry.attr("path").unwrap_or_default();
+            // `moved-from="../a.txt"` is relative to the target the entry was listed for: its
+            // own group's, or for an entry in a `<changelist>` (listed after every target) the
+            // target it is, else the nearest one above it.
+            let target = match group.name.as_str() {
+                "target" => group.attr("path").unwrap_or_default(),
+                _ => targets
+                    .iter()
+                    .copied()
+                    .filter(|t| Path::new(path).starts_with(t))
+                    .max_by_key(|t| t.len())
+                    .or(targets.last().copied())
+                    .unwrap_or_default(),
+            };
+            let moved = |p: Option<&str>| {
+                p.map(|p| if Path::new(p).is_absolute() { p.to_owned() } else { format!("{target}/{p}") })
+            };
             out.push(StatusEntry {
-                path: entry.attr("path").unwrap_or_default().to_owned(),
+                path: path.to_owned(),
                 item: wc.attr("item").unwrap_or_default().to_owned(),
                 props: wc.attr("props").unwrap_or("none").to_owned(),
                 tree_conflicted: wc.attr("tree-conflicted") == Some("true"),

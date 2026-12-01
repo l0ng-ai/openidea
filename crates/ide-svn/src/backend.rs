@@ -756,10 +756,10 @@ impl WorkingCopy {
         }
         // A file of a copied or moved folder that is gone from disk reverts only with its
         // folder (svn: "can't revert without reverting parent").
-        if entries.iter().any(|e| e.item == "missing") {
+        let all = if entries.iter().any(|e| e.item == "missing") { self.entries(&[])? } else { Vec::new() };
+        if !all.is_empty() {
             // Copies and move destinations (a destination gone from disk is only named by its
             // source's `moved-to`), each with the source of the move, if any.
-            let all = self.entries(&[])?;
             let mut copies: Vec<(PathBuf, Option<PathBuf>)> = all
                 .iter()
                 .filter(|e| e.copied && matches!(e.item.as_str(), "added" | "missing" | "replaced"))
@@ -778,6 +778,15 @@ impl WorkingCopy {
                 if let Some(copy) = copy {
                     *target = copy.clone();
                 }
+            }
+        }
+        // A target that became its copied or moved folder reverts that folder whole: what svn
+        // never tracked in it is kept as for the folder's own row, not removed with it.
+        for target in &whole {
+            if let Some(e) = all.iter().find(|e| Path::new(&e.path) == target && e.item == "added")
+                && !added.iter().any(|a| a.path == e.path)
+            {
+                added.push(e);
             }
         }
         // What the added items leave behind once reverted; read before svn forgets them.
@@ -964,6 +973,31 @@ impl WorkingCopy {
     /// A rename that only changes case on a case-insensitive file system
     /// (`a.txt` → `A.txt`) leaves `from` resolving to the renamed file: it is
     /// moved through a temporary name, and nothing is ever deleted from disk.
+    /// `svn add --parents --force` of `paths`, with what is in them. Another repository's
+    /// checkout inside (a folder with `.git`, `.svn` or `.hg`) is left out, as Git leaves out a
+    /// nested repository: svn would add a `.git` folder as files of its own.
+    fn add(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        let (around, plain): (Vec<&PathBuf>, Vec<&PathBuf>) = paths.iter().partition(|p| holds_repository(p));
+        for chunk in plain.chunks(BATCH) {
+            self.run(&[args(["add", "--parents", "--force"]), chunk.iter().map(|p| target(p)).collect()].concat())?;
+        }
+        for dir in around {
+            if [".git", ".svn", ".hg"].iter().any(|name| dir.join(name).exists()) {
+                continue;
+            }
+            // The folder alone, then what svn lists in it (ignored files are not listed).
+            self.run(&[args(["add", "--parents", "--force", "--depth", "empty"]), vec![target(dir)]].concat())?;
+            let inside: Vec<PathBuf> = self
+                .entries_at(std::slice::from_ref(dir), &["--depth", "immediates"])?
+                .into_iter()
+                .filter(|e| e.item == "unversioned" && Path::new(&e.path) != dir.as_path())
+                .map(|e| PathBuf::from(e.path))
+                .collect();
+            self.add(&inside)?;
+        }
+        Ok(())
+    }
+
     fn record_move(&self, from: &Path, to: &Path) -> IdeResult<()> {
         // The host asks the backend of the destination, so a move out never comes here (the
         // file shows as missing). Moved in from elsewhere: a new file, left unversioned.
@@ -1030,7 +1064,7 @@ impl WorkingCopy {
         if from.symlink_metadata().is_err() {
             self.run(&[args(["delete", "--keep-local", "--force"]), vec![target(from)]].concat())?;
         }
-        self.run(&[args(["add", "--parents", "--force"]), vec![target(to)]].concat()).map(|_| ())
+        self.add(std::slice::from_ref(&to.to_path_buf()))
     }
 }
 
@@ -1585,9 +1619,7 @@ impl Backend for WorkingCopy {
         if !conflicted.is_empty() {
             self.resolve(&conflicted, crate::ResolveAccept::Working)?;
         }
-        for chunk in new.chunks(BATCH) {
-            self.run(&[args(["add", "--parents", "--force"]), chunk.iter().map(|p| target(p)).collect()].concat())?;
-        }
+        self.add(&new)?;
         for chunk in missing.chunks(BATCH) {
             self.run(&[args(["delete", "--force"]), chunk.iter().map(|p| target(p)).collect()].concat())?;
         }
@@ -1670,9 +1702,7 @@ impl Backend for WorkingCopy {
                 kept.push(path);
             }
         }
-        for chunk in kept.chunks(BATCH) {
-            self.run(&[args(["add", "--parents", "--force"]), chunk.iter().map(|p| target(p)).collect()].concat())?;
-        }
+        self.add(&kept)?;
         Ok(())
     }
 

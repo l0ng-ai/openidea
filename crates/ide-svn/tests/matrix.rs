@@ -1792,3 +1792,80 @@ fn m4_commit_leaves_excluded_paths() {
     assert!(changed.contains("/trunk/fresh/x.txt") && !changed.contains("y.txt"), "{changed}");
     assert!(rows(&wc).contains(&"fresh/y.txt:Untracked".to_owned()), "{:?}", rows(&wc));
 }
+
+/// Review #2 P0-1: `svn status` of several targets lists changelist members after them all, and
+/// a move's other half is relative to the member's own target, not the last one. A rollback of
+/// a moved file in a changelist, together with another folder's file, put back the moved file
+/// and left the other folder's file of the same name alone.
+#[test]
+fn m4_rollback_of_a_move_in_a_changelist_with_another_target() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "sub/c.txt", "c\n");
+    write(&wc, "other/x.txt", "x\n");
+    write(&wc, "other/c.txt", "oc\n");
+    commit(&wc, &[p("sub"), p("sub/c.txt"), p("other"), p("other/x.txt"), p("other/c.txt")], "base");
+    repo.svn(wc.root(), &["move", "-q", "sub/c.txt", "sub/d.txt"]);
+    repo.svn(wc.root(), &["changelist", "-q", "ui", "sub/d.txt"]);
+    std::fs::write(p("other/c.txt"), "oc\nmine\n").unwrap();
+    std::fs::write(p("other/x.txt"), "x\nmine\n").unwrap();
+    wc.discard(&[p("sub/d.txt"), p("other/x.txt")]).unwrap();
+    assert!(p("sub/c.txt").is_file() && !p("sub/d.txt").exists());
+    assert_eq!(std::fs::read_to_string(p("other/c.txt")).unwrap(), "oc\nmine\n", "another folder's c.txt kept");
+    assert_eq!(rows(&wc), ["other/c.txt:Modified"]);
+}
+
+/// Review #2 P0-2: a rollback of a file gone from a moved folder reverts the whole folder (svn
+/// cannot revert the file alone); files svn never tracked in it are kept, as for the folder's
+/// own row, instead of being deleted with it.
+#[test]
+fn m4_rollback_of_a_missing_file_in_a_moved_folder_keeps_untracked_files() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "dir1/f.txt", "f\n");
+    commit(&wc, &[p("dir1"), p("dir1/f.txt")], "base");
+    repo.svn(wc.root(), &["move", "-q", "dir1", "dir2"]);
+    std::fs::remove_file(p("dir2/f.txt")).unwrap();
+    std::fs::write(p("dir2/secret.txt"), "keep me\n").unwrap();
+    wc.discard(&[p("dir2/f.txt")]).unwrap();
+    // As a discard of the folder's own row: the destination goes, the source stays deleted.
+    assert!(!p("dir2/f.txt").exists());
+    let kept = [p("dir1/secret.txt"), p("dir2/secret.txt")].into_iter().find(|f| f.is_file());
+    assert_eq!(kept.map(|f| std::fs::read_to_string(f).unwrap()).as_deref(), Some("keep me\n"));
+}
+
+/// Review #2 P0-3: adding a new folder (Add, a commit of it, a file the IDE creates) leaves out
+/// another repository's checkout inside it, as Git leaves out a nested repository: svn would
+/// schedule its `.git` folder as files. Ignored files stay out too.
+#[test]
+fn m4_adding_a_folder_leaves_a_nested_git_repository_out() {
+    let Some(repo) = repo() else { return };
+    if !have(&["git"]) {
+        return;
+    }
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "new/normal.txt", "n\n");
+    write(&wc, "new/deeper/x.txt", "x\n");
+    // Ignored by svn's default global-ignores (`*.pyc`).
+    write(&wc, "new/deeper/cache.pyc", "c\n");
+    write(&wc, "new/deeper/subgit/inner.txt", "i\n");
+    let git = Command::new("git").args(["init", "-q"]).current_dir(p("new/deeper/subgit")).status().unwrap();
+    assert!(git.success());
+    // Add, as the project tree's Add and the Commit tool window's checked unversioned folder.
+    wc.stage(&[p("new")]).unwrap();
+    let status = svn_status(&repo, &wc);
+    assert!(!status.contains(".git") && !status.contains("inner.txt") && !status.contains("cache.pyc"), "{status}");
+    assert!(status.contains("?       new/deeper/subgit"), "{status}");
+    assert!(rows(&wc).contains(&"new/deeper/x.txt:Added".to_owned()), "{:?}", rows(&wc));
+    assert!(rows(&wc).contains(&"new/normal.txt:Added".to_owned()), "{:?}", rows(&wc));
+    // A file the IDE creates in such a folder.
+    write(&wc, "other/a.txt", "a\n");
+    write(&wc, "other/sub/.git/HEAD", "ref: refs/heads/main\n");
+    wc.files_added(&[p("other")]).unwrap();
+    let status = svn_status(&repo, &wc);
+    assert!(status.contains("A       other/a.txt") && status.contains("?       other/sub\n"), "{status}");
+    assert!(!status.contains("other/sub/"), "{status}");
+}
