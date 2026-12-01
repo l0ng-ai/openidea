@@ -764,7 +764,51 @@ describe("ProjectView", () => {
     tree.scrollLeft = 600;
     fireEvent.scroll(tree);
     expect(tree.scrollLeft).toBe(0);
+    expect(tree.style.overflowX).toBe("hidden");
     act(() => void window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true })));
+    expect(tree.style.overflowX).toBe("");
+  });
+
+  it("keeps the horizontal overlay thumb still when a drag leaves the tree", async () => {
+    const { tree, row, rows } = setup();
+    await waitFor(() => expect(rows()).toContain("README.md"));
+    let scrollLeft = 120;
+    Object.defineProperties(tree, {
+      clientWidth: { configurable: true, value: 200 },
+      scrollWidth: { configurable: true, value: 800 },
+      offsetLeft: { configurable: true, value: 0 },
+      scrollLeft: {
+        configurable: true,
+        get: () => scrollLeft,
+        set: (value: number) => void (scrollLeft = value),
+      },
+    });
+    document.elementFromPoint = () => null;
+    const flushFrame = () => act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    fireEvent.scroll(tree);
+    await flushFrame();
+    const bar = document.querySelector<HTMLElement>("[data-horizontal-scrollbar]")!;
+    const thumb = bar.firstElementChild as HTMLElement;
+    const before = { active: bar.getAttribute("data-active"), transform: thumb.style.transform, left: tree.scrollLeft };
+    expect(before.active).toBe("");
+    fireEvent(
+      row("README.md").querySelector("[data-project-path]")!,
+      new MouseEvent("pointerdown", { bubbles: true, button: 0 }),
+    );
+    act(() => void window.dispatchEvent(new MouseEvent("pointermove", { buttons: 1, clientX: 40, clientY: 0 })));
+    // WebKit's autoscroll toward a pointer heading for the terminal.
+    tree.scrollLeft = 600;
+    fireEvent.scroll(tree);
+    await flushFrame();
+    expect({
+      active: bar.getAttribute("data-active"),
+      transform: thumb.style.transform,
+      left: tree.scrollLeft,
+      overflowX: tree.style.overflowX,
+    }).toEqual({ ...before, overflowX: "hidden" });
+    act(() => void window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true })));
+    expect(tree.style.overflowX).toBe("");
+    expect(tree.scrollLeft).toBe(before.left);
   });
 
   it("drags an attached project root to a drop target outside the tree", async () => {

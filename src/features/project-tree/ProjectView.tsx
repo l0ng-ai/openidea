@@ -762,10 +762,18 @@ export function ProjectView() {
     // (IDEA's DnD autoscroll). Leaving the tree toward a drop target elsewhere (the terminal,
     // an editor) keeps it where it is: WebKit's own autoscroll of the pressed scroll container
     // would otherwise keep scrolling it toward the pointer. It never scrolls sideways: a pointer
-    // right of the tree would scroll its long rows out of view.
+    // right of the tree would scroll its long rows out of view, and the same autoscroll would
+    // jump the horizontal overlay thumb back and forth as keep() snapped scrollLeft back.
     const scroller = containerRef.current?.querySelector<HTMLElement>('[role="tree"]') ?? null;
     let held = scroller?.scrollTop ?? 0;
     const heldLeft = scroller?.scrollLeft ?? 0;
+    let overflowLocked = false;
+    const setOverflowX = (value: string) => {
+      if (!scroller) return;
+      const left = scroller.scrollLeft;
+      scroller.style.overflowX = value;
+      scroller.scrollLeft = left;
+    };
     let pointer: { x: number; y: number } | null = null;
     let frame = 0;
     const inside = (p: { x: number; y: number }) => {
@@ -821,6 +829,12 @@ export function ProjectView() {
           type: FILES_DRAG,
           payload: nodes.map((n) => (n.dir ? `${n.path}/` : n.path)).join("\n"),
         });
+        // WebKit will not autoscroll a hidden axis, so the overlay thumb stays put
+        // instead of tracking the autoscroll/keep() fight (#7155).
+        if (!overflowLocked) {
+          overflowLocked = true;
+          setOverflowX("hidden");
+        }
       }
       // Leaving the window hands the files to an OS drag: the app they land on copies them.
       const viewport = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
@@ -868,6 +882,10 @@ export function ProjectView() {
       cancelAnimationFrame(frame);
       frame = 0;
       pointer = null;
+      if (overflowLocked) {
+        overflowLocked = false;
+        setOverflowX("");
+      }
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", cleanup);
