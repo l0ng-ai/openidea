@@ -21,7 +21,7 @@ import {
 } from "@/editor/api";
 import { renamedFromPath } from "./changes";
 import { currentHunkText, lineStarts, rollbackEdit } from "./hunks";
-import { onStagingAreaChange, stagingAreaOn } from "./staging";
+import { hasIndex, onStagingAreaChange, stagingAreaOn } from "./staging";
 import { statusOf, useVcs } from "./store";
 import { tx } from "@/platform/i18n";
 import { runOp } from "./ops";
@@ -375,7 +375,9 @@ class HunkFetcher implements PluginValue {
       if (editorHunks(this.view.state).length) this.view.dispatch({ effects: setHunksEffect.of([]) });
       return;
     }
-    const staging = stagingAreaOn();
+    // A file of another system (a Subversion working copy) has no index: its markers are
+    // against its base, also while the staging area is on for the Git repositories.
+    const staging = stagingAreaOn() && hasIndex(this.path);
     try {
       if (staging) await whenSynced(this.view);
       if (this.destroyed || ticket !== this.seq) return;

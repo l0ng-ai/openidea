@@ -1,0 +1,108 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const pushTarget = vi.hoisted(() => vi.fn());
+const dialog = vi.hoisted(() => vi.fn());
+vi.mock("@/platform/ipc", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/platform/ipc")>();
+  return {
+    ...real,
+    commands: { ...real.commands, vcsDefaultPushTarget: pushTarget.mockResolvedValue({ status: "ok", data: null }) },
+  };
+});
+vi.mock("../remoteUi", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../remoteUi")>()),
+  showPushDialog: dialog,
+}));
+
+import type { FileStatus } from "@/bindings";
+import { useProject } from "@/platform/project";
+import { pushAfterCommit } from "../commitUi";
+import { incomingRoots } from "../incoming";
+import { gitRepos } from "../ops";
+import { pushDialogRoots } from "../remoteUi";
+import { bulkStagePaths, stashableRoots, statusForCommit } from "../staging";
+import { useVcs } from "../store";
+
+const file = (path: string, more: Partial<FileStatus> = {}): FileStatus => ({
+  path,
+  relPath: path.split("/").pop()!,
+  staged: null,
+  unstaged: "modified",
+  renamedFrom: null,
+  ...more,
+});
+const gitFile = "/p/app/src/main.ts";
+const otherGitFile = "/p/lib/lib.ts";
+const svnFile = "/p/wc/notes.txt";
+
+/** Two Git repositories and a Subversion working copy (Review #2). */
+beforeEach(() => {
+  pushTarget.mockClear();
+  dialog.mockClear();
+  useVcs.setState({
+    root: "/p",
+    roots: ["/p/app", "/p/lib", "/p/wc"],
+    kinds: { "/p/app": "git", "/p/lib": "git", "/p/wc": "subversion" },
+    repo: "/p/wc",
+    unavailableRoots: [],
+  });
+});
+
+afterEach(() => {
+  useVcs.setState({ roots: [], kinds: {}, repo: null, status: [] });
+  useProject.setState({ settings: null });
+});
+
+describe("Git's index and remote operations in a project with a Subversion working copy", () => {
+  it("Stage All and Stage All Tracked leave the working copy's files alone (P0 4)", () => {
+    const status = [file(gitFile), file(svnFile), file("/p/wc/new.txt", { unstaged: "untracked" })];
+    expect(bulkStagePaths(status, true)).toEqual([gitFile]);
+    expect(bulkStagePaths(status, false)).toEqual([gitFile]);
+    expect(bulkStagePaths([file(svnFile)], true)).toEqual([]);
+  });
+
+  it("stashes Git repositories only (P1 8)", () => {
+    expect(stashableRoots([file(gitFile), file(svnFile)], useVcs.getState().roots)).toEqual(["/p/app"]);
+  });
+
+  it("keeps checked working-copy files when two Git repositories have staged files (P0 6)", () => {
+    const status = [
+      file(gitFile, { staged: "modified", unstaged: null }),
+      file(otherGitFile, { staged: "modified", unstaged: null }),
+      file(svnFile),
+    ];
+    const scope = new Set(["/p/app", "/p/lib"]);
+    expect(statusForCommit(status, useVcs.getState().roots, scope, new Set()).map((f) => f.path)).toEqual([
+      gitFile,
+      otherGitFile,
+      svnFile,
+    ]);
+    // An unchecked Git repository still leaves the commit.
+    expect(statusForCommit(status, useVcs.getState().roots, scope, new Set(["/p/lib"])).map((f) => f.path)).toEqual([
+      gitFile,
+      svnFile,
+    ]);
+  });
+
+  it("fetches, pushes and checks incoming commits in Git repositories only (P1 8)", async () => {
+    expect(gitRepos()).toEqual(["/p/app", "/p/lib"]);
+    expect(pushDialogRoots(undefined, undefined, useVcs.getState())).toEqual(["/p/app", "/p/lib"]);
+    expect(pushDialogRoots(["/p/wc", "/p/app"], undefined, useVcs.getState())).toEqual(["/p/app"]);
+    expect(incomingRoots(useVcs.getState())).toEqual(["/p/app", "/p/lib"]);
+    // Commit and Push of a working copy alone: its commit is on the server already.
+    await pushAfterCommit([{ repo: "/p/wc", id: "7" }]);
+    expect(pushTarget).not.toHaveBeenCalled();
+    expect(dialog).not.toHaveBeenCalled();
+    // A mixed commit pushes the Git repository's commit only.
+    await pushAfterCommit([
+      { repo: "/p/wc", id: "8" },
+      { repo: "/p/app", id: "abc" },
+    ]);
+    // The Push dialog (shown by default) or the push targets: the Git repository alone.
+    const asked = [
+      ...dialog.mock.calls.flatMap((c) => (c[0] as { selected: string[] }).selected),
+      ...pushTarget.mock.calls.map((c) => c[0] as string),
+    ];
+    expect(asked).toEqual(["/p/app"]);
+  });
+});

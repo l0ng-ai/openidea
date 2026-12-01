@@ -5,7 +5,7 @@ import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { hasPrimaryModifier } from "@/platform/keymap";
 import { IconButton, SearchField, T, Tree, copyText, showContextMenu, type MenuItem } from "@/ui";
-import { useContext, useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   branchFolderKeys,
   branchGroupKeys,
@@ -146,30 +146,49 @@ export function BranchesPanel() {
   const { branches: filterBranches, branchTargets } = filters;
   const [query, setQuery] = useState("");
   const [tags, setTags] = useState<string[]>([]);
+  const kinds = useVcs((s) => s.kinds);
+  // Tags are Git's (a working copy's tags/ folder is one of its lines); its lines are read from the
+  // server (`svn list`), not on every refresh that moves Git's refs.
+  const isGit = useCallback((repo: string | null) => (repo ? (kinds[repo] ?? "git") : "git") === "git", [kinds]);
+  const queriedGit = useMemo(() => queriedRepositories.filter(isGit), [queriedRepositories, isGit]);
+  const queriedOther = useMemo(() => queriedRepositories.filter((repo) => !isGit(repo)), [queriedRepositories, isGit]);
   // Branches reload when refs move (fetch, new tag…): the tags are re-read with them.
   useEffect(() => {
-    if (allUnavailable) return;
+    const repo = availableRepositories[0] ?? currentRepo();
+    if (allUnavailable || !isGit(repo)) return;
     let live = true;
-    call(commands.vcsTags(availableRepositories[0] ?? currentRepo())).then(
+    call(commands.vcsTags(repo)).then(
       (t) => live && setTags(t),
       () => live && setTags([]),
     );
     return () => {
       live = false;
     };
-  }, [root, selectedBranches, availableRepositories, allUnavailable]);
+  }, [root, selectedBranches, availableRepositories, allUnavailable, isGit]);
   useEffect(() => {
     let live = true;
-    void branchesByRepo(queriedRepositories)
-      .then((value) => live && setAllBranches(value))
+    void branchesByRepo(queriedGit)
+      .then((value) => live && setAllBranches((all) => ({ ...all, ...value })))
       .catch(() => undefined);
-    void Promise.all(queriedRepositories.map(async (r) => [r, await call(commands.vcsTags(r))] as const))
+    // One repository's failure leaves the others' tags.
+    void Promise.all(
+      queriedGit.map(async (r) => [r, await call(commands.vcsTags(r)).catch(() => [] as string[])] as const),
+    )
       .then((value) => live && setAllTags(Object.fromEntries(value)))
       .catch(() => undefined);
     return () => {
       live = false;
     };
-  }, [queriedRepositories, version, logGeneration]);
+  }, [queriedGit, version, logGeneration]);
+  useEffect(() => {
+    let live = true;
+    void branchesByRepo(queriedOther)
+      .then((value) => live && setAllBranches((all) => ({ ...all, ...value })))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [queriedOther, logGeneration]);
   const merged = repositories.length > 1 && !grouped;
   // A Subversion root lists its lines of development (trunk, branches, tags), not Git's groups.
   const lines = useVcsKind(listedRepo ?? scopedRepo ?? currentRepository) === "subversion" && repositories.length < 2;

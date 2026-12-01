@@ -77,6 +77,8 @@ export function bulkStagePaths(status: readonly FileStatus[], includeUntracked: 
   const paths = new Set<string>();
   for (const file of status) {
     if (!file.unstaged || file.unstaged === "ignored" || groupOf(file) === "conflicts") continue;
+    // Stage All is Git's: a working copy of another system has no index to put files in.
+    if (!hasIndex(file.path)) continue;
     if (!includeUntracked && file.unstaged === "untracked") continue;
     paths.add(stripSlash(file.path));
     const from = file.unstaged === "renamed" ? renamedFromPath(file) : null;
@@ -96,7 +98,8 @@ export function stashableRoots(status: readonly FileStatus[], roots: readonly st
     if (kinds.includes("conflicted")) conflicted.add(root);
     else if (kinds.some((kind) => kind && kind !== "untracked" && kind !== "ignored")) changed.add(root);
   }
-  return roots.filter((root) => changed.has(root) && !conflicted.has(root));
+  // `git stash` is Git's: other systems' roots are never stashed.
+  return roots.filter((root) => changed.has(root) && !conflicted.has(root) && hasIndex(root));
 }
 
 const staged = (f: FileStatus) => !!f.staged && f.staged !== "conflicted";
@@ -138,6 +141,8 @@ export function statusForCommit(
 ): readonly FileStatus[] {
   if (!scope) return status;
   return status.filter((file) => {
+    // Files of another system have no index: their checkboxes decide, not the staged repositories.
+    if (!hasIndex(file.path)) return true;
     const repo = rootOf(file.path, roots);
     return repo !== null && scope.has(repo) && !excluded.has(repo);
   });
