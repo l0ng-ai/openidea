@@ -1104,6 +1104,12 @@ export const commands = {
 	 *  Cancel with `cancel_request(request)`.
 	 */
 	lspGotoImplementation: (request: RequestId, doc: DocId, pos: Pos, onPartial: Channel<Location[]>) => typedError<Location[], IdeError>(__TAURI_INVOKE("lsp_goto_implementation", { request, doc, pos, onPartial })),
+	/**
+	 *  Go-to `kind` (declaration, definition) of the symbols at `positions`, one list per position:
+	 *  the editor's "implements" gutter markers for languages without a type hierarchy (Rust).
+	 *  Cancel with `cancel_request(request)`.
+	 */
+	lspGotos: (request: RequestId, doc: DocId, kind: GotoKind, positions: Pos[]) => typedError<Location[][], IdeError>(__TAURI_INVOKE("lsp_gotos", { request, doc, kind, positions })),
 	/**  The class at `pos` and the members Pull Members Up / Push Members Down can move. */
 	lspHierarchyMembers: (request: RequestId, doc: DocId, pos: Pos, kind: HierarchyRefactoring) => typedError<HierarchyMembers, IdeError>(__TAURI_INVOKE("lsp_hierarchy_members", { request, doc, pos, kind })),
 	/**  Checks Pull Members Up / Push Members Down and computes the edit without applying it. */

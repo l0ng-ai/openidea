@@ -35,6 +35,7 @@ import {
   onIdeEvent,
   type ClassInheritance,
   type DocId,
+  type GotoKind,
   type HierarchyItem,
   type Location,
   type OutlineItem,
@@ -51,6 +52,7 @@ import {
   implementsMarker,
   inheritorsMarker,
   markerCandidates,
+  rustSupersMarker,
   supersMarker,
   withoutSelf,
   type LineMarker,
@@ -175,6 +177,8 @@ export function enabledGroups(
 export interface MarkerDeps {
   /** Implementations of the symbols at `positions`, one list each (rejects when the server cannot answer). */
   implementations: (positions: Pos[]) => Promise<Location[][]>;
+  /** Go-to `kind` of the symbols at `positions`, one list each (Rust's ↑ markers). */
+  gotos?: (kind: GotoKind, positions: Pos[]) => Promise<Location[][]>;
   supers: SuperDeps;
   readFiles: (paths: readonly string[]) => Promise<Map<string, string[] | null>>;
   /**
@@ -239,6 +243,9 @@ export async function fillMarkers(
     : [];
   const implicit = askSupers
     ? candidates.filter((c) => c.implicit && cache.entries.get(candidateKey(c))?.supers === undefined)
+    : [];
+  const viaGoto = askSupers
+    ? candidates.filter((c) => c.superGoto && cache.entries.get(candidateKey(c))?.supers === undefined)
     : [];
 
   let implementations: Location[][] = [];
@@ -377,7 +384,30 @@ export async function fillMarkers(
     }
   }
 
+  // Rust: the trait of an impl block and the trait method of an impl method, one batch per request kind.
+  const gotoAnswers = new Map<MarkerCandidate, Location[]>();
+  if (viaGoto.length && deps.gotos) {
+    try {
+      for (const kind of ["definition", "declaration"] as const) {
+        const group = viaGoto.filter((c) => c.superGoto!.kind === kind);
+        if (!group.length) continue;
+        // One after the other: the pass shares one request id, and beginning it again cancels the first.
+        // oxlint-disable-next-line no-await-in-loop -- sequential by design (shared request id)
+        const found = await deps.gotos(
+          kind,
+          group.map((c) => ({ line: c.superGoto!.line, col: c.superGoto!.col })),
+        );
+        group.forEach((c, i) => gotoAnswers.set(c, found[i] ?? []));
+      }
+    } catch (e) {
+      if (isCancelled(e)) throw e;
+      if (isUnavailable(e)) cache.unsupported.add("supers");
+      gotoAnswers.clear();
+    }
+  }
+
   const files = await deps.readFiles([
+    ...[...gotoAnswers.values()].flat().map((l) => l.path),
     ...implementations.flat().map((l) => l.path),
     ...supers.flat().map((s) => s.location.path),
     ...satisfied.flat().map((l) => l.path),
@@ -388,6 +418,7 @@ export async function fillMarkers(
     if (supers[i]!.length) entry(c).supers = supersMarker(c, supers[i]!, files);
   });
   implicit.forEach((c, i) => (entry(c).supers = implementsMarker(c, withoutSelf(path, c, satisfied[i] ?? []), files)));
+  for (const [c, found] of gotoAnswers) entry(c).supers = rustSupersMarker(c, withoutSelf(path, c, found), files);
 }
 
 // One entry per declaration line: the server and the graph may point at the same
@@ -795,6 +826,7 @@ class MarkersPlugin {
         if (stale()) return;
         const candidates = markerCandidates(items, (l) => (l < text.lines ? text.line(l + 1).text : ""), {
           implicitInterfaces: ctx.language === "go",
+          rustTraits: ctx.language === "rust",
         });
         entry.outline = { items, candidates: isLibrarySource(ctx) ? libraryCandidates(candidates) : candidates };
       }
@@ -833,7 +865,7 @@ class MarkersPlugin {
  * hierarchy" and times out. Keep super-method markers, but ask for no inheritors.
  */
 export function libraryCandidates(candidates: readonly MarkerCandidate[]): MarkerCandidate[] {
-  return candidates.map((c) => ({ ...c, inheritable: false, implicit: false }));
+  return candidates.map((c) => ({ ...c, inheritable: false, implicit: false, superGoto: undefined }));
 }
 
 /** LSP access for one pass: this document's outline as known, others' opened on demand, each asked once. */
@@ -850,6 +882,11 @@ export function markerDeps(
     lspRequest(() => commands.lspTypeHierarchy(doc, pos, direction));
   return {
     implementations: (positions) => lspRequest(() => commands.lspImplementations(request, ctx.doc, positions)),
+    // rust-analyzer answers no type hierarchy: ↑ markers ask where a trait / trait method is declared.
+    gotos:
+      ctx.language === "rust"
+        ? (kind, positions) => lspRequest(() => commands.lspGotos(request, ctx.doc, kind, positions))
+        : undefined,
     supers: {
       supertypes: (path, pos) => {
         const key = `${path}:${pos.line}:${pos.col}`;

@@ -4313,6 +4313,42 @@ async fn implementations_per_position() {
     assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
 }
 
+/// Rust's ↑ gutter markers: the trait of an impl block (definition) and the trait method of an impl
+/// method (declaration) are asked per position, each with its own request method.
+#[tokio::test(flavor = "multi_thread")]
+async fn goto_each_asks_the_requested_method_per_position() {
+    let caps = json!({ "textDocumentSync": 1, "declarationProvider": true });
+    let h = harness(&[("mock", caps)]);
+    let (doc, path) = h.open("a.mk", "trait A { fn f(); }\nimpl A for B { fn f() {} }\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    let uri = uri_of(&path);
+    *s.responder.lock() = Some(Arc::new(move |_, method, params| {
+        if method != "textDocument/declaration" {
+            return None;
+        }
+        // The method on line 1 is declared on line 0; nothing else is.
+        Some(match params["position"]["line"].as_u64() {
+            Some(1) => {
+                json!([{ "uri": uri, "range": {"start":{"line":0,"character":14},"end":{"line":0,"character":15}} }])
+            }
+            _ => json!([]),
+        })
+    }));
+    let found = h
+        .mgr
+        .goto_each(GotoKind::Declaration, doc, &[Pos::new(1, 20), Pos::new(0, 14)], Default::default())
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0].iter().map(|l| l.range.start.line).collect::<Vec<_>>(), vec![0]);
+    assert!(found[1].is_empty());
+    assert_eq!(s.requested("textDocument/declaration").len(), 2);
+    // The server does not advertise definitions: an unavailable server is not "no declarations".
+    let err = h.mgr.goto_each(GotoKind::Definition, doc, &[Pos::new(1, 20)], Default::default()).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
+}
+
 #[tokio::test]
 async fn implementation_progress_ends_on_cancel_without_server_end() {
     implementation_progress_ends_with_request(false).await;
