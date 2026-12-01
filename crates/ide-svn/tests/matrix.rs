@@ -165,7 +165,7 @@ fn m1_empty_large_and_binary_files() {
     let diff = wc.working_tree_patch(None, None, 1 << 20, &CancellationToken::new()).unwrap();
     assert!(diff.contains("Binary files a/image.png and b/image.png differ"), "{diff}");
     assert!(diff.contains("+now something\n"), "{diff}");
-    let pending = wc.pending_changes(&ide_vcs::CommitOptions::default(), 1 << 20, &|_: &Path| Ok(utf8())).unwrap();
+    let pending = wc.pending_changes(&chosen(&wc, &[]), 1 << 20, &|_: &Path| Ok(utf8())).unwrap();
     let image = pending.iter().find(|c| c.path == binary).unwrap();
     assert_eq!(image.diff, None, "binary content is not shown as text");
     assert_eq!(wc.file_bytes_at(&binary, None).unwrap().unwrap()[4], 0);
@@ -407,7 +407,7 @@ fn m2_old_format_and_stale_lock() {
     commit(&wc, &[], "a");
     sql(wc.root(), "insert into WC_LOCK (wc_id, local_dir_relpath, locked_levels) values (1, '', -1)");
     std::fs::write(&a, "b\n").unwrap();
-    let err = wc.commit("locked", &ide_vcs::CommitOptions::default(), &|_: &Path| Ok(utf8())).unwrap_err();
+    let err = wc.commit("locked", &chosen(&wc, &[]), &|_: &Path| Ok(utf8())).unwrap_err();
     assert!(err.message.contains("Cleanup"), "{err:?}");
     wc.cleanup(&CancellationToken::new()).unwrap();
     commit(&wc, &[], "after cleanup");
@@ -635,6 +635,12 @@ fn m4_commit_shapes_and_messages() {
     assert!(repo.svn(&repo.base, &["log", "-v", "-q", "-r", &r, &repo.url]).contains("M /trunk/c.txt"));
     assert_eq!(std::fs::read_to_string(p("c.txt")).unwrap(), "c.txt\n");
 
+    // Nothing chosen commits nothing: there is no staging area to fall back on.
+    std::fs::write(p("b.txt"), "unchosen\n").unwrap();
+    let err = wc.commit("all?", &ide_vcs::CommitOptions::default(), &|_: &Path| Ok(utf8())).unwrap_err();
+    assert_eq!(err.message, "choose the changes to commit");
+    assert_eq!(rows(&wc), ["b.txt:Modified"], "nothing was committed");
+
     // Messages: each comes back as written (svn stores a message without its trailing newline as is).
     for message in
         ["中文说明 日本語", "emoji 🎉 done", "subject\n\nbody line 1\nbody line 2", "-m --not-an-option", "--", ""]
@@ -664,7 +670,7 @@ fn m4_commits_svn_refuses() {
     commit(&other, &[], "delete");
 
     std::fs::write(p("gone.txt"), "edited\n").unwrap();
-    let err = wc.commit("edit", &Default::default(), &|_: &Path| Ok(utf8())).unwrap_err();
+    let err = wc.commit("edit", &chosen(&wc, &[]), &|_: &Path| Ok(utf8())).unwrap_err();
     assert!(err.message.starts_with("out of date"), "{err:?}");
 
     // needs-lock: locked by the other working copy, so this one cannot commit.
@@ -677,7 +683,7 @@ fn m4_commits_svn_refuses() {
     perms.set_readonly(false);
     std::fs::set_permissions(p("locked.txt"), perms).unwrap();
     std::fs::write(p("locked.txt"), "mine\n").unwrap();
-    let err = wc.commit("edit", &Default::default(), &|_: &Path| Ok(utf8())).unwrap_err();
+    let err = wc.commit("edit", &chosen(&wc, &[]), &|_: &Path| Ok(utf8())).unwrap_err();
     assert_eq!(err.kind, ide_core::error::ErrorKind::PermissionDenied, "{err:?}");
     // Stealing the lock, committing, and the file is read-only and unlocked again.
     wc.lock(&[p("locked.txt")], "stolen", true, &cancel).unwrap();
@@ -1210,7 +1216,7 @@ fn tree_row(repo: &Repo, base: &str, i: usize, row: &TreeRow) -> Vec<String> {
         tree.is_some_and(|d| d.left.is_none() == said.contains(" add upon") && d.right.is_some()),
         format!("{tree:?} for {said:?}"),
     );
-    check("commit refused", ours.commit("x", &Default::default(), &|_: &Path| Ok(utf8())).is_err(), String::new());
+    check("commit refused", ours.commit("x", &chosen(&ours, &[]), &|_: &Path| Ok(utf8())).is_err(), String::new());
 
     // Accept Yours.
     match ours.accept_conflict_side(std::slice::from_ref(&victim), ide_vcs::ConflictSide::Ours) {

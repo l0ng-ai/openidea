@@ -255,12 +255,12 @@ fn conflicts_locks_and_operations() {
     commit(&theirs, &[], "theirs");
 
     std::fs::write(&a, "mine\n").unwrap();
-    let err = mine.commit("stale", &CommitOptions::default(), &|_: &Path| Ok(utf8())).unwrap_err();
+    let err = mine.commit("stale", &chosen(&mine, &[]), &|_: &Path| Ok(utf8())).unwrap_err();
     assert!(err.message.starts_with("out of date"), "{err:?}");
     assert_eq!(mine.update(&[], None, &cancel).unwrap(), 3);
     assert_eq!(mine.repository().revision, Some(3));
     assert_eq!(kinds(&mine), [("a.txt".to_owned(), ChangeKind::Conflicted)], "conflict files are part of the conflict");
-    let err = mine.commit("conflicted", &CommitOptions::default(), &|_: &Path| Ok(utf8())).unwrap_err();
+    let err = mine.commit("conflicted", &chosen(&mine, &[]), &|_: &Path| Ok(utf8())).unwrap_err();
     assert!(err.message.starts_with("resolve the conflicts"), "{err:?}");
     std::fs::write(&a, "merged\n").unwrap();
     mine.resolve(std::slice::from_ref(&a), ResolveAccept::Working).unwrap();
@@ -274,7 +274,7 @@ fn conflicts_locks_and_operations() {
         theirs.entries(&[]).unwrap().is_empty() || theirs.entries(std::slice::from_ref(&a2)).unwrap()[0].lock.is_some()
     );
     std::fs::write(&a, "blocked\n").unwrap();
-    let err = mine.commit("blocked", &CommitOptions::default(), &|_: &Path| Ok(utf8())).unwrap_err();
+    let err = mine.commit("blocked", &chosen(&mine, &[]), &|_: &Path| Ok(utf8())).unwrap_err();
     assert_eq!(err.kind, ErrorKind::PermissionDenied, "{err:?}");
     theirs.unlock(std::slice::from_ref(&a2), false, &cancel).unwrap();
     assert_eq!(commit(&mine, &[], "unblocked"), "5");
@@ -292,7 +292,7 @@ fn conflicts_locks_and_operations() {
     assert_eq!(mine.ignore_patterns(mine.root()).unwrap(), ["*.log"]);
     assert_eq!(kinds(&mine), [(String::new(), ChangeKind::Modified)], "only the root's property change remains");
     // A folder's property change commits only on an up-to-date folder.
-    let err = mine.commit("ignore logs", &CommitOptions::default(), &|_: &Path| Ok(utf8())).unwrap_err();
+    let err = mine.commit("ignore logs", &chosen(&mine, &[]), &|_: &Path| Ok(utf8())).unwrap_err();
     assert!(err.message.starts_with("out of date"), "{err:?}");
     mine.update(&[], None, &cancel).unwrap();
     commit(&mine, &[mine.root().to_path_buf()], "ignore logs");

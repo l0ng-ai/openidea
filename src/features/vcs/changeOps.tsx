@@ -35,7 +35,7 @@ import { commitTestSelection } from "./commitTests";
 import { commitTodoRules } from "./commitTodo";
 import { controlLabel, controlOperation } from "./operations";
 import { FileChecklist } from "./shelf";
-import { currentRepo, loadStashes, refreshNow, repoName, repoOf, useVcs } from "./store";
+import { currentRepo, loadStashes, refreshNow, repoName, repoOf, useVcs, vcsKindOf } from "./store";
 import styles from "./common.module.css";
 import rollbackStyles from "./RollbackDialog.module.css";
 import unstashStyles from "./UnstashDialog.module.css";
@@ -368,13 +368,9 @@ async function prepareAndCommit(
     if (onlyChecks || review.problems.length) useCommit.setState({ checkResult: review });
   }
   if (onlyChecks || !current()) return;
-  if (
-    !(await ensureCommitIdentity(
-      selection.repositories.map((r) => r.root || null),
-      amend,
-    ))
-  )
-    return undefined;
+  // The commit identity is Git's (user.name / user.email); other systems have their own login.
+  const gitRoots = selection.repositories.map((r) => r.root || null).filter((root) => vcsKindOf(root) === "git");
+  if (gitRoots.length && !(await ensureCommitIdentity(gitRoots, amend))) return undefined;
   if (!current()) return;
   const testTargets: { repo: string; id: string; replaced: string | null }[] = [];
   const committed = await runOp(

@@ -161,7 +161,7 @@ async fn a_working_copy_through_the_shared_commands() {
     std::fs::write(&a, "merged\n").unwrap();
     vcs::vcs_stage(&host, "main", vec![a.clone()]).await.unwrap();
     assert_eq!(kinds(&vcs::vcs_status(&host, "main").await.unwrap()), [("a.txt".into(), ChangeKind::Modified)]);
-    vcs::vcs_commit(&host, "main", None, "merged".into(), CommitOptions::default()).await.unwrap();
+    vcs::vcs_commit(&host, "main", None, "merged".into(), commit_options(std::slice::from_ref(&a))).await.unwrap();
 
     // VCS › Subversion: properties, locks, repository info, cleanup.
     svn::svn_set_property(&host, "main", a.clone(), "review".into(), Some("yes".into())).await.unwrap();

@@ -124,9 +124,21 @@ pub fn write(wc: &WorkingCopy, rel: &str, text: &str) -> PathBuf {
     path
 }
 
+/// Commits `paths`; none = every versioned change the Changes view lists, as when the user
+/// checks them all (a commit always names its paths: nothing chosen commits nothing).
 pub fn commit(wc: &WorkingCopy, paths: &[PathBuf], message: &str) -> String {
-    let options = CommitOptions { stage: paths.iter().cloned().map(Into::into).collect(), ..Default::default() };
-    wc.commit(message, &options, &|_: &Path| Ok(utf8())).unwrap()
+    wc.commit(message, &chosen(wc, paths), &|_: &Path| Ok(utf8())).unwrap()
+}
+
+/// Commit options for `paths`, or for every versioned change listed when `paths` is empty.
+pub fn chosen(wc: &WorkingCopy, paths: &[PathBuf]) -> CommitOptions {
+    let stage = if paths.is_empty() { all_changes(wc) } else { paths.to_vec() };
+    CommitOptions { stage: stage.into_iter().map(Into::into).collect(), ..Default::default() }
+}
+
+/// The paths of the Changes view's versioned rows (unversioned files aside).
+pub fn all_changes(wc: &WorkingCopy) -> Vec<PathBuf> {
+    wc.status().unwrap().into_iter().filter(|f| f.unstaged != Some(ChangeKind::Untracked)).map(|f| f.path.0).collect()
 }
 
 pub fn kinds(wc: &WorkingCopy) -> Vec<(String, ChangeKind)> {

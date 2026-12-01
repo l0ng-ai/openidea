@@ -153,9 +153,14 @@ export function currentPlan(): PlannedCommit {
   const files = statusForCommit(status, roots, scope, excludedStagedRepos);
   const checks = inclusionChecks(files, root ?? "", useChangelists.getState().state, overrides, staging);
   const plan = planCommit(files, checks, workflowSettings().vcs.commit.includeChangesByDefault);
+  const repositories = scope && !plan.included.length ? [] : commitRepos(plan.included, roots, currentRepo());
   return {
     ...plan,
-    repositories: scope && !plan.included.length ? [] : commitRepos(plan.included, roots, currentRepo()),
+    // A root of another system commits only the files checked in it: with none, it is no target
+    // (Subversion has no staging area or Amend to commit without files).
+    repositories: repositories.filter(
+      (repo) => vcsKindOf(repo) === "git" || plan.included.some((f) => rootOf(f.path, roots) === repo),
+    ),
     stagedRepositorySelection: scope !== null,
   };
 }

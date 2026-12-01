@@ -416,33 +416,20 @@ impl WorkingCopy {
     /// The entries a commit of `options` covers: exactly the paths of
     /// `options.stage`, or every change the Changes view lists when it is
     /// empty; less `options.exclude`.
+    /// The entries a commit takes: exactly the paths chosen (`stage`). Subversion has no
+    /// staging area, so nothing chosen is nothing to commit, never "everything".
     fn commit_selection(&self, options: &CommitOptions) -> IdeResult<Vec<StatusEntry>> {
         let wanted: Vec<PathBuf> = self.inside(&options.stage.iter().map(|p| p.0.clone()).collect::<Vec<_>>());
-        if !options.stage.is_empty() && wanted.is_empty() {
+        if wanted.is_empty() {
             return Ok(Vec::new());
         }
         let excluded: Vec<&PathBuf> = options.exclude.iter().map(|p| &p.0).collect();
         // Chosen paths as `stage` sees them (a file in an unversioned folder included).
-        let entries = if wanted.is_empty() { self.entries(&[])? } else { self.entries_selected(&wanted)? };
-        let parents = parents(&entries);
-        let deleted: HashSet<PathBuf> =
-            entries.iter().filter(|e| e.item == "deleted").map(|e| PathBuf::from(&e.path)).collect();
-        Ok(entries
+        Ok(self
+            .entries_selected(&wanted)?
             .into_iter()
-            .filter(|e| {
-                let Some(kind) = change_kind(e) else { return false };
-                let path = Path::new(&e.path);
-                if !wanted.is_empty() {
-                    // A chosen folder is its own change (properties, a new folder), not everything below it.
-                    return wanted.iter().any(|w| w == path);
-                }
-                // Unversioned files are committed only when chosen. A new folder comes in with
-                // its files (see `submit`); a deleted one is one change, with what was in it.
-                let folder_kept = own_change(e) || e.item == "deleted";
-                kind != ChangeKind::Untracked
-                    && (!parents.contains(path) || folder_kept)
-                    && !path.ancestors().skip(1).any(|dir| deleted.contains(dir))
-            })
+            // A chosen folder is its own change (properties, a new folder), not everything below it.
+            .filter(|e| change_kind(e).is_some() && wanted.iter().any(|w| w == Path::new(&e.path)))
             .filter(|e| !excluded.iter().any(|x| Path::new(&e.path).starts_with(x)))
             .collect())
     }
@@ -560,6 +547,9 @@ impl WorkingCopy {
     }
 
     fn submit(&self, message: &str, options: &CommitOptions) -> IdeResult<String> {
+        if options.stage.is_empty() {
+            return Err(IdeError::invalid("choose the changes to commit"));
+        }
         let selection = self.commit_selection(options)?;
         if selection.is_empty() {
             return Err(IdeError::invalid("no changes to commit"));
