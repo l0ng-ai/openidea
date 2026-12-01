@@ -860,26 +860,12 @@ fn a_commit_of_more_paths_than_fit_a_command_line_uses_a_targets_file() {
 #[cfg(unix)]
 #[test]
 fn changelists_after_the_status_take_its_svn_status() {
-    use std::os::unix::fs::PermissionsExt;
     let Some(repo) = repo() else { return };
     let plain = repo.checkout("wc");
     let a = write(&plain, "a.txt", "a\n");
     plain.files_added(std::slice::from_ref(&a)).unwrap();
     commit(&plain, &[], "a");
-    let log = repo.base.join("argv.log");
-    let wrapper = repo.base.join("svn-wrapper");
-    std::fs::write(
-        &wrapper,
-        format!("#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n", log.display(), which("svn").unwrap().display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let ctx = Arc::new(ide_svn::SvnContext::new(ide_svn::Settings {
-        executable: Some(wrapper),
-        config_dir: Some(config_dir().to_path_buf()),
-        ..ide_svn::Settings::default()
-    }));
-    let wc = WorkingCopy::discover(plain.root(), ctx).unwrap().unwrap();
+    let (wc, log) = logged(&repo, &plain);
     let statuses =
         || std::fs::read_to_string(&log).unwrap_or_default().lines().filter(|l| l.starts_with("status")).count();
 
@@ -895,4 +881,45 @@ fn changelists_after_the_status_take_its_svn_status() {
     wc.status().unwrap();
     repo.svn(wc.root(), &["changelist", "-q", "cli", "a.txt"]);
     assert_eq!(wc.changelists().unwrap().unwrap()[0].name, "cli");
+}
+
+/// `wc` again, through an svn that notes each command it runs in the returned file (Unix).
+#[cfg(unix)]
+fn logged(repo: &Repo, wc: &WorkingCopy) -> (WorkingCopy, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let log = repo.base.join("argv.log");
+    let wrapper = repo.base.join("svn-wrapper");
+    std::fs::write(
+        &wrapper,
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n", log.display(), which("svn").unwrap().display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let ctx = Arc::new(ide_svn::SvnContext::new(ide_svn::Settings {
+        executable: Some(wrapper),
+        config_dir: Some(config_dir().to_path_buf()),
+        ..ide_svn::Settings::default()
+    }));
+    (WorkingCopy::discover(wc.root(), ctx).unwrap().unwrap(), log)
+}
+
+/// The branch widget asks for the line on every refresh: svn reads the working copy's location
+/// again only when its database changed (a switch, here or in a terminal). (Review N4.)
+#[cfg(unix)]
+#[test]
+fn the_line_is_read_again_only_when_the_working_copy_changed() {
+    let Some(repo) = repo() else { return };
+    let plain = repo.checkout("wc");
+    let feature = format!("{}/branches/feature", repo.url);
+    repo.svn(&repo.base, &["copy", "-q", "--parents", "-m", "feature", &format!("{}/trunk", repo.url), &feature]);
+    let (wc, log) = logged(&repo, &plain);
+    let infos = || std::fs::read_to_string(&log).unwrap_or_default().lines().filter(|l| l.starts_with("info")).count();
+    let before = infos();
+    for _ in 0..3 {
+        assert_eq!(wc.head_label().as_deref(), Some("trunk"));
+    }
+    assert!(infos() - before <= 1, "{}", std::fs::read_to_string(&log).unwrap());
+    // Switched in a terminal: seen.
+    repo.svn(wc.root(), &["switch", "-q", &feature]);
+    assert_eq!(wc.head_label().as_deref(), Some("branches/feature"));
 }

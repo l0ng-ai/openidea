@@ -115,6 +115,9 @@ pub struct WorkingCopy {
     wc_root: PathBuf,
     pub(crate) svn: Svn,
     repository: RwLock<Repository>,
+    /// `.svn/wc.db`'s time when [`repository`](Self::repository) was read: a switch or
+    /// relocate (here or in a terminal) writes it.
+    repository_db: parking_lot::Mutex<Option<std::time::SystemTime>>,
     /// The lines of development last listed from the server, with when and from which URL
     /// ([`lines`](Self::lines)): the branch popup and the Log's branches pane ask often.
     pub(crate) lines_cache: parking_lot::Mutex<Option<(std::time::Instant, String, Vec<ide_vcs::Branch>)>>,
@@ -153,6 +156,7 @@ impl WorkingCopy {
                 wc_root,
                 svn,
                 repository: RwLock::new(repository(&info)),
+                repository_db: Default::default(),
                 lines_cache: Default::default(),
                 last_status: Default::default(),
             }));
@@ -177,7 +181,10 @@ impl WorkingCopy {
     /// [`repository`](Self::repository) read again from the working copy (`svn info`, no
     /// server): a switch or relocate made outside the IDE shows. Falls back to the last known.
     pub fn current_repository(&self) -> Repository {
-        let _ = self.refresh();
+        let db = self.db_time();
+        if db.is_none() || *self.repository_db.lock() != db {
+            let _ = self.refresh();
+        }
         self.repository()
     }
 
@@ -187,9 +194,11 @@ impl WorkingCopy {
 
     /// Reads the repository location again, after a switch, relocate or update.
     pub fn refresh(&self) -> IdeResult<()> {
+        let db = self.db_time();
         let out = self.run(&[args(["info", "--xml"]), vec![target(&self.root)]].concat())?;
         if let Some(info) = xml::info(&out)?.first() {
             *self.repository.write() = repository(info);
+            *self.repository_db.lock() = db;
         }
         Ok(())
     }
