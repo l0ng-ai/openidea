@@ -11,7 +11,7 @@ import { aspNetFile, controllerTarget, findPage, findView, type AspNetFs, type A
 export type AspNetReference = { from: number; to: number } & (
   | { kind: "view"; name: string }
   | { kind: "action"; action: string | null; controller: string | null; area?: string }
-  | { kind: "page"; page: string }
+  | { kind: "page"; page: string; area?: string }
 );
 
 /** The quoted text holding `offset`: its value and where the value is. */
@@ -68,10 +68,17 @@ function callAround(text: string, pos: number): { callee: string; index: number;
   return null;
 }
 
-/** The string arguments of the call opened at `open`, positional and named (`controllerName: "Home"`). */
-function callArguments(text: string, open: number): { positional: (string | null)[]; named: Map<string, string> } {
+/**
+ * The string arguments of the call opened at `open`, positional and named (`controllerName: "Home"`),
+ * and the area its route values name (`new { area = "Admin" }`).
+ */
+function callArguments(
+  text: string,
+  open: number,
+): { positional: (string | null)[]; named: Map<string, string>; area?: string } {
   const positional: (string | null)[] = [];
   const named = new Map<string, string>();
+  let area: string | undefined;
   let depth = 0,
     start = open + 1;
   for (let i = open + 1; i < text.length && i - open < 2000; i++) {
@@ -86,6 +93,7 @@ function callArguments(text: string, open: number): { positional: (string | null
     else if ((c === ")" || c === "]" || c === "}") && depth > 0) depth--;
     else if (depth === 0 && (c === "," || c === ")")) {
       const arg = text.slice(start, i).trim();
+      area ??= /^new\b[^{]*\{[^}]*\barea\s*=\s*"([^"]*)"/.exec(arg)?.[1];
       const m = /^(?:(\w+)\s*:\s*)?"([^"]*)"$/.exec(arg);
       if (m?.[1]) named.set(m[1], m[2]!);
       else positional.push(m ? m[2]! : null);
@@ -93,7 +101,7 @@ function callArguments(text: string, open: number): { positional: (string | null
       if (c === ")") break;
     }
   }
-  return { positional, named };
+  return { positional, named, area };
 }
 
 const VIEW_CALLS = /(?:^|\.)(?:View|PartialView|Partial|PartialAsync|RenderPartial|RenderPartialAsync)$/;
@@ -115,7 +123,7 @@ export function aspNetReferenceAt(text: string, offset: number): AspNetReference
     if (attr === "asp-action")
       return { kind: "action", action: value, controller: tag.attrs.get("asp-controller") ?? null, area, from, to };
     if (attr === "asp-controller") return { kind: "action", action: null, controller: value, area, from, to };
-    if (attr === "asp-page") return { kind: "page", page: value, from, to };
+    if (attr === "asp-page") return { kind: "page", page: value, area, from, to };
     return null;
   }
   if (/\bLayout\s*=\s*"$/.test(text.slice(Math.max(0, from - 40), from)))
@@ -123,16 +131,21 @@ export function aspNetReferenceAt(text: string, offset: number): AspNetReference
   const call = callAround(text, from - 1);
   if (!call) return null;
   if (VIEW_CALLS.test(call.callee)) return call.index === 0 ? { kind: "view", name: value, from, to } : null;
-  if (PAGE_CALLS.test(call.callee)) return call.index === 0 ? { kind: "page", page: value, from, to } : null;
+  if (PAGE_CALLS.test(call.callee)) {
+    if (call.index !== 0) return null;
+    return { kind: "page", page: value, area: callArguments(text, call.open).area, from, to };
+  }
   if (!ACTION_CALLS.test(call.callee)) return null;
   // `Html.ActionLink(linkText, action, controller)`; the others start with the action.
   const first = /(?:^|\.)ActionLink$/.test(call.callee) ? 1 : 0;
   const args = callArguments(text, call.open);
+  const area = args.area;
   const action = args.named.get("actionName") ?? args.named.get("action") ?? args.positional[first] ?? null;
   const controller =
     args.named.get("controllerName") ?? args.named.get("controller") ?? args.positional[first + 1] ?? null;
-  if (value === controller && call.index === first + 1) return { kind: "action", action: null, controller, from, to };
-  if (value === action) return { kind: "action", action, controller, from, to };
+  if (value === controller && call.index === first + 1)
+    return { kind: "action", action: null, controller, area, from, to };
+  if (value === action) return { kind: "action", action, controller, area, from, to };
   return null;
 }
 
@@ -151,7 +164,7 @@ export async function resolveAspNetReference(
       return view ? { path: view, group: "view" } : null;
     }
     case "page": {
-      const page = await findPage(fs, file, ref.page);
+      const page = await findPage(fs, file, ref.page, ref.area);
       return page ? { path: page, group: "page" } : null;
     }
     case "action": {

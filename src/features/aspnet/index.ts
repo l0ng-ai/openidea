@@ -21,6 +21,13 @@ const fs: AspNetFs = {
       return null;
     }
   },
+  dirs: async (dir) => {
+    try {
+      return (await call(commands.fsReadDir(dir))).filter((e) => e.kind === "dir").map((e) => e.name);
+    } catch {
+      return [];
+    }
+  },
   read: async (path) => {
     try {
       return await call(commands.fsReadText(path));

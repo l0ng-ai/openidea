@@ -456,6 +456,10 @@ impl LspManager {
             let uri = crate::uri::path_to_uri(&path);
             if t.server.hold_transient(&path, t.run.generation) {
                 let language = self.languages.detect(&path, text.lines().next());
+                if language.as_str() == "razor" && t.server.name == crate::razor::ROSLYN {
+                    self.open_razor_document(uri.as_str(), false);
+                    guard.razor.push(path.clone());
+                }
                 let params = json!({
                     "textDocument": { "uri": uri, "languageId": language.as_str(), "version": 0, "text": text }
                 });
@@ -491,6 +495,8 @@ pub(crate) struct TransientFiles<'a> {
     server: Arc<Server>,
     run: Running,
     pub files: Vec<(PathBuf, lsp::Uri)>,
+    /// The Razor documents among `files` opened on Roslyn, whose HTML Roslyn sends ([`crate::razor`]).
+    razor: Vec<PathBuf>,
     /// Candidates that could not be opened.
     pub skipped: bool,
 }
@@ -522,6 +528,10 @@ impl TransientFiles<'_> {
         let open = self.server.hold_transient(path, self.run.generation);
         let receiver = diagnostics.then(|| self.server.watch_transient_diagnostics(path));
         if open {
+            if language.as_str() == "razor" && self.server.name == crate::razor::ROSLYN {
+                self.mgr.open_razor_document(uri.as_str(), false);
+                self.razor.push(path.to_owned());
+            }
             let params =
                 json!({ "textDocument": { "uri": uri, "languageId": language.as_str(), "version": 0, "text": text } });
             if let Err(e) = self.run.peer.notify("textDocument/didOpen", params) {
@@ -535,7 +545,7 @@ impl TransientFiles<'_> {
 
 impl<'a> TransientFiles<'a> {
     pub(crate) fn empty(mgr: &'a LspManager, t: &Target) -> Self {
-        Self { mgr, server: t.server.clone(), run: t.run.clone(), files: Vec::new(), skipped: false }
+        Self { mgr, server: t.server.clone(), run: t.run.clone(), files: Vec::new(), razor: Vec::new(), skipped: false }
     }
 }
 
@@ -544,14 +554,25 @@ impl Drop for TransientFiles<'_> {
         if self.files.is_empty() {
             return;
         }
-        // Under the documents lock, so a user `didOpen` of the same file can't interleave.
-        let _docs = self.mgr.docs.lock();
-        for (path, uri) in self.files.drain(..) {
-            if self.server.release_transient(&path, self.run.generation)
-                && let Err(e) = self.run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": uri } }))
-            {
-                tracing::debug!("{}: didClose: {e}", self.server.name);
+        let mut closed_razor = Vec::new();
+        {
+            // Under the documents lock, so a user `didOpen` of the same file can't interleave.
+            let _docs = self.mgr.docs.lock();
+            for (path, uri) in self.files.drain(..) {
+                if !self.server.release_transient(&path, self.run.generation) {
+                    continue;
+                }
+                if let Err(e) = self.run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": uri } }))
+                {
+                    tracing::debug!("{}: didClose: {e}", self.server.name);
+                }
+                if self.razor.contains(&path) {
+                    closed_razor.push(uri);
+                }
             }
+        }
+        for uri in closed_razor {
+            self.mgr.close_razor_document(uri.as_str(), std::slice::from_ref(&self.server));
         }
     }
 }

@@ -356,8 +356,13 @@ impl ClientHandler {
         if self.server.initialized_gen(self.generation).is_some_and(|run| !run.caps.read().restriction.diagnostics()) {
             return;
         }
-        // The HTML of a Razor document (`…/Index.cshtml__virtual.html`): Roslyn reports its problems.
-        if params.get("uri").and_then(Value::as_str).is_some_and(crate::razor::is_virtual) {
+        // The HTML of an open Razor document, on the HTML server it was sent to: Roslyn reports
+        // that document's problems.
+        if params
+            .get("uri")
+            .and_then(Value::as_str)
+            .is_some_and(|uri| mgr.is_razor_projection(self.server.id, self.generation, uri))
+        {
             return;
         }
         let mut params = params;
@@ -823,11 +828,11 @@ impl Handler for ClientHandler {
             "eslint/noLibrary" | "eslint/noConfig" | "eslint/openDoc" => Ok(json!({})),
             // Razor cohosting (`razor.rs`): the HTML of a Razor document, and its HTML requests.
             "razor/updateHtml" if self.server.name == crate::razor::ROSLYN => {
-                mgr.update_razor_html(&params);
+                mgr.update_razor_html(&self.server, self.generation, &params);
                 Ok(Value::Null)
             }
             _ if self.server.name == crate::razor::ROSLYN && crate::razor::is_forwarded(&params) => {
-                Ok(mgr.forward_razor_html(method, &params))
+                Ok(mgr.forward_razor_html(&self.server, self.generation, method, &params))
             }
             other => Err((codes::METHOD_NOT_FOUND, format!("unsupported method {other}"))),
         }

@@ -618,17 +618,17 @@ impl ServerCaps {
         }
     }
 
-    /// Takes a registration with a `documentSelector` as one for the documents it selects;
-    /// false when it has none (nor a selector this can read).
+    /// Takes a registration with a `documentSelector` as one for the documents it selects; false
+    /// when it has none, or a `null` one (the server's own documents), or isn't for a feature.
     pub fn register_scoped(&mut self, id: &str, method: &str, options: Option<&Value>) -> bool {
-        let Some(selector) = options.and_then(|o| o.get("documentSelector")).and_then(Value::as_array) else {
-            return false;
-        };
-        let selector: Vec<DocumentFilter> = selector.iter().filter_map(DocumentFilter::parse).collect();
-        if selector.is_empty() {
-            return false;
-        }
         let Some(key) = capability_key(method) else { return false };
+        let selector: Vec<DocumentFilter> = match options.and_then(|o| o.get("documentSelector")) {
+            None | Some(Value::Null) => return false,
+            Some(Value::Array(filters)) => filters.iter().filter_map(DocumentFilter::parse).collect(),
+            // Scoped all the same: a filter that can't be read selects no document, and a
+            // selector without filters none at all, rather than every document of the server.
+            Some(_) => Vec::new(),
+        };
         if !self.restriction.allows(key) {
             return true;
         }
@@ -799,6 +799,26 @@ mod tests {
         let selector = json!({ "documentSelector": [{ "pattern": "**/*.cshtml" }] });
         assert!(c.register_scoped("5", "textDocument/documentColor", Some(&selector)));
         assert!(!c.for_document("razor", Path::new("/p/Index.cshtml")).unwrap().has("colorProvider"));
+    }
+
+    #[test]
+    fn selectors_that_select_nothing_stay_scoped() {
+        let mut c = roslyn_with_razor();
+        for (id, selector) in [
+            ("6", json!([])),
+            ("7", json!([{ "pattern": "**/*.{cshtml" }])),
+            ("8", json!([{ "notebook": "jupyter-notebook" }])),
+            ("9", json!("**/*.cshtml")),
+        ] {
+            let options = json!({ "documentSelector": selector });
+            assert!(c.register_scoped(id, "textDocument/formatting", Some(&options)), "{selector}");
+        }
+        assert!(!c.has("documentFormattingProvider"));
+        assert!(!c.for_document("razor", Path::new("/p/Index.cshtml")).unwrap().has("documentFormattingProvider"));
+        assert!(c.for_document("csharp", Path::new("/p/Home.cs")).is_none());
+        // A null selector is the server's own documents.
+        let options = json!({ "documentSelector": null });
+        assert!(!c.register_scoped("10", "textDocument/formatting", Some(&options)));
     }
 
     #[test]

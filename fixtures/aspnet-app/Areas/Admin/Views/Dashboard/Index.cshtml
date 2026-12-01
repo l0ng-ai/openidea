@@ -1,0 +1,26 @@
+@model IReadOnlyList<Show>
+@{
+    ViewData["Title"] = "Shows";
+    var capacity = Model.Sum(show => show.Capacity);
+}
+
+<h1>Shows</h1>
+
+<table class="sales">
+    <thead>
+        <tr><th>Show</th><th>Date</th><th>Capacity</th><th>Price</th></tr>
+    </thead>
+    <tbody>
+        @foreach (var show in Model)
+        {
+            <tr class="@(show.Price == 0 ? "free" : null)">
+                <td><a asp-area="" asp-controller="Shows" asp-action="Details" asp-route-id="@show.Slug">@show.Title</a></td>
+                <td>@show.Date.ToString("yyyy-MM-dd")</td>
+                <td>@show.Capacity</td>
+                <td><component type="typeof(PriceTag)" render-mode="Static" param-Amount="show.Price" /></td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+<p>@capacity seats in all. <a asp-area="" asp-page="/About">About the venues</a></p>

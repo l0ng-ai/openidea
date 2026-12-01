@@ -4,8 +4,14 @@
 //! the client the HTML half of a request (`textDocument/completion`, `hover`, `formatting`…,
 //! with params `{ textDocument, checksum, request }`). Those are answered by
 //! vscode-html-language-server on a virtual `…/Index.cshtml__virtual.html` document holding
-//! that HTML. When a Razor document closes, Roslyn is told (`razor/documentClosed`) and the
-//! virtual document is closed too.
+//! that HTML (the document's *projection*). When a Razor document closes, Roslyn is told
+//! (`razor/documentClosed`) and the virtual document is closed too.
+//!
+//! Requests from a server are handled concurrently, so a forwarded request can arrive before
+//! the update it was made with, and two requests can need different projections at once. A
+//! request waits for its update, and each change of the virtual document is sent together with
+//! the request that needs it ([`Projection::order`]): the HTML server answers every request on
+//! the HTML the request was made for, or the request gets its empty answer and Roslyn asks again.
 //!
 //! Roslyn registers its Razor features dynamically, for Razor documents only (`documentSelector:
 //! [{ language: "aspnetcorerazor", pattern: "**/*.{razor,cshtml}" }]`): its completion triggers,
@@ -15,12 +21,14 @@
 
 use crate::LspManager;
 use crate::server::{Running, Server};
+use crate::text::{DocText, Encoding};
 use crate::uri::{path_to_uri_string, uri_to_path};
 use ide_core::{LanguageId, ServerId};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 /// The Roslyn language server, which hosts Razor.
@@ -29,8 +37,12 @@ pub(crate) const ROSLYN: &str = "roslyn-language-server";
 const HTML_SERVER: &str = "vscode-html-language-server";
 /// Appended to a Razor document's URI for its HTML, as the Razor tooling names it.
 const VIRTUAL_SUFFIX: &str = "__virtual.html";
-const HTML_START_WAIT: Duration = Duration::from_secs(20);
-const HTML_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// All a forwarded request may take, waits included: Roslyn answers the request it forwards
+/// for within the client's deadline for it (completion's is 5 s), with its C# part on top.
+const FORWARD_BUDGET: Duration = Duration::from_secs(4);
+/// Older checksums of a document remembered, to tell a request made for HTML that has since
+/// changed (answered empty at once) from one whose update hasn't been handled yet (waited for).
+const SUPERSEDED: usize = 64;
 
 /// The HTML requests Roslyn forwards that the HTML server answers; the others get their empty answer.
 const FORWARDED: &[&str] = &[
@@ -77,26 +89,89 @@ const DYNAMIC_FEATURES: &[&str] = &[
     "typeHierarchy",
 ];
 
-/// The HTML Roslyn generated for one Razor document.
+/// A Razor document open in the IDE, and the HTML Roslyn generated for it.
+struct Projection {
+    html: parking_lot::Mutex<Html>,
+    /// Held from bringing the HTML server's virtual document up to date for a request until
+    /// that request is sent, so no other change of the document comes between them.
+    order: tokio::sync::Mutex<()>,
+    /// Bumped when the HTML changes or the document closes; forwarded requests wait on it.
+    changed: tokio::sync::watch::Sender<u64>,
+}
+
+#[derive(Default)]
 struct Html {
+    /// Editors and transient opens holding the document; it is forgotten at 0.
+    opens: usize,
+    /// The Roslyn instance (server, generation) that generated `text`.
+    roslyn: Option<(ServerId, u64)>,
     checksum: String,
     text: String,
-    /// Where it was last sent.
+    /// Earlier checksums from the same instance, newest last.
+    superseded: VecDeque<String>,
+    /// The virtual document as the HTML server has it.
     sent: Option<Sent>,
 }
 
-/// The virtual document as an HTML server instance has it.
 struct Sent {
-    server: ServerId,
+    host: Arc<Server>,
     generation: u64,
     version: i32,
+    /// The HTML it has: from this Roslyn instance, with this checksum.
+    roslyn: (ServerId, u64),
     checksum: String,
+}
+
+/// Where a forwarded request stands against a document's HTML.
+enum Wait {
+    Ready(String),
+    Pending,
+    Gone,
+}
+
+impl Projection {
+    fn new() -> Self {
+        Self {
+            html: parking_lot::Mutex::new(Html::default()),
+            order: tokio::sync::Mutex::new(()),
+            changed: tokio::sync::watch::channel(0).0,
+        }
+    }
+
+    fn check(&self, roslyn: (ServerId, u64), checksum: &str) -> Wait {
+        let html = self.html.lock();
+        if html.opens == 0 {
+            Wait::Gone
+        } else if html.roslyn == Some(roslyn) && html.checksum == checksum {
+            Wait::Ready(html.text.clone())
+        } else if html.roslyn.is_some_and(|(server, generation)| server == roslyn.0 && generation > roslyn.1)
+            || html.roslyn == Some(roslyn) && html.superseded.iter().any(|c| c == checksum)
+        {
+            // From an instance since replaced, or for HTML that has changed since.
+            Wait::Gone
+        } else {
+            Wait::Pending
+        }
+    }
+
+    /// The HTML with `checksum` from Roslyn instance `roslyn`, once its update is in; `None`
+    /// when the document closed or the HTML is no longer current.
+    async fn text(&self, roslyn: (ServerId, u64), checksum: &str) -> Option<String> {
+        let mut changed = self.changed.subscribe();
+        loop {
+            match self.check(roslyn, checksum) {
+                Wait::Ready(text) => return Some(text),
+                Wait::Gone => return None,
+                Wait::Pending => changed.changed().await.ok()?,
+            }
+        }
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct State {
     /// By the path of the Razor document.
-    html: parking_lot::Mutex<HashMap<PathBuf, Html>>,
+    docs: parking_lot::Mutex<HashMap<PathBuf, Arc<Projection>>>,
 }
 
 /// Lets Roslyn register its Razor features for Razor documents ([`DYNAMIC_FEATURES`]).
@@ -114,11 +189,6 @@ pub(crate) fn is_forwarded(params: &Value) -> bool {
     params.get("checksum").is_some_and(Value::is_string)
         && params.pointer("/textDocument/uri").is_some_and(Value::is_string)
         && params.get("request").is_some()
-}
-
-/// A URI of a virtual HTML document, whose diagnostics are not the user's.
-pub(crate) fn is_virtual(uri: &str) -> bool {
-    uri.ends_with(VIRTUAL_SUFFIX)
 }
 
 fn virtual_uri(path: &Path) -> String {
@@ -148,64 +218,148 @@ fn rename_uri(value: &mut Value, from: &str, to: &str) {
     }
 }
 
+/// Every LSP position (`{ line, character }`) in `value`, a request or an answer about `text`,
+/// from encoding `from` to `to`; opaque `data` is left as it is.
+fn convert_positions(value: &mut Value, text: &DocText, from: Encoding, to: Encoding) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(|v| convert_positions(v, text, from, to)),
+        Value::Object(fields) => {
+            let line = fields.get("line").and_then(Value::as_u64);
+            let character = fields.get("character").and_then(Value::as_u64);
+            if fields.len() == 2
+                && let (Some(line), Some(character)) = (line, character)
+            {
+                let pos = lsp_types::Position::new(line as u32, character as u32);
+                let converted = text.ide_to_lsp(to, text.lsp_to_ide(from, pos));
+                fields.insert("character".into(), json!(converted.character));
+                return;
+            }
+            for (key, v) in fields.iter_mut() {
+                if key != "data" {
+                    convert_positions(v, text, from, to);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 impl LspManager {
-    /// `razor/updateHtml`: Roslyn generated new HTML for a Razor document.
-    pub(crate) fn update_razor_html(&self, params: &Value) {
+    /// A Razor document opened, in an editor or transiently (`start_html: false`), before its
+    /// `didOpen` reaches Roslyn: Roslyn's HTML for it is kept from now on.
+    pub(crate) fn open_razor_document(&self, uri: &str, start_html: bool) {
+        let Some(path) = uri_to_path(uri) else { return };
+        self.razor.docs.lock().entry(path.clone()).or_insert_with(|| Arc::new(Projection::new())).html.lock().opens +=
+            1;
+        if start_html {
+            // Started now, so it is ready by the first request Roslyn forwards.
+            self.razor_html_server(&path);
+        }
+    }
+
+    /// `razor/updateHtml` from Roslyn instance `generation` of `roslyn`: new HTML for a Razor document.
+    pub(crate) fn update_razor_html(&self, roslyn: &Server, generation: u64, params: &Value) {
         let Some(path) = params.pointer("/textDocument/uri").and_then(Value::as_str).and_then(uri_to_path) else {
             return;
         };
+        // Not for a document closed since: that would bring it back.
+        let Some(projection) = self.razor.docs.lock().get(&path).cloned() else { return };
         let text = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
-        let mut html = self.razor.html.lock();
-        let entry =
-            html.entry(path).or_insert_with(|| Html { checksum: String::new(), text: String::new(), sent: None });
-        entry.checksum = text("checksum");
-        entry.text = text("text");
+        {
+            let mut html = projection.html.lock();
+            if html.roslyn.is_some_and(|(server, g)| server == roslyn.id && g > generation) {
+                return;
+            }
+            let checksum = text("checksum");
+            if html.roslyn == Some((roslyn.id, generation)) {
+                if html.checksum != checksum {
+                    let previous = std::mem::take(&mut html.checksum);
+                    html.superseded.retain(|c| *c != checksum && *c != previous);
+                    html.superseded.push_back(previous);
+                    if html.superseded.len() > SUPERSEDED {
+                        html.superseded.pop_front();
+                    }
+                }
+            } else {
+                html.superseded.clear();
+            }
+            html.roslyn = Some((roslyn.id, generation));
+            html.checksum = checksum;
+            html.text = text("text");
+        }
+        projection.changed.send_modify(|n| *n += 1);
     }
 
-    /// The HTML server's answer to a request Roslyn forwards for a Razor document (`params`:
-    /// `{ textDocument, checksum, request }`), or the method's empty answer. Server requests are
-    /// handled on blocking threads, so this waits for the HTML server right here.
-    pub(crate) fn forward_razor_html(&self, method: &str, params: &Value) -> Value {
+    /// The HTML server's answer to a request Roslyn instance `generation` of `roslyn` forwards
+    /// for a Razor document (`params`: `{ textDocument, checksum, request }`), or the method's
+    /// empty answer. Server requests are handled on blocking threads, so this waits right here.
+    pub(crate) fn forward_razor_html(&self, roslyn: &Server, generation: u64, method: &str, params: &Value) -> Value {
         let empty = empty_answer(method);
         if !FORWARDED.contains(&method) {
             return empty;
         }
         let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else { return empty };
-        let Some(path) = uri_to_path(uri) else { return empty };
         let checksum = params.get("checksum").and_then(Value::as_str).unwrap_or_default();
         let request = params.get("request").cloned().unwrap_or(Value::Null);
-        self.runtime.block_on(self.razor_html_request(&path, uri, checksum, method, request)).unwrap_or(empty)
+        let Some(encoding) = roslyn.initialized_gen(generation).map(|run| run.caps.read().encoding) else {
+            return empty;
+        };
+        let instance = (roslyn.id, generation);
+        let forward = self.razor_html_request(instance, encoding, uri, checksum, method, request);
+        match self.runtime.block_on(async { tokio::time::timeout(FORWARD_BUDGET, forward).await }) {
+            Ok(Some(answer)) => answer,
+            Ok(None) => empty,
+            Err(_) => {
+                tracing::debug!("{HTML_SERVER}: {method} for {uri} took longer than {FORWARD_BUDGET:?}");
+                empty
+            }
+        }
     }
 
     async fn razor_html_request(
         &self,
-        path: &Path,
+        roslyn: (ServerId, u64),
+        encoding: Encoding,
         uri: &str,
         checksum: &str,
         method: &str,
         mut request: Value,
     ) -> Option<Value> {
-        // Only for the HTML the request was made with: Roslyn asks again for newer text.
-        if self.razor.html.lock().get(path)?.checksum != checksum {
-            return None;
-        }
-        let host = self.razor_html_server(path)?;
-        let run = host.wait_ready(HTML_START_WAIT).await?;
-        let virtual_uri = virtual_uri(path);
-        self.send_razor_html(&host, &run, path, &virtual_uri, checksum)?;
+        let path = uri_to_path(uri)?;
+        let projection = self.razor.docs.lock().get(&path).cloned()?;
+        let text = projection.text(roslyn, checksum).await?;
+        let host = self.razor_html_server(&path)?;
+        let run = host.wait_ready(FORWARD_BUDGET).await?;
+        let virtual_uri = virtual_uri(&path);
+        let html_encoding = run.caps.read().encoding;
+        let text = DocText::new(&text);
         if let Some(document) = request.get_mut("textDocument").filter(|d| d.is_object()) {
             document["uri"] = json!(virtual_uri);
         }
-        let mut answer =
-            match tokio::time::timeout(HTML_REQUEST_TIMEOUT, run.peer.request::<_, Value>(method, request, None)).await
-            {
-                Ok(Ok(answer)) => answer,
-                Ok(Err(e)) => {
-                    tracing::debug!("{HTML_SERVER}: {method} for {}: {e}", path.display());
-                    return None;
-                }
-                Err(_) => return None,
-            };
+        if encoding != html_encoding {
+            convert_positions(&mut request, &text, encoding, html_encoding);
+        }
+        let order = projection.order.lock().await;
+        // Checked again: the HTML may have changed while this waited its turn.
+        self.send_razor_html(&projection, &host, &run, &virtual_uri, roslyn, checksum)?;
+        let mut sent = std::pin::pin!(run.peer.request::<_, Value>(method, request, None));
+        // The first poll writes the request: right behind the update it needs.
+        let first = futures::poll!(sent.as_mut());
+        drop(order);
+        let answer = match first {
+            Poll::Ready(answer) => answer,
+            Poll::Pending => sent.await,
+        };
+        let mut answer = match answer {
+            Ok(answer) => answer,
+            Err(e) => {
+                tracing::debug!("{HTML_SERVER}: {method} for {}: {e}", path.display());
+                return None;
+            }
+        };
+        if encoding != html_encoding {
+            convert_positions(&mut answer, &text, html_encoding, encoding);
+        }
         rename_uri(&mut answer, &virtual_uri, uri);
         Some(answer)
     }
@@ -219,49 +373,88 @@ impl LspManager {
         Some(server)
     }
 
-    /// Opens the HTML of the Razor document at `path` on `host`'s instance `run`, or brings it
-    /// up to date there.
+    /// Opens the HTML with `checksum` of `projection` on `host`'s instance `run`, or brings the
+    /// virtual document up to date there; `None` when that HTML is no longer the document's.
     fn send_razor_html(
         &self,
-        host: &Server,
+        projection: &Projection,
+        host: &Arc<Server>,
         run: &Running,
-        path: &Path,
         virtual_uri: &str,
+        roslyn: (ServerId, u64),
         checksum: &str,
     ) -> Option<()> {
-        let mut html = self.razor.html.lock();
-        let doc = html.get_mut(path).filter(|doc| doc.checksum == checksum)?;
-        let opened = doc.sent.as_ref().is_some_and(|s| s.server == host.id && s.generation == run.generation);
-        if !opened {
-            let params = json!({
-                "textDocument": { "uri": virtual_uri, "languageId": "html", "version": 1, "text": doc.text }
-            });
-            run.peer.notify("textDocument/didOpen", params).ok()?;
-            doc.sent =
-                Some(Sent { server: host.id, generation: run.generation, version: 1, checksum: doc.checksum.clone() });
-        } else if let Some(sent) = doc.sent.as_mut().filter(|sent| sent.checksum != doc.checksum) {
-            sent.version += 1;
-            sent.checksum = doc.checksum.clone();
-            let params = json!({
-                "textDocument": { "uri": virtual_uri, "version": sent.version },
-                "contentChanges": [{ "text": doc.text }]
-            });
-            run.peer.notify("textDocument/didChange", params).ok()?;
+        let mut html = projection.html.lock();
+        if html.opens == 0 || html.roslyn != Some(roslyn) || html.checksum != checksum {
+            return None;
+        }
+        let html = &mut *html;
+        let current = html.sent.as_ref().filter(|s| s.host.id == host.id && s.generation == run.generation);
+        match current.map(|sent| sent.roslyn == roslyn && sent.checksum == checksum) {
+            None => {
+                let params = json!({
+                    "textDocument": { "uri": virtual_uri, "languageId": "html", "version": 1, "text": html.text }
+                });
+                run.peer.notify("textDocument/didOpen", params).ok()?;
+                html.sent = Some(Sent {
+                    host: host.clone(),
+                    generation: run.generation,
+                    version: 1,
+                    roslyn,
+                    checksum: checksum.to_owned(),
+                });
+            }
+            Some(false) => {
+                let sent = html.sent.as_mut()?;
+                sent.version += 1;
+                sent.roslyn = roslyn;
+                sent.checksum = checksum.to_owned();
+                let params = json!({
+                    "textDocument": { "uri": virtual_uri, "version": sent.version },
+                    "contentChanges": [{ "text": html.text }]
+                });
+                run.peer.notify("textDocument/didChange", params).ok()?;
+            }
+            Some(true) => {}
         }
         Some(())
     }
 
-    /// A Razor document closed: Roslyn forgets its HTML, and the HTML server its virtual document.
-    pub(crate) fn close_razor_document(&self, path: &Path, uri: &str, servers: &[Arc<Server>]) {
-        let removed = self.razor.html.lock().remove(path);
-        if let Some(sent) = removed.and_then(|html| html.sent) {
-            let host = self.servers.lock().iter().find(|s| s.id == sent.server).cloned();
-            if let Some(run) = host.and_then(|host| host.running_gen(sent.generation))
-                && let Err(e) =
-                    run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": virtual_uri(path) } }))
-            {
-                tracing::debug!("{HTML_SERVER}: didClose: {e}");
+    /// Whether `uri`, published by instance `generation` of `server`, is the virtual document of
+    /// an open Razor document there, whose diagnostics are not the user's.
+    pub(crate) fn is_razor_projection(&self, server: ServerId, generation: u64, uri: &str) -> bool {
+        let Some(path) = uri.strip_suffix(VIRTUAL_SUFFIX).and_then(uri_to_path) else { return false };
+        let Some(projection) = self.razor.docs.lock().get(&path).cloned() else { return false };
+        let html = projection.html.lock();
+        html.sent.as_ref().is_some_and(|s| s.host.id == server && s.generation == generation)
+            && virtual_uri(&path) == uri
+    }
+
+    /// A Razor document closed (one of its opens): once no editor holds it, Roslyn forgets its
+    /// HTML, and the HTML server its virtual document.
+    pub(crate) fn close_razor_document(&self, uri: &str, servers: &[Arc<Server>]) {
+        let Some(path) = uri_to_path(uri) else { return };
+        let sent = {
+            let mut docs = self.razor.docs.lock();
+            let Some(projection) = docs.get(&path).cloned() else { return };
+            let mut html = projection.html.lock();
+            html.opens = html.opens.saturating_sub(1);
+            if html.opens > 0 {
+                return;
             }
+            docs.remove(&path);
+            let sent = html.sent.take();
+            drop(html);
+            // Requests waiting for this document's HTML give up.
+            projection.changed.send_modify(|n| *n += 1);
+            sent
+        };
+        if let Some(sent) = sent
+            && let Some(run) = sent.host.running_gen(sent.generation)
+            && let Err(e) =
+                run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": virtual_uri(&path) } }))
+        {
+            tracing::debug!("{HTML_SERVER}: didClose: {e}");
         }
         for server in servers.iter().filter(|s| s.name == ROSLYN) {
             let Some(run) = server.running() else { continue };
@@ -314,7 +507,6 @@ mod tests {
     fn names_the_razor_document_in_html_answers() {
         let virtual_uri = "file:///p/Index.cshtml__virtual.html";
         let uri = "file:///p/Index.cshtml";
-        assert!(is_virtual(virtual_uri) && !is_virtual(uri));
         let mut locations = json!([{ "uri": virtual_uri, "range": {} }, { "targetUri": "file:///p/site.css" }]);
         rename_uri(&mut locations, virtual_uri, uri);
         assert_eq!(locations[0]["uri"], json!(uri));
@@ -324,6 +516,52 @@ mod tests {
         rename_uri(&mut edit, virtual_uri, uri);
         assert_eq!(edit["changes"][uri][0]["newText"], json!("span"));
         assert!(edit["changes"].get(virtual_uri).is_none());
+    }
+
+    #[test]
+    fn converts_positions_between_encodings_but_not_opaque_data() {
+        let text = DocText::new("<p>😀<b>x</b></p>\n<i>é</i>");
+        let mut request = json!({
+            "position": { "line": 0, "character": 5 },
+            "data": { "line": 0, "character": 5 }
+        });
+        convert_positions(&mut request, &text, Encoding::Utf16, Encoding::Utf8);
+        assert_eq!(request["position"], json!({ "line": 0, "character": 7 }));
+        assert_eq!(request["data"], json!({ "line": 0, "character": 5 }));
+        let mut answer =
+            json!([{ "range": { "start": { "line": 1, "character": 3 }, "end": { "line": 1, "character": 5 } } }]);
+        convert_positions(&mut answer, &text, Encoding::Utf8, Encoding::Utf16);
+        assert_eq!(answer[0]["range"]["start"], json!({ "line": 1, "character": 3 }));
+        assert_eq!(answer[0]["range"]["end"], json!({ "line": 1, "character": 4 }));
+    }
+
+    #[test]
+    fn requests_wait_for_their_html_and_give_up_on_html_that_changed() {
+        let projection = Projection::new();
+        let roslyn = (ServerId::next(), 1);
+        let state = |checksum: &str| match projection.check(roslyn, checksum) {
+            Wait::Ready(text) => text,
+            Wait::Pending => "pending".into(),
+            Wait::Gone => "gone".into(),
+        };
+        // Not open: nothing to wait for.
+        assert_eq!(state("a"), "gone");
+        projection.html.lock().opens = 1;
+        assert_eq!(state("a"), "pending");
+        {
+            let mut html = projection.html.lock();
+            html.roslyn = Some(roslyn);
+            html.checksum = "b".into();
+            html.text = "<b>".into();
+            html.superseded = VecDeque::from(["a".to_owned()]);
+        }
+        assert_eq!(state("b"), "<b>");
+        assert_eq!(state("a"), "gone");
+        // A checksum not seen yet: its update is still on its way.
+        assert_eq!(state("c"), "pending");
+        // A newer instance replaced the one that asks.
+        projection.html.lock().roslyn = Some((roslyn.0, 2));
+        assert_eq!(state("b"), "gone");
     }
 
     #[test]

@@ -1321,7 +1321,12 @@ impl LspManager {
             self.close_document(doc);
         }
         let servers = self.servers_for(language, path);
-        self.attach(doc, path.to_owned(), uri::path_to_uri(path), language, version, text, servers);
+        let uri = uri::path_to_uri(path);
+        if language.as_str() == "razor" {
+            // Before Roslyn sees the document, which it answers with the document's HTML.
+            self.open_razor_document(uri.as_str(), true);
+        }
+        self.attach(doc, path.to_owned(), uri, language, version, text, servers);
         self.schedule_injections(doc);
     }
 
@@ -1560,7 +1565,7 @@ impl LspManager {
         }
         if d.language.as_str() == "razor" {
             let servers: Vec<Arc<Server>> = d.servers.iter().map(|a| a.server.clone()).collect();
-            self.close_razor_document(&d.path, d.uri.as_str(), &servers);
+            self.close_razor_document(d.uri.as_str(), &servers);
         }
         for a in &d.servers {
             self.forget_pulled(&a.server, &d.path, a.server.running().as_ref());
@@ -1794,7 +1799,9 @@ impl LspManager {
         let snap = self.snapshot(doc)?;
         let Some(server) = snap.servers.iter().find(|s| s.id == item.server) else { return Ok(original) };
         let Some(t) = self
-            .ready_targets(std::slice::from_ref(server), |c| c.has_sub("completionProvider", "resolveProvider"))
+            .doc_ready_targets(&snap, std::slice::from_ref(server), |c| {
+                c.has_sub("completionProvider", "resolveProvider")
+            })
             .await
             .pop()
         else {
@@ -2826,7 +2833,8 @@ impl LspManager {
             Some(s) => vec![s.clone()],
             None => self.servers.lock().iter().filter(|s| s.id == action.server).cloned().collect(),
         };
-        let Some(t) = self.ready_targets(&servers, |c| c.has_sub("codeActionProvider", "resolveProvider")).await.pop()
+        let Some(t) =
+            self.doc_ready_targets(&snap, &servers, |c| c.has_sub("codeActionProvider", "resolveProvider")).await.pop()
         else {
             return Ok(original);
         };
@@ -3530,7 +3538,9 @@ impl LspManager {
         for server in &servers {
             self.ensure_started(server);
         }
-        let mut targets = self.ready_targets(&servers, supports).await;
+        // With the capabilities registered for a document like this one.
+        let doc = Some((language, path));
+        let mut targets = self.targets_for(&servers, doc, supports).await;
         if targets.is_empty() {
             // A primary server can become unavailable while it initializes.
             let candidates = self.servers_for(language, path);
@@ -3538,7 +3548,7 @@ impl LspManager {
                 for server in &candidates {
                     self.ensure_started(server);
                 }
-                targets = self.ready_targets(&candidates, supports).await;
+                targets = self.targets_for(&candidates, doc, supports).await;
             }
         }
         if targets.is_empty() {

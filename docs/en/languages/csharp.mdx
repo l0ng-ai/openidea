@@ -45,14 +45,14 @@ The code insight comes from the Roslyn language server, which hosts Razor next t
 
 Navigate › Related Symbol (⌃⌘↑ / Ctrl+Alt+Home) follows ASP.NET Core's conventions:
 
-| From                           | To                                                                                                          |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| A controller                   | Its views in `Views/<Controller>`; with the caret in an action, that action's view                          |
-| A view in `Views/<Controller>` | The controller, at the view's action                                                                        |
-| A Razor Page                   | Its page model (`Index.cshtml.cs`)                                                                          |
-| A view, page or component      | Its scoped CSS and JavaScript (`Index.cshtml.css`, `Counter.razor.js`) and code-behind (`Counter.razor.cs`) |
+| From                           | To                                                                                                                         |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| A controller                   | Its views in `Views/<Controller>`; with the caret in an action, that action's view and the views it names (`View("Edit")`) |
+| A view in `Views/<Controller>` | The controller, at the view's action, or at the action that renders it by name                                             |
+| A Razor Page                   | Its page model (`Index.cshtml.cs`)                                                                                         |
+| A view, page or component      | Its scoped CSS and JavaScript (`Index.cshtml.css`, `Counter.razor.js`) and code-behind (`Counter.razor.cs`)                |
 
-Areas (`Areas/<Area>/Controllers`, `Areas/<Area>/Views`) are followed too. Go to Declaration (⌘B / Ctrl+B, or ⌘/Ctrl-click) opens the file a name in a string stands for: a partial or layout (`<partial name="_Nav" />`, `Html.PartialAsync("_Nav")`, `Layout = "_Layout"`, `return View("Edit")`), looked up as the view engine does (the controller's views, then `Views/Shared`, an area's before the app's; a page's folder and those above it, then `Pages/Shared`); an action or controller (`asp-action`, `asp-controller`, `asp-area`, `Url.Action`, `RedirectToAction`, `Html.ActionLink`); or a page (`asp-page="/Privacy"`, `RedirectToPage("./Index")`).
+Areas (`Areas/<Area>/Controllers`, `Areas/<Area>/Views`, `Areas/<Area>/Pages`) are followed too, and controllers in folders below `Controllers`. Go to Declaration (⌘B / Ctrl+B, or ⌘/Ctrl-click) opens the file a name in a string stands for: a partial or layout (`<partial name="_Nav" />`, `Html.PartialAsync("_Nav")`, `Layout = "_Layout"`, `return View("Edit")`), looked up as the view engine does (the controller's views, then `Views/Shared`, an area's before the app's; a page's folder and those above it, then `Pages/Shared`); an action or controller (`asp-action`, `asp-controller`, `asp-area`, `Url.Action`, `RedirectToAction`, `Html.ActionLink`); or a page (`asp-page="/Privacy"` with its `asp-area`, `RedirectToPage("./Index")`), named as the page's path in `Pages`: relative names are relative to the current page.
 
 **New ▸ Razor File** creates a view, partial view, layout, Razor Page or Razor component.
 

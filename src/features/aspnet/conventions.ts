@@ -6,9 +6,13 @@
  * may have scoped CSS and JavaScript beside it (`Index.cshtml.css`, `Counter.razor.js`).
  */
 
+import { csharpMethods, type CSharpMethod } from "./csharp";
+
 export interface AspNetFs {
   /** The file names in `dir`, or null when it doesn't exist. */
   list(dir: string): Promise<string[] | null>;
+  /** The folder names in `dir`. */
+  dirs(dir: string): Promise<string[]>;
   read(path: string): Promise<string | null>;
 }
 
@@ -65,74 +69,82 @@ const scope = (file: { root: string; area: string | null }) =>
 
 // ---- controllers ----
 
-/** A public method's name (`public async Task<IActionResult> Index(…)`), not a constructor's. */
-const METHOD =
-  /^\s*public\s+(?:(?:virtual|override|async|new|static|sealed)\s+)*([\w<>[\],.?]+(?:\s*<[^()]*>)?)\s+([A-Za-z_]\w*)\s*\(/;
-const ACTION_NAME = /^\s*\[\s*ActionName\s*\(\s*"([^"]+)"/;
-const TYPE_DECLARATION =
-  /^\s*(?:(?:public|internal|private|protected|sealed|abstract|partial|static)\s+)*(?:class|record|struct|interface)\s/;
-
-/** The action a method declared on line `i` of `lines` answers to: its `[ActionName]`, or its name. */
-function actionNameAt(lines: string[], i: number): string | null {
-  const m = METHOD.exec(lines[i]!);
-  if (!m || /^(?:class|record|struct|interface)$/.test(m[1]!)) return null;
-  for (let j = i - 1; j >= 0 && /^\s*\[/.test(lines[j]!); j--) {
-    const named = ACTION_NAME.exec(lines[j]!);
-    if (named) return named[1]!;
-  }
-  return m[2]!;
+/** The action method holding `offset` (with its attributes), if any: not a helper, property or field. */
+function actionMethodAt(text: string, offset: number): CSharpMethod | undefined {
+  return csharpMethods(text).find((m) => m.action && offset >= m.from && offset <= m.to);
 }
 
-/** The action at the caret: the method whose declaration or body holds `offset`, if any. */
+/** The action at `offset` (see `actionMethodAt`). */
 export function actionAt(text: string, offset: number): string | null {
-  const lines = text.split("\n");
-  const caret = text.slice(0, offset).split("\n").length - 1;
-  // On an attribute line, the attributes belong to the method below them.
-  let below = caret;
-  while (below < lines.length - 1 && /^\s*\[/.test(lines[below]!)) below++;
-  if (below > caret) {
-    const action = actionNameAt(lines, below);
-    if (action) return action;
-  }
-  for (let i = caret; i >= 0; i--) {
-    const action = actionNameAt(lines, i);
-    if (action) return action;
-    if (TYPE_DECLARATION.test(lines[i]!)) return null;
-  }
-  return null;
+  return actionMethodAt(text, offset)?.action ?? null;
 }
 
 /** The 0-based line and column of the method answering to `action` in `text`. */
 export function actionPosition(text: string, action: string): { line: number; col: number } | undefined {
-  const lines = text.split("\n");
-  for (let i = 0; i < lines.length; i++) {
-    if (actionNameAt(lines, i) !== action) continue;
-    const name = METHOD.exec(lines[i]!)![2]!;
-    const col = lines[i]!.search(new RegExp(`\\b${name}\\s*(?:<[^>]*>)?\\s*\\(`));
-    return { line: i, col: Math.max(col, 0) };
-  }
-  return undefined;
+  const method = csharpMethods(text).find((m) => m.action === action);
+  return method && { line: method.line, col: Math.max(method.col, 0) };
+}
+
+/** `View("Edit")`, `PartialView("_Row")`: the views a method renders by name. */
+const NAMED_VIEW = /\b(?:View|PartialView)\s*\(\s*"([^"]+)"/g;
+
+/** The views `method` of `text` names in its body. */
+function namedViews(text: string, method: CSharpMethod): string[] {
+  return [...text.slice(method.from, method.to).matchAll(NAMED_VIEW)].map((m) => m[1]!);
+}
+
+/** The action of `text` that renders the view `name` by name (`return View("Confirmation", …)`). */
+function rendererOf(text: string, name: string): { line: number; col: number; action: string } | undefined {
+  const method = csharpMethods(text).find(
+    (m) =>
+      m.action &&
+      [...text.slice(m.from, m.to).matchAll(NAMED_VIEW)].some((v) => v[1]!.replace(/^.*\/|\.cshtml$/g, "") === name),
+  );
+  return method?.action ? { line: method.line, col: Math.max(method.col, 0), action: method.action } : undefined;
 }
 
 async function exists(fs: AspNetFs, path: string): Promise<boolean> {
   return (await fs.list(dirOf(path)))?.includes(baseOf(path)) ?? false;
 }
 
-/** `<Controller>Controller.cs` of the app or area, with the method of `action` when it has one. */
+/** At most this many folders under `Controllers` are looked in. */
+const CONTROLLER_FOLDERS = 200;
+
+/** `<Controller>Controller.cs` in the `Controllers` folder of `dir` or one below it, nearest first. */
+async function findController(fs: AspNetFs, dir: string, controller: string): Promise<string | null> {
+  const name = `${controller}Controller.cs`;
+  const queue = [`${dir}/Controllers`];
+  for (let seen = 0; queue.length && seen < CONTROLLER_FOLDERS; seen++) {
+    const folder = queue.shift()!;
+    // oxlint-disable-next-line no-await-in-loop -- breadth first: the nearest one wins
+    const [files, folders] = await Promise.all([fs.list(folder), fs.dirs(folder)]);
+    if (files?.includes(name)) return `${folder}/${name}`;
+    queue.push(...folders.sort().map((f) => `${folder}/${f}`));
+  }
+  return null;
+}
+
+/**
+ * `<Controller>Controller.cs` of the app or area, at the method of `action` when it has one, or
+ * else at the action that renders the view `view` by name.
+ */
 export async function controllerTarget(
   fs: AspNetFs,
   file: { root: string; area: string | null },
   controller: string,
   action: string | null,
+  view: string | null = null,
 ): Promise<AspNetTarget | null> {
-  const path = `${scope(file)}/Controllers/${controller}Controller.cs`;
-  const text = await fs.read(path);
-  if (text === null) return null;
-  const at = action ? actionPosition(text, action) : undefined;
+  const path = await findController(fs, scope(file), controller);
+  const text = path && (await fs.read(path));
+  if (!path || text === null) return null;
   const name = `${controller}Controller`;
-  return at
-    ? { path, group: "controller", line: at.line, col: at.col, label: `${name}.${action}` }
-    : { path, group: "controller", label: name };
+  const at = action ? actionPosition(text, action) : undefined;
+  if (at) return { path, group: "controller", line: at.line, col: at.col, label: `${name}.${action}` };
+  const renderer = view ? rendererOf(text, view) : undefined;
+  if (renderer)
+    return { path, group: "controller", line: renderer.line, col: renderer.col, label: `${name}.${renderer.action}` };
+  return { path, group: "controller", label: name };
 }
 
 // ---- views and pages ----
@@ -185,19 +197,25 @@ export async function findView(
   return null;
 }
 
-/** The page a `asp-page` value names, from `file`: absolute in `Pages` (`/Privacy`), or relative (`./Edit`, `Edit`). */
-export async function findPage(fs: AspNetFs, file: AspNetFile, page: string): Promise<string | null> {
-  const pages = `${scope(file)}/Pages`;
-  const named = page.startsWith("/")
-    ? `${pages}${page}`
-    : normalize(`${file.kind === "page" ? file.dir : pages}/${page}`);
-  const base = named.replace(/\/+$/, "");
-  // `/Orders` may be the folder's index page, `/` the site's.
-  for (const path of [`${base}.cshtml`, `${base}/Index.cshtml`]) {
-    // oxlint-disable-next-line no-await-in-loop -- the page itself wins over its folder's index
-    if (await exists(fs, path)) return path;
-  }
-  return null;
+/**
+ * The page an `asp-page` value names, from `file`, in `area` (`asp-area`; `""` is the app's, and
+ * without one it is the file's own): absolute in `Pages` (`/Privacy`, never a folder's `Index`),
+ * or relative to the current page (`./Edit`, `../Index`, `Edit`), which only a page has.
+ */
+export async function findPage(
+  fs: AspNetFs,
+  file: AspNetFile,
+  page: string,
+  area?: string | null,
+): Promise<string | null> {
+  const inArea = area === undefined ? file.area : area || null;
+  const pages = `${scope({ root: file.root, area: inArea })}/Pages`;
+  let path: string;
+  if (page.startsWith("/")) path = `${pages}${page}.cshtml`;
+  else if (file.kind === "page" && inArea === file.area) path = normalize(`${file.dir}/${page}.cshtml`);
+  else return null;
+  if (!path.startsWith(`${pages}/`) || page.endsWith("/")) return null;
+  return (await exists(fs, path)) ? path : null;
 }
 
 // ---- related files ----
@@ -222,12 +240,25 @@ async function companions(fs: AspNetFs, path: string): Promise<AspNetTarget[]> {
   return out;
 }
 
-/** The views of `controller` (only those of `action` when it has one). */
-async function views(fs: AspNetFs, file: AspNetFile & { kind: "controller" }, action: string | null) {
+/**
+ * The views of the controller in `text`: those of the action at `offset` (its own, and those it
+ * names, `View("Edit")`), or else all of them.
+ */
+async function views(fs: AspNetFs, file: AspNetFile & { kind: "controller" }, text: string, offset: number) {
   const dir = `${scope(file)}/Views/${file.controller}`;
   const names = ((await fs.list(dir)) ?? []).filter((n) => n.endsWith(".cshtml")).sort();
-  const own = action ? names.filter((n) => n === `${action}.cshtml`) : [];
-  return (own.length ? own : names).map((n): AspNetTarget => ({ path: `${dir}/${n}`, group: "view" }));
+  const method = actionMethodAt(text, offset);
+  const own: string[] = [];
+  if (method?.action) {
+    if (names.includes(`${method.action}.cshtml`)) own.push(`${dir}/${method.action}.cshtml`);
+    // The method at the caret: overloads (`GET` and `POST` `Book`) render different views.
+    for (const name of namedViews(text, method)) {
+      // oxlint-disable-next-line no-await-in-loop -- few names, each looked up as the view engine does
+      const view = await findView(fs, file, name);
+      if (view && !own.includes(view)) own.push(view);
+    }
+  }
+  return (own.length ? own : names.map((n) => `${dir}/${n}`)).map((path): AspNetTarget => ({ path, group: "view" }));
 }
 
 /** The view's action: its file name; partials (`_Form`) and layouts have none. */
@@ -241,9 +272,10 @@ export async function aspNetTargets(path: string, text: string, offset: number, 
   // A view's or page's own files count as it: `Index.cshtml.cs` is the page `Index.cshtml`'s.
   const markup = path.replace(/(\.cshtml)\.(?:cs|css|js)$/, "$1");
   const file = aspNetFile(markup);
-  if (file?.kind === "controller") out.unshift(...(await views(fs, file, actionAt(text, offset))));
+  if (file?.kind === "controller") out.unshift(...(await views(fs, file, text, offset)));
   if (file?.kind === "view" && file.controller) {
-    const target = await controllerTarget(fs, file, file.controller, viewAction(markup));
+    const view = baseOf(markup).replace(/\.cshtml$/, "");
+    const target = await controllerTarget(fs, file, file.controller, viewAction(markup), view);
     if (target) out.unshift(target);
   }
   return out;

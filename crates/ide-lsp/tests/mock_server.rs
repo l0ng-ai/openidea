@@ -9123,3 +9123,215 @@ async fn c_family_files_use_sourcekit_lsp_only_with_an_xcode_bsp_config() {
         h.mgr.shutdown_all().await;
     }
 }
+
+// ------------------------------------------------------------------ Razor
+
+const ROSLYN: &str = "roslyn-language-server";
+const HTML: &str = "vscode-html-language-server";
+
+/// Razor documents served by a mock Roslyn, whose HTML goes to a mock HTML server. The HTML
+/// server answers a hover with the virtual document's text as it has it, and the position
+/// it was asked about.
+fn razor_harness() -> Harness {
+    let h = harness_languages(
+        &[("razor", "cshtml", &[(ROSLYN, incremental_caps())]), ("html", "html", &[(HTML, incremental_caps())])],
+        |_| {},
+    );
+    *h.launcher.state(HTML).responder.lock() = Some(Arc::new(|s, method, params| {
+        let uri = params["textDocument"]["uri"].as_str()?.to_owned();
+        let range = json!({ "start": params["position"], "end": params["position"] });
+        match method {
+            "textDocument/hover" => Some(json!({ "contents": s.docs.lock().get(&uri).cloned(), "range": range })),
+            "textDocument/definition" => Some(json!([{ "uri": uri, "range": range }])),
+            _ => None,
+        }
+    }));
+    h
+}
+
+async fn update_html(roslyn: &MockState, uri: &str, checksum: &str, text: &str) {
+    let params = json!({ "textDocument": { "uri": uri }, "checksum": checksum, "text": text });
+    let _: Value = roslyn.peer().request("razor/updateHtml", params, None).await.unwrap();
+}
+
+/// A request Roslyn forwards to the client for the HTML with `checksum`.
+async fn forward(roslyn: &MockState, method: &str, uri: &str, checksum: &str, line: u32, character: u32) -> Value {
+    let request = json!({ "textDocument": { "uri": uri }, "position": { "line": line, "character": character } });
+    let params = json!({ "textDocument": { "uri": uri }, "checksum": checksum, "request": request });
+    roslyn.peer().request(method, params, None).await.unwrap()
+}
+
+fn server_id(h: &Harness, name: &str) -> ServerId {
+    h.mgr.servers().into_iter().find(|s| s.name == name).unwrap().id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn razor_html_requests_are_answered_on_the_html_they_were_made_for() {
+    let h = razor_harness();
+    let (doc, path) = h.open("Index.cshtml", "<p>@Model.Name</p>");
+    h.wait_status(ROSLYN, ServerStatus::Ready).await;
+    // Started with the Razor document, before anything is forwarded.
+    h.wait_status(HTML, ServerStatus::Ready).await;
+    let roslyn = h.launcher.state(ROSLYN);
+    let html = h.launcher.state(HTML);
+    let uri = uri_of(&path);
+    let virtual_uri = format!("{uri}__virtual.html");
+    let hover = |checksum: &'static str| {
+        let (roslyn, uri) = (roslyn.clone(), uri.clone());
+        async move { forward(&roslyn, "textDocument/hover", &uri, checksum, 0, 1).await }
+    };
+
+    // Requests run concurrently: one can arrive before the update it was made with, and waits.
+    let early = tokio::spawn(hover("a"));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!early.is_finished());
+    update_html(&roslyn, &uri, "a", "<p>a</p>").await;
+    assert_eq!(early.await.unwrap()["contents"], "<p>a</p>");
+    assert_eq!(html.notified("textDocument/didOpen")[0]["textDocument"]["uri"], json!(virtual_uri));
+
+    // Requests for two versions at once: each is answered on its own HTML, or not at all.
+    update_html(&roslyn, &uri, "b", "<p>b</p>").await;
+    let (b, c) = tokio::join!(hover("b"), async {
+        update_html(&roslyn, &uri, "c", "<p>c</p>").await;
+        hover("c").await
+    });
+    assert!(b.is_null() || b["contents"] == "<p>b</p>", "{b}");
+    assert_eq!(c["contents"], "<p>c</p>");
+    // HTML that has changed since gets the empty answer right away; Roslyn asks again.
+    let started = std::time::Instant::now();
+    assert_eq!(hover("a").await, Value::Null);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    // The same HTML again (an undo) is current again.
+    update_html(&roslyn, &uri, "a", "<p>a</p>").await;
+    assert_eq!(hover("a").await["contents"], "<p>a</p>");
+    let versions: Vec<Value> =
+        html.notified("textDocument/didChange").iter().map(|p| p["textDocument"]["version"].clone()).collect();
+    assert!(versions.windows(2).all(|w| w[0].as_i64() < w[1].as_i64()), "{versions:?}");
+
+    // Positions are UTF-16 on both sides, astral characters included; answers name the Razor document.
+    update_html(&roslyn, &uri, "d", "<p>😀<b>x</b></p>").await;
+    let answer = forward(&roslyn, "textDocument/definition", &uri, "d", 0, 5).await;
+    assert_eq!(
+        answer,
+        json!([{ "uri": uri, "range": { "start": { "line": 0, "character": 5 }, "end": { "line": 0, "character": 5 } } }])
+    );
+    assert_eq!(html.requested("textDocument/definition")[0]["position"], json!({ "line": 0, "character": 5 }));
+
+    // The HTML server reports problems in the virtual document, which aren't the user's; a real
+    // file with such a name keeps its own.
+    let real = h.root.join("real.cshtml__virtual.html");
+    let diagnostic = json!({ "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } }, "message": "m" });
+    let publish = |uri: &str| {
+        let params = json!({ "uri": uri, "diagnostics": [diagnostic.clone()] });
+        html.peer().notify("textDocument/publishDiagnostics", params).unwrap();
+    };
+    publish(&virtual_uri);
+    publish(&uri_of(&real));
+    let reported = || -> Vec<PathBuf> {
+        h.events
+            .lock()
+            .iter()
+            .filter_map(|e| match e {
+                IdeEvent::Diagnostics { path, items, .. } if !items.is_empty() => Some(path.to_path_buf()),
+                _ => None,
+            })
+            .collect()
+    };
+    eventually(|| !reported().is_empty()).await;
+    assert_eq!(reported(), vec![real]);
+
+    // A restarted HTML server gets the virtual document again.
+    h.mgr.restart(server_id(&h, HTML)).await.unwrap();
+    assert_eq!(hover("d").await["contents"], "<p>😀<b>x</b></p>");
+    assert_eq!(html.notified("textDocument/didOpen").len(), 2);
+
+    // A restarted Roslyn: HTML from the instance before isn't used, even with the same checksum.
+    h.mgr.restart(server_id(&h, ROSLYN)).await.unwrap();
+    eventually(|| roslyn.notified("textDocument/didOpen").len() == 2).await;
+    let pending = tokio::spawn(hover("d"));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!pending.is_finished());
+    update_html(&roslyn, &uri, "d", "<p>new</p>").await;
+    assert_eq!(pending.await.unwrap()["contents"], "<p>new</p>");
+
+    // Closed: the virtual document goes, and an update arriving late doesn't bring it back.
+    h.mgr.did_close(doc);
+    eventually(|| {
+        html.notified("textDocument/didClose").iter().any(|p| p["textDocument"]["uri"] == json!(virtual_uri))
+    })
+    .await;
+    eventually(|| roslyn.requested("razor/documentClosed").iter().any(|p| p["uri"] == json!(uri))).await;
+    update_html(&roslyn, &uri, "e", "<p>late</p>").await;
+    assert_eq!(hover("e").await, Value::Null);
+    // Reopened: a fresh start.
+    let opens = html.notified("textDocument/didOpen").len();
+    h.mgr.did_open(DocId::next(), &path, &h.lang, 1, "<p>@Model.Name</p>");
+    eventually(|| roslyn.notified("textDocument/didOpen").len() == 3).await;
+    update_html(&roslyn, &uri, "f", "<p>f</p>").await;
+    assert_eq!(hover("f").await["contents"], "<p>f</p>");
+    assert_eq!(html.notified("textDocument/didOpen").len(), opens + 1);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn razor_registrations_apply_to_razor_documents_and_not_to_csharp_ones_on_the_same_server() {
+    let mut caps = incremental_caps();
+    caps["completionProvider"] = json!({ "triggerCharacters": ["."] });
+    caps["codeActionProvider"] = json!(true);
+    caps.as_object_mut().unwrap().remove("documentFormattingProvider");
+    let h = harness_languages(
+        &[("razor", "cshtml", &[(ROSLYN, caps.clone())]), ("csharp", "cs", &[(ROSLYN, caps)])],
+        |_| {},
+    );
+    let (razor, razor_path) = h.open("Index.cshtml", "<p>@x</p>");
+    let cs_path = h.root.join("Home.cs");
+    std::fs::write(&cs_path, "class Home {}").unwrap();
+    let csharp = DocId::next();
+    let csharp_language = LanguageId::new("csharp");
+    h.mgr.did_open(csharp, &cs_path, &csharp_language, 1, "class Home {}");
+    h.wait_status(ROSLYN, ServerStatus::Ready).await;
+    assert_eq!(h.mgr.servers().len(), 1, "one Roslyn for both");
+    let s = h.launcher.state(ROSLYN);
+    let selector = json!([{ "language": "aspnetcorerazor", "pattern": "**/*.{razor,cshtml}" }]);
+    let registrations = json!({ "registrations": [
+        { "id": "1", "method": "textDocument/completion",
+          "registerOptions": { "documentSelector": selector, "resolveProvider": true, "triggerCharacters": ["@"] } },
+        { "id": "2", "method": "textDocument/codeAction",
+          "registerOptions": { "documentSelector": selector, "resolveProvider": true } },
+        { "id": "3", "method": "textDocument/formatting", "registerOptions": { "documentSelector": selector } },
+        // Selects no document, rather than every one.
+        { "id": "4", "method": "textDocument/rangeFormatting", "registerOptions": { "documentSelector": [] } },
+    ]});
+    s.peer().request::<_, Value>("client/registerCapability", registrations, None).await.unwrap();
+
+    s.respond("textDocument/completion", json!([{ "label": "Model" }]));
+    s.respond("completionItem/resolve", json!({ "label": "Model", "detail": "resolved" }));
+    s.respond("textDocument/codeAction", json!([{ "title": "Fix", "kind": "quickfix", "data": 7 }]));
+    s.respond("codeAction/resolve", json!({ "title": "Fix", "kind": "quickfix", "edit": { "changes": {} } }));
+    for (doc, resolves) in [(razor, true), (csharp, false)] {
+        let completions = s.requested("completionItem/resolve").len();
+        let list = h.mgr.completion(doc, Pos::new(0, 1), None, Default::default()).await.unwrap();
+        let resolved = h.mgr.resolve_completion(doc, list.items[0].clone()).await.unwrap();
+        assert_eq!(resolved.detail.as_deref(), resolves.then_some("resolved"));
+        assert_eq!(s.requested("completionItem/resolve").len(), completions + usize::from(resolves));
+
+        let actions = s.requested("codeAction/resolve").len();
+        let action = h.mgr.code_actions(doc, rng(0, 0, 0, 0), vec![]).await.unwrap().remove(0);
+        h.mgr.resolve_code_action(doc, action).await.unwrap();
+        assert_eq!(s.requested("codeAction/resolve").len(), actions + usize::from(resolves));
+    }
+
+    let options = || FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None };
+    let razor_language = LanguageId::new("razor");
+    assert!(h.mgr.can_format_text(&razor_path, &razor_language).await);
+    assert!(!h.mgr.can_format_text(&cs_path, &csharp_language).await);
+    s.respond("textDocument/formatting", json!([]));
+    h.mgr.format_text(&razor_path, &razor_language, "<p>@x</p>", options()).await.unwrap();
+    let snapshot = s.requested("textDocument/formatting")[0]["textDocument"]["uri"].clone();
+    // The snapshot is a Razor document while it's open: Roslyn is told when it closes.
+    eventually(|| s.requested("razor/documentClosed").iter().any(|p| p["uri"] == snapshot)).await;
+    for doc in [razor, csharp] {
+        assert!(h.mgr.format(doc, Some(rng(0, 0, 0, 1)), options()).await.is_err());
+    }
+    h.mgr.shutdown_all().await;
+}

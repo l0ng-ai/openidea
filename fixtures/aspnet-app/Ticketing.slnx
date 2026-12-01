@@ -1,8 +1,0 @@
-<Solution>
-  <Folder Name="/src/">
-    <Project Path="src/Ticketing.Web/Ticketing.Web.csproj" />
-  </Folder>
-  <Folder Name="/tests/">
-    <Project Path="tests/Ticketing.Tests/Ticketing.Tests.csproj" />
-  </Folder>
-</Solution>
