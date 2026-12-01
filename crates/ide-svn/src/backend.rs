@@ -521,6 +521,9 @@ impl WorkingCopy {
         let entries = self.entries_selected(paths)?;
         let mut gone = Vec::new();
         let mut targets = Vec::new();
+        // Scheduled for deletion but back on disk (the project tree's Undo of a Delete): the
+        // deletion is taken back and what is on disk kept, not replaced by the base.
+        let mut restored = Leftovers::default();
         for e in &entries {
             let path = PathBuf::from(&e.path);
             let exists = path.symlink_metadata().is_ok();
@@ -530,13 +533,23 @@ impl WorkingCopy {
                     gone.push(path.clone());
                     targets.push(path);
                 }
+                "deleted" if e.moved_to.is_none() => {
+                    restored.carry.push((path.clone(), path.clone()));
+                    targets.push(path);
+                }
                 _ => {}
             }
         }
+        restored.stash_away(self.wc_root())?;
         let targets = outermost(targets);
         for chunk in targets.chunks(BATCH) {
             self.run(&[args(["revert", "--depth", "infinity"]), chunk.iter().map(|p| target(p)).collect()].concat())?;
         }
+        // The base svn put back gives way to what the user restored.
+        for (_, path) in &restored.carry {
+            remove(path);
+        }
+        restored.clean_up();
         // `svn revert` brought back the deleted files; the working tree keeps them deleted.
         for path in outermost(gone) {
             remove(&path);

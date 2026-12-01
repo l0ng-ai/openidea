@@ -301,7 +301,19 @@ fn delete_recorded(project: Option<&Project>, path: &Path, undoable: bool) -> Id
 #[command(trust = always)]
 pub async fn fs_undo_delete(host: &Host, window: &str, undo: DeletionUndo) -> IdeResult<Vec<ide_core::IpcPath>> {
     let project = host.project(window)?;
-    host.blocking(move || Ok(project.history.restore_deletion_undo(undo))).await
+    host.blocking(move || {
+        let wanted = undo.paths();
+        let skipped = project.history.restore_deletion_undo(undo);
+        // The Delete scheduled the files for deletion in a working copy (`files_deleted`): Undo
+        // takes that back, keeping the restored content. Git records deletions at commit time.
+        for path in wanted.iter().filter(|p| !skipped.iter().any(|s| s.0 == **p)) {
+            let _ = project.with_backend_of(path, |r| {
+                if r.as_git().is_some() { Ok(()) } else { r.unstage(std::slice::from_ref(path)) }
+            });
+        }
+        Ok(skipped)
+    })
+    .await
 }
 
 #[command(trust = always)]

@@ -492,3 +492,28 @@ async fn a_working_copy_inside_a_git_project() {
     let project = host.open_project("main", &root).unwrap();
     until("the working copy", || !project.backends().is_empty()).await;
 }
+
+/// The project tree's Delete schedules a file for deletion; its Undo brings the file back and
+/// takes the deletion back, keeping the restored content. (Review A4.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn undo_of_a_delete_takes_the_deletion_back() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    let file = root.join("notes.txt");
+    std::fs::write(&file, "base\n").unwrap();
+    fx.svn(&root, &["add", "-q", "notes.txt"]);
+    fx.svn(&root, &["commit", "-q", "-m", "notes"]);
+    std::fs::write(&file, "edited before the delete\n").unwrap();
+    let (host, project) = open(&fx.base, &root).await;
+
+    // What Delete does (fs_delete_with_undo, without the system Trash).
+    let undo = project.history.capture_deletion_undo(std::slice::from_ref(&file), 1 << 20);
+    std::fs::remove_file(&file).unwrap();
+    project.with_backend_of(&file, |b| b.files_deleted(std::slice::from_ref(&file))).unwrap();
+    assert_eq!(kinds(&vcs::vcs_status(&host, "main").await.unwrap()), [("notes.txt".into(), ChangeKind::Deleted)]);
+
+    ide_host::ops::fs::fs_undo_delete(&host, "main", undo).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "edited before the delete\n");
+    assert_eq!(kinds(&vcs::vcs_status(&host, "main").await.unwrap()), [("notes.txt".into(), ChangeKind::Modified)]);
+    assert!(fx.svn(&root, &["status", "notes.txt"]).starts_with('M'), "no longer scheduled for deletion");
+}
