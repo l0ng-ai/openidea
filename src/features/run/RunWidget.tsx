@@ -6,6 +6,7 @@ import { useTx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { runExecutors, useRunExecutors, useDebugRunSessions } from "@/workbench/contributions";
 import { configIcon } from "./configs";
+import { CMakeProfileChooser } from "./CMakeProfileChooser";
 import { FlutterDeviceChooser } from "./FlutterDeviceChooser";
 import { IosSimulatorChooser } from "./IosSimulatorChooser";
 import { useRemoteLabel } from "./remote";
@@ -63,6 +64,7 @@ export function RunWidget() {
 
   return (
     <div className={styles.widget}>
+      <CMakeProfileChooser />
       <FlutterDeviceChooser />
       <IosSimulatorChooser />
       <BarButton

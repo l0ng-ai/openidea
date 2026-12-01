@@ -11589,5 +11589,11 @@
   "Make sure the repository directory is accessible and retry.": "请确保仓库目录可访问后重试。",
   "Repository {name} is unavailable": "仓库 {name} 不可用",
   "{count} repositories are unavailable": "{count} 个仓库不可用",
-  "The directory {root} cannot be reached. Make sure it is accessible or update Directory Mappings.": "无法访问目录 {root}。请确保该目录可访问，或更新目录映射。"
+  "The directory {root} cannot be reached. Make sure it is accessible or update Directory Mappings.": "无法访问目录 {root}。请确保该目录可访问，或更新目录映射。",
+  "CMake Profile": "CMake 配置",
+  "CMake profile: {active}": "CMake 配置：{active}",
+  "Select CMake Profile…": "选择 CMake 配置…",
+  "Use CMake Profile": "使用 CMake 配置",
+  "Cannot select the CMake profile": "无法选择 CMake 配置",
+  "CMake Settings…": "CMake 设置…"
 }

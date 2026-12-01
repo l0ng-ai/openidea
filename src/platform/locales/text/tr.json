@@ -8900,5 +8900,11 @@
   "Create Library": "Kitaplık Oluştur",
   "Library name": "Kitaplık adı",
   "Library name cannot be empty.": "Kitaplık adı boş olamaz.",
-  "A library with this name already exists.": "Bu ada sahip bir kitaplık zaten var."
+  "A library with this name already exists.": "Bu ada sahip bir kitaplık zaten var.",
+  "CMake Profile": "CMake profili",
+  "CMake profile: {active}": "CMake profili: {active}",
+  "Select CMake Profile…": "CMake Profilini Seç…",
+  "Use CMake Profile": "CMake Profilini Kullan",
+  "Cannot select the CMake profile": "CMake profili seçilemiyor",
+  "CMake Settings…": "CMake Ayarları…"
 }

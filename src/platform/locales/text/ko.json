@@ -6346,5 +6346,11 @@
   "Create Library": "라이브러리 만들기",
   "Library name": "라이브러리 이름",
   "Library name cannot be empty.": "라이브러리 이름은 비워 둘 수 없습니다.",
-  "A library with this name already exists.": "이 이름의 라이브러리가 이미 존재합니다."
+  "A library with this name already exists.": "이 이름의 라이브러리가 이미 존재합니다.",
+  "CMake Profile": "CMake 프로필",
+  "CMake profile: {active}": "CMake 프로필: {active}",
+  "Select CMake Profile…": "CMake 프로필 선택…",
+  "Use CMake Profile": "CMake 프로필 사용",
+  "Cannot select the CMake profile": "CMake 프로필을 선택할 수 없음",
+  "CMake Settings…": "CMake 설정…"
 }

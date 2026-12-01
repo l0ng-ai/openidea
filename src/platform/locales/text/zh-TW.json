@@ -9557,5 +9557,11 @@
   "A library with this name already exists.": "已存在同名的庫。",
   "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, {effectiveAccount} may not have access. Check the remote URL or choose an account with access in GitHub settings, then retry.": "GitHub CLI 登入了多個帳號。如果 Git 透過 gh 取得 HTTPS 憑證，{effectiveAccount} 可能沒有存取權限。請檢查遠端 URL，或在 GitHub 設定中選擇有權限的帳號後重試。",
   "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, check the remote URL or choose an account with access in GitHub settings, then retry.": "GitHub CLI 登入了多個帳號。如果 Git 透過 gh 取得 HTTPS 憑證，請檢查遠端 URL，或在 GitHub 設定中選擇有權限的帳號後重試。",
-  "GitHub Settings": "GitHub 設定"
+  "GitHub Settings": "GitHub 設定",
+  "CMake Profile": "CMake 設定檔",
+  "CMake profile: {active}": "CMake 設定檔：{active}",
+  "Select CMake Profile…": "選擇 CMake 設定檔…",
+  "Use CMake Profile": "使用 CMake 設定檔",
+  "Cannot select the CMake profile": "無法選擇 CMake 設定檔",
+  "CMake Settings…": "CMake 設定…"
 }

@@ -88,6 +88,7 @@ import {
 } from "./applicationUpdate";
 import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
 import { registerFlutterBuildActions } from "./flutterBuild";
+import { selectCMakeProfile, toggleCMakeProfiles } from "./CMakeProfileChooser";
 import { registerXcodeCleanActions } from "./xcodeClean";
 import { npmGutter } from "./npmGutter";
 import { launchSettingsGutter } from "./launchSettingsGutter";
@@ -643,6 +644,33 @@ export function activate(): () => void {
         run: () => rerunActive(),
       },
       {
+        id: "run.cmakeChooseProfile",
+        title: "Select CMake Profile…",
+        category: "Run",
+        keywords: ["cmake", "profile", "preset", "build type"],
+        run: () => void toggleCMakeProfiles(),
+      },
+      {
+        id: "run.cmakeSelectProfile",
+        title: "Use CMake Profile",
+        category: "Run",
+        hidden: true,
+        run: async ({ arg }) => {
+          if (typeof arg !== "string" || !arg) return;
+          try {
+            await selectCMakeProfile(arg);
+          } catch (e) {
+            notifications().notify({ level: "error", title: "Cannot select the CMake profile", body: String(e) });
+          }
+        },
+      },
+      {
+        id: "run.cmakeSettings",
+        title: "CMake Settings…",
+        category: "Run",
+        run: () => void executeAction("file.settings", "build.cmake"),
+      },
+      {
         id: "run.flutterChooseDevice",
         title: "Select Flutter Device…",
         category: "Run",
@@ -1090,7 +1118,9 @@ export function activate(): () => void {
         e.key === "languages" ||
         e.key.startsWith("languages.") ||
         e.key === "cmake" ||
-        e.key.startsWith("cmake.")
+        e.key.startsWith("cmake.") ||
+        e.key === "toolchains" ||
+        e.key.startsWith("toolchains.")
       )
         scheduleReload();
     }),

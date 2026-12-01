@@ -6044,5 +6044,11 @@
   "Create Library": "Utwórz bibliotekę",
   "Library name": "Nazwa biblioteki",
   "Library name cannot be empty.": "Nazwa biblioteki nie może być pusta.",
-  "A library with this name already exists.": "Biblioteka o tej nazwie już istnieje."
+  "A library with this name already exists.": "Biblioteka o tej nazwie już istnieje.",
+  "CMake Profile": "Profil CMake",
+  "CMake profile: {active}": "Profil CMake: {active}",
+  "Select CMake Profile…": "Wybierz profil CMake…",
+  "Use CMake Profile": "Użyj profilu CMake",
+  "Cannot select the CMake profile": "Nie można wybrać profilu CMake",
+  "CMake Settings…": "Ustawienia CMake…"
 }

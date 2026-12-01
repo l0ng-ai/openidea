@@ -10281,5 +10281,11 @@
   "Create Library": "Создать библиотеку",
   "Library name": "Имя библиотеки",
   "Library name cannot be empty.": "Имя библиотеки не может быть пустым.",
-  "A library with this name already exists.": "Библиотека с таким именем уже существует."
+  "A library with this name already exists.": "Библиотека с таким именем уже существует.",
+  "CMake Profile": "Профиль CMake",
+  "CMake profile: {active}": "Профиль CMake: {active}",
+  "Select CMake Profile…": "Выбрать профиль CMake…",
+  "Use CMake Profile": "Использовать профиль CMake",
+  "Cannot select the CMake profile": "Не удалось выбрать профиль CMake",
+  "CMake Settings…": "Настройки CMake…"
 }
