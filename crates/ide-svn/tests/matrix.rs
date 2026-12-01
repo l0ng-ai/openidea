@@ -1563,6 +1563,58 @@ fn m4_discard_of_added_and_moved_folders_keeps_untracked_files() {
     assert!(!p("lib2").exists(), "nothing is left at the destination");
 }
 
+/// A discard or an Undo of Delete that svn refuses (the working copy is locked by another svn)
+/// leaves what svn never tracked where it was: nothing waits where Cleanup would delete it.
+/// (Review N1.)
+#[test]
+fn m4_a_refused_revert_keeps_untracked_files() {
+    let Some(repo) = repo() else { return };
+    // Writing svn's database needs sqlite3 (a failure in CI without it).
+    if !have(&["sqlite3"]) {
+        return;
+    }
+    let sqlite = which("sqlite3").unwrap();
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    let lock = |sql: &str| {
+        let status = std::process::Command::new(&sqlite).arg(p(".svn/wc.db")).arg(sql).status().unwrap();
+        assert!(status.success());
+    };
+    write(&wc, "lib/one.txt", "one\n");
+    write(&wc, "gone.txt", "base\n");
+    wc.files_added(&[p("lib"), p("gone.txt")]).unwrap();
+    commit(&wc, &[], "base");
+    let left_over = || {
+        let parked = std::fs::read_dir(wc.root()).unwrap().filter_map(Result::ok);
+        let hidden: Vec<_> = parked.filter(|e| e.file_name().to_string_lossy().starts_with(".openidea")).collect();
+        let tmp = std::fs::read_dir(p(".svn/tmp")).map(|d| d.count()).unwrap_or(0);
+        (hidden.len(), tmp)
+    };
+
+    // A moved folder with a file svn never tracked; an Undo of Delete with new content on disk.
+    write(&wc, "lib/notes.txt", "mine\n");
+    std::fs::rename(p("lib"), p("lib2")).unwrap();
+    wc.file_moved(&p("lib"), &p("lib2")).unwrap();
+    std::fs::remove_file(p("gone.txt")).unwrap();
+    wc.files_deleted(&[p("gone.txt")]).unwrap();
+    write(&wc, "gone.txt", "restored\n");
+
+    lock("insert into WC_LOCK (wc_id, local_dir_relpath, locked_levels) values (1, '', -1)");
+    assert!(wc.discard(&[p("lib2")]).is_err());
+    assert_eq!(std::fs::read_to_string(p("lib2/notes.txt")).unwrap(), "mine\n");
+    assert!(wc.unstage(&[p("gone.txt")]).is_err());
+    assert_eq!(std::fs::read_to_string(p("gone.txt")).unwrap(), "restored\n");
+    assert_eq!(left_over(), (0, 0), "nothing stays parked");
+
+    // Once the lock is gone, both go through as usual.
+    lock("delete from WC_LOCK");
+    wc.discard(&[p("lib2")]).unwrap();
+    assert_eq!(std::fs::read_to_string(p("lib/notes.txt")).unwrap(), "mine\n");
+    wc.unstage(&[p("gone.txt")]).unwrap();
+    assert_eq!(std::fs::read_to_string(p("gone.txt")).unwrap(), "restored\n");
+    assert_eq!(left_over(), (0, 0));
+}
+
 /// A folder renamed in the IDE, then a file in it edited: the move has its row, and a commit of
 /// the file alone takes the move with it. (Review A5.)
 #[test]

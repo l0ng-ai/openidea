@@ -188,11 +188,14 @@ struct Leftovers {
     carry: Vec<(PathBuf, PathBuf)>,
     /// Where `carry` waits while svn reverts (svn deletes a moved folder's whole tree).
     stash: Option<PathBuf>,
+    /// Where each parked item of `carry` was before it was parked.
+    origins: Vec<PathBuf>,
 }
 
 impl Leftovers {
-    /// Moves what svn never tracked out of the way of the revert, into `.svn/tmp` of the
-    /// working copy root (the same file system, so nothing is copied).
+    /// Moves what svn never tracked out of the way of the revert, into a hidden folder in the
+    /// working copy root: the same file system (nothing is copied), and not `.svn/tmp`, which
+    /// svn's Cleanup empties. If the IDE stops in between, the files show as unversioned there.
     fn stash_away(&mut self, wc_root: &Path) -> IdeResult<()> {
         // Each item once, and not again inside one already moved (nested added folders list it twice).
         self.carry.sort_by(|a, b| a.0.cmp(&b.0));
@@ -202,14 +205,38 @@ impl Leftovers {
         if self.carry.is_empty() {
             return Ok(());
         }
-        let stash = tempfile::Builder::new().prefix("openidea-revert-").tempdir_in(wc_root.join(".svn/tmp"))?.keep();
-        for (i, (from, _)) in self.carry.iter_mut().enumerate() {
+        let stash = tempfile::Builder::new().prefix(".openidea-revert-").tempdir_in(wc_root)?.keep();
+        self.stash = Some(stash.clone());
+        for i in 0..self.carry.len() {
             let parked = stash.join(i.to_string());
-            std::fs::rename(&*from, &parked)?;
-            *from = parked;
+            if let Err(e) = std::fs::rename(&self.carry[i].0, &parked) {
+                self.put_back();
+                return Err(e.into());
+            }
+            let origin = std::mem::replace(&mut self.carry[i].0, parked);
+            self.origins.push(origin);
         }
-        self.stash = Some(stash);
         Ok(())
+    }
+
+    /// The revert failed: what was parked goes back where it was, untouched.
+    fn put_back(&mut self) {
+        for ((parked, _), origin) in self.carry.iter().zip(&self.origins) {
+            if let Some(parent) = origin.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::rename(parked, origin);
+        }
+        self.origins.clear();
+        if let Some(stash) = self.stash.take() {
+            // Only when empty: anything that could not go back stays here, not deleted.
+            let _ = std::fs::remove_dir(stash);
+        }
+    }
+
+    /// Runs `revert`; when it fails, what was parked goes back first.
+    fn reverting(&mut self, revert: impl FnOnce() -> IdeResult<()>) -> IdeResult<()> {
+        revert().inspect_err(|_| self.put_back())
     }
 
     fn clean_up(self) {
@@ -607,9 +634,14 @@ impl WorkingCopy {
         }
         restored.stash_away(self.wc_root())?;
         let targets = outermost(targets);
-        for chunk in targets.chunks(BATCH) {
-            self.run(&[args(["revert", "--depth", "infinity"]), chunk.iter().map(|p| target(p)).collect()].concat())?;
-        }
+        restored.reverting(|| {
+            for chunk in targets.chunks(BATCH) {
+                self.run(
+                    &[args(["revert", "--depth", "infinity"]), chunk.iter().map(|p| target(p)).collect()].concat(),
+                )?;
+            }
+            Ok(())
+        })?;
         // The base svn put back gives way to what the user restored.
         for (_, path) in &restored.carry {
             remove(path);
@@ -729,11 +761,16 @@ impl WorkingCopy {
         let reverted: Vec<PathBuf> = whole.iter().chain(&alone).cloned().collect();
         let whole = outermost(whole);
         alone.retain(|path| !whole.iter().any(|w| path.starts_with(w)));
-        for (depth, targets) in [("infinity", whole), ("empty", alone)] {
-            for chunk in targets.chunks(BATCH) {
-                self.run(&[args(["revert", "--depth", depth]), chunk.iter().map(|p| target(p)).collect()].concat())?;
+        leftovers.reverting(|| {
+            for (depth, targets) in [("infinity", whole), ("empty", alone)] {
+                for chunk in targets.chunks(BATCH) {
+                    self.run(
+                        &[args(["revert", "--depth", depth]), chunk.iter().map(|p| target(p)).collect()].concat(),
+                    )?;
+                }
             }
-        }
+            Ok(())
+        })?;
         leftovers.clean_up();
         self.unschedule_emptied_folders(&reverted, true)
     }
