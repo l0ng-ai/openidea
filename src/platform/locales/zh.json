@@ -403,6 +403,8 @@
   "menu.subversion": "Subversion",
   "menu.svn.merge": "合并自…",
   "menu.svn.updateFiles": "更新文件",
+  "menu.svn.browseRepository": "浏览仓库…",
+  "menu.svn.export": "导出…",
   "menu.svn.cleanup": "清理",
   "menu.svn.lock": "锁定…",
   "menu.svn.unlock": "解锁",

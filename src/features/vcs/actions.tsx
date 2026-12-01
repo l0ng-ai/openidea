@@ -141,6 +141,7 @@ import { gateByVcsKind, SUBVERSION } from "./vcsKind";
 import { commitArg } from "./historyActions";
 import { openSvnMergeDialog, svnRevertRevision } from "./svnMerge";
 import { showSvnProperties, svnCleanup, svnLock, svnRelocate, svnUnlock, svnUpdateFiles } from "./svn";
+import { openSvnExportDialog, openSvnRepositoryBrowser } from "./svnBrowser";
 import { hasFileHistory, showCurrentRevision, trackFileHistory } from "./fileRevisions";
 
 const VCS = "vcsAvailable";
@@ -1332,6 +1333,32 @@ export function registerVcsActions(): () => void {
       visibleWhen: SUBVERSION,
       keywords: ["svn update", "file", "directory", "folder"],
       run: ({ arg, ctx }) => svnUpdateFiles(focusedPaths(arg, ctx)),
+    },
+    {
+      id: "svn.browseRepository",
+      title: "Browse Subversion Repository…",
+      category: "Subversion",
+      keywords: ["svn", "repository", "browser", "remote"],
+      run: ({ arg }) => {
+        const root = rootOfKind(operationRepo(arg), "subversion");
+        if (!root) {
+          openSvnRepositoryBrowser();
+          return;
+        }
+        void call(commands.svnRepositoryInfo(root))
+          .then((info) => openSvnRepositoryBrowser(info.rootUrl || info.url))
+          .catch(() => openSvnRepositoryBrowser());
+      },
+    },
+    {
+      id: "svn.export",
+      title: "Export from Subversion…",
+      category: "Subversion",
+      keywords: ["svn", "export", "unversioned"],
+      run: ({ arg }) => {
+        const root = rootOfKind(operationRepo(arg), "subversion");
+        openSvnExportDialog(root ?? undefined);
+      },
     },
     {
       id: "svn.cleanup",

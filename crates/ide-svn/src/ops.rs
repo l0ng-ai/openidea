@@ -656,6 +656,7 @@ impl WorkingCopy {
                     kind: info.kind,
                     size: None,
                     revision: info.last_changed_revision,
+                    author: String::new(),
                     time_ms: info.last_changed_ms,
                 })
             })
@@ -880,19 +881,288 @@ impl WorkingCopy {
         cancel: &CancellationToken,
         on_line: &dyn Fn(String),
     ) -> IdeResult<WorkingCopy> {
+        Self::checkout_with_options(url, revision, dest, depth, false, ctx, cancel, on_line)
+    }
+
+    /// [`checkout_reporting`](Self::checkout_reporting) with `ignore_externals` and revision validation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn checkout_with_options(
+        url: &str,
+        revision: Option<&str>,
+        dest: &Path,
+        depth: Depth,
+        ignore_externals: bool,
+        ctx: Arc<SvnContext>,
+        cancel: &CancellationToken,
+        on_line: &dyn Fn(String),
+    ) -> IdeResult<WorkingCopy> {
+        let url = validate_url(url)?;
+        let rev = validate_revision(revision)?;
         // svn runs in the parent: a relative `dest` would be taken from there a second time.
         let dest = &std::path::absolute(dest)?;
         let parent = dest.parent().filter(|p| p.is_dir()).unwrap_or(Path::new("."));
         let svn = Svn::new(ctx.clone(), parent)?;
-        let argv = [
-            args(["checkout", "--depth", depth.arg(), "-r", revision.unwrap_or("HEAD")]),
-            vec!["--".into(), url_target(url), dest.as_os_str().to_owned()],
-        ]
-        .concat();
+        let mut argv = args(["checkout", "--depth", depth.arg(), "-r", rev]);
+        if ignore_externals {
+            argv.push("--ignore-externals".into());
+        }
+        argv.push("--".into());
+        argv.push(url_target(url));
+        argv.push(dest.as_os_str().to_owned());
         svn.run_streaming(&argv, REMOTE, Some(cancel), Some(on_line))?;
         WorkingCopy::discover(dest, ctx)?
             .ok_or_else(|| IdeError::internal(format!("no working copy at {}", dest.display())))
     }
+}
+
+/// An entry returned by [`list_url`] for the Subversion Repository Browser.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemoteEntry {
+    pub name: String,
+    pub kind: String,
+    pub size: Option<u64>,
+    pub revision: Option<u64>,
+    pub author: String,
+    pub time_ms: f64,
+}
+
+const MAX_REMOTE_PREVIEW_BYTES: usize = 4 * 1024 * 1024;
+const REMOTE_SUMMARY_MAX_BYTES: usize = 200;
+
+fn validate_url(url: &str) -> IdeResult<&str> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') || !trimmed.contains("://") {
+        return Err(IdeError::invalid("Enter a valid Subversion repository URL"));
+    }
+    Ok(trimmed)
+}
+
+fn validate_revision(revision: Option<&str>) -> IdeResult<&str> {
+    let Some(raw) = revision.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok("HEAD");
+    };
+    if raw.eq_ignore_ascii_case("HEAD") {
+        return Ok("HEAD");
+    }
+    if raw.chars().all(|c| c.is_ascii_digit()) {
+        return Ok(raw);
+    }
+    if raw.starts_with('{')
+        && raw.ends_with('}')
+        && raw.len() >= 12
+        && raw[1..raw.len() - 1].bytes().all(|b| b.is_ascii_digit() || matches!(b, b'-' | b':' | b'T' | b' ' | b'Z'))
+    {
+        return Ok(raw);
+    }
+    Err(IdeError::invalid("Revision must be HEAD, a number, or {YYYY-MM-DD}"))
+}
+
+fn write_message_file(message: &str, fallback: &str) -> IdeResult<tempfile::NamedTempFile> {
+    let mut file = tempfile::NamedTempFile::new()?;
+    let text = if message.trim().is_empty() { fallback } else { message };
+    file.write_all(text.as_bytes())?;
+    file.flush()?;
+    Ok(file)
+}
+
+fn truncate_summary(summary: &str, max_bytes: usize) -> String {
+    if summary.len() <= max_bytes {
+        return summary.to_owned();
+    }
+    let end = summary.floor_char_boundary(max_bytes);
+    format!("{}…", &summary[..end])
+}
+
+/// Lists direct child entries of a remote repository URL (`svn list --xml`).
+pub fn list_url(
+    url: &str,
+    revision: Option<&str>,
+    ctx: Arc<SvnContext>,
+    cancel: &CancellationToken,
+) -> IdeResult<Vec<RemoteEntry>> {
+    let url = validate_url(url)?;
+    let rev = validate_revision(revision)?;
+    let svn = Svn::new(ctx, &std::env::temp_dir())?;
+    let mut argv = args(["list", "--xml"]);
+    if rev != "HEAD" {
+        argv.extend(args(["-r", rev]));
+    }
+    argv.push("--".into());
+    argv.push(url_target(url));
+    let out = svn.run(&argv, REMOTE, Some(cancel))?;
+    let mut entries: Vec<RemoteEntry> = xml::lists(&out)?
+        .into_iter()
+        .flat_map(|(_, items)| items)
+        .map(|item| RemoteEntry {
+            name: item.name,
+            kind: item.kind,
+            size: item.size,
+            revision: item.revision,
+            author: item.author,
+            time_ms: item.time_ms,
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        let dir_ord = (b.kind == "dir").cmp(&(a.kind == "dir"));
+        dir_ord.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())).then_with(|| a.name.cmp(&b.name))
+    });
+    Ok(entries)
+}
+
+/// Fetches recent commit history entries for a remote repository URL (`svn log --xml`).
+pub fn remote_log(
+    url: &str,
+    revision: Option<&str>,
+    limit: usize,
+    ctx: Arc<SvnContext>,
+    cancel: &CancellationToken,
+) -> IdeResult<Vec<ide_vcs::Commit>> {
+    let url = validate_url(url)?;
+    let rev = validate_revision(revision)?;
+    let bounded = limit.clamp(1, 500).to_string();
+    let svn = Svn::new(ctx, &std::env::temp_dir())?;
+    let mut argv = args(["log", "--xml", "--limit", &bounded]);
+    let range = format!("{rev}:1");
+    if rev != "HEAD" {
+        argv.extend(args(["-r", &range]));
+    }
+    argv.push("--".into());
+    argv.push(url_target(url));
+    let out = svn.run(&argv, REMOTE, Some(cancel))?;
+    let log = xml::log(&out)?;
+    Ok(log
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            let older = log.get(i + 1).map(|next| next.revision);
+            let mut commit = WorkingCopy::commit_of(entry, older);
+            commit.summary = truncate_summary(&commit.summary, REMOTE_SUMMARY_MAX_BYTES);
+            commit
+        })
+        .collect())
+}
+
+/// Reads the text contents of a remote Subversion file URL (`svn cat`, max 4 MiB).
+pub fn cat_url(
+    url: &str,
+    revision: Option<&str>,
+    ctx: Arc<SvnContext>,
+    cancel: &CancellationToken,
+) -> IdeResult<String> {
+    let url = validate_url(url)?;
+    let rev = validate_revision(revision)?;
+    let svn = Svn::new(ctx, &std::env::temp_dir())?;
+    let mut argv = args(["cat"]);
+    if rev != "HEAD" {
+        argv.extend(args(["-r", rev]));
+    }
+    argv.push("--".into());
+    argv.push(url_target(url));
+    let bytes = svn.run(&argv, REMOTE, Some(cancel))?;
+    if bytes.len() > MAX_REMOTE_PREVIEW_BYTES {
+        return Err(IdeError::invalid("Remote file exceeds 4 MiB preview limit"));
+    }
+    if bytes.contains(&0) {
+        return Err(IdeError::invalid("Binary file cannot be previewed as text"));
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Exports an unversioned tree from a repository URL or working copy path into `dest`.
+#[allow(clippy::too_many_arguments)]
+pub fn export_url(
+    source: &str,
+    dest: &Path,
+    revision: Option<&str>,
+    depth: Depth,
+    ignore_externals: bool,
+    ctx: Arc<SvnContext>,
+    cancel: &CancellationToken,
+    on_line: &dyn Fn(String),
+) -> IdeResult<()> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return Err(IdeError::invalid("Enter a Subversion URL or working copy path to export"));
+    }
+    let rev = validate_revision(revision)?;
+    let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let svn = Svn::new(ctx, parent)?;
+    let mut argv = args(["export", "--force", "--depth", depth.arg()]);
+    if ignore_externals {
+        argv.push("--ignore-externals".into());
+    }
+    if rev != "HEAD" {
+        argv.extend(args(["-r", rev]));
+    }
+    argv.push("--".into());
+    argv.push(if trimmed.contains("://") { url_target(trimmed) } else { target(Path::new(trimmed)) });
+    argv.push(dest.as_os_str().to_owned());
+    svn.run_streaming(&argv, REMOTE, Some(cancel), Some(on_line))?;
+    Ok(())
+}
+
+/// Creates a directory at a remote repository URL (`svn mkdir --parents`).
+pub fn remote_mkdir(
+    url: &str,
+    message: &str,
+    ctx: Arc<SvnContext>,
+    cancel: &CancellationToken,
+) -> IdeResult<Option<u64>> {
+    let url = validate_url(url)?;
+    let msg_file = write_message_file(message, "Create directory")?;
+    let svn = Svn::new(ctx, &std::env::temp_dir())?;
+    let mut argv = args(["mkdir", "--parents", "-F"]);
+    argv.push(msg_file.path().into());
+    argv.push("--".into());
+    argv.push(url.into());
+    let out = svn.run(&argv, REMOTE, Some(cancel))?;
+    Ok(committed_revision(&String::from_utf8_lossy(&out)))
+}
+
+/// Copies a remote URL to another remote URL (`svn copy --parents`, e.g., creating a branch or tag).
+pub fn remote_copy(
+    source_url: &str,
+    dest_url: &str,
+    revision: Option<&str>,
+    message: &str,
+    ctx: Arc<SvnContext>,
+    cancel: &CancellationToken,
+) -> IdeResult<Option<u64>> {
+    let source_url = validate_url(source_url)?;
+    let dest_url = validate_url(dest_url)?;
+    let rev = validate_revision(revision)?;
+    let msg_file = write_message_file(message, "Copy")?;
+    let svn = Svn::new(ctx, &std::env::temp_dir())?;
+    let mut argv = args(["copy", "--parents"]);
+    if rev != "HEAD" {
+        argv.extend(args(["-r", rev]));
+    }
+    argv.push("-F".into());
+    argv.push(msg_file.path().into());
+    argv.push("--".into());
+    argv.push(url_target(source_url));
+    argv.push(dest_url.into());
+    let out = svn.run(&argv, REMOTE, Some(cancel))?;
+    Ok(committed_revision(&String::from_utf8_lossy(&out)))
+}
+
+/// Deletes a remote URL (`svn delete`).
+pub fn remote_delete(
+    url: &str,
+    message: &str,
+    ctx: Arc<SvnContext>,
+    cancel: &CancellationToken,
+) -> IdeResult<Option<u64>> {
+    let url = validate_url(url)?;
+    let msg_file = write_message_file(message, "Delete")?;
+    let svn = Svn::new(ctx, &std::env::temp_dir())?;
+    let mut argv = args(["delete", "-F"]);
+    argv.push(msg_file.path().into());
+    argv.push("--".into());
+    argv.push(url.into());
+    let out = svn.run(&argv, REMOTE, Some(cancel))?;
+    Ok(committed_revision(&String::from_utf8_lossy(&out)))
 }
 
 /// A tree conflict described as svn does, from its `--xml` fields: the local side is the

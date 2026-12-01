@@ -1790,6 +1790,9 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     ...(svn
       ? [
           action("svn.merge", "Merge From…"),
+          act("svn.browseRepository", "Browse Repository…"),
+          act("svn.export", "Export…"),
+          { kind: "separator" } as MenuItem,
           act("svn.lock", "Lock…"),
           act("svn.unlock", "Unlock"),
           act("svn.properties", "Properties…"),
@@ -1797,7 +1800,10 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
           act("svn.relocate", "Relocate…"),
           { kind: "separator" } as MenuItem,
         ]
-      : []),
+      : [
+          action("svn.browseRepository", "Browse Subversion Repository…"),
+          action("svn.export", "Export from Subversion…"),
+        ]),
     ...(github.length && !svn ? [{ label: "GitHub", icon: "github", submenu: github } as MenuItem] : []),
     action("vcs.manageRemotes", "Manage Remotes…"),
     action("vcs.clone", "Get from Version Control…"),

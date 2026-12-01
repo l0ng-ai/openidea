@@ -403,6 +403,8 @@
   "menu.subversion": "Subversion",
   "menu.svn.merge": "Merge From…",
   "menu.svn.updateFiles": "Update Files",
+  "menu.svn.browseRepository": "Browse Repository…",
+  "menu.svn.export": "Export…",
   "menu.svn.cleanup": "Cleanup",
   "menu.svn.lock": "Lock…",
   "menu.svn.unlock": "Unlock",
