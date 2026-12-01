@@ -4847,6 +4847,7 @@ dependencies = [
  "parking_lot 0.12.5",
  "portable-pty",
  "quick-xml 0.42.0",
+ "regex",
  "serde",
  "serde_json",
  "specta",

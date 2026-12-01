@@ -25,6 +25,7 @@ pub mod wrap;
 pub mod xcode;
 pub mod xcode_clean;
 
+pub use detect::cmake::presets::{load as cmake_presets, profiles as cmake_profiles};
 pub use detect::cmake::{build_configs as cmake_build_configs, file_api as cmake_file_api, prepare as prepare_cmake};
 pub use process::{DetachedProcessKills, ProcessManager, StartOptions};
 

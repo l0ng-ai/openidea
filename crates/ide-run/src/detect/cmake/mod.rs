@@ -1,6 +1,7 @@
 //! CMake targets come from the File API codemodel, including evaluated subdirectories.
 
 pub mod file_api;
+pub mod presets;
 
 use super::{ConfigExt, config};
 use crate::{BeforeLaunchTask, RunConfig};
@@ -128,40 +129,72 @@ fn detect_profile(root: &Path, profile: &CMakeProfile, index: usize, out: &mut V
         profile.build_dir.clone()
     };
     let build = root.join(&dir);
-    let prefix = format!("cmake:profile:{index}");
+    let preset = profile.preset.as_ref();
+    // Preset profiles are keyed by name, so their ids survive edits of the presets file.
+    let prefix = match preset {
+        Some(preset) => format!("cmake:preset:{}", preset.configure),
+        None => format!("cmake:profile:{index}"),
+    };
     let configure_id = format!("{prefix}:configure");
     let build_id = format!("{prefix}:build");
     let start = out.len();
-    let mut configure = config(&configure_id, "CMake Configure", "cmake", "cmake", &["-S", ".", "-B", &dir]);
-    if !profile.generator.trim().is_empty() {
-        configure.args.extend(["-G".into(), profile.generator.clone()]);
-    }
-    configure.args.push(format!("-DCMAKE_BUILD_TYPE={}", profile.build_type));
+    let mut configure = match preset {
+        // The preset sets the generator and cache variables; only the compilation database is forced.
+        Some(preset) => config(&configure_id, "CMake Configure", "cmake", "cmake", &["--preset", &preset.configure]),
+        None => {
+            let mut configure = config(&configure_id, "CMake Configure", "cmake", "cmake", &["-S", ".", "-B", &dir]);
+            if !profile.generator.trim().is_empty() {
+                configure.args.extend(["-G".into(), profile.generator.clone()]);
+            }
+            configure.args.push(format!("-DCMAKE_BUILD_TYPE={}", profile.build_type));
+            configure
+        }
+    };
     configure.args.push("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON".into());
     configure.args.extend_from_slice(&profile.cmake_args);
     configure.extras.params.insert("buildDir".into(), dir.clone());
     names.push(out, configure, &dir, &profile.name);
-    let mut all =
-        config(&build_id, "CMake Build", "cmake", "cmake", &["--build", &dir, "--config", &profile.build_type]);
+    let mut all = config(&build_id, "CMake Build", "cmake", "cmake", &[]);
+    all.args = build_head(Some(profile), &dir);
+    if preset.and_then(|p| p.build.as_ref()).is_none() {
+        all.args.extend(["--config".into(), profile.build_type.clone()]);
+    }
     all.args.extend_from_slice(&profile.build_args);
     append_default_jobs(&mut all.args);
     if !build.join("CMakeCache.txt").is_file() {
         before(&mut all, &configure_id);
     }
     names.push(out, all, &dir, &profile.name);
-    let mut test = config(
-        format!("{prefix}:test"),
-        "CTest",
-        "cmake",
-        "ctest",
-        &["--test-dir", &dir, "-C", &profile.build_type, "--output-on-failure"],
-    );
+    let mut test = match preset.and_then(|p| p.test.as_deref()) {
+        Some(test) => config(format!("{prefix}:test"), "CTest", "cmake", "ctest", &["--preset", test]),
+        None => config(
+            format!("{prefix}:test"),
+            "CTest",
+            "cmake",
+            "ctest",
+            &["--test-dir", &dir, "-C", &profile.build_type],
+        ),
+    };
+    test.args.push("--output-on-failure".into());
     before(&mut test, &build_id);
     names.push(out, test, &dir, &profile.name);
     targets(root, &build, &dir, &prefix, Some(profile), out, names);
     for config in &mut out[start..] {
         config.env = profile.env.clone();
     }
+}
+
+/// `cmake --build` with the profile's build preset, else with its directory.
+fn build_head(profile: Option<&CMakeProfile>, dir: &str) -> Vec<String> {
+    match profile.and_then(|p| p.preset.as_ref()).and_then(|p| p.build.as_deref()) {
+        Some(build) => vec!["--build".into(), "--preset".into(), build.into()],
+        None => vec!["--build".into(), dir.into()],
+    }
+}
+
+/// Configure configurations start with `-S` (options) or `--preset`.
+fn is_configure(config: &RunConfig) -> bool {
+    config.kind == "cmake" && config.args.first().is_some_and(|a| a == "-S" || a == "--preset")
 }
 
 fn targets(
@@ -192,11 +225,12 @@ fn targets(
             }
             let id = format!("{prefix}:{name}:{}", target.name);
             let target_build_id = format!("{id}:build");
-            let mut args = vec!["--build", dir, "--target", &target.name];
+            let mut build_config = config(&target_build_id, format!("Build {}", target.name), "cmake", "cmake", &[]);
+            build_config.args = build_head(profile, dir);
+            build_config.args.extend(["--target".into(), target.name.clone()]);
             if !name.is_empty() {
-                args.extend(["--config", name]);
+                build_config.args.extend(["--config".into(), name.into()]);
             }
-            let mut build_config = config(&target_build_id, format!("Build {}", target.name), "cmake", "cmake", &args);
             build_config.extras.params.insert("cmakeTargetKind".into(), format!("{:?}", target.kind));
             if let Some(profile) = profile {
                 if name.is_empty() {
@@ -244,7 +278,7 @@ pub fn build_configs(configs: &[RunConfig], id: &str) -> crate::IdeResult<Vec<Ru
             .iter()
             .find(|c| c.id == id)
             .ok_or_else(|| ide_core::IdeError::not_found(format!("Configuration '{id}' no longer exists")))?;
-        if config.kind != "cmake" || !config.args.first().is_some_and(|a| a == "--build" || a == "-S") {
+        if !is_configure(config) && !(config.kind == "cmake" && config.args.first().is_some_and(|a| a == "--build")) {
             return Err(ide_core::IdeError::invalid("Not a CMake configure or build configuration"));
         }
         chain.push(id.into());
@@ -267,8 +301,7 @@ pub fn build_configs(configs: &[RunConfig], id: &str) -> crate::IdeResult<Vec<Ru
 
 /// Request the File API objects (see [`file_api::QUERIES`]) when executing a configure configuration.
 pub fn prepare(config: &RunConfig, cwd: &Path) -> crate::IdeResult<()> {
-    if config.kind == "cmake"
-        && config.args.first().is_some_and(|a| a == "-S")
+    if is_configure(config)
         && let Some(dir) = config.extras.params.get("buildDir")
     {
         let build = cwd.join(dir);
@@ -394,6 +427,56 @@ mod tests {
         for query in file_api::QUERIES {
             assert!(build.join(".cmake/api/v1/query/client-openidea").join(query).exists(), "{query}");
         }
+    }
+
+    #[test]
+    fn preset_profiles_configure_build_and_test_with_their_presets() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("CMakeLists.txt"), "project(app)").unwrap();
+        fs::write(
+            root.path().join("CMakePresets.json"),
+            serde_json::json!({"version": 6, "configurePresets": [
+                {"name": "dev", "binaryDir": "${sourceDir}/out/dev", "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug"}},
+                {"name": "bare", "binaryDir": "out/bare"}],
+                "buildPresets": [{"name": "dev-build", "configurePreset": "dev"}],
+                "testPresets": [{"name": "dev-test", "configurePreset": "dev"}]})
+            .to_string(),
+        )
+        .unwrap();
+        file_api::tests::write_reply(
+            &root.path().join("out/dev"),
+            &[(
+                "codemodel",
+                2,
+                "model.json",
+                serde_json::json!({"paths": {"source": root.path()}, "configurations": [
+                    {"name": "Debug", "targets": [{"jsonFile": "app.json"}]}]}),
+            )],
+            &[(
+                "app.json",
+                serde_json::json!({"id": "app", "name": "app", "type": "EXECUTABLE", "artifacts": [{"path": "app"}]}),
+            )],
+        );
+        let profiles = presets::profiles(root.path(), &Default::default()).unwrap();
+        let mut configs = Vec::new();
+        detect(root.path(), Some(&profiles), &mut configs);
+        let args = |id: &str| configs.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("{id}")).args.clone();
+        assert_eq!(args("cmake:preset:dev:configure"), ["--preset", "dev", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]);
+        assert_eq!(args("cmake:preset:dev:build")[..3], ["--build", "--preset", "dev-build"]);
+        assert_eq!(args("cmake:preset:dev:test"), ["--preset", "dev-test", "--output-on-failure"]);
+        assert_eq!(
+            args("cmake:preset:dev:Debug:app:build")[..5],
+            ["--build", "--preset", "dev-build", "--target", "app"]
+        );
+        assert_eq!(args("cmake:preset:bare:build")[..4], ["--build", "out/bare", "--config", "Debug"]);
+        assert_eq!(args("cmake:preset:bare:test")[..2], ["--test-dir", "out/bare"]);
+        let run = configs.iter().find(|c| c.kind == "cmake-application").unwrap();
+        assert!(run.command.replace('\\', "/").ends_with("out/dev/app"));
+        // Building a target still goes through the preset's configure first.
+        let ordered = build_configs(&configs, "cmake:preset:dev:build").unwrap();
+        assert_eq!(ordered[0].args[0], "--preset");
+        prepare(&ordered[0], root.path()).unwrap();
+        assert!(root.path().join("out/dev/.cmake/api/v1/query/client-openidea/codemodel-v2").is_file());
     }
 
     #[test]

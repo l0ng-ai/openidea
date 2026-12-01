@@ -444,18 +444,29 @@ fn cmake_steps(dir: &Path, kind: BuildKind, profile: Option<&CMakeProfile>) -> V
     let build_type = profile.map_or("Debug", |p| p.build_type.as_str());
     let env = profile.map(|p| p.env.clone()).unwrap_or_default();
     let mut steps = Vec::new();
+    let preset = profile.and_then(|p| p.preset.as_ref());
     if !dir.join(&build_dir).join("CMakeCache.txt").is_file() {
-        let mut configure = BuildStep::new("cmake", &["-S", ".", "-B", &build_dir], dir, Format::Gcc);
-        if let Some(p) = profile.filter(|p| !p.generator.trim().is_empty()) {
-            configure.args.extend(["-G".into(), p.generator.clone()]);
-        }
-        configure.args.push(format!("-DCMAKE_BUILD_TYPE={build_type}"));
+        let mut configure = match preset {
+            // The preset sets the generator and cache variables.
+            Some(preset) => BuildStep::new("cmake", &["--preset", &preset.configure], dir, Format::Gcc),
+            None => {
+                let mut configure = BuildStep::new("cmake", &["-S", ".", "-B", &build_dir], dir, Format::Gcc);
+                if let Some(p) = profile.filter(|p| !p.generator.trim().is_empty()) {
+                    configure.args.extend(["-G".into(), p.generator.clone()]);
+                }
+                configure.args.push(format!("-DCMAKE_BUILD_TYPE={build_type}"));
+                configure
+            }
+        };
         configure.args.push("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON".into());
         configure.args.extend(profile.map(|p| p.cmake_args.clone()).unwrap_or_default());
         configure.env = env.clone();
         steps.push(configure);
     }
-    let mut build = BuildStep::new("cmake", &["--build", &build_dir, "--config", build_type], dir, Format::Gcc);
+    let mut build = match preset.and_then(|p| p.build.as_deref()) {
+        Some(build) => BuildStep::new("cmake", &["--build", "--preset", build], dir, Format::Gcc),
+        None => BuildStep::new("cmake", &["--build", &build_dir, "--config", build_type], dir, Format::Gcc),
+    };
     if kind == BuildKind::Rebuild {
         build.args.push("--clean-first".into());
     }
@@ -1694,6 +1705,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p.steps[0].args[..4], ["-S", ".", "-B", "cmake-build-debug"]);
+        let preset = CMakeProfile {
+            build_dir: "out/dev".into(),
+            preset: Some(ide_core::settings::CMakePresetRef {
+                configure: "dev".into(),
+                build: Some("dev-build".into()),
+                test: None,
+            }),
+            ..CMakeProfile::default()
+        };
+        let p = plan(
+            &cm,
+            &BuildModel::default(),
+            BuildKind::Build,
+            None,
+            Some(std::slice::from_ref(&preset)),
+            None,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            args(&p),
+            [
+                "--preset dev -DCMAKE_EXPORT_COMPILE_COMMANDS=ON".to_owned(),
+                format!("--build --preset dev-build {jobs}")
+            ],
+            "a preset profile configures and builds with its presets"
+        );
 
         let siblings = tmp.path().join("siblings");
         write(&siblings, "core/pom.xml", "<project><artifactId>core</artifactId></project>");

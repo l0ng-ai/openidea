@@ -201,6 +201,19 @@ pub async fn build_model(host: &Host, window: &str) -> IdeResult<BuildModel> {
     blocking(move || workspace::load_project(&project, &config)).await
 }
 
+/// The configure presets of the project that would become CMake profiles (visible, condition
+/// true), ignoring the settings; a broken presets file is an error naming the problem.
+#[command(trust = trusted)]
+pub async fn cmake_presets(host: &Host, window: &str) -> IdeResult<Vec<String>> {
+    host.require_trust(window)?;
+    let root = host.project(window)?.root.clone();
+    blocking(move || {
+        let profiles = ide_run::cmake_presets(&root).map_err(IdeError::invalid)?;
+        Ok(profiles.into_iter().filter_map(|p| Some(p.preset?.configure)).collect())
+    })
+    .await
+}
+
 fn linked_gradle_paths(
     root: &Path,
     settings: &ide_core::settings::GradleSettings,
@@ -1023,7 +1036,7 @@ pub async fn build_run(
                         &model,
                         kind,
                         file.as_deref(),
-                        settings.cmake.profiles.as_deref(),
+                        ide_run::cmake_profiles(&root, &settings.cmake).as_deref(),
                         None,
                         &token,
                     )?,
@@ -1071,7 +1084,7 @@ pub async fn build_run(
                         &model,
                         kind,
                         file.as_deref(),
-                        settings.cmake.profiles.as_deref(),
+                        ide_run::cmake_profiles(member, &settings.cmake).as_deref(),
                         None,
                         &token,
                     )?,
@@ -1094,7 +1107,7 @@ pub async fn build_run(
                 &model,
                 kind,
                 file.as_deref(),
-                settings.cmake.profiles.as_deref(),
+                ide_run::cmake_profiles(&root, &settings.cmake).as_deref(),
                 Some(&cache),
                 &token,
             ) {
@@ -1681,6 +1694,7 @@ ide_command::domain!(
     build:
     build_compile_file,
     build_model,
+    cmake_presets,
     build_run,
     build_sync,
     gradle_dependencies,

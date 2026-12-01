@@ -1,8 +1,9 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { DEFAULT_CMAKE_PROFILE, type CMakeProfileValid } from "@/platform/cmakeSettings";
 import { formatArgs, parseArgs } from "@/platform/commandLine";
 import { tx } from "@/platform/i18n";
-import { IconButton, Input, T } from "@/ui";
+import { call, commands } from "@/platform/ipc";
+import { Checkbox, IconButton, Input, T, Toggle } from "@/ui";
 import { Row, Section } from "../components/Form";
 import { useSetting } from "../components/context";
 import { TableEditor } from "./workflowControls";
@@ -25,6 +26,47 @@ function ArgumentsInput({ id, value, onChange }: { id: string; value: string[]; 
   );
 }
 
+/** The project's configure presets, each one a profile unless unchecked. */
+function CMakePresets() {
+  const [ignore, setIgnore] = useSetting<boolean | undefined>("cmake.ignorePresets");
+  const [disabled, setDisabled] = useSetting<string[] | undefined>("cmake.disabledPresets");
+  const [presets, setPresets] = useState<{ names: string[] } | { error: string }>();
+  useEffect(() => {
+    let live = true;
+    call(commands.cmakePresets())
+      .then((names) => live && setPresets({ names }))
+      .catch((e: unknown) => live && setPresets({ error: e instanceof Error ? e.message : String(e) }));
+    return () => {
+      live = false;
+    };
+  }, []);
+  if (!presets || ("names" in presets && presets.names.length === 0)) return null;
+  const off = disabled ?? [];
+  return (
+    <Section title="CMake presets">
+      <Toggle label="Use CMakePresets.json" checked={!ignore} onChange={(use) => setIgnore(!use)} />
+      {"error" in presets ? (
+        <div className={`${styles.note} ${styles.error}`}>{presets.error}</div>
+      ) : (
+        <div role="group" aria-label={tx("CMake presets")} className={own.presets}>
+          {presets.names.map((name) => (
+            <Checkbox
+              key={name}
+              label={name}
+              checked={!off.includes(name)}
+              disabled={ignore}
+              onChange={(on) => setDisabled(on ? off.filter((n) => n !== name) : [...off, name])}
+            />
+          ))}
+        </div>
+      )}
+      <div className={styles.note}>
+        <T>Each checked configure preset becomes a profile, after the profiles below.</T>
+      </div>
+    </Section>
+  );
+}
+
 export function CMakeProfiles() {
   const [saved, setProfiles] = useSetting<CMakeProfileValid[] | undefined>("cmake.profiles");
   const profiles = saved ?? [DEFAULT_CMAKE_PROFILE];
@@ -44,6 +86,7 @@ export function CMakeProfiles() {
   ] as const;
   return (
     <div className={styles.toolsLayout}>
+      <CMakePresets />
       <Section title="CMake profiles">
         <div className={styles.tableBox}>
           <div className={styles.toolbar} role="toolbar" aria-label={tx("CMake profile actions")}>

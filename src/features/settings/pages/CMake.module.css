@@ -2,3 +2,9 @@
   width: 100%;
   text-align: left;
 }
+
+.presets {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}

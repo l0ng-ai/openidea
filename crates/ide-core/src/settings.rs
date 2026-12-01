@@ -652,6 +652,26 @@ pub struct CMakeSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub profiles: Option<Vec<CMakeProfile>>,
+    /// `true` ignores `CMakePresets.json` / `CMakeUserPresets.json`; otherwise every visible
+    /// configure preset whose condition holds becomes a profile after the explicit ones.
+    pub ignore_presets: bool,
+    /// Configure presets (by name) not turned into profiles.
+    pub disabled_presets: Vec<String>,
+}
+
+/// The presets a profile made from `CMakePresets.json` runs with.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CMakePresetRef {
+    pub configure: String,
+    /// The first build preset of `configure`, used by `cmake --build --preset`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub build: Option<String>,
+    /// The first test preset of `configure`, used by `ctest --preset`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub test: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -665,6 +685,11 @@ pub struct CMakeProfile {
     pub build_dir: String,
     pub build_args: Vec<String>,
     pub env: BTreeMap<String, String>,
+    /// Set only on the profiles made from presets: configure with `cmake --preset`, and the
+    /// generator and cache variables come from the preset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub preset: Option<CMakePresetRef>,
 }
 
 impl Default for CMakeProfile {
@@ -677,6 +702,7 @@ impl Default for CMakeProfile {
             build_dir: String::new(),
             build_args: Vec::new(),
             env: BTreeMap::new(),
+            preset: None,
         }
     }
 }

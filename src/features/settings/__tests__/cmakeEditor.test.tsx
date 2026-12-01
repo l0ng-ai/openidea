@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { DEFAULT_CMAKE_PROFILE } from "@/platform/cmakeSettings";
 import { parseArgs } from "@/platform/commandLine";
 import { PageContext } from "../components/context";
@@ -8,10 +8,17 @@ import { validateSettings } from "../model/schema";
 import { useSettingsDialog } from "../model/staging";
 import { CMakeProfiles } from "../pages/cmake";
 
+const presets = vi.hoisted(() => ({ result: { status: "ok", data: [] as string[] } as object }));
+vi.mock("@/platform/ipc", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/platform/ipc")>();
+  return { ...real, commands: { ...real.commands, cmakePresets: vi.fn(async () => presets.result) } };
+});
+
 const savedDialog = useSettingsDialog.getState();
 const CMAKE_CONTEXT = { pageId: "build.cmake", scope: "project" } as const;
 afterEach(() => {
   cleanup();
+  presets.result = { status: "ok", data: [] };
   useSettingsDialog.setState(savedDialog, true);
 });
 
@@ -70,4 +77,33 @@ it("displays each profile's arguments when switching profiles", () => {
   expect(parseArgs(screen.getByLabelText<HTMLInputElement>("CMake arguments").value)).toEqual([
     "-DMESSAGE=release build",
   ]);
+});
+
+it("lists the project's presets and saves which ones are used", async () => {
+  presets.result = { status: "ok", data: ["dev", "release"] };
+  useSettingsDialog.setState({ base: validateSettings({ cmake: { disabledPresets: ["release"] } }), staged: {} });
+  render(
+    <PageContext.Provider value={CMAKE_CONTEXT}>
+      <CMakeProfiles />
+    </PageContext.Provider>,
+  );
+  const dev = await screen.findByRole("checkbox", { name: "dev" });
+  expect(dev).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "release" })).not.toBeChecked();
+  await userEvent.click(dev);
+  expect(useSettingsDialog.getState().staged["project|cmake.disabledPresets"]?.value).toEqual(["release", "dev"]);
+  await userEvent.click(screen.getByRole("switch", { name: "Use CMakePresets.json" }));
+  expect(useSettingsDialog.getState().staged["project|cmake.ignorePresets"]?.value).toBe(true);
+  expect(screen.getByRole("checkbox", { name: "release" })).toBeDisabled();
+});
+
+it("shows why the presets file cannot be used", async () => {
+  presets.result = { status: "error", error: { kind: "invalid", message: "duplicate preset 'dev'" } };
+  useSettingsDialog.setState({ base: validateSettings({}), staged: {} });
+  render(
+    <PageContext.Provider value={CMAKE_CONTEXT}>
+      <CMakeProfiles />
+    </PageContext.Provider>,
+  );
+  expect(await screen.findByText("duplicate preset 'dev'")).toBeInTheDocument();
 });

@@ -70,11 +70,22 @@ Xcode 和 Command Line Tools 自带的 `clangd` 不运行 clang-tidy。如果项
 - **CMake Configure**：`cmake -S . -B <构建目录> -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`（新构建目录还会加上 `-DCMAKE_BUILD_TYPE=Debug`）。
 - **CMake Build**：`cmake --build <构建目录>`，构建目录尚未配置时会先执行配置步骤。
 - **CTest**：先构建，再执行 `ctest --test-dir <构建目录> --output-on-failure`。
-- **Build &lt;目标&gt;**，以及每个可执行目标各一个运行配置。运行目标前会先构建它。
+- **Build &lt;目标&gt;**：每个可执行目标和库目标（静态库、共享库、模块库、对象库）各一个；另外每个可执行目标还有一个运行配置。运行目标前会先构建它。
 
-可执行目标来自 CMake 的 File API，因此要在第一次配置之后才会出现。嵌套的 CMake 项目（例如一个文件夹里放了多个仓库）各自生成一套配置。
+目标来自 CMake 的 File API，因此要在第一次配置之后才会出现。接口库、工具目标（例如 Qt 的 `*_autogen`）以及 CMake 自己添加的目标（`ZERO_CHECK`、`ALL_BUILD`）不会生成配置。嵌套的 CMake 项目（例如一个文件夹里放了多个仓库）各自生成一套配置。
 
-没有配置 CMake 配置文件时，IDE 使用项目中所有含 `CMakeCache.txt` 的子目录；一个都没有时使用 `build/`。
+没有 CMake 配置也没有预设时，IDE 使用项目中所有含 `CMakeCache.txt` 的子目录；一个都没有时使用 `build/`。
+
+#### CMake 预设
+
+项目根目录有 `CMakePresets.json` 或 `CMakeUserPresets.json` 时，每个可见且 `condition` 成立的配置预设都会成为一个配置，排在设置中的配置之后：
+
+- **CMake Configure** 执行 `cmake --preset <名称> -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`。构建目录是预设的 `binaryDir`；没有时 IDE 会加上 `-B build/<名称>`。
+- **CMake Build** 和 **Build &lt;目标&gt;** 使用该配置预设的第一个构建预设执行 `cmake --build --preset <构建预设>`；没有构建预设时，像普通配置一样构建目录。
+- **CTest** 以同样的方式执行 `ctest --preset <测试预设>`。
+- 预设的 `environment` 也会用于运行配置，其 `CMAKE_BUILD_TYPE` 决定使用哪个构建类型（默认 `Debug`）。
+
+IDE 支持 `include`、`inherits` 和各种条件（`equals`、`inList`、`matches`、`anyOf`、`not` 等），并展开 `${sourceDir}`、`${presetName}`、`$env{NAME}` 等宏。无法读取的文件（JSON 无效、名称重复、继承成环）会被跳过，**设置 › 构建、执行、部署 › CMake** 页面会显示原因。在该页面还可以关闭全部预设或单个预设。
 
 #### CMake 配置
 
@@ -90,7 +101,7 @@ Xcode 和 Command Line Tools 自带的 `clangd` 不运行 clang-tidy。如果项
 | 构建参数   | `cmake --build` 的额外参数。                                                                                                      |
 | 环境变量   | 配置、构建、测试和运行时都会设置。                                                                                                |
 
-一旦添加了配置，就只使用这些配置。修改已有构建目录的生成器后，下次配置时会清掉它的 CMake 缓存。
+一旦添加了配置，就只使用这些配置（以及预设）。修改已有构建目录的生成器后，下次配置时会清掉它的 CMake 缓存。
 
 ### Makefile
 
