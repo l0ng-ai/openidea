@@ -71,7 +71,7 @@ the [official plugins](plugins/official). The plugin API is still a preview.
 
 ## Community
 
-- [Discord](https://discord.gg/2Zy4yn7gP) — questions, feedback and release news.
+- [Discord](https://discord.gg/AsZqMgxZm) — questions, feedback and release news.
 - WeChat group — scan to join:
 
   <img src=".github/assets/wechat-group-4.png" alt="WeChat group QR code" width="200">
