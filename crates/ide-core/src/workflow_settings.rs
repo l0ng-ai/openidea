@@ -530,6 +530,7 @@ pub struct DebuggerSettings {
     /// Java: whether to reload changed classes into running debug sessions after compilation.
     pub hot_swap_after_compile: HotSwapPolicy,
     pub python: PythonDebuggerSettings,
+    pub cpp: CppDebuggerSettings,
 }
 
 impl Default for DebuggerSettings {
@@ -552,6 +553,7 @@ impl Default for DebuggerSettings {
             flutter_hot_reload_on_save: true,
             hot_swap_after_compile: HotSwapPolicy::Ask,
             python: PythonDebuggerSettings::default(),
+            cpp: CppDebuggerSettings::default(),
         }
     }
 }
@@ -568,6 +570,14 @@ impl Default for PythonDebuggerSettings {
     fn default() -> Self {
         Self { attach_subprocess: true, gevent: false }
     }
+}
+
+/// C/C++ debugger executables. Empty paths use automatic discovery.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CppDebuggerSettings {
+    pub gdb_executable: String,
+    pub lldb_dap_executable: String,
 }
 
 /// Run/Debug configuration behaviour.
@@ -802,5 +812,18 @@ mod tests {
             let serialized = serde_json::to_value(&parsed).unwrap();
             assert_eq!(serialized["hotSwapAfterCompile"], raw);
         }
+    }
+
+    #[test]
+    fn cpp_debugger_paths_default_to_empty_and_roundtrip() {
+        let missing: DebuggerSettings = serde_json::from_str("{}").unwrap();
+        assert!(missing.cpp.gdb_executable.is_empty());
+        assert!(missing.cpp.lldb_dap_executable.is_empty());
+
+        let cpp = serde_json::json!({"gdbExecutable": "tools/gdb-16", "lldbDapExecutable": "/opt/llvm/bin/lldb-dap"});
+        let settings: DebuggerSettings = serde_json::from_value(serde_json::json!({"cpp": cpp})).unwrap();
+        assert_eq!(settings.cpp.gdb_executable, "tools/gdb-16");
+        assert_eq!(settings.cpp.lldb_dap_executable, "/opt/llvm/bin/lldb-dap");
+        assert_eq!(serde_json::to_value(&settings).unwrap()["cpp"], cpp);
     }
 }

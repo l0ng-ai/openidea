@@ -15,56 +15,8 @@ import { choosePath } from "@/platform/choosePath";
 import { usePageContext, useSetting } from "../components/context";
 import { SdkField, tildify, useDetected, useJdtlsJdk } from "./components";
 import { isMavenThreadCount } from "./mavenThreads";
+import { PathField, PathInput } from "./PathInput";
 import styles from "./Sdk.module.css";
-
-interface PathFieldProps {
-  k: string;
-  placeholder: string;
-  title: string;
-  id?: string;
-  "aria-label"?: string;
-  /** Browse for a file instead of a directory. */
-  file?: boolean;
-}
-
-function PathField({ k, placeholder, title, id, file, ...aria }: PathFieldProps) {
-  const [value, set] = useSetting<string>(k);
-  return (
-    <span className={styles.pathRow}>
-      <Input
-        id={id}
-        mono
-        className={styles.pathInput}
-        value={value}
-        placeholder={placeholder}
-        onChange={(e) => set(e.target.value.trim())}
-        aria-label={aria["aria-label"]}
-      />
-      <IconButton
-        icon="folder-open"
-        size="small"
-        title="Browse…"
-        onClick={async () => {
-          const p = await choosePath({ directory: !file, title, defaultPath: value || undefined });
-          if (p) set(p);
-        }}
-      />
-    </span>
-  );
-}
-
-function PathInput({
-  label,
-  hint,
-  ...field
-}: Omit<PathFieldProps, "id" | "aria-label"> & { label: string; hint?: string }) {
-  const id = useId();
-  return (
-    <Row label={label} htmlFor={id} hint={hint}>
-      <PathField {...field} id={id} />
-    </Row>
-  );
-}
 
 function SdkRow({
   k,
