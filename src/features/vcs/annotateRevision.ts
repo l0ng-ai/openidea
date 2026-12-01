@@ -137,12 +137,17 @@ export async function showRevisionDiff(path: string, commit: string, line?: numb
       }),
     );
   try {
-    const [[inHistory], files] = await Promise.all([log(path), call(commands.vcsCommitFiles(repo, commit))]);
+    const [inHistory] = await log(path);
     // A line's commit is in its file's history; a merge commit may not be, so read it directly then.
     const found = inHistory?.id === commit ? inHistory : (await log(null))[0];
     if (!found) return;
     const name = (found === inHistory && found.historyPath) || relative;
-    const changed = files.find((f) => f.path === name) ?? { path: name, kind: "modified", oldPath: null };
+    // Only this file's change: listing a large commit's changes would make Show Diff wait for all of them.
+    const changed = (await call(commands.vcsCommitFileChange(repo, commit, name))) ?? {
+      path: name,
+      kind: "modified",
+      oldPath: null,
+    };
     const data = commitFileDiffData({ ...found, repo }, changed);
     await openDiff(line == null ? data : { ...data, line, lineSide: "right" }, { preview: false });
   } catch (e) {

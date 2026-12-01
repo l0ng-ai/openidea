@@ -14,7 +14,11 @@ use std::fs;
 use std::path::Path;
 
 fn before(config: &mut RunConfig, id: &str) {
-    config.extras.before_launch.push(BeforeLaunchTask { kind: "build".into(), target: id.into() });
+    config.extras.before_launch.push(BeforeLaunchTask {
+        kind: "build".into(),
+        target: id.into(),
+        ..Default::default()
+    });
 }
 
 /// Param set on a configure configuration whose build directory has no File API codemodel yet:

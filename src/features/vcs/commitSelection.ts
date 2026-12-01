@@ -6,6 +6,7 @@
  */
 import type { CommitOptions, CommitSelection, FileStatus, PartialCommitFile, PartialCommitHunk } from "@/bindings";
 import { EditorView } from "@codemirror/view";
+import { useMemo } from "react";
 import { registerEditorContribution } from "@/editor/api";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
@@ -21,11 +22,11 @@ import type { CommitProblem } from "./commitChecks";
 import { useChangelists } from "./changelists";
 import { protectedAmendBranches } from "./amendTargets";
 import { inclusionChecks, stagedRepositories, stagedRepositoryScope, stagingAreaOn, statusForCommit } from "./staging";
-import { sameCommitDraft, useCommit } from "./commitStore";
+import { sameCommitDraft, setAmend, useCommit } from "./commitStore";
 import { currentHunkText, hunkKeys, lineStarts } from "./hunks";
 import { baseName, rootOf, stripSlash } from "./model";
 import { saveAll } from "./ops";
-import { currentRepo, refreshNow, useVcs, type VcsState } from "./store";
+import { currentRepo, refreshNow, useVcs, vcsKindOf, type VcsState } from "./store";
 import { staleDiff } from "./stagingDiffEdits";
 
 let revision = 1;
@@ -75,6 +76,9 @@ export function installDraftRevision(): () => void {
       useCommit.setState({ checkResult: review.problems.length ? { ...review, stale: true } : null });
   };
   const offCommit = useCommit.subscribe((s, p) => {
+    // Amend is Git's: once only another system's files are checked, it goes, with the message
+    // it loaded (the checkbox is hidden then; the commit would be a plain Subversion one).
+    if (s.amend && s.checks !== p.checks && !commitTargetsGit()) void setAmend(false);
     if (!sameCommitDraft(s, p)) {
       revision++;
       invalidateReview();
@@ -144,6 +148,32 @@ interface PlannedCommit extends CommitPlan {
   stagedRepositorySelection: boolean;
 }
 
+/**
+ * Whether the commit goes to a Git repository: some checked file is in one (or, with none
+ * checked, the selected root is one). Git's options (Amend, Commit and Push, author, sign-off,
+ * hooks) follow it, not the selected root, in a project with Git and Subversion roots.
+ */
+export function useCommitTargetsGit(): boolean {
+  const checks = useCommit((s) => s.checks);
+  const status = useVcs((s) => s.status);
+  const kinds = useVcs((s) => s.kinds);
+  const roots = useVcs((s) => s.roots);
+  const repo = useVcs((s) => s.repo);
+  // Read when what is checked changes, not on every render (typing the message).
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- commitTargetsGit reads these from the stores
+  return useMemo(() => commitTargetsGit(), [checks, status, kinds, roots, repo]);
+}
+
+/** [`useCommitTargetsGit`] now. Only a project with Git and other roots needs the plan. */
+export function commitTargetsGit(): boolean {
+  const { roots, kinds } = useVcs.getState();
+  const git = roots.filter((root) => (kinds[root] ?? "git") === "git").length;
+  if (!roots.length || git === roots.length) return true;
+  if (!git) return false;
+  const repositories = currentPlan().repositories;
+  return repositories.length ? repositories.some((r) => vcsKindOf(r) === "git") : vcsKindOf() === "git";
+}
+
 /** The included changes and their target repositories from a single status snapshot. */
 export function currentPlan(): PlannedCommit {
   const { status, root, roots, unavailableRoots } = useVcs.getState();
@@ -153,12 +183,17 @@ export function currentPlan(): PlannedCommit {
   const files = statusForCommit(status, roots, scope, excludedStagedRepos);
   const checks = inclusionChecks(files, root ?? "", useChangelists.getState().state, overrides, staging);
   const plan = planCommit(files, checks, workflowSettings().vcs.commit.includeChangesByDefault);
+  const repositories =
+    (scope && !plan.included.length) || (roots.length === 0 && unavailableRoots.length > 0)
+      ? []
+      : commitRepos(plan.included, roots, currentRepo());
   return {
     ...plan,
-    repositories:
-      (scope && !plan.included.length) || (roots.length === 0 && unavailableRoots.length > 0)
-        ? []
-        : commitRepos(plan.included, roots, currentRepo()),
+    // A root of another system commits only the files checked in it: with none, it is no target
+    // (Subversion has no staging area or Amend to commit without files).
+    repositories: repositories.filter(
+      (repo) => vcsKindOf(repo) === "git" || plan.included.some((f) => rootOf(f.path, roots) === repo),
+    ),
     stagedRepositorySelection: scope !== null,
   };
 }
@@ -241,12 +276,14 @@ export async function selectionOf(plan: PlannedCommit): Promise<CommitSelection>
       const root = rootOf(path, roots);
       return root === null ? repos.length === 1 : root === repo;
     };
+    // Amend, sign-off and another author are Git's: a Subversion commit is the user's own, now.
+    const git = vcsKindOf(repo ?? fallback) === "git";
     const options: CommitOptions = {
-      amend,
-      ...(target && { amendTarget: target }),
-      signOff,
-      author: author.trim() || null,
-      ...(authorDate && { authorDate }),
+      amend: git && amend,
+      ...(git && target && { amendTarget: target }),
+      signOff: git && signOff,
+      author: git ? author.trim() || null : null,
+      ...(git && authorDate && { authorDate }),
       runHooks,
       partial: partial.files.filter((f) => inRepo(f.path)),
       stage: stage.filter(inRepo),

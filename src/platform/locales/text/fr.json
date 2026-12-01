@@ -347,6 +347,8 @@
   "Cascade": "Cascade",
   "Case sensitive": "Sensible à la casse",
   "Change Splitter Orientation": "Changer l'orientation de la scission",
+  "Maximize Editor / Normalize Splits": "Agrandir l'éditeur / normaliser les scissions",
+  "Normalize Splits": "Normaliser les scissions",
   "Change Signature…": "Modifier la signature…",
   "Change actions": "Actions de modification",
   "Change font size with Ctrl/Command+Mouse Wheel": "Modifier la taille de police avec Ctrl/Commande+molette",
@@ -2216,6 +2218,9 @@
   "Toggle Offline Mode": "Activer/désactiver le mode hors ligne",
   "Toggle Performance Overlay (Dev)": "Activer/désactiver l'indicateur de performances (dev)",
   "Toggle Read-only Attribute": "Activer/désactiver l'attribut lecture seule",
+  "CRLF - Windows (\\r\\n)": "CRLF - Windows (\\r\\n)",
+  "LF - Unix and macOS (\\n)": "LF - Unix et macOS (\\n)",
+  "CR - Classic Mac OS (\\r)": "CR - Mac OS classique (\\r)",
   "Toggle Temporary Line Breakpoint": "Activer/désactiver le point d'arrêt de ligne temporaire",
   "Tool Settings": "Paramètres de l'outil",
   "Tool Windows": "Fenêtres d'outils",
@@ -5904,5 +5909,8 @@
   "No CMakeCache.txt yet: the variables show once the profile is configured.": "Pas encore de CMakeCache.txt : les variables s'affichent une fois le profil configuré.",
   "Show advanced": "Afficher les avancées",
   "Detected: {name}": "Détecté : {name}",
-  "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "Pas encore enregistrée : tant qu'aucune toolchain n'est modifiée ou ajoutée, les outils trouvés dans le PATH sont utilisés."
+  "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "Pas encore enregistrée : tant qu'aucune toolchain n'est modifiée ou ajoutée, les outils trouvés dans le PATH sont utilisés.",
+  "Compare Value with Clipboard": "Comparer la valeur avec le presse-papiers",
+  "Cannot compare the value": "Impossible de comparer la valeur",
+  "The clipboard could not be read": "Impossible de lire le presse-papiers"
 }

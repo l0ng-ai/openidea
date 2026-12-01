@@ -386,6 +386,8 @@
   "Cascade": "Kaskadowo",
   "Case sensitive": "Uwzględniaj wielkość liter",
   "Change Splitter Orientation": "Zmień orientację podziału",
+  "Maximize Editor / Normalize Splits": "Maksymalizuj edytor / wyrównaj podziały",
+  "Normalize Splits": "Wyrównaj podziały",
   "Change Signature…": "Zmień sygnaturę…",
   "Change actions": "Zmień akcje",
   "Change font size with Ctrl/Command+Mouse Wheel": "Zmień rozmiar czcionki za pomocą Ctrl/Command+Kółko myszy",
@@ -2289,6 +2291,9 @@
   "Toggle Offline Mode": "Przełącz tryb offline",
   "Toggle Performance Overlay (Dev)": "Przełącz nakładkę wydajności (Dev)",
   "Toggle Read-only Attribute": "Przełącz atrybut 'Tylko do odczytu'",
+  "CRLF - Windows (\\r\\n)": "CRLF - Windows (\\r\\n)",
+  "LF - Unix and macOS (\\n)": "LF - Unix i macOS (\\n)",
+  "CR - Classic Mac OS (\\r)": "CR - klasyczny Mac OS (\\r)",
   "Toggle Temporary Line Breakpoint": "Przełącz tymczasowy punkt przerwania wiersza",
   "Tool Settings": "Ustawienia narzędzia",
   "Tool Windows": "Okna narzędziowe",
@@ -6067,5 +6072,8 @@
   "No CMakeCache.txt yet: the variables show once the profile is configured.": "Brak jeszcze CMakeCache.txt: zmienne pojawią się po skonfigurowaniu profilu.",
   "Show advanced": "Pokaż zaawansowane",
   "Detected: {name}": "Wykryto: {name}",
-  "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "Jeszcze nie zapisano: dopóki toolchain nie zostanie edytowany lub dodany, używane są narzędzia znalezione w PATH."
+  "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "Jeszcze nie zapisano: dopóki toolchain nie zostanie edytowany lub dodany, używane są narzędzia znalezione w PATH.",
+  "Compare Value with Clipboard": "Porównaj wartość ze schowkiem",
+  "Cannot compare the value": "Nie można porównać wartości",
+  "The clipboard could not be read": "Nie można odczytać schowka"
 }

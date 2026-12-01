@@ -430,6 +430,8 @@
   "Cascade": "계단식",
   "Case sensitive": "대/소문자 구분",
   "Change Splitter Orientation": "분할 방향 변경",
+  "Maximize Editor / Normalize Splits": "편집기 최대화 / 분할 균등화",
+  "Normalize Splits": "분할 균등화",
   "Change Signature…": "시그니처 변경…",
   "Change actions": "변경 액션",
   "Change font size with Ctrl/Command+Mouse Wheel": "Ctrl/Command+마우스 휠로 글꼴 크기 변경",
@@ -2362,6 +2364,9 @@
   "Toggle Offline Mode": "오프라인 모드 전환",
   "Toggle Performance Overlay (Dev)": "성능 오버레이 전환(개발)",
   "Toggle Read-only Attribute": "읽기 전용 속성 전환",
+  "CRLF - Windows (\\r\\n)": "CRLF - Windows 줄바꿈(\\r\\n)",
+  "LF - Unix and macOS (\\n)": "LF - Unix 및 macOS(\\n)",
+  "CR - Classic Mac OS (\\r)": "CR - 클래식 Mac OS(\\r)",
   "Toggle Temporary Line Breakpoint": "임시 줄 중단점 전환",
   "Tool Settings": "도구 설정",
   "Tool Windows": "도구 창",
@@ -6369,5 +6374,8 @@
   "No CMakeCache.txt yet: the variables show once the profile is configured.": "아직 CMakeCache.txt가 없습니다. 프로필을 구성하면 변수가 표시됩니다.",
   "Show advanced": "고급 표시",
   "Detected: {name}": "감지됨: {name}",
-  "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "아직 저장되지 않음: 툴체인을 편집하거나 추가하기 전까지 PATH에서 찾은 도구를 사용합니다."
+  "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "아직 저장되지 않음: 툴체인을 편집하거나 추가하기 전까지 PATH에서 찾은 도구를 사용합니다.",
+  "Compare Value with Clipboard": "값을 클립보드와 비교",
+  "Cannot compare the value": "값을 비교할 수 없습니다",
+  "The clipboard could not be read": "클립보드를 읽을 수 없습니다"
 }

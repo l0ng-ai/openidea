@@ -101,10 +101,16 @@ impl BuildPolicy {
 pub struct BeforeLaunchTask {
     /// `run` (another configuration id) | `build` (project, or `target` = CMake build id) |
     /// `tool` (external tool id) |
-    /// `command` (a shell command line) | `toolWindow` (tool window id).
+    /// `command` (a shell command line) | `toolWindow` (tool window id) |
+    /// `maven` / `gradle` (goals or tasks command line).
     pub kind: String,
+    #[specta(optional)]
     #[serde(default)]
     pub target: String,
+    /// Build tool project directory, relative to the opened project when possible.
+    #[specta(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_dir: Option<String>,
 }
 
 fn yes() -> bool {
@@ -234,7 +240,7 @@ impl Default for RunExtras {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum OutputChunk {
     Stdout {

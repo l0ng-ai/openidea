@@ -27,6 +27,35 @@ pub struct VcsSettings {
     pub mappings: VcsMappings,
     /// Settings › Version Control › GitHub: per-project GitHub CLI account selection.
     pub github: GithubSettings,
+    /// Settings › Version Control › Subversion.
+    pub svn: SvnSettings,
+}
+
+/// Settings › Version Control › Subversion (`vcs.svn`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SvnSettings {
+    /// Path to the svn executable; empty = auto-detect.
+    pub executable: String,
+    /// Run svn as if in a terminal: its password, passphrase and certificate prompts open
+    /// dialogs. Off, svn runs with `--non-interactive` and a rejected login asks once.
+    pub interactive: bool,
+    /// Pass `--config-dir config_dir` to every svn command.
+    pub use_custom_config_dir: bool,
+    pub config_dir: String,
+}
+
+impl Default for SvnSettings {
+    /// Interactive except on Windows: svn there asks on the console, which an IDE's child
+    /// process has hidden, so a prompt could not be answered (not verified on Windows yet).
+    fn default() -> Self {
+        Self {
+            executable: String::new(),
+            interactive: !cfg!(windows),
+            use_custom_config_dir: false,
+            config_dir: String::new(),
+        }
+    }
 }
 
 /// Settings › Version Control › GitHub (`vcs.github`).
@@ -80,6 +109,7 @@ impl Default for VcsSettings {
             issue_navigation: Vec::new(),
             mappings: VcsMappings::default(),
             github: GithubSettings::default(),
+            svn: SvnSettings::default(),
         }
     }
 }

@@ -1349,6 +1349,8 @@
   "Cascade": "Каскадом",
   "Case sensitive": "Учитывать регистр",
   "Change Splitter Orientation": "Изменить ориентацию разделителя",
+  "Maximize Editor / Normalize Splits": "Развернуть редактор / выровнять разделения",
+  "Normalize Splits": "Выровнять разделения",
   "Change Signature…": "Изменить сигнатуру…",
   "Change actions": "Изменить действия",
   "Change font size with Ctrl/Command+Mouse Wheel": "Изменять размер шрифта с помощью Ctrl/Command + колесико мыши",
@@ -3649,6 +3651,9 @@
   "Toggle Offline Mode": "Переключить автономный режим",
   "Toggle Performance Overlay (Dev)": "Переключить оверлей производительности (Dev)",
   "Toggle Read-only Attribute": "Переключить атрибут «Только для чтения»",
+  "CRLF - Windows (\\r\\n)": "CRLF - Windows (\\r\\n)",
+  "LF - Unix and macOS (\\n)": "LF - Unix и macOS (\\n)",
+  "CR - Classic Mac OS (\\r)": "CR - классическая Mac OS (\\r)",
   "Toggle Temporary Line Breakpoint": "Установить/снять временную точку останова строки",
   "Tool Settings": "Настройки инструментов",
   "Advanced options": "Дополнительные параметры",
@@ -10304,5 +10309,8 @@
   "No CMakeCache.txt yet: the variables show once the profile is configured.": "CMakeCache.txt ещё нет: переменные появятся после конфигурирования профиля.",
   "Show advanced": "Показать расширенные",
   "Detected: {name}": "Обнаружено: {name}",
-  "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "Ещё не сохранено: пока набор инструментов не изменён и не добавлен, используются инструменты из PATH."
+  "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "Ещё не сохранено: пока набор инструментов не изменён и не добавлен, используются инструменты из PATH.",
+  "Compare Value with Clipboard": "Сравнить значение с буфером обмена",
+  "Cannot compare the value": "Не удается сравнить значение",
+  "The clipboard could not be read": "Не удалось прочитать буфер обмена"
 }

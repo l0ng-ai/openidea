@@ -118,6 +118,11 @@ export function DiffDialogFrame({
       <div
         ref={body}
         className="vcsDiffDialogBody"
+        // Focus the body, not the toolbar's first button: like an editor tab's host, it hands focus
+        // to the diff's text, so F7 and the other diff keys work at once.
+        data-autofocus=""
+        data-editor-focus=""
+        tabIndex={-1}
         // The dialog body is not a flex container: fill it so the editors reach the footer.
         style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}
       >

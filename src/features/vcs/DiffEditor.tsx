@@ -135,7 +135,7 @@ import {
 } from "./stagedDocument";
 import { baseName, effectiveKind, stripSlash } from "./model";
 import { errorMessage, logConsole, readWorkingText, runOp, saveAll } from "./ops";
-import { refreshNow, repoOf, useVcs } from "./store";
+import { annotateLabel, refreshNow, repoOf, useVcs } from "./store";
 import styles from "./DiffEditor.module.css";
 
 /** Commands of the focused diff viewer (diff.* actions, vcs.nextChange / prevChange). */
@@ -1738,7 +1738,7 @@ function TwoPaneDiff({
     const text = target.revision ? view.state.doc.toString() : undefined;
     return [
       {
-        label: annotationsShown(view) ? "Close Annotations" : "Annotate with Git Blame",
+        label: annotationsShown(view) ? "Close Annotations" : annotateLabel(target.path),
         run: () => void toggleAnnotations(view, target.path, text, target.revision),
       },
     ];

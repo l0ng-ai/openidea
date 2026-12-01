@@ -83,6 +83,24 @@ pub fn own_group(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+/// Starts the child as the leader of a session of its own on Unix. Like [`own_group`] it leads
+/// its process group, so [`kill_tree`] and [`terminate_tree`] reach what it starts; unlike it,
+/// the child has no controlling terminal, so a tool that would ask on `/dev/tty` (and be
+/// stopped there as a background job when the app was started from a shell) falls back to
+/// its pipes. Use it in place of `own_group`: a group leader cannot start a session. A no-op
+/// elsewhere.
+pub fn own_session(cmd: &mut Command) -> &mut Command {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: `setsid` is async-signal-safe and touches none of the parent's memory.
+        unsafe {
+            cmd.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+        }
+    }
+    cmd
+}
+
 /// Kills the child and everything it started, then reaps it.
 ///
 /// - Unix: `SIGKILL` to its process group, so spawn it with [`own_group`].
@@ -969,6 +987,28 @@ fn append_path_entries(path: &OsStr, extra: &OsStr) -> OsString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn own_session_leaves_the_controlling_terminal_behind() {
+        // `ps` prints `?` (Linux) or `??` (macOS) for a process without a controlling terminal.
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "ps -o tty= -p $$"]);
+        let out = own_session(&mut cmd).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).trim().chars().all(|c| c == '?'), "{:?}", out.stdout);
+        // Without a terminal (CI) the line above holds anyway: the child must lead a session
+        // of its own, which only `setsid` makes it.
+        let mut cmd = Command::new("sleep");
+        cmd.arg("5");
+        let mut child = own_session(&mut cmd).spawn().unwrap();
+        let pid = libc::pid_t::try_from(child.id()).unwrap();
+        // SAFETY: plain syscall on a child not reaped yet.
+        let session = unsafe { libc::getsid(pid) };
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(session, pid, "the child leads its own session");
+    }
 
     #[test]
     fn process_alive_tells_live_from_dead_pids() {

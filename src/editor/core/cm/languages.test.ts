@@ -61,6 +61,28 @@ describe("language modes", () => {
     ]);
   });
 
+  it("colours SQL quoted identifiers as names, not strings", async () => {
+    const support = await loadSupport(findLanguageDescription("SQL", "/tmp/data.sql")!);
+    const doc = `INSERT INTO "public"."t" ("name") VALUES ('a''b', E'x\\\\ny')`;
+    const found: string[] = [];
+    highlightTree(
+      support!.language.parser.parse(doc),
+      tagHighlighter([
+        { tag: t.name, class: "name" },
+        { tag: t.string, class: "string" },
+      ]),
+      (from, to, cls) => found.push(`${cls}:${doc.slice(from, to)}`),
+    );
+    expect(found).toEqual([
+      'name:"public"',
+      'name:"t"',
+      'name:"name"',
+      "string:'a'",
+      "string:'b'",
+      "string:E'x\\\\ny'",
+    ]);
+  });
+
   it("distinguishes PHP classes, method declarations and fields for imported schemes", async () => {
     const support = await loadSupport(findLanguageDescription("PHP", "/tmp/palette.php")!);
     const source = "<?php class Palette extends BasePalette { var $name; function example() {} }";

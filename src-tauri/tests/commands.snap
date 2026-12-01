@@ -339,7 +339,7 @@ fs_read_text                                 always             project_host bin
 fs_rename                                    always             project_host bindings async
 fs_resolve_reference                         always             project_host bindings async
 fs_scratches_dir                             always             project_host bindings sync
-fs_set_writable                              always             project_host bindings sync
+fs_set_writable                              always             project_host bindings async
 fs_synchronize_directories                   always             project_host bindings async
 fs_undo_delete                               always             project_host bindings async
 gh_account_repos                             outside_restricted project_host bindings async
@@ -748,6 +748,16 @@ ssh_trust_host                               always             project_host bin
 structural_languages                         always             project_host bindings async
 structural_search                            always             project_host bindings async
 structural_validate                          always             project_host bindings async
+svn_accept_incoming_delete                   trusted            project_host bindings async
+svn_checkout                                 always             project_host bindings async
+svn_cleanup                                  trusted            project_host bindings async
+svn_lock                                     trusted            project_host bindings async
+svn_properties                               trusted            project_host bindings async
+svn_relocate                                 trusted            project_host bindings async
+svn_repository_info                          trusted            project_host bindings async
+svn_set_property                             trusted            project_host bindings async
+svn_unlock                                   trusted            project_host bindings async
+svn_version                                  always             project_host bindings async
 syntax_errors                                always             project_host bindings async
 syntax_expression_at                         always             project_host bindings async
 syntax_identifiers                           always             project_host bindings async
@@ -802,6 +812,7 @@ vcs_checkout_affected_files                  trusted            project_host bin
 vcs_clone                                    always             project_host bindings async
 vcs_commit                                   trusted            project_host bindings async
 vcs_commit_crlf_paths                        trusted            project_host bindings async
+vcs_commit_file_change                       always             project_host bindings async
 vcs_commit_files                             always             project_host bindings async
 vcs_commit_large_files                       trusted            project_host bindings async
 vcs_commit_push_target                       always             project_host bindings async
@@ -811,6 +822,7 @@ vcs_compare_paths                            always             project_host bin
 vcs_compare_scope                            always             project_host bindings async
 vcs_config_get                               always             project_host bindings async
 vcs_config_get_bool                          always             project_host bindings async
+vcs_conflict_details                         always             project_host bindings async
 vcs_conflict_versions                        always             project_host bindings async
 vcs_create_branch                            trusted            project_host bindings async
 vcs_create_patch                             trusted            project_host bindings async
@@ -854,6 +866,7 @@ vcs_log_details                              always             project_host bin
 vcs_log_details_batch                        always             project_host bindings async
 vcs_log_refs                                 always             project_host bindings async
 vcs_log_users                                always             project_host bindings async
+vcs_mark_resolved                            trusted            project_host bindings async
 vcs_merge                                    trusted            project_host bindings async
 vcs_merge_affected_files                     trusted            project_host bindings async
 vcs_merge_base                               always             project_host bindings async

@@ -629,6 +629,8 @@ async fn start_inner(
     }
     let on_output = match xcode_container {
         Some(container) => {
+            let on_output =
+                if config.kind == "xcode" { split_build_log(&project, &config, on_output) } else { on_output };
             let (output, problems) = xcodebuild_problems(&project, &config.id, &run_dir, container, on_output, sink);
             sink = problems;
             output
@@ -647,6 +649,53 @@ fn xcode_container(config: &RunConfig) -> Option<String> {
 }
 
 const XCODEBUILD_SOURCE: &str = "xcodebuild";
+
+/// Sends an Xcode run's build output to a log file instead of the console, which keeps the app's
+/// own output ([`ide_run::xcode::RunOutputSplit`]). Each run of the configuration replaces the
+/// file. It is in the temporary folder: the console links a path only without spaces, and the
+/// project's cache is under `Application Support`. Problems still sees all of the output: this
+/// wraps the console, after [`xcodebuild_problems`] has read it.
+fn split_build_log(
+    project: &crate::project::Project,
+    config: &RunConfig,
+    on_output: Emit<OutputChunk>,
+) -> Emit<OutputChunk> {
+    use std::io::Write;
+    let name: String =
+        config.id.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+    let project_key = project.cache_dir.file_name().unwrap_or_default();
+    let path = std::env::temp_dir().join("openidea-xcode-build").join(project_key).join(format!("{name}.log"));
+    let file = std::fs::create_dir_all(path.parent().unwrap_or(&path))
+        .and_then(|()| std::fs::File::create(&path))
+        .map(std::io::BufWriter::new);
+    let file = match file {
+        Ok(file) => Some(file),
+        Err(e) => {
+            on_output(OutputChunk::System { text: format!("Cannot write the build log {}: {e}\n", path.display()) });
+            None
+        }
+    };
+    let wait = config.extras.params.get(ide_run::xcode::WAIT_FOR_DEBUGGER_PARAM).is_some_and(|v| !v.trim().is_empty());
+    let split = ide_run::xcode::RunOutputSplit::new(&path, wait);
+    let state = parking_lot::Mutex::new((split, file));
+    Arc::new(move |chunk: OutputChunk| {
+        let mut guard = state.lock();
+        let (split, file) = &mut *guard;
+        let out = split.feed(chunk);
+        if let Some(f) = file.as_mut()
+            && !out.log.is_empty()
+        {
+            let _ = f.write_all(out.log.as_bytes());
+            if !split.building() {
+                let _ = f.flush();
+            }
+        }
+        drop(guard);
+        for chunk in out.console {
+            on_output(chunk);
+        }
+    })
+}
 
 /// Sends the compiler messages in an Xcode configuration's `xcodebuild` output to Problems as they
 /// arrive, after clearing the ones its previous run reported. Messages without a location (linker

@@ -284,6 +284,8 @@ jobs:
               return;
             }
             // Bundle suffix → updater platform keys, as tauri-action names them.
+            // Nightly builds skip RPM because RPM rejects `-` in SemVer prerelease versions.
+            const nightly = tag.includes("-nightly.");
             const windows = (arch, msi, nsis) => [
               [msi, [`windows-${arch}`, `windows-${arch}-msi`]],
               [nsis, [`windows-${arch}-nsis`]],
@@ -291,10 +293,10 @@ jobs:
             const kinds = [
               [/_aarch64\.AppImage$/, ["linux-aarch64", "linux-aarch64-appimage"]],
               [/_arm64\.deb$/, ["linux-aarch64-deb"]],
-              [/\.aarch64\.rpm$/, ["linux-aarch64-rpm"]],
+              ...(nightly ? [] : [[/\.aarch64\.rpm$/, ["linux-aarch64-rpm"]]]),
               [/_amd64\.AppImage$/, ["linux-x86_64", "linux-x86_64-appimage"]],
               [/_amd64\.deb$/, ["linux-x86_64-deb"]],
-              [/\.x86_64\.rpm$/, ["linux-x86_64-rpm"]],
+              ...(nightly ? [] : [[/\.x86_64\.rpm$/, ["linux-x86_64-rpm"]]]),
               [/_aarch64\.app\.tar\.gz$/, ["darwin-aarch64", "darwin-aarch64-app"]],
               [/_x64\.app\.tar\.gz$/, ["darwin-x86_64", "darwin-x86_64-app"]],
               ...windows("aarch64", /_arm64_en-US\.msi$/, /_arm64-setup\.exe$/),

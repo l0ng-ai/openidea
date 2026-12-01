@@ -14,7 +14,7 @@ import { openDialog } from "./dialogs";
 import { RepoPicker } from "./RepoPicker";
 import { baseName } from "./model";
 import { errorMessage } from "./ops";
-import { currentRepo, loadBranches, useVcs } from "./store";
+import { currentRepo, loadBranches, rootOfKind, useVcs } from "./store";
 import { openWorktree } from "./openWorktree";
 import { worktreeLocation, worktreePath } from "./worktrees";
 import { cancelWorktreeIncludeEdit, trackWorktreeIncludeEdit, worktreeIncludeTemplate } from "./worktreeInclude";
@@ -76,7 +76,9 @@ function NewWorktreeDialog({
 }: WorktreeOptions & {
   onClose: () => void;
 }) {
-  const [repo, setRepo] = useState(() => initialRepo ?? currentRepo() ?? useVcs.getState().roots[0] ?? null);
+  const [repo, setRepo] = useState(
+    () => initialRepo ?? rootOfKind(currentRepo()) ?? useVcs.getState().roots[0] ?? null,
+  );
   return (
     <WorktreeForm
       key={repo}
