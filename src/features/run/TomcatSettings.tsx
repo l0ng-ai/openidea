@@ -9,8 +9,17 @@ import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { isRemoteWindow } from "@/platform/remote";
 import { Button, Checkbox, Dialog, Icon, IconButton, Input, Menu, Select, Tabs, T, type MenuItem } from "@/ui";
 import { useTx } from "@/platform/i18n";
-import { tomcatBrowserUrl, tomcatDeployments, withTomcatDeployments, type TomcatDeployment } from "./tomcat";
+import { BeforeLaunchTasks } from "./BeforeLaunchTasks";
+import {
+  TOMCAT_BUILD_TASK,
+  tomcatBrowserUrl,
+  tomcatDeployments,
+  withTomcatDeployments,
+  type TomcatDeployment,
+} from "./tomcat";
 import styles from "./Run.module.css";
+
+const NO_CONFIGS: readonly RunConfig[] = [];
 
 type TomcatTab = "server" | "deployment" | "logs" | "startup";
 type StartupRunnerId = "run" | "debug";
@@ -80,7 +89,15 @@ async function pickLocalPath(directory: boolean, defaultPath?: string): Promise<
 }
 
 /** Local installation validation, server profiles, and WAR artifact discovery. */
-export function TomcatSettings({ config, onChange }: { config: RunConfig; onChange: (config: RunConfig) => void }) {
+export function TomcatSettings({
+  config,
+  all = NO_CONFIGS,
+  onChange,
+}: {
+  config: RunConfig;
+  all?: readonly RunConfig[];
+  onChange: (config: RunConfig) => void;
+}) {
   const tx = useTx();
   const windows = usePlatform((state) => state.os === "windows");
   const openByDefault = useWorkflowSettings((settings) => settings.run.showOnStart);
@@ -270,6 +287,11 @@ export function TomcatSettings({ config, onChange }: { config: RunConfig; onChan
   const deploymentLabel = (d: TomcatDeployment) =>
     d.deployment === "artifact" ? `${d.artifactName || d.artifact}:war exploded` : (d.deploymentPath ?? "");
   const buildsArtifacts = noArtifactConfigured || deployments.some((d) => d.deployment === "artifact");
+  const tasks = config.beforeLaunch ?? [];
+  const beforeLaunchTasks =
+    buildsArtifacts && config.params?.buildArtifact === "true" && !tasks.some((task) => task.kind === TOMCAT_BUILD_TASK)
+      ? [...tasks, { kind: TOMCAT_BUILD_TASK, target: "" }]
+      : tasks;
 
   const useDefaultStartup = config.params?.useDefaultStartup !== "false";
   const useDefaultShutdown = config.params?.useDefaultShutdown !== "false";
@@ -1047,37 +1069,24 @@ export function TomcatSettings({ config, onChange }: { config: RunConfig; onChan
           </div>
           {beforeLaunchOpen && (
             <>
-              {buildsArtifacts && (
-                <div className={clsx(styles.tomcatBoxPanel, styles.tomcatBoxSmall)}>
-                  <div className={styles.appServersToolbar} role="toolbar" aria-label={tx("Before launch tasks")}>
-                    <IconButton
-                      icon="plus"
-                      size="small"
-                      iconSize={14}
-                      title="Add"
-                      onClick={() => setParams({ buildArtifact: "true" })}
-                    />
-                    <IconButton
-                      icon="minus"
-                      size="small"
-                      iconSize={14}
-                      title="Remove"
-                      disabled={config.params?.buildArtifact !== "true"}
-                      onClick={() => setParams({ buildArtifact: "false" })}
-                    />
-                  </div>
-                  <div className={styles.appServersList}>
-                    {config.params?.buildArtifact === "true" && (
-                      <div className={styles.editItem}>
-                        <Icon name="build-project" size={13} className={styles.chooserIcon} />
-                        <span className={styles.chooserName}>
-                          <T>Build</T>
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
+              <BeforeLaunchTasks
+                config={config}
+                all={all}
+                tasks={beforeLaunchTasks}
+                tomcatBuild={buildsArtifacts}
+                onChange={(beforeLaunch) => {
+                  const current = latest.current.config;
+                  const hasBuild = beforeLaunch.some((task) => task.kind === TOMCAT_BUILD_TASK);
+                  publish({
+                    ...current,
+                    beforeLaunch,
+                    params:
+                      buildsArtifacts || beforeLaunchTasks.some((task) => task.kind === TOMCAT_BUILD_TASK)
+                        ? { ...current.params, buildArtifact: String(hasBuild) }
+                        : current.params,
+                  });
+                }}
+              />
               <div className={styles.tomcatBeforeLaunchFooter}>
                 <Checkbox
                   checked={config.openToolWindow ?? openByDefault}

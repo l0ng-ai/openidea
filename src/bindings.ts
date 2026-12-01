@@ -4685,14 +4685,34 @@ export type BackgroundImageSettings = {
 };
 
 /**  A step run before a configuration launches; a failing step aborts the launch. */
-export type BeforeLaunchTask = {
+export type BeforeLaunchTask = BeforeLaunchTask_Serialize | BeforeLaunchTask_Deserialize;
+
+/**  A step run before a configuration launches; a failing step aborts the launch. */
+export type BeforeLaunchTask_Deserialize = {
 	/**
 	 *  `run` (another configuration id) | `build` (project, or `target` = CMake build id) |
 	 *  `tool` (external tool id) |
-	 *  `command` (a shell command line) | `toolWindow` (tool window id).
+	 *  `command` (a shell command line) | `toolWindow` (tool window id) |
+	 *  `maven` / `gradle` (goals or tasks command line).
 	 */
 	kind: string,
 	target?: string,
+	/**  Build tool project directory, relative to the opened project when possible. */
+	projectDir?: string | null,
+};
+
+/**  A step run before a configuration launches; a failing step aborts the launch. */
+export type BeforeLaunchTask_Serialize = {
+	/**
+	 *  `run` (another configuration id) | `build` (project, or `target` = CMake build id) |
+	 *  `tool` (external tool id) |
+	 *  `command` (a shell command line) | `toolWindow` (tool window id) |
+	 *  `maven` / `gradle` (goals or tasks command line).
+	 */
+	kind: string,
+	target?: string,
+	/**  Build tool project directory, relative to the opened project when possible. */
+	projectDir?: string | null,
 };
 
 export type BlameLine = BlameLine_Serialize | BlameLine_Deserialize;
@@ -14379,7 +14399,7 @@ export type RunExtras_Deserialize = {
 	stdinFile?: string | null,
 	/**  "Save console output to file" (overwritten on each run). */
 	outputFile?: string | null,
-	beforeLaunch?: BeforeLaunchTask[],
+	beforeLaunch?: BeforeLaunchTask_Deserialize[],
 	/**  Before launch build for JVM launches; unset keeps the project's default (incremental). */
 	buildPolicy?: BuildPolicy | null,
 	/**  Compound configurations: ids of the configurations started together. */
@@ -14436,7 +14456,7 @@ export type RunExtras_Serialize = {
 	stdinFile?: string | null,
 	/**  "Save console output to file" (overwritten on each run). */
 	outputFile?: string | null,
-	beforeLaunch?: BeforeLaunchTask[],
+	beforeLaunch?: BeforeLaunchTask_Serialize[],
 	/**  Before launch build for JVM launches; unset keeps the project's default (incremental). */
 	buildPolicy?: BuildPolicy | null,
 	/**  Compound configurations: ids of the configurations started together. */
