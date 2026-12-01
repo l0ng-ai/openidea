@@ -552,19 +552,19 @@ async fn start_inner(
         .then(|| xcode_container(&config).map(|c| run_dir.join(c)))
         .flatten();
     if config.kind == "xcode" {
-        let (dir, cache) = (run_dir.clone(), project.cache_dir.clone());
+        let dir = run_dir.clone();
         config = host
             .blocking(move || {
-                ide_run::xcode::prepare(&dir, &cache, &mut config)?;
+                ide_run::xcode::prepare(&dir, &mut config)?;
                 Ok(config)
             })
             .await?;
     }
     if config.kind == ide_run::xcode_clean::KIND {
-        let (dir, cache) = (run_dir.clone(), project.cache_dir.clone());
+        let dir = run_dir.clone();
         config = host
             .blocking(move || {
-                ide_run::xcode_clean::prepare(&dir, &cache, &mut config)?;
+                ide_run::xcode_clean::prepare(&dir, &mut config)?;
                 Ok(config)
             })
             .await?;
