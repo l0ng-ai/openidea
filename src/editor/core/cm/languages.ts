@@ -142,6 +142,17 @@ const supports = new Map<string, Promise<LanguageSupport | null>>();
 /** Frontend modes that extend or replace the bundled parsers. */
 const OWN_MODES = [
   LanguageDescription.of({
+    name: "SQL",
+    extensions: ["sql"],
+    load: async () => {
+      const { sql, StandardSQL } = await import("@codemirror/lang-sql");
+      const support = sql({ dialect: StandardSQL });
+      // lang-sql tags `"public"."t"` like a string; it names a schema and a table, as IDEA colours it.
+      const language = (support.language as LRLanguage).configure({ props: [styleTags({ QuotedIdentifier: t.name })] });
+      return new LanguageSupport(language, support.support);
+    },
+  }),
+  LanguageDescription.of({
     name: "Julia",
     extensions: ["jl"],
     load: async () => {
