@@ -488,7 +488,11 @@ pub(crate) fn log(r: &Repo, q: &LogQuery, cancel: &CancellationToken) -> IdeResu
             repo.shallow_commits().map_err(gx)?.map(|ids| ids.iter().copied().collect::<Vec<_>>()).unwrap_or_default();
         let shallow: HashSet<ObjectId> = shallow_vec.iter().copied().collect();
         let key = format!("{}:{generation}:{shallow_vec:?}", serde_json::to_string(&all).map_err(gx)?);
-        let cached = lock(&r.log_index).views.get(&key).cloned();
+        let cached = {
+            let mut index = lock(&r.log_index);
+            index.mailmap(&repo);
+            index.views.get(&key).cloned()
+        };
         let view = if let Some(cached) = cached {
             cached
         } else {
@@ -654,6 +658,10 @@ fn log_indexed(
     shared: &std::sync::Mutex<crate::log_index::LogIndex>,
 ) -> IdeResult<Vec<Commit>> {
     let repo = r.gix()?;
+    {
+        let mut index = lock(shared);
+        index.mailmap(&repo);
+    }
     let shallow: HashSet<ObjectId> =
         repo.shallow_commits().map_err(gx)?.map(|ids| ids.iter().copied().collect()).unwrap_or_default();
     let (decorations, _) = r.ref_decorations(&repo)?;

@@ -1506,7 +1506,9 @@ impl Repo {
     }
     pub fn log_users(&self) -> IdeResult<Vec<String>> {
         let _scope = self.execution_scope();
-        let out = cli::run(self.root(), &["log", "--all", "--format=%an <%ae>"], None)?;
+        // `%aN <%aE>`: the User filter lists mailmap-mapped identities, so one canonical entry
+        // covers all name variants of the same person.
+        let out = cli::run(self.root(), &["log", "--all", "--format=%aN <%aE>"], None)?;
         Ok(out
             .stdout_str()
             .lines()
