@@ -1,0 +1,13 @@
+id = "openidea.rainbow-brackets"
+name = "Rainbow Brackets"
+version = "0.1.0"
+description = "Colours (), [] and {} by nesting depth with semantic tokens; unmatched brackets are marked."
+authors = ["OpenIDEA contributors"]
+license = "Apache-2.0"
+categories = ["tools"]
+engines.openidea = "^1.3"
+wasm = "dist/plugin.wasm"
+
+[[contributes.providers]]
+kinds = ["semantic-tokens"]
+languages = ["rust", "c", "cpp", "csharp", "java", "kotlin", "scala", "groovy", "go", "swift", "dart", "javascript", "javascriptreact", "typescript", "typescriptreact", "python", "ruby", "php", "lua", "perl", "r", "julia", "haskell", "ocaml", "elixir", "erlang", "clojure", "nix", "zig", "d", "shellscript", "powershell", "sql", "css", "scss", "less", "json", "jsonc", "toml", "yaml"]

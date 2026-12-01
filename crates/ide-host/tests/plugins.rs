@@ -8187,3 +8187,22 @@ fn restricting_a_project_without_its_plugins_announces_nothing() {
     host.restrict_project(tmp.path());
     assert!(!events.lock().iter().any(|(_, e)| matches!(e, PluginEvent::CommandsChanged)));
 }
+
+/// Rainbow Brackets answers semantic-token requests: one token per bracket, kind by depth.
+#[test]
+fn official_rainbow_brackets_serves_semantic_tokens_for_rust() {
+    let f = fixture(Limits::default());
+    let info = f.install(&official("rainbow-brackets"));
+    assert!(info.error.is_none(), "{:?}", info.error);
+    let doc = ide_plugin::ProviderDocument {
+        path: f.project.join("src/main.rs"),
+        language: "rust".into(),
+        version: 1,
+        text: "fn f<'a>(x: &'a [u8]) { (\"(\") }\n".into(),
+    };
+    let tokens = f.host.provide_semantic_tokens(&doc);
+    // ( [ ] ) { ( ) }: the lifetime and the string are skipped.
+    assert_eq!(tokens.len(), 8, "{tokens:?}");
+    let kinds: Vec<_> = tokens.iter().map(|t| t.kind.as_str()).collect();
+    assert_eq!(kinds, ["type", "function", "function", "type", "type", "function", "function", "type"]);
+}
