@@ -945,12 +945,13 @@ fn the_line_is_read_again_only_when_the_working_copy_changed() {
     assert_eq!(wc.head_label().as_deref(), Some("branches/feature"));
 }
 
-/// Review #2 P1-16: the IDE's commands that write to one working copy run one after another, so
-/// the Cleanup after a stopped one never takes the lock of another still running. svn as a
+/// Review #2 P1-16: while one of the IDE's commands writes to a working copy, another is refused
+/// at once without running svn (as svn refuses it), so the Cleanup after a stopped one never
+/// takes the lock of another still running, and nothing waits for a slow writer. svn as a
 /// wrapper that notes when each writer starts and ends, slowly.
 #[cfg(unix)]
 #[test]
-fn writers_to_one_working_copy_run_one_at_a_time() {
+fn a_second_writer_to_one_working_copy_is_refused_at_once() {
     use std::os::unix::fs::PermissionsExt;
     let Some(repo) = repo() else { return };
     let wc = repo.checkout("wc");
@@ -963,7 +964,7 @@ fn writers_to_one_working_copy_run_one_at_a_time() {
     std::fs::write(
         &wrapper,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = propset ]; then echo start >> '{log}'; sleep 0.3; fi\n'{real}' \"$@\"; s=$?\nif [ \"$1\" = propset ]; then echo end >> '{log}'; fi\nexit $s\n",
+            "#!/bin/sh\nif [ \"$1\" = propset ]; then echo start >> '{log}'; sleep 1; fi\n'{real}' \"$@\"; s=$?\nif [ \"$1\" = propset ]; then echo end >> '{log}'; fi\nexit $s\n",
             log = log.display(),
             real = real.display()
         ),
@@ -978,11 +979,18 @@ fn writers_to_one_working_copy_run_one_at_a_time() {
     let one = WorkingCopy::discover(wc.root(), ctx.clone()).unwrap().unwrap();
     let two = WorkingCopy::discover(wc.root(), ctx).unwrap().unwrap();
     std::thread::scope(|s| {
-        s.spawn(|| one.set_property(&a, "x", Some("1")).unwrap());
-        s.spawn(|| two.set_property(&b, "y", Some("2")).unwrap());
+        let first = s.spawn(|| one.set_property(&a, "x", Some("1")));
+        while !std::fs::read_to_string(&log).is_ok_and(|l| l.contains("start")) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let started = std::time::Instant::now();
+        let err = two.set_property(&b, "y", Some("2")).unwrap_err();
+        assert!(err.message.starts_with("the working copy is locked"), "{err:?}");
+        assert!(started.elapsed() < std::time::Duration::from_millis(500), "it did not wait");
+        first.join().unwrap().unwrap();
     });
-    let lines = std::fs::read_to_string(&log).unwrap();
-    assert_eq!(lines.lines().collect::<Vec<_>>(), ["start", "end", "start", "end"], "{lines}");
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "start\nend\n", "the second never ran svn");
+    two.set_property(&b, "y", Some("2")).unwrap();
 }
 
 /// Review #2: after a switch outside the IDE, the log of the whole working copy and the

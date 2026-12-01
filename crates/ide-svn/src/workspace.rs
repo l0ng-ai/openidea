@@ -241,11 +241,12 @@ impl WorkingCopy {
         self.writing(args, || self.unlocked_after(args, self.svn.run(args, REMOTE, cancel)))
     }
 
-    /// Runs `f` for `argv`; a command that writes to the working copy waits for the IDE's other
-    /// writers there. svn would refuse the second (E155004), and the Cleanup after a stopped
-    /// writer ([`unlocked_after`](Self::unlocked_after)) must not take a lock another IDE
-    /// command holds. (A svn started outside the IDE at that moment is not known of.)
-    fn writing<T>(&self, argv: &[OsString], f: impl FnOnce() -> T) -> T {
+    /// Runs `f` for `argv`. A command that writes to the working copy while another of the
+    /// IDE's writes there runs is refused at once, as svn would refuse it (E155004), without
+    /// running svn: it never waits for an update held up by the server, and the Cleanup after a
+    /// stopped writer ([`unlocked_after`](Self::unlocked_after)) runs while no other IDE
+    /// command holds the lock. (A svn started outside the IDE at that moment is not known of.)
+    fn writing(&self, argv: &[OsString], f: impl FnOnce() -> IdeResult<Vec<u8>>) -> IdeResult<Vec<u8>> {
         if !argv.first().and_then(|a| a.to_str()).is_some_and(|a| WRITERS.contains(&a)) {
             return f();
         }
@@ -262,7 +263,13 @@ impl WorkingCopy {
                 }
             }
         };
-        let _held = lock.lock();
+        let Some(_held) = lock.try_lock() else {
+            return Err(IdeError::new(
+                ErrorKind::Unavailable,
+                "the working copy is locked: another svn command is using it (try again when it is done)",
+            )
+            .with_tool("svn"));
+        };
         f()
     }
 
