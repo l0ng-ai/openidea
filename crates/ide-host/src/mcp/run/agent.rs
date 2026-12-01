@@ -58,7 +58,9 @@ impl AgentRuns {
     }
 
     /// The tab for the agent's next start of `name`: refused while its process runs, since
-    /// only an explicit `stop_run` may end it.
+    /// only an explicit `stop_run` may end it. `argv` is the program and arguments to start
+    /// instead of `command` in the shell (`command` is then only what the tab shows); it is
+    /// replaced at every start, so a later shell command of the tab runs in the shell again.
     pub(crate) fn prepare(
         &self,
         root: &Path,
@@ -66,6 +68,7 @@ impl AgentRuns {
         name: &str,
         command: &str,
         cwd: &str,
+        argv: Option<Vec<String>>,
     ) -> Result<Arc<AgentRun>, Arc<AgentRun>> {
         let mut runs = self.0.lock();
         let run = match runs.iter().find(|r| r.root == root && r.name == name) {
@@ -85,6 +88,7 @@ impl AgentRuns {
         *run.window.lock() = window.to_owned();
         s.command = command.to_owned();
         s.cwd = cwd.to_owned();
+        s.argv = argv.filter(|a| !a.is_empty());
         s.agent_start = true;
         s.start_error = None;
         s.closed_at = None;
@@ -125,8 +129,11 @@ impl AgentRuns {
             }
         };
         *run.window.lock() = window.to_owned();
-        let shell = config.extras.params.get(SHELL_PARAM).cloned();
-        let (program, args) = shell_invocation(shell.as_deref(), &line);
+        let argv = run.state.lock().argv.clone();
+        let (program, args) = match argv.as_deref() {
+            Some([program, args @ ..]) => (program.clone(), args.to_vec()),
+            _ => shell_invocation(config.extras.params.get(SHELL_PARAM).map(String::as_str), &line),
+        };
         config.command = program;
         config.args = args;
         config.extras.target = Some(String::new());
@@ -258,6 +265,8 @@ struct Process {
 struct State {
     command: String,
     cwd: String,
+    /// The program and arguments the tab starts instead of `command` in the shell.
+    argv: Option<Vec<String>>,
     log: Option<(PathBuf, std::fs::File)>,
     log_len: u64,
     generation: u64,
@@ -326,6 +335,7 @@ impl AgentRun {
             state: Mutex::new(State {
                 command: command.to_owned(),
                 cwd: cwd.to_owned(),
+                argv: None,
                 log: None,
                 log_len: 0,
                 generation: 0,
@@ -872,6 +882,50 @@ mod tests {
 
     fn messages(run: &AgentRun) -> Vec<String> {
         run.take_interventions().iter().map(|v| v["message"].as_str().unwrap().to_owned()).collect()
+    }
+
+    fn agent_config(line: &str) -> RunConfig {
+        let mut config = RunConfig {
+            id: "mcp-agent:x".into(),
+            name: "x".into(),
+            kind: "shell".into(),
+            command: line.into(),
+            args: Vec::new(),
+            cwd: None,
+            env: Default::default(),
+            detected: false,
+            is_test: false,
+            debug_adapter: None,
+            allow_parallel: true,
+            extras: Default::default(),
+        };
+        config.extras.params.insert(AGENT_PARAM.into(), "_agent_x".into());
+        config.extras.params.insert(SHELL_PARAM.into(), "/bin/sh".into());
+        config
+    }
+
+    #[test]
+    fn a_tab_starts_its_argv_until_the_next_command_replaces_it() {
+        let runs = AgentRuns::default();
+        let root = Path::new("/p");
+        let argv = ["devcontainer", "exec", "sh", "-c", "echo 'a b'"].map(str::to_owned).to_vec();
+        let run = runs.prepare(root, "main", "_agent_x", "in the container: echo", "", Some(argv)).ok().unwrap();
+        let mut config = agent_config("in the container: echo");
+        runs.launch(root, "main", &mut config).unwrap();
+        assert_eq!(
+            (config.command.as_str(), config.args.as_slice()),
+            ("devcontainer", &["exec", "sh", "-c", "echo 'a b'"].map(String::from)[..])
+        );
+        // The user's rerun starts the same.
+        let mut again = agent_config("in the container: echo");
+        runs.launch(root, "main", &mut again).unwrap();
+        assert_eq!(again.command, "devcontainer");
+        let generation = run.state.lock().generation;
+        run.exited(generation, Some(0));
+        runs.prepare(root, "main", "_agent_x", "ls", "", None).ok().unwrap();
+        let mut shell = agent_config("ls");
+        runs.launch(root, "main", &mut shell).unwrap();
+        assert_eq!((shell.command.as_str(), shell.args.last().map(String::as_str)), ("/bin/sh", Some("ls")));
     }
 
     #[test]

@@ -2,6 +2,7 @@
 mod background;
 mod check;
 mod debug;
+mod devcontainer;
 mod edit;
 mod editors;
 mod requests;
@@ -53,6 +54,7 @@ fn tools() -> Vec<tool::Tool> {
     tools.extend(run::tools());
     tools.extend(vcs::tools());
     tools.extend(http::tools());
+    tools.extend(devcontainer::tools());
     tools
 }
 
@@ -312,5 +314,16 @@ mod tests {
         tool.read_only = false;
         assert!(!super::allowed(&tool, false));
         assert!(super::allowed(&tool, true));
+    }
+
+    #[test]
+    fn dev_container_tools_that_start_run_or_stop_are_not_read_only() {
+        let tools = super::devcontainer::tools();
+        let read_only = |name: &str| tools.iter().find(|t| t.metadata.name == name).unwrap().metadata.read_only;
+        assert!(read_only("devcontainer_status") && read_only("devcontainer_logs"));
+        for name in ["devcontainer_up", "devcontainer_rebuild", "devcontainer_exec", "devcontainer_stop"] {
+            assert!(!read_only(name), "{name}");
+        }
+        assert_eq!(tools.len(), 6);
     }
 }

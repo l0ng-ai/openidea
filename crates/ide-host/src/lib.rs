@@ -9,6 +9,7 @@ pub mod catalogue;
 #[cfg(unix)]
 pub mod daemon;
 pub mod data_dirs;
+pub mod devcontainer;
 pub mod diagnostics_store;
 mod direnv;
 pub mod environment;
@@ -106,6 +107,8 @@ pub struct Host {
     pub mcp_requests: mcp::Requests,
     /// Commands agents run in the Run tool window (`run_command`).
     pub mcp_agent_runs: mcp::AgentRuns,
+    /// Dev containers a window is attached to; the MCP tools leave them alone.
+    pub dev_containers_attached: Arc<devcontainer::AttachedContainers>,
     /// Projects the MCP server serves without a window.
     pub mcp_background: mcp::BackgroundProjects,
     /// Host-owned scheduled agent automations and in-session follow-up timers.
@@ -271,6 +274,7 @@ impl Host {
             mcp_reports: Default::default(),
             mcp_requests: Default::default(),
             mcp_agent_runs: Default::default(),
+            dev_containers_attached: Default::default(),
             mcp_background: Default::default(),
             automations,
             agent_catalogs: Arc::default(),

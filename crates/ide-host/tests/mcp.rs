@@ -2516,3 +2516,195 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
     .unwrap_err();
     assert!(stale.message.contains("changed since they were shown"), "{stale:?}");
 }
+
+const DEV_CONTAINER_TOOLS: [&str; 6] = [
+    "devcontainer_status",
+    "devcontainer_logs",
+    "devcontainer_up",
+    "devcontainer_rebuild",
+    "devcontainer_exec",
+    "devcontainer_stop",
+];
+
+fn dev_container_tools(tools: Vec<ide_mcp::Tool>) -> Vec<String> {
+    let mut names: Vec<String> = tools.into_iter().map(|t| t.name).filter(|n| n.starts_with("devcontainer_")).collect();
+    names.sort();
+    names
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_untrusted_project_lists_only_the_read_only_dev_container_tools() {
+    let h = Harness::new();
+    let registry = Registry::new(h.host.clone());
+    assert!(!h.host.project("main").unwrap().is_trusted());
+    assert_eq!(dev_container_tools(registry.tools(&h.root).unwrap()), ["devcontainer_logs", "devcontainer_status"]);
+    // A write tool called all the same is refused before it asks or runs anything.
+    for tool in ["devcontainer_up", "devcontainer_rebuild", "devcontainer_exec", "devcontainer_stop"] {
+        let refused = h.error(tool, json!({"name": "x", "command": "true"})).await;
+        assert_eq!(refused, "Project is in Restricted Mode. Trust the project to enable execution.", "{tool}");
+    }
+    assert!(!h.events.lock().unwrap().iter().any(|(_, e)| matches!(e, IdeEvent::McpRequest { .. })), "nothing asked");
+    h.trust().await;
+    let mut all = DEV_CONTAINER_TOOLS.map(str::to_owned).to_vec();
+    all.sort();
+    assert_eq!(dev_container_tools(registry.tools(&h.root).unwrap()), all);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dev_container_arguments_are_checked_before_docker_is_asked() {
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    h.set("runWithoutConfirmation", json!(true));
+    std::fs::create_dir_all(h.root.join(".devcontainer")).unwrap();
+    std::fs::write(h.root.join(".devcontainer/devcontainer.json"), "{}").unwrap();
+    std::fs::write(h.tmp.path().join("devcontainer.json"), "{}").unwrap();
+    let error = |tool: &'static str, args: Value| {
+        let h = &h;
+        async move { h.error(tool, args).await }
+    };
+    for tail in [0, -3, 5001] {
+        let e = error("devcontainer_logs", json!({"tail": tail})).await;
+        assert_eq!(e, "tail must be between 1 and 5000", "{tail}");
+    }
+    assert_eq!(error("devcontainer_logs", json!({"tail": "x"})).await, "tail must be an integer");
+    // `config` is a devcontainer file of the project.
+    let outside = h.tmp.path().join("devcontainer.json");
+    let e = error("devcontainer_status", json!({"config": outside})).await;
+    assert!(e.contains("outside the project"), "{e}");
+    let e = error("devcontainer_status", json!({"config": "src/a.txt"})).await;
+    assert_eq!(e, "config must be a devcontainer.json or .devcontainer.json file");
+    let e = error("devcontainer_status", json!({"config": ".devcontainer/other/devcontainer.json"})).await;
+    assert!(e.contains("does not exist") || e.contains("no existing parent"), "{e}");
+    let e = error("devcontainer_up", json!({"config": "../devcontainer.json"})).await;
+    assert!(e.contains("outside the project"), "{e}");
+    // `exec` arguments.
+    let e = error("devcontainer_exec", json!({"name": "t", "command": "  "})).await;
+    assert_eq!(e, "command must not be empty");
+    for name in ["1A", "A-B", "", "A B", "A=B"] {
+        let e = error("devcontainer_exec", json!({"name": "t", "command": "true", "envs": {name: "1"}})).await;
+        assert!(e.contains("is not a valid variable name"), "{name}: {e}");
+    }
+    let e = error("devcontainer_exec", json!({"name": "t", "command": "true", "envs": {"A": 1}})).await;
+    assert_eq!(e, "envs must contain strings");
+    let e = error("devcontainer_exec", json!({"name": "t", "command": "true", "envs": ["A=1"]})).await;
+    assert_eq!(e, "envs must be an object");
+    // Without a window it is refused like `run_command`.
+    let inventory = h.serve_inventory();
+    h.host.trust.decide(&inventory, true, false).unwrap();
+    let e = h.call_at(&inventory, "devcontainer_exec", json!({"name": "t", "command": "true"})).await.unwrap_err();
+    assert!(e.starts_with("devcontainer_exec needs the project open in a window"), "{e}");
+}
+
+/// Runs `docker` with `args`, returning its trimmed output (None when it failed).
+fn docker_output(docker: &Path, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new(docker).args(args).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// Removes the test containers (never any other) when dropped, also after a panic.
+struct TestContainers(PathBuf, Vec<String>);
+impl Drop for TestContainers {
+    fn drop(&mut self) {
+        for name in &self.1 {
+            assert!(name.starts_with("oi-mcpdc-test-"));
+            let _ = std::process::Command::new(&self.0).args(["rm", "-f", name]).output();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dev_container_tools_work_on_the_containers_of_the_project_only() {
+    let ep = ide_docker::DockerEndpoint::Default;
+    let ready = tokio::task::spawn_blocking(move || {
+        matches!(ide_docker::availability(&ep), ide_docker::DockerAvailability::Ready { .. })
+            && ide_docker::endpoint_is_local(&ide_docker::DockerEndpoint::Default).unwrap_or(false)
+    })
+    .await
+    .unwrap();
+    let docker = ide_docker::docker_executable();
+    let Some(docker) = docker.filter(|_| ready) else {
+        eprintln!("skipped: no local Docker daemon is ready");
+        return;
+    };
+    if docker_output(&docker, &["image", "inspect", "--format", "{{.Id}}", "alpine:latest"]).is_none() {
+        eprintln!("skipped: the image alpine:latest is not present locally (it is not pulled here)");
+        return;
+    }
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    h.set("runWithoutConfirmation", json!(true));
+    std::fs::create_dir_all(h.root.join(".devcontainer")).unwrap();
+    let config = h.root.join(".devcontainer/devcontainer.json");
+    std::fs::write(
+        &config,
+        r#"{ // comment
+  "image": "alpine:latest", "forwardPorts": [3000, "db:5432"] }"#,
+    )
+    .unwrap();
+
+    let pid = std::process::id();
+    let (a, b) = (format!("oi-mcpdc-test-{pid}-a"), format!("oi-mcpdc-test-{pid}-b"));
+    let _remove = TestContainers(docker.clone(), vec![a.clone(), b.clone()]);
+    let folder_label = format!("devcontainer.local_folder={}", h.root.display());
+    let config_label = format!("devcontainer.config_file={}", config.display());
+    let run = |name: &str, labels: &[&str]| {
+        let mut args = vec!["run", "-d", "--init", "--name", name];
+        for label in labels {
+            args.extend(["--label", label]);
+        }
+        args.extend(["alpine:latest", "sleep", "300"]);
+        docker_output(&docker, &args).unwrap_or_else(|| panic!("cannot start {name}"))
+    };
+    let id_a = run(&a, &[&folder_label, &config_label]);
+    let id_b = run(&b, &[]);
+
+    let status = h.json("devcontainer_status", json!({})).await;
+    assert_eq!(status["docker"], "ready", "{status}");
+    assert_eq!(
+        (status["dockerLocal"].as_bool(), status["configFile"].as_str()),
+        (Some(true), Some(".devcontainer/devcontainer.json"))
+    );
+    assert_eq!(status["configFiles"], json!([".devcontainer/devcontainer.json"]));
+    assert_eq!(status["forwardPorts"], json!([3000, "db:5432"]));
+    let containers = status["containers"].as_array().unwrap();
+    assert_eq!(containers.len(), 1, "only the labelled container: {status}");
+    assert_eq!((containers[0]["id"].as_str(), containers[0]["name"].as_str()), (Some(id_a.as_str()), Some(a.as_str())));
+    assert_eq!((containers[0]["state"].as_str(), containers[0]["primary"].as_bool()), (Some("running"), Some(true)));
+
+    let logs = h.json("devcontainer_logs", json!({"tail": 5})).await;
+    assert_eq!(logs["containerId"], id_a.as_str());
+    assert!(logs["lines"].is_array());
+    let foreign = h.error("devcontainer_logs", json!({"containerId": id_b})).await;
+    assert_eq!(foreign, format!("container {id_b} does not belong to this project's dev container"));
+    let short = h.error("devcontainer_logs", json!({"containerId": &id_b[..12]})).await;
+    assert!(short.ends_with("does not belong to this project's dev container"), "{short}");
+
+    // Without the CLI the tools that need it say so, wherever the container is.
+    if status["cliInstalled"] == false {
+        for (tool, args) in [
+            ("devcontainer_up", json!({})),
+            ("devcontainer_rebuild", json!({})),
+            ("devcontainer_exec", json!({"name": "t", "command": "true"})),
+        ] {
+            let e = h.error(tool, args).await;
+            assert!(e.starts_with("The Dev Containers CLI is not installed"), "{tool}: {e}");
+        }
+    }
+
+    // A window open in the container keeps it from being stopped.
+    let held = h.host.dev_containers_attached.hold(&id_a);
+    let refused = h.error("devcontainer_stop", json!({})).await;
+    assert!(refused.contains("is open in a window"), "{refused}");
+    assert_eq!(docker_output(&docker, &["inspect", "-f", "{{.State.Running}}", &a]).as_deref(), Some("true"));
+    drop(held);
+
+    let stopped = h.json("devcontainer_stop", json!({})).await;
+    assert_eq!(stopped["stopped"], json!([id_a]));
+    assert_eq!(docker_output(&docker, &["inspect", "-f", "{{.State.Running}}", &a]).as_deref(), Some("false"));
+    assert_eq!(docker_output(&docker, &["inspect", "-f", "{{.State.Running}}", &b]).as_deref(), Some("true"));
+    assert_eq!(h.json("devcontainer_stop", json!({})).await["stopped"], json!([]), "nothing runs now");
+    let status = h.json("devcontainer_status", json!({})).await;
+    assert_eq!(status["containers"][0]["state"], "exited", "{status}");
+}

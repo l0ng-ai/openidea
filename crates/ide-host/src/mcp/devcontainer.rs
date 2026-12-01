@@ -1,0 +1,832 @@
+//! `devcontainer_*`: the project's dev container for agents. Which container is the project's
+//! is decided by the labels the Dev Containers CLI puts on it (folder and configuration file);
+//! nothing else is ever touched. Starting and running go through the CLI, listing, logs and
+//! stopping through `ide-docker`.
+
+use super::run::agent::tab_name;
+use super::run::agent_tools::{
+    INTERVENTIONS, MAX_LINES, NAME, OUTPUT, SEQUENCE, TRUNCATE_MODE, Tab, busy, start_in_tab,
+};
+use super::run::timeout;
+use super::tool::{Call, Output, Param, ParamType, Tool};
+use ide_core::{IdeError, IdeResult};
+use ide_docker::{ContainerOp, DockerAvailability, DockerContainer, DockerEndpoint};
+use ide_remote::devcontainer::{CONFIG_LABEL, FOLDER_LABEL, Target, UP_TIMEOUT, label_value};
+use serde_json::{Map, Value, json};
+use std::path::{Path, PathBuf};
+
+const EXEC_TIMEOUT_MS: usize = 120_000;
+const DEFAULT_TAIL: i64 = 200;
+const MAX_TAIL: i64 = 5000;
+const COMPOSE_PROJECT: &str = "com.docker.compose.project";
+const CONFIG_NAMES: [&str; 2] = ["devcontainer.json", ".devcontainer.json"];
+
+const CONFIG: &str = "Which configuration file to use: a path inside the project to a `devcontainer.json` or \
+`.devcontainer.json`. Default: `.devcontainer/devcontainer.json`, else `.devcontainer.json` (`devcontainer_status` \
+lists the others)";
+const WHICH: &str = "The project's container is the one the Dev Containers CLI started for the project folder and \
+configuration file (its `devcontainer.local_folder` and `devcontainer.config_file` labels), plus the other containers \
+of its Docker Compose project; no other container is ever touched. Needs Docker on this machine.";
+
+pub fn tools() -> Vec<Tool> {
+    vec![status(), logs(), up(), rebuild(), exec(), stop()]
+}
+
+// ---- which container is the project's ----
+
+/// How much a container's labels say it is the project's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Match {
+    No,
+    /// The folder label only: started by an older CLI that wrote no configuration label.
+    Legacy,
+    /// Folder and configuration (or any configuration, when the project has none).
+    Exact,
+}
+
+fn matching(container: &DockerContainer, target: &Target) -> Match {
+    let label = |key: &str| container.labels.get(key).map(String::as_str).filter(|v| !v.is_empty());
+    if label(FOLDER_LABEL).map(label_value) != Some(target.folder_label()) {
+        return Match::No;
+    }
+    match (label(CONFIG_LABEL), target.config_label()) {
+        (None, _) => Match::Legacy,
+        (Some(_), None) => Match::Exact,
+        (Some(have), Some(want)) => {
+            if label_value(have) == want {
+                Match::Exact
+            } else {
+                Match::No
+            }
+        }
+    }
+}
+
+/// The candidates (all with the project's folder label) that are the project's, the primary
+/// first: containers with both labels, else the legacy ones; running before stopped, then newest.
+fn project_containers(candidates: Vec<DockerContainer>, target: &Target) -> Vec<DockerContainer> {
+    let (mut exact, mut legacy) = (Vec::new(), Vec::new());
+    for container in candidates {
+        match matching(&container, target) {
+            Match::Exact => exact.push(container),
+            Match::Legacy => legacy.push(container),
+            Match::No => {}
+        }
+    }
+    let mut chosen = if exact.is_empty() { legacy } else { exact };
+    // `created_at` is docker's `2026-01-02 03:04:05 +0000 UTC`: newest sorts last as text.
+    chosen.sort_by(|a, b| b.running().cmp(&a.running()).then_with(|| b.created_at.cmp(&a.created_at)));
+    chosen
+}
+
+/// The project's containers.
+struct Found {
+    primary: Option<DockerContainer>,
+    /// Other containers with the project's labels, such as one left from before a rebuild.
+    stale: Vec<DockerContainer>,
+    /// The other containers of the primary's Compose project.
+    siblings: Vec<DockerContainer>,
+}
+
+impl Found {
+    fn all(&self) -> impl Iterator<Item = &DockerContainer> {
+        self.primary.iter().chain(&self.stale).chain(&self.siblings)
+    }
+
+    /// What `stop` acts on: the primary and its Compose project.
+    fn running_group(&self) -> Vec<&DockerContainer> {
+        self.primary.iter().chain(&self.siblings).filter(|c| c.running()).collect()
+    }
+}
+
+fn find(target: &Target) -> IdeResult<Found> {
+    let ep = DockerEndpoint::Default;
+    let folder = ide_docker::containers(&ep, &[format!("{FOLDER_LABEL}={}", target.folder_label())])?;
+    let mut matching = project_containers(folder, target).into_iter();
+    let primary = matching.next();
+    let stale: Vec<DockerContainer> = matching.collect();
+    let mut siblings = Vec::new();
+    if let Some(project) = primary.as_ref().and_then(|p| p.compose_project.clone()) {
+        let primary = primary.as_ref().unwrap();
+        for c in ide_docker::containers(&ep, &[format!("{COMPOSE_PROJECT}={project}")])? {
+            // Another checkout may give its project the same name: only the same folder's.
+            let same = c.compose_working_dir == primary.compose_working_dir;
+            if same && c.id != primary.id && !stale.iter().any(|s| s.id == c.id) {
+                siblings.push(c);
+            }
+        }
+    }
+    Ok(Found { primary, stale, siblings })
+}
+
+/// The container `containerId` names, among the project's containers: the primary without one.
+fn choose<'a>(found: &'a Found, wanted: Option<&str>) -> IdeResult<&'a DockerContainer> {
+    let Some(wanted) = wanted.map(str::trim).filter(|w| !w.is_empty()) else {
+        return found.primary.as_ref().ok_or_else(|| {
+            IdeError::not_found("this project has no dev container yet; start it with devcontainer_up")
+        });
+    };
+    let wanted = wanted.to_ascii_lowercase();
+    let mut hits = found.all().filter(|c| wanted.len() >= 12 && c.id.to_ascii_lowercase().starts_with(&wanted));
+    match (hits.next(), hits.next()) {
+        (Some(container), None) => Ok(container),
+        _ => Err(IdeError::invalid(format!("container {wanted} does not belong to this project's dev container"))),
+    }
+}
+
+fn describe(container: &DockerContainer) -> String {
+    format!("{} ({})", container.name, ide_docker::short_id(&container.id))
+}
+
+// ---- docker, the CLI and the arguments ----
+
+/// Docker is installed, its daemon answers and is on this machine (the project folder is
+/// bind-mounted, and its labels name this machine's folders).
+fn daemon() -> IdeResult<()> {
+    match ide_docker::availability(&DockerEndpoint::Default) {
+        DockerAvailability::Ready { .. } => {}
+        DockerAvailability::NotInstalled => return Err(IdeError::unavailable("Docker is not installed")),
+        DockerAvailability::DaemonDown { message, .. } => return Err(IdeError::unavailable(message)),
+    }
+    if ide_docker::endpoint_is_local(&DockerEndpoint::Default)? {
+        Ok(())
+    } else {
+        Err(IdeError::unavailable(
+            "The Docker daemon of the current context is not on this machine; dev containers need a local one.",
+        ))
+    }
+}
+
+fn is_config_file(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| CONFIG_NAMES.contains(&n))
+}
+
+/// The folder and configuration the call is about: the project root as opened, and `config`
+/// (or the default one) joined to it, as the CLI is given them and labels the container.
+fn target(call: &Call) -> IdeResult<Target> {
+    let root = call.root();
+    let config = match call.opt_str("config")?.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()) {
+        Some(raw) => {
+            let real = call.resolve_inside(&raw)?;
+            if !is_config_file(&real) {
+                return Err(IdeError::invalid("config must be a devcontainer.json or .devcontainer.json file"));
+            }
+            if !real.is_file() {
+                return Err(IdeError::not_found(format!("config {raw} does not exist")));
+            }
+            let base = dunce::canonicalize(root)?;
+            let inside =
+                real.strip_prefix(&base).map_err(|_| IdeError::invalid("config must be inside the project"))?;
+            Some(root.join(inside))
+        }
+        None => ide_workspace::devcontainer::find(root),
+    };
+    Ok(Target::new(root, config))
+}
+
+/// Every configuration file of the project the CLI can be pointed at.
+fn config_files(root: &Path) -> Vec<PathBuf> {
+    let dir = root.join(".devcontainer");
+    let mut files = vec![dir.join("devcontainer.json"), root.join(".devcontainer.json")];
+    let mut named: Vec<PathBuf> =
+        std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path().join("devcontainer.json")).collect();
+    named.sort();
+    files.extend(named);
+    files.retain(|f| f.is_file());
+    files
+}
+
+fn tail_of(tail: Option<i64>) -> IdeResult<u32> {
+    match tail.unwrap_or(DEFAULT_TAIL) {
+        n @ 1..=MAX_TAIL => Ok(n as u32),
+        _ => Err(IdeError::invalid(format!("tail must be between 1 and {MAX_TAIL}"))),
+    }
+}
+
+/// `envs` as `(name, value)`: names a shell accepts.
+fn envs_of(call: &Call) -> IdeResult<Vec<(String, String)>> {
+    let Some(value) = call.args.get("envs").filter(|v| !v.is_null()) else { return Ok(Vec::new()) };
+    if !value.is_object() {
+        return Err(IdeError::invalid("envs must be an object"));
+    }
+    let envs = call.str_map("envs")?;
+    for (name, value) in &envs {
+        let valid = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !valid {
+            return Err(IdeError::invalid(format!("envs: `{name}` is not a valid variable name")));
+        }
+        if value.contains('\0') {
+            return Err(IdeError::invalid(format!("envs: the value of {name} contains a NUL character")));
+        }
+    }
+    Ok(envs)
+}
+
+/// `devcontainer exec …` in `container`: every option before `sh -c`, every value its own
+/// argument, so no host shell and no quoting is involved.
+fn exec_argv(
+    cli: &Path,
+    docker: &Path,
+    target: &Target,
+    container: &str,
+    envs: &[(String, String)],
+    command: &str,
+) -> Vec<String> {
+    let lossy = |p: &std::ffi::OsStr| p.to_string_lossy().into_owned();
+    let mut argv = vec![lossy(cli.as_os_str()), "exec".to_owned()];
+    argv.extend(target.args().iter().map(|a| lossy(a)));
+    argv.extend([
+        "--container-id".to_owned(),
+        container.to_owned(),
+        "--docker-path".to_owned(),
+        lossy(docker.as_os_str()),
+    ]);
+    argv.extend(envs.iter().map(|(k, v)| format!("--remote-env={k}={v}")));
+    argv.extend(["sh".to_owned(), "-c".to_owned(), command.to_owned()]);
+    argv
+}
+
+/// A command line for people: the arguments that need it in quotes.
+fn shown(argv: &[String]) -> String {
+    let word = |a: &String| {
+        if !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c)) {
+            a.clone()
+        } else {
+            format!("'{}'", a.replace('\'', r"'\''"))
+        }
+    };
+    argv.iter().map(word).collect::<Vec<_>>().join(" ")
+}
+
+/// Refuses to change a container a window is open in.
+fn not_attached(call: &Call, containers: &[&DockerContainer], what: &str) -> IdeResult<()> {
+    let attached = &call.host.dev_containers_attached;
+    match containers.iter().find(|c| attached.contains(&c.id)) {
+        Some(c) => Err(IdeError::invalid(format!(
+            "cannot {what}: {} is open in a window (Reopen in Container). Close that window or use Rebuild Container in it.",
+            describe(c)
+        ))),
+        None => Ok(()),
+    }
+}
+
+// ---- the tools ----
+
+fn status() -> Tool {
+    Tool::new(
+        "devcontainer_status",
+        &format!(
+            "Reports the project's dev container: `configFile` (the configuration in use, relative to the project, \
+or null), `configFiles` (every configuration the project has, including `.devcontainer/<name>/devcontainer.json`), \
+`forwardPorts` of the configuration, the project's `containers` (`id`, `name`, `state`, `status`, `image`, `ports`, \
+`service` for Docker Compose, `primary`: the one the other tools act on; none when it was never started), `docker` \
+(`ready`, or why Docker cannot be used), `dockerLocal` (the Docker daemon is on this machine) and `cliInstalled` \
+(the Dev Containers CLI that starts it). Starts nothing. {WHICH}"
+        ),
+        |call| async move {
+            let target = target(&call)?;
+            let data_dir = call.host.local_data_dir.clone();
+            let probe_target = target.clone();
+            let (docker, local, cli, found) = call
+                .host
+                .blocking(move || {
+                    let cli = crate::devcontainer::cli(&data_dir).is_ok();
+                    let docker = match daemon() {
+                        Ok(()) => return Ok(("ready".to_owned(), true, cli, find(&probe_target)?)),
+                        Err(e) => e,
+                    };
+                    // Not usable: say why, and whether the fault is only that it is not local.
+                    let local = ide_docker::endpoint_is_local(&DockerEndpoint::Default).unwrap_or(false);
+                    let none = Found { primary: None, stale: Vec::new(), siblings: Vec::new() };
+                    Ok((docker.message, local, cli, none))
+                })
+                .await?;
+            let root = call.root();
+            let primary = found.primary.as_ref().map(|p| p.id.clone());
+            let containers: Vec<Value> = found
+                .all()
+                .map(|c| {
+                    let mut v = json!({
+                        "id": c.id, "name": c.name, "state": c.state, "status": c.status,
+                        "image": c.image, "ports": c.ports, "primary": Some(&c.id) == primary.as_ref(),
+                    });
+                    if let Some(service) = &c.compose_service {
+                        v["service"] = service.clone().into();
+                    }
+                    v
+                })
+                .collect();
+            let mut out = Map::new();
+            out.insert("configFile".into(), target.config().map(|c| call.display(c)).into());
+            let files: Vec<String> = config_files(root).iter().map(|f| call.display(f)).collect();
+            out.insert("configFiles".into(), files.into());
+            let mut ports: Vec<Value> = Vec::new();
+            if let Some(config) = target.config() {
+                match ide_workspace::devcontainer::load_file(config) {
+                    Ok(c) => {
+                        ports.extend(c.forward_ports.iter().map(|p| Value::from(*p)));
+                        ports.extend(c.forward_host_ports.iter().map(|(h, p)| Value::from(format!("{h}:{p}"))));
+                    }
+                    Err(e) => {
+                        out.insert("configError".into(), e.into());
+                    }
+                }
+            }
+            out.insert("forwardPorts".into(), ports.into());
+            out.insert("containers".into(), containers.into());
+            out.insert("docker".into(), docker.into());
+            out.insert("dockerLocal".into(), local.into());
+            out.insert("cliInstalled".into(), cli.into());
+            Output::json(Value::Object(out))
+        },
+    )
+    .param(Param::optional("config", ParamType::String, CONFIG))
+}
+
+fn logs() -> Tool {
+    Tool::new(
+        "devcontainer_logs",
+        &format!(
+            "Reads the end of a container's log (`docker logs`): the last `tail` lines (default {DEFAULT_TAIL}, at \
+most {MAX_TAIL}) of the project's dev container, or of `containerId`, which must be one of the containers \
+`devcontainer_status` lists (a Compose service's, for example). Returns `containerId`, `lines` (`text`, and `stderr` \
+for what the container wrote to its error output) and `truncated` (the log may go on before them). Works on a \
+stopped container. {WHICH}"
+        ),
+        |call| async move {
+            let tail = tail_of(call.opt_i64("tail")?)?;
+            let timestamps = call.flag("timestamps", false)?;
+            let wanted = call.opt_str("containerId")?;
+            let target = target(&call)?;
+            let cancel = call.cancel.clone();
+            let (id, lines) = call
+                .host
+                .blocking(move || {
+                    daemon()?;
+                    let found = find(&target)?;
+                    let id = choose(&found, wanted.as_deref())?.id.clone();
+                    let lines = std::sync::Mutex::new(Vec::new());
+                    ide_docker::logs(&DockerEndpoint::Default, &id, tail, false, timestamps, &cancel, &|batch| {
+                        lines.lock().unwrap_or_else(|e| e.into_inner()).extend(batch)
+                    })?;
+                    Ok((id, lines.into_inner().unwrap_or_else(|e| e.into_inner())))
+                })
+                .await?;
+            let truncated = lines.len() >= tail as usize;
+            let lines: Vec<Value> = lines.iter().map(|l| json!({ "text": l.text, "stderr": l.stderr })).collect();
+            Output::json(json!({ "containerId": id, "lines": lines, "truncated": truncated }))
+        },
+    )
+    .param(Param::optional("config", ParamType::String, CONFIG))
+    .param(Param::optional(
+        "containerId",
+        ParamType::String,
+        "A container of the project (at least 12 characters of its id, from `devcontainer_status`); default: the \
+primary one",
+    ))
+    .param(Param::optional("tail", ParamType::Integer, "Lines from the end of the log (1 to 5000, default 200)"))
+    .param(Param::optional("timestamps", ParamType::Boolean, "Prefix every line with its time (default false)"))
+}
+
+/// `devcontainer_up` and `devcontainer_rebuild`.
+async fn start(call: Call, rebuild: bool) -> IdeResult<Output> {
+    let target = target(&call)?;
+    if target.config().is_none() {
+        return Err(IdeError::not_found(format!("{} has no devcontainer.json", call.root().display())));
+    }
+    let limit = timeout(&call, UP_TIMEOUT.as_millis() as usize)?;
+    let no_cache = rebuild && call.flag("noCache", false)?;
+    let data_dir = call.host.local_data_dir.clone();
+    let probe_target = target.clone();
+    let (cli, docker, found) = call
+        .host
+        .blocking(move || {
+            daemon()?;
+            let docker =
+                ide_docker::docker_executable().ok_or_else(|| IdeError::unavailable("Docker is not installed"))?;
+            Ok((crate::devcontainer::cli(&data_dir)?, docker, find(&probe_target)?))
+        })
+        .await?;
+    let mut extra: Vec<&str> = Vec::new();
+    if rebuild {
+        extra.push("--remove-existing-container");
+        not_attached(&call, &found.primary.iter().collect::<Vec<_>>(), "rebuild it")?;
+    }
+    if no_cache {
+        extra.push("--build-no-cache");
+    }
+    let mut command = vec!["devcontainer".to_owned(), "up".to_owned()];
+    command.extend(target.args().iter().map(|a| a.to_string_lossy().into_owned()));
+    command.extend(extra.iter().map(|a| (*a).to_owned()));
+    let existing = found.primary.as_ref().map(describe);
+    let detail = format!(
+        "{}\n\nContainer: {}",
+        shown(&command),
+        match (&existing, rebuild) {
+            (Some(c), true) => format!("{c}, removed first"),
+            (Some(c), false) => c.clone(),
+            (None, _) => "none yet".to_owned(),
+        }
+    );
+    call.confirm(if rebuild { "Rebuild dev container" } else { "Start dev container" }, Some(detail)).await?;
+    let (cancel, extra) = (call.cancel.clone(), extra.into_iter().map(str::to_owned).collect::<Vec<_>>());
+    let up = call
+        .host
+        .blocking(move || {
+            let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
+            ide_remote::devcontainer::up(
+                &cli,
+                &docker,
+                &target,
+                &extra,
+                limit,
+                &mut |line| tracing::debug!(target: "devcontainer", "{line}"),
+                &cancel,
+            )
+        })
+        .await?;
+    let mut out = json!({
+        "containerId": up.container, "remoteUser": up.user, "remoteWorkspaceFolder": up.folder, "outcome": "success",
+    });
+    if rebuild {
+        out["removed"] = found.primary.map(|p| p.id).into();
+    }
+    Output::json(out)
+}
+
+fn up() -> Tool {
+    Tool::new(
+        "devcontainer_up",
+        &format!(
+            "Starts the project's dev container with the Dev Containers CLI (`devcontainer up`): builds the image \
+when needed, creates or starts the container and runs the lifecycle commands of its configuration, which run the \
+project's code on this machine and in the container; the user is asked first (unless the IDE runs tools without \
+confirmation). Waits for it to finish, up to `timeout` milliseconds (default 30 minutes), and returns `containerId`, \
+`remoteUser`, `remoteWorkspaceFolder` and `outcome`. An error carries the end of the CLI's log. One start per \
+project folder runs at a time. {WHICH}"
+        ),
+        |call| start(call, false),
+    )
+    .write()
+    .param(Param::optional("config", ParamType::String, CONFIG))
+    .param(Param::optional("timeout", ParamType::Integer, "Milliseconds to wait at most (default 1800000)"))
+}
+
+fn rebuild() -> Tool {
+    Tool::new(
+        "devcontainer_rebuild",
+        &format!(
+            "Removes the project's dev container and builds and starts it again (`devcontainer up \
+--remove-existing-container`), to pick up a changed `devcontainer.json`, Dockerfile or features. Files in the \
+container that are not in the project folder or a volume are lost. Refused for a container a window is open in; \
+use Rebuild Container in that window. The user is asked first (unless the IDE runs tools without confirmation). \
+Returns what `devcontainer_up` does, and `removed`, the id of the container it replaced (null when there was \
+none). {WHICH}"
+        ),
+        |call| start(call, true),
+    )
+    .write()
+    .param(Param::optional("config", ParamType::String, CONFIG))
+    .param(Param::optional("noCache", ParamType::Boolean, "Build the image without Docker's cache (default false)"))
+    .param(Param::optional("timeout", ParamType::Integer, "Milliseconds to wait at most (default 1800000)"))
+}
+
+fn exec() -> Tool {
+    Tool::new(
+        "devcontainer_exec",
+        &format!(
+            "Runs a shell command line in the project's running dev container (`devcontainer exec`: as the \
+configuration's `remoteUser`, with its `remoteEnv`, in the project folder of the container), in a new or reused \
+tab of OpenIDEA's Run tool window, as `run_command` does in the shell of this machine: the user is asked first \
+(unless the IDE runs tools without confirmation), and the call returns when the command finishes, its output \
+matches `pattern` or `timeout` milliseconds (default {EXEC_TIMEOUT_MS}) pass, with the same result (`state`, \
+`exitCode`, `output`, `waitEnded`…) plus `containerId`; `wait_for_run`, `read_run_output`, `get_run_status`, \
+`send_run_input` and `stop_run` follow it up by name. Stopping the tab ends the CLI on this machine; a process it \
+started in the container may keep running there. The container must be running (see `devcontainer_status`, \
+`devcontainer_up`). {WHICH}{OUTPUT}{SEQUENCE}{INTERVENTIONS}"
+        ),
+        |call| async move {
+            call.needs_window()?;
+            let name = tab_name(&call.str("name")?)?;
+            let command = call.str("command")?;
+            if command.trim().is_empty() {
+                return Err(IdeError::invalid("command must not be empty"));
+            }
+            let envs = envs_of(&call)?;
+            let target = target(&call)?;
+            if let Some(run) = call.host.mcp_agent_runs.get(call.root(), &name).filter(|r| r.running()) {
+                return Err(busy(&run));
+            }
+            let data_dir = call.host.local_data_dir.clone();
+            let probe_target = target.clone();
+            let (cli, docker, found) = call
+                .host
+                .blocking(move || {
+                    daemon()?;
+                    let docker = ide_docker::docker_executable()
+                        .ok_or_else(|| IdeError::unavailable("Docker is not installed"))?;
+                    Ok((crate::devcontainer::cli(&data_dir)?, docker, find(&probe_target)?))
+                })
+                .await?;
+            let container = found.primary.filter(DockerContainer::running).ok_or_else(|| {
+                IdeError::unavailable("the dev container is not running; start it with devcontainer_up")
+            })?;
+            let argv = exec_argv(&cli, &docker, &target, &container.id, &envs, &command);
+            let mut detail = format!(
+                "{command}\n\nTab: {name}\nContainer: {}\nCommand line: {}",
+                describe(&container),
+                shown(&argv)
+            );
+            for (key, value) in &envs {
+                detail.push_str(&format!("\n{key}={value}"));
+            }
+            let mut extra = Map::new();
+            extra.insert("containerId".into(), container.id.clone().into());
+            let tab = Tab {
+                subject: "Run in dev container".into(),
+                command: format!("in dev container {}: {command}", container.name),
+                name,
+                detail,
+                cwd: call.root().to_path_buf(),
+                env: Vec::new(),
+                argv: Some(argv),
+                extra,
+            };
+            start_in_tab(&call, tab, EXEC_TIMEOUT_MS).await
+        },
+    )
+    .write()
+    .param(Param::required("name", ParamType::String, NAME))
+    .param(Param::required(
+        "command",
+        ParamType::String,
+        "Shell command line to run in the container with `sh -c`, e.g. `npm test` or `pytest -x`",
+    ))
+    .param(Param::optional("config", ParamType::String, CONFIG))
+    .param(Param::optional(
+        "envs",
+        ParamType::StringMap,
+        "Environment variables added for this command (names of letters, digits and `_`)",
+    ))
+    .param(Param::optional(
+        "timeout",
+        ParamType::Integer,
+        "Milliseconds to wait for the command to finish before returning (0 returns once it started); the command \
+keeps running after it",
+    ))
+    .param(Param::optional(
+        "pattern",
+        ParamType::String,
+        "Regular expression that ends the wait when the command's output matches it. `waitEnded` is then `matched`",
+    ))
+    .param(Param::optional("maxLinesCount", ParamType::Integer, MAX_LINES))
+    .param(Param::optional("truncateMode", ParamType::String, TRUNCATE_MODE))
+}
+
+fn stop() -> Tool {
+    Tool::new(
+        "devcontainer_stop",
+        &format!(
+            "Stops the project's dev container and the other containers of its Docker Compose project \
+(`docker container stop`); nothing is removed, and `devcontainer_up` starts it again. Refused for a container a \
+window is open in. The user is asked first (unless the IDE runs tools without confirmation). Returns `stopped`, \
+the ids of the containers that were running (none when nothing was). {WHICH}"
+        ),
+        |call| async move {
+            let target = target(&call)?;
+            let found = call
+                .host
+                .blocking(move || {
+                    daemon()?;
+                    find(&target)
+                })
+                .await?;
+            let running = found.running_group();
+            if running.is_empty() {
+                return Output::json(json!({ "stopped": [] }));
+            }
+            not_attached(&call, &running, "stop it")?;
+            let ids: Vec<String> = running.iter().map(|c| c.id.clone()).collect();
+            let names: Vec<String> = running.iter().map(|c| describe(c)).collect();
+            let mut command = vec!["docker".to_owned(), "container".to_owned(), "stop".to_owned()];
+            command.extend(ids.iter().cloned());
+            call.confirm(
+                "Stop dev container",
+                Some(format!("{}\n\nContainers: {}", shown(&command), names.join(", "))),
+            )
+            .await?;
+            let stopping = ids.clone();
+            call.host
+                .blocking(move || ide_docker::container_op(&DockerEndpoint::Default, &stopping, ContainerOp::Stop))
+                .await?;
+            Output::json(json!({ "stopped": ids }))
+        },
+    )
+    .write()
+    .param(Param::optional("config", ParamType::String, CONFIG))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROOT: &str = "/work/app";
+    const CONFIG_FILE: &str = "/work/app/.devcontainer/devcontainer.json";
+
+    fn container(id: &str, labels: &[(&str, &str)]) -> DockerContainer {
+        DockerContainer {
+            id: id.repeat(64 / id.len()),
+            name: format!("name-{id}"),
+            image: "img".into(),
+            command: String::new(),
+            state: "running".into(),
+            status: "Up".into(),
+            ports: String::new(),
+            created_at: "2026-01-01 10:00:00 +0000 UTC".into(),
+            compose_project: None,
+            compose_service: None,
+            compose_working_dir: None,
+            compose_files: Vec::new(),
+            mounts: Vec::new(),
+            networks: Vec::new(),
+            labels: labels.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+        }
+    }
+
+    fn target() -> Target {
+        Target::new(ROOT, Some(PathBuf::from(CONFIG_FILE)))
+    }
+
+    #[test]
+    fn labels_decide_which_container_is_the_projects() {
+        let both = container("a", &[(FOLDER_LABEL, ROOT), (CONFIG_LABEL, CONFIG_FILE)]);
+        let legacy = container("b", &[(FOLDER_LABEL, ROOT)]);
+        let other_folder = container("c", &[(FOLDER_LABEL, "/work/other"), (CONFIG_LABEL, CONFIG_FILE)]);
+        let other_config =
+            container("d", &[(FOLDER_LABEL, ROOT), (CONFIG_LABEL, "/work/app/.devcontainer/b/devcontainer.json")]);
+        let unlabelled = container("e", &[("com.docker.compose.project", "app")]);
+        let t = target();
+        assert_eq!(matching(&both, &t), Match::Exact);
+        assert_eq!(matching(&legacy, &t), Match::Legacy);
+        assert_eq!(matching(&other_folder, &t), Match::No);
+        assert_eq!(matching(&other_config, &t), Match::No);
+        assert_eq!(matching(&unlabelled, &t), Match::No);
+        // Without a configuration file any configuration of the folder will do.
+        assert_eq!(matching(&other_config, &Target::new(ROOT, None)), Match::Exact);
+    }
+
+    #[test]
+    fn a_windows_drive_letter_is_matched_in_lower_case() {
+        let root = r"C:\Users\me\app";
+        let config = r"C:\Users\me\app\.devcontainer\devcontainer.json";
+        let t = Target::new(root, Some(PathBuf::from(config)));
+        let written = container("a", &[(FOLDER_LABEL, r"c:\Users\me\app"), (CONFIG_LABEL, config)]);
+        assert_eq!(matching(&written, &t), Match::Exact);
+        assert_eq!(t.folder_label(), r"c:\Users\me\app");
+    }
+
+    #[test]
+    fn legacy_containers_count_only_when_none_has_both_labels() {
+        let legacy = container("b", &[(FOLDER_LABEL, ROOT)]);
+        let both = container("a", &[(FOLDER_LABEL, ROOT), (CONFIG_LABEL, CONFIG_FILE)]);
+        let alone = project_containers(vec![legacy.clone()], &target());
+        assert_eq!(alone.len(), 1);
+        assert_eq!(alone[0].id, legacy.id);
+        let chosen = project_containers(vec![legacy, both.clone()], &target());
+        assert_eq!(chosen.len(), 1);
+        assert_eq!(chosen[0].id, both.id);
+    }
+
+    #[test]
+    fn the_primary_is_running_before_stopped_and_new_before_old() {
+        let labels = [(FOLDER_LABEL, ROOT), (CONFIG_LABEL, CONFIG_FILE)];
+        let mut old_running = container("a", &labels);
+        old_running.created_at = "2026-01-01 10:00:00 +0000 UTC".into();
+        let mut new_running = container("b", &labels);
+        new_running.created_at = "2026-02-01 10:00:00 +0000 UTC".into();
+        let mut newest_stopped = container("c", &labels);
+        newest_stopped.created_at = "2026-03-01 10:00:00 +0000 UTC".into();
+        newest_stopped.state = "exited".into();
+        let order: Vec<String> = project_containers(vec![old_running, newest_stopped, new_running], &target())
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(order, ["name-b", "name-a", "name-c"]);
+    }
+
+    fn found() -> Found {
+        let labels = [(FOLDER_LABEL, ROOT), (CONFIG_LABEL, CONFIG_FILE)];
+        let mut sibling = container("d", &[("com.docker.compose.project", "app")]);
+        sibling.compose_service = Some("db".into());
+        Found { primary: Some(container("a", &labels)), stale: vec![container("b", &labels)], siblings: vec![sibling] }
+    }
+
+    #[test]
+    fn a_container_id_must_name_one_of_the_projects_containers() {
+        let found = found();
+        let id = |c: &DockerContainer| c.id.clone();
+        let primary = id(found.primary.as_ref().unwrap());
+        assert_eq!(choose(&found, None).unwrap().id, primary);
+        assert_eq!(choose(&found, Some(&primary)).unwrap().id, primary);
+        assert_eq!(choose(&found, Some(&primary[..12].to_uppercase())).unwrap().id, primary);
+        assert_eq!(choose(&found, Some(&id(&found.siblings[0]))).unwrap().name, "name-d");
+        for foreign in ["e".repeat(64).as_str(), "ffffffffffff", &primary[..11], "", "--all", "name-a"] {
+            let refused = choose(&found, Some(foreign)).map(|c| c.id.clone());
+            if foreign.trim().is_empty() {
+                assert_eq!(refused.unwrap(), primary);
+                continue;
+            }
+            let message = refused.unwrap_err().message;
+            assert!(message.ends_with("does not belong to this project's dev container"), "{foreign}: {message}");
+        }
+        let none = Found { primary: None, stale: Vec::new(), siblings: Vec::new() };
+        assert!(choose(&none, None).unwrap_err().message.contains("devcontainer_up"));
+    }
+
+    #[test]
+    fn stop_acts_on_the_primary_and_its_compose_project_only() {
+        let mut found = found();
+        found.stale[0].state = "running".into();
+        let names: Vec<&str> = found.running_group().into_iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["name-a", "name-d"]);
+        found.siblings[0].state = "exited".into();
+        assert_eq!(found.running_group().len(), 1);
+    }
+
+    #[test]
+    fn tail_is_one_to_five_thousand() {
+        assert_eq!(tail_of(None).unwrap(), 200);
+        assert_eq!(tail_of(Some(1)).unwrap(), 1);
+        assert_eq!(tail_of(Some(5000)).unwrap(), 5000);
+        for bad in [0, -1, 5001] {
+            assert!(tail_of(Some(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_devcontainer_json_files_are_configurations() {
+        assert!(is_config_file(Path::new("/p/.devcontainer/devcontainer.json")));
+        assert!(is_config_file(Path::new("/p/.devcontainer.json")));
+        assert!(!is_config_file(Path::new("/p/package.json")));
+        assert!(!is_config_file(Path::new("/p/.devcontainer/Dockerfile")));
+    }
+
+    #[test]
+    fn every_configuration_of_the_project_is_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for f in [".devcontainer/devcontainer.json", ".devcontainer/py/devcontainer.json", ".devcontainer.json"] {
+            std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+            std::fs::write(root.join(f), "{}").unwrap();
+        }
+        std::fs::create_dir_all(root.join(".devcontainer/empty")).unwrap();
+        let found: Vec<String> = config_files(root)
+            .iter()
+            .map(|f| f.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(
+            found,
+            [".devcontainer/devcontainer.json", ".devcontainer.json", ".devcontainer/py/devcontainer.json"]
+        );
+    }
+
+    #[test]
+    fn a_command_line_for_people_quotes_what_needs_it() {
+        let argv = ["devcontainer", "exec", "--remote-env=A=b c", "sh", "-c", "echo 'x' && ls"].map(String::from);
+        assert_eq!(shown(&argv), r#"devcontainer exec '--remote-env=A=b c' sh -c 'echo '\''x'\'' && ls'"#);
+    }
+
+    /// A stand-in for the Dev Containers CLI that checks where `exec` and `sh -c` are.
+    #[cfg(unix)]
+    #[test]
+    fn exec_puts_every_option_before_sh_and_passes_the_command_as_one_argument() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("devcontainer");
+        let script = format!(
+            r#"#!/bin/sh
+[ "$1" = exec ] || {{ echo "exec is not first: $*" >&2; exit 2; }}
+[ "$2 $3" = "--workspace-folder {ROOT}" ] || {{ echo "no folder: $*" >&2; exit 2; }}
+[ "$4 $5" = "--config {CONFIG_FILE}" ] || {{ echo "no config: $*" >&2; exit 2; }}
+[ "$6 $7" = "--container-id {id}" ] || {{ echo "no container: $*" >&2; exit 2; }}
+[ "$8 $9" = "--docker-path /usr/bin/docker" ] || {{ echo "no docker: $*" >&2; exit 2; }}
+shift 9
+[ "$1" = "--remote-env=A=1 2" ] && [ "$2" = "--remote-env=B_=" ] || {{ echo "no env: $*" >&2; exit 2; }}
+[ $# -eq 5 ] && [ "$3 $4" = "sh -c" ] || {{ echo "sh -c is not last: $*" >&2; exit 2; }}
+printf '%s' "$5"
+"#,
+            id = "a".repeat(64)
+        );
+        std::fs::write(&cli, script).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let command = "echo \"$A\" && ls -- 'x y'; exit 3";
+        let envs = vec![("A".to_owned(), "1 2".to_owned()), ("B_".to_owned(), String::new())];
+        let argv = exec_argv(&cli, Path::new("/usr/bin/docker"), &target(), &"a".repeat(64), &envs, command);
+        assert_eq!(argv[1], "exec");
+        assert_eq!(&argv[argv.len() - 3..], ["sh", "-c", command]);
+        let out = std::process::Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), command);
+    }
+}
