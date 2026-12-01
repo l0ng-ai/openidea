@@ -113,7 +113,8 @@ impl AppState {
                 project_environment: false,
             })
             .with_local_database_tunnels()
-            .with_subversion(true),
+            .with_subversion(true)
+            .with_vcs_provider(ide_host::ops::vcs::p4::provider()),
         );
         let announce = global_sink.clone();
         host.set_background_projects_observer(Arc::new(move || announce.emit(IdeEvent::McpBackgroundProjectsChanged)));
