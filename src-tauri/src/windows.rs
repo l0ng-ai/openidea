@@ -764,6 +764,9 @@ pub enum MenuDestination<'a> {
     Parent { label: &'a str, raise: bool },
     /// The window itself is the tab: Close Tab closes it.
     Close,
+    /// Next / Previous Window ([`cycle`]), run here from whichever window is focused: an auxiliary
+    /// window's page may not have the action, and a dialog's parent would cycle from itself.
+    CycleWindows { forward: bool },
 }
 
 /// Actions an auxiliary window always leaves to its project window.
@@ -772,6 +775,11 @@ const PARENT_ACTIONS: [&str; 4] = ["app.quit", "file.settings", "file.projectStr
 /// Where menu item `action` runs while window `label` is focused. As in IDEA, the menu stays usable
 /// with Settings open: it runs in the project window, whose enablement (no focused editor) the menu shows.
 pub fn menu_destination<'a>(label: &'a str, action: &str) -> MenuDestination<'a> {
+    match action {
+        "window.next" => return MenuDestination::CycleWindows { forward: true },
+        "window.previous" => return MenuDestination::CycleWindows { forward: false },
+        _ => {}
+    }
     match auxiliary(label) {
         None => MenuDestination::Own,
         Some((_, parent)) if PARENT_ACTIONS.contains(&action) => {
@@ -1869,12 +1877,34 @@ fn drain_cli(app: &AppHandle) {
     });
 }
 
+/// Next / Previous Window (⌘` / ⇧⌘` on macOS) on every OS: steps through every window, not just
+/// project windows, so a diff opened in a new window can be reached. Project windows count even
+/// when hidden (a background tab of a window group: [`focus`] selects it); any other window only
+/// while it is shown.
 pub fn cycle(app: &AppHandle, current: &str, forward: bool) {
     let windows = app.webview_windows();
-    let sorted = project_window_labels(app);
-    if let Some(w) = cycle_target(&sorted, current, forward).and_then(|l| windows.get(&l)) {
+    let order = window_cycle_order(
+        windows
+            .iter()
+            .filter(|(label, w)| auxiliary_parent(label).is_none() || w.is_visible().unwrap_or(false))
+            .map(|(label, _)| label.as_str()),
+    );
+    if let Some(w) = cycle_target(&order, current, forward).and_then(|l| windows.get(&l)) {
         focus(w);
     }
+}
+
+/// The order window cycling steps through: each project window followed by its auxiliary windows
+/// (diff, editor, Settings, …). Built from every label it is given and drops none, so a new kind
+/// of window is reachable without being listed anywhere: an auxiliary window sorts under its
+/// parent's label, anything else as a project window.
+pub fn window_cycle_order<'a>(labels: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut order: Vec<String> = labels.into_iter().map(str::to_owned).collect();
+    order.sort_by_key(|label| {
+        let parent = auxiliary_parent(label);
+        (order_key(parent.unwrap_or(label)), parent.is_some(), order_key(label))
+    });
+    order
 }
 
 /// An auxiliary window to open over its parent.
@@ -3129,6 +3159,32 @@ mod tests {
     }
 
     #[test]
+    fn window_cycling_reaches_auxiliary_windows() {
+        let order = window_cycle_order(["project-1", "diff-main-42", "settings-main", "main", "editor-project-1-3"]);
+        assert_eq!(order, s(&["main", "diff-main-42", "settings-main", "project-1", "editor-project-1-3"]));
+        // One project window and its diff window: Next Window goes back and forth between them.
+        let order = window_cycle_order(["main", "diff-main-42"]);
+        assert_eq!(cycle_target(&order, "main", true).as_deref(), Some("diff-main-42"));
+        assert_eq!(cycle_target(&order, "diff-main-42", true).as_deref(), Some("main"));
+        assert_eq!(cycle_target(&order, "diff-main-42", false).as_deref(), Some("main"));
+    }
+
+    /// The diff window was once unreachable because cycling listed project windows only. Every
+    /// label stays in the order, whatever its kind, so a new kind of window can't be skipped.
+    #[test]
+    fn window_cycling_drops_no_window() {
+        let mut labels = vec!["main", "project-2", "some-future-window", "diff-project-9-7"];
+        labels.extend(AuxKind::ALL.map(|kind| kind.name()));
+        let names: Vec<String> = AuxKind::ALL.iter().map(|k| format!("{}-main-1", k.name())).collect();
+        labels.extend(names.iter().map(String::as_str));
+        let mut order = window_cycle_order(labels.iter().copied());
+        order.sort();
+        let mut expected = s(&labels);
+        expected.sort();
+        assert_eq!(order, expected);
+    }
+
+    #[test]
     fn cycling_wraps_both_ways() {
         let w = s(&["main", "project-1", "project-2"]);
         assert_eq!(cycle_target(&w, "main", true).as_deref(), Some("project-1"));
@@ -3715,6 +3771,12 @@ mod tests {
             ("comparison-main-0", "editor.closeTab", Close),
             ("diff-main-1", "vcs.diff.next", Own),
             ("deployment-main", "app.about", Own),
+            // ⌘` from any window, its page's actions and a dialog's parent notwithstanding.
+            ("main", "window.next", CycleWindows { forward: true }),
+            ("diff-main-1", "window.next", CycleWindows { forward: true }),
+            ("diff-main-1", "window.previous", CycleWindows { forward: false }),
+            ("settings-main", "window.next", CycleWindows { forward: true }),
+            ("editor-project-2-4", "window.previous", CycleWindows { forward: false }),
         ] {
             assert_eq!(menu_destination(label, action), expected, "{label} {action}");
         }
