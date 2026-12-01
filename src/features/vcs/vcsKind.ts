@@ -35,6 +35,8 @@ const GIT_ONLY = new Set([
   "vcs.stageWithoutContent",
   // The shelf saves Git patches (the host shelves files of Git repositories only).
   "vcs.shelve",
+  // Stashes the files it is given: Git's files only.
+  "vcs.stashSelected",
   "vcs.shelveSilently",
   "vcs.stageGutterChange",
   "vcs.unstageGutterChange",
@@ -98,7 +100,6 @@ const GIT_ONLY = new Set([
 const ANY_GIT_ONLY = new Set([
   "vcs.stash",
   "vcs.stashSilently",
-  "vcs.stashSelected",
   "vcs.stash.showChanges",
   "vcs.stash.showDiff",
   "vcs.stash.compareWithLocal",

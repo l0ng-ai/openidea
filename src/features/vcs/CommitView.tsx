@@ -144,7 +144,7 @@ import type { FileStatus } from "@/bindings";
 import { OperationBanner } from "./operations";
 import { runOp } from "./ops";
 import { ShelfPanel, loadShelves, useShelf } from "./shelf";
-import { existsOnDisk, refreshNow, useAnyGit, useVcs } from "./store";
+import { annotateLabel, existsOnDisk, refreshNow, useAnyGit, useVcs } from "./store";
 import { useCommitTargetsGit } from "./commitSelection";
 import { StashesPanel } from "./StashesPanel";
 import { saveVcsSetting } from "./settingsUi";
@@ -609,7 +609,7 @@ export function nodeMenu(
       run: () => void executeAction("vcs.showLog", { path: first?.path }),
     },
     { kind: "action", action: "vcs.localHistory", arg: first?.path },
-    { kind: "action", action: "vcs.annotate", arg: first?.path },
+    { kind: "action", action: "vcs.annotate", arg: first?.path, label: annotateLabel(first?.path) },
     ...(contributed.length ? [{ kind: "separator" as const }, ...contributed] : []),
   ];
 }

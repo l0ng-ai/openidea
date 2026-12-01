@@ -75,6 +75,7 @@ import { installIncomingCheck } from "./incoming";
 import { closeLogTab, installGitLog, selectGitTab, useGitLog } from "./logStore";
 import {
   currentRepoRoot,
+  annotateLabel,
   existsOnDisk,
   installVcsStore,
   onConflictsChanged,
@@ -233,7 +234,7 @@ function registerGitContributions(): () => void {
         const shown = editorsFor(path).some((h) => annotationsShown(h.view));
         return [
           {
-            label: shown ? "Close Annotations" : "Annotate with Git Blame",
+            label: shown ? "Close Annotations" : annotateLabel(path),
             run: () => void executeAction("vcs.annotate", path),
           },
         ];

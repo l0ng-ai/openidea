@@ -6,7 +6,9 @@ import { setContext } from "@/platform/context";
 import { resolveMenuItems } from "@/ui/Menu";
 import { gitMenuItems, vcsMenuLabel } from "@/workbench/contributions";
 import { registerVcsActions } from "../actions";
+import type { ChangeNode } from "../changes";
 import { useCommitTargetsGit } from "../commitSelection";
+import { nodeMenu } from "../CommitView";
 import { stashTabs } from "../gitTabs";
 import { toggleBlock } from "../hunkInclusion";
 import { useCommit } from "../commitStore";
@@ -113,6 +115,27 @@ describe("a project with Git and Subversion roots", () => {
     expect(useCommit.getState().checks.has(svnFile)).toBe(false);
     toggleBlock(gitFile, ["b1", "b2"], "b1");
     expect(useCommit.getState().checks.get(gitFile)).toBe("hunks");
+  });
+
+  it("gives each file of the Changes view its own system's items, whichever root is selected", () => {
+    useVcs.setState({ repo: "/p/app" });
+    setContext("vcsKind", "git");
+    const node = (path: string): ChangeNode => ({
+      key: path,
+      type: "file",
+      label: path.split("/").pop()!,
+      group: "changes",
+      files: [file(path)],
+      path,
+    });
+    const menu = (path: string) =>
+      resolveMenuItems(nodeMenu([node(path)], ["/p/app", "/p/wc"]))
+        .filter((item) => item.kind === "item")
+        .map((item) => item.label);
+    expect(menu(svnFile)).toContain("Annotate");
+    expect(menu(svnFile)).not.toContain("Annotate with Git Blame");
+    expect(menu(svnFile)).not.toContain("Stash Selected Files…");
+    expect(menu(gitFile)).toEqual(expect.arrayContaining(["Annotate with Git Blame", "Stash Selected Files…"]));
   });
 
   it("leaves a Git-only project as it was", () => {

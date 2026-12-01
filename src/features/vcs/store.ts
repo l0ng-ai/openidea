@@ -122,6 +122,11 @@ export function vcsKindOf(root?: string | null): VcsKind {
   return kindOf(s, root ?? s.repo ?? s.roots[0]);
 }
 
+/** The Annotate item for `path`: blame is Git's word, other systems annotate. */
+export function annotateLabel(path: string | null | undefined): string {
+  return vcsKindOf(path ? repoOf(path) : null) === "git" ? "Annotate with Git Blame" : "Annotate";
+}
+
 function kindOf(s: Pick<VcsState, "kinds">, root: string | null | undefined): VcsKind {
   return (root && s.kinds[root]) || "git";
 }
