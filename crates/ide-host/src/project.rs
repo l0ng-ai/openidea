@@ -9,7 +9,7 @@ use ide_language::{FileTypes, LanguageRegistry, SyntaxCache};
 use ide_lsp::LspManager;
 use ide_syntax::StructureService;
 use ide_text::{AppliedChange, ByteEdit};
-use ide_vcs::{Backend, Repo, Repos};
+use ide_vcs::{Backend, BackendProvider, FileStatus, Repo, Repos};
 use ide_vfs::Watcher;
 use ide_workspace::documents::DocumentObserver;
 use ide_workspace::{DocumentInfo, Documents, FileMoves, LocalHistory, ProjectRoots, SettingsStore, SourceFolder};
@@ -41,6 +41,14 @@ pub struct Project {
     pub lsp: Arc<LspManager>,
     /// Git repositories: the one containing the project root and those nested below it.
     pub repos: Arc<RwLock<Repos>>,
+    /// Working copies of the other version control systems ([`Host::with_vcs_provider`]) holding
+    /// the project root or a content root. Found in a trusted project only: answering may run
+    /// the system's client, and a `P4CONFIG` can name a program as its server.
+    pub backends: Arc<RwLock<Vec<Arc<dyn Backend>>>>,
+    pub(crate) vcs_providers: Arc<[Arc<dyn BackendProvider>]>,
+    /// Held for a whole scan of `backends`, so overlapping scans (project open, trust change)
+    /// finish in turn and the last one reads the current trust.
+    backend_scan: Arc<Mutex<()>>,
     /// Explicitly opened external logs remain read-only and outside project indexing.
     pub(crate) external_log_repos: RwLock<Vec<Arc<Repo>>>,
     /// Incrementally maintained syntax trees of the open documents.
@@ -429,6 +437,9 @@ impl Host {
         let tsc_watch = crate::tsc_watch::TscWatch::new(root.clone(), settings.clone(), sink.clone(), trusted.clone());
         documents.add_observer(tsc_watch.clone());
         let repos = Arc::new(RwLock::new(Repos::enclosing(&root)?));
+        let backends: Arc<RwLock<Vec<Arc<dyn Backend>>>> = Arc::default();
+        let vcs_providers: Arc<[Arc<dyn BackendProvider>]> = self.vcs_providers.clone().into();
+        let backend_scan: Arc<Mutex<()>> = Arc::default();
         for repo in repos.read().all() {
             repo.set_execution_allowed(trusted.load(Ordering::Acquire));
         }
@@ -467,6 +478,9 @@ impl Host {
             let build_cache = build_cache.clone();
             let notify_watch_exhausted = notify_watch_exhausted.clone();
             let watcher_weak = watcher_weak.clone();
+            let (backends, vcs_providers, backend_scan) =
+                (backends.clone(), vcs_providers.clone(), backend_scan.clone());
+            let markers: Vec<String> = vcs_providers.iter().filter_map(|p| p.marker().map(str::to_owned)).collect();
             Watcher::start(
                 &root.clone(),
                 excludes.clone(),
@@ -604,6 +618,41 @@ impl Host {
                     if git_dirs || vcs_moved {
                         sink.emit(IdeEvent::VcsChanged { root: root.clone().into() });
                     }
+                    // A working copy appeared below the project (a checkout made inside it, a
+                    // folder moved in) or one went: its marker is the signal, as `.git` is above.
+                    // The marker itself may be an ignored name, so the folders of created paths
+                    // are checked for it. The scan asks providers, so it runs off this thread.
+                    if !markers.is_empty() && trusted.load(Ordering::Acquire) {
+                        let known: Vec<PathBuf> = backends.read().iter().map(|b| b.root().to_path_buf()).collect();
+                        let mut folders: HashSet<&Path> = HashSet::new();
+                        for p in &batch.created {
+                            let is_marker = p.file_name().is_some_and(|n| markers.iter().any(|m| n == m.as_str()));
+                            folders.extend(if !is_marker && p.is_dir() { Some(p.as_path()) } else { p.parent() });
+                        }
+                        let appeared = folders
+                            .iter()
+                            .any(|d| !known.iter().any(|r| r == d) && markers.iter().any(|m| d.join(m).exists()));
+                        let gone = batch.removed.iter().any(|p| known.iter().any(|r| r.starts_with(p)));
+                        if appeared || gone {
+                            let (backends, providers, lock, trust) =
+                                (backends.clone(), vcs_providers.clone(), backend_scan.clone(), trusted.clone());
+                            let (root, settings, sink, cache) =
+                                (root.clone(), settings.clone(), sink.clone(), build_cache.clone());
+                            let rescan = move || {
+                                let scan = BackendScan {
+                                    backends: &backends,
+                                    providers: &providers,
+                                    lock: &lock,
+                                    trusted: &trust,
+                                };
+                                scan.run(&root, &settings, &sink, &cache);
+                            };
+                            if let Err(e) = std::thread::Builder::new().name("openidea-vcs-roots".into()).spawn(rescan)
+                            {
+                                tracing::warn!("looking for working copies again: {e}");
+                            }
+                        }
+                    }
                     // A watch limit hit after startup (per-directory mode, Linux):
                     // folders past the limit never sync — surface it once, like
                     // the polling fallback below (#1915). The check itself is
@@ -685,9 +734,14 @@ impl Host {
         {
             let (root, repos, settings, sink) = (root.clone(), repos.clone(), settings.clone(), sink.clone());
             let (build_cache, git_metadata) = (build_cache.clone(), git_metadata.clone());
+            let (backends, providers, trust) = (backends.clone(), vcs_providers.clone(), trusted.clone());
+            let scan = backend_scan.clone();
             let trusted = trusted.load(Ordering::Acquire);
             std::thread::Builder::new().name("openidea-vcs-roots".into()).spawn(move || {
-                scan_repositories(&root, &repos, git_metadata.as_deref(), &settings, &sink, &build_cache, trusted)
+                scan_repositories(&root, &repos, git_metadata.as_deref(), &settings, &sink, &build_cache, trusted);
+                let backend_scan =
+                    BackendScan { backends: &backends, providers: &providers, lock: &scan, trusted: &trust };
+                backend_scan.run(&root, &settings, &sink, &build_cache);
             })?;
         }
         mark("git");
@@ -728,6 +782,9 @@ impl Host {
             index,
             lsp,
             repos,
+            backends,
+            vcs_providers,
+            backend_scan,
             external_log_repos: RwLock::default(),
             structure: Arc::new(StructureService::new(syntax.clone())),
             syntax,
@@ -1029,6 +1086,9 @@ impl Host {
             index,
             lsp,
             repos: Arc::default(),
+            backends: Arc::default(),
+            vcs_providers: Arc::new([]),
+            backend_scan: Arc::default(),
             external_log_repos: RwLock::default(),
             structure: Arc::new(StructureService::new(syntax.clone())),
             syntax,
@@ -1234,6 +1294,94 @@ fn repository_searched(root: &Path, dir: &Path, settings: &ide_core::settings::S
         && Repos::searched(root, dir, &repository_scan_skips(settings))
 }
 
+/// Asks `providers` in order about `folder`; the first to answer adds its working copy to
+/// `found`, unless one with the same root is there already.
+fn ask_providers<'a>(
+    folder: &Path,
+    providers: impl IntoIterator<Item = &'a Arc<dyn BackendProvider>>,
+    found: &mut Vec<Arc<dyn Backend>>,
+) {
+    for provider in providers {
+        match provider.discover(folder) {
+            Ok(Some(backend)) => {
+                if !found.iter().any(|b| b.root() == backend.root()) {
+                    found.push(backend);
+                }
+                return;
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!("looking for a working copy in {}: {e}", folder.display()),
+        }
+    }
+}
+
+/// The working copy among `backends` that `path` belongs to ([`Project::backend_of`]): the
+/// deepest one holding it, unless a Git repository at or below its root holds the path.
+pub(crate) fn backend_for<'a>(
+    backends: &'a [Arc<dyn Backend>],
+    repos: &Repos,
+    path: &Path,
+) -> Option<&'a Arc<dyn Backend>> {
+    let backend =
+        backends.iter().filter(|b| path.starts_with(b.root())).max_by_key(|b| b.root().components().count())?;
+    let nested_git = repos.for_path(path).is_some_and(|r| r.root().starts_with(backend.root()));
+    (!nested_git).then_some(backend)
+}
+
+/// What a scan of the non-Git working copies works on: the list it replaces, the providers
+/// asked, the lock that serialises scans and the project's trust, read under that lock.
+struct BackendScan<'a> {
+    backends: &'a RwLock<Vec<Arc<dyn Backend>>>,
+    providers: &'a [Arc<dyn BackendProvider>],
+    lock: &'a Mutex<()>,
+    trusted: &'a AtomicBool,
+}
+
+impl BackendScan<'_> {
+    /// Asks the providers for the working copies holding the project root and its content
+    /// roots; emits `VcsChanged` when the set changed. An untrusted project gets none and runs
+    /// nothing. Scans run one at a time, each reading the trust when it starts, so a scan
+    /// started before a trust change can't overwrite the one after it. Providers are asked in
+    /// registration order and the first to answer for a folder wins it.
+    fn run(&self, root: &Path, settings: &SettingsStore, sink: &SharedSink, build_cache: &Path) {
+        let _scan = self.lock.lock();
+        let trusted = self.trusted.load(Ordering::Acquire);
+        let mut found: Vec<Arc<dyn Backend>> = Vec::new();
+        if trusted && !self.providers.is_empty() {
+            let settings = settings.effective();
+            let mut folders = vec![root.to_path_buf()];
+            folders.extend(content_roots(&settings, root, build_cache, trusted));
+            let markers: Vec<&str> = self.providers.iter().filter_map(|p| p.marker()).collect();
+            let skip = repository_scan_skips(&settings);
+            for folder in &folders {
+                // The folder itself (its working copy may start above it): every provider.
+                if !found.iter().any(|b| folder.starts_with(b.root())) {
+                    ask_providers(folder, self.providers, &mut found);
+                }
+                // Working copies nested below it, like nested Git repositories: a separate
+                // checkout or a directory external inside a working copy, or one inside a Git
+                // repository. Only the providers whose marker the folder holds are asked.
+                if markers.is_empty() {
+                    continue;
+                }
+                for nested in ide_vcs::marked_folders(folder, &markers, &skip) {
+                    if found.iter().any(|b| b.root() == nested) {
+                        continue;
+                    }
+                    let marked = self.providers.iter().filter(|p| p.marker().is_some_and(|m| nested.join(m).exists()));
+                    ask_providers(&nested, marked, &mut found);
+                }
+            }
+        }
+        let roots =
+            |list: &[Arc<dyn Backend>]| list.iter().map(|b| (b.kind(), b.root().to_path_buf())).collect::<Vec<_>>();
+        if roots(&found) != roots(&self.backends.read()) {
+            *self.backends.write() = found;
+            sink.emit(IdeEvent::VcsChanged { root: root.to_path_buf().into() });
+        }
+    }
+}
+
 impl Project {
     /// The repository roots detection finds, before Directory Mappings exclude or add any.
     pub fn detected_repository_roots(&self) -> IdeResult<Vec<PathBuf>> {
@@ -1251,6 +1399,53 @@ impl Project {
             &self.build_cache_dir(),
             self.is_trusted(),
         );
+        self.refresh_backends();
+    }
+
+    /// Looks for the non-Git working copies again: they are found in a trusted project only,
+    /// so trusting it (or restricting it) changes the answer.
+    pub fn refresh_backends(&self) {
+        let scan = BackendScan {
+            backends: &self.backends,
+            providers: &self.vcs_providers,
+            lock: &self.backend_scan,
+            trusted: &self.trusted,
+        };
+        scan.run(&self.root, &self.settings, &self.sink, &self.build_cache_dir());
+    }
+
+    /// Tells the UI that what version control reports changed without a file event (a file
+    /// was opened for edit).
+    pub fn vcs_changed(&self) {
+        self.sink.emit(IdeEvent::VcsChanged { root: self.root.clone().into() });
+    }
+
+    /// The project's non-Git working copies; none while it is in Restricted Mode. A working
+    /// copy rooted where a Git repository is (a folder with both `.git` and `.svn`) is left to
+    /// Git, so each root is reported once.
+    pub fn backends(&self) -> Vec<Arc<dyn Backend>> {
+        if !self.is_trusted() {
+            return Vec::new();
+        }
+        let repos = self.repos.read();
+        self.backends.read().iter().filter(|b| repos.at_root(b.root()).is_none()).cloned().collect()
+    }
+
+    /// The non-Git working copy `path` belongs to: the deepest one holding it, unless a Git
+    /// repository at or below that working copy's root holds the path (a Git checkout inside
+    /// a Perforce workspace stays Git's).
+    pub fn backend_of(&self, path: &Path) -> Option<Arc<dyn Backend>> {
+        backend_for(&self.backends(), &self.repos.read(), path).cloned()
+    }
+
+    /// The non-Git working copy rooted at `at`; without `at`, the first one of a project that
+    /// has no Git repository, where Git would use its primary repository.
+    pub fn backend_at(&self, at: Option<&Path>) -> Option<Arc<dyn Backend>> {
+        match at {
+            Some(root) => self.backends().into_iter().find(|b| b.root() == root),
+            None if self.repos.read().is_empty() => self.backends().into_iter().next(),
+            None => None,
+        }
     }
 
     /// Settings › Version Control › Git › Enable Git integration (effective value).
@@ -1352,8 +1547,12 @@ impl Project {
         }
     }
 
-    /// `with_repo_of` through the backend-agnostic Changes-view surface.
+    /// Runs `f` with the backend `path` belongs to: its non-Git working copy, else its Git
+    /// repository.
     pub fn with_backend_of<T>(&self, path: &Path, f: impl FnOnce(&dyn Backend) -> IdeResult<T>) -> IdeResult<T> {
+        if let Some(backend) = self.backend_of(path) {
+            return f(backend.as_ref());
+        }
         self.with_repo_of(path, |r| f(r as &dyn Backend))
     }
 
@@ -1369,8 +1568,12 @@ impl Project {
         f(repo)
     }
 
-    /// `with_repo_at` through the backend-agnostic Changes-view surface.
+    /// `with_repo_at` through the backend-agnostic Changes-view surface; `at` may name a
+    /// non-Git working copy ([`Self::backend_at`]).
     pub fn with_backend_at<T>(&self, at: Option<&Path>, f: impl FnOnce(&dyn Backend) -> IdeResult<T>) -> IdeResult<T> {
+        if let Some(backend) = self.backend_at(at) {
+            return f(backend.as_ref());
+        }
         self.with_repo_at(at, |r| f(r as &dyn Backend))
     }
 
@@ -1380,22 +1583,43 @@ impl Project {
         at: Option<&Path>,
         f: impl FnOnce(&dyn Backend) -> IdeResult<T>,
     ) -> IdeResult<T> {
+        if let Some(backend) = self.backend_at(at) {
+            return f(backend.as_ref());
+        }
         self.with_log_repo_at(at, |r| f(r as &dyn Backend))
     }
 
     /// `with_log_repo_of` through the backend-agnostic Changes-view surface.
     pub fn with_log_backend_of<T>(&self, path: &Path, f: impl FnOnce(&dyn Backend) -> IdeResult<T>) -> IdeResult<T> {
+        if let Some(backend) = self.backend_of(path) {
+            return f(backend.as_ref());
+        }
         self.with_log_repo_of(path, |r| f(r as &dyn Backend))
     }
 
-    /// `with_repo_recorded` through the backend-agnostic Changes-view surface.
+    /// `with_repo_recorded` through the backend-agnostic Changes-view surface: a non-Git
+    /// working copy's operation (update, revert…) gets the same Local History labels and
+    /// snapshots.
     pub fn with_backend_recorded<T>(
         &self,
         at: Option<&Path>,
         operation: Option<&str>,
         f: impl FnOnce(&dyn Backend) -> IdeResult<T>,
     ) -> IdeResult<T> {
-        self.with_repo_recorded(at, operation, |r| f(r as &dyn Backend))
+        match self.backend_at(at) {
+            Some(backend) => self.backend_recorded(backend.as_ref(), operation, f),
+            None => self.with_repo_recorded(at, operation, |r| f(r as &dyn Backend)),
+        }
+    }
+
+    /// [`Self::with_backend_recorded`] for a working copy already looked up.
+    pub fn backend_recorded<T>(
+        &self,
+        backend: &dyn Backend,
+        operation: Option<&str>,
+        f: impl FnOnce(&dyn Backend) -> IdeResult<T>,
+    ) -> IdeResult<T> {
+        self.recorded(operation, || backend.status(), || f(backend))
     }
 
     /// Runs `f` with the project's primary git repository, or fails when the project is not under git.
@@ -1420,16 +1644,27 @@ impl Project {
         operation: Option<&str>,
         f: impl FnOnce(&Repo) -> IdeResult<T>,
     ) -> IdeResult<T> {
-        let Some(name) = operation else { return self.with_disk_sync(|| self.with_repo_at(at, f)) };
+        self.recorded(operation, || self.with_repo_at(at, Backend::status), || self.with_repo_at(at, f))
+    }
+
+    /// Runs `run` with the Local History labels and snapshots of [`Self::with_repo_recorded`]:
+    /// `changed` lists the files to snapshot.
+    fn recorded<T>(
+        &self,
+        operation: Option<&str>,
+        changed: impl FnOnce() -> IdeResult<Vec<FileStatus>>,
+        run: impl FnOnce() -> IdeResult<T>,
+    ) -> IdeResult<T> {
+        let Some(name) = operation else { return self.with_disk_sync(run) };
         self.history_label(&format!("Before {name}"));
-        if let Ok(changed) = self.with_backend_at(at, |r| r.status()) {
+        if let Ok(changed) = changed() {
             for file in changed.iter().take(HISTORY_BATCH_LIMIT) {
                 if let Err(e) = self.history.record_file(&file.path, &format!("Before {name}"), false) {
                     tracing::debug!("local history: {e}");
                 }
             }
         }
-        let result = self.with_disk_sync(|| self.with_repo_at(at, f));
+        let result = self.with_disk_sync(run);
         self.history_label(&format!("After {name}"));
         result
     }
@@ -1661,7 +1896,7 @@ impl Project {
             return encoding_rs::Encoding::for_label(loaded.encoding.as_bytes())
                 .ok_or_else(|| ide_core::IdeError::invalid("unknown file encoding"));
         }
-        let bytes = self.with_log_repo_of(path, |r| r.file_bytes_at(path, rev))?.unwrap_or_default();
+        let bytes = self.with_log_backend_of(path, |b| b.file_bytes_at(path, rev))?.unwrap_or_default();
         Ok(self.documents.detect_encoding(path, &bytes))
     }
 

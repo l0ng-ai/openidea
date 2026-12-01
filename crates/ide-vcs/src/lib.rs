@@ -52,7 +52,17 @@ pub struct StagingPatchEntry {
     pub side: StagingPatchSide,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// The version control system holding a root.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum VcsKind {
+    #[default]
+    Git,
+    Perforce,
+    Subversion,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchInfo {
     /// `None` when HEAD is detached.
@@ -964,6 +974,18 @@ pub struct Changelist {
     pub applied_commit: Option<CommitApplySource>,
 }
 
+/// A changelist a version control system keeps itself (`svn changelist`, a Perforce
+/// pending change), with its files. Id [`changelists::DEFAULT_ID`] is the default list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BackendChangelist {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub comment: String,
+    pub files: Vec<ide_core::IpcPath>,
+}
+
 /// User change lists of a project and which list each changed file belongs to.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1029,7 +1051,7 @@ pub use submodules::SubmoduleRollbackSource;
 mod text_encoding;
 mod write;
 
-pub use backend::Backend;
+pub use backend::{Backend, BackendProvider};
 pub use cherry_pick_plan::CherryPickOptions;
 pub use cli::{
     GitCommandObserver, detected_git_executable, filter_overrides_from, git_version, restrict, set_askpass_env,
@@ -1052,7 +1074,7 @@ pub use rebase_editor::{
     RebaseEdit, RebaseEditKind, RebaseEditorOperation, RebaseEditorReply, RebaseFixupMessage, RebaseTodoRow,
 };
 pub use remotes::{FetchReport, Remote};
-pub use roots::{ProjectUpdateTarget, Repos};
+pub use roots::{ProjectUpdateTarget, Repos, marked_folders};
 pub use signing::{GitSigningConfig, GitSigningEdit, GpgSigningKey, SshSigningKey};
 pub use staged_text::{StagedText, StagedTextEdit, StagingLineHunk, StagingLineHunks};
 

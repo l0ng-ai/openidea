@@ -90,6 +90,8 @@ impl HostConfig {
 
 pub struct Host {
     local_database_tunnels: bool,
+    /// Finders of non-Git working copies ([`Host::with_vcs_provider`]); Git is built in.
+    pub(crate) vcs_providers: Vec<Arc<dyn ide_vcs::BackendProvider>>,
     pub(crate) mcp_executable: Arc<RwLock<Option<PathBuf>>>,
     pub mcp: mcp::McpService,
     plugin_host: RwLock<std::sync::Weak<plugins::PluginHost>>,
@@ -209,6 +211,13 @@ impl Host {
         self
     }
 
+    /// Adds a version control system besides Git: projects opened afterwards look for its
+    /// working copies (when trusted) and route the Changes view, status and log to them.
+    pub fn with_vcs_provider(mut self, provider: Arc<dyn ide_vcs::BackendProvider>) -> Self {
+        self.vcs_providers.push(provider);
+        self
+    }
+
     /// User home directory used by agent memory discovery.
     pub fn home_dir(&self) -> Option<PathBuf> {
         self.home_dir.clone()
@@ -237,6 +246,7 @@ impl Host {
         let host = Self {
             plugin_host: RwLock::default(),
             local_database_tunnels: false,
+            vcs_providers: Vec::new(),
             mcp_executable: Arc::default(),
             mcp: Default::default(),
             diagnostics,

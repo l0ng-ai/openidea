@@ -94,13 +94,14 @@ async fn revision_text(
             project: &Option<std::sync::Arc<Project>>,
             external: &Option<std::sync::Arc<ide_vcs::Repo>>,
             path: &Path,
-            f: impl FnOnce(&ide_vcs::Repo) -> IdeResult<T>,
+            f: impl FnOnce(&dyn Backend) -> IdeResult<T>,
         ) -> IdeResult<T> {
             match project {
-                Some(project) => project.with_log_repo_of(path, f),
+                Some(project) => project.with_log_backend_of(path, f),
                 None => f(external
                     .as_ref()
-                    .ok_or_else(|| ide_core::IdeError::unavailable("external Git log is not open"))?),
+                    .ok_or_else(|| ide_core::IdeError::unavailable("external Git log is not open"))?
+                    .as_ref()),
             }
         }
         let (text_encoding, charset) = match &encoding {
@@ -148,20 +149,46 @@ impl LogAccess {
             .with_log_repo_at(at, f)
     }
 
+    /// The non-Git working copy `at` names (see [`Project::backend_at`]).
+    fn backend(&self, at: Option<&Path>) -> Option<std::sync::Arc<dyn Backend>> {
+        if self.external.is_some() {
+            return None;
+        }
+        self.project.as_ref().and_then(|p| p.backend_at(at))
+    }
+
     /// `with_log_repo_at` through the backend-agnostic Changes-view surface.
     fn with_log_backend_at<T>(&self, at: Option<&Path>, f: impl FnOnce(&dyn Backend) -> IdeResult<T>) -> IdeResult<T> {
+        if let Some(backend) = self.backend(at) {
+            return f(backend.as_ref());
+        }
         self.with_log_repo_at(at, |r| f(r as &dyn Backend))
+    }
+
+    /// `with_log_repo_at` for a Git-only read: a non-Git working copy answers `T::default()`
+    /// (no refs, users, branches) so its log and branch widget still work.
+    fn with_git_log_or_default<T: Default>(
+        &self,
+        at: Option<&Path>,
+        f: impl FnOnce(&Repo) -> IdeResult<T>,
+    ) -> IdeResult<T> {
+        if self.backend(at).is_some() {
+            return Ok(T::default());
+        }
+        self.with_log_repo_at(at, f)
     }
 }
 
 /// A repository of the project (IDEA's VCS root).
-#[derive(Serialize, Deserialize, Type)]
+#[derive(Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct VcsRoot {
     /// Worktree root.
     pub root: ide_core::IpcPath,
     /// Root representing all mapped worktrees of the same Git repository in branch lists.
     pub branch_root: ide_core::IpcPath,
+    /// The version control system holding it.
+    pub kind: VcsKind,
     /// Merge / rebase / cherry-pick / revert in progress.
     pub operation: Option<String>,
     /// The current rebase uses Git's interactive mode.
@@ -426,14 +453,32 @@ fn per_repo(
     Ok(())
 }
 
-/// `per_repo` through the backend-agnostic Changes-view surface.
+/// `per_repo` through the backend-agnostic Changes-view surface: the paths of a non-Git
+/// working copy go to it, the rest to the Git repositories as before.
 fn per_backend(
     project: &Project,
     paths: &[PathBuf],
     recorded: Option<&str>,
     f: impl Fn(&dyn Backend, &[PathBuf]) -> IdeResult<()>,
 ) -> IdeResult<()> {
-    per_repo(project, paths, recorded, |r, paths| f(r as &dyn Backend, paths))
+    let mut git: Vec<PathBuf> = Vec::new();
+    let mut groups: Vec<(std::sync::Arc<dyn Backend>, Vec<PathBuf>)> = Vec::new();
+    for path in paths {
+        match project.backend_of(path) {
+            Some(backend) => match groups.iter_mut().find(|(b, _)| b.root() == backend.root()) {
+                Some((_, mine)) => mine.push(path.clone()),
+                None => groups.push((backend, vec![path.clone()])),
+            },
+            None => git.push(path.clone()),
+        }
+    }
+    for (backend, mine) in &groups {
+        project.backend_recorded(backend.as_ref(), recorded, |b| f(b, mine))?;
+    }
+    if git.is_empty() && !groups.is_empty() {
+        return Ok(());
+    }
+    per_repo(project, &git, recorded, |r, paths| f(r as &dyn Backend, paths))
 }
 
 fn with_shelf_batch<T>(project: &Project, batch: Option<String>, operation: impl FnOnce() -> T) -> T {
@@ -539,6 +584,7 @@ fn unavailable_vcs_root(root: &Path) -> VcsRoot {
     VcsRoot {
         root: root.into(),
         branch_root: root.into(),
+        kind: VcsKind::Git,
         operation: None,
         interactive_rebase: false,
         head: None,
@@ -557,6 +603,7 @@ fn unavailable_vcs_root(root: &Path) -> VcsRoot {
 pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
     let project = host.project(window)?;
     let repos = project.repos();
+    let backends = project.backends();
     let trusted = project.is_trusted();
     blocking(move || {
         let primary = repos.primary().map(|r| r.root().to_path_buf());
@@ -579,7 +626,7 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
                 }
             }
         }
-        Ok(roots
+        let mut roots: Vec<VcsRoot> = roots
             .iter()
             .map(|(r, available, dirs)| {
                 if !available {
@@ -604,6 +651,7 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
                 VcsRoot {
                     root: r.root().into(),
                     branch_root: branch_root.copied().unwrap_or_else(|| r.root()).into(),
+                    kind: VcsKind::Git,
                     operation,
                     interactive_rebase,
                     head,
@@ -621,7 +669,16 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
                     unavailable: false,
                 }
             })
-            .collect())
+            .collect();
+        // A non-Git working copy shows its own head (a stream, `trunk`) where Git shows the branch.
+        roots.extend(backends.iter().map(|b| VcsRoot {
+            root: b.root().into(),
+            branch_root: b.root().into(),
+            kind: b.kind(),
+            head: b.head_label(),
+            ..VcsRoot::default()
+        }));
+        Ok(roots)
     })
     .await
 }
@@ -629,7 +686,13 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
 #[command(trust = always)]
 pub async fn vcs_branch_info(host: &Host, window: &str, repo: Option<PathBuf>) -> IdeResult<BranchInfo> {
     let project = LogAccess::new(host, window, repo.as_deref());
-    blocking(move || project.with_log_repo_at(repo.as_deref(), |r| r.branch_info())).await
+    blocking(move || {
+        if let Some(backend) = project.backend(repo.as_deref()) {
+            return Ok(BranchInfo { head: backend.head_label(), ..BranchInfo::default() });
+        }
+        project.with_log_repo_at(repo.as_deref(), |r| r.branch_info())
+    })
+    .await
 }
 
 #[command(trust = trusted)]
@@ -900,6 +963,9 @@ pub async fn vcs_log(host: &Host, window: &str, repo: Option<PathBuf>, query: Lo
     let cancel =
         request.map_or_else(ide_core::CancellationToken::new, |id| host.begin_project_read_request(window, id));
     let result = blocking(move || {
+        if let Some(backend) = project.backend(repo.as_deref()) {
+            return backend.log(&query, &cancel);
+        }
         project.with_log_repo_at(repo.as_deref(), |r| {
             r.enable_log_index(&project.cache);
             (r as &dyn Backend).log(&query, &cancel)
@@ -937,13 +1003,13 @@ pub async fn vcs_log_refs(
     repo: Option<PathBuf>,
 ) -> IdeResult<std::collections::BTreeMap<String, String>> {
     let project = LogAccess::new(host, window, repo.as_deref());
-    blocking(move || project.with_log_repo_at(repo.as_deref(), |r| r.log_refs())).await
+    blocking(move || project.with_git_log_or_default(repo.as_deref(), |r| r.log_refs())).await
 }
 
 #[command(trust = always)]
 pub async fn vcs_log_users(host: &Host, window: &str, repo: Option<PathBuf>) -> IdeResult<Vec<String>> {
     let project = LogAccess::new(host, window, repo.as_deref());
-    blocking(move || project.with_log_repo_at(repo.as_deref(), |r| r.log_users())).await
+    blocking(move || project.with_git_log_or_default(repo.as_deref(), |r| r.log_users())).await
 }
 
 #[command(trust = always)]
@@ -973,7 +1039,7 @@ pub async fn vcs_log_details(
     revision: String,
 ) -> IdeResult<LogDetails> {
     let project = LogAccess::new(host, window, repo.as_deref());
-    blocking(move || project.with_log_repo_at(repo.as_deref(), |r| r.log_details(&revision))).await
+    blocking(move || project.with_log_backend_at(repo.as_deref(), |b| b.log_details(&revision))).await
 }
 
 #[command(trust = always)]
@@ -987,6 +1053,9 @@ pub async fn vcs_log_details_batch(
     let project = LogAccess::new(host, window, repo.as_deref());
     let cancel = host.begin_project_read_request(window, request);
     let result = blocking(move || {
+        if let Some(backend) = project.backend(repo.as_deref()) {
+            return revisions.iter().map(|revision| backend.log_details(revision)).collect();
+        }
         project.with_log_repo_at(repo.as_deref(), |r| {
             r.enable_log_index(&project.cache);
             r.log_details_batch_cancellable(&revisions, &cancel)
@@ -1130,13 +1199,23 @@ pub async fn vcs_commit_selection_changes(
 #[command(trust = always)]
 pub async fn vcs_branches(host: &Host, window: &str, repo: Option<PathBuf>) -> IdeResult<Vec<Branch>> {
     let project = LogAccess::new(host, window, repo.as_deref());
-    blocking(move || project.with_log_repo_at(repo.as_deref(), |r| r.branches())).await
+    blocking(move || match project.backend(repo.as_deref()) {
+        Some(backend) => backend.branches(),
+        None => project.with_log_repo_at(repo.as_deref(), |r| r.branches()),
+    })
+    .await
 }
 
 #[command(trust = always)]
 pub async fn vcs_stashes(host: &Host, window: &str, repo: Option<PathBuf>) -> IdeResult<Vec<Stash>> {
     let project = host.project(window)?;
-    blocking(move || project.with_repo_at(repo.as_deref(), |r| r.stashes())).await
+    blocking(move || {
+        if project.backend_at(repo.as_deref()).is_some() {
+            return Ok(Vec::new());
+        }
+        project.with_repo_at(repo.as_deref(), |r| r.stashes())
+    })
+    .await
 }
 
 #[command(trust = trusted)]
@@ -1340,6 +1419,15 @@ pub async fn vcs_checkout(
     let options = options.unwrap_or_default();
     blocking(move || {
         with_shelf_batch(&project, shelf_batch, || {
+            // A non-Git working copy switches to another line of development (`svn switch`).
+            if project.backend_at(repo.as_deref()).is_some() {
+                if create {
+                    return Err(ide_core::IdeError::unavailable("creating a branch is not supported here"));
+                }
+                return project.with_backend_recorded(repo.as_deref(), Some("Switch"), |b| {
+                    b.switch_to(&branch).map(|()| CheckoutOutcome::Done)
+                });
+            }
             project.with_repo_recorded(repo.as_deref(), Some("Git checkout"), |r| {
                 r.checkout_with(&branch, create, &options)
             })
@@ -1839,6 +1927,15 @@ pub async fn vcs_remote(
             RemoteOp::PullLfs => Some("Git LFS pull"),
             _ => None,
         };
+        // Update Project on a non-Git working copy is its own update (`svn update`, `p4 sync`).
+        if matches!(op, RemoteOp::Pull { .. } | RemoteOp::UpdateProjectBranch { .. })
+            && project.backend_at(repo.as_deref()).is_some()
+        {
+            return with_shelf_batch(&project, shelf_batch, || {
+                project
+                    .with_backend_recorded(repo.as_deref(), Some("Update"), |b| b.update(&cancel, &out).map(|()| None))
+            });
+        }
         with_shelf_batch(&project, shelf_batch, || {
             project.with_repo_recorded(repo.as_deref(), recorded, |r| match op {
                 RemoteOp::Fetch { background: true, report, skip_remotes } => {
@@ -3273,6 +3370,103 @@ pub async fn vcs_shelf_import(
     .await
 }
 
+/// The changelists the non-Git working copy at `repo` keeps itself; `None` when the root
+/// (Git) leaves them to the IDE's lists ([`vcs_changelists_load`]).
+#[command(trust = trusted)]
+pub async fn vcs_backend_changelists(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+) -> IdeResult<Option<Vec<BackendChangelist>>> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || match project.backend_at(repo.as_deref()) {
+        Some(backend) => backend.changelists(),
+        None => Ok(None),
+    })
+    .await
+}
+
+/// Creates a changelist of the working copy at `repo`; returns its id.
+#[command(trust = trusted)]
+pub async fn vcs_backend_changelist_create(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    name: String,
+    comment: String,
+) -> IdeResult<String> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || {
+        let id = project.with_backend_at(repo.as_deref(), |b| b.create_changelist(&name, &comment))?;
+        project.vcs_changed();
+        Ok(id)
+    })
+    .await
+}
+
+#[command(trust = trusted)]
+pub async fn vcs_backend_changelist_edit(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    id: String,
+    name: String,
+    comment: String,
+) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || {
+        project.with_backend_at(repo.as_deref(), |b| b.edit_changelist(&id, &name, &comment))?;
+        project.vcs_changed();
+        Ok(())
+    })
+    .await
+}
+
+#[command(trust = trusted)]
+pub async fn vcs_backend_changelist_delete(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    id: String,
+) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || {
+        project.with_backend_at(repo.as_deref(), |b| b.delete_changelist(&id))?;
+        project.vcs_changed();
+        Ok(())
+    })
+    .await
+}
+
+/// Moves `paths` to changelist `id` of the working copy each belongs to.
+#[command(trust = trusted)]
+pub async fn vcs_backend_changelist_move(host: &Host, window: &str, paths: Vec<PathBuf>, id: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || {
+        let mut groups: Vec<(std::sync::Arc<dyn Backend>, Vec<PathBuf>)> = Vec::new();
+        for path in paths {
+            let backend = project.backend_of(&path).ok_or_else(|| {
+                ide_core::IdeError::invalid(format!("{} is not in a working copy with changelists", path.display()))
+            })?;
+            match groups.iter_mut().find(|(b, _)| b.root() == backend.root()) {
+                Some((_, mine)) => mine.push(path),
+                None => groups.push((backend, vec![path])),
+            }
+        }
+        for (backend, mine) in &groups {
+            backend.move_to_changelist(mine, &id)?;
+        }
+        project.vcs_changed();
+        Ok(())
+    })
+    .await
+}
+
 #[command(trust = always)]
 pub async fn vcs_changelists_load(host: &Host, window: &str) -> IdeResult<ChangelistState> {
     let project = host.project(window)?;
@@ -3356,6 +3550,11 @@ ide_command::domain!(
     vcs_branch_info,
     vcs_check_incoming,
     vcs_branches,
+    vcs_backend_changelists,
+    vcs_backend_changelist_create,
+    vcs_backend_changelist_edit,
+    vcs_backend_changelist_delete,
+    vcs_backend_changelist_move,
     vcs_changelists_load,
     vcs_changelists_save,
     vcs_checkout,
