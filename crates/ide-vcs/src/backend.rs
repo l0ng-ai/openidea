@@ -25,8 +25,9 @@
 //! upcasting to `&dyn Any` and downcasting.
 
 use crate::{
-    BackendChangelist, BlameLine, BlockHistory, Branch, ChangedFile, Commit, CommitOptions, FileStatus, LineHunk,
-    LogDetails, LogQuery, PendingChange, Repo, RevisionChange, TextEncoding, VcsKind,
+    BackendChangelist, BlameLine, BlockHistory, Branch, ChangedFile, Commit, CommitOptions, ConflictDetail,
+    ConflictSide, FileStatus, LineHunk, LogDetails, LogQuery, MergeVersions, PendingChange, Repo, RevisionChange,
+    TextEncoding, VcsKind,
 };
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use std::any::Any;
@@ -157,6 +158,12 @@ pub trait Backend: Send + Sync + Any {
     /// Files `commit` changed.
     fn commit_files(&self, commit: &str) -> IdeResult<Vec<ChangedFile>>;
 
+    /// What `commit` did to the one file `path`; `None` when it left the file as it was. Backends
+    /// that can read one file's change without listing the whole commit override this.
+    fn commit_file_change(&self, commit: &str, path: &str) -> IdeResult<Option<ChangedFile>> {
+        Ok(self.commit_files(commit)?.into_iter().find(|f| f.path == path))
+    }
+
     /// The per-file changes a set of commits made, for a combined diff.
     fn commits_changes(&self, commits: &[String]) -> IdeResult<Vec<RevisionChange>>;
 
@@ -221,6 +228,31 @@ pub trait Backend: Send + Sync + Any {
     /// (`svn switch`, `p4 switch`).
     fn switch_to(&self, _branch: &str) -> IdeResult<()> {
         Err(IdeError::unavailable("this version control system cannot switch branches"))
+    }
+
+    // ---- conflicts ----
+
+    /// The merge editor's versions of conflicted `path`: base, yours and theirs.
+    fn conflict_versions(&self, _path: &Path, _encoding: TextEncoding) -> IdeResult<MergeVersions> {
+        Err(IdeError::unavailable("this version control system has no conflict versions"))
+    }
+
+    /// Resolves the conflicts of `paths` by taking one side whole (Accept Yours / Theirs).
+    fn accept_conflict_side(&self, _paths: &[PathBuf], _side: ConflictSide) -> IdeResult<()> {
+        Err(IdeError::unavailable("this version control system cannot accept a conflict side"))
+    }
+
+    /// Marks the conflicts of `paths` resolved with the files as they are on disk: after the
+    /// merge editor saved (`git add`, `svn resolve --accept working`).
+    fn mark_resolved(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        self.stage(paths)
+    }
+
+    /// What is in conflict at `path`, where a backend has more than text conflicts
+    /// (Subversion's property and tree conflicts). Empty for Git: a conflicted file is a
+    /// text conflict.
+    fn conflict_details(&self, _path: &Path) -> IdeResult<Vec<ConflictDetail>> {
+        Ok(Vec::new())
     }
 
     // ---- changelists the system keeps itself ----
@@ -319,6 +351,14 @@ impl Backend for Repo {
         Repo::log_details(self, revision)
     }
 
+    fn conflict_versions(&self, path: &Path, encoding: TextEncoding) -> IdeResult<MergeVersions> {
+        Repo::merge_versions(self, path, encoding)
+    }
+
+    fn accept_conflict_side(&self, paths: &[PathBuf], side: ConflictSide) -> IdeResult<()> {
+        Repo::accept_conflict_side(self, paths, side)
+    }
+
     fn status(&self) -> IdeResult<Vec<FileStatus>> {
         Repo::status(self)
     }
@@ -386,6 +426,10 @@ impl Backend for Repo {
 
     fn commit_files(&self, commit: &str) -> IdeResult<Vec<ChangedFile>> {
         Repo::commit_files(self, commit)
+    }
+
+    fn commit_file_change(&self, commit: &str, path: &str) -> IdeResult<Option<ChangedFile>> {
+        Repo::commit_file_change(self, commit, path)
     }
 
     fn commits_changes(&self, commits: &[String]) -> IdeResult<Vec<RevisionChange>> {

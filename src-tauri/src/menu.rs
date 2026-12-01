@@ -1498,6 +1498,7 @@ mod tests {
                 "vcs.newWorktree",
                 "vcs.worktrees",
                 "gitSubmodules",
+                "subversion",
                 "|",
                 "vcs.showLog",
                 "gitPatch",

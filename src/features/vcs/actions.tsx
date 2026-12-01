@@ -112,7 +112,7 @@ import {
 } from "./gitMenuDialogs";
 import { showNewWorktree } from "./NewWorktreeDialog";
 import { OPEN_WORKTREE_REVIEW } from "./worktreeReviews";
-import { currentRepo, currentRepoRoot, refreshNow, repoName, repoOf, statusOf, useVcs } from "./store";
+import { currentRepo, currentRepoRoot, refreshNow, repoName, repoOf, rootOfKind, statusOf, useVcs } from "./store";
 import {
   bulkStagePaths,
   canRestoreUnstaged,
@@ -134,6 +134,8 @@ import { showSyncCommitsForCurrent } from "./SyncCommitsPopup";
 import { tx } from "@/platform/i18n";
 
 import { addToIgnore } from "./ignore";
+import { gateByVcsKind, SUBVERSION } from "./vcsKind";
+import { showSvnProperties, svnCleanup, svnLock, svnRelocate, svnUnlock } from "./svn";
 import { hasFileHistory, showCurrentRevision, trackFileHistory } from "./fileRevisions";
 
 const VCS = "vcsAvailable";
@@ -161,6 +163,8 @@ function argPath(arg: unknown): string | undefined {
 function hasNoCommits(status: { staged: string | null; unstaged: string | null }): boolean {
   return (
     status.staged === "added" ||
+    // Subversion schedules an addition in the working copy (no staging area).
+    status.unstaged === "added" ||
     status.unstaged === "untracked" ||
     status.unstaged === "ignored" ||
     status.staged === "ignored"
@@ -554,7 +558,7 @@ export function registerVcsActions(): () => void {
       category: "Git",
       icon: "git-pull",
       when: VCS,
-      run: ({ arg }) => showPullDialog(operationRepo(arg)),
+      run: ({ arg }) => showPullDialog(rootOfKind(operationRepo(arg))),
     },
     {
       id: "vcs.pullRemoteBranch",
@@ -574,7 +578,7 @@ export function registerVcsActions(): () => void {
       category: "Git",
       when: VCS,
       keywords: ["merge branch"],
-      run: ({ arg }) => showMergeDialog(operationRepo(arg)),
+      run: ({ arg }) => showMergeDialog(rootOfKind(operationRepo(arg))),
     },
     {
       id: "vcs.rebase",
@@ -582,7 +586,7 @@ export function registerVcsActions(): () => void {
       category: "Git",
       when: VCS,
       keywords: ["rebase branch"],
-      run: ({ arg }) => showRebaseDialog(operationRepo(arg)),
+      run: ({ arg }) => showRebaseDialog(rootOfKind(operationRepo(arg))),
     },
     {
       id: "vcs.manageRemotes",
@@ -607,7 +611,7 @@ export function registerVcsActions(): () => void {
       keywords: ["worktree"],
       run: ({ arg }) =>
         showNewWorktree({
-          repo: operationRepo(arg),
+          repo: rootOfKind(operationRepo(arg)),
           source:
             arg && typeof arg === "object" && "source" in arg && typeof arg.source === "string"
               ? arg.source
@@ -1257,6 +1261,54 @@ export function registerVcsActions(): () => void {
       run: ({ arg, ctx }) => addToIgnore(focusedPaths(arg, ctx), destination),
     })),
     {
+      id: "svn.cleanup",
+      title: "Cleanup",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "working copy locked"],
+      run: ({ arg }) => void svnCleanup(rootOfKind(operationRepo(arg), "subversion")),
+    },
+    {
+      id: "svn.lock",
+      title: "Lock…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "needs-lock"],
+      run: ({ arg, ctx }) => void svnLock(focusedPaths(arg, ctx)),
+    },
+    {
+      id: "svn.unlock",
+      title: "Unlock",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn"],
+      run: ({ arg, ctx }) => void svnUnlock(focusedPaths(arg, ctx)),
+    },
+    {
+      id: "svn.relocate",
+      title: "Relocate…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "repository url"],
+      run: ({ arg }) => void svnRelocate(rootOfKind(operationRepo(arg), "subversion")),
+    },
+    {
+      id: "svn.properties",
+      title: "Properties…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "svn:ignore", "svn:needs-lock", "propset"],
+      run: ({ arg, ctx }) => {
+        const [path] = focusedPaths(arg, ctx);
+        if (path) showSvnProperties(path);
+      },
+    },
+    {
       id: "vcs.addToVcs",
       title: "Add to VCS",
       category: "Git",
@@ -1429,8 +1481,10 @@ export function registerVcsActions(): () => void {
     },
   ];
   const stopTracking = trackFileHistory();
-  const unregister = registerActions(actions.filter((a) => KEPT_WITHOUT_GIT.has(a.id)));
-  const unregisterGit = whileGitEnabled(() => registerActions(actions.filter((a) => !KEPT_WITHOUT_GIT.has(a.id))));
+  // What only Git has is disabled and hidden for a root of another system (`vcsKind`).
+  const gated = gateByVcsKind(actions);
+  const unregister = registerActions(gated.filter((a) => KEPT_WITHOUT_GIT.has(a.id)));
+  const unregisterGit = whileGitEnabled(() => registerActions(gated.filter((a) => !KEPT_WITHOUT_GIT.has(a.id))));
   return () => {
     unregisterGit();
     unregister();

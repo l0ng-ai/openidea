@@ -610,6 +610,8 @@ const ICONS = {
   "star-outline": "openidea/vcs/notFavorite",
   tag: "openidea/vcs/tag",
   "current-branch": "openidea/vcs/currentBranch",
+  // A Subversion root: a central repository with two working copies (OpenIDEA's own drawing).
+  subversion: "openidea/vcs/subversion",
   // Code review / GitHub pull requests (collaboration-tools, GitHub plugin, DVCS)
   "branch-label": "vcs/branchLabel",
   "current-branch-label": "vcs/currentBranchLabel",

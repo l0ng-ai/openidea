@@ -143,8 +143,10 @@ fn extras_round_trip_and_local_file() {
     shared.extras.stdin_file = Some("in.txt".into());
     shared.extras.output_file = Some("out.log".into());
     shared.extras.before_launch = vec![
-        BeforeLaunchTask { kind: "build".into(), target: String::new() },
-        BeforeLaunchTask { kind: "run".into(), target: "user:migrate".into() },
+        BeforeLaunchTask { kind: "build".into(), ..Default::default() },
+        BeforeLaunchTask { kind: "run".into(), target: "user:migrate".into(), ..Default::default() },
+        BeforeLaunchTask { kind: "maven".into(), target: "clean package".into(), project_dir: Some("web".into()) },
+        BeforeLaunchTask { kind: "gradle".into(), target: "assemble".into(), project_dir: Some(".".into()) },
     ];
     shared.extras.show_on_stderr = true;
     shared.extras.open_tool_window = Some(false);

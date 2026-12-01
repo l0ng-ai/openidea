@@ -26,7 +26,7 @@ import {
 } from "./branchOps";
 import { branchRebaseProblem } from "./branchRebase";
 import type { CommonBranch } from "./repoBranches";
-import { currentRepo, currentRepoRoot, focusRepo, useVcs } from "./store";
+import { currentRepo, currentRepoRoot, focusRepo, useVcs, vcsKindOf } from "./store";
 import { openWorktree } from "./openWorktree";
 import { tx } from "@/platform/i18n";
 
@@ -127,6 +127,10 @@ export function branchMenu(
   const rebaseBase = current ?? headCommit?.slice(0, 8);
   const branches = repoBranches ?? useVcs.getState().branches;
   const favoriteItem = favoriteMenuItem(b, run, [repo], repoBranches);
+  // A Subversion line of development: switch to it; nothing to merge, rebase, rename or push.
+  if (vcsKindOf(repo) !== "git") {
+    return b.current ? [favoriteItem] : [{ label: "Switch", run: run(() => checkoutBranch(b)) }, favoriteItem];
+  }
   const newWorktree = worktreeMenuItem(b, run);
   // Update Selected acts on every selected local branch, each in its own repository.
   const updating = !!useVcs.getState().remoteBusy;

@@ -25,7 +25,7 @@ import { pushHistoryRepo, rememberPushTarget } from "./pushHistory";
 import { describePush, formatPushOutcomes, partialPushReport, pushedCommits, type RepoPushOutcome } from "./pushReport";
 import { cancelIncomingCheck } from "./incomingRequest";
 import { githubHttpsFailureHelp } from "./githubHttpsFailure";
-import { beginGitWork, conflictedFiles, currentRepo, refreshNow, repoName, repoOf, useVcs } from "./store";
+import { beginGitWork, conflictedFiles, currentRepo, refreshNow, repoName, repoOf, useVcs, vcsKindOf } from "./store";
 
 // ---------------------------------------------------------------------------
 // Console (Git tool window → Console tab)
@@ -584,8 +584,19 @@ export async function runRemoteRound<Op extends RemoteOp>(
     }
     lastRemoteError = null;
     if (detached === targets.length) notify({ level: "info", key: "vcs.remote", title: "Nothing to update" });
-    else if (isUpdate(first)) await notifyUpdated(updated);
-    else if (pushed.length) {
+    else if (isUpdate(first)) {
+      await notifyUpdated(updated);
+      // An update that leaves conflicts and still succeeds (`svn update --accept postpone`; a
+      // conflicted Git pull fails instead, above) opens the conflicts as a pull does.
+      if (targets.some(({ repo }) => vcsKindOf(repo ?? primary) !== "git")) await refreshNow();
+      const roots = new Set(targets.map(({ repo }) => repo ?? primary));
+      const conflicted = new Set(
+        conflictedFiles()
+          .map((f) => repoOf(f.path))
+          .filter((root): root is string => !!root && roots.has(root) && vcsKindOf(root) !== "git"),
+      );
+      if (conflicted.size) void executeAction("vcs.resolveConflicts", { repositories: [...conflicted] });
+    } else if (pushed.length) {
       if (options.onPushResult) notifications().expire?.("vcs.remote");
       else notifyPushResults(pushed, targets.length > 1);
     } else {

@@ -18,7 +18,7 @@ import {
 import { gitPersonKey, readConfiguredGitIdentity } from "./gitIdentity";
 import { stagingAreaOn } from "./staging";
 import { currentPlan } from "./commitSelection";
-import { useVcs } from "./store";
+import { useVcs, vcsKindOf } from "./store";
 
 export type AmendPreview =
   | { root: string; status: "loading" }
@@ -760,6 +760,11 @@ export function installCommitMessages(): () => void {
       return;
     }
     if (repoFor(s) !== repoFor(prev)) watchMessages(s);
+    // Amend is Git's: a root of another system selected turns it off, so a hidden checkbox
+    // cannot enable a commit with nothing chosen.
+    if ((s.repo !== prev.repo || s.kinds !== prev.kinds) && useCommit.getState().amend && vcsKindOf() !== "git") {
+      void setAmend(false);
+    }
     if (s.status !== prev.status) {
       syncAppliedCommit();
       syncChangelist();

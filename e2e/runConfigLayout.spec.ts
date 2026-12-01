@@ -140,6 +140,80 @@ test("before-launch tasks wrap as ordered tags and keep their edit controls", as
   await expect(tasks.getByRole("button", { name: "3. Build Project", exact: true })).toBeVisible();
 });
 
+test("Tomcat can add and edit a Gradle task ahead of the default artifact build", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const runPath = "/src/features/run/store.ts";
+    const projectPath = "/src/platform/project.ts";
+    const buildPath = "/src/platform/buildModel.ts";
+    const [{ useRun }, { useProject }, { useBuildModel }] = await Promise.all([
+      import(/* @vite-ignore */ runPath),
+      import(/* @vite-ignore */ projectPath),
+      import(/* @vite-ignore */ buildPath),
+    ]);
+    useBuildModel.setState({
+      root: useProject.getState().project.root,
+      model: {
+        maven: null,
+        gradle: [
+          {
+            dir: "",
+            projects: [
+              { path: ":", name: "demo", dir: "", buildFile: "build.gradle", tasks: [] },
+              { path: ":web", name: "web", dir: "web", buildFile: "web/build.gradle", tasks: [] },
+            ],
+            javaVersion: null,
+            command: "gradle",
+            syncedAt: null,
+            stale: false,
+            syncError: null,
+          },
+        ],
+      },
+    });
+    useRun.setState({
+      configs: [
+        {
+          id: "layout:tomcat",
+          name: "Local Tomcat",
+          kind: "tomcat",
+          command: "catalina",
+          args: ["run"],
+          cwd: null,
+          env: {},
+          detected: false,
+          isTest: false,
+          debugAdapter: "java-debug",
+          params: { tomcatHome: "/tomcat", deployment: "artifact", buildArtifact: "true" },
+        },
+      ],
+      editTarget: "layout:tomcat",
+      loaded: true,
+      editorOpen: true,
+    });
+  });
+  const dialog = page.getByRole("dialog", { name: "Run/Debug Configurations", exact: true });
+  const tasks = dialog.getByRole("list", { name: "Before launch tasks", exact: true });
+  await expect(tasks.getByRole("button", { name: "1. Build", exact: true })).toBeVisible();
+  await tasks.getByRole("button", { name: "Add task" }).click();
+  await expect(page.getByRole("menuitem", { name: "Run Maven Goal" })).toHaveCount(0);
+  await page.getByRole("menuitem", { name: "Run Gradle Task" }).click();
+  const taskDialog = page.getByRole("dialog", { name: "Run Gradle Task", exact: true });
+  const line = taskDialog.getByRole("textbox", { name: "Command line" });
+  await expect(taskDialog.getByRole("button", { name: "OK", exact: true })).toBeDisabled();
+  await taskDialog.getByRole("button", { name: "Gradle project" }).click();
+  await page.getByRole("option", { name: "web (web)", exact: true }).click();
+  await line.fill("classes");
+  await taskDialog.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(tasks.getByRole("button", { name: "2. Build", exact: true })).toBeVisible();
+  await tasks.getByRole("button", { name: "1. Run Gradle Task: classes" }).click();
+  await page.getByRole("menuitem", { name: "Edit Task" }).click();
+  await expect(taskDialog.getByRole("button", { name: "Gradle project" })).toContainText("web (web)");
+  await expect(line).toHaveValue("classes");
+  await line.fill("test --info");
+  await taskDialog.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(tasks.getByRole("button", { name: "1. Run Gradle Task: test --info" })).toBeVisible();
+});
+
 test("long run target names leave room for configuration names in the sidebar", async ({ workbench: page }) => {
   const target = "payments-development-shared-staging-runner-west";
   await openConfigurations(page, target);

@@ -394,6 +394,8 @@
   "Cascade": "En cascada",
   "Case sensitive": "Distinguir mayúsculas y minúsculas",
   "Change Splitter Orientation": "Cambiar orientación del divisor",
+  "Maximize Editor / Normalize Splits": "Maximizar editor / normalizar divisiones",
+  "Normalize Splits": "Normalizar divisiones",
   "Change Signature…": "Cambiar firma…",
   "Change actions": "Cambiar acciones",
   "Change font size with Ctrl/Command+Mouse Wheel": "Cambiar el tamaño de fuente con Ctrl/Command+Rueda del ratón",
@@ -2310,6 +2312,9 @@
   "Toggle Offline Mode": "Alternar modo sin conexión",
   "Toggle Performance Overlay (Dev)": "Alternar superposición de rendimiento (Dev)",
   "Toggle Read-only Attribute": "Alternar atributo de solo lectura",
+  "CRLF - Windows (\\r\\n)": "CRLF - Windows (\\r\\n)",
+  "LF - Unix and macOS (\\n)": "LF - Unix y macOS (\\n)",
+  "CR - Classic Mac OS (\\r)": "CR - Mac OS clásico (\\r)",
   "Toggle Temporary Line Breakpoint": "Alternar punto de interrupción de línea temporal",
   "Tool Settings": "Configuración de la herramienta",
   "Tool Windows": "Ventanas de herramientas",
@@ -6239,4 +6244,7 @@
   "Razor Component": "Componente Razor",
   "Page Model": "Modelo de página",
   "Code-Behind": "Código subyacente"
+  "Compare Value with Clipboard": "Comparar valor con el portapapeles",
+  "Cannot compare the value": "No se puede comparar el valor",
+  "The clipboard could not be read": "No se pudo leer el portapapeles"
 }

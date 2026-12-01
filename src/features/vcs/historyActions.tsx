@@ -1,4 +1,5 @@
 import { writeClipboardText } from "@/platform/clipboard";
+import { gateByVcsKind } from "./vcsKind";
 import { useBookmarkPopups } from "@/features/search/bookmarks/store";
 import { commitBookmarkPath, parseCommitBookmark } from "./logBookmarks";
 import { canApplyCommits, commitKey, commitRepo } from "./multiRoot";
@@ -908,5 +909,5 @@ export function registerHistoryActions(): () => void {
       },
     },
   ];
-  return registerActions(actions);
+  return registerActions(gateByVcsKind(actions));
 }

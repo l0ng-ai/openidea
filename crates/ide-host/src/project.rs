@@ -49,6 +49,13 @@ pub struct Project {
     /// Held for a whole scan of `backends`, so overlapping scans (project open, trust change)
     /// finish in turn and the last one reads the current trust.
     backend_scan: Arc<Mutex<()>>,
+    /// Folders with a working-copy marker that a scan did not make roots (svn missing, a format
+    /// it cannot read), with the marker's time then: saving files there does not scan again
+    /// until the marker or the svn settings change.
+    unresolved_markers: Arc<Mutex<HashMap<PathBuf, Option<std::time::SystemTime>>>>,
+    /// How svn runs for this project (Settings › Version Control › Subversion, its prompts);
+    /// `None` without Subversion support.
+    pub svn: Option<Arc<ide_svn::SvnContext>>,
     /// Explicitly opened external logs remain read-only and outside project indexing.
     pub(crate) external_log_repos: RwLock<Vec<Arc<Repo>>>,
     /// Incrementally maintained syntax trees of the open documents.
@@ -438,8 +445,18 @@ impl Host {
         documents.add_observer(tsc_watch.clone());
         let repos = Arc::new(RwLock::new(Repos::enclosing(&root)?));
         let backends: Arc<RwLock<Vec<Arc<dyn Backend>>>> = Arc::default();
-        let vcs_providers: Arc<[Arc<dyn BackendProvider>]> = self.vcs_providers.clone().into();
+        // Subversion's settings and prompts belong to this project (and its window).
+        let svn = self.subversion.map(|prompts| crate::svn::context(&sink, prompts));
+        if let Some(ctx) = &svn {
+            ctx.set_settings(crate::svn::settings(&settings.read_effective(|s| s.vcs.svn.clone())));
+        }
+        let mut providers = self.vcs_providers.clone();
+        if let Some(ctx) = &svn {
+            providers.push(Arc::new(ide_svn::Provider::new(ctx.clone())));
+        }
+        let vcs_providers: Arc<[Arc<dyn BackendProvider>]> = providers.into();
         let backend_scan: Arc<Mutex<()>> = Arc::default();
+        let unresolved_markers: Arc<Mutex<HashMap<PathBuf, Option<std::time::SystemTime>>>> = Arc::default();
         for repo in repos.read().all() {
             repo.set_execution_allowed(trusted.load(Ordering::Acquire));
         }
@@ -478,8 +495,8 @@ impl Host {
             let build_cache = build_cache.clone();
             let notify_watch_exhausted = notify_watch_exhausted.clone();
             let watcher_weak = watcher_weak.clone();
-            let (backends, vcs_providers, backend_scan) =
-                (backends.clone(), vcs_providers.clone(), backend_scan.clone());
+            let (backends, vcs_providers, backend_scan, unresolved_markers) =
+                (backends.clone(), vcs_providers.clone(), backend_scan.clone(), unresolved_markers.clone());
             let markers: Vec<String> = vcs_providers.iter().filter_map(|p| p.marker().map(str::to_owned)).collect();
             Watcher::start(
                 &root.clone(),
@@ -629,13 +646,17 @@ impl Host {
                             let is_marker = p.file_name().is_some_and(|n| markers.iter().any(|m| n == m.as_str()));
                             folders.extend(if !is_marker && p.is_dir() { Some(p.as_path()) } else { p.parent() });
                         }
-                        let appeared = folders
+                        let fresh: Vec<PathBuf> = folders
                             .iter()
-                            .any(|d| !known.iter().any(|r| r == d) && markers.iter().any(|m| d.join(m).exists()));
+                            .filter(|d| !known.iter().any(|r| r == *d) && markers.iter().any(|m| d.join(m).exists()))
+                            .filter(|d| unresolved_markers.lock().get(**d) != Some(&marker_time(d, &markers)))
+                            .map(|d| d.to_path_buf())
+                            .collect();
                         let gone = batch.removed.iter().any(|p| known.iter().any(|r| r.starts_with(p)));
-                        if appeared || gone {
+                        if !fresh.is_empty() || gone {
                             let (backends, providers, lock, trust) =
                                 (backends.clone(), vcs_providers.clone(), backend_scan.clone(), trusted.clone());
+                            let (unresolved, markers) = (unresolved_markers.clone(), markers.clone());
                             let (root, settings, sink, cache) =
                                 (root.clone(), settings.clone(), sink.clone(), build_cache.clone());
                             let rescan = move || {
@@ -646,6 +667,14 @@ impl Host {
                                     trusted: &trust,
                                 };
                                 scan.run(&root, &settings, &sink, &cache);
+                                // Still no root there: not asked again until its marker changes.
+                                let known: Vec<PathBuf> =
+                                    backends.read().iter().map(|b| b.root().to_path_buf()).collect();
+                                let mut unresolved = unresolved.lock();
+                                for d in fresh.into_iter().filter(|d| !known.contains(d)) {
+                                    let time = marker_time(&d, &markers);
+                                    unresolved.insert(d, time);
+                                }
                             };
                             if let Err(e) = std::thread::Builder::new().name("openidea-vcs-roots".into()).spawn(rescan)
                             {
@@ -785,6 +814,8 @@ impl Host {
             backends,
             vcs_providers,
             backend_scan,
+            unresolved_markers,
+            svn,
             external_log_repos: RwLock::default(),
             structure: Arc::new(StructureService::new(syntax.clone())),
             syntax,
@@ -1089,6 +1120,8 @@ impl Host {
             backends: Arc::default(),
             vcs_providers: Arc::new([]),
             backend_scan: Arc::default(),
+            unresolved_markers: Arc::default(),
+            svn: None,
             external_log_repos: RwLock::default(),
             structure: Arc::new(StructureService::new(syntax.clone())),
             syntax,
@@ -1294,6 +1327,11 @@ fn repository_searched(root: &Path, dir: &Path, settings: &ide_core::settings::S
         && Repos::searched(root, dir, &repository_scan_skips(settings))
 }
 
+/// When `dir`'s working-copy marker last changed.
+fn marker_time(dir: &Path, markers: &[String]) -> Option<std::time::SystemTime> {
+    markers.iter().find_map(|m| dir.join(m).metadata().and_then(|m| m.modified()).ok())
+}
+
 /// Asks `providers` in order about `folder`; the first to answer adds its working copy to
 /// `found`, unless one with the same root is there already.
 fn ask_providers<'a>(
@@ -1405,6 +1443,8 @@ impl Project {
     /// Looks for the non-Git working copies again: they are found in a trusted project only,
     /// so trusting it (or restricting it) changes the answer.
     pub fn refresh_backends(&self) {
+        self.apply_svn_settings();
+        self.unresolved_markers.lock().clear();
         let scan = BackendScan {
             backends: &self.backends,
             providers: &self.vcs_providers,
@@ -1412,6 +1452,24 @@ impl Project {
             trusted: &self.trusted,
         };
         scan.run(&self.root, &self.settings, &self.sink, &self.build_cache_dir());
+    }
+
+    /// Settings › Version Control › Subversion as this project has them, for its next svn
+    /// command. An untrusted project's own svn settings never run (as with its Git executable):
+    /// the global ones apply. Written only when they changed.
+    pub fn apply_svn_settings(&self) {
+        let Some(ctx) = &self.svn else { return };
+        let svn = if self.is_trusted() {
+            self.settings.read_effective(|s| s.vcs.svn.clone())
+        } else {
+            self.settings.layer(ide_workspace::settings::SettingsScope::Global).vcs.svn
+        };
+        let next = crate::svn::settings(&svn);
+        if ctx.settings() != next {
+            ctx.set_settings(next);
+            // Another svn may read the folders this one could not.
+            self.unresolved_markers.lock().clear();
+        }
     }
 
     /// Tells the UI that what version control reports changed without a file event (a file
@@ -1427,6 +1485,7 @@ impl Project {
         if !self.is_trusted() {
             return Vec::new();
         }
+        self.apply_svn_settings();
         let repos = self.repos.read();
         self.backends.read().iter().filter(|b| repos.at_root(b.root()).is_none()).cloned().collect()
     }

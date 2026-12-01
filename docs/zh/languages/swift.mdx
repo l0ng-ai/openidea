@@ -119,6 +119,8 @@ IDE 在项目中启动的所有进程都会以 `DEVELOPER_DIR` 得到它：sourc
 - **macOS App** 用 `-destination 'platform=macOS'` 构建，然后直接运行 App 的可执行文件（`<App>.app/Contents/MacOS/<App>`）：输出显示在运行控制台里，**停止** 会退出 App。不会启动模拟器。
 - **同时支持两者的 App** 在模拟器上运行。把 **模拟器** 设为 `macos` 就改在 Mac 上运行。
 
+和 Xcode 一样，运行控制台只显示 App 的输出，不显示构建输出。`xcodebuild` 的输出写进构建日志，构建结束后控制台给出它的链接（`Build log: …`）；构建失败时，控制台还会列出错误行。错误和警告照常进入 **问题** 工具窗口。模拟器的 `Class … is implemented in both` 警告和 `simctl` 的 `<bundle id>: <pid>` 行不显示。
+
 ### Xcode 测试的覆盖率
 
 对 Xcode 测试配置使用 **运行 › 使用覆盖率运行**，IDE 会执行 `xcodebuild test -enableCodeCoverage YES`，再用 `xcrun xccov` 读取结果包。[覆盖率](/zh/guide/coverage)工具窗口和编辑器边栏只显示项目中 App 和框架的源文件；只由测试目标（`.xctest` 包）编译的文件和项目之外的文件（例如 SDK 和 DerivedData）不计入。已执行、但其中有一段代码没有执行的行（例如跳过了 `else` 的 `if`）标为部分覆盖。

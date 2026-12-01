@@ -88,8 +88,10 @@ import { iconNode } from "@/ui/iconNode";
 import { isMarkdownPath } from "../fileKinds";
 import { attachPanZoom } from "../panZoom";
 import { createPreviewImageLoader } from "../previewImages";
+import { usePreviewSourcePath } from "../usePreviewSourcePath";
 import { patchPreviewBlocks, hasPreviewBlocks } from "./previewBlocks";
 import { createPreviewWorker } from "./previewWorker";
+import { markTableMath } from "./tableMath";
 
 /**
  * Line of the heading `anchor` in the Markdown file `path`, from an open editor's text (unsaved
@@ -143,7 +145,9 @@ export function MarkdownEditor({
   actionsInTabs?: boolean;
 }) {
   const mode = useMarkdownModes((s) => modeOf(s, tabId));
+  const shown = useEditorShown();
   const stacked = useMarkdownPreviewLayout() === "stacked";
+  const sourcePath = usePreviewSourcePath(path, tabId, shown && mode !== "editor");
   useEffect(() => pinMarkdownMode(tabId), [tabId]);
   const ref = useRef<HTMLDivElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
@@ -155,7 +159,7 @@ export function MarkdownEditor({
   useEffect(() => {
     const el = editorRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const viewOf = () => editorsFor(path).find((ed) => ed.tabId === tabId || el.contains(ed.view.dom))?.view;
+    const viewOf = () => editorsFor(sourcePath).find((ed) => ed.tabId === tabId || el.contains(ed.view.dom))?.view;
     let width = el.clientWidth;
     let anchor: ReturnType<typeof sourceResizeAnchor>;
     let pending = false;
@@ -198,7 +202,7 @@ export function MarkdownEditor({
       unsubscribe();
       ro.disconnect();
     };
-  }, [path, tabId]);
+  }, [sourcePath, tabId]);
 
   const splitBounds = mode === "split" ? { minSize: "10%", maxSize: "90%" } : {};
   const storageKey = stacked ? `${SPLIT_STORAGE_KEY}.stacked` : SPLIT_STORAGE_KEY;
@@ -228,7 +232,7 @@ export function MarkdownEditor({
                 </div>
               }
             >
-              <MarkdownPreview path={path} tabId={tabId} sync={mode === "split"} />
+              <MarkdownPreview path={sourcePath} filePath={path} tabId={tabId} sync={mode === "split"} />
             </Suspense>
           </SplitPanel>
         )}
@@ -310,6 +314,10 @@ const parkedPreviews = new WeakMap<EditorView, { source: Text; root: HTMLElement
 const previewGraphics = new WeakMap<HTMLElement, Map<string, HTMLElement[]>>();
 const highlightedCode = new WeakSet<HTMLElement>();
 const MATH_ATTRIBUTE = ' data-math="';
+
+function hasMathMarkup(html: string): boolean {
+  return html.includes(MATH_ATTRIBUTE) || (/<table[\s>]/i.test(html) && /[$\\]/.test(html));
+}
 
 function previewMarkup(source: Text, render: (text: string) => MarkdownMarkup, view: EditorView | null | undefined) {
   const parked = view && parkedPreviews.get(view);
@@ -403,7 +411,17 @@ function attachCodeCopy(pre: HTMLElement, source: string) {
   block.append(pre, button);
 }
 
-function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; sync: boolean }) {
+function MarkdownPreview({
+  path,
+  filePath,
+  tabId,
+  sync,
+}: {
+  path: string;
+  filePath: string;
+  tabId: string;
+  sync: boolean;
+}) {
   const shown = useEditorShown();
   const text = useLiveMarkdown((s) => s[path]?.text);
   const edit = useLiveMarkdown((s) => s[path]?.edit ?? null);
@@ -450,9 +468,7 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
     return offsets;
   }, [renderedSource, sync]);
   const hasMath =
-    typeof markup === "string"
-      ? markup.includes(MATH_ATTRIBUTE)
-      : markup.some((block) => block.html.includes(MATH_ATTRIBUTE));
+    typeof markup === "string" ? hasMathMarkup(markup) : markup.some((block) => hasMathMarkup(block.html));
   const renderSvg = hasMath ? use(loadSvgRenderer()) : null;
   const ref = useRef<HTMLDivElement>(null);
   const linkRequest = useRef(0);
@@ -497,12 +513,13 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
         const previousContent = previous.firstElementChild;
         const patch =
           typeof markup !== "string" &&
-          !markup.some((block) => block.html.includes(MATH_ATTRIBUTE) && declaresMathMacros(block.html));
+          !markup.some((block) => hasMathMarkup(block.html) && declaresMathMacros(block.html));
         const content =
           patch && previousContent instanceof HTMLElement && hasPreviewBlocks(previousContent)
             ? previousContent
             : newPreviewContent(patch ? "" : markdownMarkupHtml(markup));
         if (patch) patchPreviewBlocks(content, markup);
+        if (hasMath && content.querySelector("table")) markTableMath(content);
         previewGraphics.set(root, typesetPreview(content, previous, renderSvg));
         if (content.parentElement !== root) root.replaceChildren(content);
       }
@@ -516,7 +533,7 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
     return () => {
       if (view) parkedPreviews.set(view, { source: renderedSource, markup, root });
     };
-  }, [markup, renderedSource, slot, renderSvg]);
+  }, [markup, renderedSource, slot, renderSvg, hasMath]);
 
   const editingMarkdown = edit !== null;
   // Reuse cached diagrams before paint and keep their SVGs visible during source edits
@@ -629,7 +646,7 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
         bindImageUrl(img, src, false);
         return;
       }
-      const target = resolveLink(path, src);
+      const target = resolveLink(filePath, src);
       if (target?.kind !== "file") {
         img.classList.add(styles.blocked!);
         img.title = "Remote images are not loaded";
@@ -652,7 +669,7 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
       images.dispose();
       for (const img of imgs) img.onload = null;
     };
-  }, [markup, path, shown]);
+  }, [markup, filePath, shown]);
 
   useLayoutEffect(() => {
     const root = ref.current;
@@ -1067,7 +1084,7 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
       return;
     }
     e.preventDefault();
-    const target = resolveLink(path, a.getAttribute("href") ?? "");
+    const target = resolveLink(filePath, a.getAttribute("href") ?? "");
     if (!target) return;
     const request = ++linkRequest.current;
     const scrollTo = (id: string) => {
@@ -1080,7 +1097,7 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
     };
     if (target.kind === "external") openExternal(target.url);
     else if (target.kind === "anchor") scrollTo(target.id);
-    else if (target.path === path && target.anchor) scrollTo(target.anchor);
+    else if (target.path === filePath && target.anchor) scrollTo(target.anchor);
     else
       void (async () => {
         const line = target.line ?? (target.anchor ? await anchorLine(target.path, target.anchor) : undefined);
