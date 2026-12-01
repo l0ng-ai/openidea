@@ -798,7 +798,22 @@ impl WorkingCopy {
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                std::fs::write(&path, bytes)?;
+                // As svn would put it there: a link (`svn:special`) as a link, `svn:executable`
+                // executable.
+                let mode = self.file_mode_at(&path, Some("BASE"))?;
+                let link = String::from_utf8_lossy(&bytes).strip_prefix("link ").map(str::to_owned);
+                match (mode.as_deref(), link) {
+                    #[cfg(unix)]
+                    (Some("120000"), Some(to)) => std::os::unix::fs::symlink(to, &path)?,
+                    _ => std::fs::write(&path, bytes)?,
+                }
+                #[cfg(unix)]
+                if mode.as_deref() == Some("100755") {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mut permissions = std::fs::metadata(&path)?.permissions();
+                    permissions.set_mode(permissions.mode() | 0o111);
+                    std::fs::set_permissions(&path, permissions)?;
+                }
                 restored.push(path);
             }
             whole.retain(|t| !restored.contains(t));
@@ -1633,34 +1648,38 @@ impl Backend for WorkingCopy {
     /// resolve --accept working` for conflicted ones; changed files need nothing
     /// (there is no index).
     fn stage(&self, paths: &[PathBuf]) -> IdeResult<()> {
-        let entries = self.entries_selected(paths)?;
-        let pick =
-            |item: &str| outermost(entries.iter().filter(|e| e.item == item).map(|e| PathBuf::from(&e.path)).collect());
-        let (new, missing) = (pick("unversioned"), pick("missing"));
-        // Staging a conflicted file marks it resolved, as `git add` does after the merge editor.
-        let conflicted: Vec<PathBuf> = entries
-            .iter()
-            .filter(|e| e.item == "conflicted" || e.tree_conflicted || e.props == "conflicted")
-            .map(|e| PathBuf::from(&e.path))
-            // Only a file that was named: staging a folder resolves nothing below it.
-            .filter(|path| paths.contains(path))
-            .collect();
-        if !conflicted.is_empty() {
-            self.resolve(&conflicted, crate::ResolveAccept::Working)?;
-        }
-        self.add(&new)?;
-        for chunk in missing.chunks(BATCH) {
-            self.run(&[args(["delete", "--force"]), chunk.iter().map(|p| target(p)).collect()].concat())?;
-        }
-        Ok(())
+        // Its svn commands and the file steps between them run as one write.
+        self.exclusively(|| {
+            let entries = self.entries_selected(paths)?;
+            let pick = |item: &str| {
+                outermost(entries.iter().filter(|e| e.item == item).map(|e| PathBuf::from(&e.path)).collect())
+            };
+            let (new, missing) = (pick("unversioned"), pick("missing"));
+            // Staging a conflicted file marks it resolved, as `git add` does after the merge editor.
+            let conflicted: Vec<PathBuf> = entries
+                .iter()
+                .filter(|e| e.item == "conflicted" || e.tree_conflicted || e.props == "conflicted")
+                .map(|e| PathBuf::from(&e.path))
+                // Only a file that was named: staging a folder resolves nothing below it.
+                .filter(|path| paths.contains(path))
+                .collect();
+            if !conflicted.is_empty() {
+                self.resolve(&conflicted, crate::ResolveAccept::Working)?;
+            }
+            self.add(&new)?;
+            for chunk in missing.chunks(BATCH) {
+                self.run(&[args(["delete", "--force"]), chunk.iter().map(|p| target(p)).collect()].concat())?;
+            }
+            Ok(())
+        })
     }
 
     fn unstage(&self, paths: &[PathBuf]) -> IdeResult<()> {
-        self.unschedule(paths)
+        self.exclusively(|| self.unschedule(paths))
     }
 
     fn discard(&self, paths: &[PathBuf]) -> IdeResult<()> {
-        self.revert(paths)
+        self.exclusively(|| self.revert(paths))
     }
 
     fn commit(
@@ -1682,7 +1701,7 @@ impl Backend for WorkingCopy {
         if options.author.as_deref().is_some_and(|a| !a.trim().is_empty()) || options.author_date.is_some() {
             return Err(unsupported("Another author or date"));
         }
-        self.submit(message, options)
+        self.exclusively(|| self.submit(message, options))
     }
 
     fn pending_changes(
@@ -1723,30 +1742,47 @@ impl Backend for WorkingCopy {
     }
 
     fn files_added(&self, paths: &[PathBuf]) -> IdeResult<()> {
-        // A file deleted and created again (the IDE's overwrite: Delete, then a new file of that
-        // name): the deletion is taken back, keeping the new content, instead of a replacement.
-        let mut paths = outermost(self.inside(paths));
-        let deleted: Vec<PathBuf> = self
-            .entries_of(&paths)?
-            .into_iter()
-            .filter(|e| e.item == "deleted" && e.moved_to.is_none() && Path::new(&e.path).is_file())
-            .map(|e| PathBuf::from(e.path))
-            .collect();
-        for path in &deleted {
-            let content = std::fs::read(path)?;
-            self.run(&[args(["revert", "--depth", "empty"]), vec![target(path)]].concat())?;
-            std::fs::write(path, content)?;
-        }
-        paths.retain(|p| !deleted.contains(p));
-        // `svn add` of a named path adds it even where `svn:ignore` covers it (a build folder).
-        let mut kept = Vec::with_capacity(paths.len());
-        for path in paths.drain(..) {
-            if !self.is_ignored(&path)? {
-                kept.push(path);
+        // Its svn commands and the file steps between them run as one write.
+        self.exclusively(|| {
+            // A file deleted and created again (the IDE's overwrite: Delete, then a new file of that
+            // name): the deletion is taken back, keeping the new content, instead of a replacement.
+            let mut paths = outermost(self.inside(paths));
+            let deleted: Vec<PathBuf> = self
+                .entries_of(&paths)?
+                .into_iter()
+                .filter(|e| e.item == "deleted" && e.moved_to.is_none() && Path::new(&e.path).is_file())
+                .map(|e| PathBuf::from(e.path))
+                .collect();
+            if !deleted.is_empty() {
+                // The new files are parked on disk while svn reverts (put back if it fails), then
+                // take the place of the base svn put back.
+                let mut parked = Leftovers::default();
+                parked.carry.extend(deleted.iter().map(|p| (p.clone(), p.clone())));
+                parked.stash_away(self.wc_root())?;
+                parked.reverting(|| {
+                    for chunk in deleted.chunks(BATCH) {
+                        self.run(
+                            &[args(["revert", "--depth", "empty"]), chunk.iter().map(|p| target(p)).collect()].concat(),
+                        )?;
+                    }
+                    Ok(())
+                })?;
+                for path in &deleted {
+                    remove(path);
+                }
+                parked.clean_up();
             }
-        }
-        self.add(&kept)?;
-        Ok(())
+            paths.retain(|p| !deleted.contains(p));
+            // `svn add` of a named path adds it even where `svn:ignore` covers it (a build folder).
+            let mut kept = Vec::with_capacity(paths.len());
+            for path in paths.drain(..) {
+                if !self.is_ignored(&path)? {
+                    kept.push(path);
+                }
+            }
+            self.add(&kept)?;
+            Ok(())
+        })
     }
 
     fn files_deleted(&self, paths: &[PathBuf]) -> IdeResult<()> {
@@ -1768,7 +1804,7 @@ impl Backend for WorkingCopy {
     }
 
     fn file_moved(&self, from: &Path, to: &Path) -> IdeResult<()> {
-        self.record_move(from, to)
+        self.exclusively(|| self.record_move(from, to))
     }
 
     fn nested_roots(&self) -> Vec<PathBuf> {

@@ -1048,3 +1048,51 @@ fn lines_of_a_project_in_a_folder_that_needs_escaping() {
     let listed = repo.svn(&repo.base, &["list", &format!("{project}/branches/side")]);
     assert!(!listed.contains("trunk"), "{listed}");
 }
+
+/// Review of #7266: an operation that reads, parks files, reverts and puts them back (Rollback)
+/// is one write: another of the IDE's writes is refused also between its svn commands. svn as
+/// a wrapper whose `status` is slow (Rollback reads the status first).
+#[cfg(unix)]
+#[test]
+fn a_rollback_holds_the_working_copy_between_its_commands() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let a = write(&wc, "a.txt", "a\n");
+    let b = write(&wc, "b.txt", "b\n");
+    commit(&wc, &[a.clone(), b.clone()], "base");
+    std::fs::write(&a, "a\nedited\n").unwrap();
+    let slow = repo.base.join("slow");
+    let wrapper = repo.base.join("svn-wrapper");
+    let real = which("svn").unwrap();
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = status ] && [ -e '{slow}' ]; then touch '{slow}.started'; sleep 1; fi\nexec '{real}' \"$@\"\n",
+            slow = slow.display(),
+            real = real.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let ctx = Arc::new(ide_svn::SvnContext::new(ide_svn::Settings {
+        executable: Some(wrapper),
+        config_dir: Some(config_dir().to_path_buf()),
+        ..ide_svn::Settings::default()
+    }));
+    let one = WorkingCopy::discover(wc.root(), ctx.clone()).unwrap().unwrap();
+    let two = WorkingCopy::discover(wc.root(), ctx).unwrap().unwrap();
+    std::fs::write(&slow, "").unwrap();
+    std::thread::scope(|s| {
+        let rollback = s.spawn(|| one.discard(std::slice::from_ref(&a)));
+        while !repo.base.join("slow.started").exists() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let err = two.set_property(&b, "y", Some("2")).unwrap_err();
+        assert!(err.message.starts_with("the working copy is locked"), "{err:?}");
+        rollback.join().unwrap().unwrap();
+    });
+    std::fs::remove_file(&slow).unwrap();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "a\n");
+    two.set_property(&b, "y", Some("2")).unwrap();
+}

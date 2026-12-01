@@ -1968,3 +1968,29 @@ fn m4_delete_then_create_is_an_edit() {
     assert_eq!(svn_status(&repo, &wc), "M       a.txt\n");
     assert_eq!(std::fs::read_to_string(p("a.txt")).unwrap(), "new content\n");
 }
+
+/// Review of #7266: a file put back in a moved folder is put back as svn has it: a link as a
+/// link, an executable file executable (they came back as plain files).
+#[cfg(unix)]
+#[test]
+fn m4_rollback_in_a_moved_folder_restores_links_and_executables() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "dir1/run.sh", "#!/bin/sh\n");
+    std::fs::set_permissions(p("dir1/run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    write(&wc, "dir1/target.txt", "t\n");
+    std::os::unix::fs::symlink("target.txt", p("dir1/link")).unwrap();
+    repo.svn(wc.root(), &["add", "-q", "dir1"]);
+    repo.svn(wc.root(), &["commit", "-q", "-m", "base"]);
+    repo.svn(wc.root(), &["move", "-q", "dir1", "dir2"]);
+    std::fs::remove_file(p("dir2/run.sh")).unwrap();
+    std::fs::remove_file(p("dir2/link")).unwrap();
+    wc.discard(&[p("dir2/run.sh"), p("dir2/link")]).unwrap();
+    let mode = std::fs::metadata(p("dir2/run.sh")).unwrap().permissions().mode();
+    assert_eq!(mode & 0o111, 0o111, "{mode:o}");
+    assert_eq!(std::fs::read_link(p("dir2/link")).unwrap(), Path::new("target.txt"));
+    let status = svn_status(&repo, &wc);
+    assert!(!status.contains("dir2/link") && !status.contains("dir2/run.sh"), "{status}");
+}
