@@ -147,7 +147,9 @@ fn files_below(dir: &Path) -> Vec<PathBuf> {
         for entry in entries.flatten() {
             let path = entry.path();
             if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                if !matches!(entry.file_name().to_str(), Some(".svn" | ".git" | ".hg")) {
+                // Another repository's checkout inside is not this working copy's (as for Add).
+                let other = [".git", ".svn", ".hg"].iter().any(|m| path.join(m).exists());
+                if !matches!(entry.file_name().to_str(), Some(".svn" | ".git" | ".hg")) && !other {
                     stack.push(path);
                 }
             } else {
@@ -903,13 +905,23 @@ impl WorkingCopy {
             }
         }
         self.stage(&schedule)?;
-        // Checked once svn knows the new files; a refused commit takes back what it scheduled.
+        // A commit that fails takes back what it scheduled (not one cancelled or timed out,
+        // which may have gone through on the server).
+        self.submit_scheduled(message, options, &selection).inspect_err(|e| {
+            if !matches!(e.kind, ErrorKind::Cancelled | ErrorKind::TimedOut) {
+                let _ = self.unschedule(&schedule);
+            }
+        })
+    }
+
+    /// [`submit`](Self::submit) once svn knows the new files of `selection`.
+    fn submit_scheduled(&self, message: &str, options: &CommitOptions, selection: &[StatusEntry]) -> IdeResult<String> {
         let all = self.entries(&[])?;
         let plan = || -> IdeResult<Vec<PathBuf>> {
             let by_path: HashMap<&str, &StatusEntry> = all.iter().map(|e| (e.path.as_str(), e)).collect();
             let chosen: HashSet<&str> = selection.iter().map(|e| e.path.as_str()).collect();
             let mut targets: Vec<PathBuf> = Vec::new();
-            for e in &selection {
+            for e in selection {
                 let path = PathBuf::from(&e.path);
                 // A move commits with its other half.
                 targets.extend(e.moved_from.iter().chain(&e.moved_to).map(PathBuf::from));
@@ -956,13 +968,7 @@ impl WorkingCopy {
             targets.dedup();
             Ok(targets)
         };
-        let targets = match plan() {
-            Ok(targets) => targets,
-            Err(e) => {
-                let _ = self.unschedule(&schedule);
-                return Err(e);
-            }
-        };
+        let targets = plan()?;
         let mut text = tempfile::NamedTempFile::new()?;
         text.write_all(message.as_bytes())?;
         text.flush()?;

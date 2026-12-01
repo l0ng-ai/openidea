@@ -8,7 +8,7 @@ mod common;
 
 use common::*;
 use ide_core::CancellationToken;
-use ide_vcs::{Backend, ChangeKind, LogQuery, TextEncoding};
+use ide_vcs::{Backend, ChangeKind, CommitOptions, LogQuery, TextEncoding};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -1993,4 +1993,44 @@ fn m4_rollback_in_a_moved_folder_restores_links_and_executables() {
     assert_eq!(std::fs::read_link(p("dir2/link")).unwrap(), Path::new("target.txt"));
     let status = svn_status(&repo, &wc);
     assert!(!status.contains("dir2/link") && !status.contains("dir2/run.sh"), "{status}");
+}
+
+/// Review of #7266, point 3: a new folder committed with a file left out schedules its files one
+/// by one; another repository's checkout in it is not among them (it went in, `.git` and all).
+#[test]
+fn m4_commit_of_a_folder_with_exclusions_leaves_a_nested_repository_out() {
+    let Some(repo) = repo() else { return };
+    if !have(&["git"]) {
+        return;
+    }
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "new/a.txt", "a\n");
+    write(&wc, "new/b.txt", "b\n");
+    write(&wc, "new/sub/x.txt", "x\n");
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(p("new/sub")).status().unwrap().success());
+    let options =
+        CommitOptions { stage: vec![p("new").into()], exclude: vec![p("new/b.txt").into()], ..Default::default() };
+    let rev = wc.commit("new", &options, &|_: &Path| Ok(utf8())).unwrap();
+    let files: Vec<String> = wc.commit_files(&rev).unwrap().into_iter().map(|f| f.path).collect();
+    assert_eq!(files, ["new/a.txt"], "{files:?}");
+    let status = svn_status(&repo, &wc);
+    assert!(status.contains("?       new/sub\n") && status.contains("?       new/b.txt"), "{status}");
+}
+
+/// Review of #7266, point 3: a commit the server turns away (a pre-commit hook) takes back what it
+/// scheduled: new files are unversioned again, as before the commit.
+#[cfg(unix)]
+#[test]
+fn m4_a_rejected_commit_takes_back_what_it_scheduled() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let hook = repo.base.join("repo/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\necho 'not today' >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fresh = write(&wc, "fresh.txt", "f\n");
+    let err = wc.commit("fresh", &chosen(&wc, std::slice::from_ref(&fresh)), &|_: &Path| Ok(utf8())).unwrap_err();
+    assert!(err.message.contains("not today"), "{err:?}");
+    assert_eq!(rows(&wc), ["fresh.txt:Untracked"]);
 }
