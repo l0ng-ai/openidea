@@ -100,6 +100,18 @@ describe("Git toolbar repository", () => {
     expect(ipc.branchInfo.mock.calls).toEqual([[service]]);
   });
 
+  it("shows only the branch on the button and names the repository in the tooltip (#7288)", async () => {
+    const feature = { ...secondary, head: "feature/a-very-long-branch" };
+    ipc.branchInfo.mockImplementation(async (repo: string) => result(repo === primary ? main : feature));
+    useVcs.setState({ heads: { [primary]: main, [service]: feature } });
+    editor.path = `${service}/diagram.png`;
+    const { container } = render(<BranchWidget />);
+    const button = container.querySelector("[data-branches-widget]")!;
+    await vi.waitFor(() => expect(button.textContent).toContain("feature/a-very-long-branch"));
+    expect(button.textContent).not.toContain("service");
+    expect(button.getAttribute("data-tooltip") ?? button.getAttribute("title") ?? "").toContain("Repository: service");
+  });
+
   it("discards a previous repository's response and refreshes on ref changes with the same HEAD", async () => {
     useVcs.setState({ branchRoot: null });
     const reply = deferred<ReturnType<typeof result>>();
