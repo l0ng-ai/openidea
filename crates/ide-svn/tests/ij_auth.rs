@@ -467,10 +467,9 @@ fn http_basic_login_reaches_the_server() {
 
 /// A self-signed HTTPS server asking for Basic authentication (Python's `http.server`; it
 /// turns every login away): its URL, the file listing each request's `Authorization`, and
-/// the server. `None` without `python3` or `openssl`, helpers that are not what is tested.
+/// the server. `None` without `python3` or `openssl` locally; CI must have them (`have`).
 fn https_server(base: &Path) -> Option<(String, PathBuf, Server)> {
-    let works = |cmd: &str, arg: &str| Command::new(cmd).arg(arg).output().is_ok_and(|o| o.status.success());
-    if !works("openssl", "version") || !works("python3", "--version") {
+    if !have(&["openssl", "python3"]) {
         return None;
     }
     let made = Command::new("openssl")

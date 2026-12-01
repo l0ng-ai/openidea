@@ -12,8 +12,10 @@ use std::pin::Pin;
 use std::process::{Command, Stdio};
 
 /// Allowed in Restricted Mode and not swept: none of them starts git for the project.
-const NOT_THE_PROJECT_REPOSITORY: [&str; 8] = [
+const NOT_THE_PROJECT_REPOSITORY: [&str; 10] = [
     "vcs_clone",        // clones a URL the user gives into a new folder
+    "svn_checkout",     // checks a URL the user gives out into a new folder
+    "svn_version",      // the version of svn on PATH, run in a temporary folder
     "vcs_diff_hunks",   // compares two texts
     "vcs_detected_git", // looks for the git executable
     "vcs_shelves",      // the shelf and the changelists are files of the IDE
@@ -362,13 +364,13 @@ async fn restricted_vcs_commands_run_no_program_of_the_repository() {
         call!("vcs_init", "", vcs::vcs_init(host, w, project.root.clone())),
     ];
 
-    // The sweep covers every `vcs_*` command declared `trust = always`: a newly allowed one fails
+    // The sweep covers every `vcs_*` and `svn_*` command declared `trust = always`: a newly allowed one fails
     // here until it is swept or listed as not touching the project's repository.
     let dispatcher = ide_host::rpc::Dispatcher::standard();
     let allowed: BTreeSet<&str> = dispatcher
         .commands()
         .into_iter()
-        .filter(|c| c.starts_with("vcs_") && dispatcher.trust(c) == Some(TrustClass::Always))
+        .filter(|c| (c.starts_with("vcs_") || c.starts_with("svn_")) && dispatcher.trust(c) == Some(TrustClass::Always))
         .collect();
     let swept: BTreeSet<&str> = calls.iter().map(|(command, _, _)| *command).collect();
     let known: BTreeSet<&str> = swept.iter().copied().chain(NOT_THE_PROJECT_REPOSITORY).collect();

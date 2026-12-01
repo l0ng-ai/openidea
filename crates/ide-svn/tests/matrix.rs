@@ -479,13 +479,14 @@ fn m2_old_format_and_stale_lock() {
 #[test]
 fn m2_git_inside_a_working_copy() {
     let Some(repo) = repo() else { return };
+    if !have(&["git"]) {
+        return;
+    }
     let wc = repo.checkout("wc");
     let git = wc.root().join("tool");
     std::fs::create_dir(&git).unwrap();
     let status = std::process::Command::new("git").arg("init").arg("-q").arg(&git).status();
-    if !status.is_ok_and(|s| s.success()) {
-        return;
-    }
+    assert!(status.is_ok_and(|s| s.success()));
     std::fs::write(git.join("g.txt"), "g\n").unwrap();
     assert_eq!(rows(&wc), ["tool:Untracked"]);
     // Discarding the root, or the Git checkout's own row, never deletes another repository.

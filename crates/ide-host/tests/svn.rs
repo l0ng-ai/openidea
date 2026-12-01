@@ -722,7 +722,9 @@ async fn a_checkout_reports_progress_and_can_be_cancelled() {
             .spawn()
             .unwrap(),
     );
+    let started = std::time::Instant::now();
     while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(started.elapsed() < Duration::from_secs(10), "svnserve did not start");
         std::thread::sleep(Duration::from_millis(50));
     }
     let pid = server.0.id().to_string();
