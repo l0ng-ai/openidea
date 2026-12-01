@@ -2702,6 +2702,8 @@ export class EditorController implements SlotHost {
         : []),
       { kind: "action", action: "file.settings", arg: "editor.general.editorTabs", label: "Configure Editor Tabs…" },
       { kind: "separator" },
+      { kind: "action", action: "editor.reopenClosedTab", disabled: !reopenClosed(useTabs.getState()) },
+      { kind: "separator" },
       ...(path
         ? ([
             // Contributed groups (Run / Debug '…', More Run/Debug ›), each followed by a separator.
