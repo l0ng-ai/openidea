@@ -503,14 +503,11 @@ fn cached_settings(
     Ok(settings)
 }
 
-/// Folders [`project_stamp`] doesn't look into: dependencies and build output.
-const UNSTAMPED_DIRS: [&str; 7] =
-    ["SourcePackages", "Pods", "Carthage", "DerivedData", "build", "node_modules", "Tuist"];
-
 /// A hash of the paths and modification times of the files in `dir` that decide build settings:
 /// `project.pbxproj`, `contents.xcworkspacedata`, `*.xcscheme`, `*.xcconfig` and
-/// `Package.resolved`, four levels deep, outside hidden and [`UNSTAMPED_DIRS`] folders. A change
-/// there (Tuist or XcodeGen regenerating the project, an edited xcconfig) reads the settings again.
+/// `Package.resolved`, four levels deep, outside `Tuist` and the folders discovery skips
+/// ([`ide_core::project_roots::is_skipped_dir`]). A change there (Tuist or XcodeGen regenerating
+/// the project, an edited xcconfig) reads the settings again.
 /// An xcconfig deeper than that, or an `#include` from outside `dir`, is missed until the IDE restarts.
 pub fn project_stamp(dir: &Path) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -523,7 +520,7 @@ pub fn project_stamp(dir: &Path) -> u64 {
             let name = name.to_string_lossy();
             let Ok(meta) = entry.metadata() else { continue };
             if meta.is_dir() {
-                if depth > 1 && !name.starts_with('.') && !UNSTAMPED_DIRS.contains(&name.as_ref()) {
+                if depth > 1 && name != "Tuist" && !ide_core::project_roots::is_skipped_dir(&name) {
                     walk(&entry.path(), depth - 1, hasher);
                 }
             } else if name == "project.pbxproj"
@@ -661,9 +658,414 @@ pub fn prepare(dir: &Path, config: &mut crate::RunConfig, progress: Progress) ->
     Ok(())
 }
 
+/// Error lines of a failed build shown on the console; the rest stay in the build log.
+const MAX_CONSOLE_ERRORS: usize = 100;
+
+/// Splits a `kind = "xcode"` run's output the way Xcode does: everything `xcodebuild` prints up
+/// to its `** BUILD SUCCEEDED **` / `** BUILD FAILED **` line goes to the build log, the rest is
+/// the app's console. A failed build puts its error lines (or, without any, the log's last lines)
+/// on the console. The app's console loses `simctl`'s `<bundle id>: <pid>` lines, except the
+/// first one while a debugger waits for it ([`WAIT_FOR_DEBUGGER_PARAM`]), and the Objective-C
+/// runtime's `Class … is implemented in both` warnings.
+pub struct RunOutputSplit {
+    building: bool,
+    wait_for_debugger: bool,
+    announced: bool,
+    log_path: String,
+    /// Unfinished lines of stdout and stderr: a build line, or the start of an app line that
+    /// may still turn out to be noise.
+    partial: [String; 2],
+    /// The app line being written on stdout / stderr was already passed on.
+    passing: [bool; 2],
+    errors: Vec<String>,
+    tail: std::collections::VecDeque<String>,
+    /// The build failed: what `xcodebuild` prints after its result line (the failed commands)
+    /// goes to both, and the console names the log at the end.
+    failed: bool,
+    /// The process has printed something: a system line starting a new line after that is
+    /// its exit (`Process finished with exit code …`), the one place [`Self::finish`] runs.
+    printed: bool,
+}
+
+/// What a chunk of a run's output became: text for the build log and chunks for the console.
+#[derive(Debug, Default, PartialEq)]
+pub struct SplitOutput {
+    pub log: String,
+    pub console: Vec<crate::OutputChunk>,
+}
+
+impl RunOutputSplit {
+    /// `log_path` is where the caller writes [`SplitOutput::log`]; the console links it (a
+    /// `:1` makes the console's file links take it).
+    pub fn new(log_path: &Path, wait_for_debugger: bool) -> Self {
+        RunOutputSplit {
+            building: true,
+            wait_for_debugger,
+            announced: false,
+            log_path: log_path.to_string_lossy().into_owned(),
+            partial: Default::default(),
+            passing: [false; 2],
+            errors: Vec::new(),
+            tail: Default::default(),
+            failed: false,
+            printed: false,
+        }
+    }
+
+    pub fn feed(&mut self, chunk: crate::OutputChunk) -> SplitOutput {
+        let mut out = SplitOutput::default();
+        let (i, text) = match chunk {
+            crate::OutputChunk::Stdout { text } => (0, text),
+            crate::OutputChunk::Stderr { text } => (1, text),
+            crate::OutputChunk::System { text } => {
+                // Other system lines (a note, a stop command) can come while it still builds.
+                if self.printed && text.starts_with('\n') {
+                    out = self.finish();
+                }
+                out.console.push(crate::OutputChunk::System { text });
+                return out;
+            }
+        };
+        self.printed = true;
+        let mut rest = text.as_str();
+        while self.building && !rest.is_empty() {
+            let end = rest.find('\n').map_or(rest.len(), |e| e + 1);
+            self.partial[i].push_str(&rest[..end]);
+            rest = &rest[end..];
+            if self.partial[i].ends_with('\n') {
+                let line = std::mem::take(&mut self.partial[i]);
+                self.build_line(line, &mut out);
+            }
+        }
+        if self.failed {
+            out.log.push_str(rest);
+        }
+        for piece in rest.split_inclusive('\n') {
+            self.app_text(i, piece, &mut out.console);
+        }
+        out
+    }
+
+    /// Whether the output is still the build's.
+    pub fn building(&self) -> bool {
+        self.building
+    }
+
+    /// The end of the run, called by [`Self::feed`] on the process's exit line: a build that never finished (`xcodebuild` failed before its result
+    /// line) shows its errors, an unfinished app line is passed on.
+    fn finish(&mut self) -> SplitOutput {
+        let mut out = SplitOutput::default();
+        if self.building {
+            for i in 0..2 {
+                let line = std::mem::take(&mut self.partial[i]);
+                if !line.is_empty() {
+                    self.build_line(line + "\n", &mut out);
+                }
+            }
+            if self.building {
+                self.build_finished(Built::Failed, None, &mut out);
+            }
+        }
+        for i in 0..2 {
+            let text = std::mem::take(&mut self.partial[i]);
+            if self.failed {
+                out.log.push_str(&text);
+            }
+            if !text.is_empty() && !self.noise(text.trim_end()) {
+                out.console.push(chunk(i, text));
+            }
+        }
+        if std::mem::take(&mut self.failed) {
+            out.console.push(self.log_line());
+        }
+        out
+    }
+
+    fn log_line(&self) -> crate::OutputChunk {
+        crate::OutputChunk::Stdout { text: format!("Build log: {}:1\n", self.log_path) }
+    }
+
+    fn build_line(&mut self, line: String, out: &mut SplitOutput) {
+        let trimmed = line.trim_end();
+        let result = match trimmed {
+            "** BUILD SUCCEEDED **" => Some(Built::Succeeded),
+            "** BUILD FAILED **" => Some(Built::Failed),
+            "** BUILD INTERRUPTED **" => Some(Built::Stopped),
+            _ => None,
+        };
+        if trimmed.contains(": error:") || trimmed.starts_with("error:") {
+            self.errors.push(line.clone());
+        }
+        if self.tail.len() == 20 {
+            self.tail.pop_front();
+        }
+        self.tail.push_back(line.clone());
+        out.log.push_str(&line);
+        if let Some(built) = result {
+            self.build_finished(built, Some(line), out);
+        }
+    }
+
+    fn build_finished(&mut self, built: Built, result: Option<String>, out: &mut SplitOutput) {
+        self.building = false;
+        // A half line of the other stream belongs to the build.
+        for partial in &mut self.partial {
+            out.log.push_str(&std::mem::take(partial));
+        }
+        if built != Built::Failed {
+            let text = if built == Built::Succeeded { "Build succeeded\n" } else { "Build stopped\n" };
+            out.console.push(crate::OutputChunk::System { text: text.into() });
+        } else {
+            out.console.push(crate::OutputChunk::System { text: "Build failed\n".into() });
+            let lines: Vec<String> =
+                if self.errors.is_empty() { self.tail.drain(..).collect() } else { std::mem::take(&mut self.errors) };
+            let more = lines.len().saturating_sub(MAX_CONSOLE_ERRORS);
+            let mut text: String = lines.into_iter().take(MAX_CONSOLE_ERRORS).collect();
+            if more > 0 {
+                text.push_str(&format!("… {more} more errors in the build log\n"));
+            }
+            text.extend(result);
+            if !text.is_empty() {
+                out.console.push(crate::OutputChunk::Stderr { text });
+            }
+            self.failed = true;
+            return;
+        }
+        out.console.push(self.log_line());
+    }
+
+    fn app_text(&mut self, i: usize, piece: &str, console: &mut Vec<crate::OutputChunk>) {
+        let ends = piece.ends_with('\n');
+        if self.passing[i] {
+            self.passing[i] = !ends;
+            console.push(chunk(i, piece.to_owned()));
+            return;
+        }
+        self.partial[i].push_str(piece);
+        let line = &self.partial[i];
+        if ends {
+            let line = std::mem::take(&mut self.partial[i]);
+            if !self.noise(line.trim_end()) {
+                console.push(chunk(i, line));
+            }
+        } else if !may_be_noise(line) {
+            self.passing[i] = true;
+            console.push(chunk(i, std::mem::take(&mut self.partial[i])));
+        }
+    }
+
+    /// Whether the app console leaves out `line`.
+    fn noise(&mut self, line: &str) -> bool {
+        if line.starts_with("objc[") && line.contains(" is implemented in both ") {
+            return true;
+        }
+        if !is_launch_announce(line) {
+            return false;
+        }
+        let keep = self.wait_for_debugger && !self.announced;
+        self.announced = true;
+        !keep
+    }
+}
+
+/// How `xcodebuild` ended, from its result line.
+#[derive(Clone, Copy, PartialEq)]
+enum Built {
+    Succeeded,
+    Failed,
+    /// A Stop interrupted it.
+    Stopped,
+}
+
+fn chunk(i: usize, text: String) -> crate::OutputChunk {
+    if i == 0 { crate::OutputChunk::Stdout { text } } else { crate::OutputChunk::Stderr { text } }
+}
+
+/// `simctl launch`'s `<bundle id>: <pid>`.
+fn is_launch_announce(line: &str) -> bool {
+    let Some((id, pid)) = line.split_once(": ") else { return false };
+    id.contains('.')
+        && id.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        && !pid.is_empty()
+        && pid.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Whether the unfinished `line` could still become a line [`RunOutputSplit::noise`] drops, so
+/// it waits for the rest.
+fn may_be_noise(line: &str) -> bool {
+    if line.starts_with("objc[") || "objc[".starts_with(line) {
+        return true;
+    }
+    let (id, pid) = line.split_once(':').unwrap_or((line, ""));
+    let pid = pid.strip_prefix(' ').unwrap_or(pid);
+    id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+        && (pid.is_empty() || pid.chars().all(|c| c.is_ascii_digit()))
+        && (!line.contains(':') || line.ends_with(':') || line.contains(": "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn out(text: &str) -> crate::OutputChunk {
+        crate::OutputChunk::Stdout { text: text.into() }
+    }
+
+    fn err(text: &str) -> crate::OutputChunk {
+        crate::OutputChunk::Stderr { text: text.into() }
+    }
+
+    fn system(text: &str) -> crate::OutputChunk {
+        crate::OutputChunk::System { text: text.into() }
+    }
+
+    /// Feeds `chunks` and the end of the run, returning the build log and the console.
+    fn split(wait: bool, chunks: Vec<crate::OutputChunk>) -> (String, Vec<crate::OutputChunk>) {
+        let mut split = RunOutputSplit::new(Path::new("/c/App.log"), wait);
+        let (mut log, mut console) = (String::new(), Vec::new());
+        let mut parts: Vec<SplitOutput> = chunks.into_iter().map(|c| split.feed(c)).collect();
+        parts.push(split.finish());
+        for part in parts {
+            log.push_str(&part.log);
+            console.extend(part.console);
+        }
+        (log, console)
+    }
+
+    #[test]
+    fn a_successful_build_stays_in_the_log_and_the_app_console_loses_simctl_noise() {
+        let (log, console) = split(
+            false,
+            vec![
+                system("Reading the build settings of scheme App…\n"),
+                out("Command line invocation:\n    xcodebuild -scheme App build\n"),
+                err("--- xcodebuild: WARNING: Using the first of multiple matching destinations\n"),
+                out("CompileSwift normal arm64 /p/App.swift\n** BUILD SUCC"),
+                out("EEDED **\n\nhello from the app\n"),
+                err("objc[123]: Class A is implemented in both /x and /y. One of the two will be used.\n"),
+                out("com.example.App: 4242\nhalf a li"),
+                out("ne\nno newline"),
+            ],
+        );
+        assert_eq!(
+            log,
+            "Command line invocation:\n    xcodebuild -scheme App build\n\
+             --- xcodebuild: WARNING: Using the first of multiple matching destinations\n\
+             CompileSwift normal arm64 /p/App.swift\n** BUILD SUCCEEDED **\n"
+        );
+        assert_eq!(
+            console,
+            [
+                system("Reading the build settings of scheme App…\n"),
+                system("Build succeeded\n"),
+                out("Build log: /c/App.log:1\n"),
+                out("\n"),
+                out("hello from the app\n"),
+                out("half a li"),
+                out("ne\n"),
+                out("no newline"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_build_shows_its_errors() {
+        let (log, console) = split(
+            false,
+            vec![
+                out("CompileSwift normal arm64 /p/App.swift\n"),
+                err("/p/App.swift:3:5: error: cannot find 'x' in scope\n"),
+                out("/p/App.swift:9:1: warning: unused\n** BUILD FAILED **\n"),
+                err("\nThe following build commands failed:\n\tSwiftCompile App.swift\n"),
+            ],
+        );
+        assert!(
+            log.ends_with("** BUILD FAILED **\n\nThe following build commands failed:\n\tSwiftCompile App.swift\n"),
+            "{log}"
+        );
+        assert_eq!(
+            console,
+            [
+                system("Build failed\n"),
+                err("/p/App.swift:3:5: error: cannot find 'x' in scope\n** BUILD FAILED **\n"),
+                err("\n"),
+                err("The following build commands failed:\n"),
+                err("\tSwiftCompile App.swift\n"),
+                out("Build log: /c/App.log:1\n"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_build_that_stops_before_its_result_shows_its_last_lines() {
+        let (_, console) = split(false, vec![out("User defaults from command line:\n"), err("Killed: 9")]);
+        assert_eq!(
+            console,
+            [
+                system("Build failed\n"),
+                err("User defaults from command line:\nKilled: 9\n"),
+                out("Build log: /c/App.log:1\n"),
+            ]
+        );
+        let (_, console) =
+            split(false, vec![err("xcodebuild: error: The project does not contain a scheme named \"X\".\n")]);
+        assert_eq!(console[1], err("xcodebuild: error: The project does not contain a scheme named \"X\".\n"));
+    }
+
+    #[test]
+    fn only_the_exit_line_ends_the_build() {
+        let (log, console) = split(
+            false,
+            vec![
+                system("/bin/sh -c …\n"),
+                out("CompileSwift App.swift\n"),
+                system("kill-app.sh\n"),
+                err("Ld App\n** BUILD SUCCEEDED **\nhi\n"),
+                system("\nProcess finished with exit code 0\n"),
+            ],
+        );
+        assert_eq!(log, "CompileSwift App.swift\nLd App\n** BUILD SUCCEEDED **\n");
+        assert_eq!(
+            console,
+            [
+                system("/bin/sh -c …\n"),
+                system("kill-app.sh\n"),
+                system("Build succeeded\n"),
+                out("Build log: /c/App.log:1\n"),
+                err("hi\n"),
+                system("\nProcess finished with exit code 0\n"),
+            ]
+        );
+        // The exit line of a build that never got to its result line shows the build's end before it.
+        let (_, console) =
+            split(false, vec![err("xcodebuild: error: no scheme\n"), system("\nProcess finished with exit code 65\n")]);
+        assert_eq!(console.first(), Some(&system("Build failed\n")));
+        assert_eq!(console.last(), Some(&system("\nProcess finished with exit code 65\n")));
+    }
+
+    #[test]
+    fn a_stopped_build_says_so() {
+        let (_, console) = split(false, vec![out("CompileSwift\n"), err("** BUILD INTERRUPTED **\n")]);
+        assert_eq!(console, [system("Build stopped\n"), out("Build log: /c/App.log:1\n")]);
+    }
+
+    #[test]
+    fn a_debugger_keeps_the_first_launch_line() {
+        let (_, console) = split(
+            true,
+            vec![out("** BUILD SUCCEEDED **\n"), out("com.example.App: 42\nhi\n"), out("com.example.App: 42\n")],
+        );
+        assert_eq!(&console[2..], [out("com.example.App: 42\n"), out("hi\n")]);
+    }
+
+    #[test]
+    fn recognizes_launch_lines() {
+        assert!(is_launch_announce("com.example.My-App: 123"));
+        assert!(!is_launch_announce("Result: 123"));
+        assert!(!is_launch_announce("com.example.App: 12 apples"));
+        assert!(may_be_noise("com.exam") && may_be_noise("com.example.App: 1") && may_be_noise("obj"));
+        assert!(!may_be_noise("Enter a name: ") && !may_be_noise("x:1"));
+    }
 
     fn fixtures() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/xcode")
