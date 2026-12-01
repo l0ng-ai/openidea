@@ -254,8 +254,9 @@ impl Leftovers {
         }
         // Only under its own name: after a case-only rename is reverted on a case-insensitive
         // file system, `Name.txt` still opens the restored `name.txt`.
+        let mut listed = Listings::default();
         for file in &self.files {
-            if listed_as(file) && file.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
+            if listed.has(file) && file.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
                 let _ = std::fs::remove_file(file);
             }
         }
@@ -263,19 +264,28 @@ impl Leftovers {
         // The deepest first; a folder with anything left in it stays.
         folders.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
         for folder in folders {
-            if listed_as(&folder) {
+            if listed.has(&folder) {
                 let _ = std::fs::remove_dir(folder);
             }
         }
     }
 }
 
-/// Whether `path`'s folder holds an entry of exactly that name (case included). A name stored
-/// in another Unicode form than svn reports it (NFD on disk, NFC from svn) does not match: such
-/// a left-over stays as an unversioned file rather than being deleted.
-fn listed_as(path: &Path) -> bool {
-    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return false };
-    std::fs::read_dir(parent).is_ok_and(|mut entries| entries.any(|e| e.is_ok_and(|e| e.file_name() == name)))
+/// The names in folders, each folder read once.
+#[derive(Default)]
+struct Listings(HashMap<PathBuf, HashSet<std::ffi::OsString>>);
+
+impl Listings {
+    /// Whether `path`'s folder holds an entry of exactly that name (case included). A name
+    /// stored in another Unicode form than svn reports it (NFD on disk, NFC from svn) does not
+    /// match: such a left-over stays as an unversioned file rather than being deleted.
+    fn has(&mut self, path: &Path) -> bool {
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return false };
+        let names = self.0.entry(parent.to_path_buf()).or_insert_with(|| {
+            std::fs::read_dir(parent).map(|d| d.filter_map(|e| Some(e.ok()?.file_name())).collect()).unwrap_or_default()
+        });
+        names.contains(name)
+    }
 }
 
 fn remove(path: &Path) {
