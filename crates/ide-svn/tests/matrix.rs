@@ -1515,3 +1515,96 @@ fn m8_log_paging_and_annotate_of_a_new_file() {
     assert_eq!(blame.len(), 2);
     assert!(blame.iter().all(|l| l.author == "Not Committed Yet"), "{blame:?}");
 }
+
+/// Discard of an added folder removes what svn brought into it and nothing else: another
+/// repository's checkout and ignored files stay. Discard of a moved folder puts the files svn
+/// never tracked back where the folder came from. (Review A3; IntelliJ SvnRollbackTest
+/// testRollbackWithDeepUnversioned / testRollbackDirWithIgnored.)
+#[test]
+fn m4_discard_of_added_and_moved_folders_keeps_untracked_files() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    wc.set_property(wc.root(), "svn:ignore", Some("*.cache")).unwrap();
+    write(&wc, "lib/one.txt", "one\n");
+    wc.files_added(&[p("lib")]).unwrap();
+    commit(&wc, &[], "base");
+
+    // An added folder holding a Git checkout and an ignored file.
+    write(&wc, "vendor/readme.txt", "r\n");
+    write(&wc, "vendor/thing/x.txt", "x\n");
+    assert!(std::process::Command::new("git").args(["init", "-q"]).arg(p("vendor/thing")).status().unwrap().success());
+    wc.files_added(&[p("vendor/readme.txt")]).unwrap();
+    write(&wc, "vendor/sub/build.cache", "c\n");
+    repo.svn(wc.root(), &["add", "-q", "--depth", "empty", "vendor/sub"]);
+    wc.set_property(&p("vendor/sub"), "svn:ignore", Some("*.cache")).unwrap();
+    wc.discard(&[p("vendor")]).unwrap();
+    assert!(p("vendor/thing/.git").is_dir(), "another repository's checkout stays");
+    assert!(p("vendor/sub/build.cache").is_file(), "an ignored file stays");
+    assert!(!p("vendor/readme.txt").exists(), "what svn added goes");
+    assert!(!svn_status(&repo, &wc).lines().any(|l| l.starts_with('A')), "{}", svn_status(&repo, &wc));
+
+    // A moved folder with an untracked and an ignored file inside: back to where it came from.
+    write(&wc, "lib/notes/draft.txt", "d\n");
+    write(&wc, "lib/data.cache", "cached\n");
+    std::fs::rename(p("lib"), p("lib2")).unwrap();
+    wc.file_moved(&p("lib"), &p("lib2")).unwrap();
+    wc.discard(&[p("lib2")]).unwrap();
+    assert_eq!(std::fs::read_to_string(p("lib/notes/draft.txt")).unwrap(), "d\n");
+    assert_eq!(std::fs::read_to_string(p("lib/data.cache")).unwrap(), "cached\n");
+    assert_eq!(std::fs::read_to_string(p("lib/one.txt")).unwrap(), "one\n");
+    assert!(!p("lib2").exists(), "nothing is left at the destination");
+}
+
+/// A folder renamed in the IDE, then a file in it edited: the move has its row, and a commit of
+/// the file alone takes the move with it. (Review A5.)
+#[test]
+fn m4_a_renamed_folder_with_an_edit_inside_commits() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "dir/c.txt", "c\n");
+    write(&wc, "dir/d.txt", "d\n");
+    wc.files_added(&[p("dir")]).unwrap();
+    commit(&wc, &[], "base");
+    std::fs::rename(p("dir"), p("dir2")).unwrap();
+    wc.file_moved(&p("dir"), &p("dir2")).unwrap();
+    std::fs::write(p("dir2/c.txt"), "edited\n").unwrap();
+    assert_eq!(rows(&wc), ["dir2/c.txt:Modified", "dir2:Renamed"]);
+    let r = commit(&wc, &[p("dir2/c.txt")], "the file only");
+    let changed = repo.svn(&repo.base, &["log", "-v", "-q", "-r", &r, &repo.url]);
+    assert!(changed.contains("D /trunk/dir") && changed.contains("A /trunk/dir2 (from /trunk/dir:"), "{changed}");
+    assert!(wc.status().unwrap().is_empty(), "{:?}", rows(&wc));
+}
+
+/// Rows of folders gone from disk: a new folder's files, a moved folder's files. Discarding the
+/// rows leaves no stray folder row, and a moved folder ends as its source's deletion, as when
+/// its own row is discarded. (IntelliJ SvnRollbackTest testRollbackAddedLocallyDeleted,
+/// testRollbackMovedDirectoryLocallyDeleted.)
+#[test]
+fn m4_discard_of_rows_of_folders_gone_from_disk() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "lib/one.txt", "1\n");
+    wc.files_added(&[p("lib")]).unwrap();
+    commit(&wc, &[], "base");
+
+    write(&wc, "fresh/f.txt", "f\n");
+    wc.files_added(&[p("fresh")]).unwrap();
+    std::fs::remove_dir_all(p("fresh")).unwrap();
+    assert_eq!(rows(&wc), ["fresh/f.txt:Deleted"]);
+    wc.discard(&[p("fresh/f.txt")]).unwrap();
+    assert!(wc.status().unwrap().is_empty(), "{:?}\n{}", rows(&wc), svn_status(&repo, &wc));
+
+    std::fs::create_dir(p("vendor")).unwrap();
+    std::fs::rename(p("lib"), p("vendor/lib")).unwrap();
+    wc.file_moved(&p("lib"), &p("vendor/lib")).unwrap();
+    std::fs::remove_dir_all(p("vendor/lib")).unwrap();
+    let gone: Vec<PathBuf> =
+        wc.status().unwrap().into_iter().filter(|f| f.rel_path.starts_with("vendor/lib")).map(|f| f.path.0).collect();
+    assert!(!gone.is_empty(), "{:?}", rows(&wc));
+    wc.discard(&gone).unwrap();
+    assert!(rows(&wc).contains(&"lib:Deleted".to_owned()), "{:?}\n{}", rows(&wc), svn_status(&repo, &wc));
+    assert!(!rows(&wc).iter().any(|r| r.starts_with("vendor/lib")), "{:?}", rows(&wc));
+}

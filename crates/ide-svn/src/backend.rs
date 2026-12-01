@@ -105,6 +105,86 @@ fn holds_repository(path: &Path) -> bool {
     false
 }
 
+/// Where `path` was before the moves among `added`: svn names the source of a folder moved
+/// inside a moved folder by its place in the moved one (`renamed/inner`), so each enclosing
+/// move is undone in turn (`lib/inner`).
+fn origin(added: &[&StatusEntry], mut path: PathBuf) -> PathBuf {
+    for _ in 0..added.len() {
+        let enclosing = added.iter().find_map(|e| {
+            let rel = path.strip_prefix(&e.path).ok()?;
+            Some(Path::new(e.moved_from.as_ref()?).join(rel))
+        });
+        match enclosing {
+            Some(next) => path = next,
+            None => break,
+        }
+    }
+    path
+}
+
+/// Files and folders that reverting added items leaves behind ([`WorkingCopy::added_leftovers`]).
+#[derive(Default)]
+struct Leftovers {
+    /// Files svn brought in: removed.
+    files: Vec<PathBuf>,
+    /// Folders svn added: removed when nothing is left in them.
+    folders: Vec<PathBuf>,
+    /// What svn never tracked in added folders: where it is, and where it goes (its own place,
+    /// or for a moved folder, the same place in the folder it was moved from).
+    carry: Vec<(PathBuf, PathBuf)>,
+    /// Where `carry` waits while svn reverts (svn deletes a moved folder's whole tree).
+    stash: Option<PathBuf>,
+}
+
+impl Leftovers {
+    /// Moves what svn never tracked out of the way of the revert, into `.svn/tmp` of the
+    /// working copy root (the same file system, so nothing is copied).
+    fn stash_away(&mut self, wc_root: &Path) -> IdeResult<()> {
+        // Each item once, and not again inside one already moved (nested added folders list it twice).
+        self.carry.sort_by(|a, b| a.0.cmp(&b.0));
+        self.carry.dedup_by(|a, b| a.0 == b.0);
+        let carried: Vec<PathBuf> = self.carry.iter().map(|(from, _)| from.clone()).collect();
+        self.carry.retain(|(from, _)| !carried.iter().any(|c| from.starts_with(c) && c != from));
+        if self.carry.is_empty() {
+            return Ok(());
+        }
+        let stash = tempfile::Builder::new().prefix("openidea-revert-").tempdir_in(wc_root.join(".svn/tmp"))?.keep();
+        for (i, (from, _)) in self.carry.iter_mut().enumerate() {
+            let parked = stash.join(i.to_string());
+            std::fs::rename(&*from, &parked)?;
+            *from = parked;
+        }
+        self.stash = Some(stash);
+        Ok(())
+    }
+
+    fn clean_up(self) {
+        for (parked, to) in &self.carry {
+            if to.symlink_metadata().is_err() {
+                if let Some(parent) = to.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::rename(parked, to);
+            }
+        }
+        // Anything that found its place taken stays in the stash, not deleted.
+        if let Some(stash) = &self.stash {
+            let _ = std::fs::remove_dir(stash);
+        }
+        for file in &self.files {
+            if file.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+        let mut folders = self.folders;
+        // The deepest first; a folder with anything left in it stays.
+        folders.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+        for folder in folders {
+            let _ = std::fs::remove_dir(folder);
+        }
+    }
+}
+
 fn remove(path: &Path) {
     let _ =
         if path.is_dir() && !path.is_symlink() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
@@ -482,7 +562,8 @@ impl WorkingCopy {
         let added: HashSet<String> = self
             .entries_at(&dirs, &["--depth", "empty"])?
             .into_iter()
-            .filter(|e| e.item == "added" && !e.copied)
+            // A new folder, on disk or gone from it (missing, never committed).
+            .filter(|e| (e.item == "added" && !e.copied) || (e.item == "missing" && e.revision.is_none()))
             .map(|e| e.path)
             .collect();
         dirs.retain(|d| added.contains(d.to_string_lossy().as_ref()));
@@ -506,6 +587,12 @@ impl WorkingCopy {
 
     fn revert(&self, paths: &[PathBuf]) -> IdeResult<()> {
         let entries = self.entries_selected(paths)?;
+        // Folders moved here: what svn never tracked in them goes back with the folder.
+        let moved_here: Vec<PathBuf> = entries
+            .iter()
+            .filter(|e| e.item == "added" && e.moved_from.is_some())
+            .map(|e| PathBuf::from(&e.path))
+            .collect();
         // New, deleted and replaced items revert with what is in them; a changed file or a
         // folder's own change (properties, a conflict) reverts alone.
         let (mut whole, mut alone) = (Vec::new(), Vec::new());
@@ -513,6 +600,7 @@ impl WorkingCopy {
         for e in &entries {
             let path = PathBuf::from(&e.path);
             match e.item.as_str() {
+                "unversioned" if moved_here.iter().any(|m| path.starts_with(m)) => {}
                 // Unversioned files go, as untracked ones do in Git, but never another
                 // repository's checkout (as `git clean -fd` keeps nested repositories).
                 "unversioned" if !holds_repository(&path) => remove(&path),
@@ -522,7 +610,7 @@ impl WorkingCopy {
                 item => {
                     let recursive = matches!(item, "added" | "deleted" | "missing" | "replaced");
                     if item == "added" {
-                        added.push(path.clone());
+                        added.push(e);
                     }
                     let targets = if recursive { &mut whole } else { &mut alone };
                     // Both halves of a move return together.
@@ -531,6 +619,36 @@ impl WorkingCopy {
                 }
             }
         }
+        // A file of a copied or moved folder that is gone from disk reverts only with its
+        // folder (svn: "can't revert without reverting parent").
+        if entries.iter().any(|e| e.item == "missing") {
+            // Copies and move destinations (a destination gone from disk is only named by its
+            // source's `moved-to`), each with the source of the move, if any.
+            let all = self.entries(&[])?;
+            let mut copies: Vec<(PathBuf, Option<PathBuf>)> = all
+                .iter()
+                .filter(|e| e.copied && matches!(e.item.as_str(), "added" | "missing" | "replaced"))
+                .map(|e| (PathBuf::from(&e.path), e.moved_from.as_ref().map(PathBuf::from)))
+                .collect();
+            copies.extend(
+                all.iter().filter_map(|e| Some((PathBuf::from(e.moved_to.as_ref()?), Some(PathBuf::from(&e.path))))),
+            );
+            // The source stays deleted, as when the folder's own row is discarded (IntelliJ alike).
+            for target in whole.iter_mut().chain(alone.iter_mut()) {
+                let copy = copies
+                    .iter()
+                    .map(|(c, _)| c)
+                    .filter(|c| target.starts_with(c) && *c != target)
+                    .min_by_key(|c| c.components().count());
+                if let Some(copy) = copy {
+                    *target = copy.clone();
+                }
+            }
+        }
+        // What the added items leave behind once reverted; read before svn forgets them.
+        let mut leftovers = self.added_leftovers(&added)?;
+        leftovers.stash_away(self.wc_root())?;
+        let reverted: Vec<PathBuf> = whole.iter().chain(&alone).cloned().collect();
         let whole = outermost(whole);
         alone.retain(|path| !whole.iter().any(|w| path.starts_with(w)));
         for (depth, targets) in [("infinity", whole), ("empty", alone)] {
@@ -538,12 +656,48 @@ impl WorkingCopy {
                 self.run(&[args(["revert", "--depth", depth]), chunk.iter().map(|p| target(p)).collect()].concat())?;
             }
         }
-        // An added file has no base to return to: svn keeps it as unversioned, discard removes it.
-        let added = outermost(added);
-        for path in &added {
-            remove(path);
+        leftovers.clean_up();
+        self.unschedule_emptied_folders(&reverted, true)
+    }
+
+    /// What reverting `added` items leaves on disk, and what to do with it. An added file has
+    /// no base to return to: svn keeps it as an unversioned file, discard removes it. An added
+    /// folder (new, copied or moved here) loses the files svn brought into it, but keeps what
+    /// svn never tracked there (unversioned and ignored files, another repository's checkout);
+    /// in a moved folder those go back to where the folder came from. Folders left empty go.
+    fn added_leftovers(&self, added: &[&StatusEntry]) -> IdeResult<Leftovers> {
+        let mut out = Leftovers::default();
+        for e in added {
+            let path = PathBuf::from(&e.path);
+            if !path.is_dir() || path.is_symlink() {
+                out.files.push(path);
+                continue;
+            }
+            for inside in self.entries_at(std::slice::from_ref(&path), &["-v", "--no-ignore"])? {
+                let item = PathBuf::from(&inside.path);
+                // An added folder deeper down (a folder moved inside a moved folder) maps its own.
+                let deeper = added.iter().any(|d| {
+                    let d = Path::new(&d.path);
+                    d != path && d.starts_with(&path) && item.starts_with(d) && item != d
+                });
+                if item == path || deeper {
+                    continue;
+                }
+                match inside.item.as_str() {
+                    "unversioned" | "ignored" => {
+                        let to = match (&e.moved_from, item.strip_prefix(&path)) {
+                            (Some(from), Ok(rel)) => origin(added, Path::new(from).join(rel)),
+                            _ => item.clone(),
+                        };
+                        out.carry.push((item.clone(), to));
+                    }
+                    _ if item.is_dir() && !item.is_symlink() => out.folders.push(item),
+                    _ => out.files.push(item),
+                }
+            }
+            out.folders.push(path);
         }
-        self.unschedule_emptied_folders(&added, true)
+        Ok(out)
     }
 
     fn submit(&self, message: &str, options: &CommitOptions) -> IdeResult<String> {
@@ -572,8 +726,11 @@ impl WorkingCopy {
             for dir in path.ancestors().skip(1).take_while(|d| d.starts_with(self.root()) && *d != self.root()) {
                 let Some(above) = by_path.get(dir.to_string_lossy().as_ref()) else { continue };
                 match above.item.as_str() {
-                    // A new folder comes in with the files chosen in it.
-                    "added" | "replaced" => targets.push(dir.to_path_buf()),
+                    // A new folder comes in with the files chosen in it; a moved one with its source.
+                    "added" | "replaced" => {
+                        targets.push(dir.to_path_buf());
+                        targets.extend(above.moved_from.iter().map(PathBuf::from));
+                    }
                     // A deleted folder is one change: a file in it cannot be committed apart from it.
                     "deleted" if !chosen.contains(above.path.as_str()) => {
                         return Err(IdeError::invalid(format!(
