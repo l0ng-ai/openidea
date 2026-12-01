@@ -949,7 +949,9 @@ impl Host {
         sink: &SharedSink,
         force_git_enabled: Option<bool>,
     ) -> Arc<ide_agent::AgentManager> {
-        let agents = Arc::new(ide_agent::AgentManager::new(
+        let live_external =
+            self.automations.live_external_task_ids_for((project_key != "__chat_automations__").then_some(root));
+        let agents = Arc::new(ide_agent::AgentManager::new_with_live_tasks(
             ide_agent::AgentPaths {
                 project_root: root.to_path_buf(),
                 store_dir: self.data_dir.join("agents").join(project_key),
@@ -972,6 +974,7 @@ impl Host {
                 })),
             },
             self.runtime.clone(),
+            &live_external,
         ));
         let settings = settings.clone();
         {
@@ -981,6 +984,13 @@ impl Host {
         {
             let settings = settings.clone();
             agents.set_new_task_approvals_hook(Arc::new(move || settings.effective().agents.new_task_approvals));
+        }
+        {
+            let trust = self.trust.clone();
+            agents.set_repo_trust_hook(Arc::new(move |repo_root| {
+                let _ = trust.reload();
+                trust.window_trusted(repo_root).unwrap_or(false)
+            }));
         }
         {
             let settings = settings.clone();

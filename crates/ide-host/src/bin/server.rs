@@ -352,7 +352,18 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
                     _ = tokio::signal::ctrl_c() => break,
                     _ = check.tick() => {}
                 }
-                if host.automations.has_enabled_schedules() || host.automations.has_running_runs() {
+                let service_enabled = ide_workspace::SettingsStore::load(&host.config_dir, None)
+                    .effective()
+                    .agents
+                    .automations
+                    .auto_start_service;
+                let running = host.automations.has_running_runs();
+                if host.automations.worker_stop_requested() || !service_enabled {
+                    if !running {
+                        tracing::info!("headless scheduler login service disabled; exiting");
+                        break;
+                    }
+                } else if host.automations.has_enabled_schedules() || running {
                     idle_ticks = 0;
                 } else {
                     idle_ticks += 1;

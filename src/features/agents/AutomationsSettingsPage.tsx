@@ -49,9 +49,9 @@ export function AutomationsSettingsPage({ backend = defaultAutomationsBackend }:
     <div className={page.page} data-testid="automations-settings-page">
       <p className={page.lead}>
         <T>
-          Agent Automations run recurring prompts on your local host or remote daemon without any cloud service. When at
-          least one schedule is enabled, OpenIDEA keeps its headless scheduler registered with your OS login service so
-          schedules survive window close and host reboots.
+          Agent Automations run recurring prompts on your local host or remote daemon without any cloud service. Turn on
+          Keep automations running when OpenIDEA is closed if you also want schedules to run via a user login service
+          when the app is closed.
         </T>
       </p>
 
@@ -95,6 +95,11 @@ export function AutomationsSettingsPage({ backend = defaultAutomationsBackend }:
             <span className={styles.mono}>{host.bootServicePath}</span>
           </div>
         )}
+        {host.bootServiceError && (
+          <div className={styles.fieldHint} style={{ marginTop: 6, color: "var(--danger)" }}>
+            <Icon name="warning" size={12} /> {host.bootServiceError}
+          </div>
+        )}
         {host.linuxLingerEnabled === false && (
           <div className={styles.fieldHint} style={{ marginTop: 6, color: "var(--warning)" }}>
             <Icon name="warning" size={12} />{" "}
@@ -120,10 +125,10 @@ export function AutomationsSettingsPage({ backend = defaultAutomationsBackend }:
           hint="Prevents openidea-server --daemon from exiting on idle timeout while remote schedules are enabled."
         />
         <Toggle
-          label="Start headless scheduler automatically on OS login"
-          checked={autoStartService ?? true}
+          label="Keep automations running when OpenIDEA is closed"
+          checked={autoStartService ?? false}
           onChange={setAutoStartService}
-          hint="Automatically registers a lightweight --scheduler user service while at least one schedule is active, and removes it when all schedules are paused or deleted."
+          hint="Registers a lightweight --scheduler user login service when enabled and at least one schedule is active, and unregisters it when turned off or when all schedules are paused or deleted."
         />
         <Row label="Prevent system idle sleep while schedules are active">
           <Select

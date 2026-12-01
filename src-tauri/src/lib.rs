@@ -323,7 +323,8 @@ pub fn run() {
                     #[cfg(target_os = "macos")]
                     if let Some(w) = window.try_state::<WindowsState>() {
                         let settings = ide_host::ops::project::settings_get(&state.host, window.label());
-                        let keep_for_automations = settings.agents.automations.keep_alive_in_background
+                        let keep_for_automations = settings.agents.automations.auto_start_service
+                            && settings.agents.automations.keep_alive_in_background
                             && state.host.automations.has_enabled_schedules();
                         w.keep_alive.store(
                             settings.general.close_without_welcome || keep_for_automations,
@@ -523,7 +524,17 @@ fn run_headless_scheduler(identifier: &str) -> i32 {
                 _ = tokio::signal::ctrl_c() => break,
                 _ = check.tick() => {}
             }
-            if host.automations.has_enabled_schedules() || host.automations.has_running_runs() {
+            let service_enabled = ide_workspace::SettingsStore::load(&host.config_dir, None)
+                .effective()
+                .agents
+                .automations
+                .auto_start_service;
+            let running = host.automations.has_running_runs();
+            if host.automations.worker_stop_requested() || !service_enabled {
+                if !running {
+                    break;
+                }
+            } else if host.automations.has_enabled_schedules() || running {
                 idle_ticks = 0;
             } else {
                 idle_ticks += 1;
@@ -532,6 +543,7 @@ fn run_headless_scheduler(identifier: &str) -> i32 {
                 }
             }
         }
+        host.automations.stop();
         host.shutdown_notebooks_on_exit();
         host.stop_processes_on_exit();
         host.mcp.stop(&host);

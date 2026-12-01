@@ -38,7 +38,7 @@ export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
     entries: {},
   },
   automations: {
-    autoStartService: true,
+    autoStartService: false,
     keepAliveInBackground: true,
     keepRemoteDaemonAlive: true,
     preventSleep: "ac",

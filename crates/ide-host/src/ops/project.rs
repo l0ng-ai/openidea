@@ -118,7 +118,10 @@ pub fn apply_setting(host: &Arc<Host>, window: &str, key: &str) {
     }
     if key == "agents" || key == "agents.automations" || key.starts_with("agents.automations.") {
         let h = host.clone();
-        host.runtime.spawn_blocking(move || h.automations.sync_boot_service(&h));
+        host.runtime.spawn_blocking(move || {
+            h.automations.sync_boot_service(&h);
+            h.automations.broadcast_changed(&h);
+        });
     }
     if key == "terminal" || key.starts_with("terminal.") {
         super::term::apply_output_rate(host, window);

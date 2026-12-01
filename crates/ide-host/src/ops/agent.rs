@@ -32,18 +32,48 @@ pub fn agent_subscribe(
     on_event: Channel<AgentEvent>,
     subscriber: String,
 ) -> IdeResult<Vec<AgentTask>> {
-    Ok(host.project(window)?.agents.subscribe_as(
-        &subscriber,
-        std::sync::Arc::new(move |e| {
-            let _ = on_event.send(e);
-        }),
-    ))
+    let sink: ide_agent::AgentSink = std::sync::Arc::new(move |e| {
+        let _ = on_event.send(e);
+    });
+    let mut by_id: std::collections::HashMap<String, AgentTask> = std::collections::HashMap::new();
+    let project_root = match host.project(window) {
+        Ok(proj) => {
+            for t in proj.agents.subscribe_as(&subscriber, sink.clone()) {
+                by_id.insert(t.id.clone(), t);
+            }
+            Some(proj.root.clone())
+        }
+        Err(e) => {
+            // If no project is open (e.g. Welcome / ChatOnly inspection), still allow ChatOnly
+            // subscriptions if any ChatOnly automation runs exist; otherwise propagate the error.
+            let extras = host.automations.subscribe_window_extras(host, None, &subscriber, sink);
+            if extras.is_empty() {
+                return Err(e);
+            }
+            for t in extras {
+                by_id.insert(t.id.clone(), t);
+            }
+            let mut list: Vec<AgentTask> = by_id.into_values().collect();
+            list.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
+            return Ok(list);
+        }
+    };
+    // Live peer snapshots override stale local copies; ChatOnly tasks merge in alongside.
+    for extra in host.automations.subscribe_window_extras(host, project_root.as_deref(), &subscriber, sink) {
+        by_id.insert(extra.id.clone(), extra);
+    }
+    let mut list: Vec<AgentTask> = by_id.into_values().collect();
+    list.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
+    Ok(list)
 }
 
 /// Stops the events of a window that closed.
 #[command(trust = always)]
 pub fn agent_unsubscribe(host: &Host, window: &str, subscriber: String) -> IdeResult<()> {
-    host.project(window)?.agents.unsubscribe(&subscriber);
+    host.automations.unsubscribe_window_extras(&subscriber);
+    if let Ok(proj) = host.project(window) {
+        proj.agents.unsubscribe(&subscriber);
+    }
     Ok(())
 }
 
@@ -424,8 +454,7 @@ pub async fn agent_entries(
     task: String,
     subagent: Option<String>,
 ) -> IdeResult<Vec<AgentEntry>> {
-    let agents = host.project(window)?.agents.clone();
-    host.blocking(move || agents.entries(&task, subagent)).await
+    host.automations.route_entries(host, window, task, subagent).await
 }
 
 /// Sessions of the project on this machine that no task holds yet, newest first.
@@ -480,8 +509,11 @@ pub async fn agent_create(host: &Host, window: &str, request: NewAgentTask) -> I
 /// Sends a message; while the agent works it is queued, or with `now` it interrupts the turn.
 #[command(trust = trusted)]
 pub async fn agent_prompt(host: &Host, window: &str, task: String, prompt: AgentPrompt, now: bool) -> IdeResult<()> {
-    host.require_trust(window)?;
-    host.project(window)?.agents.prompt(&task, prompt, now).await
+    host.require_trust_if_project(window)?;
+    if host.project(window).is_err() && host.automations.local_manager_for_task(host, &task).is_none() {
+        host.require_trust(window)?;
+    }
+    host.automations.route_prompt(host, window, task, prompt, now).await
 }
 
 /// Runs a `!` line of the composer in the task's folder with the user's shell, without
@@ -511,8 +543,11 @@ pub async fn agent_answer_question(
     question: String,
     answer: Option<String>,
 ) -> IdeResult<()> {
-    host.require_trust(window)?;
-    host.project(window)?.agents.answer_question(&task, &question, answer).await
+    host.require_trust_if_project(window)?;
+    if host.project(window).is_err() && host.automations.local_manager_for_task(host, &task).is_none() {
+        host.require_trust(window)?;
+    }
+    host.automations.route_answer_question(host, window, task, question, answer).await
 }
 
 /// Drops a queued message and returns it (to edit it).
@@ -617,7 +652,7 @@ pub async fn agent_context_usage(host: &Host, window: &str, task: String) -> Ide
 /// Stops the task's current turn, or with `subagent` only that subagent's work.
 #[command(trust = always)]
 pub fn agent_cancel(host: &Host, window: &str, task: String, subagent: Option<String>) -> IdeResult<()> {
-    host.project(window)?.agents.cancel(&task, subagent)
+    host.automations.route_cancel(host, window, task, subagent)
 }
 
 /// Resumes an interrupted task with a continuation turn (or immediately wakes a task waiting
@@ -647,7 +682,10 @@ pub async fn agent_dismiss_interrupted(host: &Host, window: &str, task: String) 
 /// Marks a task as read (`unread = false`) when viewed by the user.
 #[command(trust = always)]
 pub async fn agent_mark_read(host: &Host, window: &str, task: String) -> IdeResult<()> {
-    let agents = host.project(window)?.agents.clone();
+    let agents = match host.automations.local_manager_for_task(host, &task) {
+        Some(mgr) => mgr,
+        None => host.project(window)?.agents.clone(),
+    };
     host.blocking(move || agents.mark_read(&task)).await
 }
 
@@ -691,7 +729,7 @@ pub async fn agent_reconcile_interrupted(host: &Host, window: &str) -> IdeResult
 /// Stops one of the task's background tasks.
 #[command(trust = always)]
 pub async fn agent_stop_background(host: &Host, window: &str, task: String, background: String) -> IdeResult<()> {
-    host.project(window)?.agents.stop_background(&task, &background).await
+    host.automations.route_stop_background(host, window, task, background).await
 }
 
 /// Answers a permission request; `option: null` cancels it.
@@ -703,29 +741,42 @@ pub fn agent_respond(
     permission: u32,
     option: Option<String>,
 ) -> IdeResult<()> {
-    host.require_trust(window)?;
-    host.project(window)?.agents.respond(&task, permission, option)
+    host.require_trust_if_project(window)?;
+    host.automations.route_respond(host, window, task, permission, option)
 }
 
 #[command(trust = always)]
 pub fn agent_archive(host: &Host, window: &str, task: String) -> IdeResult<()> {
-    host.project(window)?.agents.archive(&task)
+    match host.automations.local_manager_for_task(host, &task) {
+        Some(mgr) => mgr.archive(&task),
+        None => host.project(window)?.agents.archive(&task),
+    }
 }
 
 #[command(trust = always)]
 pub fn agent_unarchive(host: &Host, window: &str, task: String) -> IdeResult<()> {
-    host.project(window)?.agents.unarchive(&task)
+    match host.automations.local_manager_for_task(host, &task) {
+        Some(mgr) => mgr.unarchive(&task),
+        None => host.project(window)?.agents.unarchive(&task),
+    }
 }
 
 #[command(trust = trusted)]
 pub fn agent_rename(host: &Host, window: &str, task: String, title: String) -> IdeResult<()> {
-    host.project(window)?.agents.rename(&task, &title)
+    host.require_trust_if_project(window)?;
+    match host.automations.local_manager_for_task(host, &task) {
+        Some(mgr) => mgr.rename(&task, &title),
+        None => host.project(window)?.agents.rename(&task, &title),
+    }
 }
 
 #[command(trust = trusted)]
 pub async fn agent_delete(host: &Host, window: &str, task: String, remove_worktree: bool) -> IdeResult<()> {
-    host.require_trust(window)?;
-    host.project(window)?.agents.delete(&task, remove_worktree).await
+    host.require_trust_if_project(window)?;
+    match host.automations.local_manager_for_task(host, &task) {
+        Some(mgr) => mgr.delete(&task, remove_worktree).await,
+        None => host.project(window)?.agents.delete(&task, remove_worktree).await,
+    }
 }
 
 /// The task's changed files as `view` compares them (without: since it started).

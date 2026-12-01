@@ -223,13 +223,13 @@ export const commands = {
 	/**  Sends a queued message now, interrupting the current turn. */
 	agentSendQueuedNow: (task: string, queued: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_send_queued_now", { task, queued })),
 	/**  Attaches a `Send Later` one-shot or `/loop` recurring schedule to an existing task session. */
-	agentSessionScheduleCreate: (input: CreateSessionScheduleInput) => typedError<SessionSchedule, IdeError>(__TAURI_INVOKE("agent_session_schedule_create", { input })),
+	agentSessionScheduleCreate: (input: CreateSessionScheduleInput) => typedError<SessionSchedule_Serialize, IdeError>(__TAURI_INVOKE("agent_session_schedule_create", { input })),
 	/**  Cancels and deletes an in-session `Send Later` or `/loop` schedule. */
 	agentSessionScheduleDelete: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_session_schedule_delete", { id })),
 	/**  Sends a queued `Send Later` prompt or fires a `/loop` iteration immediately. */
 	agentSessionScheduleRunNow: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_session_schedule_run_now", { id })),
 	/**  Pauses or resumes an in-session `/loop` or `Send Later` schedule. */
-	agentSessionScheduleSetPaused: (id: string, paused: boolean) => typedError<SessionSchedule, IdeError>(__TAURI_INVOKE("agent_session_schedule_set_paused", { id, paused })),
+	agentSessionScheduleSetPaused: (id: string, paused: boolean) => typedError<SessionSchedule_Serialize, IdeError>(__TAURI_INVOKE("agent_session_schedule_set_paused", { id, paused })),
 	/**  Sets additional launch arguments for a built-in ACP agent; an empty list resets them. */
 	agentSetAdditionalArgs: (id: string, args: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("agent_set_additional_args", { id, args })),
 	/**  Arms or clears the one-shot auto-resume flag on active/interrupted tasks before window close. */
@@ -3137,6 +3137,7 @@ export type AgentAutomation_Deserialize = {
 	disableAfterMs?: number | null,
 	maxRuns?: number | null,
 	nextRunMs?: number | null,
+	pausedReason?: string | null,
 	runCount?: number,
 	unreadRuns?: number,
 	createdMs: number | null,
@@ -3163,6 +3164,7 @@ export type AgentAutomation_Serialize = {
 	disableAfterMs?: number | null,
 	maxRuns?: number | null,
 	nextRunMs?: number | null,
+	pausedReason?: string | null,
 	runCount: number,
 	unreadRuns: number,
 	createdMs: number | null,
@@ -4350,6 +4352,7 @@ export type AgentTaskAutomation_Deserialize = {
 	runId: string,
 	runNumber: number,
 	triggerSummary: string,
+	permissions?: AutomationPermissionMode | null,
 	scheduledForMs?: number | null,
 	catchUp?: boolean,
 };
@@ -4361,6 +4364,7 @@ export type AgentTaskAutomation_Serialize = {
 	runId: string,
 	runNumber: number,
 	triggerSummary: string,
+	permissions?: AutomationPermissionMode | null,
 	scheduledForMs?: number | null,
 	catchUp: boolean,
 };
@@ -4872,11 +4876,17 @@ export type AutomationMisfirePolicy =
 
 /**  Unattended approval level applied to sessions started by an automation. */
 export type AutomationPermissionMode = 
-/**  Ask on permission prompts (pauses the task in `NeedsInput` and notifies the user). */
+/**  Ask before file edits and commands (pauses the task in `NeedsInput` and notifies the user). */
 "default" | 
-/**  Auto-approve safe reads/inspections/builds where supported; ask on external actions. */
+/**
+ *  Accept workspace file edits automatically while asking before commands (capped by the
+ *  user's interactive approval setting).
+ */
 "assisted" | 
-/**  Auto-approve tool/command requests, still bounded by `Settings › Agents › Command Rules`. */
+/**
+ *  Auto-approve tool and command requests when allowed by the user's interactive approval
+ *  setting and `Settings › Agents › Command Rules`.
+ */
 "allowAll";
 
 /**  When OpenIDEA holds an OS idle-sleep assertion during active automation turns. */
@@ -4907,6 +4917,7 @@ export type AutomationRun_Deserialize = {
 	projectRoot?: IpcPath | null,
 	provider: string,
 	origin: AutomationRunOrigin,
+	occurrenceId?: string | null,
 	status: AutomationRunStatus,
 	startedMs: number | null,
 	finishedMs?: number | null,
@@ -4928,6 +4939,7 @@ export type AutomationRun_Serialize = {
 	projectRoot?: IpcPath | null,
 	provider: string,
 	origin: AutomationRunOrigin,
+	occurrenceId?: string | null,
 	status: AutomationRunStatus,
 	startedMs: number | null,
 	finishedMs?: number | null,
@@ -4962,7 +4974,7 @@ export type AutomationSnapshot_Deserialize = {
 	automations: AgentAutomation_Deserialize[],
 	runs: AutomationRun_Deserialize[],
 	runsNextCursor?: number | null,
-	sessionSchedules: SessionSchedule[],
+	sessionSchedules: SessionSchedule_Deserialize[],
 	host: SchedulerHostStatus_Deserialize,
 };
 
@@ -4971,7 +4983,7 @@ export type AutomationSnapshot_Serialize = {
 	automations: AgentAutomation_Serialize[],
 	runs: AutomationRun_Serialize[],
 	runsNextCursor?: number | null,
-	sessionSchedules: SessionSchedule[],
+	sessionSchedules: SessionSchedule_Serialize[],
 	host: SchedulerHostStatus_Serialize,
 };
 
@@ -15046,6 +15058,7 @@ export type SchedulerHostStatus_Deserialize = {
 	bootServiceKind: string,
 	bootServiceRegistered: boolean,
 	bootServicePath?: IpcPath | null,
+	bootServiceError?: string | null,
 	linuxLingerEnabled?: boolean | null,
 };
 
@@ -15061,6 +15074,7 @@ export type SchedulerHostStatus_Serialize = {
 	bootServiceKind: string,
 	bootServiceRegistered: boolean,
 	bootServicePath?: IpcPath | null,
+	bootServiceError?: string | null,
 	linuxLingerEnabled?: boolean | null,
 };
 
@@ -15261,20 +15275,38 @@ export type SessionInfo = {
 };
 
 /**  Active schedule attached to a specific [`crate::AgentTask`] session. */
-export type SessionSchedule = {
+export type SessionSchedule = SessionSchedule_Serialize | SessionSchedule_Deserialize;
+
+/**  In-session lightweight schedule (`Send Later` one-shot or `/loop` recurring prompt). */
+export type SessionScheduleKind = { kind: "sendLater"; runAtMs: number | null } | { kind: "loop"; intervalSecs: number };
+
+/**  Active schedule attached to a specific [`crate::AgentTask`] session. */
+export type SessionSchedule_Deserialize = {
 	id: string,
 	taskId: string,
 	projectRoot: IpcPath,
 	prompt: AgentPrompt,
 	kind: SessionScheduleKind,
 	paused?: boolean,
+	pausedReason?: string | null,
 	nextRunMs: number | null,
 	runs?: number,
 	createdMs: number | null,
 };
 
-/**  In-session lightweight schedule (`Send Later` one-shot or `/loop` recurring prompt). */
-export type SessionScheduleKind = { kind: "sendLater"; runAtMs: number | null } | { kind: "loop"; intervalSecs: number };
+/**  Active schedule attached to a specific [`crate::AgentTask`] session. */
+export type SessionSchedule_Serialize = {
+	id: string,
+	taskId: string,
+	projectRoot: IpcPath,
+	prompt: AgentPrompt,
+	kind: SessionScheduleKind,
+	paused: boolean,
+	pausedReason?: string | null,
+	nextRunMs: number | null,
+	runs: number,
+	createdMs: number | null,
+};
 
 export type Settings = Settings_Serialize | Settings_Deserialize;
 

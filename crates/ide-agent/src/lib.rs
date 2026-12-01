@@ -41,6 +41,7 @@ pub use skill_installer::{
     InstallRemoteSkillRequest, RemoteSkillBrowseResult, RemoteSkillCandidate, RemoteSkillFile, RemoteSkillPreview,
     SkillScanWarning, SkillScanWarningKind,
 };
+pub use worktree::canonical_repo_root;
 
 use conversation::{Conversation, SavedSubagent, Session};
 use ide_core::{IdeError, IdeResult, IpcPath, error::ErrorKind};
@@ -108,6 +109,9 @@ pub type SecurityHook = Arc<dyn Fn() -> ide_core::settings::AgentSecuritySetting
 
 /// Returns the user's choice of the approvals new tasks start with.
 pub type NewTaskApprovalsHook = Arc<dyn Fn() -> ide_core::settings::NewTaskApprovals + Send + Sync>;
+
+/// Checks whether a canonical Git repository root is trusted before creating a worktree in it.
+pub type RepoTrustHook = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 
 /// Returns the roots of the project's workspace an agent may work in: the project and the
 /// attached projects the user trusts.
@@ -260,6 +264,8 @@ struct Shared {
     sinks: RwLock<HashMap<String, AgentSink>>,
     security: RwLock<Option<SecurityHook>>,
     new_task_approvals: RwLock<Option<NewTaskApprovalsHook>>,
+    repo_trust: RwLock<Option<RepoTrustHook>>,
+    externally_live_tasks: Mutex<HashSet<String>>,
     recovery_settings: RwLock<Option<RecoverySettingsHook>>,
     network_probe_hook: RwLock<Option<Arc<NetworkProbeFn>>>,
     network_probe_initial_ms: AtomicU64,
@@ -994,6 +1000,16 @@ impl AgentManager {
 
     /// Loads the project's saved tasks. Spawned work runs on `runtime`.
     pub fn new(paths: AgentPaths, runtime: tokio::runtime::Handle) -> Self {
+        Self::new_with_live_tasks(paths, runtime, &HashSet::new())
+    }
+
+    /// Loads the project's saved tasks, leaving `externally_live` tasks (currently running in
+    /// another OpenIDEA worker process) untouched instead of marking them interrupted.
+    pub fn new_with_live_tasks(
+        paths: AgentPaths,
+        runtime: tokio::runtime::Handle,
+        externally_live: &HashSet<String>,
+    ) -> Self {
         let connector: Connector = Arc::new(|spec, cwd, client, on_stderr| match spec.driver {
             provider::Driver::Acp => {
                 Peer::spawn_framed(&spec.command, &spec.args, cwd, &spec.env, client, on_stderr, Framing::Lines)
@@ -1002,10 +1018,20 @@ impl AgentManager {
             provider::Driver::Claude => native::claude::connect(spec, cwd, client, on_stderr),
             provider::Driver::Copilot => native::copilot::connect(spec, cwd, client, on_stderr),
         });
-        Self::with_connector(paths, runtime, connector)
+        Self::with_connector_and_live(paths, runtime, connector, externally_live)
     }
 
+    #[cfg(test)]
     fn with_connector(paths: AgentPaths, runtime: tokio::runtime::Handle, connector: Connector) -> Self {
+        Self::with_connector_and_live(paths, runtime, connector, &HashSet::new())
+    }
+
+    fn with_connector_and_live(
+        paths: AgentPaths,
+        runtime: tokio::runtime::Handle,
+        connector: Connector,
+        externally_live: &HashSet<String>,
+    ) -> Self {
         let known = paths.catalogs.store(&paths.models_file);
         let providers = RwLock::new(provider::load(paths.custom_agents_dir.as_deref(), paths.env_secrets.as_deref()));
         let shared = Arc::new(Shared {
@@ -1015,6 +1041,8 @@ impl AgentManager {
             sinks: RwLock::new(HashMap::new()),
             security: RwLock::new(None),
             new_task_approvals: RwLock::new(None),
+            repo_trust: RwLock::new(None),
+            externally_live_tasks: Mutex::new(externally_live.clone()),
             recovery_settings: RwLock::new(None),
             network_probe_hook: RwLock::new(None),
             network_probe_initial_ms: AtomicU64::new(NETWORK_PROBE_INITIAL_MS),
@@ -1048,8 +1076,14 @@ impl AgentManager {
             // Only the task's own fields: its conversation is read when something needs it.
             match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| read_head(&b)) {
                 Ok((mut f, entries)) => {
-                    // The agent process did not survive the restart: whatever was in flight is over.
-                    if matches!(f.task.status, AgentStatus::Running | AgentStatus::NeedsInput | AgentStatus::Starting) {
+                    let is_remote_live = externally_live.contains(&f.task.id);
+                    // The agent process did not survive the restart unless another live worker owns it.
+                    if !is_remote_live
+                        && matches!(
+                            f.task.status,
+                            AgentStatus::Running | AgentStatus::NeedsInput | AgentStatus::Starting
+                        )
+                    {
                         let was_waiting_for_input = f.task.status == AgentStatus::NeedsInput;
                         let approval_mode = config::approval_fingerprint(&f.task.config);
                         f.task.status = AgentStatus::Ready;
@@ -1063,8 +1097,10 @@ impl AgentManager {
                             auto_resume_once: false,
                         }));
                     }
-                    f.task.retry = None;
-                    f.task.background.clear();
+                    if !is_remote_live {
+                        f.task.retry = None;
+                        f.task.background.clear();
+                    }
                     // What an archived task's agent offered is only a cache, and a long list
                     // repeated in every archived task: its next session reports its own.
                     if f.task.status == AgentStatus::Archived {
@@ -1110,6 +1146,12 @@ impl AgentManager {
     /// Sets the callback that reads which approvals new tasks start with.
     pub fn set_new_task_approvals_hook(&self, hook: NewTaskApprovalsHook) {
         *self.shared.new_task_approvals.write() = Some(hook);
+    }
+
+    /// Sets the callback that verifies whether a canonical Git repository root is trusted
+    /// before creating a worktree in it.
+    pub fn set_repo_trust_hook(&self, hook: RepoTrustHook) {
+        *self.shared.repo_trust.write() = Some(hook);
     }
 
     /// Sets the callback that reads session recovery and transient network retry settings.
@@ -1648,6 +1690,7 @@ impl AgentManager {
         let title = custom_title.unwrap_or_else(|| title_of(&prompt));
         let root = req.project_root.clone().map(|p| p.0).unwrap_or_else(|| self.shared.paths.project_root.clone());
         let project_root = Some(IpcPath(root.clone()));
+        let id = uuid::Uuid::new_v4().simple().to_string();
         let (cwd, branch, base, base_commit, before) = match req.isolation {
             Isolation::Worktree => {
                 if !git_enabled(&self.shared) {
@@ -1656,15 +1699,25 @@ impl AgentManager {
                     ));
                 }
                 // The UI offers worktrees for git projects only; state it when it isn't one.
-                if Repo::discover(&root)?.is_none() {
+                let Some(repo) = Repo::discover(&root)? else {
                     return Err(IdeError::invalid(
                         "worktrees need a git repository: run the task in the local checkout",
                     ));
+                };
+                let canon_repo = dunce::canonicalize(repo.root())?;
+                if let Some(check) = self.shared.repo_trust.read().clone()
+                    && !check(&canon_repo)
+                {
+                    return Err(IdeError::invalid(format!(
+                        "Git repository {} is not trusted: trust the repository root before creating a worktree",
+                        canon_repo.display()
+                    )));
                 }
                 let dir = self.shared.paths.worktrees_dir.clone();
-                let (t, b) = (title.clone(), req.base.clone());
-                let c = vcs(&self.shared, move || worktree::create(&root, &dir, &t, b.as_deref())).await?;
-                (c.path, Some(c.branch), Some(c.base), Some(c.base_commit), BTreeMap::new())
+                let (t, b, task_id) = (title.clone(), req.base.clone(), id.clone());
+                let c = vcs(&self.shared, move || worktree::create_for_task(&root, &dir, &task_id, &t, b.as_deref()))
+                    .await?;
+                (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), BTreeMap::new())
             }
             Isolation::Local => {
                 let r = root.clone();
@@ -1684,7 +1737,8 @@ impl AgentManager {
         let catalog = self.shared.paths.catalogs.cached(&self.shared, &spec.id);
         let mut levels = self.shared.thought_levels_for_new_task(catalog.thought_levels, &spec.id);
         let mut config = self.shared.config_for_new_task(catalog.config, &spec.id);
-        for choice in &req.config {
+        let mut wanted = req.config;
+        for choice in &wanted {
             if let Some(o) = config.iter_mut().find(|o| o.id == choice.id) {
                 o.current = Some(choice.value.clone());
             }
@@ -1694,15 +1748,25 @@ impl AgentManager {
         {
             config.extend(levels.into_iter().map(|mut o| {
                 if let Some(choice) =
-                    req.config.iter().find(|c| c.id == o.id && o.values.iter().any(|v| v.value == c.value))
+                    wanted.iter().find(|c| c.id == o.id && o.values.iter().any(|v| v.value == c.value))
                 {
                     o.current = Some(choice.value.clone());
                 }
                 o
             }));
         }
+        if let Some(meta) = &automation_meta {
+            let interactive = self
+                .shared
+                .new_task_approvals
+                .read()
+                .as_ref()
+                .map(|h| h())
+                .unwrap_or(ide_core::settings::NewTaskApprovals::Bypass);
+            let mode = Some(meta.permissions.unwrap_or_default());
+            config::clamp_automation_permissions(&spec.id, mode, interactive, &mut config, &mut wanted);
+        }
         let now = now_ms();
-        let id = uuid::Uuid::new_v4().simple().to_string();
         // Copies of the files the user had changed already, for rolling back the task's changes to them.
         let saved = if before.is_empty() {
             None
@@ -1753,7 +1817,7 @@ impl AgentManager {
             task: task.clone(),
             session_id: None,
             entries: Vec::new(),
-            wanted: req.config,
+            wanted,
             pending_model: None,
             pending_switch: None,
             before,
@@ -2834,9 +2898,115 @@ impl AgentManager {
         Ok(())
     }
 
+    /// Returns `true` if task `id` is tracked by this `AgentManager`.
+    pub fn has_task(&self, id: &str) -> bool {
+        self.tasks.read().contains_key(id)
+    }
+
+    /// Returns `true` if task `id` has an active in-memory turn, live session peer, or pending
+    /// permission channel in THIS `AgentManager` process (as opposed to a mirrored external task).
+    pub fn has_live_session_or_permission(&self, id: &str) -> bool {
+        let Some(task) = self.tasks.read().get(id).cloned() else {
+            return false;
+        };
+        if !task.permissions.lock().is_empty() {
+            return true;
+        }
+        if task.live.lock().as_ref().is_some_and(|l| !l.peer.is_closed()) {
+            return true;
+        }
+        task.state.lock().busy
+    }
+
+    /// Mirrors a live task snapshot received from an external worker process into this manager
+    /// without persisting over the worker's own task file.
+    pub fn sync_external_task(&self, snap: AgentTask) {
+        self.shared.externally_live_tasks.lock().insert(snap.id.clone());
+        if let Some(existing) = self.tasks.read().get(&snap.id).cloned() {
+            existing.state.lock().task = snap;
+            existing.emit_task();
+            return;
+        }
+        let path = self.shared.paths.store_dir.join(format!("{}.json", snap.id));
+        if let Ok(bytes) = std::fs::read(&path)
+            && let Ok((mut f, entries)) = read_head(&bytes)
+        {
+            f.task = snap;
+            let restored = Task::restore_saved(f, entries, path, self.shared.clone());
+            let emit = restored.clone();
+            self.tasks.write().insert(restored.id.clone(), restored);
+            emit.emit_task();
+        }
+    }
+
+    /// Reloads task `id`'s persisted `TaskFile` from disk after an external worker run finishes
+    /// so subsequent interactive turns in this process see the latest `session_id` and history.
+    pub fn reload_task_from_disk(&self, id: &str) {
+        self.shared.externally_live_tasks.lock().remove(id);
+        let path = self.shared.paths.store_dir.join(format!("{id}.json"));
+        let Ok(bytes) = std::fs::read(&path) else { return };
+        let Ok((f, entries)) = read_head(&bytes) else { return };
+        if self.has_live_session_or_permission(id) {
+            return;
+        }
+        let restored = Task::restore_saved(f, entries, path, self.shared.clone());
+        let emit = restored.clone();
+        self.tasks.write().insert(id.to_owned(), restored);
+        emit.emit_task();
+    }
+
     /// Returns a snapshot of task `id` if it exists.
     pub fn task_snapshot(&self, id: &str) -> Option<AgentTask> {
         self.tasks.read().get(id).map(|t| t.state.lock().snapshot())
+    }
+
+    /// Re-applies the automation approval policy (`mode`, or interactive ceiling when `None` for
+    /// `/loop` / `Send Later`) to an existing session before sending a scheduled turn.
+    pub async fn enforce_scheduled_turn_permissions(
+        &self,
+        id: &str,
+        mode: Option<automation::AutomationPermissionMode>,
+        extra_choices: &[AgentConfigChoice],
+    ) -> IdeResult<()> {
+        let task = self.task(id)?;
+        let interactive = self
+            .shared
+            .new_task_approvals
+            .read()
+            .as_ref()
+            .map(|h| h())
+            .unwrap_or(ide_core::settings::NewTaskApprovals::Bypass);
+        let to_apply: Vec<(String, String)> = {
+            let mut s = task.state.lock();
+            for choice in extra_choices {
+                if let Some(existing) = s.wanted.iter_mut().find(|c| c.id == choice.id) {
+                    existing.value = choice.value.clone();
+                } else {
+                    s.wanted.push(choice.clone());
+                }
+            }
+            let provider = s.task.provider.clone();
+            let mut target_config = s.task.config.clone();
+            let mut target_wanted = s.wanted.clone();
+            config::clamp_automation_permissions(&provider, mode, interactive, &mut target_config, &mut target_wanted);
+            let mut diffs = Vec::new();
+            for next_opt in &target_config {
+                let prev_cur = s.task.config.iter().find(|o| o.id == next_opt.id).and_then(|o| o.current.as_deref());
+                if let Some(next_val) = next_opt.current.as_deref()
+                    && prev_cur != Some(next_val)
+                    && next_opt.values.iter().any(|v| v.value == next_val)
+                {
+                    diffs.push((next_opt.id.clone(), next_val.to_owned()));
+                }
+            }
+            s.wanted = target_wanted;
+            diffs
+        };
+        task.persist();
+        for (opt_id, val) in to_apply {
+            let _ = self.set_config(id, &opt_id, val).await;
+        }
+        Ok(())
     }
 
     /// Updates the automation provenance recorded on task `id` (e.g. when `SameTask` starts a new scheduled run).
@@ -2852,11 +3022,15 @@ impl AgentManager {
         Ok(())
     }
 
-    /// Removes an idle worktree task's temporary Git worktree directory while preserving the
-    /// task and its conversation history. Returns `Ok(true)` if a worktree directory was removed.
-    pub async fn clean_task_worktree(&self, id: &str) -> IdeResult<bool> {
+    /// Removes an idle automation worktree task's temporary Git worktree directory while
+    /// preserving the task and its conversation history.
+    ///
+    /// Verifies the worktree's private `git_dir` ownership marker first, checks index + working
+    /// tree + commit cleanliness right before non-forced `git worktree remove` when `require_clean`
+    /// is `true`, and keeps the checkout untouched on any ownership or Git error.
+    pub async fn clean_task_worktree(&self, id: &str, require_clean: bool) -> IdeResult<bool> {
         let task = self.task(id)?;
-        let (isolation, busy, cwd, root) = {
+        let (isolation, busy, cwd, root, base_commit) = {
             let s = task.state.lock();
             (
                 s.task.isolation,
@@ -2864,9 +3038,10 @@ impl AgentManager {
                     || matches!(s.task.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput),
                 s.task.cwd.0.clone(),
                 s.task.project_root.clone().map(|p| p.0).unwrap_or_else(|| self.shared.paths.project_root.clone()),
+                s.task.base_commit.clone(),
             )
         };
-        if isolation != Isolation::Worktree || busy {
+        if isolation != Isolation::Worktree || busy || !cwd.exists() {
             return Ok(false);
         }
         let shared = self.tasks.read().values().any(|t| t.id != id && t.state.lock().task.cwd.0 == cwd);
@@ -2877,11 +3052,23 @@ impl AgentManager {
         if let Some(peer) = live {
             let _ = tokio::time::timeout(EXIT_WAIT, peer.exited()).await;
         }
-        if cwd.exists() {
-            let worktrees = self.shared.paths.worktrees_dir.clone();
-            let root_clone = root.clone();
-            let cwd_clone = cwd.clone();
-            vcs(&self.shared, move || worktree::remove(&root_clone, &worktrees, &cwd_clone)).await?;
+        let worktrees = self.shared.paths.worktrees_dir.clone();
+        let root_clone = root.clone();
+        let cwd_clone = cwd.clone();
+        let task_id = id.to_owned();
+        let removed = vcs(&self.shared, move || {
+            worktree::remove_owned_automation_worktree(
+                &root_clone,
+                &worktrees,
+                &cwd_clone,
+                &task_id,
+                base_commit.as_deref(),
+                require_clean,
+            )
+        })
+        .await?;
+        if !removed {
+            return Ok(false);
         }
         {
             let mut s = task.state.lock();
@@ -5147,16 +5334,30 @@ impl Task {
         if known {
             self.shared.remember(provider_id, Some(&reported), None, model_of(&reported).as_deref());
         }
-        let (mut options, mut wanted) = {
+        let (mut options, mut wanted, auto_perm) = {
             let s = self.state.lock();
             let options = if known { reported } else { s.task.config.clone() };
             let mut wanted = s.wanted.clone();
             if let Some(pending) = pending_model {
                 pending.apply(&mut wanted, &s.task.config);
             }
-            (options, wanted)
+            let auto_perm = s.task.automation.as_ref().map(|a| a.permissions.unwrap_or_default());
+            (options, wanted, auto_perm)
         };
         config::add_client_options(provider_id, &mut options);
+        if let Some(mode) = auto_perm {
+            let interactive = self
+                .shared
+                .new_task_approvals
+                .read()
+                .as_ref()
+                .map(|h| h())
+                .unwrap_or(ide_core::settings::NewTaskApprovals::Bypass);
+            // Compute clamped choices on a scratch copy of `options` so `options[i].current` still
+            // reflects what the CLI reported and the `wanted` loop below sends any needed downgrade!
+            let mut scratch = options.clone();
+            config::clamp_automation_permissions(provider_id, Some(mode), interactive, &mut scratch, &mut wanted);
+        }
         // Changing model can replace the effort / context-tier choices; validate those only afterwards.
         wanted.sort_by_key(|c| {
             if let Some(pending) = pending_model {

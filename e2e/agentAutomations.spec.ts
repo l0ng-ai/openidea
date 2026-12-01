@@ -7,7 +7,7 @@ import type {
   AutomationTrigger,
   CreateSessionScheduleInput,
   SaveAutomationInput_Deserialize,
-  SessionSchedule,
+  SessionSchedule_Serialize as SessionSchedule,
 } from "../src/bindings";
 import { expect, stubDesktop, stubSettingsWrites, test } from "./fixtures";
 
@@ -75,6 +75,7 @@ async function installAutomationDesktopHarness(page: import("@playwright/test").
       const autoMod = await import(/* @vite-ignore */ autoModule);
 
       let seq = 1;
+      let autoStartService = false;
       let automations: AgentAutomation_Serialize[] = [];
       let runs: AutomationRun_Serialize[] = [];
       let sessionSchedules: SessionSchedule[] = [];
@@ -131,6 +132,7 @@ async function installAutomationDesktopHarness(page: import("@playwright/test").
             .filter((a) => a.enabled && a.nextRunMs != null)
             .map((a) => a.nextRunMs!)
             .sort((x, y) => x - y)[0] ?? null;
+        const bootRegistered = autoStartService && activeSchedules > 0;
         return {
           automations: structuredClone(automations),
           runs: structuredClone(runs),
@@ -145,12 +147,20 @@ async function installAutomationDesktopHarness(page: import("@playwright/test").
             unreadRuns,
             nextRunMs,
             bootServiceKind: "LaunchAgent",
-            bootServiceRegistered: activeSchedules > 0,
-            bootServicePath:
-              activeSchedules > 0 ? "/Users/dev/Library/LaunchAgents/ai.l0ng.openidea.scheduler.plist" : null,
+            bootServiceRegistered: bootRegistered,
+            bootServicePath: bootRegistered ? "/Users/dev/Library/LaunchAgents/ai.l0ng.openidea.scheduler.plist" : null,
+            bootServiceError: null,
             linuxLingerEnabled: null,
           },
         };
+      };
+
+      const prevSettingsSet = handlers.settings_set;
+      handlers.settings_set = (args) => {
+        if (args.key === "agents.automations.autoStartService") {
+          autoStartService = JSON.parse(String(args.value)) === true;
+        }
+        return prevSettingsSet ? prevSettingsSet(args) : null;
       };
 
       handlers.agent_automation_snapshot = () => buildSnapshot();
@@ -471,8 +481,10 @@ test("creates, validates cron, runs, inspects provenance, exports/imports .autom
   await dialog.getByRole("button", { name: "Create Automation" }).click();
   await expect(dialog).toHaveCount(0);
 
-  // Verify dashboard row, host pill (boot service registered!), and status bar item
+  // Verify dashboard row, default-off login service, inline toggle registration, and status bar item
   await expect(page.getByTestId("scheduler-host-pill")).toContainText("1 active schedule");
+  await expect(page.getByTestId("scheduler-host-pill")).not.toContainText("Auto-starts on login");
+  await editor.getByRole("checkbox", { name: "Keep automations running when OpenIDEA is closed" }).click();
   await expect(page.getByTestId("scheduler-host-pill")).toContainText("Auto-starts on login");
   await expect(page.getByTestId("status-scheduler-button")).toContainText("1 scheduled");
 
@@ -686,7 +698,7 @@ test("manages status-bar scheduler popover, Settings › Agents › Automations 
   const popover = page.getByTestId("status-scheduler-popover");
   await expect(popover).toBeVisible();
   await expect(popover).toContainText("Local Host Scheduler");
-  await expect(popover).toContainText("Registered");
+  await expect(popover).toContainText("Idle");
   await popover.getByRole("button", { name: "Pause All" }).click();
   await expect(statusBtn).toHaveCount(0);
 
@@ -700,7 +712,7 @@ test("manages status-bar scheduler popover, Settings › Agents › Automations 
   await expect(settingsPage).toBeVisible();
   await expect(settingsPage).toContainText("OS login service idle");
 
-  await settingsPage.getByRole("checkbox", { name: "Start headless scheduler automatically on OS login" }).click();
+  await settingsPage.getByRole("checkbox", { name: "Keep automations running when OpenIDEA is closed" }).click();
   await settingsPage.getByRole("button", { name: "Default missed schedule policy" }).click();
   await page.getByRole("option", { name: "Skip missed runs until next scheduled tick" }).click();
 
@@ -765,7 +777,7 @@ test("supports Weekly day picker, Local Autonomous warning, ChatOnly workspace, 
   await dialog.getByRole("button", { name: "Checkout Isolation" }).click();
   await page.getByRole("option", { name: "Local checkout" }).click();
   await dialog.getByRole("button", { name: "Unattended Permissions" }).click();
-  await page.getByRole("option", { name: "Autonomous (allow all within command rules)" }).click();
+  await page.getByRole("option", { name: "Allow all (capped by your interactive approval setting)" }).click();
   await expect(dialog).toContainText(
     "Warning: Autonomous mode on a local checkout can modify your working files directly.",
   );

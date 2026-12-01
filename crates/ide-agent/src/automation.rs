@@ -21,6 +21,9 @@ pub struct AgentTaskAutomation {
     pub trigger_summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
+    pub permissions: Option<AutomationPermissionMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
     pub scheduled_for_ms: Option<f64>,
     #[serde(default)]
     pub catch_up: bool,
@@ -60,12 +63,14 @@ pub enum AutomationContinuity {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum AutomationPermissionMode {
-    /// Ask on permission prompts (pauses the task in `NeedsInput` and notifies the user).
+    /// Ask before file edits and commands (pauses the task in `NeedsInput` and notifies the user).
     Default,
-    /// Auto-approve safe reads/inspections/builds where supported; ask on external actions.
+    /// Accept workspace file edits automatically while asking before commands (capped by the
+    /// user's interactive approval setting).
     #[default]
     Assisted,
-    /// Auto-approve tool/command requests, still bounded by `Settings › Agents › Command Rules`.
+    /// Auto-approve tool and command requests when allowed by the user's interactive approval
+    /// setting and `Settings › Agents › Command Rules`.
     AllowAll,
 }
 
@@ -249,6 +254,9 @@ pub struct AgentAutomation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub next_run_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub paused_reason: Option<String>,
     #[serde(default)]
     pub run_count: u32,
     #[serde(default)]
@@ -333,6 +341,15 @@ pub struct AutomationRun {
     pub project_root: Option<IpcPath>,
     pub provider: String,
     pub origin: AutomationRunOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub occurrence_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(skip)]
+    pub owner_instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(skip)]
+    pub owner_pid: Option<u32>,
     pub status: AutomationRunStatus,
     pub started_ms: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -383,6 +400,18 @@ pub struct SessionSchedule {
     pub kind: SessionScheduleKind,
     #[serde(default)]
     pub paused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub paused_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(skip)]
+    pub claimed_occurrence_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(skip)]
+    pub claimed_by_instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(skip)]
+    pub claimed_by_pid: Option<u32>,
     pub next_run_ms: f64,
     #[serde(default)]
     pub runs: u32,
@@ -416,6 +445,9 @@ pub struct SchedulerHostStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub boot_service_path: Option<IpcPath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub boot_service_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub linux_linger_enabled: Option<bool>,
@@ -1154,6 +1186,7 @@ mod tests {
             disable_after_ms: Some(ts_ms("2027-03-01T00:00:00Z")),
             max_runs: Some(25),
             next_run_ms: None,
+            paused_reason: None,
             run_count: 0,
             unread_runs: 0,
             created_ms: 0.0,

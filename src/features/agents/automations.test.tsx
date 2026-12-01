@@ -71,8 +71,13 @@ function makeMockBackend(initial?: Partial<AutomationSnapshot_Serialize>): {
     ...structuredClone(EMPTY_AUTOMATION_SNAPSHOT),
     ...initial,
   };
+  let autoStartService = false;
   const backend: AutomationsBackend = {
     snapshot: vi.fn(async () => structuredClone(state)),
+    setAutoStartService: vi.fn(async (enabled: boolean) => {
+      autoStartService = enabled;
+      state.host.bootServiceRegistered = autoStartService && state.host.activeSchedules > 0;
+    }),
     save: vi.fn(async (input) => {
       const auto: AgentAutomation_Serialize = {
         id: input.id ?? `auto-${state.automations.length + 1}`,
@@ -111,14 +116,14 @@ function makeMockBackend(initial?: Partial<AutomationSnapshot_Serialize>): {
       if (idx >= 0) state.automations[idx] = auto;
       else state.automations.unshift(auto);
       state.host.activeSchedules = state.automations.filter((a) => a.enabled && a.trigger.kind !== "manual").length;
-      state.host.bootServiceRegistered = state.host.activeSchedules > 0;
+      state.host.bootServiceRegistered = autoStartService && state.host.activeSchedules > 0;
       return auto;
     }),
     setEnabled: vi.fn(async (id, enabled) => {
       const found = state.automations.find((a) => a.id === id)!;
       found.enabled = enabled;
       state.host.activeSchedules = state.automations.filter((a) => a.enabled && a.trigger.kind !== "manual").length;
-      state.host.bootServiceRegistered = state.host.activeSchedules > 0;
+      state.host.bootServiceRegistered = autoStartService && state.host.activeSchedules > 0;
       return structuredClone(found);
     }),
     remove: vi.fn(async (id) => {
@@ -320,6 +325,17 @@ describe("Agent Automations model & UI", () => {
 
     await waitFor(() => expect(screen.getByText("Daily Lint Audit")).toBeTruthy());
     expect(screen.getByTestId("scheduler-host-pill").textContent).toContain("1 active schedule");
+    expect(screen.getByTestId("scheduler-host-pill").textContent).not.toContain("Auto-starts on login");
+
+    const loginToggle = screen.getByRole("checkbox", {
+      name: "Keep automations running when OpenIDEA is closed",
+    }) as HTMLInputElement;
+    expect(loginToggle.checked).toBe(false);
+    fireEvent.click(loginToggle);
+    await waitFor(() => expect(backend.setAutoStartService).toHaveBeenCalledWith(true));
+    await waitFor(() =>
+      expect(screen.getByTestId("scheduler-host-pill").textContent).toContain("Auto-starts on login"),
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "Run Now" }));
     await waitFor(() => expect(screen.getByText("+4")).toBeTruthy());

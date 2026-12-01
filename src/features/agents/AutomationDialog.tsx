@@ -30,6 +30,7 @@ import {
   useAutomations,
   type AutomationsBackend,
 } from "./automationsModel";
+import { useAgentSettings } from "./agentSettings";
 import { providerIcon } from "./model";
 import { providerOptions as buildProviderOptions } from "./providerOptions";
 import { useAgents } from "./store";
@@ -48,9 +49,9 @@ const SCHEDULE_KIND_OPTIONS: ReadonlyArray<SelectOption<TriggerKind>> = [
 ];
 
 const PERMISSION_OPTIONS: ReadonlyArray<SelectOption<AutomationPermissionMode>> = [
-  { value: "assisted", label: "Assisted (auto-approve read-only tools)" },
-  { value: "allowAll", label: "Autonomous (allow all within command rules)" },
-  { value: "default", label: "Restricted (ask before writes and commands)" },
+  { value: "assisted", label: "Accept edits (edit workspace files without asking; ask before commands)" },
+  { value: "allowAll", label: "Allow all (capped by your interactive approval setting)" },
+  { value: "default", label: "Ask for approval (ask before edits and commands)" },
 ];
 
 const CONTINUITY_OPTIONS: ReadonlyArray<SelectOption<AutomationContinuity>> = [
@@ -94,6 +95,7 @@ export function AutomationDialog({ backend = defaultAutomationsBackend }: { back
 
 function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
   const tx = useTx();
+  const agentSettings = useAgentSettings();
   const dialog = useAutomations((s) => s.dialog);
   const project = useProject((s) => s.project);
   const providers = useAgents((s) => s.providers);
@@ -645,6 +647,15 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
             />
           </div>
         </div>
+
+        {agentSettings.newTaskApprovals === "ask" && permissions !== "default" && (
+          <div className={styles.fieldHint}>
+            <T>
+              Your interactive New Tasks setting is Asking for approval, so scheduled turns are capped to ask before
+              edits and commands.
+            </T>
+          </div>
+        )}
 
         {permissions === "allowAll" && workspaceMode === "project" && isolation === "local" && (
           <div className={styles.fieldHint} style={{ color: "var(--warning)" }}>

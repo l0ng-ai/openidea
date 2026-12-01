@@ -924,7 +924,7 @@ pub struct AgentModelCatalog {
 }
 
 /// Streamed to the window that subscribed (`AgentManager::subscribe_as`).
-#[derive(Clone, Debug, Serialize, Type)]
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum AgentEvent {
     /// A task was created or its metadata changed.

@@ -38,6 +38,7 @@ import {
   useAutomationsSync,
   type AutomationsBackend,
 } from "./automationsModel";
+import { useAgentSettings } from "./agentSettings";
 import { AUTOMATIONS_PAGE, providerIcon } from "./model";
 import { openTask, useAgents } from "./store";
 import styles from "./Automations.module.css";
@@ -71,6 +72,7 @@ export function AutomationsEditor({
 }) {
   useAutomationsSync(backend);
   const tx = useTx();
+  const agentSettings = useAgentSettings();
   const project = useProject((s) => s.project);
   const providers = useAgents((s) => s.providers);
   const snapshot = useAutomations((s) => s.snapshot);
@@ -78,6 +80,8 @@ export function AutomationsEditor({
   const activeTab = useAutomations((s) => s.activeTab);
   const focusAutomationId = useAutomations((s) => s.focusAutomationId);
   const untrustedProject = Boolean(project && !project.trusted);
+  const [autoStartOverride, setAutoStartOverride] = useState<boolean | null>(null);
+  const autoStartEnabled = Boolean(autoStartOverride ?? agentSettings.automations.autoStartService);
 
   const [query, setQuery] = useState("");
   const [runFilter, setRunFilter] = useState<"all" | "unread" | "needsInput">("all");
@@ -246,6 +250,26 @@ export function AutomationsEditor({
     }
   };
 
+  const handleToggleAutoStart = async (next: boolean) => {
+    const prev = autoStartEnabled;
+    setAutoStartOverride(next);
+    try {
+      if (backend.setAutoStartService) {
+        await backend.setAutoStartService(next);
+      } else {
+        await defaultAutomationsBackend.setAutoStartService!(next);
+      }
+      await refreshAutomations(backend);
+    } catch (e: unknown) {
+      setAutoStartOverride(prev);
+      notifications().notify({
+        level: "error",
+        title: tx("Couldn't update automation"),
+        body: String(e),
+      });
+    }
+  };
+
   const handleMarkAllRead = async () => {
     try {
       await backend.markRead(null, null);
@@ -385,6 +409,13 @@ export function AutomationsEditor({
         </div>
       )}
 
+      {host.bootServiceError && (
+        <div className={styles.errorBox} style={{ margin: "10px 18px 0" }} role="alert">
+          <Icon name="warning" size={14} />
+          <span>{host.bootServiceError}</span>
+        </div>
+      )}
+
       {untrustedProject && (
         <div className={styles.bannerWarn} role="status">
           <div className={styles.bannerLeft}>
@@ -432,7 +463,15 @@ export function AutomationsEditor({
             aria-label={tx("Filter automations and runs")}
           />
         </div>
-        {activeTab === "runs" && (
+        {activeTab === "schedules" ? (
+          <div className={styles.filterRight}>
+            <Checkbox
+              checked={autoStartEnabled}
+              onChange={(v) => void handleToggleAutoStart(v)}
+              label="Keep automations running when OpenIDEA is closed"
+            />
+          </div>
+        ) : (
           <div className={styles.filterRight}>
             <Select
               aria-label={tx("Run filter")}
@@ -516,6 +555,11 @@ export function AutomationsEditor({
                         )}
                       </div>
                       <div className={styles.rowPrompt}>{auto.prompt.text}</div>
+                      {auto.pausedReason && (
+                        <div className={styles.fieldHint} style={{ color: "var(--warning)" }}>
+                          {auto.pausedReason}
+                        </div>
+                      )}
                       <div className={styles.rowMeta}>
                         <span>{providerName(auto.provider)}</span>
                         <span>·</span>

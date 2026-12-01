@@ -13,7 +13,7 @@ import type {
   AutomationTrigger,
   CreateSessionScheduleInput,
   SaveAutomationInput_Deserialize,
-  SessionSchedule,
+  SessionSchedule_Serialize as SessionSchedule,
 } from "@/bindings";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -51,6 +51,7 @@ export const EMPTY_AUTOMATION_SNAPSHOT: AutomationSnapshot_Serialize = {
     bootServiceKind: "LaunchAgent",
     bootServiceRegistered: false,
     bootServicePath: null,
+    bootServiceError: null,
     linuxLingerEnabled: null,
   },
 };
@@ -62,6 +63,7 @@ export interface AutomationsBackend {
     cursor: number | null,
     limit: number | null,
   ): Promise<AutomationRunsPage_Serialize>;
+  setAutoStartService?(enabled: boolean): Promise<void>;
   save(input: SaveAutomationInput_Deserialize): Promise<AgentAutomation_Serialize>;
   setEnabled(id: string, enabled: boolean): Promise<AgentAutomation_Serialize>;
   remove(id: string): Promise<null>;
@@ -248,10 +250,12 @@ export function previewTriggerBrowser(trigger: AutomationTrigger, fromMs: number
 
 let fallbackCounter = 1;
 const fallbackState: {
+  autoStartService: boolean;
   automations: AgentAutomation_Serialize[];
   runs: AutomationRun_Serialize[];
   sessionSchedules: SessionSchedule[];
 } = {
+  autoStartService: false,
   automations: [],
   runs: [],
   sessionSchedules: [],
@@ -270,6 +274,7 @@ function buildFallbackSnapshot(remote: boolean): AutomationSnapshot_Serialize {
   for (const auto of fallbackState.automations) {
     auto.unreadRuns = fallbackState.runs.filter((r) => r.automationId === auto.id && r.unread).length;
   }
+  const bootRegistered = fallbackState.autoStartService && activeSchedules > 0;
   return {
     automations: [...fallbackState.automations],
     runs: [...fallbackState.runs],
@@ -284,8 +289,9 @@ function buildFallbackSnapshot(remote: boolean): AutomationSnapshot_Serialize {
       unreadRuns,
       nextRunMs,
       bootServiceKind: remote ? "systemdUser" : "LaunchAgent",
-      bootServiceRegistered: activeSchedules > 0,
-      bootServicePath: activeSchedules > 0 ? "~/Library/LaunchAgents/ai.l0ng.openidea.scheduler.plist" : null,
+      bootServiceRegistered: bootRegistered,
+      bootServicePath: bootRegistered ? "~/Library/LaunchAgents/ai.l0ng.openidea.scheduler.plist" : null,
+      bootServiceError: null,
       linuxLingerEnabled: remote ? true : null,
     },
   };
@@ -293,6 +299,9 @@ function buildFallbackSnapshot(remote: boolean): AutomationSnapshot_Serialize {
 
 const browserFallbackBackend: AutomationsBackend = {
   snapshot: async (remote) => buildFallbackSnapshot(remote),
+  setAutoStartService: async (enabled) => {
+    fallbackState.autoStartService = enabled;
+  },
   runs: async (automationId, cursor, limit) => {
     const filtered = automationId
       ? fallbackState.runs.filter((r) => r.automationId === automationId)
@@ -501,6 +510,13 @@ export const defaultAutomationsBackend: AutomationsBackend = {
     isTauri() && typeof commands.agentAutomationSnapshot === "function"
       ? call(commands.agentAutomationSnapshot(remote))
       : browserFallbackBackend.snapshot(remote),
+  setAutoStartService: async (enabled) => {
+    if (isTauri() && typeof commands.settingsSet === "function") {
+      await call(commands.settingsSet("global", "agents.automations.autoStartService", JSON.stringify(enabled)));
+    } else {
+      await browserFallbackBackend.setAutoStartService!(enabled);
+    }
+  },
   runs: async (automationId, cursor, limit) =>
     isTauri() && typeof commands.agentAutomationRuns === "function"
       ? call(commands.agentAutomationRuns(automationId, cursor, limit))

@@ -36,7 +36,7 @@ describe("agent chat settings", () => {
         entries: {},
       },
       automations: {
-        autoStartService: true,
+        autoStartService: false,
         keepAliveInBackground: true,
         keepRemoteDaemonAlive: true,
         preventSleep: "ac",
@@ -93,7 +93,7 @@ describe("agent chat settings", () => {
       validateSettings({
         agents: {
           automations: {
-            autoStartService: false,
+            autoStartService: true,
             preventSleep: "always",
             misfirePolicy: "skip",
             maxDirtyWorktrees: 120,
@@ -101,7 +101,7 @@ describe("agent chat settings", () => {
         },
       }).agents.automations,
     ).toEqual({
-      autoStartService: false,
+      autoStartService: true,
       keepAliveInBackground: true,
       keepRemoteDaemonAlive: true,
       preventSleep: "always",

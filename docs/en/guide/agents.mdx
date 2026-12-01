@@ -212,7 +212,7 @@ Open **Automations** from the **Agents** tool window header (or **Settings › A
 - **Schedules & triggers**: choose **Weekdays**, **Daily**, **Weekly**, **Hourly**, a 5-field **Cron expression** with an IANA time zone, **One-shot**, or **Manual only**, and preview the next firing times live.
 - **Workspace isolation & continuity**: run each tick in an **Isolated Git worktree** (automatically deleting zero-diff worktrees while retaining transcripts), on your **Local checkout**, or as **Chat only**, either starting a **Fresh session** per run or reusing a **Rolling session**.
 - **In-session `/loop` & Send Later**: inside any active conversation, click the clock button next to **Send** or type `/loop 10m <prompt>`, `/after 1h <prompt>`, or `/automate <prompt>` to queue delayed or repeating turns.
-- **Reboot & background survival**: while at least one schedule is enabled, OpenIDEA keeps its scheduler active when windows close and registers a lightweight user login service (`--scheduler`) by default, unregistering it automatically when no active schedules remain.
+- **Reboot & background survival**: by default, schedules run while OpenIDEA or `openidea-server --daemon` is running (missed runs follow your configured missed-schedule policy). Turn on **Keep automations running when OpenIDEA is closed** in **Automations** (or **Settings › Agents › Automations**) to register a lightweight user login service (`--scheduler`) while schedules are active; turning it off or pausing the last schedule unregisters it automatically.
 - **Portable `.automation.md`**: export or import YAML-frontmatter `.automation.md` templates; imported schedules start paused until you review and enable them.
 
 ## Limits

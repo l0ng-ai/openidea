@@ -6,7 +6,7 @@ import type {
   AgentEntry,
   AgentQueued,
   AgentTask,
-  SessionSchedule,
+  SessionSchedule_Serialize as SessionSchedule,
 } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { tx, useTx } from "@/platform/i18n";
@@ -844,13 +844,18 @@ function SessionScheduleStrip({ schedules }: { schedules: readonly SessionSchedu
               )}
             </strong>
             {sc.paused && (
-              <span className={autoStyles.tag}>
+              <span className={autoStyles.tag} title={sc.pausedReason ?? undefined}>
                 <T>Paused</T>
               </span>
             )}
             <span className={autoStyles.sessionSchedulePrompt} title={sc.prompt.text}>
               {sc.prompt.text}
             </span>
+            {sc.pausedReason && (
+              <span className={autoStyles.fieldHint} style={{ color: "var(--warning)" }}>
+                {sc.pausedReason}
+              </span>
+            )}
           </div>
           <div className={autoStyles.rowActions}>
             <IconButton
@@ -858,7 +863,16 @@ function SessionScheduleStrip({ schedules }: { schedules: readonly SessionSchedu
               size="small"
               title="Send Now"
               onClick={() =>
-                void defaultAutomationsBackend.runSessionScheduleNow(sc.id).then(() => refreshAutomations())
+                void defaultAutomationsBackend
+                  .runSessionScheduleNow(sc.id)
+                  .then(() => refreshAutomations())
+                  .catch((e: unknown) =>
+                    notifications().notify({
+                      level: "error",
+                      title: "Couldn't schedule message",
+                      body: String(e),
+                    }),
+                  )
               }
             />
             <IconButton
@@ -869,6 +883,13 @@ function SessionScheduleStrip({ schedules }: { schedules: readonly SessionSchedu
                 void defaultAutomationsBackend
                   .setSessionSchedulePaused(sc.id, !sc.paused)
                   .then(() => refreshAutomations())
+                  .catch((e: unknown) =>
+                    notifications().notify({
+                      level: "error",
+                      title: "Couldn't schedule message",
+                      body: String(e),
+                    }),
+                  )
               }
             />
             <IconButton
@@ -876,7 +897,16 @@ function SessionScheduleStrip({ schedules }: { schedules: readonly SessionSchedu
               size="small"
               title="Cancel Schedule"
               onClick={() =>
-                void defaultAutomationsBackend.deleteSessionSchedule(sc.id).then(() => refreshAutomations())
+                void defaultAutomationsBackend
+                  .deleteSessionSchedule(sc.id)
+                  .then(() => refreshAutomations())
+                  .catch((e: unknown) =>
+                    notifications().notify({
+                      level: "error",
+                      title: "Couldn't schedule message",
+                      body: String(e),
+                    }),
+                  )
               }
             />
           </div>

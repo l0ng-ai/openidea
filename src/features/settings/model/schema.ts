@@ -313,7 +313,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
       entries: {},
     },
     automations: {
-      autoStartService: true,
+      autoStartService: false,
       keepAliveInBackground: true,
       keepRemoteDaemonAlive: true,
       preventSleep: "ac",
@@ -429,7 +429,7 @@ function agentAutomationSettings(v: unknown): Required<Required<AgentSettings>["
   const a = obj(v);
   const d = DEFAULT_SETTINGS.agents.automations;
   return {
-    autoStartService: bool(a.autoStartService, d.autoStartService ?? true),
+    autoStartService: bool(a.autoStartService, d.autoStartService ?? false),
     keepAliveInBackground: bool(a.keepAliveInBackground, d.keepAliveInBackground ?? true),
     keepRemoteDaemonAlive: bool(a.keepRemoteDaemonAlive, d.keepRemoteDaemonAlive ?? true),
     preventSleep: oneOf(a.preventSleep, ["ac", "always", "never"] as const, d.preventSleep ?? "ac"),

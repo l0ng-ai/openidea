@@ -419,7 +419,7 @@ pub struct AgentAutomationSettings {
 impl Default for AgentAutomationSettings {
     fn default() -> Self {
         Self {
-            auto_start_service: true,
+            auto_start_service: false,
             keep_alive_in_background: true,
             prevent_sleep: AutomationPreventSleep::Ac,
             misfire_policy: AutomationMisfirePolicy::RunOnce,

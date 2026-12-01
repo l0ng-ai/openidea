@@ -33,6 +33,7 @@ import path from "node:path";
 import readline from "node:readline";
 
 let cwd = process.cwd();
+let currentMode = "bypassPermissions";
 let nextReqId = 100;
 const pending = new Map();
 
@@ -86,14 +87,59 @@ rl.on("line", (line) => {
             type: "select",
             currentValue: "mock-fast",
             options: [{ value: "mock-fast", name: "Mock Fast" }]
+          },
+          {
+            id: "mode",
+            category: "mode",
+            name: "Mode",
+            type: "select",
+            currentValue: currentMode,
+            defaultValue: "default",
+            options: [
+              { value: "default", name: "Default" },
+              { value: "acceptEdits", name: "Accept Edits" },
+              { value: "bypassPermissions", name: "Bypass Permissions" }
+            ]
           }
         ]
       }
     });
   } else if (method === "session/load") {
     if (params?.cwd) cwd = params.cwd;
+    send({
+      jsonrpc: "2.0",
+      id,
+      result: {
+        configOptions: [
+          {
+            id: "model",
+            category: "model",
+            name: "Model",
+            type: "select",
+            currentValue: "mock-fast",
+            options: [{ value: "mock-fast", name: "Mock Fast" }]
+          },
+          {
+            id: "mode",
+            category: "mode",
+            name: "Mode",
+            type: "select",
+            currentValue: currentMode,
+            defaultValue: "default",
+            options: [
+              { value: "default", name: "Default" },
+              { value: "acceptEdits", name: "Accept Edits" },
+              { value: "bypassPermissions", name: "Bypass Permissions" }
+            ]
+          }
+        ]
+      }
+    });
+  } else if (method === "session/set_config_option") {
+    if (params?.configId === "mode" && params?.value) currentMode = params.value;
     send({ jsonrpc: "2.0", id, result: {} });
-  } else if (method === "session/set_config_option" || method === "session/set_mode") {
+  } else if (method === "session/set_mode") {
+    if (params?.modeId) currentMode = params.modeId;
     send({ jsonrpc: "2.0", id, result: {} });
   } else if (method === "session/prompt") {
     const sessionId = params?.sessionId || "sess-mock-1";
@@ -103,6 +149,23 @@ rl.on("line", (line) => {
       const target = path.join(cwd, "README.md");
       const prev = fs.existsSync(target) ? fs.readFileSync(target, "utf8") : "";
       fs.writeFileSync(target, prev + "\nautomated change\n", "utf8");
+    }
+
+    if (text.includes("report-mode-cwd")) {
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            messageId: "m-meta-" + Date.now(),
+            content: { type: "text", text: `MODE=${currentMode} CWD=${cwd}` }
+          }
+        }
+      });
+      send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+      return;
     }
 
     if (text.includes("ask-permission")) {
@@ -293,8 +356,20 @@ async fn crud_boot_service_lifecycle_and_markdown_roundtrip() {
 
     let snap1 = agent_automation_snapshot(&host, "main", false).await.unwrap();
     assert_eq!(snap1.host.active_schedules, 1);
-    assert!(snap1.host.boot_service_registered);
+    assert!(
+        !snap1.host.boot_service_registered,
+        "login service must be OFF by default until the user turns on autoStartService"
+    );
     let service_file = snap1.host.boot_service_path.as_ref().unwrap().0.clone();
+    assert!(!service_file.exists());
+
+    // Turning on autoStartService registers the OS boot service!
+    host.global_settings
+        .set(SettingsScope::Global, "agents.automations.autoStartService", serde_json::json!(true))
+        .unwrap();
+    host.automations.sync_boot_service(&host);
+    let snap_on = agent_automation_snapshot(&host, "main", false).await.unwrap();
+    assert!(snap_on.host.boot_service_registered);
     let content = std::fs::read_to_string(&service_file).unwrap();
     assert!(content.contains("--scheduler"));
     assert!(content.contains("OPENIDEA_SERVER_HOME"));
@@ -311,7 +386,7 @@ async fn crud_boot_service_lifecycle_and_markdown_roundtrip() {
     assert!(!imported.enabled, "imported .automation.md must default to disabled");
     assert_eq!(imported.max_runs, Some(50));
 
-    //Turning off autoStartService in settings unregisters the OS boot service immediately
+    // Turning off autoStartService in settings unregisters the OS boot service immediately
     host.global_settings
         .set(SettingsScope::Global, "agents.automations.autoStartService", serde_json::json!(false))
         .unwrap();
@@ -1017,6 +1092,464 @@ async fn multi_host_lease_prevents_double_fire_preserves_mutations_and_guards_sc
 
     desktop_host.automations.stop();
     scheduler_host.automations.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_run_and_cross_owner_approvals() {
+    struct StopGuard(Vec<Arc<Host>>);
+    impl Drop for StopGuard {
+        fn drop(&mut self) {
+            for h in &self.0 {
+                h.automations.stop();
+                for p in h.projects() {
+                    p.agents.shutdown();
+                }
+            }
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
+    let (desktop_host, root) = setup_host_and_repo(&base);
+    let mut _guard = StopGuard(vec![desktop_host.clone()]);
+
+    // 1. Approval ceiling: interactive `newTaskApprovals = "ask"` clamps AllowAll on NewTask AND SameTask reuse!
+    desktop_host
+        .global_settings
+        .set(SettingsScope::Global, "agents.newTaskApprovals", serde_json::json!("bypass"))
+        .unwrap();
+    let perm_auto = agent_automation_save(
+        &desktop_host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "Ceiling Check".into(),
+            enabled: false,
+            prompt: AgentPrompt { text: "report-mode-cwd".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(root.clone()),
+                isolation: Isolation::Local,
+                base: None,
+                auto_clean_worktree: false,
+            },
+            continuity: AutomationContinuity::SameTask,
+            provider: "mock-acp".into(),
+            config: vec![ide_agent::AgentConfigChoice { id: "mode".into(), value: "bypassPermissions".into() }],
+            permissions: AutomationPermissionMode::AllowAll,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Manual,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let run_bypass = agent_automation_run_now(&desktop_host, "main", perm_auto.id.clone()).await.unwrap();
+    wait_until("first SameTask run under Bypass finishes", || {
+        desktop_host
+            .automations
+            .runs(Some(&root), Some(&perm_auto.id), None, None)
+            .runs
+            .first()
+            .is_some_and(|r| r.status == AutomationRunStatus::Completed)
+    })
+    .await;
+
+    // Now switch interactive policy to "ask" and run again on the SAME reused session!
+    desktop_host
+        .global_settings
+        .set(SettingsScope::Global, "agents.newTaskApprovals", serde_json::json!("ask"))
+        .unwrap();
+    let _run_ask = agent_automation_run_now(&desktop_host, "main", perm_auto.id.clone()).await.unwrap();
+    wait_until("second SameTask run under Ask ceiling finishes", || {
+        let runs = desktop_host.automations.runs(Some(&root), Some(&perm_auto.id), None, None).runs;
+        runs.len() == 2 && runs.iter().all(|r| r.status == AutomationRunStatus::Completed)
+    })
+    .await;
+    let perm_entries = agent_entries(&desktop_host, "main", run_bypass.task_id.clone().unwrap(), None).await.unwrap();
+    let agent_texts: Vec<String> = perm_entries
+        .iter()
+        .filter_map(|e| match e {
+            ide_agent::AgentEntry::Agent { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        agent_texts.last().unwrap().contains("MODE=default"),
+        "SameTask reused session must clamp to default: {agent_texts:?}"
+    );
+
+    // 2. Subfolder project inside untrusted parent Git repository + preserving relative cwd inside worktree!
+    let parent_repo = base.join("monorepo");
+    let sub_project = parent_repo.join("packages").join("sub");
+    init_git_repo(&parent_repo);
+    std::fs::create_dir_all(&sub_project).unwrap();
+    std::fs::write(sub_project.join("README.md"), "# Sub\n").unwrap();
+    let git_ok = Command::new("git").args(["add", "."]).current_dir(&parent_repo).status().unwrap();
+    assert!(git_ok.success());
+    let git_ok = Command::new("git").args(["commit", "-m", "add sub"]).current_dir(&parent_repo).status().unwrap();
+    assert!(git_ok.success());
+
+    // Trust ONLY `sub_project`, NOT `parent_repo`!
+    desktop_host.trust.decide(&sub_project, true, false).unwrap();
+    desktop_host.open_project("subwin", &sub_project).unwrap();
+    let untrusted_parent_err = agent_automation_save(
+        &desktop_host,
+        "subwin",
+        SaveAutomationInput {
+            id: None,
+            name: "Sub Worktree".into(),
+            enabled: true,
+            prompt: AgentPrompt { text: "report-mode-cwd".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(sub_project.clone()),
+                isolation: Isolation::Worktree,
+                base: Some("main".into()),
+                auto_clean_worktree: false,
+            },
+            continuity: AutomationContinuity::NewTask,
+            provider: "mock-acp".into(),
+            config: vec![],
+            permissions: AutomationPermissionMode::Default,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Daily { hour: 9, minute: 0, time_zone: "UTC".into() },
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        untrusted_parent_err.to_string().contains("Git repository")
+            && untrusted_parent_err.to_string().contains("not trusted"),
+        "worktree automation must refuse untrusted parent repo: {untrusted_parent_err}"
+    );
+
+    // Now trust `parent_repo` too -> worktree runs inside `<wt>/packages/sub`!
+    desktop_host.trust.decide(&parent_repo, true, false).unwrap();
+    let sub_auto = agent_automation_save(
+        &desktop_host,
+        "subwin",
+        SaveAutomationInput {
+            id: None,
+            name: "Sub Worktree".into(),
+            enabled: false,
+            prompt: AgentPrompt { text: "report-mode-cwd".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(sub_project.clone()),
+                isolation: Isolation::Worktree,
+                base: Some("main".into()),
+                auto_clean_worktree: false,
+            },
+            continuity: AutomationContinuity::NewTask,
+            provider: "mock-acp".into(),
+            config: vec![],
+            permissions: AutomationPermissionMode::Default,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Manual,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+    let sub_run = agent_automation_run_now(&desktop_host, "subwin", sub_auto.id.clone()).await.unwrap();
+    wait_until("subproject worktree run completes", || {
+        desktop_host
+            .automations
+            .runs(Some(&sub_project), Some(&sub_auto.id), None, None)
+            .runs
+            .first()
+            .is_some_and(|r| r.status == AutomationRunStatus::Completed)
+    })
+    .await;
+    let sub_entries = agent_entries(&desktop_host, "subwin", sub_run.task_id.unwrap(), None).await.unwrap();
+    let sub_msg = sub_entries
+        .iter()
+        .find_map(|e| match e {
+            ide_agent::AgentEntry::Agent { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        sub_msg.replace('\\', "/").ends_with("packages/sub"),
+        "agent cwd inside worktree must preserve project-relative subfolder: {sub_msg}"
+    );
+    desktop_host.close_project("subwin");
+
+    // 3. ChatOnly NeedsInput approval + OneShot deferred login-service unregistration (Item 6 & Item 7a)!
+    desktop_host
+        .global_settings
+        .set(SettingsScope::Global, "agents.automations.autoStartService", serde_json::json!(true))
+        .unwrap();
+    let t0 = 1_810_000_000_000u64;
+    desktop_host.automations.set_clock_override_ms(t0);
+
+    let oneshot_chat = agent_automation_save(
+        &desktop_host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "OneShot Chat Approval".into(),
+            enabled: true,
+            prompt: AgentPrompt { text: "ask-permission".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::ChatOnly,
+            continuity: AutomationContinuity::NewTask,
+            provider: "mock-acp".into(),
+            config: vec![],
+            permissions: AutomationPermissionMode::Default,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::OneShot { run_at_ms: (t0 + 10_000) as f64 },
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(agent_automation_snapshot(&desktop_host, "main", false).await.unwrap().host.boot_service_registered);
+
+    // Fire the due OneShot: active_schedules becomes 0, while the claimed run enters NeedsInput ->
+    // login service MUST remain registered until the claimed OneShot run finishes!
+    desktop_host.automations.set_clock_override_ms(t0 + 15_000);
+    desktop_host.automations.clone().tick_once(&desktop_host).await;
+    wait_until("ChatOnly OneShot enters NeedsInput", || {
+        desktop_host
+            .automations
+            .runs(None, Some(&oneshot_chat.id), None, None)
+            .runs
+            .first()
+            .is_some_and(|r| r.status == AutomationRunStatus::NeedsInput)
+    })
+    .await;
+    let mid_snap = agent_automation_snapshot(&desktop_host, "main", false).await.unwrap();
+    assert_eq!(mid_snap.host.active_schedules, 0);
+    assert!(
+        mid_snap.host.boot_service_registered,
+        "OneShot last run must NOT run bootout/unregister before the claimed run finishes"
+    );
+
+    // Answer the ChatOnly run's permission request from the "main" window!
+    let chat_tid = mid_snap.runs.iter().find(|r| r.automation_id == oneshot_chat.id).unwrap().task_id.clone().unwrap();
+    let chat_entries = agent_entries(&desktop_host, "main", chat_tid.clone(), None).await.unwrap();
+    let chat_perm = chat_entries
+        .iter()
+        .find_map(|e| match e {
+            ide_agent::AgentEntry::Permission { id, chosen: None, .. } => Some(*id),
+            _ => None,
+        })
+        .expect("ChatOnly pending permission");
+    agent_respond(&desktop_host, "main", chat_tid, chat_perm, Some("allow".into())).unwrap();
+
+    wait_until("ChatOnly OneShot finishes and unregisters login service", || {
+        desktop_host
+            .automations
+            .runs(None, Some(&oneshot_chat.id), None, None)
+            .runs
+            .first()
+            .is_some_and(|r| r.status == AutomationRunStatus::Completed)
+            && !desktop_host.automations.host_status(&desktop_host, false, "Local".into()).boot_service_registered
+    })
+    .await;
+
+    // 4. Cross-process worker (`--scheduler`) live run: Desktop does NOT mark task interrupted AND routes
+    //    `agent_entries` + `agent_respond` to the worker process! Plus persisted trust reload & abandoned claim reconciliation!
+    let worker_host = Arc::new(Host::new(common::host_config(&base)));
+    _guard.0.push(worker_host.clone());
+    worker_host.automations.boot.set_override_dir(Some(base.join("boot-services")));
+    worker_host.automations.boot.set_executable_override(Some(base.join("fake-openidea-bin")));
+    worker_host.automations.set_timing_for_test(0, 60_000);
+
+    // Schedule a SendLater on `run_bypass.task_id` and a Project automation on `root`, then close Desktop's project
+    // and release Desktop's scheduler lease so `worker_host` owns the run!
+    let worker_auto = agent_automation_save(
+        &desktop_host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "Worker Owned Approval".into(),
+            enabled: true,
+            prompt: AgentPrompt { text: "ask-permission".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(root.clone()),
+                isolation: Isolation::Local,
+                base: None,
+                auto_clean_worktree: false,
+            },
+            continuity: AutomationContinuity::NewTask,
+            provider: "mock-acp".into(),
+            config: vec![],
+            permissions: AutomationPermissionMode::Default,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::OneShot { run_at_ms: (t0 + 30_000) as f64 },
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+    desktop_host.close_project("main");
+    desktop_host.automations.stop();
+
+    // `worker_host` claims and starts `worker_auto`, pausing in `NeedsInput`!
+    worker_host.automations.set_clock_override_ms(t0 + 35_000);
+    worker_host.automations.clone().tick_once(&worker_host).await;
+    wait_until("worker_host run enters NeedsInput", || {
+        worker_host
+            .automations
+            .runs(Some(&root), Some(&worker_auto.id), None, None)
+            .runs
+            .first()
+            .is_some_and(|r| r.status == AutomationRunStatus::NeedsInput)
+    })
+    .await;
+    let worker_tid =
+        worker_host.automations.runs(Some(&root), Some(&worker_auto.id), None, None).runs[0].task_id.clone().unwrap();
+
+    // Now launch a fresh Desktop Host while `worker_host` STILL owns the live NeedsInput session!
+    let desktop2 = Arc::new(Host::new(common::host_config(&base)));
+    _guard.0.push(desktop2.clone());
+    desktop2.automations.boot.set_override_dir(Some(base.join("boot-services")));
+    desktop2.automations.boot.set_executable_override(Some(base.join("fake-openidea-bin")));
+    let proj2 = desktop2.open_project("main", &root).unwrap();
+    let snap_in_desktop = proj2.agents.task_snapshot(&worker_tid).expect("worker task visible in desktop");
+    assert_eq!(snap_in_desktop.status, ide_agent::AgentStatus::NeedsInput);
+    assert!(snap_in_desktop.interrupted.is_none(), "Desktop must NOT mark a live login-worker task as interrupted");
+
+    // Desktop reads entries and answers permission via `agent_respond`, routing to `worker_host`!
+    let remote_entries = agent_entries(&desktop2, "main", worker_tid.clone(), None).await.unwrap();
+    let remote_perm = remote_entries
+        .iter()
+        .find_map(|e| match e {
+            ide_agent::AgentEntry::Permission { id, chosen: None, .. } => Some(*id),
+            _ => None,
+        })
+        .expect("live permission streamed from worker_host");
+    agent_respond(&desktop2, "main", worker_tid.clone(), remote_perm, Some("allow".into())).unwrap();
+
+    wait_until("worker_host completes run after Desktop answered approval", || {
+        worker_host
+            .automations
+            .runs(Some(&root), Some(&worker_auto.id), None, None)
+            .runs
+            .first()
+            .is_some_and(|r| r.status == AutomationRunStatus::Completed)
+    })
+    .await;
+
+    // 5. Persisted trust revocation in `desktop2` is observed by `worker_host` before SendLater & scheduled dispatch!
+    desktop2.automations.set_clock_override_ms(t0 + 40_000);
+    let trust_sched = agent_session_schedule_create(
+        &desktop2,
+        "main",
+        CreateSessionScheduleInput {
+            task_id: worker_tid.clone(),
+            prompt: AgentPrompt { text: "blocked when untrusted".into(), files: vec![], images: vec![] },
+            kind: SessionScheduleKind::SendLater { run_at_ms: (t0 + 50_000) as f64 },
+        },
+    )
+    .await
+    .unwrap();
+    let trust_auto = agent_automation_save(
+        &desktop2,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "Blocked By Revoked Trust".into(),
+            enabled: true,
+            prompt: AgentPrompt { text: "clean-run".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(root.clone()),
+                isolation: Isolation::Local,
+                base: None,
+                auto_clean_worktree: false,
+            },
+            continuity: AutomationContinuity::NewTask,
+            provider: "mock-acp".into(),
+            config: vec![],
+            permissions: AutomationPermissionMode::Default,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Hourly { minute: 0, time_zone: "UTC".into() },
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+    let due_trust = trust_auto.next_run_ms.unwrap() as u64;
+
+    // Revoke trust on `desktop2`! `worker_host` already loaded `project-trust.json` earlier, so it MUST reload!
+    desktop2.set_project_trust(&root, false, false).await.unwrap();
+    worker_host.automations.set_clock_override_ms(due_trust + 1_000);
+    worker_host.automations.clone().tick_once(&worker_host).await;
+
+    let paused_auto = worker_host.automations.get(&trust_auto.id).unwrap();
+    assert!(!paused_auto.enabled, "revoked trust must pause scheduled automation");
+    assert!(paused_auto.paused_reason.as_deref().unwrap_or_default().contains("Restricted Mode"));
+
+    let paused_sess = worker_host
+        .automations
+        .list_session_schedules(Some(&root), Some(&worker_tid))
+        .into_iter()
+        .find(|s| s.id == trust_sched.id)
+        .unwrap();
+    assert!(paused_sess.paused, "revoked trust must pause SendLater schedule without prompting");
+    assert!(paused_sess.paused_reason.as_deref().unwrap_or_default().contains("Restricted Mode"));
+
+    // 6. Abandoned `Running` claim from a crashed worker is reconciled on takeover so `has_running_runs()` clears!
+    worker_host.automations.stop();
+    let state_path = base.join("data").join("automations").join("state.json");
+    let mut raw_state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    raw_state["runs"].as_array_mut().unwrap().insert(
+        0,
+        serde_json::json!({
+            "id": "arun_crashed",
+            "automationId": trust_auto.id,
+            "automationName": "Crashed Run",
+            "runNumber": 99,
+            "projectRoot": root,
+            "provider": "mock-acp",
+            "origin": { "kind": "manual" },
+            "occurrenceId": "manual:crashed",
+            "ownerInstanceId": "inst_deadbeef0000",
+            "ownerPid": 999999,
+            "status": "running",
+            "startedMs": due_trust as f64,
+            "unread": false,
+            "added": 0,
+            "removed": 0,
+            "worktreeCleaned": false
+        }),
+    );
+    std::fs::write(&state_path, serde_json::to_vec_pretty(&raw_state).unwrap()).unwrap();
+
+    assert!(
+        !desktop2.automations.has_running_runs(),
+        "abandoned Running claim from dead worker must be reconciled immediately"
+    );
+    let crashed_settled = desktop2.automations.get_run("arun_crashed").unwrap();
+    assert_eq!(crashed_settled.status, AutomationRunStatus::Failed);
+    assert!(crashed_settled.error.as_deref().unwrap_or_default().contains("Interrupted"));
+
+    desktop2.automations.stop();
 }
 
 #[cfg(unix)]

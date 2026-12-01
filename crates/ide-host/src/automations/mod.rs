@@ -4,20 +4,23 @@
 //! development over SSH / WSL / Dev Containers), and headless `openidea-server --scheduler`.
 
 pub mod boot;
+pub mod peer;
 
 use crate::Host;
 use boot::BootServiceManager;
 use ide_agent::{
-    AgentAutomation, AgentConfigChoice, AgentEvent, AgentManager, AgentPrompt, AgentStatus, AgentTask,
+    AgentAutomation, AgentEntry, AgentEvent, AgentManager, AgentPrompt, AgentSink, AgentStatus, AgentTask,
     AgentTaskAutomation, AutomationContinuity, AutomationPermissionMode, AutomationRun, AutomationRunOrigin,
     AutomationRunStatus, AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace,
     CreateSessionScheduleInput, Isolation, NewAgentTask, SaveAutomationInput, SchedulerHostStatus, SessionSchedule,
-    SessionScheduleKind, export_markdown, parse_markdown, preview_trigger_runs,
+    SessionScheduleKind, canonical_repo_root, export_markdown, parse_markdown, preview_trigger_runs,
 };
+use ide_core::error::ErrorKind;
 use ide_core::event::NotifyLevel;
 use ide_core::settings::AutomationMisfirePolicy;
 use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult, IpcPath};
 use parking_lot::Mutex;
+use peer::{OwnerEndpoint, OwnerNode, RoutedAgentEvent};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -47,15 +50,15 @@ struct StoredState {
     session_schedules: Vec<SessionSchedule>,
 }
 
-enum ClaimOutcome {
+struct ClaimedRunWork {
+    auto: AgentAutomation,
+    run: AutomationRun,
+    evicted_worktree_tasks: Vec<(Option<PathBuf>, String)>,
+}
+
+enum ManualClaimOutcome {
     ExistingActive(Box<AutomationRun>),
-    SkippedActive,
-    Claimed {
-        auto: Box<AgentAutomation>,
-        run: Box<AutomationRun>,
-        evicted_worktree_tasks: Vec<(Option<PathBuf>, String)>,
-        disabled_max_runs: bool,
-    },
+    Claimed(Box<ClaimedRunWork>),
 }
 
 pub struct AutomationService {
@@ -64,6 +67,9 @@ pub struct AutomationService {
     lease_file: Mutex<Option<std::fs::File>>,
     headless_agents: Mutex<HashMap<PathBuf, Arc<AgentManager>>>,
     chat_agents: Mutex<Option<Arc<AgentManager>>>,
+    in_flight_runs: Mutex<HashSet<String>>,
+    in_flight_sessions: Mutex<HashSet<String>>,
+    owner: Arc<OwnerNode>,
     pub boot: BootServiceManager,
     notify: Notify,
     shutdown: CancellationToken,
@@ -87,12 +93,16 @@ impl AutomationService {
                 StoredState { version: CURRENT_STATE_VERSION, ..Default::default() }
             }
         };
+        let instance_id = format!("inst_{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
         Arc::new(Self {
             dir,
             state: Mutex::new(loaded),
             lease_file: Mutex::new(None),
             headless_agents: Mutex::new(HashMap::new()),
             chat_agents: Mutex::new(None),
+            in_flight_runs: Mutex::new(HashSet::new()),
+            in_flight_sessions: Mutex::new(HashSet::new()),
+            owner: Arc::new(OwnerNode::new(instance_id)),
             boot: BootServiceManager::with_override_dir(boot_override_dir),
             notify: Notify::new(),
             shutdown: CancellationToken::new(),
@@ -104,6 +114,41 @@ impl AutomationService {
             lease_poll_ms: AtomicU64::new(DEFAULT_LEASE_POLL_MS),
             clock_override_ms: AtomicU64::new(0),
         })
+    }
+
+    pub fn instance_id(&self) -> &str {
+        &self.owner.instance_id
+    }
+
+    pub fn worker_stop_requested(&self) -> bool {
+        self.owner.worker_stop_requested()
+    }
+
+    pub(crate) fn ensure_owner_active(self: &Arc<Self>, host: &Arc<Host>) {
+        let svc_for_mgr = self.clone();
+        let weak_host_mgr = Arc::downgrade(host);
+        let resolve_mgr: peer::ResolveManagerFn = Arc::new(move |task_id| {
+            let h = weak_host_mgr.upgrade()?;
+            svc_for_mgr.local_manager_for_task(&h, task_id)
+        });
+
+        let svc_for_list = self.clone();
+        let weak_host_list = Arc::downgrade(host);
+        let list_live: peer::ListLiveTasksFn = Arc::new(move |project_root, include_chat_only| {
+            let Some(h) = weak_host_list.upgrade() else {
+                return Vec::new();
+            };
+            svc_for_list.collect_local_live_tasks(&h, project_root, include_chat_only)
+        });
+
+        self.owner.start_server(
+            &self.dir,
+            &host.runtime,
+            self.shutdown.clone(),
+            resolve_mgr,
+            list_live,
+            self.owner.clone(),
+        );
     }
 
     pub fn now_ms(&self) -> f64 {
@@ -137,6 +182,8 @@ impl AutomationService {
         if self.started.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.ensure_owner_active(host);
+        self.reconcile_abandoned_claims(Some(host));
         self.sync_boot_service(host);
         let svc = self.clone();
         let weak_host = Arc::downgrade(host);
@@ -148,6 +195,7 @@ impl AutomationService {
     pub fn stop(&self) {
         self.shutdown.cancel();
         self.notify.notify_waiters();
+        self.owner.stop(&self.dir);
         let headless: Vec<Arc<AgentManager>> = self.headless_agents.lock().drain().map(|(_, m)| m).collect();
         let chat = self.chat_agents.lock().take();
         for mgr in headless.into_iter().chain(chat) {
@@ -203,13 +251,16 @@ impl AutomationService {
     }
 
     pub fn has_running_runs(&self) -> bool {
+        self.reconcile_abandoned_claims(None);
         self.reload_from_disk();
         let state = self.state.lock();
         state.runs.iter().any(|r| matches!(r.status, AutomationRunStatus::Running | AutomationRunStatus::NeedsInput))
+            || state.session_schedules.iter().any(|s| s.claimed_occurrence_id.is_some())
     }
 
     /// Whether `root` currently has an active automation run or unpaused session schedule.
     pub fn has_active_work_for(&self, root: &Path) -> bool {
+        self.reconcile_abandoned_claims(None);
         self.reload_from_disk();
         let canon = canonical(root);
         let state = self.state.lock();
@@ -219,6 +270,90 @@ impl AutomationService {
         });
         let active_sess = state.session_schedules.iter().any(|s| !s.paused && canonical(&s.project_root.0) == canon);
         active_run || active_sess
+    }
+
+    /// Reconciles any `Running` / `NeedsInput` `AutomationRun`s or in-flight `SessionSchedule`
+    /// claims whose owning host process has exited or crashed without settling them.
+    pub fn reconcile_abandoned_claims(&self, host: Option<&Host>) {
+        self.reload_from_disk();
+        let needs_reconcile = {
+            let in_flight_runs = self.in_flight_runs.lock();
+            let in_flight_sess = self.in_flight_sessions.lock();
+            let state = self.state.lock();
+            let dead_run = state.runs.iter().any(|r| {
+                matches!(r.status, AutomationRunStatus::Running | AutomationRunStatus::NeedsInput)
+                    && !self.is_claim_owner_live(r.owner_instance_id.as_deref(), &r.id, &in_flight_runs)
+            });
+            let dead_sess = state.session_schedules.iter().any(|s| {
+                s.claimed_occurrence_id.is_some()
+                    && !self.is_claim_owner_live(s.claimed_by_instance.as_deref(), &s.id, &in_flight_sess)
+            });
+            dead_run || dead_sess
+        };
+        if !needs_reconcile {
+            return;
+        }
+        let now = self.now_ms();
+        let changed = self
+            .with_mutated_state(|state| {
+                let in_flight_runs = self.in_flight_runs.lock();
+                let in_flight_sess = self.in_flight_sessions.lock();
+                let mut mutated = self.reconcile_abandoned_locked(state, &in_flight_runs, &in_flight_sess, now);
+                let _ = &mut mutated;
+                Ok((mutated, mutated))
+            })
+            .unwrap_or(false);
+        if changed && let Some(h) = host {
+            self.broadcast_changed(h);
+        }
+    }
+
+    fn is_claim_owner_live(&self, owner_id: Option<&str>, item_id: &str, local_in_flight: &HashSet<String>) -> bool {
+        let Some(owner) = owner_id else {
+            return false;
+        };
+        if owner == self.owner.instance_id {
+            local_in_flight.contains(item_id)
+        } else {
+            peer::is_owner_alive(&self.dir, &self.owner.instance_id, owner)
+        }
+    }
+
+    fn reconcile_abandoned_locked(
+        &self,
+        state: &mut StoredState,
+        in_flight_runs: &HashSet<String>,
+        in_flight_sess: &HashSet<String>,
+        now: f64,
+    ) -> bool {
+        let mut mutated = false;
+        for run in &mut state.runs {
+            if matches!(run.status, AutomationRunStatus::Running | AutomationRunStatus::NeedsInput)
+                && !self.is_claim_owner_live(run.owner_instance_id.as_deref(), &run.id, in_flight_runs)
+            {
+                run.status = AutomationRunStatus::Failed;
+                run.finished_ms = Some(now);
+                run.error = Some("Interrupted: host exited before run finished".into());
+                run.unread = true;
+                mutated = true;
+            }
+        }
+        for sess in &mut state.session_schedules {
+            if sess.claimed_occurrence_id.is_some()
+                && !self.is_claim_owner_live(sess.claimed_by_instance.as_deref(), &sess.id, in_flight_sess)
+            {
+                sess.claimed_occurrence_id = None;
+                sess.claimed_by_instance = None;
+                sess.claimed_by_pid = None;
+                if matches!(sess.kind, SessionScheduleKind::SendLater { .. }) {
+                    sess.paused = true;
+                    sess.paused_reason =
+                        Some("Paused: host exited while delivering scheduled message; resume or send manually.".into());
+                }
+                mutated = true;
+            }
+        }
+        mutated
     }
 
     /// Adopts an existing headless [`AgentManager`] when opening a project window, or constructs a new one.
@@ -259,20 +394,45 @@ impl AutomationService {
     }
 
     pub fn sync_boot_service(&self, host: &Host) {
+        self.reconcile_abandoned_claims(None);
         self.reload_from_disk();
-        let settings = host.global_settings.effective().agents.automations;
-        let has_enabled = {
+        let settings = host.global_settings.reload().agents.automations;
+        let (has_enabled, has_live_claims) = {
             let state = self.state.lock();
-            state.automations.iter().any(|a| a.enabled && !matches!(a.trigger, AutomationTrigger::Manual))
+            let has_enabled =
+                state.automations.iter().any(|a| a.enabled && !matches!(a.trigger, AutomationTrigger::Manual));
+            let live_runs = state
+                .runs
+                .iter()
+                .any(|r| matches!(r.status, AutomationRunStatus::Running | AutomationRunStatus::NeedsInput));
+            let live_sess = state.session_schedules.iter().any(|s| s.claimed_occurrence_id.is_some());
+            let local_claims = !self.in_flight_runs.lock().is_empty() || !self.in_flight_sessions.lock().is_empty();
+            (has_enabled, live_runs || live_sess || local_claims)
         };
+
+        // When `autoStartService` is enabled and the last active schedule just transitioned to
+        // disabled (e.g. a due OneShot or final `max_runs` claim), defer unregistering (`launchctl
+        // bootout` / `systemctl disable --now`) until the claimed run finishes so the OS does not
+        // kill the worker currently executing that final run.
+        if settings.auto_start_service && !has_enabled && has_live_claims {
+            return;
+        }
+
         let should_register = settings.auto_start_service && has_enabled;
         let base_dir = host.data_dir.parent().unwrap_or(&host.data_dir);
         if let Err(e) = self.boot.sync(host.home_dir().as_deref(), base_dir, should_register) {
             tracing::warn!("failed to synchronize scheduler login service: {e}");
         }
+        if !settings.auto_start_service {
+            let peers = peer::list_live_peer_endpoints(&self.dir, &self.owner.instance_id);
+            if !peers.is_empty() {
+                peer::notify_peers_stop_if_headless(&host.runtime, peers);
+            }
+        }
     }
 
     pub fn host_status(&self, host: &Host, remote: bool, host_label: String) -> SchedulerHostStatus {
+        self.reconcile_abandoned_claims(None);
         self.reload_from_disk();
         let boot_state = self.boot.status(host.home_dir().as_deref(), remote);
         let state = self.state.lock();
@@ -301,6 +461,7 @@ impl AutomationService {
             boot_service_kind: boot_state.kind,
             boot_service_registered: boot_state.registered,
             boot_service_path: boot_state.path,
+            boot_service_error: boot_state.error,
             linux_linger_enabled: boot_state.linux_linger_enabled,
         }
     }
@@ -427,6 +588,10 @@ impl AutomationService {
             AutomationWorkspace::ChatOnly => AutomationWorkspace::ChatOnly,
         };
 
+        if input.enabled {
+            check_workspace_trust(host, &workspace).map_err(IdeError::invalid)?;
+        }
+
         let now = self.now_ms();
         let computed_next = if input.enabled {
             let next = input.trigger.next_run_after(now)?;
@@ -447,6 +612,7 @@ impl AutomationService {
                 };
                 existing.name = name;
                 existing.enabled = input.enabled;
+                existing.paused_reason = None;
                 existing.prompt = input.prompt;
                 existing.workspace = workspace;
                 existing.continuity = input.continuity;
@@ -484,6 +650,7 @@ impl AutomationService {
                     disable_after_ms: input.disable_after_ms,
                     max_runs: input.max_runs,
                     next_run_ms: computed_next,
+                    paused_reason: None,
                     run_count: 0,
                     unread_runs: 0,
                     created_ms: now,
@@ -506,11 +673,8 @@ impl AutomationService {
             let Some(auto) = state.automations.iter_mut().find(|a| a.id == id) else {
                 return Err(IdeError::not_found(format!("unknown automation '{id}'")));
             };
-            if enabled
-                && let AutomationWorkspace::Project { root, .. } = &auto.workspace
-                && !host.trust.window_trusted(&root.0)?
-            {
-                return Err(IdeError::invalid("Trust the project before enabling automations in it"));
+            if enabled {
+                check_workspace_trust(host, &auto.workspace).map_err(IdeError::invalid)?;
             }
             let next = if enabled {
                 let computed = auto.trigger.next_run_after(now)?;
@@ -524,6 +688,7 @@ impl AutomationService {
                 None
             };
             auto.enabled = enabled;
+            auto.paused_reason = None;
             auto.next_run_ms = next;
             auto.updated_ms = now;
             Ok((auto.clone(), true))
@@ -560,6 +725,7 @@ impl AutomationService {
                 };
                 if matches && auto.enabled {
                     auto.enabled = false;
+                    auto.paused_reason = None;
                     auto.next_run_ms = None;
                     auto.updated_ms = now;
                     n += 1;
@@ -572,6 +738,7 @@ impl AutomationService {
                 });
                 if matches && !sess.paused {
                     sess.paused = true;
+                    sess.paused_reason = None;
                     n += 1;
                 }
             }
@@ -781,6 +948,10 @@ impl AutomationService {
             }
         };
         let canon_root = dunce::canonicalize(&project_root).unwrap_or(project_root);
+        let _ = host.trust.reload();
+        if !host.trust.window_trusted(&canon_root).unwrap_or(false) {
+            return Err(IdeError::invalid("Trust the project before scheduling turns in it"));
+        }
         let schedule = SessionSchedule {
             id: format!("ssched_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
             task_id: input.task_id,
@@ -788,6 +959,10 @@ impl AutomationService {
             prompt: input.prompt,
             kind,
             paused: false,
+            paused_reason: None,
+            claimed_occurrence_id: None,
+            claimed_by_instance: None,
+            claimed_by_pid: None,
             next_run_ms,
             runs: 0,
             created_ms: now,
@@ -807,7 +982,14 @@ impl AutomationService {
             let Some(item) = state.session_schedules.iter_mut().find(|s| s.id == id) else {
                 return Err(IdeError::not_found(format!("unknown session schedule '{id}'")));
             };
+            if !paused {
+                let _ = host.trust.reload();
+                if !host.trust.window_trusted(&item.project_root.0).unwrap_or(false) {
+                    return Err(IdeError::invalid("Trust the project before resuming a scheduled message"));
+                }
+            }
             item.paused = paused;
+            item.paused_reason = None;
             if !paused
                 && let SessionScheduleKind::Loop { interval_secs } = item.kind
                 && item.next_run_ms <= now
@@ -836,37 +1018,32 @@ impl AutomationService {
     }
 
     pub async fn run_session_schedule_now(self: &Arc<Self>, host: &Arc<Host>, id: &str) -> IdeResult<()> {
-        self.reload_from_disk();
-        let item = {
-            let state = self.state.lock();
-            state
-                .session_schedules
-                .iter()
-                .find(|s| s.id == id)
-                .cloned()
-                .ok_or_else(|| IdeError::not_found(format!("unknown session schedule '{id}'")))?
-        };
-        let agents = self.resolve_project_agents(host, &item.project_root.0)?;
-        agents.prompt(&item.task_id, item.prompt, false).await?;
+        self.ensure_owner_active(host);
         let now = self.now_ms();
-        let _ = self.with_mutated_state(|state| {
-            if let Some(idx) = state.session_schedules.iter().position(|s| s.id == id) {
-                match state.session_schedules[idx].kind {
-                    SessionScheduleKind::SendLater { .. } => {
-                        state.session_schedules.remove(idx);
-                    }
-                    SessionScheduleKind::Loop { interval_secs } => {
-                        state.session_schedules[idx].runs += 1;
-                        state.session_schedules[idx].next_run_ms = now + (interval_secs as f64) * 1000.0;
-                    }
-                }
-                Ok(((), true))
-            } else {
-                Ok(((), false))
+        let claimed = self.with_mutated_state(|state| {
+            let in_flight_runs = self.in_flight_runs.lock();
+            let mut in_flight_sess = self.in_flight_sessions.lock();
+            let _ = self.reconcile_abandoned_locked(state, &in_flight_runs, &in_flight_sess, now);
+            let Some(sess) = state.session_schedules.iter_mut().find(|s| s.id == id) else {
+                return Err(IdeError::not_found(format!("unknown session schedule '{id}'")));
+            };
+            if sess.claimed_occurrence_id.is_some() {
+                return Err(IdeError::new(ErrorKind::AlreadyExists, "scheduled message is already being delivered"));
             }
-        });
-        self.broadcast_changed(host);
-        Ok(())
+            let occ_id = match sess.kind {
+                SessionScheduleKind::SendLater { .. } => format!("ssched:{}:{:.0}", sess.id, sess.next_run_ms),
+                SessionScheduleKind::Loop { interval_secs } => {
+                    sess.next_run_ms = now + (interval_secs as f64) * 1000.0;
+                    format!("ssched-manual:{}:{}", sess.id, uuid::Uuid::new_v4().simple())
+                }
+            };
+            sess.claimed_occurrence_id = Some(occ_id);
+            sess.claimed_by_instance = Some(self.owner.instance_id.clone());
+            sess.claimed_by_pid = Some(std::process::id());
+            in_flight_sess.insert(sess.id.clone());
+            Ok((sess.clone(), true))
+        })?;
+        self.deliver_claimed_session_schedule(host, claimed, true).await
     }
 
     // -----------------------------------------------------------------------
@@ -876,12 +1053,15 @@ impl AutomationService {
     /// Manually runs automation `id` immediately. If a non-parallelizable run of `id` is
     /// already active (`Local` checkout or `SameTask`), returns that active run idempotently.
     pub async fn run_now(self: &Arc<Self>, host: &Arc<Host>, id: &str) -> IdeResult<AutomationRun> {
-        self.launch_run(host, id, AutomationRunOrigin::Manual)
-            .await?
-            .ok_or_else(|| IdeError::internal("scheduled run claim returned empty for manual run"))
+        self.ensure_owner_active(host);
+        match self.claim_manual_run(id)? {
+            ManualClaimOutcome::ExistingActive(active) => Ok(*active),
+            ManualClaimOutcome::Claimed(work) => self.execute_claimed_run(host, *work).await,
+        }
     }
 
-    /// Evaluates one scheduler tick immediately (used by the background timer loop and tests).
+    /// Evaluates one scheduler tick immediately, claiming due runs and advancing schedules
+    /// atomically inside a single `state.lock` transaction keyed by occurrence ID.
     pub async fn tick_once(self: &Arc<Self>, host: &Arc<Host>) {
         if !self.try_acquire_lease() {
             return;
@@ -889,150 +1069,231 @@ impl AutomationService {
         if !self.is_ready_for_scheduled_work() {
             return;
         }
+        self.ensure_owner_active(host);
 
         let now = self.now_ms();
         let default_misfire = host.global_settings.effective().agents.automations.misfire_policy;
         let misfire_threshold = self.misfire_threshold_ms.load(Ordering::Acquire) as f64;
 
         let tick_claim = self.with_mutated_state(|state| {
-            let mut due_automations: Vec<(String, AutomationRunOrigin)> = Vec::new();
-            let mut due_sessions: Vec<SessionSchedule> = Vec::new();
-            let mut mutated = false;
+            let mut in_flight_runs = self.in_flight_runs.lock();
+            let mut in_flight_sess = self.in_flight_sessions.lock();
+            let mut mutated = self.reconcile_abandoned_locked(state, &in_flight_runs, &in_flight_sess, now);
             let mut disabled_any = false;
+            let mut claimed_runs: Vec<ClaimedRunWork> = Vec::new();
+            let mut claimed_sessions: Vec<SessionSchedule> = Vec::new();
 
-            let StoredState { automations, runs, session_schedules, .. } = state;
-            for auto in automations.iter_mut() {
-                if !auto.enabled {
+            let auto_len = state.automations.len();
+            for idx in 0..auto_len {
+                if !state.automations[idx].enabled {
                     continue;
                 }
-                // Check disable conditions BEFORE evaluating or catching up missed schedules.
-                let expired_date = auto.disable_after_ms.is_some_and(|exp| now >= exp);
-                let expired_runs = auto.max_runs.is_some_and(|max| auto.run_count >= max);
+                let expired_date = state.automations[idx].disable_after_ms.is_some_and(|exp| now >= exp);
+                let expired_runs =
+                    state.automations[idx].max_runs.is_some_and(|max| state.automations[idx].run_count >= max);
                 if expired_date || expired_runs {
-                    auto.enabled = false;
-                    auto.next_run_ms = None;
-                    auto.updated_ms = now;
+                    state.automations[idx].enabled = false;
+                    state.automations[idx].next_run_ms = None;
+                    state.automations[idx].updated_ms = now;
                     mutated = true;
                     disabled_any = true;
                     continue;
                 }
-                let Some(scheduled_for) = auto.next_run_ms else { continue };
+                let Some(scheduled_for) = state.automations[idx].next_run_ms else { continue };
                 if scheduled_for > now {
                     continue;
                 }
 
+                let auto_id = state.automations[idx].id.clone();
+                let occurrence_id = format!("auto:{auto_id}:{scheduled_for:.0}");
                 let late_ms = now - scheduled_for;
                 let is_misfire = late_ms >= misfire_threshold;
-                let policy = auto.misfire_policy.unwrap_or(default_misfire);
+                let policy = state.automations[idx].misfire_policy.unwrap_or(default_misfire);
 
-                // Advance cursor past `now` so N missed slots coalesce into at most 1 catch-up run.
-                match &auto.trigger {
+                // Advance schedule past `now` inside the same `state.lock` transaction as the claim.
+                match &state.automations[idx].trigger {
                     AutomationTrigger::OneShot { .. } => {
-                        auto.enabled = false;
-                        auto.next_run_ms = None;
+                        state.automations[idx].enabled = false;
+                        state.automations[idx].next_run_ms = None;
                         disabled_any = true;
                     }
                     trigger => {
-                        auto.next_run_ms = trigger.next_run_after(now).ok().flatten();
+                        state.automations[idx].next_run_ms = trigger.next_run_after(now).ok().flatten();
                     }
                 }
-                auto.updated_ms = now;
+                state.automations[idx].updated_ms = now;
                 mutated = true;
 
                 if is_misfire && policy == AutomationMisfirePolicy::Skip {
                     continue;
                 }
-
-                // Skip launching overlapping scheduled runs while an earlier run is still active.
-                let already_active = runs.iter().any(|r| {
-                    r.automation_id == auto.id
+                // Idempotency by stable occurrence_id + single active scheduled slot per automation.
+                let duplicate_occ =
+                    state.runs.iter().any(|r| r.occurrence_id.as_deref() == Some(occurrence_id.as_str()));
+                let already_active = state.runs.iter().any(|r| {
+                    r.automation_id == auto_id
                         && matches!(r.status, AutomationRunStatus::Running | AutomationRunStatus::NeedsInput)
                 });
-                if already_active {
+                if duplicate_occ || already_active {
                     continue;
                 }
 
-                due_automations.push((
-                    auto.id.clone(),
+                let work = allocate_claimed_run_locked(
+                    state,
+                    idx,
                     AutomationRunOrigin::Scheduled { scheduled_for_ms: scheduled_for, catch_up: is_misfire },
-                ));
+                    occurrence_id,
+                    &self.owner.instance_id,
+                    now,
+                    &mut disabled_any,
+                );
+                in_flight_runs.insert(work.run.id.clone());
+                claimed_runs.push(work);
             }
 
-            for sess in session_schedules.iter_mut() {
-                if sess.paused || sess.next_run_ms > now {
+            for sess in state.session_schedules.iter_mut() {
+                if sess.paused || sess.claimed_occurrence_id.is_some() || sess.next_run_ms > now {
                     continue;
                 }
+                let occ_id = format!("ssched:{}:{:.0}", sess.id, sess.next_run_ms);
+                sess.claimed_occurrence_id = Some(occ_id);
+                sess.claimed_by_instance = Some(self.owner.instance_id.clone());
+                sess.claimed_by_pid = Some(std::process::id());
                 if let SessionScheduleKind::Loop { interval_secs } = sess.kind {
-                    // Advance next_run_ms immediately so concurrent wakes don't double-claim; `runs` increments only on delivery.
                     sess.next_run_ms = now + (interval_secs as f64) * 1000.0;
-                    mutated = true;
                 }
-                due_sessions.push(sess.clone());
+                in_flight_sess.insert(sess.id.clone());
+                mutated = true;
+                claimed_sessions.push(sess.clone());
             }
 
-            Ok(((due_automations, due_sessions, mutated, disabled_any), mutated))
+            Ok(((claimed_runs, claimed_sessions, mutated, disabled_any), mutated))
         });
 
-        let Ok((due_automations, due_sessions, mutated, disabled_any)) = tick_claim else {
+        let Ok((claimed_runs, claimed_sessions, mutated, disabled_any)) = tick_claim else {
             return;
         };
 
-        if disabled_any {
+        if disabled_any && claimed_runs.is_empty() && claimed_sessions.is_empty() {
             self.sync_boot_service(host);
         }
         if mutated {
             self.broadcast_changed(host);
         }
 
-        for (auto_id, origin) in due_automations {
-            if let Err(e) = self.launch_run(host, &auto_id, origin).await {
-                tracing::warn!("scheduled automation {auto_id} failed to launch: {e}");
+        for work in claimed_runs {
+            if let Err(e) = self.execute_claimed_run(host, work).await {
+                tracing::warn!("scheduled automation run failed to execute: {e}");
             }
         }
 
-        for sess in due_sessions {
-            self.deliver_due_session_schedule(host, sess).await;
+        for sess in claimed_sessions {
+            let _ = self.deliver_claimed_session_schedule(host, sess, false).await;
         }
 
         self.sweep_idle_headless_agents(host);
     }
 
-    async fn deliver_due_session_schedule(&self, host: &Arc<Host>, sess: SessionSchedule) {
-        let Ok(agents) = self.resolve_project_agents(host, &sess.project_root.0) else {
-            return;
-        };
-        let Some(snap) = agents.task_snapshot(&sess.task_id) else {
-            // Task was deleted; clean up its orphaned session schedule.
+    async fn deliver_claimed_session_schedule(
+        &self,
+        host: &Arc<Host>,
+        sess: SessionSchedule,
+        is_manual: bool,
+    ) -> IdeResult<()> {
+        let sess_id = sess.id.clone();
+        // Re-read persisted trust right before dispatching Send Later or /loop.
+        let _ = host.trust.reload();
+        if !host.trust.window_trusted(&sess.project_root.0).unwrap_or(false) {
+            let reason = format!("Paused: project {} is not trusted (Restricted Mode).", sess.project_root.0.display());
+            self.in_flight_sessions.lock().remove(&sess_id);
             let _ = self.with_mutated_state(|state| {
-                let before = state.session_schedules.len();
-                state.session_schedules.retain(|s| s.id != sess.id);
-                Ok(((), state.session_schedules.len() != before))
-            });
-            self.broadcast_changed(host);
-            return;
-        };
-        if snap.status == AgentStatus::Archived {
-            let _ = self.with_mutated_state(|state| {
-                if let Some(found) = state.session_schedules.iter_mut().find(|s| s.id == sess.id) {
+                if let Some(found) = state.session_schedules.iter_mut().find(|s| s.id == sess_id) {
+                    found.claimed_occurrence_id = None;
+                    found.claimed_by_instance = None;
+                    found.claimed_by_pid = None;
                     found.paused = true;
+                    found.paused_reason = Some(reason.clone());
                     return Ok(((), true));
                 }
                 Ok(((), false))
             });
+            self.sync_boot_service(host);
             self.broadcast_changed(host);
-            return;
+            self.emit_root_notify(
+                host,
+                Some(&sess.project_root.0),
+                NotifyLevel::Warning,
+                "Scheduled session turn paused".into(),
+                Some(reason.clone()),
+            );
+            return Err(IdeError::invalid(reason));
         }
-        if matches!(sess.kind, SessionScheduleKind::Loop { .. })
+
+        let agents = match self.resolve_project_agents(host, &sess.project_root.0) {
+            Ok(a) => a,
+            Err(err) => {
+                self.release_session_claim_on_error(host, &sess, &err.to_string());
+                return Err(err);
+            }
+        };
+
+        let Some(snap) = agents.task_snapshot(&sess.task_id) else {
+            // Task was deleted; clean up its orphaned session schedule.
+            self.in_flight_sessions.lock().remove(&sess_id);
+            let _ = self.with_mutated_state(|state| {
+                let before = state.session_schedules.len();
+                state.session_schedules.retain(|s| s.id != sess_id);
+                Ok(((), state.session_schedules.len() != before))
+            });
+            self.sync_boot_service(host);
+            self.broadcast_changed(host);
+            return Ok(());
+        };
+        if snap.status == AgentStatus::Archived {
+            let reason = "Paused: conversation is archived.".to_owned();
+            self.in_flight_sessions.lock().remove(&sess_id);
+            let _ = self.with_mutated_state(|state| {
+                if let Some(found) = state.session_schedules.iter_mut().find(|s| s.id == sess_id) {
+                    found.claimed_occurrence_id = None;
+                    found.claimed_by_instance = None;
+                    found.claimed_by_pid = None;
+                    found.paused = true;
+                    found.paused_reason = Some(reason.clone());
+                    return Ok(((), true));
+                }
+                Ok(((), false))
+            });
+            self.sync_boot_service(host);
+            self.broadcast_changed(host);
+            return Ok(());
+        }
+        if !is_manual
+            && matches!(sess.kind, SessionScheduleKind::Loop { .. })
             && matches!(snap.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput)
         {
-            return;
+            self.in_flight_sessions.lock().remove(&sess_id);
+            let _ = self.with_mutated_state(|state| {
+                if let Some(found) = state.session_schedules.iter_mut().find(|s| s.id == sess_id) {
+                    found.claimed_occurrence_id = None;
+                    found.claimed_by_instance = None;
+                    found.claimed_by_pid = None;
+                    return Ok(((), true));
+                }
+                Ok(((), false))
+            });
+            self.sync_boot_service(host);
+            return Ok(());
         }
+
+        // Enforce interactive approval policy ceiling before sending any scheduled turn.
+        let _ = agents.enforce_scheduled_turn_permissions(&sess.task_id, None, &[]).await;
 
         match agents.prompt(&sess.task_id, sess.prompt.clone(), false).await {
             Ok(()) => {
+                self.in_flight_sessions.lock().remove(&sess_id);
                 let changed = self
                     .with_mutated_state(|state| {
-                        let Some(idx) = state.session_schedules.iter().position(|s| s.id == sess.id) else {
+                        let Some(idx) = state.session_schedules.iter().position(|s| s.id == sess_id) else {
                             return Ok((false, false));
                         };
                         match state.session_schedules[idx].kind {
@@ -1040,53 +1301,69 @@ impl AutomationService {
                                 state.session_schedules.remove(idx);
                             }
                             SessionScheduleKind::Loop { .. } => {
+                                state.session_schedules[idx].claimed_occurrence_id = None;
+                                state.session_schedules[idx].claimed_by_instance = None;
+                                state.session_schedules[idx].claimed_by_pid = None;
+                                state.session_schedules[idx].paused_reason = None;
                                 state.session_schedules[idx].runs += 1;
                             }
                         }
                         Ok((true, true))
                     })
                     .unwrap_or(false);
+                self.sync_boot_service(host);
                 if changed {
                     self.broadcast_changed(host);
                 }
+                Ok(())
             }
             Err(err) => {
-                // Keep SendLater paused instead of silently losing the user's scheduled message,
-                // and surface delivery errors for both SendLater and Loop schedules.
-                let paused_send_later = self
-                    .with_mutated_state(|state| {
-                        if let Some(found) = state.session_schedules.iter_mut().find(|s| s.id == sess.id)
-                            && matches!(found.kind, SessionScheduleKind::SendLater { .. })
-                        {
-                            found.paused = true;
-                            return Ok((true, true));
-                        }
-                        Ok((false, false))
-                    })
-                    .unwrap_or(false);
-                if paused_send_later {
-                    self.broadcast_changed(host);
-                }
-                let title = if paused_send_later { "Scheduled message paused" } else { "Session loop delivery failed" };
-                let ev =
-                    IdeEvent::Notify { level: NotifyLevel::Warning, title: title.into(), body: Some(err.to_string()) };
-                if let Some((_, proj)) = host.window_project(&sess.project_root.0) {
-                    proj.sink.emit(ev);
-                } else {
-                    (host.sink_for)("main").emit(ev);
-                }
+                self.release_session_claim_on_error(host, &sess, &err.to_string());
+                Err(err)
             }
         }
     }
 
-    fn claim_run(&self, automation_id: &str, origin: AutomationRunOrigin) -> IdeResult<ClaimOutcome> {
+    fn release_session_claim_on_error(&self, host: &Arc<Host>, sess: &SessionSchedule, err_msg: &str) {
+        self.in_flight_sessions.lock().remove(&sess.id);
+        let paused_send_later = self
+            .with_mutated_state(|state| {
+                if let Some(found) = state.session_schedules.iter_mut().find(|s| s.id == sess.id) {
+                    found.claimed_occurrence_id = None;
+                    found.claimed_by_instance = None;
+                    found.claimed_by_pid = None;
+                    if matches!(found.kind, SessionScheduleKind::SendLater { .. }) {
+                        found.paused = true;
+                        found.paused_reason = Some(err_msg.to_owned());
+                        return Ok((true, true));
+                    }
+                    return Ok((false, true));
+                }
+                Ok((false, false))
+            })
+            .unwrap_or(false);
+        self.sync_boot_service(host);
+        self.broadcast_changed(host);
+        let title = if paused_send_later { "Scheduled message paused" } else { "Session loop delivery failed" };
+        self.emit_root_notify(
+            host,
+            Some(&sess.project_root.0),
+            NotifyLevel::Warning,
+            title.into(),
+            Some(err_msg.to_owned()),
+        );
+    }
+
+    fn claim_manual_run(&self, automation_id: &str) -> IdeResult<ManualClaimOutcome> {
         let now = self.now_ms();
         self.with_mutated_state(|state| {
+            let mut in_flight_runs = self.in_flight_runs.lock();
+            let in_flight_sess = self.in_flight_sessions.lock();
+            let reconciled = self.reconcile_abandoned_locked(state, &in_flight_runs, &in_flight_sess, now);
             let Some(auto_idx) = state.automations.iter().position(|a| a.id == automation_id) else {
                 return Err(IdeError::not_found(format!("unknown automation '{automation_id}'")));
             };
-            let single_slot = matches!(origin, AutomationRunOrigin::Scheduled { .. })
-                || state.automations[auto_idx].continuity == AutomationContinuity::SameTask
+            let single_slot = state.automations[auto_idx].continuity == AutomationContinuity::SameTask
                 || matches!(
                     state.automations[auto_idx].workspace,
                     AutomationWorkspace::Project { isolation: Isolation::Local, .. } | AutomationWorkspace::ChatOnly
@@ -1101,100 +1378,27 @@ impl AutomationService {
                     })
                     .cloned()
             {
-                return Ok((
-                    match origin {
-                        AutomationRunOrigin::Manual => ClaimOutcome::ExistingActive(Box::new(existing)),
-                        AutomationRunOrigin::Scheduled { .. } => ClaimOutcome::SkippedActive,
-                    },
-                    false,
-                ));
+                return Ok((ManualClaimOutcome::ExistingActive(Box::new(existing)), reconciled));
             }
 
-            let auto = &mut state.automations[auto_idx];
-            auto.run_count += 1;
-            let run_number = auto.run_count;
-            let mut disabled_max_runs = false;
-            if auto.max_runs.is_some_and(|max| run_number >= max) {
-                auto.enabled = false;
-                auto.next_run_ms = None;
-                disabled_max_runs = true;
-            }
-            auto.updated_ms = now;
-            let cloned_auto = auto.clone();
-
-            let project_root = match &cloned_auto.workspace {
-                AutomationWorkspace::Project { root, .. } => Some(root.clone()),
-                AutomationWorkspace::ChatOnly => None,
-            };
-            let run_id = format!("arun_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
-            let run = AutomationRun {
-                id: run_id,
-                automation_id: cloned_auto.id.clone(),
-                automation_name: cloned_auto.name.clone(),
-                run_number,
-                task_id: None,
-                project_root,
-                provider: cloned_auto.provider.clone(),
-                origin,
-                status: AutomationRunStatus::Running,
-                started_ms: now,
-                finished_ms: None,
-                error: None,
-                unread: false,
-                added: 0,
-                removed: 0,
-                branch: None,
-                worktree_cleaned: false,
-            };
-
-            state.runs.insert(0, run.clone());
-            let mut evicted_worktree_tasks = Vec::new();
-            if state.runs.len() > MAX_RUN_HISTORY {
-                let protected_same_tasks: HashSet<String> = state
-                    .automations
-                    .iter()
-                    .filter(|a| a.continuity == AutomationContinuity::SameTask)
-                    .filter_map(|a| a.last_task_id.clone())
-                    .collect();
-                for evicted in state.runs.drain(MAX_RUN_HISTORY..) {
-                    if !evicted.worktree_cleaned
-                        && let Some(tid) = evicted.task_id
-                        && !protected_same_tasks.contains(&tid)
-                    {
-                        evicted_worktree_tasks.push((evicted.project_root.map(|p| p.0), tid));
-                    }
-                }
-            }
-
-            Ok((
-                ClaimOutcome::Claimed {
-                    auto: Box::new(cloned_auto),
-                    run: Box::new(run),
-                    evicted_worktree_tasks,
-                    disabled_max_runs,
-                },
-                true,
-            ))
+            let occ_id = format!("manual:{automation_id}:{}", uuid::Uuid::new_v4().simple());
+            let mut disabled_max = false;
+            let work = allocate_claimed_run_locked(
+                state,
+                auto_idx,
+                AutomationRunOrigin::Manual,
+                occ_id,
+                &self.owner.instance_id,
+                now,
+                &mut disabled_max,
+            );
+            in_flight_runs.insert(work.run.id.clone());
+            Ok((ManualClaimOutcome::Claimed(Box::new(work)), true))
         })
     }
 
-    async fn launch_run(
-        self: &Arc<Self>,
-        host: &Arc<Host>,
-        automation_id: &str,
-        origin: AutomationRunOrigin,
-    ) -> IdeResult<Option<AutomationRun>> {
-        let (auto, run, evicted_worktree_tasks, disabled_max_runs) = match self.claim_run(automation_id, origin)? {
-            ClaimOutcome::ExistingActive(active) => return Ok(Some(*active)),
-            ClaimOutcome::SkippedActive => return Ok(None),
-            ClaimOutcome::Claimed { auto, run, evicted_worktree_tasks, disabled_max_runs } => {
-                (*auto, *run, evicted_worktree_tasks, disabled_max_runs)
-            }
-        };
-
-        if disabled_max_runs {
-            self.sync_boot_service(host);
-        }
+    async fn execute_claimed_run(self: &Arc<Self>, host: &Arc<Host>, work: ClaimedRunWork) -> IdeResult<AutomationRun> {
+        let ClaimedRunWork { auto, run, evicted_worktree_tasks } = work;
         self.broadcast_changed(host);
 
         if !evicted_worktree_tasks.is_empty() {
@@ -1206,7 +1410,7 @@ impl AutomationService {
                         if let Some(root) = proj_root
                             && let Ok(mgr) = svc.resolve_project_agents(&h, &root)
                         {
-                            let _ = mgr.clean_task_worktree(&tid).await;
+                            let _ = mgr.clean_task_worktree(&tid, false).await;
                         }
                     }
                 }
@@ -1216,31 +1420,49 @@ impl AutomationService {
         let run_id = run.id.clone();
         let run_number = run.run_number;
 
-        // Enforce Workspace Trust before running any project-scoped automation.
-        if let AutomationWorkspace::Project { root, .. } = &auto.workspace {
-            let trusted = host.trust.window_trusted(&root.0).unwrap_or(false);
-            if !trusted {
-                let failed = self.finish_run_host(
-                    host,
-                    &run_id,
-                    AutomationRunStatus::Failed,
-                    Some(format!("Project {} is not trusted for unattended automation", root.0.display())),
-                    true,
-                    0,
-                    0,
-                    None,
-                    None,
-                    false,
-                )?;
-                return Ok(Some(failed));
-            }
+        // Re-read persisted trust and verify both project trust AND canonical Git repository root
+        // trust right before launching any project-scoped run.
+        if let Err(reason) = check_workspace_trust(host, &auto.workspace) {
+            let now = self.now_ms();
+            let _ = self.with_mutated_state(|state| {
+                if let Some(stored) = state.automations.iter_mut().find(|a| a.id == auto.id)
+                    && stored.enabled
+                {
+                    stored.enabled = false;
+                    stored.next_run_ms = None;
+                    stored.paused_reason = Some(reason.clone());
+                    stored.updated_ms = now;
+                    return Ok(((), true));
+                }
+                Ok(((), false))
+            });
+            let failed = self.finish_run_host(
+                host,
+                &run_id,
+                AutomationRunStatus::Failed,
+                Some(reason.clone()),
+                true,
+                0,
+                0,
+                None,
+                None,
+                false,
+            )?;
+            self.emit_project_notify(
+                host,
+                &auto,
+                NotifyLevel::Warning,
+                format!("Automation paused: {}", auto.name),
+                Some(reason),
+            );
+            return Ok(failed);
         }
 
         let agents = match &auto.workspace {
             AutomationWorkspace::Project { root, .. } => match self.resolve_project_agents(host, &root.0) {
                 Ok(m) => m,
                 Err(err) => {
-                    let failed = self.finish_run_host(
+                    return self.finish_run_host(
                         host,
                         &run_id,
                         AutomationRunStatus::Failed,
@@ -1251,14 +1473,13 @@ impl AutomationService {
                         None,
                         None,
                         false,
-                    )?;
-                    return Ok(Some(failed));
+                    );
                 }
             },
             AutomationWorkspace::ChatOnly => match self.resolve_chat_agents(host) {
                 Ok(m) => m,
                 Err(err) => {
-                    let failed = self.finish_run_host(
+                    return self.finish_run_host(
                         host,
                         &run_id,
                         AutomationRunStatus::Failed,
@@ -1269,8 +1490,7 @@ impl AutomationService {
                         None,
                         None,
                         false,
-                    )?;
-                    return Ok(Some(failed));
+                    );
                 }
             },
         };
@@ -1285,11 +1505,12 @@ impl AutomationService {
             run_id: run_id.clone(),
             run_number,
             trigger_summary: auto.trigger.summary(),
+            permissions: Some(auto.permissions),
             scheduled_for_ms,
             catch_up,
         };
 
-        // Reuse existing SameTask conversation if still valid.
+        // Reuse existing SameTask conversation if still valid, re-applying current permission ceiling!
         let reused_task = if auto.continuity == AutomationContinuity::SameTask {
             auto.last_task_id
                 .as_deref()
@@ -1300,9 +1521,8 @@ impl AutomationService {
         };
 
         if let Some(existing_task) = reused_task {
-            // Coalesce scheduled ticks if a scheduled follow-up is already queued on this task.
             if matches!(run.origin, AutomationRunOrigin::Scheduled { .. }) && !existing_task.queue.is_empty() {
-                let completed = self.finish_run_host(
+                return self.finish_run_host(
                     host,
                     &run_id,
                     AutomationRunStatus::Completed,
@@ -1313,15 +1533,17 @@ impl AutomationService {
                     Some(existing_task.id),
                     existing_task.branch,
                     false,
-                )?;
-                return Ok(Some(completed));
+                );
             }
 
             let attached =
                 self.attach_run_task(host, &auto.id, &run_id, &existing_task.id, existing_task.branch.clone())?;
             let _ = agents.set_task_automation(&existing_task.id, Some(task_meta));
+            let _ = agents
+                .enforce_scheduled_turn_permissions(&existing_task.id, Some(auto.permissions), &auto.config)
+                .await;
             if let Err(err) = agents.prompt(&existing_task.id, auto.prompt.clone(), false).await {
-                let failed = self.finish_run_host(
+                return self.finish_run_host(
                     host,
                     &run_id,
                     AutomationRunStatus::Failed,
@@ -1332,12 +1554,11 @@ impl AutomationService {
                     Some(existing_task.id),
                     None,
                     false,
-                )?;
-                return Ok(Some(failed));
+                );
             }
 
             self.spawn_run_watcher(host, agents, auto, run_id, existing_task.id);
-            return Ok(Some(attached));
+            return Ok(attached);
         }
 
         let (isolation, base, target_root) = match &auto.workspace {
@@ -1347,7 +1568,6 @@ impl AutomationService {
             AutomationWorkspace::ChatOnly => (Isolation::Local, None, None),
         };
 
-        let config = apply_permission_choices(&auto.provider, auto.permissions, &auto.config);
         let title = format!("{} (#{run_number})", auto.name);
         let created = agents
             .create_automated(
@@ -1355,7 +1575,7 @@ impl AutomationService {
                     project_root: target_root,
                     prompt: auto.prompt.clone(),
                     provider: auto.provider.clone(),
-                    config,
+                    config: auto.config.clone(),
                     isolation,
                     base,
                     mcp_overrides: auto.mcp_overrides.clone(),
@@ -1373,23 +1593,20 @@ impl AutomationService {
             Ok(task) => {
                 let attached = self.attach_run_task(host, &auto.id, &run_id, &task.id, task.branch.clone())?;
                 self.spawn_run_watcher(host, agents, auto, run_id, task.id);
-                Ok(Some(attached))
+                Ok(attached)
             }
-            Err(err) => {
-                let failed = self.finish_run_host(
-                    host,
-                    &run_id,
-                    AutomationRunStatus::Failed,
-                    Some(err.to_string()),
-                    true,
-                    0,
-                    0,
-                    None,
-                    None,
-                    false,
-                )?;
-                Ok(Some(failed))
-            }
+            Err(err) => self.finish_run_host(
+                host,
+                &run_id,
+                AutomationRunStatus::Failed,
+                Some(err.to_string()),
+                true,
+                0,
+                0,
+                None,
+                None,
+                false,
+            ),
         }
     }
 
@@ -1533,7 +1750,7 @@ impl AutomationService {
                         _ => false,
                     };
                     if is_clean && auto_clean_wanted && auto.continuity == AutomationContinuity::NewTask {
-                        worktree_cleaned = agents.clean_task_worktree(&task.id).await.unwrap_or(false);
+                        worktree_cleaned = agents.clean_task_worktree(&task.id, true).await.unwrap_or(false);
                     }
                 }
                 if !worktree_cleaned
@@ -1641,7 +1858,7 @@ impl AutomationService {
         };
         let mut cleaned_ids = Vec::new();
         for (rid, tid) in to_clean {
-            if agents.clean_task_worktree(&tid).await.unwrap_or(false) {
+            if agents.clean_task_worktree(&tid, false).await.unwrap_or(false) {
                 cleaned_ids.push(rid);
             }
         }
@@ -1701,6 +1918,7 @@ impl AutomationService {
         worktree_cleaned: bool,
     ) -> IdeResult<AutomationRun> {
         let now = self.now_ms();
+        self.in_flight_runs.lock().remove(run_id);
         let updated = self.with_mutated_state(|state| {
             let run = state
                 .runs
@@ -1722,6 +1940,7 @@ impl AutomationService {
             run.worktree_cleaned = worktree_cleaned;
             Ok((run.clone(), true))
         })?;
+        self.sync_boot_service(host);
         self.broadcast_changed(host);
         Ok(updated)
     }
@@ -1739,6 +1958,7 @@ impl AutomationService {
         worktree_cleaned: bool,
     ) {
         let now = self.now_ms();
+        self.in_flight_runs.lock().remove(run_id);
         let _ = self.with_mutated_state(|state| {
             if let Some(run) = state.runs.iter_mut().find(|r| r.id == run_id) {
                 run.status = status;
@@ -1757,28 +1977,60 @@ impl AutomationService {
             }
         });
         if let Some(host) = weak_host.upgrade() {
+            self.sync_boot_service(&host);
             self.broadcast_changed(&host);
         }
+    }
+
+    fn bridge_manager_events(&self, mgr: &Arc<AgentManager>, project_root: Option<PathBuf>) {
+        let tx = self.owner.events_tx.clone();
+        let _ = mgr.subscribe_as(
+            "__automation_peer_bridge__",
+            Arc::new(move |event| {
+                let _ = tx.send(RoutedAgentEvent { project_root: project_root.clone(), event });
+            }),
+        );
     }
 
     fn resolve_project_agents(&self, host: &Host, root: &Path) -> IdeResult<Arc<AgentManager>> {
         let canon = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         if let Some((_, project)) = host.window_project(&canon) {
+            project.settings.reload();
+            self.bridge_manager_events(&project.agents, Some(canon));
             return Ok(project.agents.clone());
         }
         if let Some(existing) = self.headless_agents.lock().get(&canon).cloned() {
+            self.bridge_manager_events(&existing, Some(canon));
             return Ok(existing);
         }
         let settings = Arc::new(ide_workspace::SettingsStore::load(&host.config_dir, Some(&canon)));
         let key = crate::project::project_key(&canon);
         let sink: ide_core::SharedSink = Arc::new(ide_core::NullSink);
         let mgr = host.create_agent_manager(&canon, &key, &settings, &sink, None);
+        // Re-read settings from disk on headless managers so interactive policy changes in the
+        // desktop app take effect immediately even without an open window file watcher.
+        {
+            let cfg_dir = host.config_dir.clone();
+            let proj_root = canon.clone();
+            mgr.set_new_task_approvals_hook(Arc::new(move || {
+                ide_workspace::SettingsStore::load(&cfg_dir, Some(&proj_root)).effective().agents.new_task_approvals
+            }));
+        }
+        {
+            let cfg_dir = host.config_dir.clone();
+            let proj_root = canon.clone();
+            mgr.set_security_hook(Arc::new(move || {
+                ide_workspace::SettingsStore::load(&cfg_dir, Some(&proj_root)).effective().agent_security
+            }));
+        }
+        self.bridge_manager_events(&mgr, Some(canon.clone()));
         self.headless_agents.lock().insert(canon, mgr.clone());
         Ok(mgr)
     }
 
     fn resolve_chat_agents(&self, host: &Host) -> IdeResult<Arc<AgentManager>> {
         if let Some(existing) = self.chat_agents.lock().clone() {
+            self.bridge_manager_events(&existing, None);
             return Ok(existing);
         }
         let chat_dir = self.dir.join(CHAT_WORKSPACE_DIR);
@@ -1786,8 +2038,332 @@ impl AutomationService {
         let settings = Arc::new(ide_workspace::SettingsStore::load(&host.config_dir, None));
         let sink: ide_core::SharedSink = Arc::new(ide_core::NullSink);
         let mgr = host.create_agent_manager(&chat_dir, "__chat_automations__", &settings, &sink, Some(false));
+        {
+            let cfg_dir = host.config_dir.clone();
+            mgr.set_new_task_approvals_hook(Arc::new(move || {
+                ide_workspace::SettingsStore::load(&cfg_dir, None).effective().agents.new_task_approvals
+            }));
+        }
+        {
+            let cfg_dir = host.config_dir.clone();
+            mgr.set_security_hook(Arc::new(move || {
+                ide_workspace::SettingsStore::load(&cfg_dir, None).effective().agent_security
+            }));
+        }
+        self.bridge_manager_events(&mgr, None);
         *self.chat_agents.lock() = Some(mgr.clone());
         Ok(mgr)
+    }
+
+    /// Returns task IDs currently running on another live OpenIDEA worker process (`--scheduler`)
+    /// for `project_root` (`None` = ChatOnly), so opening the project in Desktop keeps their live
+    /// status rather than marking them as interrupted.
+    pub fn live_external_task_ids_for(&self, project_root: Option<&Path>) -> HashSet<String> {
+        self.reload_from_disk();
+        let wanted = project_root.map(canonical);
+        let state = self.state.lock();
+        state
+            .runs
+            .iter()
+            .filter(|r| {
+                matches!(r.status, AutomationRunStatus::Running | AutomationRunStatus::NeedsInput)
+                    && match (&wanted, &r.project_root) {
+                        (None, None) => true,
+                        (Some(w), Some(p)) => &canonical(&p.0) == w,
+                        _ => false,
+                    }
+                    && r.owner_instance_id.as_deref().is_some_and(|owner| {
+                        owner != self.owner.instance_id
+                            && peer::is_owner_alive(&self.dir, &self.owner.instance_id, owner)
+                    })
+            })
+            .filter_map(|r| r.task_id.clone())
+            .collect()
+    }
+
+    /// Finds the in-process [`AgentManager`] (`project`, `headless_agents`, or `chat_agents`)
+    /// holding `task_id`, lazily loading `chat_agents` if saved ChatOnly tasks exist on disk.
+    pub fn local_manager_for_task(&self, host: &Host, task_id: &str) -> Option<Arc<AgentManager>> {
+        for proj in host.projects() {
+            if proj.agents.has_task(task_id) {
+                return Some(proj.agents.clone());
+            }
+        }
+        for mgr in self.headless_agents.lock().values() {
+            if mgr.has_task(task_id) {
+                return Some(mgr.clone());
+            }
+        }
+        if let Some(chat) = self.chat_agents.lock().clone()
+            && chat.has_task(task_id)
+        {
+            return Some(chat);
+        }
+        let chat_task_file = host.data_dir.join("agents").join("__chat_automations__").join(format!("{task_id}.json"));
+        if chat_task_file.is_file()
+            && let Ok(chat) = self.resolve_chat_agents(host)
+            && chat.has_task(task_id)
+        {
+            return Some(chat);
+        }
+        None
+    }
+
+    fn collect_local_live_tasks(
+        &self,
+        host: &Host,
+        project_root: Option<&Path>,
+        include_chat_only: bool,
+    ) -> Vec<AgentTask> {
+        let wanted = project_root.map(canonical);
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        let mut collect_from = |mgr: &Arc<AgentManager>, root: Option<PathBuf>| {
+            let matches = match (&wanted, &root) {
+                (None, _) => true,
+                (Some(_), None) => include_chat_only,
+                (Some(w), Some(r)) => w == &canonical(r),
+            };
+            if !matches {
+                return;
+            }
+            let sub_key = format!("__peer_snap_{}", uuid::Uuid::new_v4().simple());
+            let list = mgr.subscribe_as(&sub_key, Arc::new(|_| {}));
+            mgr.unsubscribe(&sub_key);
+            for t in list {
+                if mgr.has_live_session_or_permission(&t.id) && seen.insert(t.id.clone()) {
+                    out.push(t);
+                }
+            }
+        };
+        for proj in host.projects() {
+            collect_from(&proj.agents, Some(proj.root.clone()));
+        }
+        for (root, mgr) in self.headless_agents.lock().clone() {
+            collect_from(&mgr, Some(root));
+        }
+        if let Some(chat) = self.chat_agents.lock().clone() {
+            collect_from(&chat, None);
+        }
+        out
+    }
+
+    fn peer_endpoint_for_task(&self, task_id: &str) -> Option<OwnerEndpoint> {
+        self.reload_from_disk();
+        let owner_id = {
+            let state = self.state.lock();
+            state
+                .runs
+                .iter()
+                .find(|r| {
+                    r.task_id.as_deref() == Some(task_id)
+                        && matches!(r.status, AutomationRunStatus::Running | AutomationRunStatus::NeedsInput)
+                })
+                .and_then(|r| r.owner_instance_id.clone())
+        }?;
+        if owner_id == self.owner.instance_id {
+            return None;
+        }
+        peer::read_live_endpoint(&self.dir, &self.owner.instance_id, &owner_id)
+    }
+
+    /// Subscribes `subscriber` to `ChatOnly` tasks AND any live runs owned by a separate
+    /// `--scheduler` worker process for `project_root`, returning their initial task snapshots.
+    pub fn subscribe_window_extras(
+        &self,
+        host: &Host,
+        project_root: Option<&Path>,
+        subscriber: &str,
+        sink: AgentSink,
+    ) -> Vec<AgentTask> {
+        let mut out = Vec::new();
+        let chat_store = host.data_dir.join("agents").join("__chat_automations__");
+        let has_chat_files = self.chat_agents.lock().is_some()
+            || std::fs::read_dir(&chat_store).ok().is_some_and(|mut d| {
+                d.any(|e| e.ok().is_some_and(|f| f.path().extension().is_some_and(|x| x == "json")))
+            });
+        if has_chat_files && let Ok(chat_mgr) = self.resolve_chat_agents(host) {
+            let chat_sub = format!("__chat_win_{subscriber}");
+            out.extend(chat_mgr.subscribe_as(&chat_sub, sink.clone()));
+        }
+
+        let cancel = self.owner.replace_subscriber(subscriber);
+        let canon_proj = project_root.map(canonical);
+        let proj_mgr = canon_proj.as_ref().and_then(|r| host.window_project(r).map(|(_, p)| p.agents.clone()));
+        for ep in peer::list_live_peer_endpoints(&self.dir, &self.owner.instance_id) {
+            let sink_c = sink.clone();
+            let proj_mgr_c = proj_mgr.clone();
+            let initial = peer::attach_peer_stream(
+                &host.runtime,
+                ep,
+                canon_proj.clone(),
+                true,
+                cancel.clone(),
+                Arc::new(move |ev| {
+                    if let Some(mgr) = &proj_mgr_c {
+                        match &ev {
+                            AgentEvent::Task { task } if task.project_root.is_some() => {
+                                if matches!(
+                                    task.status,
+                                    AgentStatus::Ready
+                                        | AgentStatus::Failed
+                                        | AgentStatus::Limited
+                                        | AgentStatus::Archived
+                                ) {
+                                    mgr.reload_task_from_disk(&task.id);
+                                } else {
+                                    mgr.sync_external_task((**task).clone());
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    sink_c(ev);
+                }),
+            );
+            if let Some(mgr) = &proj_mgr {
+                for t in &initial {
+                    if t.project_root.is_some() {
+                        mgr.sync_external_task(t.clone());
+                    }
+                }
+            }
+            out.extend(initial);
+        }
+        out
+    }
+
+    pub fn unsubscribe_window_extras(&self, subscriber: &str) {
+        self.owner.unsubscribe(subscriber);
+        if let Some(chat) = self.chat_agents.lock().clone() {
+            chat.unsubscribe(&format!("__chat_win_{subscriber}"));
+        }
+    }
+
+    pub async fn route_entries(
+        &self,
+        host: &Host,
+        window: &str,
+        task: String,
+        subagent: Option<String>,
+    ) -> IdeResult<Vec<AgentEntry>> {
+        if let Some(mgr) = self.local_manager_for_task(host, &task)
+            && mgr.has_live_session_or_permission(&task)
+        {
+            return host.blocking(move || mgr.entries(&task, subagent)).await;
+        }
+        if let Some(ep) = self.peer_endpoint_for_task(&task)
+            && let Ok(entries) = peer::peer_entries(&ep, task.clone(), subagent.clone()).await
+        {
+            return Ok(entries);
+        }
+        if let Some(mgr) = self.local_manager_for_task(host, &task) {
+            return host.blocking(move || mgr.entries(&task, subagent)).await;
+        }
+        let agents = host.project(window)?.agents.clone();
+        host.blocking(move || agents.entries(&task, subagent)).await
+    }
+
+    pub fn route_respond(
+        &self,
+        host: &Host,
+        window: &str,
+        task: String,
+        permission: u32,
+        option: Option<String>,
+    ) -> IdeResult<()> {
+        if let Some(mgr) = self.local_manager_for_task(host, &task)
+            && mgr.has_live_session_or_permission(&task)
+        {
+            return mgr.respond(&task, permission, option);
+        }
+        if let Some(ep) = self.peer_endpoint_for_task(&task) {
+            return peer::peer_respond(&host.runtime, ep, task, permission, option);
+        }
+        if let Some(mgr) = self.local_manager_for_task(host, &task) {
+            return mgr.respond(&task, permission, option);
+        }
+        host.project(window)?.agents.respond(&task, permission, option)
+    }
+
+    pub async fn route_answer_question(
+        &self,
+        host: &Host,
+        window: &str,
+        task: String,
+        question: String,
+        answer: Option<String>,
+    ) -> IdeResult<()> {
+        if let Some(mgr) = self.local_manager_for_task(host, &task)
+            && mgr.has_live_session_or_permission(&task)
+        {
+            return mgr.answer_question(&task, &question, answer).await;
+        }
+        if let Some(ep) = self.peer_endpoint_for_task(&task) {
+            return peer::peer_answer_question(&ep, task, question, answer).await;
+        }
+        if let Some(mgr) = self.local_manager_for_task(host, &task) {
+            return mgr.answer_question(&task, &question, answer).await;
+        }
+        host.project(window)?.agents.answer_question(&task, &question, answer).await
+    }
+
+    pub fn route_cancel(&self, host: &Host, window: &str, task: String, subagent: Option<String>) -> IdeResult<()> {
+        if let Some(mgr) = self.local_manager_for_task(host, &task)
+            && mgr.has_live_session_or_permission(&task)
+        {
+            return mgr.cancel(&task, subagent);
+        }
+        if let Some(ep) = self.peer_endpoint_for_task(&task) {
+            return peer::peer_cancel(&host.runtime, ep, task, subagent);
+        }
+        if let Some(mgr) = self.local_manager_for_task(host, &task) {
+            return mgr.cancel(&task, subagent);
+        }
+        host.project(window)?.agents.cancel(&task, subagent)
+    }
+
+    pub async fn route_stop_background(
+        &self,
+        host: &Host,
+        window: &str,
+        task: String,
+        background: String,
+    ) -> IdeResult<()> {
+        if let Some(mgr) = self.local_manager_for_task(host, &task)
+            && mgr.has_live_session_or_permission(&task)
+        {
+            return mgr.stop_background(&task, &background).await;
+        }
+        if let Some(ep) = self.peer_endpoint_for_task(&task) {
+            return peer::peer_stop_background(&ep, task, background).await;
+        }
+        if let Some(mgr) = self.local_manager_for_task(host, &task) {
+            return mgr.stop_background(&task, &background).await;
+        }
+        host.project(window)?.agents.stop_background(&task, &background).await
+    }
+
+    pub async fn route_prompt(
+        &self,
+        host: &Host,
+        window: &str,
+        task: String,
+        prompt: AgentPrompt,
+        now: bool,
+    ) -> IdeResult<()> {
+        if let Some(mgr) = self.local_manager_for_task(host, &task)
+            && mgr.has_live_session_or_permission(&task)
+        {
+            return mgr.prompt(&task, prompt, now).await;
+        }
+        if let Some(ep) = self.peer_endpoint_for_task(&task) {
+            return peer::peer_prompt(&ep, task, prompt, now).await;
+        }
+        if let Some(mgr) = self.local_manager_for_task(host, &task) {
+            return mgr.prompt(&task, prompt, now).await;
+        }
+        host.project(window)?.agents.prompt(&task, prompt, now).await
     }
 
     fn sweep_idle_headless_agents(&self, host: &Host) {
@@ -1935,11 +2511,29 @@ impl AutomationService {
         Ok(())
     }
 
-    fn broadcast_changed(&self, host: &Host) {
+    pub fn broadcast_changed(&self, host: &Host) {
         for project in host.projects() {
             project.sink.emit(IdeEvent::AutomationsChanged);
         }
         (host.sink_for)("main").emit(IdeEvent::AutomationsChanged);
+    }
+
+    fn emit_root_notify(
+        &self,
+        host: &Host,
+        root: Option<&Path>,
+        level: NotifyLevel,
+        title: String,
+        body: Option<String>,
+    ) {
+        let ev = IdeEvent::Notify { level, title, body };
+        if let Some(r) = root
+            && let Some((_, proj)) = host.window_project(r)
+        {
+            proj.sink.emit(ev);
+            return;
+        }
+        (host.sink_for)("main").emit(ev);
     }
 
     fn emit_project_notify(
@@ -1950,15 +2544,102 @@ impl AutomationService {
         title: String,
         body: Option<String>,
     ) {
-        let ev = IdeEvent::Notify { level, title, body };
-        if let AutomationWorkspace::Project { root, .. } = &auto.workspace
-            && let Some((_, proj)) = host.window_project(&root.0)
-        {
-            proj.sink.emit(ev);
-            return;
-        }
-        (host.sink_for)("main").emit(ev);
+        let root = match &auto.workspace {
+            AutomationWorkspace::Project { root, .. } => Some(root.0.as_path()),
+            AutomationWorkspace::ChatOnly => None,
+        };
+        self.emit_root_notify(host, root, level, title, body);
     }
+}
+
+fn check_workspace_trust(host: &Host, workspace: &AutomationWorkspace) -> Result<(), String> {
+    let AutomationWorkspace::Project { root, isolation, .. } = workspace else {
+        return Ok(());
+    };
+    let _ = host.trust.reload();
+    if !host.trust.window_trusted(&root.0).unwrap_or(false) {
+        return Err(format!("Paused: project {} is not trusted (Restricted Mode).", root.0.display()));
+    }
+    if *isolation == Isolation::Worktree
+        && let Ok(Some(canon_repo)) = canonical_repo_root(&root.0)
+        && !host.trust.window_trusted(&canon_repo).unwrap_or(false)
+    {
+        return Err(format!(
+            "Paused: Git repository {} is not trusted (trust the repository root before running worktree automations).",
+            canon_repo.display()
+        ));
+    }
+    Ok(())
+}
+
+fn allocate_claimed_run_locked(
+    state: &mut StoredState,
+    auto_idx: usize,
+    origin: AutomationRunOrigin,
+    occurrence_id: String,
+    owner_instance_id: &str,
+    now: f64,
+    disabled_any: &mut bool,
+) -> ClaimedRunWork {
+    let auto = &mut state.automations[auto_idx];
+    auto.run_count += 1;
+    let run_number = auto.run_count;
+    if auto.max_runs.is_some_and(|max| run_number >= max) {
+        auto.enabled = false;
+        auto.next_run_ms = None;
+        *disabled_any = true;
+    }
+    auto.updated_ms = now;
+    let cloned_auto = auto.clone();
+
+    let project_root = match &cloned_auto.workspace {
+        AutomationWorkspace::Project { root, .. } => Some(root.clone()),
+        AutomationWorkspace::ChatOnly => None,
+    };
+    let run_id = format!("arun_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    let run = AutomationRun {
+        id: run_id,
+        automation_id: cloned_auto.id.clone(),
+        automation_name: cloned_auto.name.clone(),
+        run_number,
+        task_id: None,
+        project_root,
+        provider: cloned_auto.provider.clone(),
+        origin,
+        occurrence_id: Some(occurrence_id),
+        owner_instance_id: Some(owner_instance_id.to_owned()),
+        owner_pid: Some(std::process::id()),
+        status: AutomationRunStatus::Running,
+        started_ms: now,
+        finished_ms: None,
+        error: None,
+        unread: false,
+        added: 0,
+        removed: 0,
+        branch: None,
+        worktree_cleaned: false,
+    };
+
+    state.runs.insert(0, run.clone());
+    let mut evicted_worktree_tasks = Vec::new();
+    if state.runs.len() > MAX_RUN_HISTORY {
+        let protected_same_tasks: HashSet<String> = state
+            .automations
+            .iter()
+            .filter(|a| a.continuity == AutomationContinuity::SameTask)
+            .filter_map(|a| a.last_task_id.clone())
+            .collect();
+        for evicted in state.runs.drain(MAX_RUN_HISTORY..) {
+            if !evicted.worktree_cleaned
+                && let Some(tid) = evicted.task_id
+                && !protected_same_tasks.contains(&tid)
+            {
+                evicted_worktree_tasks.push((evicted.project_root.map(|p| p.0), tid));
+            }
+        }
+    }
+
+    ClaimedRunWork { auto: cloned_auto, run, evicted_worktree_tasks }
 }
 
 fn canonical(path: &Path) -> PathBuf {
@@ -2004,37 +2685,4 @@ fn read_state_file(path: &Path) -> IdeResult<Option<StoredState>> {
         )));
     }
     Ok(Some(parsed))
-}
-
-fn apply_permission_choices(
-    provider: &str,
-    permissions: AutomationPermissionMode,
-    given: &[AgentConfigChoice],
-) -> Vec<AgentConfigChoice> {
-    let mut out = given.to_vec();
-    let has = |id: &str| out.iter().any(|c| c.id == id);
-    match permissions {
-        AutomationPermissionMode::Default => {}
-        AutomationPermissionMode::Assisted => {
-            if provider == "codex" || provider == "codex-acp" {
-                if !has("sandbox") {
-                    out.push(AgentConfigChoice { id: "sandbox".into(), value: "workspace-write".into() });
-                }
-            } else if (provider == "claude" || provider == "claude-acp") && !has("mode") {
-                out.push(AgentConfigChoice { id: "mode".into(), value: "acceptEdits".into() });
-            }
-        }
-        AutomationPermissionMode::AllowAll => {
-            if provider == "codex" || provider == "codex-acp" {
-                if !has("approval_policy") {
-                    out.push(AgentConfigChoice { id: "approval_policy".into(), value: "never".into() });
-                }
-            } else if (provider == "claude" || provider == "claude-acp") && !has("mode") {
-                out.push(AgentConfigChoice { id: "mode".into(), value: "bypassPermissions".into() });
-            } else if provider == "copilot" && !has("permissions") {
-                out.push(AgentConfigChoice { id: "permissions".into(), value: "on".into() });
-            }
-        }
-    }
-    out
 }
