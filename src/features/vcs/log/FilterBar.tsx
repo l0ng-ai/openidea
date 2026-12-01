@@ -214,22 +214,14 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
         a.localeCompare(b),
       );
     const authors = authorsOf(roots.map((repo) => knownLogUsers(repo)));
+    const recent: MenuItem[] = recentFilterValues("authors").map((authors) => ({
+      verbatim: true,
+      label: authors.join(", "),
+      run: () => setLogFilters({ authors }),
+    }));
+    // IDEA's order: Select… and me first, so both stay in view however many authors follow,
+    // then the recent filters (several users apply in one click).
     menuBelow(anchor, [
-      ...recentFilterValues("authors").map((authors) => ({
-        verbatim: true,
-        label: authors.join(", "),
-        run: () => setLogFilters({ authors }),
-      })),
-      // A click sets the filter to that user alone, as IDEA does (several users go through Select…), so the
-      // rows carry no check marks that would read as a multi-select.
-      { label: ME, run: () => setLogFilters({ authors: [ME] }) },
-      ...(authors.length ? [{ kind: "separator" as const }] : []),
-      ...authors.slice(0, 30).map((a) => ({
-        verbatim: true,
-        label: a,
-        run: () => setLogFilters({ authors: [a] }),
-      })),
-      { kind: "separator" },
       {
         label: "Select…",
         run: async () => {
@@ -242,6 +234,16 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
           if (r) setLogFilters({ authors: r });
         },
       },
+      // A click sets the filter to that user alone, as IDEA does (several users go through Select…), so the
+      // rows carry no check marks that would read as a multi-select.
+      { label: ME, run: () => setLogFilters({ authors: [ME] }) },
+      ...(recent.length ? [{ kind: "header" as const, label: "Recent" }, ...recent] : []),
+      ...(authors.length ? [{ kind: "separator" as const }] : []),
+      ...authors.slice(0, 30).map((a) => ({
+        verbatim: true,
+        label: a,
+        run: () => setLogFilters({ authors: [a] }),
+      })),
     ]);
   };
 
