@@ -3,8 +3,8 @@
  * Dockerfile (build the image, then run a container from it), Docker Image (run
  * a container from an image) and Docker Compose (`up` the selected services).
  * They launch docker command lines in the Run tool window against the Docker
- * connection chosen from the Services tool window's connections; Stop stops the
- * container (`docker stop`) or takes the Compose project down.
+ * connection chosen from the Services tool window's connections. Stop stops the
+ * attached container or takes the Compose project down. Detached containers keep running.
  */
 import { splitCommandLine } from "@/platform/commandLine";
 import { call, commands, type RunConfig } from "@/platform/ipc";
@@ -62,21 +62,23 @@ export function containerName(p: Readonly<Record<string, string>>, image: string
 }
 
 /**
- * Removes a previous container of the same name (IDEA redeploys over it), then runs
- * the new one attached, so its output is the run's output.
+ * Redeploys a container of the same name. Detached runs follow the new container's logs.
  */
 function runContainer(name: string, image: string, p: Readonly<Record<string, string>>, windows: boolean): string {
   const remove = `${line(["docker", "rm", "-f", name], windows)} ${windows ? ">nul 2>&1 &" : ">/dev/null 2>&1;"}`;
+  const detach = on(p.detach);
   const run = [
     "docker",
     "run",
+    ...(detach ? ["-d"] : []),
     "--name",
     name,
     ...(on(p.pull) ? ["--pull", "always"] : []),
     ...containerArgs(p),
     image,
   ];
-  return `${remove} ${line([...run], windows)}${p.command?.trim() ? ` ${p.command.trim()}` : ""}`;
+  const redeploy = `(${remove} ${line(run, windows)}${p.command?.trim() ? ` ${p.command.trim()}` : ""})`;
+  return detach ? `${redeploy} && ${line(["docker", "logs", "--tail", "500", "-f", name], windows)}` : redeploy;
 }
 
 /** The servers the form offers: the saved connections, else the default daemon ("Docker"). */
@@ -97,8 +99,11 @@ const connectionField = {
   },
 };
 
+const detachField = { key: "detach", label: "Run in the background (-d)", control: "checkbox" } as const;
+
 const containerFields: RunConfigTypeContribution["fields"] = [
   { key: "containerName", label: "Container name", mono: true, placeholder: "Derived from the image" },
+  detachField,
   { key: "ports", label: "Bind ports", mono: true, placeholder: "8080:80, 5005:5005" },
   { key: "volumes", label: "Bind mounts", mono: true, placeholder: "./data:/data; cache:/root/.cache" },
   { key: "containerEnv", label: "Container environment", mono: true, placeholder: "KEY=value; OTHER=value" },
@@ -191,10 +196,10 @@ export const dockerfileType: RunConfigTypeContribution = {
     if (!on(p.runImage)) return { command: line(build, windows), args: [], cwd: null };
     const name = containerName(p, tag);
     return {
-      command: `${line(build, windows)} && (${runContainer(name, tag, p, windows)})`,
+      command: `${line(build, windows)} && ${runContainer(name, tag, p, windows)}`,
       args: [],
       cwd: null,
-      stop: line(["docker", "stop", name], windows),
+      stop: on(p.detach) ? null : line(["docker", "stop", name], windows),
     };
   },
   prepareLaunch: withConnection,
@@ -221,10 +226,10 @@ export const dockerImageType: RunConfigTypeContribution = {
     const image = p.image?.trim() ?? "";
     const name = containerName(p, image);
     return {
-      command: `(${runContainer(name, image, p, windows)})`,
+      command: runContainer(name, image, p, windows),
       args: [],
       cwd: null,
-      stop: line(["docker", "stop", name], windows),
+      stop: on(p.detach) ? null : line(["docker", "stop", name], windows),
     };
   },
   prepareLaunch: withConnection,
@@ -249,7 +254,7 @@ export const dockerComposeType: RunConfigTypeContribution = {
     },
     { key: "services", label: "Services", mono: true, placeholder: "All services" },
     { key: "project", label: "Project name", mono: true, placeholder: "The folder name" },
-    { key: "detach", label: "Run in the background (-d)", control: "checkbox" },
+    detachField,
     { key: "build", label: "Build images before starting (--build)", control: "checkbox" },
     { key: "upOptions", label: "Up options", mono: true, placeholder: "e.g. --force-recreate --remove-orphans" },
   ],
