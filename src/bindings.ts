@@ -92,22 +92,22 @@ export const commands = {
 	/**  Discovers external MCP configuration files on disk (CLI user configs + workspace `.mcp.json`). */
 	agentMcpDiscoverSources: () => typedError<McpExternalSource[], IdeError>(__TAURI_INVOKE("agent_mcp_discover_sources")),
 	/**  Copies MCP servers from `.mcp.json` and `.vscode/mcp.json` into the workspace settings once. */
-	agentMcpImport: () => typedError<McpServer[], IdeError>(__TAURI_INVOKE("agent_mcp_import")),
+	agentMcpImport: () => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_import")),
 	/**  Imports selected servers from discovered external MCP configuration files into User or Workspace scope. */
-	agentMcpImportSelected: (scope: McpScope, selections: McpImportSelection[], overwrite: boolean) => typedError<McpServer[], IdeError>(__TAURI_INVOKE("agent_mcp_import_selected", { scope, selections, overwrite })),
+	agentMcpImportSelected: (scope: McpScope, selections: McpImportSelection[], overwrite: boolean) => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_import_selected", { scope, selections, overwrite })),
 	/**  Lists configured and discovered MCP servers across User, Workspace, Plugin, and Built-In scopes. */
-	agentMcpList: () => typedError<McpServer[], IdeError>(__TAURI_INVOKE("agent_mcp_list")),
+	agentMcpList: () => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_list")),
 	/**  Removes a User or Workspace MCP server and returns the updated list. */
-	agentMcpRemove: (id: string) => typedError<McpServer[], IdeError>(__TAURI_INVOKE("agent_mcp_remove", { id })),
+	agentMcpRemove: (id: string) => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_remove", { id })),
 	/**  Creates or updates a User or Workspace MCP server and returns the updated list. */
-	agentMcpSave: (input: McpServerInput) => typedError<McpServer[], IdeError>(__TAURI_INVOKE("agent_mcp_save", { input })),
+	agentMcpSave: (input: McpServerInput) => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_save", { input })),
 	/**
 	 *  Parses and saves one or more MCP servers from a pasted JSON snippet (`{"mcpServers": {...}}` or
 	 *  single server object).
 	 */
-	agentMcpSaveJson: (scope: McpScope, rawJson: string, fallbackName: string | null, agents: string[]) => typedError<McpServer[], IdeError>(__TAURI_INVOKE("agent_mcp_save_json", { scope, rawJson, fallbackName, agents })),
+	agentMcpSaveJson: (scope: McpScope, rawJson: string, fallbackName: string | null, agents: string[]) => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_save_json", { scope, rawJson, fallbackName, agents })),
 	/**  Enables or disables an MCP server and returns the updated list. */
-	agentMcpSetEnabled: (id: string, enabled: boolean) => typedError<McpServer[], IdeError>(__TAURI_INVOKE("agent_mcp_set_enabled", { id, enabled })),
+	agentMcpSetEnabled: (id: string, enabled: boolean) => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_set_enabled", { id, enabled })),
 	/**  Tests an MCP server by connecting (`initialize`) and listing its tools (`tools/list`). */
 	agentMcpTest: (id: string) => typedError<McpProbeResult, IdeError>(__TAURI_INVOKE("agent_mcp_test", { id })),
 	/**  Creates a new instruction or path-scoped rule file on disk. */
@@ -133,6 +133,20 @@ export const commands = {
 	 *  never modifying the file on disk.
 	 */
 	agentMemorySetMode: (id: string, scope: McpScope, mode: AgentMemoryMode, agents: string[]) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_set_mode", { id, scope, mode, agents })),
+	/**  Registers a marketplace source (`owner/repo[#ref]`, GitHub URL, or local path) in `scope`. */
+	agentPluginsAddMarketplace: (scope: McpScope, source: string) => typedError<AgentPluginCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_add_marketplace", { scope, source })),
+	/**  Browses installable plugins inside a marketplace (`owner/repo[#ref]`, GitHub URL, or local directory/manifest). */
+	agentPluginsBrowseMarketplace: (source: string, request: RequestId) => typedError<AgentMarketplaceBrowseResult_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_browse_marketplace", { source, request })),
+	/**  Atomically installs a previewed agent plugin into the selected harness's native plugin directory. */
+	agentPluginsInstall: (input: InstallAgentPluginRequest, request: RequestId) => typedError<AgentPluginCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_install", { input, request })),
+	/**  Lists all discovered agent plugin bundles, registered/discovered marketplaces, and projection counts. */
+	agentPluginsList: () => typedError<AgentPluginCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_list")),
+	/**  Previews an agent plugin bundle from GitHub or a local folder before installation, scanning files and capabilities. */
+	agentPluginsPreview: (source: string, subpath: string | null, marketplace: string | null, request: RequestId) => typedError<AgentPluginPreview_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_preview", { source, subpath, marketplace, request })),
+	/**  Removes a registered marketplace source from `scope`. */
+	agentPluginsRemoveMarketplace: (scope: McpScope, source: string) => typedError<AgentPluginCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_remove_marketplace", { scope, source })),
+	/**  Enables or disables an installed plugin in that harness's native configuration. */
+	agentPluginsSetEnabled: (id: string, scope: McpScope, enabled: boolean, approveCapabilities: boolean) => typedError<AgentPluginCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_set_enabled", { id, scope, enabled, approveCapabilities })),
 	/**  Wakes any task waiting in the transient network outage loop so reachability is probed now. */
 	agentPokeNetwork: () => typedError<null, IdeError>(__TAURI_INVOKE("agent_poke_network")),
 	/**  Probes Copilot's model catalog for a staged GitHub account without persisting until Apply. */
@@ -3388,6 +3402,76 @@ export type AgentLimit = {
 /**  Output and completion of an interactive sign-in PTY started by the IDE. */
 export type AgentLoginEvent = { type: "output"; data: string } | { type: "exited"; code: number | null };
 
+/**  Result of browsing a marketplace (`owner/repo`, local marketplace path, or direct plugin repo). */
+export type AgentMarketplaceBrowseResult = AgentMarketplaceBrowseResult_Serialize | AgentMarketplaceBrowseResult_Deserialize;
+
+/**  Result of browsing a marketplace (`owner/repo`, local marketplace path, or direct plugin repo). */
+export type AgentMarketplaceBrowseResult_Deserialize = {
+	source: string,
+	marketplaceName: string,
+	owner?: string | null,
+	repo?: string | null,
+	gitRef?: string | null,
+	treeSha?: string | null,
+	candidates: AgentMarketplaceCandidate_Deserialize[],
+};
+
+/**  Result of browsing a marketplace (`owner/repo`, local marketplace path, or direct plugin repo). */
+export type AgentMarketplaceBrowseResult_Serialize = {
+	source: string,
+	marketplaceName: string,
+	owner?: string | null,
+	repo?: string | null,
+	gitRef?: string | null,
+	treeSha?: string | null,
+	candidates: AgentMarketplaceCandidate_Serialize[],
+};
+
+/**  One installable plugin entry listed inside a marketplace or repository. */
+export type AgentMarketplaceCandidate = AgentMarketplaceCandidate_Serialize | AgentMarketplaceCandidate_Deserialize;
+
+/**  One installable plugin entry listed inside a marketplace or repository. */
+export type AgentMarketplaceCandidate_Deserialize = {
+	name: string,
+	displayName: string,
+	version?: string | null,
+	description: string,
+	author?: string | null,
+	marketplace?: string | null,
+	/**  Source spec to pass to preview (`"owner/repo[/subpath][@ref]"` or local directory path). */
+	sourceSpec: string,
+	subpath: string,
+	keywords?: string[],
+	alreadyInstalledUser: boolean,
+	alreadyInstalledWorkspace: boolean,
+};
+
+/**  One installable plugin entry listed inside a marketplace or repository. */
+export type AgentMarketplaceCandidate_Serialize = {
+	name: string,
+	displayName: string,
+	version?: string | null,
+	description: string,
+	author?: string | null,
+	marketplace?: string | null,
+	/**  Source spec to pass to preview (`"owner/repo[/subpath][@ref]"` or local directory path). */
+	sourceSpec: string,
+	subpath: string,
+	keywords?: string[],
+	alreadyInstalledUser: boolean,
+	alreadyInstalledWorkspace: boolean,
+};
+
+/**  Summary of a configured or repository-discovered plugin marketplace. */
+export type AgentMarketplaceInfo = {
+	id: string,
+	name: string,
+	source: string,
+	scope: McpScope,
+	/**  True when discovered from a harness-native marketplace/configuration file. */
+	discovered: boolean,
+};
+
 /**  An MCP server passed to coding agents in `session/new`, `session/load` and `session/fork`. */
 export type AgentMcpServer = AgentMcpServer_Serialize | AgentMcpServer_Deserialize;
 
@@ -3498,6 +3582,8 @@ export type AgentMemoryEntry_Deserialize = {
 	writable: boolean,
 	valid: boolean,
 	warnings?: string[],
+	/**  Parent agent plugin ID when this rule/instruction is live-projected from an enabled agent plugin bundle. */
+	pluginId?: string | null,
 };
 
 /**  One discovered instruction file, rule file, or learned auto-memory note. */
@@ -3525,6 +3611,8 @@ export type AgentMemoryEntry_Serialize = {
 	writable: boolean,
 	valid: boolean,
 	warnings?: string[],
+	/**  Parent agent plugin ID when this rule/instruction is live-projected from an enabled agent plugin bundle. */
+	pluginId?: string | null,
 };
 
 /**  Kind of discovered agent memory entry. */
@@ -3668,6 +3756,329 @@ export type AgentPlanItem = {
 	content: string,
 	/**  `pending`, `in_progress` or `completed`. */
 	status: string,
+};
+
+/**  One discovered agent plugin bundle on disk (or built-in). */
+export type AgentPlugin = AgentPlugin_Serialize | AgentPlugin_Deserialize;
+
+/**  Summary of components and executable capabilities bundled inside an agent plugin. */
+export type AgentPluginCapabilities = AgentPluginCapabilities_Serialize | AgentPluginCapabilities_Deserialize;
+
+/**  Summary of components and executable capabilities bundled inside an agent plugin. */
+export type AgentPluginCapabilities_Deserialize = {
+	skillCount: number,
+	skillNames?: string[],
+	mcpCount: number,
+	mcpNames?: string[],
+	ruleCount: number,
+	subagentCount: number,
+	commandCount: number,
+	hookFiles?: string[],
+	stdioCommands?: string[],
+	hasLsp?: boolean,
+	hasCanvasOrApp?: boolean,
+	/**  Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle. */
+	nativeHarnesses?: string[],
+	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands` + `hook_files` contents). */
+	capabilityHash?: string | null,
+	requiresConsent?: boolean,
+};
+
+/**  Summary of components and executable capabilities bundled inside an agent plugin. */
+export type AgentPluginCapabilities_Serialize = {
+	skillCount: number,
+	skillNames?: string[],
+	mcpCount: number,
+	mcpNames?: string[],
+	ruleCount: number,
+	subagentCount: number,
+	commandCount: number,
+	hookFiles?: string[],
+	stdioCommands?: string[],
+	hasLsp: boolean,
+	hasCanvasOrApp: boolean,
+	/**  Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle. */
+	nativeHarnesses?: string[],
+	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands` + `hook_files` contents). */
+	capabilityHash?: string | null,
+	requiresConsent: boolean,
+};
+
+/**  Full catalog returned to Settings › Agents › Plugins. */
+export type AgentPluginCatalog = AgentPluginCatalog_Serialize | AgentPluginCatalog_Deserialize;
+
+/**  Full catalog returned to Settings › Agents › Plugins. */
+export type AgentPluginCatalog_Deserialize = {
+	plugins: AgentPluginState_Deserialize[],
+	marketplaces: AgentMarketplaceInfo[],
+	projectedSkills: number,
+	projectedMcpServers: number,
+	projectedRules: number,
+};
+
+/**  Full catalog returned to Settings › Agents › Plugins. */
+export type AgentPluginCatalog_Serialize = {
+	plugins: AgentPluginState_Serialize[],
+	marketplaces: AgentMarketplaceInfo[],
+	projectedSkills: number,
+	projectedMcpServers: number,
+	projectedRules: number,
+};
+
+/**  One configurable option declared by an agent plugin (`userConfig`, `variables`, or Gemini `settings`). */
+export type AgentPluginConfigField = AgentPluginConfigField_Serialize | AgentPluginConfigField_Deserialize;
+
+/**  Data type of a plugin `userConfig` / `variables` / `settings` option. */
+export type AgentPluginConfigFieldKind = "string" | "number" | "boolean" | "secret";
+
+/**  One configurable option declared by an agent plugin (`userConfig`, `variables`, or Gemini `settings`). */
+export type AgentPluginConfigField_Deserialize = {
+	key: string,
+	title: string,
+	description?: string,
+	kind: AgentPluginConfigFieldKind,
+	defaultValue?: string | null,
+	required?: boolean,
+	envVar?: string | null,
+	/**  Current non-sensitive value (always empty when `kind == Secret`). */
+	value?: string,
+	/**  True when a secret is stored in OS Keychain for this field. */
+	hasSecret?: boolean,
+};
+
+/**  One configurable option declared by an agent plugin (`userConfig`, `variables`, or Gemini `settings`). */
+export type AgentPluginConfigField_Serialize = {
+	key: string,
+	title: string,
+	description: string,
+	kind: AgentPluginConfigFieldKind,
+	defaultValue?: string | null,
+	required: boolean,
+	envVar?: string | null,
+	/**  Current non-sensitive value (always empty when `kind == Secret`). */
+	value: string,
+	/**  True when a secret is stored in OS Keychain for this field. */
+	hasSecret: boolean,
+};
+
+/**
+ *  One agent plugin bundle's policy in Settings › Agents › Plugins
+ *  (`[agents.plugins.entries."<harness>:<plugin>@<marketplace>"]`).
+ */
+export type AgentPluginEntryPolicy = AgentPluginEntryPolicy_Serialize | AgentPluginEntryPolicy_Deserialize;
+
+/**
+ *  One agent plugin bundle's policy in Settings › Agents › Plugins
+ *  (`[agents.plugins.entries."<harness>:<plugin>@<marketplace>"]`).
+ */
+export type AgentPluginEntryPolicy_Deserialize = {
+	/**  Non-sensitive `userConfig` / `variables` key-value pairs; sensitive values live in OS Keychain. */
+	config?: { [key in string]: string },
+	/**  BLAKE3 digest of executable capabilities (stdio MCP commands + lifecycle hooks) approved by the user. */
+	approvedCapabilitiesHash?: string | null,
+};
+
+/**
+ *  One agent plugin bundle's policy in Settings › Agents › Plugins
+ *  (`[agents.plugins.entries."<harness>:<plugin>@<marketplace>"]`).
+ */
+export type AgentPluginEntryPolicy_Serialize = {
+	/**  Non-sensitive `userConfig` / `variables` key-value pairs; sensitive values live in OS Keychain. */
+	config?: { [key in string]: string },
+	/**  BLAKE3 digest of executable capabilities (stdio MCP commands + lifecycle hooks) approved by the user. */
+	approvedCapabilitiesHash?: string | null,
+};
+
+/**  Manifest format(s) recognized inside an agent plugin directory. */
+export type AgentPluginFormat = 
+/**  Vendor-neutral Agent Plugins 1.0 / 1.1 (`plugin.json` with `$schema`). */
+"agentPluginsV1" | 
+/**  `.openidea/plugin.json`. */
+"openIdea" | 
+/**  `.claude-plugin/plugin.json`. */
+"claude" | 
+/**  `.plugin/plugin.json`, `.github/plugin/plugin.json`, or legacy root `plugin.json`. */
+"copilot" | 
+/**  `.codex-plugin/plugin.json`. */
+"codex" | 
+/**  `gemini-extension.json`. */
+"geminiExtension";
+
+/**  Which policy layer decided an [`AgentPluginState::enabled`] status. */
+export type AgentPluginOrigin = 
+/**  Native harness configuration owns the enabled state. */
+"none" | 
+/**  Locked `Off` because the workspace is untrusted. */
+"trust" | 
+/**  Locked `Off` until executable capabilities (stdio MCP / lifecycle hooks) are approved. */
+"consent";
+
+/**  Security and capability preview of an agent plugin bundle before installation. */
+export type AgentPluginPreview = AgentPluginPreview_Serialize | AgentPluginPreview_Deserialize;
+
+/**  Security and capability preview of an agent plugin bundle before installation. */
+export type AgentPluginPreview_Deserialize = {
+	/**  `"github"` or `"local"`. */
+	sourceKind: string,
+	owner?: string | null,
+	repo?: string | null,
+	gitRef?: string | null,
+	treeSha?: string | null,
+	/**  Pinned commit SHA from preview when `source_kind == "github"`. */
+	commitSha?: string | null,
+	subpath?: string,
+	localPath?: string | null,
+	marketplace?: string | null,
+	marketplaceSource?: string | null,
+	name: string,
+	displayName: string,
+	version?: string | null,
+	description: string,
+	formats: AgentPluginFormat[],
+	capabilities: AgentPluginCapabilities_Deserialize,
+	files: RemoteSkillFile[],
+	scanWarnings: SkillScanWarning[],
+	alreadyInstalledUser: boolean,
+	alreadyInstalledWorkspace: boolean,
+};
+
+/**  Security and capability preview of an agent plugin bundle before installation. */
+export type AgentPluginPreview_Serialize = {
+	/**  `"github"` or `"local"`. */
+	sourceKind: string,
+	owner?: string | null,
+	repo?: string | null,
+	gitRef?: string | null,
+	treeSha?: string | null,
+	/**  Pinned commit SHA from preview when `source_kind == "github"`. */
+	commitSha?: string | null,
+	subpath: string,
+	localPath?: string | null,
+	marketplace?: string | null,
+	marketplaceSource?: string | null,
+	name: string,
+	displayName: string,
+	version?: string | null,
+	description: string,
+	formats: AgentPluginFormat[],
+	capabilities: AgentPluginCapabilities_Serialize,
+	files: RemoteSkillFile[],
+	scanWarnings: SkillScanWarning[],
+	alreadyInstalledUser: boolean,
+	alreadyInstalledWorkspace: boolean,
+};
+
+/**  Agent plugin bundle settings (`[agents.plugins]`). */
+export type AgentPluginSettings = AgentPluginSettings_Serialize | AgentPluginSettings_Deserialize;
+
+/**  Agent plugin bundle settings (`[agents.plugins]`). */
+export type AgentPluginSettings_Deserialize = {
+	/**  Registered plugin marketplaces (`owner/repo[#ref]`, GitHub URL, or local directory/manifest path). */
+	marketplaces?: string[],
+	/**  Per-plugin capability consent and non-sensitive native option hints. */
+	entries?: { [key in string]: AgentPluginEntryPolicy_Deserialize },
+};
+
+/**  Agent plugin bundle settings (`[agents.plugins]`). */
+export type AgentPluginSettings_Serialize = {
+	/**  Registered plugin marketplaces (`owner/repo[#ref]`, GitHub URL, or local directory/manifest path). */
+	marketplaces?: string[],
+	/**  Per-plugin capability consent and non-sensitive native option hints. */
+	entries?: { [key in string]: AgentPluginEntryPolicy_Serialize },
+};
+
+/**  Which workspace, user, or CLI store an agent plugin bundle was discovered in. */
+export type AgentPluginSource = 
+/**  `~/.copilot/installed-plugins/{<marketplace>,_direct}/*`. */
+"copilotUser" | 
+/**  `~/.claude/plugins/installed_plugins.json` & `~/.claude/plugins/cache/*`. */
+"claudeUser" | 
+/**  `~/.codex/plugins/cache/*`. */
+"codexUser" | 
+/**  `~/.gemini/extensions/*`. */
+"geminiUser";
+
+/**  Resolved agent plugin state paired with its policy origin and consent status. */
+export type AgentPluginState = AgentPluginState_Serialize | AgentPluginState_Deserialize;
+
+/**  Resolved agent plugin state paired with its policy origin and consent status. */
+export type AgentPluginState_Deserialize = {
+	plugin: AgentPlugin_Deserialize,
+	enabled: boolean,
+	origin: AgentPluginOrigin,
+	/**  True when executable stdio MCP / hook capabilities require user approval before enabling. */
+	consentRequired: boolean,
+};
+
+/**  Resolved agent plugin state paired with its policy origin and consent status. */
+export type AgentPluginState_Serialize = {
+	plugin: AgentPlugin_Serialize,
+	enabled: boolean,
+	origin: AgentPluginOrigin,
+	/**  True when executable stdio MCP / hook capabilities require user approval before enabling. */
+	consentRequired: boolean,
+};
+
+/**  One discovered agent plugin bundle on disk (or built-in). */
+export type AgentPlugin_Deserialize = {
+	id: string,
+	name: string,
+	displayName: string,
+	version?: string | null,
+	description: string,
+	author?: string | null,
+	homepage?: string | null,
+	repository?: string | null,
+	license?: string | null,
+	marketplace?: string | null,
+	source: AgentPluginSource,
+	/**
+	 *  Scope this bundle is installed in. Native plugin folders and enablement config are
+	 *  resolved relative to this scope.
+	 */
+	scope: McpScope,
+	alsoIn?: AgentPluginSource[],
+	formats: AgentPluginFormat[],
+	rootPath: IpcPath,
+	manifestPath?: IpcPath | null,
+	readmePath?: IpcPath | null,
+	defaultEnabled: boolean,
+	approxTokens: number,
+	capabilities: AgentPluginCapabilities_Deserialize,
+	configFields?: AgentPluginConfigField_Deserialize[],
+	valid: boolean,
+	warnings?: string[],
+};
+
+/**  One discovered agent plugin bundle on disk (or built-in). */
+export type AgentPlugin_Serialize = {
+	id: string,
+	name: string,
+	displayName: string,
+	version?: string | null,
+	description: string,
+	author?: string | null,
+	homepage?: string | null,
+	repository?: string | null,
+	license?: string | null,
+	marketplace?: string | null,
+	source: AgentPluginSource,
+	/**
+	 *  Scope this bundle is installed in. Native plugin folders and enablement config are
+	 *  resolved relative to this scope.
+	 */
+	scope: McpScope,
+	alsoIn?: AgentPluginSource[],
+	formats: AgentPluginFormat[],
+	rootPath: IpcPath,
+	manifestPath?: IpcPath | null,
+	readmePath?: IpcPath | null,
+	defaultEnabled: boolean,
+	approxTokens: number,
+	capabilities: AgentPluginCapabilities_Serialize,
+	configFields?: AgentPluginConfigField_Serialize[],
+	valid: boolean,
+	warnings?: string[],
 };
 
 /**
@@ -3933,6 +4344,11 @@ export type AgentSettings_Deserialize = {
 	 *  MCP memory bridge, and per-entry modes; tracked files on disk are never modified.
 	 */
 	memory?: AgentMemorySettings_Deserialize,
+	/**
+	 *  Agent plugin bundle policies (`[agents.plugins]`): registered marketplaces, non-sensitive
+	 *  config, and capability consent hashes. Enablement lives in each harness's native config.
+	 */
+	plugins?: AgentPluginSettings_Deserialize,
 };
 
 /**  Settings › Agents: what the conversation shows and how messages are sent. */
@@ -4010,6 +4426,11 @@ export type AgentSettings_Serialize = {
 	 *  MCP memory bridge, and per-entry modes; tracked files on disk are never modified.
 	 */
 	memory: AgentMemorySettings_Serialize,
+	/**
+	 *  Agent plugin bundle policies (`[agents.plugins]`): registered marketplaces, non-sensitive
+	 *  config, and capability consent hashes. Enablement lives in each harness's native config.
+	 */
+	plugins: AgentPluginSettings_Serialize,
 };
 
 /**  One discovered skill: a folder with a `SKILL.md`. */
@@ -4125,6 +4546,8 @@ export type AgentSkill_Deserialize = {
 	valid: boolean,
 	/**  What validation found (`name` mismatch, missing or over-long description…). */
 	warnings: string[],
+	/**  Parent agent plugin ID when this skill comes from an agent plugin bundle. */
+	pluginId?: string | null,
 };
 
 /**  One discovered skill: a folder with a `SKILL.md`. */
@@ -4151,6 +4574,8 @@ export type AgentSkill_Serialize = {
 	valid: boolean,
 	/**  What validation found (`name` mismatch, missing or over-long description…). */
 	warnings: string[],
+	/**  Parent agent plugin ID when this skill comes from an agent plugin bundle. */
+	pluginId?: string | null,
 };
 
 /**  Where an agent comes from. */
@@ -10061,6 +10486,29 @@ export type InspectionSettings = {
 	projectProfiles?: { [key in string]: CustomInspectionProfile },
 };
 
+/**  Request payload to install a previewed agent plugin into a selected harness's native plugin directory. */
+export type InstallAgentPluginRequest = {
+	/**  `"github"` or `"local"`. */
+	sourceKind: string,
+	owner?: string | null,
+	repo?: string | null,
+	gitRef?: string | null,
+	/**  Pinned root tree SHA from preview when `source_kind == "github"`. */
+	treeSha?: string | null,
+	/**  Pinned commit SHA from preview when `source_kind == "github"`. */
+	commitSha?: string | null,
+	subpath?: string,
+	localPath?: string | null,
+	marketplace?: string | null,
+	marketplaceSource?: string | null,
+	scope: McpScope,
+	/**  Native harness the plugin is installed for (`claude`, `copilot`, `codex`, or `gemini`). */
+	harness: string,
+	approveCapabilities?: boolean,
+	confirmWarnings?: boolean,
+	overwrite?: boolean,
+};
+
 /**  A command line that installs a missing tool (run in the Run tool window). */
 export type InstallCommand = {
 	command: string,
@@ -11583,22 +12031,7 @@ export type McpProbeResult = {
 export type McpScope = "user" | "workspace";
 
 /**  One configured Model Context Protocol (MCP) server. */
-export type McpServer = {
-	id: string,
-	name: string,
-	scope: McpScope,
-	transport: McpTransport,
-	enabled: boolean,
-	command: string | null,
-	args: string[],
-	env: McpKeyValue[],
-	url: string | null,
-	headers: McpKeyValue[],
-	/**  Agent provider ids this server is enabled for; empty means enabled for all agents. */
-	agents?: string[],
-	/**  True when this Workspace server was added outside OpenIDEA and has not been approved yet. */
-	unapproved?: boolean,
-};
+export type McpServer = McpServer_Serialize | McpServer_Deserialize;
 
 /**  Payload for creating or updating a user or workspace MCP server. */
 export type McpServerInput = {
@@ -11738,6 +12171,46 @@ export type McpServerStatus = {
 	token: string | null,
 	/**  The stdio bridge: this host's executable and its arguments. */
 	stdioCommand: string[],
+};
+
+/**  One configured Model Context Protocol (MCP) server. */
+export type McpServer_Deserialize = {
+	id: string,
+	name: string,
+	scope: McpScope,
+	transport: McpTransport,
+	enabled: boolean,
+	command: string | null,
+	args: string[],
+	env: McpKeyValue[],
+	url: string | null,
+	headers: McpKeyValue[],
+	/**  Agent provider ids this server is enabled for; empty means enabled for all agents. */
+	agents?: string[],
+	/**  True when this Workspace server was added outside OpenIDEA and has not been approved yet. */
+	unapproved?: boolean,
+	/**  Parent agent plugin ID when this server is live-projected from an enabled agent plugin bundle. */
+	pluginId?: string | null,
+};
+
+/**  One configured Model Context Protocol (MCP) server. */
+export type McpServer_Serialize = {
+	id: string,
+	name: string,
+	scope: McpScope,
+	transport: McpTransport,
+	enabled: boolean,
+	command: string | null,
+	args: string[],
+	env: McpKeyValue[],
+	url: string | null,
+	headers: McpKeyValue[],
+	/**  Agent provider ids this server is enabled for; empty means enabled for all agents. */
+	agents: string[],
+	/**  True when this Workspace server was added outside OpenIDEA and has not been approved yet. */
+	unapproved: boolean,
+	/**  Parent agent plugin ID when this server is live-projected from an enabled agent plugin bundle. */
+	pluginId?: string | null,
 };
 
 /**  One tool advertised by an MCP server during `tools/list`. */

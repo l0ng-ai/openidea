@@ -68,7 +68,21 @@ fn to_mcp_server(scope: McpScope, name: &str, cfg: &AgentMcpServer) -> McpServer
         headers: cfg.headers.iter().map(|(k, v)| McpKeyValue { name: k.clone(), value: v.clone() }).collect(),
         agents: cfg.agents.clone(),
         unapproved: false,
+        plugin_id: None,
     }
+}
+
+/// Merges `projected` MCP servers from enabled agent plugins behind `configured` User and
+/// Workspace servers so standalone settings entries always take precedence on name clashes.
+pub fn merge_projected_servers(mut configured: Vec<McpServer>, projected: Vec<McpServer>) -> Vec<McpServer> {
+    let existing: HashSet<String> = configured.iter().map(|s| s.name.clone()).collect();
+    let mut seen_projected: HashSet<String> = HashSet::new();
+    for srv in projected {
+        if !existing.contains(&srv.name) && seen_projected.insert(srv.name.clone()) {
+            configured.push(srv);
+        }
+    }
+    configured
 }
 
 fn normalize_provider(id: &str) -> &str {
@@ -399,13 +413,8 @@ pub fn apply_save_json(
     Ok(saved_names)
 }
 
-const COPILOT_PLUGIN_MANIFESTS: &[&str] = &[
-    ".github/plugin/plugin.json",
-    ".plugin/plugin.json",
-    ".claude-plugin/plugin.json",
-    ".cursor-plugin/plugin.json",
-    "plugin.json",
-];
+const COPILOT_PLUGIN_MANIFESTS: &[&str] =
+    &[".github/plugin/plugin.json", ".plugin/plugin.json", ".claude-plugin/plugin.json", "plugin.json"];
 
 #[derive(Clone, PartialEq, Eq)]
 enum SourceFormat {
@@ -1051,6 +1060,14 @@ fn extract_servers_from_root(root: &Value, fallback_name: Option<&str>) -> BTree
     out
 }
 
+pub(crate) fn read_external_mcp_file(path: &Path) -> BTreeMap<String, AgentMcpServer> {
+    read_external_file(path)
+}
+
+pub(crate) fn parse_mcp_value(root: &Value) -> Result<BTreeMap<String, AgentMcpServer>, String> {
+    Ok(extract_servers_from_root(root, None))
+}
+
 fn read_external_file(path: &Path) -> BTreeMap<String, AgentMcpServer> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return BTreeMap::new();
@@ -1251,6 +1268,7 @@ mod tests {
             headers: Vec::new(),
             agents: Vec::new(),
             unapproved: false,
+            plugin_id: None,
         }
     }
 

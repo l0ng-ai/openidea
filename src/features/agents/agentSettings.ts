@@ -37,6 +37,10 @@ export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
     providers: {},
     entries: {},
   },
+  plugins: {
+    marketplaces: [],
+    entries: {},
+  },
 };
 
 export function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {

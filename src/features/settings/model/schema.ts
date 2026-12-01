@@ -312,6 +312,10 @@ export const DEFAULT_SETTINGS: ValidSettings = {
       providers: {},
       entries: {},
     },
+    plugins: {
+      marketplaces: [],
+      entries: {},
+    },
   },
   mcpServer: {
     enabled: false,
@@ -412,6 +416,29 @@ function agentMemorySettings(v: unknown): Required<AgentSettings>["memory"] {
   return {
     autoMemory: oneOf(m.autoMemory, autoModes, "inherit"),
     providers,
+    entries,
+  };
+}
+
+function agentPluginSettings(v: unknown): Required<AgentSettings>["plugins"] {
+  const p = obj(v);
+  const marketplaces = stringList(p.marketplaces);
+  const entries: NonNullable<Required<AgentSettings>["plugins"]["entries"]> = {};
+  for (const [id, raw] of Object.entries(obj(p.entries))) {
+    if (!id.trim()) continue;
+    const r = obj(raw);
+    const config = stringMap(r.config);
+    const approvedCapabilitiesHash =
+      typeof r.approvedCapabilitiesHash === "string" && r.approvedCapabilitiesHash.trim()
+        ? r.approvedCapabilitiesHash.trim()
+        : undefined;
+    entries[id] = {
+      ...(Object.keys(config).length ? { config } : {}),
+      ...(approvedCapabilitiesHash ? { approvedCapabilitiesHash } : {}),
+    };
+  }
+  return {
+    marketplaces,
     entries,
   };
 }
@@ -583,6 +610,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       mcpServers: agentMcpServers(agents.mcpServers),
       skills: agentSkillPolicies(agents.skills),
       memory: agentMemorySettings(agents.memory),
+      plugins: agentPluginSettings(agents.plugins),
     },
     mcpServer: {
       enabled: bool(obj(root.mcpServer).enabled, d.mcpServer.enabled),

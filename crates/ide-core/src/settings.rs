@@ -170,6 +170,11 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentMemorySettings)]
     pub memory: AgentMemorySettings,
+    /// Agent plugin bundle policies (`[agents.plugins]`): registered marketplaces, non-sensitive
+    /// config, and capability consent hashes. Enablement lives in each harness's native config.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentPluginSettings)]
+    pub plugins: AgentPluginSettings,
 }
 
 impl Default for AgentSettings {
@@ -202,6 +207,7 @@ impl Default for AgentSettings {
             mcp_servers: BTreeMap::new(),
             skills: BTreeMap::new(),
             memory: AgentMemorySettings::default(),
+            plugins: AgentPluginSettings::default(),
         }
     }
 }
@@ -356,6 +362,33 @@ pub struct AgentMemorySettings {
     #[serde(deserialize_with = "or_default", skip_serializing_if = "BTreeMap::is_empty")]
     #[specta(type = BTreeMap<String, AgentMemoryEntryPolicy>)]
     pub entries: BTreeMap<String, AgentMemoryEntryPolicy>,
+}
+
+/// One agent plugin bundle's policy in Settings › Agents › Plugins
+/// (`[agents.plugins.entries."<harness>:<plugin>@<marketplace>"]`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentPluginEntryPolicy {
+    /// Non-sensitive `userConfig` / `variables` key-value pairs; sensitive values live in OS Keychain.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub config: BTreeMap<String, String>,
+    /// BLAKE3 digest of executable capabilities (stdio MCP commands + lifecycle hooks) approved by the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub approved_capabilities_hash: Option<String>,
+}
+
+/// Agent plugin bundle settings (`[agents.plugins]`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentPluginSettings {
+    /// Registered plugin marketplaces (`owner/repo[#ref]`, GitHub URL, or local directory/manifest path).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marketplaces: Vec<String>,
+    /// Per-plugin capability consent and non-sensitive native option hints.
+    #[serde(deserialize_with = "or_default", skip_serializing_if = "BTreeMap::is_empty")]
+    #[specta(type = BTreeMap<String, AgentPluginEntryPolicy>)]
+    pub entries: BTreeMap<String, AgentPluginEntryPolicy>,
 }
 
 /// A hand-edited value these settings don't know reads as the default, rather than

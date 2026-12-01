@@ -1,0 +1,182 @@
+.row {
+  min-height: var(--h-row);
+  padding-block: 2px;
+}
+
+.entryTitle {
+  flex-shrink: 0;
+  color: var(--fg-strong);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.subtitle {
+  flex: 1;
+  min-width: 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scopeSelect {
+  min-width: 120px;
+}
+
+.controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.summaryBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.summaryHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.summaryPills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+}
+
+.summaryTitle {
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.projectionLink {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px 8px;
+  border-radius: var(--radius-small);
+  border: 1px solid var(--border);
+  background: var(--bg-app);
+  color: var(--link);
+  font-size: var(--fs-tiny);
+  cursor: pointer;
+}
+
+.projectionLink:hover {
+  text-decoration: underline;
+}
+
+.marketplaceRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.marketplaceChips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+}
+
+.marketplaceChip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px 7px;
+  border-radius: var(--radius-small);
+  background: var(--bg-app);
+  box-shadow: inset 0 0 0 1px var(--border);
+  font-size: var(--fs-tiny);
+  color: var(--fg-secondary);
+}
+
+.dialogBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4) 0;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.fieldRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.fieldLabel {
+  font-size: var(--fs-small);
+  color: var(--fg-secondary);
+}
+
+.capBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--bg-app);
+  box-shadow: inset 0 0 0 1px var(--border);
+  font-size: var(--fs-small);
+}
+
+.codeLine {
+  font-family: var(--font-mono);
+  font-size: var(--fs-tiny);
+  color: var(--fg-secondary);
+  word-break: break-all;
+}
+
+.candidateList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.candidateRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.candidateMain {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-width: 0;
+  flex: 1;
+}
+
+.hint {
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  line-height: 1.4;
+}

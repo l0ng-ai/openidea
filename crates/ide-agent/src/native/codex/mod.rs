@@ -725,6 +725,14 @@ impl CodexShim {
                 let found = self.call("skills/list", json!({ "cwds": [cwd] })).await?;
                 self.say(session, skills_text(&found));
             }
+            BuiltinCommand::Plugins => {
+                if let Ok(found) = self.call("plugin/list", json!({})).await {
+                    let count = found.get("plugins").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+                    self.say(session, format!("{count} Codex plugin(s) reported by app-server."));
+                } else {
+                    self.say(session, "Use Session Plugins (`/plugins`) in OpenIDEA to configure plugin bundles.");
+                }
+            }
             BuiltinCommand::Memories => self.memories_command(session, &command.rest).await?,
             BuiltinCommand::Mcp => match command.rest.as_str() {
                 "" => self.say(session, self.mcp_text(session).await?),

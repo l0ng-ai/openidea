@@ -2291,3 +2291,212 @@ async fn debugger_breakpoints_update_by_id_and_clear_by_file() {
     let removed = h.json("xdebug_remove_breakpoint", json!({"owner": "agent"})).await;
     assert_eq!(removed["count"], 2);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children() {
+    ide_ssh::secrets::testing::use_memory_store();
+    let h = Harness::new();
+
+    // Prepare a local marketplace directory outside the workspace with 1 plugin (`cloud-kit`)
+    let local_mkt = h.tmp.path().join("local-mkt");
+    let plug_src = local_mkt.join("plugins/cloud-kit");
+    std::fs::create_dir_all(local_mkt.join(".claude-plugin")).unwrap();
+    std::fs::create_dir_all(plug_src.join(".claude-plugin")).unwrap();
+    std::fs::create_dir_all(plug_src.join("skills/cloud-diag")).unwrap();
+    std::fs::create_dir_all(plug_src.join("rules")).unwrap();
+    std::fs::write(
+        local_mkt.join(".claude-plugin/marketplace.json"),
+        r#"{"name":"local-mkt","owner":{"name":"Test"},"plugins":[{"name":"cloud-kit","source":"./plugins/cloud-kit","description":"Cloud diagnostics"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        plug_src.join(".claude-plugin/plugin.json"),
+        r#"{"name":"cloud-kit","version":"1.0.0","description":"Cloud diagnostics","userConfig":{"region":{"type":"string","default":"us-west-2"},"apiKey":{"type":"string","sensitive":true}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        plug_src.join("skills/cloud-diag/SKILL.md"),
+        "---\nname: cloud-diag\ndescription: Diagnose cloud health\n---\n",
+    )
+    .unwrap();
+    std::fs::write(
+        plug_src.join("rules/cloud.mdc"),
+        "---\nglobs: infra/**/*.tf\n---\nTag all cloud resources with owner.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        plug_src.join(".mcp.json"),
+        r#"{"mcpServers":{"cloud-mcp":{"command":"node","args":["${CLAUDE_PLUGIN_ROOT}/index.js","--region=${user_config.region}"],"env":{"CLOUD_KEY":"${user_config.apiKey}"}}}}"#,
+    )
+    .unwrap();
+
+    // 1. Untrusted workspace rejects Workspace-scope plugin installation:
+    let mkt_str = local_mkt.to_string_lossy().into_owned();
+    let browsed = ide_host::ops::agent::agent_plugins_browse_marketplace(
+        &h.host,
+        "main",
+        mkt_str.clone(),
+        ide_core::RequestId(1),
+    )
+    .await
+    .unwrap();
+    assert_eq!(browsed.candidates.len(), 1);
+    assert_eq!(browsed.candidates[0].name, "cloud-kit");
+
+    let preview = ide_host::ops::agent::agent_plugins_preview(
+        &h.host,
+        "main",
+        browsed.candidates[0].source_spec.clone(),
+        None,
+        Some("local-mkt".into()),
+        ide_core::RequestId(2),
+    )
+    .await
+    .unwrap();
+    assert!(preview.capabilities.requires_consent);
+    assert_eq!(preview.marketplace_source.as_deref(), dunce::canonicalize(&local_mkt).unwrap().to_str());
+
+    let untrusted_err = ide_host::ops::agent::agent_plugins_install(
+        &h.host,
+        "main",
+        ide_agent::InstallAgentPluginRequest {
+            source_kind: "local".into(),
+            owner: None,
+            repo: None,
+            git_ref: None,
+            tree_sha: preview.tree_sha.clone(),
+            commit_sha: None,
+            subpath: String::new(),
+            local_path: preview.local_path.clone(),
+            marketplace: Some("local-mkt".into()),
+            marketplace_source: preview.marketplace_source.clone(),
+            scope: ide_agent::McpScope::Workspace,
+            harness: "claude".into(),
+            approve_capabilities: true,
+            confirm_warnings: true,
+            overwrite: false,
+        },
+        ide_core::RequestId(3),
+    )
+    .await;
+    assert!(untrusted_err.is_err(), "untrusted workspace cannot install workspace plugins");
+
+    let untrusted_user_err = ide_host::ops::agent::agent_plugins_install(
+        &h.host,
+        "main",
+        ide_agent::InstallAgentPluginRequest {
+            source_kind: "local".into(),
+            owner: None,
+            repo: None,
+            git_ref: None,
+            tree_sha: preview.tree_sha.clone(),
+            commit_sha: None,
+            subpath: String::new(),
+            local_path: preview.local_path.clone(),
+            marketplace: Some("local-mkt".into()),
+            marketplace_source: preview.marketplace_source.clone(),
+            scope: ide_agent::McpScope::User,
+            harness: "claude".into(),
+            approve_capabilities: true,
+            confirm_warnings: true,
+            overwrite: false,
+        },
+        ide_core::RequestId(30),
+    )
+    .await;
+    assert!(untrusted_user_err.is_err(), "local install from an untrusted workspace requires trust");
+    assert!(
+        ide_host::ops::agent::agent_plugins_remove_marketplace(
+            &h.host,
+            "main",
+            ide_agent::McpScope::Workspace,
+            "acme/plugins".into(),
+        )
+        .await
+        .is_err(),
+        "an untrusted workspace cannot edit workspace marketplaces"
+    );
+
+    // 2. Trust the workspace, install with capability approval, and verify live projection across Skills, MCP, and Memory!
+    h.trust().await;
+    let cat = ide_host::ops::agent::agent_plugins_install(
+        &h.host,
+        "main",
+        ide_agent::InstallAgentPluginRequest {
+            source_kind: "local".into(),
+            owner: None,
+            repo: None,
+            git_ref: None,
+            tree_sha: preview.tree_sha.clone(),
+            commit_sha: None,
+            subpath: String::new(),
+            local_path: preview.local_path.clone(),
+            marketplace: Some("local-mkt".into()),
+            marketplace_source: preview.marketplace_source.clone(),
+            scope: ide_agent::McpScope::Workspace,
+            harness: "claude".into(),
+            approve_capabilities: true,
+            confirm_warnings: true,
+            overwrite: true,
+        },
+        ide_core::RequestId(4),
+    )
+    .await
+    .unwrap();
+    let installed = cat.plugins.iter().find(|s| s.plugin.name == "cloud-kit").expect("cloud-kit in catalog");
+    assert!(installed.enabled);
+    assert!(!installed.consent_required);
+    let plug_id = installed.plugin.id.clone();
+
+    let native_settings: Value =
+        serde_json::from_str(&std::fs::read_to_string(h.root.join(".claude/settings.json")).unwrap()).unwrap();
+    assert_eq!(native_settings["enabledPlugins"]["cloud-kit@local-mkt"], true);
+    assert_eq!(native_settings["extraKnownMarketplaces"]["local-mkt"]["source"]["source"], "directory");
+    assert_eq!(
+        native_settings["extraKnownMarketplaces"]["local-mkt"]["source"]["path"],
+        dunce::canonicalize(&local_mkt).unwrap().to_string_lossy().as_ref()
+    );
+
+    // Projected into Skills, MCP Connections, and Memory for inspectability:
+    let skills = ide_host::ops::agent::agent_skills_list(&h.host, "main").await.unwrap();
+    assert!(
+        skills
+            .iter()
+            .any(|s| s.skill.name == "cloud-diag" && s.skill.plugin_id.as_deref() == Some("cloud-kit@local-mkt"))
+    );
+
+    let mcps = ide_host::ops::agent::agent_mcp_list(&h.host, "main").unwrap();
+    let cloud_mcp = mcps.iter().find(|m| m.name == "cloud-mcp").expect("projected MCP server");
+    assert_eq!(cloud_mcp.plugin_id.as_deref(), Some("cloud-kit@local-mkt"));
+    assert!(cloud_mcp.args.iter().any(|a| a == "--region=us-west-2"));
+
+    let mems = ide_host::ops::agent::agent_memory_list(&h.host, "main").await.unwrap();
+    assert!(mems.entries.iter().any(|e| e.entry.plugin_id.as_deref() == Some("cloud-kit@local-mkt")));
+
+    // 3. Disabling the parent bundle atomically drops its projected skill, MCP server, and rule!
+    ide_host::ops::agent::agent_plugins_set_enabled(
+        &h.host,
+        "main",
+        plug_id.clone(),
+        ide_agent::McpScope::Workspace,
+        false,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !ide_host::ops::agent::agent_skills_list(&h.host, "main")
+            .await
+            .unwrap()
+            .iter()
+            .any(|s| s.skill.name == "cloud-diag")
+    );
+    assert!(!ide_host::ops::agent::agent_mcp_list(&h.host, "main").unwrap().iter().any(|m| m.name == "cloud-mcp"));
+    assert!(
+        !ide_host::ops::agent::agent_memory_list(&h.host, "main").await.unwrap().entries.iter().any(|e| e
+            .entry
+            .plugin_id
+            .as_deref()
+            == Some("cloud-kit@local-mkt"))
+    );
+}

@@ -1289,6 +1289,7 @@ async fn commands_are_remembered_per_project_and_merged_with_skills_on_disk() {
             "plan",
             "mcp",
             "skills",
+            "plugins",
             "memories",
             "status",
             "review",
@@ -1329,6 +1330,7 @@ async fn builtin_commands_only_fill_verified_gaps_and_preserve_advertised_metada
             "plan",
             "mcp",
             "skills",
+            "plugins",
             "memories",
             "status",
             "review",
@@ -6056,6 +6058,7 @@ async fn per_session_mcp_overrides_filter_session_and_reload_when_idle() {
                 headers: Vec::new(),
                 agents: Vec::new(),
                 unapproved: false,
+                plugin_id: None,
             },
             McpServer {
                 id: "user::slack".into(),
@@ -6070,6 +6073,7 @@ async fn per_session_mcp_overrides_filter_session_and_reload_when_idle() {
                 headers: Vec::new(),
                 agents: Vec::new(),
                 unapproved: false,
+                plugin_id: None,
             },
         ]
     }));

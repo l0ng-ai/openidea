@@ -35,6 +35,10 @@ describe("agent chat settings", () => {
         providers: {},
         entries: {},
       },
+      plugins: {
+        marketplaces: [],
+        entries: {},
+      },
     });
     const stored = validateSettings({
       agents: { showUsageLimits: false, showCost: true, showWorkTime: "no", fitWindowWidth: true },
