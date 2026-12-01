@@ -2373,6 +2373,17 @@ export const commands = {
 	vcsClone: (request: RequestId, url: string, dest: string, depth: number | null, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_clone", { request, url, dest, depth, onOutput })),
 	vcsCommit: (repo: string | null, message: string, options: CommitOptions_Deserialize) => typedError<string, IdeError>(__TAURI_INVOKE("vcs_commit", { repo, message, options })),
 	vcsCommitCrlfPaths: (repo: string, paths: string[], options: CommitOptions_Deserialize, request: RequestId) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("vcs_commit_crlf_paths", { repo, paths, options, request })),
+	/**
+	 *  What `commit` did to one file (`path`, relative to the repository), without listing the
+	 *  commit's other changes; `None` when it left the file as it was.
+	 */
+	vcsCommitFileChange: (repo: string | null, commit: string, path: string) => typedError<{
+	path: string,
+	kind: ChangeKind,
+	oldPath: string | null,
+	/**  Set when the entry is a symbolic link (git mode `120000`); only revision diffs fill it. */
+	link?: LinkTarget | null,
+} | null, IdeError>(__TAURI_INVOKE("vcs_commit_file_change", { repo, commit, path })),
 	vcsCommitFiles: (repo: string | null, commit: string) => typedError<ChangedFile[], IdeError>(__TAURI_INVOKE("vcs_commit_files", { repo, commit })),
 	vcsCommitLargeFiles: (repo: string, paths: string[], options: CommitOptions_Deserialize, limit: number, request: RequestId) => typedError<LargeCommitFile[], IdeError>(__TAURI_INVOKE("vcs_commit_large_files", { repo, paths, options, limit, request })),
 	/**  Chooses the source branch and configured destination for a single Git Log commit. */

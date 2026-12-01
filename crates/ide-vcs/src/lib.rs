@@ -1609,6 +1609,12 @@ impl Repo {
         let _scope = self.execution_scope();
         history::commit_files(self, commit)
     }
+    /// What `commit` did to the one file `path`, as `commit_files` lists it; `None` when it left
+    /// the file as it was. Does not read the commit's other changes.
+    pub fn commit_file_change(&self, commit: &str, path: &str) -> IdeResult<Option<ChangedFile>> {
+        let _scope = self.execution_scope();
+        history::commit_file_change(self, commit, path)
+    }
     /// Combined changes of several commits (oldest first): per file, before the first commit
     /// that touched it ↔ after the last one (IDEA's multi-commit Git Log selection).
     pub fn commits_changes(&self, commits: &[String]) -> IdeResult<Vec<RevisionChange>> {

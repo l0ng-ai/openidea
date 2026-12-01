@@ -798,6 +798,7 @@ vcs_checkout_affected_files                  trusted            project_host bin
 vcs_clone                                    always             project_host bindings async
 vcs_commit                                   trusted            project_host bindings async
 vcs_commit_crlf_paths                        trusted            project_host bindings async
+vcs_commit_file_change                       always             project_host bindings async
 vcs_commit_files                             always             project_host bindings async
 vcs_commit_large_files                       trusted            project_host bindings async
 vcs_commit_push_target                       always             project_host bindings async
