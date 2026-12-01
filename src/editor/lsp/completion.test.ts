@@ -564,9 +564,9 @@ describe("applying completions", () => {
       });
       startCompletion(view);
       await vi.waitFor(() => expect(currentCompletions(view.state)).toHaveLength(2));
-      expect(currentCompletions(view.state).map((c) => typeColumnText((c as { lsp: CompletionItem }).lsp))).toEqual(
-        packages,
-      );
+      expect(
+        currentCompletions(view.state).map((c) => typeColumnText((c as unknown as { lsp: CompletionItem }).lsp)),
+      ).toEqual(packages);
     } finally {
       setInvokeRoute(null);
     }
