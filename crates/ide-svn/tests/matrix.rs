@@ -863,7 +863,8 @@ enum Op {
     Svn(&'static [&'static str]),
 }
 
-/// A row of IntelliJ's TreeConflictData (svn4idea tests): what the other working copy
+/// A row of IntelliJ's TreeConflictData (svn4idea tests, Apache-2.0; see NOTICE), with its
+/// name, files and contents: what the other working copy
 /// commits, what this one has, the conflicted path, and, after Accept Yours, what `svn
 /// status` shows at given paths (`'_'`: nothing; several letters: any of them).
 struct TreeRow {
