@@ -111,7 +111,9 @@ impl Repo {
             .output()
             .unwrap();
         assert!(out.status.success(), "svn {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8_lossy(&out.stdout).into_owned()
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        // svn on Windows ends its output lines in CRLF (text mode).
+        if cfg!(windows) { text.replace("\r\n", "\n") } else { text }
     }
 
     pub fn checkout(&self, name: &str) -> WorkingCopy {
@@ -183,6 +185,9 @@ impl Drop for Svnserve {
     }
 }
 
+/// svnserve in threads, not forks; Windows' svnserve (SlikSVN) has only threads and no option.
+pub const SVNSERVE_THREADS: &[&str] = if cfg!(windows) { &[] } else { &["--threads"] };
+
 /// `svnserve` serving `repo` on a free port of 127.0.0.1, and its `svn://` URL. Threads, not
 /// forks (a forked svnserve can crash in the repository's SQLite cache on macOS). A port taken
 /// between looking it up and listening is tried again with another. It has started when it
@@ -195,10 +200,10 @@ pub fn svnserve(repo: &Path) -> (Svnserve, String) {
         let pid_file = pids.path().join(format!("{attempt}.pid"));
         let mut child = Svnserve(
             Command::new("svnserve")
+                .args(SVNSERVE_THREADS)
                 .args([
                     "-d",
                     "--foreground",
-                    "--threads",
                     "--listen-host",
                     "127.0.0.1",
                     "--listen-port",
@@ -224,4 +229,10 @@ pub fn svnserve(repo: &Path) -> (Svnserve, String) {
         }
     }
     panic!("svnserve could not listen on a free port");
+}
+
+/// `name`, or `fallback` where svn cannot be given it: on Windows svn takes names in the system
+/// code page only (cp1252 on the CI runners), so `fallback` keeps to it.
+pub fn named(name: &'static str, fallback: &'static str) -> &'static str {
+    if ide_svn::svn_can_name(name) { name } else { fallback }
 }

@@ -369,14 +369,15 @@ fn info_of_a_checkout_and_of_a_folder_just_added() {
     assert_eq!((info.path.as_str(), info.revision), ("/trunk", Some(1)));
     assert_eq!(info.uuid.len(), 36, "{info:?}");
 
-    let folder = wc.root().join("new folder 新");
+    let name = named("new folder 新", "new folder é");
+    let folder = wc.root().join(name);
     std::fs::create_dir(&folder).unwrap();
     wc.files_added(std::slice::from_ref(&folder)).unwrap();
     let added = WorkingCopy::discover(&folder, ctx()).unwrap().unwrap();
     assert_eq!(added.root(), folder);
     let info = added.repository();
-    assert_eq!(info.url, format!("{}/trunk/new%20folder%20%E6%96%B0", repo.url));
-    assert_eq!((info.path.as_str(), info.revision), ("/trunk/new folder 新", None));
+    assert_eq!(info.url, format!("{}/trunk/{}", repo.url, escaped(name)));
+    assert_eq!((info.path.as_str(), info.revision), (format!("/trunk/{name}").as_str(), None));
     assert_eq!(info.root_url, repo.url);
 }
 
@@ -392,23 +393,26 @@ fn urls_with_spaces_at_signs_and_non_ascii() {
     }
     let cancel = CancellationToken::new();
     let dir = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(dir.path()).unwrap().join("仓库 dir");
+    // Other scripts, or on Windows what the system code page holds (svn takes names in it).
+    let folder = named("仓库 dir", "dépôt dir");
+    let base = dunce::canonicalize(dir.path()).unwrap().join(folder);
     std::fs::create_dir(&base).unwrap();
     assert!(Command::new("svnadmin").arg("create").arg(base.join("repo")).status().unwrap().success());
     let url = file_url(&base.join("repo"));
     svn_fast(&base, &["mkdir", "-q", "-m", "init", &format!("{url}/trunk"), &format!("{url}/branches")]);
-    let wc = checkout_url(&base, &format!("{url}/trunk"), "工作 copy");
+    let wc = checkout_url(&base, &format!("{url}/trunk"), named("工作 copy", "copie à jour"));
     let info = wc.repository();
-    assert!(info.root_url.ends_with("/%E4%BB%93%E5%BA%93%20dir/repo"), "{info:?}");
+    assert!(info.root_url.ends_with(&format!("/{}/repo", escaped(folder))), "{info:?}");
     assert_eq!((info.url.clone(), info.path.as_str()), (format!("{}/trunk", info.root_url), "/trunk"));
 
-    let odd = write(&wc, "a b@c 中.txt", "first\n");
+    let odd_name = named("a b@c 中.txt", "a b@c é.txt");
+    let odd = write(&wc, odd_name, "first\n");
     wc.files_added(std::slice::from_ref(&odd)).unwrap();
     assert_eq!(commit(&wc, &[], "odd name"), "2");
     std::fs::write(&odd, "first\nsecond\n").unwrap();
     assert_eq!(commit(&wc, &[], "second line"), "3");
     assert_eq!(history(&wc, &odd), ["3", "2"]);
-    assert_eq!(wc.commit_files("2").unwrap()[0].path, "a b@c 中.txt");
+    assert_eq!(wc.commit_files("2").unwrap()[0].path, odd_name);
     assert_eq!(wc.file_at(&odd, Some("2"), utf8()).unwrap().as_deref(), Some("first\n"));
     assert_eq!(annotated(&wc, &odd, None), ["2", "3"]);
 
@@ -419,12 +423,13 @@ fn urls_with_spaces_at_signs_and_non_ascii() {
     let files = wc.commit_files("4").unwrap();
     assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["/trunkish/x.txt"]);
 
-    let names = ["my branch", "分支", "x@y"];
+    let other = named("分支", "zéro");
+    let names = ["my branch", other, "x@y"];
     for name in names {
         wc.create_line(&format!("branches/{name}"), &format!("create {name}"), &cancel).unwrap();
     }
     let lines: Vec<String> = wc.lines(&cancel).unwrap().into_iter().map(|b| b.name).collect();
-    assert_eq!(lines, ["trunk", "branches/my branch", "branches/x@y", "branches/分支"]);
+    assert_eq!(lines, ["trunk", "branches/my branch", "branches/x@y", &format!("branches/{other}")]);
     for name in names {
         let line = format!("branches/{name}");
         wc.switch_line(&line, &cancel).unwrap();
@@ -474,4 +479,17 @@ fn history_of_a_file_the_server_renamed_since_the_checkout() {
     let plain = repo.svn(wc.root(), &["log", "-q", "src/story.txt"]);
     assert_eq!(plain.lines().filter(|l| l.starts_with('r')).count(), 5, "{plain}");
     assert_eq!(history(&wc, &story), ["7", "6", "4", "3", "2"]);
+}
+
+/// `name` as svn escapes it in a URL: spaces and bytes past ASCII as `%XX`.
+fn escaped(name: &str) -> String {
+    name.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.~@/".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
 }

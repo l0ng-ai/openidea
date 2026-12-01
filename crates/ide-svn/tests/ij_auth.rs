@@ -62,16 +62,8 @@ fn serve(repo: &Path, login: bool) -> (Server, String) {
     std::fs::write(repo.join("conf/svnserve.conf"), conf).unwrap();
     let port = free_port();
     let child = Command::new("svnserve")
-        .args([
-            "-d",
-            "--threads",
-            "--foreground",
-            "--listen-host",
-            "127.0.0.1",
-            "--listen-port",
-            &port.to_string(),
-            "-r",
-        ])
+        .args(SVNSERVE_THREADS)
+        .args(["-d", "--foreground", "--listen-host", "127.0.0.1", "--listen-port", &port.to_string(), "-r"])
         .arg(repo)
         .spawn()
         .unwrap();
@@ -202,6 +194,7 @@ fn locked(wc: &WorkingCopy) -> bool {
 /// testTmpHttpUpdate, testTmpHttpCommit: a login svn does not keep is asked again by every
 /// command that contacts the server, and each of those updates and commits goes through.
 #[test]
+#[cfg_attr(windows, ignore = "svn's own prompts: interactive mode is not available on Windows")]
 fn a_login_svn_does_not_keep_is_asked_by_every_command() {
     if !have(&["svnserve"]) {
         return;
@@ -241,6 +234,7 @@ fn keeps_plain_text_passwords() -> bool {
 /// testPermanentHttpUpdate, testPermanentHttpCommit: a login svn keeps is not asked again:
 /// the user name never, the password neither where the svn build keeps passwords.
 #[test]
+#[cfg_attr(windows, ignore = "svn's own prompts: interactive mode is not available on Windows")]
 fn a_login_svn_keeps_is_not_asked_again() {
     if !have(&["svnserve"]) {
         return;
@@ -270,6 +264,7 @@ fn a_login_svn_keeps_is_not_asked_again() {
 /// lets the update through. In non-interactive mode the login dialog's wrong password fails
 /// the command; the next command asks again and goes through.
 #[test]
+#[cfg_attr(windows, ignore = "svn's own prompts: interactive mode is not available on Windows")]
 fn a_wrong_password_then_the_right_one() {
     if !have(&["svnserve"]) {
         return;
@@ -310,6 +305,7 @@ fn a_wrong_password_then_the_right_one() {
 /// testCanceledThenFailedThenSuccessTmpHttpUpdate: a cancelled login cancels the update
 /// (and leaves no lock); then a wrong password, then the right one, and it goes through.
 #[test]
+#[cfg_attr(windows, ignore = "svn's own prompts: interactive mode is not available on Windows")]
 fn a_cancelled_login_then_a_wrong_one_then_the_right_one() {
     if !have(&["svnserve"]) {
         return;
@@ -417,6 +413,7 @@ const ALICE_WRONG: &str = "Basic YWxpY2U6d3Jvbmc=";
 /// the failure is a login failure (not an unreachable server), and the login dialog's answer
 /// is sent once.
 #[test]
+#[cfg_attr(windows, ignore = "svn's own prompts: interactive mode is not available on Windows")]
 fn http_basic_login_reaches_the_server() {
     if !have(&["svn"]) {
         return;
@@ -536,6 +533,7 @@ server.serve_forever()
 /// is asked again by the next command, one accepted for good is not (the login still is: it
 /// was not kept).
 #[test]
+#[cfg_attr(windows, ignore = "svn's own prompts: interactive mode is not available on Windows")]
 fn https_certificate_then_login() {
     if !have(&["svn"]) {
         return;
@@ -737,6 +735,7 @@ fn checkout_list_history_commit_and_update_over_each_protocol() {
 /// it is for, like the user name's did: svn prints the realm once, above `Username:`.
 /// (SvnNativeClientAuthTest's realm argument of `requestClientAuthentication`.)
 #[test]
+#[cfg_attr(windows, ignore = "svn's own prompts: interactive mode is not available on Windows")]
 fn the_password_prompt_after_the_user_name_names_the_server() {
     if !have(&["svnserve"]) {
         return;

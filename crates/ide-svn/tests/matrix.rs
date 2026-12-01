@@ -26,8 +26,9 @@ fn base_of(wc: &ide_svn::WorkingCopy, path: &Path) -> Option<String> {
 fn m1_file_names_round_trip() {
     let Some(repo) = repo() else { return };
     let wc = repo.checkout("wc");
-    let names = [
+    let all = [
         "with space.txt",
+        "café déjà vu.txt",
         "中文 名字.txt",
         "日本語のファイル.txt",
         "emoji 🚀.txt",
@@ -39,6 +40,16 @@ fn m1_file_names_round_trip() {
         "hash#1.txt",
         "dir with space/inner@x/file.txt",
     ];
+    // svn on Windows takes names in the system code page only (cp1252 on the CI runners): the
+    // others are refused, saying so, instead of reaching svn as `?`s.
+    let (names, refused): (Vec<&str>, Vec<&str>) = all.iter().partition(|n| ide_svn::svn_can_name(n));
+    for name in &refused {
+        let err = wc.stage(&[write(&wc, name, "one\n")]).unwrap_err();
+        assert!(err.message.contains("system code page"), "{name}: {err:?}");
+        std::fs::remove_file(wc.root().join(name)).unwrap();
+    }
+    assert!(cfg!(windows) || refused.is_empty());
+    let names = names.as_slice();
     let paths: Vec<PathBuf> = names.iter().map(|n| write(&wc, n, "one\n")).collect();
     wc.stage(&paths).unwrap();
     let added = rows(&wc);
@@ -49,7 +60,7 @@ fn m1_file_names_round_trip() {
     assert!(wc.status().unwrap().is_empty(), "{:?}", rows(&wc));
     let files: Vec<String> = wc.commit_files(&rev).unwrap().into_iter().map(|f| f.path).collect();
     for name in names {
-        assert!(files.contains(&name.to_owned()), "{name} in {files:?}");
+        assert!(files.contains(&name.to_string()), "{name} in {files:?}");
     }
     for (name, path) in names.iter().zip(&paths) {
         std::fs::write(path, "one\ntwo\n").unwrap();
@@ -1392,11 +1403,25 @@ fn m5_changelist_rules() {
     std::fs::write(p("d/f.txt"), "edited\n").unwrap();
 
     // "default" too: the IDE's default list is "in no list", a list of that name is not.
-    for name in ["my list 列表 🎉", "Changes", "default", "-starts-with-dash"] {
+    // Other scripts: on Windows, what the system code page holds (svn takes its arguments in it;
+    // other names are refused, saying so).
+    let other = "my list 列表 🎉";
+    let other = if ide_svn::svn_can_name(other) {
+        other
+    } else {
+        let id = wc.create_changelist(other, "").unwrap();
+        let err = wc.move_to_changelist(&[p("a.txt")], &id).unwrap_err();
+        assert!(err.message.contains("system code page"), "{err:?}");
+        "my list déjà"
+    };
+    for name in [other, "Changes", "default", "-starts-with-dash"] {
         let id = wc.create_changelist(name, "").unwrap();
         wc.move_to_changelist(&[p("a.txt")], &id).unwrap();
         assert_eq!(list_files(&wc), [(name.to_owned(), vec!["a.txt".to_owned()])]);
-        assert!(svn_status(&repo, &wc).contains(&format!("--- Changelist '{name}':")));
+        // svn's plain output is in the code page on Windows, not UTF-8.
+        if name.is_ascii() || !cfg!(windows) {
+            assert!(svn_status(&repo, &wc).contains(&format!("--- Changelist '{name}':")));
+        }
     }
     // Lock comments and property names that look like options or files.
     let cancel = CancellationToken::new();

@@ -88,6 +88,8 @@ fn a_quoted_folder_with_a_space() {
     external_lands_at("My%20Project", |_| "^/My%20Project \"My Project\"".into(), "My Project", false);
 }
 
+/// Not on Windows: a folder cannot be named with `"` there (svn's update says so itself).
+#[cfg(not(windows))]
 #[test]
 fn a_folder_with_escaped_spaces_and_quotes() {
     external_lands_at(

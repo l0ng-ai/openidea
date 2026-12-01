@@ -104,7 +104,8 @@ fn changes_view_diff_annotate_and_log() {
 
     // File modes come from svn:executable and svn:special.
     assert_eq!(wc.file_mode_at(&a, None).unwrap().as_deref(), Some("100644"));
-    repo.svn(wc.root(), &["propset", "-q", "svn:executable", "*", "a.txt"]);
+    // Not `*`: Windows' svn expands it to the files of the folder; svn stores `*` either way.
+    repo.svn(wc.root(), &["propset", "-q", "svn:executable", "ON", "a.txt"]);
     assert_eq!(wc.file_mode_at(&a, Some("WT")).unwrap().as_deref(), Some("100755"));
     assert_eq!(wc.file_mode_at(&a, None).unwrap().as_deref(), Some("100644"));
     assert_eq!(wc.file_mode_at(&a, Some("1")).unwrap(), None);
@@ -205,12 +206,13 @@ fn copies_replacements_and_odd_names() {
     let Some(repo) = repo() else { return };
     let wc = repo.checkout("wc");
     let a = write(&wc, "a.txt", "1\n2\n3\n");
-    let odd = write(&wc, "we@ird #1 中文.txt", "x\n");
+    let name = named("we@ird #1 中文.txt", "we@ird #1 déjà.txt");
+    let odd = write(&wc, name, "x\n");
     wc.files_added(&[a.clone(), odd.clone()]).unwrap();
     commit(&wc, &[], "base");
     assert_eq!(wc.file_at(&odd, None, utf8()).unwrap().as_deref(), Some("x\n"));
     std::fs::write(&odd, "y\n").unwrap();
-    assert_eq!(kinds(&wc), [("we@ird #1 中文.txt".to_owned(), ChangeKind::Modified)]);
+    assert_eq!(kinds(&wc), [(name.to_owned(), ChangeKind::Modified)]);
     commit(&wc, std::slice::from_ref(&odd), "odd 中文");
     assert_eq!(
         wc.log(&LogQuery { limit: 1, ..Default::default() }, &CancellationToken::new()).unwrap()[0].summary,
@@ -370,7 +372,7 @@ fn a_commit_never_takes_unselected_changes() {
     let b = wc.root().join("b");
     repo.svn(wc.root(), &["delete", "-q", "b"]);
     let p = wc.root().join("p");
-    repo.svn(wc.root(), &["propset", "-q", "svn:ignore", "*.tmp", "p"]);
+    wc.set_property(&p, "svn:ignore", Some("*.tmp")).unwrap();
     std::fs::write(p.join("m.txt"), "changed\n").unwrap();
 
     // The new folder comes in with the chosen file only; the deleted folder as a whole.
@@ -819,7 +821,8 @@ fn a_commit_of_more_paths_than_fit_a_command_line_uses_a_targets_file() {
     let dir = "a-folder-with-a-rather-long-name-to-make-every-path-long-enough/and-one-more-level-below-it";
     let mut paths: Vec<PathBuf> =
         (0..160).map(|i| write(&wc, &format!("{dir}/file-number-{i:03}.txt"), "x\n")).collect();
-    paths.push(write(&wc, &format!("{dir}/中文 文件.txt"), "y\n"));
+    // Non-ASCII in the targets file: on Windows svn reads it in the system code page.
+    paths.push(write(&wc, &format!("{dir}/{}", named("中文 文件.txt", "café fichier.txt")), "y\n"));
     let total: usize = paths.iter().map(|p| p.as_os_str().len() + 2).sum();
     assert!(total > 20_000, "{total} bytes of paths");
     // svn as a wrapper that notes its arguments, to see the paths went through a file (Unix).

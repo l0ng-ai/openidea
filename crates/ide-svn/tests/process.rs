@@ -117,7 +117,7 @@ fn a_cancelled_update_leaves_no_lock() {
 fn a_locale_that_is_not_utf8() {
     let Some(repo) = repo() else { return };
     let wc = repo.checkout("wc");
-    let name = "中文 ünïcode.txt";
+    let name = named("中文 ünïcode.txt", "ünïcode.txt");
     write(&wc, name, "x\n");
     // SAFETY: the variables are read by the svn processes this test starts; the other tests
     // of this binary set the same values or none.
@@ -216,6 +216,7 @@ fn context(config: &Path, handler: std::sync::Arc<Answers>) -> std::sync::Arc<id
 /// handshake): svn asks whether to trust its certificate, and each answer does what svn
 /// says. IntelliJ SvnNativeClientAuthTest (testCertificateRejectedThen…, testMixedSSLCommit).
 #[test]
+#[cfg_attr(windows, ignore = "svn's own prompts: interactive mode is not available on Windows")]
 fn server_certificate_prompts() {
     // openssl is a helper here, not what is tested: without it the test is skipped, in CI too.
     let openssl = Command::new("openssl").arg("version").output().is_ok_and(|o| o.status.success());

@@ -77,7 +77,10 @@ fn interactive_and_non_interactive_logins() {
     ctx.set_prompt_handler(Some(user.clone()));
     let wc = checkout("wc", &ctx).unwrap();
     let prompts = user.0.lock().clone();
-    assert!(prompts.iter().any(|p| matches!(p, Prompt::Username { realm } if realm.ends_with("Test"))), "{prompts:?}");
+    // svn names its realm; on Windows svn runs non-interactive and the login dialog asks (for
+    // the repository's URL) instead.
+    let realm = |realm: &str| if cfg!(windows) { realm.starts_with("svn://") } else { realm.ends_with("Test") };
+    assert!(prompts.iter().any(|p| matches!(p, Prompt::Username { realm: r } if realm(r))), "{prompts:?}");
     assert!(
         prompts.iter().any(|p| matches!(p, Prompt::Password { username, .. } if username == "alice")),
         "{prompts:?}"
