@@ -17,8 +17,8 @@ pub use launch_resources::process_launch_resources;
 pub use modules::record_module_build;
 pub use single::{
     SingleFileTarget, compile_file_plan, compile_file_plan_cancellable, find_javac, gradle_compile_file_plan,
-    has_gradle_file_target, javac_step, module_classpath, module_classpath_without_build, module_classpaths,
-    single_file_classpath, single_file_target,
+    has_gradle_file_target, javac_step, maven_system_classpath, module_classpath, module_classpath_without_build,
+    module_classpaths, single_file_classpath, single_file_target,
 };
 pub use structure::{
     StructureJdk, StructureRoots, artifact_file, artifact_output, language_release, structure_compile_file_plan,
@@ -986,7 +986,7 @@ fn maven_launch_projects<'a>(
         }
         projects.push(p);
         for dep in &p.dependencies {
-            if !dep.resolved() || (dep.scope == "test" && (!test || p.pom != start.pom)) {
+            if !dep.resolved() || dep.scope == "system" || (dep.scope == "test" && (!test || p.pom != start.pom)) {
                 continue;
             }
             if let Some(upstream) = reactor.iter().find(|u| {

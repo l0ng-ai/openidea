@@ -1,8 +1,9 @@
 //! Code insight for Xcode projects: sourcekit-lsp doesn't read `.xcodeproj` / `.xcworkspace`
 //! files, it gets their build settings from a Build Server Protocol server named in
 //! `.bsp/*.json` or the legacy `buildServer.json`. The IDE neither bundles nor installs a BSP
-//! server: it offers to run the one on `PATH` (xcode-build-server, sourcekit-xcode-bsp) to write
-//! the config, then restarts sourcekit-lsp.
+//! server: when a trusted project has none, it runs the one on `PATH` (xcode-build-server,
+//! sourcekit-xcode-bsp) to write the config, keeps the config out of Git through
+//! `.git/info/exclude`, then restarts sourcekit-lsp.
 use crate::Host;
 use ide_command::command;
 use ide_core::{IdeError, IdeResult};
@@ -22,6 +23,39 @@ fn tool_args(tool: &str, container: &str) -> Vec<String> {
     let flag = if container.ends_with(".xcworkspace") { "-workspace" } else { "-project" };
     // Without `-scheme` it binds the scheme built last.
     vec!["config".into(), flag.into(), container.into()]
+}
+
+/// The config `tool` writes at the project root.
+fn config_name(tool: &str) -> &'static str {
+    if tool == "sourcekit-xcode-bsp" { ".bsp" } else { "buildServer.json" }
+}
+
+fn git(root: &Path, args: &[&str]) -> Option<std::process::Output> {
+    let mut cmd = Command::new("git");
+    ide_core::process::prepare(&mut cmd).arg("-C").arg(root).args(args).stdin(Stdio::null());
+    cmd.output().ok()
+}
+
+/// Adds `name` (a file or folder at `root`) to the repository's `info/exclude`, so a generated
+/// machine-specific config doesn't show up as a change. Nothing when `root` isn't in a Git
+/// repository or `name` is already tracked or ignored. Returns whether it added the line.
+fn exclude_from_git(root: &Path, name: &str) -> std::io::Result<bool> {
+    let ok = |args: &[&str]| git(root, args).filter(|o| o.status.success());
+    let text = |o: std::process::Output| String::from_utf8_lossy(&o.stdout).trim_end_matches('\n').to_owned();
+    let Some(exclude) = ok(&["rev-parse", "--git-path", "info/exclude"]).map(text) else { return Ok(false) };
+    let prefix = ok(&["rev-parse", "--show-prefix"]).map(text).unwrap_or_default();
+    if ok(&["ls-files", "--error-unmatch", "--", name]).is_some() || ok(&["check-ignore", "-q", "--", name]).is_some() {
+        return Ok(false);
+    }
+    let exclude = root.join(exclude);
+    if let Some(dir) = exclude.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let before = std::fs::read_to_string(&exclude).unwrap_or_default();
+    let sep = if before.is_empty() || before.ends_with('\n') { "" } else { "\n" };
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&exclude)?;
+    std::io::Write::write_all(&mut file, format!("{sep}/{prefix}{name}\n").as_bytes())?;
+    Ok(true)
 }
 
 /// An Xcode project without a BSP config, at the project root.
@@ -69,8 +103,8 @@ pub fn xcode_bsp_setup(host: &Host, window: &str) -> IdeResult<Option<XcodeBspSe
     Ok(Some(XcodeBspSetup { container, tool }))
 }
 
-/// Writes the BSP config at the project root with `tool`, then restarts the project's
-/// sourcekit-lsp so it reads it.
+/// Writes the BSP config at the project root with `tool`, adds it to `.git/info/exclude`
+/// ([`exclude_from_git`]), then restarts the project's sourcekit-lsp so it reads it.
 #[command(trust = trusted)]
 pub async fn xcode_bsp_generate(host: &Host, window: &str, tool: String, container: String) -> IdeResult<()> {
     if !TOOLS.contains(&tool.as_str()) {
@@ -93,6 +127,10 @@ pub async fn xcode_bsp_generate(host: &Host, window: &str, tool: String, contain
             .stdin(Stdio::null());
         let out = cmd.output().map_err(|e| IdeError::unavailable(format!("{tool}: {e}")))?;
         if out.status.success() {
+            // Best effort: a config that shows up in `git status` is a nuisance, not a failure.
+            if let Err(e) = exclude_from_git(&root, config_name(&tool)) {
+                tracing::warn!("could not add {} to .git/info/exclude: {e}", config_name(&tool));
+            }
             return Ok(());
         }
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -134,6 +172,81 @@ mod tests {
         assert_eq!(tool_args("xcode-build-server", "A.xcworkspace"), ["config", "-workspace", "A.xcworkspace"]);
         assert_eq!(tool_args("xcode-build-server", "A.xcodeproj"), ["config", "-project", "A.xcodeproj"]);
         assert_eq!(tool_args("sourcekit-xcode-bsp", "A.xcodeproj"), ["init"]);
+    }
+
+    fn git_in(dir: &Path, args: &[&str]) {
+        let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn exclude_file(repo: &Path) -> String {
+        std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap_or_default()
+    }
+
+    #[test]
+    fn excludes_the_generated_config_from_git_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        git_in(repo, &["init", "-q"]);
+        std::fs::write(repo.join("buildServer.json"), "{}").unwrap();
+        assert!(exclude_from_git(repo, "buildServer.json").unwrap());
+        assert!(exclude_file(repo).ends_with("\n/buildServer.json\n"), "{}", exclude_file(repo));
+        // Now ignored: not added twice.
+        assert!(!exclude_from_git(repo, "buildServer.json").unwrap());
+        assert_eq!(exclude_file(repo).matches("buildServer.json").count(), 1);
+        // sourcekit-xcode-bsp's folder.
+        std::fs::create_dir(repo.join(".bsp")).unwrap();
+        std::fs::write(repo.join(".bsp/x.json"), "{}").unwrap();
+        assert!(exclude_from_git(repo, config_name("sourcekit-xcode-bsp")).unwrap());
+        assert!(exclude_file(repo).ends_with("/buildServer.json\n/.bsp\n"));
+    }
+
+    #[test]
+    fn leaves_tracked_and_ignored_configs_and_non_repos_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Not a Git repository: nothing to do, no `.git` created.
+        let plain = tmp.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        assert!(!exclude_from_git(&plain, "buildServer.json").unwrap());
+        assert!(!plain.join(".git").exists());
+
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git_in(&repo, &["init", "-q"]);
+        let before = exclude_file(&repo);
+        // Tracked: the team shares it.
+        std::fs::write(repo.join("buildServer.json"), "{}").unwrap();
+        git_in(&repo, &["add", "buildServer.json"]);
+        assert!(!exclude_from_git(&repo, "buildServer.json").unwrap());
+        // Already in .gitignore.
+        git_in(&repo, &["rm", "-q", "--cached", "buildServer.json"]);
+        std::fs::write(repo.join(".gitignore"), "buildServer.json\n").unwrap();
+        assert!(!exclude_from_git(&repo, "buildServer.json").unwrap());
+        assert_eq!(exclude_file(&repo), before);
+    }
+
+    #[test]
+    fn excludes_the_config_of_a_project_in_a_subfolder_of_the_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        git_in(repo, &["init", "-q"]);
+        let ios = repo.join("apps/ios");
+        std::fs::create_dir_all(&ios).unwrap();
+        assert!(exclude_from_git(&ios, "buildServer.json").unwrap());
+        assert!(exclude_file(repo).ends_with("/apps/ios/buildServer.json\n"));
+        std::fs::write(ios.join("buildServer.json"), "{}").unwrap();
+        // The line matches the file in the subfolder only.
+        git_in(&ios, &["check-ignore", "-q", "buildServer.json"]);
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(["check-ignore", "-q", "buildServer.json"])
+                .status()
+                .unwrap()
+                .code()
+                == Some(1)
+        );
     }
 
     #[test]

@@ -2874,8 +2874,8 @@ export const commands = {
 	path: string,
 } | null>("wsl_resolve", { path }),
 	/**
-	 *  Writes the BSP config at the project root with `tool`, then restarts the project's
-	 *  sourcekit-lsp so it reads it.
+	 *  Writes the BSP config at the project root with `tool`, adds it to `.git/info/exclude`
+	 *  ([`exclude_from_git`]), then restarts the project's sourcekit-lsp so it reads it.
 	 */
 	xcodeBspGenerate: (tool: string, container: string) => typedError<null, IdeError>(__TAURI_INVOKE("xcode_bsp_generate", { tool, container })),
 	/**

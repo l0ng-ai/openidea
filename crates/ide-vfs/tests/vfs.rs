@@ -371,6 +371,28 @@ fn watcher_read_dir_sees_a_repository_made_after_it_started() {
     assert_eq!(ignored, BTreeSet::from(["private.ignore-me".to_string(), "shared.ignore-me".to_string()]));
 }
 
+/// Same as above, but the first listing happens after `git init` and before the
+/// ignore files exist. That caches a nested stack that never recorded the
+/// filesystem root as a key — the case `reload_ignore_rules` hits when the
+/// watcher has already seen the new `.git`.
+#[test]
+fn watcher_read_dir_sees_ignore_files_written_after_a_post_init_listing() {
+    let (_t, r) = root();
+    write(&r.join("shared.ignore-me"), "x");
+    write(&r.join("private.ignore-me"), "x");
+    let sink: SharedSink = Arc::new(|_| {});
+    let watcher = Watcher::start(&r, vec![], sink, Box::new(|_| {})).unwrap();
+    assert_eq!(watcher.repo_root(), None);
+    write(&r.join(".git/HEAD"), "ref: refs/heads/main\n");
+    assert!(watcher.read_dir(&r, &[]).unwrap().iter().all(|e| !e.ignored));
+    write(&r.join(".gitignore"), "/shared.ignore-me\n");
+    write(&r.join(".git/info/exclude"), "/private.ignore-me\n");
+    watcher.reload_ignore_rules();
+    let ignored: BTreeSet<String> =
+        watcher.read_dir(&r, &[]).unwrap().into_iter().filter(|e| e.ignored).map(|e| e.name).collect();
+    assert_eq!(ignored, BTreeSet::from(["private.ignore-me".to_string(), "shared.ignore-me".to_string()]));
+}
+
 #[test]
 fn watcher_reports_changes() {
     let (_t, r) = root();
