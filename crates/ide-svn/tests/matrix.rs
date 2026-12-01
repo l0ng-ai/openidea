@@ -1820,24 +1820,39 @@ fn m4_rollback_of_a_move_in_a_changelist_with_another_target() {
     assert_eq!(rows(&wc), ["other/c.txt:Modified"]);
 }
 
-/// Review #2 P0-2: a rollback of a file gone from a moved folder reverts the whole folder (svn
-/// cannot revert the file alone); files svn never tracked in it are kept, as for the folder's
-/// own row, instead of being deleted with it.
+/// Review #2 P0-2 and #3 High-1: a rollback of a file gone from a moved or copied folder puts
+/// that file back and nothing else: svn cannot revert it alone, and reverting the folder lost
+/// every other change in it (edited, added and untracked files).
 #[test]
-fn m4_rollback_of_a_missing_file_in_a_moved_folder_keeps_untracked_files() {
+fn m4_rollback_of_a_missing_file_in_a_moved_or_copied_folder_keeps_the_rest() {
     let Some(repo) = repo() else { return };
     let wc = repo.checkout("wc");
     let p = |n: &str| wc.root().join(n);
     write(&wc, "dir1/f.txt", "f\n");
-    commit(&wc, &[p("dir1"), p("dir1/f.txt")], "base");
-    repo.svn(wc.root(), &["move", "-q", "dir1", "dir2"]);
-    std::fs::remove_file(p("dir2/f.txt")).unwrap();
-    std::fs::write(p("dir2/secret.txt"), "keep me\n").unwrap();
-    wc.discard(&[p("dir2/f.txt")]).unwrap();
-    // As a discard of the folder's own row: the destination goes, the source stays deleted.
-    assert!(!p("dir2/f.txt").exists());
-    let kept = [p("dir1/secret.txt"), p("dir2/secret.txt")].into_iter().find(|f| f.is_file());
-    assert_eq!(kept.map(|f| std::fs::read_to_string(f).unwrap()).as_deref(), Some("keep me\n"));
+    write(&wc, "dir1/a.txt", "a\n");
+    commit(&wc, &[p("dir1"), p("dir1/f.txt"), p("dir1/a.txt")], "base");
+    for (how, to) in [("move", "moved"), ("copy", "copied")] {
+        repo.svn(wc.root(), &[how, "-q", "dir1", to]);
+        let q = |n: &str| p(&format!("{to}/{n}"));
+        std::fs::write(q("a.txt"), "a\nedited\n").unwrap();
+        std::fs::write(q("new.txt"), "new\n").unwrap();
+        repo.svn(wc.root(), &["add", "-q", &format!("{to}/new.txt")]);
+        std::fs::write(q("secret.txt"), "keep me\n").unwrap();
+        std::fs::remove_file(q("f.txt")).unwrap();
+        wc.discard(&[q("f.txt")]).unwrap();
+        assert_eq!(std::fs::read_to_string(q("f.txt")).unwrap(), "f\n", "{how}");
+        assert_eq!(std::fs::read_to_string(q("a.txt")).unwrap(), "a\nedited\n", "{how}");
+        assert_eq!(std::fs::read_to_string(q("secret.txt")).unwrap(), "keep me\n", "{how}");
+        let status = svn_status(&repo, &wc);
+        assert!(status.contains(&format!("A  +    {to}\n")), "{how}: {status}");
+        assert!(status.contains(&format!("M  +    {to}/a.txt")), "{how}: {status}");
+        assert!(status.contains(&format!("A       {to}/new.txt")), "{how}: {status}");
+        assert!(status.contains(&format!("?       {to}/secret.txt")), "{how}: {status}");
+        assert!(!status.contains(&format!("{to}/f.txt")), "{how}: {status}");
+        // Back to the committed state for the next round.
+        repo.svn(wc.root(), &["revert", "-q", "-R", "."]);
+        std::fs::remove_dir_all(p(to)).unwrap();
+    }
 }
 
 /// Review #2 P0-3: adding a new folder (Add, a commit of it, a file the IDE creates) leaves out

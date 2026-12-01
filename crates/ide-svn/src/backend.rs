@@ -756,40 +756,46 @@ impl WorkingCopy {
                 }
             }
         }
-        // A file of a copied or moved folder that is gone from disk reverts only with its
-        // folder (svn: "can't revert without reverting parent").
-        let all = if entries.iter().any(|e| e.item == "missing") { self.entries(&[])? } else { Vec::new() };
-        if !all.is_empty() {
+        // A file of a copied or moved folder that is gone from disk cannot be reverted alone
+        // (svn: "can't revert without reverting parent"), and reverting the folder would undo
+        // every other change in it: the file is written back from its pristine copy instead.
+        if entries.iter().any(|e| e.item == "missing") {
+            let all = self.entries(&[])?;
             // Copies and move destinations (a destination gone from disk is only named by its
-            // source's `moved-to`), each with the source of the move, if any.
-            let mut copies: Vec<(PathBuf, Option<PathBuf>)> = all
+            // source's `moved-to`).
+            let mut copies: Vec<PathBuf> = all
                 .iter()
                 .filter(|e| e.copied && matches!(e.item.as_str(), "added" | "missing" | "replaced"))
-                .map(|e| (PathBuf::from(&e.path), e.moved_from.as_ref().map(PathBuf::from)))
+                .map(|e| PathBuf::from(&e.path))
                 .collect();
-            copies.extend(
-                all.iter().filter_map(|e| Some((PathBuf::from(e.moved_to.as_ref()?), Some(PathBuf::from(&e.path))))),
-            );
-            // The source stays deleted, as when the folder's own row is discarded (IntelliJ alike).
+            copies.extend(all.iter().filter_map(|e| Some(PathBuf::from(e.moved_to.as_ref()?))));
+            let in_copy = |p: &Path| copies.iter().find(|c| p.starts_with(c) && p != c.as_path()).cloned();
+            // A copy gone from disk as a whole has nothing else to lose: it reverts whole (its
+            // source stays deleted, as when the folder's own row is discarded).
             for target in whole.iter_mut().chain(alone.iter_mut()) {
-                let copy = copies
-                    .iter()
-                    .map(|(c, _)| c)
-                    .filter(|c| target.starts_with(c) && *c != target)
-                    .min_by_key(|c| c.components().count());
-                if let Some(copy) = copy {
-                    *target = copy.clone();
+                if let Some(copy) = in_copy(target).filter(|c| c.symlink_metadata().is_err()) {
+                    *target = copy;
                 }
             }
-        }
-        // A target that became its copied or moved folder reverts that folder whole: what svn
-        // never tracked in it is kept as for the folder's own row, not removed with it.
-        for target in &whole {
-            if let Some(e) = all.iter().find(|e| Path::new(&e.path) == target && e.item == "added")
-                && !added.iter().any(|a| a.path == e.path)
-            {
-                added.push(e);
+            let mut restored = Vec::new();
+            for e in entries.iter().filter(|e| e.item == "missing") {
+                let path = PathBuf::from(&e.path);
+                let Some(copy) = in_copy(&path).filter(|c| c.is_dir()) else { continue };
+                let bytes = self.bytes_at(&path, &Rev::Base).ok().flatten().ok_or_else(|| {
+                    IdeError::invalid(format!(
+                        "{} is gone from the copied folder {}; roll back the folder instead",
+                        self.rel(&path),
+                        self.rel(&copy)
+                    ))
+                })?;
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&path, bytes)?;
+                restored.push(path);
             }
+            whole.retain(|t| !restored.contains(t));
+            alone.retain(|t| !restored.contains(t));
         }
         // What the added items leave behind once reverted; read before svn forgets them.
         let mut leftovers = self.added_leftovers(&added)?;
