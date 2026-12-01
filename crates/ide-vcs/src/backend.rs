@@ -308,6 +308,12 @@ pub trait Backend: Send + Sync + Any {
         Ok(())
     }
 
+    /// Working copies of their own inside this one that the nested-folder search may not reach
+    /// (Subversion's externals, also in skipped or deep folders). None by default.
+    fn nested_roots(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
     /// A file or folder the IDE moved or renamed (project tree Rename/Move,
     /// refactorings). A checkout backend records the rename (`p4 move`) so
     /// history follows the file; Git detects renames from content, so this is

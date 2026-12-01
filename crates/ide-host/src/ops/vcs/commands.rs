@@ -1960,10 +1960,14 @@ pub async fn vcs_remote(
         if matches!(op, RemoteOp::Pull { .. } | RemoteOp::UpdateProjectBranch { .. })
             && project.backend_at(repo.as_deref()).is_some()
         {
-            return with_shelf_batch(&project, shelf_batch, || {
+            let result = with_shelf_batch(&project, shelf_batch, || {
                 project
                     .with_backend_recorded(repo.as_deref(), Some("Update"), |b| b.update(&cancel, &out).map(|()| None))
             });
+            // An update brings or takes away externals (working copies of their own): the roots
+            // are known when it returns, not only once a later scan runs.
+            project.refresh_backends();
+            return result;
         }
         with_shelf_batch(&project, shelf_batch, || {
             project.with_repo_recorded(repo.as_deref(), recorded, |r| match op {

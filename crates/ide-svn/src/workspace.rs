@@ -365,6 +365,18 @@ impl WorkingCopy {
         std::fs::metadata(self.wc_root.join(".svn").join("wc.db")).and_then(|m| m.modified()).ok()
     }
 
+    /// The externals in the working copy (`svn status` lists them without looking into them),
+    /// wherever they are: working copies of their own.
+    pub fn externals(&self) -> IdeResult<Vec<PathBuf>> {
+        let out =
+            self.run(&[args(["status", "--xml", "-q", "--ignore-externals"]), vec![target(&self.root)]].concat())?;
+        Ok(xml::status(&out)?
+            .into_iter()
+            .filter(|e| e.item == "external")
+            .map(|e| normalize(&self.abs(&e.path)))
+            .collect())
+    }
+
     /// [`entries`](Self::entries) of `paths` inside the working copy; none for none.
     pub(crate) fn entries_of(&self, paths: &[PathBuf]) -> IdeResult<Vec<StatusEntry>> {
         let inside = self.inside(paths);

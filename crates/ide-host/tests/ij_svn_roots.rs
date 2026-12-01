@@ -191,6 +191,25 @@ async fn externals_are_roots_of_their_own() {
     assert_eq!(roots(&host, &project, &root).await, svn_roots(&[".", "ext-other", "ext-same"]));
 }
 
+/// Review #3 Medium-11: externals in folders the nested search skips (`vendor/`) or deeper than
+/// it goes are roots too; their changes dropped out of the working copy's status.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn externals_in_skipped_or_deep_folders_are_roots() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("source");
+    std::fs::create_dir_all(root.join("vendor/a/b/c/d")).unwrap();
+    fx.svn(&root, &["add", "-q", "vendor"]);
+    fx.svn(&root, &["propset", "-q", "svn:externals", &fx.externals(), "vendor/a/b/c/d"]);
+    fx.svn(&root, &["commit", "-q", "-m", "externals"]);
+    fx.svn(&root, &["update", "-q"]);
+    assert!(root.join("vendor/a/b/c/d/ext-same/part.txt").exists());
+    let (host, project) = open(&fx.base, &root).await;
+    assert_eq!(
+        roots(&host, &project, &root).await,
+        svn_roots(&[".", "vendor/a/b/c/d/ext-other", "vendor/a/b/c/d/ext-same"])
+    );
+}
+
 /// A definition set and not committed, fetched by the IDE's Update Project: the externals the
 /// update brings become roots. IntelliJ SvnExternalTest.testUncommittedExternalCopyIsDetected,
 /// testUncommittedExternalCopyIsDetectedAnother.

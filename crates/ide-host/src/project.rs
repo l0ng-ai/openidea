@@ -1421,6 +1421,17 @@ impl BackendScan<'_> {
                     ask_providers(&nested, marked, &mut found);
                 }
             }
+            // Working copies the backends know of inside them (externals in `vendor/`, deeper
+            // than the search goes), and those inside these in turn.
+            let mut i = 0;
+            while i < found.len() {
+                for nested in found[i].nested_roots() {
+                    if nested.starts_with(root) && !found.iter().any(|b| b.root() == nested) {
+                        ask_providers(&nested, self.providers, &mut found);
+                    }
+                }
+                i += 1;
+            }
         }
         let roots =
             |list: &[Arc<dyn Backend>]| list.iter().map(|b| (b.kind(), b.root().to_path_buf())).collect::<Vec<_>>();

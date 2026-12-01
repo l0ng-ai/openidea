@@ -1770,6 +1770,10 @@ impl Backend for WorkingCopy {
     fn file_moved(&self, from: &Path, to: &Path) -> IdeResult<()> {
         self.record_move(from, to)
     }
+
+    fn nested_roots(&self) -> Vec<PathBuf> {
+        self.externals().unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
