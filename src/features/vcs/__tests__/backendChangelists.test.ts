@@ -66,6 +66,27 @@ describe("changelists of a Subversion working copy", () => {
     expect(listed.state.lists.map((l) => l.name)).toContain("cli");
   });
 
+  it("keeps a list named like the IDE's default list as a list of its own", () => {
+    // Merged into the default list, it would be "in no list" and taken apart in svn.
+    const actual = membership({ "a.txt": "Changes" });
+    const first = reconcile(state([], {}), ["a.txt"], actual, null, none);
+    const own = first.state.lists.find((l) => l.name === "Changes" && l.id !== DEFAULT_LIST_ID)!;
+    expect(first.state.files).toEqual({ "a.txt": own.id });
+    expect(reconcile(first.state, ["a.txt"], actual, actual, new Set(["a.txt"])).moves).toEqual([]);
+  });
+
+  it("takes list names with spaces and other scripts as they are", () => {
+    const result = reconcile(state([], {}), ["a.txt"], membership({ "a.txt": "my list 列表 🎉" }), null, none);
+    expect(result.state.lists.map((l) => l.name)).toContain("my list 列表 🎉");
+  });
+
+  it("moves nothing for files a commit took out of their lists", () => {
+    const before = membership({ "a.txt": "ui" });
+    expect(
+      reconcile(state([["ui", "ui"]], { "a.txt": "ui" }), [], membership({}), before, new Set(["a.txt"])).moves,
+    ).toEqual([]);
+  });
+
   it("leaves Git files, unversioned files and unchanged files to the IDE", () => {
     const file = (path: string, unstaged: FileStatus["unstaged"]): FileStatus => ({
       path,
@@ -76,10 +97,12 @@ describe("changelists of a Subversion working copy", () => {
     });
     const status = [
       file("/p/wc/a.txt", "modified"),
+      file("/p/wc/c.txt", "conflicted"),
       file("/p/wc/new.txt", "untracked"),
+      file("/p/wc/build", "ignored"),
       file("/p/git/g.txt", "modified"),
     ];
     const kinds = { "/p/wc": "subversion", "/p/git": "git" };
-    expect(listable(status, kinds, ["/p/wc", "/p/git"]).map((f) => f.path)).toEqual(["/p/wc/a.txt"]);
+    expect(listable(status, kinds, ["/p/wc", "/p/git"]).map((f) => f.path)).toEqual(["/p/wc/a.txt", "/p/wc/c.txt"]);
   });
 });
