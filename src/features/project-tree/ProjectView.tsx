@@ -742,20 +742,14 @@ export function ProjectView() {
 
   const onRowPointerDown = useCallback((node: ProjectNode, e: ReactPointerEvent) => {
     if (e.button === 0) dragged.current = false;
-    if (
-      e.button !== 0 ||
-      node.member ||
-      node.root ||
-      node.placeholder ||
-      node.readOnly ||
-      useProjectTree.getState().editing
-    )
-      return;
+    if (e.button !== 0 || node.member || node.placeholder || node.readOnly || useProjectTree.getState().editing) return;
     const before = useProjectTree.getState().selected;
     const lead = useProjectTree.getState().lead;
     const startX = e.clientX,
       startY = e.clientY;
     let active = false;
+    // The rows the drag started on, roots included: they name the drag and fill its payload.
+    let nodes: ProjectNode[] = [];
     let paths: string[] = [];
     // What an OS drag out of the window carries: groups ("External Libraries") have no folder.
     let outPaths: string[] = [];
@@ -794,7 +788,11 @@ export function ProjectView() {
       held = scroller.scrollTop;
       if (held !== before) {
         const target = folderAt(containerRef.current, pointer.x, pointer.y);
-        setDropTarget(target && !paths.some((p) => target.path === p || isInside(target.path, p)) ? target.key : null);
+        setDropTarget(
+          paths.length && target && !paths.some((p) => target.path === p || isInside(target.path, p))
+            ? target.key
+            : null,
+        );
         frame = requestAnimationFrame(edgeScroll);
       }
     };
@@ -812,10 +810,13 @@ export function ProjectView() {
         const m = selectModel(useProjectTree.getState());
         const keys = before.has(node.key) ? [...before] : [node.key];
         if (before.has(node.key)) setSelection(before, lead);
-        const nodes = keys.map((k) => m.byKey.get(k)).filter((n): n is ProjectNode => !!n && !n.root && !n.placeholder);
-        paths = nodes.map((n) => n.path);
-        outPaths = nodes.filter((n) => !n.group).map((n) => n.path);
-        if (!paths.length) return cleanup();
+        nodes = keys.map((k) => m.byKey.get(k)).filter((n): n is ProjectNode => !!n && !n.placeholder);
+        // A project root is a folder to a target outside the tree (the terminal, an editor, an
+        // agent composer), and PyCharm drags it the same way; moving one inside the tree is not a
+        // move we make, so it stays out of what an in-tree drop moves and out of an OS drag.
+        paths = nodes.filter((n) => !n.root).map((n) => n.path);
+        outPaths = nodes.filter((n) => !n.group && !n.root).map((n) => n.path);
+        if (!nodes.length) return cleanup();
         files = dragSession({
           type: FILES_DRAG,
           payload: nodes.map((n) => (n.dir ? `${n.path}/` : n.path)).join("\n"),
@@ -834,13 +835,13 @@ export function ProjectView() {
       keep();
       if (!frame) frame = requestAnimationFrame(edgeScroll);
       const target = folderAt(containerRef.current, ev.clientX, ev.clientY);
-      const valid = target && !paths.some((p) => target.path === p || isInside(target.path, p));
+      const valid = paths.length > 0 && target && !paths.some((p) => target.path === p || isInside(target.path, p));
       setDropTarget(valid ? target.key : null);
       if (target) files?.cancel();
       else files?.move(ev.clientX, ev.clientY);
       setDrag({
         paths,
-        label: paths.length === 1 ? nameOf(paths[0]!) : tx`${paths.length} items`,
+        label: nodes.length === 1 ? nameOf(nodes[0]!.path) : tx`${nodes.length} items`,
         x: ev.clientX,
         y: ev.clientY,
         copy: ev.altKey,
