@@ -2,8 +2,10 @@
  * Remote debug run configurations: the debugger attaches to a process started
  * elsewhere (another machine, a container) over host:port, like IDEA's Remote JVM
  * Debug, GoLand's Go Remote, PyCharm's remote debugpy and IDEA's Attach to Node.js.
+ * PHP Remote Debug is the exception: its php-debug listens and Xdebug connects to it.
  * Only Debug applies to them (`debugOnly`); they launch no process.
  */
+import { tx } from "@/platform/i18n";
 import type { LaunchConfig, RunConfig } from "@/platform/ipc";
 import { workflowSettings } from "@/platform/workflowSettings";
 import type { RunConfigTypeContribution, RunConfigTypeField } from "@/workbench/contributions";
@@ -11,8 +13,10 @@ import type { RunConfigTypeContribution, RunConfigTypeField } from "@/workbench/
 export const REMOTE_JVM = "remote-jvm";
 export const GO_REMOTE = "go-remote";
 export const PYTHON_REMOTE = "python-remote";
+export const PYTHON_DEBUG_SERVER = "python-debug-server";
 export const NODE_REMOTE = "node-remote";
 export const GODOT_ATTACH = "godot-attach";
+export const PHP_REMOTE = "php-remote";
 
 type Params = Readonly<Record<string, string>>;
 
@@ -191,10 +195,81 @@ export const pythonRemoteType: RunConfigTypeContribution = {
 };
 
 // ---------------------------------------------------------------------------
+// Python Debug Server: the IDE's debugpy adapter listens, the program connects with debugpy.connect
+
+/** The line the program runs to connect, in place of PyCharm's `pydevd_pycharm.settrace(...)`. */
+export function debugpyConnectLine(p: Params): string {
+  const host = connectHost(hostOf(p)).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return `import debugpy; debugpy.connect(("${host}", ${portOf(p, 5678)})); debugpy.wait_for_client()`;
+}
+
+/** The host as the URL parser normalises it (`127.1`, `0:0:0:0:0:0:0:1`), IPv6 in brackets; null when not a host. */
+function canonicalHost(host: string): string | null {
+  try {
+    return new URL(`http://${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}`).hostname;
+  } catch {
+    return null;
+  }
+}
+
+/** IPv6 loopback, plain or IPv4-mapped. */
+const IPV6_LOOPBACK = /^\[(::1|::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4})\]$/;
+
+/** Where the adapter listens: loopback for a local program, every interface (IPv4 or IPv6) otherwise.
+ *  IPv6 loopback listens on 127.0.0.1: debugpy's adapter before 1.8 listens on IPv4 only, and leaves an
+ *  `attach` it cannot listen for unanswered. */
+function listenAddress(host: string): string {
+  const h = canonicalHost(host);
+  if (h == null) return host; // Not a host: the port check reports it.
+  if (h === "localhost" || IPV6_LOOPBACK.test(h)) return "127.0.0.1";
+  if (/^127\./.test(h)) return h;
+  return h.startsWith("[") ? "::" : "0.0.0.0";
+}
+
+/** The host the program connects to: where the adapter listens for IPv6 loopback, as given otherwise. */
+function connectHost(host: string): string {
+  const h = canonicalHost(host);
+  return h != null && IPV6_LOOPBACK.test(h) ? "127.0.0.1" : host.replace(/^\[(.*)\]$/, "$1");
+}
+
+export const pythonDebugServerType: RunConfigTypeContribution = {
+  id: PYTHON_DEBUG_SERVER,
+  label: "Python Debug Server",
+  icon: "file-python",
+  description: "Listen for a Python program that connects to the debugger with debugpy.connect",
+  defaults: { host: "localhost", port: "5678" },
+  debugOnly: true,
+  debugAdapter: "debugpy",
+  fields: [
+    {
+      ...hostField,
+      label: "IDE host name",
+      hint: "The address the program connects to. For a loopback host (localhost, 127.x, ::1) the IDE listens on loopback only; for any other host it listens on all network interfaces, where anyone who reaches the port can connect",
+    },
+    portField,
+    {
+      key: "hint",
+      label: "Add to the program",
+      control: "output",
+      mono: true,
+      value: debugpyConnectLine,
+      hint: "pip install debugpy where the program runs, the same version as the IDE's debugger",
+    },
+    localRootField,
+    remoteRootField("e.g. /app"),
+  ],
+  commandLine: () => null,
+};
+
+/** The Python Debug Server listens again when the program it debugged ends, for the next one to connect. */
+export const listensAgain = (rc: Pick<RunConfig, "kind"> | undefined) => rc?.kind === PYTHON_DEBUG_SERVER;
+
+// ---------------------------------------------------------------------------
 // Attach to Node.js (inspector)
 
+/** How to start the remote side; with Reconnect automatically, under nodemon, which restarts it on save. */
 export function nodeInspectCommand(p: Params): string {
-  return `node --inspect=0.0.0.0:${portOf(p, 9229)} app.js`;
+  return `${p.restart === "true" ? "nodemon" : "node"} --inspect=0.0.0.0:${portOf(p, 9229)} app.js`;
 }
 
 export const nodeRemoteType: RunConfigTypeContribution = {
@@ -215,8 +290,46 @@ export const nodeRemoteType: RunConfigTypeContribution = {
       mono: true,
       value: nodeInspectCommand,
     },
+    {
+      key: "restart",
+      label: "Reconnect automatically",
+      control: "checkbox",
+      hint: "When the process restarts (nodemon, node --watch, tsx watch), attach to it again with the same breakpoints",
+    },
     localRootField,
     remoteRootField("e.g. /usr/src/app"),
+  ],
+  commandLine: () => null,
+};
+
+// ---------------------------------------------------------------------------
+// PHP Remote Debug (Xdebug): php-debug listens, the remote PHP connects to it
+
+/** How to start the remote side, so Xdebug connects back to the listening php-debug. */
+export function xdebugCommand(p: Params): string {
+  return `php -dxdebug.mode=debug -dxdebug.start_with_request=yes -dxdebug.client_port=${portOf(p, 9003)} script.php`;
+}
+
+export const phpRemoteType: RunConfigTypeContribution = {
+  id: PHP_REMOTE,
+  label: "PHP Remote Debug (Xdebug)",
+  icon: "file-php",
+  description: "Listen for Xdebug connections: debug PHP requests served elsewhere (php-fpm, a container)",
+  defaults: { port: "9003" },
+  debugOnly: true,
+  debugAdapter: "php-debug",
+  fields: [
+    portField,
+    {
+      key: "hint",
+      label: "Start the remote side with",
+      control: "output",
+      mono: true,
+      value: xdebugCommand,
+      hint: "For web requests: the XDEBUG_SESSION cookie or query parameter; point xdebug.client_host at this machine when PHP runs in a container",
+    },
+    localRootField,
+    remoteRootField("e.g. /var/www/html"),
   ],
   commandLine: () => null,
 };
@@ -249,14 +362,16 @@ export const REMOTE_TYPES: readonly RunConfigTypeContribution[] = [
   remoteJvmType,
   goRemoteType,
   pythonRemoteType,
+  pythonDebugServerType,
   nodeRemoteType,
+  phpRemoteType,
   godotAttachType,
 ];
 
 export const isRemoteConfig = (c: Pick<RunConfig, "kind">) => REMOTE_TYPES.some((t) => t.id === c.kind);
 
 // ---------------------------------------------------------------------------
-// Attach requests
+// Attach / listen requests
 
 function isAbsolute(p: string) {
   return p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p);
@@ -281,11 +396,17 @@ export function serverAddress(host: string, port: number): string {
   return `${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}:${port}`;
 }
 
-function attachBase(rc: RunConfig, adapter: string, root: string, extra: Record<string, unknown>): LaunchConfig {
+function requestBase(
+  rc: Pick<RunConfig, "name">,
+  adapter: string,
+  root: string,
+  request: "attach" | "launch",
+  extra: Record<string, unknown>,
+): LaunchConfig {
   return {
     name: rc.name,
     adapter,
-    request: "attach",
+    request,
     program: null,
     args: [],
     cwd: root,
@@ -294,10 +415,60 @@ function attachBase(rc: RunConfig, adapter: string, root: string, extra: Record<
   };
 }
 
+/** Attach request for a process listening with `debugpy --listen`. */
+function debugpyAttach(
+  name: string,
+  root: string,
+  host: string,
+  port: number,
+  map: { local: string; remote: string } | null,
+): LaunchConfig {
+  return requestBase({ name }, "debugpy", root, "attach", {
+    debugServer: serverAddress(host, port),
+    justMyCode: workflowSettings().debugger.skipLibraryCode,
+    ...(map ? { pathMappings: [{ localRoot: map.local, remoteRoot: map.remote }] } : {}),
+  });
+}
+
 /**
- * The attach request of a Go / Python / Node.js remote configuration. Delve's headless
+ * A Python or Node.js program debugged on a run target (SSH host or container), waiting for the
+ * debugger (Run's `debugOnTarget`): debugpy, or Node's inspector for js-debug.
+ */
+export interface TargetAttach {
+  name: string;
+  adapter: "debugpy" | "js-debug";
+  hostName: string;
+  port: number;
+  /** The project folder on the target. */
+  remoteRoot: string;
+}
+
+export function isTargetAttach(arg: unknown): arg is TargetAttach & { process?: number | null; runConfig?: RunConfig } {
+  if (!arg || typeof arg !== "object") return false;
+  const a = arg as Partial<TargetAttach>;
+  return (
+    (a.adapter === "debugpy" || a.adapter === "js-debug") &&
+    typeof a.port === "number" &&
+    typeof a.remoteRoot === "string"
+  );
+}
+
+/** Attach request of a `TargetAttach`: the project root maps onto the target's folder, as in Attach to Node.js. */
+export function targetAttachConfig(target: TargetAttach, root: string): LaunchConfig {
+  if (target.adapter === "debugpy")
+    return debugpyAttach(target.name, root, target.hostName, target.port, { local: root, remote: target.remoteRoot });
+  const params = { host: target.hostName, port: String(target.port), remoteRoot: target.remoteRoot };
+  const launch = remoteAttachConfig({ name: target.name, kind: NODE_REMOTE, params } as unknown as RunConfig, root)!;
+  // The program waits at its first line (`--inspect-brk`) only until the breakpoints are set.
+  return { ...launch, extraJson: JSON.stringify({ ...JSON.parse(launch.extraJson!), continueOnAttach: true }) };
+}
+
+/**
+ * The request of a Go / Python / Node.js / PHP remote configuration. Delve's headless
  * server and `debugpy --listen` speak DAP themselves (`debugServer` connects there);
- * js-debug runs here and connects to the inspector.
+ * js-debug runs here and connects to the inspector. PHP Remote Debug is the one
+ * `launch`: php-debug is the side that listens, and each Xdebug connection becomes
+ * a thread, so nothing attaches and no program is named.
  */
 export function remoteAttachConfig(rc: RunConfig, root: string): LaunchConfig | null {
   const p = rc.params ?? {};
@@ -306,30 +477,73 @@ export function remoteAttachConfig(rc: RunConfig, root: string): LaunchConfig | 
   const skip = workflowSettings().debugger.skipLibraryCode;
   switch (rc.kind) {
     case GO_REMOTE:
-      return attachBase(rc, "delve", root, {
+      return requestBase(rc, "delve", root, "attach", {
         debugServer: serverAddress(host, portOf(p, 2345)),
         mode: "remote",
         ...(map ? { substitutePath: [{ from: map.local, to: map.remote }] } : {}),
       });
     case PYTHON_REMOTE:
-      return attachBase(rc, "debugpy", root, {
-        debugServer: serverAddress(host, portOf(p, 5678)),
+      return debugpyAttach(rc.name, root, host, portOf(p, 5678), map);
+    case PYTHON_DEBUG_SERVER:
+      // debugpy's listen mode has no authentication: other machines only when the program runs on one.
+      return requestBase(rc, "debugpy", root, "attach", {
+        listen: { host: listenAddress(host), port: portOf(p, 5678) },
+        redirectOutput: true,
         justMyCode: skip,
         ...(map ? { pathMappings: [{ localRoot: map.local, remoteRoot: map.remote }] } : {}),
       });
     case GODOT_ATTACH:
-      return attachBase(rc, "godot", root, { debugServer: serverAddress(host, portOf(p, 6006)), project: root });
+      return requestBase(rc, "godot", root, "attach", {
+        debugServer: serverAddress(host, portOf(p, 6006)),
+        project: root,
+      });
     case NODE_REMOTE:
-      return attachBase(rc, "js-debug", root, {
+      return requestBase(rc, "js-debug", root, "attach", {
         type: "pwa-node",
         address: host,
         port: portOf(p, 9229),
-        ...(map ? { localRoot: map.local, remoteRoot: map.remote } : {}),
+        // On a loopback address (a published container port, an SSH tunnel) js-debug makes the
+        // program require its child-process bootloader by a path on this machine. Behind a
+        // remote root that path is missing: tsx's esbuild worker dies of it and the program
+        // waits for that worker forever.
+        ...(map ? { localRoot: map.local, remoteRoot: map.remote, autoAttachChildProcesses: false } : {}),
         skipFiles: skip ? ["<node_internals>/**", "**/node_modules/**"] : [],
+        ...(p.restart === "true" ? { restart: true } : {}),
+      });
+    case PHP_REMOTE:
+      return requestBase(rc, "php-debug", root, "launch", {
+        port: portOf(p, 9003),
+        ...(map ? { pathMappings: { [map.remote]: map.local } } : {}),
       });
     default:
       return null;
   }
+}
+
+/** Attach to Node.js with Reconnect automatically: js-debug attaches each restarted process in a new child session. */
+export const reconnects = (rc: Pick<RunConfig, "kind" | "params"> | undefined) =>
+  rc?.kind === NODE_REMOTE && rc.params?.restart === "true";
+
+/**
+ * What a session of `rc` shows while nothing is suspended, when it waits for the debuggee to connect.
+ * `reconnecting`: the process it attached to has ended and none is attached yet.
+ */
+export function remoteWaitingNote(
+  rc: Pick<RunConfig, "kind" | "params"> | undefined,
+  reconnecting = false,
+  connecting = false,
+): string | null {
+  const p = rc?.params ?? {};
+  if (listensAgain(rc)) {
+    if (!connecting) return null;
+    const address = serverAddress(connectHost(hostOf(p)), portOf(p, 5678));
+    const line = debugpyConnectLine(p);
+    return tx`Waiting for process connection on ${address}…` + "\n" + tx`Add to the program: ${line}`;
+  }
+  if (reconnects(rc))
+    return reconnecting ? tx`Waiting to reconnect to Node.js on ${serverAddress(hostOf(p), portOf(p, 9229))}` : null;
+  if (rc?.kind !== PHP_REMOTE) return null;
+  return tx`Listening for Xdebug on port ${portOf(p, 9003)}`;
 }
 
 /** What a Remote JVM Debug configuration attaches to (before the listen mode relay). */

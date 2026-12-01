@@ -14,6 +14,7 @@ use ide_core::{ChangeSet, IdeError, IdeResult, Pos, Range, TextChange, TextEdit}
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::borrow::Cow;
+use std::time::{Duration, Instant};
 
 pub use ropey;
 
@@ -35,9 +36,22 @@ impl LineEnding {
         }
     }
 
+    /// The serialized form (`serde(rename_all = "camelCase")`) the frontend's `LineEnding` uses.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Lf => "lf",
+            Self::CrLf => "crLf",
+            Self::Cr => "cr",
+        }
+    }
+
     /// The dominant line ending of `text`; ties and text without any line
     /// break resolve to [`LineEnding::Lf`].
     pub fn detect(text: &str) -> Self {
+        // Without `\r` both other counts are zero and `Lf` wins outright.
+        if !text.contains('\r') {
+            return Self::Lf;
+        }
         let (mut lf, mut crlf, mut cr) = (0usize, 0usize, 0usize);
         let bytes = text.as_bytes();
         let mut i = 0;
@@ -64,6 +78,97 @@ impl LineEnding {
             Self::Cr
         }
     }
+}
+
+/// How long [`Document::diff`] may look for separate regions, so a reload never stalls on a huge file.
+pub const DIFF_BUDGET: Duration = Duration::from_millis(50);
+
+type LineRange = std::ops::Range<usize>;
+
+/// Byte lengths of the common prefix and suffix; they never overlap. Compared
+/// byte-wise (equal bytes imply equal chars) so the scan vectorizes, with the
+/// ends backed off to char boundaries.
+fn common_ends(a: &str, b: &str) -> (usize, usize) {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let mut prefix = ab.iter().zip(bb).take_while(|(x, y)| x == y).count();
+    while !a.is_char_boundary(prefix) {
+        prefix -= 1;
+    }
+    let limit = ab.len().min(bb.len()) - prefix;
+    let mut suffix = ab.iter().rev().zip(bb.iter().rev()).take(limit).take_while(|(x, y)| x == y).count();
+    while suffix > 0 && !a.is_char_boundary(a.len() - suffix) {
+        suffix -= 1;
+    }
+    (prefix, suffix)
+}
+
+/// [`common_ends`] of the rope's text and `b`, walking the rope's chunks instead
+/// of copying it: whole chunks compare as slices, bytes only around the mismatch.
+fn rope_common_ends(rope: &ropey::Rope, b: &str) -> (usize, usize) {
+    let bb = b.as_bytes();
+    let mut prefix = 0;
+    for chunk in rope.chunks() {
+        let n = common_prefix_len(chunk.as_bytes(), &bb[prefix..]);
+        prefix += n;
+        if n < chunk.len() {
+            break;
+        }
+    }
+    prefix = rope.char_to_byte(rope.byte_to_char(prefix));
+    let len = rope.len_bytes();
+    let limit = len.min(bb.len()) - prefix;
+    let mut suffix = 0;
+    let mut chunks = rope.chunks_at_byte(len).0.reversed();
+    while suffix < limit {
+        let Some(chunk) = chunks.next() else { break };
+        let n = common_suffix_len(chunk.as_bytes(), &bb[..bb.len() - suffix]).min(limit - suffix);
+        suffix += n;
+        if n < chunk.len() {
+            break;
+        }
+    }
+    let ch = rope.byte_to_char(len - suffix);
+    if rope.char_to_byte(ch) < len - suffix {
+        suffix = len - rope.char_to_byte(ch + 1);
+    }
+    (prefix, suffix)
+}
+
+fn common_prefix_len(a: &[u8], b: &[u8]) -> usize {
+    let n = a.len().min(b.len());
+    if a[..n] == b[..n] {
+        return n;
+    }
+    a.iter().zip(b).take_while(|(x, y)| x == y).count()
+}
+
+fn common_suffix_len(a: &[u8], b: &[u8]) -> usize {
+    let n = a.len().min(b.len());
+    if a[a.len() - n..] == b[b.len() - n..] {
+        return n;
+    }
+    a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count()
+}
+
+/// Byte offset of each line, then the total length.
+fn line_starts(lines: &[&str]) -> Vec<usize> {
+    let mut at = 0;
+    let mut starts = vec![0];
+    starts.extend(lines.iter().map(|line| {
+        at += line.len();
+        at
+    }));
+    starts
+}
+
+fn utf16_len(text: &str) -> u32 {
+    let bytes = text.as_bytes();
+    if bytes.is_ascii() {
+        return bytes.len() as u32;
+    }
+    // One unit per char (each starts with a non-continuation byte), two for
+    // 4-byte chars; byte classification vectorizes, unlike decoding `chars()`.
+    bytes.iter().map(|&b| u32::from((b & 0xC0) != 0x80) + u32::from(b >= 0xF0)).sum()
 }
 
 /// Converts `\r\n` and lone `\r` to `\n`. Borrows when there is nothing to do.
@@ -127,8 +232,12 @@ pub struct Document {
 impl Document {
     /// Builds a document from text with any line endings; detects and normalizes them.
     pub fn new(text: &str) -> Self {
-        let line_ending = LineEnding::detect(text);
-        let rope = ropey::Rope::from_str(&normalize_line_endings(text));
+        // One `\r` scan decides both: LF text needs no normalization pass.
+        let (line_ending, rope) = if text.contains('\r') {
+            (LineEnding::detect(text), ropey::Rope::from_str(&normalize_line_endings(text)))
+        } else {
+            (LineEnding::Lf, ropey::Rope::from_str(text))
+        };
         Self { rope, version: 0, line_ending }
     }
 
@@ -166,6 +275,11 @@ impl Document {
             out.push_str(rest);
         }
         out
+    }
+
+    /// Whether both documents hold the same (normalized) text.
+    pub fn same_text(&self, other: &Document) -> bool {
+        self.rope == other.rope
     }
 
     pub fn len_utf16(&self) -> u32 {
@@ -334,42 +448,62 @@ impl Document {
         cs
     }
 
-    /// The minimal single-change (common prefix/suffix) change set turning the
-    /// current text into `text` (after line-ending normalization). Empty when equal.
+    /// The change set turning the current text into `text` (after line-ending
+    /// normalization), one change per changed region. Empty when equal. A single change
+    /// spanning two distant edits would drag the editor's caret and view to the first one.
     pub fn diff(&self, text: &str) -> ChangeSet {
+        self.diff_until(text, Instant::now() + DIFF_BUDGET)
+    }
+
+    /// Past `deadline` the regions get coarser, never wrong.
+    fn diff_until(&self, text: &str, deadline: Instant) -> ChangeSet {
         let new = normalize_line_endings(text);
-        let old_chars = self.rope.len_chars();
+        let (prefix, suffix) = rope_common_ends(&self.rope, &new);
+        let old_rest = String::from(self.rope.byte_slice(prefix..self.rope.len_bytes() - suffix));
+        let new_rest = &new[prefix..new.len() - suffix];
 
-        let mut prefix_chars = 0usize;
-        let mut prefix_bytes = 0usize;
-        for (a, b) in self.rope.chars().zip(new.chars()) {
-            if a != b {
-                break;
+        let old_lines: Vec<&str> = old_rest.split_inclusive('\n').collect();
+        let new_lines: Vec<&str> = new_rest.split_inclusive('\n').collect();
+        let old_starts = line_starts(&old_lines);
+        let new_starts = line_starts(&new_lines);
+
+        let mut changes = Vec::new();
+        let mut utf16_at = self.byte_to_offset(prefix);
+        let mut old_at = 0;
+        let mut region: Option<(LineRange, LineRange)> = None;
+        let ops =
+            similar::capture_diff_slices_deadline(similar::Algorithm::Myers, &old_lines, &new_lines, Some(deadline));
+        let mut flush = |region: Option<(LineRange, LineRange)>| {
+            let Some((old_range, new_range)) = region else { return };
+            let region_old = &old_rest[old_starts[old_range.start]..old_starts[old_range.end]];
+            let region_new = &new_rest[new_starts[new_range.start]..new_starts[new_range.end]];
+            let (head, tail) = common_ends(region_old, region_new);
+            let start = old_starts[old_range.start] + head;
+            let end = old_starts[old_range.end] - tail;
+            let from = utf16_at + utf16_len(&old_rest[old_at..start]);
+            let to = from + utf16_len(&old_rest[start..end]);
+            changes.push(TextChange { from, to, insert: region_new[head..region_new.len() - tail].to_owned() });
+            utf16_at = to;
+            old_at = end;
+        };
+        // Positions come from the lengths: `similar` can report a stale start for the empty
+        // side of an op (an insert after an equal run still names the run's first old line).
+        let (mut old_line, mut new_line) = (0, 0);
+        for op in ops {
+            let old_end = old_line + op.old_range().len();
+            let new_end = new_line + op.new_range().len();
+            if op.tag() == similar::DiffTag::Equal {
+                flush(region.take());
+            } else {
+                region = Some(match region.take() {
+                    Some((o, n)) => (o.start..old_end, n.start..new_end),
+                    None => (old_line..old_end, new_line..new_end),
+                });
             }
-            prefix_chars += 1;
-            prefix_bytes += b.len_utf8();
+            (old_line, new_line) = (old_end, new_end);
         }
-        let new_rest = &new[prefix_bytes..];
-        let new_rest_chars = new_rest.chars().count();
-        if prefix_chars == old_chars && new_rest_chars == 0 {
-            return ChangeSet::default();
-        }
-
-        let max_suffix = (old_chars - prefix_chars).min(new_rest_chars);
-        let mut suffix_chars = 0usize;
-        let mut suffix_bytes = 0usize;
-        for (a, b) in self.rope.chars_at(old_chars).reversed().zip(new_rest.chars().rev()).take(max_suffix) {
-            if a != b {
-                break;
-            }
-            suffix_chars += 1;
-            suffix_bytes += b.len_utf8();
-        }
-
-        let from = self.rope.char_to_utf16_cu(prefix_chars) as u32;
-        let to = self.rope.char_to_utf16_cu(old_chars - suffix_chars) as u32;
-        let insert = new_rest[..new_rest.len() - suffix_bytes].to_owned();
-        ChangeSet { changes: vec![TextChange { from, to, insert }] }
+        flush(region);
+        ChangeSet { changes }
     }
 
     // ---- coordinate conversion (UTF-16 offset ⇄ Pos ⇄ byte offset) ----
@@ -605,5 +739,113 @@ mod tests {
         let set = doc.replace_all("😀x😀");
         assert_eq!(set.changes, vec![tc(2, 2, "x")]);
         assert_eq!(doc.text(), "😀x😀");
+    }
+
+    /// `diff` without its time budget: a loaded machine can spend 50 ms before the first deadline
+    /// check, and the coarser result is right too, just not what these tests pin down.
+    fn unhurried_diff(doc: &Document, text: &str) -> ChangeSet {
+        doc.diff_until(text, std::time::Instant::now() + std::time::Duration::from_secs(3600))
+    }
+
+    fn numbered_lines(n: usize) -> String {
+        (0..n).map(|i| format!("line {i}\n")).collect()
+    }
+
+    #[test]
+    fn diff_keeps_distant_edits_apart() {
+        let old = numbered_lines(400);
+        let new = old.replace("line 20\n", "line 20x\n").replace("line 299\n", "line 299x\n");
+        let at = |line: &str| (old.find(line).unwrap() + line.len() - 1) as u32;
+        let set = unhurried_diff(&Document::new(&old), &new);
+        assert_eq!(
+            set.changes,
+            vec![tc(at("line 20\n"), at("line 20\n"), "x"), tc(at("line 299\n"), at("line 299\n"), "x")]
+        );
+    }
+
+    #[test]
+    fn diff_handles_added_and_removed_lines() {
+        let old = "a\nb\nc\nd\ne\nf\n";
+        let set = unhurried_diff(&Document::new(old), "a\nnew\nb\nc\ne\nf\n");
+        assert_eq!(set.changes, vec![tc(2, 2, "new\n"), tc(5, 7, "")]);
+    }
+
+    #[test]
+    fn diff_counts_utf16_past_astral_text() {
+        let old = "😀 one\nsame\n😀 two\n";
+        let set = unhurried_diff(&Document::new(old), "😀 ONE\nsame\n😀 TWO\n");
+        assert_eq!(set.changes, vec![tc(3, 6, "ONE"), tc(15, 18, "TWO")]);
+    }
+
+    /// The rope scan must trim exactly what `common_ends` trims on the copied text.
+    fn assert_rope_ends(old: &str, new: &str) {
+        let doc = Document::new(old);
+        let (prefix, suffix) = rope_common_ends(&doc.rope, new);
+        assert_eq!((prefix, suffix), common_ends(old, new), "{old:?} -> {new:?}");
+        assert_eq!(doc.byte_to_offset(prefix), utf16_len(&old[..prefix]));
+    }
+
+    #[test]
+    fn rope_common_ends_matches_common_ends() {
+        let unit = "héllo 😀 wörld, ©\n";
+        let base = unit.repeat(400);
+        assert!(Document::new(&base).rope.chunks().count() > 4, "spans several chunks");
+        for (old, new) in [("", ""), ("", "abc"), ("abc", ""), ("é", "è"), ("😀", "😁"), ("é", "©")] {
+            assert_rope_ends(old, new);
+        }
+        assert_rope_ends(&base, &base);
+        assert_rope_ends(&base, "");
+        assert_rope_ends("", &base);
+        assert_rope_ends(&base, &format!("{base}tail"));
+        assert_rope_ends(&format!("{base}tail"), &base);
+        assert_rope_ends(&base, &base[unit.len()..]);
+        assert_rope_ends(&"a".repeat(5000), &"a".repeat(4999));
+        assert_rope_ends(&"ab".repeat(3000), &"ab".repeat(3001));
+        assert_rope_ends(&"😀".repeat(2000), &"😀".repeat(1999));
+        let boundaries: Vec<usize> = base.char_indices().map(|(i, _)| i).step_by(7).collect();
+        for at in boundaries {
+            let c = base[at..].chars().next().unwrap();
+            let rest = &base[at + c.len_utf8()..];
+            let swapped = match c {
+                'é' => 'è',   // same lead byte
+                '😀' => '😁', // differs in the last byte only
+                '©' => 'é',   // same trailing byte
+                _ => 'X',
+            };
+            let swap = format!("{}{swapped}{rest}", &base[..at]);
+            assert_rope_ends(&base, &swap);
+            // Deleting a char further on stops the suffix scan far from the prefix.
+            let mut far = at + (swap.len() - at) / 2;
+            while !swap.is_char_boundary(far) {
+                far += 1;
+            }
+            let gone = swap[far..].chars().next().unwrap().len_utf8();
+            assert_rope_ends(&base, &format!("{}{}", &swap[..far], &swap[far + gone..]));
+            assert_rope_ends(&base, &format!("{}{rest}", &base[..at]));
+            assert_rope_ends(&base, &format!("{}é{c}{rest}", &base[..at]));
+        }
+    }
+
+    #[test]
+    fn diff_of_a_large_document_counts_utf16_and_normalizes_crlf() {
+        let old = "😀 héllo\n".repeat(2000);
+        let at = old.len() / 2;
+        let new = format!("{}X{}", &old[..at], &old[at..]);
+        let doc = Document::new(&old);
+        let expected = vec![tc(utf16_len(&old[..at]), utf16_len(&old[..at]), "X")];
+        assert_eq!(doc.diff(&new).changes, expected);
+        assert_eq!(doc.diff(&new.replace('\n', "\r\n")).changes, expected);
+        assert!(doc.diff(&old.replace('\n', "\r\n")).changes.is_empty());
+    }
+
+    #[test]
+    fn diff_past_its_deadline_is_coarser_but_still_correct() {
+        let old = numbered_lines(5000);
+        let new = old.replace("line 20\n", "line 20x\n").replace("line 4000\n", "line 4000x\n");
+        let doc = Document::new(&old);
+        let set = doc.diff_until(&new, std::time::Instant::now());
+        let mut replayed = Document::new(&old);
+        replayed.apply(0, &set).unwrap();
+        assert_eq!(replayed.text(), new);
     }
 }

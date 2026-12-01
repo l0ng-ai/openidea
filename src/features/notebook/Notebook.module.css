@@ -42,7 +42,7 @@
 .error {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  gap: var(--space-3);
   padding: 8px 12px;
   color: var(--danger, var(--fg));
   border-bottom: 1px solid var(--border);
@@ -93,7 +93,7 @@
 .cellToolbar {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-0-5);
   min-height: 28px;
   padding: 2px 6px;
   background: var(--bg-elev, var(--bg-app));
@@ -109,6 +109,53 @@
 .cellEditor {
   min-height: 48px;
 }
+.collapsedCell,
+.hiddenOutputs {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  width: 100%;
+  margin: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-muted);
+  text-align: left;
+}
+.collapsedCell {
+  padding: 6px 12px;
+  font: var(--openidea-editor-font-size, var(--fs-code)) / var(--openidea-editor-line-height, var(--lh-code, 1.5))
+    var(--font-mono);
+}
+.collapsedMarkdown {
+  font: 600 var(--markdown-preview-font-size, var(--fs-ui)) var(--font-ui);
+}
+.collapsedText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+.collapsedOutputs {
+  flex: none;
+  margin-left: auto;
+  font: var(--fs-small) var(--font-ui);
+}
+.hiddenOutputs {
+  border-top: 1px solid var(--border);
+  padding: 4px 12px;
+  font-size: var(--fs-small);
+  font-style: italic;
+}
+.collapsedCell:hover,
+.hiddenOutputs:hover {
+  background: var(--bg-hover);
+}
+.collapsedCell:focus-visible,
+.hiddenOutputs:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .outputs {
   border-top: 1px solid var(--border);
   padding: 8px 12px;
@@ -121,7 +168,8 @@
 .rawCell pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font: var(--fs-code) / var(--lh-code, 1.5) var(--font-mono);
+  font: var(--openidea-editor-font-size, var(--fs-code)) / var(--openidea-editor-line-height, var(--lh-code, 1.5))
+    var(--font-mono);
   margin: 0;
   user-select: text;
 }
@@ -141,7 +189,7 @@
   min-height: 80px;
   max-height: 600px;
   border: 1px solid var(--border);
-  background: white;
+  background: var(--bg-editor, var(--bg-app));
   resize: vertical;
   box-sizing: border-box;
 }
@@ -160,6 +208,7 @@
 .markdown {
   padding: 8px 14px;
   min-height: 32px;
+  font-size: var(--markdown-preview-font-size, var(--fs-ui));
   overflow-wrap: anywhere;
   line-height: 1.6;
   user-select: text;
@@ -200,7 +249,7 @@
 .addBar {
   display: flex;
   justify-content: center;
-  gap: 8px;
+  gap: var(--space-2);
   flex-wrap: wrap;
   padding: 12px 16px 32px;
 }
@@ -209,7 +258,7 @@
     padding: 5px;
   }
   .toolbar {
-    gap: 2px;
+    gap: var(--space-0-5);
   }
   .interpreter {
     max-width: 180px;
@@ -217,4 +266,26 @@
   .cellToolbar {
     flex-wrap: wrap;
   }
+}
+
+.serverForm {
+  display: grid;
+  grid-template-columns: fit-content(30%) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: 14px;
+}
+
+.serverLabel {
+  color: var(--fg-secondary);
+  text-align: right;
+}
+
+.serverHint {
+  color: var(--fg-muted);
+}
+
+.serverError {
+  color: var(--danger);
+  overflow-wrap: anywhere;
 }

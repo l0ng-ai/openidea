@@ -64,7 +64,7 @@ fn ids(commits: &[Commit]) -> Vec<String> {
 }
 
 fn parents_of(commits: &[Commit], id: &str) -> Vec<String> {
-    commits.iter().find(|c| c.id == id).unwrap().parents.clone()
+    commits.iter().find(|c| c.id == id).unwrap().graph_parents.clone().unwrap()
 }
 
 #[test]
@@ -73,6 +73,36 @@ fn date_order_follows_commit_time_and_reports_it() {
     let out = log(&h, LogQuery { order: LogOrder::Date, ..Default::default() });
     assert_eq!(ids(&out), vec![h.c3.clone(), h.m.clone(), h.c2.clone(), h.s1.clone(), h.c1.clone()]);
     assert_eq!(out[0].commit_time_ms, 5_000_000.0);
+}
+
+#[test]
+fn incoming_order_groups_the_merged_branch_before_the_main_parent() {
+    let h = history();
+    let out = log(&h, LogQuery { order: LogOrder::Standard, ..Default::default() });
+    assert_eq!(ids(&out), vec![h.c3.clone(), h.m.clone(), h.s1.clone(), h.c2.clone(), h.c1.clone()]);
+    assert_eq!(out[1].parents, vec![h.c2.clone(), h.s1.clone()]);
+}
+
+#[test]
+fn an_older_incoming_tip_uses_the_later_commit_time_when_merging_repo_pages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    git(dir, &["init", "-q"], None);
+    let base = commit(dir, "base.txt", "base", 1000);
+    let recent = commit(dir, "recent.txt", "recent", 4000);
+    git(dir, &["checkout", "-qb", "incoming", &base], None);
+    let incoming = commit(dir, "incoming.txt", "incoming", 2000);
+    git(dir, &["checkout", "-q", "main"], None);
+    let repo = Repo::discover(dir).unwrap().unwrap();
+    let query = LogQuery { summary_only: true, order: LogOrder::Standard, limit: 1, ..Default::default() };
+
+    let first = repo.log(&query).unwrap();
+    assert_eq!(first[0].id, incoming);
+    assert_eq!(first[0].commit_time_ms, 2_000_000.0);
+    assert_eq!(first[0].log_merge_time_ms, Some(4_000_000.0));
+    let next = repo.log(&LogQuery { skip: 1, ..query }).unwrap();
+    assert_eq!(next[0].id, recent);
+    assert_eq!(next[0].log_merge_time_ms, None);
 }
 
 #[test]
@@ -90,6 +120,7 @@ fn first_parent_skips_merged_branches() {
     let out = log(&h, LogQuery { first_parent: true, ..Default::default() });
     assert_eq!(ids(&out), vec![h.c3.clone(), h.m.clone(), h.c2.clone(), h.c1.clone()]);
     assert_eq!(parents_of(&out, &h.m), vec![h.c2.clone()]);
+    assert_eq!(out.iter().find(|c| c.id == h.m).unwrap().parents, vec![h.c2.clone(), h.s1.clone()]);
 }
 
 #[test]
@@ -139,7 +170,7 @@ fn merge_with_options_and_rebase_onto() {
 
     git(dir, &["checkout", "-q", "-b", "topic", &base], None);
     commit(dir, "t.txt", "topic", 3000);
-    repo.rebase_with("main", &RebaseOptions::default()).unwrap();
+    repo.rebase_with(Some("main"), &RebaseOptions::default()).unwrap();
     assert_eq!(git(dir, &["rev-list", "--count", "main..topic"], None), "1");
     assert_eq!(git(dir, &["merge-base", "main", "topic"], None), git(dir, &["rev-parse", "main"], None));
 }
@@ -162,7 +193,7 @@ fn remotes_and_worktrees_are_managed() {
     .unwrap();
     assert_eq!(
         repo.remotes().unwrap(),
-        vec![Remote { name: "upstream".into(), url: "https://example.com/b.git".into() }]
+        vec![Remote { name: "upstream".into(), url: "https://example.com/b.git".into(), resolved_url: None }]
     );
     assert!(repo.edit_remote(&RemoteEdit::Add { name: "--bad".into(), url: "x".into() }).is_err());
     repo.edit_remote(&RemoteEdit::Remove { name: "upstream".into() }).unwrap();
@@ -175,6 +206,118 @@ fn remotes_and_worktrees_are_managed() {
     assert!(list[0].main && list[0].branch.as_deref() == Some("main"));
     assert_eq!(list[1].branch.as_deref(), Some("fix"));
     assert!(wt.join("a.txt").exists());
+    // An empty folder at the target is replaced, not moved into; anything else there is refused.
+    let moved = tmp.path().join("elsewhere/work-fix");
+    std::fs::create_dir_all(&moved).unwrap();
+    std::fs::write(moved.join("keep.txt"), "x").unwrap();
+    assert!(repo.move_worktree(&wt, &moved).is_err());
+    std::fs::remove_file(moved.join("keep.txt")).unwrap();
+    repo.move_worktree(&wt, &moved).unwrap();
+    assert!(!wt.exists() && moved.join("a.txt").exists());
+    let list = repo.worktrees().unwrap();
+    assert_eq!(dunce::canonicalize(&list[1].path).unwrap(), dunce::canonicalize(&moved).unwrap());
+    let wt = moved;
     repo.remove_worktree(&wt, false).unwrap();
     assert_eq!(repo.worktrees().unwrap().len(), 1);
+}
+
+#[test]
+fn a_user_filter_links_shown_commits_past_hidden_ones() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    git(dir, &["init", "-q"], None);
+    let by = |who: &str, file: &str, msg: &str, time: i64| {
+        std::fs::write(dir.join(file), msg).unwrap();
+        git(dir, &["add", "-A"], None);
+        let email = format!("user.email={who}@example.com");
+        git(dir, &["-c", &email, "commit", "-q", "-m", msg], Some(time));
+        git(dir, &["rev-parse", "HEAD"], None)
+    };
+    let m1 = by("me", "a", "m1", 1_000);
+    let o1 = by("other", "b", "o1", 2_000);
+    let m2 = by("me", "c", "m2", 3_000);
+    let m3 = by("me", "d", "m3", 4_000);
+    let _o2 = by("other", "e", "o2", 5_000);
+    let repo = Repo::discover(dir).unwrap().unwrap();
+
+    let log = repo.log(&LogQuery { author: Some("me@".into()), ..Default::default() }).unwrap();
+    let links: Vec<(&str, Vec<&str>, Vec<bool>)> = log
+        .iter()
+        .map(|c| {
+            (
+                c.summary.as_str(),
+                c.graph_parents.as_ref().unwrap().iter().map(String::as_str).collect(),
+                if c.graph_dashed.iter().any(|d| *d) { c.graph_dashed.clone() } else { Vec::new() },
+            )
+        })
+        .collect();
+    assert_eq!(
+        links,
+        [("m3", vec![m2.as_str()], vec![]), ("m2", vec![m1.as_str()], vec![true]), ("m1", vec![], vec![]),],
+        "m2's parent o1 is hidden: m2 links to m1, dashed"
+    );
+    assert!(!log.iter().any(|c| c.graph_parents.as_ref().unwrap().contains(&o1)));
+    assert_eq!(log[1].parents, vec![o1]);
+
+    // A page ends at m2: walking on still links it to m1.
+    let page = repo.log(&LogQuery { author: Some("me@".into()), limit: 2, ..Default::default() }).unwrap();
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[1].graph_parents.as_deref().unwrap(), std::slice::from_ref(&m1));
+    let next = repo.log(&LogQuery { author: Some("me@".into()), skip: 2, limit: 2, ..Default::default() }).unwrap();
+    assert_eq!(next.iter().map(|c| c.id.clone()).collect::<Vec<_>>(), std::slice::from_ref(&m1));
+    let _ = m3;
+}
+
+/// A pull-request history: each feature commit `F_k` branches from merge `M_k-1` and is merged
+/// back as `M_k = merge(M_k-1, F_k)`, written with `git fast-import`. Returns the feature commits
+/// newest first.
+fn pull_request_history(dir: &Path, merges: usize) -> Vec<String> {
+    git(dir, &["init", "-q"], None);
+    let mut stream =
+        String::from("commit refs/heads/main\nmark :1\ncommitter T <t@example.com> 1000 +0000\ndata 4\nroot\n");
+    let mut prev = 1;
+    let mut mark = 1;
+    for k in 0..merges {
+        let t = 1001 + 2 * k as i64;
+        let feature = mark + 1;
+        let merge = mark + 2;
+        stream += &format!(
+            "commit refs/heads/main\nmark :{feature}\ncommitter T <t@example.com> {t} +0000\ndata 1\nf\nfrom :{prev}\n\
+             commit refs/heads/main\nmark :{merge}\ncommitter T <t@example.com> {} +0000\ndata 1\nm\nfrom :{prev}\nmerge :{feature}\n",
+            t + 1
+        );
+        prev = merge;
+        mark = merge;
+    }
+    let mut child = Command::new("git")
+        .current_dir(dir)
+        .args(["fast-import", "--quiet", "--export-marks=marks"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), stream.as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success());
+    let marks: std::collections::HashMap<usize, String> = std::fs::read_to_string(dir.join("marks"))
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.strip_prefix(':')?.split_once(' ').map(|(m, id)| (m.parse().unwrap(), id.to_string())))
+        .collect();
+    (0..merges).rev().map(|k| marks[&(2 + 2 * k)].clone()).collect()
+}
+
+#[test]
+fn no_merges_on_a_long_pull_request_history_links_each_feature_to_the_previous_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let features = pull_request_history(tmp.path(), 3000);
+    let repo = Repo::discover(tmp.path()).unwrap().unwrap();
+    let started = std::time::Instant::now();
+    let out = repo
+        .log(&LogQuery { branches: vec!["main".into()], no_merges: true, limit: 100, ..Default::default() })
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(ids(&out)[..3], features[..3]);
+    // Every older feature is reachable through the previous one, so it is the only graph parent.
+    assert_eq!(parents_of(&out, &features[0]), vec![features[1].clone()]);
+    assert_eq!(parents_of(&out, &features[1]), vec![features[2].clone()]);
+    assert!(elapsed < std::time::Duration::from_secs(10), "took {elapsed:?}");
 }

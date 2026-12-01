@@ -4,7 +4,7 @@
  * repository is passed. Mutations only send; `data/operations.ts` refreshes what they
  * change.
  */
-import { graphql, repoPath, repoVariables, rest } from "./client";
+import { apiHost, graphql, repoPath, repoVariables, rest } from "./client";
 import * as Q from "./queries";
 import type {
   GHCollaborator,
@@ -52,6 +52,7 @@ export async function allPages<T>(page: (cursor: string | null) => Promise<GHCon
   const out: T[] = [];
   let cursor: string | null = null;
   for (;;) {
+    // oxlint-disable-next-line no-await-in-loop -- cursor pagination: each page must be fetched and appended in order before requesting the next cursor.
     const c: GHConnection<T> | null = await page(cursor);
     if (!c) return out;
     out.push(...c.nodes);
@@ -63,8 +64,13 @@ export async function allPages<T>(page: (cursor: string | null) => Promise<GHCon
 // ---------------------------------------------------------------------------
 // Repository and users
 
-export async function findRepository(repo: GHRepositoryCoordinates): Promise<GHRepository | null> {
-  const data = await graphql<{ repository: GHRepository | null }>(Q.findRepository, repoVariables(repo));
+/** `repo` on its `host`, gh running in `root` (defaults: the connected repository's). */
+export async function findRepository(
+  repo: GHRepositoryCoordinates,
+  root?: string | null,
+): Promise<GHRepository | null> {
+  const host = repo.host === undefined ? undefined : apiHost(repo.host);
+  const data = await graphql<{ repository: GHRepository | null }>(Q.findRepository, repoVariables(repo), root, host);
   return data.repository;
 }
 
@@ -97,9 +103,9 @@ export function restUser(u: RestUser): GHUser {
   };
 }
 
-/** The signed-in user (REST `user`, IntelliJ's `CurrentUser.get`). */
-export async function currentUser(): Promise<GHUser> {
-  return restUser(await rest<RestUser>("GET", "user"));
+/** The signed-in user on `host`, gh running in `root` (defaults: the connected repository's; REST `user`, IntelliJ's `CurrentUser.get`). */
+export async function currentUser(host?: string | null, root?: string | null): Promise<GHUser> {
+  return restUser(await rest<RestUser>("GET", "user", undefined, { host, root }));
 }
 
 /** Page `page` (1-based) of a REST list; `next` is null on the last page. */
@@ -181,13 +187,18 @@ export async function pullRequestTemplates(): Promise<GHRepositoryPullRequestTem
  * A page of the commit's status check rollup (`getRepositoryCommitStatusContexts`).
  * @public
  */
-export async function commitStatusContextsPage(oid: string, cursor: string | null, pageSize = 100) {
+export async function commitStatusContextsPage(
+  oid: string,
+  cursor: string | null,
+  pageSize = 100,
+  target?: GHRepositoryCoordinates & { root: string },
+) {
   const data = await graphql<{
     repository: {
       object: { statusCheckRollup: { contexts: GHConnection<GHCommitStatusRollupContext> } | null } | null;
-    };
-  }>(Q.getRepositoryCommitStatusContexts, { ...repoVariables(), oid, pageSize, cursor });
-  return data.repository.object?.statusCheckRollup?.contexts ?? null;
+    } | null;
+  }>(Q.getRepositoryCommitStatusContexts, { ...repoVariables(target), oid, pageSize, cursor }, target?.root);
+  return data.repository?.object?.statusCheckRollup?.contexts ?? null;
 }
 
 /**

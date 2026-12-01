@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { Popup } from "./Popup";
+import { isPopupOpen, openLayer } from "./popupState";
 import { usePlatform } from "@/platform/platformInfo";
 import { Dialog, dialogPlatformOf, orderDialogButtons, type DialogButton, type DialogPlatform } from "./Dialog";
 
@@ -60,17 +64,14 @@ describe("Dialog chrome", () => {
       </Dialog>,
     );
 
-  it("macOS: traffic lights (only close enabled), title after them, Cancel … default rightmost", () => {
+  it("macOS: a sheet titled in its content, no window buttons, Cancel … default rightmost", () => {
     const onClose = vi.fn();
     show("mac", onClose);
     const bar = document.querySelector("[data-dialog-titlebar]") as HTMLElement;
-    const lights = within(bar).getAllByRole("button");
-    expect(lights.map((b) => b.getAttribute("aria-label"))).toEqual(["Close", "Minimize", "Zoom"]);
-    expect(lights[1]).toBeDisabled();
-    expect(lights[2]).toBeDisabled();
+    expect(within(bar).queryAllByRole("button")).toEqual([]);
     expect(bar.textContent).toBe("Usages Detected");
     expect(footerLabels()).toEqual(["Cancel", "Delete Anyway", "View Usages"]);
-    fireEvent.click(lights[0]!);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
@@ -101,6 +102,105 @@ describe("Dialog chrome", () => {
       </Dialog>,
     );
     expect(document.querySelector("[data-dialog-titlebar]")).toBeNull();
+  });
+
+  it("drags a popup by a [data-dialog-drag] handle, but not by its controls or body", () => {
+    render(
+      <Dialog open onClose={() => {}} position="top" aria-label="Search Everywhere">
+        <div data-dialog-drag="">
+          <span>header</span>
+          <button>tab</button>
+        </div>
+        <div>rows</div>
+      </Dialog>,
+    );
+    const dialog = screen.getByRole("dialog");
+    const handle = dialog.querySelector("[data-dialog-drag]")!;
+    const down = (el: Element, x: number) => fireEvent.pointerDown(el, { button: 0, clientX: x, clientY: 10 });
+    down(handle.querySelector("button")!, 10);
+    down(dialog.querySelector("div:last-child")!, 10);
+    expect(dialog.style.translate).toBe("");
+    down(handle, 10);
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 200, clientY: 40 });
+    fireEvent.pointerUp(window);
+    expect(dialog.style.translate).toBe("190px 30px");
+  });
+
+  it("resizes a top popup by its corner, keeping its top edge, and reports the size", () => {
+    const onResized = vi.fn();
+    render(
+      <Dialog
+        open
+        onClose={() => {}}
+        position="top"
+        aria-label="Find in Files"
+        width={400}
+        resizable="both"
+        minWidth={200}
+        minHeight={100}
+        onResized={onResized}
+      >
+        <div>rows</div>
+      </Dialog>,
+    );
+    const dialog = screen.getByRole("dialog");
+    fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize" }), { button: 0, clientX: 0, clientY: 0 });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 500, clientY: 300 });
+    fireEvent.pointerUp(window);
+    expect([dialog.style.width, dialog.style.height]).toEqual(["500px", "300px"]);
+    expect(dialog.style.translate).toBe("250px 0px");
+    expect(onResized).toHaveBeenCalledExactlyOnceWith({ w: 500, h: 300 });
+  });
+
+  it("opens a resizable popup at a remembered size", () => {
+    render(
+      <Dialog
+        open
+        onClose={() => {}}
+        position="top"
+        aria-label="Find in Files"
+        resizable="both"
+        initialSize={{ w: 600, h: 400 }}
+      >
+        <div>rows</div>
+      </Dialog>,
+    );
+    const dialog = screen.getByRole("dialog");
+    expect([dialog.style.width, dialog.style.height]).toEqual(["600px", "400px"]);
+  });
+
+  it("caps a content-sized dialog at maxHeight until it is resized", () => {
+    render(
+      <Dialog open onClose={() => {}} title="Push" resizable="both" maxHeight={720}>
+        <div>rows</div>
+      </Dialog>,
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.style.maxHeight).toBe("min(720px, 100%)");
+    fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize" }), { button: 0, clientX: 0, clientY: 0 });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 500, clientY: 800 });
+    fireEvent.pointerUp(window);
+    expect(dialog.style.maxHeight).toBe("");
+    expect(dialog.style.height).not.toBe("");
+  });
+
+  it("still drags a window dialog by its title bar", () => {
+    render(
+      <Dialog open onClose={() => {}} title="Usages Detected" buttons={safeDelete()} platform="other">
+        <p>Usages found</p>
+      </Dialog>,
+    );
+    const dialog = screen.getByRole("dialog");
+    const bar = document.querySelector("[data-dialog-titlebar]") as HTMLElement;
+    fireEvent.pointerDown(bar, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 60, clientY: 40 });
+    fireEvent.pointerUp(window);
+    expect(dialog.style.translate).toBe("80px 30px");
+    // The close button never starts a drag.
+    fireEvent.pointerDown(within(bar).getByRole("button", { name: "Close" }), { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 200, clientY: 40 });
+    fireEvent.pointerUp(window);
+    expect(dialog.style.translate).toBe("80px 30px");
   });
 
   it("renders the help button and footer start on the left", () => {
@@ -204,5 +304,270 @@ describe("Dialog keyboard", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "View Usages" }));
     fireEvent.keyDown(document.activeElement!, { key: "Tab" });
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" }));
+  });
+});
+
+describe("Dialog focus containment", () => {
+  it.each(["Enter", "Escape"])("keeps deferred editor focus out and restores it after %s", async (key) => {
+    const editor = document.createElement("textarea");
+    document.body.append(editor);
+    editor.focus();
+    const accepted = vi.fn();
+    const cancelled = vi.fn();
+    const { rerender, unmount } = render(
+      <Dialog
+        open
+        title="Add File to Git"
+        icon="question"
+        onClose={cancelled}
+        buttons={[
+          { label: "Add", role: "default", onClick: accepted },
+          { label: "Cancel", role: "cancel" },
+        ]}
+      >
+        <p>Do you want to add the following file to Git?</p>
+      </Dialog>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      editor.focus();
+    });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add" }));
+    await userEvent.keyboard(`{${key}}`);
+    expect(accepted).toHaveBeenCalledTimes(key === "Enter" ? 1 : 0);
+    expect(cancelled).toHaveBeenCalledTimes(key === "Escape" ? 1 : 0);
+    rerender(
+      <Dialog open={false} onClose={cancelled}>
+        <p>closed</p>
+      </Dialog>,
+    );
+    expect(document.activeElement).toBe(editor);
+    unmount();
+    editor.remove();
+  });
+
+  it("lets nested dialogs own focus, then restores the last field in the parent", () => {
+    const { rerender } = render(
+      <Dialog open title="Parent" onClose={() => {}}>
+        <input aria-label="First" />
+        <input aria-label="Last" />
+      </Dialog>,
+    );
+    screen.getByLabelText("Last").focus();
+    const content = (child: boolean) => (
+      <>
+        <Dialog open title="Parent" onClose={() => {}}>
+          <input aria-label="First" />
+          <input aria-label="Last" />
+        </Dialog>
+        {child && (
+          <Dialog open title="Child" onClose={() => {}}>
+            <input aria-label="Child field" />
+          </Dialog>
+        )}
+      </>
+    );
+    rerender(content(true));
+    expect(document.activeElement).toBe(screen.getByLabelText("Child field"));
+    rerender(content(false));
+    expect(document.activeElement).toBe(screen.getByLabelText("Last"));
+  });
+});
+
+it("allows a menu above a dialog and remembers its last focused control", () => {
+  const { unmount } = render(
+    <Dialog open title="Parent" onClose={() => {}}>
+      <input aria-label="First" />
+      <input aria-label="Last" />
+    </Dialog>,
+  );
+  const last = screen.getByLabelText("Last");
+  last.focus();
+  const menu = document.createElement("button");
+  document.body.append(menu);
+  const layer = openLayer(() => menu);
+  menu.focus();
+  expect(document.activeElement).toBe(menu);
+  layer.release();
+  last.focus();
+  document.body.focus();
+  const outside = document.createElement("input");
+  document.body.append(outside);
+  outside.focus();
+  expect(document.activeElement).toBe(last);
+  unmount();
+  menu.remove();
+  outside.remove();
+});
+
+it("allows a newly mounted menu to focus before its popup layer registers", () => {
+  function MenuItem() {
+    const ref = useRef<HTMLButtonElement>(null);
+    useLayoutEffect(() => {
+      ref.current?.focus();
+    }, []);
+    return <button ref={ref}>Menu item</button>;
+  }
+  const show = (menu: boolean) => (
+    <>
+      <Dialog open title="Parent" onClose={() => {}}>
+        <input aria-label="Field" />
+      </Dialog>
+      {menu && (
+        <Popup open anchor={{ x: 0, y: 0 }} onClose={() => {}} autoFocus={false}>
+          <MenuItem />
+        </Popup>
+      )}
+    </>
+  );
+  const { rerender } = render(show(false));
+  rerender(show(true));
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Menu item" }));
+});
+
+describe("Dialog over popups", () => {
+  it("closes the popups open when it opens, but not one it is rendered inside", () => {
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    const sessions = vi.fn();
+    const pinned = vi.fn();
+    const { rerender } = render(
+      <>
+        <Popup open anchor={anchor} onClose={sessions} aria-label="Sessions">
+          <span>tasks</span>
+        </Popup>
+        <Popup open anchor={anchor} onClose={pinned} closeOnDeactivate={false} aria-label="Pinned">
+          <span>pinned</span>
+        </Popup>
+      </>,
+    );
+    rerender(
+      <>
+        <Popup open anchor={anchor} onClose={sessions} aria-label="Sessions">
+          <span>tasks</span>
+        </Popup>
+        <Popup open anchor={anchor} onClose={pinned} closeOnDeactivate={false} aria-label="Pinned">
+          <span>pinned</span>
+        </Popup>
+        <Dialog open onClose={() => {}} title="Delete Agent Task">
+          <span>delete?</span>
+        </Dialog>
+      </>,
+    );
+    expect(sessions).toHaveBeenCalledExactlyOnceWith("outside");
+    // Popups that stay open while the window is inactive stay open here too.
+    expect(pinned).not.toHaveBeenCalled();
+
+    const outer = vi.fn();
+    const Breakpoint = ({ editing }: { editing: boolean }) => (
+      <Popup open anchor={anchor} onClose={outer} aria-label="Breakpoint">
+        <Dialog open={editing} onClose={() => {}} title="Edit">
+          <span>inside</span>
+        </Dialog>
+      </Popup>
+    );
+    const inner = render(<Breakpoint editing={false} />);
+    inner.rerender(<Breakpoint editing />);
+    expect(screen.getByRole("dialog", { name: "Edit" })).toBeTruthy();
+    expect(outer).not.toHaveBeenCalled();
+    anchor.remove();
+  });
+});
+
+describe("Dialog that takes no focus", () => {
+  const teardown: (() => void)[] = [];
+  afterEach(() => {
+    for (const undo of teardown.splice(0)) undo();
+  });
+
+  function setup(extra?: ReactNode) {
+    const editor = document.createElement("input");
+    editor.setAttribute("aria-label", "Editor");
+    document.body.append(editor);
+    editor.focus();
+    const allow = vi.fn();
+    const deny = vi.fn();
+    const dialog = (open: boolean) => (
+      <>
+        {extra}
+        <Dialog
+          open={open}
+          takesFocus={false}
+          icon="warning"
+          title="test client wants to run Build"
+          onClose={deny}
+          buttons={[
+            { label: "Allow", onClick: allow },
+            { label: "Deny", role: "default", autoFocus: true, onClick: deny },
+          ]}
+        >
+          <p>Background project</p>
+        </Dialog>
+      </>
+    );
+    const view = render(dialog(true));
+    teardown.push(() => {
+      view.unmount();
+      editor.remove();
+    });
+    const close = () => view.rerender(dialog(false));
+    return { editor, allow, deny, close };
+  }
+
+  it("leaves the focus outside and answers no key typed there", () => {
+    const { editor, allow, deny } = setup();
+    expect(document.activeElement).toBe(editor);
+    expect(isPopupOpen()).toBe(false);
+    fireEvent.keyDown(editor, { key: "Enter" });
+    fireEvent.keyDown(editor, { key: "Escape" });
+    fireEvent.keyDown(document.body, { key: "Enter" });
+    expect(allow).not.toHaveBeenCalled();
+    expect(deny).not.toHaveBeenCalled();
+  });
+
+  it("leaves a popup open underneath with its keys", () => {
+    const closed = vi.fn();
+    const { editor, deny } = setup(
+      <Popup open anchor={{ x: 0, y: 0 }} onClose={closed} autoFocus={false} aria-label="Completion">
+        <span>item</span>
+      </Popup>,
+    );
+    expect(closed).not.toHaveBeenCalled();
+    fireEvent.keyDown(editor, { key: "Escape" });
+    expect(closed).toHaveBeenCalledExactlyOnceWith("escape");
+    expect(deny).not.toHaveBeenCalled();
+  });
+
+  it("answers a click on a button", () => {
+    const { allow } = setup();
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    expect(allow).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes the keyboard once clicked into: Enter runs the default button, Escape cancels", async () => {
+    const { editor, deny } = setup();
+    await userEvent.click(screen.getByText("Background project"));
+    expect(document.activeElement).not.toBe(editor);
+    expect(isPopupOpen()).toBe(true);
+    await userEvent.keyboard("{Enter}");
+    expect(deny).toHaveBeenCalledTimes(1);
+    await userEvent.keyboard("{Escape}");
+    expect(deny).toHaveBeenCalledTimes(2);
+    // Focus stays in the dialog once it has it.
+    editor.focus();
+    expect(document.activeElement).not.toBe(editor);
+  });
+
+  it("gives the focus back only when it took it", async () => {
+    const first = setup();
+    first.editor.blur();
+    first.close();
+    expect(document.activeElement).toBe(document.body);
+
+    const second = setup();
+    await userEvent.click(screen.getByText("Background project"));
+    second.close();
+    expect(document.activeElement).toBe(second.editor);
+    expect(isPopupOpen()).toBe(false);
   });
 });

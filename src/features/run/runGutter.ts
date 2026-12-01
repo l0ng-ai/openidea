@@ -5,22 +5,34 @@
  * edits and mapped through changes in between.
  */
 import { RangeSet, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
-import { EditorView, GutterMarker, ViewPlugin, gutter, type ViewUpdate } from "@codemirror/view";
-import type { EditorDocContext } from "@/editor/api";
+import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import { iconAreaSource, mapLineStart, type EditorDocContext } from "@/editor/api";
+import { gutterIconsOn } from "@/editor/core/cm/localAppearance";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { shortcutLabel } from "@/platform/keymap";
 import { gutterIconMarkup, showContextMenu, type MenuItem } from "@/ui";
 import { notifications, runExecutors } from "@/workbench/contributions";
-import { choiceItems, executeContext, launchProduced, modifyContext, produceResolved } from "./contextRun";
-import { goModulePath, loadGoModules } from "./goModules";
+import {
+  canDebugProduced,
+  choiceItems,
+  executeContext,
+  fuzzItems,
+  launchProduced,
+  modifyContext,
+  produceResolved,
+  projectContext,
+} from "./contextRun";
+import { loadGoModules } from "./goModules";
+import { onServerSettled } from "@/editor/lsp/availability";
+import { resolveCandidates, retryNegativeInheritedMain, unresolvedCandidates } from "./inheritedMain";
 import { fileTargets, OPTIMISTIC, produceContextChoices, type ContextInput } from "./producers";
-import { loadConfigs, useRun } from "./store";
+import { loadConfigs, snapshotFailuresAt, updateSnapshots, useRun } from "./store";
 import { targetLanguage, type RunTarget } from "./targets";
-import { onTestStatesChanged, testState, testStatesVersion, type TestState } from "./testing/states";
+import { onTestStatesChanged, testState, testStatesVersion, type StateQuery, type TestState } from "./testing/states";
 
 /** Languages with gutter run targets (C / C++ `main` included). */
-const hasGutterTargets = (path: string) => !!targetLanguage(path) || /\.(c|cpp|cc|cxx)$/.test(path);
+const hasGutterTargets = (path: string) => !!targetLanguage(path) || /\.(c|cpp|cc|cxx|zig|swift)$/.test(path);
 import styles from "./Run.module.css";
 import { tx } from "@/platform/i18n";
 
@@ -42,8 +54,7 @@ const targetsField = StateField.define<PlacedTarget[]>({
     if (!tr.docChanged || !value.length) return value;
     const out: PlacedTarget[] = [];
     for (const t of value) {
-      const pos = tr.changes.mapPos(t.pos, -1);
-      const line = tr.state.doc.lineAt(pos);
+      const line = tr.state.doc.lineAt(mapLineStart(tr, t.pos));
       if (out.some((o) => o.pos === line.from)) continue;
       out.push({ ...t, pos: line.from, line: line.number - 1 });
     }
@@ -52,14 +63,7 @@ const targetsField = StateField.define<PlacedTarget[]>({
 });
 
 function targetInput(path: string, content: string, line: number): ContextInput {
-  return {
-    path,
-    root: useProject.getState().project?.root ?? null,
-    configs: useRun.getState().configs,
-    content,
-    line,
-    goModule: goModulePath,
-  };
+  return { ...projectContext(), path, content, line };
 }
 
 async function launch(target: RunTarget, path: string, debug: boolean, content: string) {
@@ -83,6 +87,7 @@ async function launch(target: RunTarget, path: string, debug: boolean, content: 
 export function targetTitle(t: RunTarget): string {
   if (t.kind === "generate") return tx`Run Go Generate`;
   if (t.kind === "main") return "Run";
+  if (t.doctest) return "Run doctests";
   if (t.kind === "suite") return "Run tests";
   return "Run test";
 }
@@ -103,14 +108,21 @@ export function targetMenuItems(target: RunTarget, path: string, content: string
     choices.length > 1
       ? { submenu: choiceItems(choices, debug).filter((i) => i.kind !== "header") }
       : { run: () => void launch(target, path, debug, content) };
-  // Like IDEA, Debug only where a debugger can run it.
-  const debuggable = !p || !!(p.debug || p.config?.debugAdapter || p.missing);
+  const debuggable = !p || canDebugProduced(p);
+  const snapshots = gutterTestState(target, path) === "failed" ? snapshotFailuresAt(stateQuery(target, path)) : null;
   return [
-    { label: tx`Run '${name}'`, icon: "run", shortcut: shortcutLabel("run.runContext"), ...pick(false) } as MenuItem,
+    {
+      label: tx`Run '${name}'`,
+      preserveLabelEnd: true,
+      icon: "run",
+      shortcut: shortcutLabel("run.runContext"),
+      ...pick(false),
+    } as MenuItem,
     ...(debuggable
       ? [
           {
             label: tx`Debug '${name}'`,
+            preserveLabelEnd: true,
             icon: "debug",
             shortcut: shortcutLabel("run.debugContext"),
             ...pick(true),
@@ -120,6 +132,16 @@ export function targetMenuItems(target: RunTarget, path: string, content: string
     ...runExecutors()
       .filter((e) => !!p?.config && e.supports(p.config))
       .map((e) => ({ label: e.label(name), icon: e.icon, run: () => void executeContext(e.id, context) })),
+    ...fuzzItems(input, context),
+    ...(snapshots
+      ? [
+          {
+            label: "Update Snapshot",
+            icon: "rerun",
+            run: () => void updateSnapshots(snapshots.sessionId, snapshots.nodeIds),
+          },
+        ]
+      : []),
     { kind: "separator" },
     { label: "Modify Run Configuration…", icon: "edit", run: () => void modifyContext(context) },
   ];
@@ -129,13 +151,18 @@ function showTargetMenu(view: EditorView, target: RunTarget, path: string, at: {
   showContextMenu(at, targetMenuItems(target, path, view.state.doc.toString()));
 }
 
-/** Results of frameworks that root their test tree at the file (jest/vitest, pytest) also match by file. */
-const fileRootedResults = (path: string) => /\.(py|[cm]?[jt]sx?)$/.test(path);
+/** Results of frameworks that root their test tree at the file (jest/vitest, pytest, Zig's module) also match by file. */
+const fileRootedResults = (path: string) => /\.(py|[cm]?[jt]sx?|zig)$/.test(path);
 
 /** Last test result of a gutter target (IDEA: green / red run icons after a test run). */
+const stateQuery = (target: RunTarget, path: string): StateQuery => ({
+  path: target.path,
+  file: fileRootedResults(path) ? path : undefined,
+});
+
 export function gutterTestState(target: RunTarget, path: string): TestState | null {
   if (target.kind === "main" || target.kind === "generate") return null;
-  return testState({ path: target.path, file: fileRootedResults(path) ? path : undefined });
+  return testState(stateQuery(target, path));
 }
 
 export function markerIcon(kind: RunTarget["kind"], state: TestState | null): string {
@@ -172,6 +199,11 @@ class RunMarker extends GutterMarker {
   }
 }
 
+/** Settings › Editor › General › Gutter Icons › Run icons (on with the gutter icons). */
+export function runIconsShown(state: EditorState): boolean {
+  return gutterIconsOn(state, "run");
+}
+
 /** The gutter asks for markers on every update: rebuild only when targets or test results changed. */
 const markerCache = new WeakMap<readonly PlacedTarget[], { version: number; set: RangeSet<GutterMarker> }>();
 
@@ -197,15 +229,21 @@ export function runGutter(ctx: EditorDocContext): Extension {
   if (!useProject.getState().project?.root || isVirtualUri(path) || !hasGutterTargets(path)) return [];
   if (/\.go$/.test(path))
     void loadGoModules(useProject.getState().project?.root ?? null, useRun.getState().configs).catch(() => {});
-  const detect = (text: string) =>
-    fileTargets({ path, root: useProject.getState().project?.root ?? null, configs: useRun.getState().configs }, text);
+  const detect = (text: string) => fileTargets({ ...projectContext(), path }, text);
 
   const detector = ViewPlugin.fromClass(
     class {
       timer: ReturnType<typeof setTimeout> | undefined;
       readonly unsubscribe: () => void;
+      readonly offServers: () => void;
+      resolving = false;
+      destroyed = false;
       constructor(readonly view: EditorView) {
         this.schedule(0);
+        this.offServers = onServerSettled(() => {
+          retryNegativeInheritedMain();
+          this.schedule(0);
+        });
         // Redraw the markers with the new results (the gutter recomputes them on any update).
         this.unsubscribe = onTestStatesChanged(() => {
           if (view.state.field(targetsField).length) view.dispatch({ effects: testStatesChanged.of(null) });
@@ -224,10 +262,26 @@ export function runGutter(ctx: EditorDocContext): Extension {
             cur.length === found.length &&
             cur.every((t, i) => t.pos === found[i]!.pos && t.name === found[i]!.name && t.kind === found[i]!.kind);
           if (!same) view.dispatch({ effects: setTargets.of(found) });
+          this.resolveInherited(view.state.doc.toString());
         }, delay);
+      }
+      /** Classes that may inherit a `main`: ask the language server, then redraw if one does. */
+      resolveInherited(text: string) {
+        if (this.resolving || !path.endsWith(".java")) return;
+        const pending = unresolvedCandidates(path, text);
+        if (!pending.length) return;
+        this.resolving = true;
+        resolveCandidates(path, pending)
+          .then((found) => {
+            if (found && !this.destroyed) this.schedule(0);
+          })
+          .catch(() => {})
+          .finally(() => (this.resolving = false));
       }
       destroy() {
         clearTimeout(this.timer);
+        this.destroyed = true;
+        this.offServers();
         this.unsubscribe();
       }
     },
@@ -236,20 +290,21 @@ export function runGutter(ctx: EditorDocContext): Extension {
   return [
     targetsField,
     detector,
-    gutter({
-      class: `${styles.runGutter} cm-openidea-gutter-run`,
-      markers: (view) => markers(view.state, path),
-      initialSpacer: () => new RunMarker({ line: 0, pos: 0, kind: "test", name: "", path: [] }, path),
-      domEventHandlers: {
-        mousedown: (view, block, event) => {
-          const target = view.state.field(targetsField).find((t) => t.pos === block.from);
-          if (!target || (event as MouseEvent).button !== 0) return false;
-          const el = (event.target as HTMLElement).closest?.(`.${styles.runMarker}`) as HTMLElement | null;
-          const rect = (el ?? (event.target as HTMLElement)).getBoundingClientRect();
-          event.preventDefault();
-          showTargetMenu(view, target, path, { x: rect.left, y: rect.bottom + 2 });
-          return true;
-        },
+    // In the shared icon area, beside the inheritance icons and the rendered-doc toggle.
+    iconAreaSource.of({
+      order: 10,
+      markers: (view) => (runIconsShown(view.state) ? markers(view.state, path) : RangeSet.empty),
+      // One icon of width while the file has run targets, so icons don't shift the text as they load.
+      reserve: (state) => runIconsShown(state) && state.field(targetsField).length > 0,
+      mousedown: (view, block, event) => {
+        if (event.button !== 0 || !runIconsShown(view.state)) return false;
+        const el = (event.target as HTMLElement).closest?.(`.${styles.runMarker}`) as HTMLElement | null;
+        const target = el && view.state.field(targetsField).find((t) => t.pos === block.from);
+        if (!el || !target) return false;
+        const rect = el.getBoundingClientRect();
+        event.preventDefault();
+        showTargetMenu(view, target, path, { x: rect.left, y: rect.bottom + 2 });
+        return true;
       },
     }),
   ];

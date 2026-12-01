@@ -3,9 +3,11 @@
 //!
 //! Every function blocks; callers run them off the UI / command threads.
 
+mod account;
 mod model;
 mod process;
 
+pub use account::{GhAccountRepo, GhAccountRepos, account_repositories, parse_account_repos};
 pub use model::*;
 
 use ide_core::{CancellationToken, IdeError, IdeResult};
@@ -14,30 +16,15 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 use std::time::Duration;
 
 /// API calls normally answer within a few seconds.
 const QUICK: Duration = Duration::from_secs(60);
 
-/// Locates the gh executable once per process (GUI apps on macOS have a minimal `PATH`).
+/// Locates the gh executable (GUI apps on macOS have a minimal `PATH`, and the IDE can
+/// install or remove a managed copy in its tools directory at runtime).
 pub fn gh_executable() -> Option<PathBuf> {
-    static GH: OnceLock<Option<PathBuf>> = OnceLock::new();
-    GH.get_or_init(|| {
-        if let Some(explicit) = std::env::var_os("OPENIDEA_GH").map(PathBuf::from).filter(|p| p.is_file()) {
-            return Some(explicit);
-        }
-        if let Ok(found) = which::which("gh") {
-            return Some(found);
-        }
-        let candidates: &[&str] = if cfg!(windows) {
-            &[r"C:\Program Files\GitHub CLI\gh.exe"]
-        } else {
-            &["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh", "/snap/bin/gh"]
-        };
-        candidates.iter().map(PathBuf::from).find(|p| p.is_file())
-    })
-    .clone()
+    ide_core::tool_path::find_gh_executable()
 }
 
 fn command(root: &Path, args: &[&str]) -> IdeResult<Command> {
@@ -100,6 +87,14 @@ fn parse<T>(r: serde_json::Result<T>) -> IdeResult<T> {
     r.map_err(|e| IdeError::new(ide_core::error::ErrorKind::Protocol, format!("unexpected gh output: {e}")))
 }
 
+/// The repository of `root`, free to execute: the host runs the `gh_*` commands only in a
+/// trusted project.
+fn trusted_repo(root: &Path) -> IdeResult<Repo> {
+    let repo = Repo::discover(root)?.ok_or_else(|| IdeError::invalid("not a git repository"))?;
+    repo.set_execution_allowed(true);
+    Ok(repo)
+}
+
 /// Whether gh is installed and signed in, and which GitHub repository `root` maps to.
 pub fn availability(root: &Path) -> GhAvailability {
     if gh_executable().is_none() {
@@ -116,7 +111,17 @@ pub fn availability(root: &Path) -> GhAvailability {
     let login = login.ok().and_then(Result::ok).map(|l| l.trim().to_owned()).filter(|l| !l.is_empty());
     match repo {
         Ok(Ok(out)) if out.success => match parse_repo(&out.stdout) {
-            Ok(repo) => GhAvailability::Ready { repo, login },
+            Ok(repo) => {
+                // The login above is github.com's; an Enterprise repository has its own.
+                let login = match url_host(&repo.url).filter(|h| !h.eq_ignore_ascii_case("github.com")) {
+                    Some(host) => run(root, &["api", "--hostname", host, "user", "--jq", ".login"])
+                        .ok()
+                        .map(|l| l.trim().to_owned())
+                        .filter(|l| !l.is_empty()),
+                    None => login,
+                };
+                GhAvailability::Ready { repo, login }
+            }
             Err(e) => GhAvailability::Error { message: format!("unexpected gh output: {e}") },
         },
         Ok(Ok(out)) => classify_failure(if out.stderr.trim().is_empty() { &out.stdout } else { &out.stderr }),
@@ -231,7 +236,7 @@ pub fn create(
         return Err(IdeError::invalid("choose a base branch"));
     }
     if req.push {
-        let repo = Repo::discover(root)?.ok_or_else(|| IdeError::invalid("not a git repository"))?;
+        let repo = trusted_repo(root)?;
         repo.push(false, true, cancel, on_output)?;
     }
     let mut args = vec!["pr", "create", "--title", req.title.trim(), "--body", &req.body, "--base", req.base.trim()];
@@ -291,6 +296,10 @@ pub struct GhApiRequest {
     pub body: Option<String>,
     /// Follow REST `Link` pages; the result is the array of all pages (`--slurp`).
     pub paginate: bool,
+    /// The repository's GitHub host (`ghe.example.com`); none: gh's default host. `gh api`
+    /// doesn't take the host from the remote as `gh pr` does.
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 const METHODS: &[&str] = &["GET", "POST", "PATCH", "PUT", "DELETE"];
@@ -306,6 +315,13 @@ pub fn api_args(req: &GhApiRequest) -> IdeResult<Vec<String>> {
         return Err(IdeError::invalid(format!("not a GitHub API endpoint: {endpoint}")));
     }
     let mut args: Vec<String> = vec!["api".into(), "--method".into(), method, endpoint.into()];
+    if let Some(host) = req.host.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
+        if !is_host(host) {
+            return Err(IdeError::invalid(format!("not a GitHub host: {host}")));
+        }
+        args.push("--hostname".into());
+        args.push(host.into());
+    }
     if req.body.is_some() {
         args.push("--input".into());
         args.push("-".into());
@@ -317,12 +333,43 @@ pub fn api_args(req: &GhApiRequest) -> IdeResult<Vec<String>> {
     Ok(args)
 }
 
+/// `host` or `host:port`, as gh's `--hostname` takes it.
+fn is_host(host: &str) -> bool {
+    let (name, port) = host.split_once(':').unwrap_or((host, "1"));
+    !name.is_empty()
+        && !name.starts_with(['-', '.'])
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+        && !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The host of a repository URL from gh (`https://ghe.example.com/o/r` → `ghe.example.com`).
+pub fn url_host(url: &str) -> Option<&str> {
+    let rest = url.split_once("://")?.1;
+    let host = rest.split('/').next()?;
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    is_host(host).then_some(host)
+}
+
 /// Runs `req`; returns the response body (JSON text, empty for `204 No Content`).
 pub fn api(root: &Path, req: &GhApiRequest) -> IdeResult<String> {
-    let args = api_args(req)?;
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = process::run_with_input(command(root, &refs)?, req.body.as_deref(), QUICK, None)?;
+    let mut args = api_args(req)?;
+    let run = |args: &[String]| {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        process::run_with_input(command(root, &refs)?, req.body.as_deref(), QUICK, None)
+    };
+    let mut out = run(&args)?;
+    // Recent gh refuses plain-text bodies with terminal escape sequences (coloured Actions job
+    // logs) unless allowed; older gh lacks the flag. Only a GET is safe to send twice.
+    if !out.success && req.method.eq_ignore_ascii_case("GET") && refused_escape_sequences(&out.stderr) {
+        args.insert(1, "--allow-escape-sequences".into());
+        out = run(&args)?;
+    }
     if out.success { Ok(out.stdout) } else { Err(failure(&out.stderr, &out.stdout)) }
+}
+
+fn refused_escape_sequences(stderr: &str) -> bool {
+    stderr.contains("--allow-escape-sequences")
 }
 
 /// Revisions to diff a pull request's files with, present in the local repository.
@@ -352,7 +399,7 @@ pub fn prepare_diff(
     cancel: &CancellationToken,
     on_output: &dyn Fn(String),
 ) -> IdeResult<PrDiffRevisions> {
-    let repo = Repo::discover(root)?.ok_or_else(|| IdeError::invalid("not a git repository"))?;
+    let repo = trusted_repo(root)?;
     if !repo.has_commit(head_oid) || !repo.has_commit(base_oid) {
         let remotes = repo.remotes()?;
         let remote = remote_for(&remotes, name_with_owner)
@@ -375,4 +422,47 @@ pub fn prepare_diff(
     };
     let files = repo.diff_files(&base, head_oid)?;
     Ok(PrDiffRevisions { base, head: head_oid.to_owned(), files, root: ide_core::IpcPath(repo.root().to_path_buf()) })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn recognises_gh_refusing_escape_sequences() {
+        // gh 2.104's message for a coloured Actions job log.
+        assert!(super::refused_escape_sequences(
+            "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway\n"
+        ));
+        assert!(!super::refused_escape_sequences("gh: Not Found (HTTP 404)"));
+    }
+
+    #[test]
+    fn gh_executable_picks_up_newly_installed_binary_without_restart() {
+        let dir = std::env::temp_dir().join(format!("openidea-gh-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let search = std::env::join_paths([&dir]).unwrap();
+        assert_eq!(ide_core::tool_path::find_gh_in(None, &search, &[]), None);
+
+        let gh = dir.join(if cfg!(windows) { "gh.exe" } else { "gh" });
+        std::fs::write(&gh, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(ide_core::tool_path::find_gh_in(None, &search, &[]), Some(gh.clone()));
+
+        let explicit = dir.join(if cfg!(windows) { "custom-gh.exe" } else { "custom-gh" });
+        std::fs::write(&explicit, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&explicit, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(ide_core::tool_path::find_gh_in(Some(&explicit), &search, &[]), Some(explicit));
+
+        std::fs::remove_file(&gh).unwrap();
+        assert_eq!(ide_core::tool_path::find_gh_in(None, &search, &[]), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

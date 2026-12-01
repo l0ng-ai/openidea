@@ -1,0 +1,327 @@
+/**
+ * Logcat tool window: the device picker, the level and text filters, and the
+ * streaming log below them (virtualised, following the tail until scrolled up).
+ */
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import clsx from "clsx";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { Channel } from "@tauri-apps/api/core";
+import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
+import type { LogcatLevel, LogcatLine } from "@/platform/ipc";
+import { useTx } from "@/platform/i18n";
+import { Input, IconButton, Select, T, EmptyState, showContextMenu, type MenuItem } from "@/ui";
+import { FILTER_LEVELS, LEVEL_CLASS, filterLines, shortTime } from "./model";
+import { compileQuery } from "./query";
+import { forgetFilters, rememberFilter } from "./history";
+import {
+  IOS_PREFIX,
+  appendLines,
+  clearLines,
+  setDevices,
+  setDevicesError,
+  setPaused,
+  setStatus,
+  simulatorUdid,
+  useLogcat,
+} from "./store";
+import styles from "./Logcat.module.css";
+
+/** Rows are measured: a wrapped message makes its row taller. */
+const ROW_HEIGHT = 22;
+const LEVEL_LABELS: Record<LogcatLevel, string> = {
+  verbose: "Verbose",
+  debug: "Debug",
+  info: "Info",
+  warn: "Warnings",
+  error: "Errors",
+  fatal: "Fatal",
+  unknown: "Unknown",
+};
+
+/** The device whose log the buffer holds: reopening the window keeps it, switching
+ * devices starts clean. */
+let bufferedFor: string | null = null;
+
+function message(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+export function LogcatView() {
+  const tx = useTx();
+  const devices = useLogcat((s) => s.devices);
+  const simulators = useLogcat((s) => s.simulators);
+  const devicesError = useLogcat((s) => s.devicesError);
+  const loadingDevices = useLogcat((s) => s.loadingDevices);
+  const serial = useLogcat((s) => s.serial);
+  const level = useLogcat((s) => s.level);
+  const query = useLogcat((s) => s.query);
+  const history = useLogcat((s) => s.history);
+  const paused = useLogcat((s) => s.paused);
+  const follow = useLogcat((s) => s.follow);
+  const status = useLogcat((s) => s.status);
+  const error = useLogcat((s) => s.error);
+  const lines = useLogcat((s) => s.lines);
+
+  const refreshDevices = useCallback(() => {
+    useLogcat.setState({ loadingDevices: true });
+    // adb missing is only an error when there are no simulators to show instead.
+    void Promise.all([
+      call(commands.androidDevices()).then(
+        (list) => ({ list, error: null }),
+        (e: unknown) => ({ list: [], error: message(e) }),
+      ),
+      call(commands.iosBootedSimulators()).catch(() => []),
+    ]).then(([android, simulators]) => {
+      if (android.error && !simulators.length) setDevicesError(android.error);
+      else setDevices(android.list, simulators);
+    });
+  }, []);
+
+  useEffect(() => {
+    refreshDevices();
+  }, [refreshDevices]);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  /** The scrollTop we last wrote: only the user can move the view above it. */
+  const written = useRef(0);
+  /** Where ↑/↓ are in the history; `null` while the box holds freshly typed text. */
+  const browse = useRef<{ index: number; draft: string } | null>(null);
+
+  /** ↑ walks back in time, ↓ returns to what was typed (−1 is that draft). */
+  const recall = (step: 1 | -1) => {
+    if (!history.length) return;
+    if (!browse.current) browse.current = { index: -1, draft: query };
+    const index = Math.max(-1, Math.min(browse.current.index + step, history.length - 1));
+    if (index === browse.current.index) return;
+    browse.current.index = index;
+    useLogcat.setState({ query: index < 0 ? browse.current.draft : history[index]! });
+  };
+
+  const applyFilter = (value: string) => {
+    browse.current = null;
+    useLogcat.setState({ query: value, history: rememberFilter(value) });
+  };
+
+  const historyItems = (): MenuItem[] => [
+    ...history.map((entry) => ({ label: entry, verbatim: true, run: () => applyFilter(entry) })),
+    { kind: "separator" as const },
+    { label: "Clear History", run: () => useLogcat.setState({ history: forgetFilters() }) },
+  ];
+
+  // One stream per device: switching devices (or closing the window) cancels it.
+  useEffect(() => {
+    if (!serial) {
+      setStatus("idle");
+      return;
+    }
+    if (bufferedFor !== serial) {
+      clearLines();
+      bufferedFor = serial;
+      written.current = 0;
+    }
+    const request = nextRequestId();
+    let active = true;
+    const isCurrent = () => active && useLogcat.getState().serial === serial;
+    const channel = new Channel<LogcatLine[]>((batch) => {
+      if (isCurrent()) appendLines(batch);
+    });
+    setStatus("running");
+    const udid = simulatorUdid(serial);
+    call(
+      udid !== null
+        ? commands.iosSimulatorLog(request, udid, channel)
+        : commands.androidLogcat(request, serial, false, channel),
+    )
+      .then(() => {
+        if (!isCurrent()) return;
+        setStatus("idle");
+        // A simulator's stream ends when it shuts down: drop it from the picker.
+        if (udid !== null) refreshDevices();
+      })
+      .catch((e) => {
+        if (!isCurrent()) return;
+        if (isCancelled(e)) setStatus("idle");
+        else setStatus("error", message(e));
+      });
+    return () => {
+      active = false;
+      void commands.cancelRequest(request);
+    };
+  }, [serial, refreshDevices]);
+
+  const rows = useMemo(() => filterLines(lines, level, query), [lines, level, query]);
+  const filterError = useMemo(() => compileQuery(query).error, [query]);
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => ROW_HEIGHT,
+    // Rows are identified by their line, not by position: the buffer drops old lines.
+    getItemKey: (index) => rows[index]!.id,
+    overscan: 16,
+  });
+
+  // Follow the tail: `totalSize` changes only after the rows below have been
+  // measured, so waiting on it as well is what lands us on the real last line
+  // when a burst arrives (React commits, the virtualiser measures, this runs again).
+  const totalSize = virtualizer.getTotalSize();
+  useLayoutEffect(() => {
+    if (!follow) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    written.current = el.scrollTop;
+  }, [rows, follow, totalSize]);
+
+  const deviceOptions = devices.map((d) => ({
+    value: d.serial,
+    verbatim: true,
+    label: d.model ? `${d.model} (${d.serial})` : d.serial,
+    detail: d.state === "device" ? undefined : d.state,
+    disabled: d.state !== "device",
+  }));
+  for (const sim of simulators) {
+    deviceOptions.push({
+      value: IOS_PREFIX + sim.udid,
+      verbatim: true,
+      label: tx`${sim.name} (${sim.runtime} Simulator)`,
+      // Simulators often share a name ("iPhone 18 Pro Max" twice): the UDID tells them apart.
+      detail: sim.udid.slice(0, 8),
+      disabled: false,
+    });
+  }
+
+  return (
+    <div className={styles.view}>
+      <div className={styles.toolbar}>
+        <Select
+          className={styles.device}
+          aria-label={"Device"}
+          placeholder="No devices"
+          value={serial}
+          options={deviceOptions}
+          onChange={(value) => useLogcat.setState({ serial: value })}
+        />
+        <Select
+          className={styles.level}
+          aria-label={"Minimum level"}
+          value={level}
+          options={FILTER_LEVELS.map((value) => ({ value, label: LEVEL_LABELS[value] }))}
+          onChange={(value) => useLogcat.setState({ level: value })}
+        />
+        <Input
+          className={styles.search}
+          placeholder="Filter, e.g. tag:glide -message:bitmap level:error"
+          aria-label={"Filter log lines"}
+          title={"tag: · message: · pid: · level: · -term · a|b · (a|b) -c · message~:regex · ↑ for history"}
+          invalid={filterError !== null}
+          value={query}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              useLogcat.setState({ history: rememberFilter(query) });
+              browse.current = null;
+            } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+              e.preventDefault();
+              recall(e.key === "ArrowUp" ? 1 : -1);
+            }
+          }}
+          onChange={(e) => {
+            browse.current = null;
+            useLogcat.setState({ query: e.target.value });
+          }}
+        />
+        <IconButton
+          icon="history"
+          title="Filter history"
+          size="small"
+          disabled={!history.length}
+          onClick={(e) => showContextMenu({ clientX: e.clientX, clientY: e.clientY }, historyItems())}
+        />
+        <IconButton
+          icon={paused ? "resume" : "pause"}
+          title={paused ? "Resume" : "Pause"}
+          size="small"
+          pressed={paused}
+          onClick={() => setPaused(!paused)}
+        />
+        <IconButton
+          icon="arrow-down"
+          title={follow ? "Following the end (click to stop)" : "Scroll to end"}
+          size="small"
+          pressed={follow}
+          onClick={() => useLogcat.setState({ follow: !follow })}
+        />
+        <IconButton icon="trash" title="Clear" size="small" onClick={clearLines} />
+        <IconButton
+          icon="refresh"
+          title="Refresh devices"
+          size="small"
+          disabled={loadingDevices}
+          onClick={refreshDevices}
+        />
+      </div>
+
+      {devicesError ? (
+        <EmptyState title="No Android devices">
+          <span>{devicesError}</span>
+        </EmptyState>
+      ) : !devices.length && !simulators.length ? (
+        <EmptyState title={loadingDevices ? "Looking for devices…" : "No Android devices"}>
+          <span>
+            <T>Connect a device over USB, or start an emulator. Logcat uses the Android SDK's adb.</T>
+          </span>
+        </EmptyState>
+      ) : (
+        <div
+          ref={scrollRef}
+          className={styles.log}
+          role="log"
+          aria-label={"Device log"}
+          tabIndex={0}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            // Our own writes always end at the bottom, so a move upwards is the user's:
+            // scrolling up stops following, and only the toolbar arrow resumes it.
+            const up = el.scrollTop < written.current - 4;
+            written.current = el.scrollTop;
+            if (up && follow) useLogcat.setState({ follow: false });
+          }}
+        >
+          <div className={styles.canvas} style={{ height: virtualizer.getTotalSize() }}>
+            {virtualizer.getVirtualItems().map((item) => {
+              const line = rows[item.index]!;
+              return (
+                <div
+                  key={item.key}
+                  ref={virtualizer.measureElement}
+                  data-index={item.index}
+                  className={clsx(styles.row, styles[LEVEL_CLASS[line.level]])}
+                  style={{ transform: `translateY(${item.start}px)` }}
+                >
+                  <span className={styles.time}>{shortTime(line.time)}</span>
+                  <span className={styles.pid}>{line.pid || ""}</span>
+                  <span className={styles.tag}>{line.tag}</span>
+                  <span className={styles.message}>{line.message}</span>
+                </div>
+              );
+            })}
+          </div>
+          {!rows.length && (
+            <div className={styles.empty}>
+              {lines.length ? <T>No lines match the filter</T> : <T>Waiting for output…</T>}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className={styles.status}>
+        <span>{status === "running" ? <T>Streaming</T> : status === "error" ? <T>Stopped</T> : <T>Idle</T>}</span>
+        {paused && <span className={styles.warn}>Paused</span>}
+        {filterError && <span className={styles.error}>Filter ignored: {filterError}</span>}
+        <span className={styles.count}>
+          {rows.length === lines.length ? lines.length : `${rows.length} / ${lines.length}`}
+        </span>
+        {error && <span className={styles.error}>{error}</span>}
+      </div>
+    </div>
+  );
+}

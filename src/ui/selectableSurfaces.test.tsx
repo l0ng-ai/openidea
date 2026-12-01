@@ -3,6 +3,7 @@
  * the user select and copy text in the Markdown preview, documentation popups,
  * message dialogs and notifications, while chrome stays unselectable.
  */
+import { Text } from "@codemirror/state";
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { renderCode, renderMarkup } from "@/editor/lsp/markdown";
@@ -22,10 +23,19 @@ describe("selectable read-only surfaces", () => {
   it("Markdown preview (the reported case)", () => {
     act(() =>
       useLiveMarkdown.setState({
-        "/p/README.md": { text: "# Title\n\nSome *text*", topLine: 0, scrollSeq: 0, fontZoom: 0 },
+        "/p/README.md": {
+          text: Text.of(["# Title", "", "Some *text*"]),
+          topLine: 0,
+          sourceAtEnd: false,
+          scrollSeq: 0,
+          fontZoom: 0,
+          caretLine: 0,
+          caretSeq: 0,
+          previewTop: 0,
+        },
       }),
     );
-    act(() => useMarkdownModes.setState((s) => ({ byPath: { ...s.byPath, "/p/README.md": "preview" } })));
+    act(() => useMarkdownModes.setState((s) => ({ byTab: { ...s.byTab, t: "preview" } })));
     render(
       <MarkdownEditor path="/p/README.md" tabId="t">
         <div />

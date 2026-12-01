@@ -1,10 +1,9 @@
 use crate::editorconfig::{EditorConfig, EditorConfigProps};
-use crate::file_defaults::FileDefaults;
+use crate::file_defaults::{EncodingSource, FileDefaults};
 use ide_core::error::ErrorKind;
-use ide_core::event::NotifyLevel;
 use ide_core::{ChangeSet, DocId, IdeError, IdeEvent, IdeResult, LanguageId, SharedSink, TextEdit};
 use ide_text::{AppliedChange, ByteEdit, Document, LineEnding};
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Mutex, ReentrantMutex, RwLock};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
@@ -21,11 +20,17 @@ pub struct DocumentInfo {
     pub version: u32,
     pub language: LanguageId,
     pub encoding: String,
+    pub has_bom: bool,
     pub line_ending: LineEnding,
     pub read_only: bool,
     pub dirty: bool,
-    /// Larger than `ide_vfs::LARGE_FILE_THRESHOLD`: language servers, syntax
-    /// structure and folding are disabled; the editor should drop heavy features.
+    /// Whether "Reload with Encoding" can re-decode this document's source
+    /// bytes: true for files and virtual documents the backend can re-read
+    /// (archive entries, JDT sources with an editable attachment encoding,
+    /// Git revisions); false for server-generated content (decompiled code).
+    pub can_reload_encoding: bool,
+    /// Marks files above `ide_vfs::LARGE_FILE_THRESHOLD` for reduced editor
+    /// features such as disabling language servers and folding.
     #[specta(optional)]
     pub large: bool,
     /// Effective `.editorconfig` properties, when any section applies.
@@ -39,6 +44,24 @@ pub struct DocumentInfo {
     /// HTML templates).
     #[specta(optional)]
     pub ui_mode: Option<String>,
+}
+
+/// The language and CodeMirror mode a file is shown with, like `DocumentInfo`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentLanguage {
+    pub language: LanguageId,
+    /// CodeMirror mode replacing the language's own one (`DocumentInfo::ui_mode`).
+    #[specta(optional)]
+    pub ui_mode: Option<String>,
+}
+
+/// Encoding and BOM currently applied to an open document.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentEncoding {
+    pub encoding: String,
+    pub has_bom: bool,
 }
 
 /// Current text and identity of a document, for analyses (outline, folding).
@@ -56,12 +79,25 @@ pub type DetectLanguage = dyn Fn(&Path, Option<&str>) -> LanguageId + Send + Syn
 /// CodeMirror mode of a file replacing its language's own one; `None` keeps it.
 pub type DetectUiMode = dyn Fn(&Path, &LanguageId) -> Option<String> + Send + Sync;
 
+struct DocumentPatch<'a> {
+    base_version: u32,
+    changes: ChangeSet,
+    applied: &'a [AppliedChange],
+    edits: &'a [ByteEdit],
+    workspace_edit: bool,
+}
+
 /// Registry of open documents keyed by path, with ref-counting so split
 /// editors on the same file share one buffer.
 ///
 /// Every document has its own lock; operations on one document are serialized
 /// and observers see them in version order.
 pub struct Documents {
+    /// Workspace transactions hold this across preflight/commit/rollback; ordinary
+    /// operations re-enter it while accessing the individual document locks.
+    operations: ReentrantMutex<()>,
+    workspace_edits: Arc<Mutex<workspace_edit::History>>,
+    workspace_edit_active: std::sync::atomic::AtomicBool,
     registry: Mutex<Registry>,
     observers: RwLock<Vec<Arc<dyn DocumentObserver>>>,
     sink: SharedSink,
@@ -96,6 +132,8 @@ pub trait DocumentObserver: Send + Sync {
     fn closed(&self, _doc: DocId, _path: &Path) {}
 }
 
+mod workspace_edit;
+
 type Slot = Arc<Mutex<DocState>>;
 
 #[derive(Default)]
@@ -111,6 +149,7 @@ struct RegEntry {
     keys: Vec<PathBuf>,
 }
 
+#[derive(Clone)]
 struct DocState {
     path: PathBuf,
     doc: Document,
@@ -126,12 +165,66 @@ struct DocState {
     observed: bool,
     binary: bool,
     dirty: bool,
+    can_reload_encoding: bool,
+    /// The user picked `encoding`; reloads keep it instead of detecting again.
+    encoding_chosen: bool,
+    /// The user converted the text to `encoding`; it is theirs to keep once a save writes it.
+    encoding_unsaved: bool,
     /// Disk state we last loaded or wrote; changes matching it are our own.
     disk_mtime: f64,
     disk_len: u64,
+    /// The file changed on disk while this buffer had unsaved changes; autosave leaves it
+    /// alone until the user saves explicitly or the buffer is reloaded.
+    disk_conflict: bool,
+    /// External changes seen while the buffer had unsaved changes (each `disk_conflict`), so an
+    /// undo of a refactoring can tell a write by another program from the IDE's own saves.
+    external_writes: u64,
+    /// Text as of that disk state: an edit that returns to it (undo) leaves the document clean.
+    /// `None` for large files (no second copy), virtual documents, and once a pending encoding,
+    /// line-ending or BOM change makes the buffer differ from the file whatever the text.
+    clean_text: Option<Document>,
     closed: bool,
     /// URI of a virtual document (no file behind it).
     uri: Option<String>,
+}
+
+impl DocState {
+    /// The buffer matches the file on disk again, read or written at `mtime`.
+    fn synced(&mut self, mtime: f64) {
+        self.disk_mtime = mtime;
+        self.disk_len = disk_len(&self.path);
+        self.disk_conflict = false;
+        self.clean_text = (!self.large).then(|| self.doc.clone());
+    }
+
+    /// The bytes saving `doc` with this document's encoding, BOM and conversion would write.
+    fn bytes_for_save(&self, doc: &Document) -> IdeResult<Vec<u8>> {
+        let text = doc.text_for_save();
+        Ok(if self.native_to_ascii {
+            ide_vfs::encode_properties_ascii(&text).into_bytes()
+        } else {
+            ide_vfs::encode(&text, &self.encoding, self.has_bom)?
+        })
+    }
+
+    /// Whether the file changed on disk since the buffer last matched it. A moved stamp with the
+    /// same bytes (touch, a tool rewriting the file unchanged) is no change and its stamp is adopted. Reads the file
+    /// only when the mtime moved but the length did not; without a clean text to compare (large
+    /// files, a pending encoding, line-ending or BOM change, a reported conflict) a moved stamp counts.
+    fn changed_on_disk(&mut self, meta: &std::fs::Metadata) -> bool {
+        let mtime = ide_vfs::mtime_ms(meta);
+        if mtime == self.disk_mtime && meta.len() == self.disk_len {
+            return false;
+        }
+        let same_bytes = meta.len() == self.disk_len
+            && self.clean_text.as_ref().is_some_and(|clean| {
+                self.bytes_for_save(clean).is_ok_and(|bytes| std::fs::read(&self.path).is_ok_and(|disk| disk == bytes))
+            });
+        if same_bytes {
+            self.disk_mtime = mtime;
+        }
+        !same_bytes
+    }
 }
 
 fn keys_for(path: &Path) -> Vec<PathBuf> {
@@ -152,17 +245,58 @@ fn absolute(path: &Path) -> PathBuf {
     }
 }
 
+/// Whether the file became binary under a text buffer. Decoding in a given encoding never reports
+/// binary content, so the head is checked as detection does, except for UTF-16 text, which holds
+/// NUL bytes; a buffer already holding such bytes was opened as text on purpose.
+fn turned_binary(st: &DocState, loaded: &ide_vfs::LoadedText) -> IdeResult<bool> {
+    Ok(!loaded.binary
+        && !loaded.encoding.starts_with("utf-16")
+        && ide_vfs::probe(&st.path)?.binary
+        && !st.bytes_for_save(&st.doc).is_ok_and(|bytes| ide_vfs::looks_binary(&bytes)))
+}
+
 fn disk_len(path: &Path) -> u64 {
     std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+/// EditorConfig takes precedence over File Encodings for legacy text and ASCII labels.
+/// UTF-16 is detected, not assumed; invalid UTF-8 still uses the File Encodings fallback.
+fn configured_fallback<'a>(
+    defaults: &'a FileDefaults,
+    path: &Path,
+    editorconfig: Option<&EditorConfigProps>,
+) -> Option<ide_vfs::Fallback<'a>> {
+    let path = absolute(path);
+    let charset = editorconfig.filter(|_| defaults.editorconfig).and_then(EditorConfigProps::encoding);
+    let inherited = defaults.inherited_encoding_for(&path);
+    let fallback = if inherited.source == EncodingSource::Folder && charset.is_some() {
+        defaults.project_encoding_for(&path).fallback()
+    } else {
+        inherited.fallback()
+    };
+    match charset {
+        Some(("utf-8", _)) => fallback.map(|f| ide_vfs::Fallback { ascii: false, ..f }),
+        Some((encoding, _)) if !encoding.starts_with("utf-16") => Some(ide_vfs::Fallback { encoding, ascii: true }),
+        _ => fallback,
+    }
 }
 
 fn read_only_error(path: &Path) -> IdeError {
     IdeError::new(ErrorKind::PermissionDenied, format!("{} is read-only", path.display()))
 }
 
+/// The synthetic key of an unsaved new-file buffer (`untitled:Untitled-1`);
+/// minted by [`Documents::open_untitled`], replaced by a real path on save.
+fn is_untitled(path: &Path) -> bool {
+    path.to_str().is_some_and(|p| p.starts_with("untitled:"))
+}
+
 impl Documents {
     pub fn new(sink: SharedSink, detect_language: Box<DetectLanguage>) -> Self {
         Self {
+            operations: ReentrantMutex::new(()),
+            workspace_edits: Arc::default(),
+            workspace_edit_active: std::sync::atomic::AtomicBool::new(false),
             registry: Mutex::default(),
             observers: RwLock::default(),
             sink,
@@ -179,10 +313,18 @@ impl Documents {
         self
     }
 
-    /// The `DocumentInfo::ui_mode` `path` gets when opened, without opening it
-    /// (previews of other files).
-    pub fn ui_mode_of(&self, path: &Path) -> Option<String> {
-        (self.detect_ui_mode)(path, &(self.detect_language)(path, None))
+    /// The language and mode `path` gets when opened, without opening it (previews, diffs
+    /// of other revisions), detected from `first_line` (hashbangs) or, without one, the
+    /// first line of its open buffer or of the file on disk.
+    pub fn language_of(&self, path: &Path, first_line: Option<&str>) -> DocumentLanguage {
+        let current = match first_line {
+            Some(_) => None,
+            None => self.text_of(path).or_else(|| first_line_on_disk(path)),
+        };
+        let first_line = first_line.or(current.as_deref()).and_then(|l| l.lines().next());
+        let language = (self.detect_language)(path, first_line);
+        let ui_mode = (self.detect_ui_mode)(path, &language);
+        DocumentLanguage { language, ui_mode }
     }
 
     /// Settings-derived defaults for new files, fallback decoding and EditorConfig support.
@@ -202,8 +344,7 @@ impl Documents {
                 let loaded = Self::load_as(&st.path, &st.encoding, enabled)?;
                 self.replace_locked(id, st, &loaded.text)?;
                 st.native_to_ascii = enabled;
-                st.disk_mtime = loaded.mtime_ms;
-                st.disk_len = disk_len(&st.path);
+                st.synced(loaded.mtime_ms);
                 Ok(())
             });
             if let Err(e) = result {
@@ -241,19 +382,82 @@ impl Documents {
 
     /// Closed-file readers use the same decoding as document opening.
     pub fn load_file(&self, path: &Path) -> IdeResult<ide_vfs::LoadedText> {
-        Self::load_with_defaults(path, &self.file_defaults())
+        let defaults = self.file_defaults();
+        Ok(Self::load_with_defaults(path, &defaults, self.editorconfig_for(path, &defaults).as_ref())?.0)
+    }
+
+    /// Encoding of `bytes`, a revision of `path`, with the same rules as opening the file.
+    pub fn detect_encoding(&self, path: &Path, bytes: &[u8]) -> &'static encoding_rs::Encoding {
+        let defaults = self.file_defaults();
+        let editorconfig = self.editorconfig_for(path, &defaults);
+        let configured = defaults.configured_encoding_for(&absolute(path));
+        if configured.source == EncodingSource::File
+            && let Some(enc) = encoding_rs::Encoding::for_label(configured.label.as_bytes())
+            && !enc.decode_with_bom_removal(bytes).0.contains(char::REPLACEMENT_CHARACTER)
+        {
+            return enc;
+        }
+        ide_vfs::detect_encoding(bytes, configured_fallback(&defaults, path, editorconfig.as_ref()))
+    }
+
+    fn editorconfig_for(&self, path: &Path, defaults: &FileDefaults) -> Option<EditorConfigProps> {
+        if !defaults.editorconfig || ide_vfs::is_archive_path(path) {
+            return None;
+        }
+        self.editorconfig.resolve(&absolute(path))
+    }
+
+    /// Fallback encoding for closed-file search; ASCII relabelling does not affect its text.
+    pub fn configured_encoding_for(&self, path: &Path) -> Option<String> {
+        let defaults = self.file_defaults();
+        let editorconfig = self.editorconfig_for(path, &defaults);
+        let configured = defaults.configured_encoding_for(&absolute(path));
+        if configured.source == EncodingSource::File {
+            return Some(configured.label.to_owned());
+        }
+        configured_fallback(&defaults, path, editorconfig.as_ref()).map(|f| f.encoding.to_owned())
+    }
+
+    /// Bounded closed-file snapshots use the same project defaults as open documents.
+    pub fn load_file_bounded(&self, path: &Path, max_bytes: usize) -> IdeResult<ide_vfs::LoadedText> {
+        let defaults = self.file_defaults();
+        let editorconfig = self.editorconfig_for(path, &defaults);
+        let mut loaded =
+            ide_vfs::load_text_bounded(path, configured_fallback(&defaults, path, editorconfig.as_ref()), max_bytes)?;
+        if !loaded.binary && defaults.native_to_ascii_for(path) {
+            loaded.text = ide_vfs::decode_properties_escapes(&loaded.text);
+        }
+        Ok(loaded)
     }
 
     pub fn load_file_as(&self, path: &Path, encoding: &str) -> IdeResult<ide_vfs::LoadedText> {
         Self::load_as(path, encoding, self.native_to_ascii_for(path))
     }
 
-    fn load_with_defaults(path: &Path, defaults: &FileDefaults) -> IdeResult<ide_vfs::LoadedText> {
-        let mut loaded = ide_vfs::load_text_with_fallback(path, defaults.fallback_for(&absolute(path)))?;
+    /// Loads `path` as the settings say. `true`: decoded in the encoding chosen for this
+    /// very file, as "Reload with Encoding" does, instead of detecting it.
+    fn load_with_defaults(
+        path: &Path,
+        defaults: &FileDefaults,
+        editorconfig: Option<&EditorConfigProps>,
+    ) -> IdeResult<(ide_vfs::LoadedText, bool)> {
+        let path_abs = absolute(path);
+        let configured = defaults.configured_encoding_for(&path_abs);
+        if configured.source == EncodingSource::File {
+            let loaded = Self::load_as(path, configured.label, defaults.native_to_ascii_for(path))?;
+            // The bytes are not text in that encoding (the file changed outside the IDE):
+            // open it as if nothing was chosen, rather than show and save broken characters.
+            // A single-byte encoding decodes any bytes, so this only catches the others.
+            if !loaded.text.contains(char::REPLACEMENT_CHARACTER) {
+                return Ok((loaded, true));
+            }
+        }
+        let fallback = configured_fallback(defaults, path, editorconfig);
+        let mut loaded = ide_vfs::load_text_with_fallback(path, fallback)?;
         if !loaded.binary && defaults.native_to_ascii_for(path) {
             loaded.text = ide_vfs::decode_properties_escapes(&loaded.text);
         }
-        Ok(loaded)
+        Ok((loaded, false))
     }
 
     pub fn file_defaults(&self) -> FileDefaults {
@@ -279,6 +483,7 @@ impl Documents {
 
     /// Locks a document, failing if it was closed concurrently.
     fn with_doc<T>(&self, doc: DocId, f: impl FnOnce(&mut DocState) -> IdeResult<T>) -> IdeResult<T> {
+        let _operation = self.operations.lock();
         let slot = self.slot(doc)?;
         let mut st = slot.lock();
         if st.closed {
@@ -304,9 +509,11 @@ impl Documents {
             version: st.doc.version(),
             language: st.language.clone(),
             encoding: st.encoding.clone(),
+            has_bom: st.has_bom,
             line_ending: st.doc.line_ending(),
             read_only: st.read_only,
             dirty: st.dirty,
+            can_reload_encoding: st.can_reload_encoding,
             large: st.large,
             editorconfig: st.editorconfig.clone(),
             uri: st.uri.clone(),
@@ -326,11 +533,14 @@ impl Documents {
 
     /// Opens (or re-references) the document at `path`.
     pub fn open(&self, path: &Path) -> IdeResult<DocumentInfo> {
+        let _operation = self.operations.lock();
         if let Some(info) = self.reopen(path) {
             return Ok(info);
         }
         let defaults = self.file_defaults();
-        let loaded = Self::load_with_defaults(path, &defaults)?;
+        let editorconfig = self.editorconfig_for(path, &defaults);
+        let (loaded, encoding_chosen) = Self::load_with_defaults(path, &defaults, editorconfig.as_ref())?;
+        let editorconfig = editorconfig.filter(|_| !loaded.binary);
         let language = (self.detect_language)(path, loaded.text.lines().next());
         let ui_mode = (self.detect_ui_mode)(path, &language);
         // Archive entries (`<jar>!/<entry>`) are read-only and kept from language
@@ -340,25 +550,28 @@ impl Documents {
         let writable = !in_archive && meta.as_ref().map(|m| !m.permissions().readonly()).unwrap_or(true);
         let empty_file = meta.as_ref().is_some_and(|m| m.len() == 0);
         let observed = !(loaded.binary || loaded.too_large || in_archive);
-        let editorconfig = if loaded.binary || in_archive || !defaults.editorconfig {
-            None
-        } else {
-            self.editorconfig.resolve(&absolute(path))
-        };
         let mut doc = Document::new(&loaded.text);
         let (mut encoding, mut has_bom) = (loaded.encoding, loaded.has_bom);
         // An empty file has nothing to detect: Code Style / File Encodings defaults apply.
         if empty_file && !loaded.binary {
             doc.set_line_ending(defaults.line_ending);
-            encoding = defaults.encoding.clone();
-            has_bom = defaults.encoding == "utf-8" && defaults.utf8_bom;
+            if !encoding_chosen {
+                let configured = defaults.configured_encoding_for(&absolute(path));
+                encoding = match configured.source {
+                    EncodingSource::Folder => configured.label.to_owned(),
+                    _ => defaults.encoding.clone(),
+                };
+                has_bom = encoding == "utf-8" && defaults.utf8_bom;
+            }
         }
         if let Some(ec) = &editorconfig {
             if let Some(le) = ec.end_of_line {
                 doc.set_line_ending(le);
             }
-            // An empty file has no detectable encoding: take the configured one.
-            if empty_file && let Some((enc, bom)) = ec.encoding() {
+            if let Some((enc, bom)) = ec.encoding()
+                && empty_file
+                && !encoding_chosen
+            {
                 (encoding, has_bom) = (enc.to_owned(), bom);
             }
         }
@@ -379,11 +592,19 @@ impl Documents {
             observed,
             binary: loaded.binary,
             dirty: false,
+            can_reload_encoding: true,
+            encoding_chosen,
+            encoding_unsaved: false,
             disk_mtime: loaded.mtime_ms,
             disk_len: disk_len(path),
+            disk_conflict: false,
+            external_writes: 0,
+            clean_text: None,
             closed: false,
             uri: None,
         };
+        let mut state = state;
+        state.clean_text = (!state.large).then(|| state.doc.clone());
         let slot: Slot = Arc::new(Mutex::new(state));
         let st = slot.lock();
         let id = {
@@ -416,8 +637,20 @@ impl Documents {
 
     /// Opens (or re-references) a read-only virtual document: contents a
     /// language server provides for a non-`file:` URI. It is keyed by the URI,
-    /// never touches the disk and cannot be edited or saved.
-    pub fn open_virtual(&self, uri: &str, language: LanguageId, text: &str) -> IdeResult<DocumentInfo> {
+    /// never touches the disk and cannot be edited or saved. `encoding` /
+    /// `has_bom` describe how the content was decoded (not a guess);
+    /// `can_reload_encoding` tells whether [`Documents::replace_virtual`] can
+    /// re-decode it ("Reload with Encoding").
+    pub fn open_virtual(
+        &self,
+        uri: &str,
+        language: LanguageId,
+        text: &str,
+        encoding: &str,
+        has_bom: bool,
+        can_reload_encoding: bool,
+    ) -> IdeResult<DocumentInfo> {
+        let _operation = self.operations.lock();
         let key = PathBuf::from(uri);
         if let Some(info) = self.reopen(&key) {
             return Ok(info);
@@ -428,8 +661,8 @@ impl Documents {
             doc: Document::new(text),
             language,
             ui_mode: None,
-            encoding: "utf-8".into(),
-            has_bom: false,
+            encoding: encoding.into(),
+            has_bom,
             native_to_ascii: false,
             read_only: true,
             large,
@@ -437,8 +670,14 @@ impl Documents {
             observed: true,
             binary: false,
             dirty: false,
+            can_reload_encoding,
+            encoding_chosen: false,
+            encoding_unsaved: false,
             disk_mtime: 0.0,
             disk_len: 0,
+            disk_conflict: false,
+            external_writes: 0,
+            clean_text: None,
             closed: false,
             uri: Some(uri.to_owned()),
         };
@@ -463,6 +702,79 @@ impl Documents {
         Ok(info)
     }
 
+    /// Opens (or re-references) an editable buffer without a file behind it:
+    /// a new-file tab ("Untitled-1"). Keyed by an `untitled:` URI like virtual
+    /// documents, so it never touches the disk until [`Documents::save_as`]
+    /// gives it a path (which also re-detects the language). Encoding, BOM and
+    /// line ending come from the file defaults. `name` re-references an
+    /// existing buffer (`Some("untitled:Untitled-1")`); `None` mints the
+    /// first free one.
+    pub fn open_untitled(&self, name: Option<&str>) -> IdeResult<DocumentInfo> {
+        let _operation = self.operations.lock();
+        let key = name.map(PathBuf::from).unwrap_or_else(|| self.next_untitled_key());
+        if let Some(info) = self.reopen(&key) {
+            return Ok(info);
+        }
+        let defaults = self.file_defaults();
+        let mut doc = Document::new("");
+        doc.set_line_ending(defaults.line_ending);
+        let state = DocState {
+            path: key.clone(),
+            doc,
+            language: LanguageId::plain_text(),
+            ui_mode: None,
+            encoding: defaults.encoding.clone(),
+            has_bom: defaults.encoding == "utf-8" && defaults.utf8_bom,
+            native_to_ascii: false,
+            read_only: false,
+            large: false,
+            editorconfig: None,
+            observed: true,
+            binary: false,
+            dirty: false,
+            can_reload_encoding: false,
+            encoding_chosen: false,
+            encoding_unsaved: false,
+            disk_mtime: 0.0,
+            disk_len: 0,
+            disk_conflict: false,
+            external_writes: 0,
+            clean_text: None,
+            closed: false,
+            uri: Some(key.to_string_lossy().into_owned()),
+        };
+        let slot: Slot = Arc::new(Mutex::new(state));
+        let st = slot.lock();
+        let id = {
+            let mut reg = self.registry.lock();
+            if reg.by_key.contains_key(&key) {
+                // Lost a race with a concurrent open of the same untitled buffer.
+                drop(reg);
+                drop(st);
+                return self.reopen(&key).ok_or_else(|| IdeError::internal("document vanished while opening"));
+            }
+            let id = DocId::next();
+            reg.by_key.insert(key.clone(), id);
+            reg.docs.insert(id, RegEntry { slot: slot.clone(), refs: 1, keys: vec![key] });
+            id
+        };
+        let info = Self::info(id, &st);
+        for o in self.observers() {
+            o.opened(&info);
+        }
+        Ok(info)
+    }
+
+    /// The first free `untitled:Untitled-N` key.
+    fn next_untitled_key(&self) -> PathBuf {
+        let reg = self.registry.lock();
+        let mut n = 1;
+        while reg.by_key.contains_key(&PathBuf::from(format!("untitled:Untitled-{n}"))) {
+            n += 1;
+        }
+        PathBuf::from(format!("untitled:Untitled-{n}"))
+    }
+
     fn reopen(&self, path: &Path) -> Option<DocumentInfo> {
         let slot = {
             let mut reg = self.registry.lock();
@@ -476,6 +788,7 @@ impl Documents {
     }
 
     pub fn close(&self, doc: DocId) {
+        let _operation = self.operations.lock();
         let slot = {
             let mut reg = self.registry.lock();
             let Some(entry) = reg.docs.get_mut(&doc) else { return };
@@ -493,6 +806,8 @@ impl Documents {
         };
         let mut st = slot.lock();
         st.closed = true;
+        // A buffer closed with changes (Don't Save) has nothing left to save.
+        self.set_dirty(doc, &mut st, false);
         if st.observed {
             for o in self.observers() {
                 o.closed(doc, &st.path);
@@ -500,10 +815,48 @@ impl Documents {
         }
     }
 
+    /// Releases client-held document references when a remote window disconnects:
+    /// clean documents close so external changes on disk are picked up cleanly on
+    /// reopen, while dirty buffers remain registered (`refs = 0`) so reconnecting
+    /// after a dropped connection keeps unsaved edits without leaking refcounts.
+    pub fn release_client_refs(&self) {
+        let _operation = self.operations.lock();
+        let mut to_close = Vec::new();
+        {
+            let mut reg = self.registry.lock();
+            let ids: Vec<DocId> = reg.docs.keys().copied().collect();
+            for id in ids {
+                let dirty = reg.docs.get(&id).is_some_and(|e| e.slot.lock().dirty);
+                if dirty {
+                    if let Some(entry) = reg.docs.get_mut(&id) {
+                        entry.refs = 0;
+                    }
+                } else if let Some(entry) = reg.docs.remove(&id) {
+                    for k in &entry.keys {
+                        if reg.by_key.get(k) == Some(&id) {
+                            reg.by_key.remove(k);
+                        }
+                    }
+                    to_close.push((id, entry.slot));
+                }
+            }
+        }
+        let observers = self.observers();
+        for (doc, slot) in to_close {
+            let mut st = slot.lock();
+            st.closed = true;
+            if st.observed {
+                for o in &observers {
+                    o.closed(doc, &st.path);
+                }
+            }
+        }
+    }
+
     fn set_dirty(&self, doc: DocId, st: &mut DocState, dirty: bool) {
         if st.dirty != dirty {
             st.dirty = dirty;
-            self.sink.emit(IdeEvent::DocDirty { doc, dirty });
+            self.sink.emit(IdeEvent::DocDirty { doc, dirty, version: st.doc.version() });
         }
     }
 
@@ -522,10 +875,17 @@ impl Documents {
     pub fn edit(&self, doc: DocId, base_version: u32, changes: ChangeSet) -> IdeResult<u32> {
         self.with_doc(doc, |st| {
             if st.read_only {
+                tracing::warn!("edit rejected: {} is read-only", st.path.display());
                 return Err(read_only_error(&st.path));
             }
-            let (applied, edits) = st.doc.apply_detailed(base_version, &changes)?;
-            self.set_dirty(doc, st, true);
+            let (applied, edits) = st.doc.apply_detailed(base_version, &changes).inspect_err(|e| {
+                // A stale version is routine (the UI rebases); anything else makes the editor drop the edit.
+                if e.kind != ErrorKind::OutOfSync {
+                    tracing::warn!("edit of {} rejected: {e}", st.path.display());
+                }
+            })?;
+            let dirty = !st.clean_text.as_ref().is_some_and(|clean| clean.same_text(&st.doc));
+            self.set_dirty(doc, st, dirty);
             self.notify_changed(doc, st, &applied, &edits);
             Ok(st.doc.version())
         })
@@ -542,23 +902,74 @@ impl Documents {
             }
             let base_version = st.doc.version();
             let (set, applied, bytes) = st.doc.apply_edits_detailed(edits)?;
-            self.patched(doc, st, base_version, set, &applied, &bytes);
+            self.patched(
+                doc,
+                st,
+                DocumentPatch { base_version, changes: set, applied: &applied, edits: &bytes, workspace_edit: false },
+            );
             self.set_dirty(doc, st, true);
             Ok(st.doc.version())
         })
     }
 
-    fn patched(
+    /// [`apply_edits`](Self::apply_edits) only if the document is still at
+    /// `version` (checked under the document's lock). `Ok(None)` when it
+    /// changed since; nothing is applied then.
+    pub fn apply_edits_at(&self, doc: DocId, version: u32, edits: &[TextEdit]) -> IdeResult<Option<u32>> {
+        self.versioned_edits(doc, version, edits, false)
+    }
+
+    /// [`apply_edits_at`](Self::apply_edits_at) for a background caller (a plugin
+    /// event, not a command in the editor): the editor gets no Undo entry for it,
+    /// and it isn't reported back as a local change.
+    pub fn apply_background_edits_at(&self, doc: DocId, version: u32, edits: &[TextEdit]) -> IdeResult<Option<u32>> {
+        self.versioned_edits(doc, version, edits, true)
+    }
+
+    fn versioned_edits(
         &self,
         doc: DocId,
-        st: &DocState,
-        base_version: u32,
-        set: ChangeSet,
-        applied: &[AppliedChange],
-        edits: &[ByteEdit],
-    ) {
-        self.notify_changed(doc, st, applied, edits);
-        self.sink.emit(IdeEvent::DocPatched { doc, base_version, version: st.doc.version(), changes: set.changes });
+        version: u32,
+        edits: &[TextEdit],
+        background: bool,
+    ) -> IdeResult<Option<u32>> {
+        self.with_doc(doc, |st| {
+            if st.doc.version() != version {
+                return Ok(None);
+            }
+            if st.read_only {
+                return Err(read_only_error(&st.path));
+            }
+            if edits.is_empty() {
+                return Ok(Some(version));
+            }
+            let (set, applied, bytes) = st.doc.apply_edits_detailed(edits)?;
+            self.patched(
+                doc,
+                st,
+                DocumentPatch {
+                    base_version: version,
+                    changes: set,
+                    applied: &applied,
+                    edits: &bytes,
+                    workspace_edit: background,
+                },
+            );
+            self.set_dirty(doc, st, true);
+            Ok(Some(st.doc.version()))
+        })
+    }
+
+    fn patched(&self, doc: DocId, st: &DocState, patch: DocumentPatch<'_>) {
+        self.notify_changed(doc, st, patch.applied, patch.edits);
+        self.sink.emit(IdeEvent::DocPatched {
+            doc,
+            base_version: patch.base_version,
+            version: st.doc.version(),
+            changes: patch.changes.changes,
+            workspace_edit: patch.workspace_edit
+                || self.workspace_edit_active.load(std::sync::atomic::Ordering::Relaxed),
+        });
     }
 
     /// Minimal-diff replacement; no event when the text is unchanged.
@@ -569,7 +980,11 @@ impl Documents {
         }
         let base_version = st.doc.version();
         let (applied, edits) = st.doc.apply_detailed(base_version, &set)?;
-        self.patched(doc, st, base_version, set, &applied, &edits);
+        self.patched(
+            doc,
+            st,
+            DocumentPatch { base_version, changes: set, applied: &applied, edits: &edits, workspace_edit: false },
+        );
         Ok(true)
     }
 
@@ -589,7 +1004,53 @@ impl Documents {
     /// Writes the document with its original encoding, BOM and line ending.
     /// A clean document is not rewritten.
     pub fn save(&self, doc: DocId) -> IdeResult<()> {
+        self.with_doc(doc, |st| self.write(doc, st))
+    }
+
+    /// An automatic save (switching tabs, the window losing focus): `false` when the file changed
+    /// on disk after this buffer was edited, which only an explicit save may overwrite.
+    pub fn autosave(&self, doc: DocId) -> IdeResult<bool> {
         self.with_doc(doc, |st| {
+            self.check_disk_conflict(doc, st);
+            if st.dirty && st.disk_conflict {
+                return Ok(false);
+            }
+            self.write(doc, st).map(|()| true)
+        })
+    }
+
+    /// An unsaved buffer whose file another program wrote or deleted: the watcher event may not
+    /// have arrived yet, so check the file now. A deletion is only noticed here (the watcher
+    /// passes documents created and modified paths only), and must not be recreated by autosave.
+    fn check_disk_conflict(&self, doc: DocId, st: &mut DocState) {
+        if st.dirty && !st.disk_conflict && st.uri.is_none() {
+            match std::fs::metadata(&st.path) {
+                Ok(meta) if st.changed_on_disk(&meta) => self.disk_conflict(doc, st, Some(&meta)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.disk_conflict(doc, st, None),
+                _ => {}
+            }
+        }
+    }
+
+    /// `meta`: the file's new state, `None` when it no longer exists.
+    fn disk_conflict(&self, doc: DocId, st: &mut DocState, meta: Option<&std::fs::Metadata>) {
+        if let Some(meta) = meta {
+            st.disk_mtime = ide_vfs::mtime_ms(meta);
+            st.disk_len = meta.len();
+        }
+        st.disk_conflict = true;
+        st.external_writes += 1;
+        // The text read before no longer matches the file: undoing back to it is not clean.
+        st.clean_text = None;
+        self.sink.emit(IdeEvent::DocDiskConflict {
+            doc,
+            path: st.path.to_string_lossy().into_owned(),
+            deleted: meta.is_none(),
+        });
+    }
+
+    fn write(&self, doc: DocId, st: &mut DocState) -> IdeResult<()> {
+        {
             if !st.dirty || st.uri.is_some() {
                 return Ok(());
             }
@@ -599,8 +1060,7 @@ impl Documents {
             } else {
                 ide_vfs::save_text(&st.path, &text, &st.encoding, st.has_bom)?
             };
-            st.disk_mtime = mtime;
-            st.disk_len = disk_len(&st.path);
+            st.synced(mtime);
             self.set_dirty(doc, st, false);
             if st.observed {
                 let text = st.doc.text();
@@ -609,7 +1069,128 @@ impl Documents {
                 }
             }
             Ok(())
+        }
+    }
+
+    /// Writes the current buffer with its encoding, BOM, line ending and file-type conversion.
+    fn write_to(st: &DocState, target: &Path) -> IdeResult<f64> {
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let text = st.doc.text_for_save();
+        if st.native_to_ascii {
+            ide_vfs::save_properties_text(target, &text)
+        } else {
+            ide_vfs::save_text(target, &text, &st.encoding, st.has_bom)
+        }
+    }
+
+    /// Save As for an untitled buffer: writes it to `target` (creating missing
+    /// parent folders) and turns it into a regular file document — the buffer
+    /// keeps its identity (undo history, version), the registry is re-keyed and
+    /// the language is re-detected from the new path. The target path must not
+    /// be open as another document.
+    pub fn save_as(&self, doc: DocId, target: &Path) -> IdeResult<DocumentInfo> {
+        let _operation = self.operations.lock();
+        // The caller picks a real file path; an `untitled:` key is never one
+        // (and must not be resolved against the working directory either).
+        if is_untitled(target) {
+            return Err(IdeError::invalid("cannot save over an untitled buffer"));
+        }
+        let target = absolute(target);
+        {
+            let reg = self.registry.lock();
+            if let Some(other) = Self::lookup(&reg, &target)
+                && other != doc
+            {
+                return Err(IdeError::invalid(format!("{} is already open", target.display())));
+            }
+        }
+        self.with_doc(doc, |st| {
+            if st.uri.is_none() || !is_untitled(&st.path) {
+                return Err(IdeError::invalid("only an untitled document can be saved to a new path"));
+            }
+            let mtime = Self::write_to(st, &target)?;
+            // Re-key the registry before anyone opens the new path in parallel.
+            let keys = keys_for(&target);
+            {
+                let mut reg = self.registry.lock();
+                let old_keys = match reg.docs.get_mut(&doc) {
+                    Some(entry) => std::mem::take(&mut entry.keys),
+                    None => return Err(IdeError::not_found("document closed while saving")),
+                };
+                for k in &old_keys {
+                    if reg.by_key.get(k) == Some(&doc) {
+                        reg.by_key.remove(k);
+                    }
+                }
+                for k in &keys {
+                    reg.by_key.insert(k.clone(), doc);
+                }
+                if let Some(entry) = reg.docs.get_mut(&doc) {
+                    entry.keys = keys;
+                }
+            }
+            let old_path = std::mem::replace(&mut st.path, target.clone());
+            st.uri = None;
+            let defaults = self.file_defaults();
+            let first_line = st.doc.text();
+            let first_line = first_line.lines().next();
+            let language = (self.detect_language)(&st.path, first_line);
+            let ui_mode = (self.detect_ui_mode)(&st.path, &language);
+            let language_changed = language != st.language;
+            st.language = language.clone();
+            st.ui_mode = ui_mode;
+            st.editorconfig = if defaults.editorconfig { self.editorconfig.resolve(&st.path) } else { None };
+            st.native_to_ascii = defaults.native_to_ascii_for(&st.path);
+            st.synced(mtime);
+            self.set_dirty(doc, st, false);
+            let info = Self::info(doc, st);
+            if st.observed {
+                for o in self.observers() {
+                    o.closed(doc, &old_path);
+                    o.opened(&info);
+                    o.saved(doc, &st.path, &st.doc.text());
+                }
+            }
+            if language_changed {
+                self.sink.emit(IdeEvent::DocLanguage { doc, language, ui_mode: st.ui_mode.clone() });
+            }
+            Ok(info)
         })
+    }
+
+    /// Copies the current buffer without changing the source; another open target is never overwritten.
+    pub fn copy_as(&self, doc: DocId, target: &Path) -> IdeResult<bool> {
+        // Keep the operation lock across the target check and write so opening cannot race the copy.
+        let _operation = self.operations.lock();
+        if is_untitled(target) {
+            return Err(IdeError::invalid("cannot copy over an untitled buffer"));
+        }
+        let target = absolute(target);
+        {
+            let reg = self.registry.lock();
+            match Self::lookup(&reg, &target) {
+                Some(other) if other != doc => {
+                    return Err(IdeError::invalid(format!("{} is already open", target.display())));
+                }
+                Some(_) => return Ok(false),
+                None => {}
+            }
+        }
+        let slot = self.slot(doc)?;
+        let st = slot.lock();
+        if st.closed {
+            return Err(IdeError::not_found(format!("document {doc} is not open")));
+        }
+        if st.uri.is_some() || ide_vfs::is_archive_path(&st.path) {
+            return Err(IdeError::invalid("only a file document can be copied to a new path"));
+        }
+        Self::write_to(&st, &target).map(|_| true)
+    }
+
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.registry.lock().docs.values().any(|entry| entry.slot.lock().dirty)
     }
 
     /// Saves every dirty document; reports the first failure after trying all.
@@ -693,6 +1274,16 @@ impl Documents {
         self.with_doc(doc, |st| Ok(st.dirty))
     }
 
+    /// Path and version for navigation queries, without copying document text.
+    pub fn identity(&self, doc: DocId) -> IdeResult<(PathBuf, u32)> {
+        self.with_doc(doc, |st| Ok((st.path.clone(), st.doc.version())))
+    }
+
+    /// Current generation without copying the document text.
+    pub fn version(&self, doc: DocId) -> IdeResult<u32> {
+        self.with_doc(doc, |st| Ok(st.doc.version()))
+    }
+
     /// Ids of all open documents.
     pub fn open_documents(&self) -> Vec<DocId> {
         self.registry.lock().docs.keys().copied().collect()
@@ -705,6 +1296,7 @@ impl Documents {
     /// for the observers, so it moves to the matching language servers and
     /// syntax tree. Returns the changed documents.
     pub fn redetect_languages(&self) -> Vec<DocId> {
+        let _operation = self.operations.lock();
         let slots: Vec<(DocId, Slot)> = self.registry.lock().docs.iter().map(|(id, e)| (*id, e.slot.clone())).collect();
         let mut changed = Vec::new();
         for (id, slot) in slots {
@@ -745,6 +1337,7 @@ impl Documents {
                 return Err(read_only_error(&st.path));
             }
             st.doc.set_line_ending(le);
+            st.clean_text = None;
             self.set_dirty(doc, st, true);
             Ok(())
         })
@@ -753,10 +1346,13 @@ impl Documents {
     /// Changes the document's encoding. `reload`: re-decode the file on disk with
     /// it (refused while there are unsaved changes); otherwise convert: the text
     /// is kept and the next save writes it in the new encoding.
-    pub fn set_encoding(&self, doc: DocId, encoding: &str, reload: bool) -> IdeResult<String> {
+    pub fn set_encoding(&self, doc: DocId, encoding: &str, reload: bool) -> IdeResult<DocumentEncoding> {
         self.with_doc(doc, |st| {
-            if st.uri.is_some() {
+            if st.uri.is_some() && !is_untitled(&st.path) {
                 return Err(read_only_error(&st.path));
+            }
+            if reload && st.uri.is_some() {
+                return Err(IdeError::invalid("save the file before reloading it with another encoding"));
             }
             ide_vfs::encode("", encoding, false)?;
             if reload {
@@ -767,13 +1363,13 @@ impl Documents {
                 let loaded = Self::load_as(&st.path, encoding, enabled)?;
                 st.native_to_ascii = enabled;
                 st.encoding = loaded.encoding.clone();
+                st.encoding_chosen = true;
                 st.has_bom = loaded.has_bom;
-                st.disk_mtime = loaded.mtime_ms;
-                st.disk_len = disk_len(&st.path);
                 self.replace_locked(doc, st, &loaded.text)?;
+                st.synced(loaded.mtime_ms);
                 // Reloading is not an edit: the buffer matches the file again.
                 self.set_dirty(doc, st, false);
-                return Ok(loaded.encoding);
+                return Ok(DocumentEncoding { encoding: st.encoding.clone(), has_bom: st.has_bom });
             }
             if st.read_only {
                 return Err(read_only_error(&st.path));
@@ -785,15 +1381,175 @@ impl Documents {
                 ide_vfs::encode(&st.doc.text_for_save(), encoding, has_bom)?;
             }
             st.encoding = encoding.to_owned();
+            st.encoding_chosen = true;
             st.has_bom = has_bom;
+            st.clean_text = None;
             self.set_dirty(doc, st, true);
-            Ok(st.encoding.clone())
+            Ok(DocumentEncoding { encoding: st.encoding.clone(), has_bom: st.has_bom })
+        })
+    }
+
+    /// Whether the encoding the user chose for `doc` is still to reach its file: the text was
+    /// converted and not saved. It is then reported by [`Documents::take_saved_encodings`]
+    /// once a save has written it.
+    pub fn keep_encoding_when_saved(&self, doc: DocId) -> IdeResult<bool> {
+        self.with_doc(doc, |st| {
+            st.encoding_unsaved = st.dirty;
+            Ok(st.dirty)
+        })
+    }
+
+    /// The files saved in the encoding their text was converted to since
+    /// [`Documents::keep_encoding_when_saved`], with that encoding. Each is reported once.
+    pub fn take_saved_encodings(&self) -> Vec<(PathBuf, String)> {
+        let ids: Vec<DocId> = self.registry.lock().docs.keys().copied().collect();
+        let saved = |id| {
+            self.with_doc(id, |st| {
+                let saved = st.encoding_unsaved && !st.dirty;
+                st.encoding_unsaved &= st.dirty;
+                Ok(saved.then(|| (st.path.clone(), st.encoding.clone())))
+            })
+        };
+        ids.into_iter().filter_map(|id| saved(id).ok().flatten()).collect()
+    }
+
+    /// The encoding, BOM and line ending the editor shows for a document.
+    fn encoding_state(st: &DocState) -> (String, bool, LineEnding) {
+        (st.encoding.clone(), st.has_bom, st.doc.line_ending())
+    }
+
+    /// The editor reads these at open; no reply carries a change made by a reload back, so
+    /// tell it when `before` no longer holds.
+    fn announce_encoding(&self, doc: DocId, st: &DocState, before: (String, bool, LineEnding)) {
+        if before != Self::encoding_state(st) {
+            self.sink.emit(IdeEvent::DocEncoding {
+                doc,
+                encoding: st.encoding.clone(),
+                has_bom: st.has_bom,
+                line_ending: st.doc.line_ending().name().to_owned(),
+            });
+        }
+    }
+
+    /// Load Changes from Disk: drops the buffer's unsaved changes and reads its file again in
+    /// the buffer's encoding, after the file changed on disk (`IdeEvent::DocDiskConflict`).
+    pub fn discard_and_reload(&self, doc: DocId) -> IdeResult<()> {
+        self.with_doc(doc, |st| {
+            if st.uri.is_some() || st.binary {
+                return Err(IdeError::invalid("only a file's text can be reloaded from disk"));
+            }
+            let before = Self::encoding_state(st);
+            let loaded = Self::load_as(&st.path, &st.encoding, st.native_to_ascii)?;
+            st.has_bom = loaded.has_bom;
+            st.encoding_unsaved = false;
+            self.replace_locked(doc, st, &loaded.text)?;
+            st.synced(loaded.mtime_ms);
+            self.set_dirty(doc, st, false);
+            self.announce_encoding(doc, st, before);
+            Ok(())
+        })
+    }
+
+    /// The URI of a virtual document, or `None` for a file-backed one.
+    pub fn virtual_uri(&self, doc: DocId) -> IdeResult<Option<String>> {
+        self.with_doc(doc, |st| Ok(st.uri.clone()))
+    }
+
+    /// Whether this is an untitled (new-file) buffer: editable, no file behind
+    /// it until [`Documents::save_as`].
+    pub fn is_untitled(&self, doc: DocId) -> IdeResult<bool> {
+        self.with_doc(doc, |st| Ok(is_untitled(&st.path)))
+    }
+
+    /// The open untitled buffers: `(key, text, dirty)` — they belong to the
+    /// window rather than a project, and [`Documents::restore_untitled_buffer`]
+    /// carries them into a project's fresh document registry.
+    pub fn untitled_buffers(&self) -> Vec<(String, String, bool)> {
+        let slots: Vec<Slot> = self.registry.lock().docs.values().map(|e| e.slot.clone()).collect();
+        let mut out = Vec::new();
+        for slot in slots {
+            let st = slot.lock();
+            if !st.closed && is_untitled(&st.path) {
+                out.push((st.path.to_string_lossy().into_owned(), st.doc.text(), st.dirty));
+            }
+        }
+        out
+    }
+
+    /// Recreates an untitled buffer carried over from the window's previous
+    /// project: same key, same text, same dirty flag.
+    pub fn restore_untitled_buffer(&self, key: &str, text: &str, dirty: bool) -> IdeResult<()> {
+        let info = self.open_untitled(Some(key))?;
+        if info.text != text {
+            self.replace_all(info.id, text)?;
+        }
+        // `replace_all` marks the buffer dirty; the carried flag is authoritative.
+        self.with_doc(info.id, |st| {
+            self.set_dirty(info.id, st, dirty);
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// Re-decoded content of a virtual document ("Reload with Encoding"):
+    /// replaces the text and the encoding label, keeping the document
+    /// read-only and clean. The caller re-reads the origin (archive entry,
+    /// language server, Git blob) with the chosen encoding first.
+    pub fn replace_virtual(
+        &self,
+        doc: DocId,
+        text: &str,
+        encoding: &str,
+        has_bom: bool,
+    ) -> IdeResult<DocumentEncoding> {
+        self.with_doc(doc, |st| {
+            if st.uri.is_none() {
+                return Err(IdeError::invalid("not a virtual document"));
+            }
+            ide_vfs::encode("", encoding, false)?;
+            st.doc.set_line_ending(LineEnding::detect(text));
+            self.replace_locked(doc, st, text)?;
+            st.encoding = encoding.to_owned();
+            st.has_bom = has_bom;
+            st.large = text.len() as u64 > ide_vfs::LARGE_FILE_THRESHOLD;
+            // Reloading is not an edit: the buffer matches its source again.
+            self.set_dirty(doc, st, false);
+            Ok(DocumentEncoding { encoding: st.encoding.clone(), has_bom: st.has_bom })
+        })
+    }
+
+    /// Adds or removes the BOM on a UTF-8 document; the change is written on save.
+    pub fn set_bom(&self, doc: DocId, has_bom: bool) -> IdeResult<DocumentEncoding> {
+        self.with_doc(doc, |st| {
+            if st.read_only || (st.uri.is_some() && !is_untitled(&st.path)) {
+                return Err(read_only_error(&st.path));
+            }
+            if st.encoding != "utf-8" || st.native_to_ascii {
+                return Err(IdeError::invalid("the BOM can only be changed for UTF-8 documents"));
+            }
+            if st.has_bom != has_bom {
+                st.has_bom = has_bom;
+                st.clean_text = None;
+                self.set_dirty(doc, st, true);
+            }
+            Ok(DocumentEncoding { encoding: st.encoding.clone(), has_bom: st.has_bom })
         })
     }
 
     /// Re-checks open file buffers, including files outside the watched roots.
     /// Call from a blocking worker; unchanged files only need their metadata.
     pub fn sync_from_disk(&self) {
+        self.sync_open_documents(false);
+    }
+
+    /// Refreshes clean buffers after an IDE operation rewrites files. Such an
+    /// operation can preserve both file length and the timestamp's millisecond.
+    /// The open document's selected codec is retained.
+    pub fn sync_after_disk_change(&self) {
+        self.sync_open_documents(true);
+    }
+
+    fn sync_open_documents(&self, force_clean: bool) {
         let slots: Vec<Slot> = self.registry.lock().docs.values().map(|e| e.slot.clone()).collect();
         let paths: Vec<PathBuf> = slots
             .iter()
@@ -803,13 +1559,18 @@ impl Documents {
                     .then(|| st.path.clone())
             })
             .collect();
-        self.on_disk_changed(&paths);
+        self.reload_from_disk(&paths, force_clean, true);
     }
 
     /// Re-reads from disk after an external change. Clean documents reload
-    /// silently; dirty ones are left alone and reported via `IdeEvent::Notify`.
+    /// silently; dirty ones are left alone and reported via `IdeEvent::DocDiskConflict`.
     /// Changes matching our own last save are ignored.
     pub fn on_disk_changed(&self, paths: &[PathBuf]) {
+        self.reload_from_disk(paths, false, false);
+    }
+
+    /// `dedup`: blind scans skip files whose `(mtime, length)` stamp still matches.
+    fn reload_from_disk(&self, paths: &[PathBuf], force_clean: bool, dedup: bool) {
         for path in paths {
             let Some(id) = self.by_path(path) else { continue };
             let result = self.with_doc(id, |st| {
@@ -818,38 +1579,66 @@ impl Documents {
                 }
                 let Ok(meta) = std::fs::metadata(&st.path) else { return Ok(()) };
                 let mtime = ide_vfs::mtime_ms(&meta);
-                if mtime == st.disk_mtime && meta.len() == st.disk_len {
+                let unchanged = mtime == st.disk_mtime && meta.len() == st.disk_len;
+                // Blind scans trust the stamp. OS events are authoritative, but they also
+                // echo our own saves: a clean document whose stamp matches is re-checked by
+                // bytes — an external write that preserved both length and mtime differs
+                // from what saving this buffer would write, our own save's echo does not.
+                // Native-to-ascii properties documents and dirty documents keep the stamp
+                // dedup: the former's disk bytes legitimately differ from the buffer text,
+                // the latter, and a reported conflict, warn once per disk state.
+                if unchanged
+                    && (st.disk_conflict
+                        || ((!force_clean || st.dirty)
+                            && (dedup
+                                || st.dirty
+                                || st.native_to_ascii
+                                || ide_vfs::encode(&st.doc.text_for_save(), &st.encoding, st.has_bom)
+                                    .map(|bytes| bytes == std::fs::read(&st.path).unwrap_or_default())
+                                    .unwrap_or(true))))
+                {
                     return Ok(());
                 }
                 if st.dirty {
-                    st.disk_mtime = mtime;
-                    st.disk_len = meta.len();
-                    let name = st.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.sink.emit(IdeEvent::Notify {
-                        level: NotifyLevel::Warning,
-                        title: format!("{name} changed on disk"),
-                        body: Some(format!(
-                            "{} was modified externally but has unsaved changes in the editor. \
-                             Saving will overwrite the external changes.",
-                            st.path.display()
-                        )),
-                    });
+                    if !st.changed_on_disk(&meta) {
+                        return Ok(());
+                    }
+                    self.disk_conflict(id, st, Some(&meta));
                     return Ok(());
                 }
-                let defaults = self.file_defaults();
-                let loaded = Self::load_with_defaults(&st.path, &defaults)?;
-                st.native_to_ascii = defaults.native_to_ascii_for(&st.path);
-                st.disk_mtime = loaded.mtime_ms;
-                st.disk_len = disk_len(&st.path);
-                if loaded.binary || st.binary {
+                let loaded = if force_clean {
+                    Self::load_as(&st.path, &st.encoding, st.native_to_ascii)?
+                } else {
+                    let defaults = self.file_defaults();
+                    let native_to_ascii = defaults.native_to_ascii_for(&st.path);
+                    let loaded = if st.encoding_chosen {
+                        Self::load_as(&st.path, &st.encoding, native_to_ascii)?
+                    } else {
+                        Self::load_with_defaults(&st.path, &defaults, st.editorconfig.as_ref())?.0
+                    };
+                    st.native_to_ascii = native_to_ascii;
+                    loaded
+                };
+                if st.binary {
+                    st.disk_mtime = loaded.mtime_ms;
+                    st.disk_len = disk_len(&st.path);
+                    st.disk_conflict = false;
                     return Ok(());
                 }
+                // Keep the text, and keep autosave from writing it over the binary file.
+                if loaded.binary || turned_binary(st, &loaded)? {
+                    self.disk_conflict(id, st, Some(&meta));
+                    return Ok(());
+                }
+                let before = Self::encoding_state(st);
                 st.encoding = loaded.encoding;
                 st.has_bom = loaded.has_bom;
                 st.large = loaded.large;
                 let ec_eol = st.editorconfig.as_ref().and_then(|ec| ec.end_of_line);
                 st.doc.set_line_ending(ec_eol.unwrap_or_else(|| LineEnding::detect(&loaded.text)));
                 self.replace_locked(id, st, &loaded.text)?;
+                st.synced(loaded.mtime_ms);
+                self.announce_encoding(id, st, before);
                 Ok(())
             });
             if let Err(e) = result {
@@ -857,4 +1646,12 @@ impl Documents {
             }
         }
     }
+}
+
+/// The first line of a file, read no further than a hashbang needs; `None` when it can't be read.
+fn first_line_on_disk(path: &Path) -> Option<String> {
+    use std::io::{BufRead, Read};
+    let mut line = String::new();
+    std::io::BufReader::new(std::fs::File::open(path).ok()?.take(1024)).read_line(&mut line).ok()?;
+    Some(line)
 }

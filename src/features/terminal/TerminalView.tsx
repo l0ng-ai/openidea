@@ -1,61 +1,85 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
 import { useProject } from "@/platform/project";
-import { toolWindowService } from "@/workbench/contributions";
+import { isRemoteWindow, projectLocation, useRemote } from "@/platform/remote";
+import { EDITOR_TAB_MIME, toolWindowService } from "@/workbench/contributions";
+import { ToolWindowHeader, useOwnToolWindowHeader } from "@/workbench/toolwindows/ToolWindows";
 import { usePlatform } from "@/platform/platformInfo";
 import { commands, isTauri } from "@/platform/ipc";
+import { useTx } from "@/platform/i18n";
+import { workflowSettings } from "@/platform/workflowSettings";
 import {
+  Badge,
+  dropZoneAt,
   IconButton,
   Input,
   Menu,
   Popup,
+  registerDropTarget,
   showContextMenu,
+  Spinner,
   SplitGroup,
   SplitHandle,
   SplitPanel,
   Tabs,
+  type DropEdge,
   type MenuItem,
   type TabItem,
 } from "@/ui";
 import {
+  activateGroup,
+  activeSession,
   getSession,
+  groupDropIndex,
+  groupTabs,
+  layoutGroups,
+  moveTab,
+  moveTabToSplit,
   newTab,
   publishFocus,
+  refitSessions,
+  syncTerminalProject,
   renameTab,
-  requestClosePane,
-  requestCloseTab,
+  requestCloseSession,
+  requestCloseTabs,
   selectTab,
   tabFullTitle,
   tabTitle,
+  topRightGroup,
   useTerminals,
-  type PaneLayout,
+  waitForTerminalRestore,
+  type GroupLayout,
   type TerminalTab,
 } from "./store";
-import { TerminalFindBar } from "./FindBar";
+import { TERMINAL_TAB_MIME, cliEditorPayload, moveEditorToTerminal } from "./cli";
+import { openTerminalFind, TerminalFindBar } from "./FindBar";
 import styles from "./Terminal.module.css";
 
 const TAB_PREFIX = "openidea-terminal";
+const TAB_MIME = TERMINAL_TAB_MIME;
 
-/** Full title when the label is trimmed, then the working directory. */
+/** Session title and working directory, even when available space trims the label. */
 function tabTooltip(tab: TerminalTab, sessions: Parameters<typeof tabTitle>[1]): string | undefined {
   const full = tabFullTitle(tab, sessions);
-  const cwd = sessions?.[tab.activePane]?.cwd;
-  if (full === tabTitle(tab, sessions)) return cwd;
+  const cwd = sessions?.[tab.session]?.cwd;
+  if (full === tab.name) return cwd;
   return cwd ? `${full}\n${cwd}` : full;
 }
 
-function TerminalPane({ sessionKey, autofocus }: { sessionKey: string; autofocus: boolean }) {
+function TerminalPane({ sessionKey, active, autofocus }: { sessionKey: string; active: boolean; autofocus: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const status = useTerminals((s) => s.sessions[sessionKey]?.status);
-  const follow = useTerminals((s) => s.sessions[sessionKey]?.follow ?? true);
 
+  // Hidden tabs stay unopened. xterm.open() under display:none measures a 0 cell
+  // and the textarea never accepts input, even after the tab is shown.
   useLayoutEffect(() => {
+    if (!active) return;
     const el = ref.current;
     const session = getSession(sessionKey);
     if (!el || !session) return;
     session.attach(el);
     return () => session.detach(el);
-  }, [sessionKey]);
+  }, [sessionKey, active]);
 
   return (
     <div
@@ -68,17 +92,7 @@ function TerminalPane({ sessionKey, autofocus }: { sessionKey: string; autofocus
         if (e.target === e.currentTarget) getSession(sessionKey)?.focus();
       }}
       onContextMenu={(e) => paneMenu(e, sessionKey)}
-    >
-      <div className={styles.paneActions} role="toolbar" aria-label="Terminal actions">
-        <IconButton
-          icon="arrow-down"
-          iconSize={14}
-          title="Scroll to End"
-          pressed={follow}
-          onClick={() => getSession(sessionKey)?.setFollow(!follow)}
-        />
-      </div>
-    </div>
+    />
   );
 }
 
@@ -86,9 +100,30 @@ function paneMenu(e: MouseEvent, key: string) {
   e.preventDefault();
   const session = getSession(key);
   if (!session) return;
+  // Right-clicking focuses the terminal, like IDEA; otherwise the menu closing
+  // restores focus to whatever was focused before it, often the editor.
+  session.focus();
+  if (rightClickPastes(e, workflowSettings().terminal.rightClickPaste)) {
+    void session.pasteClipboard();
+    return;
+  }
   const exited = session.state.status === "exited" || session.state.status === "error";
   const mac = usePlatform.getState().os === "macos";
   const items: MenuItem[] = [
+    { label: "Find in Terminal", icon: "search", shortcut: mac ? "⌘F" : undefined, run: openTerminalFind },
+    { kind: "action", action: "terminal.new" },
+    ...(exited ? [{ label: "Restart Session", icon: "rerun", run: () => session.restart() }] : []),
+    {
+      label: "Close Session",
+      icon: "close",
+      run: () =>
+        void requestCloseSession(key).then((closed) => {
+          if (!closed) return;
+          if (useTerminals.getState().tabs.length === 0) toolWindowService().hide("terminal");
+          else requestAnimationFrame(() => activeSession()?.focus());
+        }),
+    },
+    { kind: "separator" },
     {
       label: "Copy",
       icon: "copy",
@@ -99,12 +134,7 @@ function paneMenu(e: MouseEvent, key: string) {
     {
       label: "Paste",
       shortcut: mac ? "⌘V" : "Ctrl+Shift+V",
-      run: () => {
-        void navigator.clipboard
-          ?.readText()
-          .then((t) => t && session.paste(t))
-          .catch(() => undefined);
-      },
+      run: () => void session.pasteClipboard(),
     },
     { label: "Select All", run: () => session.term.selectAll() },
     { kind: "separator" },
@@ -112,26 +142,23 @@ function paneMenu(e: MouseEvent, key: string) {
     { kind: "separator" },
     { kind: "action", action: "terminal.splitRight" },
     { kind: "action", action: "terminal.splitDown" },
-    { label: "Close Session", icon: "close", run: () => void requestClosePane(key) },
   ];
-  if (exited)
-    items.splice(
-      0,
-      0,
-      { label: "Restart Session", icon: "rerun", run: () => session.restart() },
-      { kind: "separator" },
-    );
   showContextMenu(e, items);
 }
 
-function TabPanes({ tab, active }: { tab: TerminalTab; active: boolean }) {
-  return <LayoutNode node={tab.layout} tab={tab} active={active} />;
+/** With Paste on right click on, a plain right-click pastes; Ctrl or Shift + right-click still opens the menu. */
+export function rightClickPastes(e: { ctrlKey: boolean; shiftKey: boolean }, enabled: boolean): boolean {
+  return enabled && !e.ctrlKey && !e.shiftKey;
 }
 
-function LayoutNode({ node, tab, active }: { node: PaneLayout; tab: TerminalTab; active: boolean }) {
-  if (typeof node === "string") {
-    return <TerminalPane sessionKey={node} autofocus={active && node === tab.activePane} />;
-  }
+/** The groups of a split window whose headers show its title and its buttons. */
+interface Corners {
+  title: string;
+  actions: string;
+}
+
+function LayoutNode({ node, corners }: { node: GroupLayout; corners: Corners | null }) {
+  if (typeof node === "string") return <TabGroup group={node} corners={corners} />;
   return (
     <SplitGroup orientation={node.orientation} className={styles.split} id={`terminal-split-${node.id}`}>
       {node.children.map((child, i) => {
@@ -140,12 +167,96 @@ function LayoutNode({ node, tab, active }: { node: PaneLayout; tab: TerminalTab;
           <Fragment key={id}>
             {i > 0 && <SplitHandle />}
             <SplitPanel id={id} minSize={60} className={styles.splitPanel}>
-              <LayoutNode node={child} tab={tab} active={active} />
+              <LayoutNode node={child} corners={corners} />
             </SplitPanel>
           </Fragment>
         );
       })}
     </SplitGroup>
+  );
+}
+
+/** A tab group: its own header while the window is split, then its selected tab's terminal. */
+function TabGroup({ group, corners }: { group: string; corners: Corners | null }) {
+  const allTabs = useTerminals((s) => s.tabs);
+  const selected = useTerminals((s) => s.selected[group] ?? null);
+  const activeTab = useTerminals((s) => s.activeTab);
+  const tabs = useMemo(() => groupTabs(allTabs, group), [allTabs, group]);
+  const active = tabs.find((t) => t.id === activeTab);
+
+  // A tab dropped on this group, like an editor tab on a pane: an edge of the terminal
+  // splits off a new group, the middle (and the header's empty part) joins at the end.
+  // The strip, the innermost target, still picks the exact slot.
+  const ref = useRef<HTMLDivElement>(null);
+  const panelsRef = useRef<HTMLDivElement>(null);
+  const [dropZone, setDropZone] = useState<DropEdge | "center" | null>(null);
+  const focusRaf = useRef(0);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const zoneAt = (id: string, x: number, y: number): DropEdge | "center" | null => {
+      const { tabs } = useTerminals.getState();
+      const rect = panelsRef.current?.getBoundingClientRect();
+      const zone = rect && y >= rect.top ? dropZoneAt(x, y, rect) : "center";
+      if (zone === "center") return groupDropIndex(tabs, id, group) === null ? null : zone;
+      const tab = tabs.find((t) => t.id === id);
+      return tab && (tab.group !== group || groupTabs(tabs, group).length > 1) ? zone : null;
+    };
+    const editorZoneAt = (x: number, y: number): DropEdge | "center" => {
+      const rect = panelsRef.current?.getBoundingClientRect();
+      const zone = rect && y >= rect.top ? dropZoneAt(x, y, rect) : "center";
+      return zone !== "center" && groupTabs(useTerminals.getState().tabs, group).length === 0 ? "center" : zone;
+    };
+    return registerDropTarget(el, {
+      accepts: (type, data) =>
+        type === TAB_MIME || (type === EDITOR_TAB_MIME && cliEditorPayload(data.payload) !== null),
+      over: (data, x, y) =>
+        setDropZone(data.type === EDITOR_TAB_MIME ? editorZoneAt(x, y) : zoneAt(data.payload, x, y)),
+      leave: () => setDropZone(null),
+      drop: (data, x, y) => {
+        setDropZone(null);
+        if (data.type === EDITOR_TAB_MIME) {
+          const input = cliEditorPayload(data.payload);
+          if (!input) return;
+          const zone = editorZoneAt(x, y);
+          void moveEditorToTerminal(input, zone === "center" ? { group } : { group, edge: zone });
+          return;
+        }
+        const zone = zoneAt(data.payload, x, y);
+        if (!zone) return;
+        if (zone === "center") moveTab(data.payload, group, groupTabs(useTerminals.getState().tabs, group).length);
+        else moveTabToSplit(data.payload, group, zone);
+        focusActiveTab(focusRaf);
+      },
+    });
+  }, [group]);
+
+  return (
+    <div ref={ref} className={styles.group}>
+      {corners && (
+        <ToolWindowHeader title={corners.title === group} actions={corners.actions === group} closeTarget={!!active}>
+          <GroupTabs group={group} />
+        </ToolWindowHeader>
+      )}
+      <div className={styles.output}>
+        {active && <TerminalFindBar sessionKey={active.session} />}
+        <div ref={panelsRef} className={styles.panels}>
+          {dropZone && <div className={clsx(styles.dropZone, styles[`drop-${dropZone}`])} />}
+          {tabs.map((t) => (
+            <div
+              key={t.id}
+              role="tabpanel"
+              id={`${TAB_PREFIX}-panel-${t.id}`}
+              aria-labelledby={`${TAB_PREFIX}-tab-${t.id}`}
+              className={styles.panel}
+              hidden={t.id !== selected}
+            >
+              <TerminalPane sessionKey={t.session} active={t.id === selected} autofocus={t.id === activeTab} />
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -174,10 +285,14 @@ function RenamePopup({ tab, anchor, onClose }: { tab: TerminalTab; anchor: Eleme
 }
 
 export function TerminalView() {
-  const tabs = useTerminals((s) => s.tabs);
-  const activeTab = useTerminals((s) => s.activeTab);
+  const layout = useTerminals((s) => s.layout);
   const root = useProject((s) => s.project?.root);
+  const remoteSession = useRemote((s) => s.session);
+  const scope = projectLocation(root);
   const rootRef = useRef<HTMLDivElement>(null);
+  const split = typeof layout !== "string";
+  // Split, each group shows a header of its own, as in IDEA.
+  useOwnToolWindowHeader(split);
 
   // Showing an empty terminal window opens a "Local" tab, like IDEA. The window stays
   // mounted while hidden, so wait until it takes space again (not right after the last
@@ -185,15 +300,35 @@ export function TerminalView() {
   useEffect(() => {
     const el = rootRef.current;
     if (!root || !el) return;
+    let alive = true;
     const ensureTab = () => {
-      if (el.clientHeight > 0 && useTerminals.getState().tabs.length === 0) newTab(root);
+      if (!alive || el.clientHeight <= 0) return;
+      // Restore this project's tabs once the pane is actually visible. A project
+      // switch while the runtime is loaded restores from the project subscription.
+      syncTerminalProject(root, scope);
+      if (useTerminals.getState().tabs.length === 0) {
+        if (isRemoteWindow()) {
+          void waitForTerminalRestore().then(() => {
+            if (!alive || el.clientHeight <= 0 || useProject.getState().project?.root !== root) return;
+            if (useTerminals.getState().tabs.length === 0) newTab(root);
+            refitSessions();
+          });
+          return;
+        }
+        newTab(root);
+      }
+      // Sessions created while this window was hidden open once it actually has a box.
+      refitSessions();
     };
     ensureTab();
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(ensureTab);
     ro.observe(el);
-    return () => ro.disconnect();
-  }, [root]);
+    return () => {
+      alive = false;
+      ro.disconnect();
+    };
+  }, [root, scope, remoteSession]);
 
   return (
     <div
@@ -202,21 +337,10 @@ export function TerminalView() {
       onFocusCapture={(e) => publishFocus(!!(e.target as Element).closest?.("[data-terminal-session]"))}
       onBlurCapture={() => publishFocus(false)}
     >
-      <TerminalFindBar sessionKey={tabs.find((t) => t.id === activeTab)?.activePane ?? null} />
-      <div className={styles.panels}>
-        {tabs.map((t) => (
-          <div
-            key={t.id}
-            role="tabpanel"
-            id={`${TAB_PREFIX}-panel-${t.id}`}
-            aria-labelledby={`${TAB_PREFIX}-tab-${t.id}`}
-            className={styles.panel}
-            hidden={t.id !== activeTab}
-          >
-            <TabPanes tab={t} active={t.id === activeTab} />
-          </div>
-        ))}
-      </div>
+      <LayoutNode
+        node={layout}
+        corners={split ? { title: layoutGroups(layout)[0]!, actions: topRightGroup(layout) } : null}
+      />
     </div>
   );
 }
@@ -245,66 +369,109 @@ export function shellItems(paths: string[]): MenuItem[] {
     action: "terminal.newPredefinedSession",
     arg: p,
     label: paths.filter((q) => name(q) === name(p)).length > 1 ? `${name(p)} (${p})` : name(p),
+    verbatim: true,
     icon: "",
   }));
 }
 
-/** Session tabs shown in the tool window header: "Local ×  +  ▾". */
+/** Session tabs shown in the tool window header while it isn't split: "Local ×  +  ▾". */
 export function TerminalTabs() {
-  const tabs = useTerminals((s) => s.tabs);
-  const activeTab = useTerminals((s) => s.activeTab);
+  const group = useTerminals((s) => layoutGroups(s.layout)[0]!);
+  return <GroupTabs group={group} />;
+}
+
+/** Focuses the active tab's terminal once the panes have (re-)mounted. */
+function focusActiveTab(raf: { current: number }) {
+  cancelAnimationFrame(raf.current);
+  raf.current = requestAnimationFrame(() => activeSession()?.focus());
+}
+
+/** A tab group's session tabs. */
+function GroupTabs({ group }: { group: string }) {
+  const allTabs = useTerminals((s) => s.tabs);
+  const selected = useTerminals((s) => s.selected[group] ?? null);
   const sessions = useTerminals((s) => s.sessions);
+  const split = useTerminals((s) => typeof s.layout !== "string");
+  const tabs = useMemo(() => groupTabs(allTabs, group), [allTabs, group]);
   const [renaming, setRenaming] = useState<{ id: string; anchor: Element } | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [shells, setShells] = useState<string[]>([]);
   const menuRef = useRef<HTMLButtonElement>(null);
   const focusRaf = useRef(0);
+  const tx = useTx();
 
   const items: TabItem[] = tabs.map((t) => {
-    const status = t.panes.map((p) => sessions[p]?.status);
-    const dead = status.every((s) => s === "exited" || s === "error");
+    const session = sessions[t.session];
+    const status = session?.status;
+    const dead = status === "exited" || status === "error";
+    // Running / done marker (#2233): a command at work spins, a finished one
+    // shows a filled dot, an idle shell at the prompt shows none. Nor does a
+    // program waiting for input, such as an agent CLI between turns (#3831):
+    // by its own progress report (OSC 9;4), else by whether it keeps drawing.
+    const busy = !!session?.working || status === "starting";
+    const mark = busy ? (
+      <Spinner size={10} variant="spokes" label="Running" />
+    ) : dead ? (
+      <Badge dot tone={status === "error" ? "danger" : "neutral"}>
+        {status === "error" ? "Failed" : "Exited"}
+      </Badge>
+    ) : session?.unseenDone ? (
+      // A finished command not seen yet (#3712): clears when the tab is focused
+      // or opened from its notification.
+      <Badge dot tone="accent">
+        {tx("Finished")}
+      </Badge>
+    ) : null;
     return {
       id: t.id,
       label: tabTitle(t, sessions),
+      // A renamed tab or the running program's title; the default name stays localized.
+      verbatim: tabTitle(t, sessions) !== t.name,
       closable: true,
       italic: dead,
       color: dead ? "var(--fg-subtle)" : undefined,
       tooltip: tabTooltip(t, sessions),
+      trailing: mark ?? undefined,
     };
   });
 
-  const onClose = async (id: string) => {
-    if (!(await requestCloseTab(id))) return;
+  const closeTabs = async (ids: string[]) => {
+    if (!(await requestCloseTabs(ids))) return;
     if (useTerminals.getState().tabs.length === 0) toolWindowService().hide("terminal");
+    else focusActiveTab(focusRaf);
   };
+  const onClose = (id: string) => closeTabs([id]);
 
   const tabMenu = (id: string, e: MouseEvent) => {
     e.preventDefault();
     const anchor = (e.currentTarget as Element) ?? null;
+    const others = tabs.length > 1;
     showContextMenu(e, [
       { label: "Rename Session…", icon: "edit", run: () => setRenaming({ id, anchor }) },
+      { kind: "action", action: "terminal.moveToEditor", arg: id },
       { kind: "separator" },
+      // IDEA's content tab menu: Close Tab, Close All Tabs, Close Other Tabs.
       { label: "Close Tab", icon: "close", run: () => void onClose(id) },
+      { label: "Close All Tabs", run: () => void closeTabs(tabs.map((t) => t.id)) },
       {
         label: "Close Other Tabs",
-        disabled: tabs.length < 2,
-        run: async () => {
-          for (const t of tabs.filter((x) => x.id !== id)) if (!(await requestCloseTab(t.id))) return;
-        },
+        disabled: !others,
+        run: () => void closeTabs(tabs.filter((x) => x.id !== id).map((t) => t.id)),
       },
+      { kind: "separator" },
+      // IDEA's tool window splits: each part gets its own tabs.
+      { kind: "action", action: "terminal.splitRight", arg: id },
+      ...(others ? [{ kind: "action" as const, action: "terminal.splitAndMoveRight", arg: id }] : []),
+      { kind: "action", action: "terminal.splitDown", arg: id },
+      ...(others ? [{ kind: "action" as const, action: "terminal.splitAndMoveDown", arg: id }] : []),
+      ...(split ? [{ kind: "action" as const, action: "terminal.unsplit", arg: group }] : []),
     ]);
   };
 
   const renameTarget = renaming && tabs.find((t) => t.id === renaming.id);
-  const moreItems: MenuItem[] = [
-    { kind: "action", action: "terminal.new" },
-    { kind: "separator" },
-    { kind: "header", label: "New Predefined Session" },
+  const sessionItems: MenuItem[] = [
     ...shellItems(shells),
     { kind: "action", action: "ssh.startSession", label: "SSH Session…" },
-    { kind: "separator" },
-    { kind: "action", action: "terminal.splitRight" },
-    { kind: "action", action: "terminal.splitDown" },
     { kind: "separator" },
     { kind: "action", action: "file.settings", arg: "tools.terminal", label: "Settings", icon: "settings" },
   ];
@@ -323,37 +490,63 @@ export function TerminalTabs() {
     >
       <Tabs
         variant="compact"
+        layout="fit"
         className={styles.tabStrip}
         aria-label="Terminal sessions"
         items={items}
-        activeId={activeTab}
+        activeId={selected}
         onSelect={(id) => {
           selectTab(id);
-          cancelAnimationFrame(focusRaf.current);
-          focusRaf.current = requestAnimationFrame(() => {
-            const tab = useTerminals.getState().tabs.find((t) => t.id === id);
-            if (tab) getSession(tab.activePane)?.focus();
-          });
+          focusActiveTab(focusRaf);
         }}
         onClose={(id) => void onClose(id)}
         onContextMenu={tabMenu}
         panelIdPrefix={TAB_PREFIX}
+        dnd={{
+          type: TAB_MIME,
+          payload: (id) => id,
+          onDrop: (id, index) => {
+            moveTab(id, group, index);
+            focusActiveTab(focusRaf);
+          },
+          accepts: (data) => data.type === EDITOR_TAB_MIME && cliEditorPayload(data.payload) !== null,
+          onExternalDrop: (data, index) => {
+            const input = cliEditorPayload(data.payload);
+            if (input) void moveEditorToTerminal(input, { group, index });
+          },
+        }}
         trailing={
           <div className={styles.tabActions}>
-            <IconButton icon="plus" size="small" action="terminal.new" title="New Tab" />
+            {/* New Tab and the menu's actions go to this group. */}
+            <IconButton
+              icon="plus"
+              size="small"
+              action="terminal.new"
+              title="New Tab"
+              onClick={() => activateGroup(group)}
+            />
             <IconButton
               ref={menuRef}
-              icon="chevron-down"
+              icon="toolbar-expand"
               size="small"
-              title="More Terminal Options"
+              title="New Predefined Session"
               aria-haspopup="menu"
               aria-expanded={menuOpen}
               onClick={() => {
-                if (!menuOpen) void availableShells().then(setShells);
+                if (!menuOpen) {
+                  activateGroup(group);
+                  void availableShells().then(setShells);
+                }
                 setMenuOpen((v) => !v);
               }}
             />
-            <Menu open={menuOpen} anchor={menuRef} items={moreItems} onClose={() => setMenuOpen(false)} />
+            <Menu
+              open={menuOpen}
+              anchor={menuRef}
+              items={sessionItems}
+              aria-label={tx("New Predefined Session")}
+              onClose={() => setMenuOpen(false)}
+            />
           </div>
         }
       />

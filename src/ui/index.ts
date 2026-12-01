@@ -2,19 +2,26 @@ export * from "./icons";
 export * from "./Button";
 export * from "./FloatingToolbar";
 export * from "./Kbd";
+export * from "./Mnemonic";
 export * from "./Tooltip";
 export * from "./Input";
 export * from "./Checkbox";
 export * from "./Select";
 export * from "./Tabs";
+export * from "./Toolbar";
 export {
   FILES_DRAG,
+  REMOTE_FILES_DRAG,
   dragRequiresAlt,
+  beginDrag,
   dragSession,
+  dropZoneAt,
+  isOutsideWindow,
   registerDropTarget,
   setDragRequiresAlt,
   startPointerDrag,
   type DragSession,
+  type DropEdge,
 } from "./pointerDrag";
 export * from "./Tree";
 export * from "./List";
@@ -22,6 +29,7 @@ export * from "./Popup";
 export * from "./Menu";
 export * from "./Dialog";
 export * from "./Splitter";
+export { Scrollbar, hideNativeScrollbar } from "./Scrollbar";
 export * from "./SourcePreview";
 export * from "./Feedback";
 export * from "./HighlightedText";
@@ -29,7 +37,13 @@ export { fuzzyMatch, wordMatch } from "./match";
 export { badgeKind } from "./symbolKind";
 export { acquirePopup, isPopupOpen } from "./popupState";
 export * from "./BarButton";
-export { lazyComponent, prefetchLazyComponents } from "./lazy";
-export { T } from "./T";
+export { lazyComponent, lazyWhen, prefetchLazyComponents, type LazyComponent } from "./lazy";
+export { Given, T } from "./T";
 export { selectableText, copyMenuFor, copyText } from "./selectableText";
-export { useSelectionBoundary } from "./useSelectionBoundary";
+export { selectReadingPane, useSelectionBoundary, useSelectionVisibility } from "./useSelectionBoundary";
+export { lockDragCursor, type DragCursor } from "./dragCursor";
+export { useSanitizedField } from "./useSanitizedField";
+export { useFrozenWhileWindowResizes } from "./useFrozenWhileWindowResizes";
+export * from "./rowSelection";
+export * from "./LogPane";
+export * from "./Chip";

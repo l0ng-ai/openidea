@@ -12,8 +12,11 @@ import {
   isTauri,
   onIdeEvent,
   type DocId,
+  type DocumentEncoding,
   type DocumentInfo,
+  type DocumentLanguage,
   type FoldRange,
+  type IdeEvent,
   type LanguageInfo_Serialize,
   type LineEnding,
   type OutlineItem,
@@ -21,68 +24,117 @@ import {
   type SyntaxHighlights,
   type TextChange,
 } from "@/platform/ipc";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+
+import { EditorState } from "@codemirror/state";
+import { customRegions } from "./cm/regions";
 
 export type LanguageInfo = LanguageInfo_Serialize;
 
 export interface DocPatchedEvent {
+  workspaceEdit?: boolean;
   doc: DocId;
   baseVersion: number;
   version: number;
   changes: TextChange[];
 }
 
+export type DocDirtyEvent = Extract<IdeEvent, { type: "docDirty" }>;
+
 export interface DocBackend {
   open(path: string): Promise<DocumentInfo>;
-  /** Opens the read-only virtual document behind a non-`file:` URI (library class contents). */
+  /** Opens a read-only language-server document (library or disk class contents). */
   openVirtual(uri: string): Promise<DocumentInfo>;
+  /** Opens (or re-references) an editable untitled buffer (`untitled:Untitled-N`); `null` mints one. */
+  openUntitled(name: string | null): Promise<DocumentInfo>;
+  /** Save As for an untitled buffer: writes it to `path` and re-keys the document. */
+  saveAs(doc: DocId, path: string): Promise<DocumentInfo>;
+  /** Copies a real file's current buffer to `path`; `false` when it already names the source. */
+  copyAs(doc: DocId, path: string): Promise<boolean>;
   close(doc: DocId): Promise<void>;
   edit(doc: DocId, baseVersion: number, changes: TextChange[]): Promise<number>;
   save(doc: DocId): Promise<void>;
+  /** An automatic save; `false` when the file changed on disk after the buffer was edited (nothing written). */
+  autosave?(doc: DocId): Promise<boolean>;
   /** Re-check every open file for external changes missed by file watchers. */
   syncFromDisk?(): Promise<void>;
   snapshot(doc: DocId): Promise<DocumentInfo>;
   setLineEnding(doc: DocId, lineEnding: LineEnding): Promise<void>;
-  /** "Reload with Encoding" (`reload`) or "Convert to Encoding"; resolves to the new encoding. */
-  setEncoding(doc: DocId, encoding: string, reload: boolean): Promise<string>;
+  /** "Reload with Encoding" (`reload`) or "Convert to Encoding"; resolves to the new encoding and BOM state. */
+  setEncoding(doc: DocId, encoding: string, reload: boolean): Promise<DocumentEncoding>;
+  /** Keeps the encoding the user chose for a project file in the project's settings, for the next time it opens. */
+  rememberEncoding?(doc: DocId): Promise<void>;
+  /** Adds or removes the BOM on a UTF-8 document; the change is written on save. */
+  setBom(doc: DocId, hasBom: boolean): Promise<DocumentEncoding>;
   outline(doc: DocId): Promise<OutlineItem[]>;
   folding(doc: DocId): Promise<FoldRange[]>;
   /** Tree-sitter highlighting, for languages without a CodeMirror mode. */
   highlights(doc: DocId): Promise<SyntaxHighlights>;
   selectionRanges(doc: DocId, offset: number): Promise<Range[]>;
   languages(): Promise<LanguageInfo[]>;
-  /** The `DocumentInfo.uiMode` a file would open with, without opening it (previews). */
-  uiModeOf?(path: string): Promise<string | null>;
+  /**
+   * The language and `DocumentInfo.uiMode` a file opens with, without opening it (previews,
+   * diffs); `firstLine` is the shown text's, for hashbangs (default: the file's own).
+   */
+  languageOf?(path: string, firstLine?: string): Promise<DocumentLanguage>;
   onPatched(handler: (e: DocPatchedEvent) => void): () => void;
-  onDirty(handler: (e: { doc: DocId; dirty: boolean }) => void): () => void;
+  onDirty(handler: (e: DocDirtyEvent) => void): () => void;
   /** Files changed on disk (used to refresh nothing but closed-file state). */
   onFsChanged?(handler: (e: { removed: string[] }) => void): () => void;
+  /** A file changed on disk (or was deleted) while its buffer had unsaved changes, which the buffer kept. */
+  onDiskConflict?(handler: (e: { doc: DocId; path: string; deleted: boolean }) => void): () => void;
+  /** Load Changes from Disk: drops the buffer's unsaved changes and reads its file again. */
+  reloadDiscarding?(doc: DocId): Promise<void>;
+  /**
+   * Every OpenIDEA window lost focus to another application. Also seen while focus is in a frame
+   * (a plugin's web view), which hides the window's own `blur`.
+   */
+  onApplicationDeactivated?(handler: () => void): () => void;
   /**
    * An open document's language changed (Settings › File Types, Override File
    * Type), or its own mode (`DocumentInfo.uiMode`).
    */
   onLanguage?(handler: (e: { doc: DocId; language: string; uiMode: string | null }) => void): () => void;
+  /** A reload from disk changed an open document's encoding, BOM or line ending. */
+  onEncoding?(
+    handler: (e: { doc: DocId; encoding: string; hasBom: boolean; lineEnding: LineEnding }) => void,
+  ): () => void;
 }
 
 export const ipcBackend: DocBackend = {
   open: (path) => call(commands.docOpen(path)),
   openVirtual: (uri) => call(commands.docOpenVirtual(uri)),
+  openUntitled: (name) => call(commands.docOpenUntitled(name)),
+  saveAs: (doc, path) => call(commands.docSaveAs(doc, path)),
+  copyAs: (doc, path) => call(commands.docCopyAs(doc, path)),
   close: async (doc) => void (await call(commands.docClose(doc))),
   edit: (doc, baseVersion, changes) => call(commands.docEdit(doc, baseVersion, { changes })),
   save: async (doc) => void (await call(commands.docSave(doc))),
+  autosave: (doc) => call(commands.docAutosave(doc)),
   syncFromDisk: async () => void (await call(commands.docSyncFromDisk())),
   snapshot: (doc) => call(commands.docSnapshot(doc)),
   setLineEnding: async (doc, le) => void (await call(commands.docSetLineEnding(doc, le))),
   setEncoding: (doc, encoding, reload) => call(commands.docSetEncoding(doc, encoding, reload)),
+  rememberEncoding: async (doc) => void (await call(commands.docRememberEncoding(doc))),
+  setBom: (doc, hasBom) => call(commands.docSetBom(doc, hasBom)),
   outline: (doc) => call(commands.docOutline(doc)),
   folding: (doc) => call(commands.docFolding(doc)),
   highlights: (doc) => call(commands.docHighlights(doc)),
   selectionRanges: (doc, offset) => call(commands.docSelectionRanges(doc, offset)),
   languages: () => commands.languages(),
-  uiModeOf: (path) => call(commands.docUiMode(path)),
+  languageOf: (path, firstLine) => call(commands.docLanguage(path, firstLine ?? null)),
   onPatched: (h) => onIdeEvent("docPatched", (e) => h(e)),
   onDirty: (h) => onIdeEvent("docDirty", (e) => h(e)),
   onFsChanged: (h) => onIdeEvent("fsChanged", (e) => h(e)),
+  onDiskConflict: (h) => onIdeEvent("docDiskConflict", (e) => h(e)),
+  reloadDiscarding: async (doc) => void (await call(commands.docReloadFromDisk(doc))),
+  onApplicationDeactivated: (h) => {
+    if (!isTauri()) return () => {};
+    const listener = getCurrentWebviewWindow().listen("ide://application-deactivated", () => h());
+    return () => void listener.then((unlisten) => unlisten());
+  },
   onLanguage: (h) => onIdeEvent("docLanguage", (e) => h(e)),
+  onEncoding: (h) => onIdeEvent("docEncoding", (e) => h({ ...e, lineEnding: e.lineEnding as LineEnding })),
 };
 
 // ---------------------------------------------------------------------------
@@ -93,9 +145,11 @@ interface MemDoc {
   path: string;
   text: string;
   saved: string;
+  savedBom: boolean;
   version: number;
   refs: number;
   lineEnding: LineEnding;
+  hasBom: boolean;
   readOnly: boolean;
   language: string;
   uiMode?: string;
@@ -103,7 +157,11 @@ interface MemDoc {
 }
 
 const EXT_LANG: Record<string, string> = {
+  http: "http",
+  rest: "http",
   ts: "typescript",
+  mts: "typescript",
+  cts: "typescript",
   tsx: "typescriptreact",
   js: "javascript",
   jsx: "javascriptreact",
@@ -111,11 +169,15 @@ const EXT_LANG: Record<string, string> = {
   kt: "kotlin",
   kts: "kotlin",
   java: "java",
+  cs: "csharp",
   py: "python",
   gd: "gdscript",
   go: "go",
   json: "json",
   md: "markdown",
+  adoc: "asciidoc",
+  asciidoc: "asciidoc",
+  rst: "restructuredtext",
   css: "css",
   html: "html",
   yml: "yaml",
@@ -129,13 +191,15 @@ const EXT_LANG: Record<string, string> = {
   cmd: "bat",
   sql: "sql",
   xml: "xml",
+  svg: "xml",
+  vue: "vue",
 };
 
 const MEM_LANGUAGES: LanguageInfo[] = [
   {
     id: "typescript",
     name: "TypeScript",
-    extensions: ["ts"],
+    extensions: ["ts", "mts", "cts"],
     uiMode: "TypeScript",
     lineComment: "//",
     blockComment: ["/*", "*/"],
@@ -214,6 +278,24 @@ const MEM_LANGUAGES: LanguageInfo[] = [
     indent: { tabSize: 2, insertSpaces: true },
   },
   {
+    id: "asciidoc",
+    name: "AsciiDoc",
+    extensions: ["adoc", "asciidoc"],
+    uiMode: "AsciiDoc",
+    lineComment: "//",
+    blockComment: null,
+    indent: { tabSize: 2, insertSpaces: true },
+  },
+  {
+    id: "restructuredtext",
+    name: "reStructuredText",
+    extensions: ["rst"],
+    uiMode: "reStructuredText",
+    lineComment: "..",
+    blockComment: null,
+    indent: { tabSize: 3, insertSpaces: true },
+  },
+  {
     id: "markdown",
     name: "Markdown",
     extensions: ["md"],
@@ -240,6 +322,24 @@ const MEM_LANGUAGES: LanguageInfo[] = [
     blockComment: null,
     indent: { tabSize: 4, insertSpaces: true },
   },
+  {
+    id: "sql",
+    name: "SQL",
+    extensions: ["sql", "ddl", "dml", "psql", "pgsql", "mysql"],
+    uiMode: "SQL",
+    lineComment: "--",
+    blockComment: ["/*", "*/"],
+    indent: { tabSize: 4, insertSpaces: true },
+  },
+  ...["xml", "html", "vue", "css"].map((id): LanguageInfo => ({
+    id,
+    name: id.toUpperCase(),
+    extensions: id === "xml" ? ["xml", "svg"] : [id],
+    uiMode: id === "xml" ? "XML" : id === "css" ? "CSS" : id === "vue" ? "Vue" : "HTML",
+    lineComment: null,
+    blockComment: id === "css" ? ["/*", "*/"] : ["<!--", "-->"],
+    indent: { tabSize: 2, insertSpaces: true },
+  })),
   {
     id: "plaintext",
     name: "Plain Text",
@@ -310,7 +410,7 @@ function lineIndex(text: string) {
 
 export interface MemoryBackend extends DocBackend {
   /** Test/dev hook: apply a backend-originated change and emit `docPatched`. */
-  patch(doc: DocId, changes: TextChange[]): void;
+  patch(doc: DocId, changes: TextChange[], workspaceEdit?: boolean): void;
   /** Seed file contents before opening. */
   files: Map<string, string>;
   docs: Map<DocId, MemDoc>;
@@ -322,9 +422,18 @@ export function createMemoryBackend(files: Record<string, string> = {}): MemoryB
   const docs = new Map<DocId, MemDoc>();
   const byPath = new Map<string, DocId>();
   const patched = new Set<(e: DocPatchedEvent) => void>();
-  const dirtyHandlers = new Set<(e: { doc: DocId; dirty: boolean }) => void>();
+  const dirtyHandlers = new Set<(e: DocDirtyEvent) => void>();
   let nextId = 1;
   const store = new Map(Object.entries(files));
+  const savedBoms = new Map<string, boolean>();
+  const memUntitledCount = () => {
+    let max = 0;
+    for (const key of byPath.keys()) {
+      const m = /^untitled:Untitled-(\d+)$/.exec(key);
+      if (m) max = Math.max(max, Number(m[1]));
+    }
+    return max;
+  };
 
   const info = (d: MemDoc): DocumentInfo => ({
     id: d.id,
@@ -333,26 +442,37 @@ export function createMemoryBackend(files: Record<string, string> = {}): MemoryB
     version: d.version,
     language: d.language,
     encoding: "UTF-8",
+    hasBom: d.hasBom,
     lineEnding: d.lineEnding,
     readOnly: d.readOnly,
-    dirty: d.text !== d.saved,
+    dirty: d.text !== d.saved || d.hasBom !== d.savedBom,
+    canReloadEncoding: !d.uri,
     ...(d.uri ? { uri: d.uri } : {}),
     ...(d.uiMode ? { uiMode: d.uiMode } : {}),
   });
-  // An Angular project's templates (an `angular.json` above them), like the backend's `framework-ui-modes`.
-  const uiModeOf = (path: string) =>
-    path.endsWith(".html") &&
-    [...store.keys()].some((f) => f.endsWith("/angular.json") && path.startsWith(f.slice(0, -"angular.json".length)))
-      ? "Angular Template"
-      : null;
+  // Framework modes mirror the backend's `framework-ui-modes` definitions.
+  const uiModeOf = (path: string) => {
+    const angular = [...store.keys()].some((f) => {
+      const root = f.endsWith("/angular.json")
+        ? f.slice(0, -"angular.json".length)
+        : f.includes("/node_modules/@angular/core/")
+          ? f.slice(0, f.indexOf("/node_modules/@angular/core/") + 1)
+          : null;
+      return root !== null && path.startsWith(root);
+    });
+    if (!angular) return null;
+    if (path.endsWith(".html")) return "Angular Template";
+    return /\.(?:ts|mts|cts)$/.test(path) ? "Angular TypeScript" : null;
+  };
   const get = (doc: DocId) => {
     const d = docs.get(doc);
     if (!d) throw new IpcError({ kind: "notFound", message: `document ${doc} is not open` });
     return d;
   };
   const setDirty = (d: MemDoc, before: boolean) => {
-    const now = d.text !== d.saved;
-    if (now !== before) dirtyHandlers.forEach((h) => h({ doc: d.id, dirty: now }));
+    const now = d.text !== d.saved || d.hasBom !== d.savedBom;
+    if (now !== before)
+      dirtyHandlers.forEach((h) => h({ type: "docDirty", doc: d.id, dirty: now, version: d.version }));
   };
   const delay = <T>(v: () => T): Promise<T> =>
     backend.latency > 0
@@ -379,15 +499,18 @@ export function createMemoryBackend(files: Record<string, string> = {}): MemoryB
         return info(d);
       }
       const text = store.get(path) ?? sampleFor(path);
+      const hasBom = savedBoms.get(path) ?? false;
       const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
       const d: MemDoc = {
         id: nextId++,
         path,
         text,
         saved: text,
+        savedBom: hasBom,
         version: 0,
         refs: 1,
         lineEnding: "lf",
+        hasBom,
         readOnly: false,
         language: EXT_LANG[ext] ?? "plaintext",
       };
@@ -413,9 +536,11 @@ export function createMemoryBackend(files: Record<string, string> = {}): MemoryB
         path: uri,
         text,
         saved: text,
+        savedBom: false,
         version: 0,
         refs: 1,
         lineEnding: "lf",
+        hasBom: false,
         readOnly: true,
         language: ext === "class" ? "java" : (EXT_LANG[ext] ?? "plaintext"),
         uri,
@@ -430,13 +555,64 @@ export function createMemoryBackend(files: Record<string, string> = {}): MemoryB
       docs.delete(doc);
       byPath.delete(d.path);
     },
+    async openUntitled(name) {
+      const key = name ?? `untitled:Untitled-${memUntitledCount() + 1}`;
+      const existing = byPath.get(key);
+      if (existing !== undefined) {
+        const d = get(existing);
+        d.refs++;
+        return info(d);
+      }
+      const d: MemDoc = {
+        id: nextId++,
+        path: key,
+        text: "",
+        saved: "",
+        savedBom: false,
+        version: 0,
+        refs: 1,
+        lineEnding: "lf",
+        hasBom: false,
+        readOnly: false,
+        language: "plaintext",
+        uri: key,
+      };
+      docs.set(d.id, d);
+      byPath.set(key, d.id);
+      return info(d);
+    },
+    async saveAs(doc, path) {
+      const d = get(doc);
+      const before = d.text !== d.saved || d.hasBom !== d.savedBom;
+      d.saved = d.text;
+      d.savedBom = d.hasBom;
+      store.set(path, d.text);
+      savedBoms.set(path, d.hasBom);
+      byPath.delete(d.path);
+      byPath.set(path, d.id);
+      d.path = path;
+      d.uri = undefined;
+      d.language = EXT_LANG[path.slice(path.lastIndexOf(".") + 1).toLowerCase()] ?? "plaintext";
+      setDirty(d, before);
+      return info(d);
+    },
+    async copyAs(doc, path) {
+      const d = get(doc);
+      if (d.uri)
+        throw new IpcError({ kind: "invalidInput", message: "only a file document can be copied to a new path" });
+      if (byPath.get(path) === doc) return false;
+      if (byPath.has(path)) throw new IpcError({ kind: "invalidInput", message: `${path} is already open` });
+      store.set(path, d.text);
+      savedBoms.set(path, d.hasBom);
+      return true;
+    },
     edit(doc, baseVersion, changes) {
       return delay(() => {
         const d = get(doc);
         if (d.readOnly) throw new IpcError({ kind: "permissionDenied", message: "read-only" });
         if (baseVersion !== d.version)
           throw new IpcError({ kind: "outOfSync", message: `base ${baseVersion}, document at ${d.version}` });
-        const before = d.text !== d.saved;
+        const before = d.text !== d.saved || d.hasBom !== d.savedBom;
         d.text = applyChanges(d.text, changes);
         d.version++;
         setDirty(d, before);
@@ -445,9 +621,11 @@ export function createMemoryBackend(files: Record<string, string> = {}): MemoryB
     },
     async save(doc) {
       const d = get(doc);
-      const before = d.text !== d.saved;
+      const before = d.text !== d.saved || d.hasBom !== d.savedBom;
       d.saved = d.text;
+      d.savedBom = d.hasBom;
       store.set(d.path, d.text);
+      savedBoms.set(d.path, d.hasBom);
       setDirty(d, before);
     },
     async snapshot(doc) {
@@ -456,8 +634,16 @@ export function createMemoryBackend(files: Record<string, string> = {}): MemoryB
     async setLineEnding(doc, le) {
       get(doc).lineEnding = le;
     },
-    async setEncoding(_doc, encoding) {
-      return encoding;
+    async setEncoding(doc, encoding) {
+      return { encoding, hasBom: get(doc).hasBom };
+    },
+    async setBom(doc, hasBom) {
+      const d = get(doc);
+      if (d.readOnly) throw new IpcError({ kind: "permissionDenied", message: "read-only" });
+      const before = d.text !== d.saved || d.hasBom !== d.savedBom;
+      d.hasBom = hasBom;
+      setDirty(d, before);
+      return { encoding: "utf-8", hasBom: d.hasBom };
     },
     async outline(doc) {
       // Brace-based outline good enough for the dev shell.
@@ -507,8 +693,24 @@ export function createMemoryBackend(files: Record<string, string> = {}): MemoryB
     },
     async folding(doc) {
       const d = get(doc);
-      const out: FoldRange[] = [];
-      const seen = new Set<number>();
+      const info = MEM_LANGUAGES.find((language) => language.id === d.language);
+      const state = EditorState.create({
+        doc: d.text,
+        extensions: EditorState.languageData.of(() => [
+          {
+            commentTokens: {
+              line: info?.lineComment ?? undefined,
+              block: info?.blockComment && { open: info.blockComment[0], close: info.blockComment[1] },
+            },
+          },
+        ]),
+      });
+      const out: FoldRange[] = customRegions(state).map((region) => ({
+        start_line: region.startLine - 1,
+        end_line: region.endLine - 1,
+        kind: "region",
+      }));
+      const seen = new Set(out.map((fold) => fold.start_line));
       const stack: number[] = [];
       d.text.split("\n").forEach((line, i) => {
         for (const ch of line) {
@@ -530,8 +732,10 @@ export function createMemoryBackend(files: Record<string, string> = {}): MemoryB
     async languages() {
       return MEM_LANGUAGES;
     },
-    async uiModeOf(path) {
-      return uiModeOf(path);
+    async languageOf(path) {
+      const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+      const uiMode = uiModeOf(path);
+      return { language: EXT_LANG[ext] ?? "plaintext", ...(uiMode ? { uiMode } : {}) };
     },
     onPatched(h) {
       patched.add(h);
@@ -541,13 +745,13 @@ export function createMemoryBackend(files: Record<string, string> = {}): MemoryB
       dirtyHandlers.add(h);
       return () => dirtyHandlers.delete(h);
     },
-    patch(doc, changes) {
+    patch(doc, changes, workspaceEdit = false) {
       const d = get(doc);
       const before = d.text !== d.saved;
       const baseVersion = d.version;
       d.text = applyChanges(d.text, changes);
       d.version++;
-      const e = { doc, baseVersion, version: d.version, changes };
+      const e = { doc, baseVersion, version: d.version, changes, workspaceEdit };
       patched.forEach((h) => h(e));
       setDirty(d, before);
     },

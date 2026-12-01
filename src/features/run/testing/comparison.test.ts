@@ -10,6 +10,13 @@ describe("parseComparison", () => {
     expect(parseComparison(['expected: "a b"', ' but was: "a c"'])).toEqual({ expected: '"a b"', actual: '"a c"' });
   });
 
+  it("TestNG", () => {
+    expect(parseComparison(["java.lang.AssertionError: total expected [3] but found [2]"])).toEqual({
+      expected: "3",
+      actual: "2",
+    });
+  });
+
   it("kotlin.test", () => {
     expect(parseComparison(["java.lang.AssertionError: Expected <1>, actual <2>."])).toEqual({
       expected: "1",
@@ -47,6 +54,19 @@ describe("parseComparison", () => {
       expected: "4",
       actual: "3",
     });
+  });
+
+  it("doctest", () => {
+    const output = [
+      "Failed example:",
+      "    sorted({3, 1})",
+      "Expected:",
+      "    [1, 3]",
+      "    done",
+      "Got:",
+      "    [1, 2]",
+    ];
+    expect(parseComparison(output)).toEqual({ expected: "[1, 3]\ndone", actual: "[1, 2]" });
   });
 
   it("no comparison in other failures", () => {

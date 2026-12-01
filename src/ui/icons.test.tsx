@@ -4,7 +4,18 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { render } from "@testing-library/react";
 import { activateFeatures } from "@/features";
 import { useContributions } from "@/workbench/contributions";
-import { Icon, ICON_NAMES, SymbolBadge, fileIconName, hasIcon, iconMarkup, iconMarkupOrFallback } from "./icons";
+import {
+  Icon,
+  ICON_NAMES,
+  SymbolBadge,
+  fileIconName,
+  hasIcon,
+  iconMarkup,
+  isIconName,
+  iconMarkupOrFallback,
+  registerExternalIcons,
+  setFileIconTheme,
+} from "./icons";
 
 describe("tool window icons", () => {
   let dispose: () => void = () => {};
@@ -44,11 +55,43 @@ describe("Icon", () => {
     for (const name of ICON_NAMES) expect(iconMarkup(name), name).toMatch(/^<svg/);
   });
 
+  it("rejects inherited object keys as icon names", () => {
+    for (const name of ["__proto__", "constructor", "toString", "symbol-__proto__", "symbol-toString"]) {
+      expect(isIconName(name), name).toBe(false);
+      expect(iconMarkup(name), name).toBeNull();
+    }
+    expect(isIconName("symbol-constructor")).toBe(true);
+  });
+
   it("falls back like <Icon> for unknown names, without React", () => {
     const { container } = render(<Icon name="symbol-macro" />);
-    expect(iconMarkupOrFallback("symbol-macro")).toBe(container.innerHTML);
-    const withoutIds = (html: string) => html.replace(/\bm\d+-/g, "");
+    const withoutData = (html: string) => html.replace(/ data-icon(?:-[a-z]+)?="[^"]*"/g, "");
+    expect(withoutData(iconMarkupOrFallback("symbol-macro"))).toBe(container.innerHTML);
+    const withoutIds = (html: string) => withoutData(html).replace(/\bm\d+-/g, "");
     expect(withoutIds(iconMarkupOrFallback("no-such-icon"))).toBe(withoutIds(iconMarkup("file")!));
+  });
+
+  it("keeps the requested name on markup so a theme change can repaint it", () => {
+    expect(iconMarkupOrFallback("no-such-icon", 14, "x")).toContain(
+      'data-icon="no-such-icon" data-icon-size="14" data-icon-class="x"',
+    );
+    expect(iconMarkupOrFallback("symbol-macro")).toContain('data-icon="symbol-macro"');
+  });
+
+  it("repaints markup outside React when the icon theme changes", () => {
+    const unregister = registerExternalIcons([["ext:t/arrow", '<svg viewBox="0 0 16 16"><path d="M1 1h9z"/></svg>']]);
+    document.body.innerHTML = `<div>${iconMarkupOrFallback("chevron-right", 14)}</div>`;
+    setFileIconTheme({
+      file: () => null,
+      folder: () => null,
+      icon: (n) => (n === "chevron-right" ? "ext:t/arrow" : null),
+    });
+    expect(document.body.innerHTML).toContain("M1 1h9z");
+    expect(document.body.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe("chevron-right");
+    setFileIconTheme(null);
+    expect(document.body.innerHTML).not.toContain("M1 1h9z");
+    unregister();
+    document.body.innerHTML = "";
   });
 
   it("renders monochrome icons with currentColor and coloured ones with both theme variants", () => {
@@ -62,6 +105,47 @@ describe("Icon", () => {
     expect(mono!.innerHTML).toContain("currentColor");
     expect(mono!.innerHTML).not.toMatch(/#6C707E/i);
     expect(colour!.querySelectorAll("g")).toHaveLength(2);
+  });
+
+  it("preserves the dedicated read/write palettes in both themes", () => {
+    for (const [name, light, dark] of [
+      ["show-read-access", "#369650", "#57965C"],
+      ["show-write-access", "#DB3B4B", "#DB5C5C"],
+    ] as const) {
+      const { container, unmount } = render(<Icon name={name} size={16} />);
+      const svg = container.querySelector("svg")!;
+      expect(svg.getAttribute("width")).toBe("16");
+      expect(svg.querySelectorAll("g")).toHaveLength(2);
+      expect(svg.innerHTML).toContain(light);
+      expect(svg.innerHTML).toContain(dark);
+      unmount();
+    }
+  });
+
+  it("keeps the Skills action monochrome without changing the editor intention bulb", () => {
+    const { container } = render(
+      <>
+        <Icon name="skills" />
+        <Icon name="bulb" />
+      </>,
+    );
+    const [skills, intention] = container.querySelectorAll("svg");
+    expect(skills!.innerHTML).toContain('stroke="currentColor"');
+    expect(skills!.innerHTML).not.toMatch(/#[0-9a-f]{6}/i);
+    expect(intention!.innerHTML).toContain("#FFAF0F");
+  });
+
+  it("uses a theme-coloured agent resume action without changing the debugger resume icon", () => {
+    const { container } = render(
+      <>
+        <Icon name="agent-resume" />
+        <Icon name="resume" />
+      </>,
+    );
+    const [agent, debuggerIcon] = container.querySelectorAll("svg");
+    expect(agent!.innerHTML).toContain('stroke="currentColor"');
+    expect(agent!.innerHTML).not.toMatch(/#[0-9a-f]{6}/i);
+    expect(debuggerIcon!.innerHTML).toContain("#208A3C");
   });
 
   it("uses the 20px variant for large tool window icons", () => {
@@ -107,12 +191,17 @@ describe("fileIconName", () => {
     ["api.ts", "file-ts"],
     ["types.d.ts", "file-ts"],
     ["App.TSX", "file-tsx"],
+    // Jinja2 templates: the icon of what they render, HTML when the name doesn't tell.
+    ["base.jinja", "file-html"],
+    ["page.html.j2", "file-html"],
+    ["nginx.conf.j2", "file-config"],
+    ["values.yaml.jinja2", "file-yaml"],
     ["package.json", "file-npm"],
     ["package-lock.json", "file-lock"],
     ["yarn.lock", "file-lock"],
     ["pnpm-lock.yaml", "file-lock"],
     ["Cargo.toml", "file-cargo"],
-    ["Cargo.lock", "file-lock"],
+    ["Cargo.lock", "file-cargo-lock"],
     ["poetry.lock", "file-lock"],
     ["Gemfile", "file-ruby"],
     ["Gemfile.lock", "file-lock"],
@@ -138,6 +227,16 @@ describe("fileIconName", () => {
     ["schema.graphql", "file-graphql"],
     ["api.proto", "file-proto"],
     ["main.go", "file-go"],
+    ["cart_test.go", "file-go-test"],
+    // Only what `go test` builds as a test file: case-sensitive, not a file it ignores (`_…`, `.…`).
+    ["Cart_TEST.go", "file-go"],
+    ["_test.go", "file-go"],
+    [".cart_test.go", "file-go"],
+    ["test.go", "file-go"],
+    ["cart_test.go.tmpl", "file-go"],
+    ["page.gotmpl", "file-go"],
+    ["message.tmpl", "file-go"],
+    ["docker-stack.yaml.go.tmpl", "file-go"],
     ["main.c", "file-c"],
     ["util.h", "file-h"],
     ["util.hpp", "file-h"],
@@ -151,12 +250,21 @@ describe("fileIconName", () => {
     ["build.gradle.kts", "file-gradle-kts"],
     ["pom.xml", "file-maven"],
     ["App.swift", "file-swift"],
+    ["App.entitlements", "file-xml"],
+    ["PrivacyInfo.xcprivacy", "file-xml"],
+    ["Localizable.xcstrings", "file-json"],
+    ["Debug.xcconfig", "file-config"],
+    ["Localizable.strings", "file-properties"],
     ["app.rb", "file-ruby"],
     ["init.lua", "file-lua"],
     ["build.zig", "file-zig"],
     ["main.dart", "file-dart"],
     ["App.vue", "file-vue"],
     ["App.svelte", "file-svelte"],
+    ["index.jsp", "file-jsp"],
+    ["footer.jspf", "file-jsp"],
+    ["card.tag", "file-jsp"],
+    ["orders.ftl", "file-freemarker"],
     ["styles.scss", "file-scss"],
     ["styles.sass", "file-sass"],
     ["styles.less", "file-less"],
@@ -174,7 +282,7 @@ describe("fileIconName", () => {
     ["config.hcl", "file-hcl"],
     ["Jenkinsfile", "file-jenkins"],
     ["BUILD.bazel", "file-bazel"],
-    [".gitignore", "file-git"],
+    [".gitignore", "file-ignored"],
     [".editorconfig", "file-config"],
     [".env", "file-dotenv"],
     [".env.example", "file-dotenv"],
@@ -193,7 +301,7 @@ describe("fileIconName", () => {
     expect(fileIconName(file)).toBe(icon);
   });
 
-  it("gives every detected language file a specific icon", () => {
+  it("gives every built-in filename and extension association a specific icon", () => {
     const dir = path.join(process.cwd(), "languages");
     const list = (src: string, key: string) =>
       [...(new RegExp(`^${key}\\s*=\\s*\\[([^\\]]*)\\]`, "m").exec(src)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map(
@@ -203,7 +311,8 @@ describe("fileIconName", () => {
     const misses: string[] = [];
     for (const file of fs.readdirSync(dir).filter((f) => f.endsWith(".toml"))) {
       if (file === "plaintext.toml") continue;
-      const src = fs.readFileSync(path.join(dir, file), "utf8");
+      // Framework tables describe associations that require project context.
+      const src = fs.readFileSync(path.join(dir, file), "utf8").split(/^\[/m, 1)[0]!;
       const names = [
         ...list(src, "extensions").map((e) => `name.${e}`),
         ...list(src, "filenames").map((n) => n.replace("*", "x")),
@@ -220,6 +329,33 @@ describe("fileIconName", () => {
       const markup = iconMarkup(name)!.replace(/\bm\d+-/g, "");
       expect(seen.get(markup), name).toBeUndefined();
       seen.set(markup, name);
+    }
+  });
+});
+
+describe("image icons", () => {
+  const png =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+
+  it("renders a raster data URI as an image of the icon's size", () => {
+    const { container } = render(<Icon name={png} size={14} />);
+    const img = container.querySelector("img")!;
+    expect(img.getAttribute("src")).toBe(png);
+    expect([img.width, img.height]).toEqual([14, 14]);
+    expect(container.querySelector("svg")).toBeNull();
+  });
+
+  it("falls back to the file icon for other URIs and oversized images", () => {
+    for (const name of [
+      "https://example.com/avatar.png",
+      "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+      `data:image/png;base64,${"A".repeat(70 * 1024)}`,
+      "data:image/png;base64,not base64!",
+    ]) {
+      const { container, unmount } = render(<Icon name={name} />);
+      expect(container.querySelector("img")).toBeNull();
+      expect(container.querySelector("svg")).toBeTruthy();
+      unmount();
     }
   });
 });

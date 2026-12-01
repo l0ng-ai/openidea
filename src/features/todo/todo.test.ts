@@ -1,30 +1,73 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { ensureSyntaxTree } from "@codemirror/language";
+import { completedSyntaxState } from "@/test/syntax";
 import { languages } from "@codemirror/language-data";
 import type { FileMatches } from "@/platform/ipc";
 import {
   buildTodoQuery,
-  changedPaths,
-  todoSearchScope,
-  countItems,
   DEFAULT_TODO_SETTINGS,
-  groupTodos,
   itemsFromMatches,
-  mergeLive,
+  looksLikeComment,
   scanText,
   todoRegexSource,
   type TodoItem,
   type TodoSettings,
-} from "./model";
+} from "@/platform/todo";
+import { changedPaths, todoSearchScope, countItems, groupTodos, mergeLive } from "./model";
 import { todoDecorations } from "./highlight";
 
 const S = DEFAULT_TODO_SETTINGS;
 
+describe("comment markers", () => {
+  const keep = [
+    "// TODO",
+    "/* TODO */",
+    " * TODO", // Javadoc continuation
+    "/** TODO: document this */", // doc comment led by the keyword
+    "# TODO", // line-start Python/Shell
+    "foo() # TODO", // trailing Python/Shell comment
+    "SELECT 1 -- TODO", // trailing SQL comment
+    "<!-- TODO -->",
+    "  ; TODO", // line-start ini comment
+    "  % TODO", // line-start LaTeX comment
+    '""" TODO', // Python docstring
+    "''' TODO",
+    "x = 1; // TODO", // marker after whitespace, not just line start
+    "x (* TODO *)", // OCaml trailing comment
+    "x {- TODO -}", // Haskell trailing comment
+    // IDEA's default pattern matches anywhere inside a comment, so mentions count too:
+    "/** 业务类别：WORK_NOTICE 工作通知，TODO 待办。 */", // documents an enum value
+    "// fixed the TODO bug",
+    "/* see the TODO list */",
+  ];
+  const drop = [
+    "foo(); TODO", // statement separator
+    "if (a % 2) TODO", // modulo
+    "i--; TODO", // postfix decrement
+    'let s = "a#b"; TODO', // # inside a string, no preceding space
+    "x = a--b; TODO", // -- with no preceding space
+    "see http://example.com TODO", // // inside a URL
+    '"//"; TODO', // // inside a string
+    "f(*) TODO", // OCaml-style wildcard
+    "a * b; TODO", // infix multiplication
+  ];
+
+  it.each(keep)("keeps %s", (line) => expect(looksLikeComment(`${line.slice(0, line.indexOf("TODO"))}`)).toBe(true));
+  it.each(drop)("drops %s", (line) => expect(looksLikeComment(`${line.slice(0, line.indexOf("TODO"))}`)).toBe(false));
+
+  it("falls back to the lenient rule on truncated lines", () => {
+    // A 600-char shell line truncated by the backend: the window starts
+    // mid-line, so the leading rule cannot apply — any marker counts.
+    expect(looksLikeComment("very long code # remainder ", true)).toBe(true);
+    expect(looksLikeComment("very long code % remainder ", true)).toBe(true);
+    expect(looksLikeComment("i-- ", true)).toBe(true);
+  });
+});
+
 describe("query", () => {
   it("builds the keyword regex from enabled patterns", () => {
-    expect(todoRegexSource(S)).toBe("\\b(TODO|FIXME|HACK|XXX)\\b.*");
+    expect(todoRegexSource(S)).toBe("\\b(FIXME|TODO|HACK|XXX)\\b");
     const q = buildTodoQuery({ ...S, caseSensitive: false }, { kind: "files", paths: ["/a"] })!;
     expect(q).toMatchObject({ isRegex: true, caseSensitive: false, scope: { kind: "files", paths: ["/a"] } });
     const none: TodoSettings = { ...S, patterns: S.patterns.map((p) => ({ ...p, enabled: false })) };
@@ -37,10 +80,10 @@ describe("matches → items", () => {
     path: "/p/src/a.ts",
     relPath: "src/a.ts",
     matches: [
-      { line: 3, text: "  // TODO: fix this", ranges: [[5, 19]], textOffset: 0 },
-      { line: 9, text: "const TODO_LIST = 1; /* FIXME later */", ranges: [[24, 38]], textOffset: 0 },
-      { line: 12, text: 'const s = "TODO nope";', ranges: [[11, 21]], textOffset: 0 },
-      { line: 20, text: "…x # HACK around", ranges: [[5, 16]], textOffset: 100 },
+      { line: 3, text: "  // TODO: fix this", ranges: [[5, 9]], textOffset: 0 },
+      { line: 9, text: "const TODO_LIST = 1; /* FIXME later */", ranges: [[24, 29]], textOffset: 0 },
+      { line: 12, text: 'const s = "TODO nope";', ranges: [[11, 15]], textOffset: 0 },
+      { line: 20, text: "…x # HACK around", ranges: [[5, 9]], textOffset: 100 },
     ],
   };
 
@@ -59,6 +102,22 @@ describe("matches → items", () => {
 });
 
 describe("local scan", () => {
+  it("finds each pattern on a line, including one after a keyword outside a comment", () => {
+    const text = 'const example = "TODO"; // FIXME now; TODO later';
+    const matches = scanText("/p/a.ts", text, S);
+    expect(matches.map(({ keyword, text }) => [keyword, text])).toEqual([
+      ["FIXME", "FIXME now; TODO later"],
+      ["TODO", "TODO later"],
+    ]);
+    const ranges: [number, number][] = [...text.matchAll(new RegExp(todoRegexSource(S)!, "g"))].map((match) => [
+      match.index!,
+      match.index! + match[0].length,
+    ]);
+    expect(
+      itemsFromMatches({ path: "/p/a.ts", relPath: "a.ts", matches: [{ line: 0, text, ranges, textOffset: 0 }] }, S),
+    ).toEqual(matches);
+  });
+
   it("finds items with 0-based lines and columns", () => {
     const text = "fn a() {}\n// todo lower\n    // TODO: one\n/* XXX two */\nlet TODO = 1;";
     expect(scanText("/f.rs", text, S)).toEqual([
@@ -112,8 +171,7 @@ describe("editor highlighting", () => {
   it("decorates TODO comments only", async () => {
     const desc = languages.find((l) => l.name === "JavaScript")!;
     const doc = 'const TODO = "TODO";\n// TODO: refactor\n/* FIXME now */';
-    const state = EditorState.create({ doc, extensions: [await desc.load()] });
-    ensureSyntaxTree(state, doc.length, 5000);
+    const state = completedSyntaxState(EditorState.create({ doc, extensions: [await desc.load()] }));
     const view = new EditorView({ state, parent: document.body });
     const ranges: Array<[number, number, string]> = [];
     todoDecorations(view, S).between(0, doc.length, (from, to, d) => {

@@ -4,6 +4,21 @@ import { markdownRoot, resolveMarkdownAttachments, sanitizedSvgUrl, staticOutput
 const parse = (html: string) => new DOMParser().parseFromString(html, "text/html");
 
 describe("static notebook output sanitization", () => {
+  it.each([
+    "<style>body{outline:7px solid red}</style>",
+    '<form action="https://example.com/x"><button>go</button></form>',
+    '<div style="position:fixed">x</div>',
+    '<link rel="stylesheet" href="https://example.com/x.css">',
+    '<meta http-equiv="refresh" content="0;url=https://example.com">',
+    '<base href="https://example.com/">',
+    '<iframe src="https://example.com"></iframe>',
+    '<button formaction="https://example.com/x">go</button>',
+  ])("keeps raw Markdown markup from reaching the page: %s", (raw) => {
+    const root = markdownRoot(`text\n\n${raw}\n`);
+    expect(root.querySelector("style, form, link, meta, base, iframe, [style], [formaction]")).toBeNull();
+    expect(root.textContent).not.toContain("outline");
+  });
+
   it("retains table content while removing executable, navigation and external-resource surfaces", () => {
     const document = parse(
       staticOutputDocument(`
@@ -23,6 +38,18 @@ describe("static notebook output sanitization", () => {
     expect(document.querySelector("[href],[target],[srcset],[onerror],[ping]")).toBeNull();
     expect(document.querySelector("img")?.hasAttribute("src")).toBe(false);
     expect(document.querySelector("body div")?.hasAttribute("style")).toBe(false);
+  });
+
+  it("themes the output frame from the supplied palette and ignores unsafe colour values", () => {
+    const palette = { fg: "#d1d3d9", bg: "#191a1c", border: "#40434a", headerBg: "#212326", scheme: "dark" as const };
+    const html = staticOutputDocument("<table><tr><th>a</th></tr></table>", palette);
+    expect(html).toContain("background:#191a1c");
+    expect(html).toContain("color-scheme:dark");
+    expect(html).toContain("border:1px solid #40434a");
+    const hostile = staticOutputDocument("<p>x</p>", { ...palette, bg: "red;}</style><script>alert(1)</script>" });
+    expect(hostile).not.toContain("<script>");
+    expect(hostile).toContain("background:white");
+    expect(staticOutputDocument("<p>x</p>")).toContain("background:white");
   });
 
   it("retains safe SVG chart paint, local definitions and raster images but removes active/external SVG", () => {

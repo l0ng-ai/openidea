@@ -4,19 +4,12 @@
 
 use crate::documents::Documents;
 use crate::history::LocalHistory;
+pub use ide_core::FileMove;
 use ide_core::{FileEdit, IdeError, IdeResult, WorkspaceEdit};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::{Path, PathBuf};
-
-/// One file or folder move.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct FileMove {
-    pub from: ide_core::IpcPath,
-    pub to: ide_core::IpcPath,
-}
 
 /// What [`FileMoves::undo`] did.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
@@ -63,7 +56,7 @@ pub fn moved_path(path: &Path, moves: &[FileMove]) -> PathBuf {
 }
 
 /// Text as the document layer sees it (normalized line endings, unsaved edits).
-fn read_text(documents: &Documents, path: &Path) -> IdeResult<String> {
+pub fn read_text(documents: &Documents, path: &Path) -> IdeResult<String> {
     if let Some(text) = documents.text_of(path) {
         return Ok(text);
     }
@@ -89,7 +82,7 @@ fn write_text(documents: &Documents, path: &Path, text: &str) -> IdeResult<()> {
 fn edited_paths(edit: &WorkspaceEdit) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     for f in &edit.files {
-        if let FileEdit::Edit { path, edits } = f
+        if let FileEdit::Edit { path, edits, .. } = f
             && !edits.is_empty()
             && !out.iter().any(|p| p == path)
         {
@@ -106,7 +99,9 @@ impl FileMoves {
 
     /// Applies `edit` (paths as before the move, as `workspace/willRenameFiles`
     /// returns them), then performs `moves`. Edited files are snapshotted in
-    /// Local History first. On failure everything done so far is rolled back.
+    /// Local History first. `apply_edit` must be transactional: on error it leaves none of
+    /// its own changes behind, so a rejected edit keeps external changes. A failed
+    /// file move rolls back the applied edits.
     /// Returns the id for [`undo`](Self::undo).
     pub fn perform(
         &self,
@@ -120,6 +115,8 @@ impl FileMoves {
         if moves.is_empty() {
             return Err(IdeError::invalid("nothing to move"));
         }
+        let expanded = crate::file_ops::expand_moves(moves)?;
+        let moves = expanded.as_slice();
         for m in moves {
             if !m.from.exists() {
                 return Err(IdeError::not_found(format!("{} does not exist", m.from.display())));
@@ -139,22 +136,12 @@ impl FileMoves {
             }
             before.push(text);
         }
-        if !paths.is_empty()
-            && let Err(e) = apply_edit(edit)
-        {
+        if !paths.is_empty() {
+            apply_edit(edit)?;
+        }
+        if let Err(e) = crate::file_ops::move_files(moves) {
             restore(documents, &paths, &before);
             return Err(e);
-        }
-        let mut done: Vec<&FileMove> = Vec::new();
-        for m in moves {
-            if let Err(e) = ide_vfs::rename(&m.from, &m.to) {
-                for d in done.iter().rev() {
-                    let _ = ide_vfs::rename(&d.to, &d.from);
-                }
-                restore(documents, &paths, &before);
-                return Err(e);
-            }
-            done.push(m);
         }
         let mut edited = Vec::with_capacity(paths.len());
         for (p, before) in paths.iter().zip(before) {
@@ -196,27 +183,21 @@ impl FileMoves {
                 .ok_or_else(|| IdeError::not_found("the refactoring can no longer be undone"))?;
             records.remove(i)
         };
-        for m in &record.moves {
-            if !m.to.exists() {
-                return Err(IdeError::not_found(format!("{} no longer exists", m.to.display())));
-            }
-            if m.from.exists() {
-                return Err(IdeError::new(
-                    ide_core::error::ErrorKind::AlreadyExists,
-                    format!("{} exists again", m.from.display()),
-                ));
-            }
+        let back: Vec<_> =
+            record.moves.iter().rev().map(|m| FileMove { from: m.to.clone(), to: m.from.clone() }).collect();
+        if let Err(e) = crate::file_ops::move_files(&back) {
+            self.records.lock().push(record);
+            return Err(e);
         }
-        let mut outcome = UndoOutcome::default();
-        for m in record.moves.iter().rev() {
-            ide_vfs::rename(&m.to, &m.from)?;
-            outcome.moves.push(FileMove { from: m.to.clone(), to: m.from.clone() });
-        }
-        let back: Vec<FileMove> = outcome.moves.clone();
+        let mut outcome = UndoOutcome { moves: back.clone(), conflicts: Vec::new() };
         for f in &record.edited {
             let path = moved_path(&f.path, &back);
             match read_text(documents, &path) {
-                Ok(now) if now == f.after => write_text(documents, &path, &f.before)?,
+                Ok(now) if now == f.after => {
+                    if write_text(documents, &path, &f.before).is_err() {
+                        outcome.conflicts.push(path.into());
+                    }
+                }
                 Ok(now) if now == f.before => {}
                 _ => outcome.conflicts.push(path.into()),
             }
@@ -245,17 +226,7 @@ mod tests {
     }
 
     fn apply(documents: &Documents) -> impl Fn(&WorkspaceEdit) -> IdeResult<()> + '_ {
-        move |edit| {
-            for f in &edit.files {
-                if let FileEdit::Edit { path, edits } = f {
-                    let doc = documents.open(path)?.id;
-                    documents.apply_edits(doc, edits)?;
-                    documents.save(doc)?;
-                    documents.close(doc);
-                }
-            }
-            Ok(())
-        }
+        move |edit| documents.apply_file_move_edits(edit)
     }
 
     #[test]
@@ -272,8 +243,10 @@ mod tests {
         let edit = WorkspaceEdit {
             files: vec![FileEdit::Edit {
                 path: root.join("main.ts").into(),
+                version: None,
                 edits: vec![TextEdit { range: Range::new(Pos::new(0, 21), Pos::new(0, 22)), new_text: "b".into() }],
             }],
+            ..Default::default()
         };
         let id = moves.perform(&docs, Some(&history), &mv, &edit, "Move", &apply(&docs)).unwrap();
         assert!(root.join("b/util.ts").exists() && !root.join("a").exists());
@@ -303,13 +276,16 @@ mod tests {
             files: vec![
                 FileEdit::Edit {
                     path: root.join("Foo.java").into(),
+                    version: None,
                     edits: vec![TextEdit { range: Range::new(Pos::new(0, 6), Pos::new(0, 9)), new_text: "Bar".into() }],
                 },
                 FileEdit::Edit {
                     path: root.join("Use.java").into(),
+                    version: None,
                     edits: vec![TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(0, 3)), new_text: "Bar".into() }],
                 },
             ],
+            ..Default::default()
         };
         let mv = vec![FileMove { from: root.join("Foo.java").into(), to: root.join("Bar.java").into() }];
         let id = moves.perform(&docs, None, &mv, &edit, "Rename", &apply(&docs)).unwrap();
@@ -326,6 +302,37 @@ mod tests {
         assert_eq!(err.kind, ide_core::error::ErrorKind::AlreadyExists);
         assert_eq!(fs::read_to_string(root.join("Foo.java")).unwrap(), "class Foo {}\n");
         assert_eq!(fs::read_to_string(root.join("Use.java")).unwrap(), "Bar f; // edited\n");
+    }
+
+    #[test]
+    fn rejected_reference_edits_preserve_changes_after_the_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::write(root.join("source.ts"), "source\n").unwrap();
+        fs::write(root.join("main.ts"), "old\n").unwrap();
+        let docs = documents();
+        let mut edit = WorkspaceEdit {
+            files: vec![FileEdit::Edit {
+                path: root.join("main.ts").into(),
+                version: None,
+                edits: vec![TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(0, 3)), new_text: "updated".into() }],
+            }],
+            ..Default::default()
+        };
+        docs.prepare_workspace_edit(&mut edit).unwrap();
+        let apply_edit = |edit: &WorkspaceEdit| {
+            // An external writer lands after perform captured its rollback text.
+            fs::write(root.join("main.ts"), "external edit after snapshot\n").unwrap();
+            docs.apply_file_move_edits(edit)
+        };
+        let moves = FileMoves::new();
+        let mv = vec![FileMove { from: root.join("source.ts").into(), to: root.join("renamed.ts").into() }];
+        let error = moves.perform(&docs, None, &mv, &edit, "Move", &apply_edit).unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::OutOfSync);
+        assert_eq!(fs::read_to_string(root.join("main.ts")).unwrap(), "external edit after snapshot\n");
+        assert_eq!(fs::read_to_string(root.join("source.ts")).unwrap(), "source\n");
+        assert!(!root.join("renamed.ts").exists());
+        assert_eq!(moves.last(), None);
     }
 
     #[test]

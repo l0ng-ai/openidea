@@ -1,5 +1,5 @@
 /**
- * Built-in run configuration types (Shell Script, Program, npm, Gradle, Maven,
+ * Built-in run configuration types (Shell Script, Program, npm, Node.js, Gradle, Maven,
  * Application, Spring Boot, Compound) and the helpers that turn a type's params into the launched
  * command line. Other features contribute types with `registerRunConfigType`.
  */
@@ -10,17 +10,32 @@ import { formatArgs, parseArgs, uid, uniqueName } from "./configs";
 import { commandName } from "./commandName";
 import {
   applicationType,
+  jarApplicationType,
   gradleForkedJvm,
   isWindows,
   mavenForkedJvm,
+  ROOT_MODULE,
   springBootType,
+  splitJvmArgs,
   type ForkedJvm,
 } from "./jvmTypes";
 import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 
+import { flutterType } from "./flutterType";
+import { xcodeType } from "./xcodeType";
 import { tomcatType } from "./tomcat";
 import { goBuildType, goTestType } from "./goTypes";
+
+import { dotnetProjectType, dotnetTestType } from "./dotnetTypes";
+import { rakeType, rspecType, rubyScriptType } from "./rubyTypes";
+import { celeryType } from "./celeryTypes";
+import { djangoTestType } from "./djangoTypes";
+import { fastapiType, flaskType } from "./pythonWebTypes";
+import { doctestType, pythonType, unittestType } from "./pythonTypes";
+import { phpunitType } from "./phpunitTypes";
+import { cypressType } from "./cypressType";
+import { UNITY_CONFIG_KIND } from "./unity";
 
 export const COMPOUND = "compound";
 
@@ -51,12 +66,20 @@ const shell: RunConfigTypeContribution = {
         { value: "command", label: "Command line" },
       ],
     },
-    { key: "path", label: "Script path", mono: true, required: true, visible: (p) => p.mode === "file" },
+    {
+      key: "path",
+      label: "Script path",
+      mono: true,
+      required: true,
+      browse: "file",
+      visible: (p) => p.mode === "file",
+    },
     { key: "options", label: "Script options", mono: true, visible: (p) => p.mode === "file" },
     {
       key: "interpreter",
       label: "Interpreter path",
       mono: true,
+      browse: "file",
       placeholder: "Run the script directly",
       visible: (p) => p.mode === "file",
     },
@@ -111,7 +134,14 @@ const program: RunConfigTypeContribution = {
   icon: "file-binary",
   description: "Run an executable with arguments",
   fields: [
-    { key: "program", label: "Executable", mono: true, required: true, placeholder: "Path or command on PATH" },
+    {
+      key: "program",
+      label: "Executable",
+      mono: true,
+      required: true,
+      browse: "file",
+      placeholder: "Path or command on PATH",
+    },
     { key: "arguments", label: "Program arguments", mono: true },
   ],
   commandLine: (p) => ({ command: p.program ?? "", args: parseArgs(p.arguments ?? "") }),
@@ -134,7 +164,13 @@ const godot: RunConfigTypeContribution = {
   ownsWorkingDirectory: true,
   debugAdapter: "godot",
   fields: [
-    { key: "projectDir", label: "Project directory", mono: true, placeholder: "Project root (holds project.godot)" },
+    {
+      key: "projectDir",
+      label: "Project directory",
+      mono: true,
+      browse: "directory",
+      placeholder: "Project root (holds project.godot)",
+    },
     {
       key: "scene",
       label: "Scene",
@@ -172,6 +208,47 @@ const godot: RunConfigTypeContribution = {
   },
 };
 
+const isUProject = (a: string) => !a.startsWith("-") && /\.uproject$/i.test(a);
+
+/**
+ * Unreal Engine: `<editor> <project>.uproject [-game|-server]`. The editor comes from the
+ * detected configuration (the engine is registered per version); the mode stays in the
+ * arguments, so the editor, a game and a server are the same type.
+ */
+const unreal: RunConfigTypeContribution = {
+  id: "unreal",
+  label: "Unreal Engine",
+  icon: "file-cpp",
+  group: "Unreal",
+  description: "Open an Unreal Engine project in the editor, or in game mode",
+  debugAdapter: "lldb-dap",
+  fields: [
+    {
+      key: "project",
+      label: "Project",
+      mono: true,
+      browse: "file",
+      required: true,
+      placeholder: "…/Game.uproject",
+    },
+    { key: "arguments", label: "Arguments", mono: true, placeholder: "e.g. -game" },
+  ],
+  commandLine: (p) => ({
+    command: p.executable || "UnrealEditor.exe",
+    args: [p.project ?? "", ...parseArgs(p.arguments ?? "")],
+    cwd: null,
+  }),
+  paramsFrom(c) {
+    const project = c.args.find(isUProject);
+    if (!project) return null;
+    return {
+      project,
+      arguments: formatArgs(c.args.filter((a) => a !== project)),
+      ...(c.command !== "UnrealEditor.exe" ? { executable: c.command } : {}),
+    };
+  },
+};
+
 const PACKAGE_MANAGERS = ["npm", "pnpm", "yarn", "bun"];
 const NPM_COMMANDS = ["run", "test", "start", "install", "ci", "publish", "pack"];
 
@@ -183,7 +260,13 @@ const npm: RunConfigTypeContribution = {
   defaults: { packageManager: "npm", command: "run" },
   ownsWorkingDirectory: true,
   fields: [
-    { key: "packageDir", label: "package.json directory", mono: true, placeholder: "Project root" },
+    {
+      key: "packageDir",
+      label: "package.json directory",
+      mono: true,
+      browse: "directory",
+      placeholder: "Project root",
+    },
     { key: "command", label: "Command", control: "select", options: NPM_COMMANDS.map((v) => ({ value: v, label: v })) },
     {
       key: "script",
@@ -200,6 +283,14 @@ const npm: RunConfigTypeContribution = {
       control: "select",
       options: PACKAGE_MANAGERS.map((v) => ({ value: v, label: v })),
     },
+    {
+      key: "nodeInterpreter",
+      label: "Node interpreter",
+      mono: true,
+      browse: "file",
+      placeholder: "Project default",
+      hint: "The node executable this script runs on; empty uses Settings › Languages & Frameworks › JavaScript Runtime.",
+    },
   ],
   commandLine(p) {
     const command = p.command || "run";
@@ -211,6 +302,128 @@ const npm: RunConfigTypeContribution = {
   paramsFrom(c) {
     const [command, ...rest] = c.args;
     if (!PACKAGE_MANAGERS.includes(commandName(c.command)) || !command || !NPM_COMMANDS.includes(command)) return null;
+    const script = command === "run" ? (rest.shift() ?? "") : "";
+    return {
+      packageManager: commandName(c.command),
+      command,
+      script,
+      arguments: formatArgs(rest),
+      packageDir: dirOf(c.cwd),
+      ...(c.command !== commandName(c.command) ? { executable: c.command } : {}),
+    };
+  },
+};
+
+/** Node options whose value is the next argument (`-r ./setup.js`); `-e` / `-p` take code, not a file. */
+const NODE_VALUE_OPTIONS = [
+  "-r",
+  "--require",
+  "--import",
+  "--loader",
+  "--experimental-loader",
+  "-C",
+  "--conditions",
+  "--env-file",
+  "-e",
+  "--eval",
+  "-p",
+  "--print",
+  "--run",
+  "--watch-path",
+  "--input-type",
+  "--inspect-port",
+  "--debug-port",
+  "--test-reporter",
+  "--test-reporter-destination",
+  "--env-file-if-exists",
+  "--disable-warning",
+];
+
+/** `[node options, file, application arguments]` of a Node command line; no file when only options follow. */
+export function splitNodeArgs(args: readonly string[]): [string[], string | null, string[]] {
+  let i = 0;
+  for (let a = args[0]; a?.startsWith("-"); a = args[i]) i += NODE_VALUE_OPTIONS.includes(a) ? 2 : 1;
+  const file = args[i];
+  return file === undefined ? [[...args], null, []] : [args.slice(0, i), file, args.slice(i + 1)];
+}
+
+/** Runs a file with Node.js (or a Node-compatible runner such as tsx): `node <options> <file> <arguments>`. */
+const node: RunConfigTypeContribution = {
+  id: "node",
+  label: "Node.js",
+  icon: "file-js",
+  description: "Run a JavaScript or TypeScript file with Node.js",
+  debugAdapter: "js-debug",
+  fields: [
+    {
+      key: "interpreter",
+      label: "Node interpreter",
+      mono: true,
+      browse: "file",
+      placeholder: "Project default",
+      hint: "The node executable, or a runner such as tsx; empty uses Settings › Languages & Frameworks › JavaScript Runtime.",
+    },
+    {
+      key: "nodeOptions",
+      label: "Node options",
+      mono: true,
+      placeholder: "e.g. --env-file=.env --max-old-space-size=4096",
+    },
+    { key: "file", label: "JavaScript file", mono: true, required: true, browse: "file" },
+    { key: "arguments", label: "Application arguments", mono: true },
+  ],
+  commandLine: (p) => ({
+    command: p.interpreter?.trim() || "node",
+    args: [...splitJvmArgs(p.nodeOptions), ...(p.file?.trim() ? [p.file.trim()] : []), ...splitJvmArgs(p.arguments)],
+  }),
+  paramsFrom(c) {
+    // `npx tsx …`, test runs and the like keep their own command line.
+    if (c.isTest || !["node", "tsx", "ts-node"].includes(commandName(c.command))) return null;
+    const [options, file, rest] = splitNodeArgs(c.args);
+    // Only a new configuration (params set, still empty) opens without a file; an older bare `node`
+    // stays a plain command rather than failing validation. `node --test` and `node -e …` run none.
+    if (!file && (c.args.length || !c.params)) return null;
+    return {
+      ...(c.command !== "node" ? { interpreter: c.command } : {}),
+      nodeOptions: formatArgs(options),
+      file: file ?? "",
+      arguments: formatArgs(rest),
+    };
+  },
+};
+
+const BUN_COMMANDS = ["run", "test"];
+
+const bun: RunConfigTypeContribution = {
+  id: "bun",
+  label: "Bun",
+  icon: "file-bun",
+  description: "Run a TypeScript or JavaScript file with Bun",
+  defaults: { packageManager: "bun", command: "run" },
+  ownsWorkingDirectory: true,
+  fields: [
+    { key: "packageDir", label: "Working directory", mono: true, browse: "directory", placeholder: "Project root" },
+    { key: "command", label: "Command", control: "select", options: BUN_COMMANDS.map((v) => ({ value: v, label: v })) },
+    {
+      key: "script",
+      label: "Script",
+      mono: true,
+      required: true,
+      visible: (p) => p.command === "run",
+      suggestions: (configs) => argsOf(configs, "bun", 1),
+    },
+    { key: "arguments", label: "Arguments", mono: true },
+  ],
+  commandLine(p) {
+    const command = p.command || "run";
+    const args = [command, ...(command === "run" ? [p.script ?? ""] : []), ...parseArgs(p.arguments ?? "")];
+    const manager = p.packageManager || "bun";
+    const executable = p.executable && commandName(p.executable) === manager ? p.executable : manager;
+    return { command: executable, args, cwd: p.packageDir?.trim() || null };
+  },
+  paramsFrom(c) {
+    const [command, ...rest] = c.args;
+    if (commandName(c.command) !== "bun" || !command || !BUN_COMMANDS.includes(command)) return null;
     const script = command === "run" ? (rest.shift() ?? "") : "";
     return {
       packageManager: commandName(c.command),
@@ -244,7 +457,7 @@ function buildToolType(
     defaults: wrapper.byDefault ? { wrapper: "true" } : {},
     ownsWorkingDirectory: true,
     fields: [
-      { key: "projectDir", label: tx`${label} project`, mono: true, placeholder: "Project root" },
+      { key: "projectDir", label: tx`${label} project`, mono: true, browse: "directory", placeholder: "Project root" },
       {
         key: "tasks",
         label: tasks.label,
@@ -389,16 +602,44 @@ const pytest: RunConfigTypeContribution = {
 };
 
 export const BUILTIN_TYPES: readonly RunConfigTypeContribution[] = [
+  {
+    id: UNITY_CONFIG_KIND,
+    label: "Unity Editor",
+    icon: "attach-to-process",
+    debugOnly: true,
+    fields: [],
+    commandLine: () => null,
+  },
   shell,
   program,
   npm,
+  node,
+  bun,
+  cypressType,
   gradle,
   maven,
   godot,
+  flutterType,
+  xcodeType,
+  unreal,
+  pythonType,
   pytest,
+  unittestType,
+  doctestType,
+  rubyScriptType,
+  rakeType,
+  rspecType,
+  djangoTestType,
+  flaskType,
+  fastapiType,
+  celeryType,
+  phpunitType,
+  dotnetProjectType,
+  dotnetTestType,
   goBuildType,
   goTestType,
   applicationType,
+  jarApplicationType,
   springBootType,
   tomcatType,
   compound,
@@ -425,6 +666,8 @@ export function formParams(config: RunConfig, type = typeFor(config.kind)): Reco
   if (config.params && Object.keys(config.params).length && (type.id !== "go" || config.params.goKind))
     return { ...config.params };
   if (type.id === COMPOUND) return {};
+  // No command line to fall back to: the form stays, and an emptied field shows as required.
+  if (type.debugOnly) return { ...config.params };
   const derived = type.paramsFrom?.(config);
   if (!derived) return null;
   // Only when the form reproduces exactly what runs today.
@@ -444,17 +687,43 @@ export function withParams(config: RunConfig, params: Record<string, string>, ty
   if (!line) return { ...rest, params, command: "", args: [] };
   return {
     ...rest,
+    ...(config.kind === "dotnet" && config.beforeLaunch === undefined
+      ? { beforeLaunch: [{ kind: "dotnetBuild", target: "" }] }
+      : {}),
+    ...(config.kind === "cypress" ||
+    config.kind === "dotnet-test" ||
+    config.kind === "django-test" ||
+    config.kind === "unittest" ||
+    config.kind === "doctest" ||
+    config.kind === "phpunit" ||
+    config.kind === "junit" ||
+    config.kind === "rspec"
+      ? { isTest: true }
+      : {}),
     params: params.goKind ? { ...params, programArgv: JSON.stringify(parseArgs(params.programArgs ?? "")) } : params,
     ...(config.kind === "go-test" && !config.id.startsWith("template:") ? { kind: "go" } : {}),
     ...(params.goKind ? { isTest: params.goKind === "test" } : {}),
     command: line.command,
     args: line.args,
-    ...(isJvmApplication(config) && parseJavaArgs(config.args).mainClass !== parseJavaArgs(line.args).mainClass
-      ? { module: undefined }
-      : {}),
+    // "Use classpath of module": the chosen module; else it is found again for another main class.
+    ...(isJvmApplication(config) && params.module
+      ? { module: params.module === ROOT_MODULE ? "" : params.module }
+      : isJvmApplication(config) && parseJavaArgs(config.args).mainClass !== parseJavaArgs(line.args).mainClass
+        ? { module: undefined }
+        : {}),
     ...(type?.ownsWorkingDirectory ? { cwd: line.cwd ?? null } : {}),
     ...(line.stop ? { stopCommand: line.stop } : {}),
+    ...(line.setEnv ? { env: withEnv(config.env, line.setEnv) } : {}),
   };
+}
+
+function withEnv(env: Readonly<Record<string, string>>, set: Readonly<Record<string, string | null>>) {
+  const out = { ...env };
+  for (const [key, value] of Object.entries(set)) {
+    if (value === null) delete out[key];
+    else out[key] = value;
+  }
+  return out;
 }
 
 /** Whether "Emulate terminal in output console" applies to `config`. */
@@ -550,6 +819,8 @@ export function newConfigOfType(
     local: true,
     ...(folder ? { folder } : {}),
   };
+  // A new Shell Script runs in a terminal, as IDEA's "Execute in the terminal" does by default.
+  if (type.id === "shell") base.emulateTerminal = true;
   const copied: Partial<RunConfig> = {};
   if (template) {
     for (const key of TEMPLATE_KEYS) {

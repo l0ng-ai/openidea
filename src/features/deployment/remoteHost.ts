@@ -1,20 +1,22 @@
 /** Remote Host tool window operations: list, open, create, rename, delete and download remote files. */
-import { txTemplate } from "@/platform/i18n";
-import { call, commands, type RemoteEntry } from "@/platform/ipc";
+import { tx, txTemplate } from "@/platform/i18n";
+import { choosePath, choosePaths } from "@/platform/choosePath";
+import { call, commands, isCancelled, nextRequestId, type RemoteEntry } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { deploymentConnection, type DeploymentServerValid } from "@/platform/remoteSettings";
+import { deploymentConnection, deploymentSecretKey, type DeploymentServerValid } from "@/platform/remoteSettings";
 import { copyText } from "@/ui";
-import { editorService, notifications } from "@/workbench/contributions";
+import { editorService, notifications, projectViewSelection } from "@/workbench/contributions";
 import { promptInput } from "@/workbench/inputDialogs";
 import { confirm } from "@/workbench/messages";
-import { downloadPaths } from "./actions";
+import { downloadPaths, downloadRemoteInto, showReport } from "./actions";
 import { joinRemote, localPathForRemote, remoteName, remoteParent } from "./model";
 import { withSsh } from "./ssh";
 import { EMPTY_TREE, patchTree, useDeployment } from "./store";
 
 const errorText = (e: unknown) => txTemplate(e instanceof Error ? e.message : String(e));
 
-const sourceKey = (server: DeploymentServerValid) => JSON.stringify([deploymentConnection(server), server.rootPath]);
+const sourceKey = (server: DeploymentServerValid) =>
+  JSON.stringify([deploymentConnection(server), server.rootPath, server.mappings, useProject.getState().project?.root]);
 
 const tree = (server: string) => useDeployment.getState().trees[server] ?? EMPTY_TREE;
 
@@ -29,7 +31,7 @@ function fail(title: string, e: unknown) {
 export async function loadFolder(server: DeploymentServerValid, path: string) {
   const source = sourceKey(server);
   try {
-    const entries = await withSsh(server.kind === "sftp" ? server.sshConfig : "", () =>
+    const entries = await withSsh(deploymentSecretKey(server), () =>
       call(commands.remoteList(deploymentConnection(server), path)),
     );
     if (tree(server.id).source !== source) return;
@@ -46,7 +48,7 @@ export async function loadFolder(server: DeploymentServerValid, path: string) {
   }
 }
 
-/** Resolves the server root once per session and lists it. */
+/** Resolves the server root and mappings, then lists the root. */
 export async function ensureRoot(server: DeploymentServerValid, force = false) {
   const source = sourceKey(server);
   if (tree(server.id).source !== source) patchTree(server.id, { ...EMPTY_TREE, source });
@@ -54,15 +56,13 @@ export async function ensureRoot(server: DeploymentServerValid, force = false) {
   if (current.root && !force && current.listings[current.root]) return;
   patchTree(server.id, { error: null });
   try {
-    const root =
+    const resolved =
       current.root && !force
-        ? current.root
-        : await withSsh(server.kind === "sftp" ? server.sshConfig : "", () =>
-            call(commands.deployServerRoot(server.id)),
-          );
+        ? { root: current.root, mappings: current.mappings }
+        : await withSsh(deploymentSecretKey(server), () => call(commands.deployServerRoot(server.id)));
     if (tree(server.id).source !== source) return;
-    patchTree(server.id, { root });
-    await loadFolder(server, root);
+    patchTree(server.id, resolved);
+    await loadFolder(server, resolved.root);
   } catch (e) {
     if (tree(server.id).source !== source) return;
     patchTree(server.id, { error: errorText(e) });
@@ -80,7 +80,7 @@ export async function refreshAll(server: DeploymentServerValid) {
 
 export async function openRemote(server: DeploymentServerValid, entry: RemoteEntry) {
   try {
-    const local = await withSsh(server.kind === "sftp" ? server.sshConfig : "", () =>
+    const local = await withSsh(deploymentSecretKey(server), () =>
       call(commands.remoteOpen(deploymentConnection(server), entry.path)),
     );
     await editorService().openFile(local, { focus: true });
@@ -97,7 +97,7 @@ export async function newFolder(server: DeploymentServerValid, parent: string) {
   });
   if (!name) return;
   try {
-    await withSsh(server.kind === "sftp" ? server.sshConfig : "", () =>
+    await withSsh(deploymentSecretKey(server), () =>
       call(commands.remoteMkdir(deploymentConnection(server), joinRemote(parent, name))),
     );
     patchTree(server.id, (t) => ({ expanded: new Set([...t.expanded, parent]) }));
@@ -117,7 +117,7 @@ export async function renameEntry(server: DeploymentServerValid, entry: RemoteEn
   if (!name || name === entry.name) return;
   const parent = remoteParent(entry.path);
   try {
-    await withSsh(server.kind === "sftp" ? server.sshConfig : "", () =>
+    await withSsh(deploymentSecretKey(server), () =>
       call(commands.remoteRename(deploymentConnection(server), entry.path, joinRemote(parent, name))),
     );
     await loadFolder(server, parent);
@@ -144,7 +144,8 @@ export async function deleteEntries(server: DeploymentServerValid, entries: Remo
   const parents = new Set<string>();
   for (const entry of entries) {
     try {
-      await withSsh(server.kind === "sftp" ? server.sshConfig : "", () =>
+      // oxlint-disable-next-line no-await-in-loop -- each delete reports its own failure and SSH remedies can prompt interactively; parents is shared state collected in entry order.
+      await withSsh(deploymentSecretKey(server), () =>
         call(commands.remoteDelete(deploymentConnection(server), entry.path)),
       );
       parents.add(remoteParent(entry.path));
@@ -158,12 +159,14 @@ export async function deleteEntries(server: DeploymentServerValid, entries: Remo
 /** Downloads mapped entries to their local paths; unmapped ones are reported. */
 export async function downloadToProject(server: DeploymentServerValid, entries: RemoteEntry[]) {
   const projectRoot = useProject.getState().project?.root;
-  const root = tree(server.id).root;
-  if (!projectRoot || !root) return;
+  if (!projectRoot) return;
+  await ensureRoot(server, true);
+  const { root, mappings } = tree(server.id);
+  if (!root || tree(server.id).error) return;
   const locals: string[] = [];
   const unmapped: string[] = [];
   for (const e of entries) {
-    const local = localPathForRemote(e.path, root, server.mappings, projectRoot);
+    const local = localPathForRemote(e.path, mappings);
     if (local) locals.push(local);
     else unmapped.push(remoteName(e.path));
   }
@@ -178,4 +181,93 @@ export async function downloadToProject(server: DeploymentServerValid, entries: 
   if (locals.length) await downloadPaths(server, locals);
 }
 
+/** Download to…: the entries into a chosen local folder (the Project view's selected folder, or
+ *  the project root, preselected), without the server path above them. */
+export async function downloadTo(server: DeploymentServerValid, entries: RemoteEntry[]) {
+  if (!entries.length) return;
+  const target = await choosePath({
+    directory: true,
+    title: tx("Download to"),
+    defaultPath: (await defaultDownloadFolder()) ?? undefined,
+  });
+  if (typeof target !== "string") return;
+  await downloadRemoteInto(
+    server,
+    entries.map((e) => e.path),
+    target,
+  );
+}
+
+async function defaultDownloadFolder(): Promise<string | null> {
+  const selected = projectViewSelection()[0];
+  if (selected) {
+    const kind = await call(commands.fsEntryKind(selected)).catch(() => null);
+    if (kind === "dir") return selected;
+    if (kind === "file") return selected.replace(/[\\/][^\\/]*$/, "");
+  }
+  return useProject.getState().project?.root ?? null;
+}
+
 export const copyRemotePath = (entry: RemoteEntry) => void copyText(entry.path);
+
+/** Ad-hoc uploads deliberately do not consult project mappings or deployment exclusions. */
+export async function uploadLocalInto(server: DeploymentServerValid, paths: string[], target: string) {
+  if (!paths.length) return;
+  const connection = deploymentConnection(server);
+  const source = sourceKey(server);
+  let started = false;
+  try {
+    const entries = await withSsh(deploymentSecretKey(server), () => call(commands.remoteList(connection, target)));
+    const names = new Set(
+      paths.map((path) =>
+        path
+          .replace(/[\\/]+$/, "")
+          .split(/[\\/]/)
+          .pop(),
+      ),
+    );
+    const count = entries.filter((entry) => names.has(entry.name)).length;
+    const replace = count > 0;
+    if (
+      replace &&
+      !(await confirm({
+        title: "Replace Existing Files?",
+        message:
+          count === 1
+            ? tx("An item with the same name already exists in {path}. Replace files and merge folders?").replace(
+                "{path}",
+                target,
+              )
+            : tx("{count} items already exist in {path}. Replace files and merge folders?")
+                .replace("{count}", String(count))
+                .replace("{path}", target),
+        ok: "Replace",
+        icon: "warning",
+      }))
+    )
+      return;
+    const request = nextRequestId();
+    started = true;
+    const report = await withSsh(deploymentSecretKey(server), () =>
+      call(commands.remoteUploadInto(connection, paths, target, replace, request)),
+    );
+    showReport(report, "upload", server);
+  } catch (error) {
+    if (!isCancelled(error)) fail("Cannot upload files", error);
+  } finally {
+    if (started && tree(server.id).source === source) {
+      const expanded = [...tree(server.id).expanded].filter((path) => path.startsWith(`${target.replace(/\/$/, "")}/`));
+      await Promise.all([target, ...expanded].map((path) => loadFolder(server, path)));
+    }
+  }
+}
+
+export async function chooseUploadFiles(server: DeploymentServerValid, target: string) {
+  const paths = await choosePaths({ directory: false, title: tx("Upload Files") });
+  await uploadLocalInto(server, paths, target);
+}
+
+export async function chooseUploadFolder(server: DeploymentServerValid, target: string) {
+  const path = await choosePath({ directory: true, title: tx("Upload Folder") });
+  if (path) await uploadLocalInto(server, [path], target);
+}

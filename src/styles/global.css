@@ -2,15 +2,51 @@
 @import "@fontsource-variable/jetbrains-mono";
 @import "./tokens.css";
 
-/* Monochrome icons default to the theme icon grey; callers override for selected / disabled. */
+/* Monochrome icons default to the theme icon grey; callers override for selected / disabled.
+   Programming ligatures follow `editor.ligatures` (`data-ligatures`), inherited by every mono
+   preview (Find results, Usages, …). */
 :root {
   --icon-color: var(--fg-icon);
+  font-variant-ligatures: none;
+}
+
+:root[data-ligatures] {
+  font-variant-ligatures: normal;
 }
 
 *,
 *::before,
 *::after {
   box-sizing: border-box;
+}
+
+/* Appearance › Reduce motion, or the system's reduced-motion preference: animations jump to their
+   end state and transitions apply at once, so spinners stand still and popups appear without a
+   fade. Animation events still fire. Transitions get no duration at all: with the default
+   `transition-property: all`, any non-zero one would make every element, CodeMirror's height
+   gaps included, report its old size for a frame after a change and throw off layout reads. */
+:root[data-reduce-motion] *,
+:root[data-reduce-motion] *::before,
+:root[data-reduce-motion] *::after {
+  animation-duration: 0.01ms !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 html,
@@ -20,6 +56,11 @@ body,
   margin: 0;
 }
 
+/* The page never scrolls: `clip` on the body leaves the viewport nothing to scroll into view. */
+html {
+  overflow: hidden;
+}
+
 body {
   background: var(--bg-frame);
   color: var(--fg);
@@ -27,20 +68,41 @@ body {
   font-size: var(--fs-ui);
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
-  overflow: hidden;
+  overflow: clip;
   -webkit-user-select: none;
   user-select: none;
   cursor: default;
+}
+
+[data-scrollbar-drag-surface] {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-tooltip);
+  cursor: default !important;
+}
+
+[data-drag-cursor-surface] {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-tooltip);
 }
 
 html[data-selection-lock] *:not([data-selection-scope], [data-selection-scope] *) {
   -webkit-user-select: none !important;
   user-select: none !important;
 }
+/* WebKit keeps editable text selectable whatever its user-select, so a drag passing over a
+   text field would extend into it; take fields outside the scope out of hit testing instead. */
+html[data-selection-lock]
+  :is(input, textarea, [contenteditable]):not([data-selection-scope], [data-selection-scope] *) {
+  pointer-events: none !important;
+}
 
 input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]),
 textarea,
 [contenteditable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
   cursor: text;
 }
 
@@ -152,12 +214,66 @@ a:hover {
   outline-offset: -2px;
 }
 
+/* A control the user only clicked keeps no ring once a keystroke turns on keyboard modality
+   (`platform/pointerFocus.ts`); `!important` covers the components' own focus rings. */
+[data-pointer-focus]:focus-visible {
+  outline: none !important;
+}
+
 ::selection {
   background: var(--bg-editor-selection);
 }
 
 .mono {
   font-family: var(--font-mono);
+}
+
+/* Syntax colours for read-only previews and result lines: the `tok-*` classes
+   CodeMirror's `classHighlighter` emits (`codeHighlighter`/`tokenSpans`). One
+   shared set instead of a copy per view module; editor tooltips have the same
+   colours scoped to their DOM in editor/lsp/theme.ts. The main editor is
+   unaffected: it colours itself with the inline `HighlightStyle` in
+   editor/core/cm/highlight.ts. */
+.tok-keyword,
+.tok-modifier,
+.tok-controlKeyword,
+.tok-operatorKeyword {
+  color: var(--syn-keyword);
+}
+.tok-string,
+.tok-string2 {
+  color: var(--syn-string);
+}
+.tok-number,
+.tok-bool,
+.tok-atom {
+  color: var(--syn-number);
+}
+.tok-typeName,
+.tok-className,
+.tok-namespace {
+  color: var(--syn-type);
+}
+.tok-comment {
+  color: var(--syn-comment);
+  font-style: var(--syn-comment-style);
+}
+.tok-meta,
+.tok-macroName {
+  color: var(--syn-annotation);
+}
+.tok-propertyName {
+  color: var(--syn-property);
+}
+.tok-variableName.tok-definition {
+  color: var(--syn-function);
+}
+.tok-punctuation,
+.tok-operator {
+  color: var(--syn-punct);
+}
+.tok-invalid {
+  color: var(--syn-invalid);
 }
 
 /* macOS-style overlay scrollbars (ScrollBar.Mac.thumbColor / hoverThumbColor) */

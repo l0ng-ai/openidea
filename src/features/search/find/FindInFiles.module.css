@@ -1,7 +1,17 @@
+/* IDEA's Find in Files is a popup: Popup.background, not the dialog surface. */
 .dialog {
-  max-height: 86vh;
+  container-type: inline-size;
+  max-height: calc(90vh - 12px);
+  background: var(--bg-popup, var(--bg-elev));
+  font-family: var(--font-ui);
+}
+.dialog > :global([data-dialog-body]) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 .root {
+  flex: 1;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -11,18 +21,28 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 34px;
-  padding: 0 8px 0 12px;
+  height: 42px;
+  padding: 0 14px 0 20px;
+  border-bottom: 1px solid var(--border-popup);
   color: var(--fg-subtle);
 }
+/* Title and count give way to the controls: they end in an ellipsis instead of wrapping. */
+.title,
+.count {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .title {
-  color: var(--fg-emphasis);
-  font-weight: 500;
+  color: var(--fg-strong);
+  font-weight: 600;
 }
 .status {
+  min-width: 0;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1-5);
   color: var(--fg-faint);
   font-size: var(--fs-small);
   font-variant-numeric: tabular-nums;
@@ -30,10 +50,20 @@
 .spacer {
   flex: 1;
 }
+/* The mask and the buttons; their own row once the popup is too narrow for one (as in Search Everywhere). */
+.tools {
+  display: contents;
+}
+.maskToggle {
+  flex: none;
+  white-space: nowrap;
+}
 .mask {
+  min-width: 0;
   display: flex;
   align-items: center;
-  height: var(--h-control-small);
+  height: var(--h-control);
+  background: var(--bg-field);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-small);
   padding-left: 6px;
@@ -43,47 +73,50 @@
 }
 .maskInput {
   width: 120px;
+  min-width: 0;
   background: none;
   border: 0;
   outline: none;
   color: var(--fg);
-  font-family: var(--font-mono);
-  font-size: var(--fs-small);
 }
 .fields {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 0 12px 8px;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-2) 0;
 }
-.field {
+/* The query fields sit on the popup surface, framed only by their border. */
+.fields .field {
   width: 100%;
-}
-.field input {
-  font-family: var(--font-mono);
-  font-size: var(--fs-code);
+  background: transparent;
 }
 .error {
   color: var(--danger);
   font-size: var(--fs-small);
   padding-left: 2px;
 }
+/* Scope tabs line up with the title; the selected one is a neutral pressed pill, as in IDEA. */
 .scopeRow {
+  --bg-tab-selected: var(--bg-toolbar-pressed);
+  --border-tab-selected: transparent;
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  padding: 0 12px 0 6px;
-  border-bottom: 1px solid var(--border-popup);
+  gap: var(--space-1) var(--space-3);
+  padding: 8px 14px 4px 20px;
 }
 .scopeDetail {
-  flex: 1;
+  flex: 1 1 200px;
   min-width: 0;
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 4px;
+  gap: var(--space-1);
+}
+.scopeDetail:empty {
+  display: none;
 }
 .dirInput {
   width: 100%;
@@ -101,75 +134,145 @@
 .dirInput:focus {
   border-color: var(--accent);
 }
+/* Results alone (empty state) or results over the preview; grows with the popup. */
+.split {
+  flex: 1 1 auto;
+  height: 500px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.split > * {
+  flex: 1;
+  min-height: 0;
+}
 .results {
-  flex: none;
-  height: 242px;
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   padding: 2px 0;
-  font-family: var(--font-mono);
-  font-weight: var(--fw-code);
 }
 .results > * {
   flex: 1;
+}
+.outdated .rowText,
+.outdated .rowText *,
+.outdated .rowLocation,
+.outdated .rowLocation * {
+  color: var(--fg-faint);
 }
 .rowText {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  font-family: var(--font-mono);
+  font-weight: var(--fw-code);
+}
+.rowLocation {
+  flex: none;
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-1-5);
+  max-width: 40%;
+  color: var(--fg-secondary);
+  font-size: var(--fs-ui);
+}
+.rowLocationActive {
+  color: var(--fg-emphasis);
 }
 .rowFile {
-  flex: none;
-  max-width: 40%;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  color: var(--fg-subtle);
-  font-family: var(--font-ui);
 }
-.rowFileActive {
+.rowFileRepeated {
   color: var(--fg-muted);
 }
 .rowLine {
-  color: var(--fg-faint);
+  flex: none;
   font-variant-numeric: tabular-nums;
 }
 .previewHeader {
   flex: none;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  height: 24px;
-  padding: 0 12px;
+  align-items: baseline;
+  gap: var(--space-1);
+  padding: 10px 20px var(--space-1-5);
   border-top: 1px solid var(--border-popup);
-  border-bottom: 1px solid var(--border-popup);
-  font-size: var(--fs-small);
   color: var(--fg-subtle);
-}
-.previewPath {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-size: var(--fs-ui);
+  line-height: 1.25;
   white-space: nowrap;
 }
-.previewBox {
+.previewDirectory {
+  display: flex;
+  min-width: 0;
+}
+.previewName,
+.previewSegment {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.previewName,
+.previewParent {
   flex: none;
-  height: 220px;
+}
+.previewName {
+  color: var(--fg-strong);
+}
+.previewBox {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
 .footer {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  height: 38px;
-  padding: 0 12px;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  min-height: 46px;
+  padding: 8px 20px;
   border-top: 1px solid var(--border-popup);
+  background: var(--bg-frame, var(--bg-app));
+}
+.footerOptions,
+.footerGroup {
+  display: flex;
+  flex: none;
+  max-width: 100%;
+  align-items: center;
+  gap: var(--space-2);
+}
+.footerOptions {
+  flex-wrap: wrap;
+  margin-inline-end: auto;
+}
+.footerGroup > button {
+  flex-shrink: 1;
+  min-width: 0;
+  height: auto;
+  min-height: var(--h-button);
+  padding-block: var(--space-1);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--fg-faint);
   font-size: var(--fs-small);
+}
+.footer > .hint {
+  flex: 1 1 0;
 }
 .rowDone {
   opacity: 0.55;
@@ -177,4 +280,60 @@
 .rowExcluded {
   opacity: 0.55;
   text-decoration: line-through;
+}
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-0-5);
+  padding: 0 20px;
+  text-align: center;
+  line-height: 1.6;
+}
+.emptyOptions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-top: 1.2em;
+}
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  cursor: pointer;
+}
+.link:hover {
+  color: var(--link-hover);
+}
+/* IDEA's disabled "Ctrl+Enter" label before Open in Find Window. */
+.okHint {
+  flex: none;
+  color: var(--fg-faint);
+  font-family: var(--font-keys);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+
+/* Narrower than the popup's own minimum width happens only when the window is smaller. */
+@container (max-width: 559px) {
+  .header {
+    flex-wrap: wrap;
+    row-gap: var(--space-1-5);
+    height: auto;
+    padding-block: 6px;
+  }
+  .spacer {
+    display: none;
+  }
+  .tools {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    width: 100%;
+  }
+  .mask {
+    margin-right: auto;
+  }
 }

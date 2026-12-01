@@ -7,7 +7,8 @@
  *
  * A new `search()` supersedes whatever is running: the previous backend
  * request is cancelled and its late events are dropped. Results stream in
- * per file and are published at most once per microtask.
+ * per file and are published at most once per `PUBLISH_INTERVAL_MS`, so a burst of
+ * files costs one view update instead of one per file.
  */
 import type { FileMatches, RequestId, SearchQuery, SearchSummary } from "@/platform/ipc";
 import { preserveCase } from "@/platform/search";
@@ -17,6 +18,8 @@ export type FindStatus = "idle" | "validating" | "invalid" | "searching" | "done
 export interface FindState {
   status: FindStatus;
   query: SearchQuery | null;
+  /** Retained rows belong to a superseded search. */
+  stale: boolean;
   files: readonly FileMatches[];
   matchCount: number;
   summary: SearchSummary | null;
@@ -31,10 +34,21 @@ export interface FindDeps {
   nextRequestId(): RequestId;
 }
 
+/** Streamed results reach the view at most this often (a few frames), keeping a long stream linear. */
+const PUBLISH_INTERVAL_MS = 50;
+
 export const countFileMatches = (file: FileMatches): number =>
   file.matches.reduce((count, line) => count + line.ranges.length, 0);
 
-export const IDLE: FindState = { status: "idle", query: null, files: [], matchCount: 0, summary: null, error: null };
+export const IDLE: FindState = {
+  status: "idle",
+  query: null,
+  stale: false,
+  files: [],
+  matchCount: 0,
+  summary: null,
+  error: null,
+};
 
 function errorMessage(e: unknown): string {
   if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
@@ -50,6 +64,8 @@ export class FindSession {
   private request: RequestId | null = null;
   private state: FindState = IDLE;
   private queued = false;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private lastPublish = 0;
   private disposed = false;
 
   constructor(
@@ -61,16 +77,26 @@ export class FindSession {
     return this.state;
   }
 
-  /** Starts (or restarts) a search; an empty pattern resets to idle. */
-  async search(query: SearchQuery): Promise<void> {
+  /** Invalidates immediately, before a debounced search starts, keeping the layout steady. */
+  invalidate() {
+    this.seq++;
+    this.cancelRunning();
+    this.update({ ...this.state, stale: true, matchCount: 0, summary: null, error: null }, true);
+  }
+
+  /** Starts (or restarts) a search; missing query or pattern resets to idle. */
+  async search(query: SearchQuery | null): Promise<void> {
     const seq = ++this.seq;
     this.disposed = false;
     this.cancelRunning();
-    if (!query.pattern) {
+    if (!query?.pattern) {
       this.update({ ...IDLE }, true);
       return;
     }
-    this.update({ ...this.state, status: "validating", query, error: null }, true);
+    this.update(
+      { ...this.state, status: "validating", query, stale: true, matchCount: 0, summary: null, error: null },
+      true,
+    );
     try {
       await this.deps.validate(query);
     } catch (e) {
@@ -82,24 +108,30 @@ export class FindSession {
 
     const request = this.deps.nextRequestId();
     this.request = request;
+    this.lastPublish = 0;
     const files: FileMatches[] = [];
     let matchCount = 0;
-    this.update({ status: "searching", query, files: [], matchCount: 0, summary: null, error: null }, true);
+    this.update({ ...this.state, status: "searching" }, true);
     try {
       const summary = await this.deps.start(request, query, (f) => {
         if (seq !== this.seq) return;
         files.push(f);
         matchCount += countFileMatches(f);
-        this.update({ ...this.state, files: [...files], matchCount });
+        this.update({ ...this.state, stale: false, files: [...files], matchCount });
       });
       if (seq !== this.seq) return;
       this.request = null;
-      this.update({ ...this.state, status: "done", files: [...files], matchCount, summary }, true);
+      this.update({ ...this.state, status: "done", stale: false, files: [...files], matchCount, summary }, true);
     } catch (e) {
       if (seq !== this.seq) return;
       this.request = null;
-      if (isCancelledError(e)) this.update({ ...this.state, status: "done", files: [...files], matchCount }, true);
-      else this.update({ ...this.state, status: "error", error: errorMessage(e) }, true);
+      if (isCancelledError(e))
+        this.update({ ...this.state, status: "done", stale: false, files: [...files], matchCount }, true);
+      else
+        this.update(
+          { ...this.state, status: "error", stale: false, files: [...files], matchCount, error: errorMessage(e) },
+          true,
+        );
     }
   }
 
@@ -126,17 +158,28 @@ export class FindSession {
     this.state = next;
     if (this.disposed) return;
     if (immediate) {
-      this.queued = false;
-      this.onChange(next);
+      this.publish(false);
       return;
     }
-    if (this.queued) return;
-    this.queued = true;
-    queueMicrotask(() => {
-      if (!this.queued || this.disposed) return;
-      this.queued = false;
-      this.onChange(this.state);
-    });
+    if (this.timer !== undefined || this.queued) return;
+    // A streamed file publishes at once when the last publish is old enough (the first file shows
+    // without delay); otherwise it waits so the batch behind it is one update, not one per file.
+    const wait = this.lastPublish + PUBLISH_INTERVAL_MS - Date.now();
+    if (wait <= 0) {
+      this.queued = true;
+      queueMicrotask(() => {
+        if (this.queued) this.publish(true);
+      });
+    } else this.timer = setTimeout(() => this.publish(true), wait);
+  }
+
+  private publish(streamed: boolean) {
+    this.queued = false;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    if (this.disposed) return;
+    if (streamed) this.lastPublish = Date.now();
+    this.onChange(this.state);
   }
 }
 
@@ -172,7 +215,8 @@ export function matchRows(files: readonly FileMatches[]): MatchRow[] {
         .filter(([s, e]) => e > s);
       const first = m.ranges[0] ?? [0, 0];
       rows.push({
-        key: `${f.path}:${m.line}`,
+        // A long line comes in several windows: the column tells them apart.
+        key: `${f.path}:${m.line}:${first[0] + m.textOffset}`,
         path: f.path,
         relPath: f.relPath,
         line: m.line,

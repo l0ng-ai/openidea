@@ -63,6 +63,14 @@ export function usageRole(at: NodeAt | null): UsageRole {
   return "other";
 }
 
+const DECLARATION = /(declaration|definition|declarator)$/;
+
+/** Whether the syntax tree puts the identifier at `at` as the name of a declaration (`int f()`'s `f`). */
+export function isDeclarationName(at: NodeAt | null): boolean {
+  const parent = at?.ancestors[0];
+  return !!parent && at.node.field === "name" && DECLARATION.test(parent.kind);
+}
+
 /** Index symbols that may be the declaration of `name` used in `role`. */
 export function filterSymbols(matches: readonly SymbolMatch[], name: string, role: UsageRole): SymbolMatch[] {
   return matches.filter((m) => {
@@ -132,6 +140,35 @@ export function localTargets(path: string, symbol: LocalSymbol): { targets: Decl
 const SYMBOL_LIMIT = 500;
 
 /**
+ * Index definitions named `name` — what the project index knows beyond the language
+ * server's scope: only the roots `path` may navigate into (its own root plus its
+ * configured dependencies; see Project Structure › Dependencies). No local-variable
+ * heuristics: an empty server answer stays authoritative about the code it analyses.
+ */
+export async function indexDefinitions(path: string, name: string): Promise<DeclarationTarget[]> {
+  const matches = await call(commands.navIndexDefinitions(name, path));
+  const symbols = filterSymbols(matches, name, "other").filter((s) => compatibleFiles(path, s.path));
+  return rankTargets(
+    symbols.map((s) => ({ path: s.path, range: s.range, name: s.name, kind: s.kind, container: s.container })),
+    path,
+  );
+}
+
+/** Exact-name declarations from the whole project index, filtered by use and language family. */
+export async function projectIndexDefinitions(
+  path: string,
+  name: string,
+  role: UsageRole,
+): Promise<DeclarationTarget[]> {
+  const matches = await call(commands.findSymbols(name, "all", SYMBOL_LIMIT));
+  const symbols = filterSymbols(matches, name, role).filter((s) => compatibleFiles(path, s.path));
+  return rankTargets(
+    symbols.map((s) => ({ path: s.path, range: s.range, name: s.name, kind: s.kind, container: s.container })),
+    path,
+  );
+}
+
+/**
  * Go to Declaration without a language server: a certain local definition,
  * otherwise project index symbols with exactly that name (filtered by the
  * syntactic role when the tree tells). Call after `whenSynced`.
@@ -141,32 +178,43 @@ export async function declarationFallback(
   text: Text,
   pos: Pos,
   signal?: AbortSignal,
+  allowMember = true,
 ): Promise<DeclarationFallback> {
   const support = await structure.support(doc.language);
   if (!support.tree) return { kind: "unsupported" };
   let locals: Locals | null = null;
   if (support.locals) locals = await structure.locals(doc.doc, pos, { signal });
-  if (locals?.status === "noIdentifier") return { kind: "targets", targets: [], ambiguous: false };
   if (locals?.status === "local") return { kind: "targets", ...localTargets(doc.path, locals.symbol) };
+  if (!allowMember && locals?.status === "notLocal" && locals.reason === "member")
+    return { kind: "targets", targets: [], ambiguous: false };
 
   const at = await structure.nodeAt(doc.doc, { start: pos, end: pos }, { signal });
-  const name = locals?.status === "notLocal" ? locals.name : identifierText(text, at);
+  if (locals?.status === "noIdentifier" && at?.node.kind !== "preproc_arg")
+    return { kind: "targets", targets: [], ambiguous: false };
+  if (!allowMember && at?.node.kind === "field_identifier") return { kind: "targets", targets: [], ambiguous: false };
+  const name = locals?.status === "notLocal" ? locals.name : identifierText(text, at, pos);
   if (!name) return { kind: "targets", targets: [], ambiguous: false };
   // A member (`obj.name`) can be any member of that name; only a plain name has a syntactic role.
   const role = locals?.status === "notLocal" && locals.reason === "member" ? "other" : usageRole(at);
-  const matches = await call(commands.findSymbols(name, "all", SYMBOL_LIMIT));
-  const symbols = filterSymbols(matches, name, role).filter((s) => compatibleFiles(doc.path, s.path));
-  const targets = rankTargets(
-    symbols.map((s) => ({ path: s.path, range: s.range, name: s.name, kind: s.kind, container: s.container })),
-    doc.path,
-  );
+  const targets = await projectIndexDefinitions(doc.path, name, role);
   return { kind: "targets", targets, ambiguous: targets.length > 1 };
 }
 
 const IDENT = /^[\p{L}_$][\p{L}\p{N}_$]*$/u;
+const IDENT_PART = /[\p{L}\p{N}_$]/u;
 
-/** Name of a leaf identifier node (languages without `locals.scm`). */
-function identifierText(text: Text, at: NodeAt | null): string | null {
+/** Name of a leaf identifier node, or the identifier at `pos` in a macro replacement body. */
+function identifierText(text: Text, at: NodeAt | null, pos: Pos): string | null {
+  if (at?.node.kind === "preproc_arg") {
+    if (pos.line >= text.lines) return null;
+    const line = text.line(pos.line + 1).text;
+    let from = Math.min(pos.col, line.length);
+    let to = from;
+    while (from > 0 && IDENT_PART.test(line[from - 1]!)) from--;
+    while (to < line.length && IDENT_PART.test(line[to]!)) to++;
+    const name = line.slice(from, to);
+    return IDENT.test(name) ? name : null;
+  }
   if (!at || !/identifier|^name$|^constant$|^word$/.test(at.node.kind)) return null;
   const { from, to } = rangeToOffsets(text, at.node.range);
   const name = text.sliceString(from, to);
@@ -199,8 +247,19 @@ export function localHighlights(locals: Locals): LocalHighlight[] | null {
 // ---------------------------------------------------------------------------
 // Rename
 
-/** Languages whose shorthand fields (`{ x }`, `S { x }`) name both a key and a variable. */
-const SHORTHAND_LANGUAGES = new Set(["javascript", "javascriptreact", "typescript", "typescriptreact", "rust"]);
+/** Languages whose shorthand fields (`{ x }`, `S { x }`) name both a key and a variable;
+ * the web containers host the same TS/JS inside their `<script>` blocks. */
+const SHORTHAND_LANGUAGES = new Set([
+  "javascript",
+  "javascriptreact",
+  "typescript",
+  "typescriptreact",
+  "rust",
+  "vue",
+  "svelte",
+  "html",
+  "jsp",
+]);
 const SHORTHAND_NODES = new Set([
   "shorthand_property_identifier",
   "shorthand_property_identifier_pattern",

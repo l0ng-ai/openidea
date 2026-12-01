@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Scheme LastUpgradeVersion = "1600" version = "1.7">
+   <TestAction buildConfiguration = "Debug">
+      <TestPlans>
+         <TestPlanReference reference = "absolute:/tmp/Shared.xctestplan" default = "YES">
+         </TestPlanReference>
+      </TestPlans>
+   </TestAction>
+</Scheme>

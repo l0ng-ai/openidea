@@ -2,10 +2,22 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Capability for the main window",
-  "windows": ["main", "project-*", "settings-*"],
+  "windows": [
+    "main",
+    "project-*",
+    "settings-*",
+    "comparison-*",
+    "diff-*",
+    "editor-*",
+    "deployment-*",
+    "new-project-*",
+    "clone-*",
+    "connect-*"
+  ],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
+    "core:window:allow-start-resize-dragging",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
     "core:window:allow-internal-toggle-maximize",
@@ -15,8 +27,12 @@
     "core:webview:allow-set-webview-background-color",
     "opener:default",
     "opener:allow-reveal-item-in-dir",
+    "notification:default",
     "dialog:default",
     "core:window:allow-destroy",
-    "core:window:allow-close"
+    "core:window:allow-close",
+    "core:window:allow-set-focus",
+    "core:window:allow-unminimize",
+    "core:window:allow-show"
   ]
 }

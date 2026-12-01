@@ -5,12 +5,16 @@ use ide_core::proxy_settings::{ProxyMode, ProxyRoute, ProxySettings};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use parking_lot::Mutex;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-/// `builder` routed as `proxy` says: direct, the environment's proxy (reqwest's
-/// default), or the manual proxy except for the "No proxy for" hosts.
+/// `builder` routed as `proxy` says: direct, the system's proxy (reqwest's
+/// default, plus the macOS PAC script when configured and no `*_PROXY` env var
+/// is set), or the manual proxy except for the "No proxy for" hosts.
 pub fn with_proxy(builder: reqwest::ClientBuilder, proxy: &ProxySettings) -> reqwest::ClientBuilder {
     match proxy.mode {
+        #[cfg(target_os = "macos")]
+        ProxyMode::Auto => crate::pac::with_system_pac(builder),
+        #[cfg(not(target_os = "macos"))]
         ProxyMode::Auto => builder,
         ProxyMode::None => builder.no_proxy(),
         ProxyMode::Manual => {
@@ -26,35 +30,127 @@ pub fn with_proxy(builder: reqwest::ClientBuilder, proxy: &ProxySettings) -> req
 
 /// A client for `proxy`.
 pub fn build(proxy: &ProxySettings) -> IdeResult<reqwest::Client> {
+    build_with_redirect(proxy, reqwest::redirect::Policy::default())
+}
+
+/// The backend's TLS configuration: ring with the operating system's trust store.
+pub fn tls_config() -> IdeResult<rustls::ClientConfig> {
     use rustls_platform_verifier::BuilderVerifierExt;
-    let fail = |e: String| IdeError::internal(format!("HTTP client: {e}"));
+    let fail = |e: String| IdeError::internal(format!("TLS client: {e}"));
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let tls = rustls::ClientConfig::builder_with_provider(provider)
+    rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| fail(e.to_string()))?
         .with_platform_verifier()
-        .map_err(|e| fail(e.to_string()))?
-        .with_no_client_auth();
-    let builder = reqwest::Client::builder()
+        .map_err(|e| fail(e.to_string()))
+        .map(|builder| builder.with_no_client_auth())
+}
+
+fn base_builder(redirect: reqwest::redirect::Policy) -> IdeResult<reqwest::ClientBuilder> {
+    let tls = tls_config()?;
+    // `localhost` is tried on IPv4 first: local servers (Ollama, dev servers)
+    // usually listen there, and on Windows a refused `::1` costs ~2 s before
+    // the system resolver's order falls back. Ports come from the URL.
+    let loopback = [
+        std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+        std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0)),
+    ];
+    Ok(reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
+        .redirect(redirect)
+        .resolve_to_addrs("localhost", &loopback)
         .connect_timeout(Duration::from_secs(30))
-        .user_agent(concat!("OpenIDEA-HttpClient/", env!("CARGO_PKG_VERSION")));
-    with_proxy(builder, proxy).build().map_err(|e| fail(e.to_string()))
+        .user_agent(concat!("OpenIDEA-HttpClient/", env!("CARGO_PKG_VERSION"))))
+}
+
+/// A client with an explicit redirect policy, for callers enforcing network grants.
+pub fn build_with_redirect(proxy: &ProxySettings, redirect: reqwest::redirect::Policy) -> IdeResult<reqwest::Client> {
+    let fail = |e: String| IdeError::internal(format!("HTTP client: {e}"));
+    with_proxy(base_builder(redirect)?, proxy).build().map_err(|e| fail(e.to_string()))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn build_with_builder(
+    f: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+) -> IdeResult<reqwest::Client> {
+    let fail = |e: String| IdeError::internal(format!("HTTP client: {e}"));
+    f(base_builder(reqwest::redirect::Policy::default())?).build().map_err(|e| fail(e.to_string()))
+}
+
+/// A client built for these proxy settings and, in Auto mode, this system proxy.
+struct Cached {
+    settings: Arc<ProxySettings>,
+    system: Option<String>,
+    client: reqwest::Client,
 }
 
 /// The client for the current proxy settings, rebuilt when they change.
 pub fn shared() -> IdeResult<reqwest::Client> {
-    static CLIENT: Mutex<Option<(Arc<ProxySettings>, reqwest::Client)>> = Mutex::new(None);
-    let proxy = ide_core::proxy_settings::proxy();
-    let mut cached = CLIENT.lock();
-    if let Some((settings, client)) = cached.as_ref()
-        && **settings == *proxy
+    static CLIENT: Mutex<Option<Cached>> = Mutex::new(None);
+    cached_client(&CLIENT, build, system_proxy)
+}
+
+/// The client the HTTP Client executes requests with: redirects off, `exec`
+/// follows them by hand — that is what lets a `POST` stay a `POST` on a
+/// 301/302 and puts the redirect chain into the response.
+pub fn shared_without_redirects() -> IdeResult<reqwest::Client> {
+    static CLIENT: Mutex<Option<Cached>> = Mutex::new(None);
+    cached_client(&CLIENT, |proxy| build_with_redirect(proxy, reqwest::redirect::Policy::none()), system_proxy)
+}
+
+/// The system proxy (the environment's, then macOS / Windows settings, including
+/// any active macOS PAC configuration) as reqwest reads it when a client is built,
+/// re-read at most every few seconds. A client in Auto mode keeps the proxy it
+/// was built with, so a proxy app or PAC change after launch would otherwise
+/// leave downloads on the old route until a restart.
+fn system_proxy() -> String {
+    static LAST: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+    let mut last = LAST.lock();
+    if let Some((at, seen)) = last.as_ref()
+        && at.elapsed() < Duration::from_secs(3)
     {
-        return Ok(client.clone());
+        return seen.clone();
+    }
+    // Credentials are left out of the matcher's `Debug`.
+    let base = format!("{:?}", hyper_util::client::proxy::matcher::Matcher::from_system());
+    #[cfg(target_os = "macos")]
+    let seen = match crate::pac::system_pac_fingerprint() {
+        Some(pac) => format!("{base}\n{pac}"),
+        None => base,
+    };
+    #[cfg(not(target_os = "macos"))]
+    let seen = base;
+    *last = Some((Instant::now(), seen.clone()));
+    seen
+}
+
+fn cached_client(
+    slot: &Mutex<Option<Cached>>,
+    build: impl Fn(&ProxySettings) -> IdeResult<reqwest::Client>,
+    system: fn() -> String,
+) -> IdeResult<reqwest::Client> {
+    let proxy = ide_core::proxy_settings::proxy();
+    let system = (proxy.mode == ProxyMode::Auto).then(system);
+    let mut cached = slot.lock();
+    if let Some(c) = cached.as_ref()
+        && *c.settings == *proxy
+        && c.system == system
+    {
+        return Ok(c.client.clone());
     }
     let client = build(&proxy)?;
-    *cached = Some((proxy, client.clone()));
+    *cached = Some(Cached { settings: proxy, system, client: client.clone() });
     Ok(client)
+}
+
+/// `url`, with `http://` in front unless it starts with a scheme: a `://` later
+/// on (`localhost:8080/login?next=http://…`) does not count.
+pub(crate) fn with_scheme(url: &str) -> String {
+    let has_scheme = url.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    });
+    if has_scheme { url.to_owned() } else { format!("http://{url}") }
 }
 
 /// HTTP Proxy › Check connection: GETs `url` through `proxy` (the settings as
@@ -64,7 +160,7 @@ pub async fn check_connection(proxy: &ProxySettings, url: &str, cancel: &Cancell
         return Err(IdeError::invalid(problem));
     }
     let url = url.trim();
-    let url = if url.contains("://") { url.to_owned() } else { format!("http://{url}") };
+    let url = with_scheme(url);
     let client = build(proxy)?;
     let request = client.get(&url).timeout(Duration::from_secs(30));
     let response = tokio::select! {
@@ -79,7 +175,7 @@ pub async fn check_connection(proxy: &ProxySettings, url: &str, cancel: &Cancell
 }
 
 /// reqwest errors with their causes ("error sending request: … connection refused").
-pub(crate) fn describe(e: &reqwest::Error) -> String {
+pub fn describe(e: &reqwest::Error) -> String {
     use std::error::Error;
     let mut msg = e.to_string();
     let mut source = e.source();
@@ -97,13 +193,58 @@ pub(crate) fn describe(e: &reqwest::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_mode_rebuilds_the_shared_client_when_the_system_proxy_changes() {
+        static SYSTEM: Mutex<String> = Mutex::new(String::new());
+        static BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn system() -> String {
+            SYSTEM.lock().clone()
+        }
+        let slot = Mutex::new(None);
+        let get = || {
+            cached_client(
+                &slot,
+                |proxy| {
+                    BUILDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    build(proxy)
+                },
+                system,
+            )
+            .unwrap()
+        };
+        assert_eq!(ide_core::proxy_settings::proxy().mode, ProxyMode::Auto);
+        get();
+        get();
+        assert_eq!(BUILDS.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // A proxy app switches the system proxy on after launch.
+        *SYSTEM.lock() = "Matcher { https: 127.0.0.1:7890 }".into();
+        get();
+        get();
+        assert_eq!(BUILDS.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // A PAC URL is added, changed, and later removed.
+        *SYSTEM.lock() = "Matcher {}\npac:0000000000000001".into();
+        get();
+        get();
+        assert_eq!(BUILDS.load(std::sync::atomic::Ordering::SeqCst), 3);
+        *SYSTEM.lock() = "Matcher {}\npac:0000000000000002".into();
+        get();
+        assert_eq!(BUILDS.load(std::sync::atomic::Ordering::SeqCst), 4);
+        *SYSTEM.lock() = "Matcher {}".into();
+        get();
+        assert_eq!(BUILDS.load(std::sync::atomic::Ordering::SeqCst), 5);
+    }
     use ide_core::proxy_settings::ProxyKind;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
 
     /// A one-shot HTTP server on loopback: answers `200` and hands back the request head.
     fn server() -> (u16, std::thread::JoinHandle<String>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        server_on("127.0.0.1:0")
+    }
+
+    fn server_on(addr: &str) -> (u16, std::thread::JoinHandle<String>) {
+        let listener = TcpListener::bind(addr).unwrap();
         let port = listener.local_addr().unwrap().port();
         let handle = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
@@ -129,6 +270,21 @@ mod tests {
 
     async fn get(proxy: &ProxySettings, url: &str) -> IdeResult<String> {
         check_connection(proxy, url, &CancellationToken::new()).await
+    }
+
+    /// `localhost` reaches a server on either loopback address.
+    #[tokio::test]
+    async fn localhost_reaches_ipv4_and_ipv6_servers() {
+        let direct = ProxySettings::default();
+        let (port, v4) = server();
+        assert_eq!(get(&direct, &format!("http://localhost:{port}/")).await.unwrap(), "200 OK");
+        v4.join().unwrap();
+        // Hosts without IPv6 loopback skip this half.
+        if TcpListener::bind("[::1]:0").is_ok() {
+            let (port, v6) = server_on("[::1]:0");
+            assert_eq!(get(&direct, &format!("http://localhost:{port}/")).await.unwrap(), "200 OK");
+            v6.join().unwrap();
+        }
     }
 
     #[tokio::test]

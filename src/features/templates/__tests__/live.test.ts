@@ -2,18 +2,20 @@ import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { snippet } from "@codemirror/autocomplete";
 import { languages } from "@codemirror/language-data";
-import { ensureSyntaxTree } from "@codemirror/language";
+import { completedSyntaxState } from "@/test/syntax";
 import {
   applicableTemplates,
+  bodyFromText,
   bodyVariables,
   evaluateExpression,
   expandTemplate,
   formatDate,
   parseBody,
   type LiveTemplate,
+  unsupportedExpressionFunctions,
 } from "../live/model";
 import { BUILTIN_TEMPLATES } from "../live/builtins";
-import { mergeTemplates } from "../live/store";
+import { duplicateTemplate, mergeImportedTemplates, mergeTemplates } from "../live/store";
 import { enclosingName, suggestVariableName, templateFunctions } from "../editorContext";
 
 /** Applies a snippet template to a state and returns the resulting text and selection. */
@@ -26,8 +28,7 @@ function apply(doc: string, tpl: string, from: number, to = from) {
 async function stateFor(lang: string, doc: string) {
   const desc = languages.find((l) => l.name === lang)!;
   const support = await desc.load();
-  const state = EditorState.create({ doc, extensions: [support] });
-  ensureSyntaxTree(state, state.doc.length, 5000);
+  const state = completedSyntaxState(EditorState.create({ doc, extensions: [support] }));
   return state;
 }
 
@@ -55,6 +56,13 @@ describe("expressions", () => {
     expect(evaluateExpression("camelCase(NAME)", {}, { NAME: "foo-bar" })).toBe("fooBar");
     expect(evaluateExpression("unknownFn()", {})).toBe("");
     expect(evaluateExpression("broken(", {})).toBe("");
+  });
+
+  it("identifies expressions the evaluator cannot run without inventing values", () => {
+    expect(unsupportedExpressionFunctions("capitalize(fileNameWithoutExtension())")).toEqual([]);
+    expect(unsupportedExpressionFunctions("className()")).toEqual([]);
+    expect(unsupportedExpressionFunctions('groovyScript("return 1")')).toEqual(["groovyScript"]);
+    expect(unsupportedExpressionFunctions("broken(")).toEqual(["broken("]);
   });
 
   it("formats dates", () => {
@@ -151,9 +159,60 @@ describe("expansion", () => {
       expect(has("typescriptreact", a)).toBe(true);
     for (const a of ["main", "def", "class", "ifmain", "with", "try"]) expect(has("python", a)).toBe(true);
     for (const a of ["iferr", "fori", "func", "test"]) expect(has("go", a)).toBe(true);
+    for (const a of ["pfn", "test", "st", "iferr", "defer", "for"]) expect(has("zig", a)).toBe(true);
     for (const a of ["psvm", "sout", "fori", "iter", "main"]) expect(has("java", a)).toBe(true);
     for (const a of ["main", "fun", "val", "sout"]) expect(has("kotlin", a)).toBe(true);
     for (const a of ["todo", "fixme"]) expect(has("go", a)).toBe(true);
+    for (const a of ["fore", "forek", "pubf", "prisf", "thr", "eco", "rqro"]) expect(has("php", a)).toBe(true);
+    expect(has("java", "fore")).toBe(false);
+  });
+
+  it("offers React component templates only in JSX / TSX, named after the file", () => {
+    const abbrevs = ["rfc", "rfce", "rafce", "rcc"];
+    const pick = (lang: string) =>
+      applicableTemplates(BUILTIN_TEMPLATES, lang).filter((t) => abbrevs.includes(t.abbrev));
+    for (const lang of ["javascript", "typescript"]) expect(pick(lang)).toEqual([]);
+    for (const lang of ["javascriptreact", "typescriptreact"]) expect(pick(lang).map((t) => t.abbrev)).toEqual(abbrevs);
+    // Listed in Settings with the useState / useEffect templates.
+    expect(new Set(pick("typescriptreact").map((t) => t.group))).toEqual(new Set(["JavaScript / TypeScript"]));
+
+    const fns = { fileNameWithoutExtension: () => "user-card" };
+    const expand = (lang: string, abbrev: string) => {
+      const t = pick(lang).find((x) => x.abbrev === abbrev)!;
+      const r = apply("", expandTemplate(t, { fns }).snippet, 0);
+      const [[from, to]] = r.sel as [[number, number]];
+      return `${r.text.slice(0, from)}|${r.text.slice(to)}`;
+    };
+    expect(expand("javascriptreact", "rfc")).toBe(
+      "export default function UserCard() {\n  return (\n    <div>\n      |\n    </div>\n  );\n}",
+    );
+    expect(expand("typescriptreact", "rafce")).toBe(
+      "type Props = {};\n\nconst UserCard = ({}: Props) => {\n  return (\n    <div>\n      |\n    </div>\n  );\n};\n\nexport default UserCard;",
+    );
+    expect(expand("typescriptreact", "rfce")).toContain("function UserCard({}: Props) {");
+    expect(expand("javascriptreact", "rcc")).toBe(
+      'import React from "react";\n\nexport default class UserCard extends React.Component {\n  render() {\n    return (\n      <div>\n        |\n      </div>\n    );\n  }\n}',
+    );
+    expect(expand("typescriptreact", "rcc")).toContain("class UserCard extends React.Component<Props> {");
+
+    const nameFrom = (file: string) =>
+      evaluateExpression("componentName(fileNameWithoutExtension())", { fileNameWithoutExtension: () => file });
+    expect(nameFrom("APIClient")).toBe("APIClient");
+    expect(nameFrom("UIButton")).toBe("UIButton");
+    expect(nameFrom("user_card")).toBe("UserCard");
+    expect(nameFrom("404")).toBe("Component404");
+    expect(nameFrom("2fa-form")).toBe("Component2faForm");
+    expect(nameFrom("")).toBe("");
+  });
+
+  it("writes PHP variables with their $", () => {
+    const php = (abbrev: string) => BUILTIN_TEMPLATES.find((t) => t.id === `php.${abbrev}`)!;
+    const fore = apply("", expandTemplate(php("fore")).snippet, 0);
+    expect(fore.text).toBe("foreach ( as $value) {\n  \n}");
+    // The caret starts on the iterable.
+    expect(fore.sel[0]).toEqual([9, 9]);
+    expect(apply("", expandTemplate(php("forek")).snippet, 0).text).toBe("foreach ( as $key => $value) {\n  \n}");
+    expect(apply("", expandTemplate(php("prosf")).snippet, 0).text).toBe("protected static function ()\n{\n  \n}");
   });
 
   it("merges user edits, deletions and user templates", () => {
@@ -173,6 +232,104 @@ describe("expansion", () => {
     expect(merged.find((t) => t.id === edited.id)?.body).toBe("edited");
     expect(merged.some((t) => t.id === BUILTIN_TEMPLATES[1]!.id)).toBe(false);
     expect(merged.at(-1)).toBe(user);
+  });
+
+  it("merges imports by stable id without touching unrelated templates or built-ins", () => {
+    const builtin = BUILTIN_TEMPLATES[0]!;
+    const edited = { ...builtin, body: "my built-in edit" };
+    const keep: LiveTemplate = {
+      id: "user.keep",
+      group: "User",
+      abbrev: "keep",
+      description: "",
+      body: "keep",
+      contexts: ["python"],
+    };
+    const imported: LiveTemplate = {
+      id: "jetbrains.Python.iter",
+      group: "Python",
+      abbrev: "iter",
+      description: "",
+      body: "for $ITEM$ in $ITEMS$: $END$",
+      contexts: ["python"],
+    };
+    const custom = {
+      templates: { [builtin.id]: edited, [keep.id]: keep, [imported.id]: { ...imported, body: "old" } },
+      deleted: [builtin.id, imported.id, BUILTIN_TEMPLATES[1]!.id],
+    };
+    const merged = mergeImportedTemplates(custom, [imported, { ...builtin, body: "must not replace" }]);
+    expect(merged.templates[builtin.id]).toBe(edited);
+    expect(merged.templates[keep.id]).toBe(keep);
+    expect(merged.templates[imported.id]).toBe(imported);
+    expect(merged.deleted).toEqual([builtin.id, BUILTIN_TEMPLATES[1]!.id]);
+    expect(custom.templates[imported.id]!.body).toBe("old");
+    const again = mergeImportedTemplates(merged, [{ ...imported, body: "updated" }]);
+    expect(Object.keys(again.templates).filter((id) => id === imported.id)).toHaveLength(1);
+    expect(again.templates[imported.id]!.body).toBe("updated");
+  });
+});
+
+describe("duplicateTemplate", () => {
+  it("copies a built-in into an independent user template", () => {
+    const source = BUILTIN_TEMPLATES.find((t) => t.id === "rust.test")!;
+    const copy = duplicateTemplate(source);
+    expect(copy).toEqual({ ...source, id: expect.stringMatching(/^user\./), abbrev: "ABBREVIATION" });
+    expect(copy.id).not.toBe(source.id);
+    expect(copy.contexts).not.toBe(source.contexts);
+    expect(copy.variables).not.toBe(source.variables);
+    expect(copy.variables?.[0]).not.toBe(source.variables?.[0]);
+
+    copy.contexts.push("any");
+    copy.variables![0]!.defaultValue = '"changed"';
+    expect(source.contexts).toEqual(["rust"]);
+    expect(source.variables?.[0]?.defaultValue).toBe('"it_works"');
+  });
+
+  it("preserves custom template settings in the copy", () => {
+    const source: LiveTemplate = {
+      id: "user.source",
+      group: "Custom",
+      abbrev: "custom",
+      description: "Custom template",
+      body: "$NAME$ = $VALUE$;$END$",
+      contexts: ["typescript", "sql-statement"],
+      variables: [
+        { name: "NAME", expression: "suggestVariableName()", defaultValue: '"name"', skipIfDefined: true },
+        { name: "VALUE", defaultValue: '"value"' },
+      ],
+      enabled: false,
+      scope: "any",
+    };
+    expect(duplicateTemplate(source)).toEqual({
+      ...source,
+      id: expect.stringMatching(/^user\./),
+      abbrev: "ABBREVIATION",
+    });
+  });
+
+  it("drops plugin origin so the copy is editable", () => {
+    const source: LiveTemplate = {
+      id: "plugin-snippet:test:file:0",
+      pluginOrigin: "Test plugin",
+      group: "Test plugin",
+      abbrev: "plugin",
+      description: "Plugin template",
+      body: "$VALUE$$END$",
+      contexts: ["typescript"],
+      variables: [{ name: "VALUE", defaultValue: '"value"' }],
+      scope: "any",
+    };
+    const copy = duplicateTemplate(source);
+    expect(copy).not.toHaveProperty("pluginOrigin");
+    expect(copy).toMatchObject({
+      id: expect.stringMatching(/^user\./),
+      group: source.group,
+      abbrev: "ABBREVIATION",
+      body: source.body,
+      contexts: source.contexts,
+      variables: source.variables,
+      scope: source.scope,
+    });
   });
 });
 
@@ -217,5 +374,24 @@ describe("editor context", () => {
     expect(suggestVariableName("loadUserProfile(id)", "python")).toBe("load_user_profile");
     expect(suggestVariableName("fetchUsers()", "typescript")).toBe("fetchUsers");
     expect(suggestVariableName("42", "typescript")).toBe("value");
+  });
+});
+
+describe("bodyFromText (Save as Live Template)", () => {
+  it("expands back to the text, dedented, with dollars kept literal", () => {
+    const body = bodyFromText('if ($a) {\n      echo "$a$";\n    }\n', "    ");
+    expect(body).toBe('if ($$a) {\n  echo "$$a$$";\n}');
+    expect(bodyVariables(body)).toEqual([]);
+    expect(expandTemplate({ body }).preview).toBe('if ($a) {\n  echo "$a$";\n}');
+  });
+
+  it("keeps $END$ and $SELECTION$ as text", () => {
+    const body = bodyFromText("$END$ $SELECTION$");
+    expect(parseBody(body)).toEqual([{ t: "text", v: "$END$ $SELECTION$" }]);
+  });
+
+  it("strips the indentation the lines share when the first line's is unknown", () => {
+    expect(bodyFromText("a\n\t\tb\n\t\t\tc")).toBe("a\nb\n\tc");
+    expect(bodyFromText("single")).toBe("single");
   });
 });

@@ -1,16 +1,38 @@
 /* Remote Host tool window */
 .view {
+  position: relative;
   height: 100%;
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+.dropTarget {
+  outline: 1px dashed var(--focus-ring);
+  outline-offset: -1px;
+  background: var(--bg-selected);
+}
+.uploadHint {
+  position: absolute;
+  right: var(--space-2);
+  bottom: var(--space-2);
+  left: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--focus-ring);
+  border-radius: var(--radius-small);
+  background: var(--bg-popup);
+  color: var(--fg-strong);
+  font-size: var(--fs-small);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
 }
 .toolbar {
   height: 32px;
   flex: none;
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-0-5);
   padding: 0 6px;
 }
 .serverSelect {
@@ -42,14 +64,14 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 10px;
 }
 .center {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 16px;
   color: var(--fg-subtle);
 }
@@ -72,7 +94,7 @@
 .report {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
 }
 .reportErrors {
   margin: 0;
@@ -80,21 +102,135 @@
 }
 
 /* Sync dialog */
+.nativeWindow {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--bg-dialog, var(--bg-elev));
+  color: var(--fg);
+}
+.nativeBody {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.nativeFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 10px 16px;
+  flex: none;
+}
+.syncWindow {
+  height: calc(100vh - 48px);
+}
+.syncWindow [data-dialog-body] {
+  overflow: hidden;
+}
 .sync {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  min-height: 360px;
+  gap: var(--space-2);
+  height: 100%;
+  min-height: 0;
+  padding: 8px 10px 0;
+}
+.comparisonToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  flex: none;
+  gap: var(--space-1);
+}
+.separator {
+  height: 20px;
+  border-left: 1px solid var(--border);
+  margin: 0 5px;
+}
+.filterButton {
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control, 4px);
+  color: var(--fg-muted);
+  background: transparent;
+  font-size: 19px;
+}
+.filterButton[aria-pressed="true"] {
+  background: var(--bg-tree-hover);
+  border-color: var(--border);
+  color: var(--accent);
+}
+.filterButton:focus-visible {
+  outline: 2px solid var(--focus-ring);
+}
+.compareBy,
+.fileFilter {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  white-space: nowrap;
+}
+.compareBy select {
+  height: 26px;
+  color: var(--fg);
+  background: var(--bg-input, var(--bg-island));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control, 4px);
+  font: inherit;
+}
+.fileFilter {
+  margin-left: auto;
+  width: clamp(180px, 30%, 480px);
+}
+.fileFilter > input {
+  width: 100%;
+  min-width: 0;
+}
+.comparisonRoots {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+  flex: none;
+}
+.comparisonRoots > span {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control, 4px);
+  padding: 5px 8px;
+}
+.comparisonRoots > span > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.comparisonSplit {
+  flex: 1;
+  min-height: 0;
+}
+.fileList {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
 }
 .syncTableHost {
   flex: 1;
-  max-height: 460px;
+  min-height: 0;
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: var(--radius-control, 4px);
 }
 .syncTable {
   width: 100%;
+  min-width: 900px;
   border-collapse: collapse;
   table-layout: fixed;
 }
@@ -123,17 +259,28 @@
 .syncTable tbody tr:hover {
   background: var(--bg-tree-hover);
 }
-.choiceCol {
-  width: 128px;
+.syncTable tbody tr[aria-selected="true"] {
+  background: var(--bg-tree-selected, var(--accent-soft));
+}
+.fileName {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.operationCol {
+  width: 108px;
+}
+.operationCell {
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
 }
 .sizeCol {
   width: 80px;
 }
 .timeCol {
-  width: 128px;
-}
-.statusCol {
-  width: 112px;
+  width: 148px;
 }
 .num {
   text-align: right;
@@ -168,6 +315,28 @@
 }
 .status-same {
   color: var(--fg-subtle);
+}
+.listHint {
+  flex: none;
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+  padding: 3px 6px;
+  text-align: right;
+}
+.preview {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+.previewMessage {
+  padding: 18px;
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: var(--space-3);
 }
 
 /* SSH password prompt */

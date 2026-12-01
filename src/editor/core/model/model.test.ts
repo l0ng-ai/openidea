@@ -270,6 +270,51 @@ describe("navigation history", () => {
     expect(h.entries).toHaveLength(2);
     expect(h.index).toBe(0);
   });
+
+  it("tracks split panes and non-path inputs while keeping snapshots text-only", () => {
+    const h = new NavigationHistory();
+    const agent = { kind: "agent-session", key: "agent:t1", data: { task: "t1" } };
+    const cli = { kind: "cli", key: "cli:1", data: { name: "Local", command: "" } };
+    h.update({ path: "/p/a.ts", line: 10, col: 0, paneId: "p1" }, true);
+    h.update({ path: "/p/a.ts", line: 10, col: 0, paneId: "p2" }, true);
+    h.update({ path: "", line: 0, col: 0, input: agent, paneId: "p1" }, true);
+    h.update({ path: "", line: 0, col: 0, input: cli, paneId: "p2" }, true);
+    h.update({ path: "", line: 0, col: 0, input: agent, paneId: "p1" }, true);
+
+    expect(h.entries).toHaveLength(5);
+    expect(h.snapshot()).toMatchObject({
+      index: 1,
+      entries: [
+        { path: "/p/a.ts", paneId: "p1" },
+        { path: "/p/a.ts", paneId: "p2" },
+      ],
+    });
+
+    // Skipping a stale intermediate entry also skips the duplicate place it exposes.
+    expect(h.back((loc) => loc.input?.key !== cli.key)).toMatchObject({
+      path: "/p/a.ts",
+      paneId: "p2",
+    });
+    expect(h.back(() => false)).toBeNull();
+    expect(h.current).toMatchObject({ path: "/p/a.ts", paneId: "p2" });
+    expect(h.forward((loc) => loc.input?.key !== cli.key)).toMatchObject({
+      input: agent,
+      paneId: "p1",
+    });
+  });
+
+  it("removePath ignores empty paths and collapses newly adjacent duplicates", () => {
+    const h = new NavigationHistory();
+    const agent = { kind: "agent-session", key: "agent:t1", data: { task: "t1" } };
+    h.update({ path: "", line: 0, col: 0, input: agent, paneId: "p1" }, true);
+    h.update({ path: "/p/gone.ts", line: 5, col: 0, paneId: "p1" }, true);
+    h.update({ path: "", line: 0, col: 0, input: agent, paneId: "p1" }, true);
+    h.removePath("");
+    expect(h.entries).toHaveLength(3);
+    h.removePath("/p/gone.ts");
+    expect(h.entries).toHaveLength(1);
+    expect(h.current).toMatchObject({ input: agent, paneId: "p1" });
+  });
 });
 
 describe("selection stack", () => {
@@ -319,5 +364,35 @@ describe("camel humps", () => {
     expect(stops("snake_case_name", "right")).toEqual([6, 11, 15]);
     expect(stops("foo.barBaz(x)", "right")).toEqual([3, 4, 7, 10, 11, 12, 13]);
     expect(stops("  value2Go", "right")).toEqual([7, 8, 10]);
+  });
+});
+
+describe("moveTab between the pinned row and the other row", () => {
+  // a^ b^ | c d e   (^ = pinned)
+  const setup = () => {
+    let s = initialTabsState();
+    for (const p of ["a", "b", "c", "d", "e"]) s = open(s, p);
+    const id = (p: string) => findTab(s, `file:${p}`, s.activePane)!.tab.id;
+    s = togglePin(s, s.activePane, id("a"));
+    s = togglePin(s, s.activePane, id("b"));
+    return { s, id };
+  };
+
+  it.each([
+    ["a plain tab onto the pinned row", "d", 1, true, ["a^", "d^", "b^", "c", "e"]],
+    ["a plain tab to the front of the pinned row", "e", 0, true, ["e^", "a^", "b^", "c", "d"]],
+    ["a plain tab to the end of the pinned row", "c", 2, true, ["a^", "b^", "c^", "d", "e"]],
+    ["a pinned tab onto the other row", "a", 4, false, ["b^", "c", "d", "a", "e"]],
+    ["a pinned tab to the start of the other row", "b", 2, false, ["a^", "b", "c", "d", "e"]],
+    ["a plain tab inside the other row keeps it plain", "c", 5, false, ["a^", "b^", "d", "e", "c"]],
+    ["an index past the pinned group stays in it", "d", 4, true, ["a^", "b^", "d^", "c", "e"]],
+  ])("%s", (_, path, index, pin, expected) => {
+    const { s, id } = setup();
+    expect(labels(moveTab(s, s.activePane, id(path), s.activePane, index, pin))).toEqual(expected);
+  });
+
+  it("leaves the pinned state alone without a target row", () => {
+    const { s, id } = setup();
+    expect(labels(moveTab(s, s.activePane, id("d"), s.activePane, 0))).toEqual(["d", "a^", "b^", "c", "e"]);
   });
 });

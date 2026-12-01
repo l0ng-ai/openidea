@@ -252,6 +252,7 @@ export function reviewGutter(handlers: ReviewGutterHandlers): Extension {
   const startDrag = (view: EditorView, drag: Drag) => {
     view.dispatch({ effects: setDrag.of(drag) });
     const move = (e: MouseEvent) => {
+      if (!(e.buttons & 1)) return up();
       const line = lineAtY(view, e.clientY);
       const cur = view.state.field(field).drag;
       if (line === null || !cur) return;
@@ -342,7 +343,7 @@ const theme = EditorView.baseTheme({
     height: "var(--cm-review-line, 1.4em)",
     display: "flex",
     alignItems: "center",
-    cursor: "pointer",
+    cursor: "default",
   },
   ".cm-reviewHandle": {
     position: "absolute",
@@ -351,7 +352,7 @@ const theme = EditorView.baseTheme({
     height: "4px",
     borderRadius: "2px",
     background: "var(--focus-ring, #3574f0)",
-    cursor: "ns-resize",
+    cursor: "row-resize",
   },
   ".cm-reviewHandle[data-disabled]": { opacity: "0.4", cursor: "default" },
   ".cm-reviewHandle-start": { top: "-2px" },

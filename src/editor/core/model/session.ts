@@ -8,6 +8,7 @@
  * TabsState with new ids.
  */
 import { ipcPath } from "@/platform/paths";
+import { parseRemoteLocation } from "@/platform/remote";
 import type { EditorInput } from "@/workbench/contributions";
 import { initialTabsState, paneIds, type LayoutNode, type Pane, type Tab, type TabsState } from "./tabs";
 
@@ -17,6 +18,8 @@ export interface SessionTab {
   input?: EditorInput;
   pinned?: boolean;
   preview?: boolean;
+  /** A library source (read-only), e.g. an SDK interface code navigation opened outside the project. */
+  library?: boolean;
 }
 
 export type SessionLayout =
@@ -42,11 +45,15 @@ const STORAGE_PREFIX = "openidea.editorSession.v1:";
 
 const isFileTab = (t: Tab) => t.input.kind === "file" && !!t.input.path;
 
-/** `restorable`: whether a non-file tab is saved (its kind asked for it). */
+/**
+ * `restorable`: whether a non-file tab is saved (its kind asked for it). `library`: whether a
+ * file tab shows a library source, so it opens read-only again.
+ */
 export function serializeSession(
   s: TabsState,
   files: Record<string, FileViewState>,
   restorable: (input: EditorInput) => boolean = () => false,
+  library: (path: string) => boolean = () => false,
 ): EditorSession | null {
   const saved = (t: Tab) => isFileTab(t) || (t.input.kind !== "file" && restorable(t.input));
   const walk = (n: LayoutNode): SessionLayout | null => {
@@ -65,6 +72,7 @@ export function serializeSession(
           ...(isFileTab(t) ? { path: t.input.path! } : { input: { ...t.input } }),
           ...(t.pinned ? { pinned: true } : {}),
           ...(t.preview ? { preview: true } : {}),
+          ...(isFileTab(t) && library(t.input.path!) ? { library: true } : {}),
         })),
         active,
       };
@@ -150,6 +158,17 @@ export function parseSession(raw: unknown): EditorSession | null {
   };
 }
 
+/** Paths of the file tabs saved as library sources. */
+export function sessionLibraryFiles(session: EditorSession): string[] {
+  const out: string[] = [];
+  const walk = (l: SessionLayout) =>
+    l.kind === "pane"
+      ? l.tabs.forEach((t) => t.library === true && t.path && out.push(t.path))
+      : l.children.forEach(walk);
+  walk(session.layout);
+  return out;
+}
+
 let seq = 0;
 const id = (p: string) => `${p}r${++seq}`;
 
@@ -198,8 +217,12 @@ export function restoreTabsState(session: EditorSession, fileKey: (path: string)
 
 export function loadSession(root: string): EditorSession | null {
   try {
-    // Sessions saved under the backslash spelling of a Windows root are picked up too.
-    const raw = localStorage.getItem(STORAGE_PREFIX + root) ?? legacyWindowsSession(root);
+    const legacyRemote = parseRemoteLocation(root)?.path;
+    // Sessions saved under the backslash spelling of a Windows root or bare remote path are picked up too.
+    const raw =
+      localStorage.getItem(STORAGE_PREFIX + root) ??
+      (legacyRemote ? localStorage.getItem(STORAGE_PREFIX + legacyRemote) : null) ??
+      legacyWindowsSession(root);
     return raw ? parseSession(JSON.parse(raw)) : null;
   } catch {
     return null;

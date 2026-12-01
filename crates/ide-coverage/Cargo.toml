@@ -1,6 +1,6 @@
 [package]
 name = "ide-coverage"
-description = "Run with Coverage: coverage-tool launch plans (cargo-llvm-cov, vitest / jest / c8, coverage.py, go test, JaCoCo) and report parsers (lcov, Go cover profiles, JaCoCo XML)"
+description = "Run with Coverage: coverage-tool launch plans (cargo-llvm-cov, vitest / jest / c8, coverage.py, go test, JaCoCo, xcodebuild) and report parsers (lcov, Go cover profiles, JaCoCo and Cobertura XML, SimpleCov, coverage.py data, xccov)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,6 @@ quick-xml = "0.42"
 serde.workspace = true
 serde_json.workspace = true
 specta.workspace = true
-tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

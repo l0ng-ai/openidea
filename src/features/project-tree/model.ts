@@ -3,11 +3,18 @@
  * nodes (filtering, sorting, IDEA's "Compact Middle Packages") and plans the
  * incremental refresh for `fsChanged` events. No React, no IPC.
  */
-import type { FileEntry } from "@/bindings";
+import type { FileEntry, OutlineItem } from "@/bindings";
 import { isIgnoredName } from "@/platform/ignoredNames";
-import { ancestorsWithin, isInside, isSameOrInside, nameOf, parentOf, relativeTo } from "./paths";
+import { ancestorsWithin, insideAnyOf, isInside, isSameOrInside, nameOf, parentOf, relativeTo } from "./paths";
 
 export interface TreeOptions {
+  /** Applied only by the Unity pane, never persisted as a user preference. */
+  unityRoot?: string;
+  /** Applied only by the Unreal pane, never persisted as a user preference. */
+  unrealRoot?: string;
+  showUnityMeta: boolean;
+  /** Generated build output, shared by the engine panes (Unity's Library, Unreal's Binaries/Intermediate). */
+  showUnityGenerated: boolean;
   /** Show ignored names (`files.ignoredNames`: `.git`, `.DS_Store`, …). Dotfiles are always shown. */
   showHidden: boolean;
   /** Show entries matched by .gitignore / exclude settings (dimmed). */
@@ -22,6 +29,8 @@ export interface TreeOptions {
 export type SortKey = "name" | "type" | "modified";
 
 export const DEFAULT_TREE_OPTIONS: TreeOptions = {
+  showUnityMeta: false,
+  showUnityGenerated: false,
   showHidden: false,
   showExcluded: true,
   compact: true,
@@ -54,6 +63,8 @@ export interface ProjectNode {
   group?: boolean;
   /** Library sources: no new / rename / move / delete. */
   readOnly?: boolean;
+  /** A declaration of the file itself ("Show Members"); navigating lands on its `selection_range`. */
+  member?: OutlineItem;
 }
 
 export interface TreeModel {
@@ -67,14 +78,48 @@ export interface TreeModel {
 
 export type Listings = ReadonlyMap<string, readonly FileEntry[]>;
 
+export function unityPathVisible(path: string, opts: TreeOptions): boolean {
+  if (opts.unityRoot && path.startsWith(opts.unityRoot + "/")) {
+    const relative = path.slice(opts.unityRoot.length + 1);
+    // The full Project / Project Files panes retain access to generated files.
+    if (!opts.showUnityGenerated) {
+      if (/^(Library|Temp|Obj|obj|Logs|Build|Builds|UserSettings|\.vs|\.idea|\.vscode)(\/|$)/.test(relative))
+        return false;
+      if (!relative.includes("/") && /\.(csproj|sln|slnx|suo|user|pidb|booproj|unityproj)$/i.test(relative))
+        return false;
+    }
+    if (!opts.showUnityMeta && /\.meta$/i.test(relative)) return false;
+  }
+  return true;
+}
+
+/** The Unreal pane hides what UBT writes: build output, and the project files it generates. */
+export function unrealPathVisible(path: string, opts: TreeOptions): boolean {
+  if (opts.unrealRoot && path.startsWith(opts.unrealRoot + "/")) {
+    const relative = path.slice(opts.unrealRoot.length + 1);
+    if (!opts.showUnityGenerated) {
+      if (/^(Binaries|Intermediate|Saved|DerivedDataCache|\.vs)(\/|$)/.test(relative)) return false;
+      if (!relative.includes("/") && /\.(sln|slnx|suo|user|vcxproj|pidb)$/i.test(relative)) return false;
+    }
+  }
+  return true;
+}
+
 export function isVisible(entry: FileEntry, opts: TreeOptions): boolean {
+  if (!unityPathVisible(entry.path, opts)) return false;
+  if (!unrealPathVisible(entry.path, opts)) return false;
   // Ignored names are also excluded on the backend; only "Show Hidden" brings them back.
   if (isIgnoredName(entry.name)) return opts.showHidden;
-  if (!opts.showExcluded && entry.ignored) return false;
+  // Git-ignored files stay visible (dimmed); the option hides only excluded ones.
+  if (!opts.showExcluded && entry.excluded) return false;
   return true;
 }
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+export function compareNames(a: string, b: string): number {
+  return collator.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
+}
 
 /** Symlinks report the target's metadata; folders have size 0 (the entry has no target kind). */
 export const isDirEntry = (e: FileEntry) => e.kind === "dir" || (e.kind === "symlink" && e.size === 0);
@@ -101,7 +146,7 @@ export function sortEntries(
       const m = (b.mtimeMs ?? 0) - (a.mtimeMs ?? 0);
       if (m) return m;
     }
-    return collator.compare(a.name, b.name) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    return compareNames(a.name, b.name);
   });
 }
 
@@ -182,7 +227,7 @@ export function buildModel(
         const visible = visibleEntries(listing, opts);
         if (visible.length !== 1) break;
         const only = visible[0]!;
-        if (!isDirEntry(only) || only.ignored !== entry.ignored || only.excluded !== entry.excluded) break;
+        if (only.kind !== "dir" || only.ignored !== entry.ignored || only.excluded !== entry.excluded) break;
         if (placeholder && placeholder.parent === only.path) break;
         end = only;
         chain.push(only.path);
@@ -244,9 +289,13 @@ export interface ExtraRoot {
   icon: string;
   /** Folder listed by the node; omitted for a group node of `children`. */
   path?: string;
+  /** `path` is a file: shown as a leaf (a project file under a solution group), not a folder listing. */
+  file?: boolean;
   children?: readonly ExtraRoot[];
   detail?: string;
   readOnly?: boolean;
+  /** Listed above the project folder (IDEA's module group of the build). */
+  beforeProject?: boolean;
 }
 
 /** Key prefix of group nodes that show no folder ("External Libraries", an SDK). */
@@ -276,6 +325,42 @@ export function keyLike(like: string, path: string): string {
   return isLibKey(like) ? like.slice(0, like.indexOf(LIB_SEP, LIB_PREFIX.length) + 1) + path : path;
 }
 
+// ---------------------------------------------------------------------------
+// "Show Members": a file's declarations as rows below the file
+
+/**
+ * Key prefix of member rows (`\0sym:<file>\0<kind>:<name>#<n>`): never a path,
+ * so file operations resolving keys through `byKey` skip them naturally.
+ */
+export const MEMBER_PREFIX = "\0sym:";
+
+/** The key of a member row; `n` disambiguates same-named siblings. */
+export function memberKey(file: string, item: OutlineItem, n = 0): string {
+  return `${MEMBER_PREFIX}${file}\u0000${item.kind}:${item.name}${n ? `#${n}` : ""}`;
+}
+
+/** The member rows of a file's outline, nested symbols as their parent row's children. */
+export function memberNodes(file: string, items: readonly OutlineItem[]): ProjectNode[] {
+  const seen = new Map<string, number>();
+  return items.map((item) => {
+    const n = seen.get(item.name) ?? 0;
+    seen.set(item.name, n + 1);
+    return {
+      key: memberKey(file, item, n),
+      path: file,
+      chain: [],
+      label: item.name,
+      dir: false,
+      root: false,
+      entry: null,
+      ignored: false,
+      excluded: false,
+      symlink: false,
+      member: item,
+    };
+  });
+}
+
 /**
  * Adds contributed roots (folders outside the project, e.g. scratches, and
  * groups of them like External Libraries) after the project root. Each folder
@@ -297,6 +382,31 @@ export function withExtraRoots(
   };
   const add = (extra: ExtraRoot, parentKey: string | null, readOnly: boolean): ProjectNode | null => {
     const ro = readOnly || !!extra.readOnly;
+    if (extra.file && extra.path !== undefined && !extra.children) {
+      // A file leaf is keyed in its group's namespace (like a library folder): the
+      // same file also shows in its own folder below the project, and `pathOfKey`
+      // still resolves the leaf to the real path for selection and context menus.
+      const ns = parentKey ? parentKey.slice(GROUP_PREFIX.length) : (extra.id ?? extra.label);
+      const key = libKey(ns, extra.path);
+      if (out.byKey.has(key)) return null;
+      const node: ProjectNode = {
+        key,
+        path: extra.path,
+        chain: [],
+        label: extra.label,
+        dir: false,
+        root: !parentKey,
+        entry: null,
+        ignored: false,
+        excluded: false,
+        symlink: false,
+        icon: extra.icon,
+        detail: extra.detail,
+      };
+      if (ro) node.readOnly = true;
+      out.byKey.set(key, node);
+      return node;
+    }
     if (extra.path !== undefined && !extra.children) {
       const path = extra.path;
       // Library folders of a group are keyed in their own namespace; other
@@ -349,13 +459,24 @@ export function withExtraRoots(
       readOnly: true,
     };
     out.byKey.set(key, node);
-    const kids = (extra.children ?? []).map((c) => add(c, key, ro)).filter((n): n is ProjectNode => !!n);
-    out.children.set(key, kids);
+    // Deepest folders first: a module folder nested in a sibling's (`billing/modules/core`
+    // in `billing`) would otherwise already be keyed by the sibling's listing and dropped.
+    const children = extra.children ?? [];
+    const depth = (c: ExtraRoot) => c.path?.split("/").length ?? 0;
+    const built: (ProjectNode | null)[] = [];
+    for (const i of children.map((_, i) => i).sort((a, b) => depth(children[b]!) - depth(children[a]!)))
+      built[i] = add(children[i]!, key, ro);
+    out.children.set(
+      key,
+      built.filter((n): n is ProjectNode => !!n),
+    );
     return node;
   };
+  let before = 0;
   for (const extra of extras) {
     const node = add(extra, null, false);
-    if (node) out.roots.push(node);
+    if (node && extra.beforeProject) out.roots.splice(before++, 0, node);
+    else if (node) out.roots.push(node);
   }
   return out;
 }
@@ -383,10 +504,10 @@ export function withReadOnlyFolders(model: TreeModel, folders: readonly string[]
   return { roots: model.roots.map((n) => byKey.get(n.key) ?? n), children, byKey, keyOfPath: model.keyOfPath };
 }
 
-/** Folder roots of contributed entries (groups flattened), in display order. */
+/** Folder roots of contributed entries (groups flattened, file leaves left out), in display order. */
 export function extraFolders(extras: readonly ExtraRoot[], readOnly = false): ExtraRoot[] {
   return extras.flatMap((e) =>
-    e.path !== undefined && !e.children
+    e.path !== undefined && !e.children && !e.file
       ? [{ ...e, readOnly: readOnly || !!e.readOnly }]
       : extraFolders(e.children ?? [], readOnly || !!e.readOnly),
   );
@@ -507,15 +628,21 @@ export interface RefreshPlan {
 }
 
 export function planRefresh(
-  event: { created: readonly string[]; modified: readonly string[]; removed: readonly string[] },
+  event: {
+    created: readonly string[];
+    modified: readonly string[];
+    removed: readonly string[];
+    ignoreRules?: readonly string[];
+  },
   loaded: ReadonlySet<string>,
 ): RefreshPlan {
   const reload = new Set<string>();
   const drop = new Set<string>();
   const loadedList = [...loaded];
 
+  const inRemoved = insideAnyOf(event.removed);
+  for (const dir of loadedList) if (inRemoved(dir)) drop.add(dir);
   for (const p of event.removed) {
-    for (const dir of loadedList) if (isSameOrInside(dir, p)) drop.add(dir);
     const parent = parentOf(p);
     if (loaded.has(parent)) reload.add(parent);
   }
@@ -528,6 +655,8 @@ export function planRefresh(
       drop.delete(p);
     }
   }
+  const inIgnoreRoot = insideAnyOf(event.ignoreRules ?? []);
+  for (const dir of loadedList) if (inIgnoreRoot(dir)) reload.add(dir);
   for (const d of drop) reload.delete(d);
   // A reloaded parent may report the folder as present again; keep its descendants then.
   return { reload: [...reload], drop: [...drop] };
@@ -566,5 +695,6 @@ export function mergeListing(prev: readonly FileEntry[] | undefined, next: reado
 /** Removes `dirs` and every loaded folder inside them. */
 export function dropListings(listings: Map<string, readonly FileEntry[]>, dirs: readonly string[]) {
   if (!dirs.length) return;
-  for (const key of [...listings.keys()]) if (dirs.some((d) => isSameOrInside(key, d))) listings.delete(key);
+  const dropped = insideAnyOf(dirs);
+  for (const key of [...listings.keys()]) if (dropped(key)) listings.delete(key);
 }

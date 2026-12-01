@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("./WindowControls", () => ({ WindowControls: () => null }));
+vi.mock("./WindowControls", () => ({
+  WindowControls: ({ side, dialog }: { side: string; dialog?: boolean }) => (
+    <div data-captions={side} data-dialog={dialog ? "" : undefined} />
+  ),
+}));
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { registerActions } from "@/platform/actions";
 import { commands, type Settings } from "@/platform/ipc";
@@ -17,11 +21,12 @@ afterEach(() => {
 });
 
 describe("title bar gear menu", () => {
-  it("lists Run Anything, Settings, Plugins, quick switches, toolbar customization and Check for Updates", () => {
+  it("lists Run Anything, Project Structure, Settings, Plugins, quick switches, toolbar customization and Check for Updates", () => {
     const items = gearMenuItems("dark", "intellij-macos", ["Mine"]);
     expect(items.map((i) => ("action" in i ? i.action : "label" in i ? i.label : i.kind))).toEqual([
       "runAnything.show",
       "separator",
+      "file.projectStructure",
       "file.settings",
       "plugins.settings",
       "separator",
@@ -34,13 +39,17 @@ describe("title bar gear menu", () => {
       "app.checkForUpdates",
     ]);
     type Sub = { submenu: Array<{ label?: string; checked?: boolean; action?: string }> };
-    const theme = (items[5] as Sub).submenu;
+    const theme = (items[6] as Sub).submenu;
     expect(theme.filter((i) => i.checked).map((i) => i.label)).toEqual(["Islands Dark"]);
-    const keymap = (items[6] as Sub).submenu;
+    const keymap = (items[7] as Sub).submenu;
     expect(keymap.map((i) => i.label)).toContain("Mine");
     expect(keymap.filter((i) => i.checked).map((i) => i.label)).toEqual(["macOS"]);
     // View Mode only switches the existing modes.
-    expect((items[7] as Sub).submenu.map((i) => i.action)).toEqual(["editor.toggleZen", "window.toggleFullScreen"]);
+    expect((items[8] as Sub).submenu.map((i) => i.action)).toEqual([
+      "editor.toggleZen",
+      "view.toggleZenMode",
+      "window.toggleFullScreen",
+    ]);
   });
 
   it("lists every widget with a checkbox in Customize Main Toolbar", () => {
@@ -85,6 +94,19 @@ describe("title bar gear menu", () => {
   });
 });
 
+describe("project widget while a project opens", () => {
+  it("names the opening project before it is open", () => {
+    const saved = useProject.getState();
+    useProject.setState({ project: null, openingPath: "/work/new-project" });
+    try {
+      render(<TitleBar />);
+      expect(screen.getByRole("button", { name: "new-project" })).toBeInTheDocument();
+    } finally {
+      useProject.setState(saved);
+    }
+  });
+});
+
 describe("title bar in Distraction Free Mode (bare)", () => {
   // The main menu is the way back out of a view mode that hides the toolbar:
   // the title bar's ☰ where the window is frameless (Windows), the OS menu bar elsewhere.
@@ -102,6 +124,58 @@ describe("title bar in Distraction Free Mode (bare)", () => {
       expect(!!screen.queryByRole("button", { name: "Main Menu" })).toBe(mainMenu);
     } finally {
       usePlatform.setState(saved);
+    }
+  });
+});
+
+describe("expanded main menu in a frameless title bar", () => {
+  it("hides the right-hand toolbar while the menu is expanded and restores it on close", async () => {
+    const platform = usePlatform.getState();
+    const project = useProject.getState();
+    const menuModel = vi
+      .spyOn(commands, "menuModel")
+      .mockResolvedValue([{ kind: "submenu", id: "file", label: "File", children: [] }]);
+    usePlatform.setState({ os: "windows", framelessTitleBar: true, overlayTitleBar: false });
+    useProject.setState({ settings: { appearance: { mainMenuStyle: "hamburger" } } as Settings });
+    try {
+      render(<TitleBar />);
+      await act(async () => {});
+      const gear = () => screen.queryByRole("button", { name: "IDE and Project Settings" });
+      expect(gear()).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Main Menu" }));
+      await screen.findByRole("menu");
+      expect(gear()).toBeNull();
+      expect(screen.getByRole("menubar")).toBeInTheDocument();
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      await act(async () => {});
+      expect(gear()).toBeInTheDocument();
+    } finally {
+      menuModel.mockRestore();
+      usePlatform.setState(platform);
+      useProject.setState(project);
+    }
+  });
+});
+
+describe("caption buttons in a frameless title bar", () => {
+  it.each([false, true])("lead the bar on the left and close it on the right (dialog: %s)", async (dialog) => {
+    const platform = usePlatform.getState();
+    const menuModel = vi.spyOn(commands, "menuModel").mockResolvedValue([]);
+    usePlatform.setState({ os: "linux", framelessTitleBar: true, overlayTitleBar: false });
+    try {
+      const { container } = render(dialog ? <TitleBar minimal dialog title="Settings" /> : <TitleBar />);
+      await act(async () => {});
+      const header = container.querySelector("header")!;
+      expect(header.firstElementChild?.getAttribute("data-captions")).toBe("left");
+      expect(header.lastElementChild?.getAttribute("data-captions")).toBe("right");
+      expect(header.querySelectorAll("[data-dialog]")).toHaveLength(dialog ? 2 : 0);
+      if (!dialog) {
+        const menu = screen.getByRole("button", { name: "Main Menu" });
+        expect(header.firstElementChild!.compareDocumentPosition(menu) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      }
+    } finally {
+      menuModel.mockRestore();
+      usePlatform.setState(platform);
     }
   });
 });
@@ -133,4 +207,48 @@ describe("merged title bar menu", () => {
       }
     },
   );
+});
+
+it("puts the main menu in its own row below the title bar with the Separate toolbar style", async () => {
+  const savedPlatform = usePlatform.getState();
+  const savedProject = useProject.getState();
+  const model = vi
+    .spyOn(commands, "menuModel")
+    .mockResolvedValue([{ kind: "submenu", id: "file", label: "File", children: [] }]);
+  usePlatform.setState({ os: "windows", framelessTitleBar: true, overlayTitleBar: false });
+  useProject.setState({ settings: { appearance: { mainMenuStyle: "toolbar" } } as Settings });
+  try {
+    const { container } = render(<TitleBar />);
+    await act(async () => {});
+    const header = container.querySelector("header")!;
+    const menubar = screen.getByRole("menubar");
+    expect(header.contains(menubar)).toBe(false);
+    expect(header.nextElementSibling?.contains(menubar)).toBe(true);
+    expect(screen.queryByRole("button", { name: "Main Menu" })).toBeNull();
+  } finally {
+    usePlatform.setState(savedPlatform);
+    useProject.setState(savedProject);
+    model.mockRestore();
+  }
+});
+
+describe("compact window header", () => {
+  it("shows the window title and follows it, without toolbar widgets", async () => {
+    document.title = "demo – src/main.rs";
+    render(<TitleBar compact />);
+    const bar = document.querySelector("header[data-titlebar='compact']")!;
+    expect(bar.textContent).toBe("demo – src/main.rs");
+    expect(bar.querySelector("button")).toBeNull();
+    await act(async () => {
+      document.title = "demo – Cargo.toml";
+      await Promise.resolve();
+    });
+    expect(bar.textContent).toBe("demo – Cargo.toml");
+  });
+
+  it("prefers an explicit title (LightEdit)", () => {
+    document.title = "ignored";
+    render(<TitleBar compact lightEdit title="notes.txt" />);
+    expect(document.querySelector("header[data-titlebar='compact']")!.textContent).toBe("notes.txt");
+  });
 });

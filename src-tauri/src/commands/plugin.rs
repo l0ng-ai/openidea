@@ -1,13 +1,20 @@
-//! WASM plugins (`ide-plugin`). Each window subscribes once with
-//! `plugin_subscribe(channel)` and receives [`PluginEvent`]s addressed to it
-//! (insert-text requests, notifications) plus broadcasts (list/theme changes).
+//! Plugins: Tauri adapter over `ide_host::plugins::PluginHost`. Each window
+//! subscribes once with `plugin_subscribe(channel)` and receives
+//! [`PluginEvent`]s addressed to it (notifications, consent requests, tasks)
+//! plus broadcasts (list/theme/status item changes).
 
 use crate::state::AppState;
+use ide_command::desktop_command;
 use ide_core::{IdeError, IdeResult};
-use ide_plugin::{
-    ActiveTheme, CatalogPlugin, Invocation, Limits, PluginEvent, PluginHost, PluginInfo, PluginsSnapshot,
+use ide_extension::ActivationEvent;
+use ide_host::plugins::intellij::{self, InstalledIntellijTheme, IntellijThemeSource};
+use ide_host::plugins::{
+    ActiveTheme, CatalogPlugin, Consent, EventKind, HostWorkspace, InstallPreview, PackageFile, PluginEvent,
+    PluginHost, PluginInfo, PluginsSnapshot,
 };
+use ide_plugin::Limits;
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
@@ -17,6 +24,17 @@ use tauri::{AppHandle, Manager, State, Window};
 
 /// How long `plugin_list` waits for the startup load before answering with what it has.
 const INITIAL_LOAD_WAIT: Duration = Duration::from_secs(5);
+
+/// `on-startup-finished` fires this long after the installed plugins are loaded.
+const STARTUP_FINISHED_DELAY: Duration = Duration::from_millis(1500);
+/// How often the marketplace index is read again (revocations).
+const MARKET_REFRESH: Duration = Duration::from_secs(24 * 60 * 60);
+/// Period of [`PluginHost::flush_events`]; [`PluginHost::tick`] runs every
+/// [`TICKS_PER_SUPERVISION`] of them.
+const EVENT_FLUSH: Duration = Duration::from_millis(250);
+const TICKS_PER_SUPERVISION: u32 = 20;
+/// Plugin changes (install, enable, grants) reach remote servers after this quiet time.
+const REMOTE_SYNC_DELAY: Duration = Duration::from_millis(800);
 
 /// Window label → its event channel.
 static SUBSCRIBERS: LazyLock<Mutex<HashMap<String, Channel<PluginEvent>>>> = LazyLock::new(Default::default);
@@ -35,19 +53,109 @@ fn deliver(client: Option<&str>, event: PluginEvent) {
     }
 }
 
-/// Creates the host over `<app-data>/plugins` and loads installed plugins in the background.
-pub fn create_host(
-    _app: &AppHandle,
-    data_dir: &Path,
-    project_host: &Arc<ide_host::Host>,
-) -> IdeResult<Arc<PluginHost>> {
-    let host = Arc::new(PluginHost::new(data_dir.join("plugins"), Arc::new(deliver), Limits::default())?);
+/// Delivers a plugin event to one window (remote windows: from their server).
+pub(crate) fn deliver_to(window: &str, event: PluginEvent) {
+    deliver(Some(window), event);
+}
+
+/// Re-syncs remote servers' plugins once plugin changes settle.
+fn schedule_remote_sync(app: &AppHandle) {
+    static SCHEDULED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if SCHEDULED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(REMOTE_SYNC_DELAY).await;
+        SCHEDULED.store(false, std::sync::atomic::Ordering::Release);
+        let Some(state) = app.try_state::<crate::state::AppState>() else { return };
+        for (window, connection) in state.remote_dev.all() {
+            crate::remote_dev::sync_plugin_packages(&state.plugins, &connection, &window).await;
+        }
+    });
+}
+
+/// Creates the host over `<app-data>/plugins` and loads installed plugins in
+/// the background (no Wasm is instantiated until an activation event).
+pub fn create_host(app: &AppHandle, data_dir: &Path, project_host: &Arc<ide_host::Host>) -> IdeResult<Arc<PluginHost>> {
+    let projects = Arc::downgrade(project_host);
+    let app = app.clone();
+    let sink = move |client: Option<&str>, event: PluginEvent| {
+        if matches!(event, PluginEvent::CommandsChanged)
+            && app.try_state::<crate::state::AppState>().is_some_and(|s| !s.remote_dev.all().is_empty())
+        {
+            schedule_remote_sync(&app);
+        }
+        if matches!(event, PluginEvent::LanguagesChanged) {
+            if let Some(projects) = projects.upgrade() {
+                projects.plugin_languages_changed();
+            }
+            // Remote windows: their servers run the languages.
+            if let Some(state) = app.try_state::<crate::state::AppState>() {
+                let plugins = state.plugins.clone();
+                for (window, connection) in state.remote_dev.all() {
+                    let plugins = plugins.clone();
+                    tauri::async_runtime::spawn(async move {
+                        crate::remote_dev::sync_plugin_languages(&plugins, &connection, &window).await
+                    });
+                }
+            }
+        }
+        deliver(client, event);
+    };
+    let host = Arc::new(PluginHost::new(data_dir.join("plugins"), Arc::new(sink), Limits::default())?);
+    project_host.set_plugin_host(&host);
+    // Plugin languages join detection, LSP and DAP of every project (forks share the store),
+    // and the syntax of the ones without a built-in grammar comes from their plugin.
+    project_host.languages.attach_plugins(host.language_store().clone());
+    ide_language::set_external_syntax(Some(host.syntax_provider()));
+    ide_run::set_external_detection(Some(host.run_detection()));
+    // Java agents load only on this machine: `openidea-server` installs no source.
+    ide_run::java_agent::set_java_agent_source(Some(host.java_agents()));
+    host.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(project_host)))));
+    // The official plugins (published with each release) are listed until the user picks another index.
+    host.set_default_market_url(Some(ide_host::plugins::OFFICIAL_MARKET_INDEX.into()));
+    host.set_downloads(project_host.global_settings.effective().tool_downloads);
+    #[cfg(target_os = "macos")]
+    host.set_secret_store(Arc::new(KeychainSecrets));
+    // Secret Service / Windows Credential Manager elsewhere, like saved SSH and agent values.
+    #[cfg(not(target_os = "macos"))]
+    host.use_credential_store();
+    ide_host::plugins::set_editor_providers(Some(&host));
     let weak = Arc::downgrade(project_host);
     host.set_project_policy(Arc::new(move |root| {
         weak.upgrade().is_some_and(|host| host.trust.trusted(root).unwrap_or(false))
     }));
-    let loader = host.clone();
-    std::thread::Builder::new().name("plugin-load".into()).spawn(move || loader.load_all())?;
+    let loader = Arc::downgrade(&host);
+    std::thread::Builder::new().name("plugin-load".into()).spawn(move || {
+        let Some(host) = loader.upgrade() else { return };
+        host.load_all();
+        drop(host);
+        std::thread::sleep(STARTUP_FINISHED_DELAY);
+        let Some(host) = loader.upgrade() else { return };
+        host.startup_finished();
+        host.warm_component_cache();
+        drop(host);
+        // Event delivery; supervision (crash reports, idle reclaim, `on-schedule`);
+        // the daily marketplace check (revocations).
+        let mut market_due = std::time::Instant::now() + Duration::from_secs(60);
+        for n in 1u32.. {
+            std::thread::sleep(EVENT_FLUSH);
+            let Some(host) = loader.upgrade() else { return };
+            host.flush_events();
+            if n % TICKS_PER_SUPERVISION == 0 {
+                host.tick();
+            }
+            if std::time::Instant::now() >= market_due {
+                market_due = std::time::Instant::now() + MARKET_REFRESH;
+                if host.market_url().is_some()
+                    && let Err(e) = host.refresh_market()
+                {
+                    tracing::info!("plugin marketplace: {e}");
+                }
+            }
+        }
+    })?;
     Ok(host)
 }
 
@@ -60,14 +168,17 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> IdeResult<T> + Send + '
 }
 
 /// Routes this window's plugin events to `on_event` (replaces an earlier subscription).
+#[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
 pub fn plugin_subscribe(window: Window, on_event: Channel<PluginEvent>) {
     SUBSCRIBERS.lock().insert(window.label().to_owned(), on_event);
 }
 
-/// Installed plugins plus the dev plugins of this window's project
-/// (`<project>/.openidea/plugins/*`, rescanned on every call).
+/// Installed and linked plugins plus the project plugins of this window's
+/// project (`<project>/.openidea/plugins/*`, rescanned on every call), with
+/// the UI contributions to project.
+#[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
 pub async fn plugin_list(window: Window, state: State<'_, AppState>) -> IdeResult<PluginsSnapshot> {
@@ -76,6 +187,7 @@ pub async fn plugin_list(window: Window, state: State<'_, AppState>) -> IdeResul
     blocking(move || {
         // A window opened at startup would otherwise see no plugins and drop the selected theme.
         host.wait_initial_load(INITIAL_LOAD_WAIT);
+        host.sync_links();
         if let Some(root) = &root {
             host.sync_project(root);
         }
@@ -84,6 +196,7 @@ pub async fn plugin_list(window: Window, state: State<'_, AppState>) -> IdeResul
     .await
 }
 
+#[desktop_command(trust = outside_restricted)]
 #[tauri::command]
 #[specta::specta]
 pub async fn plugin_set_enabled(state: State<'_, AppState>, id: String, enabled: bool) -> IdeResult<()> {
@@ -91,27 +204,177 @@ pub async fn plugin_set_enabled(state: State<'_, AppState>, id: String, enabled:
     blocking(move || host.set_enabled(&id, enabled)).await
 }
 
-/// Installs the plugin package in `path` (a folder with `plugin.toml`).
+/// Validates the package in `path` for the install page (nothing is copied).
+#[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub async fn plugin_install_dir(state: State<'_, AppState>, path: PathBuf) -> IdeResult<PluginInfo> {
+pub async fn plugin_preview_install(state: State<'_, AppState>, path: PathBuf) -> IdeResult<InstallPreview> {
     let host = state.plugins.clone();
-    blocking(move || host.install_from_dir(&path)).await
+    blocking(move || host.preview_install(&path)).await
+}
+
+/// Installs the plugin package in `path` (a folder with `plugin.toml`) with
+/// the capabilities the user accepted on the install page.
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_install_dir(state: State<'_, AppState>, path: PathBuf, consent: Consent) -> IdeResult<PluginInfo> {
+    let host = state.plugins.clone();
+    blocking(move || host.install_from_dir(&path, &consent)).await
+}
+
+/// Confirms a plugin waiting for consent (project plugins, new capabilities).
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_grant(state: State<'_, AppState>, id: String, consent: Consent) -> IdeResult<PluginInfo> {
+    let host = state.plugins.clone();
+    blocking(move || host.grant(&id, &consent)).await
+}
+
+/// Grants or revokes one declared capability.
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_set_capability(
+    state: State<'_, AppState>,
+    id: String,
+    capability: String,
+    granted: bool,
+) -> IdeResult<PluginInfo> {
+    let host = state.plugins.clone();
+    blocking(move || host.set_capability(&id, &capability, granted)).await
+}
+
+/// Revokes one host remembered through net:ask.
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_revoke_net_host(state: State<'_, AppState>, id: String, host: String) -> IdeResult<PluginInfo> {
+    let plugins = state.plugins.clone();
+    blocking(move || plugins.revoke_net_host(&id, &host)).await
+}
+
+/// The host a `net:setting:` grant derives from `value` (a bare host or a
+/// URL), validated with the manifest host rules; an error refuses the value.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_net_setting_host(
+    state: State<'_, AppState>,
+    id: String,
+    setting: String,
+    value: String,
+) -> IdeResult<String> {
+    let plugins = state.plugins.clone();
+    blocking(move || plugins.net_setting_host(&id, &setting, &value)).await
+}
+
+/// Approves `host` for the plugin's `net:setting:<key>` grant (applied in
+/// Settings, or the pending row); refused when the setting no longer holds it.
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_approve_net_setting(
+    state: State<'_, AppState>,
+    id: String,
+    setting: String,
+    http: bool,
+    host: String,
+) -> IdeResult<PluginInfo> {
+    let plugins = state.plugins.clone();
+    blocking(move || plugins.approve_net_setting(&id, &setting, http, &host)).await
+}
+
+/// Drops the approved host of a `net:setting:<key>` grant (revoked, or the
+/// setting's value cleared).
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_forget_net_setting(
+    state: State<'_, AppState>,
+    id: String,
+    setting: String,
+    http: bool,
+) -> IdeResult<PluginInfo> {
+    let plugins = state.plugins.clone();
+    blocking(move || plugins.forget_net_setting(&id, &setting, http)).await
+}
+
+/// Links a development plugin folder (`openidea-plugin link` does the same from a terminal).
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_link(state: State<'_, AppState>, path: PathBuf) -> IdeResult<PluginInfo> {
+    let host = state.plugins.clone();
+    blocking(move || host.link(&path)).await
+}
+
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_unlink(state: State<'_, AppState>, id: String) -> IdeResult<()> {
+    let host = state.plugins.clone();
+    blocking(move || host.unlink(&id)).await
+}
+
+/// Validated assets of a plugin whose id starts with `prefix` (icon theme mapping and SVGs).
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_assets(
+    state: State<'_, AppState>,
+    plugin_id: String,
+    prefix: String,
+) -> IdeResult<Vec<(String, String)>> {
+    let host = state.plugins.clone();
+    blocking(move || host.assets(&plugin_id, &prefix)).await
+}
+
+/// An activation event from the UI: `kind` is `language`, `file` (project-relative path) or `view`.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_activation_event(
+    window: Window,
+    state: State<'_, AppState>,
+    kind: String,
+    value: String,
+) -> IdeResult<()> {
+    let event = match kind.as_str() {
+        "language" => ActivationEvent::Language(value),
+        "file" => ActivationEvent::File(value),
+        "view" => ActivationEvent::View(value),
+        _ => return Err(IdeError::invalid(format!("unknown activation event kind {kind:?}"))),
+    };
+    let project = state.project(window.label()).ok();
+    if project.as_ref().is_some_and(|p| !p.is_trusted()) {
+        return Ok(()); // Restricted Mode: no plugin code runs for this project.
+    }
+    let host = state.plugins.clone();
+    blocking(move || {
+        host.activation_event(&event, project.as_ref().map(|p| p.root.as_path()));
+        Ok(())
+    })
+    .await
 }
 
 /// Plugin packages available locally for installation: `<resources>/plugins`
-/// when bundled, plus the repository's sample `plugins/` in debug builds.
-/// There is no network marketplace.
+/// when bundled, plus the repository's official plugins in debug builds.
+#[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub async fn plugin_catalog(app: AppHandle) -> IdeResult<Vec<CatalogPlugin>> {
+pub async fn plugin_catalog(app: AppHandle, state: State<'_, AppState>) -> IdeResult<Vec<CatalogPlugin>> {
     let mut dirs: Vec<PathBuf> = app.path().resource_dir().map(|d| vec![d.join("plugins")]).unwrap_or_default();
     if cfg!(debug_assertions) {
-        dirs.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins"));
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        dirs.push(repo.join("plugins/official"));
     }
-    blocking(move || Ok(ide_plugin::scan_catalog(&dirs))).await
+    let host = state.plugins.clone();
+    blocking(move || Ok(host.catalog(&dirs))).await
 }
 
+#[desktop_command(trust = outside_restricted)]
 #[tauri::command]
 #[specta::specta]
 pub async fn plugin_uninstall(state: State<'_, AppState>, id: String) -> IdeResult<()> {
@@ -120,6 +383,7 @@ pub async fn plugin_uninstall(state: State<'_, AppState>, id: String) -> IdeResu
 }
 
 /// Re-reads a plugin from disk (after rebuilding a dev plugin).
+#[desktop_command(trust = outside_restricted)]
 #[tauri::command]
 #[specta::specta]
 pub async fn plugin_reload(state: State<'_, AppState>, id: String) -> IdeResult<PluginInfo> {
@@ -127,37 +391,290 @@ pub async fn plugin_reload(state: State<'_, AppState>, id: String) -> IdeResult<
     blocking(move || host.reload(&id)).await
 }
 
-/// Runs a plugin command in the context of this window's project.
+pub(crate) async fn plugin_event_kinds(window: tauri::Window) -> Vec<EventKind> {
+    let host = window.state::<AppState>().plugins.clone();
+    // Asked once at startup: before the first load, the declared `on-event:` kinds
+    // would be missing, and the `commandsChanged` that load sends may precede the window's subscription.
+    let kinds = tauri::async_runtime::spawn_blocking(move || {
+        host.wait_initial_load(INITIAL_LOAD_WAIT);
+        host.event_kinds().into_iter().collect()
+    });
+    kinds.await.unwrap_or_default()
+}
+
+/// The page of a plugin's web view or custom editor (`web = …`).
+#[desktop_command(trust = trusted)]
 #[tauri::command]
 #[specta::specta]
-pub async fn plugin_run_command(
+pub fn plugin_web_page(
+    state: State<'_, AppState>,
+    plugin_id: String,
+    view: String,
+) -> IdeResult<ide_host::plugins::web::WebPage> {
+    state.plugins.web_page(&plugin_id, &view)
+}
+
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_web_pty_spawn(
     window: Window,
     state: State<'_, AppState>,
     plugin_id: String,
-    command_id: String,
-    arg: Option<String>,
-) -> IdeResult<Option<String>> {
-    let host = state.plugins.clone();
-    let project = state.project(window.label()).ok();
-    let invocation = Invocation {
-        client: Some(window.label().to_owned()),
-        workspace_root: project.as_ref().map(|p| p.root.clone()),
-        buffer_text: project.map(|p| {
-            let documents = p.documents.clone();
-            Arc::new(move |path: &Path| documents.text_of(path)) as ide_plugin::BufferText
-        }),
-    };
-    blocking(move || host.run_command(&plugin_id, &command_id, arg.as_deref(), invocation)).await
+    view: String,
+    command: ide_host::plugins::web::WebPtyCommand,
+    on_output: Channel<String>,
+) -> IdeResult<ide_terminal::TerminalInfo> {
+    let plugins = state.plugins.clone();
+    let host = state.host.clone();
+    let window = window.label().to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        plugins.spawn_web_pty(
+            &host,
+            &plugin_id,
+            &view,
+            &window,
+            command,
+            Arc::new(move |chunk| {
+                let _ = on_output.send(chunk);
+            }),
+        )
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))?
 }
 
-/// The UI reports the focused editor's file (`active-file` for plugins).
+/// Starts the program of a log tab the plugin's code opened in this window,
+/// with the toggles in `on`.
+#[desktop_command(trust = trusted)]
 #[tauri::command]
 #[specta::specta]
-pub fn plugin_set_active_file(window: Window, state: State<'_, AppState>, path: Option<String>) {
-    state.plugins.set_active_file(window.label(), path);
+#[allow(clippy::too_many_arguments)]
+pub async fn plugin_log_tab_spawn(
+    window: Window,
+    state: State<'_, AppState>,
+    plugin_id: String,
+    key: String,
+    on: Vec<String>,
+    cols: u16,
+    rows: u16,
+    on_output: Channel<String>,
+) -> IdeResult<ide_terminal::TerminalInfo> {
+    let plugins = state.plugins.clone();
+    let host = state.host.clone();
+    let window = window.label().to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        plugins.spawn_log_tab_pty(
+            &host,
+            &plugin_id,
+            &key,
+            &window,
+            &on,
+            (cols, rows),
+            Arc::new(move |chunk| {
+                let _ = on_output.send(chunk);
+            }),
+        )
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
+/// Largest file a web view saves or opens (`openidea.saveFile` / `openFile`).
+const MAX_WEB_VIEW_FILE: u64 = 64 << 20;
+
+/// Writes what a web view saves (`openidea.saveFile`) to the path the user
+/// chose in the save dialog, on this machine.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_web_save_file(path: PathBuf, base64: String) -> IdeResult<()> {
+    use base64::Engine;
+    if base64.len() as u64 > MAX_WEB_VIEW_FILE / 3 * 4 + 4 {
+        return Err(IdeError::invalid(format!("larger than {} MiB", MAX_WEB_VIEW_FILE >> 20)));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64)
+        .map_err(|e| IdeError::invalid(format!("not base64: {e}")))?;
+    tokio::fs::write(&path, bytes)
+        .await
+        .map_err(|e| IdeError::new(ide_core::error::ErrorKind::Io, format!("{}: {e}", path.display())))
+}
+
+/// Reads the file the user picked in an open dialog for a web view
+/// (`openidea.openFile`), on this machine; base64.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_web_read_file(path: PathBuf) -> IdeResult<String> {
+    use base64::Engine;
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|e| IdeError::new(ide_core::error::ErrorKind::Io, format!("{}: {e}", path.display())))?;
+    if !meta.is_file() || meta.len() > MAX_WEB_VIEW_FILE {
+        return Err(IdeError::invalid(format!(
+            "{}: not a file of at most {} MiB",
+            path.display(),
+            MAX_WEB_VIEW_FILE >> 20
+        )));
+    }
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|e| IdeError::new(ide_core::error::ErrorKind::Io, format!("{}: {e}", path.display())))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/// The marketplace's plugins: read again when `refresh` or when none was read yet, else the last index read.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_market(
+    state: State<'_, AppState>,
+    refresh: bool,
+) -> IdeResult<Vec<ide_host::plugins::MarketPlugin>> {
+    let host = state.plugins.clone();
+    blocking(move || host.market_listing(refresh)).await
+}
+
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn plugin_market_url(state: State<'_, AppState>) -> Option<String> {
+    state.plugins.market_url()
+}
+
+/// Sets the marketplace index URL (an `https://…/index.json` or a local path; `None` for the default).
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn plugin_set_market_url(state: State<'_, AppState>, url: Option<String>) {
+    state.plugins.set_market_url(url);
+}
+
+/// Downloads and checks a marketplace plugin; returns the folder for the install page.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_market_download(state: State<'_, AppState>, id: String) -> IdeResult<PathBuf> {
+    let host = state.plugins.clone();
+    blocking(move || host.download_market_plugin(&id)).await
+}
+
+/// Unpacks a package file (`.oiplugin` or `.zip`); returns the folder for the install page.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_unpack_package(state: State<'_, AppState>, path: PathBuf) -> IdeResult<PathBuf> {
+    let host = state.plugins.clone();
+    blocking(move || host.unpack_package(&path)).await
+}
+
+/// Reads an IntelliJ theme plugin (`.jar`, Marketplace `.zip`, plugin folder) or `.theme.json` to import.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_read_intellij_theme(path: PathBuf) -> IdeResult<IntellijThemeSource> {
+    blocking(move || intellij::read_source(&path)).await
+}
+
+/// Theme plugins installed in the JetBrains IDEs of this user, the ones in use first.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_installed_intellij_themes() -> IdeResult<Vec<InstalledIntellijTheme>> {
+    blocking(|| Ok(intellij::installed_themes())).await
+}
+
+/// Writes a package the UI generated (an imported theme); returns the folder for the install page.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_stage_package(
+    state: State<'_, AppState>,
+    name: String,
+    files: Vec<PackageFile>,
+) -> IdeResult<PathBuf> {
+    let host = state.plugins.clone();
+    blocking(move || host.stage_package(&name, &files)).await
+}
+
+/// Goes back to the version the last update of `id` replaced.
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_roll_back(state: State<'_, AppState>, id: String) -> IdeResult<PluginInfo> {
+    let host = state.plugins.clone();
+    blocking(move || host.roll_back_update(&id)).await
+}
+
+/// A secret a plugin declares, and whether the user stored it.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSecretState {
+    pub name: String,
+    pub set: bool,
+}
+
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_secrets(state: State<'_, AppState>, plugin_id: String) -> IdeResult<Vec<PluginSecretState>> {
+    let host = state.plugins.clone();
+    blocking(move || {
+        Ok(host.secrets(&plugin_id)?.into_iter().map(|(name, set)| PluginSecretState { name, set }).collect())
+    })
+    .await
+}
+
+/// Stores a plugin secret (`None` or empty deletes it). The value never goes back to the UI or the plugin.
+/// The keychain call takes up to hundreds of milliseconds, so it runs on the blocking pool.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_set_secret(
+    state: State<'_, AppState>,
+    plugin_id: String,
+    name: String,
+    value: Option<String>,
+) -> IdeResult<()> {
+    let host = state.plugins.clone();
+    blocking(move || host.set_secret(&plugin_id, &name, value.as_deref())).await
+}
+
+/// Plugin secrets in the login keychain (service `ai.l0ng.openidea.plugin.<id>`).
+#[cfg(target_os = "macos")]
+struct KeychainSecrets;
+
+#[cfg(target_os = "macos")]
+impl ide_host::plugins::SecretStore for KeychainSecrets {
+    fn get(&self, plugin: &str, name: &str) -> Option<String> {
+        let bytes = security_framework::passwords::get_generic_password(&Self::service(plugin), name).ok()?;
+        String::from_utf8(bytes).ok()
+    }
+
+    fn set(&self, plugin: &str, name: &str, value: Option<&str>) -> Result<(), String> {
+        let service = Self::service(plugin);
+        match value {
+            Some(v) => security_framework::passwords::set_generic_password(&service, name, v.as_bytes()),
+            None => match security_framework::passwords::delete_generic_password(&service, name) {
+                // Deleting what isn't there is fine.
+                Err(e) if e.code() == -25300 => Ok(()),
+                other => other,
+            },
+        }
+        .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl KeychainSecrets {
+    fn service(plugin: &str) -> String {
+        format!("ai.l0ng.openidea.plugin.{plugin}")
+    }
 }
 
 /// Selects a plugin theme; both `None` restores the built-in theme.
+#[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
 pub fn plugin_set_theme(
@@ -173,8 +690,48 @@ pub fn plugin_set_theme(
 
 /// The UI reports the selected plugin theme's resolved frame colour (`#rrggbb[aa]`),
 /// which new windows open in before their page loads.
+#[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
 pub fn plugin_set_theme_frame(state: State<'_, AppState>, color: Option<String>) -> IdeResult<()> {
     state.plugins.set_theme_frame(color.as_deref())
 }
+
+ide_command::desktop_domain!(
+    plugin_activation_event,
+    plugin_approve_net_setting,
+    plugin_assets,
+    plugin_catalog,
+    plugin_forget_net_setting,
+    plugin_grant,
+    plugin_install_dir,
+    plugin_installed_intellij_themes,
+    plugin_link,
+    plugin_list,
+    plugin_log_tab_spawn,
+    plugin_market,
+    plugin_market_download,
+    plugin_market_url,
+    plugin_net_setting_host,
+    plugin_preview_install,
+    plugin_read_intellij_theme,
+    plugin_reload,
+    plugin_revoke_net_host,
+    plugin_roll_back,
+    plugin_secrets,
+    plugin_set_capability,
+    plugin_set_enabled,
+    plugin_set_market_url,
+    plugin_set_secret,
+    plugin_set_theme,
+    plugin_set_theme_frame,
+    plugin_stage_package,
+    plugin_subscribe,
+    plugin_uninstall,
+    plugin_unlink,
+    plugin_unpack_package,
+    plugin_web_page,
+    plugin_web_pty_spawn,
+    plugin_web_read_file,
+    plugin_web_save_file,
+);

@@ -5,11 +5,15 @@
  * reports "Formatted N lines" with a link to the Reformat File dialog
  * (⌥⇧⌘L: scope and Optimize Imports).
  */
+import { createElement } from "react";
+import styles from "./format.module.css";
 import { indentUnit } from "@codemirror/language";
 import { isolateHistory } from "@codemirror/commands";
 import type { EditorState, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { commands } from "@/platform/ipc";
+import type { ExternalFormatter } from "@/bindings";
+import { commands, IpcError } from "@/platform/ipc";
+import { notifications } from "@/workbench/contributions";
 import { shortcutLabel } from "@/platform/keymap";
 import { executeAction } from "@/platform/actions";
 import {
@@ -20,7 +24,8 @@ import {
 } from "@/platform/formatGuard";
 import { useProject } from "@/platform/project";
 import { CONTRIBUTED_FORMAT, contributedAt, whenSynced, type ContributedFormatter } from "@/editor/api";
-import { docOf, lspRequest, reportLspError } from "./lsp";
+import { docOf, isUnavailable, lspRequest, reportLspError } from "./lsp";
+import { formatIndentFacet } from "../core/cm/setup";
 import { offsetToPos, textEditsToChanges } from "./positions";
 import { tx, txTemplate } from "@/platform/i18n";
 import { showHint } from "./hint";
@@ -32,6 +37,8 @@ export interface FormatResult {
   changes: number;
   /** Lines of the result that the changes touched. */
   lines: number;
+  /** No formatter handles the file (no language server, or one that cannot format). */
+  noFormatter?: boolean;
 }
 
 const NOTHING: FormatResult = { applied: false, changes: 0, lines: 0 };
@@ -68,62 +75,174 @@ function formattedHint(view: EditorView, lines: number) {
   });
 }
 
-/** LSP `FormattingOptions`: with spaces the indent width is the indent unit, not the tab size. */
+/**
+ * LSP `FormattingOptions`: with spaces the indent width is the indent unit, not the tab size.
+ * An explicit Code Style override replaces the editor's indent; the server's formatter
+ * profile carries the same override, so both agree.
+ */
 export function formatOptionsOf(state: EditorState): { tabSize: number; insertSpaces: boolean } {
+  const style = state.facet(formatIndentFacet)[0];
+  if (style)
+    return style.insertSpaces
+      ? { tabSize: style.indentSize ?? style.tabSize, insertSpaces: true }
+      : { tabSize: style.tabSize, insertSpaces: false };
   const unit = state.facet(indentUnit);
   return unit.includes("\t")
     ? { tabSize: state.tabSize, insertSpaces: false }
     : { tabSize: unit.length || state.tabSize, insertSpaces: true };
 }
 
+interface FormatDocumentOptions {
+  explicit: boolean;
+  selectionOnly?: boolean;
+  onSave?: boolean;
+  /** Runs this external formatter whatever the settings select (Reformat with Prettier/oxfmt/Biome/dprint). */
+  tool?: ExternalFormatter;
+  /** Formats only these ranges, e.g. the text changed since the last commit; an empty list formats nothing. */
+  ranges?: readonly OffsetRange[];
+  /** Runs Ruff's safe lint fixes on the whole document instead of any formatting provider. */
+  safeFix?: boolean;
+}
+
+interface OffsetRange {
+  from: number;
+  to: number;
+}
+
+type Change = { from: number; to: number; insert: string };
+
+/** `changes` inside `range` (some servers answer a range request with whole-file edits). */
+const within = (changes: readonly Change[], range: OffsetRange | null) =>
+  range ? changes.filter((c) => c.from >= range.from && c.to <= range.to) : changes;
+
+/** Sorted, without changes overlapping an earlier one. */
+function disjoint(changes: readonly Change[]): Change[] {
+  const out: Change[] = [];
+  for (const c of [...changes].sort((a, b) => a.from - b.from || a.to - b.to)) {
+    const last = out[out.length - 1];
+    if (!last || c.from >= last.to) out.push(c);
+  }
+  return out;
+}
+
+/** The ranges to format: the given ones, else the selection (when asked for), else the whole file. */
+function targetRanges(state: EditorState, opts: FormatDocumentOptions): readonly (OffsetRange | null)[] {
+  if (opts.safeFix) return [null];
+  if (opts.ranges) return opts.ranges;
+  const sel = state.selection.main;
+  return (opts.selectionOnly ?? true) && !sel.empty ? [{ from: sel.from, to: sel.to }] : [null];
+}
+
 export async function formatDocument(
   view: EditorView,
-  opts: { explicit: boolean; selectionOnly?: boolean } = { explicit: true },
+  opts: FormatDocumentOptions = { explicit: true },
 ): Promise<FormatResult> {
   const result = await format(view, opts);
   if (opts.explicit && result.applied) formattedHint(view, result.lines);
   return result;
 }
 
-async function format(view: EditorView, opts: { explicit: boolean; selectionOnly?: boolean }): Promise<FormatResult> {
+/** Ruff's safe lint fixes on save, before the file is written and independently of formatting. */
+export async function fixRuffDocument(view: EditorView): Promise<FormatResult> {
+  return format(view, { explicit: false, selectionOnly: false, onSave: true, safeFix: true });
+}
+
+async function format(view: EditorView, opts: FormatDocumentOptions): Promise<FormatResult> {
   const { project, settings } = useProject.getState();
   const guard = formatGuardOptions(settings);
   const path = docOf(view)?.path;
-  if (path && formatExcluded(path, project?.root ?? null, guard.doNotFormat)) {
+  if (!opts.safeFix && path && formatExcluded(path, project?.root ?? null, guard.doNotFormat)) {
     if (opts.explicit)
       showHint(view, "Formatting is turned off for this file (Code Style › Formatter › Do not format)");
     return NOTHING;
   }
   const own = contributedAt<ContributedFormatter>(view.state, CONTRIBUTED_FORMAT, 0);
-  if (own) return applyContributedFormat(view, own, opts, guard);
+  if (own && !opts.tool && !opts.safeFix) {
+    if (opts.onSave && !settings?.editor?.formatOnSave) return NOTHING;
+    return applyContributedFormat(view, own, opts, guard);
+  }
   const doc = docOf(view);
   if (!doc || doc.readOnly) return NOTHING;
   // The server formats the backend's copy: let pending keystrokes reach it first.
   await whenSynced(view);
   const state = view.state;
-  const sel = state.selection.main;
-  const useSelection = (opts.selectionOnly ?? true) && !sel.empty;
-  const range = useSelection ? { start: offsetToPos(state.doc, sel.from), end: offsetToPos(state.doc, sel.to) } : null;
+  const targets = targetRanges(state, opts);
+  if (!targets.length) return NOTHING;
   const options = formatOptionsOf(state);
-  let edits;
+  const formatted: Change[] = [];
   try {
-    edits = await lspRequest(() => commands.lspFormat(doc.doc, range, options));
+    // Each range is formatted independently; requests run together and edits are collected in range order.
+    const editsPerTarget = await Promise.all(
+      targets.map((target) => {
+        const range = target && { start: offsetToPos(state.doc, target.from), end: offsetToPos(state.doc, target.to) };
+        return lspRequest(() =>
+          opts.safeFix
+            ? commands.ruffFix(doc.doc)
+            : commands.lspFormat(doc.doc, range, { ...options, onSave: opts.onSave, tool: opts.tool }),
+        );
+      }),
+    );
+    for (const [i, target] of targets.entries())
+      formatted.push(...within(textEditsToChanges(state.doc, editsPerTarget[i]!), opts.ranges ? target : null));
   } catch (e) {
-    reportLspError(view, e, opts.explicit);
-    return NOTHING;
+    const formatter =
+      e instanceof IpcError && e.data?.type === "tool"
+        ? {
+            prettier: { failed: "Prettier formatting failed", timedOut: "Prettier formatting timed out" },
+            oxfmt: { failed: "oxfmt formatting failed", timedOut: "oxfmt formatting timed out" },
+            biome: { failed: "Biome formatting failed", timedOut: "Biome formatting timed out" },
+            dprint: { failed: "dprint formatting failed", timedOut: "dprint formatting timed out" },
+            ruff: {
+              failed: opts.safeFix ? "Ruff safe fixes failed" : "Ruff formatting failed",
+              timedOut: opts.safeFix ? "Ruff safe fixes timed out" : "Ruff formatting timed out",
+            },
+            black: { failed: "Black formatting failed", timedOut: "Black formatting timed out" },
+          }[e.data.tool]
+        : undefined;
+    if (e instanceof IpcError && e.data?.type === "tool" && formatter) {
+      const tool = e.data.tool;
+      if (e.kind === "notFound" && e.data.missing) {
+        await executeAction("tools.promptInstall", {
+          name: tool,
+          sticky: !opts.onSave,
+          formatter: !opts.safeFix,
+        });
+        // The formatter is not installed: a batch counts the file as having none.
+        return { ...NOTHING, noFormatter: true };
+      } else if (e.kind !== "cancelled") {
+        notifications().notify({
+          group: "tools",
+          level: "error",
+          title: tx(formatter.failed),
+          body:
+            e.kind === "timedOut"
+              ? tx(formatter.timedOut)
+              : createElement("span", { className: styles.diagnostics }, e.message),
+          key: `${tool}-format-error:${doc.path}`,
+          sticky: false,
+        });
+      }
+    } else reportLspError(view, e, opts.explicit);
+    return isUnavailable(e) ? { ...NOTHING, noFormatter: true } : NOTHING;
   }
   if (view.state.doc !== state.doc) {
     if (opts.explicit) showHint(view, "The file changed while formatting; try again");
     return NOTHING;
   }
-  const changes = guardFormatChanges(state.doc.toString(), textEditsToChanges(state.doc, edits), guard);
+  const changes = opts.safeFix
+    ? disjoint(formatted)
+    : guardFormatChanges(state.doc.toString(), disjoint(formatted), guard);
   if (!changes.length) {
-    if (opts.explicit) showHint(view, "No lines changed: content is already properly formatted");
+    if (opts.explicit)
+      showHint(
+        view,
+        opts.safeFix ? "No safe lint fixes to apply" : "No lines changed: content is already properly formatted",
+      );
     return NOTHING;
   }
   view.dispatch({
     changes,
-    userEvent: "format",
+    userEvent: "format.reformat",
     annotations: isolateHistory.of("full"),
     scrollIntoView: false,
   });
@@ -179,25 +298,32 @@ export async function formatLines(view: EditorView, from: number, to: number): P
 function applyContributedFormat(
   view: EditorView,
   format: ContributedFormatter,
-  opts: { explicit: boolean; selectionOnly?: boolean },
+  opts: FormatDocumentOptions,
   guard: FormatGuardOptions,
 ): FormatResult {
   const state = view.state;
   if (state.readOnly) return NOTHING;
-  const sel = state.selection.main;
-  const useSelection = (opts.selectionOnly ?? true) && !sel.empty;
   const changes = guardFormatChanges(
     state.doc.toString(),
-    format(state, useSelection ? { from: sel.from, to: sel.to } : null)
-      .filter((c) => state.sliceDoc(c.from, c.to) !== c.insert)
-      .sort((a, b) => a.from - b.from),
+    disjoint(
+      targetRanges(state, opts).flatMap((target) =>
+        within(format(state, target), opts.ranges ? target : null).filter(
+          (c) => state.sliceDoc(c.from, c.to) !== c.insert,
+        ),
+      ),
+    ),
     guard,
   );
   if (!changes.length) {
     if (opts.explicit) showHint(view, "No lines changed: content is already properly formatted");
     return NOTHING;
   }
-  view.dispatch({ changes, userEvent: "format", annotations: isolateHistory.of("full"), scrollIntoView: false });
+  view.dispatch({
+    changes,
+    userEvent: "format.reformat",
+    annotations: isolateHistory.of("full"),
+    scrollIntoView: false,
+  });
   return { applied: true, changes: changes.length, lines: formattedLines(state.doc, changes) };
 }
 

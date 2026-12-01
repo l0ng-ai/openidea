@@ -4,9 +4,10 @@
 //!
 //! Definitions (`.card`, `#main`, `--accent`) come from stylesheets and the
 //! `<style>` elements of HTML documents and feed the symbol index (see
-//! [`super::Syntax::tags`]), so a lookup is an exact index query.
+//! [`super::Syntax::tags`]), so a lookup is an exact index query. A `--name` symbol carries
+//! its declared value as its container.
 
-use super::lines::{LineIndex, utf16_to_byte};
+use super::lines::{LineIndex, byte_at};
 use super::{Grammar, parse};
 use crate::SymbolTag;
 use ide_core::{Pos, Range, SymbolKind};
@@ -81,13 +82,20 @@ fn css_regions<'t>(grammar: &str, tree: &Tree, text: &'t str) -> Vec<(usize, &'t
 }
 
 /// Pre-order walk; `f` returns whether to descend.
-fn walk<'t>(n: Node<'t>, f: &mut dyn FnMut(Node<'t>) -> bool) {
-    if !f(n) {
-        return;
-    }
-    let mut c = n.walk();
-    for child in n.children(&mut c) {
-        walk(child, f);
+pub(crate) fn walk<'t>(n: Node<'t>, f: &mut dyn FnMut(Node<'t>) -> bool) {
+    let mut cursor = n.walk();
+    loop {
+        if f(cursor.node()) && cursor.goto_first_child() {
+            continue;
+        }
+        loop {
+            if cursor.goto_next_sibling() {
+                break;
+            }
+            if !cursor.goto_parent() {
+                return;
+            }
+        }
     }
 }
 
@@ -112,17 +120,17 @@ pub(crate) fn definitions(g: &Grammar, css: Option<&Grammar>, tree: &Tree, text:
         walk(css_tree.root_node(), &mut |n| {
             let def = match n.kind() {
                 "class_name" if n.parent().is_some_and(|p| p.kind() == "class_selector") => {
-                    Some((format!(".{}", text_of(n, css_text)), CSS_CLASS))
+                    Some((format!(".{}", text_of(n, css_text)), CSS_CLASS, None))
                 }
-                "id_name" => Some((format!("#{}", text_of(n, css_text)), CSS_ID)),
+                "id_name" => Some((format!("#{}", text_of(n, css_text)), CSS_ID, None)),
                 "property_name" if text_of(n, css_text).starts_with("--") => {
-                    Some((text_of(n, css_text).to_owned(), CSS_VARIABLE))
+                    Some((text_of(n, css_text).to_owned(), CSS_VARIABLE, declared_value(n, css_text)))
                 }
                 _ => None,
             };
-            if let Some((name, kind)) = def {
+            if let Some((name, kind, container)) = def {
                 let range = idx.range(base + n.start_byte(), base + n.end_byte());
-                out.push(SymbolTag { name, kind, container: None, range });
+                out.push(SymbolTag { name, kind, container, range, bases: Vec::new() });
             }
             true
         });
@@ -130,14 +138,17 @@ pub(crate) fn definitions(g: &Grammar, css: Option<&Grammar>, tree: &Tree, text:
     out
 }
 
-fn byte_at(text: &str, pos: Pos) -> Option<usize> {
-    let mut start = 0;
-    for _ in 0..pos.line {
-        start += text[start..].find('\n')? + 1;
-    }
-    let line_end = text[start..].find('\n').map_or(text.len(), |i| start + i);
-    Some(start + utf16_to_byte(&text[start..line_end], pos.col as usize))
+/// The value a custom property declares (`n` is its `property_name`), whitespace collapsed and
+/// cut at [`MAX_VALUE_CHARS`]: the container of its `--name` symbol, so completion and hover
+/// show it without reading the file.
+fn declared_value(n: Node, text: &str) -> Option<String> {
+    let decl = n.parent().filter(|p| p.kind() == "declaration")?;
+    let rest = text.get(n.end_byte()..decl.end_byte())?.trim_start().strip_prefix(':')?;
+    let value = rest.trim().trim_end_matches(';').split_whitespace().collect::<Vec<_>>().join(" ");
+    (!value.is_empty()).then(|| value.chars().take(MAX_VALUE_CHARS).collect())
 }
+
+const MAX_VALUE_CHARS: usize = 120;
 
 /// The whitespace-separated token of `value` (starting at byte `base`) around byte `at`.
 fn token_at(value: &str, base: usize, at: usize) -> Option<(usize, &str)> {
