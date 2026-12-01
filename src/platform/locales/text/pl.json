@@ -6056,7 +6056,6 @@
   "Presets are listed with the profiles, disabled until enabled.": "Presety są wyświetlane razem z profilami i pozostają wyłączone, dopóki ich nie włączysz.",
   "Toolchains": "Łańcuchy narzędzi",
   "Toolchain actions": "Akcje łańcucha narzędzi",
-  "No toolchains: CMake uses the tools found on PATH.": "Brak łańcuchów narzędzi: CMake używa narzędzi znalezionych w PATH.",
   "Detect MinGW": "Wykryj MinGW",
   "The first toolchain is the default one; a CMake profile can choose another.": "Pierwszy łańcuch narzędzi jest domyślny; profil CMake może wybrać inny.",
   "Toolchain settings": "Ustawienia łańcucha narzędzi",
@@ -6066,5 +6065,7 @@
   "No answer to --version": "Brak odpowiedzi na --version",
   "Cache variables": "Zmienne pamięci podręcznej",
   "No CMakeCache.txt yet: the variables show once the profile is configured.": "Brak jeszcze CMakeCache.txt: zmienne pojawią się po skonfigurowaniu profilu.",
-  "Show advanced": "Pokaż zaawansowane"
+  "Show advanced": "Pokaż zaawansowane",
+  "Detected: {name}": "Wykryto: {name}",
+  "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "Jeszcze nie zapisano: dopóki toolchain nie zostanie edytowany lub dodany, używane są narzędzia znalezione w PATH."
 }

@@ -61,11 +61,20 @@ function CheckLine({ check }: { check: ToolCheck | undefined }) {
   );
 }
 
+/** CLion's placeholder of an empty tool field: "Detected: gmake". */
+function detectedName(check: ToolCheck | undefined): string | null {
+  const name = check?.path?.split(/[\\/]/).pop();
+  return name && !check?.problem ? tx`Detected: ${name}` : null;
+}
+
 /** Settings › Build, Execution, Deployment › Toolchains (IDE-wide, as in CLion): the first one is
  * the default; a CMake profile picks another by name. */
 export function Toolchains() {
   const [saved, setToolchains] = useSetting<ToolchainValid[] | undefined>("toolchains");
-  const toolchains = saved ?? [];
+  // As in CLion there is always a toolchain: until one is saved, the default System one, which
+  // takes every tool from PATH (what the backend does without toolchains).
+  const implicit = !saved?.length;
+  const toolchains = implicit ? [DEFAULT_TOOLCHAIN] : saved;
   const [selected, setSelected] = useState(0);
   const [detecting, setDetecting] = useState(false);
   const index = Math.min(selected, Math.max(0, toolchains.length - 1));
@@ -115,7 +124,7 @@ export function Toolchains() {
               icon="minus"
               title="Remove"
               size="small"
-              disabled={!current}
+              disabled={!current || implicit}
               onClick={() => {
                 setToolchains(toolchains.filter((_, i) => i !== index));
                 setSelected(Math.max(0, index - 1));
@@ -156,7 +165,6 @@ export function Toolchains() {
                 )}
               </button>
             ))}
-            {toolchains.length === 0 && <T>No toolchains: CMake uses the tools found on PATH.</T>}
           </div>
         </div>
         <Button onClick={() => void detect()} disabled={detecting}>
@@ -165,6 +173,11 @@ export function Toolchains() {
         <div className={styles.note}>
           <T>The first toolchain is the default one; a CMake profile can choose another.</T>
         </div>
+        {implicit && (
+          <div className={styles.note}>
+            <T>Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.</T>
+          </div>
+        )}
       </Section>
       {current && (
         <Section title="Toolchain settings">
@@ -206,7 +219,7 @@ export function Toolchains() {
                   id={`${id}-${key}`}
                   className={styles.wide}
                   value={current[key]}
-                  placeholder={tx("Detect")}
+                  placeholder={detectedName(check?.[key]) ?? tx("Detect")}
                   onChange={(e) => update({ [key]: e.target.value })}
                 />
                 {check && <CheckLine check={check[key]} />}

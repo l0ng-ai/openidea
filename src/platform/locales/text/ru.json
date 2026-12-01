@@ -10293,7 +10293,6 @@
   "Presets are listed with the profiles, disabled until enabled.": "Пресеты показаны вместе с профилями и отключены, пока их не включить.",
   "Toolchains": "Наборы инструментов",
   "Toolchain actions": "Действия с наборами инструментов",
-  "No toolchains: CMake uses the tools found on PATH.": "Нет наборов инструментов: CMake использует инструменты из PATH.",
   "Detect MinGW": "Найти MinGW",
   "The first toolchain is the default one; a CMake profile can choose another.": "Первый набор инструментов используется по умолчанию; профиль CMake может выбрать другой.",
   "Toolchain settings": "Настройки набора инструментов",
@@ -10303,5 +10302,7 @@
   "No answer to --version": "Нет ответа на --version",
   "Cache variables": "Переменные кеша",
   "No CMakeCache.txt yet: the variables show once the profile is configured.": "CMakeCache.txt ещё нет: переменные появятся после конфигурирования профиля.",
-  "Show advanced": "Показать расширенные"
+  "Show advanced": "Показать расширенные",
+  "Detected: {name}": "Обнаружено: {name}",
+  "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "Ещё не сохранено: пока набор инструментов не изменён и не добавлен, используются инструменты из PATH."
 }

@@ -6358,7 +6358,6 @@
   "Presets are listed with the profiles, disabled until enabled.": "프리셋은 프로필과 함께 표시되며, 사용하도록 설정하기 전까지 비활성화됩니다.",
   "Toolchains": "툴체인",
   "Toolchain actions": "툴체인 작업",
-  "No toolchains: CMake uses the tools found on PATH.": "툴체인 없음: CMake는 PATH에서 찾은 도구를 사용합니다.",
   "Detect MinGW": "MinGW 감지",
   "The first toolchain is the default one; a CMake profile can choose another.": "첫 번째 툴체인이 기본값이며, CMake 프로필에서 다른 툴체인을 선택할 수 있습니다.",
   "Toolchain settings": "툴체인 설정",
@@ -6368,5 +6367,7 @@
   "No answer to --version": "--version에 응답 없음",
   "Cache variables": "캐시 변수",
   "No CMakeCache.txt yet: the variables show once the profile is configured.": "아직 CMakeCache.txt가 없습니다. 프로필을 구성하면 변수가 표시됩니다.",
-  "Show advanced": "고급 표시"
+  "Show advanced": "고급 표시",
+  "Detected: {name}": "감지됨: {name}",
+  "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "아직 저장되지 않음: 툴체인을 편집하거나 추가하기 전까지 PATH에서 찾은 도구를 사용합니다."
 }

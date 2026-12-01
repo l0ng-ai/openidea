@@ -8912,7 +8912,6 @@
   "Presets are listed with the profiles, disabled until enabled.": "Ön ayarlar profillerle birlikte listelenir ve etkinleştirilene kadar devre dışıdır.",
   "Toolchains": "Araç zincirleri",
   "Toolchain actions": "Araç zinciri eylemleri",
-  "No toolchains: CMake uses the tools found on PATH.": "Araç zinciri yok: CMake, PATH'te bulunan araçları kullanır.",
   "Detect MinGW": "MinGW'yi algıla",
   "The first toolchain is the default one; a CMake profile can choose another.": "İlk araç zinciri varsayılandır; bir CMake profili başka birini seçebilir.",
   "Toolchain settings": "Araç zinciri ayarları",
@@ -8922,5 +8921,7 @@
   "No answer to --version": "--version yanıt vermedi",
   "Cache variables": "Önbellek değişkenleri",
   "No CMakeCache.txt yet: the variables show once the profile is configured.": "Henüz CMakeCache.txt yok: değişkenler profil yapılandırıldığında görünür.",
-  "Show advanced": "Gelişmişleri göster"
+  "Show advanced": "Gelişmişleri göster",
+  "Detected: {name}": "Algılandı: {name}",
+  "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "Henüz kaydedilmedi: bir araç zinciri düzenlenene veya eklenene kadar PATH içinde bulunan araçlar kullanılır."
 }

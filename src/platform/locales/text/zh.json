@@ -11601,7 +11601,6 @@
   "Presets are listed with the profiles, disabled until enabled.": "预设与配置一同列出，启用之前处于禁用状态。",
   "Toolchains": "工具链",
   "Toolchain actions": "工具链操作",
-  "No toolchains: CMake uses the tools found on PATH.": "没有工具链：CMake 使用 PATH 中找到的工具。",
   "Detect MinGW": "检测 MinGW",
   "The first toolchain is the default one; a CMake profile can choose another.": "第一个工具链为默认工具链；CMake 配置可以选择其他工具链。",
   "Toolchain settings": "工具链设置",
@@ -11611,5 +11610,7 @@
   "No answer to --version": "--version 无响应",
   "Cache variables": "缓存变量",
   "No CMakeCache.txt yet: the variables show once the profile is configured.": "尚无 CMakeCache.txt：配置该配置后会显示变量。",
-  "Show advanced": "显示高级"
+  "Show advanced": "显示高级",
+  "Detected: {name}": "已检测：{name}",
+  "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "尚未保存：在编辑或添加工具链之前，使用 PATH 中找到的工具。"
 }

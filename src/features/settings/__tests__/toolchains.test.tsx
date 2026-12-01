@@ -47,15 +47,25 @@ function mount(toolchains: unknown[] = []) {
   );
 }
 
-it("adds MinGW installs found on the machine, once", async () => {
+it("shows the default System toolchain until one is saved, then adds MinGW installs once", async () => {
+  vi.useFakeTimers();
   mount();
-  expect(screen.getByText(/No toolchains/)).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: /Default/ })).toHaveTextContent("default");
+  expect(screen.getByText(/Not saved yet/)).toBeInTheDocument();
+  expect(actions().getByRole("button", { name: "Remove" })).toBeDisabled();
+  await act(async () => vi.advanceTimersByTimeAsync(500));
+  // CLion's placeholder names what an empty field resolves to.
+  expect(screen.getByLabelText("CMake")).toHaveAttribute("placeholder", "Detected: cmake");
+  expect(screen.getByLabelText("Debugger")).toHaveAttribute("placeholder", "Detect");
+  vi.useRealTimers();
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Detect MinGW" })));
-  expect(staged()).toEqual([{ ...DEFAULT_TOOLCHAIN, name: "MSYS2 ucrt64", kind: "mingw", path: "C:\\msys64\\ucrt64" }]);
-  expect(screen.getByRole("option", { name: /MSYS2 ucrt64/ })).toHaveTextContent("default");
+  expect(staged()).toEqual([
+    DEFAULT_TOOLCHAIN,
+    { ...DEFAULT_TOOLCHAIN, name: "MSYS2 ucrt64", kind: "mingw", path: "C:\\msys64\\ucrt64" },
+  ]);
   expect(screen.getByLabelText("Toolset")).toHaveValue("C:\\msys64\\ucrt64");
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Detect MinGW" })));
-  expect(staged()).toHaveLength(1);
+  expect(staged()).toHaveLength(2);
 });
 
 it("edits, copies, orders and checks toolchains", async () => {
