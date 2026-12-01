@@ -321,7 +321,17 @@ pub async fn fs_undo_delete(host: &Host, window: &str, undo: DeletionUndo) -> Id
         }
         for (backend, paths) in by_backend {
             // The files are back either way; still scheduled for deletion, they would go at commit.
-            if let Err(e) = backend.unstage(&paths) {
+            // Only the rows the Delete made deleted: an added or moved file it left as it was
+            // keeps its schedule (unstaging it would make it unversioned).
+            let deleted = backend.status_paths(&paths).map(|rows| {
+                rows.into_iter()
+                    .filter(|f| f.unstaged == Some(ide_vcs::ChangeKind::Deleted) && f.path.0.exists())
+                    .map(|f| f.path.0)
+                    .collect::<Vec<_>>()
+            });
+            if let Err(e) =
+                deleted.and_then(|deleted| if deleted.is_empty() { Ok(()) } else { backend.unstage(&deleted) })
+            {
                 tracing::warn!("undo of delete in {}: {e}", backend.root().display());
                 project.sink.emit(ide_core::IdeEvent::Notify {
                     level: ide_core::event::NotifyLevel::Warning,

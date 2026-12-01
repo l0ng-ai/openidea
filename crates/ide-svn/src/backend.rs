@@ -1730,8 +1730,16 @@ impl Backend for WorkingCopy {
 
     fn files_deleted(&self, paths: &[PathBuf]) -> IdeResult<()> {
         let entries = self.entries_of(paths)?;
-        let missing =
-            outermost(entries.iter().filter(|e| e.item == "missing").map(|e| PathBuf::from(&e.path)).collect());
+        // Only what was committed: a file added or moved here and gone is shown deleted as it
+        // is, and keeps its schedule for an Undo of the Delete (`svn delete` dropped it: an
+        // undone delete of a moved file left its source deleted and the file unversioned).
+        let missing = outermost(
+            entries
+                .iter()
+                .filter(|e| e.item == "missing" && e.revision.is_some())
+                .map(|e| PathBuf::from(&e.path))
+                .collect(),
+        );
         for chunk in missing.chunks(BATCH) {
             self.run(&[args(["delete", "--force"]), chunk.iter().map(|p| target(p)).collect()].concat())?;
         }

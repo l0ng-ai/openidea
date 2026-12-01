@@ -1888,3 +1888,30 @@ fn m4_adding_a_folder_leaves_a_nested_git_repository_out() {
     assert!(status.contains("A       other/a.txt") && status.contains("?       other/sub\n"), "{status}");
     assert!(!status.contains("other/sub/"), "{status}");
 }
+
+/// Review #3 High-4: Delete then Undo of a file just moved or added keeps its schedule; the
+/// Delete dropped it (`svn delete`), so a commit of everything then deleted the move's source on
+/// the server.
+#[test]
+fn m4_undo_of_a_delete_of_a_moved_or_added_file_keeps_its_schedule() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "a.txt", "a\n");
+    commit(&wc, &[p("a.txt")], "base");
+    std::fs::rename(p("a.txt"), p("b.txt")).unwrap();
+    wc.file_moved(&p("a.txt"), &p("b.txt")).unwrap();
+    write(&wc, "n.txt", "n\n");
+    wc.files_added(&[p("n.txt")]).unwrap();
+    let before = rows(&wc);
+    assert_eq!(before, ["b.txt:Renamed", "n.txt:Added"]);
+    // The project tree's Delete, then its Undo (the files back on disk, then unstaged).
+    for name in ["b.txt", "n.txt"] {
+        std::fs::remove_file(p(name)).unwrap();
+    }
+    wc.files_deleted(&[p("b.txt"), p("n.txt")]).unwrap();
+    // Back on disk, nothing for the Undo to take back (it unstages rows shown as deleted only).
+    write(&wc, "b.txt", "a\n");
+    write(&wc, "n.txt", "n\n");
+    assert_eq!(rows(&wc), before, "{}", svn_status(&repo, &wc));
+}

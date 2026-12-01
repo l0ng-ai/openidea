@@ -614,6 +614,22 @@ async fn undo_of_a_delete_takes_the_deletion_back() {
     ide_host::ops::fs::fs_undo_delete(&host, "main", undo).await.unwrap();
     assert_eq!(std::fs::read_to_string(root.join("docs/b.txt")).unwrap(), "b\n");
     assert_eq!(fx.svn(&root, &["status", "docs"]), "", "the folder is as committed");
+
+    // Review #3 High-4: a file just added and one just moved keep their schedule; the Undo used to
+    // leave them unversioned and the move's source deleted (a commit would delete it on the server).
+    let added = root.join("added.txt");
+    std::fs::write(&added, "new\n").unwrap();
+    fx.svn(&root, &["add", "-q", "added.txt"]);
+    fx.svn(&root, &["move", "-q", "docs/a.txt", "moved.txt"]);
+    let before = kinds(&vcs::vcs_status(&host, "main").await.unwrap());
+    for path in [added.clone(), root.join("moved.txt")] {
+        let undo = delete(&path);
+        ide_host::ops::fs::fs_undo_delete(&host, "main", undo).await.unwrap();
+        assert!(path.is_file());
+    }
+    assert_eq!(kinds(&vcs::vcs_status(&host, "main").await.unwrap()), before);
+    let status = fx.svn(&root, &["status"]);
+    assert!(status.contains("A       added.txt") && status.contains("A  +    moved.txt"), "{status}");
 }
 
 /// In a project with a Git repository and a working copy, a working copy that cannot report
