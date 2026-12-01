@@ -417,3 +417,30 @@ it("never lists a Subversion root's lines from its server in a background refres
   await refreshNow();
   expect(lines).toHaveBeenCalled();
 });
+
+it("keeps the kind of the root selected while a refresh was running", async () => {
+  const wc: VcsRoot = {
+    ...roots[0]!,
+    root: "/a/wc",
+    branchRoot: "/a/wc",
+    kind: "subversion",
+    head: "trunk",
+    headCommit: null,
+    operation: null,
+  };
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok([roots[0]!, wc]));
+  vi.mocked(isTauri).mockReturnValue(true);
+  useProject.setState({ project: git });
+  await vi.waitFor(() => expect(useVcs.getState().kinds["/a/wc"]).toBe("subversion"));
+  useVcs.setState({ repo: git.root });
+  const slow = deferred<Ok<FileStatus[]>>();
+  vi.mocked(commands.vcsStatus).mockReturnValueOnce(slow.promise);
+  const running = refreshNow();
+  // The user picks the working copy while the refresh waits for its status.
+  const selecting = selectRepo("/a/wc");
+  expect(getContext().vcsKind).toBe("subversion");
+  slow.resolve(ok(status));
+  await running;
+  expect(getContext().vcsKind).toBe("subversion");
+  await selecting;
+});

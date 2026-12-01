@@ -371,7 +371,8 @@ export function refreshNow(): Promise<void> {
         branchRoots: sameBranchRoots ? s.branchRoots : branchRoots,
       });
       if (repo !== s.repo || !sameRoots) useVcs.setState({ roots: sameRoots ? s.roots : roots, repo });
-      setContext("vcsKind", kindOf({ kinds }, repo));
+      // The root selected now: another may have been selected while this refresh ran.
+      setContext("vcsKind", kindOf({ kinds }, useVcs.getState().repo ?? repo));
       setContext(
         "vcsAnyGit",
         vcsRoots.some((r) => r.kind === "git"),
