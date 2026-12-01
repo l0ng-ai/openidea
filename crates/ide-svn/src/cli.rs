@@ -645,7 +645,9 @@ const FILE_LOCKED: &[u32] = &[160035, 160037, 160038, 160039, 195022];
 const CONFLICT: &[u32] = &[155015];
 const OUT_OF_DATE: &[u32] = &[155011, 160024, 160028, 170004];
 /// The path does not exist there: unversioned, not found at that revision, no pristine yet.
-const ABSENT: &[u32] = &[200005, 155010, 160013, 195012, 170000, 200009];
+/// E200009 ("some targets don't exist", but also "illegal target") and E170000 (a URL
+/// "non-existent in revision", but also an illegal URL) are not enough on their own.
+const ABSENT: &[u32] = &[200005, 155010, 160013, 195012];
 
 /// The `E`/`W` codes of svn's stderr, in order.
 pub(crate) fn codes(stderr: &str) -> Vec<u32> {
@@ -684,7 +686,8 @@ pub(crate) fn classify(stderr: &str) -> IdeError {
         return tool(ErrorKind::Unavailable, format!("Subversion server is unreachable: {message}"));
     }
     if any(NOT_WORKING_COPY) {
-        return IdeError::not_found(format!("not a Subversion working copy: {message}"));
+        // A path outside every working copy: a failure, not an absent file.
+        return IdeError::not_found(format!("not a Subversion working copy: {message}")).with_tool("svn");
     }
     if any(FORMAT) {
         return tool(
@@ -710,7 +713,9 @@ pub(crate) fn classify(stderr: &str) -> IdeError {
     if any(OUT_OF_DATE) {
         return tool(ErrorKind::InvalidInput, format!("out of date; update the working copy first: {message}"));
     }
-    if any(ABSENT) {
+    // Messages are read with LC_MESSAGES=C.
+    let absent_text = ["non-existent", "don't exist", "no pristine version"].iter().any(|t| message.contains(t));
+    if any(ABSENT) || (any(&[170000, 200009]) && absent_text) {
         return IdeError::not_found(message);
     }
     tool(ErrorKind::Internal, message)
@@ -756,6 +761,14 @@ mod tests {
         assert!(is_absent(&classify(unversioned)));
         assert_eq!(codes(unversioned), [200005, 200009]);
         assert_eq!(classify("svn: E155007: '/tmp' is not a working copy").kind, ErrorKind::NotFound);
+        // Failures that only look like a missing path (review: is_absent too wide).
+        assert!(!is_absent(&classify("svn: E155007: '/tmp' is not a working copy")));
+        let bad_url = "svn: E200009: Illegal target for the requested operation\nsvn: E170000: Unrecognized URL scheme for 'bogus://x/y'\n";
+        assert!(!is_absent(&classify(bad_url)));
+        let gone = "svn: warning: W170000: URL 'file:///r/trunk/nope' non-existent in revision 1\n\nsvn: E200009: Could not display info for all targets because some targets don't exist\n";
+        assert!(is_absent(&classify(gone)));
+        assert!(is_absent(&classify("svn: E160013: File not found: revision 1, path '/nope'")));
+        assert!(is_absent(&classify("svn: E200009: '/w/new.txt' has no pristine version until it is committed")));
         assert_eq!(classify("svn: E999999: something else").kind, ErrorKind::Internal);
         // A working copy written by a newer client (svn 1.15 cannot make one to test against).
         let newer = "svn: E155021: This client is too old to work with the working copy at\n'/w' (format 33).\n";
