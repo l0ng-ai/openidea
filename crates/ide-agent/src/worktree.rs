@@ -280,20 +280,20 @@ pub(crate) fn create_for_task(
     Ok(Created { path, cwd, branch, base, base_commit })
 }
 
-fn worktree_checkout_root(worktrees_dir: &Path, path: &Path) -> PathBuf {
+fn worktree_checkout_root(worktrees_dir: &Path, path: &Path) -> (PathBuf, PathBuf) {
+    if let Ok(rel) = path.strip_prefix(worktrees_dir)
+        && let Some(first) = rel.components().next()
+    {
+        return (worktrees_dir.join(first), worktrees_dir.to_path_buf());
+    }
     if let Ok(canon_wt_dir) = dunce::canonicalize(worktrees_dir)
         && let Ok(canon_path) = dunce::canonicalize(path)
         && let Ok(rel) = canon_path.strip_prefix(&canon_wt_dir)
         && let Some(first) = rel.components().next()
     {
-        return canon_wt_dir.join(first);
+        return (canon_wt_dir.join(first), canon_wt_dir);
     }
-    if let Ok(rel) = path.strip_prefix(worktrees_dir)
-        && let Some(first) = rel.components().next()
-    {
-        return worktrees_dir.join(first);
-    }
-    path.to_path_buf()
+    (path.to_path_buf(), worktrees_dir.to_path_buf())
 }
 
 /// `git worktree remove --force -- <path>`. When git no longer recognizes the
@@ -302,7 +302,7 @@ fn worktree_checkout_root(worktrees_dir: &Path, path: &Path) -> PathBuf {
 /// ours, so it is removed directly to keep the task deletable (a stale
 /// registration prunes later); anything else keeps git's error.
 pub(crate) fn remove(project_root: &Path, worktrees_dir: &Path, path: &Path) -> IdeResult<()> {
-    let target = worktree_checkout_root(worktrees_dir, path);
+    let (target, wt_base) = worktree_checkout_root(worktrees_dir, path);
     let repo = repo_at(project_root)?;
     let err = match repo.remove_worktree(&target, true) {
         Ok(()) => return Ok(()),
@@ -311,7 +311,7 @@ pub(crate) fn remove(project_root: &Path, worktrees_dir: &Path, path: &Path) -> 
     if !target.exists() {
         return Ok(());
     }
-    if !target.starts_with(worktrees_dir) || target == worktrees_dir {
+    if !target.starts_with(&wt_base) || target == wt_base {
         return Err(err);
     }
     retrying(REMOVE_ATTEMPTS, REMOVE_PAUSE, || std::fs::remove_dir_all(&target))
