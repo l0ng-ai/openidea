@@ -309,6 +309,34 @@ pub fn detect_with_cmake(
     detect::detect_with_cmake(root, excluded_poms, cmake, toolchains)
 }
 
+/// Saved configurations (and removed ids) of the active CMake profile that still carry the ids
+/// it had when every profile was detected (`cmake:profile:<n>:…`), renamed to the ids detection
+/// gives them now, so their program arguments, environment and before-launch tasks still apply.
+pub fn upgrade_cmake_profile_ids(
+    root: &Path,
+    cmake: &ide_core::settings::CMakeSettings,
+    saved: &mut [RunConfig],
+    suppressed: &mut [String],
+) {
+    let Some(legacy) = detect::cmake::legacy_prefix(root, cmake) else { return };
+    let upgrade = |id: &mut String| {
+        if let Some(new) = detect::cmake::upgrade_id(id, &legacy) {
+            *id = new;
+        }
+    };
+    for config in saved {
+        upgrade(&mut config.id);
+        config
+            .extras
+            .before_launch
+            .iter_mut()
+            .filter(|t| matches!(t.kind.as_str(), "run" | "build"))
+            .for_each(|t| upgrade(&mut t.target));
+        config.extras.compound.iter_mut().for_each(upgrade);
+    }
+    suppressed.iter_mut().for_each(upgrade);
+}
+
 /// Configurations of the Maven / Gradle builds a user linked in `dirs`, at any depth below `root` or outside it.
 pub fn detect_builds(root: &Path, dirs: &[PathBuf]) -> Vec<RunConfig> {
     detect::detect_builds(root, dirs)

@@ -220,6 +220,23 @@ fn detect_profile(root: &Path, profile: &CMakeProfile, out: &mut Vec<RunConfig>,
 /// Id prefix of the active profile's configurations.
 pub const ACTIVE: &str = "cmake:profile";
 
+/// Before only the active profile was detected, every saved profile had configurations, their
+/// ids prefixed by `cmake:profile:<position in the saved profiles>:`. The prefix the active
+/// profile had then, `None` when it is a preset (presets came later).
+pub fn legacy_prefix(root: &Path, settings: &ide_core::settings::CMakeSettings) -> Option<String> {
+    let active = presets::profiles(root, settings, &[])?.into_iter().next()?;
+    if active.preset.is_some() {
+        return None;
+    }
+    let index = settings.profiles.as_ref()?.iter().position(|p| p.name == active.name)?;
+    Some(format!("{ACTIVE}:{index}:"))
+}
+
+/// `id` under the active profile's current prefix when it has the `legacy` one.
+pub fn upgrade_id(id: &str, legacy: &str) -> Option<String> {
+    id.strip_prefix(legacy).map(|rest| format!("{ACTIVE}:{rest}"))
+}
+
 /// A profile's build directory when it names none, as CLion: `cmake-build-debug`, or
 /// `cmake-build-default` for the "Default" (empty) build type.
 pub fn default_build_dir(build_type: &str) -> String {

@@ -1584,3 +1584,36 @@ fn nested_cmake_projects_use_their_own_presets() {
         assert!(preset_configures(&ide_run::detect_with_cmake(dir.path(), &[], &settings, &[])).is_empty());
     }
 }
+
+#[test]
+fn saved_configurations_of_the_active_profile_keep_their_ids_from_before_the_switcher() {
+    use ide_core::settings::{CMakeProfile, CMakeSettings};
+    let dir = project(&[("CMakeLists.txt", "project(app)\n")]);
+    let profile = |name: &str| CMakeProfile { name: name.into(), build_type: name.into(), ..Default::default() };
+    let settings = CMakeSettings {
+        profiles: Some(vec![profile("Debug"), profile("Release")]),
+        active_profile: "Release".into(),
+        ..Default::default()
+    };
+    let detected = ide_run::detect_with_cmake(dir.path(), &[], &settings, &[]);
+    // Saved when every profile was detected: Release, the second profile, had `cmake:profile:1:`.
+    let mut build = find(&detected, "cmake:profile:build").clone();
+    build.id = "cmake:profile:1:build".into();
+    build.args.push("-j3".into());
+    build.extras.before_launch[0].target = "cmake:profile:1:configure".into();
+    let mut other = build.clone();
+    other.id = "cmake:profile:0:build".into();
+    let mut saved = vec![build, other];
+    let mut removed = vec!["cmake:profile:1:test".to_owned(), "cmake:profile:0:test".to_owned()];
+    ide_run::upgrade_cmake_profile_ids(dir.path(), &settings, &mut saved, &mut removed);
+    assert_eq!(ids(&saved), ["cmake:profile:build", "cmake:profile:0:build"]);
+    assert_eq!(saved[0].extras.before_launch[0].target, "cmake:profile:configure");
+    assert_eq!(removed, ["cmake:profile:test", "cmake:profile:0:test"]);
+    // The ids are the ones detection gives, so the customization replaces the detected one.
+    assert!(detected.iter().any(|c| c.id == saved[0].id));
+    // Without saved profiles (automatic discovery or presets only) there were no such ids.
+    let presets = CMakeSettings { profiles: None, ..settings };
+    let mut untouched = vec!["cmake:profile:0:test".to_owned()];
+    ide_run::upgrade_cmake_profile_ids(dir.path(), &presets, &mut [], &mut untouched);
+    assert_eq!(untouched, ["cmake:profile:0:test"]);
+}
