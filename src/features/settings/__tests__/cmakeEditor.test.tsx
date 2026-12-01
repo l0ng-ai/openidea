@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { DEFAULT_CMAKE_PROFILE } from "@/platform/cmakeSettings";
@@ -124,4 +124,20 @@ it("says the default profile is not used until it is saved", () => {
     </PageContext.Provider>,
   );
   expect(screen.queryByText(/Not saved yet/)).toBeNull();
+});
+
+it("hides the presets of a remote server that predates them", async () => {
+  presets.result = {
+    status: "error",
+    error: { kind: "protocol", message: "command cmake_presets is not available remotely", data: null },
+  };
+  useSettingsDialog.setState({ base: validateSettings({}), staged: {} });
+  render(
+    <PageContext.Provider value={CMAKE_CONTEXT}>
+      <CMakeProfiles />
+    </PageContext.Provider>,
+  );
+  await act(async () => {});
+  expect(screen.queryByText(/not available remotely/)).toBeNull();
+  expect(screen.queryByRole("switch", { name: "Use CMakePresets.json" })).toBeNull();
 });

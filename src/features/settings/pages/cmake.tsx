@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { DEFAULT_CMAKE_PROFILE, type CMakeProfileValid } from "@/platform/cmakeSettings";
 import { formatArgs, parseArgs } from "@/platform/commandLine";
 import { tx } from "@/platform/i18n";
-import { call, commands } from "@/platform/ipc";
+import { call, commands, IpcError } from "@/platform/ipc";
 import { Checkbox, IconButton, Input, T, Toggle } from "@/ui";
 import { Row, Section } from "../components/Form";
 import { useSetting } from "../components/context";
@@ -35,7 +35,15 @@ function CMakePresets() {
     let live = true;
     call(commands.cmakePresets())
       .then((names) => live && setPresets({ names }))
-      .catch((e: unknown) => live && setPresets({ error: e instanceof Error ? e.message : String(e) }));
+      .catch((e: unknown) => {
+        if (!live) return;
+        // A remote server older than this app has no presets support at all: nothing to show.
+        const older =
+          e instanceof IpcError &&
+          e.kind === "protocol" &&
+          e.message === "command cmake_presets is not available remotely";
+        setPresets(older ? { names: [] } : { error: e instanceof Error ? e.message : String(e) });
+      });
     return () => {
       live = false;
     };
