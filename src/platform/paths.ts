@@ -70,3 +70,19 @@ export function isSameOrInside(path: string, ancestor: string): boolean {
   ancestor = ipcPath(ancestor);
   return path === ancestor || path.startsWith(ancestor.endsWith("/") ? ancestor : ancestor + "/");
 }
+
+/**
+ * `text` with every naming of the `base` folder (its following separator included) dropped,
+ * the way agent-written titles spell it: a Windows folder may be written with either
+ * separator (`C:\repo\app`, `C:/repo/app`, mixes) and any drive-letter case, any other
+ * folder only in its exact form. A naming has to end at a folder boundary, so
+ * `C:/repo/app-icons` keeps its name.
+ */
+export function withoutBaseFolder(text: string, base: string): string {
+  const folder = base.replace(/[\\/]+$/, "");
+  if (!folder) return text;
+  if (!/^[A-Za-z]:[\\/]/.test(folder)) return text.replaceAll(`${folder}/`, "");
+  const parts = folder.split(/[\\/]/).map((part) => part.replace(/[.*+?^${}()|[\]]/g, "\\$&"));
+  parts[0] = parts[0]!.replace(/^[A-Za-z]/, (letter) => `[${letter.toLowerCase()}${letter.toUpperCase()}]`);
+  return text.replace(new RegExp(`${parts.join("[\\\\/]")}[\\\\/]`, "g"), "");
+}

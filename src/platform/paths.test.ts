@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ipcPath, onOtherShare, opensOtherShare } from "./paths";
+import { ipcPath, onOtherShare, opensOtherShare, withoutBaseFolder } from "./paths";
 
 const raw = String.raw;
 const APPDATA = raw`C:\Users\me\AppData\Roaming\ai.l0ng.openidea`;
@@ -74,5 +74,36 @@ describe("opensOtherShare", () => {
     expect(opensOtherShare("C:/repo/docs/a.png", "docs/a.png", "C:/repo")).toBe(false);
     expect(opensOtherShare("/abs/a.png", "/abs/a.png", "C:/repo")).toBe(false);
     expect(opensOtherShare("//nas/work/docs/a.png", "docs/a.png", "//nas/work")).toBe(false);
+  });
+});
+
+describe("withoutBaseFolder", () => {
+  it("drops the folder spelled with either separator and any drive case", () => {
+    expect(withoutBaseFolder(raw`Read C:\repo\app\src\a.ts`, "C:/repo/app")).toBe(raw`Read src\a.ts`);
+    expect(withoutBaseFolder("Read C:/repo/app/src/a.ts", "C:/repo/app")).toBe("Read src/a.ts");
+    expect(withoutBaseFolder(raw`cat C:\repo/app/src/a.ts`, "C:/repo/app")).toBe("cat src/a.ts");
+    expect(withoutBaseFolder(raw`Read c:\repo\app\b.md`, "C:/repo/app")).toBe("Read b.md");
+    expect(withoutBaseFolder(raw`Read d:\work\proj\n.md`, raw`D:\work\proj`)).toBe("Read n.md");
+  });
+
+  it("keeps sibling folders, boundary-less mentions and other text", () => {
+    expect(withoutBaseFolder(raw`Read C:\repo\app-icons\x.png`, "C:/repo/app")).toBe(raw`Read C:\repo\app-icons\x.png`);
+    expect(withoutBaseFolder(raw`Read C:\repo\app`, "C:/repo/app")).toBe(raw`Read C:\repo\app`);
+    expect(withoutBaseFolder("git status", "C:/repo/app")).toBe("git status");
+    expect(withoutBaseFolder(raw`cp C:\repo\app\a.txt C:\other\b.txt`, "C:/repo/app")).toBe(
+      raw`cp a.txt C:\other\b.txt`,
+    );
+  });
+
+  it("drops every naming, also in folders whose name needs escaping", () => {
+    expect(withoutBaseFolder("cat /repo/app/a /repo/app/b", "/repo/app")).toBe("cat a b");
+    expect(withoutBaseFolder(raw`see C:\my (1)\app\a.md`, "C:/my (1)/app")).toBe("see a.md");
+  });
+
+  it("leaves a POSIX folder to its exact spelling", () => {
+    expect(withoutBaseFolder("cat /repo/app/a", "/repo/app")).toBe("cat a");
+    expect(withoutBaseFolder(raw`cat \repo\app\a`, "/repo/app")).toBe(raw`cat \repo\app\a`);
+    // A backslash is a legal character in a POSIX file name.
+    expect(withoutBaseFolder("cat /Repo/app/a", "/repo/app")).toBe("cat /Repo/app/a");
   });
 });

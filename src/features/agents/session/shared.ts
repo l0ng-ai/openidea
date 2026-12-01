@@ -1,4 +1,5 @@
 import type { AgentEntry, AgentTask } from "@/bindings";
+import { withoutBaseFolder } from "@/platform/paths";
 import { useEffect, useState } from "react";
 import { splitLeadingCd } from "../shellCommand";
 import { useAgents } from "../store";
@@ -20,7 +21,7 @@ export function useNow(interval: number): number {
 export type UserEntry = Extract<AgentEntry, { type: "user" }>;
 
 /** Agent-written titles with the task's own folder dropped from paths. */
-export const shortTitle = (task: AgentTask, title: string) => title.replaceAll(`${task.cwd}/`, "");
+export const shortTitle = (task: AgentTask, title: string) => withoutBaseFolder(title, task.cwd);
 
 /**
  * A command's title without the `cd <dir> &&` agents put before every call, and the folder it

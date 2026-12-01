@@ -1,8 +1,35 @@
 import { describe, expect, it } from "vitest";
 import type { AgentTask } from "@/bindings";
-import { commandTitle } from "./shared";
+import { commandTitle, shortTitle } from "./shared";
 
 const task = { cwd: "/repo/app" } as AgentTask;
+
+describe("shortTitle", () => {
+  const win = { cwd: "C:/repo/app" } as AgentTask;
+
+  it("drops the task folder however the title spells its separators", () => {
+    expect(shortTitle(win, "Read C:\\repo\\app\\src\\index.ts")).toBe("Read src\\index.ts");
+    expect(shortTitle(win, "Read C:/repo/app/src/index.ts")).toBe("Read src/index.ts");
+    expect(shortTitle(win, "cat C:\\repo\\app/src/a.ts")).toBe("cat src/a.ts");
+  });
+
+  it("compares the drive letter without case", () => {
+    expect(shortTitle({ cwd: "D:/work/proj" } as AgentTask, "Read d:\\work\\proj\\notes.md")).toBe("Read notes.md");
+    expect(shortTitle(win, "Read c:/repo/app/src/a.ts")).toBe("Read src/a.ts");
+  });
+
+  it("keeps sibling folders and paths outside the task as they are", () => {
+    expect(shortTitle(win, "Read C:\\repo\\app-icons\\x.png")).toBe("Read C:\\repo\\app-icons\\x.png");
+    expect(shortTitle(win, "Read C:\\repo\\app")).toBe("Read C:\\repo\\app");
+    expect(shortTitle(win, "git status")).toBe("git status");
+  });
+
+  it("leaves a POSIX folder to its exact spelling", () => {
+    expect(shortTitle(task, "cat /repo/app/src/a.ts")).toBe("cat src/a.ts");
+    expect(shortTitle(task, "cat \\repo\\app\\src")).toBe("cat \\repo\\app\\src");
+    expect(shortTitle(task, "cat /Repo/app/src/a.ts")).toBe("cat /Repo/app/src/a.ts");
+  });
+});
 
 describe("commandTitle", () => {
   it("drops a cd into the task's own folder", () => {
