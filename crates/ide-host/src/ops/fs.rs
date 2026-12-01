@@ -310,10 +310,25 @@ pub async fn fs_undo_delete(host: &Host, window: &str, undo: DeletionUndo) -> Id
         let skipped = project.history.restore_deletion_undo(undo);
         // The Delete scheduled the files for deletion in a working copy (`files_deleted`): Undo
         // takes that back, keeping the restored content. Git records deletions at commit time.
+        // One call per working copy: its first folder takes the tree below with it anyway.
+        let mut by_backend: Vec<(std::sync::Arc<dyn ide_vcs::Backend>, Vec<PathBuf>)> = Vec::new();
         for path in wanted.iter().filter(|p| !skipped.iter().any(|s| s.0 == **p)) {
-            let _ = project.with_backend_of(path, |r| {
-                if r.as_git().is_some() { Ok(()) } else { r.unstage(std::slice::from_ref(path)) }
-            });
+            let Some(backend) = project.backend_of(path) else { continue };
+            match by_backend.iter_mut().find(|(b, _)| b.root() == backend.root()) {
+                Some((_, paths)) => paths.push(path.clone()),
+                None => by_backend.push((backend, vec![path.clone()])),
+            }
+        }
+        for (backend, paths) in by_backend {
+            // The files are back either way; still scheduled for deletion, they would go at commit.
+            if let Err(e) = backend.unstage(&paths) {
+                tracing::warn!("undo of delete in {}: {e}", backend.root().display());
+                project.sink.emit(ide_core::IdeEvent::Notify {
+                    level: ide_core::event::NotifyLevel::Warning,
+                    title: "The restored files are still scheduled for deletion".into(),
+                    body: Some(e.message),
+                });
+            }
         }
         Ok(skipped)
     })

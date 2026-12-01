@@ -562,21 +562,40 @@ async fn undo_of_a_delete_takes_the_deletion_back() {
     let root = fx.checkout("wc");
     let file = root.join("notes.txt");
     std::fs::write(&file, "base\n").unwrap();
-    fx.svn(&root, &["add", "-q", "notes.txt"]);
+    std::fs::create_dir(root.join("docs")).unwrap();
+    std::fs::write(root.join("docs/a.txt"), "a\n").unwrap();
+    std::fs::write(root.join("docs/b.txt"), "b\n").unwrap();
+    fx.svn(&root, &["add", "-q", "notes.txt", "docs"]);
     fx.svn(&root, &["commit", "-q", "-m", "notes"]);
     std::fs::write(&file, "edited before the delete\n").unwrap();
     let (host, project) = open(&fx.base, &root).await;
 
-    // What Delete does (fs_delete_with_undo, without the system Trash).
-    let undo = project.history.capture_deletion_undo(std::slice::from_ref(&file), 1 << 20);
-    std::fs::remove_file(&file).unwrap();
-    project.with_backend_of(&file, |b| b.files_deleted(std::slice::from_ref(&file))).unwrap();
+    // What Delete does (`delete_recorded`: the same paths, history, removal and backend hook),
+    // without the system Trash `fs_delete_with_undo` moves things to.
+    let delete = |path: &Path| {
+        let paths = ide_workspace::file_ops::deletion_paths(path).unwrap();
+        let undo = project.history.capture_deletion_undo(&paths, 1 << 20);
+        if path.is_dir() {
+            std::fs::remove_dir_all(path).unwrap()
+        } else {
+            std::fs::remove_file(path).unwrap()
+        }
+        project.with_backend_of(path, |b| b.files_deleted(&paths)).unwrap();
+        undo
+    };
+    let undo = delete(&file);
     assert_eq!(kinds(&vcs::vcs_status(&host, "main").await.unwrap()), [("notes.txt".into(), ChangeKind::Deleted)]);
-
     ide_host::ops::fs::fs_undo_delete(&host, "main", undo).await.unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "edited before the delete\n");
     assert_eq!(kinds(&vcs::vcs_status(&host, "main").await.unwrap()), [("notes.txt".into(), ChangeKind::Modified)]);
     assert!(fx.svn(&root, &["status", "notes.txt"]).starts_with('M'), "no longer scheduled for deletion");
+
+    // A folder: every file in it comes back, none scheduled for deletion.
+    let undo = delete(&root.join("docs"));
+    assert!(fx.svn(&root, &["status", "docs"]).lines().all(|l| l.starts_with('D')));
+    ide_host::ops::fs::fs_undo_delete(&host, "main", undo).await.unwrap();
+    assert_eq!(std::fs::read_to_string(root.join("docs/b.txt")).unwrap(), "b\n");
+    assert_eq!(fx.svn(&root, &["status", "docs"]), "", "the folder is as committed");
 }
 
 /// In a project with a Git repository and a working copy, a working copy that cannot report
