@@ -809,8 +809,8 @@ impl RunOutputSplit {
     fn build_finished(&mut self, built: Built, result: Option<String>, out: &mut SplitOutput) {
         self.building = false;
         // A half line of the other stream belongs to the build.
-        for i in 0..2 {
-            out.log.push_str(&std::mem::take(&mut self.partial[i]));
+        for partial in &mut self.partial {
+            out.log.push_str(&std::mem::take(partial));
         }
         if built != Built::Failed {
             let text = if built == Built::Succeeded { "Build succeeded\n" } else { "Build stopped\n" };
