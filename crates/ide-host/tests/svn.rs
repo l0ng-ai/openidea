@@ -814,3 +814,28 @@ async fn a_working_copy_through_the_server_protocol() {
     let summaries: Vec<&str> = log.as_array().unwrap().iter().filter_map(|c| c["summary"].as_str()).collect();
     assert_eq!(summaries, ["Add notes", "layout"]);
 }
+
+/// Review #2 asked: Lock and Unlock of files in two working copies (a checkout nested in the
+/// project's), run in the first file's working copy, lock both (svn takes targets of several
+/// working copies in one command).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lock_and_unlock_across_working_copies() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    std::fs::write(root.join("a.txt"), "a\n").unwrap();
+    std::fs::write(root.join("b.txt"), "b\n").unwrap();
+    fx.svn(&root, &["add", "-q", "a.txt", "b.txt"]);
+    fx.svn(&root, &["commit", "-q", "-m", "a and b"]);
+    let nested = root.join("nested");
+    fx.svn(&fx.base, &["checkout", "-q", &format!("{}/trunk", fx.url), nested.to_str().unwrap()]);
+    fx.svn(&root, &["propset", "-q", "svn:ignore", "nested", "."]);
+    let (host, project) = open(&fx.base, &root).await;
+    until("both working copies", || project.backends().len() == 2).await;
+    let (a, b) = (root.join("a.txt"), nested.join("b.txt"));
+    svn::svn_lock(&host, "main", vec![a.clone(), b.clone()], "both".into(), false).await.unwrap();
+    let locked = |wc: &Path, name: &str| fx.svn(wc, &["status", name]);
+    assert!(locked(&root, "a.txt").starts_with("     K"), "{}", locked(&root, "a.txt"));
+    assert!(locked(&nested, "b.txt").starts_with("     K"), "{}", locked(&nested, "b.txt"));
+    svn::svn_unlock(&host, "main", vec![a, b], false).await.unwrap();
+    assert_eq!((locked(&root, "a.txt"), locked(&nested, "b.txt")), (String::new(), String::new()));
+}

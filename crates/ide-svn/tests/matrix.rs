@@ -1667,8 +1667,11 @@ fn m4_a_refused_revert_keeps_untracked_files() {
     write(&wc, "gone.txt", "restored\n");
 
     lock("insert into WC_LOCK (wc_id, local_dir_relpath, locked_levels) values (1, '', -1)");
-    assert!(wc.discard(&[p("lib2")]).is_err());
+    // An unversioned file discarded with them stays too (review #2: it went before svn ran).
+    write(&wc, "stray.txt", "stray\n");
+    assert!(wc.discard(&[p("lib2"), p("stray.txt")]).is_err());
     assert_eq!(std::fs::read_to_string(p("lib2/notes.txt")).unwrap(), "mine\n");
+    assert!(p("stray.txt").is_file());
     assert!(wc.unstage(&[p("gone.txt")]).is_err());
     assert_eq!(std::fs::read_to_string(p("gone.txt")).unwrap(), "restored\n");
     assert_eq!(left_over(), (0, 0), "nothing stays parked");

@@ -89,7 +89,7 @@ pub async fn svn_repository_info(host: &Host, window: &str, repo: Option<PathBuf
     let project = host.project(window)?;
     blocking(move || {
         with_working_copy(&project, repo.as_deref(), |wc| {
-            let r = wc.repository();
+            let r = wc.current_repository();
             Ok(SvnRepositoryInfo {
                 url: r.url,
                 root_url: r.root_url,

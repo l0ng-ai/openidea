@@ -295,7 +295,8 @@ impl WorkingCopy {
     pub fn lines(&self, cancel: &CancellationToken) -> IdeResult<Vec<ide_vcs::Branch>> {
         let repository = self.current_repository();
         let Some(layout) = Layout::of(&repository.path) else { return Ok(Vec::new()) };
-        let base = format!("{}{}", repository.root_url, layout.base);
+        // The layout's folder as svn printed it: unescaped (a project in `my project/`).
+        let base = format!("{}{}", repository.root_url, escape_path(&layout.base));
         // Listed again at most once a minute (the current one is marked afresh each time).
         if let Some((at, url, lines)) = self.lines_cache.lock().as_ref()
             && *url == base
@@ -366,7 +367,10 @@ impl WorkingCopy {
             .ok_or_else(|| IdeError::invalid("the working copy is not in a trunk / branches / tags layout"))?;
         let source = format!("{}{}", repository.root_url, escape_path(&format!("{}/{}", layout.base, layout.line)));
         let to = format!("{}{}", repository.root_url, escape_path(&format!("{}/{line}", layout.base)));
-        if line == layout.line || !(line.starts_with("branches/") || line.starts_with("tags/")) {
+        // `branches/` would copy into `branches` itself (as `branches/trunk`); `.` and `..`
+        // would name another folder.
+        let name = line.strip_prefix("branches/").or_else(|| line.strip_prefix("tags/"));
+        if line == layout.line || name.is_none_or(|n| n.split('/').any(|s| matches!(s, "" | "." | ".."))) {
             return Err(IdeError::invalid(format!("{line} is not a new branch or tag")));
         }
         let mut text = tempfile::NamedTempFile::new()?;
@@ -546,6 +550,8 @@ impl WorkingCopy {
         cancel: &CancellationToken,
         on_line: &dyn Fn(String),
     ) -> IdeResult<WorkingCopy> {
+        // svn runs in the parent: a relative `dest` would be taken from there a second time.
+        let dest = &std::path::absolute(dest)?;
         let parent = dest.parent().filter(|p| p.is_dir()).unwrap_or(Path::new("."));
         let svn = Svn::new(ctx.clone(), parent)?;
         let argv = [

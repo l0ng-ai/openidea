@@ -496,7 +496,7 @@ impl WorkingCopy {
 
     /// Log messages of `revisions`, read in one `svn log -c` per batch.
     fn messages(&self, revisions: &[u64]) -> IdeResult<HashMap<u64, LogEntry>> {
-        let url = self.repository().root_url;
+        let url = self.current_repository().root_url;
         let mut out = HashMap::new();
         for chunk in revisions.chunks(BATCH) {
             let list = chunk.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
@@ -507,7 +507,7 @@ impl WorkingCopy {
     }
 
     fn revision_entry(&self, revision: u64) -> IdeResult<LogEntry> {
-        let url = self.repository().root_url;
+        let url = self.current_repository().root_url;
         let argv = [args(["log", "--xml", "-v", "-c", &revision.to_string()]), vec![url_target(&url)]].concat();
         let out = self.remote(&argv, None)?;
         xml::log(&out)?
@@ -732,13 +732,15 @@ impl WorkingCopy {
         // folder's own change (properties, a conflict) reverts alone.
         let (mut whole, mut alone) = (Vec::new(), Vec::new());
         let mut added = Vec::new();
+        // Removed once svn has reverted the rest: a refused revert leaves them all.
+        let mut untracked = Vec::new();
         for e in &entries {
             let path = PathBuf::from(&e.path);
             match e.item.as_str() {
                 "unversioned" if moved_here.iter().any(|m| path.starts_with(m)) => {}
                 // Unversioned files go, as untracked ones do in Git, but never another
                 // repository's checkout (as `git clean -fd` keeps nested repositories).
-                "unversioned" if !holds_repository(&path) => remove(&path),
+                "unversioned" if !holds_repository(&path) => untracked.push(path),
                 "unversioned" => {}
                 "normal" | "none" | "external" | "ignored"
                     if !e.tree_conflicted && matches!(e.props.as_str(), "none" | "normal") => {}
@@ -806,6 +808,9 @@ impl WorkingCopy {
             Ok(())
         })?;
         leftovers.clean_up();
+        for path in &untracked {
+            remove(path);
+        }
         self.unschedule_emptied_folders(&reverted, true)
     }
 
@@ -870,55 +875,66 @@ impl WorkingCopy {
             }
         }
         self.stage(&schedule)?;
+        // Checked once svn knows the new files; a refused commit takes back what it scheduled.
         let all = self.entries(&[])?;
-        let by_path: HashMap<&str, &StatusEntry> = all.iter().map(|e| (e.path.as_str(), e)).collect();
-        let chosen: HashSet<&str> = selection.iter().map(|e| e.path.as_str()).collect();
-        let mut targets: Vec<PathBuf> = Vec::new();
-        for e in &selection {
-            let path = PathBuf::from(&e.path);
-            // A move commits with its other half.
-            targets.extend(e.moved_from.iter().chain(&e.moved_to).map(PathBuf::from));
-            for dir in path.ancestors().skip(1).take_while(|d| d.starts_with(self.root()) && *d != self.root()) {
-                let Some(above) = by_path.get(dir.to_string_lossy().as_ref()) else { continue };
-                match above.item.as_str() {
-                    // A new folder comes in with the files chosen in it; a moved one with its source.
-                    "added" | "replaced" => {
-                        targets.push(dir.to_path_buf());
-                        targets.extend(above.moved_from.iter().map(PathBuf::from));
+        let plan = || -> IdeResult<Vec<PathBuf>> {
+            let by_path: HashMap<&str, &StatusEntry> = all.iter().map(|e| (e.path.as_str(), e)).collect();
+            let chosen: HashSet<&str> = selection.iter().map(|e| e.path.as_str()).collect();
+            let mut targets: Vec<PathBuf> = Vec::new();
+            for e in &selection {
+                let path = PathBuf::from(&e.path);
+                // A move commits with its other half.
+                targets.extend(e.moved_from.iter().chain(&e.moved_to).map(PathBuf::from));
+                for dir in path.ancestors().skip(1).take_while(|d| d.starts_with(self.root()) && *d != self.root()) {
+                    let Some(above) = by_path.get(dir.to_string_lossy().as_ref()) else { continue };
+                    match above.item.as_str() {
+                        // A new folder comes in with the files chosen in it; a moved one with its source.
+                        "added" | "replaced" => {
+                            targets.push(dir.to_path_buf());
+                            targets.extend(above.moved_from.iter().map(PathBuf::from));
+                        }
+                        // A deleted folder is one change: a file in it cannot be committed apart from it.
+                        "deleted" if !chosen.contains(above.path.as_str()) => {
+                            return Err(IdeError::invalid(format!(
+                                "{} is in the deleted folder {}; commit the folder's deletion instead",
+                                self.rel(&path),
+                                self.rel(dir)
+                            )));
+                        }
+                        _ => {}
                     }
-                    // A deleted folder is one change: a file in it cannot be committed apart from it.
-                    "deleted" if !chosen.contains(above.path.as_str()) => {
-                        return Err(IdeError::invalid(format!(
-                            "{} is in the deleted folder {}; commit the folder's deletion instead",
-                            self.rel(&path),
-                            self.rel(dir)
-                        )));
-                    }
-                    _ => {}
                 }
+                // A folder that was unversioned is committed with everything `svn add` took from it.
+                if e.item == "unversioned" && path.is_dir() {
+                    targets.extend(
+                        all.iter()
+                            .filter(|a| a.item == "added" && Path::new(&a.path).starts_with(&path))
+                            .map(|a| PathBuf::from(&a.path)),
+                    );
+                }
+                // A deleted folder takes what was in it: nothing in it can be left out.
+                if e.item == "deleted"
+                    && let Some(excluded) = options.exclude.iter().find(|x| x.0.starts_with(&path) && x.0 != path)
+                {
+                    return Err(IdeError::invalid(format!(
+                        "{} cannot be left out of the deletion of the folder {}",
+                        self.rel(&excluded.0),
+                        self.rel(&path)
+                    )));
+                }
+                targets.push(path);
             }
-            // A folder that was unversioned is committed with everything `svn add` took from it.
-            if e.item == "unversioned" && path.is_dir() {
-                targets.extend(
-                    all.iter()
-                        .filter(|a| a.item == "added" && Path::new(&a.path).starts_with(&path))
-                        .map(|a| PathBuf::from(&a.path)),
-                );
+            targets.sort();
+            targets.dedup();
+            Ok(targets)
+        };
+        let targets = match plan() {
+            Ok(targets) => targets,
+            Err(e) => {
+                let _ = self.unschedule(&schedule);
+                return Err(e);
             }
-            // A deleted folder takes what was in it: nothing in it can be left out.
-            if e.item == "deleted"
-                && let Some(excluded) = options.exclude.iter().find(|x| x.0.starts_with(&path) && x.0 != path)
-            {
-                return Err(IdeError::invalid(format!(
-                    "{} cannot be left out of the deletion of the folder {}",
-                    self.rel(&excluded.0),
-                    self.rel(&path)
-                )));
-            }
-            targets.push(path);
-        }
-        targets.sort();
-        targets.dedup();
+        };
         let mut text = tempfile::NamedTempFile::new()?;
         text.write_all(message.as_bytes())?;
         text.flush()?;
@@ -1472,14 +1488,14 @@ impl Backend for WorkingCopy {
         let mut argv = args(["log", "--xml", "-r", "HEAD:0", "--limit", &fetch.to_string()]);
         match paths.as_slice() {
             // The whole working copy, as the repository has it.
-            [] => argv.push(url_target(&self.repository().url)),
+            [] => argv.push(url_target(&self.current_repository().url)),
             // One path follows its own history back through renames.
             [one] => argv.push(target(one)),
             // Several: `svn log URL relative-path…`.
             // `--`: a name may start with `-` (the paths after a URL are taken as written, `@` too).
             many => {
                 argv.push("--".into());
-                argv.push(url_target(&self.repository().url));
+                argv.push(url_target(&self.current_repository().url));
                 argv.extend(many.iter().map(|p| self.rel(p).into()).collect::<Vec<OsString>>());
             }
         }

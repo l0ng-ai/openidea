@@ -757,11 +757,25 @@ fn commits_of_new_and_deleted_folders_and_ignored_files() {
     let options = CommitOptions { stage: vec![wc.root().join("new/a.txt").into()], ..Default::default() };
     let err = wc.commit("one file of it", &options, &|_: &Path| Ok(utf8())).unwrap_err();
     assert!(err.message.contains("no changes") || err.message.contains("deleted folder"), "{err:?}");
+    // A refused commit takes back what it scheduled (review #2): a new file stays unversioned.
+    let fresh = write(&wc, "fresh.txt", "f\n");
+    let options = CommitOptions {
+        stage: vec![fresh.clone().into(), wc.root().join("new").into()],
+        exclude: vec![wc.root().join("new/a.txt").into()],
+        ..Default::default()
+    };
+    let err = wc.commit("fresh and part of a deletion", &options, &|_: &Path| Ok(utf8())).unwrap_err();
+    assert!(err.message.contains("cannot be left out of the deletion"), "{err:?}");
+    assert_eq!(wc.status_paths(std::slice::from_ref(&fresh)).unwrap()[0].unstaged, Some(ChangeKind::Untracked));
+    std::fs::remove_file(&fresh).unwrap();
     // Git-only commit options are refused, not ignored.
-    let options = CommitOptions { sign_off: true, ..Default::default() };
-    assert!(wc.commit("signed", &options, &|_: &Path| Ok(utf8())).is_err());
-    let options = CommitOptions { author: Some("Ann <ann@example.com>".into()), ..Default::default() };
-    assert!(wc.commit("as ann", &options, &|_: &Path| Ok(utf8())).is_err());
+    let some = vec![wc.root().join("new").into()];
+    let options = CommitOptions { sign_off: true, stage: some.clone(), ..Default::default() };
+    let err = wc.commit("signed", &options, &|_: &Path| Ok(utf8())).unwrap_err();
+    assert!(err.message.contains("Sign-off"), "{err:?}");
+    let options = CommitOptions { author: Some("Ann <ann@example.com>".into()), stage: some, ..Default::default() };
+    let err = wc.commit("as ann", &options, &|_: &Path| Ok(utf8())).unwrap_err();
+    assert!(err.message.contains("Another author"), "{err:?}");
     commit(&wc, &[], "delete the folder");
     assert!(wc.status().unwrap().is_empty());
 }
@@ -969,4 +983,55 @@ fn writers_to_one_working_copy_run_one_at_a_time() {
     });
     let lines = std::fs::read_to_string(&log).unwrap();
     assert_eq!(lines.lines().collect::<Vec<_>>(), ["start", "end", "start", "end"], "{lines}");
+}
+
+/// Review #2: after a switch outside the IDE, the log of the whole working copy and the
+/// repository info follow the line it is on now, not the one read when it was opened.
+#[test]
+fn a_switch_outside_the_ide_is_followed() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    commit(&wc, &[write(&wc, "a.txt", "a\n")], "on trunk");
+    assert!(wc.current_repository().url.ends_with("/trunk"));
+    let branch = format!("{}/branches/b", repo.url);
+    repo.svn(wc.root(), &["copy", "-q", "-m", "branch", &format!("{}/trunk", repo.url), &branch]);
+    let other = repo.base.join("other");
+    repo.svn(&repo.base, &["checkout", "-q", &branch, other.to_str().unwrap()]);
+    std::fs::write(other.join("b.txt"), "b\n").unwrap();
+    repo.svn(&other, &["add", "-q", "b.txt"]);
+    repo.svn(&other, &["commit", "-q", "-m", "only on the branch"]);
+    // A terminal's svn, a second after the IDE last read the working copy.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    repo.svn(wc.root(), &["switch", "-q", &branch]);
+    let summaries: Vec<String> = wc
+        .log(&LogQuery { limit: 10, ..Default::default() }, &CancellationToken::new())
+        .unwrap()
+        .into_iter()
+        .map(|c| c.summary)
+        .collect();
+    assert!(summaries.iter().any(|s| s == "only on the branch"), "{summaries:?}");
+    assert!(p("b.txt").is_file());
+}
+
+/// Review #2: the branch list of a project whose folder needs escaping in a URL (a folder named
+/// `my%20project` was listed as `my project`: W160013), and new line names that would copy
+/// elsewhere are refused.
+#[test]
+fn lines_of_a_project_in_a_folder_that_needs_escaping() {
+    let Some(repo) = repo() else { return };
+    let cancel = CancellationToken::new();
+    let project = format!("{}/my%2520project", repo.url);
+    let (trunk, branches) = (format!("{project}/trunk"), format!("{project}/branches"));
+    repo.svn(&repo.base, &["mkdir", "-q", "--parents", "-m", "layout", &trunk, &branches]);
+    let dest = repo.base.join("p");
+    repo.svn(&repo.base, &["checkout", "-q", &trunk, dest.to_str().unwrap()]);
+    let wc = WorkingCopy::discover(&dest, ctx()).unwrap().unwrap();
+    wc.create_line("branches/side", "branch", &cancel).unwrap();
+    let names: Vec<String> = wc.lines(&cancel).unwrap().into_iter().map(|b| b.name).collect();
+    assert_eq!(names, ["trunk", "branches/side"]);
+    for bad in ["branches/", "tags/", "branches/./x", "tags/..", "branches//x", "trunk2"] {
+        assert!(wc.create_line(bad, "no", &cancel).is_err(), "{bad}");
+    }
+    assert_eq!(wc.lines(&cancel).unwrap().len(), 2);
 }

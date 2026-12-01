@@ -378,12 +378,6 @@ impl Svn {
         cancel: Option<&CancellationToken>,
         on_line: Option<&dyn Fn(String)>,
     ) -> IdeResult<Vec<u8>> {
-        // A name svn would get as `?` fails here, saying why, not in svn as "not found".
-        if native_encoding() != encoding_rs::UTF_8 {
-            for arg in args {
-                native_bytes(&arg.to_string_lossy())?;
-            }
-        }
         let error = match self.run_once(args, timeout, cancel, on_line) {
             Err(e) if is_login_required(&e) => e,
             result => return result,
@@ -440,6 +434,21 @@ impl Svn {
         let split = args.len().min(1);
         let argv: Vec<OsString> =
             args[..split].iter().cloned().chain(argv).chain(args[split..].iter().cloned()).collect();
+        // A name svn would get as `?` fails here, saying why, not in svn as "not found": the
+        // command's own and the options added here (configuration folder, user name). The
+        // password is checked too, without being repeated in the message.
+        if native_encoding() != encoding_rs::UTF_8 {
+            for arg in &argv {
+                native_bytes(&arg.to_string_lossy())?;
+            }
+            if stdin.as_deref().is_some_and(|password| native_bytes(password).is_err()) {
+                return Err(IdeError::invalid(format!(
+                    "svn on Windows reads the password in the system code page ({}), which cannot hold it",
+                    native_encoding().name()
+                ))
+                .with_tool("svn"));
+            }
+        }
         let mut cmd = Command::new(&exe);
         cmd.current_dir(&self.cwd).args(&argv);
         for (key, value) in &settings.env {
@@ -464,14 +473,6 @@ fn exec(
     cmd.stdin(if piped_stdin { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Interactive svn must not find the app's terminal: it would prompt there, not on its pipes.
     prepare(if prompts.is_some() { own_session(&mut cmd) } else { own_group(&mut cmd) });
-    // Windows: a child keeps a hidden console, where svn would ask instead of on its pipes.
-    // Without any console it asks on stdin / stderr (to be verified on Windows).
-    #[cfg(windows)]
-    if prompts.is_some() {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        cmd.creation_flags(DETACHED_PROCESS);
-    }
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound { IdeError::missing_tool("svn") } else { IdeError::from(e) }
     })?;
