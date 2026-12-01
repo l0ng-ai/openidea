@@ -1905,10 +1905,11 @@ export interface RunConfigTypeField {
   key: string;
   label: string;
   /**
+   * `arguments` is a compact command-line field with a multiline editor.
    * `checkbox` values are `"true"` or absent. `output` is read-only text computed by
    * `value` (not stored), with a Copy button (e.g. the JDWP agent for the remote JVM).
    */
-  control?: "text" | "textarea" | "select" | "checkbox" | "output";
+  control?: "text" | "textarea" | "arguments" | "select" | "checkbox" | "output";
   mono?: boolean;
   /** Visible lines of a `textarea` (default 4). */
   rows?: number;
