@@ -147,11 +147,21 @@ describe("annotations after the file changes in Subversion (SvnAnnotationIsClose
   // again. BlameRefresher (blame.ts) re-annotates on a new Git `headCommit`; a Subversion
   // root has none (`vcs_branch_info` gives only its line), so the committed lines keep
   // "Not committed yet" until the file is edited or annotations are reopened.
-  it.skip("bug: annotates again after a commit from the IDE or a terminal (testClosedByCommitFromIdea, testClosedByExternalCommit)", async () => {
+  it("annotates again after a commit from the IDE or a terminal (testClosedByCommitFromIdea, testClosedByExternalCommit)", async () => {
+    const modified = {
+      path: "/wc/notes.txt",
+      relPath: "notes.txt",
+      staged: null,
+      unstaged: "modified",
+      renamedFrom: null,
+    };
+    useVcs.setState({ byPath: new Map([["/wc/notes.txt", modified]]) as never });
     mocks.blame.mockResolvedValue(answer("2", "2", "3", "-"));
     const v = await annotate("/wc/notes.txt", "alpha\nbeta\nGAMMA\nDELTA");
     expect(gutter(v)).toEqual(["2", "2", "3", "-"]);
     mocks.blame.mockResolvedValue(answer("2", "2", "3", "4"));
+    // The commit: the file's change is gone from the status.
+    useVcs.setState({ byPath: new Map() });
     await vcsRefreshed(svnRoot);
     expect(gutter(v)).toEqual(["2", "2", "3", "4"]);
   });
