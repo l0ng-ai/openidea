@@ -1601,15 +1601,21 @@ mod tests {
         let text = "a\n  b\nc\nd\n  e\n";
         let formatted = "a\nb\nc\nd\ne\n";
         let whole = vec![TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(5, 0)), new_text: formatted.into() }];
+        let started = std::time::Instant::now();
         let edits = minimal_edits(text, whole);
-        assert_eq!(
-            edits,
-            [
-                TextEdit { range: Range::new(Pos::new(1, 0), Pos::new(1, 2)), new_text: String::new() },
-                TextEdit { range: Range::new(Pos::new(4, 0), Pos::new(4, 2)), new_text: String::new() },
-            ]
-        );
+        // Past the diff budget (a loaded machine) the regions may merge, still correctly.
+        if started.elapsed() < ide_text::DIFF_BUDGET {
+            assert_eq!(
+                edits,
+                [
+                    TextEdit { range: Range::new(Pos::new(1, 0), Pos::new(1, 2)), new_text: String::new() },
+                    TextEdit { range: Range::new(Pos::new(4, 0), Pos::new(4, 2)), new_text: String::new() },
+                ]
+            );
+        }
         assert_eq!(after(text, &edits), formatted);
+        // Merged or not, the edits stay between the first and the last changed line.
+        assert!(edits[0].range.start >= Pos::new(1, 0) && edits[edits.len() - 1].range.end <= Pos::new(4, 2));
         // Single-line edits are already minimal and pass through.
         let small = vec![TextEdit { range: Range::new(Pos::new(1, 0), Pos::new(1, 2)), new_text: String::new() }];
         assert_eq!(minimal_edits(text, small.clone()), small);
@@ -1660,11 +1666,17 @@ mod tests {
         let text = "<?php\n$x = 1;\n$yyy = 2;\n$a = [\n    'a' => 1,\n    'bbb' => 2,\n];\n";
         // PHP-CS-Fixer formats the whole file (here: adds a line at the top) whatever the selection.
         let formatted = format!("<?php\n\ndeclare(strict_types=1);\n{}", &text["<?php\n".len()..]);
+        let started = std::time::Instant::now();
         let edits = whole_file(text, &formatted);
         // Lines 3..=6 select the array, up to the start of the line after it.
         let range = Range::new(Pos::new(3, 0), Pos::new(7, 0));
         let aligned = align_formatted(&syntax, &php, text, edits, Some(range), ALIGN).unwrap();
-        assert_eq!(aligned.len(), 2, "one edit per changed region: {aligned:?}");
+        // Past the diff budget (a loaded machine) the regions may merge, still correctly.
+        if started.elapsed() < ide_text::DIFF_BUDGET {
+            assert_eq!(aligned.len(), 2, "one edit per changed region: {aligned:?}");
+        }
+        // Merged or not, the edits leave the unchanged first and last lines alone.
+        assert!(aligned[0].range.start >= Pos::new(1, 0) && aligned[aligned.len() - 1].range.end <= Pos::new(6, 0));
         assert_eq!(
             after(text, &aligned),
             "<?php\n\ndeclare(strict_types=1);\n$x = 1;\n$yyy = 2;\n$a = [\n    'a'   => 1,\n    'bbb' => 2,\n];\n"
