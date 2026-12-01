@@ -1915,3 +1915,22 @@ fn m4_undo_of_a_delete_of_a_moved_or_added_file_keeps_its_schedule() {
     write(&wc, "n.txt", "n\n");
     assert_eq!(rows(&wc), before, "{}", svn_status(&repo, &wc));
 }
+
+/// Review #3 Medium-6: a file moved back where it was moved from (the Undo of a move in the
+/// project tree) ends as an edit of the original, keeping what is in it now.
+#[test]
+fn m4_a_move_back_takes_the_move_back() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "a.txt", "a\n");
+    commit(&wc, &[p("a.txt")], "base");
+    std::fs::rename(p("a.txt"), p("b.txt")).unwrap();
+    wc.file_moved(&p("a.txt"), &p("b.txt")).unwrap();
+    assert_eq!(rows(&wc), ["b.txt:Renamed"]);
+    std::fs::write(p("b.txt"), "a\nedited\n").unwrap();
+    std::fs::rename(p("b.txt"), p("a.txt")).unwrap();
+    wc.file_moved(&p("b.txt"), &p("a.txt")).unwrap();
+    assert_eq!(rows(&wc), ["a.txt:Modified"], "{}", svn_status(&repo, &wc));
+    assert_eq!(std::fs::read_to_string(p("a.txt")).unwrap(), "a\nedited\n");
+}

@@ -857,3 +857,24 @@ async fn lock_and_unlock_across_working_copies() {
     svn::svn_unlock(&host, "main", vec![a, b], false).await.unwrap();
     assert_eq!((locked(&root, "a.txt"), locked(&nested, "b.txt")), (String::new(), String::new()));
 }
+
+/// Review #3 Medium-6: a rename or move in the project tree (`refactor_move_files`) and its Undo
+/// reach the working copy, as `fs_rename` does: svn records the move, so history follows the file
+/// (it saw a missing file and an unversioned one).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_tree_move_and_its_undo_reach_the_working_copy() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    std::fs::write(root.join("a.txt"), "a\n").unwrap();
+    fx.svn(&root, &["add", "-q", "a.txt"]);
+    fx.svn(&root, &["commit", "-q", "-m", "a"]);
+    let (host, _project) = open(&fx.base, &root).await;
+    let moves = vec![ide_core::FileMove { from: root.join("a.txt").into(), to: root.join("b.txt").into() }];
+    let id = ide_host::ops::refactor::refactor_move_files(&host, "main", moves, Default::default(), "Rename".into())
+        .await
+        .unwrap();
+    assert_eq!(kinds(&vcs::vcs_status(&host, "main").await.unwrap()), [("b.txt".into(), ChangeKind::Renamed)]);
+    ide_host::ops::refactor::refactor_undo_file_move(&host, "main", id).await.unwrap();
+    assert!(root.join("a.txt").is_file());
+    assert_eq!(fx.svn(&root, &["status"]), "", "back as committed");
+}
