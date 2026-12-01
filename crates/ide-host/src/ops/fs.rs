@@ -15,10 +15,59 @@ pub async fn fs_entry_kind(host: &Host, path: PathBuf) -> IdeResult<ide_vfs::Ent
     .await
 }
 
-/// Resolves symlinks and returns the canonical path on disk.
+/// Lexically normalizes an absolute path (resolving `.` and `..` without touching the filesystem).
+fn normalize_lexical(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    let mut normal_depth = 0usize;
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if normal_depth > 0 {
+                    out.pop();
+                    normal_depth -= 1;
+                }
+            }
+            Component::Normal(c) => {
+                out.push(c);
+                normal_depth += 1;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Resolves symlinks for a path inside the window's project roots and returns its canonical path.
+/// Rejects paths outside those roots before touching the filesystem, and rejects symlink targets
+/// that canonicalize outside those roots.
 #[command(trust = always)]
-pub async fn fs_canonicalize(host: &Host, path: PathBuf) -> IdeResult<ide_core::IpcPath> {
-    host.blocking(move || Ok(dunce::canonicalize(&path)?.into())).await
+pub async fn fs_canonicalize(host: &Host, window: &str, path: PathBuf) -> IdeResult<ide_core::IpcPath> {
+    let project = host.project(window)?;
+    host.blocking(move || {
+        let Some(lexical) = normalize_lexical(&path) else {
+            return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
+        };
+        let raw_roots: Vec<PathBuf> = std::iter::once(project.root.clone()).chain(project.content_roots()).collect();
+        let canonical_roots: Vec<PathBuf> = raw_roots.iter().filter_map(|r| dunce::canonicalize(r).ok()).collect();
+        let mut allowed_lexical: Vec<PathBuf> = raw_roots.iter().filter_map(|r| normalize_lexical(r)).collect();
+        allowed_lexical.extend(canonical_roots.iter().cloned());
+        if !inside_any_root(&lexical, &allowed_lexical) {
+            return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
+        }
+        let real =
+            dunce::canonicalize(&path).map_err(|_| IdeError::not_found(format!("{}: no such file", path.display())))?;
+        if !inside_any_root(&real, &canonical_roots) {
+            return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
+        }
+        Ok(real.into())
+    })
+    .await
 }
 
 #[command(trust = always)]
@@ -414,7 +463,9 @@ pub(crate) fn inside_any_root(path: &Path, roots: &[PathBuf]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::inside_any_root;
+    use super::{fs_canonicalize, inside_any_root};
+    use crate::{Host, HostConfig};
+    use ide_core::error::ErrorKind;
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -428,22 +479,48 @@ mod tests {
         assert!(!inside_any_root(Path::new("/work/spec.pdf"), &[]));
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn canonicalize_detects_symlink_escape_outside_root() {
+    #[tokio::test]
+    async fn fs_canonicalize_enforces_window_project_roots() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("project");
-        let outside = tmp.path().join("outside");
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let root = base.join("project");
+        let outside = base.join("outside");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
+
+        let inside = root.join("guide.mdx");
+        std::fs::write(&inside, "# Guide").unwrap();
         let secret = outside.join("secret.ts");
         std::fs::write(&secret, "export const secret = 1;").unwrap();
-        let link = root.join("link.ts");
-        std::os::unix::fs::symlink(&secret, &link).unwrap();
 
-        let canon_root = dunce::canonicalize(&root).unwrap();
-        let canon_link = dunce::canonicalize(&link).unwrap();
-        assert!(!inside_any_root(&canon_link, &[canon_root]));
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.open_project("main", &root).unwrap();
+
+        // Valid path inside the window's project root succeeds with its canonical path.
+        let resolved = fs_canonicalize(&host, "main", inside.clone()).await.unwrap();
+        assert_eq!(resolved.0, dunce::canonicalize(&inside).unwrap());
+
+        // Path outside the project (existing or nonexistent) is rejected with InvalidInput before touching disk.
+        let outside_existing = fs_canonicalize(&host, "main", secret.clone()).await.unwrap_err();
+        assert_eq!(outside_existing.kind, ErrorKind::InvalidInput);
+        let outside_missing = fs_canonicalize(&host, "main", outside.join("does-not-exist.ts")).await.unwrap_err();
+        assert_eq!(outside_missing.kind, ErrorKind::InvalidInput);
+
+        // Lexical traversal escaping the project root is rejected before touching disk.
+        let traversal = fs_canonicalize(&host, "main", root.join("../outside/secret.ts")).await.unwrap_err();
+        assert_eq!(traversal.kind, ErrorKind::InvalidInput);
+
+        // Symlink inside the project pointing outside is rejected after canonicalization.
+        #[cfg(unix)]
+        {
+            let link = root.join("link.ts");
+            std::os::unix::fs::symlink(&secret, &link).unwrap();
+            let escaped = fs_canonicalize(&host, "main", link).await.unwrap_err();
+            assert_eq!(escaped.kind, ErrorKind::InvalidInput);
+        }
+
+        // Unknown window with no open project is rejected.
+        assert!(fs_canonicalize(&host, "other", inside).await.is_err());
     }
 }
 

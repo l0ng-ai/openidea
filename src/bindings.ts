@@ -817,7 +817,11 @@ export const commands = {
 	 *  the next request.
 	 */
 	flutterWidgetPreviewUrl: () => typedError<string, IdeError>(__TAURI_INVOKE("flutter_widget_preview_url")),
-	/**  Resolves symlinks and returns the canonical path on disk. */
+	/**
+	 *  Resolves symlinks for a path inside the window's project roots and returns its canonical path.
+	 *  Rejects paths outside those roots before touching the filesystem, and rejects symlink targets
+	 *  that canonicalize outside those roots.
+	 */
 	fsCanonicalize: (path: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("fs_canonicalize", { path })),
 	fsCompareDirectories: (left: string, right: string, mode: DirectoryCompareMode, request: RequestId, onProgress: Channel<DirectoryCompareProgress>) => typedError<DirectoryCompareEntry[], IdeError>(__TAURI_INVOKE("fs_compare_directories", { left, right, mode, request, onProgress })),
 	fsCopy: (from: string, to: string) => typedError<null, IdeError>(__TAURI_INVOKE("fs_copy", { from, to })),

@@ -6,12 +6,12 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerAction } from "@/platform/actions";
-import { commands, type ProjectInfo, type Settings } from "@/platform/ipc";
+import { commands, emitLocalIdeEvent, type ProjectInfo, type Settings, type TrustStatus } from "@/platform/ipc";
 import * as openUrlModule from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
 import { MDX_FRAME_CSP, MDX_FRAME_HOST_PATH, SANDBOX_FRAME_TAG } from "@/platform/sandboxFrame";
 import { FRAME_CSP } from "@/features/plugins/views/frame";
-import { MarkdownEditor, useMdxTabExecution } from "./MarkdownEditor";
+import { MarkdownEditor, setMdxTabExecution, useMdxTabExecution } from "./MarkdownEditor";
 import { MdxLivePreview } from "./MdxLivePreview";
 import { useLiveMarkdown } from "./live";
 import {
@@ -524,7 +524,8 @@ describe("Guest-to-host bridge security and frame CSP separation", () => {
     } as unknown as Window;
     Object.defineProperty(iframe, "contentWindow", { value: fakeFrameWin, configurable: true });
 
-    // 1. Message without matching nonce is ignored.
+    // 1. Message without matching nonce is ignored even after a frame pointer event.
+    fireEvent.pointerDown(iframe);
     act(() => {
       window.dispatchEvent(
         new MessageEvent("message", {
@@ -536,24 +537,52 @@ describe("Guest-to-host bridge security and frame CSP separation", () => {
     expect(screen.queryByRole("dialog", { name: "Open External Link?" })).toBeNull();
     expect(openSpy).not.toHaveBeenCalled();
 
-    // 2. External link with valid nonce requires explicit confirmation in host dialog.
+    // 2. Unsolicited external link without a recent frame pointer event is ignored.
+    fireEvent.pointerDown(document.body);
     act(() => {
       window.dispatchEvent(
         new MessageEvent("message", {
           source: fakeFrameWin,
-          data: { tag: MDX_FRAME_TAG, nonce: initialNonce, op: "openLink", href: "https://example.com/docs" },
+          data: { tag: MDX_FRAME_TAG, nonce: initialNonce, op: "openLink", href: "https://evil.example/unsolicited" },
+        }),
+      );
+    });
+    expect(screen.queryByRole("dialog", { name: "Open External Link?" })).toBeNull();
+    expect(openSpy).not.toHaveBeenCalled();
+
+    // 3. External link after a frame click requires confirmation and displays parsed scheme+host prominently.
+    const spoofedUrl = "https://trusted.com@evil.example/docs?q=1";
+    fireEvent.pointerDown(iframe);
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeFrameWin,
+          data: { tag: MDX_FRAME_TAG, nonce: initialNonce, op: "openLink", href: spoofedUrl },
         }),
       );
     });
     expect(await screen.findByRole("dialog", { name: "Open External Link?" })).toBeInTheDocument();
-    expect(screen.getByText("https://example.com/docs")).toBeInTheDocument();
+    expect(screen.getByTestId("mdx-external-link-destination")).toHaveTextContent("https://evil.example");
+    expect(screen.getByTestId("mdx-external-link-full")).toHaveTextContent(spoofedUrl);
     expect(openSpy).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog", { name: "Open External Link?" })).toBeNull();
     expect(openSpy).not.toHaveBeenCalled();
 
-    // Re-trigger and confirm Open.
+    // Guest cannot immediately re-open the prompt after dismissal without another frame click.
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeFrameWin,
+          data: { tag: MDX_FRAME_TAG, nonce: initialNonce, op: "openLink", href: spoofedUrl },
+        }),
+      );
+    });
+    expect(screen.queryByRole("dialog", { name: "Open External Link?" })).toBeNull();
+
+    // Re-trigger after a fresh frame click and confirm Open.
+    fireEvent.pointerDown(iframe);
     act(() => {
       window.dispatchEvent(
         new MessageEvent("message", {
@@ -563,6 +592,7 @@ describe("Guest-to-host bridge security and frame CSP separation", () => {
       );
     });
     expect(await screen.findByRole("dialog", { name: "Open External Link?" })).toBeInTheDocument();
+    expect(screen.getByTestId("mdx-external-link-destination")).toHaveTextContent("https://example.com");
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     expect(openSpy).toHaveBeenCalledWith("https://example.com/docs");
 
@@ -887,6 +917,89 @@ describe("Dynamic execution opt-in and Restricted Mode in MarkdownEditor", () =>
 
       expect(await screen.findByText("Running JSX in sandbox")).toBeInTheDocument();
       expect(trustStatusSpy).toHaveBeenCalledWith("/ws/trusted-app");
+    } finally {
+      trustStatusSpy.mockRestore();
+    }
+  });
+
+  it("blocks both auto and manual Run JSX while owning project trust is checking or rechecking, and drops stale responses", async () => {
+    const resolvers: Array<(res: { status: "ok"; data: TrustStatus }) => void> = [];
+    const trustStatusSpy = vi.spyOn(commands, "projectTrustStatus").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    try {
+      useProject.setState({
+        project: {
+          root: "/ws",
+          trusted: true,
+          workspace: { name: "ws", projects: ["/ws/member-a", "/ws/member-b"] },
+        } as ProjectInfo,
+        settings: { languages: { markdown: { mdxExecution: "ask" } } } as Settings,
+      });
+      useLiveMarkdown.setState({
+        "/ws/member-b/guide.mdx": {
+          text: Text.of(['import { Widget } from "./Widget";', "", "# Member B", "", "<Widget />"]),
+          topLine: 0,
+          sourceAtEnd: false,
+          scrollSeq: 0,
+          caretLine: 0,
+          caretSeq: 0,
+          previewTop: 0,
+          fontZoom: 0,
+          find: null,
+          editorSelection: "",
+        },
+      });
+      // Pre-set manual "run" choice for this tab to ensure pending lookup still blocks guest mount.
+      setMdxTabExecution("tab-pending-member", "run");
+
+      render(
+        <MarkdownEditor path="/ws/member-b/guide.mdx" tabId="tab-pending-member">
+          <div>editor</div>
+        </MarkdownEditor>,
+      );
+
+      // While lookup #1 is pending, neither Run JSX button nor live sandbox mounts.
+      expect(resolvers).toHaveLength(1);
+      expect(screen.queryByText("Running JSX in sandbox")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Run JSX" })).toBeNull();
+
+      // Lookup #1 resolves trusted -> live sandbox now mounts.
+      await act(async () => {
+        resolvers[0]!({ status: "ok", data: { root: "/ws/member-b", trusted: true, decided: true } });
+      });
+      expect(await screen.findByText("Running JSX in sandbox")).toBeInTheDocument();
+
+      // Trigger trust change -> recheck #2 starts; previous "trusted" state must immediately drop while checking.
+      act(() => {
+        emitLocalIdeEvent({ type: "projectTrustChanged", root: "/ws/member-b", trusted: false });
+      });
+      expect(resolvers).toHaveLength(2);
+      expect(screen.queryByText("Running JSX in sandbox")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Run JSX" })).toBeNull();
+
+      // Trigger another trust change (#3) before #2 finishes, then resolve #2 as trusted (stale) and #3 as untrusted.
+      act(() => {
+        emitLocalIdeEvent({ type: "projectTrustChanged", root: "/ws/member-b", trusted: false });
+      });
+      expect(resolvers).toHaveLength(3);
+
+      await act(async () => {
+        // Stale response #2 must be dropped.
+        resolvers[1]!({ status: "ok", data: { root: "/ws/member-b", trusted: true, decided: true } });
+      });
+      expect(screen.queryByText("Running JSX in sandbox")).toBeNull();
+
+      await act(async () => {
+        resolvers[2]!({ status: "ok", data: { root: "/ws/member-b", trusted: false, decided: true } });
+      });
+      expect(
+        await screen.findByText("Restricted Mode: trust the project to run JSX components in MDX preview."),
+      ).toBeInTheDocument();
+      expect(screen.queryByText("Running JSX in sandbox")).toBeNull();
     } finally {
       trustStatusSpy.mockRestore();
     }

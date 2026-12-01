@@ -489,18 +489,21 @@ function MdxPreviewPane({
   const ownerRoot = useMemo(() => owningProjectRoot(project, filePath), [filePath, project]);
   const needsOwnerTrustCheck =
     project?.trusted === true && ownerRoot !== null && (Boolean(project.workspace) || ownerRoot !== project.root);
-  const [ownerTrust, setOwnerTrust] = useState<{ root: string; trusted: boolean } | null>(null);
+  const [ownerTrust, setOwnerTrust] = useState<{ root: string; trusted: boolean | null } | null>(null);
 
   useEffect(() => {
     if (!needsOwnerTrustCheck || !ownerRoot) return;
     let active = true;
+    let seq = 0;
     const check = () => {
+      const mySeq = ++seq;
+      setOwnerTrust({ root: ownerRoot, trusted: null });
       void call(commands.projectTrustStatus(ownerRoot)).then(
         (status) => {
-          if (active) setOwnerTrust({ root: ownerRoot, trusted: status.trusted });
+          if (active && mySeq === seq) setOwnerTrust({ root: ownerRoot, trusted: status.trusted });
         },
         () => {
-          if (active) setOwnerTrust({ root: ownerRoot, trusted: false });
+          if (active && mySeq === seq) setOwnerTrust({ root: ownerRoot, trusted: false });
         },
       );
     };
@@ -513,12 +516,15 @@ function MdxPreviewPane({
   }, [needsOwnerTrustCheck, ownerRoot]);
 
   const resolvedOwnerTrust = ownerTrust && ownerTrust.root === ownerRoot ? ownerTrust.trusted : null;
+  const ownerTrustChecking = needsOwnerTrustCheck && resolvedOwnerTrust === null;
   const ownerTrusted =
     project?.trusted === true && ownerRoot !== null && (needsOwnerTrustCheck ? resolvedOwnerTrust === true : true);
+  // Gate both auto and manual JSX execution on a current, affirmative trust result for the owning project.
+  const ownerBlocked = project?.trusted === false || (needsOwnerTrustCheck && resolvedOwnerTrust !== true);
   const restricted = project?.trusted === false || (needsOwnerTrustCheck && resolvedOwnerTrust === false);
   const liveActive =
     !virtualDoc &&
-    !restricted &&
+    !ownerBlocked &&
     policy !== "off" &&
     (tabChoice === "run" ||
       (tabChoice === undefined && policy === "trusted" && ownerTrusted && analysis.hasExecutableCode));
@@ -537,16 +543,21 @@ function MdxPreviewPane({
 
   const trustOwner = () => {
     if (project?.trusted !== false && ownerRoot && ownerRoot !== project?.root) {
+      setOwnerTrust({ root: ownerRoot, trusted: null });
       void call(commands.projectTrustSet(ownerRoot, true, false)).then(
-        () => setOwnerTrust({ root: ownerRoot, trusted: true }),
-        () => {},
+        () =>
+          call(commands.projectTrustStatus(ownerRoot)).then(
+            (status) => setOwnerTrust({ root: ownerRoot, trusted: status.trusted }),
+            () => setOwnerTrust({ root: ownerRoot, trusted: false }),
+          ),
+        () => setOwnerTrust({ root: ownerRoot, trusted: false }),
       );
       return;
     }
     void executeAction("project.trust");
   };
 
-  const showBanner = !virtualDoc && policy !== "off" && (!restricted || analysis.hasExecutableCode);
+  const showBanner = !virtualDoc && policy !== "off" && (!ownerBlocked || analysis.hasExecutableCode);
 
   return (
     <div className={styles.mdxPreviewStack}>
@@ -566,7 +577,7 @@ function MdxPreviewPane({
               <Button size="small" onClick={trustOwner}>
                 <T>Trust Project</T>
               </Button>
-            ) : (
+            ) : ownerTrustChecking ? null : (
               <Button
                 variant={analysis.hasExecutableCode ? "primary" : "secondary"}
                 size="small"
@@ -879,20 +890,20 @@ function MarkdownPreview({
           () => live && media.classList.add(styles.blocked!),
         );
       };
-      if (isMdxPath(path) && src.trim().startsWith("/")) {
-        void resolveDocsRootAssetPath(path, src, allowedRoots).then((resolved) => {
+      if (isMdxPath(filePath) && src.trim().startsWith("/")) {
+        void resolveDocsRootAssetPath(filePath, src, allowedRoots).then((resolved) => {
           if (!live) return;
           if (resolved) {
             loadMediaPath(resolved);
             return;
           }
-          const target = resolveLink(path, src);
+          const target = resolveLink(filePath, src);
           if (target?.kind === "file") loadMediaPath(target.path);
           else media.classList.add(styles.blocked!);
         });
         return;
       }
-      const target = resolveLink(path, src);
+      const target = resolveLink(filePath, src);
       if (target?.kind !== "file") {
         media.classList.add(styles.blocked!);
         media.title = "Remote media is not loaded";
@@ -906,8 +917,8 @@ function MarkdownPreview({
         video.poster = poster;
         return;
       }
-      if (isMdxPath(path) && poster.trim().startsWith("/")) {
-        void resolveDocsRootAssetPath(path, poster, allowedRoots).then((resolved) => {
+      if (isMdxPath(filePath) && poster.trim().startsWith("/")) {
+        void resolveDocsRootAssetPath(filePath, poster, allowedRoots).then((resolved) => {
           if (live && resolved) {
             void imageUrl(resolved).then((url) => {
               if (live) video.poster = url;
@@ -916,7 +927,7 @@ function MarkdownPreview({
         });
         return;
       }
-      const target = resolveLink(path, poster);
+      const target = resolveLink(filePath, poster);
       if (target?.kind === "file") {
         void imageUrl(target.path).then((url) => {
           if (live) video.poster = url;

@@ -102,6 +102,34 @@ summary{font-weight:600;cursor:pointer;color:var(--openidea-fg-strong)}
 [data-mdx-param-head]>span{color:var(--openidea-fg-muted);font-size:0.9em}
 `;
 
+const FRAME_GESTURE_WINDOW_MS = 1500;
+
+interface PendingExternalLink {
+  href: string;
+  destination: string;
+}
+
+function parseExternalLinkDisplay(rawUrl: string): PendingExternalLink | null {
+  if (!isOpenable(rawUrl)) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === "mailto:") {
+      const addr = parsed.pathname.trim();
+      return {
+        href: parsed.href,
+        destination: addr ? `mailto:${addr}` : "mailto:",
+      };
+    }
+    if (!parsed.host) return null;
+    return {
+      href: parsed.href,
+      destination: `${parsed.protocol}//${parsed.host}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function createChannelNonce(): string {
   const bytes = new Uint32Array(4);
   crypto.getRandomValues(bytes);
@@ -153,11 +181,13 @@ export function MdxLivePreview({
   const latestBundleRef = useRef<MdxBundlePayload | null>(null);
   const evalSeqRef = useRef(0);
   const fontSizeRef = useRef(fontSize);
+  const lastFrameGestureAtRef = useRef(0);
+  const lastDialogDismissedAtRef = useRef(0);
 
   const [refreshTick, setRefreshTick] = useState(0);
   const [depCount, setDepCount] = useState(0);
   const [error, setError] = useState<MdxPreviewError | null>(null);
-  const [pendingExternalUrl, setPendingExternalUrl] = useState<string | null>(null);
+  const [pendingExternalLink, setPendingExternalLink] = useState<PendingExternalLink | null>(null);
 
   const themeSnap = useSyncExternalStore(subscribeTheme, themeKey, () => "");
   const [initialFrame] = useState(() => {
@@ -166,6 +196,16 @@ export function MdxLivePreview({
   });
   const channelNonceRef = useRef<string>(initialFrame.nonce);
   const frameHostUrl = isTauri() ? sandboxFrameUrl(MDX_FRAME_HOST_PATH) : null;
+
+  const recordFrameGesture = useCallback(() => {
+    lastFrameGestureAtRef.current = Date.now();
+  }, []);
+
+  const dismissExternalDialog = useCallback(() => {
+    lastFrameGestureAtRef.current = 0;
+    lastDialogDismissedAtRef.current = Date.now();
+    setPendingExternalLink(null);
+  }, []);
 
   const postToGuest = useCallback((payload: Record<string, unknown>, expectedNonce?: string) => {
     const activeNonce = channelNonceRef.current;
@@ -176,6 +216,29 @@ export function MdxLivePreview({
   useEffect(() => {
     fontSizeRef.current = fontSize;
   }, [fontSize]);
+
+  useEffect(() => {
+    const onWindowBlur = () => {
+      if (document.activeElement === frameRef.current) {
+        lastFrameGestureAtRef.current = Date.now();
+      }
+    };
+    const onHostInteraction = (ev: Event) => {
+      if (ev.target !== frameRef.current) {
+        lastFrameGestureAtRef.current = 0;
+      }
+    };
+    window.addEventListener("blur", onWindowBlur);
+    document.addEventListener("pointerdown", onHostInteraction, true);
+    document.addEventListener("mousedown", onHostInteraction, true);
+    document.addEventListener("keydown", onHostInteraction, true);
+    return () => {
+      window.removeEventListener("blur", onWindowBlur);
+      document.removeEventListener("pointerdown", onHostInteraction, true);
+      document.removeEventListener("mousedown", onHostInteraction, true);
+      document.removeEventListener("keydown", onHostInteraction, true);
+    };
+  }, []);
 
   useEffect(() => {
     if (!guestReadyRef.current) return;
@@ -268,11 +331,22 @@ export function MdxLivePreview({
       } else if (d.op === "runtimeError" && d.error) {
         setError(d.error);
       } else if (d.op === "openLink" && typeof d.href === "string") {
+        const now = Date.now();
+        const hasFramePointerOrFocus = now - lastFrameGestureAtRef.current <= FRAME_GESTURE_WINDOW_MS;
+        const userActivation = (navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation;
+        const hasActiveIframeUserActivation =
+          document.activeElement === frameRef.current &&
+          Boolean(userActivation?.isActive) &&
+          now - lastDialogDismissedAtRef.current > FRAME_GESTURE_WINDOW_MS;
+        if (!hasFramePointerOrFocus && !hasActiveIframeUserActivation) return;
+        lastFrameGestureAtRef.current = 0;
+
         const href = d.href;
         const target = resolveLink(path, href);
         if (target?.kind === "external") {
-          if (isOpenable(target.url)) {
-            setPendingExternalUrl((cur) => cur ?? target.url);
+          const parsed = parseExternalLinkDisplay(target.url);
+          if (parsed) {
+            setPendingExternalLink((cur) => cur ?? parsed);
           }
           return;
         }
@@ -384,6 +458,8 @@ export function MdxLivePreview({
           title={tx("MDX preview")}
           sandbox="allow-scripts"
           src={frameHostUrl}
+          onPointerDown={recordFrameGesture}
+          onMouseDown={recordFrameGesture}
         />
       ) : (
         <iframe
@@ -394,23 +470,25 @@ export function MdxLivePreview({
           sandbox="allow-scripts"
           srcDoc={initialFrame.html}
           onLoad={() => postToGuest({ op: "ping" })}
+          onPointerDown={recordFrameGesture}
+          onMouseDown={recordFrameGesture}
         />
       )}
 
       <Dialog
-        open={pendingExternalUrl !== null}
+        open={pendingExternalLink !== null}
         icon="warning"
         title="Open External Link?"
-        onClose={() => setPendingExternalUrl(null)}
+        onClose={dismissExternalDialog}
         buttons={[
           { label: "Cancel", role: "cancel", autoFocus: true },
           {
             label: "Open",
             role: "default",
             onClick: () => {
-              const url = pendingExternalUrl;
-              setPendingExternalUrl(null);
-              if (url) void openExternalUrl(url);
+              const target = pendingExternalLink;
+              dismissExternalDialog();
+              if (target) void openExternalUrl(target.href);
             },
           },
         ]}
@@ -418,9 +496,27 @@ export function MdxLivePreview({
         <p>
           <T>This MDX preview wants to open an external URL in your browser:</T>
         </p>
-        <p style={{ wordBreak: "break-all", fontFamily: "var(--font-mono)", fontSize: "0.9em" }}>
-          {pendingExternalUrl}
-        </p>
+        {pendingExternalLink && (
+          <>
+            <p
+              data-testid="mdx-external-link-destination"
+              style={{ fontWeight: 600, fontSize: "1.05em", wordBreak: "break-all" }}
+            >
+              {pendingExternalLink.destination}
+            </p>
+            <p
+              data-testid="mdx-external-link-full"
+              style={{
+                color: "var(--fg-muted)",
+                wordBreak: "break-all",
+                fontFamily: "var(--font-mono)",
+                fontSize: "0.85em",
+              }}
+            >
+              {pendingExternalLink.href}
+            </p>
+          </>
+        )}
       </Dialog>
     </div>
   );
