@@ -584,6 +584,7 @@ fn unavailable_vcs_root(root: &Path) -> VcsRoot {
     VcsRoot {
         root: root.into(),
         branch_root: root.into(),
+        kind: VcsKind::Git,
         operation: None,
         interactive_rebase: false,
         head: None,
