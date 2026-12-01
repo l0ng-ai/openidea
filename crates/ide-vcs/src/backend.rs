@@ -158,6 +158,12 @@ pub trait Backend: Send + Sync + Any {
     /// Files `commit` changed.
     fn commit_files(&self, commit: &str) -> IdeResult<Vec<ChangedFile>>;
 
+    /// What `commit` did to the one file `path`; `None` when it left the file as it was. Backends
+    /// that can read one file's change without listing the whole commit override this.
+    fn commit_file_change(&self, commit: &str, path: &str) -> IdeResult<Option<ChangedFile>> {
+        Ok(self.commit_files(commit)?.into_iter().find(|f| f.path == path))
+    }
+
     /// The per-file changes a set of commits made, for a combined diff.
     fn commits_changes(&self, commits: &[String]) -> IdeResult<Vec<RevisionChange>>;
 
@@ -420,6 +426,10 @@ impl Backend for Repo {
 
     fn commit_files(&self, commit: &str) -> IdeResult<Vec<ChangedFile>> {
         Repo::commit_files(self, commit)
+    }
+
+    fn commit_file_change(&self, commit: &str, path: &str) -> IdeResult<Option<ChangedFile>> {
+        Repo::commit_file_change(self, commit, path)
     }
 
     fn commits_changes(&self, commits: &[String]) -> IdeResult<Vec<RevisionChange>> {
