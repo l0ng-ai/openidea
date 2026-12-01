@@ -2075,7 +2075,7 @@ pub async fn vcs_revert_resolved(host: &Host, window: &str, paths: Vec<PathBuf>)
 
 /// Marks the conflicts of `paths` resolved with the files as they are (the merge editor
 /// saved its result): `git add`, `svn resolve --accept working`.
-#[command(trust = always)]
+#[command(trust = trusted)]
 pub async fn vcs_mark_resolved(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<()> {
     host.require_trust(window)?;
     let project = host.project(window)?;
