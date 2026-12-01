@@ -373,3 +373,33 @@ fn svn_over_ssh_asks_the_askpass_program() {
     let asked = std::fs::read_to_string(&asked).unwrap();
     assert!(asked.lines().all(|l| l == "alice@localhost's password: ") && asked.lines().count() >= 2, "{asked}");
 }
+
+/// An svn older than OpenIDEA needs, or none at the configured path: every command says so,
+/// and nothing runs.
+#[cfg(unix)]
+#[test]
+fn an_old_or_missing_svn() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(dir.path()).unwrap();
+    let old = base.join("svn");
+    let ran = base.join("ran.txt");
+    std::fs::write(
+        &old,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 1.7.22; exit 0; fi\necho \"$*\" >> '{}'\n",
+            ran.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::create_dir(base.join(".svn")).unwrap();
+    let with = |exe: std::path::PathBuf| {
+        std::sync::Arc::new(ide_svn::SvnContext::new(ide_svn::Settings { executable: Some(exe), ..Default::default() }))
+    };
+    let err = ide_svn::WorkingCopy::discover(&base, with(old)).unwrap_err();
+    assert!(err.message.contains("Subversion 1.7 is too old; OpenIDEA needs 1.8 or later"), "{err:?}");
+    assert!(!ran.exists(), "no command ran");
+    let err = ide_svn::WorkingCopy::discover(&base, with(base.join("nowhere/svn"))).unwrap_err();
+    assert!(err.data.is_some(), "a missing tool: {err:?}");
+}
