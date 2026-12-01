@@ -47,6 +47,17 @@ beforeEach(() => {
 });
 
 describe("new data source", () => {
+  it("starts PostgreSQL with the postgres database", () => {
+    render(<SourceDialog initial={null} />);
+    expect(screen.getByLabelText("Database:")).toHaveValue("postgres");
+  });
+
+  it("drops the PostgreSQL default when another type is chosen", () => {
+    render(<SourceDialog initial={null} />);
+    select("Data source type", "MySQL");
+    expect(screen.getByLabelText("Database:")).toHaveValue("");
+  });
+
   it("does not save the database password unless asked to", () => {
     render(<SourceDialog initial={null} />);
     expect(savePassword().checked).toBe(false);

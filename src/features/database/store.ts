@@ -78,6 +78,8 @@ import type { TableSnapshot } from "./schemaCompare";
 import { resolutionScopeOf, resolutionScopesOf, type SqlResolutionScope } from "./resolutionScopes";
 import { databaseRequest, invalidateDatabaseRequests, projectRequest } from "./requests";
 import { tx } from "@/platform/i18n";
+import { vendorOf } from "./vendors";
+import { rememberRecentVendor } from "./recentVendors";
 import { revealDatabaseResults } from "./outputDestination";
 export { RESULTS_VIEW } from "./outputDestination";
 
@@ -707,10 +709,12 @@ export async function saveSource(
   if (!preserve) forget(id);
   const current = sourceMutation(id);
   const sources = useDatabase.getState().sources;
+  const isNew = !sources.some((s) => s.id === source.id);
   const next = sources.some((s) => s.id === source.id)
     ? sources.map((s) => (s.id === source.id ? source : s))
     : [...sources, source];
   await call(commands.dbSaveSources(next));
+  if (isNew) rememberRecentVendor(vendorOf(source).id);
   if (!current()) return;
   // `undefined`: keep; `null`: forget; string: store.
   if (password !== undefined) await call(commands.dbSetPassword(id, password, !!source.savePassword));

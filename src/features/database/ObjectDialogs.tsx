@@ -830,6 +830,10 @@ function ModifyTableForm({
       onClose={closeDialog}
       title={title}
       width={760}
+      minWidth={560}
+      minHeight={360}
+      initialSize={{ w: 760, h: 700 }}
+      resizable="both"
       buttons={[
         { label: "Cancel", role: "cancel" },
         {
