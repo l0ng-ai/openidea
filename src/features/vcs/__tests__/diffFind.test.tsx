@@ -159,18 +159,6 @@ describe("Find in the diff viewer", () => {
     expect(screen.queryByRole("button", { name: "Show Replace" })).toBeNull();
   });
 
-  it("can disable Replace completely for a diff host", async () => {
-    useKeymap.setState({ overrides: KEYMAP });
-    render(<DiffEditor input={working} allowReplace={false} />);
-    await press(1, "KeyF");
-    await screen.findByRole("search", { name: "Find in file" });
-    expect(screen.queryByRole("button", { name: "Show Replace" })).toBeNull();
-
-    await press(1, "KeyR");
-    expect(screen.getByRole("search")).toHaveAttribute("aria-label", "Find in file");
-    expect(screen.queryByRole("textbox", { name: "Replace" })).toBeNull();
-  });
-
   it.each(["Meta", "Ctrl"])("opens collapsed with %s+F and expanded with Replace", async (modifier) => {
     useKeymap.setState({
       overrides: {

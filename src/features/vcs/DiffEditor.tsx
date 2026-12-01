@@ -391,8 +391,6 @@ export interface DiffEditorProps {
   onJumpToSource?: () => void;
   /** Closes the diff's editor tab (Esc, IDEA's Close Diff Editor); hosts that aren't tabs leave it out. */
   onClose?: () => void;
-  /** Hides Replace controls and prevents opening Replace in hosts that only support finding. */
-  allowReplace?: boolean;
   /**
    * A block of the all-in-one diff: as tall as its content (the host scrolls), without the
    * toolbar, side-by-side panes always aligned, and not taking the editor tab's focus.
@@ -483,7 +481,6 @@ function TwoPaneDiff({
   skipUnchangedFiles = true,
   onJumpToSource,
   onClose,
-  allowReplace = true,
   fit = false,
   viewState,
   onFirstChangeShown,
@@ -1536,7 +1533,7 @@ function TwoPaneDiff({
       viewOf(findSide.current)?.dispatch({ effects: setFindOpen.of(false) });
     findSide.current = s;
     findOpen.current = true;
-    const withReplace = allowReplace && replace && editableSide(s);
+    const withReplace = replace && editableSide(s);
     seedFind(findTarget, withReplace);
     setFind((f) => ({ side: s, replace: withReplace, seq: (f?.seq ?? 0) + 1 }));
   };
@@ -2187,7 +2184,7 @@ function TwoPaneDiff({
             replace={find.replace}
             seq={find.seq}
             onReplaceShown={
-              allowReplace && editableSide(viewMode === "split" ? find.side : unifiedOnLeft ? "a" : "b")
+              editableSide(viewMode === "split" ? find.side : unifiedOnLeft ? "a" : "b")
                 ? (replace) => setFind((f) => f && { ...f, replace })
                 : undefined
             }

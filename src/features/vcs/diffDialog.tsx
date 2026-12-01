@@ -157,7 +157,6 @@ function DiffDialog({ data: initial, onClose }: { data: DiffData; onClose: () =>
       <DiffEditor
         key={input.key}
         input={input}
-        allowReplace={false}
         onNeighbour={(next) => void leave(() => setData(next))}
         onJumpToSource={onClose}
       />
