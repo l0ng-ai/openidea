@@ -1,9 +1,12 @@
 import type { AuxKind } from "./platform/auxWindow";
+import { installInitialFocus } from "./platform/initialFocus";
 import { mountWindowRoot } from "./windowBoot";
 import { activateSecondaryWindow } from "./workbench/activateSecondary";
 
 export async function bootAuxiliaryWindow(aux: { kind: AuxKind; parent: string }): Promise<void> {
   activateSecondaryWindow();
+  // Every auxiliary window, whatever its kind, opens with keyboard focus in its content.
+  installInitialFocus();
   switch (aux.kind) {
     case "settings": {
       const { bootSettingsWindow } = await import("./settingsWindowBoot");
