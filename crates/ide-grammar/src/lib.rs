@@ -133,22 +133,32 @@ type EngineKey = (Dialect, Vec<String>);
 /// own lock, so a long check in one project does not hold up another's.
 static ENGINES: Mutex<Vec<(EngineKey, Arc<Mutex<Engine>>)>> = Mutex::new(Vec::new());
 
+/// Held while an engine is built, so two checks wanting the same new engine
+/// build it once.
+static BUILDING: Mutex<()> = Mutex::new(());
+
+/// The cached engine for `key`, now the most recently used.
+fn cached(key: &EngineKey) -> Option<Arc<Mutex<Engine>>> {
+    let mut all = ENGINES.lock();
+    let i = all.iter().position(|(k, _)| k == key)?;
+    let entry = all.remove(i);
+    let engine = entry.1.clone();
+    all.push(entry);
+    Some(engine)
+}
+
 fn engine_for(key: EngineKey) -> Arc<Mutex<Engine>> {
-    {
-        let mut all = ENGINES.lock();
-        if let Some(i) = all.iter().position(|(k, _)| *k == key) {
-            let entry = all.remove(i);
-            let engine = entry.1.clone();
-            all.push(entry);
-            return engine;
-        }
+    if let Some(engine) = cached(&key) {
+        return engine;
     }
-    // Built without holding the cache lock (about half a second).
+    // Built without holding the cache lock (about half a second), so checks
+    // with cached engines go on meanwhile.
+    let _building = BUILDING.lock();
+    if let Some(engine) = cached(&key) {
+        return engine;
+    }
     let engine = Arc::new(Mutex::new(Engine::new(key.0, &key.1)));
     let mut all = ENGINES.lock();
-    if let Some((_, e)) = all.iter().find(|(k, _)| *k == key) {
-        return e.clone();
-    }
     if all.len() >= MAX_ENGINES {
         all.remove(0);
     }
@@ -158,15 +168,17 @@ fn engine_for(key: EngineKey) -> Arc<Mutex<Engine>> {
 
 /// Runs `f` with the engine for `options`, its rules set from them.
 fn with_engine<T>(options: &Options, f: impl FnOnce(&mut Engine) -> T) -> T {
-    let mut words = options.words.clone();
+    let mut words: Vec<String> = options.words.iter().filter(|w| !w.trim().is_empty()).cloned().collect();
     words.sort();
     words.dedup();
     let engine = engine_for((dialect(&options.dialect), words));
     let mut engine = engine.lock();
-    engine.group.config = engine.defaults.clone();
-    engine.group.config.set_rule_enabled(SPELL_CHECK, false);
-    for rule in &options.disabled_rules {
-        engine.group.config.set_rule_enabled(rule, false);
+    let Engine { group, defaults, .. } = &mut *engine;
+    group.config = defaults.clone();
+    group.config.set_rule_enabled(SPELL_CHECK, false);
+    // A name Harper does not know (a rule since removed, a typo in the settings file) is skipped.
+    for rule in options.disabled_rules.iter().filter(|r| defaults.has_rule(r)) {
+        group.config.set_rule_enabled(rule, false);
     }
     f(&mut engine)
 }
@@ -275,7 +287,8 @@ fn strip(text: &str, block: Block) -> Stripped {
                 let to = from + before_closing_marker(&content[from..]);
                 out.push(&content[from..to], at + from);
                 if content.len() < line.len() {
-                    out.push("\n", at + content.len());
+                    // At the `\n` itself: a span ending there covers a whole `\r\n`.
+                    out.push("\n", at + line.len() - 1);
                 }
                 at += line.len();
             }
@@ -295,7 +308,8 @@ fn strip(text: &str, block: Block) -> Stripped {
                     out.push(trimmed, at + indent);
                 }
                 if content.len() < line.len() {
-                    out.push("\n", at + content.len());
+                    // At the `\n` itself: a span ending there covers a whole `\r\n`.
+                    out.push("\n", at + line.len() - 1);
                 }
                 at += line.len();
             }
@@ -305,63 +319,97 @@ fn strip(text: &str, block: Block) -> Stripped {
     out
 }
 
-/// Byte offset → line / UTF-16 column, for mostly increasing offsets.
-struct Utf16Walker<'a> {
-    text: &'a str,
-    byte: usize,
-    pos: Pos,
-}
-
-impl<'a> Utf16Walker<'a> {
-    fn new(text: &'a str) -> Self {
-        Self { text, byte: 0, pos: Pos::new(0, 0) }
-    }
-
-    fn pos(&mut self, target: usize) -> Pos {
-        if target < self.byte {
-            *self = Self::new(self.text);
-        }
-        for c in self.text[self.byte..target].chars() {
+/// Line / UTF-16 column of each byte offset in `offsets`, in one pass over
+/// `text` (Harper reports rule by rule, not in document order).
+fn positions(text: &str, mut offsets: Vec<usize>) -> Vec<(usize, Pos)> {
+    offsets.sort_unstable();
+    offsets.dedup();
+    let mut out = Vec::with_capacity(offsets.len());
+    let (mut byte, mut pos) = (0, Pos::new(0, 0));
+    for target in offsets {
+        for c in text[byte..target].chars() {
             if c == '\n' {
-                self.pos = Pos::new(self.pos.line + 1, 0);
+                pos = Pos::new(pos.line + 1, 0);
             } else {
-                self.pos.col += c.len_utf16() as u32;
+                pos.col += c.len_utf16() as u32;
             }
         }
-        self.byte = target;
-        self.pos
+        byte = target;
+        out.push((target, pos));
     }
+    out
 }
 
-/// Grammar problems of `blocks` (document order) in `text`. Neighbouring
-/// comments with only whitespace between them (consecutive `//` lines) are
-/// checked as one text. `None` when `cancelled` fires.
-pub fn check(
-    text: &str,
-    blocks: &[Block],
-    options: &Options,
-    cancelled: &dyn Fn() -> bool,
-) -> Option<Vec<GrammarProblem>> {
+/// The blocks a caller passed that lie in `text`, in document order and not
+/// overlapping: others are dropped rather than panicking on a bad slice.
+fn sane_blocks(text: &str, blocks: &[Block]) -> Vec<Block> {
+    let mut out: Vec<Block> = blocks
+        .iter()
+        .copied()
+        .filter(|b| {
+            b.start <= b.end && b.end <= text.len() && text.is_char_boundary(b.start) && text.is_char_boundary(b.end)
+        })
+        .collect();
+    out.sort_by_key(|b| (b.start, b.end));
+    let mut end = 0;
+    out.retain(|b| {
+        let keep = b.start >= end;
+        if keep {
+            end = b.end;
+        }
+        keep
+    });
+    out
+}
+
+/// A problem found, its ranges still byte offsets.
+struct Found {
+    start: usize,
+    end: usize,
+    fixes: Vec<(usize, usize, String)>,
+    rule: String,
+    message: String,
+    unknown_word: bool,
+}
+
+/// The blocks checked: Markdown and plain text in chunks, comments on
+/// neighbouring lines joined.
+fn merge(text: &str, blocks: &[Block]) -> Vec<Block> {
     let mut merged: Vec<Block> = Vec::new();
-    for b in blocks.iter().flat_map(|b| match b.kind {
-        BlockKind::Markdown | BlockKind::Plain => chunks(text, *b),
-        _ => vec![*b],
+    for b in sane_blocks(text, blocks).into_iter().flat_map(|b| match b.kind {
+        BlockKind::Markdown | BlockKind::Plain => chunks(text, b),
+        _ => vec![b],
     }) {
         match merged.last_mut() {
+            // Exactly one line break between them: the next line, not the same one.
             Some(last)
                 if last.kind == BlockKind::Comment
                     && b.kind == BlockKind::Comment
                     && text[last.end..b.start].chars().all(char::is_whitespace)
-                    && text[last.end..b.start].matches('\n').count() <= 1 =>
+                    && text[last.end..b.start].matches('\n').count() == 1 =>
             {
                 last.end = b.end
             }
             _ => merged.push(b),
         }
     }
+    merged
+}
+
+/// Grammar problems of `blocks` in `text`. Comments on neighbouring lines
+/// (consecutive `//` lines) are checked as one text; comments on one line
+/// (`/* a */ /* b */`) are not, so no marker between them is taken for text.
+/// Blocks outside the text or overlapping another are skipped. `None` when
+/// `cancelled` fires.
+pub fn check(
+    text: &str,
+    blocks: &[Block],
+    options: &Options,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Vec<GrammarProblem>> {
+    let merged = merge(text, blocks);
     with_engine(options, |engine| {
-        let mut found: Vec<(usize, usize, GrammarProblem)> = Vec::new();
-        let mut walker = Utf16Walker::new(text);
+        let mut found: Vec<Found> = Vec::new();
         let mut budget = MAX_CHARS;
         for block in merged {
             if cancelled() {
@@ -371,9 +419,10 @@ pub fn check(
             if s.chars.iter().all(|c| c.is_whitespace()) {
                 continue;
             }
-            // Whole blocks up to the budget; the rest of the text is not checked.
+            // Whole blocks while the budget lasts: one too long for what is left
+            // is skipped, and the shorter ones after it are still checked.
             if s.chars.len() > budget {
-                break;
+                continue;
             }
             budget -= s.chars.len();
             let source: String = s.chars.iter().collect();
@@ -391,7 +440,7 @@ pub fn check(
                     let flagged: String = s.chars[cs..ce].iter().collect();
                     // A span across stripped markers can't be edited in place.
                     let editable = text[start..end] == flagged;
-                    let mut fixes: Vec<GrammarFix> = Vec::new();
+                    let mut fixes: Vec<(usize, usize, String)> = Vec::new();
                     if editable {
                         for suggestion in &lint.suggestions {
                             let (from, to, insert) = match suggestion {
@@ -399,32 +448,39 @@ pub fn check(
                                 Suggestion::InsertAfter(chars) => (end, end, chars.iter().collect()),
                                 Suggestion::Remove => (start, end, String::new()),
                             };
-                            let range = Range::new(walker.pos(from), walker.pos(to));
-                            if !fixes.iter().any(|f| f.range == range && f.text.trim_end() == insert.trim_end()) {
-                                fixes.push(GrammarFix { range, text: insert });
+                            if !fixes.iter().any(|f| (f.0, f.1) == (from, to) && f.2.trim_end() == insert.trim_end()) {
+                                fixes.push((from, to, insert));
                             }
                         }
                     }
                     let unknown_word = flagged.chars().all(|c| c.is_alphabetic() || c == '\'' || c == '-')
                         && !engine.dictionary.contains_word_str(&flagged);
-                    let range = Range::new(walker.pos(start), walker.pos(end));
-                    found.push((
-                        start,
-                        end,
-                        GrammarProblem {
-                            range,
-                            text: text[start..end].replace("\r\n", "\n"),
-                            rule: rule.clone(),
-                            message: lint.message,
-                            fixes,
-                            unknown_word,
-                        },
-                    ));
+                    found.push(Found { start, end, fixes, rule: rule.clone(), message: lint.message, unknown_word });
                 }
             }
         }
-        found.sort_by_key(|(start, end, _)| (*start, *end));
-        Some(found.into_iter().map(|(_, _, p)| p).collect())
+        found.sort_by_key(|f| (f.start, f.end));
+        let offsets =
+            found.iter().flat_map(|f| [f.start, f.end].into_iter().chain(f.fixes.iter().flat_map(|x| [x.0, x.1])));
+        let pos = positions(text, offsets.collect());
+        let at = |byte: usize| pos[pos.partition_point(|(b, _)| *b < byte)].1;
+        Some(
+            found
+                .into_iter()
+                .map(|f| GrammarProblem {
+                    range: Range::new(at(f.start), at(f.end)),
+                    text: text[f.start..f.end].replace("\r\n", "\n"),
+                    rule: f.rule,
+                    message: f.message,
+                    fixes: f
+                        .fixes
+                        .into_iter()
+                        .map(|(from, to, text)| GrammarFix { range: Range::new(at(from), at(to)), text })
+                        .collect(),
+                    unknown_word: f.unknown_word,
+                })
+                .collect(),
+        )
     })
 }
 
@@ -542,13 +598,14 @@ mod tests {
 
     #[test]
     fn long_texts_are_checked_up_to_the_budget() {
-        let filler = "Some words in a sentence here.\n\n".repeat(5000);
-        let text = format!("This is an test.\n\n{filler}This is an test.\n");
-        assert!(text.chars().count() > MAX_CHARS);
+        let paragraph = "This is an test.\n\n";
+        let text = paragraph.repeat(MAX_CHARS / paragraph.len() * 2);
         let found = whole(&text, BlockKind::Markdown);
         let ana: Vec<u32> = found.iter().filter(|p| p.rule == "AnA").map(|p| p.range.start.line).collect();
-        // The first paragraphs are checked; the end, past the budget, is not.
-        assert_eq!(ana, [0]);
+        // The first paragraphs are checked, at most the budget's worth of text.
+        assert_eq!(ana[0], 0);
+        assert!(ana.len() * paragraph.len() <= MAX_CHARS, "{} found", ana.len());
+        assert!(ana.len() * paragraph.len() > MAX_CHARS * 9 / 10, "{} found", ana.len());
     }
 
     #[test]
@@ -591,5 +648,95 @@ mod tests {
         let before = ENGINES.lock().len();
         assert!(!rules().is_empty());
         assert_eq!(ENGINES.lock().len(), before);
+    }
+
+    fn comment(text: &str, needle: &str) -> Block {
+        let start = text.find(needle).unwrap();
+        Block { start, end: start + needle.len(), kind: BlockKind::Comment }
+    }
+
+    #[test]
+    fn comments_on_one_line_are_not_joined() {
+        // Joined, `*/ /*` would be checked (and fixed) as text.
+        let text = "/* This is an test. */ /* Fine. */\n";
+        let blocks = [comment(text, "/* This is an test. */"), comment(text, "/* Fine. */")];
+        assert_eq!(merge(text, &blocks).len(), 2);
+        for p in run(text, &blocks) {
+            assert!(!p.text.contains("*/") && !p.text.contains("/*"), "{p:?}");
+            for f in &p.fixes {
+                let (a, b) = (f.range.start.col as usize, f.range.end.col as usize);
+                assert!(!text[a..b].contains('/'), "a fix reaches a marker: {p:?}");
+            }
+        }
+        // On neighbouring lines they are one text; a blank line between keeps them apart.
+        let text = "// one\n// two\n\n// three\n";
+        let blocks = [comment(text, "// one"), comment(text, "// two"), comment(text, "// three")];
+        let merged = merge(text, &blocks);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(&text[merged[0].start..merged[0].end], "// one\n// two");
+    }
+
+    #[test]
+    fn bad_blocks_are_skipped_not_a_panic() {
+        let text = "This is an test. Ünïcode here.";
+        let len = text.len();
+        let u = text.find('Ü').unwrap();
+        let blocks = [
+            Block { start: 10, end: 5, kind: BlockKind::Plain },      // reversed
+            Block { start: 0, end: len + 5, kind: BlockKind::Plain }, // past the end
+            Block { start: u + 1, end: len, kind: BlockKind::Plain }, // inside a character
+            Block { start: 5, end: 16, kind: BlockKind::Comment },    // out of order
+            Block { start: 0, end: 16, kind: BlockKind::Plain },      // overlaps the next
+            Block { start: 8, end: len, kind: BlockKind::Plain },
+        ];
+        let found = check(text, &blocks, &Options::default(), &|| false).expect("checked");
+        assert!(found.iter().any(|p| p.rule == "AnA"));
+        // Sorted, the first (0..16) overlaps both later ones, which are dropped.
+        assert_eq!(sane_blocks(text, &blocks), [Block { start: 0, end: 16, kind: BlockKind::Plain }]);
+    }
+
+    #[test]
+    fn unknown_rule_names_in_the_settings_are_ignored() {
+        let text = "This is an test.";
+        let options =
+            Options { disabled_rules: vec!["NoSuchRule".into(), String::new(), "AnA".into()], ..Default::default() };
+        let found = check(text, &[Block { start: 0, end: text.len(), kind: BlockKind::Plain }], &options, &|| false);
+        assert!(found.unwrap().iter().all(|p| p.rule != "AnA"));
+        // Blank words from the settings do not reach the dictionary.
+        let options = Options { words: vec![String::new(), "  ".into()], ..Default::default() };
+        assert!(
+            check(text, &[Block { start: 0, end: text.len(), kind: BlockKind::Plain }], &options, &|| false)
+                .unwrap()
+                .iter()
+                .any(|p| p.rule == "AnA")
+        );
+    }
+
+    #[test]
+    fn a_block_over_the_budget_is_skipped_and_later_ones_checked() {
+        let long = format!("// {}\n", "Some words in a sentence here. ".repeat(MAX_CHARS / 20));
+        let text = format!("{long}fn a() {{}}\n// This is an test.\n");
+        assert!(long.len() > MAX_CHARS);
+        let blocks = [comment(&text, long.trim_end()), comment(&text, "// This is an test.")];
+        let found = run(&text, &blocks);
+        assert_eq!(found.iter().filter(|p| p.rule == "AnA").map(|p| p.range.start.line).collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn crlf_line_breaks_map_to_the_whole_break() {
+        let text = "// one\r\n// two";
+        let s = strip(text, Block { start: 0, end: text.len(), kind: BlockKind::Comment });
+        let nl = s.chars.iter().position(|c| *c == '\n').unwrap();
+        // The stripped `\n` stands at the document's `\n`, so a span ending
+        // there takes the `\r` before it too, never a bare `\r`.
+        assert_eq!(&text[s.offsets[nl]..s.offsets[nl] + 1], "\n");
+    }
+
+    #[test]
+    fn positions_count_utf16_and_lines() {
+        let text = "a😀b\nc\r\nd";
+        let pos = positions(text, vec![text.len(), 0, text.find('b').unwrap(), text.find('d').unwrap()]);
+        let cols: Vec<(u32, u32)> = pos.iter().map(|(_, p)| (p.line, p.col)).collect();
+        assert_eq!(cols, [(0, 0), (0, 3), (2, 0), (2, 1)]);
     }
 }

@@ -10,14 +10,15 @@ ignore = [
     # pins zip ^8.6 for its Weirpack rule packs. The IDE never loads a Weirpack, and Harper
     # only reads in-memory archives there: no extraction or ZipStreamReader, and only the
     # `deflate` feature is enabled (no AES, no legacy Shrink/Reduce/Implode decoders).
-    { id = "RUSTSEC-2026-0367", reason = "zip via harper-core only; no archive is extracted, streamed or loaded by the IDE" },
-    { id = "RUSTSEC-2026-0368", reason = "zip via harper-core only; no archive is extracted, streamed or loaded by the IDE" },
-    { id = "RUSTSEC-2026-0369", reason = "zip via harper-core only; no archive is extracted, streamed or loaded by the IDE" },
-    { id = "RUSTSEC-2026-0429", reason = "zip via harper-core only; no archive is extracted, streamed or loaded by the IDE" },
-    { id = "RUSTSEC-2026-0545", reason = "zip via harper-core only; no archive is extracted, streamed or loaded by the IDE" },
-    { id = "RUSTSEC-2026-0546", reason = "zip via harper-core only; no archive is extracted, streamed or loaded by the IDE" },
-    { id = "RUSTSEC-2026-0547", reason = "zip via harper-core only; no archive is extracted, streamed or loaded by the IDE" },
-    { id = "RUSTSEC-2026-0548", reason = "zip via harper-core only; no archive is extracted, streamed or loaded by the IDE" },
+    # They expire so the check fails again by then: look for a fixed zip or a newer harper-core.
+    { id = "RUSTSEC-2026-0367", expiry = "2027-03-01", reason = "zip via harper-core only; no archive is extracted, streamed or loaded by the IDE" },
+    { id = "RUSTSEC-2026-0368", expiry = "2027-03-01", reason = "zip via harper-core only; no archive is extracted, streamed or loaded by the IDE" },
+    { id = "RUSTSEC-2026-0369", expiry = "2027-03-01", reason = "zip via harper-core only; no archive is extracted, streamed or loaded by the IDE" },
+    { id = "RUSTSEC-2026-0429", expiry = "2027-03-01", reason = "zip via harper-core only; no archive is extracted, streamed or loaded by the IDE" },
+    { id = "RUSTSEC-2026-0545", expiry = "2027-03-01", reason = "zip via harper-core only; no archive is extracted, streamed or loaded by the IDE" },
+    { id = "RUSTSEC-2026-0546", expiry = "2027-03-01", reason = "zip via harper-core only; no archive is extracted, streamed or loaded by the IDE" },
+    { id = "RUSTSEC-2026-0547", expiry = "2027-03-01", reason = "zip via harper-core only; no archive is extracted, streamed or loaded by the IDE" },
+    { id = "RUSTSEC-2026-0548", expiry = "2027-03-01", reason = "zip via harper-core only; no archive is extracted, streamed or loaded by the IDE" },
 ]
 
 [licenses]

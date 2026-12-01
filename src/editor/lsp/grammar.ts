@@ -70,9 +70,13 @@ export function isWord(text: string): boolean {
   return /^\p{L}+(?:['’-]\p{L}+)*$/u.test(text);
 }
 
-/** Adds `rule` to the rules Grammar skips (application settings). */
+/**
+ * Adds `rule` to the rules Grammar skips (application settings). The list
+ * is read from the application settings themselves: the merged ones would
+ * copy rules a project turned off into every project.
+ */
 export async function disableGrammarRule(rule: string) {
-  const current = useProject.getState().settings?.grammar?.disabledRules ?? [];
+  const current = (await commands.settingsGetGlobal()).grammar?.disabledRules ?? [];
   if (current.includes(rule)) return;
   const settings = await call(
     commands.settingsSet("global", "grammar.disabledRules", JSON.stringify([...current, rule].sort())),
@@ -80,10 +84,13 @@ export async function disableGrammarRule(rule: string) {
   useProject.setState({ settings });
 }
 
+/** The problem at `pos`: one it is inside first, then one it ends (the caret after a word). */
 function problemAt(state: EditorState, pos: number): PlacedProblem | undefined {
-  return state
-    .field(problemsField, false)
-    ?.find((p) => p.from <= pos && pos <= p.to && state.sliceDoc(p.from, p.to) === p.text);
+  const problems = state.field(problemsField, false) ?? [];
+  const current = (p: PlacedProblem) => state.sliceDoc(p.from, p.to) === p.text;
+  return (
+    problems.find((p) => p.from <= pos && pos < p.to && current(p)) ?? problems.find((p) => pos === p.to && current(p))
+  );
 }
 
 /** Grammar quick fixes at the caret (⌥↵), or none. */
@@ -210,7 +217,11 @@ export function grammarExtension(): Extension {
     });
     return {
       update: (u) => {
-        if (u.docChanged) schedule();
+        if (!u.docChanged) return;
+        // A check still running was for the text before this edit: its ranges would land wrong.
+        seq++;
+        cancel();
+        schedule();
       },
       destroy: () => {
         clearTimeout(timer);

@@ -6113,7 +6113,7 @@ dependencies = [
 
 [[package]]
 name = "ide-grammar"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "harper-core",
  "ide-core",

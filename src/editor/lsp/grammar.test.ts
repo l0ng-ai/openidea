@@ -19,16 +19,18 @@ const settingsSet = vi.fn(async (_scope: string, key: string, value: string) => 
     ? { grammar: { disabledRules: JSON.parse(value) } }
     : { spelling: { projectWords: JSON.parse(value) } }) as unknown as Settings,
 }));
+const settingsGetGlobal = vi.fn(async () => ({}) as Settings);
+const cancelRequest = vi.fn(async () => {});
 vi.mock("@/platform/ipc", async (orig) => {
   const actual = await orig<typeof import("@/platform/ipc")>();
   return {
     ...actual,
     isTauri: () => true,
-    commands: { ...actual.commands, grammarCheck, settingsSet, cancelRequest: vi.fn(async () => {}) },
+    commands: { ...actual.commands, grammarCheck, settingsSet, settingsGetGlobal, cancelRequest },
   };
 });
 
-const { grammarExtension, grammarIntentions, fixLabel, isWord } = await import("./grammar");
+const { grammarExtension, grammarIntentions, fixLabel, isWord, disableGrammarRule } = await import("./grammar");
 const { diagnosticsFor } = await import("./diagnostics");
 const { lspDoc } = await import("./lsp");
 const { useProject } = await import("@/platform/project");
@@ -119,5 +121,55 @@ describe("Grammar inspection", () => {
     expect(save?.label).toBe("Save 'Gradle' to dictionary");
     await save!.run();
     expect(settingsSet).toHaveBeenCalledWith("project", "spelling.projectWords", JSON.stringify(["gradle"]));
+  });
+
+  it("drops a check that was running when the text changed", async () => {
+    vi.useFakeTimers();
+    useProject.setState({ project: { root: "/p" } as never, settings: {} as never });
+    let answer: (v: { status: "ok"; data: GrammarProblem[] }) => void = () => {};
+    grammarCheck.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const view = editor("// This is an test.");
+    await vi.advanceTimersByTimeAsync(400);
+    expect(grammarCheck).toHaveBeenCalledTimes(1);
+    // Typing before the answer: its ranges are for the old text.
+    view.dispatch({ changes: { from: 3, insert: "Note: " } });
+    expect(cancelRequest).toHaveBeenCalled();
+    answer({ status: "ok", data: [problem] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(diagnosticsFor("/p/a.rs")).toEqual([]);
+    view.dispatch({ selection: { anchor: 18 } });
+    expect(grammarIntentions(view)).toEqual([]);
+  });
+
+  it("turns a rule off in the application settings without copying the project's list", async () => {
+    useProject.setState({ settings: { grammar: { disabledRules: ["ProjectOnly"] } } as never });
+    settingsGetGlobal.mockResolvedValueOnce({ grammar: { disabledRules: ["Zed"] } } as unknown as Settings);
+    await disableGrammarRule("AnA");
+    expect(settingsSet).toHaveBeenCalledWith("global", "grammar.disabledRules", JSON.stringify(["AnA", "Zed"]));
+    // Already off there: nothing written.
+    settingsSet.mockClear();
+    settingsGetGlobal.mockResolvedValueOnce({ grammar: { disabledRules: ["AnA"] } } as unknown as Settings);
+    await disableGrammarRule("AnA");
+    expect(settingsSet).not.toHaveBeenCalled();
+  });
+
+  it("picks the problem the caret is in over the one it ends", async () => {
+    vi.useFakeTimers();
+    useProject.setState({ project: { root: "/p" } as never, settings: {} as never });
+    const at = (from: number, to: number) => ({ start: { line: 0, col: from }, end: { line: 0, col: to } });
+    // "// an an": two problems side by side, sharing column 5.
+    grammarCheck.mockResolvedValueOnce({
+      status: "ok",
+      data: [
+        { ...problem, range: at(3, 5), text: "an", rule: "First", fixes: [] },
+        { ...problem, range: at(5, 8), text: " an", rule: "Second", fixes: [] },
+      ],
+    });
+    const view = editor("// an an");
+    await vi.advanceTimersByTimeAsync(400);
+    view.dispatch({ selection: { anchor: 5 } });
+    expect(grammarIntentions(view).map((i) => i.label)).toEqual(["Disable grammar rule 'Second'"]);
+    view.dispatch({ selection: { anchor: 8 } });
+    expect(grammarIntentions(view).map((i) => i.label)).toEqual(["Disable grammar rule 'Second'"]);
   });
 });

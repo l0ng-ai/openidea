@@ -28,13 +28,13 @@ pub async fn grammar_check(
     request: RequestId,
 ) -> IdeResult<Vec<GrammarProblem>> {
     let project = host.project(window)?;
+    let (path, _) = project.documents.identity(doc)?;
     let syntax = host.syntax();
     let cancel = host.begin_request(request);
     let result = blocking(move || {
-        let path = project.documents.snapshot(doc)?.path.0.clone();
         let snap = project.documents.text_snapshot(doc)?;
         if snap.large {
-            return Ok((path, Vec::new()));
+            return Ok(Vec::new());
         }
         let whole = |kind| vec![Block { start: 0, end: snap.text.len(), kind }];
         let blocks = match snap.language.as_str() {
@@ -42,7 +42,7 @@ pub async fn grammar_check(
             "plaintext" => whole(BlockKind::Plain),
             _ => {
                 let Some(found) = syntax.spelling_regions(&snap.language, &snap.text) else {
-                    return Ok((path, Vec::new()));
+                    return Ok(Vec::new());
                 };
                 found
                     .into_iter()
@@ -57,30 +57,31 @@ pub async fn grammar_check(
                     .collect()
             }
         };
-        let problems = ide_grammar::check(&snap.text, &blocks, &options(Some(&project)), &|| cancel.is_cancelled())
-            .ok_or_else(IdeError::cancelled)?;
-        Ok((path, problems))
+        ide_grammar::check(&snap.text, &blocks, &options(Some(&project)), &|| cancel.is_cancelled())
+            .ok_or_else(IdeError::cancelled)
     })
     .await;
+    // `blocking` turns a panic into an error, so this runs after one too.
     host.end_request(request);
-    // Line-end annotations read the host's diagnostics snapshot, as for Typo.
-    if let Ok((path, problems)) = &result {
-        let items = problems
-            .iter()
-            .map(|p| ide_core::Diagnostic {
-                range: p.range,
-                severity: ide_core::Severity::Info,
-                message: p.message.clone(),
-                source: Some("Grammar".into()),
-                code: Some(p.rule.clone()),
-                unnecessary: false,
-                deprecated: false,
-                server: None,
-            })
-            .collect();
-        host.diagnostics.replace(path, "Grammar", items);
-    }
-    result.map(|(_, problems)| problems)
+    // Line-end annotations read the host's diagnostics snapshot, as for Typo. A
+    // cancelled or failed check leaves none: the last run's ranges may be stale.
+    let items = result
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(|p| ide_core::Diagnostic {
+            range: p.range,
+            severity: ide_core::Severity::Info,
+            message: p.message.clone(),
+            source: Some("Grammar".into()),
+            code: Some(p.rule.clone()),
+            unnecessary: false,
+            deprecated: false,
+            server: None,
+        })
+        .collect();
+    host.diagnostics.replace(&path, "Grammar", items);
+    result
 }
 
 /// Grammar problems in a plain text that is not a document (the commit
@@ -92,11 +93,11 @@ pub async fn grammar_check_text(
     text: String,
     request: RequestId,
 ) -> IdeResult<Vec<GrammarProblem>> {
-    let project = host.project(window).ok();
+    let project = host.project(window)?;
     let cancel = host.begin_request(request);
     let result = blocking(move || {
         let blocks = [Block { start: 0, end: text.len(), kind: BlockKind::Plain }];
-        ide_grammar::check(&text, &blocks, &options(project.as_deref()), &|| cancel.is_cancelled())
+        ide_grammar::check(&text, &blocks, &options(Some(&project)), &|| cancel.is_cancelled())
             .ok_or_else(IdeError::cancelled)
     })
     .await;

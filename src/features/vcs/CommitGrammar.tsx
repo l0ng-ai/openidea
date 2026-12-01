@@ -63,19 +63,20 @@ export function CommitGrammar({ message, onChange }: { message: string; onChange
   const hidden = problems.length - MAX_SHOWN;
   return (
     <div className={styles.inspections} role="status" aria-label="Grammar">
-      {problems.slice(0, MAX_SHOWN).map((p, i) => {
+      {problems.slice(0, MAX_SHOWN).map((p) => {
         const fix = p.fixes[0];
         const from = offsetAt(message, p.range.start);
         const to = offsetAt(message, p.range.end);
         return (
-          <div key={`${from}:${p.rule}:${i}`}>
+          <div key={`${from}:${to}:${p.rule}:${p.message}`}>
             <q>{p.text}</q> {p.message}
             {fix && (
               <button
                 type="button"
                 className={styles.inspectionFix}
                 onClick={() => {
-                  if (message.slice(from, to) !== p.text) return;
+                  // The problem's text has `\n` line breaks; a message may hold `\r\n`.
+                  if (message.slice(from, to).replace(/\r\n/g, "\n") !== p.text) return;
                   const start = offsetAt(message, fix.range.start);
                   const end = offsetAt(message, fix.range.end);
                   onChange(message.slice(0, start) + fix.text + message.slice(end));
