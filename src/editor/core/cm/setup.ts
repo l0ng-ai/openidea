@@ -71,6 +71,7 @@ import { horizontalScrollHold } from "./horizontalScrollHold";
 import { relativeLineNumbers } from "./relativeLineNumbers";
 import { clipboardDocumentPath, clipboardFilesExtension } from "./clipboard";
 import { primarySelectionYield } from "./primarySelection";
+import { zeroWidthJoiners } from "./joiners";
 import type { LanguageInfo } from "../backend";
 import { tx } from "@/platform/i18n";
 
@@ -440,6 +441,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     compartments.folding.of(foldingFor(o.settings)),
     highlightActiveLineGutter(),
     highlightSpecialChars(),
+    zeroWidthJoiners,
     history(),
     compartments.caret.of(caretFor(o.settings)),
     dropCursor(),
