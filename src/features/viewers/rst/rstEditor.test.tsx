@@ -4,6 +4,7 @@ import { call } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
+import { editorController } from "@/editor/core/controller";
 import { useMarkdownModes } from "../markdown/modes";
 import { activate as activateViewers } from "../index";
 import { useLiveRst } from "./live";
@@ -39,9 +40,9 @@ function docutils(answer: { html: string } | { error: string }) {
   });
 }
 
-async function show() {
+async function show(path = PATH) {
   render(
-    <RstEditor path={PATH} tabId="t">
+    <RstEditor path={path} tabId="t">
       <div data-testid="source" />
     </RstEditor>,
   );
@@ -59,6 +60,7 @@ describe("reStructuredText editor", () => {
   afterEach(() => {
     cleanup();
     vi.mocked(call).mockReset();
+    vi.restoreAllMocks();
     cancelled.length = 0;
   });
 
@@ -98,6 +100,32 @@ describe("reStructuredText editor", () => {
     // jsdom never loads the image; the preview went on past it.
     expect(preview().querySelector("img")?.dataset.src).toBe("50%off.png");
     expect(preview().textContent).toContain("after");
+  });
+
+  it("renders the shared document through a symlink and keeps the tab path for preview requests", async () => {
+    const symlink = "/p/index.rst";
+    const controller = editorController();
+    vi.spyOn(controller, "ensureSlot").mockResolvedValue({
+      ctx: { path: PATH },
+    } as NonNullable<ReturnType<typeof controller.slotFor>>);
+    docutils({ html: "<h1>Title</h1>" });
+
+    await show(symlink);
+
+    expect(preview().querySelector("h1")?.textContent).toBe("Title");
+    expect(call).toHaveBeenCalledExactlyOnceWith({
+      rstPreview: [symlink, "Title\n=====\n"],
+      request: expect.any(Number),
+    });
+
+    docutils({ html: "<h1>Updated title</h1>" });
+    await act(async () => useLiveRst.setState({ [PATH]: "Updated title\n=============\n" }));
+
+    expect(preview().querySelector("h1")?.textContent).toBe("Updated title");
+    expect(call).toHaveBeenLastCalledWith({
+      rstPreview: [symlink, "Updated title\n=============\n"],
+      request: expect.any(Number),
+    });
   });
 
   it("stops the render of text that has changed since", async () => {

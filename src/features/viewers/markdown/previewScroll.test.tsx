@@ -12,6 +12,7 @@ vi.mock("@/editor/core/controller", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   editorController: () => ({
     slotFor: () => activeSlot,
+    ensureSlot: async () => null,
     get activeSlot() {
       return activeSlot;
     },
