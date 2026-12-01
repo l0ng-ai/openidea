@@ -52,6 +52,7 @@ import {
   lineSegments,
   locationBreadcrumb,
   locationTime,
+  sharedFileNames,
   switcherItems,
   switcherPaths,
   switcherSelection,
@@ -100,6 +101,34 @@ const afterClose = (fn: () => void, takesFocus = false) => {
   fn();
 };
 
+export const RECENT_FILES_SIZE_KEY = "openidea.recentFiles.size";
+
+function readFilesSize(): { w: number; h: number } | null {
+  try {
+    const raw = localStorage.getItem(RECENT_FILES_SIZE_KEY);
+    if (!raw) return null;
+    const size = JSON.parse(raw) as { w?: unknown; h?: unknown };
+    return typeof size.w === "number" &&
+      Number.isFinite(size.w) &&
+      size.w > 0 &&
+      typeof size.h === "number" &&
+      Number.isFinite(size.h) &&
+      size.h > 0
+      ? { w: size.w, h: size.h }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function rememberFilesSize(size: { w: number; h: number }) {
+  try {
+    localStorage.setItem(RECENT_FILES_SIZE_KEY, JSON.stringify(size));
+  } catch {
+    // A read-only storage still leaves the window resizable for this session.
+  }
+}
+
 // ---------------------------------------------------------------------------
 // ⌘E — Recent Files; ⌃⇥ — Switcher (open editors only, no speed search)
 
@@ -128,6 +157,7 @@ function RecentFilesDialog() {
   const [column, setColumn] = useState<"files" | "tools">("files");
   const [fileIndex, setFileIndex] = useState<number | null>(null);
   const [toolIndex, setToolIndex] = useState(0);
+  const [initialSize] = useState(() => (switcher ? null : readFilesSize()));
   const opening = useRef(false);
   const [previousEditedOnly, setPreviousEditedOnly] = useState(editedOnly);
   const [fileSelection, setFileSelection] = useState<RowSelection>(SINGLE_FIRST);
@@ -169,6 +199,7 @@ function RecentFilesDialog() {
           ),
     [paths, tabs, removed, query, root, labelled, edited, editedOnly],
   );
+  const sharedNames = useMemo(() => sharedFileNames(files), [files]);
   const fileRows = useMemo(() => files.map((f) => ({ ...f, key: f.path })), [files]);
   const tools = useMemo(() => switcherToolWindows(toolWindows.values(), !!root, query), [toolWindows, root, query]);
   const fIndex = files.length
@@ -327,10 +358,15 @@ function RecentFilesDialog() {
       onClose={hideRecentPopup}
       restoreFocus={keepFocus}
       width={switcher ? 560 : 720}
+      resizable={switcher ? undefined : "both"}
+      minWidth={switcher ? undefined : 560}
+      minHeight={switcher ? undefined : 260}
+      initialSize={initialSize}
+      onResized={switcher ? undefined : rememberFilesSize}
       aria-label={title}
       className={clsx(styles.dialog, switcher && styles.switcher)}
     >
-      <header className={styles.header}>
+      <header className={styles.header} data-dialog-drag="">
         <span className={styles.title}>
           <T>{title}</T>
         </span>
@@ -428,7 +464,9 @@ function RecentFilesDialog() {
                 </span>
               )
             }
-            renderItem={(f) => <RecentFileRow item={f} current={f.path === activePath} />}
+            renderItem={(f) => (
+              <RecentFileRow item={f} current={f.path === activePath} showDir={sharedNames.has(f.name)} />
+            )}
           />
         </div>
       </div>
@@ -452,7 +490,7 @@ function ToolRow({ tw, title, indices }: { tw: ToolWindowContribution; title: st
   );
 }
 
-function RecentFileRow({ item, current }: { item: RecentFileItem; current: boolean }) {
+function RecentFileRow({ item, current, showDir }: { item: RecentFileItem; current: boolean; showDir: boolean }) {
   const deco = useFileDecoration(item.editor ? "" : item.path);
   const { icon } = useFilePresentation(item.editor ? "" : item.path);
   const title = item.editor ? item.name : (deco.tabTitle ?? item.name);
@@ -466,7 +504,7 @@ function RecentFileRow({ item, current }: { item: RecentFileItem; current: boole
       >
         <HighlightedText text={title} indices={indices} tone="strong" />
       </span>
-      {item.dir && <span className={styles.dir}>{item.dir}</span>}
+      {showDir && item.dir && <span className={styles.dir}>{item.dir}</span>}
     </>
   );
 }

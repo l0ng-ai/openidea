@@ -8171,6 +8171,11 @@ export type ExternalSession = {
 	cwd: string | null,
 	/**  File modification time, ms since the epoch. */
 	updatedMs: number | null,
+	/**
+	 *  Another live process (VS Code, a terminal Copilot CLI) has it open: importing would let two
+	 *  apps write the same session, so forking a copy is the safe choice.
+	 */
+	inUse: boolean,
 };
 
 /**  Tools › External Tools entry. */
@@ -15716,6 +15721,8 @@ export type TerminalSettings = {
 	closeOnExit?: boolean,
 	mouseReporting?: boolean,
 	copyOnSelection?: boolean,
+	/**  Programs may set the clipboard with OSC 52 (tmux, Neovim, TUIs over SSH); never read it. */
+	osc52Clipboard?: boolean,
 	pasteOnMiddleClick?: boolean,
 	/**  Right-click pastes instead of opening the context menu (Ctrl or Shift + right-click still opens it). */
 	rightClickPaste?: boolean,

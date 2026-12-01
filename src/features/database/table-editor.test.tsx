@@ -135,7 +135,7 @@ describe("table editor capabilities", () => {
     });
     const button = await screen.findByRole("button", { name: "DDL" });
     fireEvent.click(button);
-    expect(backend.openDdl).toHaveBeenCalledWith("source", "public", "users");
+    expect(backend.openDdl).toHaveBeenCalledWith("source", "public", "users", undefined);
   });
 
   it("does not offer DDL where the source cannot report it", async () => {

@@ -61,8 +61,10 @@ pub enum Method {
     /// (`~/Library/Application Support`: Bundler `exec`s a lone path string, and Ruby splits it).
     GemActive { gem: &'static str },
     /// `dotnet tool install --tool-path <tools>/<name>/tool <package>`, launched
-    /// through `DOTNET_ROOT` wrappers in `bin/`.
-    DotnetTool { package: &'static str },
+    /// through `DOTNET_ROOT` wrappers in `bin/`. `prerelease` installs the newest version,
+    /// prerelease or not, for packages that publish no stable one; `min_sdk` is the lowest
+    /// .NET SDK major that can install the package (0: any).
+    DotnetTool { package: &'static str, prerelease: bool, min_sdk: u32 },
     /// Platform archive download into `<tools>/<name>/`.
     Release { source: ReleaseSource, assets: &'static [AssetRule], locate: &'static [&'static str] },
 }
@@ -1427,11 +1429,23 @@ pub static TOOLS: &[ToolSpec] = &[
         needs: &[],
     },
     ToolSpec {
+        name: "roslyn-language-server",
+        display: "Roslyn (C#)",
+        kind: LanguageServer,
+        commands: &["roslyn-language-server"],
+        // Prerelease builds only, as platform-specific tool packages: the .NET 10 SDK installs them.
+        method: Method::DotnetTool { package: "roslyn-language-server", prerelease: true, min_sdk: 10 },
+        fallback: None,
+        version: V,
+        homepage: "https://github.com/dotnet/roslyn",
+        needs: &[],
+    },
+    ToolSpec {
         name: "csharp-ls",
         display: "csharp-ls",
         kind: LanguageServer,
         commands: &["csharp-ls"],
-        method: Method::DotnetTool { package: "csharp-ls" },
+        method: Method::DotnetTool { package: "csharp-ls", prerelease: false, min_sdk: 0 },
         fallback: None,
         version: V,
         homepage: "https://github.com/razzmatazz/csharp-language-server",
@@ -1442,7 +1456,7 @@ pub static TOOLS: &[ToolSpec] = &[
         display: "FsAutoComplete (F#)",
         kind: LanguageServer,
         commands: &["fsautocomplete"],
-        method: Method::DotnetTool { package: "fsautocomplete" },
+        method: Method::DotnetTool { package: "fsautocomplete", prerelease: false, min_sdk: 0 },
         fallback: None,
         version: V,
         homepage: "https://github.com/ionide/FsAutoComplete",

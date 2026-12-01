@@ -3,11 +3,15 @@
  * writes into the composer, so a selection or a Project view file can be pasted into a terminal
  * agent as `@src/app.ts` / `@src/app.ts:12-18`.
  */
+import { commands } from "@/bindings";
+import { activeEditor } from "@/editor/api";
 import { executeAction, type Action } from "@/platform/actions";
 import { writeClipboardText } from "@/platform/clipboard";
+import { getContext } from "@/platform/context";
+import { call } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { isVirtualUri } from "@/platform/virtualDocs";
-import { notifications, registerMenuGroup } from "@/workbench/contributions";
+import { notifications, projectViewSelection, registerMenuGroup } from "@/workbench/contributions";
 import { mentionOf, referenceOf } from "./composerModel";
 import { composerReferenceContext, type ReferenceTarget } from "./store";
 
@@ -38,16 +42,41 @@ async function copy(text: string) {
   }
 }
 
+/**
+ * What a run without targets (a shortcut, Find Action) copies: the Project view's selection while
+ * it has focus, folders with a trailing slash; otherwise the active editor's file with the selected
+ * lines, or the caret's line, as the editor's menu does.
+ */
+async function contextTargets(): Promise<ReferenceTarget[]> {
+  if (getContext().projectViewFocus) {
+    const paths = projectViewSelection();
+    const kinds = await Promise.all(paths.map((path) => call(commands.fsEntryKind(path)).catch(() => null)));
+    return paths.map((path, i) => ({ path: kinds[i] === "dir" ? `${path}/` : path }));
+  }
+  const handle = activeEditor();
+  if (!handle) return [];
+  const { doc, selection } = handle.view.state;
+  const { from, to } = selection.main;
+  const first = doc.lineAt(from).number;
+  // A selection ending at a line start does not include that line.
+  const last = Math.max(first, doc.lineAt(to).number - (to > from && doc.lineAt(to).from === to ? 1 : 0));
+  return [{ path: handle.ctx.path, lines: { from: first, to: last } }];
+}
+
 export const copyAgentReferenceActions: Action[] = [
   {
     id: "agents.copyAgentReference",
     title: "Copy Agent Reference",
+    description:
+      "Copies the `@` reference of the Project view selection, or of the editor's file and selected lines, for pasting into a terminal agent.",
     category: "Edit",
     icon: "copy",
-    hidden: true,
-    run: ({ arg }) => {
-      const text = Array.isArray(arg) ? agentReferences(arg as ReferenceTarget[]) : null;
-      if (text) void copy(text);
+    when: "projectOpen",
+    keywords: ["agent", "reference", "mention", "path", "clipboard"],
+    run: async ({ arg }) => {
+      const targets = Array.isArray(arg) ? (arg as ReferenceTarget[]) : await contextTargets();
+      const text = agentReferences(targets);
+      if (text) await copy(text);
     },
   },
 ];

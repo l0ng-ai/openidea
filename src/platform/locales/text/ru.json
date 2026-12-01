@@ -3292,6 +3292,8 @@
   "Services actions": "Действия служб",
   "Session finished": "Сессия завершена",
   "Sessions from other apps": "Сессии из других приложений",
+  "Open in another app": "Открыта в другом приложении",
+  "Another app has this session open. Fork copies it so both can continue.": "Эта сессия открыта в другом приложении. Fork создаст копию, чтобы обе могли продолжить.",
   "Import Sessions…": "Импортировать сессии…",
   "Import Sessions": "Импорт сессий",
   "No sessions from other apps": "Нет сессий из других приложений",

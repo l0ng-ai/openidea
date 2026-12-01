@@ -28,6 +28,8 @@ interface Row {
   cwd: string | null;
   folder: string;
   updatedMs: number;
+  /** Open in another app, which would keep writing to it too. */
+  inUse: boolean;
 }
 
 interface Selection {
@@ -85,6 +87,7 @@ function ImportSessionsDialog() {
         cwd: s.cwd ?? null,
         folder: folderOf(s.cwd ?? null, root),
         updatedMs: s.updatedMs ?? 0,
+        inUse: s.inUse,
       }))
       .filter((r) => !importing.has(r.key))
       .filter(
@@ -106,6 +109,8 @@ function ImportSessionsDialog() {
   const chosen = sel.keys ? view.filter((r) => sel.keys!.has(r.key)) : lead >= 0 ? [view[lead]!] : [];
   const busy = progress !== null;
   const shown = !loading && !externalError;
+  // Importing a session another app has open would let both write to it: a fork is a safe copy.
+  const forkByDefault = chosen.some((r) => r.inUse);
 
   const select = (index: number, e?: KeyboardEvent | MouseEvent) => {
     if (busy) return;
@@ -156,10 +161,11 @@ function ImportSessionsDialog() {
     hideImportSessions();
   };
   const forkChosen = () => runChosen(true);
+  const runDefault = () => runChosen(forkByDefault);
   const onFilterKey = (e: KeyboardEvent) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      importChosen();
+      runDefault();
       return;
     }
     // Home / End move the caret in the filter text.
@@ -172,7 +178,7 @@ function ImportSessionsDialog() {
   const onListKey = (e: KeyboardEvent) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      importChosen();
+      runDefault();
     } else if (e.key.toLowerCase() === "a" && hasPrimaryModifier(e)) {
       e.preventDefault();
       selectAll();
@@ -199,6 +205,10 @@ function ImportSessionsDialog() {
                 ? tx`Forking ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…`
                 : tx`Importing ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…`}
             </span>
+          ) : shown && forkByDefault ? (
+            <span className={styles.chooserHint}>
+              <T>Another app has this session open. Fork copies it so both can continue.</T>
+            </span>
           ) : shown && matched.length > LISTED_MAX ? (
             <span className={styles.chooserHint}>
               <T>Only the 50 most recent sessions are shown.</T>
@@ -208,8 +218,18 @@ function ImportSessionsDialog() {
       }
       buttons={[
         { label: "Cancel", role: "cancel" },
-        { label: forkLabel, onClick: forkChosen, disabled: busy || !shown || !chosen.length },
-        { label: importLabel, role: "default", onClick: importChosen, disabled: busy || !shown || !chosen.length },
+        {
+          label: forkLabel,
+          role: forkByDefault ? "default" : undefined,
+          onClick: forkChosen,
+          disabled: busy || !shown || !chosen.length,
+        },
+        {
+          label: importLabel,
+          role: forkByDefault ? undefined : "default",
+          onClick: importChosen,
+          disabled: busy || !shown || !chosen.length,
+        },
       ]}
     >
       <div className={styles.chooser}>
@@ -230,7 +250,7 @@ function ImportSessionsDialog() {
           className={styles.chooserList}
           onKeyDown={onListKey}
           onDoubleClick={(e) => {
-            if ((e.target as Element).closest('[role="option"]')) importChosen();
+            if ((e.target as Element).closest('[role="option"]')) runDefault();
           }}
         >
           {loading ? (
@@ -259,6 +279,11 @@ function ImportSessionsDialog() {
                   <Icon name={providerIcon(r.provider)} size={16} label={providerName(r.provider)} />
                   <span className={styles.title}>{r.title}</span>
                   {r.folder && <span className={styles.chooserFolder}>{r.folder}</span>}
+                  {r.inUse && (
+                    <span className={styles.inUse} title={tx("Open in another app")}>
+                      <T>In use</T>
+                    </span>
+                  )}
                   <span className={styles.age}>{age(r.updatedMs)}</span>
                 </span>
               )}

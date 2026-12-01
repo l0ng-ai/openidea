@@ -77,7 +77,7 @@ import {
 } from "@/platform/projectPresentation";
 import { relativePath, useProject } from "@/platform/project";
 import { folderKind } from "./folderKind";
-import { PROJECT_TYPES } from "@/ui/projectType";
+import { PROJECT_TYPES, projectTypeFolderBadge } from "@/ui/projectType";
 import { useHomeDir } from "./home";
 import {
   compareNames,
@@ -365,9 +365,10 @@ const Row = memo(function Row({
       ? isConfiguredLibraryDirectory(node.path, root, validateProjectStructure(s.settings?.projectStructure).libraries)
       : false,
   );
+  const typeBadge = !deco.icon && projectType ? projectTypeFolderBadge(projectType) : undefined;
   const icon =
     deco.icon ??
-    (projectType
+    (projectType && !typeBadge
       ? PROJECT_TYPES[projectType].icon
       : node.dir || node.placeholder || node.icon
         ? iconFor(node, roots, root, build, detected, expanded, holdsOpen, libraryDir)
@@ -395,6 +396,7 @@ const Row = memo(function Row({
       data-project-path={node.placeholder ? undefined : node.path}
       data-project-key={node.key}
       data-project-icon={icon}
+      data-project-type-badge={typeBadge}
       data-dir={node.dir || undefined}
       data-unavailable={unavailable || undefined}
       title={deco.tooltip ?? hint ?? undefined}
@@ -408,6 +410,15 @@ const Row = memo(function Row({
           size={16}
           className={clsx(styles.icon, node.dir && styles.folderIcon, dimIcon && styles.faded)}
         />
+        {typeBadge && projectType && (
+          <Icon
+            name={typeBadge}
+            size={8}
+            className={clsx(styles.typeBadge, dimIcon && styles.faded)}
+            style={{ width: 8, height: 8 }}
+            label={PROJECT_TYPES[projectType].name}
+          />
+        )}
         {/* IDEA's symlink arrow, on file and folder links (the entry kind comes with the listing). */}
         {node.symlink && <Icon name="symlink-mark" size={16} className={styles.overlay} label="Symbolic link" />}
         {!!file?.runnable && icon !== "spring-boot" && icon !== "jvm-test" && (
@@ -761,7 +772,6 @@ export function ProjectView() {
     if (
       e.button !== 0 ||
       node.member ||
-      node.root ||
       node.placeholder ||
       node.readOnly ||
       isUnavailablePath(node.path) ||
@@ -773,6 +783,8 @@ export function ProjectView() {
     const startX = e.clientX,
       startY = e.clientY;
     let active = false;
+    // The rows the drag started on, roots included: they name the drag and fill its payload.
+    let nodes: ProjectNode[] = [];
     let paths: string[] = [];
     // What an OS drag out of the window carries: groups ("External Libraries") have no folder.
     let outPaths: string[] = [];
@@ -785,10 +797,18 @@ export function ProjectView() {
     // (IDEA's DnD autoscroll). Leaving the tree toward a drop target elsewhere (the terminal,
     // an editor) keeps it where it is: WebKit's own autoscroll of the pressed scroll container
     // would otherwise keep scrolling it toward the pointer. It never scrolls sideways: a pointer
-    // right of the tree would scroll its long rows out of view.
+    // right of the tree would scroll its long rows out of view, and the same autoscroll would
+    // jump the horizontal overlay thumb back and forth as keep() snapped scrollLeft back.
     const scroller = containerRef.current?.querySelector<HTMLElement>('[role="tree"]') ?? null;
     let held = scroller?.scrollTop ?? 0;
     const heldLeft = scroller?.scrollLeft ?? 0;
+    let overflowLocked = false;
+    const setOverflowX = (value: string) => {
+      if (!scroller) return;
+      const left = scroller.scrollLeft;
+      scroller.style.overflowX = value;
+      scroller.scrollLeft = left;
+    };
     let pointer: { x: number; y: number } | null = null;
     let frame = 0;
     const inside = (p: { x: number; y: number }) => {
@@ -812,7 +832,10 @@ export function ProjectView() {
       if (held !== before) {
         const target = folderAt(containerRef.current, pointer.x, pointer.y);
         setDropTarget(
-          target && !isReadOnlyPath(target.path) && !paths.some((p) => target.path === p || isInside(target.path, p))
+          paths.length &&
+            target &&
+            !isReadOnlyPath(target.path) &&
+            !paths.some((p) => target.path === p || isInside(target.path, p))
             ? target.key
             : null,
         );
@@ -833,14 +856,23 @@ export function ProjectView() {
         const m = selectModel(useProjectTree.getState());
         const keys = before.has(node.key) ? [...before] : [node.key];
         if (before.has(node.key)) setSelection(before, lead);
-        const nodes = keys.map((k) => m.byKey.get(k)).filter((n): n is ProjectNode => !!n && !n.root && !n.placeholder);
-        paths = nodes.map((n) => n.path);
-        outPaths = nodes.filter((n) => !n.group).map((n) => n.path);
-        if (!paths.length) return cleanup();
+        nodes = keys.map((k) => m.byKey.get(k)).filter((n): n is ProjectNode => !!n && !n.placeholder);
+        // A project root is a folder to a target outside the tree (the terminal, an editor, an
+        // agent composer), and PyCharm drags it the same way; moving one inside the tree is not a
+        // move we make, so it stays out of what an in-tree drop moves and out of an OS drag.
+        paths = nodes.filter((n) => !n.root).map((n) => n.path);
+        outPaths = nodes.filter((n) => !n.group && !n.root).map((n) => n.path);
+        if (!nodes.length) return cleanup();
         files = dragSession({
           type: FILES_DRAG,
           payload: nodes.map((n) => (n.dir ? `${n.path}/` : n.path)).join("\n"),
         });
+        // WebKit will not autoscroll a hidden axis, so the overlay thumb stays put
+        // instead of tracking the autoscroll/keep() fight (#7155).
+        if (!overflowLocked) {
+          overflowLocked = true;
+          setOverflowX("hidden");
+        }
       }
       // Leaving the window hands the files to an OS drag: the app they land on copies them.
       const viewport = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
@@ -856,13 +888,16 @@ export function ProjectView() {
       if (!frame) frame = requestAnimationFrame(edgeScroll);
       const target = folderAt(containerRef.current, ev.clientX, ev.clientY);
       const valid =
-        target && !isReadOnlyPath(target.path) && !paths.some((p) => target.path === p || isInside(target.path, p));
+        paths.length > 0 &&
+        target &&
+        !isReadOnlyPath(target.path) &&
+        !paths.some((p) => target.path === p || isInside(target.path, p));
       setDropTarget(valid ? target.key : null);
       if (target) files?.cancel();
       else files?.move(ev.clientX, ev.clientY);
       setDrag({
         paths,
-        label: paths.length === 1 ? nameOf(paths[0]!) : tx`${paths.length} items`,
+        label: nodes.length === 1 ? nameOf(nodes[0]!.path) : tx`${nodes.length} items`,
         x: ev.clientX,
         y: ev.clientY,
         copy: ev.altKey,
@@ -890,6 +925,10 @@ export function ProjectView() {
       cancelAnimationFrame(frame);
       frame = 0;
       pointer = null;
+      if (overflowLocked) {
+        overflowLocked = false;
+        setOverflowX("");
+      }
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", cleanup);

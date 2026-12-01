@@ -728,6 +728,21 @@ mod tests {
     }
 
     #[test]
+    fn java_analyzer_does_not_fill_empty_files() {
+        let reg = reg();
+        let java = reg.get(&LanguageId::new("java")).unwrap();
+        let analyzer = java.language_servers.iter().find(|s| s.name == "java-analyzer").unwrap();
+        assert_eq!(
+            analyzer
+                .initialization_options
+                .as_ref()
+                .and_then(|v| v.get("newFileTemplate"))
+                .and_then(toml::Value::as_bool),
+            Some(false)
+        );
+    }
+
+    #[test]
     fn angular_server_joins_typescript_and_html_in_angular_projects() {
         let reg = reg();
         let names = |lang: &str| -> Vec<String> {
