@@ -3,8 +3,10 @@
  * Read-only Attribute", also the status bar lock): asks, then flips the
  * file's writable bit and the open document's editability. Typing into a file
  * whose read-only attribute is set asks the same (IDEA's Clear Read-Only Status).
+ * File › File Properties › Line Separators (also the status bar widget) converts
+ * the document's line separators.
  */
-import { call, commands, isTauri } from "@/platform/ipc";
+import { call, commands, isTauri, type LineEnding } from "@/platform/ipc";
 import { basename } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
@@ -60,4 +62,20 @@ export function offerMakeWritable(model: DocModel): boolean {
     .then((ok) => ok && model.getMeta().readOnly && setFileWritable(model, true))
     .finally(() => (asking = null));
   return true;
+}
+
+/** Converts the document's line separators; the change is written on save. */
+export async function setLineSeparators(model: DocModel, lineEnding: LineEnding): Promise<void> {
+  const meta = model.getMeta();
+  if (meta.readOnly || lineEnding === meta.lineEnding) return;
+  try {
+    await model.manager.backend.setLineEnding(meta.doc, lineEnding);
+    model.setMeta({ lineEnding, dirty: true });
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot change line separators",
+      body: e instanceof Error ? e.message : String(e),
+    });
+  }
 }
