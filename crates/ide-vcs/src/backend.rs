@@ -42,6 +42,15 @@ pub trait BackendProvider: Send + Sync {
     /// there is none. An unreachable server or a missing client is `Ok(None)`
     /// or an error the host logs; either way the folder gets no backend.
     fn discover(&self, folder: &Path) -> IdeResult<Option<Arc<dyn Backend>>>;
+
+    /// A file or folder a working copy's root holds (Subversion's `.svn`, also in each
+    /// directory external). The host looks for it below the project root and content roots,
+    /// as it looks for nested `.git`, asks [`discover`](Self::discover) about each folder
+    /// holding it, and rescans when one appears. `None` (Perforce, which has no marker): only
+    /// the project root and content roots are asked.
+    fn marker(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// The version-control surface the Changes view, diff viewer, annotate and log
