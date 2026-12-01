@@ -101,6 +101,9 @@ impl Rev {
     }
 }
 
+/// When a status was read, `.svn/wc.db`'s time then, and the status.
+type LastStatus = (std::time::Instant, Option<std::time::SystemTime>, Vec<StatusEntry>);
+
 /// A working copy. Every command runs in its root, so `~/.subversion` (or the
 /// configured directory) and cached logins apply as they do in a terminal.
 #[derive(Debug)]
@@ -115,6 +118,9 @@ pub struct WorkingCopy {
     /// The lines of development last listed from the server, with when and from which URL
     /// ([`lines`](Self::lines)): the branch popup and the Log's branches pane ask often.
     pub(crate) lines_cache: parking_lot::Mutex<Option<(std::time::Instant, String, Vec<ide_vcs::Branch>)>>,
+    /// The last `svn status` of the whole working copy and the time `.svn/wc.db` had then:
+    /// the Changes view asks for the status and then for the changelists ([`recent_entries`](Self::recent_entries)).
+    last_status: parking_lot::Mutex<Option<LastStatus>>,
 }
 
 impl WorkingCopy {
@@ -148,6 +154,7 @@ impl WorkingCopy {
                 svn,
                 repository: RwLock::new(repository(&info)),
                 lines_cache: Default::default(),
+                last_status: Default::default(),
             }));
         }
         Ok(None)
@@ -260,6 +267,7 @@ impl WorkingCopy {
     }
 
     pub(crate) fn entries_at(&self, paths: &[PathBuf], flags: &[&str]) -> IdeResult<Vec<StatusEntry>> {
+        let db = self.db_time();
         let head = [&["status", "--xml", "--ignore-externals"], flags].concat();
         let outputs = if paths.is_empty() {
             self.each_batch(&head, std::slice::from_ref(&self.root))?
@@ -279,7 +287,28 @@ impl WorkingCopy {
         entries.retain(|e| e.item != "external");
         entries.sort_by(|a, b| a.path.cmp(&b.path));
         entries.dedup_by(|a, b| a.path == b.path);
+        if paths.is_empty() && flags.is_empty() {
+            *self.last_status.lock() = Some((std::time::Instant::now(), db, entries.clone()));
+        }
         Ok(entries)
+    }
+
+    /// The whole working copy's status read in the last two seconds, when no svn (the IDE's
+    /// or another) has written the working copy's database since; else read now. Edits to
+    /// files leave the database alone: this is for what only the database holds (changelists).
+    pub(crate) fn recent_entries(&self) -> IdeResult<Vec<StatusEntry>> {
+        if let Some((at, db, entries)) = self.last_status.lock().take()
+            && at.elapsed() < std::time::Duration::from_secs(2)
+            && db.is_some()
+            && db == self.db_time()
+        {
+            return Ok(entries);
+        }
+        self.entries(&[])
+    }
+
+    fn db_time(&self) -> Option<std::time::SystemTime> {
+        std::fs::metadata(self.wc_root.join(".svn").join("wc.db")).and_then(|m| m.modified()).ok()
     }
 
     /// [`entries`](Self::entries) of `paths` inside the working copy; none for none.

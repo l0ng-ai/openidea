@@ -1114,7 +1114,8 @@ impl Backend for WorkingCopy {
     /// list are the default list's, which is not reported.
     fn changelists(&self) -> IdeResult<Option<Vec<BackendChangelist>>> {
         let mut lists: std::collections::BTreeMap<String, Vec<ide_core::IpcPath>> = Default::default();
-        for entry in self.entries(&[])? {
+        // The status the Changes view just read: one `svn status` per refresh, not two.
+        for entry in self.recent_entries()? {
             if let Some(name) = entry.changelist {
                 lists.entry(name).or_default().push(PathBuf::from(entry.path).into());
             }

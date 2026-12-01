@@ -836,3 +836,46 @@ fn a_commit_of_more_paths_than_fit_a_command_line_uses_a_targets_file() {
         assert!(commit_line.contains("--targets") && commit_line.len() < 2_000, "{commit_line}");
     }
 }
+
+/// The Changes view reads the status and then the changelists: one `svn status` for both,
+/// and a list set since (here, or with svn in a terminal) is seen. (Review: two `svn status`
+/// per refresh.)
+#[cfg(unix)]
+#[test]
+fn changelists_after_the_status_take_its_svn_status() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(repo) = repo() else { return };
+    let plain = repo.checkout("wc");
+    let a = write(&plain, "a.txt", "a\n");
+    plain.files_added(std::slice::from_ref(&a)).unwrap();
+    commit(&plain, &[], "a");
+    let log = repo.base.join("argv.log");
+    let wrapper = repo.base.join("svn-wrapper");
+    std::fs::write(
+        &wrapper,
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n", log.display(), which("svn").unwrap().display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let ctx = Arc::new(ide_svn::SvnContext::new(ide_svn::Settings {
+        executable: Some(wrapper),
+        config_dir: Some(config_dir().to_path_buf()),
+        ..ide_svn::Settings::default()
+    }));
+    let wc = WorkingCopy::discover(plain.root(), ctx).unwrap().unwrap();
+    let statuses =
+        || std::fs::read_to_string(&log).unwrap_or_default().lines().filter(|l| l.starts_with("status")).count();
+
+    std::fs::write(&a, "changed\n").unwrap();
+    let ui = wc.create_changelist("ui", "").unwrap();
+    wc.move_to_changelist(std::slice::from_ref(&a), &ui).unwrap();
+    let before = statuses();
+    wc.status().unwrap();
+    assert_eq!(wc.changelists().unwrap().unwrap()[0].name, "ui");
+    assert_eq!(statuses(), before + 1, "{}", std::fs::read_to_string(&log).unwrap());
+
+    // Moved to another list with svn in a terminal, between the two reads: seen.
+    wc.status().unwrap();
+    repo.svn(wc.root(), &["changelist", "-q", "cli", "a.txt"]);
+    assert_eq!(wc.changelists().unwrap().unwrap()[0].name, "cli");
+}
