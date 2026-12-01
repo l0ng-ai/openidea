@@ -989,6 +989,15 @@ const TREE_ROWS: &[TreeRow] = &[
         ours: &[("source/addedDir", "_DMR"), ("source/addedDir/unv.txt", "_?")],
         excluded: &[],
     },
+    // IntelliJ disabled this row ("not a conflict since svn 1.7.7"); svn 1.15 reports it again.
+    TreeRow {
+        name: "DirToDir.MINE_EDIT_THEIRS_DELETE",
+        theirs: &[Op::Svn(&["delete", "-q", "source"])],
+        mine: &[Op::Write("source/s1.txt", "1*2*3\n")],
+        victim: "source",
+        ours: &[("source", "A"), ("source/s1.txt", "M")],
+        excluded: &[],
+    },
     TreeRow {
         name: "DirToDir.MINE_DELETE_THEIRS_EDIT",
         theirs: &[Op::Write("source/s1.txt", "edited\n")],
@@ -1184,6 +1193,22 @@ fn tree_row(repo: &Repo, base: &str, i: usize, row: &TreeRow) -> Vec<String> {
         "tree detail",
         details.iter().any(|d| d.kind == ide_vcs::ConflictKind::Tree && d.description.ends_with("upon update")),
         format!("{details:?}"),
+    );
+    // The description says what svn says (`svn info`: "Tree conflict: local file edit, incoming file delete or move upon update").
+    let said = repo.svn(ours.root(), &["info", row.victim]);
+    let said = said.lines().find_map(|l| l.strip_prefix("Tree conflict: ")).unwrap_or_default().to_owned();
+    let tree = details.iter().find(|d| d.kind == ide_vcs::ConflictKind::Tree);
+    check(
+        "svn's description",
+        tree.is_some_and(|d| d.description == said),
+        format!("ours {:?}, svn {said:?}", tree.map(|d| &d.description)),
+    );
+    // Both sides as svn records them (IntelliJ's SvnTreeConflictDataTest): an incoming
+    // addition has no left (older) version; every row has the right (incoming) one.
+    check(
+        "sides",
+        tree.is_some_and(|d| d.left.is_none() == said.contains(" add upon") && d.right.is_some()),
+        format!("{tree:?} for {said:?}"),
     );
     check("commit refused", ours.commit("x", &Default::default(), &|_: &Path| Ok(utf8())).is_err(), String::new());
 

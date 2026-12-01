@@ -436,13 +436,7 @@ impl WorkingCopy {
                     let revision = |v: &Option<xml::ConflictVersion>| v.as_ref()?.revision.map(|r| r.to_string());
                     details.push(ide_vcs::ConflictDetail {
                         kind: ide_vcs::ConflictKind::Tree,
-                        description: format!(
-                            "local {kind} {}, incoming {kind} {} upon {}",
-                            conflict.reason,
-                            conflict.action,
-                            conflict.operation,
-                            kind = conflict.node_kind
-                        ),
+                        description: self.tree_conflict_text(path).unwrap_or_else(|| tree_description(&conflict)),
                         property: None,
                         mine: None,
                         theirs: None,
@@ -455,6 +449,14 @@ impl WorkingCopy {
             }
         }
         Ok(details)
+    }
+
+    /// svn's own words for the tree conflict of `path` (`svn info`: "local file edit,
+    /// incoming file delete or move upon update"), which `--xml` does not give.
+    fn tree_conflict_text(&self, path: &Path) -> Option<String> {
+        let out = self.run(&[args(["info"]), vec![target(path)]].concat()).ok()?;
+        let text = String::from_utf8_lossy(&out);
+        text.lines().find_map(|l| l.strip_prefix("Tree conflict: ")).map(|l| l.trim().to_owned())
     }
 
     /// Resolves a tree conflict whose incoming change deleted `path` by taking
@@ -518,9 +520,57 @@ impl WorkingCopy {
     }
 }
 
+/// A tree conflict described as svn does, from its `--xml` fields: the local side is the
+/// victim's kind, the incoming side the kind of what came in (the right version, or the left
+/// one when nothing came in).
+fn tree_description(c: &xml::Conflict) -> String {
+    let kind_of = |v: &Option<xml::ConflictVersion>| v.as_ref().map(|v| v.kind.clone()).filter(|k| k != "none");
+    let incoming = kind_of(&c.right).or_else(|| kind_of(&c.left)).unwrap_or_else(|| c.node_kind.clone());
+    let reason = match c.reason.as_str() {
+        "edited" | "edit" => "edit",
+        "deleted" | "delete" => "delete",
+        "added" | "add" => "add",
+        "replaced" | "replace" => "replace",
+        "obstructed" => "obstruction",
+        other => other,
+    }
+    .replace('-', " ");
+    let action = match c.action.as_str() {
+        "delete" => "delete or move".to_owned(),
+        other => other.replace('-', " "),
+    };
+    format!("local {} {reason}, incoming {incoming} {action} upon {}", c.node_kind, c.operation)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn describes_tree_conflicts_as_svn_does() {
+        let side =
+            |kind: &str| Some(xml::ConflictVersion { revision: Some(2), path: "trunk/x".into(), kind: kind.into() });
+        let conflict = |node: &str, reason: &str, action: &str, left, right| xml::Conflict {
+            kind: "tree".into(),
+            operation: "update".into(),
+            base_file: None,
+            mine_file: None,
+            theirs_file: None,
+            prop_file: None,
+            node_kind: node.into(),
+            reason: reason.into(),
+            action: action.into(),
+            left,
+            right,
+        };
+        // A local file where a folder came in: the incoming side is the folder.
+        let c = conflict("file", "unversioned", "add", None, side("dir"));
+        assert_eq!(tree_description(&c), "local file unversioned, incoming dir add upon update");
+        let c = conflict("file", "edited", "delete", side("file"), side("none"));
+        assert_eq!(tree_description(&c), "local file edit, incoming file delete or move upon update");
+        let c = conflict("file", "moved-away", "edit", side("file"), side("file"));
+        assert_eq!(tree_description(&c), "local file moved away, incoming file edit upon update");
+    }
 
     #[test]
     fn reads_property_conflict_reports() {
