@@ -42,5 +42,5 @@
 
 .error {
   margin: 0;
-  color: var(--fg-error);
+  color: var(--danger);
 }
