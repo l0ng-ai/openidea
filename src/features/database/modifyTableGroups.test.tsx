@@ -46,6 +46,12 @@ const rows = (group: string) =>
 afterEach(() => useDatabase.setState({ dialog: null, details: {}, sources: [] } as never));
 
 describe("Modify Table's list (DataGrip)", () => {
+  it("can be resized from its window corner", () => {
+    open();
+    expect(screen.getByRole("dialog", { name: "Modify Table orders" })).toBeVisible();
+    expect(screen.getByRole("separator", { name: "Resize" })).toBeVisible();
+  });
+
   it("groups the columns, keys, foreign keys and indexes, and filters them by name or type", () => {
     open();
     expect(rows("Columns")).toEqual(["idinteger", "customer_idinteger", "notetext"]);
