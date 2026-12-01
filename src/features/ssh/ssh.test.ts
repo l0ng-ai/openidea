@@ -82,6 +82,9 @@ describe("askpass title", () => {
     const realm = "(<svn://host:3690> Project)";
     expect(askpassTitle({ kind: "secret", prompt: `Subversion password for 'ann' ${realm}:` })).toBe("Password");
     expect(askpassTitle({ kind: "text", prompt: `Subversion username ${realm}:` })).toBe("Username");
+    // Linux svn without a keyring asks before storing a password in plain text.
+    const plaintext = `ATTENTION!  Your password for authentication realm:\n\n   <svn://host:3690> Project\n\ncan only be stored to disk unencrypted!\n\nStore the password unencrypted?`;
+    expect(askpassTitle({ kind: "confirm", prompt: plaintext })).toBe("Subversion");
     const certificate = "Error validating server certificate for 'https://host':\n - Unknown issuer\n\nTrust it?";
     expect(askpassTitle({ kind: "confirm", prompt: certificate })).toBe("Subversion");
   });

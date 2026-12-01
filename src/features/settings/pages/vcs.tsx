@@ -131,7 +131,9 @@ function MappingsTable() {
   const selected = displayedRows.filter((row) => selection.keys.has(row.key));
   const selectedUnregistered = selected.filter((row) => row.unregistered);
   const canAdd = !selectedUnregistered.length || selectedUnregistered.length === selected.length;
-  const canRemove = selected.length > 0 && !selectedUnregistered.length;
+  // A working copy of another system is found by its own scan, not by these mappings: removing
+  // its row would change nothing.
+  const canRemove = selected.length > 0 && !selectedUnregistered.length && selected.every((row) => row.kind === "git");
 
   const setVcs = (key: string, vcs: VcsChoice) =>
     setMappings({

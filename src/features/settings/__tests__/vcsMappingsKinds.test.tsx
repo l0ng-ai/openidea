@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { iconMarkup } from "@/ui";
 
@@ -45,5 +45,10 @@ describe("Directory Mappings with a Subversion working copy", () => {
     const git = screen.getByText("<Project>").closest("tr")!;
     expect(within(git).getByLabelText(/VCS of/)).toBeInTheDocument();
     expect(within(git).queryByText("Subversion")).toBeNull();
+    // Its row cannot be removed: the mappings do not decide where working copies are.
+    fireEvent.click(row);
+    expect(screen.getByRole("button", { name: "Remove" })).toBeDisabled();
+    fireEvent.click(git);
+    expect(screen.getByRole("button", { name: "Remove" })).toBeEnabled();
   });
 });

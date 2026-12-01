@@ -50,11 +50,12 @@ export function answerAskpass(
 export function askpassTitle(
   p: Pick<AskpassPrompt, "kind" | "prompt">,
 ): "Password" | "Username" | "SSH Password" | "SSH" | "Subversion" {
-  // svn's own prompts (login, client certificate, an untrusted server certificate) come here too.
+  // svn's own prompts (login, client certificate, an untrusted server certificate, whether to
+  // store a password unencrypted) come here too.
   const svn =
     /^Subversion |^Client certificate |^Passphrase for client certificate |^Error validating server certificate /.test(
       p.prompt,
-    );
+    ) || /Store the password unencrypted\?$/.test(p.prompt);
   const https = /\bhttps?:\/\//i.test(p.prompt);
   if (p.kind === "secret") return https || svn ? "Password" : "SSH Password";
   if (svn) return p.kind === "text" && p.prompt.startsWith("Subversion username") ? "Username" : "Subversion";
