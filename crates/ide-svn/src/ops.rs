@@ -172,7 +172,12 @@ impl WorkingCopy {
     /// `svn lock`; `steal` takes a lock someone else holds.
     pub fn lock(&self, paths: &[PathBuf], comment: &str, steal: bool, cancel: &CancellationToken) -> IdeResult<()> {
         self.require_inside(paths)?;
-        let mut argv = args(["lock", "-m", comment]);
+        // From a file, as a commit message: `-m` takes a comment that names a file for a mistake.
+        let mut file = tempfile::NamedTempFile::new()?;
+        file.write_all(comment.as_bytes())?;
+        file.flush()?;
+        let mut argv = args(["lock", "--encoding", "UTF-8", "--force-log", "-F"]);
+        argv.push(file.path().into());
         if steal {
             argv.push("--force".into());
         }
@@ -196,7 +201,8 @@ impl WorkingCopy {
     pub fn set_changelist(&self, paths: &[PathBuf], name: Option<&str>) -> IdeResult<()> {
         self.require_inside(paths)?;
         let head = match name {
-            Some(name) => args(["changelist", name]),
+            // `--`: a list name may start with `-`.
+            Some(name) => args(["changelist", "--", name]),
             None => args(["changelist", "--remove"]),
         };
         for chunk in paths.chunks(BATCH) {
@@ -471,18 +477,19 @@ impl WorkingCopy {
     pub fn set_property(&self, path: &Path, name: &str, value: Option<&str>) -> IdeResult<()> {
         self.require_inside(&[path.to_path_buf()])?;
         match value {
-            None => self.run(&[args(["propdel", name]), vec![target(path)]].concat()).map(|_| ()),
+            None => self.run(&[args(["propdel", "--", name]), vec![target(path)]].concat()).map(|_| ()),
             Some(value) => {
                 let mut file = tempfile::NamedTempFile::new()?;
                 file.write_all(value.as_bytes())?;
                 file.flush()?;
-                let mut argv = args(["propset", name]);
+                let mut argv = args(["propset"]);
                 // `--encoding` applies to svn's own text properties only; others keep the bytes as written.
                 if name.starts_with("svn:") {
                     argv.extend(args(["--encoding", "UTF-8"]));
                 }
                 argv.push("-F".into());
                 argv.push(file.path().into());
+                argv.extend(args(["--", name]));
                 argv.push(target(path));
                 self.run(&argv).map(|_| ())
             }

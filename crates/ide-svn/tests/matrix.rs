@@ -1224,3 +1224,163 @@ fn tree_row(repo: &Repo, base: &str, i: usize, row: &TreeRow) -> Vec<String> {
     }
     failures
 }
+
+/// Undo of the project tree's moves: the IDE moves the file back, and svn is where it
+/// started. IntelliJ SvnRenameTest (testUndoRename, testUndoMovePackage, testUndoNewMove,
+/// testUndoCommittedRenameFile, testDoubleRename, testRollbackRenameWithUnversioned).
+#[test]
+fn m4_undo_of_ide_moves() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    let mv = |from: &str, to: &str| {
+        std::fs::create_dir_all(p(to).parent().unwrap()).unwrap();
+        std::fs::rename(p(from), p(to)).unwrap();
+        wc.file_moved(&p(from), &p(to)).unwrap();
+    };
+    write(&wc, "a.txt", "a\n");
+    write(&wc, "d/f.txt", "f\n");
+    wc.files_added(&[p("a.txt"), p("d")]).unwrap();
+    commit(&wc, &[], "base");
+
+    mv("a.txt", "b.txt");
+    mv("b.txt", "a.txt");
+    assert!(wc.status().unwrap().is_empty(), "{:?}\n{}", rows(&wc), svn_status(&repo, &wc));
+
+    // a -> b -> c: one move, from a to c.
+    mv("a.txt", "b.txt");
+    mv("b.txt", "c.txt");
+    let moved = wc.status().unwrap();
+    assert_eq!(
+        moved.iter().map(|f| (f.rel_path.as_str(), f.renamed_from.as_deref())).collect::<Vec<_>>(),
+        [("c.txt", Some("a.txt"))],
+        "{}",
+        svn_status(&repo, &wc)
+    );
+    mv("c.txt", "a.txt");
+    assert!(wc.status().unwrap().is_empty(), "{:?}", rows(&wc));
+
+    // A folder with an unversioned file in it, and back.
+    write(&wc, "d/u.txt", "u\n");
+    mv("d", "d2");
+    mv("d2", "d");
+    assert_eq!(rows(&wc), ["d/u.txt:Untracked"], "{}", svn_status(&repo, &wc));
+    std::fs::remove_file(p("d/u.txt")).unwrap();
+
+    // A new file, moved and back: still new where it was.
+    write(&wc, "n.txt", "n\n");
+    wc.files_added(&[p("n.txt")]).unwrap();
+    mv("n.txt", "sink/n.txt");
+    assert_eq!(rows(&wc), ["sink/n.txt:Added"]);
+    mv("sink/n.txt", "n.txt");
+    // The folder the move made stays, empty and added, until discarded too.
+    assert_eq!(rows(&wc), ["n.txt:Added", "sink:Added"]);
+    wc.discard(&[p("n.txt"), p("sink")]).unwrap();
+    assert!(!p("sink").exists() && !p("n.txt").exists());
+    assert!(wc.status().unwrap().is_empty(), "{:?}\n{}", rows(&wc), svn_status(&repo, &wc));
+
+    // A committed rename undone: a rename the other way.
+    mv("a.txt", "b.txt");
+    commit(&wc, &[], "rename");
+    mv("b.txt", "a.txt");
+    let back = wc.status().unwrap();
+    assert_eq!(
+        back.iter().map(|f| (f.rel_path.as_str(), f.renamed_from.as_deref())).collect::<Vec<_>>(),
+        [("a.txt", Some("b.txt"))]
+    );
+}
+
+/// A binary file in conflict has no `.mine` and no markers; a property conflict leaves a
+/// `.prej` report. Neither file is a change of its own. update_tests.py
+/// (update_binary_file), move_tests.py (move_conflict_markers).
+#[test]
+fn m4_binary_and_property_conflicts() {
+    let Some(repo) = repo() else { return };
+    let cancel = CancellationToken::new();
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    std::fs::write(p("img.bin"), [0u8, 1, 2, 3, 0xff]).unwrap();
+    write(&wc, "d/f.txt", "f\n");
+    wc.files_added(&[p("img.bin"), p("d")]).unwrap();
+    commit(&wc, &[], "base");
+    let other = repo.checkout("other");
+    std::fs::write(other.root().join("img.bin"), [0u8, 9, 9]).unwrap();
+    other.set_property(&other.root().join("d"), "color", Some("theirs")).unwrap();
+    commit(&other, &[], "theirs");
+
+    std::fs::write(p("img.bin"), [0u8, 7, 7]).unwrap();
+    wc.set_property(&p("d"), "color", Some("mine")).unwrap();
+    wc.update(&[], None, &cancel).unwrap();
+    assert_eq!(rows(&wc), ["d:Conflicted", "img.bin:Conflicted"], "{}", svn_status(&repo, &wc));
+    assert!(!p("img.bin.mine").exists() && p("d/dir_conflicts.prej").exists());
+    let versions = wc.conflict_versions(&p("img.bin"), utf8()).unwrap();
+    assert!(versions.binary, "{versions:?}");
+    assert_eq!(std::fs::read(p("img.bin")).unwrap(), [0u8, 7, 7], "no markers in a binary file");
+
+    wc.accept_conflict_side(&[p("img.bin")], ide_vcs::ConflictSide::Theirs).unwrap();
+    assert_eq!(std::fs::read(p("img.bin")).unwrap(), [0u8, 9, 9]);
+    wc.accept_conflict_side(&[p("d")], ide_vcs::ConflictSide::Ours).unwrap();
+    assert_eq!(wc.properties(&p("d")).unwrap(), [("color".to_owned(), "mine".to_owned())]);
+    assert!(!p("d/dir_conflicts.prej").exists());
+    assert_eq!(rows(&wc), ["d:Modified"]);
+}
+
+// ---- 5. changelists ----
+
+fn list_files(wc: &ide_svn::WorkingCopy) -> Vec<(String, Vec<String>)> {
+    wc.changelists()
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .map(|l| (l.name, l.files.iter().map(|f| wc.rel(&f.0)).collect()))
+        .collect()
+}
+
+/// svn's own changelist rules, seen through the backend: names with spaces and other
+/// scripts, a move keeps the list, a folder is in no list, a commit empties the list.
+/// changelist_tests.py (move_keeps_changelist, add_remove_changelists), IntelliJ
+/// SvnNativeListsTest (testMove).
+#[test]
+fn m5_changelist_rules() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "a.txt", "a\n");
+    write(&wc, "d/f.txt", "f\n");
+    wc.files_added(&[p("a.txt"), p("d")]).unwrap();
+    commit(&wc, &[], "base");
+    std::fs::write(p("a.txt"), "edited\n").unwrap();
+    std::fs::write(p("d/f.txt"), "edited\n").unwrap();
+
+    for name in ["my list 列表 🎉", "Changes", "-starts-with-dash"] {
+        let id = wc.create_changelist(name, "").unwrap();
+        wc.move_to_changelist(&[p("a.txt")], &id).unwrap();
+        assert_eq!(list_files(&wc), [(name.to_owned(), vec!["a.txt".to_owned()])]);
+        assert!(svn_status(&repo, &wc).contains(&format!("--- Changelist '{name}':")));
+    }
+    // Lock comments and property names that look like options or files.
+    let cancel = CancellationToken::new();
+    for comment in ["-m", "a.txt", "说明 🎉\nsecond line"] {
+        wc.lock(&[p("a.txt")], comment, false, &cancel).unwrap();
+        assert_eq!(wc.entries(&[p("a.txt")]).unwrap()[0].lock.as_ref().unwrap().comment, comment);
+        wc.unlock(&[p("a.txt")], false, &cancel).unwrap();
+    }
+    wc.set_property(&p("a.txt"), "-odd", Some("v")).unwrap_err();
+    // A folder is in no list (svn has none for folders); asking leaves it out, without failing.
+    let id = wc.create_changelist("dirs", "").unwrap();
+    wc.move_to_changelist(&[p("d")], &id).unwrap();
+    assert!(!list_files(&wc).iter().any(|(n, _)| n == "dirs"), "{:?}", list_files(&wc));
+
+    // A move: the new path is in the list, and so is the deleted source.
+    std::fs::rename(p("a.txt"), p("b.txt")).unwrap();
+    wc.file_moved(&p("a.txt"), &p("b.txt")).unwrap();
+    let files = &list_files(&wc)[0];
+    assert_eq!(
+        (files.0.as_str(), files.1.clone()),
+        ("-starts-with-dash", vec!["a.txt".to_owned(), "b.txt".to_owned()])
+    );
+    // The commit of the list's files empties it.
+    commit(&wc, &[p("b.txt")], "the list");
+    assert!(list_files(&wc).is_empty(), "{:?}", list_files(&wc));
+    assert_eq!(rows(&wc), ["d/f.txt:Modified"]);
+}

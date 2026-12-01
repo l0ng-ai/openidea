@@ -51,7 +51,8 @@ export function reconcile(
   const files = { ...state.files };
   let dirty = false;
   const listId = (name: string): string => {
-    const known = lists.find((l) => l.name === name);
+    // Never the default list, which is "in no list" there, even when an svn list has its name.
+    const known = lists.find((l) => l.name === name && l.id !== DEFAULT_LIST_ID);
     if (known) return known.id;
     const list: Changelist = { id: `backend:${name}`, name, comment: "" };
     lists = [...lists, list];

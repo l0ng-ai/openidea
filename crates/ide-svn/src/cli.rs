@@ -291,7 +291,8 @@ impl Svn {
     fn run_once(&self, args: &[OsString], timeout: Duration, cancel: Option<&CancellationToken>) -> IdeResult<Vec<u8>> {
         let settings = self.ctx.settings();
         let exe = checked_executable(&settings)?;
-        let mut argv = args.to_vec();
+        // Options of every command go right after the subcommand, ahead of a `--` in `args`.
+        let mut argv: Vec<OsString> = Vec::new();
         if let Some(dir) = &settings.config_dir {
             argv.push("--config-dir".into());
             argv.push(dir.into());
@@ -310,6 +311,9 @@ impl Svn {
         }
         let prompts = self.ctx.prompts.read().clone().filter(|_| settings.interactive && stdin.is_none());
         argv.push(if prompts.is_some() { "--force-interactive" } else { "--non-interactive" }.into());
+        let split = args.len().min(1);
+        let argv: Vec<OsString> =
+            args[..split].iter().cloned().chain(argv).chain(args[split..].iter().cloned()).collect();
         let mut cmd = Command::new(&exe);
         cmd.current_dir(&self.cwd).args(&argv);
         for (key, value) in &settings.env {
