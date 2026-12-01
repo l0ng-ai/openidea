@@ -58,8 +58,14 @@ pub fn config_dir() -> &'static Path {
     DIR.get_or_init(|| {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("svn-test-config");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("config"), "[auth]\npassword-stores =\n").unwrap();
-        std::fs::write(dir.join("servers"), "[global]\nstore-passwords = no\nstore-auth-creds = no\n").unwrap();
+        // Each test binary writes them: whole files put in place, never one half written.
+        let put = |name: &str, text: &str| {
+            let temp = dir.join(format!("{name}.{}", std::process::id()));
+            std::fs::write(&temp, text).unwrap();
+            std::fs::rename(&temp, dir.join(name)).unwrap();
+        };
+        put("config", "[auth]\npassword-stores =\n");
+        put("servers", "[global]\nstore-passwords = no\nstore-auth-creds = no\n");
         dir
     })
 }
@@ -154,8 +160,10 @@ pub fn log(wc: &WorkingCopy, query: LogQuery) -> Vec<String> {
 }
 
 /// What `svn status` says about the working copy, as `XYZ path` lines (the first 7 columns).
+/// `svn status` as svn prints it, with `/` between folders on Windows too (svn writes `\`).
 pub fn svn_status(repo: &Repo, wc: &WorkingCopy) -> String {
-    repo.svn(wc.root(), &["status"])
+    let out = repo.svn(wc.root(), &["status"]);
+    if cfg!(windows) { out.replace('\\', "/") } else { out }
 }
 
 /// `kinds` of the Changes view, as `path:kind` strings, sorted.
@@ -177,10 +185,14 @@ impl Drop for Svnserve {
 
 /// `svnserve` serving `repo` on a free port of 127.0.0.1, and its `svn://` URL. Threads, not
 /// forks (a forked svnserve can crash in the repository's SQLite cache on macOS). A port taken
-/// between looking it up and listening is tried again with another.
+/// between looking it up and listening is tried again with another. It has started when it
+/// writes its pid file, which it does once it listens (another process answering on the port
+/// does not count).
 pub fn svnserve(repo: &Path) -> (Svnserve, String) {
-    for _ in 0..5 {
+    let pids = tempfile::tempdir().unwrap();
+    for attempt in 0..5 {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let pid_file = pids.path().join(format!("{attempt}.pid"));
         let mut child = Svnserve(
             Command::new("svnserve")
                 .args([
@@ -191,15 +203,17 @@ pub fn svnserve(repo: &Path) -> (Svnserve, String) {
                     "127.0.0.1",
                     "--listen-port",
                     &port.to_string(),
-                    "-r",
+                    "--pid-file",
                 ])
+                .arg(&pid_file)
+                .arg("-r")
                 .arg(repo)
                 .spawn()
                 .unwrap(),
         );
         let started = std::time::Instant::now();
         loop {
-            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            if pid_file.is_file() {
                 return (child, format!("svn://127.0.0.1:{port}"));
             }
             if child.0.try_wait().unwrap().is_some() {

@@ -93,7 +93,8 @@ fn merging_a_branch_that_others_were_copied_from() {
     b.repo.svn(&b.repo.base, &["checkout", "-q", &format!("{}/branches/b3", b.repo.url), dest.to_str().unwrap()]);
     let b3 = WorkingCopy::discover(&dest, ctx()).unwrap().unwrap();
     merge(&b3, "^/branches/b4", None);
-    assert!(b3.status().unwrap().len() <= 1, "nothing of b4 is new to b3: {:?}", rows(&b3));
+    // Only the merge information changes on the root: no file of b4 is new to b3.
+    assert_eq!(rows(&b3), [":Modified"]);
 }
 
 /// `testSelectRevisionsWithQuickSelectCheckForLocalChanges`: one of three branch revisions

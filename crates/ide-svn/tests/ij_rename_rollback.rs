@@ -300,6 +300,9 @@ fn undo_of_moves_across_folders() {
     );
     wc.discard(&rollback_paths(&wc, "")).unwrap();
     update(&wc);
+    // Rolled back: the committed move stays, nothing is left to commit.
+    assert!(wc.status().unwrap().is_empty(), "{}", svn_status(&repo, &wc));
+    assert!(p("second/child/a.txt").is_file() && !p("first/child").exists());
 
     // A new file moved between committed folders and back: new where it was.
     write(&wc, "source/n.txt", "n\n");

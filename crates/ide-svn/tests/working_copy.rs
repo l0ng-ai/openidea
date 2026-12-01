@@ -872,6 +872,8 @@ fn changelists_after_the_status_take_its_svn_status() {
     std::fs::write(&a, "changed\n").unwrap();
     let ui = wc.create_changelist("ui", "").unwrap();
     wc.move_to_changelist(std::slice::from_ref(&a), &ui).unwrap();
+    // A database written less than a second ago is not relied on (file times in whole seconds).
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     let before = statuses();
     wc.status().unwrap();
     assert_eq!(wc.changelists().unwrap().unwrap()[0].name, "ui");
@@ -914,6 +916,8 @@ fn the_line_is_read_again_only_when_the_working_copy_changed() {
     repo.svn(&repo.base, &["copy", "-q", "--parents", "-m", "feature", &format!("{}/trunk", repo.url), &feature]);
     let (wc, log) = logged(&repo, &plain);
     let infos = || std::fs::read_to_string(&log).unwrap_or_default().lines().filter(|l| l.starts_with("info")).count();
+    // A database written less than a second ago is not relied on (file times in whole seconds).
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     let before = infos();
     for _ in 0..3 {
         assert_eq!(wc.head_label().as_deref(), Some("trunk"));

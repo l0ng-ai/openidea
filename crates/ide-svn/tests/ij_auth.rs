@@ -616,21 +616,24 @@ fn unreachable_servers_and_rejected_logins_are_told_apart() {
         WorkingCopy::checkout(url, None, &dest, Depth::Infinity, ctx.clone(), &cancel).unwrap_err()
     };
     let closed = free_port();
-    let cases = [
-        (format!("http://127.0.0.1:{closed}/repo"), ""),
-        (format!("svn://127.0.0.1:{closed}/repo"), "Connection refused"),
-        (format!("{}/repo", http_server(Answer::Close).0), "unexpectedly closed"),
-        (format!("{}/repo", http_server(Answer::Reset).0), "reset by peer"),
-        (format!("{}/repo", http_server(Answer::Garbage).0), "improper HTTP response"),
-        ("http://nonexistent.invalid/repo".to_owned(), ""),
-        ("svn://nonexistent.invalid/repo".to_owned(), ""),
+    // The reason as svn passes it on, in any of the system's words (Windows: Winsock's;
+    // a name lookup: APR's E670xxx from getaddrinfo, E731001 on Windows).
+    let refused: &[&str] = &["Connection refused", "actively refused"];
+    let cases: [(String, &[&str]); 7] = [
+        (format!("http://127.0.0.1:{closed}/repo"), &["unexpectedly closed", "refused"]),
+        (format!("svn://127.0.0.1:{closed}/repo"), refused),
+        (format!("{}/repo", http_server(Answer::Close).0), &["unexpectedly closed"]),
+        (format!("{}/repo", http_server(Answer::Reset).0), &["reset by peer", "forcibly closed"]),
+        (format!("{}/repo", http_server(Answer::Garbage).0), &["improper HTTP response"]),
+        ("http://nonexistent.invalid/repo".to_owned(), &["E670", "E731001"]),
+        ("svn://nonexistent.invalid/repo".to_owned(), &["Unknown hostname"]),
     ];
-    for (url, reason) in cases {
+    for (url, reasons) in cases {
         let err = checkout(&url);
         assert_eq!(err.kind, ErrorKind::Unavailable, "{url}: {err:?}");
         assert!(err.message.starts_with("Subversion server is unreachable"), "{url}: {err:?}");
         assert!(err.message.contains(&format!("Unable to connect to a repository at URL '{url}'")), "{err:?}");
-        assert!(err.message.contains(reason), "{url}: {err:?}");
+        assert!(reasons.iter().any(|r| err.message.contains(r)), "{url} {reasons:?}: {err:?}");
         assert!(!ide_svn::is_login_required(&err), "{url}: {err:?}");
     }
     let err = checkout(&format!("{}/repo", http_server(Answer::Login).0));
