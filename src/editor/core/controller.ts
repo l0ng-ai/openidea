@@ -1081,7 +1081,7 @@ export class EditorController implements SlotHost {
             { kind: "separator" },
             localHistoryMenu(slot.model.path),
             {
-              label: vcsMenuLabel(),
+              label: vcsMenuLabel([slot.model.path]),
               submenu: gitMenuItems({ paths: [slot.model.path], file: true, ignore: true, editorSelection: true }),
             },
             { kind: "separator" },
@@ -2692,7 +2692,7 @@ export class EditorController implements SlotHost {
             localHistoryMenu(path),
             ...(inProject
               ? ([
-                  { label: vcsMenuLabel(), submenu: gitMenuItems({ paths: [path], file: true, ignore: true }) },
+                  { label: vcsMenuLabel([path]), submenu: gitMenuItems({ paths: [path], file: true, ignore: true }) },
                 ] as MenuItem[])
               : []),
             { kind: "separator" },

@@ -29,7 +29,7 @@ import type {
   SymbolKind,
 } from "@/bindings";
 import { getContext } from "@/platform/context";
-import { getAction, isActionVisible } from "@/platform/actions";
+import { contextFor, getAction, isActionVisible } from "@/platform/actions";
 import { notifyEach } from "@/platform/listeners";
 import type { ProjectType } from "@/ui/projectType";
 import type { MenuItem } from "@/ui/Menu";
@@ -1670,9 +1670,9 @@ export interface GitMenuContext {
  * per-menu groups in sync). Items are plain action rows, so unregistered actions
  * disappear and `vcsAvailable` gates enablement on its own.
  */
-/** The label of the shared version control submenu: the selected root's system. */
-export function vcsMenuLabel(): string {
-  return getContext().vcsKind === "subversion" ? "Subversion" : "Git";
+/** The label of the shared version control submenu: the system of `paths`' root, else the selected root's. */
+export function vcsMenuLabel(paths?: readonly string[]): string {
+  return contextFor(paths?.length ? [...paths] : undefined).vcsKind === "subversion" ? "Subversion" : "Git";
 }
 
 export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: GitMenuContext): MenuItem[] {
@@ -1681,15 +1681,17 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
   const single = paths.length === 1 ? paths[0]! : null;
   // Unregistered actions drop out (the project view's submenu() never shows an empty menu).
   // So do actions the root's version control system does not have (`visibleWhen`).
+  // The system of the files the menu is for, not of the selected root (a mixed project).
+  const ctx = contextFor(some ? [...paths] : undefined);
   const listed = (id: string): boolean => {
     const a = getAction(id);
-    return !!a && isActionVisible(a);
+    return !!a && isActionVisible(a, ctx);
   };
   const act = (action: string, label?: string): MenuItem | null =>
     listed(action) ? { kind: "action", action, arg, ...(label ? { label } : {}) } : null;
   const action = (id: string, label?: string): MenuItem | null =>
     listed(id) ? { kind: "action", action: id, ...(label ? { label } : {}) } : null;
-  const svn = getContext().vcsKind === "subversion";
+  const svn = ctx.vcsKind === "subversion";
   const nonNull = (items: (MenuItem | null)[]): MenuItem[] => items.filter((i): i is MenuItem => i !== null);
   const ignoreSubmenu = ignore
     ? nonNull([act("vcs.ignoreShared", ".gitignore"), act("vcs.ignoreLocal", ".git/info/exclude")])

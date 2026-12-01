@@ -144,7 +144,8 @@ import type { FileStatus } from "@/bindings";
 import { OperationBanner } from "./operations";
 import { runOp } from "./ops";
 import { ShelfPanel, loadShelves, useShelf } from "./shelf";
-import { existsOnDisk, refreshNow, useAnyGit, useVcs, useVcsKind } from "./store";
+import { existsOnDisk, refreshNow, useAnyGit, useVcs } from "./store";
+import { useCommitTargetsGit } from "./commitSelection";
 import { StashesPanel } from "./StashesPanel";
 import { saveVcsSetting } from "./settingsUi";
 import { TOGGLE_IGNORED_FILES, useIgnoredFiles } from "./ignoredFiles";
@@ -1453,7 +1454,7 @@ export function CommitMessageField({
   chooseAmendTarget?: boolean;
   onOpenToolWindow?: () => void;
 }) {
-  const git = useVcsKind() === "git";
+  const git = useCommitTargetsGit();
   const message = useCommit((s) => s.message);
   const amend = useCommit((s) => s.amend);
   const focusTick = useCommit((s) => s.focusTick);
@@ -1657,7 +1658,7 @@ export const commitAndPushLabel = (amend: boolean) => (amend ? "Amend and Pushâ€
 
 /** The message and the Commit buttons of the Commit tool window. */
 function CommitPanel({ included }: { included: number }) {
-  const git = useVcsKind() === "git";
+  const git = useCommitTargetsGit();
   const amend = useCommit((s) => s.amend);
   const author = useCommit((s) => s.author.trim());
   const authorDate = useCommit((s) => s.authorDate);

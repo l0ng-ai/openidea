@@ -144,6 +144,21 @@ interface PlannedCommit extends CommitPlan {
   stagedRepositorySelection: boolean;
 }
 
+/**
+ * Whether the commit goes to a Git repository: some checked file is in one (or, with none
+ * checked, the selected root is one). Git's options (Amend, Commit and Push, author, sign-off,
+ * hooks) follow it, not the selected root, in a project with Git and Subversion roots.
+ */
+export function useCommitTargetsGit(): boolean {
+  useCommit((s) => s.checks);
+  useCommit((s) => s.amend);
+  useVcs((s) => s.status);
+  useVcs((s) => s.kinds);
+  useVcs((s) => s.repo);
+  const repositories = currentPlan().repositories;
+  return repositories.length ? repositories.some((repo) => vcsKindOf(repo) === "git") : vcsKindOf() === "git";
+}
+
 /** The included changes and their target repositories from a single status snapshot. */
 export function currentPlan(): PlannedCommit {
   const { status, root, roots } = useVcs.getState();

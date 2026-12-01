@@ -10,7 +10,7 @@ import { addedThenDeleted, filesOf, groupOf, renamedFromPath, type ChangeNode, t
 import { withListDefaults } from "./changelists";
 import { rootOf, stripSlash } from "./model";
 import { useCommit } from "./commitStore";
-import { useVcs, useVcsKind, vcsKindOf } from "./store";
+import { useVcs } from "./store";
 
 export const STAGE_WITHOUT_CONTENT = "vcs.stageWithoutContent";
 export const STAGE_ALL_TRACKED = "vcs.stageAllTracked";
@@ -22,15 +22,20 @@ const enabled = (vcs: { git: { stagingArea: boolean }; commit: { nonModal: boole
   vcs.git.stagingArea && vcs.commit.nonModal;
 
 /**
- * Whether the Commit tool window works on the index (only with the non-modal commit interface,
- * and only for Git: a Subversion working copy has no index).
+ * Whether the Commit tool window works on the index: only with the non-modal commit interface,
+ * and only when every root is a Git repository, whichever is selected (as IntelliJ: a
+ * Subversion working copy has no index, and its files would never leave "Unstaged").
  */
-export const stagingAreaOn = () => enabled(workflowSettings().vcs) && vcsKindOf() === "git";
+export const stagingAreaOn = () => enabled(workflowSettings().vcs) && allGit(useVcs.getState());
 
 export const useStagingArea = () => {
-  const git = useVcsKind() === "git";
+  const git = useVcs(allGit);
   return useWorkflowSettings((s) => enabled(s.vcs)) && git;
 };
+
+function allGit(s: { roots: readonly string[]; kinds: Readonly<Record<string, string>> }): boolean {
+  return s.roots.every((root) => (s.kinds[root] ?? "git") === "git");
+}
 export const onStagingAreaChange = (listener: () => void) => onWorkflowSettingsChange((s) => enabled(s.vcs), listener);
 
 export const isIntentToAdd = (file: FileStatus) => file.staged === null && file.unstaged === "added";

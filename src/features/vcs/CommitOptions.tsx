@@ -20,7 +20,7 @@ import { setCommitAuthor, useCommit } from "./commitStore";
 import { useStagingArea } from "./staging";
 import { setCommitTestSelection, useCommitTestSelection } from "./commitTests";
 import styles from "./CommitView.module.css";
-import { useVcsKind } from "./store";
+import { useCommitTargetsGit } from "./commitSelection";
 
 type CommitCheck =
   | "reformat"
@@ -161,7 +161,7 @@ export function CommitOptionsBody({
   const c = useWorkflowSettings((s) => s.vcs.commit);
   const staging = useStagingArea();
   // Author, sign-off and hooks are Git's; a Subversion commit has only the checks.
-  const git = useVcsKind() === "git";
+  const git = useCommitTargetsGit();
   const savingCommitAll = useRunningActions((s) => s.running.has("vcs.toggleCommitAllWhenNothingStaged"));
   const contributed = useCommitCheckProviders((s) => s.providers).flatMap((p) => p.checks());
   const check = (key: CommitCheck, label: string, extra?: ReactNode) => (

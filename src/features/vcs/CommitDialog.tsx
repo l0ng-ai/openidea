@@ -17,7 +17,8 @@ import {
   useIncludedCount,
 } from "./CommitView";
 import { openDialog } from "./dialogs";
-import { useVcs, useVcsKind } from "./store";
+import { useVcs } from "./store";
+import { useCommitTargetsGit } from "./commitSelection";
 import viewStyles from "./CommitView.module.css";
 import styles from "./CommitDialog.module.css";
 
@@ -46,7 +47,7 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
   const amend = useCommit((s) => s.amend);
   const blocked = useCommit((s) => !!s.checkResult?.blocked && !s.checkResult.stale);
   const remoteBusy = useVcs((s) => s.remoteBusy);
-  const git = useVcsKind() === "git";
+  const git = useCommitTargetsGit();
   const runner = useCommitRunner(included, onClose);
   return (
     <Dialog

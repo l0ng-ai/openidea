@@ -399,7 +399,7 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
     push(
       submenu(
         "git",
-        vcsMenuLabel(),
+        vcsMenuLabel(nodes.map((n) => n.path)),
         [
           // Shared with the editor and editor tab menus (IDEA keeps the per-menu groups in sync).
           ...gitMenuItems({

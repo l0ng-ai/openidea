@@ -7,6 +7,7 @@ import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowS
 import { installBackendChangelists } from "./backendChangelists";
 import { gateByVcsKind } from "./vcsKind";
 import { registerVcsToolWindow } from "./vcsToolWindow";
+import { installVcsArgContext } from "./vcsArgContext";
 import { installGitEnabledContext, whileGitEnabled } from "@/platform/gitEnabled";
 import { useTodoSettings } from "@/platform/todo";
 import { editorsFor, registerEditorContribution } from "@/editor/api";
@@ -217,6 +218,7 @@ function registerGitContributions(): () => void {
     activateConflictBanner(),
     trackCommitWindow(),
     registerVcsToolWindow(),
+    installVcsArgContext(),
     registerEditorContribution({
       id: "vcs.changeMarkers",
       order: 60,

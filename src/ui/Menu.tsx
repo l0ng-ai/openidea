@@ -104,7 +104,7 @@ export function resolveMenuItems(items: MenuItem[]): Resolved[] {
     }
     if (item.kind === "action") {
       const a = getAction(item.action);
-      if (!a || !isActionVisible(a)) return;
+      if (!a || !isActionVisible(a, undefined, item.arg)) return;
       out.push({
         kind: "item",
         key: typeof item.arg === "string" ? `${item.action}|${item.arg}` : item.action,

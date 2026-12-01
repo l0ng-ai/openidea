@@ -224,7 +224,36 @@ export function allActions(): Action[] {
   return [...useActions.getState().actions.values()];
 }
 
+/** Context keys an action's argument implies (the paths or commits it acts on). */
+export type ArgContext = (arg: unknown) => Partial<ContextKeys> | null;
+const argContexts: ArgContext[] = [];
+
+/**
+ * Lets the context keys follow what an action acts on: a menu row's paths or commits may
+ * belong to another repository than the selected one (a Git file while a Subversion root is
+ * selected). The keys it returns override the window's for that action call.
+ */
+export function registerArgContext(fn: ArgContext): () => void {
+  argContexts.push(fn);
+  return () => {
+    const i = argContexts.indexOf(fn);
+    if (i >= 0) argContexts.splice(i, 1);
+  };
+}
+
+/** `ctx` with the keys `arg` implies. */
+export function contextFor(arg: unknown, ctx: ContextKeys = getContext()): ContextKeys {
+  if (arg === undefined || !argContexts.length) return ctx;
+  let out = ctx;
+  for (const fn of argContexts) {
+    const keys = fn(arg);
+    if (keys) out = { ...out, ...keys };
+  }
+  return out;
+}
+
 export function isActionEnabled(action: Action, ctx: ContextKeys = getContext(), arg?: unknown): boolean {
+  ctx = contextFor(arg, ctx);
   if (
     ctx.projectOpening &&
     !["app.quit", "window.next", "window.previous", "window.toggleFullScreen"].includes(action.id)
@@ -234,8 +263,8 @@ export function isActionEnabled(action: Action, ctx: ContextKeys = getContext(),
 }
 
 /** Whether menus and popups list `action` (`visibleWhen`). */
-export function isActionVisible(action: Action, ctx: ContextKeys = getContext()): boolean {
-  return evaluateWhen(action.visibleWhen, ctx);
+export function isActionVisible(action: Action, ctx: ContextKeys = getContext(), arg?: unknown): boolean {
+  return evaluateWhen(action.visibleWhen, contextFor(arg, ctx));
 }
 
 /** Whether a keyboard shortcut may run `action` (`when` and `keyWhen`). */
@@ -288,7 +317,7 @@ async function runAction(id: string, arg: unknown, propagateError: boolean): Pro
     console.warn(`unknown action: ${id}`);
     return false;
   }
-  const ctx = getContext();
+  const ctx = contextFor(arg);
   if (!isActionEnabled(action, ctx, arg)) return false;
   if (nesting === 0)
     for (const l of listeners)

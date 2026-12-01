@@ -1,0 +1,102 @@
+import { renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Commit, FileStatus } from "@/bindings";
+import { getAction, isActionEnabled, isActionVisible } from "@/platform/actions";
+import { setContext } from "@/platform/context";
+import { resolveMenuItems } from "@/ui/Menu";
+import { gitMenuItems, vcsMenuLabel } from "@/workbench/contributions";
+import { registerVcsActions } from "../actions";
+import { useCommitTargetsGit } from "../commitSelection";
+import { useCommit } from "../commitStore";
+import { registerHistoryActions } from "../historyActions";
+import { commitMenu } from "../log/commitMenu";
+import { stagingAreaOn } from "../staging";
+import { useVcs } from "../store";
+import { installVcsArgContext } from "../vcsArgContext";
+
+const file = (path: string): FileStatus => ({
+  path,
+  relPath: path.split("/").pop()!,
+  staged: null,
+  unstaged: "modified",
+  renamedFrom: null,
+});
+const gitFile = "/p/app/src/main.ts";
+const svnFile = "/p/wc/notes.txt";
+
+let off: Array<() => void> = [];
+
+/** A project with a Git repository and a Subversion working copy, the Subversion one selected. */
+beforeEach(() => {
+  off = [registerVcsActions(), registerHistoryActions(), installVcsArgContext()];
+  useVcs.setState({
+    available: true,
+    root: "/p",
+    roots: ["/p/app", "/p/wc"],
+    kinds: { "/p/app": "git", "/p/wc": "subversion" },
+    repo: "/p/wc",
+    status: [file(gitFile), file(svnFile)],
+  });
+  setContext("vcsAvailable", true);
+  setContext("vcsKind", "subversion");
+  setContext("vcsAnyGit", true);
+});
+
+afterEach(() => {
+  off.reverse().forEach((dispose) => dispose());
+  setContext("vcsKind", "git");
+  useVcs.setState({ roots: [], kinds: {}, repo: null, status: [] });
+  useCommit.setState({ checks: new Map(), amend: false });
+});
+
+const labels = (paths: string[]) =>
+  resolveMenuItems(gitMenuItems({ paths, file: true, ignore: true }))
+    .filter((item) => item.kind === "item")
+    .map((item) => item.label);
+
+describe("a project with Git and Subversion roots", () => {
+  it("gives a Git file Git's menu while the Subversion root is selected, and back", () => {
+    expect(vcsMenuLabel([gitFile])).toBe("Git");
+    expect(labels([gitFile])).toEqual(expect.arrayContaining(["Pull…", "Merge…", "Annotate with Git Blame"]));
+    expect(labels([gitFile])).not.toContain("Cleanup");
+    // Git's actions run for it too, not only show.
+    expect(isActionEnabled(getAction("vcs.merge")!, undefined, gitFile)).toBe(true);
+
+    expect(vcsMenuLabel([svnFile])).toBe("Subversion");
+    expect(labels([svnFile])).toEqual(expect.arrayContaining(["Cleanup", "Lock…"]));
+    expect(labels([svnFile])).not.toContain("Merge…");
+  });
+
+  it("offers a Git commit's log actions while the Subversion root is selected", () => {
+    const base = { summary: "Fix", parents: ["p0"], message: "Fix", author: "ann", time: 0, refs: [] };
+    const commit = { ...base, id: "abc123", repo: "/p/app" } as unknown as Commit;
+    const actions = resolveMenuItems(commitMenu(commit))
+      .filter((item) => item.kind === "item")
+      .map((item) => item.label);
+    expect(actions).toEqual(expect.arrayContaining(["Cherry-Pick"]));
+    const pick = getAction("vcs.log.cherryPick")!;
+    expect(isActionVisible(pick, undefined, commit) && isActionEnabled(pick, undefined, commit)).toBe(true);
+    // A revision of the working copy keeps them out.
+    const revision = { ...base, id: "7", repo: "/p/wc" } as unknown as Commit;
+    expect(isActionVisible(pick, undefined, revision)).toBe(false);
+  });
+
+  it("shows Git's commit options for checked Git files, whichever root is selected", () => {
+    useCommit.setState({ checks: new Map([[svnFile, "none" as const]]), amend: false });
+    expect(renderHook(() => useCommitTargetsGit()).result.current).toBe(true);
+    useCommit.setState({ checks: new Map([[gitFile, "none" as const]]) });
+    expect(renderHook(() => useCommitTargetsGit()).result.current).toBe(false);
+  });
+
+  it("works without the index while a root has none, whichever is selected", () => {
+    useVcs.setState({ repo: "/p/app" });
+    expect(stagingAreaOn()).toBe(false);
+  });
+
+  it("leaves a Git-only project as it was", () => {
+    useVcs.setState({ roots: ["/p/app"], kinds: { "/p/app": "git" }, repo: "/p/app" });
+    setContext("vcsKind", "git");
+    expect(vcsMenuLabel([gitFile])).toBe("Git");
+    expect(labels([gitFile])).toEqual(expect.arrayContaining(["Pull…", "Merge…"]));
+  });
+});
