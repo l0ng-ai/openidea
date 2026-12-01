@@ -208,4 +208,11 @@ fn a_cancelled_login_is_not_asked_again_by_background_reads() {
     assert_eq!(count(), after_first, "background reads do not ask again");
     assert!(wc.log(&ide_vcs::LogQuery { limit: 1, ..Default::default() }, &cancel).is_err());
     assert!(count() > after_first, "a command the user starts asks again");
+    // A commit passes no cancellation token and is still the user's (review of #7266).
+    let before_commit = count();
+    let fresh = base.join("wc/fresh.txt");
+    std::fs::write(&fresh, "f\n").unwrap();
+    let options = ide_vcs::CommitOptions { stage: vec![fresh.into()], ..Default::default() };
+    assert!(wc.commit("fresh", &options, &|_: &Path| Ok(encoding_rs::UTF_8.into())).is_err());
+    assert!(count() > before_commit, "a commit asks");
 }

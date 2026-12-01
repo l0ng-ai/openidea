@@ -214,8 +214,8 @@ pub struct SvnContext {
 const DECLINED_FOR: Duration = Duration::from_secs(120);
 
 /// The context's prompt handler. It notes the logins the user cancels; a command the user did
-/// not start (one without a cancellation token: status, the branch list) cancels a user name
-/// or password prompt of such a realm at once for [`DECLINED_FOR`], without asking.
+/// not start ([`in_background`]: the branch list) cancels a user name or password prompt of such
+/// a server at once for [`DECLINED_FOR`], without asking.
 struct Declined {
     inner: Arc<dyn PromptHandler>,
     declined: Arc<parking_lot::Mutex<Vec<(String, Instant)>>>,
@@ -271,10 +271,10 @@ impl SvnContext {
         Self { settings: RwLock::new(settings), prompts: RwLock::new(None), declined: Default::default() }
     }
 
-    /// The prompt handler, remembering cancelled logins ([`Declined`]); `background` for a
-    /// command the user did not start.
-    fn prompter(&self, background: bool) -> Option<Arc<dyn PromptHandler>> {
+    /// The prompt handler, remembering cancelled logins ([`Declined`]).
+    fn prompter(&self) -> Option<Arc<dyn PromptHandler>> {
         let inner = self.prompts.read().clone()?;
+        let background = BACKGROUND.with(std::cell::Cell::get);
         Some(Arc::new(Declined { inner, declined: self.declined.clone(), background }))
     }
 
@@ -300,6 +300,23 @@ impl SvnContext {
     pub fn version(&self) -> IdeResult<(u32, u32)> {
         version_of(&self.executable()?)
     }
+}
+
+thread_local! {
+    static BACKGROUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` as a read the user did not start (the branch widget's list): it does not ask again
+/// for a login the user cancelled a moment ago ([`Declined`]). Everything else is the user's.
+pub fn in_background<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BACKGROUND.with(|b| b.set(self.0));
+        }
+    }
+    let _restore = Restore(BACKGROUND.with(|b| b.replace(true)));
+    f()
 }
 
 /// Runs `f` with every svn command of this thread signing in as `username`
@@ -439,7 +456,7 @@ impl Svn {
             Err(e) if is_login_required(&e) => e,
             result => return result,
         };
-        let handler = self.ctx.prompter(cancel.is_none());
+        let handler = self.ctx.prompter();
         let signing_in = CREDENTIALS.with(|c| c.borrow().is_some());
         let (Some(handler), false, false) = (handler, interactive(&self.ctx.settings()), signing_in) else {
             return Err(error);
@@ -486,7 +503,7 @@ impl Svn {
             // svn reads the line up to APR's line end, CRLF on Windows (an LF would stay in it).
             stdin = Some(format!("{password}{}", if cfg!(windows) { "\r\n" } else { "\n" }));
         }
-        let prompts = self.ctx.prompter(cancel.is_none()).filter(|_| interactive(&settings) && stdin.is_none());
+        let prompts = self.ctx.prompter().filter(|_| interactive(&settings) && stdin.is_none());
         argv.push(if prompts.is_some() { "--force-interactive" } else { "--non-interactive" }.into());
         let split = args.len().min(1);
         let argv: Vec<OsString> =
@@ -498,27 +515,34 @@ impl Svn {
             for arg in &argv {
                 native_bytes(&arg.to_string_lossy())?;
             }
-            if stdin.as_deref().is_some_and(|password| native_bytes(password).is_err()) {
-                return Err(IdeError::invalid(format!(
-                    "svn on Windows reads the password in the system code page ({}), which cannot hold it",
-                    native_encoding().name()
-                ))
-                .with_tool("svn"));
-            }
         }
+        let input = stdin.as_deref().map(|password| password_input(password, native_encoding())).transpose()?;
         let mut cmd = Command::new(&exe);
         cmd.current_dir(&self.cwd).args(&argv);
         for (key, value) in &settings.env {
             cmd.env(key, value);
         }
         locale(&mut cmd);
-        exec(cmd, stdin.as_deref(), prompts, timeout, cancel, on_line)
+        exec(cmd, input.as_deref(), prompts, timeout, cancel, on_line)
     }
+}
+
+/// What svn reads for `password` (with its line end): the bytes of the code page svn reads its
+/// input in (the system's on Windows), the very ones checked; refused, without repeating it,
+/// when the code page cannot hold it.
+fn password_input(password: &str, encoding: &'static encoding_rs::Encoding) -> IdeResult<Vec<u8>> {
+    native_bytes_in(password, encoding).map_err(|_| {
+        IdeError::invalid(format!(
+            "svn on Windows reads the password in the system code page ({}), which cannot hold it",
+            encoding.name()
+        ))
+        .with_tool("svn")
+    })
 }
 
 fn exec(
     mut cmd: Command,
-    input: Option<&str>,
+    input: Option<&[u8]>,
     prompts: Option<Arc<dyn PromptHandler>>,
     timeout: Duration,
     cancel: Option<&CancellationToken>,
@@ -536,7 +560,7 @@ fn exec(
     let mut stdin = child.stdin.take();
     if let (Some(text), Some(pipe)) = (input, stdin.as_mut()) {
         // A command that fails early closes its end; its message is the error then.
-        let _ = pipe.write_all(text.as_bytes());
+        let _ = pipe.write_all(text);
     }
     if prompts.is_none() {
         stdin = None;
@@ -883,6 +907,15 @@ pub(crate) fn is_absent(error: &IdeError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_password_is_sent_in_the_code_page_it_was_checked_in() {
+        let western = encoding_rs::WINDOWS_1252;
+        assert_eq!(password_input("café\r\n", western).unwrap(), b"caf\xe9\r\n");
+        assert_eq!(password_input("café\n", encoding_rs::UTF_8).unwrap(), "café\n".as_bytes());
+        let err = password_input("密码\r\n", western).unwrap_err();
+        assert!(!err.message.contains("密码"), "{err:?}");
+    }
 
     #[test]
     fn realms_name_their_server() {

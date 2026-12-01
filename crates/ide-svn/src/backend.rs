@@ -1208,7 +1208,8 @@ impl Backend for WorkingCopy {
     }
 
     fn branches(&self) -> IdeResult<Vec<Branch>> {
-        self.lines_in(None)
+        // The branch widget's list: read on refreshes, not asked for by the user.
+        crate::cli::in_background(|| self.lines(&CancellationToken::new()))
     }
 
     fn switch_to(&self, branch: &str) -> IdeResult<()> {

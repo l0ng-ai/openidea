@@ -293,12 +293,6 @@ impl WorkingCopy {
     /// switch to: `trunk`, `branches/*`, `tags/*`, the current one marked. Empty
     /// outside that layout. Contacts the server.
     pub fn lines(&self, cancel: &CancellationToken) -> IdeResult<Vec<ide_vcs::Branch>> {
-        self.lines_in(Some(cancel))
-    }
-
-    /// [`lines`](Self::lines); `None` for a read the user did not start (the branch widget), which
-    /// does not ask again for a login the user just cancelled.
-    pub(crate) fn lines_in(&self, cancel: Option<&CancellationToken>) -> IdeResult<Vec<ide_vcs::Branch>> {
         let repository = self.current_repository();
         let Some(layout) = Layout::of(&repository.path) else { return Ok(Vec::new()) };
         // The layout's folder as svn printed it: unescaped (a project in `my project/`).
@@ -311,7 +305,8 @@ impl WorkingCopy {
             return Ok(lines.iter().map(|b| ide_vcs::Branch { current: b.name == layout.line, ..b.clone() }).collect());
         }
         let mut lines = Vec::new();
-        let list = |url: &str| self.remote(&[args(["list", "--xml", "--"]), vec![url_target(url)]].concat(), cancel);
+        let list =
+            |url: &str| self.remote(&[args(["list", "--xml", "--"]), vec![url_target(url)]].concat(), Some(cancel));
         let top = xml::lists(&list(&base)?)?;
         let folders: Vec<xml::ListEntry> = top.into_iter().flat_map(|(_, e)| e).filter(|e| e.kind == "dir").collect();
         let line = |name: String, entry: &xml::ListEntry| ide_vcs::Branch {
