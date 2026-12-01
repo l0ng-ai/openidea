@@ -2476,6 +2476,21 @@ fn cargo_metadata_lists_registry_and_non_workspace_path_dependencies() {
 }
 
 #[test]
+fn cargo_path_dependencies_inside_the_project_are_not_libraries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().canonicalize().unwrap();
+    let roots = vec![
+        ("vpn-core 0.3.37".to_owned(), project.clone()),
+        ("sibling 0.1.0".to_owned(), project.join("vendor/sibling")),
+        ("serde 1.0.200".to_owned(), project.parent().unwrap().join("registry/serde-1.0.200")),
+        ("other 0.1.0".to_owned(), std::path::PathBuf::from(format!("{}-other", project.display()))),
+    ];
+    let kept = crate::libraries::outside_project(roots, &project);
+    let names: Vec<_> = kept.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["serde 1.0.200", "other 0.1.0"]);
+}
+
+#[test]
 fn go_modules_skip_the_main_module_and_missing_downloads() {
     let out = r#"{"Path":"example.com/app","Main":true,"Dir":"/p"}
 {"Path":"golang.org/x/text","Version":"v0.14.0","Dir":"/gopath/pkg/mod/golang.org/x/text@v0.14.0"}
