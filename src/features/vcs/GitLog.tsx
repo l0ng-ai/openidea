@@ -45,18 +45,19 @@ import {
 import { branchesByRepo } from "./multiRoot";
 import { stripSlash } from "./model";
 import { clearConsole, useVcsConsole } from "./ops";
-import { loadBranches, refreshNow, useVcs } from "./store";
+import { loadBranches, refreshNow, useAnyGit, useVcs } from "./store";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
 
 /** The Git window's tabs (they depend on the commit interface) and the one shown. */
 function useGitTabs() {
   const available = useVcs((s) => s.available);
   const modal = useWorkflowSettings((s) => !s.vcs.commit.nonModal);
-  const combine = useWorkflowSettings((s) => s.vcs.git.combineStashAndShelf);
+  const anyGit = useAnyGit();
+  const combine = useWorkflowSettings((s) => s.vcs.git.combineStashAndShelf) && anyGit;
   const tab = useGitLog((s) => s.tab);
   const logTabs = useGitLog((s) => s.logTabs);
   const counts = useStashTabCounts(available && modal);
-  const tabs = gitTabs({ modal, combine, tab, logTabs, ...counts });
+  const tabs = gitTabs({ modal, combine, tab, logTabs, ...counts, noGit: !anyGit });
   return { tabs, shown: shownTab(tab, tabs, combine) };
 }
 

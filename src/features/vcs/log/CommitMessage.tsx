@@ -10,7 +10,7 @@ import { useCommitDetails } from "../logDetails";
 import { refLabels, type RefLabel } from "../logOptions";
 import { goToRef } from "../logStore";
 import { commitRepo } from "../multiRoot";
-import { currentRepo } from "../store";
+import { currentRepo, useVcsKind } from "../store";
 import { openDialog } from "../dialogs";
 
 const REF_KIND_CLASS = {
@@ -70,6 +70,7 @@ function CommitReferences({ refs }: { refs: string[] }) {
 export function CommitMessage({ commit, compact = false }: { commit: Commit; compact?: boolean }) {
   const { details, error } = useCommitDetails(commit, !compact);
   const repo = commitRepo(commit) ?? currentRepo();
+  const git = useVcsKind(repo) === "git";
   return (
     <div className={clsx(compact && styles.commitEntry)}>
       <CommitMessageContent
@@ -112,7 +113,8 @@ export function CommitMessage({ commit, compact = false }: { commit: Commit; com
         </div>
       )}
       {commit.refs.length > 0 && <CommitReferences refs={commit.refs} />}
-      {details && (
+      {/* Branches containing a commit and its signature are Git's. */}
+      {details && git && (
         <>
           <div className={styles.meta}>
             {tx("Containing branches")}:{" "}

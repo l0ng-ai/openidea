@@ -25,6 +25,7 @@ vi.mock("@/workbench/contributions", async (original) => ({
   }),
 }));
 
+import { iconMarkup } from "@/ui";
 import { BranchWidget } from "../BranchWidget";
 import { showSyncCommitsForCurrent, useSyncCommits } from "../SyncCommitsPopup";
 import { useVcs } from "../store";
@@ -48,6 +49,12 @@ const secondary: BranchInfo = {
   outgoing: { count: 2, remote: "fork", branch: "review", reference: "refs/remotes/fork/review" },
 };
 const result = (data: BranchInfo) => ({ status: "ok", data });
+/** What an icon draws inside its `<svg>`. */
+const drawingOf = (name: string) => {
+  const box = document.createElement("div");
+  box.innerHTML = iconMarkup(name) ?? "";
+  return box.querySelector("svg")!.innerHTML;
+};
 const activateFile = (path: string | null) => {
   act(() => {
     editor.path = path;
@@ -134,8 +141,11 @@ describe("a non-Git working copy", () => {
       branch: trunk,
       branchRoot: wc,
     });
-    render(<BranchWidget />);
+    const { container } = render(<BranchWidget />);
     expect(await screen.findByText("trunk")).toBeInTheDocument();
+    // Subversion's icon (a central repository with two working copies) before the label.
+    const icon = container.querySelector("[data-branches-widget] svg")!;
+    expect(icon.innerHTML).toBe(drawingOf("subversion"));
     expect(screen.queryByText("No commits")).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/incoming commits|outgoing commits/)).not.toBeInTheDocument();
   });

@@ -250,6 +250,7 @@ async fn restricted_vcs_commands_run_no_program_of_the_repository() {
         call!("vcs_branches", "", vcs::vcs_branches(host, w, root())),
         call!("vcs_stashes", "", vcs::vcs_stashes(host, w, root())),
         call!("vcs_conflict_versions", "", vcs::vcs_conflict_versions(host, w, file.clone())),
+        call!("vcs_conflict_details", "", vcs::vcs_conflict_details(host, w, file.clone())),
         call!("vcs_diff_text", "", vcs::vcs_diff_text(host, w, file.clone(), false)),
         call!("vcs_config_get", "", vcs::vcs_config_get(host, w, root(), "user.name".into())),
         call!("vcs_config_get_bool", "", vcs::vcs_config_get_bool(host, w, root(), "log.showSignature".into())),

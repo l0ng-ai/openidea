@@ -3,8 +3,9 @@
  * linear-branch actions and the changed-files pane (toolbar and context menu).
  */
 import { create } from "zustand";
+import { gateByVcsKind } from "./vcsKind";
 import type { Branch, Commit } from "@/bindings";
-import { executeAction, registerActions } from "@/platform/actions";
+import { executeAction, registerActions, type Action } from "@/platform/actions";
 import { relativePath } from "@/platform/project";
 import { notifications, toolWindowService } from "@/workbench/contributions";
 import {
@@ -114,7 +115,12 @@ export function canUpdateBranch(t: BranchTarget | null): boolean {
 }
 
 export function registerLogPaneActions(): () => void {
-  return registerActions([
+  return registerActions(gateByVcsKind(logPaneActions()));
+}
+
+/** The Log pane's actions; what only Git has is gated by `gateByVcsKind`. */
+function logPaneActions(): Action[] {
+  return [
     {
       id: "vcs.log.highlightNotCherryPicked",
       title: "Not Cherry-Picked Commits",
@@ -393,5 +399,5 @@ export function registerLogPaneActions(): () => void {
       toggled: () => logOptions().diffPreview,
       run: () => updateLogOptions({ diffPreview: !logOptions().diffPreview }),
     },
-  ]);
+  ];
 }

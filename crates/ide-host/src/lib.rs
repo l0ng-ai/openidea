@@ -27,6 +27,7 @@ pub mod relay;
 mod requests;
 pub mod rpc;
 pub mod shell_env;
+pub mod svn;
 mod swiftlint;
 pub mod trust;
 mod ts_code_style;
@@ -92,6 +93,8 @@ pub struct Host {
     local_database_tunnels: bool,
     /// Finders of non-Git working copies ([`Host::with_vcs_provider`]); Git is built in.
     pub(crate) vcs_providers: Vec<Arc<dyn ide_vcs::BackendProvider>>,
+    /// Subversion is on ([`Host::with_subversion`]); `Some(true)` shows svn's prompts in dialogs.
+    pub(crate) subversion: Option<bool>,
     pub(crate) mcp_executable: Arc<RwLock<Option<PathBuf>>>,
     pub mcp: mcp::McpService,
     plugin_host: RwLock<std::sync::Weak<plugins::PluginHost>>,
@@ -218,6 +221,14 @@ impl Host {
         self
     }
 
+    /// Adds Subversion: every project gets its own svn settings ([`svn`]) and finds its
+    /// working copies. `prompts` routes svn's login and certificate prompts to the project's
+    /// window (the desktop app, which answers them with `ssh_askpass_answer`).
+    pub fn with_subversion(mut self, prompts: bool) -> Self {
+        self.subversion = Some(prompts);
+        self
+    }
+
     /// User home directory used by agent memory discovery.
     pub fn home_dir(&self) -> Option<PathBuf> {
         self.home_dir.clone()
@@ -247,6 +258,7 @@ impl Host {
             plugin_host: RwLock::default(),
             local_database_tunnels: false,
             vcs_providers: Vec::new(),
+            subversion: None,
             mcp_executable: Arc::default(),
             mcp: Default::default(),
             diagnostics,

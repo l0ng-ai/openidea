@@ -292,17 +292,21 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
             let peer = Arc::new(OnceLock::new());
             let sink_peer = peer.clone();
             let plugins_data = data_dir.clone();
-            let host = Arc::new(Host::new(HostConfig {
-                config_dir,
-                local_data_dir: data_dir.clone(),
-                data_dir,
-                languages,
-                syntax: Arc::default(),
-                sink_for: Box::new(move |window| rpc::event_sink(sink_peer.clone(), Some(window.to_owned()))),
-                owner: |w| w,
-                runtime: tokio::runtime::Handle::current(),
-                project_environment: true,
-            }));
+            let host = Arc::new(
+                Host::new(HostConfig {
+                    config_dir,
+                    local_data_dir: data_dir.clone(),
+                    data_dir,
+                    languages,
+                    syntax: Arc::default(),
+                    sink_for: Box::new(move |window| rpc::event_sink(sink_peer.clone(), Some(window.to_owned()))),
+                    owner: |w| w,
+                    runtime: tokio::runtime::Handle::current(),
+                    project_environment: true,
+                })
+                // The client answers no svn prompts here: svn runs non-interactively.
+                .with_subversion(false),
+            );
             start_mcp(&host, &base);
             let plugins = start_plugins(&plugins_data, &host, peer.clone());
             inherit_trust(&host);
@@ -317,17 +321,21 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
             let peer = Arc::new(rpc::PeerSlot::default());
             let sink_peer = peer.clone();
             let plugins_data = data_dir.clone();
-            let host = Arc::new(Host::new(HostConfig {
-                config_dir,
-                local_data_dir: data_dir.clone(),
-                data_dir,
-                languages,
-                syntax: Arc::default(),
-                sink_for: Box::new(move |window| rpc::event_sink(sink_peer.clone(), Some(window.to_owned()))),
-                owner: |w| w,
-                runtime: tokio::runtime::Handle::current(),
-                project_environment: true,
-            }));
+            let host = Arc::new(
+                Host::new(HostConfig {
+                    config_dir,
+                    local_data_dir: data_dir.clone(),
+                    data_dir,
+                    languages,
+                    syntax: Arc::default(),
+                    sink_for: Box::new(move |window| rpc::event_sink(sink_peer.clone(), Some(window.to_owned()))),
+                    owner: |w| w,
+                    runtime: tokio::runtime::Handle::current(),
+                    project_environment: true,
+                })
+                // The client answers no svn prompts here: svn runs non-interactively.
+                .with_subversion(false),
+            );
             start_mcp(&host, &base);
             let plugins = start_plugins(&plugins_data, &host, peer.clone());
             inherit_trust(&host);

@@ -31,7 +31,7 @@ vi.mock("@/platform/actions", async (importOriginal) => ({
   executeAction: execute,
 }));
 
-import { ContextMenuHost } from "@/ui";
+import { ContextMenuHost, iconMarkup } from "@/ui";
 import syncStyles from "../BranchSync.module.css";
 import { BranchesPanel } from "../log/BranchesPanel";
 import { FilterBar } from "../log/FilterBar";
@@ -480,5 +480,48 @@ describe("Git Log branches pane with several repositories", () => {
         { ref: "dev", repo: "/p/b", branch: bBranches[1] },
       ]),
     );
+  });
+});
+
+describe("the Log of a Subversion root", () => {
+  // An icon's drawing, to tell which icon a row shows.
+  const drawing = (markup: string | null) =>
+    [...new DOMParser().parseFromString(markup ?? "", "image/svg+xml").querySelectorAll("path, rect, circle")]
+      .map((e) => e.outerHTML.replace(/ (id|clip-path|mask)="[^"]*"/g, ""))
+      .join("");
+  const rowIcon = (label: string) =>
+    drawing(screen.getByText(label).closest("[data-row]")!.querySelector("svg")!.outerHTML);
+  const lines = [b("trunk", { current: true }), b("branches/humidity-alerts"), b("tags/v1.0")];
+
+  beforeEach(() => {
+    repoData.tags["/p"] = [];
+    useVcs.setState({ roots: ["/p"], kinds: { "/p": "subversion" }, branches: lines });
+  });
+  afterEach(() => useVcs.setState({ roots: [], kinds: {} }));
+
+  it("lists trunk, branches and tags directly, with the current line marked", () => {
+    render(<BranchesPanel />);
+    expect(screen.queryByText("HEAD (Current Branch)")).toBeNull();
+    expect(screen.queryByText("Local")).toBeNull();
+    for (const label of ["trunk", "branches", "humidity-alerts", "tags", "v1.0"]) {
+      expect(screen.getByText(label)).toBeInTheDocument();
+    }
+    const trunk = screen.getByText("trunk").closest("[data-row]")!;
+    expect(trunk).toHaveTextContent("current");
+  });
+
+  it("shows trunk and branches with the branch icon, tags with the tag icon", () => {
+    render(<BranchesPanel />);
+    const branch = drawing(iconMarkup("branch"));
+    expect(rowIcon("trunk")).toBe(branch);
+    expect(rowIcon("humidity-alerts")).toBe(branch);
+    expect(rowIcon("v1.0")).toBe(drawing(iconMarkup("tag")));
+    expect(rowIcon("trunk")).not.toBe(drawing(iconMarkup("current-branch")));
+  });
+
+  it("searches by text or revision", () => {
+    render(<FilterBar />);
+    expect(screen.getByPlaceholderText("Text or revision")).toBeInTheDocument();
+    useVcs.setState({ kinds: {} });
   });
 });

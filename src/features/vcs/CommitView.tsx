@@ -96,6 +96,7 @@ import {
   STAGE_WITHOUT_CONTENT,
   STASH_SILENTLY,
   TOGGLE_STAGED_REPOSITORIES,
+  hasIndex,
   stagingAreaOn,
   stashableRoots,
   statusForCommit,
@@ -145,7 +146,8 @@ import { OperationBanner } from "./operations";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
 import { runOp } from "./ops";
 import { ShelfPanel, loadShelves, useShelf } from "./shelf";
-import { existsOnDisk, refreshNow, useVcs } from "./store";
+import { annotateLabel, existsOnDisk, refreshNow, useAnyGit, useVcs } from "./store";
+import { useCommitTargetsGit } from "./commitSelection";
 import { StashesPanel } from "./StashesPanel";
 import { saveVcsSetting } from "./settingsUi";
 import { TOGGLE_IGNORED_FILES, useIgnoredFiles } from "./ignoredFiles";
@@ -197,7 +199,9 @@ export function useStashTabCounts(available: boolean) {
 /** "Commit" / "Shelf" / "Stash" content tabs; they stand in for the tool window title. */
 export function CommitTabs() {
   const available = useVcs((s) => s.available);
-  const combine = useWorkflowSettings((s) => s.vcs.git.combineStashAndShelf);
+  const anyGit = useAnyGit();
+  // Stash is Git's: without a Git repository the Shelf tab stands alone.
+  const combine = useWorkflowSettings((s) => s.vcs.git.combineStashAndShelf) && anyGit;
   const tab = useCommit((s) => s.tab);
   const counts = useStashTabCounts(available);
   return (
@@ -209,7 +213,7 @@ export function CommitTabs() {
       aria-label="Commit"
       items={tabItems([
         { id: "changes", label: "Commit" },
-        ...(available ? stashTabs({ combine, tab, ...counts }) : []),
+        ...(available ? stashTabs({ combine, tab, ...counts, noGit: !anyGit }) : []),
       ])}
     />
   );
@@ -217,7 +221,8 @@ export function CommitTabs() {
 
 export function CommitToolWindow() {
   const available = useVcs((s) => s.available);
-  const combine = useWorkflowSettings((s) => s.vcs.git.combineStashAndShelf);
+  const anyGit = useAnyGit();
+  const combine = useWorkflowSettings((s) => s.vcs.git.combineStashAndShelf) && anyGit;
   const tab = stashTabOf(
     useCommit((s) => s.tab),
     combine,
@@ -233,7 +238,8 @@ export function CommitToolWindow() {
 
 /** The Shelf, Stash or combined "Stashes and Shelves" tab. */
 export function StashContent({ tab, toolWindow = "commit" }: { tab: CommitTab; toolWindow?: "commit" | "git" }) {
-  const combine = useWorkflowSettings((s) => s.vcs.git.combineStashAndShelf);
+  const anyGit = useAnyGit();
+  const combine = useWorkflowSettings((s) => s.vcs.git.combineStashAndShelf) && anyGit;
   const anchor = useToolWindowLayout(
     (s) => s.placements[toolWindow]?.anchor ?? (toolWindow === "git" ? "bottom" : "left"),
   );
@@ -403,7 +409,8 @@ export function nodeMenu(
   repos: readonly string[],
   opts?: { roots?: readonly ChangeNode[] },
 ): MenuItem[] {
-  const staging = stagingAreaOn();
+  // Rows of a root without an index (under Changes) have the menu of the checkbox tree.
+  const staging = stagingAreaOn() && !nodes.some((n) => n.group === "changes");
   const files = filesOf(nodes);
   const deletable = deletableFiles(nodes);
   const paths = files.map((f) => f.path);
@@ -605,7 +612,7 @@ export function nodeMenu(
       run: () => void executeAction("vcs.showLog", { path: first?.path }),
     },
     { kind: "action", action: "vcs.localHistory", arg: first?.path },
-    { kind: "action", action: "vcs.annotate", arg: first?.path },
+    { kind: "action", action: "vcs.annotate", arg: first?.path, label: annotateLabel(first?.path) },
     ...(contributed.length ? [{ kind: "separator" as const }, ...contributed] : []),
   ];
 }
@@ -683,9 +690,12 @@ function useCommitChecks() {
   const lists = useChangelists((s) => s.state);
   const staging = useStagingArea();
   const allowCommitAll = useWorkflowSettings((s) => s.vcs.commit.commitAllWhenNothingStaged);
+  // Which roots have an index decides how their files are included.
+  const kinds = useVcs((s) => s.kinds);
   return useMemo(
     () => inclusionChecks(status, root, lists, userChecks, staging, allowCommitAll),
-    [status, root, lists, userChecks, staging, allowCommitAll],
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- inclusionChecks reads the kinds from the store
+    [status, root, lists, userChecks, staging, allowCommitAll, kinds],
   );
 }
 
@@ -824,6 +834,10 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
   const checks = useCommitChecks();
   const includeByDefault = useWorkflowSettings((s) => s.vcs.commit.includeChangesByDefault);
   const checkboxes = mode !== "local" && !staging;
+  // With the staging area, files of a root without an index keep their checkboxes (Changes).
+  const checkable = (n: ChangeNode) =>
+    mode !== "local" && n.group !== "amend" && (checkboxes || (staging && n.group === "changes"));
+  const kinds = useVcs((s) => s.kinds);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(["group:unversioned", "group:ignored"]));
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -861,6 +875,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
       ignored?.files,
       changeModules,
       groupByModule,
+      (path) => hasIndex(path, { roots: repos, kinds }),
     );
     return amended ? [amended, ...changes] : changes;
   }, [
@@ -877,6 +892,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
     changeModules,
     groupByModule,
     amended,
+    kinds,
   ]);
   const [byKey, parents] = useMemo(() => {
     const m = new Map<string, ChangeNode>();
@@ -1097,8 +1113,8 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
         className={styles.treeWrap}
         data-changes-tree={mode}
         onKeyDownCapture={(e) => {
-          if (checkboxes && e.key === " " && !e.metaKey && !e.ctrlKey && selected.size) {
-            const nodes = selectedNodes().filter((node) => node.group !== "amend");
+          if (e.key === " " && !e.metaKey && !e.ctrlKey && selectedNodes().some(checkable)) {
+            const nodes = selectedNodes().filter(checkable);
             if (!nodes.length) return;
             e.preventDefault();
             e.stopPropagation();
@@ -1282,7 +1298,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                 {...dnd}
                 {...tooltipAttrs(n.warning)}
               >
-                {checkboxes && n.group !== "amend" && (
+                {checkable(n) && (
                   <CheckMark
                     checked={agg.checked}
                     indeterminate={agg.indeterminate}
@@ -1459,6 +1475,7 @@ export function CommitMessageField({
   chooseAmendTarget?: boolean;
   onOpenToolWindow?: () => void;
 }) {
+  const git = useCommitTargetsGit();
   const message = useCommit((s) => s.message);
   const amend = useCommit((s) => s.amend);
   const focusTick = useCommit((s) => s.focusTick);
@@ -1497,8 +1514,10 @@ export function CommitMessageField({
   return (
     <>
       <div className={styles.commitBar}>
-        <Checkbox checked={amend} disabled={!hasAvailableRepo} onChange={(v) => void setAmend(v)} label="Amend" />
-        {chooseAmendTarget && amendRoot && <AmendTargetMenu root={amendRoot} />}
+        {git && (
+          <Checkbox checked={amend} disabled={!hasAvailableRepo} onChange={(v) => void setAmend(v)} label="Amend" />
+        )}
+        {git && chooseAmendTarget && amendRoot && <AmendTargetMenu root={amendRoot} />}
         <IconButton
           icon="history"
           title="Commit Message History"
@@ -1663,6 +1682,7 @@ export const commitAndPushLabel = (amend: boolean) => (amend ? "Amend and Push�
 
 /** The message and the Commit buttons of the Commit tool window. */
 function CommitPanel({ included }: { included: number }) {
+  const git = useCommitTargetsGit();
   const amend = useCommit((s) => s.amend);
   const author = useCommit((s) => s.author.trim());
   const authorDate = useCommit((s) => s.authorDate);
@@ -1724,16 +1744,19 @@ function CommitPanel({ included }: { included: number }) {
             </span>
           </Button>
         ) : (
-          <Button
-            className={styles.pushButton}
-            disabled={!canCommit || !!remoteBusy}
-            onClick={() => void runner.run(true)}
-            title={`${tx(commitAndPushLabel(amend))} (⌥⌘↩)`}
-          >
-            <span>
-              <T>{commitAndPushLabel(amend)}</T>
-            </span>
-          </Button>
+          // A Subversion commit already is on the server: there is nothing to push.
+          git && (
+            <Button
+              className={styles.pushButton}
+              disabled={!canCommit || !!remoteBusy}
+              onClick={() => void runner.run(true)}
+              title={`${tx(commitAndPushLabel(amend))} (⌥⌘↩)`}
+            >
+              <span>
+                <T>{commitAndPushLabel(amend)}</T>
+              </span>
+            </Button>
+          )
         )}
         <span className={styles.grow} />
         <IconButton

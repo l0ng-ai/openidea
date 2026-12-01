@@ -329,7 +329,7 @@ async fn a_working_copy_answers_the_shared_vcs_commands() {
 
     vcs::vcs_stage(&host, "main", vec![file.clone()]).await.unwrap();
     assert_eq!(*fake.staged.lock(), std::slice::from_ref(&file));
-    fs::fs_set_writable(&host, "main", file.clone(), true).unwrap();
+    fs::fs_set_writable(&host, "main", file.clone(), true).await.unwrap();
     assert_eq!(*fake.opened.lock(), std::slice::from_ref(&file));
 
     // Rollback rewrites the file: Local History keeps the text from before, between labels.
@@ -604,4 +604,37 @@ async fn a_working_copy_checked_out_in_the_open_project_shows_up_and_goes() {
 
     std::fs::remove_dir_all(&checkout).unwrap();
     until("the removed working copy to go", || project.backends().is_empty()).await;
+}
+
+/// A folder with a marker that never becomes a working copy (svn missing, an old format) is
+/// asked about once, not again on every file saved in it, until its marker changes. (Review N3.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_that_is_no_working_copy_is_not_asked_about_on_every_save() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let provider = Arc::new(Provider::default());
+    let host = host(&base, &provider);
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    until("the opening scan", || provider.answered.load(Ordering::Acquire) > 0).await;
+
+    // The fake provider finds working copies by a marker file; a marker folder is none.
+    let broken = root.join("broken");
+    std::fs::create_dir_all(broken.join(".fake-vcs")).unwrap();
+    std::fs::write(broken.join("a.txt"), "a\n").unwrap();
+    let asked = || provider.asked.load(Ordering::Acquire);
+    until("the folder to be asked about", || asked() > 1).await;
+    // Let the scan finish, then save there again and again.
+    until("the scan's answers", || provider.answered.load(Ordering::Acquire) == asked()).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let after_first = asked();
+    for i in 0..5 {
+        std::fs::write(broken.join(format!("b{i}.txt")), "b\n").unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(asked(), after_first, "saving in it scans no more");
+    assert!(project.backends().is_empty());
 }

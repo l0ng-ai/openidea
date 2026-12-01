@@ -1,0 +1,69 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const opened = vi.hoisted(() => vi.fn());
+vi.mock("../gitMenuDialogs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gitMenuDialogs")>()),
+  showPullDialog: (repo: string | null) => opened("pull", repo),
+  showMergeDialog: (repo: string | null) => opened("merge", repo),
+  showRebaseDialog: (repo: string | null) => opened("rebase", repo),
+}));
+vi.mock("../NewWorktreeDialog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../NewWorktreeDialog")>()),
+  showNewWorktree: (options: { repo?: string | null }) => opened("worktree", options.repo),
+}));
+vi.mock("../svn", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../svn")>()),
+  svnCleanup: (repo: string | null) => opened("cleanup", repo),
+}));
+vi.mock("../dialogs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../dialogs")>()),
+  // The dialog's element, to read the repository it opens on.
+  openDialog: (render: (close: () => void) => { props: { repo: string | null } }) =>
+    opened("unstash", render(() => {}).props.repo),
+}));
+
+import { getAction } from "@/platform/actions";
+import { registerVcsActions } from "../actions";
+import { useVcs } from "../store";
+
+let dispose: () => void;
+
+/** A Git repository and a Subversion working copy, the working copy selected. */
+beforeEach(() => {
+  dispose = registerVcsActions();
+  useVcs.setState({
+    root: "/p",
+    roots: ["/p/wc", "/p/app"],
+    kinds: { "/p/wc": "subversion", "/p/app": "git" },
+    repo: "/p/wc",
+  });
+  opened.mockClear();
+});
+
+afterEach(() => {
+  dispose();
+  useVcs.setState({ roots: [], kinds: {}, repo: null });
+});
+
+const run = (id: string) => getAction(id)!.run({ arg: undefined } as never);
+
+describe("Git's dialogs in a project whose selected root is a working copy (Review N7)", () => {
+  it("open on the Git repository, as their pickers list Git repositories only", async () => {
+    // One after another, in this order.
+    // oxlint-disable-next-line no-await-in-loop -- the calls are compared in order
+    for (const id of ["vcs.pull", "vcs.merge", "vcs.rebase", "vcs.newWorktree", "vcs.unstash"]) await run(id);
+    expect(opened.mock.calls).toEqual([
+      ["pull", "/p/app"],
+      ["merge", "/p/app"],
+      ["rebase", "/p/app"],
+      ["worktree", "/p/app"],
+      ["unstash", "/p/app"],
+    ]);
+  });
+
+  it("leave Subversion's on the working copy, also with the Git repository selected", async () => {
+    useVcs.setState({ repo: "/p/app" });
+    await run("svn.cleanup");
+    expect(opened.mock.calls).toEqual([["cleanup", "/p/wc"]]);
+  });
+});

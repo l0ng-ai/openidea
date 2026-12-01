@@ -4514,6 +4514,7 @@ dependencies = [
  "ide-spell",
  "ide-ssh",
  "ide-streams",
+ "ide-svn",
  "ide-syntax",
  "ide-terminal",
  "ide-text",
@@ -4970,6 +4971,21 @@ dependencies = [
  "serde_json",
  "specta",
  "tree-sitter",
+]
+
+[[package]]
+name = "ide-svn"
+version = "0.1.56"
+dependencies = [
+ "dunce",
+ "encoding_rs",
+ "ide-core",
+ "ide-vcs",
+ "parking_lot 0.12.5",
+ "quick-xml 0.42.0",
+ "tempfile",
+ "which",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
