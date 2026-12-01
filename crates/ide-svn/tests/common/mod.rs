@@ -23,7 +23,8 @@ pub fn have(tools: &[&str]) -> bool {
     if missing.is_empty() {
         return true;
     }
-    if std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false") {
+    // Windows CI runners have no Subversion from a trusted source: the tests skip there.
+    if !cfg!(windows) && std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false") {
         panic!("CI must install {missing:?} for the Subversion tests");
     }
     false
