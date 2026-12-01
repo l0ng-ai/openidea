@@ -517,3 +517,58 @@ async fn undo_of_a_delete_takes_the_deletion_back() {
     assert_eq!(kinds(&vcs::vcs_status(&host, "main").await.unwrap()), [("notes.txt".into(), ChangeKind::Modified)]);
     assert!(fx.svn(&root, &["status", "notes.txt"]).starts_with('M'), "no longer scheduled for deletion");
 }
+
+/// In a project with a Git repository and a working copy, a working copy that cannot report
+/// its changes does not hide the Git ones, and the window is told once. (Review A13.)
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_working_copy_that_cannot_report_is_told() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    git_init(&root.join("tool"));
+    std::fs::write(root.join("tool/g.txt"), "g\n").unwrap();
+    // svn as the project has it: fails `status` once told to.
+    let broken = fx.base.join("broken");
+    let real = which("svn").unwrap();
+    let svn = script(
+        &fx.base,
+        "flaky-svn",
+        &format!(
+            "#!/bin/sh\nif [ -e '{}' ] && [ \"$1\" = status ]; then echo 'svn: E155036: format too old' >&2; exit 1; fi\nexec '{}' \"$@\"\n",
+            broken.display(),
+            real.display()
+        ),
+    );
+    std::fs::create_dir(root.join(".openidea")).unwrap();
+    fx.svn(&root, &["propset", "-q", "svn:ignore", ".openidea\ntool", "."]);
+    std::fs::write(
+        root.join(".openidea/settings.toml"),
+        format!("[vcs.svn]\nexecutable = {:?}\n", svn.to_string_lossy()),
+    )
+    .unwrap();
+
+    let told: Arc<parking_lot::Mutex<Vec<String>>> = Arc::default();
+    let mut config = common::host_config(&fx.base);
+    let seen = told.clone();
+    config.sink_for = Box::new(move |_: &str| {
+        let seen = seen.clone();
+        Arc::new(move |event: ide_core::IdeEvent| {
+            if let ide_core::IdeEvent::Notify { title, .. } = event {
+                seen.lock().push(title);
+            }
+        })
+    });
+    let host = Host::new(config).with_subversion(false);
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    until("the working copy", || !project.backends().is_empty()).await;
+    until("the Git repository", || !project.repos().is_empty()).await;
+
+    std::fs::write(&broken, "").unwrap();
+    for _ in 0..3 {
+        let status = vcs::vcs_status(&host, "main").await.unwrap();
+        assert!(status.iter().any(|f| f.path.0.ends_with("tool/g.txt")), "{status:?}");
+    }
+    let told = told.lock().clone();
+    assert_eq!(told.iter().filter(|t| t.starts_with("Changes of ")).count(), 1, "{told:?}");
+}
