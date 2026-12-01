@@ -6,7 +6,7 @@ import { getContext } from "@/platform/context";
 import { loadSettings, useProject } from "@/platform/project";
 import { call, commands } from "@/platform/ipc";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { whileGitEnabled } from "@/platform/gitEnabled";
+import { whileVcsEnabled } from "@/platform/gitEnabled";
 import { activeEditor, editorsFor } from "@/editor/api";
 import { Menu, type MenuItem } from "@/ui";
 import {
@@ -89,7 +89,7 @@ import { openLocalHistory } from "./localHistoryKind";
 import { showSelectionHistory } from "./selectionHistoryKind";
 import { openLogTab, revealCommit, selectGitTab, useGitLog } from "./logStore";
 import { commitFromContext, isModalCommit, openCommit, pushAfterCommit, showLocalChanges } from "./commitUi";
-import { allRepos, errorMessage, runRemote, saveAll } from "./ops";
+import { errorMessage, gitRepos, runRemote, saveAll } from "./ops";
 import { showWorktreeComparison } from "./compareTool";
 import {
   fetchAndReviewPush,
@@ -650,7 +650,7 @@ export function registerVcsActions(): () => void {
         if (arg && typeof arg === "object" && "remote" in arg && typeof arg.remote === "string") {
           await runRemote({ op: "fetchRemote", remote: arg.remote }, arg.remote, [operationRepo(arg)]);
         } else {
-          await runRemote({ op: "fetch" }, undefined, allRepos());
+          await runRemote({ op: "fetch" }, undefined, gitRepos());
         }
       },
     },
@@ -1484,7 +1484,8 @@ export function registerVcsActions(): () => void {
   // What only Git has is disabled and hidden for a root of another system (`vcsKind`).
   const gated = gateByVcsKind(actions);
   const unregister = registerActions(gated.filter((a) => KEPT_WITHOUT_GIT.has(a.id)));
-  const unregisterGit = whileGitEnabled(() => registerActions(gated.filter((a) => !KEPT_WITHOUT_GIT.has(a.id))));
+  // Off with Git integration, unless the project has a working copy of another system (gated by `vcsKind`).
+  const unregisterGit = whileVcsEnabled(() => registerActions(gated.filter((a) => !KEPT_WITHOUT_GIT.has(a.id))));
   return () => {
     unregisterGit();
     unregister();

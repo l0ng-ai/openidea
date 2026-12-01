@@ -2,12 +2,23 @@ import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Selecting a repository loads its status and branches over IPC; here it only selects.
+const selected = vi.hoisted(() => [] as string[]);
 vi.mock("../store", async (importOriginal) => {
   const real = await importOriginal<typeof import("../store")>();
-  return { ...real, focusRepo: async (root: string) => void real.useVcs.setState({ repo: root }) };
+  return {
+    ...real,
+    focusRepo: async (root: string) => {
+      selected.push(`focus:${root}`);
+      real.useVcs.setState({ repo: root });
+    },
+    selectRepo: async (root: string) => {
+      selected.push(`select:${root}`);
+      real.useVcs.setState({ repo: root });
+    },
+  };
 });
 import type { Commit, FileStatus } from "@/bindings";
-import { getAction, isActionEnabled, isActionVisible } from "@/platform/actions";
+import { getAction, isActionEnabled, isActionVisible, registerAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { resolveMenuItems } from "@/ui/Menu";
 import { gitMenuItems, vcsMenuLabel } from "@/workbench/contributions";
@@ -95,6 +106,29 @@ describe("a project with Git and Subversion roots", () => {
     expect(labels([svnFile])).not.toContain("Reset HEAD…");
   });
 
+  it("selects a working copy for its file's Cleanup or Relocate without loading its lines, and runs it when that fails (Review #2 P1 9)", async () => {
+    useVcs.setState({ repo: "/p/app" });
+    setContext("vcsKind", "git");
+    selected.length = 0;
+    const ran = vi.fn();
+    const off = registerAction({ id: "test.svnRow", title: "Svn Row", run: ran });
+    try {
+      const rows = resolveMenuItems(gitMenuItems({ paths: [svnFile], file: true }));
+      const relocate = rows.find((item) => item.kind === "item" && item.label === "Relocate…");
+      if (relocate?.kind === "item") relocate.run?.();
+      await vi.waitFor(() => expect(useVcs.getState().repo).toBe("/p/wc"));
+      expect(selected).toEqual(["select:/p/wc"]);
+      // A `before` that fails (the server is down) still runs the row's action.
+      const failing = resolveMenuItems([
+        { kind: "action", action: "test.svnRow", before: () => Promise.reject(new Error("E170013")) },
+      ])[0];
+      if (failing?.kind === "item") failing.run?.();
+      await vi.waitFor(() => expect(ran).toHaveBeenCalled());
+    } finally {
+      off();
+    }
+  });
+
   it("offers a Git commit's log actions while the Subversion root is selected", () => {
     const base = { summary: "Fix", parents: ["p0"], message: "Fix", author: "ann", time: 0, refs: [] };
     const commit = { ...base, id: "abc123", repo: "/p/app" } as unknown as Commit;
@@ -107,6 +141,13 @@ describe("a project with Git and Subversion roots", () => {
     // A revision of the working copy keeps them out.
     const revision = { ...base, id: "7", repo: "/p/wc" } as unknown as Commit;
     expect(isActionVisible(pick, undefined, revision)).toBe(false);
+    // Git's tree of a commit (Review #2): a Git commit has it, a working copy's revision not.
+    const labelsOf = (c: Commit) =>
+      resolveMenuItems(commitMenu(c))
+        .filter((item) => item.kind === "item")
+        .map((item) => item.label);
+    expect(labelsOf(commit)).toContain("Show Repository at Revision");
+    expect(labelsOf(revision)).not.toContain("Show Repository at Revision");
   });
 
   it("shows Git's commit options for checked Git files, whichever root is selected", () => {

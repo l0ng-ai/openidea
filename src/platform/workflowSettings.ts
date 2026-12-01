@@ -837,9 +837,13 @@ export function useWorkflowSettings<T>(select: (s: WorkflowSettings) => T): T {
   });
 }
 
-/** Main menu entries (submenu and action ids) left out while Settings › Git › Enable Git integration is off. */
-export function hiddenMenuEntries(settings: WorkflowSettings = workflowSettings()): string[] {
-  return settings.vcs.git.enabled ? [] : ["git", "vcs.cloneProject"];
+/**
+ * Main menu entries (submenu and action ids) left out while Settings › Git › Enable Git integration
+ * is off. A project with a working copy of another system (`otherVcs`) keeps the version control menu.
+ */
+export function hiddenMenuEntries(settings: WorkflowSettings = workflowSettings(), otherVcs = false): string[] {
+  if (settings.vcs.git.enabled) return [];
+  return otherVcs ? ["vcs.cloneProject"] : ["git", "vcs.cloneProject"];
 }
 
 /** Calls `listener` whenever a section changes (deep-compared by JSON), not initially. */

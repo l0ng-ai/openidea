@@ -13,6 +13,7 @@ import { create } from "zustand";
 import type { Branch, BranchInfo, FileStatus, Stash, TrackedTip, UnfetchedBranch, VcsKind } from "@/bindings";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { setContext } from "@/platform/context";
+import { setOtherVcsRoots } from "@/platform/gitEnabled";
 import { useProject } from "@/platform/project";
 import { setFileDecorations } from "@/workbench/contributions";
 import { effectiveKind, repoLabel, rootOf, statusDecorations, stripSlash } from "./model";
@@ -138,6 +139,17 @@ export function rootOfKind(repo: string | null, kind: VcsKind = "git"): string |
 /** The Annotate item for `path`: blame is Git's word, other systems annotate. */
 export function annotateLabel(path: string | null | undefined): string {
   return vcsKindOf(path ? repoOf(path) : null) === "git" ? "Annotate with Git Blame" : "Annotate";
+}
+
+/** Keeps [`setOtherVcsRoots`] in step with the project's roots (Enable Git integration leaves them). */
+export function trackOtherVcsRoots(): () => void {
+  const sync = (s: VcsState) => setOtherVcsRoots(s.roots.some((root) => kindOf(s, root) !== "git"));
+  sync(useVcs.getState());
+  const off = useVcs.subscribe(sync);
+  return () => {
+    off();
+    setOtherVcsRoots(false);
+  };
 }
 
 function kindOf(s: Pick<VcsState, "kinds">, root: string | null | undefined): VcsKind {
