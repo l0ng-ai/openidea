@@ -49,6 +49,7 @@ import { usePlatform } from "@/platform/platformInfo";
 import { workflowSettings, type TerminalSettingsValid } from "@/platform/workflowSettings";
 import { editorPrefs } from "@/platform/editorSettings";
 import type { CompletionInfo } from "./completion";
+import { osc52Text } from "./osc52";
 import {
   readLinkColor,
   readSearchDecorations,
@@ -475,6 +476,16 @@ export class TerminalSession {
               interrupted,
             });
           }
+        }
+        return true;
+      }),
+      // OSC 52: a program sets the clipboard (writes only; see osc52.ts).
+      this.term.parser.registerOscHandler(52, (data) => {
+        if (!workflowSettings().terminal.osc52Clipboard) return true;
+        const text = osc52Text(data);
+        if (text !== null) {
+          noteCopySource(text, { kind: "terminal", title: this.snapshot.appTitle ?? this.snapshot.title });
+          void writeClipboardText(text).catch(() => undefined);
         }
         return true;
       }),

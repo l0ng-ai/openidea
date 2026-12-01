@@ -79,26 +79,27 @@ With **Shell integration** on, zsh, bash and fish report the current directory a
 
 **Settings › Tools › Terminal**:
 
-| Setting                                  | Default      | Notes                                                                                                                 |
-| ---------------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------- |
-| **Start directory**                      | Project root | Relative paths resolve against the project root. **Open in Terminal** still opens the chosen folder. Project setting. |
-| **Environment variables**                | none         | Added to new sessions. Project setting.                                                                               |
-| **Shell path**                           | login shell  | A command line, e.g. `/bin/zsh --login`. **Installed Shells** lists what was found.                                   |
-| **Default Tab name**                     | `Local`      |                                                                                                                       |
-| **Audible bell**                         | on           |                                                                                                                       |
-| **Close session when it ends**           | on           |                                                                                                                       |
-| **Mouse reporting**                      | on           | Off: programs can't capture the mouse.                                                                                |
-| **Copy to clipboard on selection**       | off          |                                                                                                                       |
-| **Paste on middle mouse button click**   | on           |                                                                                                                       |
-| **Paste on right click**                 | off          | On: right-click pastes; Ctrl or Shift + right-click opens the context menu.                                           |
-| **Move focus to the Editor with Escape** | off          | Otherwise `Esc` goes to the shell.                                                                                    |
-| **Override IDE shortcuts**               | on           | See above.                                                                                                            |
-| **Shell integration**                    | on           |                                                                                                                       |
-| **Highlight hyperlinks**                 | on           |                                                                                                                       |
-| **Use Option as Meta key**               | off          | macOS only.                                                                                                           |
-| **Cursor shape**                         | Block        | Block, Underline or Vertical.                                                                                         |
-| **Blinking cursor**                      | on           |                                                                                                                       |
-| **Use editor font**                      | on           | Off: set **Font**, **Size** (6–72), **Line height**, **Fallback font** and **Column width**.                          |
+| Setting                                         | Default      | Notes                                                                                                                                       |
+| ----------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Start directory**                             | Project root | Relative paths resolve against the project root. **Open in Terminal** still opens the chosen folder. Project setting.                       |
+| **Environment variables**                       | none         | Added to new sessions. Project setting.                                                                                                     |
+| **Shell path**                                  | login shell  | A command line, e.g. `/bin/zsh --login`. **Installed Shells** lists what was found.                                                         |
+| **Default Tab name**                            | `Local`      |                                                                                                                                             |
+| **Audible bell**                                | on           |                                                                                                                                             |
+| **Close session when it ends**                  | on           |                                                                                                                                             |
+| **Mouse reporting**                             | on           | Off: programs can't capture the mouse.                                                                                                      |
+| **Copy to clipboard on selection**              | off          |                                                                                                                                             |
+| **Let programs copy to the clipboard (OSC 52)** | on           | tmux (`set-clipboard on`), Neovim and other programs set the clipboard, also over SSH. They can't read it; payloads over 1 MiB are ignored. |
+| **Paste on middle mouse button click**          | on           |                                                                                                                                             |
+| **Paste on right click**                        | off          | On: right-click pastes; Ctrl or Shift + right-click opens the context menu.                                                                 |
+| **Move focus to the Editor with Escape**        | off          | Otherwise `Esc` goes to the shell.                                                                                                          |
+| **Override IDE shortcuts**                      | on           | See above.                                                                                                                                  |
+| **Shell integration**                           | on           |                                                                                                                                             |
+| **Highlight hyperlinks**                        | on           |                                                                                                                                             |
+| **Use Option as Meta key**                      | off          | macOS only.                                                                                                                                 |
+| **Cursor shape**                                | Block        | Block, Underline or Vertical.                                                                                                               |
+| **Blinking cursor**                             | on           |                                                                                                                                             |
+| **Use editor font**                             | on           | Off: set **Font**, **Size** (6–72), **Line height**, **Fallback font** and **Column width**.                                                |
 
 Changes apply to open sessions right away. Colours follow the IDE theme.
 
