@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Popup } from "./Popup";
-import { openLayer } from "./popupState";
+import { isPopupOpen, openLayer } from "./popupState";
 import { usePlatform } from "@/platform/platformInfo";
 import { Dialog, dialogPlatformOf, orderDialogButtons, type DialogButton, type DialogPlatform } from "./Dialog";
 
@@ -471,5 +471,103 @@ describe("Dialog over popups", () => {
     expect(screen.getByRole("dialog", { name: "Edit" })).toBeTruthy();
     expect(outer).not.toHaveBeenCalled();
     anchor.remove();
+  });
+});
+
+describe("Dialog that takes no focus", () => {
+  const teardown: (() => void)[] = [];
+  afterEach(() => {
+    for (const undo of teardown.splice(0)) undo();
+  });
+
+  function setup(extra?: ReactNode) {
+    const editor = document.createElement("input");
+    editor.setAttribute("aria-label", "Editor");
+    document.body.append(editor);
+    editor.focus();
+    const allow = vi.fn();
+    const deny = vi.fn();
+    const dialog = (open: boolean) => (
+      <>
+        {extra}
+        <Dialog
+          open={open}
+          takesFocus={false}
+          icon="warning"
+          title="test client wants to run Build"
+          onClose={deny}
+          buttons={[
+            { label: "Allow", onClick: allow },
+            { label: "Deny", role: "default", autoFocus: true, onClick: deny },
+          ]}
+        >
+          <p>Background project</p>
+        </Dialog>
+      </>
+    );
+    const view = render(dialog(true));
+    teardown.push(() => {
+      view.unmount();
+      editor.remove();
+    });
+    const close = () => view.rerender(dialog(false));
+    return { editor, allow, deny, close };
+  }
+
+  it("leaves the focus outside and answers no key typed there", () => {
+    const { editor, allow, deny } = setup();
+    expect(document.activeElement).toBe(editor);
+    expect(isPopupOpen()).toBe(false);
+    fireEvent.keyDown(editor, { key: "Enter" });
+    fireEvent.keyDown(editor, { key: "Escape" });
+    fireEvent.keyDown(document.body, { key: "Enter" });
+    expect(allow).not.toHaveBeenCalled();
+    expect(deny).not.toHaveBeenCalled();
+  });
+
+  it("leaves a popup open underneath with its keys", () => {
+    const closed = vi.fn();
+    const { editor, deny } = setup(
+      <Popup open anchor={{ x: 0, y: 0 }} onClose={closed} autoFocus={false} aria-label="Completion">
+        <span>item</span>
+      </Popup>,
+    );
+    expect(closed).not.toHaveBeenCalled();
+    fireEvent.keyDown(editor, { key: "Escape" });
+    expect(closed).toHaveBeenCalledExactlyOnceWith("escape");
+    expect(deny).not.toHaveBeenCalled();
+  });
+
+  it("answers a click on a button", () => {
+    const { allow } = setup();
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    expect(allow).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes the keyboard once clicked into: Enter runs the default button, Escape cancels", async () => {
+    const { editor, deny } = setup();
+    await userEvent.click(screen.getByText("Background project"));
+    expect(document.activeElement).not.toBe(editor);
+    expect(isPopupOpen()).toBe(true);
+    await userEvent.keyboard("{Enter}");
+    expect(deny).toHaveBeenCalledTimes(1);
+    await userEvent.keyboard("{Escape}");
+    expect(deny).toHaveBeenCalledTimes(2);
+    // Focus stays in the dialog once it has it.
+    editor.focus();
+    expect(document.activeElement).not.toBe(editor);
+  });
+
+  it("gives the focus back only when it took it", async () => {
+    const first = setup();
+    first.editor.blur();
+    first.close();
+    expect(document.activeElement).toBe(document.body);
+
+    const second = setup();
+    await userEvent.click(screen.getByText("Background project"));
+    second.close();
+    expect(document.activeElement).toBe(second.editor);
+    expect(isPopupOpen()).toBe(false);
   });
 });

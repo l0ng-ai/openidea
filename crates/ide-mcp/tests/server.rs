@@ -5,7 +5,7 @@ use ide_mcp::{Discovery, McpServer, ServerOptions, Tool, ToolCallError, ToolRegi
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
 struct Registry {
     project: PathBuf,
@@ -28,6 +28,10 @@ impl ToolRegistry for Registry {
         }])
     }
 
+    fn tools_without_project(&self) -> Vec<Tool> {
+        vec![named("everything")]
+    }
+
     fn call(
         &self,
         project: &Path,
@@ -45,6 +49,18 @@ impl ToolRegistry for Registry {
             }
             _ => Err(ToolCallError::UnknownTool(format!("no tool {name:?}"))),
         }
+    }
+}
+
+/// A read-only tool with no arguments.
+fn named(name: &str) -> Tool {
+    Tool {
+        name: name.into(),
+        description: format!("The tool {name}"),
+        input_schema: json!({ "type": "object" }),
+        read_only: true,
+        destructive: false,
+        output_schema: None,
     }
 }
 
@@ -215,30 +231,45 @@ async fn requests_without_the_token_or_from_web_pages_are_refused() {
 async fn folders_that_are_not_open_are_named_in_the_error() {
     let s = setup();
     let elsewhere = s.project.parent().unwrap().join("elsewhere");
-    let header = format!("X-OpenIDEA-Project: {}", elsewhere.display());
-    let (status, body) =
-        post(&s, "/mcp", &[&bearer(&s), &header], &json!({"jsonrpc":"2.0","id":3,"method":"tools/list"})).await;
-    assert_eq!(status, 200);
-    let reply: Value = serde_json::from_str(&body).unwrap();
-    assert!(reply["error"]["message"].as_str().unwrap().contains("isn't open in OpenIDEA"));
+    // The connection's folder isn't open: the list is the one without a project, and a call
+    // that names no project of its own is refused with the folder named.
+    let list = rpc_for(&s, &elsewhere, "tools/list", json!({})).await;
+    assert_eq!(list["result"]["tools"][0]["name"], "everything", "{list}");
+    let call = rpc_for(&s, &elsewhere, "tools/call", json!({ "name": "echo" })).await;
+    assert_eq!(call["error"]["code"], -32001, "{call}");
+    let message = call["error"]["message"].as_str().unwrap();
+    assert!(message.contains("isn't open in OpenIDEA") && message.contains(elsewhere.to_str().unwrap()), "{message}");
+    // No folder named and one window: that window's project lists its tools.
     let (_, body) = post(&s, "/mcp", &[&bearer(&s)], &json!({"jsonrpc":"2.0","id":3,"method":"tools/list"})).await;
-    assert!(serde_json::from_str::<Value>(&body).unwrap()["result"]["tools"].is_array());
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["result"]["tools"][0]["name"], "echo");
 }
 
-/// One project open in a window and, optionally, one folder served without a window.
+/// One project open in a window, the folders served without a window and, optionally, the
+/// root of a window on a remote host (which has no tools here).
 struct WithBackground {
     open: PathBuf,
-    background: Option<PathBuf>,
+    background: Vec<PathBuf>,
+    remote: Option<PathBuf>,
 }
 
 impl ToolRegistry for WithBackground {
     fn projects(&self) -> Vec<PathBuf> {
-        vec![self.open.clone()]
+        std::iter::once(self.open.clone()).chain(self.remote.clone()).collect()
     }
-    fn resolve(&self, path: &Path) -> Option<PathBuf> {
-        self.background.clone().filter(|root| path.starts_with(root))
+    /// The innermost served folder containing `path`, strictly inside `within`, as the
+    /// background policy answers.
+    fn resolve(&self, path: &Path, within: Option<&Path>) -> Option<PathBuf> {
+        let inside = |root: &&PathBuf| within.is_none_or(|open| root.starts_with(open) && *root != open);
+        let served = self.background.iter().filter(|root| path.starts_with(root)).filter(inside);
+        served.max_by_key(|root| root.components().count()).cloned()
+    }
+    fn tools_without_project(&self) -> Vec<Tool> {
+        vec![named("anything")]
     }
     fn tools(&self, project: &Path) -> Result<Vec<Tool>, String> {
+        if self.remote.as_deref() == Some(project) {
+            return Err("project is on a remote host".into());
+        }
         Ok(vec![Tool {
             name: "where".into(),
             description: format!("Names {}", project.display()),
@@ -253,17 +284,23 @@ impl ToolRegistry for WithBackground {
     }
 }
 
-/// The server over [`WithBackground`]; the folder `inventory` next to the open project.
-fn setup_with_background(served: bool) -> (Setup, PathBuf) {
-    let mut s = setup();
+/// Stops the server of `s` and serves `registry` in its place.
+fn restart(s: &mut Setup, registry: impl ToolRegistry) {
     s.server.take().unwrap().stop();
-    let inventory = s.project.parent().unwrap().join("inventory");
+    let runtime = tokio::runtime::Handle::current();
+    s.server = Some(McpServer::start_with(Arc::new(registry), None, &runtime, ServerOptions::default()).unwrap());
+}
+
+/// The server over [`WithBackground`] serving the `served` folders, relative to the folder
+/// that holds the open project; the folder `inventory` next to the open project.
+fn setup_with_background(served: &[&str]) -> (Setup, PathBuf) {
+    let mut s = setup();
+    let base = s.project.parent().unwrap().to_path_buf();
+    let inventory = base.join("inventory");
     std::fs::create_dir_all(inventory.join("src")).unwrap();
-    let registry = WithBackground { open: s.project.clone(), background: served.then(|| inventory.clone()) };
-    s.server = Some(
-        McpServer::start_with(Arc::new(registry), None, &tokio::runtime::Handle::current(), ServerOptions::default())
-            .unwrap(),
-    );
+    let background = served.iter().map(|folder| base.join(folder).components().collect()).collect();
+    let registry = WithBackground { open: s.project.clone(), background, remote: None };
+    restart(&mut s, registry);
     (s, inventory)
 }
 
@@ -277,13 +314,14 @@ async fn rpc_for(s: &Setup, folder: &Path, method: &str, params: Value) -> Value
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folder_served_in_the_background_answers_initialize_list_and_call() {
-    let (s, inventory) = setup_with_background(true);
+    let (s, inventory) = setup_with_background(&["inventory"]);
     let inside = inventory.join("src");
     let init = rpc_for(&s, &inside, "initialize", json!({})).await;
     let instructions = init["result"]["instructions"].as_str().unwrap();
     assert!(instructions.contains(inventory.to_str().unwrap()), "{instructions}");
     // Clients that load tool descriptions lazily still learn to establish the workspace first (#5751).
     assert!(instructions.contains("first project-related operation in a session, call `get_workspace_roots`"));
+    assert!(!instructions.contains("no project of its own"), "{instructions}");
     let list = rpc_for(&s, &inside, "tools/list", json!({})).await;
     assert_eq!(list["result"]["tools"][0]["description"], format!("Names {}", inventory.display()), "{list}");
     let call = rpc_for(&s, &inside, "tools/call", json!({ "name": "where" })).await;
@@ -297,18 +335,71 @@ async fn a_folder_served_in_the_background_answers_initialize_list_and_call() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_folder_that_is_neither_open_nor_served_in_the_background_says_where_to_turn_it_on() {
-    let (s, inventory) = setup_with_background(false);
-    for (method, params) in [("tools/list", json!({})), ("tools/call", json!({ "name": "where" }))] {
-        let reply = rpc_for(&s, &inventory, method, params).await;
-        assert_eq!(reply["error"]["code"], -32001, "{method}: {reply}");
-        let message = reply["error"]["message"].as_str().unwrap();
-        assert!(message.contains("isn't open in OpenIDEA and isn't served in the background"), "{message}");
-        assert!(message.contains("Settings › Agents › IDE MCP Server"), "{message}");
-        assert!(message.contains(inventory.to_str().unwrap()) && message.contains(s.project.to_str().unwrap()));
+async fn the_innermost_project_answers_whether_a_window_has_it_open_or_it_is_served_in_the_background() {
+    // The layout of #7040: a window on `project` and `contracts` inside it served in the
+    // background. The policy serves the window's root and the folder around it as well, as
+    // trusted projects and listed folders do.
+    let (s, _) = setup_with_background(&["", "project", "project/contracts"]);
+    let contracts = s.project.join("contracts");
+    std::fs::create_dir_all(contracts.join("src")).unwrap();
+    let base = s.project.parent().unwrap().to_path_buf();
+    for (folder, served) in [
+        (contracts.join("src"), &contracts),
+        (contracts.clone(), &contracts),
+        // Folders of the window's project that no nested project holds stay with the window.
+        (s.project.join("src"), &s.project),
+        (s.project.clone(), &s.project),
+        (base.join("elsewhere"), &base),
+    ] {
+        let at = folder.display();
+        let call = rpc(&s, "tools/call", json!({ "name": "where", "arguments": { "projectPath": folder } })).await;
+        assert_eq!(call["result"]["structuredContent"]["project"], json!(served), "{at}: {call}");
+        let list = rpc_for(&s, &folder, "tools/list", json!({})).await;
+        assert_eq!(list["result"]["tools"][0]["description"], format!("Names {}", served.display()), "{at}: {list}");
+        let init = rpc_for(&s, &folder, "initialize", json!({})).await;
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert!(instructions.contains(&format!("serves at {}:", served.display())), "{at}: {instructions}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_is_neither_open_nor_served_in_the_background_says_where_to_turn_it_on() {
+    let (s, inventory) = setup_with_background(&[]);
+    let list = rpc_for(&s, &inventory, "tools/list", json!({})).await;
+    assert_eq!(list["result"]["tools"][0]["name"], "anything", "{list}");
+    let reply = rpc_for(&s, &inventory, "tools/call", json!({ "name": "where" })).await;
+    assert_eq!(reply["error"]["code"], -32001, "{reply}");
+    let message = reply["error"]["message"].as_str().unwrap();
+    assert!(message.contains("isn't open in OpenIDEA and isn't served in the background"), "{message}");
+    assert!(message.contains("Settings › Agents › IDE MCP Server"), "{message}");
+    assert!(message.contains(inventory.to_str().unwrap()) && message.contains(s.project.to_str().unwrap()));
     let init = rpc_for(&s, &inventory, "initialize", json!({})).await;
-    assert!(init["result"]["instructions"].is_string(), "initialize answers without a project: {init}");
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(
+        instructions.contains("pass `projectPath`, a folder inside a project OpenIDEA serves, in every call"),
+        "{instructions}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn serves_folder_names_the_project_that_answers_for_the_connection_folder() {
+    let (mut s, inventory) = setup_with_background(&[]);
+    let base = s.project.parent().unwrap().to_owned();
+    let remote = base.join("remote");
+    let registry =
+        WithBackground { open: s.project.clone(), background: vec![inventory.clone()], remote: Some(remote.clone()) };
+    restart(&mut s, registry);
+    let cases = [
+        (s.project.join("src"), json!(s.project)),
+        (inventory.join("src"), json!(inventory)),
+        (base.join("elsewhere"), Value::Null),
+        // A remote window's root is that host's to serve.
+        (remote, Value::Null),
+    ];
+    for (folder, root) in cases {
+        let reply = rpc_for(&s, &folder, "openidea/servesFolder", json!({})).await;
+        assert_eq!(reply["result"], json!({ "root": root }), "{}: {reply}", folder.display());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -378,6 +469,9 @@ async fn routing_an_argument_overrides_the_header_and_ambiguity_lists_projects()
         fn tools(&self, _: &Path) -> Result<Vec<Tool>, String> {
             Ok(Vec::new())
         }
+        fn tools_without_project(&self) -> Vec<Tool> {
+            vec![named("anywhere")]
+        }
         fn call(
             &self,
             project: &Path,
@@ -401,8 +495,14 @@ async fn routing_an_argument_overrides_the_header_and_ambiguity_lists_projects()
         )
         .unwrap(),
     );
+    // No folder named and two windows: the list without a project, and a call has to name one.
     let (_, body) = post(&s, "/mcp", &[&bearer(&s)], &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await;
+    let list: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(list["result"]["tools"][0]["name"], "anywhere", "{list}");
+    let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"where"}});
+    let (_, body) = post(&s, "/mcp", &[&bearer(&s)], &call).await;
     let reply: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(reply["error"]["code"], -32602, "{reply}");
     let message = reply["error"]["message"].as_str().unwrap();
     assert!(message.contains(s.project.to_str().unwrap()) && message.contains(second.to_str().unwrap()));
     let result = rpc(&s, "tools/call", json!({"name":"where","arguments":{"projectPath":second.join("nested")}})).await;
@@ -588,4 +688,371 @@ async fn multiple_servers_sharing_app_data_route_by_project_and_survive_one_clos
 
     server_a.stop();
     assert!(!discovery.exists());
+}
+
+/// The stdio bridge started in `folder`, driven as MCP clients drive it: each request goes
+/// out once the answer to the one before has come back.
+struct Client {
+    input: tokio::io::DuplexStream,
+    output: tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
+    bridge: tokio::task::JoinHandle<std::io::Result<()>>,
+    id: u64,
+}
+
+impl Client {
+    fn start(discovery: &Path, folder: &Path) -> Self {
+        let (input, bridge_input) = tokio::io::duplex(1 << 16);
+        let (bridge_output, output) = tokio::io::duplex(1 << 16);
+        let (discovery, folder) = (discovery.to_owned(), folder.to_owned());
+        let bridge = tokio::spawn(async move {
+            stdio::bridge(&discovery, &folder, tokio::io::BufReader::new(bridge_input), bridge_output).await
+        });
+        Self { input, output: tokio::io::BufReader::new(output).lines(), bridge, id: 0 }
+    }
+
+    /// Sends a request without waiting for its answer; its id.
+    async fn send(&mut self, method: &str, params: Value) -> u64 {
+        self.id += 1;
+        self.notify(json!({ "jsonrpc": "2.0", "id": self.id, "method": method, "params": params })).await;
+        self.id
+    }
+
+    async fn notify(&mut self, message: Value) {
+        self.input.write_all(format!("{message}\n").as_bytes()).await.unwrap();
+    }
+
+    async fn answer(&mut self, id: u64) -> Value {
+        let answer = async {
+            loop {
+                let line = self.output.next_line().await.unwrap().expect("the bridge answers");
+                let reply: Value = serde_json::from_str(&line).unwrap();
+                if reply["id"] == id {
+                    return reply;
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), answer).await.expect("an answer in time")
+    }
+
+    async fn ask(&mut self, method: &str, params: Value) -> Value {
+        let id = self.send(method, params).await;
+        self.answer(id).await
+    }
+
+    async fn close(self) {
+        let Self { input, output, bridge, .. } = self;
+        drop(input);
+        bridge.await.unwrap().unwrap();
+        drop(output);
+    }
+}
+
+fn start_in(discovery: &Path, registry: impl ToolRegistry) -> McpServer {
+    let runtime = tokio::runtime::Handle::current();
+    McpServer::start_with(Arc::new(registry), Some(discovery.to_owned()), &runtime, ServerOptions::default()).unwrap()
+}
+
+/// A temporary folder holding `folders` (each with a `src`), and the discovery file of the
+/// servers that share its data directory.
+fn layout(folders: &[&str]) -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    for folder in folders {
+        std::fs::create_dir_all(base.join(folder).join("src")).unwrap();
+    }
+    let discovery = discovery_path(&base.join("app-data"));
+    (tmp, base, discovery)
+}
+
+impl WithBackground {
+    /// A window on `open` and `background` served without one.
+    fn serving(open: &Path, background: &Path) -> Self {
+        Self { open: open.to_owned(), background: vec![background.to_owned()], remote: None }
+    }
+}
+
+/// What an MCP client started in a folder of `proj-b` gets when two servers share the
+/// discovery directory: A has `proj-a` in a window, B serves `proj-b` in the background.
+/// Each order makes the other server the one in `server.json`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bridge_sends_a_folder_to_the_process_that_serves_it_in_either_order() {
+    for b_first in [false, true] {
+        let (_tmp, base, discovery) = layout(&["proj-a", "proj-b", "proj-c"]);
+        let (proj_a, proj_b, proj_c) = (base.join("proj-a"), base.join("proj-b"), base.join("proj-c"));
+        let a = || Registry { project: proj_a.clone() };
+        let b = || WithBackground::serving(&proj_c, &proj_b);
+        let servers = if b_first {
+            [start_in(&discovery, b()), start_in(&discovery, a())]
+        } else {
+            [start_in(&discovery, a()), start_in(&discovery, b())]
+        };
+
+        let mut client = Client::start(&discovery, &proj_b.join("src"));
+        let init = client.ask("initialize", json!({ "protocolVersion": "2025-06-18" })).await;
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert!(instructions.contains(proj_b.to_str().unwrap()), "b_first {b_first}: {instructions}");
+        let list = client.ask("tools/list", json!({})).await;
+        assert_eq!(list["result"]["tools"][0]["description"], format!("Names {}", proj_b.display()), "{list}");
+        let call = client.ask("tools/call", json!({ "name": "where" })).await;
+        assert_eq!(call["result"]["structuredContent"]["project"], json!(proj_b), "{call}");
+        client.close().await;
+        for server in servers {
+            server.stop();
+        }
+    }
+}
+
+/// A client started in `work`, a folder neither server serves: the tools of the server
+/// `initialize` picked, and each call goes where its `projectPath` is served.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bridge_in_a_folder_no_process_serves_lists_tools_and_routes_each_call_by_project_path() {
+    for b_first in [false, true] {
+        let (_tmp, base, discovery) = layout(&["proj-a", "proj-c", "work/repo"]);
+        let (proj_a, proj_c, work) = (base.join("proj-a"), base.join("proj-c"), base.join("work"));
+        let repo = work.join("repo");
+        let a = || Registry { project: proj_a.clone() };
+        let b = || WithBackground::serving(&proj_c, &repo);
+        // The server started last is in `server.json`; with neither serving the folder,
+        // `initialize` settles on it.
+        let (servers, listed) = if b_first {
+            ([start_in(&discovery, b()), start_in(&discovery, a())], "everything")
+        } else {
+            ([start_in(&discovery, a()), start_in(&discovery, b())], "anything")
+        };
+
+        let mut client = Client::start(&discovery, &work);
+        let init = client.ask("initialize", json!({ "protocolVersion": "2025-06-18" })).await;
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert!(instructions.contains("no project of its own"), "{instructions}");
+        let list = client.ask("tools/list", json!({})).await;
+        assert_eq!(list["result"]["tools"][0]["name"], listed, "b_first {b_first}: {list}");
+
+        let in_repo = json!({ "name": "echo", "arguments": { "text": "x", "projectPath": repo.join("src") } });
+        let call = client.ask("tools/call", in_repo).await;
+        assert_eq!(call["result"]["structuredContent"]["project"], json!(repo), "{call}");
+        let in_a = json!({ "name": "echo", "arguments": { "text": "x", "projectPath": proj_a } });
+        let call = client.ask("tools/call", in_a).await;
+        assert_eq!(call["result"]["content"][0]["text"], format!("x in {}", proj_a.display()), "{call}");
+        let unnamed = client.ask("tools/call", json!({ "name": "echo", "arguments": { "text": "x" } })).await;
+        assert_eq!(unnamed["error"]["code"], -32001, "{unnamed}");
+        // A call sent to the other server doesn't move the connection there.
+        let list = client.ask("tools/list", json!({})).await;
+        assert_eq!(list["result"]["tools"][0]["name"], listed, "b_first {b_first}: {list}");
+        client.close().await;
+        for server in servers {
+            server.stop();
+        }
+    }
+}
+
+/// The server `initialize` picked stops, or one that serves the folder starts later: the
+/// next message picks again, as `initialize` does.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bridge_picks_the_server_again_when_the_servers_change() {
+    let (_tmp, base, discovery) = layout(&["proj-a", "proj-b", "proj-c"]);
+    let (proj_a, proj_b, proj_c) = (base.join("proj-a"), base.join("proj-b"), base.join("proj-c"));
+    let a = || Registry { project: proj_a.clone() };
+    let b = || WithBackground::serving(&proj_c, &proj_b);
+    let serving_b = format!("Names {}", proj_b.display());
+
+    // Only A runs at `initialize`; B starts afterwards.
+    let server_a = start_in(&discovery, a());
+    let mut client = Client::start(&discovery, &proj_b.join("src"));
+    client.ask("initialize", json!({ "protocolVersion": "2025-06-18" })).await;
+    let server_b = start_in(&discovery, b());
+    let list = client.ask("tools/list", json!({})).await;
+    assert_eq!(list["result"]["tools"][0]["description"], serving_b, "a server started later: {list}");
+
+    // B restarts, and A restarts after it, so A is first in the discovery file.
+    server_b.stop();
+    let server_b = start_in(&discovery, b());
+    server_a.stop();
+    let server_a = start_in(&discovery, a());
+    let list = client.ask("tools/list", json!({})).await;
+    assert_eq!(list["result"]["tools"][0]["description"], serving_b, "the picked server restarted: {list}");
+    client.close().await;
+    server_a.stop();
+    server_b.stop();
+}
+
+/// A server restarted on the port it had (a fixed port in the settings) is another server: one
+/// that didn't serve the folder may serve it now.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bridge_picks_the_server_again_after_a_restart_on_the_same_port() {
+    let (_tmp, base, discovery) = layout(&["proj-a", "proj-b", "proj-c"]);
+    let (proj_a, proj_b, proj_c) = (base.join("proj-a"), base.join("proj-b"), base.join("proj-c"));
+    // Neither serves `proj-b` at `initialize`, which settles on A, the server started last.
+    let server_b = start_in(&discovery, WithBackground { open: proj_c.clone(), background: Vec::new(), remote: None });
+    let port = server_b.port();
+    let server_a = start_in(&discovery, Registry { project: proj_a.clone() });
+    let mut client = Client::start(&discovery, &proj_b.join("src"));
+    client.ask("initialize", json!({ "protocolVersion": "2025-06-18" })).await;
+    let list = client.ask("tools/list", json!({})).await;
+    assert_eq!(list["result"]["tools"][0]["name"], "everything", "{list}");
+
+    server_b.stop();
+    // stop signals the accept task; the listener is closed asynchronously. Wait for
+    // the old port to be released, as the IDE does before restarting its server.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the stopped server should release its port");
+    let server_b = McpServer::start_with(
+        Arc::new(WithBackground::serving(&proj_c, &proj_b)),
+        Some(discovery.clone()),
+        &tokio::runtime::Handle::current(),
+        ServerOptions { port: Some(port), ..Default::default() },
+    )
+    .unwrap();
+    assert_eq!(server_b.port(), port, "{:?}", server_b.port_unavailable());
+    let list = client.ask("tools/list", json!({})).await;
+    assert_eq!(list["result"]["tools"][0]["description"], format!("Names {}", proj_b.display()), "{list}");
+    client.close().await;
+    server_a.stop();
+    server_b.stop();
+}
+
+/// Holds every call until it is cancelled: a window on `open`, `background` served without one.
+struct Holding {
+    open: PathBuf,
+    background: PathBuf,
+}
+
+impl ToolRegistry for Holding {
+    fn projects(&self) -> Vec<PathBuf> {
+        vec![self.open.clone()]
+    }
+    fn resolve(&self, path: &Path, _: Option<&Path>) -> Option<PathBuf> {
+        path.starts_with(&self.background).then(|| self.background.clone())
+    }
+    fn tools(&self, _: &Path) -> Result<Vec<Tool>, String> {
+        Ok(vec![named("hold")])
+    }
+    fn call(&self, _: &Path, _: &str, _: &str, cancel: ide_mcp::CancellationToken) -> Result<String, ToolCallError> {
+        tokio::runtime::Handle::current().block_on(cancel.cancelled());
+        Err(ToolCallError::Failed("cancelled".into()))
+    }
+}
+
+/// The connection is A's, and a call whose `projectPath` B serves runs in B: its
+/// cancellation reaches B.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancellation_reaches_the_server_that_runs_the_call() {
+    let (_tmp, base, discovery) = layout(&["proj-a", "proj-b", "proj-c"]);
+    let (proj_a, proj_b, proj_c) = (base.join("proj-a"), base.join("proj-b"), base.join("proj-c"));
+    let server_b = start_in(&discovery, Holding { open: proj_c, background: proj_b.clone() });
+    let server_a = start_in(&discovery, Registry { project: proj_a.clone() });
+
+    let mut client = Client::start(&discovery, &proj_a);
+    let init = client.ask("initialize", json!({ "protocolVersion": "2025-06-18" })).await;
+    assert!(init["result"]["instructions"].as_str().unwrap().contains(proj_a.to_str().unwrap()), "{init}");
+    let call = client.send("tools/call", json!({ "name": "hold", "arguments": { "projectPath": proj_b } })).await;
+    client
+        .notify(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": call } }))
+        .await;
+    let answer = client.answer(call).await;
+    assert_eq!(answer["result"]["isError"], true, "{answer}");
+    client.close().await;
+    server_a.stop();
+    server_b.stop();
+}
+
+/// An OpenIDEA older than `openidea/servesFolder`, registered in `discovery`: it answers
+/// "method not found" to that, and "not open" to `tools/list` and `tools/call` for a folder
+/// outside `serves`.
+async fn fake_older_ide(discovery: &Path, serves: Option<PathBuf>) -> tokio::task::JoinHandle<()> {
+    use http_body_util::{BodyExt, Full};
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let serves = serves.clone();
+            let service = hyper::service::service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
+                let serves = serves.clone();
+                async move {
+                    let query = request.uri().query().unwrap_or_default().to_owned();
+                    let folder = query.strip_prefix("project=").unwrap_or_default();
+                    let folder =
+                        PathBuf::from(percent_encoding::percent_decode_str(folder).decode_utf8_lossy().as_ref());
+                    let body = request.into_body().collect().await.unwrap().to_bytes();
+                    let message: Value = serde_json::from_slice(&body).unwrap();
+                    let served = serves.as_ref().is_some_and(|root| folder.starts_with(root));
+                    let id = message["id"].clone();
+                    let reply = match message["method"].as_str().unwrap_or_default() {
+                        _ if id.is_null() => None,
+                        "initialize" => Some(json!({ "jsonrpc": "2.0", "id": id, "result": {
+                            "protocolVersion": "2025-06-18", "capabilities": { "tools": {} },
+                            "serverInfo": { "name": "OpenIDEA", "version": "0.1.0" },
+                            "instructions": "an older OpenIDEA" } })),
+                        "tools/list" if served => {
+                            Some(json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": [] } }))
+                        }
+                        "tools/call" if served => Some(json!({ "jsonrpc": "2.0", "id": id, "result": {
+                            "content": [{ "type": "text", "text": "older" }], "isError": false } })),
+                        "tools/list" | "tools/call" => Some(
+                            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32001, "message": "not open" } }),
+                        ),
+                        _ => Some(
+                            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "no method" } }),
+                        ),
+                    };
+                    let response = match reply {
+                        Some(reply) => hyper::Response::builder()
+                            .header("content-type", "application/json")
+                            .body(Full::new(bytes::Bytes::from(reply.to_string()))),
+                        None => hyper::Response::builder().status(202).body(Full::new(bytes::Bytes::new())),
+                    };
+                    Ok::<_, std::convert::Infallible>(response.unwrap())
+                }
+            });
+            tokio::spawn(async move {
+                let io = hyper_util::rt::TokioIo::new(stream);
+                let _ = hyper::server::conn::http1::Builder::new().serve_connection(io, service).await;
+            });
+        }
+    });
+    // Written once it listens, so the stale-entry sweep of the next server keeps it.
+    let info = Discovery {
+        address: std::net::Ipv4Addr::LOCALHOST.into(),
+        port,
+        token: "test-token-older".into(),
+        pid: std::process::id(),
+        version: "0.1.0".into(),
+    };
+    info.write(discovery).unwrap();
+    server
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_ide_without_serves_folder_is_probed_with_tools_list() {
+    for older_serves in [false, true] {
+        let (_tmp, base, discovery) = layout(&["proj-c", "inventory"]);
+        let (proj_c, folder) = (base.join("proj-c"), base.join("inventory"));
+        // Either way the server that doesn't serve the folder is in `server.json`.
+        let (older, real) = if older_serves {
+            let older = fake_older_ide(&discovery, Some(folder.clone())).await;
+            (older, start_in(&discovery, Registry { project: proj_c.clone() }))
+        } else {
+            let real = start_in(&discovery, WithBackground::serving(&proj_c, &folder));
+            (fake_older_ide(&discovery, None).await, real)
+        };
+
+        let mut client = Client::start(&discovery, &folder.join("src"));
+        let init = client.ask("initialize", json!({ "protocolVersion": "2025-06-18" })).await;
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        let expected = if older_serves { "an older OpenIDEA".to_owned() } else { folder.display().to_string() };
+        assert!(instructions.contains(&expected), "older_serves {older_serves}: {instructions}");
+        let call = client.ask("tools/call", json!({ "name": "where" })).await;
+        let answered = match older_serves {
+            true => call["result"]["content"][0]["text"] == "older",
+            false => call["result"]["structuredContent"]["project"] == json!(folder),
+        };
+        assert!(answered, "older_serves {older_serves}: {call}");
+        client.close().await;
+        real.stop();
+        older.abort();
+    }
 }

@@ -1,4 +1,5 @@
-import { addContributedSnippets, SettingsPageFocusContext } from "@/workbench/contributions";
+import { useMemo } from "react";
+import { addContributedSnippets, SettingsPageFocusContext, type SettingsPageFocus } from "@/workbench/contributions";
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { LiveTemplatesPage, groupTemplates } from "../settings/LiveTemplatesPage";
@@ -13,6 +14,15 @@ import { usePostfixSettings } from "../postfix/store";
 import { reloadFileTemplates, resetInclude, saveInclude, setTemplateScheme, useFileTemplates } from "../files/store";
 import { useProject } from "@/platform/project";
 import type { ProjectInfo } from "@/platform/ipc";
+
+function FocusedPage({ focus, consume }: SettingsPageFocus) {
+  const value = useMemo<SettingsPageFocus>(() => ({ focus, consume }), [focus, consume]);
+  return (
+    <SettingsPageFocusContext.Provider value={value}>
+      <LiveTemplatesPage />
+    </SettingsPageFocusContext.Provider>
+  );
+}
 
 describe("settings pages", () => {
   it("groups and filters live templates", () => {
@@ -87,11 +97,7 @@ describe("settings pages", () => {
       contexts: ["typescript"],
     });
     const consume = vi.fn();
-    const page = (focus: string | null) => (
-      <SettingsPageFocusContext.Provider value={{ focus, consume }}>
-        <LiveTemplatesPage />
-      </SettingsPageFocusContext.Provider>
-    );
+    const page = (focus: string | null) => <FocusedPage focus={focus} consume={consume} />;
     const view = render(page(null));
     try {
       fireEvent.change(screen.getByLabelText("Filter templates"), { target: { value: "psvm" } });
@@ -109,11 +115,7 @@ describe("settings pages", () => {
 
   it("shows nothing selected when opened on a template that is gone", async () => {
     const consume = vi.fn();
-    const view = render(
-      <SettingsPageFocusContext.Provider value={{ focus: "user.missing", consume }}>
-        <LiveTemplatesPage />
-      </SettingsPageFocusContext.Provider>,
-    );
+    const view = render(<FocusedPage focus="user.missing" consume={consume} />);
     await waitFor(() => expect(consume).toHaveBeenCalledOnce());
     expect(screen.queryByRole("option", { selected: true })).toBeNull();
     expect(screen.getByText("Select a template to edit it")).toBeInTheDocument();

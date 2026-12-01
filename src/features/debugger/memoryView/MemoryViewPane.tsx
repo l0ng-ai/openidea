@@ -31,7 +31,11 @@ function Row({ row, width, target }: { row: MemoryRow; width: number; target: bi
         {COLUMN_OFFSETS.map((_, i) => {
           const byte = row.bytes[i];
           return (
-            <span key={i} className={clsx(styles.byte, i === at && styles.target, byte === null && styles.unreadable)}>
+            <span
+              // oxlint-disable-next-line react/no-array-index-key -- byte column position is the cell's identity
+              key={i}
+              className={clsx(styles.byte, i === at && styles.target, byte === null && styles.unreadable)}
+            >
               {byte === undefined ? "  " : hexByte(byte)}
             </span>
           );
@@ -39,7 +43,11 @@ function Row({ row, width, target }: { row: MemoryRow; width: number; target: bi
       </span>
       <span role="gridcell" className={styles.ascii}>
         {row.bytes.map((byte, i) => (
-          <span key={i} className={clsx(i === at && styles.target, byte === null && styles.unreadable)}>
+          <span
+            // oxlint-disable-next-line react/no-array-index-key -- an unreadable byte has no value; position is the identity
+            key={i}
+            className={clsx(i === at && styles.target, byte === null && styles.unreadable)}
+          >
             {asciiChar(byte)}
           </span>
         ))}

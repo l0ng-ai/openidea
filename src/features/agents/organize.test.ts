@@ -18,7 +18,7 @@ import {
   ungroupedMembers,
 } from "./organize";
 
-function task(id: string, status: AgentTask["status"] = "ready", updatedMs = 0): AgentTask {
+function task(id: string, status: AgentTask["status"] = "ready", updatedMs = 0, createdMs = updatedMs): AgentTask {
   return {
     id,
     title: id,
@@ -31,7 +31,7 @@ function task(id: string, status: AgentTask["status"] = "ready", updatedMs = 0):
     base: null,
     baseCommit: null,
     error: null,
-    createdMs: 0,
+    createdMs,
     updatedMs,
     config: [],
     commands: [],
@@ -72,25 +72,35 @@ describe("task organize", () => {
     expect(pruneOrganize(clean, [task("a")])).toBe(clean);
   });
 
-  it("orders a group by what needs attention, then by activity, leaving pinned tasks out", () => {
+  it("orders a group by what needs attention, then by creation order for active tasks and activity for archived", () => {
     const tasks = [
-      task("slow", "running", 30),
-      task("ask", "needsInput", 10),
-      task("pinned", "ready", 99),
-      task("done", "ready", 20),
+      task("slow", "running", 30, 30),
+      task("ask", "needsInput", 10, 10),
+      task("pinned", "ready", 99, 99),
+      task("done-old", "ready", 500, 10),
+      task("done-new", "ready", 20, 20),
+      task("arch-just", "archived", 600, 5),
+      task("arch-earlier", "archived", 40, 40),
     ];
     const organize = {
       groups: [{ id: "g1", name: "Docs" }],
       groupOf: Object.fromEntries(tasks.map((t) => [t.id, "g1"])),
       pinned: ["pinned"],
     };
-    expect(groupMembers(tasks, organize, "g1").map((t) => t.id)).toEqual(["ask", "slow", "done"]);
+    expect(groupMembers(tasks, organize, "g1").map((t) => t.id)).toEqual([
+      "ask",
+      "slow",
+      "done-new",
+      "done-old",
+      "arch-just",
+      "arch-earlier",
+    ]);
   });
 
-  it("shows pinned tasks by activity, and the others under the status groups", () => {
-    const tasks = [task("a", "ready", 10), task("b", "running", 30), task("c", "ready", 20)];
+  it("keeps pinned tasks in pinned order regardless of activity, and puts others under status groups", () => {
+    const tasks = [task("a", "ready", 10, 10), task("b", "running", 999, 30), task("c", "ready", 20, 20)];
     const organize = { groups: [{ id: "g1", name: "Docs" }], groupOf: { c: "g1" }, pinned: ["a", "b"] };
-    expect(pinnedMembers(tasks, organize).map((t) => t.id)).toEqual(["b", "a"]);
+    expect(pinnedMembers(tasks, organize).map((t) => t.id)).toEqual(["a", "b"]);
     expect(ungroupedMembers(tasks, organize).map((t) => t.id)).toEqual([]);
     expect(ungroupedMembers([...tasks, task("d")], organize).map((t) => t.id)).toEqual(["d"]);
   });

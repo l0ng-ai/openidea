@@ -8,6 +8,7 @@
  */
 import { useMemo, useRef, useState } from "react";
 import clsx from "clsx";
+import { executeAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import {
   SettingsFormContext,
@@ -23,6 +24,7 @@ import {
   Icon,
   IconButton,
   SearchField,
+  showContextMenu,
   Spinner,
   SplitGroup,
   SplitHandle,
@@ -357,6 +359,12 @@ export function SettingsLayout() {
             indent={16}
             selected={current ? new Set([current.key]) : new Set()}
             onSelectionChange={(_sel, node) => node && selectPage(node.key)}
+            onContextMenu={(node, _selected, event) => {
+              if (!node) return;
+              showContextMenu(event, [
+                { label: tx("Copy Settings Path"), run: () => void executeAction("settings.copyPath", node.key) },
+              ]);
+            }}
             multiSelect={false}
             speedSearch={false}
             empty={

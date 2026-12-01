@@ -171,6 +171,14 @@ fn bin_dirs_in(root: &Path, platform: Platform) -> Vec<PathBuf> {
     dirs
 }
 
+/// How [`Method::DotnetTool`] installs a package.
+#[derive(Clone, Copy)]
+struct DotnetToolOptions {
+    package: &'static str,
+    prerelease: bool,
+    min_sdk: u32,
+}
+
 fn managed_bin_dir(root: &Path, spec: &ToolSpec, platform: Platform) -> Option<PathBuf> {
     match spec.fallback.unwrap_or(spec.method) {
         Method::Npm { .. } => Some(root.join("node_modules").join(".bin")),
@@ -382,6 +390,9 @@ fn usages(langs: &[LanguageConfig]) -> BTreeMap<String, Usage> {
         if let Some(u) = map.get_mut(&s.name) {
             u.companion = true;
         }
+    }
+    for (tool, lang) in registry::LANGUAGE_CLIS {
+        map.entry(tool.to_string()).or_default().languages.push(lang.to_string());
     }
     for (plugin, host) in registry::PLUGIN_HOSTS {
         let languages = map.get(*host).map(|u| u.languages.clone()).unwrap_or_default();
@@ -1046,7 +1057,10 @@ impl Tools {
                 Method::Go { module } => self.install_go(spec, module, cancel, emit)?,
                 Method::Gem { gem } => self.install_gem(spec, gem, cancel, emit)?,
                 Method::GemActive { gem } => self.install_gem_active(gem, cancel, emit)?,
-                Method::DotnetTool { package } => self.install_dotnet_tool(spec, package, cancel, emit)?,
+                Method::DotnetTool { package, prerelease, min_sdk } => {
+                    let options = DotnetToolOptions { package, prerelease, min_sdk };
+                    self.install_dotnet_tool(spec, options, langs, cancel, emit)?
+                }
                 Method::PipVenv { package } => self.install_venv(spec, package, cancel, emit)?,
                 Method::PipUser { package, .. } => self.install_pip_user(package, cancel, emit)?,
                 Method::PipTarget { package, .. } => self.install_pip_target(spec, package, cancel, emit)?,
@@ -1217,20 +1231,28 @@ impl Tools {
     fn install_dotnet_tool(
         &self,
         spec: &ToolSpec,
-        package: &str,
+        options: DotnetToolOptions,
+        langs: &[LanguageConfig],
         cancel: &CancellationToken,
         emit: Emit,
     ) -> IdeResult<()> {
+        let DotnetToolOptions { package, prerelease, .. } = options;
         let dir = self.root.join(spec.name);
         let _ = std::fs::remove_dir_all(&dir);
         let tool = dir.join("tool");
         std::fs::create_dir_all(&tool)?;
         let dotnet = self.which("dotnet").expect("checked");
-        let version = self.dotnet_tool_version(spec, package, &dotnet, cancel, emit)?;
+        let version = self.dotnet_tool_version(spec, options, langs, &dotnet, cancel, emit)?;
         let mut c = self.command(&dotnet);
         c.args(["tool", "install", package, "--tool-path"]).arg(&tool).args(["--verbosity", "normal"]);
-        if let Some(version) = &version {
-            c.args(["--version", version]);
+        match &version {
+            Some(version) => {
+                c.args(["--version", version]);
+            }
+            None if prerelease => {
+                c.arg("--prerelease");
+            }
+            None => {}
         }
         let result = run_streamed_picking(c, cancel, emit, dotnet::nuget_errors).and_then(|_| {
             // The tool's apphost looks for .NET in the default location only; a
@@ -1265,17 +1287,20 @@ impl Tools {
     }
 
     /// The `--version` to install `package` with: `None` for the latest, or the newest version
-    /// the installed SDK supports. Fails when there is no SDK, or no version runs on it.
+    /// the installed SDK supports. Fails when there is no SDK, it is older than `min_sdk`, or no
+    /// version runs on it.
     fn dotnet_tool_version(
         &self,
         spec: &ToolSpec,
-        package: &str,
+        options: DotnetToolOptions,
+        langs: &[LanguageConfig],
         dotnet: &Path,
         cancel: &CancellationToken,
         emit: Emit,
     ) -> IdeResult<Option<String>> {
         let mut c = self.command(dotnet);
         c.arg("--list-sdks");
+        let DotnetToolOptions { package, prerelease, min_sdk } = options;
         let Some((true, out)) = run_quiet(c, Duration::from_secs(20)) else { return Ok(None) };
         let Some(sdk) = dotnet::newest_sdk(&out) else {
             return Err(IdeError::unavailable(format!(
@@ -1284,6 +1309,29 @@ impl Tools {
                 dotnet::SDK_DOWNLOAD_URL
             )));
         };
+        if sdk.major < min_sdk {
+            // An alternative server for the same files that this SDK can install.
+            let instead = usages(langs)
+                .get(spec.name)
+                .into_iter()
+                .flat_map(|u| u.alternatives.iter())
+                .filter(|name| *name != spec.name)
+                .filter_map(|name| registry::find(name))
+                .find(|alt| matches!(alt.method, Method::DotnetTool { min_sdk, .. } if min_sdk <= sdk.major))
+                .map(|alt| format!(", or install {}, which runs on it", alt.display))
+                .unwrap_or_default();
+            return Err(IdeError::unavailable(format!(
+                "{} needs the .NET {min_sdk} SDK or newer; found {}. Install it from {}{instead}",
+                spec.display,
+                sdk.version,
+                dotnet::SDK_DOWNLOAD_URL
+            )));
+        }
+        // nuget.org's version index used below lists SemVer 1 versions only, which leaves out
+        // most prereleases: let `--prerelease` pick the newest one.
+        if prerelease {
+            return Ok(None);
+        }
         let pick = self
             .http()
             .and_then(|http| dotnet::pick_tool_version(package, sdk.major, |url| http.get_text(url, cancel)));

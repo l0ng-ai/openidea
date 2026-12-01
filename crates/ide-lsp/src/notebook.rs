@@ -40,6 +40,14 @@ pub struct NotebookCellDoc {
     pub uri: String,
 }
 
+/// A cell document's buffer, as the notebook service keeps it.
+pub struct NotebookCellText {
+    pub path: std::path::PathBuf,
+    pub language: LanguageId,
+    pub text: String,
+    pub version: u32,
+}
+
 pub(crate) struct NotebookState {
     uri: lsp::Uri,
     language: LanguageId,
@@ -152,6 +160,22 @@ impl LspManager {
                 Some(NotebookCellDoc { cell: cell.clone(), doc: *doc, uri: docs.get(doc)?.uri.as_str().to_owned() })
             })
             .collect()
+    }
+
+    /// A cell document's buffer, for work that runs without asking a server — formatting reads
+    /// it from `documents`, which only holds files the editor opened, never a notebook's cells.
+    pub fn cell_text(&self, doc: DocId) -> Option<NotebookCellText> {
+        let docs = self.docs.lock();
+        let d = docs.get(&doc)?;
+        // The notebook file, not the cell's own `vscode-notebook-cell:` uri: a formatter
+        // looks the file up to find the project's settings and the language of the file.
+        let path = d.notebook.clone()?;
+        Some(NotebookCellText {
+            path,
+            language: d.language.clone(),
+            text: d.text.as_str().to_owned(),
+            version: d.version.max(0) as u32,
+        })
     }
 
     /// Opens the notebooks of `server`'s language on its instance that just became ready.
@@ -383,5 +407,28 @@ mod tests {
         assert_eq!(uri, expected);
         assert!(is_cell_uri(&uri) && parse_uri(&uri).is_some());
         assert!(!is_cell_uri("file:///a.ipynb") && !is_cell_uri("vscode-notebook-cellx:/a"));
+    }
+
+    /// A cell lives in `docs` only, never in `documents`; formatting asks for its buffer here.
+    #[test]
+    fn cell_text_answers_for_a_cell_document_and_nothing_else() {
+        let manager = LspManager::new(
+            PathBuf::from("/work"),
+            std::sync::Arc::new(crate::LanguageRegistry::load(None).unwrap()),
+            std::sync::Arc::new(|_: ide_core::IdeEvent| {}),
+        );
+        let path = PathBuf::from("/work/a.ipynb");
+        let cells = [NotebookCell { id: "cell-a".into(), source: "x=1".into() }];
+        manager.sync_notebook(&path, &LanguageId::new("python"), &cells);
+
+        let doc = manager.notebook_cells(&path)[0].doc;
+        let text = manager.cell_text(doc).expect("a cell document answers");
+        assert_eq!(text.text, "x=1");
+        // The notebook file, so a formatter finds the project's settings for it.
+        assert_eq!(text.path, path);
+        assert_eq!(text.language.as_str(), "python");
+
+        // A document the notebook service does not know stays unknown.
+        assert!(manager.cell_text(DocId(9999)).is_none());
     }
 }

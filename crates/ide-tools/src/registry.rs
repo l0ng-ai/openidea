@@ -61,8 +61,10 @@ pub enum Method {
     /// (`~/Library/Application Support`: Bundler `exec`s a lone path string, and Ruby splits it).
     GemActive { gem: &'static str },
     /// `dotnet tool install --tool-path <tools>/<name>/tool <package>`, launched
-    /// through `DOTNET_ROOT` wrappers in `bin/`.
-    DotnetTool { package: &'static str },
+    /// through `DOTNET_ROOT` wrappers in `bin/`. `prerelease` installs the newest version,
+    /// prerelease or not, for packages that publish no stable one; `min_sdk` is the lowest
+    /// .NET SDK major that can install the package (0: any).
+    DotnetTool { package: &'static str, prerelease: bool, min_sdk: u32 },
     /// Platform archive download into `<tools>/<name>/`.
     Release { source: ReleaseSource, assets: &'static [AssetRule], locate: &'static [&'static str] },
 }
@@ -209,6 +211,28 @@ pub static TOOLS: &[ToolSpec] = &[
         version: ver("gh"),
         needs: &[],
         homepage: "https://cli.github.com",
+    },
+    // Run by the IDE on Swift files below a `.swiftlint.yml` (not a language server).
+    ToolSpec {
+        name: "swiftlint",
+        display: "SwiftLint",
+        kind: Cli,
+        commands: &["swiftlint"],
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "realm/SwiftLint" },
+            assets: &[
+                any_arch(Mac, "portable_swiftlint.zip"),
+                rule(Linux, X64, "swiftlint_linux_amd64.zip"),
+                rule(Linux, Arm64, "swiftlint_linux_arm64.zip"),
+                rule(Windows, X64, "SwiftLint.amd64.zip"),
+                rule(Windows, Arm64, "SwiftLint.arm64.zip"),
+            ],
+            locate: &["swiftlint"],
+        },
+        fallback: None,
+        version: ver("swiftlint"),
+        needs: &[],
+        homepage: "https://realm.github.io/SwiftLint/",
     },
     ToolSpec {
         name: "oxfmt",
@@ -657,6 +681,28 @@ pub static TOOLS: &[ToolSpec] = &[
         fallback: None,
         version: ver("laravel-lsp"),
         homepage: "https://github.com/laravel/lsp",
+        needs: &[],
+    },
+    ToolSpec {
+        name: "phpantom",
+        display: "PHPantom",
+        kind: LanguageServer,
+        commands: &["phpantom_lsp"],
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "PHPantom-dev/phpantom_lsp" },
+            assets: &[
+                rule(Mac, Arm64, "phpantom_lsp-aarch64-apple-darwin.tar.gz"),
+                rule(Mac, X64, "phpantom_lsp-x86_64-apple-darwin.tar.gz"),
+                rule(Linux, Arm64, "phpantom_lsp-aarch64-unknown-linux-gnu.tar.gz"),
+                rule(Linux, X64, "phpantom_lsp-x86_64-unknown-linux-gnu.tar.gz"),
+                rule(Windows, Arm64, "phpantom_lsp-aarch64-pc-windows-msvc.zip"),
+                rule(Windows, X64, "phpantom_lsp-x86_64-pc-windows-msvc.zip"),
+            ],
+            locate: &["phpantom_lsp"],
+        },
+        fallback: None,
+        version: ver("phpantom_lsp"),
+        homepage: "https://github.com/PHPantom-dev/phpantom_lsp",
         needs: &[],
     },
     ToolSpec {
@@ -1383,11 +1429,23 @@ pub static TOOLS: &[ToolSpec] = &[
         needs: &[],
     },
     ToolSpec {
+        name: "roslyn-language-server",
+        display: "Roslyn (C#)",
+        kind: LanguageServer,
+        commands: &["roslyn-language-server"],
+        // Prerelease builds only, as platform-specific tool packages: the .NET 10 SDK installs them.
+        method: Method::DotnetTool { package: "roslyn-language-server", prerelease: true, min_sdk: 10 },
+        fallback: None,
+        version: V,
+        homepage: "https://github.com/dotnet/roslyn",
+        needs: &[],
+    },
+    ToolSpec {
         name: "csharp-ls",
         display: "csharp-ls",
         kind: LanguageServer,
         commands: &["csharp-ls"],
-        method: Method::DotnetTool { package: "csharp-ls" },
+        method: Method::DotnetTool { package: "csharp-ls", prerelease: false, min_sdk: 0 },
         fallback: None,
         version: V,
         homepage: "https://github.com/razzmatazz/csharp-language-server",
@@ -1398,7 +1456,7 @@ pub static TOOLS: &[ToolSpec] = &[
         display: "FsAutoComplete (F#)",
         kind: LanguageServer,
         commands: &["fsautocomplete"],
-        method: Method::DotnetTool { package: "fsautocomplete" },
+        method: Method::DotnetTool { package: "fsautocomplete", prerelease: false, min_sdk: 0 },
         fallback: None,
         version: V,
         homepage: "https://github.com/ionide/FsAutoComplete",
@@ -1409,6 +1467,9 @@ pub static TOOLS: &[ToolSpec] = &[
 /// Plugin tools and the tool that loads them.
 pub const PLUGIN_HOSTS: &[(&str, &str)] =
     &[("lombok", "jdtls"), ("css-modules-kit", "vtsls"), ("typescript-styled-plugin", "vtsls")];
+
+/// Command-line tools the IDE runs on one language's files, listed with that language.
+pub const LANGUAGE_CLIS: &[(&str, &str)] = &[("swiftlint", "Swift")];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
     TOOLS.iter().find(|t| t.name == name)

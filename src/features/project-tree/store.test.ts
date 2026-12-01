@@ -525,12 +525,15 @@ it("keeps the primary first and sorts attachments by name", () => {
 });
 
 describe("a file the view options hide", () => {
-  const entry = (name: string, ignored = false) => ({ name, path: `/p/${name}`, isDir: true, ignored }) as never;
+  const entry = (name: string, excluded = false) =>
+    ({ name, path: `/p/${name}`, isDir: true, ignored: excluded, excluded }) as never;
 
   it("names the option that hides it below the shown ancestor, and offers to turn it on", () => {
-    useProjectTree.setState({ listings: new Map([["/p", [entry("build", true), entry("src")]]]) });
+    const gitIgnored = { name: "certs", path: "/p/certs", isDir: true, ignored: true, excluded: false } as never;
+    useProjectTree.setState({ listings: new Map([["/p", [entry("build", true), entry("src"), gitIgnored]]]) });
     setViewOption("showExcluded", false);
     expect(hidingOption("/p/build/out.txt", "/p")).toBe("showExcluded");
+    expect(hidingOption("/p/certs/dev.pem", "/p")).toBeNull();
     expect(hidingOption("/p/.git/config", "/p")).toBe(
       useProjectTree.getState().options.showHidden ? null : "showHidden",
     );

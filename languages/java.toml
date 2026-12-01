@@ -81,6 +81,11 @@ command = "java-analyzer"
 root-markers = ["java-analyzer.toml", "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "build.xml", ".project"]
 install-hint = "Install java-analyzer in Settings › Languages & Frameworks › Language Servers (https://github.com/l0ng-ai/java-analyzer)"
 
+[language-servers.initialization-options]
+# OpenIDEA owns New Java Class templates. Do not race the editor by inserting
+# a second package and class through workspace/applyEdit when it opens an empty file.
+newFileTemplate = false
+
 [[language-servers]]
 name = "kmp-lsp"
 fallback = true

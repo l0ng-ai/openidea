@@ -70,6 +70,20 @@ impl Harness {
     fn run(&self, id: &str, arg: Option<&str>) -> ide_core::IdeResult<Option<String>> {
         self.plugins.run_command(ID, id, arg, self.invocation())
     }
+    /// The folder `inventory` next to the project, listed to be served without a window.
+    fn serve_inventory(&self) -> PathBuf {
+        let inventory = self.root.parent().unwrap().join("inventory");
+        std::fs::create_dir(&inventory).unwrap();
+        for (key, value) in [
+            ("enabled", serde_json::json!(true)),
+            ("backgroundProjects", serde_json::json!("listed")),
+            ("backgroundProjectPaths", serde_json::json!([inventory])),
+        ] {
+            let key = format!("mcpServer.{key}");
+            self.host.global_settings.set(ide_workspace::SettingsScope::Global, &key, value).unwrap();
+        }
+        inventory
+    }
     fn source(&self) -> String {
         serde_json::json!({"id":"local","name":"Example","driver":"sqlite","database":self.root.join("db.sqlite").to_string_lossy(),"options":[]}).to_string()
     }
@@ -190,20 +204,65 @@ async fn mcp_listing_dispatch_confirmation_and_lifecycle_use_plugin_authority() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_destructive_plugin_tool_of_a_background_project_asks_in_a_project_window() {
+    let f = Harness::with_timeout(Duration::from_secs(10));
+    f.host.set_project_trust(&f.root, true, false).await.unwrap();
+    let inventory = f.serve_inventory();
+    f.host.trust.decide(&inventory, true, false).unwrap();
+    f.host.mcp_requests.set_ready("main", true);
+    let (registry, root) = (Registry::new(f.host.clone()), inventory.clone());
+    let call = tokio::task::spawn_blocking(move || {
+        registry.call(&root, "test_data_tools__erase", "{}", CancellationToken::new())
+    });
+    let (window, id, background) = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(found) = f.events.lock().unwrap().iter().find_map(|(w, e)| match e {
+                IdeEvent::McpRequest { id, request: McpUiRequest::Confirm { background, .. } } => {
+                    Some((w.clone(), *id, *background))
+                }
+                _ => None,
+            }) {
+                break found;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!((window.as_str(), background), ("main", true));
+    f.host.mcp_requests.answer("main", id, false, None).unwrap();
+    let denied = call.await.unwrap().unwrap_err();
+    assert!(format!("{denied:?}").contains("denied by the user"), "{denied:?}");
+    f.host.close_project(&ide_host::mcp::BackgroundProjects::key(&inventory));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_tools_take_the_project_path_and_refuse_an_untrusted_project_before_it_loads() {
+    let f = Harness::with_timeout(Duration::from_secs(10));
+    f.host.set_project_trust(&f.root, true, false).await.unwrap();
+    let inventory = f.serve_inventory();
+    let registry = Registry::new(f.host.clone());
+    // A connection without a project of its own lists the tool with `projectPath`, which its
+    // calls have to pass, and the plugin's strict schema still takes the call.
+    let listed = registry.tools_without_project();
+    let echo = listed.iter().find(|t| t.name == "test_data_tools__echo").unwrap();
+    assert!(echo.input_schema["properties"]["projectPath"].is_object(), "{}", echo.input_schema);
+    let arguments = serde_json::json!({ "text": "hello", "projectPath": f.root }).to_string();
+    let result = registry.call(&f.root, "test_data_tools__echo", &arguments, CancellationToken::new()).unwrap();
+    assert!(result.contains("hello"), "{result}");
+    // A tool that writes refuses the untrusted folder, and nothing loads.
+    let refused = registry.call(&inventory, "test_data_tools__write", "{}", CancellationToken::new()).unwrap_err();
+    let restricted = "Project is in Restricted Mode. Trust the project to enable execution.";
+    assert_eq!(refused, ToolCallError::Failed(restricted.into()));
+    assert!(f.host.mcp_background.snapshot(&f.host, std::time::Instant::now()).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_plugin_tool_call_holds_its_background_project_until_it_ends() {
     use ide_host::mcp::{BackgroundProjects, McpBackgroundHold};
     // The fixture's `spin` runs until it is cancelled or its budget ends.
     let f = Harness::with_timeout(Duration::from_secs(10));
-    let inventory = f.root.parent().unwrap().join("inventory");
-    std::fs::create_dir(&inventory).unwrap();
-    for (key, value) in [
-        ("enabled", serde_json::json!(true)),
-        ("backgroundProjects", serde_json::json!("listed")),
-        ("backgroundProjectPaths", serde_json::json!([inventory])),
-    ] {
-        let key = format!("mcpServer.{key}");
-        f.host.global_settings.set(ide_workspace::SettingsScope::Global, &key, value).unwrap();
-    }
+    let inventory = f.serve_inventory();
     let held_by = || {
         let loaded = f.host.mcp_background.snapshot(&f.host, std::time::Instant::now());
         loaded.into_iter().next().map(|project| project.kept_open_by)

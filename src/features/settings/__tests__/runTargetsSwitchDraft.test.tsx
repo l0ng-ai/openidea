@@ -16,6 +16,7 @@ const TARGETS = [
   { ...DEFAULT_RUN_TARGET, kind: "compose" as const, id: "odoo110", name: "odoo110", ports: ["8069:8069"] },
   { ...DEFAULT_RUN_TARGET, kind: "compose" as const, id: "odoo170", name: "odoo170", ports: ["9000:9000"] },
 ];
+const PAGE_CONTEXT = { pageId: "build.runTargets", scope: "global" } as const;
 
 function mount() {
   const settings = structuredClone(DEFAULT_SETTINGS) as typeof DEFAULT_SETTINGS & Record<string, unknown>;
@@ -27,7 +28,7 @@ function mount() {
     query: "",
   });
   render(
-    <PageContext.Provider value={{ pageId: "build.runTargets", scope: "global" }}>
+    <PageContext.Provider value={PAGE_CONTEXT}>
       <RunTargetsEditor />
     </PageContext.Provider>,
   );

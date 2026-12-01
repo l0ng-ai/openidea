@@ -16,6 +16,7 @@ export function activateDiffViewer(): () => void {
   const single = registerEditorKind({
     kind: DIFF_KIND,
     standalone: true,
+    reusesPreviewTab: true,
     // Switching back shows the diff where it was left (scroll, caret, expanded lines),
     // without reloading the revisions.
     keepAlive: true,
@@ -28,6 +29,7 @@ export function activateDiffViewer(): () => void {
   const combined = registerEditorKind({
     kind: COMBINED_DIFF_KIND,
     standalone: true,
+    reusesPreviewTab: true,
     keepAlive: true,
     component: lazyComponent(() => import("./CombinedDiff").then((m) => m.CombinedDiffTab)),
     title: (input) => (input.data as CombinedDiffData).title ?? tx("Combined Changes Diff"),

@@ -1,7 +1,8 @@
 /** Markdown → sanitized HTML (marked + DOMPurify); loaded on demand by `markdown.ts`. */
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
-import { mathExtension, renderMath } from "./markdownMath";
+import { mathExtension } from "./markdownMath";
+import { renderMath } from "./renderMarkdownMath";
 
 /** DOMPurify's default link schemes plus `file:` and jdtls' `jdt:` (library classes). */
 const ALLOWED_URI = /^(?:(?:(?:f|ht)tps?|mailto|tel|file|jdt):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i;

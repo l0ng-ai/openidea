@@ -79,11 +79,12 @@ function buildRows(
 }
 
 const isSection = (r: Row) => r.type === "section";
+const NO_REPOS: readonly string[] = [];
 
 export function BranchFilterPopup({
   anchor,
   branches,
-  repos = [],
+  repos = NO_REPOS,
   selected,
   onSelect,
   onSelectMany,

@@ -1452,6 +1452,7 @@ pub struct LanguagesSettings {
     pub arduino: ArduinoSettings,
     pub zig: ZigSettings,
     pub flutter: FlutterSettings,
+    pub swift: SwiftSettings,
 }
 
 impl Default for LanguagesSettings {
@@ -1485,6 +1486,7 @@ impl Default for LanguagesSettings {
             arduino: ArduinoSettings::default(),
             zig: ZigSettings::default(),
             flutter: FlutterSettings::default(),
+            swift: SwiftSettings::default(),
         }
     }
 }
@@ -1769,6 +1771,26 @@ pub struct ZigSettings {
     pub zig: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SwiftSettings {
+    /// The Xcode (`Xcode.app` or its `Contents/Developer`) whose tools the project's sourcekit-lsp,
+    /// `xcodebuild`, `xcrun` and terminals use, as `DEVELOPER_DIR`. Empty = the `xcode-select` one.
+    pub xcode: String,
+}
+
+impl SwiftSettings {
+    /// [`Self::xcode`] as a `DEVELOPER_DIR` value (`Xcode.app` gets `/Contents/Developer`); `None` when unset.
+    pub fn developer_dir(&self) -> Option<std::path::PathBuf> {
+        let xcode = self.xcode.trim();
+        if xcode.is_empty() {
+            return None;
+        }
+        let path = std::path::Path::new(xcode);
+        Some(if path.extension().is_some_and(|e| e == "app") { path.join("Contents/Developer") } else { path.into() })
+    }
+}
+
 /// The Flutter plugin's "Flutter SDK path".
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
@@ -1975,6 +1997,10 @@ pub struct TypeScriptSettings {
     /// plugin (hybrid mode; a Vue project's program alone needs ~3 GiB, and the
     /// vtsls default 3072 dies in a GC death spiral), else unset (vtsls default).
     pub tsserver_max_memory: u32,
+    /// tsserver's log (`typescript.tsserver.log`). TypeScript: Open TS Server Log opens it.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = TsServerLog)]
+    pub tsserver_log: TsServerLog,
     /// Problems › TypeScript project errors: the project's own `tsc --watch` per root
     /// `tsconfig.json` reports the errors of files that are not open.
     pub watch_problems: bool,
@@ -1982,8 +2008,25 @@ pub struct TypeScriptSettings {
 
 impl Default for TypeScriptSettings {
     fn default() -> Self {
-        Self { version: "bundled".into(), tsserver_max_memory: 0, watch_problems: false }
+        Self {
+            version: "bundled".into(),
+            tsserver_max_memory: 0,
+            tsserver_log: TsServerLog::Off,
+            watch_problems: false,
+        }
     }
+}
+
+/// tsserver's log verbosity, as vtsls' `typescript.tsserver.log` spells it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TsServerLog {
+    #[default]
+    Off,
+    Terse,
+    Normal,
+    RequestTime,
+    Verbose,
 }
 
 /// Dependency scope for a module dependency or project library (IDEA's Modules › Dependencies).
@@ -2009,6 +2052,37 @@ pub struct ProjectLibrary {
     /// Documentation archives (`-javadoc.jar`) or directories.
     pub javadocs: Vec<String>,
     pub scope: DependencyScope,
+}
+
+/// A library class entry written as a jar glob: `dir/*.jar` → `(dir, false)`, `dir/**/*.jar` → `(dir, true)`.
+pub fn split_jar_glob(entry: &str) -> Option<(&str, bool)> {
+    let entry = entry.trim();
+    if let Some(base) = entry.strip_suffix("/**/*.jar").or_else(|| entry.strip_suffix(r"\**\*.jar")) {
+        return Some((base, true));
+    }
+    entry.strip_suffix("/*.jar").or_else(|| entry.strip_suffix(r"\*.jar")).map(|base| (base, false))
+}
+
+/// The `.jar` files in `dir` (and its subfolders when `recursive`), sorted by name per folder.
+pub fn jar_files(dir: &std::path::Path, recursive: bool) -> Vec<std::path::PathBuf> {
+    fn walk(dir: &std::path::Path, recursive: bool, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(t) if t.is_dir() && recursive => walk(&path, true, out),
+                Ok(t) if t.is_file() && path.extension().is_some_and(|x| x.eq_ignore_ascii_case("jar")) => {
+                    out.push(path)
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, recursive, &mut out);
+    out
 }
 
 /// Dependency entry of a module (Project Structure › Modules › Dependencies).
@@ -2159,6 +2233,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_xcode_setting_becomes_a_developer_dir() {
+        let dir = |xcode: &str| SwiftSettings { xcode: xcode.into() }.developer_dir();
+        assert_eq!(dir(""), None);
+        assert_eq!(dir("  "), None);
+        assert_eq!(dir("/Applications/Xcode-beta.app"), Some("/Applications/Xcode-beta.app/Contents/Developer".into()));
+        assert_eq!(
+            dir("/Applications/Xcode.app/Contents/Developer"),
+            Some("/Applications/Xcode.app/Contents/Developer".into())
+        );
+        let s: Settings = serde_json::from_str(r#"{"languages":{"swift":{"xcode":"/X.app"}}}"#).unwrap();
+        assert_eq!(s.languages.swift.xcode, "/X.app");
+    }
+
+    #[test]
     fn ruff_safe_fixes_on_save_default_off_and_round_trip() {
         let old: Settings = serde_json::from_str(r#"{"languages":{"ruff":{"runOnSave":true}}}"#).unwrap();
         assert!(old.languages.ruff.run_on_save);
@@ -2166,6 +2254,20 @@ mod tests {
         let on: Settings = serde_json::from_str(r#"{"languages":{"ruff":{"fixOnSave":true}}}"#).unwrap();
         assert!(on.languages.ruff.fix_on_save);
         assert_eq!(serde_json::to_value(&on).unwrap()["languages"]["ruff"]["fixOnSave"], true);
+    }
+
+    #[test]
+    fn tsserver_log_reads_known_levels_and_drops_anything_else() {
+        let log = |v: &str| {
+            let s: Settings =
+                serde_json::from_str(&format!(r#"{{"languages":{{"typescript":{{"tsserverLog":{v}}}}}}}"#)).unwrap();
+            s.languages.typescript.tsserver_log
+        };
+        assert_eq!(log(r#""requestTime""#), TsServerLog::RequestTime);
+        assert_eq!(log(r#""verbose""#), TsServerLog::Verbose);
+        assert_eq!(log(r#""--trace""#), TsServerLog::Off);
+        assert_eq!(log("3"), TsServerLog::Off);
+        assert_eq!(serde_json::to_value(TsServerLog::RequestTime).unwrap(), "requestTime");
     }
 
     #[test]

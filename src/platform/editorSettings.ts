@@ -233,6 +233,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
     smartIndent: true,
     insertDocStub: true,
     backspaceUnindent: "autoindent",
+    /** The styles Cycle Identifier Case goes through. */
+    cycleCase: { snake: true, screaming: true, kebab: true, camel: true, pascal: true },
   },
   codeEditing: {
     highlightUsages: true,

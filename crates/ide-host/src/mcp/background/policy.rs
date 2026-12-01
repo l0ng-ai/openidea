@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 /// folders containing it and, in `Trusted` mode, of the trusted projects, the trusted recent
 /// projects and the nearest trusted folder with a project marker. `None` when the mode is
 /// `Off`, when `path` is relative or missing, and when no folder qualifies. Listed and
-/// recent folders that are gone or not absolute paths are skipped.
+/// recent folders that are gone or not absolute paths are skipped. With `within` (the root
+/// of the open project containing `path`) only folders strictly inside it count, and the
+/// others aren't looked up on disk.
 pub(crate) fn resolve(
     mode: McpBackgroundProjects,
     listed: &[PathBuf],
@@ -18,6 +20,7 @@ pub(crate) fn resolve(
     recents: &[PathBuf],
     home: Option<&Path>,
     path: &Path,
+    within: Option<&Path>,
 ) -> Option<PathBuf> {
     let by_trust = match mode {
         McpBackgroundProjects::Off => return None,
@@ -28,23 +31,37 @@ pub(crate) fn resolve(
         return None;
     }
     let path = dunce::canonicalize(path).ok()?;
+    let within = within.map(|root| (root, dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())));
+    let open = within.as_ref().map(|(_, root)| root.as_path());
+    // Only folders strictly inside `within` count. An entry is checked by its text before it
+    // is canonicalized, so folders elsewhere (a network mount among them) aren't touched; one
+    // that reaches inside through a link from elsewhere is left out.
+    let inside = |entry: &Path, canonical: bool| {
+        within.as_ref().is_none_or(|(raw, root)| {
+            (entry.starts_with(root) && entry != root) || (!canonical && entry.starts_with(raw) && entry != *raw)
+        })
+    };
     // A relative entry would be read against the working directory, which says nothing
     // about the user's folders (`/` for an app started from the Finder).
-    let existing = |entry: &PathBuf| entry.is_absolute().then(|| dunce::canonicalize(entry).ok()).flatten();
+    let existing = |entry: &PathBuf| {
+        (entry.is_absolute() && inside(entry, false)).then(|| dunce::canonicalize(entry).ok()).flatten()
+    };
     // A listed folder serves its subtree whether or not it is trusted: it opens restricted then.
     let mut candidates: Vec<PathBuf> = listed.iter().filter_map(existing).collect();
     if by_trust {
-        candidates.extend(decisions.projects.iter().filter(|p| trusted_here(decisions, p)).cloned());
+        let projects = decisions.projects.iter().filter(|p| inside(p, true));
+        candidates.extend(projects.filter(|p| trusted_here(decisions, p)).cloned());
         // Remote projects are recorded as locations (`ssh://…`), not as folders of this machine.
         let local = recents.iter().filter(|p| !p.to_string_lossy().contains("://"));
         candidates.extend(local.filter_map(existing).filter(|p| trusted_here(decisions, p)));
         let home = home.map(|h| dunce::canonicalize(h).unwrap_or_else(|_| h.to_path_buf()));
         // A trusted location and the home folder hold projects; neither is one.
         candidates
-            .extend(marker_root(&path).filter(|a| {
+            .extend(marker_root(&path, open).filter(|a| {
                 trusted_here(decisions, a) && !decisions.locations.contains(a) && home.as_ref() != Some(a)
             }));
     }
+    candidates.retain(|candidate| inside(candidate, true));
     innermost(&candidates, &path).cloned()
 }
 
@@ -64,9 +81,10 @@ fn trusted_here(decisions: &TrustDecisions, root: &Path) -> bool {
 
 /// The first ancestor of `path`, itself included, that looks like a project: it holds an
 /// `.openidea` folder, or a `.git` or `.jj` entry (a linked worktree's `.git` is a file).
-fn marker_root(path: &Path) -> Option<PathBuf> {
+/// The search stops short of `within`.
+fn marker_root(path: &Path, within: Option<&Path>) -> Option<PathBuf> {
     let marked = |dir: &&Path| dir.join(".openidea").is_dir() || dir.join(".git").exists() || dir.join(".jj").exists();
-    path.ancestors().find(marked).map(Path::to_path_buf)
+    path.ancestors().take_while(|dir| Some(*dir) != within).find(marked).map(Path::to_path_buf)
 }
 
 #[cfg(test)]
@@ -159,7 +177,35 @@ mod tests {
                 restricted: paths(restricted),
             };
             let home = base.join("home");
-            let found = resolve(*mode, &paths(listed), &decisions, &paths(recents), Some(&home), &base.join(path));
+            let found =
+                resolve(*mode, &paths(listed), &decisions, &paths(recents), Some(&home), &base.join(path), None);
+            assert_eq!(found, expected.map(|root| base.join(root)), "{what}");
+        }
+    }
+
+    #[test]
+    fn inside_an_open_project_only_a_folder_below_its_root_serves_a_path() {
+        let (_tmp, base) = tree();
+        let at = |folders: &[&str]| folders.iter().map(|folder| base.join(folder)).collect::<Vec<_>>();
+        let trusted = |projects: &[&str], locations: &[&str]| TrustDecisions {
+            projects: at(projects),
+            locations: at(locations),
+            ..Default::default()
+        };
+        let within = base.join("code/app");
+        let (none, root, location) = (trusted(&[], &[]), trusted(&["code/app"], &[]), trusted(&[], &["code"]));
+        let (src, nested) = ("code/app/src", "code/app/.wt/feature");
+        let below = trusted(&[nested], &[]);
+        let nested_src = "code/app/.wt/feature/src";
+        for (what, mode, listed, decisions, path, expected) in [
+            ("a listed folder below the root", Listed, &[src][..], &none, src, Some(src)),
+            ("the listed root and a listed folder around it", Listed, &["code", "code/app"], &none, src, None),
+            ("the trusted root", Trusted, &[], &root, src, None),
+            ("the root's own marker", Trusted, &[], &location, src, None),
+            ("a repository below the root", Trusted, &[], &location, nested_src, Some(nested)),
+            ("a trusted project below the root", Trusted, &[], &below, nested_src, Some(nested)),
+        ] {
+            let found = resolve(mode, &at(listed), decisions, &[], None, &base.join(path), Some(&within));
             assert_eq!(found, expected.map(|root| base.join(root)), "{what}");
         }
     }
@@ -170,7 +216,7 @@ mod tests {
         let listed = [base.join("code/app"), PathBuf::from("code/app"), PathBuf::from(".")];
         let none = TrustDecisions::default();
         for path in ["code/app/src", ".", "src"] {
-            assert_eq!(resolve(Listed, &listed, &none, &[], None, Path::new(path)), None, "{path}");
+            assert_eq!(resolve(Listed, &listed, &none, &[], None, Path::new(path), None), None, "{path}");
         }
     }
 
@@ -188,7 +234,7 @@ mod tests {
             ("the same folder listed by its full path", Listed, absolute, &none, &[][..], Some(&here)),
             ("the same folder recent by its full path", Trusted, &[][..], &around, absolute, Some(&here)),
         ] {
-            assert_eq!(resolve(mode, listed, decisions, recents, None, &here).as_ref(), expected, "{what}");
+            assert_eq!(resolve(mode, listed, decisions, recents, None, &here, None).as_ref(), expected, "{what}");
         }
     }
 
@@ -200,13 +246,13 @@ mod tests {
         let none = TrustDecisions::default();
         // Listed by the link, asked for by the real path, and the other way round (`/tmp` and `/private/tmp`).
         for (listed, path) in [("link/app", "code/app/src"), ("code/app", "link/app/src"), ("link/app", "link/app")] {
-            let found = resolve(Listed, &[base.join(listed)], &none, &[], None, &base.join(path));
+            let found = resolve(Listed, &[base.join(listed)], &none, &[], None, &base.join(path), None);
             assert_eq!(found, Some(base.join("code/app")), "{listed} for {path}");
         }
         let trusted = TrustDecisions { locations: vec![base.join("code")], ..Default::default() };
         let recent = [base.join("link/plain")];
         assert_eq!(
-            resolve(Trusted, &[], &trusted, &recent, None, &base.join("link/plain/src")),
+            resolve(Trusted, &[], &trusted, &recent, None, &base.join("link/plain/src"), None),
             Some(base.join("code/plain"))
         );
     }
@@ -219,10 +265,10 @@ mod tests {
         std::fs::create_dir_all(base.join("ssh:/box/app/src")).unwrap();
         let recent = [PathBuf::from(format!("{}/ssh://box/app", base.display()))];
         let trusted = TrustDecisions { locations: vec![base.clone()], ..Default::default() };
-        assert_eq!(resolve(Trusted, &[], &trusted, &recent, None, &base.join("ssh:/box/app/src")), None);
+        assert_eq!(resolve(Trusted, &[], &trusted, &recent, None, &base.join("ssh:/box/app/src"), None), None);
         let local = [base.join("ssh:/box/app")];
         assert_eq!(
-            resolve(Trusted, &[], &trusted, &local, None, &base.join("ssh:/box/app/src")),
+            resolve(Trusted, &[], &trusted, &local, None, &base.join("ssh:/box/app/src"), None),
             Some(base.join("ssh:/box/app"))
         );
     }

@@ -248,14 +248,20 @@ export async function updateStagedLines(target: GutterChangeTarget, operation: "
       if (index?.version !== version || view.state.doc !== working || !stagingAreaOn())
         throw new Error(tx("The displayed versions have changed. Refresh the diff and try again."));
       const text = working.toString();
+      const starts = lineStarts(text);
+      const indexStarts = lineStarts(index.text);
       const edits = hunks
         .map((hunk) => {
           const range = hunk.staging!;
-          return rollbackEdit(index.text, {
-            start: range.indexStart,
-            lines: range.indexLines,
-            oldText: operation === "stage" ? currentHunkText(text, hunk) : hunk.oldText,
-          });
+          return rollbackEdit(
+            index.text,
+            {
+              start: range.indexStart,
+              lines: range.indexLines,
+              oldText: operation === "stage" ? currentHunkText(text, hunk, starts) : hunk.oldText,
+            },
+            indexStarts,
+          );
         })
         .sort((a, b) => b.from - a.from);
       let next = index.text;

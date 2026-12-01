@@ -3241,6 +3241,58 @@ fn plant_codex_session(root: &Path, session_id: &str) {
     .unwrap();
 }
 
+/// Plants a recorded Copilot session below the test home.
+fn plant_copilot_session(root: &Path, session_id: &str) {
+    let dir = root.join(".copilot").join("session-state").join(session_id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("workspace.yaml"),
+        format!("id: {session_id}\ncwd: {}\nname: Fix the Copilot parser\n", root.to_string_lossy()),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("events.jsonl"),
+        format!(
+            "{}\n",
+            json!({
+                "type": "user.message",
+                "data": {"content": "fix the Copilot parser"}
+            })
+        ),
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn imports_copilot_sessions_and_loads_their_history() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    plant_copilot_session(tmp.path(), NATIVE_SOURCE);
+
+    let sessions = mgr.external_sessions();
+    assert!(sessions.iter().any(|session| session.provider == "copilot" && session.session_id == NATIVE_SOURCE));
+    let task = mgr.import_session("copilot", NATIVE_SOURCE).unwrap();
+    assert_eq!(task.provider, "copilot");
+
+    for _ in 0..200 {
+        if agent.calls.lock().iter().any(|call| call == "session/load")
+            && mgr.entries(&task.id, None).unwrap().len() >= 2
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(agent.calls.lock().iter().any(|call| call == "session/load"));
+    assert!(
+        mgr.entries(&task.id, None)
+            .unwrap()
+            .iter()
+            .any(|entry| matches!(entry, AgentEntry::User { text, .. } if text == "earlier question"))
+    );
+    mgr.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn fork_session_uses_the_id_codex_assigns() {
     let tmp = tempfile::tempdir().unwrap();
@@ -3257,6 +3309,28 @@ async fn fork_session_uses_the_id_codex_assigns() {
     assert_eq!(forks.len(), 1);
     assert_eq!(forks[0]["sessionId"], NATIVE_SOURCE);
     assert!(forks[0].pointer("/_meta/openidea/forkSessionId").is_none(), "codex names its own fork");
+    assert_eq!(mgr.task(&task.id).unwrap().state.lock().session_id.as_deref(), Some("s2"));
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fork_session_uses_the_id_copilot_assigns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    plant_copilot_session(tmp.path(), NATIVE_SOURCE);
+
+    let task = mgr.fork_session("copilot", NATIVE_SOURCE, tmp.path()).unwrap();
+    for _ in 0..200 {
+        if !agent.forks.lock().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let forks = agent.forks.lock().clone();
+    assert_eq!(forks.len(), 1);
+    assert_eq!(forks[0]["sessionId"], NATIVE_SOURCE);
+    assert!(forks[0].pointer("/_meta/openidea/forkSessionId").is_none(), "copilot names its own fork");
     assert_eq!(mgr.task(&task.id).unwrap().state.lock().session_id.as_deref(), Some("s2"));
     mgr.shutdown();
 }
@@ -6927,4 +7001,37 @@ async fn network_outage_window_off_or_expired_degrades_to_interrupted_and_auth_e
     mgr.shutdown();
     mgr2.shutdown();
     mgr3.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn metadata_edits_do_not_bump_updated_ms() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+    let task = mgr
+        .create(NewAgentTask { provider: "claude".into(), prompt: text("again"), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let handle = mgr.task(&task.id).unwrap();
+    let fixed_ms = 1_234.0;
+    handle.state.lock().task.updated_ms = fixed_ms;
+
+    mgr.rename(&task.id, "Custom Title").unwrap();
+    assert_eq!(handle.state.lock().task.updated_ms, fixed_ms);
+
+    let after_mcp = mgr.set_mcp_overrides(&task.id, BTreeMap::from([("github".into(), false)])).unwrap();
+    assert_eq!(after_mcp.updated_ms, fixed_ms);
+
+    let after_skill =
+        mgr.set_skill_overrides(&task.id, BTreeMap::from([("triage".into(), AgentSkillMode::Off)])).unwrap();
+    assert_eq!(after_skill.updated_ms, fixed_ms);
+
+    let after_memory = mgr
+        .set_memory_overrides(
+            &task.id,
+            AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off), entries: BTreeMap::new() },
+        )
+        .unwrap();
+    assert_eq!(after_memory.updated_ms, fixed_ms);
 }

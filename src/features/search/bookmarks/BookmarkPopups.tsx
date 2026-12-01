@@ -3,7 +3,16 @@
  * popup (⌘F3: line, file and folder bookmarks by list + preview; Enter jumps), the Edit Description dialog
  * (F2 / Rename) and the bookmark list name dialog (New List / Rename List).
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
 import { registerKeyClaim } from "@/platform/keymap";
@@ -366,6 +375,7 @@ function BookmarksPopup() {
 function EditDescriptionDialog() {
   const editing = useBookmarkPopups((s) => s.editing)!;
   const bookmark = useBookmarks((s) => bookmarkAt(s.items, editing.path, editing.line));
+  const fieldId = useId();
   const [text, setText] = useState(bookmark?.description ?? bookmark?.text ?? "");
   const close = () => useBookmarkPopups.setState({ editing: null });
   const save = () => {
@@ -378,13 +388,31 @@ function EditDescriptionDialog() {
   ];
   return (
     <Dialog open onClose={close} title="Edit Bookmark Description" width={420} buttons={buttons}>
-      <Input
-        data-autofocus
-        value={text}
-        aria-label="Description"
-        onChange={(e) => setText(e.target.value)}
-        onFocus={(e) => e.currentTarget.select()}
-      />
+      <form
+        className={styles.renameForm}
+        onSubmit={(e) => {
+          e.preventDefault();
+          save();
+        }}
+      >
+        <label className={styles.renameLabel} htmlFor={fieldId}>
+          <T>Description:</T>
+        </label>
+        <Input
+          id={fieldId}
+          data-autofocus
+          value={text}
+          aria-label="Description"
+          onChange={(e) => setText(e.target.value)}
+          onFocus={(e) => e.currentTarget.select()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              save();
+            }
+          }}
+        />
+      </form>
     </Dialog>
   );
 }
@@ -395,6 +423,7 @@ function ListNameDialog() {
   const naming = useBookmarkPopups((s) => s.naming)!;
   const lists = useBookmarks((s) => s.lists);
   const current = naming.listId ? lists.find((l) => l.id === naming.listId) : undefined;
+  const fieldId = useId();
   const [name, setName] = useState(current?.name ?? "");
   const error = validateListName(lists, name, current?.id);
   const close = () => useBookmarkPopups.setState({ naming: null });
@@ -412,31 +441,43 @@ function ListNameDialog() {
   };
   const buttons: DialogButton[] = [
     { label: "Cancel", role: "cancel" },
-    { label: "OK", role: "default", disabled: !!error, onClick: save },
+    { label: current ? "Rename" : "Create", role: "default", disabled: !!error, onClick: save },
   ];
   return (
     <Dialog
       open
       onClose={close}
       title={current ? "Rename Bookmark List" : "New Bookmark List"}
-      width={380}
+      width={420}
       buttons={buttons}
     >
-      <Input
-        data-autofocus
-        value={name}
-        aria-label="List name"
-        invalid={!!error && name.trim() !== ""}
-        onChange={(e) => setName(e.target.value)}
-        onFocus={(e) => e.currentTarget.select()}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            save();
-          }
+      <form
+        className={styles.renameForm}
+        onSubmit={(e) => {
+          e.preventDefault();
+          save();
         }}
-      />
-      {error && name.trim() !== "" && <div className={styles.dim}>{error}</div>}
+      >
+        <label className={styles.renameLabel} htmlFor={fieldId}>
+          <T>Name:</T>
+        </label>
+        <Input
+          id={fieldId}
+          data-autofocus
+          value={name}
+          aria-label="List name"
+          invalid={!!error && name.trim() !== ""}
+          onChange={(e) => setName(e.target.value)}
+          onFocus={(e) => e.currentTarget.select()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              save();
+            }
+          }}
+        />
+        {error && name.trim() !== "" && <div className={styles.renameError}>{error}</div>}
+      </form>
     </Dialog>
   );
 }

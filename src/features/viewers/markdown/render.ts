@@ -19,25 +19,31 @@ const escapeHtml = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 const FENCE_ATTR = "data-markdown-fence";
-const fenceMarker = Array.from(crypto.getRandomValues(new Uint32Array(4)), (value) => value.toString(36)).join("-");
-const fenceStart = `<pre ${FENCE_ATTR}="${fenceMarker}">`;
+export const markdownFenceMarker = Array.from(crypto.getRandomValues(new Uint32Array(4)), (value) =>
+  value.toString(36),
+).join("-");
 const defaultRenderer = new Renderer();
 
 export const isRenderedFence = (pre: HTMLElement): boolean => pre.hasAttribute(FENCE_ATTR);
 
-const marked = new Marked({
-  gfm: true,
-  breaks: false,
-  renderer: {
-    code(token) {
-      const { text, lang, codeBlockStyle } = token;
-      if (lang?.trim().split(/\s+/)[0]?.toLowerCase() === "mermaid")
-        return `<div data-mermaid="">${fenceStart}<code class="language-mermaid">${escapeHtml(text)}</code></pre></div>\n`;
-      if (codeBlockStyle === "indented") return false;
-      return defaultRenderer.code(token).replace("<pre>", fenceStart);
+const marked = previewParser(markdownFenceMarker);
+
+function previewParser(marker: string): Marked {
+  const fenceStart = `<pre ${FENCE_ATTR}="${marker}">`;
+  return new Marked({
+    gfm: true,
+    breaks: false,
+    renderer: {
+      code(token) {
+        const { text, lang, codeBlockStyle } = token;
+        if (lang?.trim().split(/\s+/)[0]?.toLowerCase() === "mermaid")
+          return `<div data-mermaid="">${fenceStart}<code class="language-mermaid">${escapeHtml(text)}</code></pre></div>\n`;
+        if (codeBlockStyle === "indented") return false;
+        return defaultRenderer.code(token).replace("<pre>", fenceStart);
+      },
     },
-  },
-}).use(mathExtension(), footnoteExtension(ANCHOR_PREFIX));
+  }).use(mathExtension(), footnoteExtension(ANCHOR_PREFIX));
+}
 
 // Own instance: hooks must not leak into the hover / documentation renderer.
 let purifier: ReturnType<typeof DOMPurify> | null = null;
@@ -54,7 +60,7 @@ function purify(): ReturnType<typeof DOMPurify> {
   p.addHook("uponSanitizeAttribute", (node, data) => {
     if (data.attrName === FENCE_ATTR) {
       // Keep provenance without exposing the marker in the preview DOM
-      data.keepAttr = node.tagName === "PRE" && data.attrValue === fenceMarker;
+      data.keepAttr = node.tagName === "PRE" && data.attrValue === markdownFenceMarker;
       if (data.keepAttr) data.attrValue = "";
       return;
     }
@@ -166,13 +172,14 @@ function trackContainers(raw: string, open: string[]) {
   }
 }
 
-type MarkdownBlock = { line: number; endLine: number; html: string };
+export type MarkdownBlock = { line: number; endLine: number; html: string };
+export type MarkdownMarkup = string | readonly MarkdownBlock[];
 
-function lexBlocks(body: string): TokensList {
+function lexBlocks(body: string, parser: Marked): TokensList {
   // Marked repeatedly scans the remaining input for block boundaries. Keep the bytes of
   // standalone embedded images out of those scans and restore their URLs before rendering.
   const prefix = "openidea-embedded-image-";
-  if (!body.includes(";base64,") || body.includes(prefix)) return marked.lexer(body);
+  if (!body.includes(";base64,") || body.includes(prefix)) return parser.lexer(body);
   const urls: string[] = [];
   const compact = body.replace(
     /^!\[\]\((data:image\/[\w.+-]+;base64,[A-Za-z0-9+/]{256,}={0,2})\)(?=[ \t]*\r?$)/gm,
@@ -181,24 +188,25 @@ function lexBlocks(body: string): TokensList {
       return `![](${prefix}${urls.length - 1})`;
     },
   );
-  const tokens = marked.lexer(compact);
+  const tokens = parser.lexer(compact);
   let restored = 0;
   for (const token of tokens) {
     if (restored === urls.length) break;
     if (!token.raw.includes(prefix)) continue;
     const image = token.type === "paragraph" && token.tokens?.length === 1 && token.tokens[0];
     if (!image || image.type !== "image" || image.href !== prefix + restored || token.raw.trimEnd() !== image.raw)
-      return marked.lexer(body);
+      return parser.lexer(body);
     image.href = urls[restored++]!;
   }
-  return restored === urls.length ? tokens : marked.lexer(body);
+  return restored === urls.length ? tokens : parser.lexer(body);
 }
 
 /** Top-level source ranges; an open HTML container groups its enclosed blocks. */
-function blocks(text: string): MarkdownBlock[] {
+export function parseMarkdownBlocks(text: string, marker = markdownFenceMarker): MarkdownBlock[] {
+  const parser = marker === markdownFenceMarker ? marked : previewParser(marker);
   const front = frontMatter(text);
   const body = front ? text.split("\n").slice(front.lines).join("\n") : text;
-  const tokens = lexBlocks(body);
+  const tokens = lexBlocks(body, parser);
   const slugs = new Map<string, number>();
   let line = front?.lines ?? 0;
   const out = front ? [{ line: 0, endLine: front.lines, html: frontMatterTable(front.fields) }] : [];
@@ -211,7 +219,7 @@ function blocks(text: string): MarkdownBlock[] {
     line += countLines(token.raw);
     if (token.type === "space" || token.type === "footnoteDefinition") continue;
     const list = Object.assign([token], { links: tokens.links }) as TokensList;
-    let body = marked.parser(list);
+    let body = parser.parser(list);
     if (token.type === "table") {
       body = body.replace(/^<table>/, '<table data-markdown-table="">');
     }
@@ -228,7 +236,7 @@ function blocks(text: string): MarkdownBlock[] {
     group = null;
   }
   if (group) out.push(group);
-  const footnotes = renderFootnotes(marked, tokens);
+  const footnotes = renderFootnotes(parser, tokens);
   if (footnotes) out.push({ line: countLines(text), endLine: countLines(text) + 1, html: footnotes });
   return out;
 }
@@ -276,7 +284,7 @@ export function headingLine(text: string, anchor: string): number | null {
 }
 
 export function renderMarkdown(text: string): string {
-  return sanitizeWhole(blocks(text));
+  return sanitizeWhole(parseMarkdownBlocks(text));
 }
 
 /**
@@ -284,10 +292,19 @@ export function renderMarkdown(text: string): string {
  * earlier render are reused, so an edit sanitizes only the blocks it changed. Same output.
  */
 export function createMarkdownRenderer(): (text: string) => string {
+  const render = createMarkdownMarkupRenderer();
+  return (text) => markdownMarkupHtml(render(text));
+}
+
+export function markdownMarkupHtml(markup: MarkdownMarkup): string {
+  return typeof markup === "string" ? markup : markup.map((b) => wrap(b.line, b.endLine, b.html)).join("");
+}
+
+export function createMarkdownMarkupRenderer(): (source: string | readonly MarkdownBlock[]) => MarkdownMarkup {
   // Sanitized wrapper contents by unsanitized block HTML; `null` for a block that leaks.
   let cache = new Map<string, string | null>();
-  return (text) => {
-    const all = blocks(text);
+  return (source) => {
+    const all = typeof source === "string" ? parseMarkdownBlocks(source) : source;
     const misses = [...new Set(all.map((b) => b.html).filter((html) => !cache.has(html)))];
     for (const html of misses) if (PARSER_STATE.test(html)) cache.set(html, null);
     if (misses.length && !all.some((b) => cache.get(b.html) === null)) sanitizeApart(misses, cache);
@@ -299,7 +316,7 @@ export function createMarkdownRenderer(): (text: string) => string {
     cache = kept;
     const parts = all.map((b) => cache.get(b.html));
     if (parts.some((part) => typeof part !== "string")) return sanitizeWhole(all);
-    return all.map((b, i) => wrap(b.line, b.endLine, parts[i]!)).join("");
+    return all.map((b, i) => ({ ...b, html: parts[i]! }));
   };
 }
 
@@ -351,6 +368,21 @@ function sanitizeApart(blocks: readonly string[], cache: Map<string, string | nu
     cache.set(blocks[i]!, part.slice(WRAPPER_OPEN.length, -"</div>".length));
   }
   if (apart < blocks.length) cache.set(blocks[apart]!, null);
+}
+
+export function sanitizeMarkdownBlock(
+  blocks: readonly MarkdownBlock[],
+  line: number,
+  endLine: number,
+  prefix: string,
+): MarkdownBlock | null {
+  const block = blocks[0];
+  if (blocks.length !== 1 || block?.line !== 0 || block.endLine !== endLine - line || !block.html.startsWith(prefix))
+    return null;
+  const sanitized = new Map<string, string | null>();
+  sanitizeApart([block.html], sanitized);
+  const html = sanitized.get(block.html);
+  return html?.startsWith(prefix) ? { line, endLine, html } : null;
 }
 
 export type LinkTarget =

@@ -422,6 +422,10 @@ pub struct PluginHost {
     initial_load: (Mutex<bool>, Condvar),
     /// `on-startup-finished` has fired.
     startup_finished: AtomicBool,
+    /// Language, file and view activation events fired so far (with their project), so a plugin
+    /// installed or synced afterwards (a remote server gets its packages after the window opened
+    /// files) still activates for a Twig file that is already open.
+    fired_activations: Mutex<Vec<(ActivationEvent, Option<PathBuf>)>>,
     /// The theme last announced with `ThemeChanged`.
     announced_theme: Mutex<Option<ActiveTheme>>,
     /// [`PluginLanguages::revision`] last announced with `LanguagesChanged`.
@@ -541,6 +545,7 @@ impl PluginHost {
             lifecycle: Mutex::new(()),
             initial_load: (Mutex::new(false), Condvar::new()),
             startup_finished: AtomicBool::new(false),
+            fired_activations: Mutex::new(Vec::new()),
             announced_theme: Mutex::new(None),
             announced_languages: AtomicU64::new(0),
             announced_skills: AtomicU64::new(0),
@@ -699,6 +704,16 @@ impl PluginHost {
 
     /// Fires an activation event from the UI (`on-language:rust`, `on-file:…`, `on-view:…`).
     pub fn activation_event(&self, event: &ActivationEvent, project: Option<&Path>) {
+        {
+            let mut fired = self.fired_activations.lock();
+            let entry = (event.clone(), project.map(Path::to_path_buf));
+            if !fired.contains(&entry) {
+                if fired.len() >= MAX_FIRED_ACTIVATIONS {
+                    fired.remove(0);
+                }
+                fired.push(entry);
+            }
+        }
         let targets: Vec<_> = self
             .plugins
             .read()
@@ -745,6 +760,11 @@ impl PluginHost {
             .filter(|(_, p)| p.dev_root.as_deref() == Some(root))
             .map(|(id, _)| id.clone())
             .collect();
+        // Nothing to unload, nothing to announce: `CommandsChanged` makes every window list the
+        // plugins again, and listing restricts an untrusted project again, which looped while idle.
+        if ids.is_empty() {
+            return;
+        }
         for id in ids {
             self.unload(&id);
         }
@@ -3096,8 +3116,12 @@ impl PluginHost {
             meta.pending = pending;
             meta.status = if plugin.manifest().wasm.is_some() { PluginStatus::Inactive } else { PluginStatus::Static };
         }
-        let eager = plugin.manifest().activation.contains(&ActivationEvent::StartupFinished)
-            && self.startup_finished.load(Ordering::Acquire);
+        let eager = (plugin.manifest().activation.contains(&ActivationEvent::StartupFinished)
+            && self.startup_finished.load(Ordering::Acquire))
+            || self.fired_activations.lock().iter().any(|(event, project)| {
+                (plugin.dev_root.is_none() || plugin.dev_root == *project)
+                    && plugin.manifest().activation.iter().any(|a| activation_matches(a, event))
+            });
         if eager {
             let _ = self.ensure_active(plugin, None);
         }
@@ -3724,6 +3748,9 @@ fn request_for<'a>(subject: &Subject, m: &'a Manifest, hash: &'a str, declared: 
 fn counts(m: &Manifest) -> Vec<ContributionCount> {
     m.declaration_counts().into_iter().map(|(point, count)| ContributionCount { point, count }).collect()
 }
+
+/// How many fired activation events [`PluginHost::activation_event`] remembers (oldest dropped first).
+const MAX_FIRED_ACTIVATIONS: usize = 512;
 
 fn activation_matches(declared: &ActivationEvent, fired: &ActivationEvent) -> bool {
     match (declared, fired) {

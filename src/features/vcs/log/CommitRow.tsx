@@ -217,7 +217,8 @@ function CommitRowView({
             key={cid}
             className={clsx(
               styles.columnCell,
-              styles.muted,
+              // Dimmed with the subject: merge commits and commits outside the cherry-pick selection.
+              (merge || outsideUnpicked) && styles.muted,
               column.id === "author" && mine && styles.mine,
               column.id === "hash" && styles.hash,
             )}

@@ -22,6 +22,7 @@ mod jvm_memory;
 pub mod kotlin;
 pub mod kotlin_lsp;
 mod memory;
+pub mod native;
 mod session;
 mod stream_trace;
 mod swiftpm;
@@ -614,6 +615,16 @@ pub(crate) fn take_debug_server(arguments: &mut Value) -> IdeResult<Option<Debug
     Ok(Some(DebugServer { host, port }))
 }
 
+/// A source served only through the `source` request whose `path` is no file, such as
+/// lldb-dap's ``/usr/lib/swift/libswiftCore.dylib`swift_willThrow`` for a frame without
+/// debug info. Opening it would show an error tab; without a path the stop selects the
+/// first frame with source instead. Non-file paths (`jdt://`, `<node_internals>`) stay.
+/// Rooted rather than absolute: on Windows a `/usr/…` path has a root but no drive.
+fn is_pseudo_path(source: Option<&Value>, path: &str) -> bool {
+    let reference = source.and_then(|s| s.get("sourceReference")).and_then(Value::as_i64).unwrap_or(0);
+    reference > 0 && Path::new(path).has_root() && !Path::new(path).exists()
+}
+
 /// DAP stack frame → [`StackFrame`] (1-based → 0-based).
 pub(crate) fn frame_from(f: &Value) -> StackFrame {
     let source = f.get("source");
@@ -626,7 +637,11 @@ pub(crate) fn frame_from(f: &Value) -> StackFrame {
     StackFrame {
         id: f.get("id").and_then(Value::as_i64).unwrap_or_default(),
         name: f.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(),
-        path: source.and_then(|s| s.get("path")).and_then(Value::as_str).map(Into::into),
+        path: source
+            .and_then(|s| s.get("path"))
+            .and_then(Value::as_str)
+            .filter(|p| !is_pseudo_path(source, p))
+            .map(Into::into),
         line: (f.get("line").and_then(Value::as_u64).unwrap_or(0) as u32).saturating_sub(1),
         column: (f.get("column").and_then(Value::as_u64).unwrap_or(0) as u32).saturating_sub(1),
         presentation_hint: hint,

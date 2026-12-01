@@ -27,6 +27,10 @@ pub enum McpUiRequest {
         subject: String,
         project: String,
         detail: Option<String>,
+        /// The project is served without a window: the request shows in another project's window,
+        /// which names it and keeps the keyboard focus where it is.
+        #[serde(default)]
+        background: bool,
     },
     OpenFile {
         path: crate::IpcPath,

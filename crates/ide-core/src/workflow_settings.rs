@@ -616,6 +616,8 @@ pub struct TerminalSettings {
     pub close_on_exit: bool,
     pub mouse_reporting: bool,
     pub copy_on_selection: bool,
+    /// Programs may set the clipboard with OSC 52 (tmux, Neovim, TUIs over SSH); never read it.
+    pub osc52_clipboard: bool,
     pub paste_on_middle_click: bool,
     /// Right-click pastes instead of opening the context menu (Ctrl or Shift + right-click still opens it).
     pub right_click_paste: bool,
@@ -656,6 +658,7 @@ impl Default for TerminalSettings {
             close_on_exit: true,
             mouse_reporting: true,
             copy_on_selection: false,
+            osc52_clipboard: true,
             paste_on_middle_click: true,
             right_click_paste: false,
             override_ide_shortcuts: true,
