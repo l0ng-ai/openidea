@@ -218,12 +218,13 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
         label: authors.join(", "),
         run: () => setLogFilters({ authors }),
       })),
-      { label: ME, checked: filters.authors.includes(ME), run: () => setLogFilters({ authors: [ME] }) },
+      // A click sets the filter to that user alone, as IDEA does (several users go through Select…), so the
+      // rows carry no check marks that would read as a multi-select.
+      { label: ME, run: () => setLogFilters({ authors: [ME] }) },
       ...(authors.length ? [{ kind: "separator" as const }] : []),
       ...authors.slice(0, 30).map((a) => ({
         verbatim: true,
         label: a,
-        checked: filters.authors.includes(a),
         run: () => setLogFilters({ authors: [a] }),
       })),
       { kind: "separator" },

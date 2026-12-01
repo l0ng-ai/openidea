@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DatabaseView } from "./DatabaseView";
 import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
+import { setLocale } from "@/platform/i18n";
 import { registerDatabaseTreeActions } from "./treeActions";
 import { schemasKey, tablesKey, useDatabase } from "./store";
 import { databaseKey, schemaNodeKey, treeIdentifier } from "./model";
@@ -68,7 +69,10 @@ describe("data source folders", () => {
   });
 });
 
-afterEach(() => dispose());
+afterEach(async () => {
+  dispose();
+  await setLocale("en");
+});
 
 describe("routine grouping", () => {
   it("keeps an existing expanded routines folder and both overloads by default", () => {
@@ -125,6 +129,37 @@ describe("routine grouping", () => {
     expect(tree.getAllByText("calculate")).toHaveLength(2);
     const folder = tree.getByText(separate ? "functions" : "routines").closest('[role="treeitem"]')!;
     expect(within(folder as HTMLElement).getByText("2")).toBeInTheDocument();
+  });
+});
+
+describe("localized folders", () => {
+  it("shows schema and table folder labels in Simplified Chinese", async () => {
+    await setLocale("zh");
+    useDatabase.setState({
+      tables: {
+        [tablesKey("pg", "public")]: {
+          status: "ok",
+          value: [
+            { name: "orders", kind: "table" },
+            { name: "order_view", kind: "view" },
+            { name: "order_summary", kind: "materializedView" },
+          ],
+        },
+      },
+      objects: {
+        [tablesKey("pg", "public")]: {
+          routines: [{ name: "refresh_data", kind: "procedure", arguments: "", returns: null }],
+          packages: [],
+          sequences: [{ name: "orders_seq", dataType: "bigint" }],
+        },
+      },
+      treeExpanded: new Set(["pg", "pg/public"]),
+    });
+    render(<DatabaseView />);
+    const tree = within(screen.getByRole("tree"));
+    for (const label of ["表", "视图", "物化视图", "例程", "序列"]) {
+      expect(tree.getByText(label)).toBeInTheDocument();
+    }
   });
 });
 

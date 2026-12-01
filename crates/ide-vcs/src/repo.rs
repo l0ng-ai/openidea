@@ -178,7 +178,7 @@ impl Repo {
     /// Verifies that the worktree root and its git directory exist on disk. A missing one marks
     /// the repository stale and is logged once; when both are back (a drive reconnected, `git
     /// worktree repair`), the mark is cleared, so a stale repository costs two `stat`s per check.
-    pub(crate) fn check_valid(&self) -> IdeResult<()> {
+    pub fn check_valid(&self) -> IdeResult<()> {
         use std::sync::atomic::Ordering;
         if self.root.is_dir() && self.git_dir.is_dir() {
             if self.stale.swap(false, Ordering::AcqRel) {

@@ -45,7 +45,8 @@ import {
 import { branchesByRepo } from "./multiRoot";
 import { stripSlash } from "./model";
 import { clearConsole, useVcsConsole } from "./ops";
-import { loadBranches, useVcs } from "./store";
+import { loadBranches, refreshNow, useVcs } from "./store";
+import { UnavailableReposBanner } from "./UnavailableReposBanner";
 
 /** The Git window's tabs (they depend on the commit interface) and the one shown. */
 function useGitTabs() {
@@ -145,6 +146,8 @@ export function LogView() {
   const repo = useLogRepositories();
   const readOnly = useReadOnlyLog();
   const shallowRepo = useVcs((s) => (repo.length === 1 && s.heads[repo[0]!]?.shallow ? repo[0] : undefined));
+  const unavailableRoots = useVcs((s) => s.unavailableRoots);
+  const vcsLoading = useVcs((s) => s.unavailableRoots.length > 0 && s.loading);
   const remoteBusy = useVcs((s) => !!s.remoteBusy);
   const comparison = useGitLog((s) => !!s.logTabs.find((t) => t.id === (scope ?? s.shownLog))?.comparison);
   const showBranches = useLogOptions((s) => s.showBranches) && !comparison;
@@ -295,6 +298,7 @@ export function LogView() {
       <SplitPanel id="commits" style={PANE_STYLE} defaultSize="54%" minSize="25%">
         <div className={styles.log}>
           <FilterBar />
+          {!readOnly && repo.length > 0 && <UnavailableReposBanner />}
           {!readOnly && shallowRepo && (
             <div className={styles.shallowHistory}>
               <T>This repository is a shallow clone.</T>
@@ -307,7 +311,36 @@ export function LogView() {
               </Button>
             </div>
           )}
-          <CommitList />
+          {!readOnly && repo.length === 0 && unavailableRoots.length > 0 ? (
+            <EmptyState
+              icon="warning"
+              title={unavailableRoots.length > 1 ? "Repositories are unavailable" : "Repository is unavailable"}
+              actions={
+                <>
+                  <Button
+                    disabled={vcsLoading}
+                    onClick={() => {
+                      void refreshNow();
+                      void executeAction("project.refresh");
+                    }}
+                  >
+                    <T>Retry</T>
+                  </Button>
+                  <Button variant="ghost" onClick={() => void executeAction("file.settings", "vcs.mappings")}>
+                    <T>Directory Mappings…</T>
+                  </Button>
+                </>
+              }
+            >
+              <T>
+                {unavailableRoots.length > 1
+                  ? "Make sure the repository directories are accessible and retry."
+                  : "Make sure the repository directory is accessible and retry."}
+              </T>
+            </EmptyState>
+          ) : (
+            <CommitList />
+          )}
         </div>
       </SplitPanel>
       {showDetails && (

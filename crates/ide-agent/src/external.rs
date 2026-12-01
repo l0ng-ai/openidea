@@ -27,6 +27,9 @@ pub struct ExternalSession {
     pub cwd: Option<String>,
     /// File modification time, ms since the epoch.
     pub updated_ms: f64,
+    /// Another live process (VS Code, a terminal Copilot CLI) has it open: importing would let two
+    /// apps write the same session, so forking a copy is the safe choice.
+    pub in_use: bool,
 }
 
 /// Modification time of `path` in ms, else 0.
@@ -124,6 +127,7 @@ pub fn claude_sessions(config_dir: &Path, root: &Path) -> Vec<ExternalSession> {
                 title,
                 cwd,
                 updated_ms: mtime(&path),
+                in_use: false,
             });
         }
     }
@@ -194,6 +198,7 @@ fn codex_file(path: &Path) -> Option<ExternalSession> {
         session_id,
         cwd,
         updated_ms: mtime(path),
+        in_use: false,
     })
 }
 
@@ -332,80 +337,6 @@ fn copilot_prompt(path: &Path) -> Option<String> {
         })
 }
 
-struct SqliteDb(*mut libsqlite3_sys::sqlite3);
-
-impl SqliteDb {
-    fn open_readonly(path: &Path) -> Option<Self> {
-        if !path.is_file() {
-            return None;
-        }
-        let c_path = std::ffi::CString::new(path.to_str()?).ok()?;
-        let mut raw: *mut libsqlite3_sys::sqlite3 = std::ptr::null_mut();
-        let flags = libsqlite3_sys::SQLITE_OPEN_READONLY | libsqlite3_sys::SQLITE_OPEN_NOMUTEX;
-        let rc = unsafe { libsqlite3_sys::sqlite3_open_v2(c_path.as_ptr(), &mut raw, flags, std::ptr::null()) };
-        let guard = Self(raw);
-        if rc != libsqlite3_sys::SQLITE_OK || raw.is_null() {
-            return None;
-        }
-        unsafe {
-            libsqlite3_sys::sqlite3_busy_timeout(raw, 200);
-        }
-        Some(guard)
-    }
-
-    fn prepare(&self, sql: &str) -> Option<SqliteStmt> {
-        let c_sql = std::ffi::CString::new(sql).ok()?;
-        let mut stmt: *mut libsqlite3_sys::sqlite3_stmt = std::ptr::null_mut();
-        let rc =
-            unsafe { libsqlite3_sys::sqlite3_prepare_v2(self.0, c_sql.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) };
-        let guard = SqliteStmt(stmt);
-        (rc == libsqlite3_sys::SQLITE_OK && !stmt.is_null()).then_some(guard)
-    }
-}
-
-impl Drop for SqliteDb {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                libsqlite3_sys::sqlite3_close(self.0);
-            }
-        }
-    }
-}
-
-struct SqliteStmt(*mut libsqlite3_sys::sqlite3_stmt);
-
-impl SqliteStmt {
-    fn step(&self) -> bool {
-        unsafe { libsqlite3_sys::sqlite3_step(self.0) == libsqlite3_sys::SQLITE_ROW }
-    }
-
-    fn text(&self, col: std::ffi::c_int) -> Option<String> {
-        unsafe {
-            let ptr = libsqlite3_sys::sqlite3_column_text(self.0, col);
-            if ptr.is_null() {
-                return None;
-            }
-            let len = libsqlite3_sys::sqlite3_column_bytes(self.0, col);
-            if len <= 0 {
-                return None;
-            }
-            let bytes = std::slice::from_raw_parts(ptr, len as usize);
-            std::str::from_utf8(bytes).ok().map(str::to_owned)
-        }
-    }
-}
-
-impl Drop for SqliteStmt {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                libsqlite3_sys::sqlite3_finalize(self.0);
-            }
-        }
-    }
-}
-
 /// Candidate VS Code Agent Host SQLite databases (`<user>/globalStorage/agent-host.db`),
 /// ordered oldest-first so a newer database wins when two editions share a session.
 fn vscode_agent_host_dbs(home: &Path) -> Vec<PathBuf> {
@@ -462,9 +393,11 @@ fn pick_vscode_chat_title(
     None
 }
 
-/// Session titles VS Code's Agent Host (`vscode-agent-host`) assigns to backing Copilot CLI
-/// sessions (`sdkSessionId` → summary or user rename), read from `agent-host.db` without writing.
-fn vscode_copilot_titles(home: Option<&Path>) -> HashMap<String, String> {
+/// The rows of one `agent-host.db` that map a backing Copilot session (`sdkSessionId`) to its
+/// title. Read through a read-only connection that sets no `journal_mode` or other write pragma,
+/// so VS Code's database is never changed. An unknown schema (a newer VS Code) reads nothing.
+async fn read_vscode_chat_rows(path: &Path) -> Vec<[Option<String>; 5]> {
+    use sqlx::{Connection, Row};
     const FULL_QUERY: &str = "\
         SELECT c.provider_data, scs.title, scs.title_source, c.metadata, s.payload \
         FROM chats_v2 c \
@@ -474,38 +407,83 @@ fn vscode_copilot_titles(home: Option<&Path>) -> HashMap<String, String> {
           ON s.session_uri = c.owner_session_uri \
         WHERE c.tombstoned = 0 \
         ORDER BY COALESCE(s.modified_time, 0) ASC, COALESCE(c.chat_order, 0) ASC";
-    const FALLBACK_QUERY: &str = "\
-        SELECT provider_data, NULL, NULL, metadata, NULL \
-        FROM chats_v2 \
-        WHERE tombstoned = 0";
+    const FALLBACK_QUERY: &str = "SELECT provider_data, NULL, NULL, metadata, NULL FROM chats_v2 WHERE tombstoned = 0";
 
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .create_if_missing(false)
+        .busy_timeout(std::time::Duration::from_millis(200));
+    let Ok(mut conn) = sqlx::SqliteConnection::connect_with(&options).await else { return Vec::new() };
+    let rows = match sqlx::query(FULL_QUERY).fetch_all(&mut conn).await {
+        Ok(rows) => rows,
+        Err(_) => sqlx::query(FALLBACK_QUERY).fetch_all(&mut conn).await.unwrap_or_default(),
+    };
+    let _ = conn.close().await;
+    rows.iter().map(|row| std::array::from_fn(|i| row.try_get::<Option<String>, _>(i).ok().flatten())).collect()
+}
+
+/// Session titles VS Code's Agent Host (`vscode-agent-host`) assigns to backing Copilot CLI
+/// sessions (`sdkSessionId` → summary or user rename). VS Code keeps these in its own
+/// `agent-host.db` rather than in Copilot's `workspace.yaml`, so without them a renamed chat
+/// would be listed under its first prompt. Best-effort: any failure leaves the CLI titles.
+fn vscode_copilot_titles(home: Option<&Path>) -> HashMap<String, String> {
     let Some(home) = home else { return HashMap::new() };
+    let dbs = vscode_agent_host_dbs(home);
+    if dbs.is_empty() {
+        return HashMap::new();
+    }
+    // Callers are sync and may run on a runtime thread or none: a private runtime on its own
+    // thread works from either without blocking a runtime worker.
+    let rows: Vec<[Option<String>; 5]> = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+                    return Vec::new();
+                };
+                rt.block_on(async {
+                    let mut all = Vec::new();
+                    for path in &dbs {
+                        all.extend(read_vscode_chat_rows(path).await);
+                    }
+                    all
+                })
+            })
+            .join()
+            .unwrap_or_default()
+    });
     let mut titles = HashMap::new();
-    for path in vscode_agent_host_dbs(home) {
-        let Some(db) = SqliteDb::open_readonly(&path) else { continue };
-        let Some(stmt) = db.prepare(FULL_QUERY).or_else(|| db.prepare(FALLBACK_QUERY)) else { continue };
-        while stmt.step() {
-            let Some(pdata) = stmt.text(0) else { continue };
-            let Ok(pv) = serde_json::from_str::<serde_json::Value>(&pdata) else { continue };
-            let Some(sdk_id) = pv.get("sdkSessionId").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            let scs_title = stmt.text(1);
-            let scs_source = stmt.text(2);
-            let metadata = stmt.text(3);
-            let payload = stmt.text(4);
-            if let Some(title) = pick_vscode_chat_title(
-                scs_title.as_deref(),
-                scs_source.as_deref(),
-                metadata.as_deref(),
-                payload.as_deref(),
-            ) {
-                titles.insert(sdk_id.to_owned(), title);
-            }
+    for [pdata, scs_title, scs_source, metadata, payload] in rows {
+        let Some(pdata) = pdata else { continue };
+        let Ok(pv) = serde_json::from_str::<serde_json::Value>(&pdata) else { continue };
+        let Some(sdk_id) = pv.get("sdkSessionId").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if let Some(title) =
+            pick_vscode_chat_title(scs_title.as_deref(), scs_source.as_deref(), metadata.as_deref(), payload.as_deref())
+        {
+            titles.insert(sdk_id.to_owned(), title);
         }
     }
     titles
+}
+
+/// Whether a live process holds the Copilot session in `dir`. Copilot writes `inuse.<pid>.lock`
+/// while a CLI or SDK host (such as VS Code) has the session open; a crash leaves a stale one,
+/// so only a lock whose process still runs counts.
+fn copilot_session_in_use(dir: &Path) -> bool {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|entry| {
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("inuse."))
+            .and_then(|n| n.strip_suffix(".lock"))
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            return false;
+        };
+        ide_core::process::process_alive(pid)
+    })
 }
 
 /// Copilot sessions of the project at `root`: `<config>/session-state/<id>`, titled by VS Code's
@@ -535,10 +513,15 @@ pub fn copilot_sessions(copilot_home: &Path, home: Option<&Path>, root: &Path) -
                 .map(short)
                 .or_else(|| copilot_prompt(&events))
                 .unwrap_or_else(|| format!("Copilot session {}", &session_id[..session_id.len().min(8)]));
-            Some((
-                ExternalSession { provider: "copilot".to_owned(), session_id, title, cwd, updated_ms: mtime(&events) },
-                cli_user_named,
-            ))
+            let session = ExternalSession {
+                provider: "copilot".to_owned(),
+                session_id,
+                title,
+                cwd,
+                updated_ms: mtime(&events),
+                in_use: copilot_session_in_use(&dir),
+            };
+            Some((session, cli_user_named))
         })
         .collect();
     if !pending.is_empty() {
@@ -653,27 +636,16 @@ mod tests {
         assert!(copilot_sessions(&tmp.path().join("nope"), None, Path::new("/work")).is_empty());
     }
 
-    fn exec_sqlite(path: &Path, sql: &str) {
+    fn exec_sqlite(path: &Path, sql: &'static str) {
+        use sqlx::Connection;
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
-        let c_sql = std::ffi::CString::new(sql).unwrap();
-        unsafe {
-            let mut db: *mut libsqlite3_sys::sqlite3 = std::ptr::null_mut();
-            assert_eq!(
-                libsqlite3_sys::sqlite3_open_v2(
-                    c_path.as_ptr(),
-                    &mut db,
-                    libsqlite3_sys::SQLITE_OPEN_READWRITE | libsqlite3_sys::SQLITE_OPEN_CREATE,
-                    std::ptr::null(),
-                ),
-                libsqlite3_sys::SQLITE_OK
-            );
-            assert_eq!(
-                libsqlite3_sys::sqlite3_exec(db, c_sql.as_ptr(), None, std::ptr::null_mut(), std::ptr::null_mut()),
-                libsqlite3_sys::SQLITE_OK
-            );
-            libsqlite3_sys::sqlite3_close(db);
-        }
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path).create_if_missing(true);
+            let mut conn = sqlx::SqliteConnection::connect_with(&options).await.unwrap();
+            sqlx::raw_sql(sql).execute(&mut conn).await.unwrap();
+            conn.close().await.unwrap();
+        });
     }
 
     #[test]
@@ -727,6 +699,9 @@ mod tests {
             &[json!({"type": "user.message", "data": {"content": "add a regression test"}})],
         );
         std::fs::write(unnamed.join("workspace.yaml"), "id: copilot-2\ncwd: /work/app\n").unwrap();
+        // A live holder marks the session in use; a lock left by a process that exited does not.
+        std::fs::write(session.join(format!("inuse.{}.lock", std::process::id())), "").unwrap();
+        std::fs::write(unnamed.join("inuse.2147483646.lock"), "").unwrap();
 
         let empty = copilot_home.join("session-state/copilot-empty");
         std::fs::create_dir_all(&empty).unwrap();
@@ -756,10 +731,13 @@ mod tests {
         let named = by_id.remove("copilot-1").unwrap();
         assert_eq!((named.provider.as_str(), named.title.as_str()), ("copilot", "Fix parser and tests"));
         assert_eq!(named.cwd.as_deref(), Some("/work/app/api"));
+        assert!(named.in_use);
         assert_eq!(by_id.remove("copilot-block").unwrap().title, "check why excalidraw font is not displayed");
         assert_eq!(by_id.remove("copilot-vscode").unwrap().title, "Session");
         assert_eq!(by_id.remove("copilot-placeholder").unwrap().title, "Greeting exchange");
-        assert_eq!(by_id.remove("copilot-2").unwrap().title, "add a regression test");
+        let unnamed = by_id.remove("copilot-2").unwrap();
+        assert_eq!(unnamed.title, "add a regression test");
+        assert!(!unnamed.in_use);
     }
 
     #[test]

@@ -760,6 +760,11 @@ export function AgentsView() {
                         <div key={key} className={styles.row} title={s.cwd ?? s.sessionId}>
                           <Icon name={providerIcon(s.provider)} size={16} label={providerName(s.provider)} />
                           <span className={styles.title}>{s.title}</span>
+                          {s.inUse && (
+                            <span className={styles.inUse} title={tx("Open in another app")}>
+                              <T>In use</T>
+                            </span>
+                          )}
                           <span className={styles.age}>{age(s.updatedMs ?? 0)}</span>
                           <button
                             type="button"
