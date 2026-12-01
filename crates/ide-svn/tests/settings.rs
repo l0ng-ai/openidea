@@ -153,3 +153,59 @@ fn an_unknown_prompt_fails_the_command() {
     assert!(err.message.contains("GNOME keyring"), "{err:?}");
     assert!(started.elapsed() < Duration::from_secs(30));
 }
+
+/// Cancels every prompt, counting them.
+#[derive(Default)]
+struct Counting(std::sync::atomic::AtomicUsize);
+
+impl PromptHandler for Counting {
+    fn answer(&self, _: &Prompt) -> Option<String> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        None
+    }
+}
+
+/// Review #3 Medium-16: after the user cancels a login, the reads the user did not start (the
+/// branch widget's list) do not ask again for a while; they asked on every refresh. A command
+/// the user starts still asks.
+#[test]
+fn a_cancelled_login_is_not_asked_again_by_background_reads() {
+    if !common::have(&["svn", "svnadmin", "svnserve"]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(dir.path()).unwrap();
+    let config = base.join("config");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(config.join("config"), "[auth]\npassword-stores =\n").unwrap();
+    std::fs::write(config.join("servers"), "[global]\nstore-passwords = no\nstore-auth-creds = no\n").unwrap();
+    let repo = base.join("repo");
+    assert!(Command::new("svnadmin").arg("create").arg(&repo).status().unwrap().success());
+    let local = common::file_url(&repo);
+    let layout = Command::new("svn")
+        .args(["mkdir", "-q", "-m", "layout", &format!("{local}/trunk"), &format!("{local}/branches")])
+        .status()
+        .unwrap();
+    assert!(layout.success());
+    let (_server, url) = serve(&repo);
+    let ctx =
+        Arc::new(SvnContext::new(Settings { config_dir: Some(config), interactive: false, ..Settings::default() }));
+    let cancel = CancellationToken::new();
+    let wc = ide_svn::with_credentials("alice", "secret", || {
+        WorkingCopy::checkout(&format!("{url}/trunk"), None, &base.join("wc"), Depth::Infinity, ctx.clone(), &cancel)
+    })
+    .unwrap();
+    let asked = Arc::new(Counting::default());
+    ctx.set_prompt_handler(Some(asked.clone()));
+    let count = || asked.0.load(std::sync::atomic::Ordering::SeqCst);
+    use ide_vcs::Backend;
+    assert!(wc.log(&ide_vcs::LogQuery { limit: 1, ..Default::default() }, &cancel).is_err());
+    let after_first = count();
+    assert!(after_first >= 1, "the user's own command asks");
+    for _ in 0..3 {
+        assert!(wc.branches().is_err(), "the branch list needs the server");
+    }
+    assert_eq!(count(), after_first, "background reads do not ask again");
+    assert!(wc.log(&ide_vcs::LogQuery { limit: 1, ..Default::default() }, &cancel).is_err());
+    assert!(count() > after_first, "a command the user starts asks again");
+}

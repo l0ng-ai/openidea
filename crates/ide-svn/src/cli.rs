@@ -205,6 +205,56 @@ fn stop(child: &mut std::process::Child) {
 pub struct SvnContext {
     settings: RwLock<Settings>,
     prompts: RwLock<Option<Arc<dyn PromptHandler>>>,
+    /// Logins the user cancelled, by realm, and when: see [`Declined`].
+    declined: Arc<parking_lot::Mutex<Vec<(String, Instant)>>>,
+}
+
+/// How long a cancelled login is not asked for again: the background reads (status, the branch
+/// list) would otherwise ask once more on every refresh.
+const DECLINED_FOR: Duration = Duration::from_secs(120);
+
+/// The context's prompt handler. It notes the logins the user cancels; a command the user did
+/// not start (one without a cancellation token: status, the branch list) cancels a user name
+/// or password prompt of such a realm at once for [`DECLINED_FOR`], without asking.
+struct Declined {
+    inner: Arc<dyn PromptHandler>,
+    declined: Arc<parking_lot::Mutex<Vec<(String, Instant)>>>,
+    background: bool,
+}
+
+/// The server a realm names: svn's `<svn://h:3690> Test` gives `svn://h:3690`, the login
+/// dialog's URL `svn://h:3690/repo/trunk` too (each command names its own URL).
+fn server_of(realm: &str) -> String {
+    let realm = realm.strip_prefix('<').and_then(|r| r.split_once('>')).map_or(realm, |(inner, _)| inner);
+    match realm.split_once("://") {
+        Some((scheme, rest)) => format!("{scheme}://{}", rest.split('/').next().unwrap_or_default()),
+        None => realm.to_owned(),
+    }
+}
+
+impl PromptHandler for Declined {
+    fn answer(&self, prompt: &Prompt) -> Option<String> {
+        self.answer_until(prompt, &CancellationToken::new())
+    }
+
+    fn answer_until(&self, prompt: &Prompt, cancel: &CancellationToken) -> Option<String> {
+        let realm = match prompt {
+            Prompt::Username { realm } | Prompt::Password { realm, .. } => Some(server_of(realm)),
+            _ => None,
+        };
+        if let Some(realm) = realm.as_ref().filter(|_| self.background) {
+            let mut declined = self.declined.lock();
+            declined.retain(|(_, at)| at.elapsed() < DECLINED_FOR);
+            if declined.iter().any(|(r, _)| r == realm) {
+                return None;
+            }
+        }
+        let answer = self.inner.answer_until(prompt, cancel);
+        if let (None, Some(realm)) = (&answer, realm) {
+            self.declined.lock().push((realm, Instant::now()));
+        }
+        answer
+    }
 }
 
 impl std::fmt::Debug for SvnContext {
@@ -218,7 +268,14 @@ impl std::fmt::Debug for SvnContext {
 
 impl SvnContext {
     pub fn new(settings: Settings) -> Self {
-        Self { settings: RwLock::new(settings), prompts: RwLock::new(None) }
+        Self { settings: RwLock::new(settings), prompts: RwLock::new(None), declined: Default::default() }
+    }
+
+    /// The prompt handler, remembering cancelled logins ([`Declined`]); `background` for a
+    /// command the user did not start.
+    fn prompter(&self, background: bool) -> Option<Arc<dyn PromptHandler>> {
+        let inner = self.prompts.read().clone()?;
+        Some(Arc::new(Declined { inner, declined: self.declined.clone(), background }))
     }
 
     pub fn settings(&self) -> Settings {
@@ -382,7 +439,7 @@ impl Svn {
             Err(e) if is_login_required(&e) => e,
             result => return result,
         };
-        let handler = self.ctx.prompts.read().clone();
+        let handler = self.ctx.prompter(cancel.is_none());
         let signing_in = CREDENTIALS.with(|c| c.borrow().is_some());
         let (Some(handler), false, false) = (handler, interactive(&self.ctx.settings()), signing_in) else {
             return Err(error);
@@ -429,7 +486,7 @@ impl Svn {
             // svn reads the line up to APR's line end, CRLF on Windows (an LF would stay in it).
             stdin = Some(format!("{password}{}", if cfg!(windows) { "\r\n" } else { "\n" }));
         }
-        let prompts = self.ctx.prompts.read().clone().filter(|_| interactive(&settings) && stdin.is_none());
+        let prompts = self.ctx.prompter(cancel.is_none()).filter(|_| interactive(&settings) && stdin.is_none());
         argv.push(if prompts.is_some() { "--force-interactive" } else { "--non-interactive" }.into());
         let split = args.len().min(1);
         let argv: Vec<OsString> =
@@ -826,6 +883,14 @@ pub(crate) fn is_absent(error: &IdeError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn realms_name_their_server() {
+        assert_eq!(server_of("<svn://h:3690> Test"), "svn://h:3690");
+        assert_eq!(server_of("svn://h:3690/repo/trunk"), "svn://h:3690");
+        assert_eq!(server_of("<https://h:443> Realm"), "https://h:443");
+        assert_eq!(server_of("plain"), "plain");
+    }
 
     #[test]
     fn names_outside_the_code_page_svn_reads_in_are_refused() {

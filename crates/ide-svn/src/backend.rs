@@ -1187,7 +1187,7 @@ impl Backend for WorkingCopy {
     }
 
     fn branches(&self) -> IdeResult<Vec<Branch>> {
-        self.lines(&CancellationToken::new())
+        self.lines_in(None)
     }
 
     fn switch_to(&self, branch: &str) -> IdeResult<()> {
