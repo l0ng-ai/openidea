@@ -14,6 +14,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// `svnserve` on a free port, open to anyone, serving the test repository.
+#[cfg(unix)]
 fn serve(repo: &Path) -> (Svnserve, String) {
     std::fs::write(repo.join("conf/svnserve.conf"), "[general]\nanon-access = write\n").unwrap();
     svnserve(repo)

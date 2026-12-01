@@ -336,8 +336,10 @@ async fn an_untrusted_project_runs_no_svn() {
 }
 
 /// A running `svnserve`, ended when dropped (also when a test fails).
+#[cfg(unix)]
 struct Svnserve(std::process::Child);
 
+#[cfg(unix)]
 impl Drop for Svnserve {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -346,6 +348,7 @@ impl Drop for Svnserve {
 }
 
 /// `svnserve` on a free port that asks every client for alice / secret.
+#[cfg(unix)]
 fn serve_with_login(fx: &Fixture) -> (Svnserve, String) {
     let repo = fx.base.join("repo");
     std::fs::write(

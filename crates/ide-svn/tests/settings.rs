@@ -12,7 +12,6 @@ use parking_lot::Mutex;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 /// `svnserve` on a free port, serving `repo` to `alice` / `secret` only.
 fn serve(repo: &Path) -> (Svnserve, String) {
@@ -132,6 +131,7 @@ fn interactive_and_non_interactive_logins() {
 #[test]
 fn an_unknown_prompt_fails_the_command() {
     use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
     let dir = tempfile::tempdir().unwrap();
     let base = dunce::canonicalize(dir.path()).unwrap();
     // A stand-in for svn that asks what a keyring would.

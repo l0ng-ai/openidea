@@ -17,7 +17,7 @@ use common::*;
 use ide_core::CancellationToken;
 use ide_core::error::ErrorKind;
 use ide_svn::{Depth, Prompt, PromptHandler, Settings, SvnContext, WorkingCopy};
-use ide_vcs::{Backend, LogQuery};
+use ide_vcs::Backend;
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -684,6 +684,7 @@ fn version_output_of_svn_builds() {
 #[cfg(unix)]
 #[test]
 fn checkout_list_history_commit_and_update_over_each_protocol() {
+    use ide_vcs::LogQuery;
     use std::os::unix::fs::PermissionsExt;
     if !have(&["svnserve"]) {
         return;
