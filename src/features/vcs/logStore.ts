@@ -314,10 +314,9 @@ export function setLogBranches(branches: readonly string[]) {
  * Follows a branch rename in `repo`: the Branch filter of every open view, the choice
  * remembered for the repository and "Log: branch" tabs keep tracking the branch
  * under its new name instead of filtering an unknown revision. A view or tab scoped to
- * other repositories keeps its branch of the same name. `tagged`: `repo` also has a tag named
- * `from`, which a Branches pane target may stand for, so the targets stay as they are.
+ * other repositories keeps its branch of the same name.
  */
-export function renameBranchInLogFilters(repo: string, from: string, to: string, tagged = false) {
+export function renameBranchInLogFilters(repo: string, from: string, to: string) {
   const rename = (branches: readonly string[]) => branches.map((b) => (b === from ? to : b));
   const remembered = rememberedLogBranches(repo);
   if (remembered?.includes(from)) rememberLogBranches(repo, rename(remembered));
@@ -330,14 +329,6 @@ export function renameBranchInLogFilters(repo: string, from: string, to: string,
   const tabRoots = (tab: LogTab | undefined) =>
     tab?.repositories?.length ? tab.repositories : tab?.repo ? [tab.repo] : [];
   const renamed = (filters: LogFilters, tab: LogTab | undefined): LogFilters | null => {
-    const targets = filters.branchTargets?.length ? filters.branchTargets : null;
-    if (targets) {
-      // Targets name their repository: the filter follows only those in `repo`.
-      const follows = (t: LogBranchTarget) => !tagged && t.ref === from && (!t.repo || owns(t.repo));
-      if (!targets.some(follows)) return null;
-      const next = targets.map((t) => (follows(t) ? { ...t, ref: to } : t));
-      return { ...filters, branches: [...new Set(next.map((t) => t.ref))], branchTargets: next };
-    }
     if (!filters.branches.includes(from)) return null;
     // The repositories the view queries, as logRepositoryScope picks them.
     const roots = tabRoots(tab).length ? tabRoots(tab) : (filters.repositories ?? []);

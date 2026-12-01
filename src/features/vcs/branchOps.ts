@@ -792,15 +792,9 @@ export async function renameBranch(branch: Branch) {
   if (ok !== undefined && useProject.getState().project === project) {
     renameRecent(name, to, repo);
     // The log follows: its Branch filter and "Log: branch" tabs keep naming the branch.
-    if (repo) renameBranchInLogFilters(repo, name, to, await hasTag(repo, name));
+    if (repo) renameBranchInLogFilters(repo, name, to);
   }
 }
-
-const hasTag = (repo: string, name: string) =>
-  call(commands.vcsTags(repo)).then(
-    (tags) => tags.includes(name),
-    () => false,
-  );
 
 async function promptBranchRename(
   name: string,
@@ -1815,10 +1809,7 @@ export async function renameInRepos(name: string, roots: readonly string[], upst
       if (useProject.getState().project !== project) return;
       for (const { root } of done) renameRecent(name, to, root);
       // The log follows the kept renames in every renamed repository.
-      if (complete) {
-        const tagged = await Promise.all(roots.map((root) => hasTag(root, name)));
-        roots.forEach((root, i) => renameBranchInLogFilters(root, name, to, tagged[i]));
-      }
+      if (complete) for (const root of roots) renameBranchInLogFilters(root, name, to);
       // Only change tracking after the user has decided which renames to retain.
       if (unsetUpstream) {
         for (const { root } of done) {
