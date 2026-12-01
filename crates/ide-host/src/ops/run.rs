@@ -553,9 +553,13 @@ async fn start_inner(
         .flatten();
     if config.kind == "xcode" {
         let dir = run_dir.clone();
+        let say = on_output.clone();
         config = host
             .blocking(move || {
-                ide_run::xcode::prepare(&dir, &mut config)?;
+                // Reading build settings can take a minute on a large workspace: say what's going on.
+                ide_run::xcode::prepare(&dir, &mut config, &|text| {
+                    say(OutputChunk::System { text: format!("{text}\n") })
+                })?;
                 Ok(config)
             })
             .await?;
