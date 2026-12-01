@@ -181,8 +181,13 @@ pub struct SvnVersion {
     pub error: Option<String>,
 }
 
+/// Settings › Subversion › Test. Auto-detection runs anywhere; a path of the user's or the
+/// project's choosing runs only in a trusted project (as Git's Test does).
 #[command(trust = always)]
-pub async fn svn_version(executable: String) -> IdeResult<SvnVersion> {
+pub async fn svn_version(host: &Host, window: &str, executable: String) -> IdeResult<SvnVersion> {
+    if !executable.trim().is_empty() {
+        host.require_trust_if_project(window)?;
+    }
     blocking(move || {
         let detected = ide_svn::detected_executable().map(|p| p.display().to_string());
         let settings = ide_svn::Settings {

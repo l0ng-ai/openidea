@@ -1361,10 +1361,19 @@ impl Project {
         scan.run(&self.root, &self.settings, &self.sink, &self.build_cache_dir());
     }
 
-    /// Settings › Version Control › Subversion as this project has them, for its next svn command.
+    /// Settings › Version Control › Subversion as this project has them, for its next svn
+    /// command. An untrusted project's own svn settings never run (as with its Git executable):
+    /// the global ones apply. Written only when they changed.
     pub fn apply_svn_settings(&self) {
-        if let Some(ctx) = &self.svn {
-            ctx.set_settings(crate::svn::settings(&self.settings.read_effective(|s| s.vcs.svn.clone())));
+        let Some(ctx) = &self.svn else { return };
+        let svn = if self.is_trusted() {
+            self.settings.read_effective(|s| s.vcs.svn.clone())
+        } else {
+            self.settings.layer(ide_workspace::settings::SettingsScope::Global).vcs.svn
+        };
+        let next = crate::svn::settings(&svn);
+        if ctx.settings() != next {
+            ctx.set_settings(next);
         }
     }
 

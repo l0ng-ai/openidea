@@ -172,7 +172,7 @@ async fn a_working_copy_through_the_shared_commands() {
     let info = svn::svn_repository_info(&host, "main", None).await.unwrap();
     assert!(info.url.ends_with("/repo/trunk"), "{}", info.url);
     svn::svn_cleanup(&host, "main", None).await.unwrap();
-    assert!(svn::svn_version(String::new()).await.unwrap().version.is_some());
+    assert!(svn::svn_version(&host, "main", String::new()).await.unwrap().version.is_some());
     let fresh = fx.base.join("fresh");
     svn::svn_checkout(&host, "main", format!("{}/trunk", fx.url), fresh.clone()).await.unwrap();
     assert_eq!(std::fs::read_to_string(fresh.join("a.txt")).unwrap(), "merged\n");
@@ -270,6 +270,19 @@ async fn an_untrusted_project_runs_no_svn() {
     assert!(project.backends().is_empty());
     assert!(vcs::vcs_roots(&host, "main").await.unwrap().is_empty());
     assert!(!log.exists(), "svn ran: {}", std::fs::read_to_string(&log).unwrap_or_default());
+    // Get from Version Control in its window checks out with the global settings' svn.
+    let fresh = fx.base.join("fresh");
+    svn::svn_checkout(&host, "main", format!("{}/trunk", fx.url), fresh.clone()).await.unwrap();
+    assert!(fresh.join(".svn").is_dir());
+    assert!(
+        !log.exists(),
+        "the project's svn ran for a checkout: {}",
+        std::fs::read_to_string(&log).unwrap_or_default()
+    );
+    // Settings › Subversion › Test with the project's svn is refused; auto-detection works.
+    assert!(svn::svn_version(&host, "main", svn.to_string_lossy().into_owned()).await.is_err());
+    assert!(svn::svn_version(&host, "main", String::new()).await.unwrap().version.is_some());
+    assert!(!log.exists());
 
     host.set_project_trust(&root, true, false).await.unwrap();
     until("the working copy", || !project.backends().is_empty()).await;

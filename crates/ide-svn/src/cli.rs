@@ -52,7 +52,7 @@ const UNKNOWN_PROMPT: Duration = Duration::from_secs(5);
 const KILL_GRACE: Duration = Duration::from_millis(500);
 
 /// How svn runs, from Settings › Version Control › Subversion.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     /// "Path to Subversion executable"; `None` finds `svn` on `PATH` or in a usual install folder.
     pub executable: Option<PathBuf>,
