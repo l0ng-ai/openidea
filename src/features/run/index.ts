@@ -92,6 +92,7 @@ import { selectCMakeProfile, toggleCMakeProfiles } from "./CMakeProfileChooser";
 import { reloadCMakeProjects } from "./cmake";
 import { registerXcodeCleanActions } from "./xcodeClean";
 import { npmGutter } from "./npmGutter";
+import { syncClangdDatabase } from "./clangdDatabase";
 import { launchSettingsGutter } from "./launchSettingsGutter";
 import { runGutter } from "./runGutter";
 import { markdownCommandGutter } from "./markdownCommands";
@@ -498,6 +499,7 @@ export function activate(): () => void {
     registerRunTabActions(),
     registerComposerInstall(),
     registerNpmInstall(),
+    syncClangdDatabase(),
     registerXcodeFiles(),
     registerPubspecCommands(),
     registerOverlay({ id: "run.chooser", component: ConfigChooserOverlay }),

@@ -273,6 +273,23 @@ pub(crate) fn refresh_saved(saved: &mut RunConfig, detected: &RunConfig) {
 
 /// A profile's build directory when it names none, as CLion: `cmake-build-debug`, or
 /// `cmake-build-default` for the "Default" (empty) build type.
+/// The build directory of the active CMake profile (or enabled preset), absolute: where its
+/// `compile_commands.json` is. `None` without saved profiles or enabled presets (the automatic
+/// discovery of configured build directories has no active one).
+pub fn active_build_dir(
+    root: &Path,
+    settings: &ide_core::settings::CMakeSettings,
+    toolchains: &[ide_core::settings::Toolchain],
+) -> Option<std::path::PathBuf> {
+    let profile = presets::profiles(root, settings, toolchains)?.into_iter().next()?;
+    let dir = if profile.build_dir.trim().is_empty() {
+        default_build_dir(&profile.build_type)
+    } else {
+        profile.build_dir.clone()
+    };
+    Some(root.join(dir))
+}
+
 pub fn default_build_dir(build_type: &str) -> String {
     let build_type = if build_type.is_empty() { "default".to_owned() } else { build_type.to_lowercase() };
     format!("cmake-build-{build_type}")
@@ -429,6 +446,34 @@ pub fn prepare(config: &RunConfig, cwd: &Path) -> crate::IdeResult<()> {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn the_active_profile_names_the_build_directory_clangd_reads() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let profile = |name: &str, build_type: &str, build_dir: &str| CMakeProfile {
+            name: name.into(),
+            build_type: build_type.into(),
+            build_dir: build_dir.into(),
+            ..Default::default()
+        };
+        // Automatic discovery: no active profile.
+        let mut settings = ide_core::settings::CMakeSettings::default();
+        assert_eq!(active_build_dir(root, &settings, &[]), None);
+        settings.profiles = Some(vec![profile("Debug", "Debug", ""), profile("Release", "Release", "out/release")]);
+        assert_eq!(active_build_dir(root, &settings, &[]), Some(root.join("cmake-build-debug")));
+        settings.active_profile = "Release".into();
+        assert_eq!(active_build_dir(root, &settings, &[]), Some(root.join("out/release")));
+        // An enabled preset: its binaryDir.
+        fs::write(
+            root.join("CMakePresets.json"),
+            r#"{"version": 3, "configurePresets": [{"name": "dev", "binaryDir": "${sourceDir}/build/${presetName}"}]}"#,
+        )
+        .unwrap();
+        let presets = ide_core::settings::CMakeSettings { enabled_presets: vec!["dev".into()], ..Default::default() };
+        let dir = active_build_dir(root, &presets, &[]).unwrap();
+        assert!(dir.ends_with("build/dev"), "{}", dir.display());
+    }
 
     #[test]
     fn profiles_select_file_api_configuration_and_apply_target_options() {
