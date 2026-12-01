@@ -1608,3 +1608,24 @@ fn m4_discard_of_rows_of_folders_gone_from_disk() {
     assert!(rows(&wc).contains(&"lib:Deleted".to_owned()), "{:?}\n{}", rows(&wc), svn_status(&repo, &wc));
     assert!(!rows(&wc).iter().any(|r| r.starts_with("vendor/lib")), "{:?}", rows(&wc));
 }
+
+/// The log of several paths, one named like an option and one with `@` in it. (Review A11.)
+#[test]
+fn m8_log_of_several_odd_paths() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    for name in ["-x.txt", "p@q.txt", "plain.txt"] {
+        write(&wc, name, "1\n");
+    }
+    wc.files_added(&[p("-x.txt"), p("p@q.txt"), p("plain.txt")]).unwrap();
+    commit(&wc, &[], "all three");
+    std::fs::write(p("p@q.txt"), "2\n").unwrap();
+    commit(&wc, &[p("p@q.txt")], "at only");
+    std::fs::write(p("-x.txt"), "2\n").unwrap();
+    commit(&wc, &[p("-x.txt")], "dash only");
+    let query = LogQuery { paths: vec![p("-x.txt").into(), p("p@q.txt").into()], limit: 10, ..Default::default() };
+    let found: Vec<String> =
+        wc.log(&query, &CancellationToken::new()).unwrap().into_iter().map(|c| c.summary).collect();
+    assert_eq!(found, ["dash only", "at only", "all three"]);
+}

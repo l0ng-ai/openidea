@@ -1285,13 +1285,26 @@ impl Backend for WorkingCopy {
             // One path follows its own history back through renames.
             [one] => argv.push(target(one)),
             // Several: `svn log URL relative-path…`.
+            // `--`: a name may start with `-` (the paths after a URL are taken as written, `@` too).
             many => {
+                argv.push("--".into());
                 argv.push(url_target(&self.repository().url));
                 argv.extend(many.iter().map(|p| self.rel(p).into()).collect::<Vec<OsString>>());
             }
         }
         let entries = match self.remote(&argv, Some(cancel)) {
             Ok(out) => xml::log(&out)?,
+            // One path the server renamed or deleted since the working copy's revision: its
+            // history up to the working copy's base, as `svn log path` gives it.
+            Err(e) if is_absent(&e) && paths.len() == 1 => {
+                let base = args(["log", "--xml", "-r", "BASE:0", "--limit", &fetch.to_string()]);
+                match self.remote(&[base, vec![target(&paths[0])]].concat(), Some(cancel)) {
+                    Ok(out) => xml::log(&out)?,
+                    // Not committed yet: no history.
+                    Err(e) if is_absent(&e) => return Ok(Vec::new()),
+                    Err(e) => return Err(e),
+                }
+            }
             // Not committed yet: no history.
             Err(e) if is_absent(&e) => return Ok(Vec::new()),
             Err(e) => return Err(e),

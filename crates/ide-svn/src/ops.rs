@@ -247,6 +247,7 @@ impl WorkingCopy {
     /// returns the revision reached.
     pub fn switch(&self, url: &str, revision: Option<&str>, cancel: &CancellationToken) -> IdeResult<u64> {
         let mut argv = args(["switch", "--accept", "postpone", "-r", revision.unwrap_or("HEAD")]);
+        argv.push("--".into());
         argv.push(url_target(url));
         // `switch`, `merge` and `relocate` take their working-copy path as written: no peg revision.
         argv.push(self.root().into());
@@ -263,6 +264,7 @@ impl WorkingCopy {
         if let Some(revisions) = revisions {
             argv.extend(args(["-c", revisions]));
         }
+        argv.push("--".into());
         argv.push(url_target(source));
         argv.push(self.root().into());
         self.remote(&argv, Some(cancel)).map(|_| ())
@@ -279,7 +281,8 @@ impl WorkingCopy {
             .strip_suffix(&repository.url[repository.root_url.len()..])
             .ok_or_else(|| IdeError::invalid(format!("the new URL must end with {path}, like the current one")))?;
         let argv =
-            [args(["relocate", &repository.root_url, new_root]), vec![self.wc_root().as_os_str().to_owned()]].concat();
+            [args(["relocate", "--", &repository.root_url, new_root]), vec![self.wc_root().as_os_str().to_owned()]]
+                .concat();
         self.remote(&argv, Some(cancel))?;
         self.refresh()
     }
@@ -292,7 +295,8 @@ impl WorkingCopy {
         let Some(layout) = Layout::of(&repository.path) else { return Ok(Vec::new()) };
         let base = format!("{}{}", repository.root_url, layout.base);
         let mut lines = Vec::new();
-        let list = |url: &str| self.remote(&[args(["list", "--xml"]), vec![url_target(url)]].concat(), Some(cancel));
+        let list =
+            |url: &str| self.remote(&[args(["list", "--xml", "--"]), vec![url_target(url)]].concat(), Some(cancel));
         let top = xml::lists(&list(&base)?)?;
         let folders: Vec<xml::ListEntry> = top.into_iter().flat_map(|(_, e)| e).filter(|e| e.kind == "dir").collect();
         let line = |name: String, entry: &xml::ListEntry| ide_vcs::Branch {
@@ -333,7 +337,7 @@ impl WorkingCopy {
         if line != "trunk" && !line.starts_with("branches/") && !line.starts_with("tags/") {
             return Err(IdeError::invalid(format!("{line} is not trunk, a branch or a tag")));
         }
-        Ok(format!("{}{}/{line}{}", repository.root_url, layout.base, layout.rest))
+        Ok(format!("{}{}", repository.root_url, escape_path(&format!("{}/{line}{}", layout.base, layout.rest))))
     }
 
     /// `svn switch` to line `line` (`trunk`, `branches/x`, `tags/x`).
@@ -348,8 +352,8 @@ impl WorkingCopy {
         let repository = self.repository();
         let layout = Layout::of(&repository.path)
             .ok_or_else(|| IdeError::invalid("the working copy is not in a trunk / branches / tags layout"))?;
-        let source = format!("{}{}/{}", repository.root_url, layout.base, layout.line);
-        let to = format!("{}{}/{line}", repository.root_url, layout.base);
+        let source = format!("{}{}", repository.root_url, escape_path(&format!("{}/{}", layout.base, layout.line)));
+        let to = format!("{}{}", repository.root_url, escape_path(&format!("{}/{line}", layout.base)));
         if line == layout.line || !(line.starts_with("branches/") || line.starts_with("tags/")) {
             return Err(IdeError::invalid(format!("{line} is not a new branch or tag")));
         }
@@ -358,7 +362,7 @@ impl WorkingCopy {
         text.flush()?;
         let mut argv = args(["copy", "--parents", "--encoding", "UTF-8", "-F"]);
         argv.push(text.path().into());
-        argv.extend([format!("{source}@HEAD").into(), url_target(&to)]);
+        argv.extend(["--".into(), format!("{source}@HEAD").into(), url_target(&to)]);
         let out = String::from_utf8_lossy(&self.remote(&argv, Some(cancel))?).into_owned();
         committed_revision(&out).ok_or_else(|| IdeError::internal(format!("unexpected `svn copy` output: {out}")))
     }
@@ -511,7 +515,7 @@ impl WorkingCopy {
         let svn = Svn::new(ctx.clone(), parent)?;
         let argv = [
             args(["checkout", "--depth", depth.arg(), "-r", revision.unwrap_or("HEAD")]),
-            vec![url_target(url), dest.as_os_str().to_owned()],
+            vec!["--".into(), url_target(url), dest.as_os_str().to_owned()],
         ]
         .concat();
         svn.run(&argv, REMOTE, Some(cancel))?;
@@ -542,9 +546,49 @@ fn tree_description(c: &xml::Conflict) -> String {
     format!("local {} {reason}, incoming {incoming} {action} upon {}", c.node_kind, c.operation)
 }
 
+/// A repository path (as svn prints it, unescaped) for a URL: `/branches/a%20b` names the
+/// folder `a%20b`, so `%`, spaces and non-ASCII bytes are escaped; `/` separates.
+fn escape_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        match byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'.'
+            | b'_'
+            | b'~'
+            | b'/'
+            | b'!'
+            | b'$'
+            | b'&'
+            | b'\''
+            | b'('
+            | b')'
+            | b'*'
+            | b'+'
+            | b','
+            | b';'
+            | b'='
+            | b':'
+            | b'@' => out.push(byte as char),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escapes_repository_paths_for_urls() {
+        assert_eq!(escape_path("/branches/a%20b"), "/branches/a%2520b");
+        assert_eq!(escape_path("/branches/my branch/分支"), "/branches/my%20branch/%E5%88%86%E6%94%AF");
+        assert_eq!(escape_path("/tags/v1.0-rc+1@x"), "/tags/v1.0-rc+1@x");
+    }
 
     #[test]
     fn describes_tree_conflicts_as_svn_does() {

@@ -444,7 +444,6 @@ fn urls_with_spaces_at_signs_and_non_ascii() {
 /// `a%20b` (a literal percent sign, not an escaped space). The branch list shows its name;
 /// switching to it must reach that folder.
 #[test]
-#[ignore = "bug: switch_line puts the unescaped line name into the URL, so svn reads `a%20b` as `a b`"]
 fn a_branch_named_with_a_percent_sign() {
     let Some(repo) = repo() else { return };
     let cancel = CancellationToken::new();
@@ -464,7 +463,6 @@ fn a_branch_named_with_a_percent_sign() {
 /// client renamed the file after this working copy's revision. The file's history in this
 /// working copy is still the revisions that changed it, as `svn log` of the file shows.
 #[test]
-#[ignore = "bug: file history asks svn for `-r HEAD:0`; a file renamed or deleted on the server after the working copy's revision has an empty history"]
 fn history_of_a_file_the_server_renamed_since_the_checkout() {
     let Some(repo) = repo() else { return };
     story(&repo);
