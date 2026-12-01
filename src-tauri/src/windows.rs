@@ -844,7 +844,8 @@ pub fn menu_runs_in_page(label: &str, action: &str) -> bool {
 /// Whether the key equivalent of menu item `action`, pressed in window `label`, runs the item. A
 /// page declines the keys it has no action for, and for an item that runs in that page the keymap
 /// has spoken; items that never run there (window cycling, application actions from an auxiliary
-/// window) still need the key.
+/// window) still need the key. Only the macOS menu fires key equivalents (`on_menu_event`).
+#[cfg(any(target_os = "macos", test))]
 pub fn key_equivalent_runs(label: &str, action: &str) -> bool {
     match menu_destination(label, action) {
         MenuDestination::CycleWindows { .. } => true,
