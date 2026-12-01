@@ -16318,6 +16318,8 @@ export type VcsRoot = {
 	hasRemotes?: boolean | null,
 	/**  Conflicts staged during the current operation that can be reopened. */
 	resolvedConflicts?: IpcPath[],
+	/**  The repository's worktree or git directory is missing or on an unmounted volume. */
+	unavailable?: boolean,
 };
 
 /**  Version Control (main page) and its sub-pages. */

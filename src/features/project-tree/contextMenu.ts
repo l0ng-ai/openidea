@@ -43,7 +43,7 @@ import {
 } from "./operations";
 import { canDownload } from "./download";
 import { isSameOrInside } from "./paths";
-import { useProjectTree } from "./store";
+import { isUnavailablePath, useProjectTree } from "./store";
 import { tx, txPart } from "@/platform/i18n";
 import { gitEnabled } from "@/platform/gitEnabled";
 
@@ -196,6 +196,22 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
       nodes.filter((n) => !n.group),
       at,
     );
+  if (nodes.some((n) => isUnavailablePath(n.path))) {
+    const real = nodes.filter((n) => !n.group && !n.placeholder);
+    if (!real.length) return [];
+    const items: Entry[] = [
+      copyPathItem(real, at, false),
+      { kind: "separator" },
+      {
+        id: "reload",
+        label: "Reload from Disk",
+        icon: "refresh",
+        shortcut: keyLabel("project.reloadFromDisk"),
+        run: () => void reloadFromDisk(real),
+      },
+    ];
+    return items.filter((i): i is MenuItem => !!i);
+  }
   const lead = nodes[0] ?? null;
   const single = nodes.length === 1 ? lead : null;
   const nonRoot = nodes.filter((n) => !n.root);

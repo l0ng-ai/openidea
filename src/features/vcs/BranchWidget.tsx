@@ -177,8 +177,9 @@ export function BranchWidget({ place = "toolbar" }: { place?: BranchWidgetPlace 
 
 export function BranchesPopupHost() {
   const open = useBranchesPopup((s) => s.open);
+  const allUnavailable = useVcs((s) => s.roots.length === 0 && s.unavailableRoots.length > 0);
   const from = useBranchesPopup((s) => s.from);
-  if (!open) return null;
+  if (!open || allUnavailable) return null;
   const anchor = branchWidgetAnchor(from) ?? { x: window.innerWidth / 2 - 160, y: 60 };
   return <BranchesPopup anchor={anchor} onClose={() => useBranchesPopup.setState({ open: false })} />;
 }

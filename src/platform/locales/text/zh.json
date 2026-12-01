@@ -11570,5 +11570,16 @@
   "Packages come from the Python in WSL and are read-only here. To change them, install them there (for example with pip in the distribution), then reload the list.": "软件包来自 WSL 中的 Python，此处只读。如需更改，请在 WSL 中安装（例如在发行版中使用 pip），然后重新加载列表。",
   "{python} in WSL {distro}": "WSL {distro} 中的 {python}",
   "Type the absolute path of the Python in WSL, such as /home/me/.venv/bin/python.": "请输入 WSL 中 Python 的绝对路径，例如 /home/me/.venv/bin/python。",
-  "WSL distributions could not be listed: {e}": "无法列出 WSL 发行版：{e}"
+  "WSL distributions could not be listed: {e}": "无法列出 WSL 发行版：{e}",
+  "unavailable": "不可用",
+  "The project directory is currently unavailable.": "项目目录当前不可用。",
+  "Configured Git repositories are currently unavailable.": "已配置的 Git 仓库当前不可用。",
+  "Repositories are unavailable": "仓库不可用",
+  "Repository is unavailable": "仓库不可用",
+  "Directory Mappings…": "目录映射…",
+  "Make sure the repository directories are accessible and retry.": "请确保仓库目录可访问后重试。",
+  "Make sure the repository directory is accessible and retry.": "请确保仓库目录可访问后重试。",
+  "Repository {name} is unavailable": "仓库 {name} 不可用",
+  "{count} repositories are unavailable": "{count} 个仓库不可用",
+  "The directory {root} cannot be reached. Make sure it is accessible or update Directory Mappings.": "无法访问目录 {root}。请确保该目录可访问，或更新目录映射。"
 }
