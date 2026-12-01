@@ -887,6 +887,19 @@ describe("Recent Files window chrome", () => {
     const reopened = screen.getByRole("dialog", { name: "Recent Files" });
     expect([reopened.style.width, reopened.style.height]).toEqual(["560px", "300px"]);
   });
+
+  it("shows the directory only beside files that share a name", async () => {
+    vi.spyOn(commands, "recentFiles").mockResolvedValue({
+      status: "ok",
+      data: ["/p/src/a/index.ts", "/p/src/b/index.ts", "/p/src/Orders.java"],
+    });
+    render(<RecentPopupsOverlay />);
+    act(() => showRecentPopup("files"));
+    await tick();
+
+    const rows = within(screen.getByRole("listbox", { name: "Recent files" })).getAllByRole("option");
+    expect(rows.map((r) => r.textContent)).toEqual(["index.ts/p/src/a", "index.ts/p/src/b", "Orders.java"]);
+  });
 });
 
 describe("Switcher", () => {

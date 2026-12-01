@@ -52,6 +52,7 @@ import {
   lineSegments,
   locationBreadcrumb,
   locationTime,
+  sharedFileNames,
   switcherItems,
   switcherPaths,
   switcherSelection,
@@ -198,6 +199,7 @@ function RecentFilesDialog() {
           ),
     [paths, tabs, removed, query, root, labelled, edited, editedOnly],
   );
+  const sharedNames = useMemo(() => sharedFileNames(files), [files]);
   const fileRows = useMemo(() => files.map((f) => ({ ...f, key: f.path })), [files]);
   const tools = useMemo(() => switcherToolWindows(toolWindows.values(), !!root, query), [toolWindows, root, query]);
   const fIndex = files.length
@@ -462,7 +464,9 @@ function RecentFilesDialog() {
                 </span>
               )
             }
-            renderItem={(f) => <RecentFileRow item={f} current={f.path === activePath} />}
+            renderItem={(f) => (
+              <RecentFileRow item={f} current={f.path === activePath} showDir={sharedNames.has(f.name)} />
+            )}
           />
         </div>
       </div>
@@ -486,7 +490,7 @@ function ToolRow({ tw, title, indices }: { tw: ToolWindowContribution; title: st
   );
 }
 
-function RecentFileRow({ item, current }: { item: RecentFileItem; current: boolean }) {
+function RecentFileRow({ item, current, showDir }: { item: RecentFileItem; current: boolean; showDir: boolean }) {
   const deco = useFileDecoration(item.editor ? "" : item.path);
   const { icon } = useFilePresentation(item.editor ? "" : item.path);
   const title = item.editor ? item.name : (deco.tabTitle ?? item.name);
@@ -500,6 +504,7 @@ function RecentFileRow({ item, current }: { item: RecentFileItem; current: boole
       >
         <HighlightedText text={title} indices={indices} tone="strong" />
       </span>
+      {showDir && item.dir && <span className={styles.dir}>{item.dir}</span>}
     </>
   );
 }
