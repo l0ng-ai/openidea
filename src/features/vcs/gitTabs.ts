@@ -34,7 +34,8 @@ export function stashTabOf(tab: CommitTab, combine: boolean): CommitTab {
 
 /** Shelf and Stash tabs (Shelf only when there are shelves), or the combined one. */
 export function stashTabs({ combine, shelfCount, stashCount, tab, noGit }: StashTabsInput): ContentTab[] {
-  if (noGit) return [{ id: "shelf", label: "Shelf", count: shelfCount || undefined }];
+  // Shelves and stashes are Git's patches: a project without a Git repository has neither.
+  if (noGit) return [];
   if (combine) return [{ id: "stashes", label: "Stashes and Shelves", count: stashCount + shelfCount || undefined }];
   return [
     ...(shelfCount || tab === "shelf" ? [{ id: "shelf", label: "Shelf", count: shelfCount || undefined }] : []),

@@ -9,12 +9,6 @@ import { registerVcsToolWindow } from "../vcsToolWindow";
 const initial = useVcs.getState();
 afterEach(() => useVcs.setState(initial, true));
 
-const drawingOf = (name: string) => {
-  const box = document.createElement("div");
-  box.innerHTML = iconMarkup(name) ?? "";
-  return box.querySelector("svg")!.innerHTML;
-};
-
 describe("which version control system a root is", () => {
   it("names the tool window and its stripe icon after the selected root's system", () => {
     const window = () => useContributions.getState().toolWindows.get("git")!;
@@ -40,12 +34,16 @@ describe("which version control system a root is", () => {
     expect(iconMarkup("subversion", 16)).toContain('viewBox="0 0 16 16"');
   });
 
-  it("shows Subversion's icon for a Subversion root in the repository picker", () => {
+  it("offers only Git repositories in the Git dialogs' repository picker", () => {
+    useVcs.setState({
+      roots: ["/p/app", "/p/lib", "/p/wc"],
+      kinds: { "/p/app": "git", "/p/lib": "git", "/p/wc": "subversion" },
+    });
+    const { container } = render(<RepoPicker repo="/p/wc" onChange={() => {}} />);
+    // A working copy has no stash, pull or merge: the first Git repository is chosen instead.
+    expect(container.textContent).toContain("app");
+    expect(container.textContent).not.toContain("wc");
     useVcs.setState({ roots: ["/p/app", "/p/wc"], kinds: { "/p/app": "git", "/p/wc": "subversion" } });
-    const { container, rerender } = render(<RepoPicker repo="/p/wc" onChange={() => {}} />);
-    expect(container.querySelector("svg")?.innerHTML).toBe(drawingOf("subversion"));
-    rerender(<RepoPicker repo="/p/app" onChange={() => {}} />);
-    const icons = [...container.querySelectorAll("svg")].map((svg) => svg.innerHTML);
-    expect(icons).not.toContain(drawingOf("subversion"));
+    expect(render(<RepoPicker repo="/p/app" onChange={() => {}} />).container.textContent).toBe("");
   });
 });

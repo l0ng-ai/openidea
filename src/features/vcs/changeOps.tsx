@@ -823,7 +823,14 @@ export async function stashSilently() {
  * Stash Changes dialog: message, Keep index (staged changes stay), include untracked files.
  * `repo`: the repository it starts on; selected `paths` stash in the repositories holding them.
  */
-export function stashChanges(paths: readonly string[] = [], repo = currentRepo()): Promise<void> {
+/** The repository a stash starts in: the selected one when it is Git's, else the first Git one. */
+function stashRepo(): string | null {
+  const selected = currentRepo();
+  if (vcsKindOf(selected) === "git") return selected;
+  return useVcs.getState().roots.find((root) => vcsKindOf(root) === "git") ?? selected;
+}
+
+export function stashChanges(paths: readonly string[] = [], repo = stashRepo()): Promise<void> {
   return new Promise((resolve) => {
     const close = openDialog(() => (
       <StashDialog

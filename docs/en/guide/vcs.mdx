@@ -301,7 +301,7 @@ OpenIDEA runs your installed `svn` (1.8 or later), so its configuration and save
 | Log, annotate, file history | The same views, read with `svn log` and `svn blame`. Revisions are numbers.                                                            |
 | Rollback, **Add to VCS**    | `svn revert`, `svn add`. Files you create, delete, move or rename in the IDE are added, deleted and moved in Subversion too.           |
 | Changelists                 | The Commit window's lists are `svn changelist`s: lists made on the command line show up, and moving files in the IDE moves them there. |
-| Shelf, patches              | Unchanged.                                                                                                                             |
+| Shelf                       | Not available: shelves are Git patches. In a project with Git repositories too, files of Git repositories can still be shelved.        |
 
 **Conflicts** use the same conflicts dialog and three-way merge editor. Applying a merge result marks the file resolved (`svn resolve --accept working`); **Accept Yours** and **Accept Theirs** take one side whole. Property conflicts show both values, and tree conflicts show what happened (for example "local file edit, incoming file delete upon update") with **Mark Resolved**, **Accept Deletion** and **Show Incoming Change**.
 
@@ -315,7 +315,9 @@ To get a project, choose **Subversion** under **Version control** in **File › 
 - **Enable interactive mode** (on by default): svn runs as in a terminal, and its questions (user name, password, the passphrase of a client certificate, whether to trust a server certificate) open dialogs. With it off, svn never asks; when a login is rejected, OpenIDEA asks for a user name and password once and retries. `svn+ssh://` passphrases use the same prompt as Git over SSH.
 - **Use custom configuration directory**: passes `--config-dir` to every svn command instead of `~/.subversion`.
 
-Not available for Subversion yet: History for Selection, committing only part of a file's changes, merging branches from the IDE, and externals (their changes are not listed).
+Directory externals and checkouts nested in the project are working copies of their own, listed with their changes like nested Git repositories. In a project with Git repositories and Subversion working copies, a file's or a commit's menu offers the actions of its own system, and the Commit window shows Git's options (Amend, Commit and Push, author, sign-off, hooks) for checked Git files; the staging area is used only when every root is a Git repository.
+
+Not available for Subversion yet: History for Selection, committing only part of a file's changes, merging branches from the IDE, and the shelf.
 
 ## Not supported
 

@@ -7,6 +7,8 @@ import { resolveMenuItems } from "@/ui/Menu";
 import { gitMenuItems, vcsMenuLabel } from "@/workbench/contributions";
 import { registerVcsActions } from "../actions";
 import { useCommitTargetsGit } from "../commitSelection";
+import { stashTabs } from "../gitTabs";
+import { toggleBlock } from "../hunkInclusion";
 import { useCommit } from "../commitStore";
 import { registerHistoryActions } from "../historyActions";
 import { commitMenu } from "../log/commitMenu";
@@ -91,6 +93,26 @@ describe("a project with Git and Subversion roots", () => {
   it("works without the index while a root has none, whichever is selected", () => {
     useVcs.setState({ repo: "/p/app" });
     expect(stagingAreaOn()).toBe(false);
+  });
+
+  it("shelves Git files only, and checks a working copy's files whole", () => {
+    const shelve = getAction("vcs.shelve")!;
+    expect(isActionVisible(shelve, undefined, [gitFile])).toBe(true);
+    expect(isActionVisible(shelve, undefined, [svnFile])).toBe(false);
+    // A project without a Git repository has no Shelf or Stash tab.
+    expect(stashTabs({ combine: false, shelfCount: 0, stashCount: 0, tab: "changes", noGit: true })).toEqual([]);
+    // A block of a Subversion file cannot be left out of the commit (svn commits whole files).
+    useCommit.setState({ checks: new Map(), excludedHunks: new Map(), excludedHunkLines: new Map() });
+    useVcs.setState({
+      byPath: new Map([
+        [svnFile, file(svnFile)],
+        [gitFile, file(gitFile)],
+      ]),
+    });
+    toggleBlock(svnFile, ["b1", "b2"], "b1");
+    expect(useCommit.getState().checks.has(svnFile)).toBe(false);
+    toggleBlock(gitFile, ["b1", "b2"], "b1");
+    expect(useCommit.getState().checks.get(gitFile)).toBe("hunks");
   });
 
   it("leaves a Git-only project as it was", () => {

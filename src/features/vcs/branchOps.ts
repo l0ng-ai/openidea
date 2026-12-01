@@ -360,8 +360,9 @@ export async function newBranch(from?: BranchSource, repo = currentRepo()) {
     const { createSvnLine } = await import("./svn");
     return createSvnLine(repo);
   }
-  const roots = useVcs.getState().roots;
-  if (!from && roots.length > 1) return createBranch(roots, from, repo ?? roots[0]);
+  // Git's branches: the project's Git repositories only (a working copy has none to make).
+  const roots = useVcs.getState().roots.filter((root) => vcsKindOf(root) === "git");
+  if (!from && roots.length > 1) return createBranch(roots, from, repo && roots.includes(repo) ? repo : roots[0]);
   return createBranch([repo], from);
 }
 
