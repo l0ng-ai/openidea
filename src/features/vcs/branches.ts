@@ -424,6 +424,37 @@ export interface BranchTreeNode {
 }
 
 /**
+ * The Log's Branches pane for a Subversion root: its lines of development as they are in the
+ * repository, `trunk` first, then the `branches` and `tags` folders. There is no HEAD, no
+ * Local or Remote group: a working copy is on one line, which the pane marks current.
+ */
+export function buildLineTree(lines: readonly Branch[], favorites: readonly string[] | null): BranchTreeNode[] {
+  const leaf = (b: Branch, label: string): BranchTreeNode => ({
+    key: `b:${b.name}`,
+    label,
+    kind: "branch",
+    ref: b.name,
+    branch: b,
+    favorite: isFavoriteBranch(b, favorites),
+  });
+  const folder = (name: string): BranchTreeNode[] => {
+    const inside = lines
+      .filter((b) => b.name.startsWith(`${name}/`))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    if (!inside.length) return [];
+    const children = inside.map((b) => leaf(b, b.name.slice(name.length + 1)));
+    return [{ key: `f:${name}`, label: name, kind: "folder", ref: null, children }];
+  };
+  const top = lines.filter((b) => !b.name.startsWith("branches/") && !b.name.startsWith("tags/"));
+  return [...top.map((b) => leaf(b, b.name)), ...folder("branches"), ...folder("tags")];
+}
+
+/** A Subversion line that is a tag (`tags/…`): shown with the tag icon. */
+export function isTagLine(name: string | null | undefined): boolean {
+  return !!name?.startsWith("tags/");
+}
+
+/**
  * Git Log Branches pane: HEAD, Local, Remote › <remote> and Tags. Names with `/` are
  * grouped into folders (`feat/x` → feat › x); at each level the current branch and
  * favorites come first, then folders, then the other branches. Tags: newest version first.

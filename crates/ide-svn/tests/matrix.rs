@@ -1465,6 +1465,15 @@ fn m8_log_paging_and_annotate_of_a_new_file() {
     let third = page(50, 25);
     assert_eq!(first.first().map(String::as_str), Some("61"));
     assert_eq!(first.len() + second.len() + third.len(), 61);
+    // A revision number, with or without its `r`, finds that revision; a word finds messages.
+    let search = |text: &str| -> Vec<String> {
+        let query = LogQuery { text: Some(text.into()), limit: 10, ..Default::default() };
+        wc.log(&query, &CancellationToken::new()).unwrap().into_iter().map(|c| c.id).collect()
+    };
+    assert_eq!(search("42"), ["43", "42"], "r42 by number, r43 by its message \"change 42\"");
+    assert_eq!(search("r42"), ["42"]);
+    assert_eq!(search("R7"), ["7"]);
+    assert_eq!(search("change 60"), ["61"]);
     let all: Vec<String> = first.iter().chain(&second).chain(&third).cloned().collect();
     let expected: Vec<String> = (1..=61).rev().map(|r| r.to_string()).collect();
     assert_eq!(all, expected, "no revision twice or missed");

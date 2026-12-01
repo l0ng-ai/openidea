@@ -1126,14 +1126,20 @@ impl Backend for WorkingCopy {
             Err(e) if is_absent(&e) => return Ok(Vec::new()),
             Err(e) => return Err(e),
         };
+        // `123` or `r123` also finds that revision, as a hash finds a Git commit.
+        let revision = needle.and_then(|n| {
+            let n = n.trim();
+            n.strip_prefix(['r', 'R']).unwrap_or(n).parse::<u64>().ok()
+        });
         let matches = |e: &LogEntry| {
-            let text_ok = needle.is_none_or(|n| {
-                if query.text_match_case {
-                    e.message.contains(n)
-                } else {
-                    e.message.to_lowercase().contains(&n.to_lowercase())
-                }
-            });
+            let text_ok = revision == Some(e.revision)
+                || needle.is_none_or(|n| {
+                    if query.text_match_case {
+                        e.message.contains(n)
+                    } else {
+                        e.message.to_lowercase().contains(&n.to_lowercase())
+                    }
+                });
             let author_ok = authors.is_empty()
                 || authors
                     .iter()

@@ -11,10 +11,12 @@ import {
   branchGroupKeys,
   buildBranchTree,
   buildMergedBranchTree,
+  buildLineTree,
   buildRepositoryBranchTree,
   filterBranchTree,
   favoritesInAny,
   isFavoriteBranch,
+  isTagLine,
   mergedRefTooltip,
   type BranchTreeNode,
 } from "../branches";
@@ -29,7 +31,7 @@ import { canUpdateBranch, useBranchesPane, type BranchTarget } from "../logPaneA
 import { reloadLog, scopedLogRepositories, setLogBranches, setLogFilters, useGitLog } from "../logStore";
 import { branchesByRepo } from "../multiRoot";
 import { branchRepositoryRoots, commonBranches } from "../repoBranches";
-import { currentRepo, loadBranches, repoName, useVcs } from "../store";
+import { currentRepo, loadBranches, repoName, useVcs, useVcsKind } from "../store";
 import { useBranchWorktrees } from "../worktrees";
 import { useLogRepositories, useReadOnlyLog } from "./logHooks";
 
@@ -166,10 +168,14 @@ export function BranchesPanel() {
     };
   }, [queriedRepositories, version, logGeneration]);
   const merged = repositories.length > 1 && !grouped;
+  // A Subversion root lists its lines of development (trunk, branches, tags), not Git's groups.
+  const lines = useVcsKind(listedRepo ?? scopedRepo ?? currentRepository) === "subversion" && repositories.length < 2;
   const allRoots = useMemo(() => {
     if (!repositories.length && availableRepositories.length) return [];
     if (repositories.length < 2)
-      return buildBranchTree(branches, favoritesOf(listedRepo), scopedRepo ? (allTags[scopedRepo] ?? []) : tags);
+      return lines
+        ? buildLineTree(branches, favoritesOf(listedRepo))
+        : buildBranchTree(branches, favoritesOf(listedRepo), scopedRepo ? (allTags[scopedRepo] ?? []) : tags);
     const list = repositories.map((repo) => ({
       root: repo,
       name: repoName(branchRoots[repo] ?? repo),
@@ -196,6 +202,7 @@ export function BranchesPanel() {
     grouped,
     currentRepository,
     scopedRepo,
+    lines,
   ]);
   const roots = useMemo(() => filterBranchTree(allRoots, query), [allRoots, query]);
   // While searching every match is shown expanded.
@@ -349,6 +356,8 @@ export function BranchesPanel() {
             ...branchGroupKeys(allRoots),
             "g:local",
             "g:remote",
+            "f:branches",
+            "f:tags",
             ...roots.flatMap((r) => r.children?.filter((c) => c.kind === "remote").map((c) => c.key) ?? []),
             ...(current ? branchFolderKeys(roots, current) : []),
           ]}
@@ -356,9 +365,9 @@ export function BranchesPanel() {
           getIcon={(n) =>
             n.kind === "head"
               ? "commit"
-              : n.kind === "tag"
+              : n.kind === "tag" || (lines && isTagLine(n.ref))
                 ? "tag"
-                : n.branch?.current
+                : n.branch?.current && !lines
                   ? "current-branch"
                   : n.kind === "branch"
                     ? n.favorite
