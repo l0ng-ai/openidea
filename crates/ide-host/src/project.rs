@@ -474,6 +474,9 @@ impl Host {
             let build_cache = build_cache.clone();
             let notify_watch_exhausted = notify_watch_exhausted.clone();
             let watcher_weak = watcher_weak.clone();
+            let (backends, vcs_providers, backend_scan) =
+                (backends.clone(), vcs_providers.clone(), backend_scan.clone());
+            let markers: Vec<String> = vcs_providers.iter().filter_map(|p| p.marker().map(str::to_owned)).collect();
             Watcher::start(
                 &root.clone(),
                 excludes.clone(),
@@ -610,6 +613,41 @@ impl Host {
                     let vcs_moved = batch.vcs.iter().any(|p| vcs_path_changed(p));
                     if git_dirs || vcs_moved {
                         sink.emit(IdeEvent::VcsChanged { root: root.clone().into() });
+                    }
+                    // A working copy appeared below the project (a checkout made inside it, a
+                    // folder moved in) or one went: its marker is the signal, as `.git` is above.
+                    // The marker itself may be an ignored name, so the folders of created paths
+                    // are checked for it. The scan asks providers, so it runs off this thread.
+                    if !markers.is_empty() && trusted.load(Ordering::Acquire) {
+                        let known: Vec<PathBuf> = backends.read().iter().map(|b| b.root().to_path_buf()).collect();
+                        let mut folders: HashSet<&Path> = HashSet::new();
+                        for p in &batch.created {
+                            let is_marker = p.file_name().is_some_and(|n| markers.iter().any(|m| n == m.as_str()));
+                            folders.extend(if !is_marker && p.is_dir() { Some(p.as_path()) } else { p.parent() });
+                        }
+                        let appeared = folders
+                            .iter()
+                            .any(|d| !known.iter().any(|r| r == d) && markers.iter().any(|m| d.join(m).exists()));
+                        let gone = batch.removed.iter().any(|p| known.iter().any(|r| r.starts_with(p)));
+                        if appeared || gone {
+                            let (backends, providers, lock, trust) =
+                                (backends.clone(), vcs_providers.clone(), backend_scan.clone(), trusted.clone());
+                            let (root, settings, sink, cache) =
+                                (root.clone(), settings.clone(), sink.clone(), build_cache.clone());
+                            let rescan = move || {
+                                let scan = BackendScan {
+                                    backends: &backends,
+                                    providers: &providers,
+                                    lock: &lock,
+                                    trusted: &trust,
+                                };
+                                scan.run(&root, &settings, &sink, &cache);
+                            };
+                            if let Err(e) = std::thread::Builder::new().name("openidea-vcs-roots".into()).spawn(rescan)
+                            {
+                                tracing::warn!("looking for working copies again: {e}");
+                            }
+                        }
                     }
                     // A watch limit hit after startup (per-directory mode, Linux):
                     // folders past the limit never sync — surface it once, like
@@ -1252,6 +1290,27 @@ fn repository_searched(root: &Path, dir: &Path, settings: &ide_core::settings::S
         && Repos::searched(root, dir, &repository_scan_skips(settings))
 }
 
+/// Asks `providers` in order about `folder`; the first to answer adds its working copy to
+/// `found`, unless one with the same root is there already.
+fn ask_providers<'a>(
+    folder: &Path,
+    providers: impl IntoIterator<Item = &'a Arc<dyn BackendProvider>>,
+    found: &mut Vec<Arc<dyn Backend>>,
+) {
+    for provider in providers {
+        match provider.discover(folder) {
+            Ok(Some(backend)) => {
+                if !found.iter().any(|b| b.root() == backend.root()) {
+                    found.push(backend);
+                }
+                return;
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!("looking for a working copy in {}: {e}", folder.display()),
+        }
+    }
+}
+
 /// The working copy among `backends` that `path` belongs to ([`Project::backend_of`]): the
 /// deepest one holding it, unless a Git repository at or below its root holds the path.
 pub(crate) fn backend_for<'a>(
@@ -1285,23 +1344,28 @@ impl BackendScan<'_> {
         let trusted = self.trusted.load(Ordering::Acquire);
         let mut found: Vec<Arc<dyn Backend>> = Vec::new();
         if trusted && !self.providers.is_empty() {
+            let settings = settings.effective();
             let mut folders = vec![root.to_path_buf()];
-            folders.extend(content_roots(&settings.effective(), root, build_cache, trusted));
-            for folder in folders {
-                if found.iter().any(|b| folder.starts_with(b.root())) {
+            folders.extend(content_roots(&settings, root, build_cache, trusted));
+            let markers: Vec<&str> = self.providers.iter().filter_map(|p| p.marker()).collect();
+            let skip = repository_scan_skips(&settings);
+            for folder in &folders {
+                // The folder itself (its working copy may start above it): every provider.
+                if !found.iter().any(|b| folder.starts_with(b.root())) {
+                    ask_providers(folder, self.providers, &mut found);
+                }
+                // Working copies nested below it, like nested Git repositories: a separate
+                // checkout or a directory external inside a working copy, or one inside a Git
+                // repository. Only the providers whose marker the folder holds are asked.
+                if markers.is_empty() {
                     continue;
                 }
-                for provider in self.providers {
-                    match provider.discover(&folder) {
-                        Ok(Some(backend)) => {
-                            if !found.iter().any(|b| b.root() == backend.root()) {
-                                found.push(backend);
-                            }
-                            break;
-                        }
-                        Ok(None) => {}
-                        Err(e) => tracing::warn!("looking for a working copy in {}: {e}", folder.display()),
+                for nested in ide_vcs::marked_folders(folder, &markers, &skip) {
+                    if found.iter().any(|b| b.root() == nested) {
+                        continue;
                     }
+                    let marked = self.providers.iter().filter(|p| p.marker().is_some_and(|m| nested.join(m).exists()));
+                    ask_providers(&nested, marked, &mut found);
                 }
             }
         }

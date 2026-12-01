@@ -21,6 +21,42 @@ fn not_searched(path: &Path, skip: &dyn Fn(&Path) -> bool) -> bool {
     name.starts_with('.') || SKIPPED.contains(&name.as_ref()) || skip(path)
 }
 
+/// Calls `visit` with every folder below `root` that nested repositories are looked for in:
+/// up to [`MAX_DEPTH`] levels, skipping hidden and dependency folders and those `skip` rejects.
+fn walk_nested(root: &Path, skip: &dyn Fn(&Path) -> bool, mut visit: impl FnMut(&Path)) {
+    let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let path = entry.path();
+            if not_searched(&path, skip) {
+                continue;
+            }
+            visit(&path);
+            if depth + 1 < MAX_DEPTH {
+                stack.push((path, depth + 1));
+            }
+        }
+    }
+}
+
+/// Folders below `root` holding one of `markers` (a working copy's `.svn`), searched like
+/// nested Git repositories are: the same depth, and the same hidden, dependency and `skip`
+/// folders left out. `root` itself is not included. Sorted.
+pub fn marked_folders(root: &Path, markers: &[&str], skip: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    walk_nested(root, skip, |path| {
+        if markers.iter().any(|m| path.join(m).exists()) {
+            found.push(path.to_path_buf());
+        }
+    });
+    found.sort();
+    found
+}
+
 /// The repositories of a project, sorted by root; lookups pick the innermost one.
 #[derive(Clone, Default)]
 pub struct Repos {
@@ -72,29 +108,15 @@ impl Repos {
         if let Some(r) = Repo::discover(project_root)? {
             repos.push(r);
         }
-        let mut stack: Vec<(PathBuf, usize)> = vec![(project_root.to_path_buf(), 0)];
-        while let Some((dir, depth)) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-            for entry in entries.flatten() {
-                if !entry.file_type().is_ok_and(|t| t.is_dir()) {
-                    continue;
-                }
-                let path = entry.path();
-                if not_searched(&path, skip) {
-                    continue;
-                }
-                if path.join(".git").exists()
-                    && let Ok(Some(r)) = Repo::discover(&path)
-                    && r.root() == path
-                    && !repos.iter().any(|x| x.root() == r.root())
-                {
-                    repos.push(r);
-                }
-                if depth + 1 < MAX_DEPTH {
-                    stack.push((path, depth + 1));
-                }
+        walk_nested(project_root, skip, |path| {
+            if path.join(".git").exists()
+                && let Ok(Some(r)) = Repo::discover(path)
+                && r.root() == path
+                && !repos.iter().any(|x| x.root() == r.root())
+            {
+                repos.push(r);
             }
-        }
+        });
         // Declared submodules remain Git roots under ignored folders or beyond the
         // filesystem scan's depth. An uninitialized submodule has no Git worktree.
         let mut next = 0;
