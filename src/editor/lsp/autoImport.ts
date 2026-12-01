@@ -35,6 +35,25 @@ export function unambiguousImport(actions: readonly CodeAction[]): CodeAction | 
   return imports.length === 1 ? imports[0]! : null;
 }
 
+/**
+ * An organize-imports action the on-the-fly path can inspect.
+ * java-analyzer (and other servers) often return a lazy action with `data` and
+ * no `edit`; the workspace edit is only available after `codeAction/resolve`.
+ * Command-palette and optimize-on-save already resolve through
+ * `runInteractiveCodeAction` / `lspApplyCodeAction`.
+ */
+export async function readyOrganizeImportsAction(
+  actions: readonly CodeAction[],
+  resolve: (action: CodeAction) => Promise<CodeAction>,
+): Promise<CodeAction | undefined> {
+  const action = actions.find((a) => a.kind?.startsWith("source.organizeImports") && !a.disabledReason);
+  if (!action) return undefined;
+  if (action.edit) return action;
+  if (action.data == null) return undefined;
+  const resolved = await resolve(action);
+  return resolved.edit && !resolved.disabledReason ? resolved : undefined;
+}
+
 /** Whether a workspace edit for `path` touches 0-based `line`. */
 export function editTouchesLine(action: CodeAction, path: string, line: number): boolean {
   for (const f of action.edit?.files ?? []) {
@@ -116,7 +135,9 @@ const autoImportPlugin = ViewPlugin.fromClass(
       const doc = docOf(view)!;
       const range = offsetsToRange(view.state.doc, 0, view.state.doc.length);
       const actions = await lspRequest(() => commands.lspCodeActions(doc.doc, range, ["source.organizeImports"]));
-      const action = actions.find((a) => a.kind?.startsWith("source.organizeImports") && !a.disabledReason && a.edit);
+      const action = await readyOrganizeImportsAction(actions, (a) =>
+        lspRequest(() => commands.lspResolveCodeAction(doc.doc, a)),
+      );
       if (!action || editTouchesLine(action, doc.path, caretLine)) return;
       const edits = action.edit!.files.flatMap((f) => (f.kind === "edit" && f.path === doc.path ? f.edits : []));
       const noop = edits.every((e) => {
