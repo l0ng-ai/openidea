@@ -4,7 +4,7 @@
 //! Commands that may meet a conflict pass `--accept postpone`: in interactive
 //! mode svn would otherwise ask how to resolve it on the terminal it does not have.
 
-use crate::cli::{REMOTE, Svn, SvnContext, args, target, url_target};
+use crate::cli::{REMOTE, Svn, SvnContext, args, is_absent, target, url_target};
 use crate::workspace::{BATCH, Layout, WorkingCopy};
 use crate::xml;
 use ide_core::{CancellationToken, IdeError, IdeResult};
@@ -372,6 +372,13 @@ impl WorkingCopy {
         let name = line.strip_prefix("branches/").or_else(|| line.strip_prefix("tags/"));
         if line == layout.line || name.is_none_or(|n| n.split('/').any(|s| matches!(s, "" | "." | ".."))) {
             return Err(IdeError::invalid(format!("{line} is not a new branch or tag")));
+        }
+        // `svn copy` into a folder that exists copies into it (`branches/x/trunk`) and succeeds.
+        let exists = self.remote(&[args(["info", "--xml", "--"]), vec![url_target(&to)]].concat(), Some(cancel));
+        match exists {
+            Ok(_) => return Err(IdeError::invalid(format!("{line} already exists"))),
+            Err(e) if is_absent(&e) => {}
+            Err(e) => return Err(e),
         }
         let mut text = tempfile::NamedTempFile::new()?;
         text.write_all(message.as_bytes())?;

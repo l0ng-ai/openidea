@@ -1951,3 +1951,20 @@ fn m4_unstage_of_a_copy_keeps_the_file() {
     assert_eq!(rows(&wc), ["c.txt:Untracked"]);
     assert_eq!(std::fs::read_to_string(p("c.txt")).unwrap(), "a\nmine\n");
 }
+
+/// Review #3 Medium-7: a file deleted and created again under its name (the IDE's overwrite) is
+/// an edit of the file, not a replacement (`R`).
+#[test]
+fn m4_delete_then_create_is_an_edit() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "a.txt", "a\n");
+    commit(&wc, &[p("a.txt")], "base");
+    std::fs::remove_file(p("a.txt")).unwrap();
+    wc.files_deleted(&[p("a.txt")]).unwrap();
+    write(&wc, "a.txt", "new content\n");
+    wc.files_added(&[p("a.txt")]).unwrap();
+    assert_eq!(svn_status(&repo, &wc), "M       a.txt\n");
+    assert_eq!(std::fs::read_to_string(p("a.txt")).unwrap(), "new content\n");
+}

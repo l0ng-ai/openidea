@@ -1723,8 +1723,22 @@ impl Backend for WorkingCopy {
     }
 
     fn files_added(&self, paths: &[PathBuf]) -> IdeResult<()> {
-        // `svn add` of a named path adds it even where `svn:ignore` covers it (a build folder).
+        // A file deleted and created again (the IDE's overwrite: Delete, then a new file of that
+        // name): the deletion is taken back, keeping the new content, instead of a replacement.
         let mut paths = outermost(self.inside(paths));
+        let deleted: Vec<PathBuf> = self
+            .entries_of(&paths)?
+            .into_iter()
+            .filter(|e| e.item == "deleted" && e.moved_to.is_none() && Path::new(&e.path).is_file())
+            .map(|e| PathBuf::from(e.path))
+            .collect();
+        for path in &deleted {
+            let content = std::fs::read(path)?;
+            self.run(&[args(["revert", "--depth", "empty"]), vec![target(path)]].concat())?;
+            std::fs::write(path, content)?;
+        }
+        paths.retain(|p| !deleted.contains(p));
+        // `svn add` of a named path adds it even where `svn:ignore` covers it (a build folder).
         let mut kept = Vec::with_capacity(paths.len());
         for path in paths.drain(..) {
             if !self.is_ignored(&path)? {

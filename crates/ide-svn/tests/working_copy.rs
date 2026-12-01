@@ -1042,4 +1042,9 @@ fn lines_of_a_project_in_a_folder_that_needs_escaping() {
         assert!(wc.create_line(bad, "no", &cancel).is_err(), "{bad}");
     }
     assert_eq!(wc.lines(&cancel).unwrap().len(), 2);
+    // Review #3 Medium-8: a name that exists is refused (svn copied into it: branches/side/trunk).
+    let err = wc.create_line("branches/side", "again", &cancel).unwrap_err();
+    assert!(err.message.contains("already exists"), "{err:?}");
+    let listed = repo.svn(&repo.base, &["list", &format!("{project}/branches/side")]);
+    assert!(!listed.contains("trunk"), "{listed}");
 }

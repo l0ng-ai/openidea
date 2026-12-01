@@ -186,6 +186,10 @@ async fn a_working_copy_through_the_shared_commands() {
     let names: Vec<(&str, bool)> = branches.iter().map(|b| (b.name.as_str(), b.current)).collect();
     assert_eq!(names, [("trunk", false), ("branches/feature", true)]);
     vcs::vcs_checkout(&host, "main", None, "trunk".into(), false, None, None).await.unwrap();
+    // Review #3 Medium-9: a tag is made on the server; the working copy stays on its line.
+    vcs::vcs_checkout(&host, "main", None, "tags/v1".into(), true, None, None).await.unwrap();
+    assert_eq!(vcs::vcs_branch_info(&host, "main", None).await.unwrap().head.as_deref(), Some("trunk"));
+    assert!(fx.svn(&fx.base, &["list", &format!("{}/tags", fx.url)]).contains("v1/"));
 
     // Update Project with a conflict, resolved in the merge editor (which stages the result).
     let other = fx.checkout("other");

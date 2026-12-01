@@ -1448,6 +1448,10 @@ pub async fn vcs_checkout(
                             format!("branches/{branch}")
                         };
                         wc.create_line(&line, &format!("Create {line}"), &ide_core::CancellationToken::new())?;
+                        // A tag is a snapshot to keep, not a line to work on: the working copy stays.
+                        if line.starts_with("tags/") {
+                            return Ok(CheckoutOutcome::Done);
+                        }
                         return b.switch_to(&line).map(|()| CheckoutOutcome::Done);
                     }
                     b.switch_to(&branch).map(|()| CheckoutOutcome::Done)
