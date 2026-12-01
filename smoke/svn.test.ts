@@ -24,6 +24,9 @@ function installed(tool: string): boolean {
 }
 
 const svn = installed("svn") && installed("svnadmin");
+// Skipped where svn is not installed, but never silently in CI.
+const ci = !!process.env.CI && process.env.CI !== "false";
+if (ci && !svn) throw new Error("CI must install svn and svnadmin for the Subversion smoke test");
 let base = "";
 let server: Server | null = null;
 let disconnect: (() => void) | null = null;

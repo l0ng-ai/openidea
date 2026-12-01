@@ -647,3 +647,71 @@ async fn a_checkout_reports_progress_and_can_be_cancelled() {
     assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled, "{err:?}");
     assert!(started.elapsed() < Duration::from_secs(10));
 }
+
+/// What `smoke/svn.test.ts` checks, through `openidea-server`'s protocol (in-memory, as
+/// `tests/rpc.rs` does) so that CI's Rust job runs it: the server finds the working copy of a
+/// trusted project and lists, commits and logs it with svn non-interactive. (Review T2.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_working_copy_through_the_server_protocol() {
+    use ide_host::rpc::{self, Dispatcher, Invoke};
+    use serde_json::{Value, json};
+
+    struct Client;
+    impl ide_jsonrpc::Handler for Client {
+        fn on_notification(&self, _: &str, _: Value) {}
+        fn on_request(&self, method: &str, _: Value) -> Result<Value, (i64, String)> {
+            Err((ide_jsonrpc::codes::METHOD_NOT_FOUND, method.to_owned()))
+        }
+    }
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    let slot = Arc::new(std::sync::OnceLock::new());
+    let sink_peer = slot.clone();
+    // As openidea-server builds its host: svn without prompts.
+    let host = Arc::new(
+        Host::new(ide_host::HostConfig {
+            sink_for: Box::new(move |w| rpc::event_sink(sink_peer.clone(), Some(w.to_owned()))),
+            ..common::host_config(&fx.base)
+        })
+        .with_subversion(false),
+    );
+    let (client_io, server_io) = tokio::io::duplex(1 << 20);
+    let (sr, sw) = tokio::io::split(server_io);
+    tokio::spawn(rpc::serve(host.clone(), Dispatcher::standard(), slot, sr, sw));
+    let (cr, cw) = tokio::io::split(client_io);
+    let peer = ide_jsonrpc::Peer::connect(cr, cw, Arc::new(Client));
+    let _: Value = peer.request("initialize", json!({ "version": rpc::PROTOCOL_VERSION }), None).await.unwrap();
+    let invoke = |cmd: &str, args: Value| {
+        let call = Invoke { window: "main".into(), cmd: cmd.into(), args };
+        let peer = &peer;
+        async move { peer.request::<_, Value>("invoke", call, None).await.map_err(rpc::error_from_reply) }
+    };
+
+    invoke("open_project", json!({ "path": root })).await.unwrap();
+    invoke("project_trust_set", json!({ "path": root, "trusted": true, "folder": false })).await.unwrap();
+    let mut kinds = Value::Null;
+    for _ in 0..500 {
+        kinds = invoke("vcs_roots", json!({})).await.unwrap();
+        if kinds.as_array().is_some_and(|r| !r.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(kinds[0]["kind"], "subversion", "{kinds}");
+    assert_eq!(invoke("vcs_branch_info", json!({ "repo": null })).await.unwrap()["head"], "trunk");
+
+    let notes = root.join("notes.txt");
+    std::fs::write(&notes, "first\n").unwrap();
+    let status = invoke("vcs_status", json!({})).await.unwrap();
+    assert_eq!(status[0]["relPath"], "notes.txt");
+    assert_eq!(status[0]["unstaged"], "untracked");
+    let options = json!({ "amend": false, "signOff": false, "author": null, "runHooks": true, "stage": [notes] });
+    let revision =
+        invoke("vcs_commit", json!({ "repo": null, "message": "Add notes", "options": options })).await.unwrap();
+    assert_eq!(revision, "2");
+    assert_eq!(invoke("vcs_status", json!({})).await.unwrap(), json!([]));
+    let query = json!({ "branch": null, "path": null, "author": null, "text": null, "skip": 0, "limit": 10 });
+    let log = invoke("vcs_log", json!({ "repo": null, "query": query })).await.unwrap();
+    let summaries: Vec<&str> = log.as_array().unwrap().iter().filter_map(|c| c["summary"].as_str()).collect();
+    assert_eq!(summaries, ["Add notes", "layout"]);
+}
