@@ -294,6 +294,13 @@ impl WorkingCopy {
         let repository = self.current_repository();
         let Some(layout) = Layout::of(&repository.path) else { return Ok(Vec::new()) };
         let base = format!("{}{}", repository.root_url, layout.base);
+        // Listed again at most once a minute (the current one is marked afresh each time).
+        if let Some((at, url, lines)) = self.lines_cache.lock().as_ref()
+            && *url == base
+            && at.elapsed() < LINES_FRESH
+        {
+            return Ok(lines.iter().map(|b| ide_vcs::Branch { current: b.name == layout.line, ..b.clone() }).collect());
+        }
         let mut lines = Vec::new();
         let list =
             |url: &str| self.remote(&[args(["list", "--xml", "--"]), vec![url_target(url)]].concat(), Some(cancel));
@@ -325,6 +332,7 @@ impl WorkingCopy {
                 }
             }
         }
+        *self.lines_cache.lock() = Some((std::time::Instant::now(), base, lines.clone()));
         Ok(lines)
     }
 
@@ -349,6 +357,8 @@ impl WorkingCopy {
     /// Create Branch or Tag: a server-side `svn copy` of the working copy's line at
     /// its newest revision to `line` (`branches/x`, `tags/x`); returns the new revision.
     pub fn create_line(&self, line: &str, message: &str, cancel: &CancellationToken) -> IdeResult<u64> {
+        // A new line: the list is read again next time.
+        *self.lines_cache.lock() = None;
         let repository = self.current_repository();
         let layout = Layout::of(&repository.path)
             .ok_or_else(|| IdeError::invalid("the working copy is not in a trunk / branches / tags layout"))?;
@@ -554,6 +564,9 @@ fn tree_description(c: &xml::Conflict) -> String {
     };
     format!("local {} {reason}, incoming {incoming} {action} upon {}", c.node_kind, c.operation)
 }
+
+/// How long a listing of the lines of development is used again.
+const LINES_FRESH: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A repository path (as svn prints it, unescaped) for a URL: `/branches/a%20b` names the
 /// folder `a%20b`, so `%`, spaces and non-ASCII bytes are escaped; `/` separates.

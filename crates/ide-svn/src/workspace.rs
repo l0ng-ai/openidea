@@ -112,6 +112,9 @@ pub struct WorkingCopy {
     wc_root: PathBuf,
     pub(crate) svn: Svn,
     repository: RwLock<Repository>,
+    /// The lines of development last listed from the server, with when and from which URL
+    /// ([`lines`](Self::lines)): the branch popup and the Log's branches pane ask often.
+    pub(crate) lines_cache: parking_lot::Mutex<Option<(std::time::Instant, String, Vec<ide_vcs::Branch>)>>,
 }
 
 impl WorkingCopy {
@@ -144,6 +147,7 @@ impl WorkingCopy {
                 wc_root,
                 svn,
                 repository: RwLock::new(repository(&info)),
+                lines_cache: Default::default(),
             }));
         }
         Ok(None)

@@ -382,3 +382,38 @@ describe("VCS status ownership", () => {
     expect(getFileDecoration(remainingStatus.path)?.color).toBe("var(--vcs-modified)");
   });
 });
+
+it("never lists a Subversion root's lines from its server in a background refresh", async () => {
+  const wc: VcsRoot = {
+    ...roots[0]!,
+    root: nonGit.root,
+    branchRoot: nonGit.root,
+    kind: "subversion",
+    head: "trunk",
+    headCommit: null,
+    operation: null,
+  };
+  const trunk: BranchInfo = { head: "trunk", headCommit: null, upstream: null, ahead: 0, behind: 0, operation: null };
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok([wc]));
+  vi.mocked(commands.vcsStatus).mockResolvedValue(ok([]));
+  vi.mocked(commands.vcsBranchInfo).mockResolvedValue(ok(trunk));
+  const lines = vi.spyOn(commands, "vcsBranches").mockResolvedValue(ok([]));
+  vi.mocked(isTauri).mockReturnValue(true);
+  useProject.setState({ project: nonGit });
+  await vi.waitFor(() => expect(useVcs.getState().statusLoaded).toBe(true));
+  // The branches popup listed them once; refreshes after that do not ask the server again.
+  useVcs.setState({ branchesLoaded: true });
+  lines.mockClear();
+  await refreshNow();
+  await refreshNow();
+  expect(lines).not.toHaveBeenCalled();
+
+  // A Git repository's branches are local: refreshed as before.
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok(roots));
+  useProject.setState({ project: git });
+  await vi.waitFor(() => expect(useVcs.getState().kinds[git.root]).toBe("git"));
+  useVcs.setState({ branchesLoaded: true });
+  lines.mockClear();
+  await refreshNow();
+  expect(lines).toHaveBeenCalled();
+});
