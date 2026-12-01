@@ -162,6 +162,20 @@ async fn a_working_copy_through_the_shared_commands() {
     let log = vcs::vcs_log(&host, "main", None, LogQuery { limit: 10, ..Default::default() }).await.unwrap();
     assert_eq!(log.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), ["add a 中文", "layout"]);
     assert_eq!(vcs::vcs_log_details(&host, "main", None, "2".into()).await.unwrap().message, "add a 中文");
+    // What the post-commit checks read of the new revision (they name the root).
+    let changes = vcs::vcs_commit_selection_changes(
+        &host,
+        "main",
+        Some(root.clone()),
+        vec![rev.clone()],
+        ide_core::RequestId::next(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        changes.iter().map(|c| (c.path.as_str(), c.after.as_deref())).collect::<Vec<_>>(),
+        [("a.txt", Some("2"))]
+    );
 
     // New Branch is Create Branch or Tag, then a switch; the widget lists trunk and branches.
     let outcome = vcs::vcs_checkout(&host, "main", None, "feature".into(), true, None, None).await.unwrap();

@@ -1151,9 +1151,12 @@ pub async fn vcs_commit_selection_changes(
 ) -> IdeResult<Vec<RevisionChange>> {
     let project = LogAccess::new(host, window, repo.as_deref());
     let cancel = host.begin_project_read_request(window, request);
-    let result =
-        blocking(move || project.with_log_repo_at(repo.as_deref(), |r| r.commit_selection_changes(&commits, &cancel)))
-            .await;
+    let result = blocking(move || match project.backend(repo.as_deref()) {
+        // Post-commit checks read what a commit changed, in a working copy of another system too.
+        Some(backend) => backend.commits_changes(&commits),
+        None => project.with_log_repo_at(repo.as_deref(), |r| r.commit_selection_changes(&commits, &cancel)),
+    })
+    .await;
     host.end_request(request);
     result
 }
