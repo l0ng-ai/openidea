@@ -6,7 +6,15 @@
 import type { ChangelistState, FileStatus } from "@/bindings";
 import { useMemo } from "react";
 import { onWorkflowSettingsChange, useWorkflowSettings, workflowSettings } from "@/platform/workflowSettings";
-import { addedThenDeleted, filesOf, groupOf, renamedFromPath, type ChangeNode, type CheckState } from "./changes";
+import {
+  addedThenDeleted,
+  checkOf,
+  filesOf,
+  groupOf,
+  renamedFromPath,
+  type ChangeNode,
+  type CheckState,
+} from "./changes";
 import { withListDefaults } from "./changelists";
 import { rootOf, stripSlash } from "./model";
 import { useCommit } from "./commitStore";
@@ -188,6 +196,7 @@ export function inclusionChecks(
   checks: ReadonlyMap<string, CheckState>,
   staging = stagingAreaOn(),
   allowCommitAll = workflowSettings().vcs.commit.commitAllWhenNothingStaged,
+  includeByDefault = workflowSettings().vcs.commit.includeChangesByDefault,
 ): Map<string, CheckState> {
   if (!staging) return withListDefaults(status, root, lists, checks);
   const vcs = useVcs.getState();
@@ -199,9 +208,10 @@ export function inclusionChecks(
   const own = withListDefaults(others, root, lists, checks);
   const otherPaths = new Set(others.map((f) => f.path));
   for (const path of own.keys()) if (!otherPaths.has(path)) own.delete(path);
-  // Commit All is Git's when nothing is chosen: a checked working-copy file is a choice, so the
-  // Git repositories then commit what is staged in them, nothing else.
-  const ownChosen = [...own.values()].some((check) => check !== "none");
+  // Commit All is Git's when nothing is chosen: a working-copy file the commit takes (checked, or
+  // included by default without a checkbox override) is a choice, so the Git repositories then
+  // commit what is staged in them, nothing else.
+  const ownChosen = others.some((f) => groupOf(f) === "changes" && checkOf(f, own, includeByDefault) !== "none");
   return new Map([...stagingChecks(indexed, allowCommitAll && !ownChosen), ...own]);
 }
 

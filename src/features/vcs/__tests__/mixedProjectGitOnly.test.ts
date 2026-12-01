@@ -20,6 +20,7 @@ import { pushAfterCommit } from "../commitUi";
 import { incomingRoots } from "../incoming";
 import { gitRepos } from "../ops";
 import { pushDialogRoots } from "../remoteUi";
+import { planCommit } from "../changes";
 import { bulkStagePaths, commitsAll, inclusionChecks, stashableRoots, statusForCommit } from "../staging";
 import { useVcs } from "../store";
 
@@ -78,6 +79,22 @@ describe("Git's index and remote operations in a project with a Subversion worki
       [svnFile, "all" as const],
     ]);
     expect(inclusionChecks(status, "/p", lists as never, stale, true, true).get(gitFile)).toBe("none");
+  });
+
+  it("leaves unstaged Git edits out when a working-copy file is included by default (PR review)", () => {
+    // No checkbox overrides at all, the default settings: the working copy's edit is included by
+    // default, so it is a choice and Git commits only what is staged (nothing).
+    const status = [file(gitFile), file(svnFile)];
+    const lists = { active: "default", lists: [{ id: "default", name: "Changes" }], files: {} };
+    const none = new Map<string, "all" | "none">();
+    const inclusion = inclusionChecks(status, "/p", lists as never, none, true, true, true);
+    const plan = planCommit(status, inclusion, true);
+    expect(plan.included.map((f) => f.path)).toEqual([svnFile]);
+    expect(plan.stage).toEqual([svnFile]);
+    expect(commitsAll(status, "/p", lists as never, none, true)).toBe(false);
+    // Not included by default: nothing is chosen in the working copy, Git's Commit All as before.
+    const off = inclusionChecks(status, "/p", lists as never, none, true, true, false);
+    expect(planCommit(status, off, false).included.map((f) => f.path)).toEqual([gitFile]);
   });
 
   it("stashes Git repositories only (P1 8)", () => {

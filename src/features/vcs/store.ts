@@ -16,7 +16,7 @@ import { setContext } from "@/platform/context";
 import { setOtherVcsRoots } from "@/platform/gitEnabled";
 import { useProject } from "@/platform/project";
 import { setFileDecorations } from "@/workbench/contributions";
-import { effectiveKind, repoLabel, rootOf, statusDecorations, stripSlash } from "./model";
+import { effectiveKind, repoLabel, rootOf, setIndexless, statusDecorations, stripSlash } from "./model";
 
 export interface RepoHead {
   head: string | null;
@@ -100,6 +100,13 @@ const initial: VcsState = {
 };
 
 export const useVcs = create<VcsState>(() => ({ ...initial }));
+
+// A file of another system's working copy has no index (its added files show as added).
+setIndexless((path) => {
+  const { roots, kinds } = useVcs.getState();
+  const root = rootOf(path, roots);
+  return !!root && (kinds[root] ?? "git") !== "git";
+});
 
 /** Root of the selected repository; `null` = the project's primary one. */
 export function currentRepo(): string | null {

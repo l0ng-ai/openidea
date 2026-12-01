@@ -110,11 +110,19 @@ describe("commit plan and rollback with renames", () => {
   });
 
   it("keeps a Subversion working copy's added file unless asked to delete it (Review #3 High 2)", () => {
-    // svn's rows have no staged side: an added file is `unstaged: added`.
-    const added = fs("wc/new.txt", { unstaged: "added" });
-    const modified = fs("wc/m.txt", { unstaged: "modified" });
-    expect(rollbackPlan([added, modified], false)).toEqual({ unstage: ["/p/wc/new.txt"], discard: ["/p/wc/m.txt"] });
-    expect(rollbackPlan([added], true)).toEqual({ unstage: [], discard: ["/p/wc/new.txt"] });
+    useVcs.setState({ roots: ["/p/app", "/p/wc"], kinds: { "/p/app": "git", "/p/wc": "subversion" } });
+    try {
+      // svn's rows have no staged side: an added file is `unstaged: added`.
+      const added = fs("wc/new.txt", { unstaged: "added" });
+      const modified = fs("wc/m.txt", { unstaged: "modified" });
+      expect(rollbackPlan([added, modified], false)).toEqual({ unstage: ["/p/wc/new.txt"], discard: ["/p/wc/m.txt"] });
+      expect(rollbackPlan([added], true)).toEqual({ unstage: [], discard: ["/p/wc/new.txt"] });
+      // Git's intent-to-add has the same shape and rolls back as before: discarded (PR review).
+      const intent = fs("app/n.ts", { unstaged: "added" });
+      expect(rollbackPlan([intent], false)).toEqual({ unstage: [], discard: ["/p/app/n.ts"] });
+    } finally {
+      useVcs.setState({ roots: [], kinds: {} });
+    }
   });
 });
 
