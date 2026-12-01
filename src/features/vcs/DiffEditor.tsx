@@ -42,7 +42,7 @@ import { getContext, setContext } from "@/platform/context";
 import { editorPrefs } from "@/platform/editorSettings";
 import { call, commands } from "@/platform/ipc";
 import { reducedMotion } from "@/platform/motion";
-import { bindingsFor, normalizeBinding, shortcutLabel, strokeOf } from "@/platform/keymap";
+import { bindingsFor, normalizeBinding, registerKeyClaim, shortcutLabel, strokeOf } from "@/platform/keymap";
 import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
@@ -391,6 +391,8 @@ export interface DiffEditorProps {
   onJumpToSource?: () => void;
   /** Closes the diff's editor tab (Esc, IDEA's Close Diff Editor); hosts that aren't tabs leave it out. */
   onClose?: () => void;
+  /** Hides Replace controls and prevents opening Replace in hosts that only support finding. */
+  allowReplace?: boolean;
   /**
    * A block of the all-in-one diff: as tall as its content (the host scrolls), without the
    * toolbar, side-by-side panes always aligned, and not taking the editor tab's focus.
@@ -481,6 +483,7 @@ function TwoPaneDiff({
   skipUnchangedFiles = true,
   onJumpToSource,
   onClose,
+  allowReplace = true,
   fit = false,
   viewState,
   onFirstChangeShown,
@@ -1533,7 +1536,7 @@ function TwoPaneDiff({
       viewOf(findSide.current)?.dispatch({ effects: setFindOpen.of(false) });
     findSide.current = s;
     findOpen.current = true;
-    const withReplace = replace && editableSide(s);
+    const withReplace = allowReplace && replace && editableSide(s);
     seedFind(findTarget, withReplace);
     setFind((f) => ({ side: s, replace: withReplace, seq: (f?.seq ?? 0) + 1 }));
   };
@@ -1610,6 +1613,17 @@ function TwoPaneDiff({
     e.preventDefault();
     e.stopPropagation();
   };
+
+  // In the diff dialog the global Find would open the bar of the editor tab behind it: keep the keys here.
+  useEffect(() => {
+    if (!data.embedded) return;
+    return registerKeyClaim((e, stroke) => {
+      if (!(e.target instanceof Node) || !rootRef.current?.contains(e.target)) return false;
+      return ["find.inFile", "find.replaceInFile", "find.next", "find.previous"].some((id) =>
+        bindingsFor(id).some((b) => normalizeBinding(b) === stroke),
+      );
+    });
+  }, [data.embedded]);
 
   /** ⌃⌘→ / ⌃⌘←: the change at the caret applied toward the other, editable side. */
   const applyChange = (source: "a" | "b") => {
@@ -2173,7 +2187,7 @@ function TwoPaneDiff({
             replace={find.replace}
             seq={find.seq}
             onReplaceShown={
-              editableSide(viewMode === "split" ? find.side : unifiedOnLeft ? "a" : "b")
+              allowReplace && editableSide(viewMode === "split" ? find.side : unifiedOnLeft ? "a" : "b")
                 ? (replace) => setFind((f) => f && { ...f, replace })
                 : undefined
             }
