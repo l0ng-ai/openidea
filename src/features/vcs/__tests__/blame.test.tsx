@@ -285,6 +285,26 @@ describe("git blame gutter and commit popup", () => {
     }
   });
 
+  it("offers no Ignore This Commit in a Subversion working copy, which has no list of revisions to skip (Review #2)", async () => {
+    useVcs.setState({ kinds: { "/repo": "subversion" } });
+    try {
+      view = new EditorView({
+        parent: document.body,
+        state: EditorState.create({ doc: "first\nsecond\nthird", extensions: [blameSlot()] }),
+      });
+      await toggleAnnotations(view, "/repo/src/main.py");
+      const firstLine = [...view.dom.querySelectorAll<HTMLElement>(".cm-vcs-blame .cm-gutterElement")].find((el) =>
+        el.querySelector(`[data-commit="${sha}"]`),
+      )!;
+      fireEvent.contextMenu(firstLine);
+      const labels = (mocks.menu.mock.calls[0]![1] as { label?: string }[]).map((i) => i.label);
+      expect(labels).toContain("Annotate Revision");
+      expect(labels).not.toContain("Ignore This Commit");
+    } finally {
+      useVcs.setState({ kinds: {} });
+    }
+  });
+
   it("offers no Show Diff on a line that is not committed yet", async () => {
     const zero = "0".repeat(40);
     mocks.blame.mockResolvedValue({
