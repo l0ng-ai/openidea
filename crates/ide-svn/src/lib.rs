@@ -39,4 +39,9 @@ impl ide_vcs::BackendProvider for Provider {
     fn discover(&self, folder: &Path) -> IdeResult<Option<Arc<dyn ide_vcs::Backend>>> {
         Ok(WorkingCopy::discover(folder, self.ctx.clone())?.map(|wc| Arc::new(wc) as Arc<dyn ide_vcs::Backend>))
     }
+
+    /// Every checkout root and every directory external holds `.svn` (svn 1.7+).
+    fn marker(&self) -> Option<&str> {
+        Some(".svn")
+    }
 }

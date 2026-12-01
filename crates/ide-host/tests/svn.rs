@@ -477,20 +477,20 @@ async fn git_and_svn_in_one_folder_or_nested() {
     assert_eq!(kinds, [VcsKind::Git]);
 }
 
-/// A working copy inside a Git project's folder. The shared scan (#7065's `scan_backends`)
-/// does not look below a Git root, so it is not found yet.
-#[ignore = "shared layer (#7065): the backend scan stops at a Git root; reported for that PR"]
+/// A working copy inside a Git project's folder is found, as a nested Git repository is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_working_copy_inside_a_git_project() {
     let Some(fx) = fixture() else { return };
     let root = fx.base.join("gitproject");
     std::fs::create_dir(&root).unwrap();
     git_init(&root);
-    fx.svn(&root, &["checkout", "-q", &format!("{}/trunk", fx.url), "vendor"]);
+    // Not `vendor/`: dependency folders are skipped, for nested Git repositories too.
+    fx.svn(&root, &["checkout", "-q", &format!("{}/trunk", fx.url), "parts"]);
     let host = Host::new(common::host_config(&fx.base)).with_subversion(false);
     host.trust.decide(&root, true, false).unwrap();
     let project = host.open_project("main", &root).unwrap();
     until("the working copy", || !project.backends().is_empty()).await;
+    assert_eq!(project.backends()[0].root(), root.join("parts"));
 }
 
 /// The project tree's Delete schedules a file for deletion; its Undo brings the file back and

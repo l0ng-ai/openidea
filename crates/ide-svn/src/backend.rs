@@ -105,6 +105,25 @@ fn holds_repository(path: &Path) -> bool {
     false
 }
 
+/// Whether `dir` holds nothing but other repositories' checkouts (`.svn`, `.git`), directly
+/// or in folders that hold nothing else, down to `depth` levels. An empty folder holds none.
+fn only_checkouts(dir: &Path, depth: usize) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    let mut any = false;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            return false;
+        }
+        let checkout = path.join(".svn").exists() || path.join(".git").exists();
+        if !checkout && (depth == 0 || !only_checkouts(&path, depth - 1)) {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
 /// Where `path` was before the moves among `added`: svn names the source of a folder moved
 /// inside a moved folder by its place in the moved one (`renamed/inner`), so each enclosing
 /// move is undone in turn (`lib/inner`).
@@ -307,6 +326,9 @@ impl WorkingCopy {
             .iter()
             .filter(|e| !artifacts.contains(&e.path))
             .filter(|e| !gone.iter().any(|g| Path::new(&e.path).starts_with(g) && Path::new(&e.path) != *g))
+            // An unversioned folder holding nothing but other checkouts is theirs, not a new
+            // folder of this working copy (they are roots of their own).
+            .filter(|e| !(e.item == "unversioned" && only_checkouts(Path::new(&e.path), 4)))
             .filter_map(|e| {
                 let kind = change_kind(e)?;
                 // A folder is shown through the changes below it, unless it is a change of its

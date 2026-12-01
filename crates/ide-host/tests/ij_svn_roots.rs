@@ -155,7 +155,6 @@ fn rows(status: &[FileStatus], root: &Path) -> Vec<String> {
 /// Externals from this repository and from another one, their definition committed, are
 /// version-control roots of their own next to the working copy holding them.
 /// IntelliJ SvnExternalTest.testExternalCopyIsDetected, testExternalCopyIsDetectedAnotherRepo.
-#[ignore = "shared layer (#7065): the backend scan asks the providers for the project root and content roots only, so an external inside the working copy is not found as a root"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn externals_are_roots_of_their_own() {
     let Some(fx) = fixture() else { return };
@@ -171,7 +170,6 @@ async fn externals_are_roots_of_their_own() {
 /// A definition set and not committed, fetched by the IDE's Update Project: the externals the
 /// update brings become roots. IntelliJ SvnExternalTest.testUncommittedExternalCopyIsDetected,
 /// testUncommittedExternalCopyIsDetectedAnother.
-#[ignore = "shared layer (#7065): the backend scan asks the providers for the project root and content roots only, so an external inside the working copy is not found as a root"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn externals_an_update_brings_become_roots() {
     let Some(fx) = fixture() else { return };
@@ -189,7 +187,6 @@ async fn externals_an_update_brings_become_roots() {
 
 /// A checkout made deep inside a working copy (`inner1/inner2/inner`), from this repository or
 /// from another one, is a root of its own. IntelliJ SvnExternalTest.testInnerCopyDetected.
-#[ignore = "shared layer (#7065): the backend scan asks the providers for the project root and content roots only, so a checkout inside the working copy is not found as a root"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn inner_checkouts_are_roots_of_their_own() {
     let Some(fx) = fixture() else { return };
@@ -207,7 +204,6 @@ async fn inner_checkouts_are_roots_of_their_own() {
 /// Commit window sends it) commits them all. IntelliJ SvnCommitTest.testSameRepoPlusInnerCopyCommit,
 /// testAnotherRepoPlusInnerCopyCommit, testPlusExternalCopyCommit; SvnExternalTest
 /// testSimpleExternalsStatus at the host; SvnExternalCommitNoticedTest.testExternalCommitInExternals.
-#[ignore = "shared layer (#7065): the backend scan asks the providers for the project root and content roots only, so nested working copies get no root and their changes no row"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_commit_across_a_working_copy_and_the_ones_inside_it() {
     let Some(fx) = fixture() else { return };
@@ -215,10 +211,14 @@ async fn one_commit_across_a_working_copy_and_the_ones_inside_it() {
     fx.svn(&root, &["propset", "-q", "svn:externals", &fx.externals(), "."]);
     fx.svn(&root, &["commit", "-q", "-m", "externals"]);
     fx.svn(&root, &["update", "-q"]);
+    // Checkouts of folders of their own: two working copies of one file would make the
+    // second commit out of date, as svn rightly says.
+    fx.import("part.txt", "inner part\n", &format!("{}/branches/inner", fx.url));
+    fx.import("inside.txt", "other inside\n", &format!("{}/lib2", fx.another));
     let inner = root.join("inner1/inner2/inner");
-    fx.svn(&fx.base, &["checkout", "-q", &format!("{}/branches/shared", fx.url), inner.to_str().unwrap()]);
+    fx.svn(&fx.base, &["checkout", "-q", &format!("{}/branches/inner", fx.url), inner.to_str().unwrap()]);
     let other = root.join("other-repo");
-    fx.svn(&fx.base, &["checkout", "-q", &format!("{}/lib", fx.another), other.to_str().unwrap()]);
+    fx.svn(&fx.base, &["checkout", "-q", &format!("{}/lib2", fx.another), other.to_str().unwrap()]);
     let (host, _project) = open(&fx.base, &root).await;
 
     let files = [
@@ -250,9 +250,14 @@ async fn one_commit_across_a_working_copy_and_the_ones_inside_it() {
         vcs::vcs_commit(&host, "main", Some(repo.clone()), "everywhere".into(), options).await.unwrap();
     }
     assert!(vcs::vcs_status(&host, "main").await.unwrap().is_empty());
-    let shared = fx.svn(&fx.base, &["cat", &format!("{}/branches/shared/part.txt", fx.url)]);
-    let lib = fx.svn(&fx.base, &["cat", &format!("{}/lib/inside.txt", fx.another)]);
-    assert_eq!((shared.as_str(), lib.as_str()), ("edited\n", "edited\n"));
+    for url in [
+        format!("{}/branches/shared/part.txt", fx.url),
+        format!("{}/branches/inner/part.txt", fx.url),
+        format!("{}/lib/inside.txt", fx.another),
+        format!("{}/lib2/inside.txt", fx.another),
+    ] {
+        assert_eq!(fx.svn(&fx.base, &["cat", &url]), "edited\n", "{url}");
+    }
 }
 
 /// The project's working copy switched to a branch from a terminal: the branch widget shows
