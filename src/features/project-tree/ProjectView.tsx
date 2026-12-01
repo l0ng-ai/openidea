@@ -76,7 +76,7 @@ import {
 } from "@/platform/projectPresentation";
 import { relativePath, useProject } from "@/platform/project";
 import { folderKind } from "./folderKind";
-import { PROJECT_TYPES } from "@/ui/projectType";
+import { PROJECT_TYPES, projectTypeFolderBadge } from "@/ui/projectType";
 import { useHomeDir } from "./home";
 import {
   compareNames,
@@ -361,9 +361,10 @@ const Row = memo(function Row({
       ? isConfiguredLibraryDirectory(node.path, root, validateProjectStructure(s.settings?.projectStructure).libraries)
       : false,
   );
+  const typeBadge = !deco.icon && projectType ? projectTypeFolderBadge(projectType) : undefined;
   const icon =
     deco.icon ??
-    (projectType
+    (projectType && !typeBadge
       ? PROJECT_TYPES[projectType].icon
       : node.dir || node.placeholder || node.icon
         ? iconFor(node, roots, root, build, detected, expanded, holdsOpen, libraryDir)
@@ -382,6 +383,7 @@ const Row = memo(function Row({
       data-project-path={node.placeholder ? undefined : node.path}
       data-project-key={node.key}
       data-project-icon={icon}
+      data-project-type-badge={typeBadge}
       data-dir={node.dir || undefined}
       title={deco.tooltip ?? hint ?? undefined}
       onClick={(e) => onClick(node, e)}
@@ -394,6 +396,15 @@ const Row = memo(function Row({
           size={16}
           className={clsx(styles.icon, node.dir && styles.folderIcon, dimIcon && styles.faded)}
         />
+        {typeBadge && projectType && (
+          <Icon
+            name={typeBadge}
+            size={8}
+            className={clsx(styles.typeBadge, dimIcon && styles.faded)}
+            style={{ width: 8, height: 8 }}
+            label={PROJECT_TYPES[projectType].name}
+          />
+        )}
         {/* IDEA's symlink arrow, on file and folder links (the entry kind comes with the listing). */}
         {node.symlink && <Icon name="symlink-mark" size={16} className={styles.overlay} label="Symbolic link" />}
         {!!file?.runnable && icon !== "spring-boot" && icon !== "jvm-test" && (
