@@ -875,6 +875,10 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
   if (inVarCall(ctx)) items = items.filter((it) => !it.label.startsWith("--"));
   const pruned = pruneItems(items, typed);
   items = [...pruned.items];
+  // A server snippet named like a keyword it also lists (jdtls `interface`, `class`, `enum` declaration
+  // skeletons) would replace one word with a whole declaration; IDEA completes the keyword.
+  const keywords = new Set(items.filter((it) => it.kind === "keyword").map((it) => it.label));
+  if (keywords.size) items = items.filter((it) => it.kind !== "snippet" || !keywords.has(it.label));
   // A server snippet named like a live template (jdtls `sout`, `fori`) would be listed twice; the template wins.
   if (items.some((it) => it.kind === "snippet")) {
     const own = await contributedSource(ctx);
