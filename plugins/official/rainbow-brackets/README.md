@@ -6,6 +6,6 @@ paints the characters themselves and the colour scheme decides the colours.
 
 - Brackets inside strings and comments are skipped (small per-language lexer).
 - Unmatched brackets get a struck-through style.
-- Depth cycles through type, function, macro, property and parameter,
-  the kinds the editor has styles for.
+- Depth cycles through function, macro, property and built-in variable styles, the
+  kinds the editor has distinct colours for.
 - Files over 2 MiB are left alone.

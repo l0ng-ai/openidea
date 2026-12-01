@@ -43,6 +43,9 @@ impl TestWorkspace {
             Arc::new(ide_core::NullSink),
             Box::new(|_: &Path, _: Option<&str>| ide_core::LanguageId::new("text")),
         );
+        {
+            { { { { { {} } } } } }
+        }
         Arc::new(Self {
             root: root.to_path_buf(),
             other_roots: Mutex::default(),
@@ -8204,5 +8207,5 @@ fn official_rainbow_brackets_serves_semantic_tokens_for_rust() {
     // ( [ ] ) { ( ) }: the lifetime and the string are skipped.
     assert_eq!(tokens.len(), 8, "{tokens:?}");
     let kinds: Vec<_> = tokens.iter().map(|t| t.kind.as_str()).collect();
-    assert_eq!(kinds, ["type", "function", "function", "type", "type", "function", "function", "type"]);
+    assert_eq!(kinds, ["function", "macro", "macro", "function", "function", "macro", "macro", "function"]);
 }

@@ -10,15 +10,14 @@ use openidea_plugin::{Error, Invocation, Plugin, Position, Range, register_plugi
 
 const MAX_ITEMS: usize = 65_000;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
-/// One token kind per depth, cycling. The editor only paints the kinds it has a style for
-/// (types, functions, macros, properties, parameters); constants are left out, they are italic; the colour scheme decides
-/// the actual colours.
-const KINDS: [(TokenKind, Option<TokenModifier>); 5] = [
-    (TokenKind::Type, None),
+/// One token kind per depth, cycling. The editor only paints kinds it has a style for, and
+/// only some of them differ from plain text in the default schemes: function declarations,
+/// macros, properties and built-in variables. The colour scheme decides the actual colours.
+const KINDS: [(TokenKind, Option<TokenModifier>); 4] = [
     (TokenKind::Function, Some(TokenModifier::Declaration)),
     (TokenKind::Macro, None),
     (TokenKind::Property, None),
-    (TokenKind::Parameter, None),
+    (TokenKind::Variable, Some(TokenModifier::DefaultLibrary)),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
