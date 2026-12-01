@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
 
-fn which(name: &str) -> Option<PathBuf> {
+/// `name` on `PATH` (with `.exe` on Windows).
+pub fn which(name: &str) -> Option<PathBuf> {
     let names = [name.to_owned(), format!("{name}.exe")];
     std::env::split_paths(&std::env::var_os("PATH")?)
         .flat_map(|dir| names.iter().map(move |n| dir.join(n)))

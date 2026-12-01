@@ -392,11 +392,11 @@ fn m2_switched_subtree_and_mixed_revisions() {
 #[test]
 fn m2_old_format_and_stale_lock() {
     let Some(repo) = repo() else { return };
-    let Some(sqlite) =
-        std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join("sqlite3")).find(|p| p.is_file())
-    else {
-        return; // Simulating these needs sqlite3 (not on Windows runners).
-    };
+    // Writing svn's database needs sqlite3 (a failure in CI without it).
+    if !have(&["sqlite3"]) {
+        return;
+    }
+    let sqlite = which("sqlite3").unwrap();
     let sql = |wc: &Path, statement: &str| {
         let status = std::process::Command::new(&sqlite).arg(wc.join(".svn/wc.db")).arg(statement).status().unwrap();
         assert!(status.success());
@@ -572,11 +572,11 @@ fn m3_status_codes() {
 #[test]
 fn m3_locked_working_copy_is_no_change() {
     let Some(repo) = repo() else { return };
-    let Some(sqlite) =
-        std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join("sqlite3")).find(|p| p.is_file())
-    else {
+    // Writing svn's database needs sqlite3 (a failure in CI without it).
+    if !have(&["sqlite3"]) {
         return;
-    };
+    }
+    let sqlite = which("sqlite3").unwrap();
     let wc = repo.checkout("wc");
     let status = std::process::Command::new(&sqlite)
         .arg(wc.root().join(".svn/wc.db"))

@@ -39,6 +39,44 @@ fn serve(repo: &Path) -> (Server, String) {
     (Server(child), format!("svn://127.0.0.1:{port}"))
 }
 
+/// svnserve stopped (`SIGSTOP`) for as long as this lives; resumed when dropped, also when an
+/// assertion fails, and then `cancel` is cancelled too, so no test waits on a stopped server.
+#[cfg(unix)]
+struct Paused<'a> {
+    pid: String,
+    cancel: &'a CancellationToken,
+}
+
+#[cfg(unix)]
+impl<'a> Paused<'a> {
+    fn new(server: &Server, cancel: &'a CancellationToken) -> Self {
+        let pid = server.0.id().to_string();
+        assert!(Command::new("kill").args(["-STOP", &pid]).status().unwrap().success());
+        Paused { pid, cancel }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Paused<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.cancel.cancel();
+        }
+        let _ = Command::new("kill").args(["-CONT", &self.pid]).status();
+    }
+}
+
+/// Waits until a command holds the working copy's lock (`L`), instead of guessing how long
+/// svn takes to get there.
+#[cfg(unix)]
+fn until_locked(repo: &Repo, wc: &ide_svn::WorkingCopy) {
+    let started = Instant::now();
+    while !repo.svn(wc.root(), &["status", "--depth", "empty"]).lines().any(|l| l.as_bytes().get(2) == Some(&b'L')) {
+        assert!(started.elapsed() < Duration::from_secs(30), "the update never took the lock");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Cancel during an update that hangs on the server: the command stops at once, and the
 /// working copy is not left locked (no Cleanup needed). IntelliJ SvnCommandLineStabilityTest
 /// for the many quick commands after it.
@@ -67,20 +105,20 @@ fn a_cancelled_update_leaves_no_lock() {
     commit(&other, &[], "a");
 
     // The server stops answering mid-way.
-    let pid = server.0.id().to_string();
-    assert!(Command::new("kill").args(["-STOP", &pid]).status().unwrap().success());
     let cancel = CancellationToken::new();
-    let started = Instant::now();
-    let err = std::thread::scope(|s| {
+    let (err, took) = std::thread::scope(|s| {
+        let paused = Paused::new(&server, &cancel);
         let update = s.spawn(|| wc.update(&[], None, &cancel));
-        std::thread::sleep(Duration::from_millis(1500));
+        until_locked(&repo, &wc);
+        let started = Instant::now();
         cancel.cancel();
-        update.join().unwrap()
-    })
-    .unwrap_err();
+        let result = update.join().unwrap();
+        drop(paused);
+        (result, started.elapsed())
+    });
+    let err = err.unwrap_err();
     assert_eq!(err.kind, ErrorKind::Cancelled, "{err:?}");
-    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
-    assert!(Command::new("kill").args(["-CONT", &pid]).status().unwrap().success());
+    assert!(took < Duration::from_secs(10), "{took:?}");
 
     let status = repo.svn(wc.root(), &["status"]);
     assert!(!status.lines().any(|l| l.as_bytes().get(2) == Some(&b'L')), "locked:\n{status}");
@@ -143,18 +181,17 @@ fn commands_during_a_long_update() {
     other.files_added(&[other.root().join("a.txt")]).unwrap();
     commit(&other, &[], "a");
 
-    let pid = server.0.id().to_string();
-    assert!(Command::new("kill").args(["-STOP", &pid]).status().unwrap().success());
     let cancel = CancellationToken::new();
     std::thread::scope(|s| {
+        let paused = Paused::new(&server, &cancel);
         let update = s.spawn(|| wc.update(&[], None, &cancel));
-        std::thread::sleep(Duration::from_millis(1500));
+        until_locked(&repo, &wc);
         // The file watcher's refresh.
         assert_eq!(rows(&wc), ["mine.txt:Untracked"]);
         // A second writer.
         let err = wc.files_added(&[wc.root().join("mine.txt")]).unwrap_err();
         assert!(err.message.starts_with("the working copy is locked: another svn command is using it"), "{err:?}");
-        assert!(Command::new("kill").args(["-CONT", &pid]).status().unwrap().success());
+        drop(paused);
         assert_eq!(update.join().unwrap().unwrap(), 2);
     });
     wc.files_added(&[wc.root().join("mine.txt")]).unwrap();

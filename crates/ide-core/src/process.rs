@@ -997,6 +997,17 @@ mod tests {
         let out = own_session(&mut cmd).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout).trim().chars().all(|c| c == '?'), "{:?}", out.stdout);
+        // Without a terminal (CI) the line above holds anyway: the child must lead a session
+        // of its own, which only `setsid` makes it.
+        let mut cmd = Command::new("sleep");
+        cmd.arg("5");
+        let mut child = own_session(&mut cmd).spawn().unwrap();
+        let pid = libc::pid_t::try_from(child.id()).unwrap();
+        // SAFETY: plain syscall on a child not reaped yet.
+        let session = unsafe { libc::getsid(pid) };
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(session, pid, "the child leads its own session");
     }
 
     #[test]
