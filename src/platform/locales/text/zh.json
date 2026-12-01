@@ -3570,6 +3570,8 @@
   "A session could not be forked": "一个会话无法 Fork",
   "Some sessions could not be forked": "部分会话无法 Fork",
   "Fork into a new task": "Fork 为新任务",
+  "Open in another app": "已在其他应用中打开",
+  "Another app has this session open. Fork copies it so both can continue.": "另一个应用已打开此会话。Fork 会复制一份，双方都可继续。",
   "Only the 50 most recent sessions are shown.": "仅显示最近的 50 个会话。",
   "Some sessions could not be imported": "部分会话无法导入",
   "A session could not be imported": "有一个会话无法导入",
