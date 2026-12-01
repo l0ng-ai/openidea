@@ -1934,3 +1934,20 @@ fn m4_a_move_back_takes_the_move_back() {
     assert_eq!(rows(&wc), ["a.txt:Modified"], "{}", svn_status(&repo, &wc));
     assert_eq!(std::fs::read_to_string(p("a.txt")).unwrap(), "a\nedited\n");
 }
+
+/// Review #3 (High-2's Rollback, keeping the file): unstaging a copied file takes the copy back
+/// and leaves the file on disk, unversioned, as for an added one; it was left as it was.
+#[test]
+fn m4_unstage_of_a_copy_keeps_the_file() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "a.txt", "a\n");
+    commit(&wc, &[p("a.txt")], "base");
+    repo.svn(wc.root(), &["copy", "-q", "a.txt", "c.txt"]);
+    std::fs::write(p("c.txt"), "a\nmine\n").unwrap();
+    assert_eq!(rows(&wc), ["c.txt:Added"]);
+    wc.unstage(&[p("c.txt")]).unwrap();
+    assert_eq!(rows(&wc), ["c.txt:Untracked"]);
+    assert_eq!(std::fs::read_to_string(p("c.txt")).unwrap(), "a\nmine\n");
+}

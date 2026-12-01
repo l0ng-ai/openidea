@@ -646,6 +646,13 @@ impl WorkingCopy {
             let exists = path.symlink_metadata().is_ok();
             match e.item.as_str() {
                 "added" if !e.copied => targets.push(path),
+                // A copy too (the Rollback of an added row that keeps the file), which `svn revert`
+                // removes from disk: kept aside and put back. Not a move's destination, whose
+                // source would stay deleted.
+                "added" if e.moved_from.is_none() && exists => {
+                    restored.carry.push((path.clone(), path.clone()));
+                    targets.push(path);
+                }
                 "deleted" if e.moved_to.is_none() && !exists => {
                     gone.push(path.clone());
                     targets.push(path);
