@@ -930,3 +930,43 @@ fn the_line_is_read_again_only_when_the_working_copy_changed() {
     repo.svn(wc.root(), &["switch", "-q", &feature]);
     assert_eq!(wc.head_label().as_deref(), Some("branches/feature"));
 }
+
+/// Review #2 P1-16: the IDE's commands that write to one working copy run one after another, so
+/// the Cleanup after a stopped one never takes the lock of another still running. svn as a
+/// wrapper that notes when each writer starts and ends, slowly.
+#[cfg(unix)]
+#[test]
+fn writers_to_one_working_copy_run_one_at_a_time() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let a = write(&wc, "a.txt", "a\n");
+    let b = write(&wc, "b.txt", "b\n");
+    commit(&wc, &[a.clone(), b.clone()], "base");
+    let log = repo.base.join("writers.log");
+    let wrapper = repo.base.join("svn-wrapper");
+    let real = which("svn").unwrap();
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = propset ]; then echo start >> '{log}'; sleep 0.3; fi\n'{real}' \"$@\"; s=$?\nif [ \"$1\" = propset ]; then echo end >> '{log}'; fi\nexit $s\n",
+            log = log.display(),
+            real = real.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let ctx = Arc::new(ide_svn::SvnContext::new(ide_svn::Settings {
+        executable: Some(wrapper),
+        config_dir: Some(config_dir().to_path_buf()),
+        ..ide_svn::Settings::default()
+    }));
+    let one = WorkingCopy::discover(wc.root(), ctx.clone()).unwrap().unwrap();
+    let two = WorkingCopy::discover(wc.root(), ctx).unwrap().unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| one.set_property(&a, "x", Some("1")).unwrap());
+        s.spawn(|| two.set_property(&b, "y", Some("2")).unwrap());
+    });
+    let lines = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(lines.lines().collect::<Vec<_>>(), ["start", "end", "start", "end"], "{lines}");
+}

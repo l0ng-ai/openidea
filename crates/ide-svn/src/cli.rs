@@ -92,6 +92,13 @@ pub enum Prompt {
 pub trait PromptHandler: Send + Sync {
     /// The answer, without a line break; `None` cancels the command.
     fn answer(&self, prompt: &Prompt) -> Option<String>;
+
+    /// [`answer`](Self::answer), given up (`None`) once `cancel` is cancelled: a handler that
+    /// waits for a person should stop waiting when the command is cancelled.
+    fn answer_until(&self, prompt: &Prompt, cancel: &CancellationToken) -> Option<String> {
+        let _ = cancel;
+        self.answer(prompt)
+    }
 }
 
 /// Whether svn runs interactively (answering its own prompts). Not on Windows: svn there asks on
@@ -388,10 +395,13 @@ impl Svn {
         };
         // The repository URL svn names, if any, tells the user which login this is.
         let realm = error.message.split('\'').nth(1).unwrap_or_default().to_owned();
-        let Some(username) = handler.answer(&Prompt::Username { realm: realm.clone() }) else {
+        let never = CancellationToken::new();
+        let until = cancel.unwrap_or(&never);
+        let Some(username) = handler.answer_until(&Prompt::Username { realm: realm.clone() }, until) else {
             return Err(IdeError::cancelled());
         };
-        let Some(password) = handler.answer(&Prompt::Password { realm, username: username.clone() }) else {
+        let Some(password) = handler.answer_until(&Prompt::Password { realm, username: username.clone() }, until)
+        else {
             return Err(IdeError::cancelled());
         };
         with_credentials(&username, &password, || self.run_once(args, timeout, cancel, on_line))
@@ -525,7 +535,8 @@ fn exec(
             deadline = deadline.max(Instant::now() + timeout);
             let Some(prompt) = stderr.prompt() else { continue };
             let asked = Instant::now();
-            let answer = prompts.as_ref().and_then(|handler| handler.answer(&prompt));
+            let never = CancellationToken::new();
+            let answer = prompts.as_ref().and_then(|handler| handler.answer_until(&prompt, cancel.unwrap_or(&never)));
             deadline += asked.elapsed();
             match (answer, stdin.as_mut()) {
                 (Some(answer), Some(pipe)) => {

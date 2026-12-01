@@ -68,10 +68,20 @@ fn merged_status(project: &crate::Project, paths: Option<&[std::path::PathBuf]>)
     status.retain(|f| owner(f).is_none());
     let mut answered = !repos.is_empty();
     let mut failure = None;
+    // A refresh of some paths replaces those rows: a working copy that could not report on its
+    // own paths fails it, so the rows already shown stay instead of vanishing.
+    let mut paths_failed = false;
     for backend in &backends {
         let changes = match paths.filter(|p| !p.is_empty()) {
             Some(paths) => {
-                let mine: Vec<_> = paths.iter().filter(|p| p.starts_with(backend.root())).cloned().collect();
+                // The paths it owns: not those of a Git repository nested in it.
+                let mine: Vec<_> = paths
+                    .iter()
+                    .filter(|p| {
+                        crate::project::backend_for(&backends, &repos, p).map(|b| b.root()) == Some(backend.root())
+                    })
+                    .cloned()
+                    .collect();
                 if mine.is_empty() {
                     answered = true;
                     continue;
@@ -98,12 +108,13 @@ fn merged_status(project: &crate::Project, paths: Option<&[std::path::PathBuf]>)
                         body: Some(e.message.clone()),
                     });
                 }
+                paths_failed |= paths.is_some_and(|p| !p.is_empty());
                 failure = Some(e);
             }
         }
     }
     match failure {
-        Some(e) if !answered => Err(e),
+        Some(e) if !answered || paths_failed => Err(e),
         _ => Ok(status),
     }
 }

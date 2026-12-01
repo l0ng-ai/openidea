@@ -221,6 +221,23 @@ async fn a_working_copy_through_the_shared_commands() {
     let _ = CancellationToken::new();
 }
 
+/// Review #2 P1-11: the image diff of a working copy's file reads it at the revision through
+/// Subversion (the command read Git only).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_image_at_a_revision() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    let (host, _project) = open(&fx.base, &root).await;
+    let png = root.join("pic.png");
+    std::fs::write(&png, b"\x89PNG first").unwrap();
+    vcs::vcs_stage(&host, "main", vec![png.clone()]).await.unwrap();
+    let rev =
+        vcs::vcs_commit(&host, "main", None, "pic".into(), commit_options(std::slice::from_ref(&png))).await.unwrap();
+    std::fs::write(&png, b"\x89PNG second").unwrap();
+    let image = vcs::vcs_image_at(&host, "main", png.clone(), rev).await.unwrap().unwrap();
+    assert_eq!(image, format!("data:image/png;base64,{}", ide_vfs::base64(b"\x89PNG first")));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn svn_changelists_through_the_backend_changelist_commands() {
     let Some(fx) = fixture() else { return };
@@ -652,6 +669,12 @@ async fn a_working_copy_that_cannot_report_is_told() {
     }
     let told = told.lock().clone();
     assert_eq!(told.iter().filter(|t| t.starts_with("Changes of ")).count(), 1, "{told:?}");
+    // Review #2 P1-17: a refresh of the working copy's own paths fails (its rows stay), one of
+    // the Git repository's paths alone does not.
+    let err = vcs::vcs_status_paths(&host, "main", vec![root.join("a.txt")]).await.unwrap_err();
+    assert!(err.message.contains("E155036"), "{err:?}");
+    let git = vcs::vcs_status_paths(&host, "main", vec![root.join("tool/g.txt")]).await.unwrap();
+    assert!(git.iter().any(|f| f.path.0.ends_with("tool/g.txt")), "{git:?}");
 }
 
 /// Get from Version Control › Subversion reports svn's progress line by line, and its Cancel

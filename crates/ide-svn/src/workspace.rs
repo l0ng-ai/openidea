@@ -11,6 +11,27 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// svn commands that write to the working copy (and take its lock while they run).
+const WRITERS: &[&str] = &[
+    "update",
+    "switch",
+    "merge",
+    "commit",
+    "revert",
+    "add",
+    "delete",
+    "move",
+    "resolve",
+    "changelist",
+    "propset",
+    "propdel",
+    "lock",
+    "unlock",
+    "relocate",
+    "upgrade",
+    "cleanup",
+];
+
 /// Paths given to one command; more are sent in batches to stay below argument limits.
 pub(crate) const BATCH: usize = 200;
 
@@ -212,12 +233,37 @@ impl WorkingCopy {
     }
 
     pub(crate) fn run(&self, args: &[OsString]) -> IdeResult<Vec<u8>> {
-        self.unlocked_after(args, self.svn.run(args, LOCAL, None))
+        self.writing(args, || self.unlocked_after(args, self.svn.run(args, LOCAL, None)))
     }
 
     /// A command that may contact the server.
     pub(crate) fn remote(&self, args: &[OsString], cancel: Option<&CancellationToken>) -> IdeResult<Vec<u8>> {
-        self.unlocked_after(args, self.svn.run(args, REMOTE, cancel))
+        self.writing(args, || self.unlocked_after(args, self.svn.run(args, REMOTE, cancel)))
+    }
+
+    /// Runs `f` for `argv`; a command that writes to the working copy waits for the IDE's other
+    /// writers there. svn would refuse the second (E155004), and the Cleanup after a stopped
+    /// writer ([`unlocked_after`](Self::unlocked_after)) must not take a lock another IDE
+    /// command holds. (A svn started outside the IDE at that moment is not known of.)
+    fn writing<T>(&self, argv: &[OsString], f: impl FnOnce() -> T) -> T {
+        if !argv.first().and_then(|a| a.to_str()).is_some_and(|a| WRITERS.contains(&a)) {
+            return f();
+        }
+        static LOCKS: parking_lot::Mutex<Vec<(PathBuf, Arc<parking_lot::Mutex<()>>)>> =
+            parking_lot::Mutex::new(Vec::new());
+        let lock = {
+            let mut locks = LOCKS.lock();
+            match locks.iter().find(|(root, _)| *root == self.wc_root) {
+                Some((_, lock)) => lock.clone(),
+                None => {
+                    let lock = Arc::new(parking_lot::Mutex::new(()));
+                    locks.push((self.wc_root.clone(), lock.clone()));
+                    lock
+                }
+            }
+        };
+        let _held = lock.lock();
+        f()
     }
 
     /// A command that writes to the working copy, stopped mid-way (cancelled, timed out),
@@ -225,31 +271,13 @@ impl WorkingCopy {
     /// killed. It held the lock, so Cleanup takes it back. Commands that only read take no
     /// lock, and must not clean up: that would take the lock of an update still running.
     fn unlocked_after(&self, argv: &[OsString], result: IdeResult<Vec<u8>>) -> IdeResult<Vec<u8>> {
-        const WRITERS: &[&str] = &[
-            "update",
-            "switch",
-            "merge",
-            "commit",
-            "revert",
-            "add",
-            "delete",
-            "move",
-            "resolve",
-            "changelist",
-            "propset",
-            "propdel",
-            "lock",
-            "unlock",
-            "relocate",
-            "upgrade",
-        ];
         // Only a killed svn leaves its lock (one that stopped by itself released it, and the
         // lock may now be another svn's): Cleanup would take that other command's lock.
         let killed = crate::cli::take_killed();
         if let Err(e) = &result
             && killed
             && matches!(e.kind, ErrorKind::Cancelled | ErrorKind::TimedOut)
-            && argv.first().and_then(|a| a.to_str()).is_some_and(|a| WRITERS.contains(&a))
+            && argv.first().and_then(|a| a.to_str()).is_some_and(|a| a != "cleanup" && WRITERS.contains(&a))
         {
             let _ = self.svn.run(&[args(["cleanup"]), vec![target(self.wc_root())]].concat(), LOCAL, None);
         }

@@ -780,7 +780,17 @@ pub async fn vcs_image_at(host: &Host, window: &str, path: PathBuf, rev: String)
             {
                 return Err(ide_core::IdeError::invalid("image is not on a local drive or an opened share"));
             }
-            project.with_log_repo_of(&path, read)?
+            match project.backend_of(&path) {
+                // Another system's working copy (Subversion): its own reading at that revision.
+                Some(backend) => {
+                    let bytes = backend.file_bytes_at(&path, Some(&rev))?;
+                    if bytes.as_ref().is_some_and(|b| b.len() > ide_vfs::MAX_IMAGE_SIZE as usize) {
+                        return Err(ide_core::IdeError::invalid(format!("{} is too large to preview", path.display())));
+                    }
+                    bytes
+                }
+                None => project.with_log_repo_of(&path, read)?,
+            }
         } else {
             read(external.as_deref().ok_or_else(|| ide_core::IdeError::unavailable("external Git log is not open"))?)?
         };
