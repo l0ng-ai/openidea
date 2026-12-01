@@ -22,7 +22,7 @@ mod incremental;
 mod javac;
 mod model;
 
-pub use classfile::ClassFile;
+pub use classfile::{ClassFile, class_file_name};
 pub use javac::{JavacPool, Reply, ServerKey};
 
 use incremental::{ClassRecord, SetStamp, SetState};
