@@ -60,6 +60,36 @@ afterEach(() => {
 });
 
 describe("writing the IDE's changelists to working copies", () => {
+  it("keeps a row the working copy does not take into a list (a folder) in the IDE's list", async () => {
+    // svn takes the file into the list and leaves the folder's own row out.
+    const inList = new Set<string>();
+    ipc.lists.mockImplementation(async (root: string) =>
+      root === "/p/a" && inList.size ? [{ id: "list:ui", name: "ui", comment: "", files: [...inList] }] : [],
+    );
+    ipc.move.mockImplementation(async (paths: string[]) => {
+      for (const path of paths) if (!path.endsWith("/dir")) inList.add(path);
+    });
+    useVcs.setState({ status: [file("/p/a/x.txt"), file("/p/a/dir")] });
+    const dispose = installBackendChangelists();
+    try {
+      await vi.waitFor(() => expect(ipc.lists).toHaveBeenCalled());
+      await new Promise((r) => setTimeout(r, 20));
+      useChangelists.setState((s) => ({ state: { ...s.state, files: { "a/x.txt": "ui", "a/dir": "ui" } } }));
+      await vi.waitFor(() => expect(ipc.move).toHaveBeenCalledTimes(1));
+      await new Promise((r) => setTimeout(r, 20));
+      // The next looks: the folder stays in the IDE's list, and is not moved again.
+      useVcs.setState({ status: [file("/p/a/x.txt"), file("/p/a/dir")] });
+      await new Promise((r) => setTimeout(r, 20));
+      useVcs.setState({ status: [file("/p/a/x.txt"), file("/p/a/dir")] });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(useChangelists.getState().state.files).toMatchObject({ "a/x.txt": "ui", "a/dir": "ui" });
+      expect(ipc.move).toHaveBeenCalledTimes(1);
+      expect(ipc.notify).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+  });
+
   it("moves the other working copy's files when one move fails, says so once, and retries", async () => {
     // Working copy a refuses (locked); b takes its file.
     ipc.move.mockImplementation(async (paths: string[]) => {

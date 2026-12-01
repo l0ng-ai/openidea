@@ -106,6 +106,9 @@ export function listable(
 export function installBackendChangelists(): () => void {
   let previous: Membership | null = null;
   let seen: ReadonlySet<string> = new Set();
+  // Moved without an error but not in the list after (svn keeps no folders in lists): the
+  // IDE's alone from then on, like unversioned files, instead of bouncing back.
+  let refused = new Set<string>();
   let running = false;
   let again = false;
   let disposed = false;
@@ -128,7 +131,9 @@ export function installBackendChangelists(): () => void {
       ids.set(r, new Map(lists.map((l: BackendChangelist) => [l.name, l.id])));
       for (const list of lists) for (const file of list.files) actual.set(relTo(root, stripSlash(file)), list.name);
     }
-    const files = listable(status, kinds, roots);
+    const changed = listable(status, kinds, roots);
+    refused = new Set(changed.map((f) => relTo(root, stripSlash(f.path))).filter((rel) => refused.has(rel)));
+    const files = changed.filter((f) => !refused.has(relTo(root, stripSlash(f.path))));
     const candidates = files.map((f) => relTo(root, stripSlash(f.path)));
     const result = reconcile(useChangelists.getState().state, candidates, actual, previous, seen);
     if (result.state !== useChangelists.getState().state) useChangelists.setState({ state: result.state });
@@ -167,6 +172,29 @@ export function installBackendChangelists(): () => void {
         failures.push(errorMessage(error));
       }
     }, Promise.resolve());
+    // What the moves into lists left out of them.
+    const into = new Set(jobs.filter((j) => j.name !== null && next.get(j.rels[0]!) === j.name).map((j) => j.root));
+    if (into.size) {
+      const after = new Map<string, string>();
+      const read = await Promise.all(
+        [...into].map(async (r) => {
+          for (const list of (await call(commands.vcsBackendChangelists(r))) ?? [])
+            for (const file of list.files) after.set(relTo(root, stripSlash(file)), list.name);
+        }),
+      ).then(
+        () => true,
+        () => false,
+      );
+      for (const job of jobs) {
+        // Not read again: nothing is known to be refused.
+        if (!read || !into.has(job.root) || job.name === null) continue;
+        for (const rel of job.rels) {
+          if (after.get(rel) === job.name) continue;
+          refused.add(rel);
+          next.delete(rel);
+        }
+      }
+    }
     // Another project opened meanwhile: its own look starts afresh.
     if (disposed || useVcs.getState().root !== root) return;
     previous = next;
@@ -209,6 +237,7 @@ export function installBackendChangelists(): () => void {
     if (s.root !== p.root) {
       previous = null;
       seen = new Set();
+      refused = new Set();
     }
     if (s.status !== p.status || s.kinds !== p.kinds || s.root !== p.root) schedule();
   });
