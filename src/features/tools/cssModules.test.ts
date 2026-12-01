@@ -92,8 +92,6 @@ describe("CSS Modules Kit hint", () => {
     const calls: string[] = [];
     ipc.docOpen.mockImplementation(async () => (calls.push("open"), ok({ id: 7, text, dirty: true })));
     ipc.applyWorkspaceEdit.mockImplementation(async () => (calls.push("edit"), ok(null)));
-    // origin/main saved with docSave, which overwrites a change on disk.
-    ipc.docSave.mockImplementation(async () => (calls.push("save"), ok(null)));
     ipc.docAutosave.mockImplementation(async () => (calls.push("save"), ok(true)));
     ipc.docClose.mockImplementation(async () => (calls.push("close"), ok(null)));
     const run = async (status: string) => {
@@ -121,7 +119,6 @@ describe("CSS Modules Kit hint", () => {
     const calls: string[] = [];
     ipc.docOpen.mockImplementation(async () => (calls.push("open"), ok({ id: 7, text: "{}", dirty: true })));
     ipc.applyWorkspaceEdit.mockImplementation(async () => (calls.push("edit"), ok(null)));
-    ipc.docSave.mockImplementation(async () => (calls.push("save"), ok(null)));
     ipc.docAutosave.mockImplementation(async () => (calls.push("save"), ok(false)));
     ipc.docClose.mockImplementation(async () => (calls.push("close"), ok(null)));
     attachDocument.mockImplementation(async () => (calls.push("editor"), { release: () => calls.push("released") }));
