@@ -66,6 +66,9 @@ pub struct Project {
     pub detected_roots: Arc<RwLock<Vec<SourceFolder>>>,
     /// The excluded folders of the workspace's other projects; see [`member_excludes`].
     pub(crate) member_excludes: MemberExcludes,
+    /// Last reported trust state of attached workspace members, so trust changes on an
+    /// attached-only root still emit `ProjectTrustChanged` for the workspace window.
+    pub(crate) member_trust: RwLock<BTreeMap<PathBuf, bool>>,
     /// Per-project cache directory (build tool sync results…).
     pub cache_dir: PathBuf,
     /// Pending launches and retained snapshots, scoped to each workspace project.
@@ -163,6 +166,20 @@ impl Host {
         ide_build::gradle::forget_build_dirs(&root);
         let detected_roots = Arc::new(RwLock::new(ide_workspace::roots::detect(&root)));
         let member_excludes: MemberExcludes = Arc::new(RwLock::new(member_excludes(&settings, &root)));
+        let initial_member_trust: BTreeMap<PathBuf, bool> = ide_workspace::workspace::Workspace::load(&root)
+            .ok()
+            .flatten()
+            .map(|ws| {
+                ws.projects
+                    .into_iter()
+                    .filter(|p| p != &root)
+                    .map(|p| {
+                        let t = self.trust.trusted(&p).unwrap_or(false);
+                        (p, t)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let excludes = exclude_globs(&root, &settings.effective(), &detected_roots.read(), &member_excludes.read());
         let build_cache = self.local_data_dir.join("cache").join(project_key(&root)).join("build");
         let extra_roots = content_roots(&settings.effective(), &root, &build_cache, trusted.load(Ordering::Acquire));
@@ -821,6 +838,7 @@ impl Host {
             syntax,
             detected_roots,
             member_excludes,
+            member_trust: RwLock::new(initial_member_trust),
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
             java_launches: Default::default(),
             kotlin_debug_notices: Mutex::default(),
@@ -1127,6 +1145,7 @@ impl Host {
             syntax,
             detected_roots: Arc::default(),
             member_excludes: Arc::default(),
+            member_trust: RwLock::default(),
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
             java_launches: Default::default(),
             kotlin_debug_notices: Mutex::default(),

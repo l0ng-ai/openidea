@@ -490,44 +490,68 @@ function MdxPreviewPane({
   const needsOwnerTrustCheck =
     project?.trusted === true && ownerRoot !== null && (Boolean(project.workspace) || ownerRoot !== project.root);
   const [ownerTrust, setOwnerTrust] = useState<{ root: string; trusted: boolean | null } | null>(null);
+  const trustCheckRef = useRef<{ seq: number; ownerRoot: string | null; mounted: boolean }>({
+    seq: 0,
+    ownerRoot: null,
+    mounted: true,
+  });
 
   useEffect(() => {
-    if (!needsOwnerTrustCheck || !ownerRoot) return;
-    let active = true;
-    let seq = 0;
-    const check = () => {
-      const mySeq = ++seq;
-      setOwnerTrust({ root: ownerRoot, trusted: null });
-      void call(commands.projectTrustStatus(ownerRoot)).then(
+    const tracker = trustCheckRef.current;
+    tracker.mounted = true;
+    return () => {
+      tracker.mounted = false;
+      tracker.seq++;
+    };
+  }, []);
+
+  const fetchOwnerTrust = useMemo(
+    () => (targetRoot: string) => {
+      const tracker = trustCheckRef.current;
+      const mySeq = ++tracker.seq;
+      void call(commands.projectTrustStatus(targetRoot)).then(
         (status) => {
-          if (active && mySeq === seq) setOwnerTrust({ root: ownerRoot, trusted: status.trusted });
+          if (tracker.mounted && mySeq === tracker.seq && tracker.ownerRoot === targetRoot) {
+            setOwnerTrust({ root: targetRoot, trusted: status.trusted });
+          }
         },
         () => {
-          if (active && mySeq === seq) setOwnerTrust({ root: ownerRoot, trusted: false });
+          if (tracker.mounted && mySeq === tracker.seq && tracker.ownerRoot === targetRoot) {
+            setOwnerTrust({ root: targetRoot, trusted: false });
+          }
         },
       );
-    };
-    check();
-    const off = onIdeEvent("projectTrustChanged", () => check());
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const tracker = trustCheckRef.current;
+    tracker.ownerRoot = ownerRoot;
+    if (!needsOwnerTrustCheck || !ownerRoot) return;
+    fetchOwnerTrust(ownerRoot);
+    const off = onIdeEvent("projectTrustChanged", () => {
+      setOwnerTrust({ root: ownerRoot, trusted: null });
+      fetchOwnerTrust(ownerRoot);
+    });
     return () => {
-      active = false;
+      tracker.seq++;
       off();
     };
-  }, [needsOwnerTrustCheck, ownerRoot]);
+  }, [needsOwnerTrustCheck, ownerRoot, fetchOwnerTrust]);
 
   const resolvedOwnerTrust = ownerTrust && ownerTrust.root === ownerRoot ? ownerTrust.trusted : null;
   const ownerTrustChecking = needsOwnerTrustCheck && resolvedOwnerTrust === null;
+  // Require a current, affirmative trust result for the file's owning project on BOTH auto and manual Run JSX.
   const ownerTrusted =
     project?.trusted === true && ownerRoot !== null && (needsOwnerTrustCheck ? resolvedOwnerTrust === true : true);
-  // Gate both auto and manual JSX execution on a current, affirmative trust result for the owning project.
-  const ownerBlocked = project?.trusted === false || (needsOwnerTrustCheck && resolvedOwnerTrust !== true);
-  const restricted = project?.trusted === false || (needsOwnerTrustCheck && resolvedOwnerTrust === false);
+  const restricted = !ownerTrusted && !ownerTrustChecking;
+  const canTrustProject = project !== null && (project.trusted === false || ownerRoot !== null);
   const liveActive =
     !virtualDoc &&
-    !ownerBlocked &&
+    ownerTrusted &&
     policy !== "off" &&
-    (tabChoice === "run" ||
-      (tabChoice === undefined && policy === "trusted" && ownerTrusted && analysis.hasExecutableCode));
+    (tabChoice === "run" || (tabChoice === undefined && policy === "trusted" && analysis.hasExecutableCode));
 
   if (liveActive) {
     return (
@@ -543,21 +567,27 @@ function MdxPreviewPane({
 
   const trustOwner = () => {
     if (project?.trusted !== false && ownerRoot && ownerRoot !== project?.root) {
+      const tracker = trustCheckRef.current;
+      const mySeq = ++tracker.seq;
       setOwnerTrust({ root: ownerRoot, trusted: null });
       void call(commands.projectTrustSet(ownerRoot, true, false)).then(
-        () =>
-          call(commands.projectTrustStatus(ownerRoot)).then(
-            (status) => setOwnerTrust({ root: ownerRoot, trusted: status.trusted }),
-            () => setOwnerTrust({ root: ownerRoot, trusted: false }),
-          ),
-        () => setOwnerTrust({ root: ownerRoot, trusted: false }),
+        () => {
+          if (tracker.mounted && mySeq === tracker.seq && tracker.ownerRoot === ownerRoot) {
+            fetchOwnerTrust(ownerRoot);
+          }
+        },
+        () => {
+          if (tracker.mounted && mySeq === tracker.seq && tracker.ownerRoot === ownerRoot) {
+            setOwnerTrust({ root: ownerRoot, trusted: false });
+          }
+        },
       );
       return;
     }
     void executeAction("project.trust");
   };
 
-  const showBanner = !virtualDoc && policy !== "off" && (!ownerBlocked || analysis.hasExecutableCode);
+  const showBanner = !virtualDoc && policy !== "off" && (ownerTrusted || analysis.hasExecutableCode);
 
   return (
     <div className={styles.mdxPreviewStack}>
@@ -574,10 +604,12 @@ function MdxPreviewPane({
           </span>
           <div className={styles.mdxBannerActions}>
             {restricted ? (
-              <Button size="small" onClick={trustOwner}>
-                <T>Trust Project</T>
-              </Button>
-            ) : ownerTrustChecking ? null : (
+              canTrustProject ? (
+                <Button size="small" onClick={trustOwner}>
+                  <T>Trust Project</T>
+                </Button>
+              ) : null
+            ) : ownerTrusted ? (
               <Button
                 variant={analysis.hasExecutableCode ? "primary" : "secondary"}
                 size="small"
@@ -585,7 +617,7 @@ function MdxPreviewPane({
               >
                 <T>Run JSX</T>
               </Button>
-            )}
+            ) : null}
           </div>
         </div>
       )}

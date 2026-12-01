@@ -550,7 +550,7 @@ function extractChildSourceAttr(children: React.ReactNode): {
 }
 
 export function createGuestDocsComponents(options: {
-  onOpenLink: (href: string) => void;
+  onOpenLink: (href: string, event?: Event) => void;
   resolveImage?: (src: string) => Promise<string | null>;
   resolveMedia?: (src: string) => Promise<MdxMediaPayload | null>;
   renderMermaid?: (source: string) => Promise<MdxMermaidResult | null>;
@@ -786,7 +786,7 @@ export function createGuestDocsComponents(options: {
             target?.scrollIntoView({ behavior: "smooth" });
             return;
           }
-          options.onOpenLink(href);
+          options.onOpenLink(href, e.nativeEvent);
         }}
       >
         {children}
@@ -821,7 +821,7 @@ export function createGuestDocsComponents(options: {
                 href={href}
                 onClick={(e) => {
                   e.preventDefault();
-                  options.onOpenLink(href);
+                  options.onOpenLink(href, e.nativeEvent);
                 }}
               >
                 {title}
@@ -1012,22 +1012,42 @@ function startSandboxGuest(): void {
   const mountEl = document.getElementById("mdx-mount");
   if (!mountEl) return;
   const win = window as unknown as { __OPENIDEA_MDX_NONCE__?: unknown };
-  const channelNonce = typeof win.__OPENIDEA_MDX_NONCE__ === "string" ? win.__OPENIDEA_MDX_NONCE__ : "";
+  const initNonce = typeof win.__OPENIDEA_MDX_NONCE__ === "string" ? win.__OPENIDEA_MDX_NONCE__ : "";
   delete win.__OPENIDEA_MDX_NONCE__;
+
+  // Capture native APIs before any untrusted MDX module runs in this realm.
+  const parentPost = window.parent.postMessage.bind(window.parent);
+  const nativeIsTrustedGetter = Object.getOwnPropertyDescriptor(Event.prototype, "isTrusted")?.get;
+  const isTrustedEvent = (ev: Event | undefined): boolean => {
+    if (!ev) return false;
+    try {
+      return nativeIsTrustedGetter ? Boolean(nativeIsTrustedGetter.call(ev)) : Boolean(ev.isTrusted);
+    } catch {
+      return false;
+    }
+  };
+  const usedClickEvents = new WeakSet<Event>();
 
   const reactRoot = ReactDOMClient.createRoot(mountEl);
   let seq = 0;
   let reqSeq = 1;
+  let clickSeq = 1;
+  let portPost: ((payload: Record<string, unknown>) => void) | null = null;
   const pendingImgs = new Map<number, (dataUrl: string | null) => void>();
   const pendingMedia = new Map<number, (media: MdxMediaPayload | null) => void>();
   const pendingMermaid = new Map<number, (res: MdxMermaidResult | null) => void>();
 
   const postToHost = (payload: Record<string, unknown>) => {
-    window.parent.postMessage({ tag: MDX_FRAME_TAG, nonce: channelNonce, ...payload }, "*");
+    portPost?.({ tag: MDX_FRAME_TAG, ...payload });
   };
 
   const components = createGuestDocsComponents({
-    onOpenLink: (href) => postToHost({ op: "openLink", href }),
+    onOpenLink: (href, ev) => {
+      if (!ev || !isTrustedEvent(ev) || usedClickEvents.has(ev)) return;
+      usedClickEvents.add(ev);
+      const clickId = clickSeq++;
+      postToHost({ op: "openLink", href, clickId });
+    },
     resolveImage: (src) =>
       new Promise((resolve) => {
         const reqId = reqSeq++;
@@ -1048,11 +1068,9 @@ function startSandboxGuest(): void {
       }),
   });
 
-  window.addEventListener("message", (event) => {
-    if (event.source !== window.parent) return;
+  const handleHostMessage = (event: MessageEvent) => {
     const data = event.data as {
       tag?: unknown;
-      nonce?: unknown;
       op?: unknown;
       theme?: { dark: boolean; vars: Record<string, string> };
       fontSize?: number;
@@ -1063,7 +1081,7 @@ function startSandboxGuest(): void {
       mime?: string | null;
       result?: MdxMermaidResult | null;
     } | null;
-    if (!data || data.tag !== MDX_FRAME_TAG || data.nonce !== channelNonce) return;
+    if (!data || data.tag !== MDX_FRAME_TAG) return;
 
     if (data.op === "ping") {
       postToHost({ op: "guestReady" });
@@ -1138,9 +1156,28 @@ function startSandboxGuest(): void {
         postToHost({ op: "runtimeError", error: runtimeErr });
       }
     }
-  });
+  };
 
-  postToHost({ op: "guestReady" });
+  // One-time bootstrap over window.postMessage to receive the private per-document MessagePort.
+  const onConnect = (event: MessageEvent) => {
+    if (event.source !== window.parent) return;
+    const data = event.data as { tag?: unknown; nonce?: unknown; op?: unknown } | null;
+    if (!data || data.tag !== MDX_FRAME_TAG || data.nonce !== initNonce) return;
+    if (data.op === "helloPing") {
+      parentPost({ tag: MDX_FRAME_TAG, nonce: initNonce, op: "guestHello" }, "*");
+      return;
+    }
+    if (data.op === "connect" && event.ports[0]) {
+      window.removeEventListener("message", onConnect);
+      const port = event.ports[0];
+      portPost = port.postMessage.bind(port);
+      port.onmessage = handleHostMessage;
+      port.start();
+      postToHost({ op: "guestReady" });
+    }
+  };
+  window.addEventListener("message", onConnect);
+  parentPost({ tag: MDX_FRAME_TAG, nonce: initNonce, op: "guestHello" }, "*");
 }
 
 if (

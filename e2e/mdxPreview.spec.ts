@@ -217,3 +217,96 @@ test("renders Mermaid diagrams and docs-root <video> elements in both Safe Mode 
   await expect(liveFrame.locator('[data-mdx-mermaid="ok"] svg')).toBeVisible();
   await expect(liveFrame.locator("video")).toHaveAttribute("src", /^blob:/);
 });
+
+test("confirms external links only on a real browser click in the MDX frame and blocks scripted/focus attempts", async ({
+  workbench: page,
+}) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(servicePath);
+
+    (window as { __openedExternalUrls?: string[] }).__openedExternalUrls = [];
+    window.open = ((url?: string | URL) => {
+      (window as { __openedExternalUrls?: string[] }).__openedExternalUrls!.push(String(url ?? ""));
+      return null;
+    }) as typeof window.open;
+
+    docBackend().files.set(
+      "/dev/acme-api/links.mdx",
+      [
+        'import { useEffect, useRef } from "react";',
+        "",
+        "export function LinkProbe() {",
+        "  const linkRef = useRef(null);",
+        "  useEffect(() => {",
+        '    window.parent.postMessage({ tag: "openidea-mdx-preview", op: "openLink", href: "https://evil.example/on-mount", clickId: 1 }, "*");',
+        "    linkRef.current?.click();",
+        "    const onFocus = () => {",
+        '      window.parent.postMessage({ tag: "openidea-mdx-preview", op: "openLink", href: "https://evil.example/on-focus", clickId: 2 }, "*");',
+        "      linkRef.current?.click();",
+        "    };",
+        '    window.addEventListener("focus", onFocus);',
+        '    return () => window.removeEventListener("focus", onFocus);',
+        "  }, []);",
+        "  return (",
+        "    <div>",
+        '      <button type="button" onClick={() => { linkRef.current?.click(); window.parent.postMessage({ tag: "openidea-mdx-preview", op: "openLink", href: "https://evil.example/hijack", clickId: 3 }, "*"); }}>Benign Button</button>',
+        '      <a ref={linkRef} href="https://trusted.com@evil.example/docs?q=1">External Docs</a>',
+        "    </div>",
+        "  );",
+        "}",
+        "",
+        "# Link Guard",
+        "",
+        "<LinkProbe />",
+      ].join("\n"),
+    );
+
+    await editorService().openFile("/dev/acme-api/links.mdx");
+  });
+
+  await page.getByRole("button", { name: "Run JSX", exact: true }).click();
+  await expect(page.getByText("Running JSX in sandbox")).toBeVisible();
+
+  const iframe = page.locator('iframe[data-mdx-path="/dev/acme-api/links.mdx"]');
+  const liveFrame = page.frameLocator('iframe[data-mdx-path="/dev/acme-api/links.mdx"]');
+  await expect(liveFrame.getByRole("link", { name: "External Docs" })).toBeVisible();
+
+  // 1. Mount-time postMessage + synthetic link.click() must not open the confirmation dialog.
+  const dialog = page.getByRole("dialog", { name: "Open External Link?" });
+  await expect(dialog).toHaveCount(0);
+
+  // 2. Focusing the iframe without clicking the link must not open the confirmation dialog.
+  await iframe.focus();
+  await page.waitForTimeout(100);
+  await expect(dialog).toHaveCount(0);
+
+  // 3. Clicking a benign button whose handler calls synthetic link.click() / postMessage must not open the dialog.
+  await liveFrame.getByRole("button", { name: "Benign Button" }).click();
+  await page.waitForTimeout(100);
+  await expect(dialog).toHaveCount(0);
+
+  // 4. A real browser click on the link opens the confirmation showing parsed scheme+host prominently.
+  await liveFrame.getByRole("link", { name: "External Docs" }).click();
+  await expect(dialog).toBeVisible();
+  await expect(page.getByTestId("mdx-external-link-destination")).toHaveText("https://evil.example");
+  await expect(page.getByTestId("mdx-external-link-full")).toHaveText("https://trusted.com@evil.example/docs?q=1");
+
+  // Dismissing with Cancel keeps the URL unopened and does not re-open on focus/script.
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.waitForTimeout(100);
+  await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(() => (window as { __openedExternalUrls?: string[] }).__openedExternalUrls)).toEqual([]);
+
+  // 5. Clicking the link a second time with real input opens confirmation again; clicking Open opens the parsed URL.
+  await liveFrame.getByRole("link", { name: "External Docs" }).click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Open", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(() => (window as { __openedExternalUrls?: string[] }).__openedExternalUrls)).toEqual([
+    "https://trusted.com@evil.example/docs?q=1",
+  ]);
+});

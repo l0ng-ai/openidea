@@ -177,12 +177,15 @@ export function MdxLivePreview({
   }, [path, project]);
 
   const frameRef = useRef<HTMLIFrameElement>(null);
+  const portRef = useRef<MessagePort | null>(null);
   const guestReadyRef = useRef(false);
   const latestBundleRef = useRef<MdxBundlePayload | null>(null);
   const evalSeqRef = useRef(0);
   const fontSizeRef = useRef(fontSize);
-  const lastFrameGestureAtRef = useRef(0);
-  const lastDialogDismissedAtRef = useRef(0);
+  const pointerInFrameRef = useRef(false);
+  const lastFramePointerDownAtRef = useRef(0);
+  const usedClickIdsRef = useRef(new Set<number>());
+  const dialogOpenRef = useRef(false);
 
   const [refreshTick, setRefreshTick] = useState(0);
   const [depCount, setDepCount] = useState(0);
@@ -194,23 +197,25 @@ export function MdxLivePreview({
     const nonce = createChannelNonce();
     return { nonce, html: buildGuestHtml(sandboxFrameTheme(), fontSize, nonce) };
   });
-  const channelNonceRef = useRef<string>(initialFrame.nonce);
+  const initNonceRef = useRef<string | null>(initialFrame.nonce);
   const frameHostUrl = isTauri() ? sandboxFrameUrl(MDX_FRAME_HOST_PATH) : null;
 
-  const recordFrameGesture = useCallback(() => {
-    lastFrameGestureAtRef.current = Date.now();
+  const recordFramePointerDown = useCallback(() => {
+    pointerInFrameRef.current = true;
+    lastFramePointerDownAtRef.current = Date.now();
   }, []);
 
   const dismissExternalDialog = useCallback(() => {
-    lastFrameGestureAtRef.current = 0;
-    lastDialogDismissedAtRef.current = Date.now();
+    lastFramePointerDownAtRef.current = 0;
+    dialogOpenRef.current = false;
     setPendingExternalLink(null);
   }, []);
 
-  const postToGuest = useCallback((payload: Record<string, unknown>, expectedNonce?: string) => {
-    const activeNonce = channelNonceRef.current;
-    if (expectedNonce !== undefined && expectedNonce !== activeNonce) return;
-    frameRef.current?.contentWindow?.postMessage({ tag: MDX_FRAME_TAG, nonce: activeNonce, ...payload }, "*");
+  const postToGuest = useCallback((payload: Record<string, unknown>, targetPort?: MessagePort) => {
+    const activePort = portRef.current;
+    if (!activePort) return;
+    if (targetPort !== undefined && targetPort !== activePort) return;
+    activePort.postMessage({ tag: MDX_FRAME_TAG, ...payload });
   }, []);
 
   useEffect(() => {
@@ -218,22 +223,18 @@ export function MdxLivePreview({
   }, [fontSize]);
 
   useEffect(() => {
-    const onWindowBlur = () => {
-      if (document.activeElement === frameRef.current) {
-        lastFrameGestureAtRef.current = Date.now();
-      }
-    };
     const onHostInteraction = (ev: Event) => {
       if (ev.target !== frameRef.current) {
-        lastFrameGestureAtRef.current = 0;
+        lastFramePointerDownAtRef.current = 0;
+        if (ev.type === "pointerdown" || ev.type === "mousedown") {
+          pointerInFrameRef.current = false;
+        }
       }
     };
-    window.addEventListener("blur", onWindowBlur);
     document.addEventListener("pointerdown", onHostInteraction, true);
     document.addEventListener("mousedown", onHostInteraction, true);
     document.addEventListener("keydown", onHostInteraction, true);
     return () => {
-      window.removeEventListener("blur", onWindowBlur);
       document.removeEventListener("pointerdown", onHostInteraction, true);
       document.removeEventListener("mousedown", onHostInteraction, true);
       document.removeEventListener("keydown", onHostInteraction, true);
@@ -286,32 +287,30 @@ export function MdxLivePreview({
   }, [allowedRoots, path, postToGuest, refreshTick, text]);
 
   useEffect(() => {
-    const onMessage = (e: MessageEvent) => {
-      if (e.source !== frameRef.current?.contentWindow) return;
+    const closeActivePort = () => {
+      if (portRef.current) {
+        portRef.current.onmessage = null;
+        portRef.current.close();
+        portRef.current = null;
+      }
+      guestReadyRef.current = false;
+      usedClickIdsRef.current.clear();
+      lastFramePointerDownAtRef.current = 0;
+    };
+
+    const handlePortMessage = (activePort: MessagePort, e: MessageEvent) => {
+      if (portRef.current !== activePort) return;
       const d = e.data as {
         tag?: unknown;
-        nonce?: unknown;
-        ready?: unknown;
         op?: unknown;
         href?: unknown;
+        clickId?: unknown;
         reqId?: unknown;
         src?: unknown;
         source?: unknown;
         error?: MdxPreviewError;
       } | null;
-      if (!d) return;
-
-      if (d.tag === SANDBOX_FRAME_TAG && d.ready === true) {
-        const nextNonce = createChannelNonce();
-        channelNonceRef.current = nextNonce;
-        guestReadyRef.current = false;
-        const nextDoc = buildGuestHtml(sandboxFrameTheme(), fontSizeRef.current, nextNonce);
-        frameRef.current?.contentWindow?.postMessage({ tag: SANDBOX_FRAME_TAG, document: nextDoc }, "*");
-        return;
-      }
-
-      if (d.tag !== MDX_FRAME_TAG || d.nonce !== channelNonceRef.current) return;
-      const expectedNonce = channelNonceRef.current;
+      if (!d || d.tag !== MDX_FRAME_TAG) return;
 
       if (d.op === "guestReady") {
         guestReadyRef.current = true;
@@ -323,36 +322,35 @@ export function MdxLivePreview({
               theme: sandboxFrameTheme(),
               fontSize: fontSizeRef.current,
             },
-            expectedNonce,
+            activePort,
           );
         }
       } else if (d.op === "rendered") {
         setError(null);
       } else if (d.op === "runtimeError" && d.error) {
         setError(d.error);
-      } else if (d.op === "openLink" && typeof d.href === "string") {
-        const now = Date.now();
-        const hasFramePointerOrFocus = now - lastFrameGestureAtRef.current <= FRAME_GESTURE_WINDOW_MS;
-        const userActivation = (navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation;
-        const hasActiveIframeUserActivation =
-          document.activeElement === frameRef.current &&
-          Boolean(userActivation?.isActive) &&
-          now - lastDialogDismissedAtRef.current > FRAME_GESTURE_WINDOW_MS;
-        if (!hasFramePointerOrFocus && !hasActiveIframeUserActivation) return;
-        lastFrameGestureAtRef.current = 0;
+      } else if (d.op === "openLink" && typeof d.href === "string" && typeof d.clickId === "number") {
+        // Tie link authorisation to a single click in the current frame and request, used once.
+        if (dialogOpenRef.current || usedClickIdsRef.current.has(d.clickId)) return;
+        const hasFramePointer =
+          pointerInFrameRef.current || Date.now() - lastFramePointerDownAtRef.current <= FRAME_GESTURE_WINDOW_MS;
+        if (!hasFramePointer) return;
+        usedClickIdsRef.current.add(d.clickId);
+        lastFramePointerDownAtRef.current = 0;
 
         const href = d.href;
         const target = resolveLink(path, href);
         if (target?.kind === "external") {
           const parsed = parseExternalLinkDisplay(target.url);
           if (parsed) {
-            setPendingExternalLink((cur) => cur ?? parsed);
+            dialogOpenRef.current = true;
+            setPendingExternalLink(parsed);
           }
           return;
         }
         const fs = createDefaultMdxFs(allowedRoots);
         void resolveMdxWorkspaceLink(fs, path, href).then((wsTarget) => {
-          if (channelNonceRef.current !== expectedNonce || !wsTarget) return;
+          if (portRef.current !== activePort || !wsTarget) return;
           void maybeEditorService()?.openFile(wsTarget.path, {
             focus: true,
             ...(wsTarget.line !== undefined ? { selection: { line: wsTarget.line, col: 0 } } : {}),
@@ -363,8 +361,8 @@ export function MdxLivePreview({
         const src = d.src;
         const fs = createDefaultMdxFs(allowedRoots);
         void resolveMdxImageDataUrl(fs, path, src).then(
-          (resolved) => postToGuest({ op: "imageResolved", reqId, dataUrl: resolved }, expectedNonce),
-          () => postToGuest({ op: "imageResolved", reqId, dataUrl: null }, expectedNonce),
+          (resolved) => postToGuest({ op: "imageResolved", reqId, dataUrl: resolved }, activePort),
+          () => postToGuest({ op: "imageResolved", reqId, dataUrl: null }, activePort),
         );
       } else if (d.op === "resolveMedia" && typeof d.reqId === "number" && typeof d.src === "string") {
         const reqId = d.reqId;
@@ -379,14 +377,14 @@ export function MdxLivePreview({
                 bytes: resolved?.bytes ?? null,
                 mime: resolved?.mime ?? null,
               },
-              expectedNonce,
+              activePort,
             ),
-          () => postToGuest({ op: "mediaResolved", reqId, bytes: null, mime: null }, expectedNonce),
+          () => postToGuest({ op: "mediaResolved", reqId, bytes: null, mime: null }, activePort),
         );
       } else if (d.op === "renderMermaid" && typeof d.reqId === "number" && typeof d.source === "string") {
         const reqId = d.reqId;
         void renderMermaidSvg(d.source).then(
-          (result) => postToGuest({ op: "mermaidRendered", reqId, result }, expectedNonce),
+          (result) => postToGuest({ op: "mermaidRendered", reqId, result }, activePort),
           (err: unknown) =>
             postToGuest(
               {
@@ -394,15 +392,63 @@ export function MdxLivePreview({
                 reqId,
                 result: { error: err instanceof Error ? err.message : String(err) },
               },
-              expectedNonce,
+              activePort,
             ),
         );
       }
     };
-    window.addEventListener("message", onMessage);
-    if (!frameHostUrl) postToGuest({ op: "ping" });
+
+    const onWindowMessage = (e: MessageEvent) => {
+      if (e.source !== frameRef.current?.contentWindow) return;
+      const d = e.data as {
+        tag?: unknown;
+        nonce?: unknown;
+        ready?: unknown;
+        op?: unknown;
+      } | null;
+      if (!d) return;
+
+      if (d.tag === SANDBOX_FRAME_TAG && d.ready === true) {
+        closeActivePort();
+        const nextNonce = createChannelNonce();
+        initNonceRef.current = nextNonce;
+        const nextDoc = buildGuestHtml(sandboxFrameTheme(), fontSizeRef.current, nextNonce);
+        frameRef.current?.contentWindow?.postMessage({ tag: SANDBOX_FRAME_TAG, document: nextDoc }, "*");
+        return;
+      }
+
+      if (
+        d.tag === MDX_FRAME_TAG &&
+        d.op === "guestHello" &&
+        initNonceRef.current !== null &&
+        d.nonce === initNonceRef.current
+      ) {
+        const handshakeNonce = initNonceRef.current;
+        initNonceRef.current = null;
+        closeActivePort();
+        const channel = new MessageChannel();
+        const activePort = channel.port1;
+        portRef.current = activePort;
+        activePort.onmessage = (portEv) => handlePortMessage(activePort, portEv);
+        activePort.start();
+        frameRef.current?.contentWindow?.postMessage(
+          { tag: MDX_FRAME_TAG, nonce: handshakeNonce, op: "connect" },
+          "*",
+          [channel.port2],
+        );
+      }
+    };
+
+    window.addEventListener("message", onWindowMessage);
+    if (!frameHostUrl && initNonceRef.current) {
+      frameRef.current?.contentWindow?.postMessage(
+        { tag: MDX_FRAME_TAG, nonce: initNonceRef.current, op: "helloPing" },
+        "*",
+      );
+    }
     return () => {
-      window.removeEventListener("message", onMessage);
+      window.removeEventListener("message", onWindowMessage);
+      closeActivePort();
     };
   }, [allowedRoots, frameHostUrl, path, postToGuest]);
 
@@ -458,8 +504,14 @@ export function MdxLivePreview({
           title={tx("MDX preview")}
           sandbox="allow-scripts"
           src={frameHostUrl}
-          onPointerDown={recordFrameGesture}
-          onMouseDown={recordFrameGesture}
+          onPointerEnter={() => {
+            pointerInFrameRef.current = true;
+          }}
+          onPointerLeave={() => {
+            pointerInFrameRef.current = false;
+          }}
+          onPointerDown={recordFramePointerDown}
+          onMouseDown={recordFramePointerDown}
         />
       ) : (
         <iframe
@@ -469,9 +521,22 @@ export function MdxLivePreview({
           title={tx("MDX preview")}
           sandbox="allow-scripts"
           srcDoc={initialFrame.html}
-          onLoad={() => postToGuest({ op: "ping" })}
-          onPointerDown={recordFrameGesture}
-          onMouseDown={recordFrameGesture}
+          onLoad={() => {
+            if (initNonceRef.current) {
+              frameRef.current?.contentWindow?.postMessage(
+                { tag: MDX_FRAME_TAG, nonce: initNonceRef.current, op: "helloPing" },
+                "*",
+              );
+            }
+          }}
+          onPointerEnter={() => {
+            pointerInFrameRef.current = true;
+          }}
+          onPointerLeave={() => {
+            pointerInFrameRef.current = false;
+          }}
+          onPointerDown={recordFramePointerDown}
+          onMouseDown={recordFramePointerDown}
         />
       )}
 

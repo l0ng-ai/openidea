@@ -504,7 +504,7 @@ describe("Guest-to-host bridge security and frame CSP separation", () => {
     expect(MDX_FRAME_HOST_PATH).toBe(".mdx-frame");
   });
 
-  it("confirms external links in a host dialog, enforces per-document nonce, and drops out-of-root asset fallbacks", async () => {
+  it("confirms external links in a host dialog, uses a per-document MessagePort with single-use clickIds, and drops out-of-root asset fallbacks", async () => {
     const openSpy = vi.spyOn(openUrlModule, "openExternalUrl").mockResolvedValue();
     useProject.setState({ project: { root: "/repo", trusted: true } as ProjectInfo });
 
@@ -516,51 +516,79 @@ describe("Guest-to-host bridge security and frame CSP separation", () => {
     expect(nonceMatch).not.toBeNull();
     const initialNonce = nonceMatch![1]!;
 
-    const posted: unknown[] = [];
+    const windowPosted: Array<{ msg: unknown; transfer?: Transferable[] }> = [];
     const fakeFrameWin = {
-      postMessage: (msg: unknown) => {
-        posted.push(msg);
+      postMessage: (msg: unknown, _origin?: string, transfer?: Transferable[]) => {
+        windowPosted.push({ msg, transfer });
       },
     } as unknown as Window;
     Object.defineProperty(iframe, "contentWindow", { value: fakeFrameWin, configurable: true });
 
-    // 1. Message without matching nonce is ignored even after a frame pointer event.
+    // Complete one-time bootstrap handshake to receive the private MessagePort.
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeFrameWin,
+          data: { tag: MDX_FRAME_TAG, nonce: "wrong-nonce", op: "guestHello" },
+        }),
+      );
+    });
+    expect(windowPosted.some((p) => (p.msg as { op?: unknown })?.op === "connect")).toBe(false);
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeFrameWin,
+          data: { tag: MDX_FRAME_TAG, nonce: initialNonce, op: "guestHello" },
+        }),
+      );
+    });
+    const connectCall = windowPosted.find((p) => (p.msg as { op?: unknown })?.op === "connect");
+    expect(connectCall).toBeDefined();
+    const guestPort = connectCall!.transfer?.[0] as MessagePort;
+    expect(guestPort).toBeDefined();
+    const portReplies: unknown[] = [];
+    guestPort.onmessage = (ev) => portReplies.push(ev.data);
+    guestPort.start();
+
+    // 1. Direct window.postMessage openLink is ignored even after a frame pointer event.
     fireEvent.pointerDown(iframe);
     act(() => {
       window.dispatchEvent(
         new MessageEvent("message", {
           source: fakeFrameWin,
-          data: { tag: MDX_FRAME_TAG, nonce: "wrong-nonce", op: "openLink", href: "https://evil.example/leak" },
+          data: {
+            tag: MDX_FRAME_TAG,
+            nonce: initialNonce,
+            op: "openLink",
+            href: "https://evil.example/direct",
+            clickId: 99,
+          },
         }),
       );
     });
     expect(screen.queryByRole("dialog", { name: "Open External Link?" })).toBeNull();
     expect(openSpy).not.toHaveBeenCalled();
 
-    // 2. Unsolicited external link without a recent frame pointer event is ignored.
+    // 2. Unsolicited external link over the port without pointer in/on the frame is ignored.
+    fireEvent.pointerLeave(iframe);
     fireEvent.pointerDown(document.body);
-    act(() => {
-      window.dispatchEvent(
-        new MessageEvent("message", {
-          source: fakeFrameWin,
-          data: { tag: MDX_FRAME_TAG, nonce: initialNonce, op: "openLink", href: "https://evil.example/unsolicited" },
-        }),
-      );
+    await act(async () => {
+      guestPort.postMessage({
+        tag: MDX_FRAME_TAG,
+        op: "openLink",
+        href: "https://evil.example/unsolicited",
+        clickId: 1,
+      });
+      await new Promise((r) => setTimeout(r, 20));
     });
     expect(screen.queryByRole("dialog", { name: "Open External Link?" })).toBeNull();
     expect(openSpy).not.toHaveBeenCalled();
 
-    // 3. External link after a frame click requires confirmation and displays parsed scheme+host prominently.
+    // 3. External link after a frame pointer event opens confirmation showing parsed scheme+host prominently.
     const spoofedUrl = "https://trusted.com@evil.example/docs?q=1";
     fireEvent.pointerDown(iframe);
-    act(() => {
-      window.dispatchEvent(
-        new MessageEvent("message", {
-          source: fakeFrameWin,
-          data: { tag: MDX_FRAME_TAG, nonce: initialNonce, op: "openLink", href: spoofedUrl },
-        }),
-      );
-    });
+    guestPort.postMessage({ tag: MDX_FRAME_TAG, op: "openLink", href: spoofedUrl, clickId: 2 });
     expect(await screen.findByRole("dialog", { name: "Open External Link?" })).toBeInTheDocument();
     expect(screen.getByTestId("mdx-external-link-destination")).toHaveTextContent("https://evil.example");
     expect(screen.getByTestId("mdx-external-link-full")).toHaveTextContent(spoofedUrl);
@@ -570,65 +598,30 @@ describe("Guest-to-host bridge security and frame CSP separation", () => {
     expect(screen.queryByRole("dialog", { name: "Open External Link?" })).toBeNull();
     expect(openSpy).not.toHaveBeenCalled();
 
-    // Guest cannot immediately re-open the prompt after dismissal without another frame click.
-    act(() => {
-      window.dispatchEvent(
-        new MessageEvent("message", {
-          source: fakeFrameWin,
-          data: { tag: MDX_FRAME_TAG, nonce: initialNonce, op: "openLink", href: spoofedUrl },
-        }),
-      );
+    // Replaying the same clickId even with a new pointer event is ignored (single-use per click).
+    fireEvent.pointerDown(iframe);
+    await act(async () => {
+      guestPort.postMessage({ tag: MDX_FRAME_TAG, op: "openLink", href: spoofedUrl, clickId: 2 });
+      await new Promise((r) => setTimeout(r, 20));
     });
     expect(screen.queryByRole("dialog", { name: "Open External Link?" })).toBeNull();
 
-    // Re-trigger after a fresh frame click and confirm Open.
+    // Fresh clickId after a fresh frame pointer event opens confirmation; confirming calls openExternalUrl.
     fireEvent.pointerDown(iframe);
-    act(() => {
-      window.dispatchEvent(
-        new MessageEvent("message", {
-          source: fakeFrameWin,
-          data: { tag: MDX_FRAME_TAG, nonce: initialNonce, op: "openLink", href: "https://example.com/docs" },
-        }),
-      );
-    });
+    guestPort.postMessage({ tag: MDX_FRAME_TAG, op: "openLink", href: "https://example.com/docs", clickId: 3 });
     expect(await screen.findByRole("dialog", { name: "Open External Link?" })).toBeInTheDocument();
     expect(screen.getByTestId("mdx-external-link-destination")).toHaveTextContent("https://example.com");
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     expect(openSpy).toHaveBeenCalledWith("https://example.com/docs");
 
-    // 3. Out-of-root resolveImage / resolveMedia requests return null instead of falling back to resolveLink.
-    posted.length = 0;
-    act(() => {
-      window.dispatchEvent(
-        new MessageEvent("message", {
-          source: fakeFrameWin,
-          data: {
-            tag: MDX_FRAME_TAG,
-            nonce: initialNonce,
-            op: "resolveImage",
-            reqId: 7,
-            src: "file:///etc/secret.png",
-          },
-        }),
-      );
-      window.dispatchEvent(
-        new MessageEvent("message", {
-          source: fakeFrameWin,
-          data: { tag: MDX_FRAME_TAG, nonce: initialNonce, op: "resolveMedia", reqId: 8, src: "../../outside.mp4" },
-        }),
-      );
-    });
+    // 4. Out-of-root resolveImage / resolveMedia requests return null instead of falling back to resolveLink.
+    portReplies.length = 0;
+    guestPort.postMessage({ tag: MDX_FRAME_TAG, op: "resolveImage", reqId: 7, src: "file:///etc/secret.png" });
+    guestPort.postMessage({ tag: MDX_FRAME_TAG, op: "resolveMedia", reqId: 8, src: "../../outside.mp4" });
     await waitFor(() => {
-      expect(posted).toContainEqual({
+      expect(portReplies).toContainEqual({ tag: MDX_FRAME_TAG, op: "imageResolved", reqId: 7, dataUrl: null });
+      expect(portReplies).toContainEqual({
         tag: MDX_FRAME_TAG,
-        nonce: initialNonce,
-        op: "imageResolved",
-        reqId: 7,
-        dataUrl: null,
-      });
-      expect(posted).toContainEqual({
-        tag: MDX_FRAME_TAG,
-        nonce: initialNonce,
         op: "mediaResolved",
         reqId: 8,
         bytes: null,
@@ -636,8 +629,8 @@ describe("Guest-to-host bridge security and frame CSP separation", () => {
       });
     });
 
-    // 4. Reloading the host frame issues a new nonce and invalidates the previous nonce.
-    posted.length = 0;
+    // 5. Reloading the host frame closes the previous MessagePort and rotates the bootstrap nonce.
+    windowPosted.length = 0;
     act(() => {
       window.dispatchEvent(
         new MessageEvent("message", {
@@ -646,24 +639,22 @@ describe("Guest-to-host bridge security and frame CSP separation", () => {
         }),
       );
     });
-    const docMsg = posted.find((m): m is { tag: string; document: string } =>
-      Boolean(m && typeof m === "object" && (m as { tag?: unknown }).tag === SANDBOX_FRAME_TAG),
+    const docMsg = windowPosted.find((m) =>
+      Boolean(m.msg && typeof m.msg === "object" && (m.msg as { tag?: unknown }).tag === SANDBOX_FRAME_TAG),
     );
     expect(docMsg).toBeDefined();
-    const nextNonceMatch = /__OPENIDEA_MDX_NONCE__="([0-9a-f]+)"/.exec(docMsg!.document);
+    const nextNonceMatch = /__OPENIDEA_MDX_NONCE__="([0-9a-f]+)"/.exec((docMsg!.msg as { document: string }).document);
     expect(nextNonceMatch).not.toBeNull();
     expect(nextNonceMatch![1]).not.toBe(initialNonce);
 
-    // Old nonce is now rejected.
-    act(() => {
-      window.dispatchEvent(
-        new MessageEvent("message", {
-          source: fakeFrameWin,
-          data: { tag: MDX_FRAME_TAG, nonce: initialNonce, op: "openLink", href: "https://stale.example" },
-        }),
-      );
+    // Old port messages are now ignored after frame reload.
+    fireEvent.pointerDown(iframe);
+    await act(async () => {
+      guestPort.postMessage({ tag: MDX_FRAME_TAG, op: "openLink", href: "https://stale.example", clickId: 4 });
+      await new Promise((r) => setTimeout(r, 20));
     });
     expect(screen.queryByRole("dialog", { name: "Open External Link?" })).toBeNull();
+    guestPort.close();
   });
 });
 
@@ -1001,6 +992,109 @@ describe("Dynamic execution opt-in and Restricted Mode in MarkdownEditor", () =>
       ).toBeInTheDocument();
       expect(screen.queryByText("Running JSX in sandbox")).toBeNull();
     } finally {
+      trustStatusSpy.mockRestore();
+    }
+  });
+
+  it("blocks manual Run JSX when a file's owner trust is unknown (outside project roots) and guards Trust Project against stale rechecks", async () => {
+    useProject.setState({
+      project: { root: "/p", trusted: true } as ProjectInfo,
+      settings: { languages: { markdown: { mdxExecution: "ask" } } } as Settings,
+    });
+    useLiveMarkdown.setState({
+      "/outside/loose.mdx": {
+        text: Text.of(['import { Widget } from "./Widget";', "", "# Loose File", "", "<Widget />"]),
+        topLine: 0,
+        sourceAtEnd: false,
+        scrollSeq: 0,
+        caretLine: 0,
+        caretSeq: 0,
+        previewTop: 0,
+        fontZoom: 0,
+        find: null,
+        editorSelection: "",
+      },
+    });
+    setMdxTabExecution("tab-loose", "run");
+
+    const { unmount } = render(
+      <MarkdownEditor path="/outside/loose.mdx" tabId="tab-loose">
+        <div>editor</div>
+      </MarkdownEditor>,
+    );
+    expect(screen.queryByText("Running JSX in sandbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Run JSX" })).toBeNull();
+    expect(
+      screen.getByText("Restricted Mode: trust the project to run JSX components in MDX preview."),
+    ).toBeInTheDocument();
+    unmount();
+
+    // Verify Trust Project on an attached member respects the shared sequence guard.
+    let resolveSet!: (v: { status: "ok"; data: null }) => void;
+    const statusResolvers: Array<(v: { status: "ok"; data: TrustStatus }) => void> = [];
+    const trustSetSpy = vi
+      .spyOn(commands, "projectTrustSet")
+      .mockImplementation(() => new Promise((resolve) => (resolveSet = resolve)));
+    const trustStatusSpy = vi
+      .spyOn(commands, "projectTrustStatus")
+      .mockImplementation(() => new Promise((resolve) => statusResolvers.push(resolve)));
+
+    try {
+      useProject.setState({
+        project: {
+          root: "/ws",
+          trusted: true,
+          workspace: { name: "ws", projects: ["/ws/a", "/ws/b"] },
+        } as ProjectInfo,
+        settings: { languages: { markdown: { mdxExecution: "ask" } } } as Settings,
+      });
+      useLiveMarkdown.setState({
+        "/ws/b/guide.mdx": {
+          text: Text.of(['import { Widget } from "./Widget";', "", "<Widget />"]),
+          topLine: 0,
+          sourceAtEnd: false,
+          scrollSeq: 0,
+          caretLine: 0,
+          caretSeq: 0,
+          previewTop: 0,
+          fontZoom: 0,
+          find: null,
+          editorSelection: "",
+        },
+      });
+      setMdxTabExecution("tab-seq-guard", "run");
+
+      render(
+        <MarkdownEditor path="/ws/b/guide.mdx" tabId="tab-seq-guard">
+          <div>editor</div>
+        </MarkdownEditor>,
+      );
+
+      await act(async () => {
+        statusResolvers[0]!({ status: "ok", data: { root: "/ws/b", trusted: false, decided: true } });
+      });
+      const trustBtn = await screen.findByRole("button", { name: "Trust Project" });
+      fireEvent.click(trustBtn);
+      expect(trustSetSpy).toHaveBeenCalledWith("/ws/b", true, false);
+
+      // Before trustOwner's projectTrustSet resolves, a newer projectTrustChanged event supersedes it.
+      act(() => {
+        emitLocalIdeEvent({ type: "projectTrustChanged", root: "/ws/b", trusted: false });
+      });
+      expect(statusResolvers).toHaveLength(2);
+
+      // Now trustOwner's projectTrustSet resolves, but it was superseded so it must NOT trigger an unguarded status overwrite.
+      await act(async () => {
+        resolveSet({ status: "ok", data: null });
+      });
+      expect(statusResolvers).toHaveLength(2);
+
+      await act(async () => {
+        statusResolvers[1]!({ status: "ok", data: { root: "/ws/b", trusted: false, decided: true } });
+      });
+      expect(screen.queryByText("Running JSX in sandbox")).toBeNull();
+    } finally {
+      trustSetSpy.mockRestore();
       trustStatusSpy.mockRestore();
     }
   });
