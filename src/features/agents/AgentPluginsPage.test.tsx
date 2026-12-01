@@ -182,8 +182,42 @@ function createMockBackend(initial: AgentPluginCatalog = SAMPLE_CATALOG) {
       },
       files: [{ path: "SKILL.md", size: 120, executable: false, symlink: false }],
       scanWarnings: [{ kind: "executableScript", file: "scripts/run.sh", message: "Contains executable script" }],
-      alreadyInstalledUser: false,
-      alreadyInstalledWorkspace: true,
+      targets: [
+        {
+          harness: "claude",
+          supported: true,
+          workspaceSupported: true,
+          installedUser: false,
+          installedWorkspace: false,
+          overwriteRequired: false,
+        },
+        {
+          harness: "copilot",
+          supported: true,
+          workspaceSupported: true,
+          installedUser: true,
+          installedWorkspace: false,
+          overwriteRequired: true,
+        },
+        {
+          harness: "codex",
+          supported: false,
+          reason: "Codex installs only from marketplaces it knows",
+          workspaceSupported: true,
+          installedUser: false,
+          installedWorkspace: false,
+          overwriteRequired: false,
+        },
+        {
+          harness: "gemini",
+          supported: false,
+          reason: "Gemini CLI reads `gemini-extension.json`",
+          workspaceSupported: true,
+          installedUser: false,
+          installedWorkspace: false,
+          overwriteRequired: false,
+        },
+      ],
     }),
     install: async (req) => {
       calls.install.push(req);
@@ -249,10 +283,12 @@ describe("AgentPluginsPage", () => {
     fireEvent.click(previewButton);
     await within(installDlg).findByLabelText("Target harness");
 
+    expect(within(installDlg).queryByLabelText("Replace the existing plugin directory")).toBeNull();
     const harness = within(installDlg).getByLabelText("Target harness");
     fireEvent.click(harness);
     const harnessList = await screen.findByRole("listbox", { name: "Target harness" });
-    expect(within(harnessList).getByText(/Gemini CLI.*unsupported manifest/)).toBeInTheDocument();
+    expect(within(harnessList).getByText(/Gemini CLI.*gemini-extension\.json/)).toBeInTheDocument();
+    expect(within(harnessList).getByText(/Codex.*marketplaces it knows/)).toBeInTheDocument();
     fireEvent.click(within(harnessList).getByText("GitHub Copilot"));
 
     const install = within(installDlg).getByRole("button", { name: "Trust & Install Plugin" });

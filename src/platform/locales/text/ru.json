@@ -10326,8 +10326,8 @@
   "Confirm static security scan warnings": "Подтвердить предупреждения статической проверки безопасности",
   "from plugin {id}": "из плагина {id}",
   "Target harness": "Целевой агент",
-  "requires a named marketplace": "требуется именованный маркетплейс",
   "unsupported manifest": "неподдерживаемый манифест",
   "Plugins installed by each agent harness, grouped by harness and scope. Changes update the harness's own configuration without staging or converting plugin files.": "Плагины, установленные каждым агентом, сгруппированы по агенту и области. Изменения записываются в собственную конфигурацию агента без промежуточного копирования или преобразования файлов плагина.",
-  "Replace the existing plugin directory": "Заменить существующую папку плагина"
+  "Replace the existing plugin directory": "Заменить существующую папку плагина",
+  "Copilot enables plugins for one repository only when they come from a marketplace.": "Copilot включает плагины для отдельного репозитория, только если они получены из маркетплейса."
 }

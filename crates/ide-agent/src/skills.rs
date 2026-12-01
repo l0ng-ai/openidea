@@ -359,11 +359,13 @@ pub fn discover_skills_with_agent_plugins(
             if let Ok(text) = std::fs::read_to_string(proj.dir.join("SKILL.md")) {
                 let mut skill = parse_skill_file(&proj.dir, &folder, &text, proj.source);
                 skill.plugin_id = Some(proj.plugin_id.clone());
+                skill.plugin_name = Some(proj.plugin_name.clone());
                 push_skill(skill);
             }
         } else {
             for mut skill in skills_of(&proj.dir, proj.source) {
                 skill.plugin_id = Some(proj.plugin_id.clone());
+                skill.plugin_name = Some(proj.plugin_name.clone());
                 push_skill(skill);
             }
         }
@@ -491,6 +493,7 @@ fn parse_skill_file(dir: &Path, folder: &str, text: &str, source: AgentSkillSour
         valid: warnings.is_empty(),
         warnings,
         plugin_id: None,
+        plugin_name: None,
     }
 }
 
@@ -1018,6 +1021,7 @@ mod tests {
             valid: true,
             warnings: Vec::new(),
             plugin_id: None,
+            plugin_name: None,
         }
     }
 

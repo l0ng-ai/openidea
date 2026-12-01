@@ -164,6 +164,14 @@ pub struct RepoRef<'a> {
 pub trait SkillSourceFetcher: Send + Sync {
     fn default_branch(&self, owner: &str, repo: &str, cancel: &CancellationToken) -> IdeResult<String>;
     fn git_commit_sha(&self, target: RepoRef<'_>, cancel: &CancellationToken) -> IdeResult<String>;
+    /// The root tree SHA recorded in commit `commit_sha`.
+    fn git_commit_tree_sha(
+        &self,
+        owner: &str,
+        repo: &str,
+        commit_sha: &str,
+        cancel: &CancellationToken,
+    ) -> IdeResult<String>;
     fn git_tree(&self, target: RepoRef<'_>, cancel: &CancellationToken) -> IdeResult<GitTree>;
     fn read_blob(
         &self,
@@ -262,6 +270,38 @@ impl SkillSourceFetcher for GitHubHttpFetcher {
             ));
         }
         Ok(meta.sha)
+    }
+
+    fn git_commit_tree_sha(
+        &self,
+        owner: &str,
+        repo: &str,
+        commit_sha: &str,
+        cancel: &CancellationToken,
+    ) -> IdeResult<String> {
+        #[derive(Deserialize)]
+        struct TreeRef {
+            sha: String,
+        }
+        #[derive(Deserialize)]
+        struct GitCommit {
+            tree: TreeRef,
+        }
+
+        validate_repo_coord(owner, "owner")?;
+        validate_repo_coord(repo, "repository")?;
+        if !is_git_object_id(commit_sha) {
+            return Err(IdeError::invalid("Invalid commit SHA"));
+        }
+        let url = format!("https://api.github.com/repos/{owner}/{repo}/git/commits/{commit_sha}");
+        let body = self.get_github_json(&url, MAX_REPO_META_BYTES, cancel)?;
+        let commit: GitCommit = serde_json::from_str(&body).map_err(|e| {
+            IdeError::new(ErrorKind::Protocol, format!("{owner}/{repo}@{commit_sha}: invalid Git commit: {e}"))
+        })?;
+        if !is_git_object_id(&commit.tree.sha) {
+            return Err(IdeError::new(ErrorKind::Protocol, format!("{owner}/{repo}@{commit_sha}: invalid tree SHA")));
+        }
+        Ok(commit.tree.sha)
     }
 
     fn read_blob(
@@ -701,6 +741,14 @@ pub(crate) fn fetch_and_scan_subtree(
         }
         None => fetcher.git_tree(target, cancel)?,
     };
+    if tree.truncated {
+        return Err(IdeError::new(
+            ErrorKind::Protocol,
+            format!(
+                "{owner}/{repo}@{git_ref}: GitHub returned a truncated file listing; the {noun} cannot be verified"
+            ),
+        ));
+    }
     let prefix = if normalized_subpath.is_empty() { String::new() } else { format!("{normalized_subpath}/") };
 
     let subtree_entries: Vec<&GitTreeEntry> = tree
@@ -1232,6 +1280,31 @@ fn create_parent_dirs_no_follow(root: &Path, rel: &Path) -> IdeResult<()> {
     Ok(())
 }
 
+/// Creates `target` below the validated `anchor` without following symlinks in any directory
+/// between them, so writes stay inside the store `anchor` names.
+fn create_dirs_below_anchor(anchor: &Path, target: &Path) -> IdeResult<()> {
+    std::fs::create_dir_all(anchor)?;
+    let rel = target
+        .strip_prefix(anchor)
+        .map_err(|_| IdeError::invalid(format!("{} is outside {}", target.display(), anchor.display())))?;
+    let mut dir = anchor.to_path_buf();
+    for component in rel.components() {
+        if !matches!(component, Component::Normal(_)) {
+            return Err(IdeError::invalid(format!("{} is not a plain path below the store", target.display())));
+        }
+        dir.push(component);
+        match std::fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(IdeError::invalid(format!("{} passes through a symlink or file", dir.display())));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir(&dir)?,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
 /// Whether the symlink at `link` resolves strictly inside `root` (canonical), following links on disk.
 /// Components that do not exist are resolved lexically.
 #[cfg(unix)]
@@ -1339,6 +1412,7 @@ pub fn install_skill(
 
     write_staged_subtree(
         &target_root,
+        &target_root,
         &bundle.skill_name,
         req.overwrite,
         "Skill",
@@ -1352,6 +1426,7 @@ pub fn install_skill(
 /// under `target_root`, verifies created symlinks stay inside the folder, and swaps into `<target_root>/<folder_name>`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_staged_subtree(
+    anchor: &Path,
     target_root: &Path,
     folder_name: &str,
     overwrite: bool,
@@ -1360,9 +1435,24 @@ pub(crate) fn write_staged_subtree(
     in_root_symlinks: &[(PathBuf, PathBuf)],
     extra_files: &[(&str, &[u8])],
 ) -> IdeResult<PathBuf> {
-    std::fs::create_dir_all(target_root)?;
+    create_dirs_below_anchor(anchor, target_root)?;
+    if folder_name.is_empty() || !Path::new(folder_name).components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err(IdeError::invalid(format!("Invalid {} folder name", noun_cap.to_ascii_lowercase())));
+    }
     let final_dir = target_root.join(folder_name);
-    if final_dir.exists() && !overwrite {
+    let existing = match std::fs::symlink_metadata(&final_dir) {
+        Ok(meta) if meta.is_dir() => true,
+        Ok(_) => {
+            return Err(IdeError::invalid(format!(
+                "{} is a symlink or file, not a {} folder",
+                final_dir.display(),
+                noun_cap.to_ascii_lowercase()
+            )));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e.into()),
+    };
+    if existing && !overwrite {
         return Err(IdeError::new(
             ErrorKind::AlreadyExists,
             format!("{noun_cap} `{folder_name}` is already installed in {}", target_root.display()),
@@ -1418,7 +1508,7 @@ pub(crate) fn write_staged_subtree(
                 }
             }
         }
-        let backup = if final_dir.exists() {
+        let backup = if existing {
             let bak = target_root.join(format!(".old-{folder_name}-{nonce}"));
             std::fs::rename(&final_dir, &bak)?;
             Some(bak)
@@ -1673,6 +1763,19 @@ mod tests {
                 .get(target.git_ref)
                 .map(|_| git_blob_id(format!("commit:{}", target.git_ref).as_bytes()))
                 .ok_or_else(|| IdeError::not_found(format!("unknown ref {}", target.git_ref)))
+        }
+        fn git_commit_tree_sha(
+            &self,
+            _owner: &str,
+            _repo: &str,
+            commit_sha: &str,
+            _cancel: &CancellationToken,
+        ) -> IdeResult<String> {
+            self.trees
+                .iter()
+                .find(|(git_ref, _)| git_blob_id(format!("commit:{git_ref}").as_bytes()) == commit_sha)
+                .map(|(_, tree)| tree.sha.clone())
+                .ok_or_else(|| IdeError::not_found(format!("unknown commit {commit_sha}")))
         }
 
         fn read_blob(
@@ -2107,5 +2210,44 @@ mod tests {
         }
         let Err(err) = scan_local_subtree(tmp.path(), 3, 1 << 20, "plugin") else { panic!("symlinks must count") };
         assert!(err.to_string().contains("maximum of 3 files"), "{err}");
+    }
+
+    #[test]
+    fn truncated_tree_listings_are_rejected() {
+        let mut fetcher = FakeFetcher::new();
+        fetcher.add_tree("main", vec![("skills/a/SKILL.md", "100644", b"---\nname: a\ndescription: a\n---\n")]);
+        fetcher.trees.get_mut("main").unwrap().truncated = true;
+        let cancel = CancellationToken::new();
+        let target = RepoRef { owner: "o", repo: "r", git_ref: "main" };
+        let Err(err) = fetch_and_scan_subtree(&fetcher, target, "skills/a", None, 10, 1 << 20, "skill", &cancel) else {
+            panic!("a truncated listing cannot be verified")
+        };
+        assert!(err.to_string().contains("truncated"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staged_installs_do_not_follow_symlinks_below_the_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = tmp.path().join("store");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, store.join("mkt")).unwrap();
+        let files = vec![(PathBuf::from("plugin.json"), b"{}".to_vec(), false)];
+        let Err(err) = write_staged_subtree(&store, &store.join("mkt"), "plugin", false, "Plugin", &files, &[], &[])
+        else {
+            panic!("a symlinked marketplace folder must not be written through")
+        };
+        assert!(err.to_string().contains("symlink"), "{err}");
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none(), "nothing was written outside the store");
+
+        std::fs::create_dir_all(store.join("real")).unwrap();
+        std::os::unix::fs::symlink(&outside, store.join("real/plugin")).unwrap();
+        let Err(err) = write_staged_subtree(&store, &store.join("real"), "plugin", true, "Plugin", &files, &[], &[])
+        else {
+            panic!("an existing symlinked plugin folder must not be replaced through")
+        };
+        assert!(err.to_string().contains("symlink"), "{err}");
     }
 }

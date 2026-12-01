@@ -1433,6 +1433,7 @@ fn parse_cursor_mdc(path: &Path, rel: &str) -> Option<AgentMemoryEntry> {
         valid: true,
         warnings,
         plugin_id: None,
+        plugin_name: None,
     })
 }
 
@@ -1504,6 +1505,7 @@ fn parse_entry(
         valid: true,
         warnings,
         plugin_id: None,
+        plugin_name: None,
     })
 }
 

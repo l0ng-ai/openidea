@@ -985,7 +985,9 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
                                   )}
                                   {server.pluginId && (
                                     <span className={page.tag}>
-                                      {formatMessage(tx("from plugin {id}"), { id: server.pluginId })}
+                                      {formatMessage(tx("from plugin {id}"), {
+                                        id: server.pluginName ?? server.pluginId,
+                                      })}
                                     </span>
                                   )}
                                   {(server.agents ?? []).length === 0 ? (

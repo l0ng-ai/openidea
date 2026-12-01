@@ -469,7 +469,9 @@ function MemoryCard({
           <span className={styles.entryTitle}>{entry.title}</span>
           <span className={page.tag}>{kindLabel}</span>
           {entry.pluginId && (
-            <span className={page.tag}>{formatMessage(tx("from plugin {id}"), { id: entry.pluginId })}</span>
+            <span className={page.tag}>
+              {formatMessage(tx("from plugin {id}"), { id: entry.pluginName ?? entry.pluginId })}
+            </span>
           )}
           {(entry.paths?.length ?? 0) > 0 && (
             <span className={page.tag} title={entry.paths?.join(", ")}>

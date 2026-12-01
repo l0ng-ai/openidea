@@ -9609,8 +9609,8 @@
   "Confirm static security scan warnings": "已閱讀並確認靜態安全掃描警告",
   "from plugin {id}": "來自外掛 {id}",
   "Target harness": "目標代理",
-  "requires a named marketplace": "需要具名外掛市場",
   "unsupported manifest": "不支援的清單格式",
   "Plugins installed by each agent harness, grouped by harness and scope. Changes update the harness's own configuration without staging or converting plugin files.": "依代理與作用域顯示各代理原生安裝的外掛。變更會寫入目標代理自己的設定，不會暫存或轉換外掛檔案。",
-  "Replace the existing plugin directory": "取代既有的外掛目錄"
+  "Replace the existing plugin directory": "取代既有的外掛目錄",
+  "Copilot enables plugins for one repository only when they come from a marketplace.": "Copilot 僅能為單一儲存庫啟用來自外掛市場的外掛。"
 }

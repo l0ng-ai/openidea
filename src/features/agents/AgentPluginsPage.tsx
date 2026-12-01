@@ -10,6 +10,7 @@ import type {
   AgentMarketplaceBrowseResult,
   AgentMarketplaceCandidate,
   AgentPluginCatalog,
+  AgentPluginInstallTarget,
   AgentPluginPreview,
   AgentPluginSource,
   AgentPluginState,
@@ -50,24 +51,12 @@ const PLUGIN_HARNESSES = [
   { id: "gemini", label: "Gemini CLI" },
 ] as const;
 
+function pluginTarget(preview: AgentPluginPreview, harness: string): AgentPluginInstallTarget | undefined {
+  return preview.targets.find((t) => t.harness === harness);
+}
+
 function supportsPluginHarness(preview: AgentPluginPreview, harness: string): boolean {
-  switch (harness) {
-    case "claude":
-      return !!preview.marketplace && preview.formats.includes("claude");
-    case "copilot":
-      return preview.formats.includes("copilot") || preview.formats.includes("claude");
-    case "codex":
-      return (
-        !!preview.marketplace &&
-        (preview.formats.includes("codex") ||
-          preview.formats.includes("claude") ||
-          preview.formats.includes("agentPluginsV1"))
-      );
-    case "gemini":
-      return preview.formats.includes("geminiExtension");
-    default:
-      return false;
-  }
+  return !!pluginTarget(preview, harness)?.supported;
 }
 
 function matchesTab(state: AgentPluginState, tab: SourceTab): boolean {
@@ -977,13 +966,15 @@ function InstallPluginDialog({
 
   const needsCapConsent = !!preview?.capabilities.requiresConsent;
   const hasScanWarnings = (preview?.scanWarnings?.length ?? 0) > 0;
-  const alreadyInstalled =
-    !!preview && (scope === "workspace" ? preview.alreadyInstalledWorkspace : preview.alreadyInstalledUser);
+  const target = preview ? pluginTarget(preview, harness) : undefined;
+  const overwriteRequired = !!target?.overwriteRequired;
+  const workspaceBlocked = scope === "workspace" && !!target && !target.workspaceSupported;
   const canInstall =
     !!preview &&
     !installing &&
-    supportsPluginHarness(preview, harness) &&
-    (!alreadyInstalled || overwrite) &&
+    !!target?.supported &&
+    !workspaceBlocked &&
+    (!overwriteRequired || overwrite) &&
     (!needsCapConsent || approveCaps) &&
     (!hasScanWarnings || confirmWarnings);
 
@@ -1090,20 +1081,28 @@ function InstallPluginDialog({
               <Select
                 aria-label={tx("Target harness")}
                 value={harness}
-                options={PLUGIN_HARNESSES.map((h) => ({
-                  value: h.id,
-                  label: supportsPluginHarness(preview, h.id)
-                    ? tx(h.label)
-                    : `${tx(h.label)} — ${tx(
-                        !preview.marketplace && (h.id === "claude" || h.id === "codex")
-                          ? "requires a named marketplace"
-                          : "unsupported manifest",
-                      )}`,
-                  disabled: !supportsPluginHarness(preview, h.id),
-                }))}
-                onChange={setHarness}
+                options={PLUGIN_HARNESSES.map((h) => {
+                  const t = pluginTarget(preview, h.id);
+                  return {
+                    value: h.id,
+                    label: t?.supported ? tx(h.label) : `${tx(h.label)} — ${t?.reason ?? tx("unsupported manifest")}`,
+                    disabled: !t?.supported,
+                  };
+                })}
+                onChange={(next) => {
+                  setHarness(next);
+                  setOverwrite(false);
+                }}
               />
             </div>
+            {workspaceBlocked && (
+              <div className={page.error} role="alert">
+                <Icon name="error" size={14} />
+                <span>
+                  <T>Copilot enables plugins for one repository only when they come from a marketplace.</T>
+                </span>
+              </div>
+            )}
 
             <div className={styles.capBox}>
               <div>
@@ -1145,7 +1144,7 @@ function InstallPluginDialog({
                 label={tx("Confirm static security scan warnings")}
               />
             )}
-            {(scope === "workspace" ? preview.alreadyInstalledWorkspace : preview.alreadyInstalledUser) && (
+            {overwriteRequired && (
               <Checkbox
                 checked={overwrite}
                 onChange={setOverwrite}

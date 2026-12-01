@@ -959,7 +959,6 @@ struct Task {
     skills_reload_pending: AtomicBool,
     /// Turned on when per-session memory overrides changed while a turn was busy; dropped once idle.
     memory_reload_pending: AtomicBool,
-    /// Turned on when per-session plugin overrides changed while a turn was busy; dropped once idle.
     /// Settings already sent this session (`(option, value)`), so a refusal is not retried.
     config_sent: Mutex<HashSet<(String, String)>>,
     dirty: Mutex<BTreeSet<(Session, usize)>>,
@@ -4832,10 +4831,7 @@ impl Task {
         }
         let memory_delivery = self.stage_memory(provider_id, cwd).await;
         if spec.driver == provider::Driver::Acp && provider::is_copilot_provider(provider_id) {
-            let mcp_overrides = {
-                let s = self.state.lock();
-                s.task.mcp_overrides.clone()
-            };
+            let mcp_overrides = self.state.lock().task.mcp_overrides.clone();
             for name in self.shared.mcp_servers_off_for_session(provider_id, &mcp_overrides) {
                 spec.args.push("--disable-mcp-server".into());
                 spec.args.push(name);

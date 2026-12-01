@@ -170,8 +170,8 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentMemorySettings)]
     pub memory: AgentMemorySettings,
-    /// Agent plugin bundle policies (`[agents.plugins]`): registered marketplaces, non-sensitive
-    /// config, and capability consent hashes. Enablement lives in each harness's native config.
+    /// Agent plugin bundle policies (`[agents.plugins]`): registered marketplaces and non-sensitive
+    /// config. Enablement lives in each harness's native config; capability consent is stored per machine.
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentPluginSettings)]
     pub plugins: AgentPluginSettings,
@@ -372,10 +372,6 @@ pub struct AgentPluginEntryPolicy {
     /// Non-sensitive `userConfig` / `variables` key-value pairs; sensitive values live in OS Keychain.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub config: BTreeMap<String, String>,
-    /// BLAKE3 digest of executable capabilities (stdio MCP commands + lifecycle hooks) approved by the user.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[specta(optional)]
-    pub approved_capabilities_hash: Option<String>,
 }
 
 /// Agent plugin bundle settings (`[agents.plugins]`).
@@ -385,7 +381,7 @@ pub struct AgentPluginSettings {
     /// Registered plugin marketplaces (`owner/repo[#ref]`, GitHub URL, or local directory/manifest path).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marketplaces: Vec<String>,
-    /// Per-plugin capability consent and non-sensitive native option hints.
+    /// Per-plugin non-sensitive native option hints, keyed by `<harness>:<plugin>@<marketplace>`.
     #[serde(deserialize_with = "or_default", skip_serializing_if = "BTreeMap::is_empty")]
     #[specta(type = BTreeMap<String, AgentPluginEntryPolicy>)]
     pub entries: BTreeMap<String, AgentPluginEntryPolicy>,

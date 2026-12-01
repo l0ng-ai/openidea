@@ -14,8 +14,8 @@ use crate::EnvSecrets;
 use crate::model::{
     AgentMarketplaceBrowseResult, AgentMarketplaceCandidate, AgentMarketplaceInfo, AgentMemoryEntry, AgentMemoryKind,
     AgentMemorySource, AgentPlugin, AgentPluginCapabilities, AgentPluginCatalog, AgentPluginConfigField,
-    AgentPluginConfigFieldKind, AgentPluginFormat, AgentPluginOrigin, AgentPluginPreview, AgentPluginSource,
-    AgentPluginState, AgentSkillSource, InstallAgentPluginRequest, McpKeyValue, McpScope, McpServer,
+    AgentPluginConfigFieldKind, AgentPluginFormat, AgentPluginInstallTarget, AgentPluginOrigin, AgentPluginPreview,
+    AgentPluginSource, AgentPluginState, AgentSkillSource, InstallAgentPluginRequest, McpKeyValue, McpScope, McpServer,
 };
 use crate::skill_installer::{
     FetchedSubtree, ParsedSource, RepoRef, SkillSourceFetcher, fetch_and_scan_subtree, parse_source,
@@ -77,6 +77,9 @@ pub struct PluginsPolicy {
     pub workspace: AgentPluginSettings,
     pub workspace_trusted: bool,
     pub workspace_roots: Vec<PathBuf>,
+    /// Capability approvals ([`capability_approval_key`]) the user granted on this machine. Kept
+    /// apart from settings, which only hold plugin configuration.
+    pub approved_capabilities: BTreeSet<String>,
 }
 
 impl Default for PluginsPolicy {
@@ -86,8 +89,16 @@ impl Default for PluginsPolicy {
             workspace: AgentPluginSettings::default(),
             workspace_trusted: true,
             workspace_roots: Vec::new(),
+            approved_capabilities: BTreeSet::new(),
         }
     }
+}
+
+/// Key recording that the user approved `plugin`'s current executable capabilities, or `None`
+/// when the plugin has nothing to approve.
+pub fn capability_approval_key(plugin: &AgentPlugin) -> Option<String> {
+    let hash = plugin.capabilities.capability_hash.as_deref()?;
+    Some(format!("{}#{hash}", plugin_policy_key(plugin)))
 }
 
 /// Skill root projected by an enabled agent plugin into `skills.rs`.
@@ -95,6 +106,7 @@ impl Default for PluginsPolicy {
 pub struct ProjectedSkillRoot {
     pub dir: PathBuf,
     pub plugin_id: String,
+    pub plugin_name: String,
     pub source: AgentSkillSource,
 }
 
@@ -114,7 +126,7 @@ pub fn normalize_provider_id(provider: &str) -> &str {
 /// A canonical path may appear once per harness/scope so each native config owns its toggle.
 pub fn discover_plugins(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<AgentPlugin> {
     let mut out: Vec<AgentPlugin> = Vec::new();
-    let mut path_index: Vec<(PathBuf, AgentPluginSource, McpScope, usize)> = Vec::new();
+    let mut path_index: Vec<(PathBuf, AgentPluginSource, McpScope, Option<PathBuf>)> = Vec::new();
     let mut used_ids: HashSet<String> = HashSet::new();
 
     let mut seen_ws: HashSet<PathBuf> = HashSet::new();
@@ -138,10 +150,10 @@ pub fn discover_plugins(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Agen
     let mut push = |mut plugin: AgentPlugin| {
         let canon = dunce::canonicalize(&plugin.root_path.0).unwrap_or_else(|_| plugin.root_path.0.clone());
         plugin.root_path = canon.clone().into();
-        if path_index
-            .iter()
-            .any(|(path, source, scope, _)| path == &canon && *source == plugin.source && *scope == plugin.scope)
-        {
+        let owner = plugin.workspace_root.as_ref().map(|root| root.0.clone());
+        if path_index.iter().any(|(path, source, scope, workspace)| {
+            path == &canon && *source == plugin.source && *scope == plugin.scope && *workspace == owner
+        }) {
             return;
         }
         let base_id = plugin.id.clone();
@@ -159,34 +171,12 @@ pub fn discover_plugins(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Agen
             }
         }
         plugin.id = unique_id;
-        let idx = out.len();
-        path_index.push((canon, plugin.source, plugin.scope, idx));
+        path_index.push((canon, plugin.source, plugin.scope, owner));
         out.push(plugin);
     };
 
-    // GitHub Copilot supports workspace-owned plugin directories. Claude, Codex,
-    // and Gemini keep installed files in their user stores and scope enablement
-    // through workspace settings.
-    for ws in &all_ws {
-        for (dir, mkt) in scan_plugin_container(&ws.join(".github/plugins"), true) {
-            if let Some(mut p) =
-                inspect_plugin_dir(&dir, AgentPluginSource::CopilotUser, McpScope::Workspace, mkt.as_deref(), true)
-            {
-                if let Some(enabled) = native_plugin_enabled(
-                    AgentPluginSource::CopilotUser,
-                    McpScope::Workspace,
-                    None,
-                    Some(ws),
-                    &p.name,
-                    p.marketplace.as_deref(),
-                ) {
-                    p.default_enabled = enabled;
-                }
-                push(p);
-            }
-        }
-    }
-
+    // Every harness keeps installed files in its user store; workspace rows are the user-store
+    // plugins a workspace's native settings enable or disable.
     if let Some(home) = home {
         // GitHub Copilot (`~/.copilot/installed-plugins/*` + `config.json` / `settings.json`).
         for (dir, mkt, ext_enabled) in discover_copilot_plugins(&home.join(".copilot")) {
@@ -198,6 +188,32 @@ pub fn discover_plugins(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Agen
                 }
                 push(p.clone());
                 push_workspace_scoped_copies(&mut push, p, &all_ws, Some(home));
+            }
+        }
+
+        // Copilot plugins a repository enables from a local marketplace, loaded live.
+        for workspace in &all_ws {
+            let repo_settings = workspace.join(".github/copilot/settings.json");
+            for (key, enabled) in json_plugin_enabled_map(&repo_settings) {
+                let Some((name, marketplace)) = key.rsplit_once('@') else { continue };
+                let Some(dir) = copilot_live_plugin_dir_in(
+                    &[repo_settings.clone(), home.join(".copilot/settings.json")],
+                    name,
+                    marketplace,
+                ) else {
+                    continue;
+                };
+                if let Some(mut p) = inspect_plugin_dir(
+                    &dir,
+                    AgentPluginSource::CopilotUser,
+                    McpScope::Workspace,
+                    Some(marketplace),
+                    true,
+                ) {
+                    p.workspace_root = Some(workspace.clone().into());
+                    p.default_enabled = enabled;
+                    push(p);
+                }
             }
         }
 
@@ -236,6 +252,7 @@ pub fn discover_plugins(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Agen
                         (None, true) => p.default_enabled = false,
                         (None, false) => continue,
                     }
+                    p.workspace_root = Some(workspace.clone().into());
                     push(p);
                 }
             } else if let Some(mut p) =
@@ -306,6 +323,7 @@ fn push_workspace_scoped_copies(
         };
         let mut scoped = plugin.clone();
         scoped.scope = McpScope::Workspace;
+        scoped.workspace_root = Some(workspace.clone().into());
         scoped.default_enabled = enabled;
         push(scoped);
     }
@@ -333,7 +351,11 @@ fn source_for_harness(harness: &str) -> IdeResult<AgentPluginSource> {
 fn supports_harness(formats: &[AgentPluginFormat], harness: &str) -> bool {
     match normalize_provider_id(harness) {
         "claude" => formats.contains(&AgentPluginFormat::Claude),
-        "copilot" => formats.contains(&AgentPluginFormat::Copilot) || formats.contains(&AgentPluginFormat::Claude),
+        "copilot" => {
+            formats.contains(&AgentPluginFormat::Copilot)
+                || formats.contains(&AgentPluginFormat::Claude)
+                || formats.contains(&AgentPluginFormat::AgentPluginsV1)
+        }
         "codex" => {
             formats.contains(&AgentPluginFormat::Codex)
                 || formats.contains(&AgentPluginFormat::Claude)
@@ -344,37 +366,44 @@ fn supports_harness(formats: &[AgentPluginFormat], harness: &str) -> bool {
     }
 }
 
+/// The harness's plugin store; installs never write outside it.
+fn native_store_root(source: AgentPluginSource, user_home: Option<&Path>) -> IdeResult<PathBuf> {
+    let home = user_home.ok_or_else(|| IdeError::unavailable("Cannot locate user home directory"))?;
+    Ok(home.join(match source {
+        AgentPluginSource::ClaudeUser => ".claude/plugins/cache",
+        AgentPluginSource::CopilotUser => ".copilot/installed-plugins",
+        AgentPluginSource::CodexUser => ".codex/plugins/cache",
+        AgentPluginSource::GeminiUser => ".gemini/extensions",
+    }))
+}
+
+/// A marketplace or plugin name used verbatim as one folder name, as the harness CLIs do.
+fn store_segment(raw: &str, what: &str) -> IdeResult<String> {
+    let name = raw.trim();
+    let safe = !name.is_empty()
+        && !matches!(name, "." | "..")
+        && !name.starts_with('.')
+        && !name.chars().any(|c| matches!(c, '/' | '\\' | ':') || c.is_control());
+    if safe { Ok(name.to_owned()) } else { Err(IdeError::invalid(format!("Invalid {what} name `{name}`"))) }
+}
+
 fn native_plugin_dir(
     source: AgentPluginSource,
-    scope: McpScope,
     user_home: Option<&Path>,
-    workspace_root: Option<&Path>,
     marketplace: Option<&str>,
 ) -> IdeResult<PathBuf> {
-    let workspace =
-        || workspace_root.ok_or_else(|| IdeError::invalid("Open a trusted project to install workspace agent plugins"));
-    Ok(match (source, scope) {
-        (AgentPluginSource::ClaudeUser, _) => user_home
-            .ok_or_else(|| IdeError::unavailable("Cannot locate user home directory"))?
-            .join(".claude/plugins/cache")
-            .join(
-                marketplace
-                    .filter(|name| !name.trim().is_empty())
-                    .map(sanitize_plugin_slug)
-                    .ok_or_else(|| IdeError::invalid("Claude Code plugins require a named marketplace"))?,
-            ),
-        (AgentPluginSource::CopilotUser, McpScope::User) => user_home
-            .ok_or_else(|| IdeError::unavailable("Cannot locate user home directory"))?
-            .join(".copilot/installed-plugins")
-            .join(marketplace.map(sanitize_plugin_slug).filter(|s| !s.is_empty()).unwrap_or_else(|| "_direct".into())),
-        (AgentPluginSource::CopilotUser, McpScope::Workspace) => workspace()?.join(".github/plugins"),
-        (AgentPluginSource::CodexUser, _) => user_home
-            .ok_or_else(|| IdeError::unavailable("Cannot locate user home directory"))?
-            .join(".codex/plugins/cache")
-            .join(marketplace.map(sanitize_plugin_slug).filter(|s| !s.is_empty()).unwrap_or_else(|| "_direct".into())),
-        (AgentPluginSource::GeminiUser, _) => user_home
-            .ok_or_else(|| IdeError::unavailable("Cannot locate user home directory"))?
-            .join(".gemini/extensions"),
+    let store = native_store_root(source, user_home)?;
+    let marketplace = marketplace.map(str::trim).filter(|m| !m.is_empty());
+    Ok(match source {
+        AgentPluginSource::ClaudeUser => store.join(store_segment(
+            marketplace.ok_or_else(|| IdeError::invalid("Claude Code plugins require a named marketplace"))?,
+            "marketplace",
+        )?),
+        AgentPluginSource::CopilotUser | AgentPluginSource::CodexUser => match marketplace {
+            Some(m) => store.join(store_segment(m, "marketplace")?),
+            None => store.join("_direct"),
+        },
+        AgentPluginSource::GeminiUser => store,
     })
 }
 
@@ -436,6 +465,15 @@ fn set_json_plugin_enabled(path: &Path, key: &str, enabled: bool) -> IdeResult<(
     write_native_text(path, &text)
 }
 
+/// Adds `parent_key.key` only when it is missing, leaving a user's existing entry untouched.
+fn set_json_object_member_if_absent(path: &Path, parent_key: &str, key: &str, value: &Value) -> IdeResult<()> {
+    let existing = read_json_object(path)?;
+    if existing.get(parent_key).and_then(Value::as_object).is_some_and(|parent| parent.contains_key(key)) {
+        return Ok(());
+    }
+    set_json_object_member(path, parent_key, key, value)
+}
+
 fn set_json_object_member(path: &Path, parent_key: &str, key: &str, value: &Value) -> IdeResult<()> {
     let mut text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -449,13 +487,7 @@ fn set_json_object_member(path: &Path, parent_key: &str, key: &str, value: &Valu
     write_native_text(path, &text)
 }
 
-fn set_codex_plugin_enabled(
-    path: &Path,
-    key: &str,
-    enabled: bool,
-    marketplace: Option<&str>,
-    codex_home: Option<&Path>,
-) -> IdeResult<()> {
+fn set_codex_plugin_enabled(path: &Path, key: &str, enabled: bool) -> IdeResult<()> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -467,8 +499,11 @@ fn set_codex_plugin_enabled(
         text.parse::<toml_edit::DocumentMut>()
             .map_err(|e| IdeError::invalid(format!("Invalid {}: {e}", path.display())))?
     };
+    let leading = take_comment_only_trivia(&mut document);
     if !document.contains_key("plugins") {
-        document["plugins"] = toml_edit::Item::Table(toml_edit::Table::new());
+        let mut table = toml_edit::Table::new();
+        table.set_implicit(true);
+        document["plugins"] = toml_edit::Item::Table(table);
     }
     let plugins = document["plugins"]
         .as_table_mut()
@@ -480,21 +515,7 @@ fn set_codex_plugin_enabled(
         .as_table_mut()
         .ok_or_else(|| IdeError::invalid(format!("{} [plugins.{key}] is not a table", path.display())))?;
     plugin["enabled"] = toml_edit::value(enabled);
-    if let (Some(marketplace), Some(codex_home)) = (marketplace, codex_home) {
-        let marketplaces = document
-            .entry("marketplaces")
-            .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
-            .as_table_mut()
-            .ok_or_else(|| IdeError::invalid(format!("{} [marketplaces] is not a table", path.display())))?;
-        let marketplace_root = codex_home.join(".codex/.tmp/marketplaces").join(marketplace);
-        if !marketplaces.contains_key(marketplace) && marketplace_root.is_dir() {
-            let mut entry = toml_edit::Table::new();
-            entry["source_type"] = toml_edit::value("local");
-            entry["source"] = toml_edit::value(marketplace_root.to_string_lossy().as_ref());
-            marketplaces.insert(marketplace, toml_edit::Item::Table(entry));
-        }
-    }
-    write_native_text(path, &document.to_string())
+    write_native_text(path, &format!("{leading}{document}"))
 }
 
 fn set_json_object_value_member(text: &mut String, parent_key: &str, key: &str, value: &str) -> Result<(), String> {
@@ -513,7 +534,7 @@ fn set_json_object_value_member(text: &mut String, parent_key: &str, key: &str, 
         return Ok(());
     }
 
-    let nested = format!("{{ {}: {value} }}", json_string(key));
+    let nested = format!("{{\n  {}: {}\n}}", json_string(key), indent_continuation_lines(value, "  ", "\n"));
     insert_json_object_member(text, &root, parent_key, &nested);
     Ok(())
 }
@@ -595,21 +616,49 @@ fn insert_json_object_member(text: &mut String, object: &JsonObject, key: &str, 
     let close = object.close;
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let line_start = text[..close].rfind('\n').map_or(0, |index| index + 1);
-    let close_indent = &text[line_start..close];
-    let close_indent = if close_indent.chars().all(char::is_whitespace) { close_indent } else { "" };
-    let needs_comma = object.members.last().is_some_and(|member| {
-        let tail = ide_core::jsonc::strip(&text[member.end..close]);
-        !tail.trim().starts_with(',')
-    });
-    let insertion = if text[..close].contains('\n') {
-        let child_indent = format!("{close_indent}  ");
-        format!("{}{newline}{child_indent}{}: {}", if needs_comma { "," } else { "" }, json_string(key), value)
-    } else if object.members.is_empty() {
-        format!(" {}: {} ", json_string(key), value)
+    let line_indent: String = text[line_start..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    let child_indent = format!("{line_indent}  ");
+    let value = indent_continuation_lines(value, &child_indent, newline);
+    let insertion = if object.members.is_empty() {
+        // An empty object (a new file's `{}` included) opens onto its own lines.
+        let before_close = text[..close].trim_end_matches([' ', '\t']).len();
+        text.replace_range(before_close..close, "");
+        let close = before_close;
+        let insertion = format!("{newline}{child_indent}{}: {value}{newline}{line_indent}", json_string(key));
+        let insertion = if text[..close].ends_with(['\n', '\r']) {
+            format!("{child_indent}{}: {value}{newline}{line_indent}", json_string(key))
+        } else {
+            insertion
+        };
+        text.insert_str(close, &insertion);
+        return;
     } else {
-        format!("{} {}: {}", if needs_comma { "," } else { "" }, json_string(key), value)
+        // Insert right after the last member (and its trailing comma), so the closing brace and
+        // any comments before it stay where they are.
+        let last_end = object.members.last().map_or(close, |member| member.end);
+        let after = skip_json_trivia(text, last_end);
+        let (at, comma) = if text.as_bytes().get(after) == Some(&b',') { (after + 1, "") } else { (last_end, ",") };
+        let multiline = text[object.members[0].start..close].contains('\n');
+        let insertion = if multiline {
+            format!("{comma}{newline}{child_indent}{}: {value}", json_string(key))
+        } else {
+            format!("{comma} {}: {value}", json_string(key))
+        };
+        (at, insertion)
     };
-    text.insert_str(close, &insertion);
+    text.insert_str(insertion.0, &insertion.1);
+}
+
+/// Indents every line of a multi-line JSON value after the first by `indent`.
+fn indent_continuation_lines(value: &str, indent: &str, newline: &str) -> String {
+    let mut lines = value.lines();
+    let mut out = lines.next().unwrap_or_default().to_owned();
+    for line in lines {
+        out.push_str(newline);
+        out.push_str(indent);
+        out.push_str(line);
+    }
+    out
 }
 
 fn json_string(value: &str) -> String {
@@ -827,41 +876,189 @@ fn set_plugin_enabled_locked(
     user_home: Option<&Path>,
     workspace_root: Option<&Path>,
 ) -> IdeResult<()> {
+    // A workspace row is enabled in the workspace that discovered it, not the window's primary root.
+    let workspace_root = plugin.workspace_root.as_ref().map(|root| root.0.as_path()).or(workspace_root);
     let path = native_settings_path(plugin.source, plugin.scope, user_home, workspace_root)?;
-    if plugin.source == AgentPluginSource::GeminiUser {
-        let scope_path = gemini_scope_path(plugin.scope, user_home, workspace_root)?;
-        return set_gemini_plugin_enabled(&path, &plugin.name, enabled, &scope_path);
-    }
-    if plugin.source == AgentPluginSource::CodexUser {
-        return set_codex_plugin_enabled(
-            &path,
-            &plugin_native_key(plugin),
-            enabled,
-            plugin.marketplace.as_deref(),
-            user_home,
-        );
-    }
-    set_json_plugin_enabled(&path, &plugin_native_key(plugin), enabled)?;
-    if plugin.source == AgentPluginSource::CopilotUser && plugin.scope == McpScope::User {
-        let config_path = user_home
-            .ok_or_else(|| IdeError::unavailable("Cannot locate user home directory"))?
-            .join(".copilot/config.json");
-        let mut config = read_json_object(&config_path)?;
-        if let Some(entries) = config.get_mut("installedPlugins").and_then(Value::as_array_mut) {
-            for entry in entries {
-                let cache_path = entry.get("cache_path").and_then(Value::as_str);
-                if cache_path.is_some_and(|p| dunce::canonicalize(p).ok().as_ref() == Some(&plugin.root_path.0))
-                    || entry.get("name").and_then(Value::as_str) == Some(plugin.name.as_str())
-                {
-                    entry["enabled"] = json!(enabled);
-                }
+    match (plugin.source, plugin.scope) {
+        (AgentPluginSource::GeminiUser, _) => {
+            let scope_path = gemini_scope_path(plugin.scope, user_home, workspace_root)?;
+            set_gemini_plugin_enabled(&path, &plugin.name, enabled, &scope_path)
+        }
+        (AgentPluginSource::CodexUser, _) => set_codex_plugin_enabled(&path, &plugin_native_key(plugin), enabled),
+        (AgentPluginSource::ClaudeUser, _) => set_json_plugin_enabled(&path, &plugin_native_key(plugin), enabled),
+        (AgentPluginSource::CopilotUser, McpScope::Workspace) => {
+            let key = copilot_marketplace_key(plugin).ok_or_else(|| {
+                IdeError::invalid("Copilot repository settings can only enable plugins from a marketplace")
+            })?;
+            set_json_plugin_enabled(&path, &key, enabled)
+        }
+        (AgentPluginSource::CopilotUser, McpScope::User) => {
+            // Mirrors `copilot plugin enable/disable`: marketplace plugins keep `enabledPlugins` in
+            // settings.json and their `installedPlugins` record in sync; direct installs only have the record.
+            if let Some(key) = copilot_marketplace_key(plugin) {
+                set_json_plugin_enabled(&path, &key, enabled)?;
             }
-            if let Some(entries) = config.get("installedPlugins") {
-                set_json_top_level_value(&config_path, "installedPlugins", entries)?;
+            let home = user_home.ok_or_else(|| IdeError::unavailable("Cannot locate user home directory"))?;
+            let updated = set_copilot_installed_enabled(&home.join(".copilot/config.json"), plugin, enabled)?;
+            if !updated && copilot_marketplace_key(plugin).is_none() {
+                return Err(IdeError::not_found(format!(
+                    "Copilot has no installed record for `{}`; reinstall it with Copilot",
+                    plugin.name
+                )));
             }
+            Ok(())
         }
     }
+}
+
+/// Records a Copilot install the way `copilot plugin install` does: an `installedPlugins` entry
+/// in `~/.copilot/config.json` and, for marketplace plugins, the marketplace in
+/// `extraKnownMarketplaces`. A workspace install stays off globally and is enabled by the
+/// repository's `.github/copilot/settings.json`.
+fn register_copilot_plugin(
+    plugin: &AgentPlugin,
+    user_home: Option<&Path>,
+    workspace_root: Option<&Path>,
+    provenance: &InstalledPluginProvenance,
+    enabled: bool,
+) -> IdeResult<()> {
+    let home = user_home.ok_or_else(|| IdeError::unavailable("Cannot locate user home directory"))?;
+    let live = copilot_installs_live(
+        plugin.source,
+        &provenance.source_kind,
+        provenance.marketplace.as_deref(),
+        provenance.marketplace_source.as_deref(),
+    );
+    if !live {
+        register_copilot_installed_record(home, plugin, provenance, enabled)?;
+    }
+    register_copilot_marketplace(plugin, user_home, workspace_root, provenance)
+}
+
+fn register_copilot_installed_record(
+    home: &Path,
+    plugin: &AgentPlugin,
+    provenance: &InstalledPluginProvenance,
+    enabled: bool,
+) -> IdeResult<()> {
+    let config = home.join(".copilot/config.json");
+    let mut root = read_json_object(&config)?;
+    let records = root
+        .entry("installedPlugins")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or_else(|| IdeError::invalid(format!("{}.installedPlugins is not an array", config.display())))?;
+    records.retain(|record| !copilot_record_matches(record, plugin));
+    let installed_source = match (provenance.source_kind.as_str(), &provenance.owner, &provenance.repo) {
+        ("github", Some(owner), Some(repo)) => {
+            let mut source = json!({ "source": "github", "repo": format!("{owner}/{repo}") });
+            if !provenance.subpath.is_empty() {
+                source["path"] = json!(provenance.subpath);
+            }
+            source
+        }
+        _ => json!({ "source": "local", "path": provenance.local_path.clone().unwrap_or_default() }),
+    };
+    records.push(json!({
+        "name": plugin.name,
+        "marketplace": plugin.marketplace.as_deref().filter(|m| *m != "_direct").unwrap_or_default(),
+        "version": plugin.version,
+        "installed_at": jiff::Timestamp::now().to_string(),
+        "cache_path": plugin.root_path.0,
+        "installed_source": installed_source,
+        "enabled": enabled && plugin.scope == McpScope::User,
+    }));
+    let records = Value::Array(records.clone());
+    set_json_top_level_value(&config, "installedPlugins", &records)
+}
+
+fn register_copilot_marketplace(
+    plugin: &AgentPlugin,
+    user_home: Option<&Path>,
+    workspace_root: Option<&Path>,
+    provenance: &InstalledPluginProvenance,
+) -> IdeResult<()> {
+    if let Some(marketplace) = provenance.marketplace.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        let source = match (provenance.source_kind.as_str(), &provenance.owner, &provenance.repo) {
+            ("github", Some(owner), Some(repo)) => json!({ "source": "github", "repo": format!("{owner}/{repo}") }),
+            _ => {
+                let path = provenance
+                    .marketplace_source
+                    .as_deref()
+                    .map(PathBuf::from)
+                    .map(|source| marketplace_root_dir(&source))
+                    .ok_or_else(|| {
+                        IdeError::invalid(format!(
+                            "Cannot register Copilot marketplace `{marketplace}` without its source"
+                        ))
+                    })?;
+                json!({ "source": "directory", "path": path.to_string_lossy() })
+            }
+        };
+        let settings = native_settings_path(plugin.source, plugin.scope, user_home, workspace_root)?;
+        set_json_object_member_if_absent(
+            &settings,
+            "extraKnownMarketplaces",
+            marketplace,
+            &json!({ "source": source }),
+        )?;
+    }
     Ok(())
+}
+
+/// The directory a marketplace manifest belongs to (`<root>/.claude-plugin/marketplace.json` → `<root>`).
+fn marketplace_root_dir(source: &Path) -> PathBuf {
+    if !source.is_file() {
+        return source.to_path_buf();
+    }
+    let parent = source.parent().unwrap_or(source);
+    for suffix in [".agents/plugins", ".github/plugin", ".claude-plugin", ".plugin"] {
+        if parent.ends_with(suffix) {
+            let depth = Path::new(suffix).components().count();
+            return parent.ancestors().nth(depth).unwrap_or(parent).to_path_buf();
+        }
+    }
+    parent.to_path_buf()
+}
+
+/// `name@marketplace`, the key Copilot uses for marketplace plugins in `enabledPlugins`.
+fn copilot_marketplace_key(plugin: &AgentPlugin) -> Option<String> {
+    plugin
+        .marketplace
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && *m != "_direct")
+        .map(|m| format!("{}@{m}", plugin.name))
+}
+
+/// Whether a Copilot `installedPlugins` record is exactly this plugin: same cache path, or the same
+/// name and marketplace (`""` for direct installs).
+fn copilot_record_matches(record: &Value, plugin: &AgentPlugin) -> bool {
+    if let Some(cache_path) = record.get("cache_path").and_then(Value::as_str) {
+        let canon = dunce::canonicalize(cache_path).unwrap_or_else(|_| PathBuf::from(cache_path));
+        if canon == plugin.root_path.0 {
+            return true;
+        }
+    }
+    let marketplace = plugin.marketplace.as_deref().filter(|m| *m != "_direct").unwrap_or_default();
+    record.get("name").and_then(Value::as_str) == Some(plugin.name.as_str())
+        && record.get("marketplace").and_then(Value::as_str).unwrap_or_default() == marketplace
+}
+
+fn set_copilot_installed_enabled(config_path: &Path, plugin: &AgentPlugin, enabled: bool) -> IdeResult<bool> {
+    let mut config = read_json_object(config_path)?;
+    let Some(records) = config.get_mut("installedPlugins").and_then(Value::as_array_mut) else {
+        return Ok(false);
+    };
+    let mut updated = false;
+    for record in records.iter_mut().filter(|record| copilot_record_matches(record, plugin)) {
+        record["enabled"] = json!(enabled);
+        updated = true;
+    }
+    if updated {
+        set_json_top_level_value(config_path, "installedPlugins", &Value::Array(records.clone()))?;
+    }
+    Ok(updated)
 }
 
 fn register_native_plugin(
@@ -953,32 +1150,8 @@ fn register_native_plugin(
                 &json!({ "source": marketplace_source }),
             )?;
         }
-    } else if plugin.source == AgentPluginSource::CopilotUser && plugin.scope == McpScope::User {
-        let home = user_home.ok_or_else(|| IdeError::unavailable("Cannot locate user home directory"))?;
-        let path = home.join(".copilot/config.json");
-        let mut root = read_json_object(&path)?;
-        let entries = root
-            .entry("installedPlugins")
-            .or_insert_with(|| json!([]))
-            .as_array_mut()
-            .ok_or_else(|| IdeError::invalid(format!("{}.installedPlugins is not an array", path.display())))?;
-        entries.retain(|v| v.get("name").and_then(Value::as_str) != Some(plugin.name.as_str()));
-        entries.push(json!({
-            "name": plugin.name,
-            "marketplace": plugin.marketplace.clone().unwrap_or_default(),
-            "enabled": enabled,
-            "version": plugin.version,
-            "installed_at": jiff::Timestamp::now().to_string(),
-            "cache_path": plugin.root_path.0,
-            "source": {
-                "source": provenance.source_kind,
-                "repo": provenance.owner.as_ref().zip(provenance.repo.as_ref()).map(|(o,r)| format!("{o}/{r}")),
-                "sha": provenance.tree_sha,
-                "path": provenance.subpath
-            }
-        }));
-        let entries = root.get("installedPlugins").cloned().unwrap_or_else(|| json!([]));
-        set_json_top_level_value(&path, "installedPlugins", &entries)?;
+    } else if plugin.source == AgentPluginSource::CopilotUser {
+        register_copilot_plugin(plugin, user_home, workspace_root, provenance, enabled)?;
     }
     set_plugin_enabled_locked(plugin, enabled, user_home, workspace_root)
 }
@@ -1021,14 +1194,9 @@ pub fn resolve_plugins(
                 };
             }
 
-            let approved_hash = ws_pol
-                .filter(|_| trusted)
-                .and_then(|p| p.approved_capabilities_hash.as_deref())
-                .or_else(|| user_pol.and_then(|p| p.approved_capabilities_hash.as_deref()));
             // A consent-requiring plugin without a computed hash can never match an approval.
             let consent_required = plugin.capabilities.requires_consent
-                && (plugin.capabilities.capability_hash.is_none()
-                    || approved_hash != plugin.capabilities.capability_hash.as_deref());
+                && !capability_approval_key(&plugin).is_some_and(|key| policy.approved_capabilities.contains(&key));
             let origin = if consent_required { AgentPluginOrigin::Consent } else { AgentPluginOrigin::None };
 
             AgentPluginState { enabled: plugin.default_enabled && !consent_required, plugin, origin, consent_required }
@@ -1131,21 +1299,21 @@ pub fn projected_skill_roots(states: &[AgentPluginState], provider: Option<&str>
             _ => AgentSkillSource::Plugin,
         };
         for dir in collect_plugin_skill_dirs(&state.plugin.root_path.0) {
-            roots.push(ProjectedSkillRoot { dir, plugin_id: state.plugin.id.clone(), source: skill_source });
+            roots.push(ProjectedSkillRoot {
+                dir,
+                plugin_id: state.plugin.id.clone(),
+                plugin_name: state.plugin.display_name.clone(),
+                source: skill_source,
+            });
         }
     }
     roots
 }
 
-/// Workspace root used for `${CLAUDE_PROJECT_DIR}`/`${WORKSPACE_FOLDER}`: the root containing a
-/// workspace-local plugin, otherwise the primary root.
-fn plugin_workspace_root<'a>(plugin: &AgentPlugin, roots: &'a [PathBuf]) -> Option<&'a Path> {
-    let plugin_root = dunce::canonicalize(&plugin.root_path.0).unwrap_or_else(|_| plugin.root_path.0.clone());
-    roots
-        .iter()
-        .find(|root| plugin_root.starts_with(dunce::canonicalize(root).unwrap_or_else(|_| (*root).clone())))
-        .or_else(|| roots.first())
-        .map(PathBuf::as_path)
+/// Workspace root used for `${CLAUDE_PROJECT_DIR}`/`${WORKSPACE_FOLDER}`: the workspace that owns
+/// a workspace row, otherwise the primary root.
+fn plugin_workspace_root<'a>(plugin: &'a AgentPlugin, roots: &'a [PathBuf]) -> Option<&'a Path> {
+    plugin.workspace_root.as_ref().map(|root| root.0.as_path()).or_else(|| roots.first().map(PathBuf::as_path))
 }
 
 /// Returns inspectable MCP servers projected by enabled agent plugins. Native harnesses still
@@ -1190,6 +1358,7 @@ pub fn projected_mcp_servers(
                 agents: srv.agents,
                 unapproved: false,
                 plugin_id: Some(state.plugin.id.clone()),
+                plugin_name: Some(state.plugin.display_name.clone()),
             });
         }
     }
@@ -1249,6 +1418,7 @@ pub fn projected_memory_entries(states: &[AgentPluginState]) -> Vec<AgentMemoryE
                 valid: true,
                 warnings: Vec::new(),
                 plugin_id: Some(state.plugin.id.clone()),
+                plugin_name: Some(state.plugin.display_name.clone()),
             });
         }
     }
@@ -1384,7 +1554,7 @@ pub fn browse_marketplace(
         } else {
             format!("{}/{}/{root_dir}#{git_ref}", parsed.owner, parsed.repo)
         };
-        let (already_user, already_ws) = is_plugin_installed(&name, user_home, workspace_root);
+        let (already_user, already_ws) = plugin_installed_anywhere(&name, None, user_home, workspace_root);
         candidates.push(AgentMarketplaceCandidate {
             name,
             display_name,
@@ -1449,7 +1619,19 @@ pub fn preview_plugin(
         let scanned = scan_local_subtree(&canon, MAX_PLUGIN_FILES, MAX_PLUGIN_BYTES, "plugin")?;
         let inspected =
             inspect_fetched_subtree(&scanned, canon.file_name().and_then(|s| s.to_str()).unwrap_or("plugin"))?;
-        let (already_user, already_ws) = is_plugin_installed(&inspected.name, user_home, workspace_root);
+        let marketplace_source = marketplace
+            .and_then(|name| local_marketplace_source(&local_dir, name))
+            .map(|path| path.to_string_lossy().into_owned());
+        let targets = plugin_install_targets(
+            &inspected.name,
+            inspected.version.as_deref(),
+            None,
+            &inspected.formats,
+            marketplace,
+            marketplace_source.as_deref(),
+            user_home,
+            workspace_root,
+        );
         return Ok(AgentPluginPreview {
             source_kind: "local".into(),
             owner: None,
@@ -1460,9 +1642,7 @@ pub fn preview_plugin(
             subpath: String::new(),
             local_path: Some(canon.to_string_lossy().into_owned()),
             marketplace: marketplace.map(str::to_owned),
-            marketplace_source: marketplace
-                .and_then(|name| local_marketplace_source(&local_dir, name))
-                .map(|path| path.to_string_lossy().into_owned()),
+            marketplace_source,
             name: inspected.name,
             display_name: inspected.display_name,
             version: inspected.version,
@@ -1471,8 +1651,7 @@ pub fn preview_plugin(
             capabilities: inspected.capabilities,
             files: scanned.files,
             scan_warnings: scanned.scan_warnings,
-            already_installed_user: already_user,
-            already_installed_workspace: already_ws,
+            targets,
         });
     }
 
@@ -1487,7 +1666,16 @@ pub fn preview_plugin(
         fetch_and_scan_subtree(fetcher, target, &subpath, None, MAX_PLUGIN_FILES, MAX_PLUGIN_BYTES, "plugin", cancel)?;
     let fallback_name = subpath.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(&parsed.repo);
     let inspected = inspect_fetched_subtree(&scanned, fallback_name)?;
-    let (already_user, already_ws) = is_plugin_installed(&inspected.name, user_home, workspace_root);
+    let targets = plugin_install_targets(
+        &inspected.name,
+        inspected.version.as_deref(),
+        Some(&scanned.tree_sha),
+        &inspected.formats,
+        marketplace,
+        marketplace.map(|_| trimmed),
+        user_home,
+        workspace_root,
+    );
 
     Ok(AgentPluginPreview {
         source_kind: "github".into(),
@@ -1508,22 +1696,21 @@ pub fn preview_plugin(
         capabilities: inspected.capabilities,
         files: scanned.files,
         scan_warnings: scanned.scan_warnings,
-        already_installed_user: already_user,
-        already_installed_workspace: already_ws,
+        targets,
     })
 }
 
 /// Atomically installs a previewed agent plugin into the selected harness's native plugin directory,
 /// enforcing static scan confirmation,
 /// capability consent confirmation, and pinned `tree_sha` verification.
-/// Returns `(installed_dir, plugin_name, capability_hash)`.
+/// Returns `(installed_dir, capability_approval_key)`.
 pub fn install_plugin(
     fetcher: &dyn SkillSourceFetcher,
     req: &InstallAgentPluginRequest,
     user_home: Option<&Path>,
     workspace_root: Option<&Path>,
     cancel: &CancellationToken,
-) -> IdeResult<(PathBuf, String, Option<String>)> {
+) -> IdeResult<(PathBuf, Option<String>)> {
     let source = source_for_harness(&req.harness)?;
     if matches!(source, AgentPluginSource::ClaudeUser | AgentPluginSource::CodexUser)
         && req.marketplace.as_deref().is_none_or(|marketplace| marketplace.trim().is_empty())
@@ -1532,6 +1719,12 @@ pub fn install_plugin(
             "`{}` plugins must be installed from a named marketplace",
             normalize_provider_id(&req.harness)
         )));
+    }
+    if source == AgentPluginSource::CopilotUser
+        && req.scope == McpScope::Workspace
+        && req.marketplace.as_deref().is_none_or(|marketplace| marketplace.trim().is_empty())
+    {
+        return Err(IdeError::invalid("Copilot repository settings can only enable plugins from a marketplace"));
     }
 
     let (scanned, fallback_name, prov) = match req.source_kind.as_str() {
@@ -1585,7 +1778,14 @@ pub fn install_plugin(
                 .as_deref()
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| IdeError::invalid("Preview the plugin again before installing it"))?;
-            // `git_ref` names the previewed branch/tag; content is pinned by commit and tree SHA.
+            // `git_ref` names the previewed branch/tag; content is pinned by commit and tree SHA,
+            // and the commit must actually record the pinned tree.
+            let commit_tree = fetcher.git_commit_tree_sha(owner, repo, commit_sha, cancel)?;
+            if !commit_tree.eq_ignore_ascii_case(tree_sha) {
+                return Err(IdeError::invalid(
+                    "The previewed commit does not contain the pinned plugin tree; preview the plugin again",
+                ));
+            }
             let sub = fetch_and_scan_subtree(
                 fetcher,
                 RepoRef { owner, repo, git_ref: commit_sha },
@@ -1621,68 +1821,81 @@ pub fn install_plugin(
     }
 
     let inspected = inspect_fetched_subtree(&scanned, &fallback_name)?;
-    if !supports_harness(&inspected.formats, &req.harness) {
-        return Err(IdeError::invalid(format!(
-            "This plugin does not ship a manifest supported natively by `{}`",
-            normalize_provider_id(&req.harness)
-        )));
+    if let Some(reason) = plugin_install_blocker(
+        source,
+        &inspected.formats,
+        req.marketplace.as_deref(),
+        req.marketplace_source.as_deref(),
+        user_home,
+    ) {
+        return Err(IdeError::invalid(reason));
     }
+    let codex_marketplace_root = match (source, req.marketplace.as_deref()) {
+        (AgentPluginSource::CodexUser, Some(marketplace)) => {
+            codex_marketplace_registration(user_home, marketplace.trim(), req.marketplace_source.as_deref())
+                .map_err(IdeError::invalid)?
+        }
+        _ => None,
+    };
     if inspected.capabilities.requires_consent && !req.approve_capabilities {
         return Err(IdeError::invalid(
             "Approve the plugin's MCP server / lifecycle hook execution capabilities before installing",
         ));
     }
 
-    let target_container = native_plugin_dir(source, req.scope, user_home, workspace_root, req.marketplace.as_deref())?;
+    let copilot_live =
+        copilot_installs_live(source, &req.source_kind, req.marketplace.as_deref(), req.marketplace_source.as_deref());
+    let store = native_store_root(source, user_home)?;
+    let target_container = native_plugin_dir(source, user_home, req.marketplace.as_deref())?;
     let (target_parent, folder_name) = match source {
         AgentPluginSource::ClaudeUser | AgentPluginSource::CodexUser => {
-            let version = native_plugin_install_version(source, &inspected, &prov);
-            (target_container.join(sanitize_plugin_slug(&inspected.name)), version)
+            let version = native_plugin_install_version(source, inspected.version.as_deref(), prov.tree_sha.as_deref());
+            (target_container.join(store_segment(&inspected.name, "plugin")?), version)
         }
         AgentPluginSource::CopilotUser | AgentPluginSource::GeminiUser => {
-            (target_container, sanitize_plugin_slug(&inspected.name))
+            (target_container, store_segment(&inspected.name, "plugin")?)
         }
     };
-    let final_dir = write_staged_subtree(
-        &target_parent,
-        &folder_name,
-        req.overwrite,
-        "Plugin",
-        &scanned.regular_files,
-        &scanned.in_root_symlinks,
-        &[],
-    )?;
-    if source == AgentPluginSource::CodexUser {
-        install_codex_marketplace_source(
-            user_home,
-            req.marketplace.as_deref(),
-            &inspected.name,
-            inspected.version.as_deref(),
+    let final_dir = if copilot_live {
+        PathBuf::from(prov.local_path.as_deref().unwrap_or_default())
+    } else {
+        write_staged_subtree(
+            &store,
+            &target_parent,
+            &folder_name,
             req.overwrite,
+            "Plugin",
             &scanned.regular_files,
             &scanned.in_root_symlinks,
-        )?;
-    }
+            &[],
+        )?
+    };
 
     // Re-inspect the installed directory on disk so `${PLUGIN_ROOT}` inside `stdio_commands`
     // produces the exact on-disk `capability_hash` that `resolve_plugins` checks!
     let installed =
         inspect_plugin_dir(&final_dir, source_for_harness(&req.harness)?, req.scope, req.marketplace.as_deref(), true);
     let Some(mut plugin) = installed else {
-        let _ = std::fs::remove_dir_all(&final_dir);
+        if !copilot_live {
+            let _ = std::fs::remove_dir_all(&final_dir);
+        }
         return Err(IdeError::invalid(format!(
             "`{}` does not read the installed files as a plugin; nothing was registered",
             normalize_provider_id(&req.harness)
         )));
     };
-    let installed_cap_hash = plugin.capabilities.capability_hash.clone();
-    let policy_key = plugin_policy_key(&plugin);
+    let approval_key = capability_approval_key(&plugin);
     if matches!(source, AgentPluginSource::ClaudeUser | AgentPluginSource::CodexUser) {
         plugin.version = Some(folder_name.clone());
     }
+    if let (Some(root), Some(home), Some(marketplace)) =
+        (&codex_marketplace_root, user_home, req.marketplace.as_deref())
+    {
+        register_codex_local_marketplace(home, marketplace.trim(), root)?;
+    }
     register_native_plugin(&plugin, user_home, workspace_root, &prov, true)?;
 
-    Ok((final_dir, policy_key, installed_cap_hash))
+    Ok((final_dir, approval_key))
 }
 
 /// Resolves a plugin source's Git ref. Explicit refs (`#ref`, `/tree/<ref>`) must exist; only the
@@ -1703,76 +1916,18 @@ fn resolve_plugin_source_ref(
     fetcher.default_branch(&parsed.owner, &parsed.repo, cancel)
 }
 
-fn native_plugin_install_version(
-    source: AgentPluginSource,
-    inspected: &InspectedSubtreeMeta,
-    provenance: &InstalledPluginProvenance,
-) -> String {
-    if let Some(version) =
-        inspected.version.as_deref().map(str::trim).filter(|version| valid_plugin_version_segment(version))
-    {
+fn native_plugin_install_version(source: AgentPluginSource, version: Option<&str>, tree_sha: Option<&str>) -> String {
+    if let Some(version) = version.map(str::trim).filter(|version| valid_plugin_version_segment(version)) {
         return version.to_owned();
     }
     match source {
         AgentPluginSource::CodexUser => "local".to_owned(),
-        AgentPluginSource::ClaudeUser => provenance
-            .tree_sha
-            .as_deref()
+        AgentPluginSource::ClaudeUser => tree_sha
             .filter(|sha| sha.len() >= 12)
             .map(|sha| sha[..12].to_owned())
             .unwrap_or_else(|| "unknown".to_owned()),
         _ => unreachable!("only versioned plugin stores need a version"),
     }
-}
-
-fn install_codex_marketplace_source(
-    user_home: Option<&Path>,
-    marketplace: Option<&str>,
-    plugin_name: &str,
-    version: Option<&str>,
-    overwrite: bool,
-    regular_files: &[(PathBuf, Vec<u8>, bool)],
-    in_root_symlinks: &[(PathBuf, PathBuf)],
-) -> IdeResult<()> {
-    let home = user_home.ok_or_else(|| IdeError::unavailable("Cannot locate user home directory"))?;
-    let marketplace = marketplace
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .ok_or_else(|| IdeError::invalid("Codex plugins require a named marketplace"))?;
-    let marketplace = sanitize_plugin_slug(marketplace);
-    let plugin = sanitize_plugin_slug(plugin_name);
-    let marketplace_root = home.join(".codex/.tmp/marketplaces").join(&marketplace);
-    write_staged_subtree(
-        &marketplace_root.join("plugins"),
-        &plugin,
-        overwrite,
-        "Codex marketplace plugin",
-        regular_files,
-        in_root_symlinks,
-        &[],
-    )?;
-
-    let manifest_path = marketplace_root.join(".agents/plugins/marketplace.json");
-    let mut root = read_json_object(&manifest_path)?;
-    root.insert("name".to_owned(), json!(marketplace));
-    let plugins = root
-        .entry("plugins")
-        .or_insert_with(|| json!([]))
-        .as_array_mut()
-        .ok_or_else(|| IdeError::invalid(format!("{}.plugins is not an array", manifest_path.display())))?;
-    plugins.retain(|entry| entry.get("name").and_then(Value::as_str) != Some(plugin_name));
-    let mut entry = json!({
-        "name": plugin_name,
-        "source": format!("./plugins/{plugin}")
-    });
-    if let Some(version) = version {
-        entry["version"] = json!(version);
-    }
-    plugins.push(entry);
-    set_json_top_level_value(&manifest_path, "name", &json!(marketplace))?;
-    let plugins = root.get("plugins").cloned().unwrap_or_else(|| json!([]));
-    set_json_top_level_value(&manifest_path, "plugins", &plugins)?;
-    Ok(())
 }
 
 fn valid_plugin_version_segment(version: &str) -> bool {
@@ -1886,9 +2041,24 @@ fn inspect_fetched_subtree(scanned: &FetchedSubtree, fallback_name: &str) -> Ide
             has_canvas_or_app = true;
         }
     }
+    let mut inline_hooks: Vec<(String, Vec<u8>)> = Vec::new();
+    for (rel, _) in MANIFEST_CANDIDATES {
+        let Some(bytes) = file_map.get(*rel) else { continue };
+        let Ok(val) = parse_jsonc(&String::from_utf8_lossy(bytes)) else { continue };
+        let (paths, objects) = manifest_hook_declarations(rel, &val);
+        for path in paths {
+            if file_map.contains_key(path.as_str()) {
+                classify_hook_harness(&path, &mut native_harnesses);
+                hook_files.push(path);
+            }
+        }
+        inline_hooks.extend(objects);
+    }
+    hook_files.extend(inline_hooks.iter().map(|(label, _)| label.clone()));
     skill_names.sort();
     skill_names.dedup();
     hook_files.sort();
+    hook_files.dedup();
 
     if formats.is_empty()
         && skill_names.is_empty()
@@ -1902,13 +2072,12 @@ fn inspect_fetched_subtree(scanned: &FetchedSubtree, fallback_name: &str) -> Ide
             "Selected directory does not contain an agent plugin manifest (`plugin.json`, `.claude-plugin/plugin.json`, etc.), skills, MCP configuration, hooks, subagents, or commands",
         ));
     }
-    if formats.is_empty() {
-        formats.push(AgentPluginFormat::Copilot);
-    }
-
     let stdio_vec: Vec<String> = stdio_commands.into_iter().collect();
-    let mut hook_refs =
-        hook_files.iter().filter_map(|rel| file_map.get(rel.as_str()).map(|b| (rel.clone(), *b))).collect::<Vec<_>>();
+    let mut hook_refs: Vec<(String, Vec<u8>)> = hook_files
+        .iter()
+        .filter_map(|rel| file_map.get(rel.as_str()).map(|b| (rel.clone(), b.to_vec())))
+        .chain(inline_hooks)
+        .collect();
     let mut referenced_paths = BTreeSet::new();
     for (_, bytes) in &hook_refs {
         if let Ok(value) = parse_jsonc(&String::from_utf8_lossy(bytes)) {
@@ -1917,12 +2086,13 @@ fn inspect_fetched_subtree(scanned: &FetchedSubtree, fallback_name: &str) -> Ide
     }
     for rel in referenced_paths {
         if let Some(bytes) = file_map.get(rel.as_str()) {
-            hook_refs.push((rel, *bytes));
+            hook_refs.push((rel, bytes.to_vec()));
         }
     }
     hook_refs.sort_by(|a, b| a.0.cmp(&b.0));
     hook_refs.dedup_by(|a, b| a.0 == b.0);
-    let hook_digests: Vec<(&str, &[u8])> = hook_refs.iter().map(|(rel, bytes)| (rel.as_str(), *bytes)).collect();
+    let hook_digests: Vec<(&str, &[u8])> =
+        hook_refs.iter().map(|(rel, bytes)| (rel.as_str(), bytes.as_slice())).collect();
     let capability_hash = compute_capability_hash(&stdio_vec, &hook_digests);
     let requires_consent = capability_hash.is_some();
 
@@ -2276,11 +2446,13 @@ pub fn inspect_plugin_dir(
     let command_count = count_files_with_exts(&dir.join("commands"), &["md", "toml", "txt"])
         + count_files_with_exts(&dir.join("com.github.copilot/commands"), &["md"]);
 
-    let hook_paths = collect_plugin_hook_files(dir);
+    let (hook_paths, inline_hooks) = collect_plugin_hook_files(dir);
+    let canon_dir = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let mut hook_rel_names = Vec::new();
     let mut hook_bytes_owned: Vec<(String, Vec<u8>)> = Vec::new();
     for hp in hook_paths {
-        if let Ok(rel) = hp.strip_prefix(dir) {
+        let canon_hook = dunce::canonicalize(&hp).unwrap_or_else(|_| hp.clone());
+        if let Ok(rel) = canon_hook.strip_prefix(&canon_dir) {
             let rel_s = rel.to_string_lossy().replace('\\', "/");
             classify_hook_harness(&rel_s, &mut native_harnesses);
             if let Ok(bytes) = std::fs::read(&hp) {
@@ -2289,7 +2461,12 @@ pub fn inspect_plugin_dir(
             hook_rel_names.push(rel_s);
         }
     }
+    for (label, bytes) in inline_hooks {
+        hook_rel_names.push(label.clone());
+        hook_bytes_owned.push((label, bytes));
+    }
     hook_rel_names.sort();
+    hook_rel_names.dedup();
     hook_bytes_owned.sort_by(|a, b| a.0.cmp(&b.0));
 
     if dir.join(".lsp.json").is_file() || dir.join("lsp.json").is_file() {
@@ -2366,6 +2543,7 @@ pub fn inspect_plugin_dir(
         marketplace,
         source,
         scope,
+        workspace_root: None,
         also_in: Vec::new(),
         formats,
         root_path: dir.to_path_buf().into(),
@@ -2552,7 +2730,41 @@ fn collect_plugin_rule_files(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn collect_plugin_hook_files(root: &Path) -> Vec<PathBuf> {
+/// Hook files and inline hook objects a plugin manifest declares (`hooks`, or Codex's
+/// `extensions.com.openai.hooks`): plugin-relative paths, and `(<manifest>#<field>, JSON)` pairs
+/// that stand in for inline objects in the consent list and capability hash.
+fn manifest_hook_declarations(manifest_rel: &str, manifest: &Value) -> (Vec<String>, Vec<(String, Vec<u8>)>) {
+    let mut paths = Vec::new();
+    let mut inline = Vec::new();
+    let fields = [
+        ("hooks", manifest.get("hooks")),
+        ("extensions.com.openai.hooks", manifest.pointer("/extensions/com.openai/hooks")),
+    ];
+    for (field, decl) in fields {
+        let Some(decl) = decl else { continue };
+        let (items, indexed): (Vec<&Value>, bool) = match decl {
+            Value::Array(items) => (items.iter().collect(), true),
+            other => (vec![other], false),
+        };
+        for (index, item) in items.into_iter().enumerate() {
+            match item {
+                Value::String(raw) => paths.extend(hook_token_relative_path(raw)),
+                Value::Object(_) => {
+                    let label = if indexed {
+                        format!("{manifest_rel}#{field}[{index}]")
+                    } else {
+                        format!("{manifest_rel}#{field}")
+                    };
+                    inline.push((label, serde_json::to_vec(item).unwrap_or_default()));
+                }
+                _ => {}
+            }
+        }
+    }
+    (paths, inline)
+}
+
+fn collect_plugin_hook_files(root: &Path) -> (Vec<PathBuf>, Vec<(String, Vec<u8>)>) {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut push = |p: PathBuf| {
@@ -2570,20 +2782,21 @@ fn collect_plugin_hook_files(root: &Path) -> Vec<PathBuf> {
     for f in sorted_files_with_exts(&root.join("hooks"), &["json"]) {
         push(f);
     }
+    let mut inline = Vec::new();
     for (rel, _) in MANIFEST_CANDIDATES {
         if let Ok(raw) = std::fs::read_to_string(root.join(rel))
             && let Ok(val) = parse_jsonc(&raw)
         {
-            for hook_val in [val.get("hooks"), val.pointer("/extensions/com.openai/hooks")].into_iter().flatten() {
-                if let Some(s) = hook_val.as_str()
-                    && let Some(p) = resolve_file_within(root, s)
-                {
+            let (paths, objects) = manifest_hook_declarations(rel, &val);
+            for path in paths {
+                if let Some(p) = resolve_file_within(root, &path) {
                     push(p);
                 }
             }
+            inline.extend(objects);
         }
     }
-    out
+    (out, inline)
 }
 
 fn read_plugin_mcp_servers(
@@ -2992,7 +3205,9 @@ fn discover_copilot_plugins(copilot_dir: &Path) -> Vec<(PathBuf, Option<String>,
                 .map(str::to_owned);
             let name = obj.get("name").and_then(Value::as_str).unwrap_or_default();
             let cfg_enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-            let settings_override = lookup_plugin_bool(&disabled_by_settings, name, mkt.as_deref()).copied();
+            // Only marketplace plugins have an `enabledPlugins` key (`name@marketplace`).
+            let settings_override =
+                mkt.as_deref().and_then(|m| disabled_by_settings.get(&format!("{name}@{m}"))).copied();
             let effective = settings_override.unwrap_or(cfg_enabled);
             out.push((dir, mkt, Some(effective)));
         }
@@ -3002,12 +3217,63 @@ fn discover_copilot_plugins(copilot_dir: &Path) -> Vec<(PathBuf, Option<String>,
         let canon = dunce::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
         if seen.insert(canon) {
             let folder = dir.file_name().and_then(|s| s.to_str()).unwrap_or_default();
-            let settings_override = lookup_plugin_bool(&disabled_by_settings, folder, mkt.as_deref()).copied();
+            let settings_override =
+                mkt.as_deref().and_then(|m| disabled_by_settings.get(&format!("{folder}@{m}"))).copied();
             out.push((dir, mkt, settings_override));
         }
     }
 
+    // Plugins Copilot loads live from a local directory marketplace: only `enabledPlugins` and the
+    // marketplace's `extraKnownMarketplaces` entry record them; nothing is copied.
+    for (key, enabled) in &disabled_by_settings {
+        let Some((name, marketplace)) = key.rsplit_once('@') else { continue };
+        let Some(dir) = copilot_live_plugin_dir(copilot_dir, name, marketplace) else { continue };
+        let canon = dunce::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        if seen.insert(canon) {
+            out.push((dir, Some(marketplace.to_owned()), Some(*enabled)));
+        }
+    }
+
     out
+}
+
+/// The folder of `name` in a local directory marketplace Copilot knows from `extraKnownMarketplaces`.
+fn copilot_live_plugin_dir(copilot_dir: &Path, name: &str, marketplace: &str) -> Option<PathBuf> {
+    copilot_live_plugin_dir_in(&[copilot_dir.join("settings.json")], name, marketplace)
+}
+
+/// Like [`copilot_live_plugin_dir`], reading `extraKnownMarketplaces` from the first of `settings`
+/// files that declares `marketplace` (repository settings before user settings).
+fn copilot_live_plugin_dir_in(settings: &[PathBuf], name: &str, marketplace: &str) -> Option<PathBuf> {
+    let source = settings.iter().find_map(|path| {
+        read_json_object(path).ok()?.get("extraKnownMarketplaces")?.get(marketplace)?.get("source").cloned()
+    })?;
+    if source.get("source").and_then(Value::as_str) != Some("directory") {
+        return None;
+    }
+    let root = PathBuf::from(source.get("path").and_then(Value::as_str)?);
+    let manifest = MARKETPLACE_MANIFEST_PATHS.iter().map(|rel| root.join(rel)).find(|path| path.is_file())?;
+    let value = parse_jsonc(&std::fs::read_to_string(manifest).ok()?).ok()?;
+    let plugin_root =
+        safe_marketplace_subpath(value.pointer("/metadata/pluginRoot").and_then(Value::as_str).unwrap_or_default())?;
+    let entry =
+        value.get("plugins")?.as_array()?.iter().find(|item| item.get("name").and_then(Value::as_str) == Some(name))?;
+    let (dir, _) = resolve_marketplace_entry_source(entry, &root, plugin_root);
+    let dir = PathBuf::from(dir);
+    dir.is_dir().then_some(dir)
+}
+
+/// Copilot loads plugins from a local directory marketplace in place instead of copying them.
+fn copilot_installs_live(
+    source: AgentPluginSource,
+    source_kind: &str,
+    marketplace: Option<&str>,
+    marketplace_source: Option<&str>,
+) -> bool {
+    source == AgentPluginSource::CopilotUser
+        && source_kind == "local"
+        && marketplace.is_some_and(|m| !m.trim().is_empty())
+        && marketplace_source.is_some_and(|path| Path::new(path).is_absolute())
 }
 
 struct ClaudeDiscoveredPlugin {
@@ -3145,6 +3411,11 @@ fn native_plugin_enabled(
         let scope_path = gemini_scope_path(scope, home, workspace_root).ok()?;
         return read_gemini_plugin_enabled(&path, name, &scope_path);
     }
+    if source == AgentPluginSource::CopilotUser {
+        // Copilot keys repository and user `enabledPlugins` by `name@marketplace` only.
+        let key = format!("{name}@{}", marketplace.filter(|m| !m.is_empty() && *m != "_direct")?);
+        return json_plugin_enabled_map(&path).get(&key).copied();
+    }
     let map = if source == AgentPluginSource::CodexUser {
         read_codex_plugin_states(&path)
     } else {
@@ -3239,7 +3510,8 @@ fn browse_local_marketplace(
                 if source_spec.is_empty() {
                     continue;
                 }
-                let (already_user, already_ws) = is_plugin_installed(&name, user_home, workspace_root);
+                let (already_user, already_ws) =
+                    plugin_installed_anywhere(&name, Some(&mkt_name), user_home, workspace_root);
                 candidates.push(AgentMarketplaceCandidate {
                     name,
                     display_name,
@@ -3269,7 +3541,7 @@ fn browse_local_marketplace(
     // Direct local plugin folder. The source only selects how metadata is read; the target
     // harness is chosen at install time.
     if let Some(plug) = inspect_plugin_dir(local_path, AgentPluginSource::CopilotUser, McpScope::User, None, true) {
-        let (already_user, already_ws) = is_plugin_installed(&plug.name, user_home, workspace_root);
+        let (already_user, already_ws) = plugin_installed_anywhere(&plug.name, None, user_home, workspace_root);
         return Ok(AgentMarketplaceBrowseResult {
             source: raw_source.to_owned(),
             marketplace_name: plug.display_name.clone(),
@@ -3542,7 +3814,7 @@ fn parse_marketplace_json_remote(
             _ => continue,
         };
 
-        let (already_user, already_ws) = is_plugin_installed(&name, user_home, workspace_root);
+        let (already_user, already_ws) = plugin_installed_anywhere(&name, Some(&mkt_name), user_home, workspace_root);
         out.push(AgentMarketplaceCandidate {
             name,
             display_name,
@@ -3561,32 +3833,285 @@ fn parse_marketplace_json_remote(
     Ok((mkt_name, out))
 }
 
-fn is_plugin_installed(name: &str, user_home: Option<&Path>, workspace_root: Option<&Path>) -> (bool, bool) {
-    let user_installed = user_home.is_some_and(|h| {
-        scan_versioned_plugin_container(&h.join(".claude/plugins/cache"), false).iter().any(|(p, _)| {
-            p.parent().and_then(Path::file_name).and_then(|s| s.to_str()).is_some_and(|folder| folder == name)
-        }) || scan_plugin_container(&h.join(".copilot/installed-plugins"), true)
-            .iter()
-            .any(|(path, _)| path.file_name().and_then(|s| s.to_str()) == Some(name))
-            || scan_versioned_plugin_container(&h.join(".codex/plugins/cache"), true).iter().any(|(p, _)| {
-                p.parent().and_then(Path::file_name).and_then(|s| s.to_str()).is_some_and(|folder| folder == name)
-            })
-            || h.join(".gemini/extensions").join(name).is_dir()
-    });
-    let ws_installed = workspace_root.is_some_and(|w| {
-        w.join(".github/plugins").join(name).is_dir()
-            || json_plugin_enabled_map(&w.join(".claude/settings.json"))
-                .keys()
-                .any(|key| key == name || key.starts_with(&format!("{name}@")))
-            || read_codex_plugin_states(&w.join(".codex/config.toml"))
-                .keys()
-                .any(|key| key == name || key.starts_with(&format!("{name}@")))
-            || user_home.is_some_and(|home| {
-                read_gemini_plugin_enabled(&home.join(".gemini/extensions/extension-enablement.json"), name, w)
-                    .is_some()
-            })
-    });
-    (user_installed, ws_installed)
+const INSTALL_SOURCES: [AgentPluginSource; 4] = [
+    AgentPluginSource::ClaudeUser,
+    AgentPluginSource::CopilotUser,
+    AgentPluginSource::CodexUser,
+    AgentPluginSource::GeminiUser,
+];
+
+/// Whether `source` records `name` (from `marketplace`) for the user and for `workspace_root`.
+fn plugin_installed_in(
+    source: AgentPluginSource,
+    name: &str,
+    marketplace: Option<&str>,
+    user_home: Option<&Path>,
+    workspace_root: Option<&Path>,
+) -> (bool, bool) {
+    let marketplace = marketplace.map(str::trim).filter(|m| !m.is_empty() && *m != "_direct");
+    let key = marketplace.map(|m| format!("{name}@{m}"));
+    match source {
+        AgentPluginSource::ClaudeUser => {
+            let (Some(home), Some(key)) = (user_home, key) else { return (false, false) };
+            let records = read_json_object(&home.join(".claude/plugins/installed_plugins.json"))
+                .ok()
+                .and_then(|root| root.get("plugins").and_then(|p| p.get(&key)).and_then(Value::as_array).cloned())
+                .unwrap_or_default();
+            let user = records.iter().any(|r| r.get("scope").and_then(Value::as_str) == Some("user"));
+            let workspace = workspace_root.is_some_and(|ws| {
+                let ws = dunce::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf());
+                records.iter().any(|r| {
+                    r.get("scope").and_then(Value::as_str) == Some("project")
+                        && r.get("projectPath")
+                            .and_then(Value::as_str)
+                            .is_some_and(|p| dunce::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p)) == ws)
+                })
+            });
+            (user, workspace)
+        }
+        AgentPluginSource::CopilotUser => {
+            let user = user_home.is_some_and(|home| {
+                let records = read_json_object(&home.join(".copilot/config.json"))
+                    .ok()
+                    .and_then(|root| root.get("installedPlugins").and_then(Value::as_array).cloned())
+                    .unwrap_or_default();
+                records.iter().any(|r| {
+                    r.get("name").and_then(Value::as_str) == Some(name)
+                        && r.get("marketplace").and_then(Value::as_str).unwrap_or_default() == marketplace.unwrap_or("")
+                }) || key
+                    .as_ref()
+                    .is_some_and(|k| json_plugin_enabled_map(&home.join(".copilot/settings.json")).contains_key(k))
+            });
+            let workspace = workspace_root.zip(key.as_ref()).is_some_and(|(ws, k)| {
+                json_plugin_enabled_map(&ws.join(".github/copilot/settings.json")).contains_key(k)
+            });
+            (user, workspace)
+        }
+        AgentPluginSource::CodexUser => {
+            let Some(key) = key else { return (false, false) };
+            let user =
+                user_home.is_some_and(|h| read_codex_plugin_states(&h.join(".codex/config.toml")).contains_key(&key));
+            let workspace = workspace_root
+                .is_some_and(|w| read_codex_plugin_states(&w.join(".codex/config.toml")).contains_key(&key));
+            (user, workspace)
+        }
+        AgentPluginSource::GeminiUser => {
+            let Some(home) = user_home else { return (false, false) };
+            let installed = home.join(".gemini/extensions").join(name).is_dir();
+            let workspace = installed
+                && workspace_root.is_some_and(|ws| {
+                    read_gemini_plugin_enabled(&home.join(".gemini/extensions/extension-enablement.json"), name, ws)
+                        .is_some()
+                });
+            (installed, workspace)
+        }
+    }
+}
+
+/// Whether any harness records `name` from `marketplace` (marketplace browse badges).
+fn plugin_installed_anywhere(
+    name: &str,
+    marketplace: Option<&str>,
+    user_home: Option<&Path>,
+    workspace_root: Option<&Path>,
+) -> (bool, bool) {
+    INSTALL_SOURCES.iter().fold((false, false), |(user, ws), source| {
+        let (u, w) = plugin_installed_in(*source, name, marketplace, user_home, workspace_root);
+        (user || u, ws || w)
+    })
+}
+
+fn harness_manifest_hint(source: AgentPluginSource) -> &'static str {
+    match source {
+        AgentPluginSource::ClaudeUser => "Claude Code reads `.claude-plugin/plugin.json`",
+        AgentPluginSource::CopilotUser => {
+            "Copilot reads `plugin.json`, `.plugin/plugin.json`, `.github/plugin/plugin.json`, or `.claude-plugin/plugin.json`"
+        }
+        AgentPluginSource::CodexUser => {
+            "Codex reads `.codex-plugin/plugin.json`, `.claude-plugin/plugin.json`, or an Agent Plugins `plugin.json`"
+        }
+        AgentPluginSource::GeminiUser => "Gemini CLI reads `gemini-extension.json`",
+    }
+}
+
+/// Why `source` cannot install this plugin, if it cannot.
+fn plugin_install_blocker(
+    source: AgentPluginSource,
+    formats: &[AgentPluginFormat],
+    marketplace: Option<&str>,
+    marketplace_source: Option<&str>,
+    user_home: Option<&Path>,
+) -> Option<String> {
+    if !supports_harness(formats, source_slug(source)) {
+        return Some(harness_manifest_hint(source).to_owned());
+    }
+    let marketplace = marketplace.map(str::trim).filter(|m| !m.is_empty());
+    match source {
+        AgentPluginSource::ClaudeUser if marketplace.is_none() => {
+            Some("Claude Code installs plugins only from a named marketplace".to_owned())
+        }
+        AgentPluginSource::CodexUser => match marketplace {
+            None => Some("Codex installs plugins only from a named marketplace".to_owned()),
+            Some(m) => codex_marketplace_registration(user_home, m, marketplace_source).err(),
+        },
+        _ => None,
+    }
+}
+
+/// Per-harness install eligibility and existing installs for a previewed plugin.
+#[allow(clippy::too_many_arguments)]
+fn plugin_install_targets(
+    name: &str,
+    version: Option<&str>,
+    tree_sha: Option<&str>,
+    formats: &[AgentPluginFormat],
+    marketplace: Option<&str>,
+    marketplace_source: Option<&str>,
+    user_home: Option<&Path>,
+    workspace_root: Option<&Path>,
+) -> Vec<AgentPluginInstallTarget> {
+    INSTALL_SOURCES
+        .iter()
+        .map(|&source| {
+            let reason = plugin_install_blocker(source, formats, marketplace, marketplace_source, user_home);
+            let (installed_user, installed_workspace) =
+                plugin_installed_in(source, name, marketplace, user_home, workspace_root);
+            let workspace_supported =
+                source != AgentPluginSource::CopilotUser || marketplace.is_some_and(|m| !m.trim().is_empty());
+            let source_kind =
+                if marketplace_source.is_some_and(|path| Path::new(path).is_absolute()) { "local" } else { "github" };
+            let overwrite_required = !copilot_installs_live(source, source_kind, marketplace, marketplace_source)
+                && native_install_dir(source, name, version, tree_sha, user_home, marketplace)
+                    .is_some_and(|dir| std::fs::symlink_metadata(dir).is_ok());
+            AgentPluginInstallTarget {
+                harness: source_slug(source).to_owned(),
+                supported: reason.is_none(),
+                reason,
+                workspace_supported,
+                installed_user,
+                installed_workspace,
+                overwrite_required,
+            }
+        })
+        .collect()
+}
+
+/// Folder an install of `name` would occupy in `source`'s user store.
+fn native_install_dir(
+    source: AgentPluginSource,
+    name: &str,
+    version: Option<&str>,
+    tree_sha: Option<&str>,
+    user_home: Option<&Path>,
+    marketplace: Option<&str>,
+) -> Option<PathBuf> {
+    let container = native_plugin_dir(source, user_home, marketplace).ok()?;
+    let slug = store_segment(name, "plugin").ok()?;
+    Some(match source {
+        AgentPluginSource::ClaudeUser | AgentPluginSource::CodexUser => {
+            container.join(&slug).join(native_plugin_install_version(source, version, tree_sha))
+        }
+        AgentPluginSource::CopilotUser | AgentPluginSource::GeminiUser => container.join(slug),
+    })
+}
+
+fn read_codex_marketplaces(config: &Path) -> BTreeSet<String> {
+    std::fs::read_to_string(config)
+        .ok()
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+        .and_then(|doc| {
+            doc.get("marketplaces")
+                .and_then(|m| m.as_table_like())
+                .map(|t| t.iter().map(|(k, _)| k.to_owned()).collect())
+        })
+        .unwrap_or_default()
+}
+
+/// A local Codex marketplace root (`.agents/plugins/marketplace.json` or
+/// `.claude-plugin/marketplace.json`, the manifests `codex plugin marketplace add` accepts) and its manifest.
+fn codex_local_marketplace_root(source: &Path) -> Option<(PathBuf, PathBuf)> {
+    let root = if source.is_file() {
+        let parent = source.parent()?;
+        if parent.ends_with(".agents/plugins") {
+            parent.parent()?.parent()?.to_path_buf()
+        } else if parent.ends_with(".claude-plugin") {
+            parent.parent()?.to_path_buf()
+        } else {
+            return None;
+        }
+    } else {
+        source.to_path_buf()
+    };
+    [".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json"]
+        .iter()
+        .map(|rel| root.join(rel))
+        .find(|manifest| manifest.is_file())
+        .map(|manifest| (root, manifest))
+}
+
+/// How Codex finds `marketplace`: already in `~/.codex/config.toml` (`Ok(None)`), or a local
+/// marketplace root to register the way `codex plugin marketplace add <path>` does (`Ok(Some(root))`).
+fn codex_marketplace_registration(
+    user_home: Option<&Path>,
+    marketplace: &str,
+    marketplace_source: Option<&str>,
+) -> Result<Option<PathBuf>, String> {
+    let home = user_home.ok_or_else(|| "Cannot locate user home directory".to_owned())?;
+    if read_codex_marketplaces(&home.join(".codex/config.toml")).contains(marketplace) {
+        return Ok(None);
+    }
+    let local = marketplace_source
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .and_then(|path| codex_local_marketplace_root(&path));
+    match local {
+        Some((root, manifest)) if read_marketplace_name(&manifest).as_deref() == Some(marketplace) => Ok(Some(root)),
+        _ => Err(format!(
+            "Codex installs only from marketplaces it knows; add `{marketplace}` with `codex plugin marketplace add` first"
+        )),
+    }
+}
+
+/// Registers a local marketplace in `~/.codex/config.toml` exactly as `codex plugin marketplace add <path>` does.
+fn register_codex_local_marketplace(home: &Path, marketplace: &str, root: &Path) -> IdeResult<()> {
+    let path = home.join(".codex/config.toml");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let mut document = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| IdeError::invalid(format!("Invalid {}: {e}", path.display())))?;
+    let leading = take_comment_only_trivia(&mut document);
+    let marketplaces = document
+        .entry("marketplaces")
+        .or_insert_with(|| {
+            let mut table = toml_edit::Table::new();
+            table.set_implicit(true);
+            toml_edit::Item::Table(table)
+        })
+        .as_table_mut()
+        .ok_or_else(|| IdeError::invalid(format!("{} [marketplaces] is not a table", path.display())))?;
+    if marketplaces.contains_key(marketplace) {
+        return Ok(());
+    }
+    let mut entry = toml_edit::Table::new();
+    entry["source_type"] = toml_edit::value("local");
+    entry["source"] = toml_edit::value(root.to_string_lossy().as_ref());
+    marketplaces.insert(marketplace, toml_edit::Item::Table(entry));
+    write_native_text(&path, &format!("{leading}{document}"))
+}
+
+/// A TOML file holding only comments parses them as trailing trivia, which `toml_edit` would
+/// print after newly added tables; take it so it can stay at the top.
+fn take_comment_only_trivia(document: &mut toml_edit::DocumentMut) -> String {
+    if !document.as_table().is_empty() {
+        return String::new();
+    }
+    let trailing = document.trailing().as_str().unwrap_or_default().to_owned();
+    document.set_trailing("");
+    trailing
 }
 
 fn json_plugin_enabled_map(path: &Path) -> BTreeMap<String, bool> {
@@ -3913,6 +4438,7 @@ mod tests {
         branch: String,
         trees: BTreeMap<String, GitTree>,
         blobs: BTreeMap<String, Vec<u8>>,
+        commit_trees: BTreeMap<String, String>,
     }
 
     impl FakeGitHub {
@@ -3936,7 +4462,7 @@ mod tests {
             let mut trees = BTreeMap::new();
             trees.insert("main".into(), tree.clone());
             trees.insert(tree_sha.to_owned(), tree);
-            Self { branch: "main".into(), trees, blobs }
+            Self { branch: "main".into(), trees, blobs, commit_trees: BTreeMap::new() }
         }
     }
 
@@ -3955,6 +4481,22 @@ mod tests {
                 .get(target.git_ref)
                 .map(|tree| tree.sha.clone())
                 .ok_or_else(|| IdeError::not_found(format!("missing tree {}", target.git_ref)))
+        }
+        fn git_commit_tree_sha(
+            &self,
+            _owner: &str,
+            _repo: &str,
+            commit_sha: &str,
+            _cancel: &CancellationToken,
+        ) -> IdeResult<String> {
+            // Commits and their root trees share SHAs in this fake, unless a test rewired them.
+            if let Some(tree) = self.commit_trees.get(commit_sha) {
+                return Ok(tree.clone());
+            }
+            self.trees
+                .get(commit_sha)
+                .map(|tree| tree.sha.clone())
+                .ok_or_else(|| IdeError::not_found(format!("missing commit {commit_sha}")))
         }
         fn read_blob(
             &self,
@@ -4270,16 +4812,14 @@ mod tests {
         let mut ws_settings = AgentPluginSettings::default();
         ws_settings.entries.insert(
             plugin_policy_key(&dg.plugin),
-            AgentPluginEntryPolicy {
-                config: BTreeMap::from([("poolMax".into(), "16".into())]),
-                approved_capabilities_hash: dg.plugin.capabilities.capability_hash.clone(),
-            },
+            AgentPluginEntryPolicy { config: BTreeMap::from([("poolMax".into(), "16".into())]) },
         );
         let approved_policy = PluginsPolicy {
             user: AgentPluginSettings::default(),
             workspace: ws_settings,
             workspace_trusted: true,
             workspace_roots: vec![ws.clone()],
+            approved_capabilities: capability_approval_key(&dg.plugin).into_iter().collect(),
         };
         let states_approved = resolve_plugins(discovered, &approved_policy, Some(&secrets));
         let dg_on = states_approved
@@ -4298,17 +4838,33 @@ mod tests {
         assert!(mcp[0].env.iter().any(|kv| kv.name == "PG_TOKEN" && kv.value == "${user_config.dbToken}"));
         assert!(mcp[0].env.iter().any(|kv| kv.name == "WS" && !kv.value.is_empty()));
 
+        // A second project in the window has its own Claude project install of the same plugin.
         let ws2 = tmp.path().join("ws2");
-        write(&ws2.join(".github/plugins/ws2-tool/plugin.json"), r#"{"name":"ws2-tool"}"#);
+        write(&ws2.join(".claude/settings.json"), r#"{"enabledPlugins":{"db-guard@acme":false}}"#);
+        let mut registry: Value = serde_json::from_str(
+            &std::fs::read_to_string(home.join(".claude/plugins/installed_plugins.json")).unwrap(),
+        )
+        .unwrap();
+        let mut second = registry["plugins"]["db-guard@acme"][0].clone();
+        second["projectPath"] = json!(ws2.to_string_lossy());
+        registry["plugins"]["db-guard@acme"].as_array_mut().unwrap().push(second);
+        write(&home.join(".claude/plugins/installed_plugins.json"), &registry.to_string());
         let roots = [ws.clone(), ws2.clone()];
-        let ws2_plugin = discover_plugins(&roots, Some(&home))
+        let ws2_row = discover_plugins(&roots, Some(&home))
             .into_iter()
-            .find(|p| p.name == "ws2-tool")
-            .expect("workspace-local plugin in the second root");
-        assert_eq!(
-            plugin_workspace_root(&ws2_plugin, &roots).map(|p| dunce::canonicalize(p).unwrap()),
-            Some(dunce::canonicalize(&ws2).unwrap()),
-            "workspace placeholders resolve against the root that holds the plugin"
+            .find(|p| {
+                p.name == "db-guard"
+                    && p.scope == McpScope::Workspace
+                    && p.workspace_root.as_ref().is_some_and(|root| root.0 == ws2)
+            })
+            .expect("a workspace row owned by the second project");
+        assert!(!ws2_row.default_enabled);
+        assert_eq!(plugin_workspace_root(&ws2_row, &roots), Some(ws2.as_path()));
+        set_plugin_enabled(&ws2_row, true, Some(&home), Some(&ws)).unwrap();
+        assert!(json_plugin_enabled_map(&ws2.join(".claude/settings.json"))["db-guard@acme"]);
+        assert!(
+            json_plugin_enabled_map(&ws.join(".claude/settings.json"))["db-guard@acme"],
+            "toggling the second project's row leaves the primary project's setting alone"
         );
 
         write(
@@ -4333,6 +4889,85 @@ mod tests {
         assert_eq!(proj_rules.len(), 1);
         assert_eq!(proj_rules[0].plugin_id.as_deref(), Some("db-guard@acme"));
         assert_eq!(proj_rules[0].paths, ["db/**/*.sql"]);
+    }
+
+    #[test]
+    fn new_native_json_files_are_written_as_indented_json() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        set_json_object_member_if_absent(
+            &path,
+            "extraKnownMarketplaces",
+            "m",
+            &json!({ "source": { "source": "directory", "path": "/x" } }),
+        )
+        .unwrap();
+        set_json_plugin_enabled(&path, "p@m", true).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\n  \"extraKnownMarketplaces\": {\n    \"m\": {\n      \"source\": {\n        \"path\": \"/x\",\n        \"source\": \"directory\"\n      }\n    }\n  },\n  \"enabledPlugins\": {\n    \"p@m\": true\n  }\n}\n"
+        );
+    }
+
+    #[test]
+    fn copilot_and_codex_toggles_touch_only_the_plugins_own_records() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let ws = tmp.path().join("ws");
+        let store = home.join(".copilot/installed-plugins");
+        let mut records = Vec::new();
+        for (marketplace, folder) in [("alpha", "alpha"), ("beta", "beta"), ("", "_direct")] {
+            let name = if marketplace.is_empty() { "solo" } else { "tool" };
+            let dir = store.join(folder).join(name);
+            write(&dir.join("plugin.json"), &format!(r#"{{"name":"{name}"}}"#));
+            records.push(json!({ "name": name, "marketplace": marketplace, "enabled": true, "cache_path": dir }));
+        }
+        write(&home.join(".copilot/config.json"), &json!({ "installedPlugins": records }).to_string());
+        let settings = "{\n  // mine\n  \"enabledPlugins\": { \"tool@alpha\": true, \"tool@beta\": true }\n}\n";
+        write(&home.join(".copilot/settings.json"), settings);
+        write(&ws.join(".github/copilot/settings.json"), r#"{"enabledPlugins":{"tool@alpha":true}}"#);
+
+        let found = discover_plugins(std::slice::from_ref(&ws), Some(&home));
+        let row = |name: &str, marketplace: Option<&str>, scope: McpScope| {
+            found
+                .iter()
+                .find(|p| p.name == name && p.marketplace.as_deref() == marketplace && p.scope == scope)
+                .unwrap_or_else(|| panic!("{name} {marketplace:?} {scope:?}"))
+                .clone()
+        };
+        set_plugin_enabled(&row("tool", Some("alpha"), McpScope::User), false, Some(&home), Some(&ws)).unwrap();
+        set_plugin_enabled(&row("solo", None, McpScope::User), false, Some(&home), Some(&ws)).unwrap();
+        set_plugin_enabled(&row("tool", Some("alpha"), McpScope::Workspace), false, Some(&home), Some(&ws)).unwrap();
+
+        let user_settings = json_plugin_enabled_map(&home.join(".copilot/settings.json"));
+        assert!(!user_settings["tool@alpha"]);
+        assert!(user_settings["tool@beta"], "a same-named plugin from another marketplace is untouched");
+        assert!(!user_settings.contains_key("solo"), "direct installs have no enabledPlugins key");
+        assert!(std::fs::read_to_string(home.join(".copilot/settings.json")).unwrap().contains("// mine"));
+        let config = parse_jsonc(&std::fs::read_to_string(home.join(".copilot/config.json")).unwrap()).unwrap();
+        let enabled = |name: &str, marketplace: &str| {
+            config["installedPlugins"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["name"] == name && r["marketplace"] == marketplace)
+                .unwrap()["enabled"]
+                .clone()
+        };
+        assert_eq!(enabled("tool", "alpha"), false);
+        assert_eq!(enabled("tool", "beta"), true);
+        assert_eq!(enabled("solo", ""), false);
+        assert!(!json_plugin_enabled_map(&ws.join(".github/copilot/settings.json"))["tool@alpha"]);
+
+        let codex = home.join(".codex/plugins/cache/m/codexy/1.0.0");
+        write(&codex.join(".codex-plugin/plugin.json"), r#"{"name":"codexy"}"#);
+        write(&home.join(".codex/config.toml"), "# keep\n");
+        let codex_row =
+            inspect_plugin_dir(&codex, AgentPluginSource::CodexUser, McpScope::User, Some("m"), true).unwrap();
+        set_plugin_enabled(&codex_row, false, Some(&home), Some(&ws)).unwrap();
+        let codex_text = std::fs::read_to_string(home.join(".codex/config.toml")).unwrap();
+        assert!(codex_text.starts_with("# keep\n") && !codex_text.contains("[marketplaces"), "{codex_text}");
+        assert!(!read_codex_plugin_states(&home.join(".codex/config.toml"))["codexy@m"]);
     }
 
     #[test]
@@ -4524,8 +5159,25 @@ mod tests {
             "pinned tree_sha mismatch rejected"
         );
 
+        // A commit that does not record the pinned tree is refused before anything is written.
+        let mut rewired = FakeGitHub::new(&[], tree_v1);
+        rewired.trees = gh_v1.trees.clone();
+        rewired.blobs = gh_v1.blobs.clone();
+        rewired.commit_trees.insert(tree_v1.to_owned(), "2222222222222222222222222222222222222222".to_owned());
+        let mismatch = install_plugin(
+            &rewired,
+            &InstallAgentPluginRequest { confirm_warnings: true, approve_capabilities: true, ..base_req.clone() },
+            Some(&home),
+            Some(&ws),
+            &cancel,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(mismatch.contains("does not contain the pinned plugin tree"), "{mismatch}");
+        assert!(!home.join(".claude/plugins/cache/acme-mkt").exists());
+
         // 4. Approved install succeeds and writes the native harness registration.
-        let (installed_dir, policy_key, cap_hash) = install_plugin(
+        let (installed_dir, approval_key) = install_plugin(
             &gh_v1,
             &InstallAgentPluginRequest { confirm_warnings: true, approve_capabilities: true, ..base_req.clone() },
             Some(&home),
@@ -4534,13 +5186,15 @@ mod tests {
         )
         .unwrap();
         let rediscovered = discover_plugins(&[], Some(&home));
-        assert_eq!(policy_key, "claude:cloud-ops@acme-mkt");
+        let approval_key = approval_key.expect("stdio MCP requires an approval");
+        assert!(approval_key.starts_with("claude:cloud-ops@acme-mkt#"), "{approval_key}");
         assert_eq!(
-            rediscovered.iter().find(|p| p.name == "cloud-ops").map(plugin_policy_key),
-            Some(policy_key.clone()),
-            "install and set_enabled must record consent under the same policy key"
+            rediscovered.iter().find(|p| p.name == "cloud-ops").and_then(capability_approval_key),
+            Some(approval_key.clone()),
+            "install and set_enabled must record consent under the same key"
         );
-        assert!(cap_hash.is_some());
+        let cap_hash =
+            rediscovered.iter().find(|p| p.name == "cloud-ops").and_then(|p| p.capabilities.capability_hash.clone());
         assert!(installed_dir.ends_with(".claude/plugins/cache/acme-mkt/cloud-ops/1.0.0"));
         assert_eq!(
             serde_json::from_str::<Value>(&std::fs::read_to_string(home.join(".claude/settings.json")).unwrap())
@@ -4558,26 +5212,23 @@ mod tests {
             "acme/plugins"
         );
 
-        let codex_dir = install_plugin(
-            &gh_v1,
-            &InstallAgentPluginRequest {
-                harness: "codex".into(),
-                confirm_warnings: true,
-                approve_capabilities: true,
-                ..base_req.clone()
-            },
-            Some(&home),
-            Some(&ws),
-            &cancel,
-        )
-        .unwrap()
-        .0;
+        let codex_request = InstallAgentPluginRequest {
+            harness: "codex".into(),
+            confirm_warnings: true,
+            approve_capabilities: true,
+            ..base_req.clone()
+        };
+        let unknown = install_plugin(&gh_v1, &codex_request, Some(&home), Some(&ws), &cancel).unwrap_err().to_string();
+        assert!(unknown.contains("codex plugin marketplace add"), "{unknown}");
+        // What `codex plugin marketplace add acme/plugins` records (Codex keeps its own clone).
+        let codex_config = "# mine\n[marketplaces.acme-mkt]\nsource_type = \"git\"\nsource = \"https://github.com/acme/plugins.git\"\n";
+        write(&home.join(".codex/config.toml"), codex_config);
+        let codex_dir = install_plugin(&gh_v1, &codex_request, Some(&home), Some(&ws), &cancel).unwrap().0;
         assert!(codex_dir.ends_with(".codex/plugins/cache/acme-mkt/cloud-ops/1.0.0"));
+        let codex_text = std::fs::read_to_string(home.join(".codex/config.toml")).unwrap();
+        assert!(codex_text.starts_with(codex_config), "{codex_text}");
         assert!(read_codex_plugin_states(&home.join(".codex/config.toml"))["cloud-ops@acme-mkt"]);
-        let codex_marketplace = home.join(".codex/.tmp/marketplaces/acme-mkt/.agents/plugins/marketplace.json");
-        let codex_manifest = parse_jsonc(&std::fs::read_to_string(codex_marketplace).unwrap()).unwrap();
-        assert_eq!(codex_manifest["name"], "acme-mkt");
-        assert_eq!(codex_manifest["plugins"][0]["source"], "./plugins/cloud-ops");
+        assert!(!home.join(".codex/.tmp").exists(), "OpenIDEA never writes Codex's marketplace snapshots");
 
         install_plugin(
             &gh_v1,
@@ -4629,6 +5280,125 @@ mod tests {
         let picked = scan_versioned_plugin_container(tmp.path(), false);
         assert_eq!(picked.len(), 1);
         assert!(picked[0].0.ends_with("v10.0"), "{:?}", picked[0].0);
+    }
+
+    #[test]
+    fn manifest_inline_and_custom_path_hooks_require_consent_with_matching_preview_and_install_hashes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("hooked");
+        write(
+            &dir.join(".claude-plugin/plugin.json"),
+            r#"{"name":"hooked","hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_ROOT}/bin/guard.sh"}]}]}}"#,
+        );
+        write(&dir.join(".plugin/plugin.json"), r#"{"name":"hooked","hooks":"./config/copilot-hooks.json"}"#);
+        write(&dir.join("config/copilot-hooks.json"), r#"{"hooks":{"sessionStart":[{"bash":"echo hi"}]}}"#);
+        write(&dir.join("bin/guard.sh"), "#!/bin/sh\necho guard\n");
+
+        let on_disk = inspect_plugin_dir(&dir, AgentPluginSource::ClaudeUser, McpScope::User, Some("m"), true).unwrap();
+        let scanned = scan_local_subtree(&dir, MAX_PLUGIN_FILES, MAX_PLUGIN_BYTES, "plugin").unwrap();
+        let preview = inspect_fetched_subtree(&scanned, "hooked").unwrap();
+        for hooks in [&on_disk.capabilities.hook_files, &preview.capabilities.hook_files] {
+            assert!(hooks.contains(&".claude-plugin/plugin.json#hooks".to_owned()), "{hooks:?}");
+            assert!(hooks.contains(&"config/copilot-hooks.json".to_owned()), "{hooks:?}");
+        }
+        assert!(on_disk.capabilities.requires_consent);
+        assert_eq!(on_disk.capabilities.capability_hash, preview.capabilities.capability_hash);
+
+        write(&dir.join("bin/guard.sh"), "#!/bin/sh\necho swapped\n");
+        let changed = inspect_plugin_dir(&dir, AgentPluginSource::ClaudeUser, McpScope::User, Some("m"), true).unwrap();
+        assert_ne!(changed.capabilities.capability_hash, on_disk.capabilities.capability_hash);
+    }
+
+    #[test]
+    fn install_targets_follow_each_harness_manifest_and_codex_local_marketplace_registration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let market = tmp.path().join("market");
+        write(
+            &market.join(".claude-plugin/marketplace.json"),
+            r#"{"name":"loc","owner":{"name":"x"},"plugins":[{"name":"dual","source":"./plugins/dual"}]}"#,
+        );
+        let dual = market.join("plugins/dual");
+        write(&dual.join(".codex-plugin/plugin.json"), r#"{"name":"dual","version":"1.0.0"}"#);
+        write(&dual.join("gemini-extension.json"), r#"{"name":"dual","version":"1.0.0"}"#);
+        write(&dual.join("skills/s/SKILL.md"), "---\nname: s\ndescription: x\n---\n");
+        let gh = FakeGitHub::new(&[], "1111111111111111111111111111111111111111");
+        let cancel = CancellationToken::new();
+
+        let preview =
+            preview_plugin(&gh, dual.to_str().unwrap(), None, Some("loc"), Some(&home), None, &cancel).unwrap();
+        let target = |harness: &str| preview.targets.iter().find(|t| t.harness == harness).unwrap().clone();
+        assert!(!target("claude").supported && !target("copilot").supported, "{:?}", preview.targets);
+        assert!(target("codex").supported, "{:?}", target("codex"));
+        assert!(target("gemini").supported);
+        assert!(!target("codex").overwrite_required);
+
+        let request = InstallAgentPluginRequest {
+            source_kind: "local".into(),
+            owner: None,
+            repo: None,
+            git_ref: None,
+            tree_sha: preview.tree_sha.clone(),
+            commit_sha: None,
+            subpath: String::new(),
+            local_path: preview.local_path.clone(),
+            marketplace: Some("loc".into()),
+            marketplace_source: preview.marketplace_source.clone(),
+            scope: McpScope::User,
+            harness: "codex".into(),
+            approve_capabilities: false,
+            confirm_warnings: false,
+            overwrite: false,
+        };
+        install_plugin(&gh, &request, Some(&home), None, &cancel).unwrap();
+        let config = std::fs::read_to_string(home.join(".codex/config.toml")).unwrap();
+        let document = config.parse::<toml_edit::DocumentMut>().unwrap();
+        assert_eq!(document["marketplaces"]["loc"]["source_type"].as_str(), Some("local"));
+        assert_eq!(
+            document["marketplaces"]["loc"]["source"].as_str().map(PathBuf::from),
+            Some(dunce::canonicalize(&market).unwrap())
+        );
+        assert!(read_codex_plugin_states(&home.join(".codex/config.toml"))["dual@loc"]);
+        assert!(!home.join(".codex/.tmp").exists());
+
+        let again = preview_plugin(&gh, dual.to_str().unwrap(), None, Some("loc"), Some(&home), None, &cancel).unwrap();
+        let codex = again.targets.iter().find(|t| t.harness == "codex").unwrap();
+        assert!(codex.installed_user && codex.overwrite_required);
+        let gemini = again.targets.iter().find(|t| t.harness == "gemini").unwrap();
+        assert!(!gemini.installed_user && !gemini.overwrite_required, "a Codex install is not a Gemini install");
+
+        // Copilot loads plugins from a local directory marketplace in place, as `copilot plugin install` does.
+        write(&dual.join(".claude-plugin/plugin.json"), r#"{"name":"dual","version":"1.0.0"}"#);
+        let preview =
+            preview_plugin(&gh, dual.to_str().unwrap(), None, Some("loc"), Some(&home), None, &cancel).unwrap();
+        let copilot = InstallAgentPluginRequest {
+            harness: "copilot".into(),
+            tree_sha: preview.tree_sha.clone(),
+            ..request.clone()
+        };
+        let live = install_plugin(&gh, &copilot, Some(&home), None, &cancel).unwrap().0;
+        assert_eq!(live, dunce::canonicalize(&dual).unwrap());
+        assert!(!home.join(".copilot/installed-plugins").exists() && !home.join(".copilot/config.json").exists());
+        assert!(json_plugin_enabled_map(&home.join(".copilot/settings.json"))["dual@loc"]);
+        assert!(
+            discover_plugins(&[], Some(&home))
+                .iter()
+                .any(|p| { p.source == AgentPluginSource::CopilotUser && p.root_path.0 == live && p.default_enabled })
+        );
+
+        let plain = tmp.path().join("plain");
+        write(&plain.join("skills/s/SKILL.md"), "---\nname: s\ndescription: x\n---\n");
+        let plain_preview =
+            preview_plugin(&gh, plain.to_str().unwrap(), None, None, Some(&home), None, &cancel).unwrap();
+        assert!(plain_preview.targets.iter().all(|t| !t.supported), "manifest-less bundles fit no harness");
+        let agent_plugins = tmp.path().join("ap1");
+        write(
+            &agent_plugins.join("plugin.json"),
+            r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"ap1"}"#,
+        );
+        write(&agent_plugins.join("skills/s/SKILL.md"), "---\nname: s\ndescription: x\n---\n");
+        let ap1 = preview_plugin(&gh, agent_plugins.to_str().unwrap(), None, None, Some(&home), None, &cancel).unwrap();
+        assert!(ap1.targets.iter().find(|t| t.harness == "copilot").unwrap().supported);
     }
 
     #[test]

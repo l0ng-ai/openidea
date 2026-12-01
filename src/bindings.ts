@@ -3584,6 +3584,8 @@ export type AgentMemoryEntry_Deserialize = {
 	warnings?: string[],
 	/**  Parent agent plugin ID when this rule/instruction is live-projected from an enabled agent plugin bundle. */
 	pluginId?: string | null,
+	/**  Display name of the parent agent plugin. */
+	pluginName?: string | null,
 };
 
 /**  One discovered instruction file, rule file, or learned auto-memory note. */
@@ -3613,6 +3615,8 @@ export type AgentMemoryEntry_Serialize = {
 	warnings?: string[],
 	/**  Parent agent plugin ID when this rule/instruction is live-projected from an enabled agent plugin bundle. */
 	pluginId?: string | null,
+	/**  Display name of the parent agent plugin. */
+	pluginName?: string | null,
 };
 
 /**  Kind of discovered agent memory entry. */
@@ -3874,8 +3878,6 @@ export type AgentPluginEntryPolicy = AgentPluginEntryPolicy_Serialize | AgentPlu
 export type AgentPluginEntryPolicy_Deserialize = {
 	/**  Non-sensitive `userConfig` / `variables` key-value pairs; sensitive values live in OS Keychain. */
 	config?: { [key in string]: string },
-	/**  BLAKE3 digest of executable capabilities (stdio MCP commands + lifecycle hooks) approved by the user. */
-	approvedCapabilitiesHash?: string | null,
 };
 
 /**
@@ -3885,8 +3887,6 @@ export type AgentPluginEntryPolicy_Deserialize = {
 export type AgentPluginEntryPolicy_Serialize = {
 	/**  Non-sensitive `userConfig` / `variables` key-value pairs; sensitive values live in OS Keychain. */
 	config?: { [key in string]: string },
-	/**  BLAKE3 digest of executable capabilities (stdio MCP commands + lifecycle hooks) approved by the user. */
-	approvedCapabilitiesHash?: string | null,
 };
 
 /**  Manifest format(s) recognized inside an agent plugin directory. */
@@ -3903,6 +3903,39 @@ export type AgentPluginFormat =
 "codex" | 
 /**  `gemini-extension.json`. */
 "geminiExtension";
+
+/**  Whether a previewed plugin can be installed for one harness, and where it is already installed. */
+export type AgentPluginInstallTarget = AgentPluginInstallTarget_Serialize | AgentPluginInstallTarget_Deserialize;
+
+/**  Whether a previewed plugin can be installed for one harness, and where it is already installed. */
+export type AgentPluginInstallTarget_Deserialize = {
+	harness: string,
+	supported: boolean,
+	/**  Why the harness cannot install this plugin. */
+	reason?: string | null,
+	/**  Whether this harness can enable the plugin for just one workspace. */
+	workspaceSupported: boolean,
+	/**  This harness already records the plugin for the user / for the current workspace. */
+	installedUser: boolean,
+	installedWorkspace: boolean,
+	/**  The harness store already holds this plugin version's folder, so installing replaces it. */
+	overwriteRequired: boolean,
+};
+
+/**  Whether a previewed plugin can be installed for one harness, and where it is already installed. */
+export type AgentPluginInstallTarget_Serialize = {
+	harness: string,
+	supported: boolean,
+	/**  Why the harness cannot install this plugin. */
+	reason?: string | null,
+	/**  Whether this harness can enable the plugin for just one workspace. */
+	workspaceSupported: boolean,
+	/**  This harness already records the plugin for the user / for the current workspace. */
+	installedUser: boolean,
+	installedWorkspace: boolean,
+	/**  The harness store already holds this plugin version's folder, so installing replaces it. */
+	overwriteRequired: boolean,
+};
 
 /**  Which policy layer decided an [`AgentPluginState::enabled`] status. */
 export type AgentPluginOrigin = 
@@ -3938,8 +3971,8 @@ export type AgentPluginPreview_Deserialize = {
 	capabilities: AgentPluginCapabilities_Deserialize,
 	files: RemoteSkillFile[],
 	scanWarnings: SkillScanWarning[],
-	alreadyInstalledUser: boolean,
-	alreadyInstalledWorkspace: boolean,
+	/**  Per-harness install eligibility and existing installs for this plugin and marketplace. */
+	targets: AgentPluginInstallTarget_Deserialize[],
 };
 
 /**  Security and capability preview of an agent plugin bundle before installation. */
@@ -3964,8 +3997,8 @@ export type AgentPluginPreview_Serialize = {
 	capabilities: AgentPluginCapabilities_Serialize,
 	files: RemoteSkillFile[],
 	scanWarnings: SkillScanWarning[],
-	alreadyInstalledUser: boolean,
-	alreadyInstalledWorkspace: boolean,
+	/**  Per-harness install eligibility and existing installs for this plugin and marketplace. */
+	targets: AgentPluginInstallTarget_Serialize[],
 };
 
 /**  Agent plugin bundle settings (`[agents.plugins]`). */
@@ -3975,7 +4008,7 @@ export type AgentPluginSettings = AgentPluginSettings_Serialize | AgentPluginSet
 export type AgentPluginSettings_Deserialize = {
 	/**  Registered plugin marketplaces (`owner/repo[#ref]`, GitHub URL, or local directory/manifest path). */
 	marketplaces?: string[],
-	/**  Per-plugin capability consent and non-sensitive native option hints. */
+	/**  Per-plugin non-sensitive native option hints, keyed by `<harness>:<plugin>@<marketplace>`. */
 	entries?: { [key in string]: AgentPluginEntryPolicy_Deserialize },
 };
 
@@ -3983,7 +4016,7 @@ export type AgentPluginSettings_Deserialize = {
 export type AgentPluginSettings_Serialize = {
 	/**  Registered plugin marketplaces (`owner/repo[#ref]`, GitHub URL, or local directory/manifest path). */
 	marketplaces?: string[],
-	/**  Per-plugin capability consent and non-sensitive native option hints. */
+	/**  Per-plugin non-sensitive native option hints, keyed by `<harness>:<plugin>@<marketplace>`. */
 	entries?: { [key in string]: AgentPluginEntryPolicy_Serialize },
 };
 
@@ -4037,6 +4070,8 @@ export type AgentPlugin_Deserialize = {
 	 *  resolved relative to this scope.
 	 */
 	scope: McpScope,
+	/**  Workspace whose native configuration owns this row's enablement (workspace scope only). */
+	workspaceRoot?: IpcPath | null,
 	alsoIn?: AgentPluginSource[],
 	formats: AgentPluginFormat[],
 	rootPath: IpcPath,
@@ -4068,6 +4103,8 @@ export type AgentPlugin_Serialize = {
 	 *  resolved relative to this scope.
 	 */
 	scope: McpScope,
+	/**  Workspace whose native configuration owns this row's enablement (workspace scope only). */
+	workspaceRoot?: IpcPath | null,
 	alsoIn?: AgentPluginSource[],
 	formats: AgentPluginFormat[],
 	rootPath: IpcPath,
@@ -4345,8 +4382,8 @@ export type AgentSettings_Deserialize = {
 	 */
 	memory?: AgentMemorySettings_Deserialize,
 	/**
-	 *  Agent plugin bundle policies (`[agents.plugins]`): registered marketplaces, non-sensitive
-	 *  config, and capability consent hashes. Enablement lives in each harness's native config.
+	 *  Agent plugin bundle policies (`[agents.plugins]`): registered marketplaces and non-sensitive
+	 *  config. Enablement lives in each harness's native config; capability consent is stored per machine.
 	 */
 	plugins?: AgentPluginSettings_Deserialize,
 };
@@ -4427,8 +4464,8 @@ export type AgentSettings_Serialize = {
 	 */
 	memory: AgentMemorySettings_Serialize,
 	/**
-	 *  Agent plugin bundle policies (`[agents.plugins]`): registered marketplaces, non-sensitive
-	 *  config, and capability consent hashes. Enablement lives in each harness's native config.
+	 *  Agent plugin bundle policies (`[agents.plugins]`): registered marketplaces and non-sensitive
+	 *  config. Enablement lives in each harness's native config; capability consent is stored per machine.
 	 */
 	plugins: AgentPluginSettings_Serialize,
 };
@@ -4548,6 +4585,8 @@ export type AgentSkill_Deserialize = {
 	warnings: string[],
 	/**  Parent agent plugin ID when this skill comes from an agent plugin bundle. */
 	pluginId?: string | null,
+	/**  Display name of the parent agent plugin. */
+	pluginName?: string | null,
 };
 
 /**  One discovered skill: a folder with a `SKILL.md`. */
@@ -4576,6 +4615,8 @@ export type AgentSkill_Serialize = {
 	warnings: string[],
 	/**  Parent agent plugin ID when this skill comes from an agent plugin bundle. */
 	pluginId?: string | null,
+	/**  Display name of the parent agent plugin. */
+	pluginName?: string | null,
 };
 
 /**  Where an agent comes from. */
@@ -12191,6 +12232,8 @@ export type McpServer_Deserialize = {
 	unapproved?: boolean,
 	/**  Parent agent plugin ID when this server is live-projected from an enabled agent plugin bundle. */
 	pluginId?: string | null,
+	/**  Display name of the parent agent plugin. */
+	pluginName?: string | null,
 };
 
 /**  One configured Model Context Protocol (MCP) server. */
@@ -12211,6 +12254,8 @@ export type McpServer_Serialize = {
 	unapproved: boolean,
 	/**  Parent agent plugin ID when this server is live-projected from an enabled agent plugin bundle. */
 	pluginId?: string | null,
+	/**  Display name of the parent agent plugin. */
+	pluginName?: string | null,
 };
 
 /**  One tool advertised by an MCP server during `tools/list`. */

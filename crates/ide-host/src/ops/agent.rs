@@ -1883,12 +1883,14 @@ fn host_plugins_policy(host: &Host, project: Option<&crate::Project>) -> ide_age
             workspace: project.settings.layer(ide_workspace::settings::SettingsScope::Project).agents.plugins.clone(),
             workspace_trusted: project.trusted.load(std::sync::atomic::Ordering::Acquire),
             workspace_roots: workspace_skill_roots(&project.root),
+            approved_capabilities: host.plugin_approvals.snapshot(),
         },
         None => ide_agent::plugins::PluginsPolicy {
             user: host.global_settings.effective().agents.plugins.clone(),
             workspace: Default::default(),
             workspace_trusted: true,
             workspace_roots: Vec::new(),
+            approved_capabilities: host.plugin_approvals.snapshot(),
         },
     }
 }
@@ -2002,8 +2004,13 @@ pub async fn agent_plugins_set_enabled(
     if plugin.scope == McpScope::Workspace {
         host.require_trust(window)?;
     }
-    if enabled && plugin.capabilities.requires_consent && !approve_capabilities {
+    let approval_key = ide_agent::plugins::capability_approval_key(&plugin);
+    let already_approved = approval_key.as_ref().is_some_and(|key| host.plugin_approvals.snapshot().contains(key));
+    if enabled && plugin.capabilities.requires_consent && !approve_capabilities && !already_approved {
         return Err(IdeError::invalid("Approve the plugin's executable capabilities before enabling it"));
+    }
+    if approve_capabilities && let Some(key) = approval_key {
+        host.plugin_approvals.approve(key)?;
     }
     let plugin_for_write = plugin.clone();
     let home_for_write = home.clone();
@@ -2017,19 +2024,6 @@ pub async fn agent_plugins_set_enabled(
     })
     .await?;
 
-    if approve_capabilities && let Some(cap_hash) = plugin.capabilities.capability_hash.clone() {
-        let (mut user, mut workspace) = plugins_settings_layers(host, project.as_ref());
-        let target = match plugin.scope {
-            McpScope::User => &mut user,
-            McpScope::Workspace => workspace
-                .as_mut()
-                .ok_or_else(|| IdeError::invalid("Open a project to configure workspace agent plugins"))?,
-        };
-        let entry = target.entries.entry(ide_agent::plugins::plugin_policy_key(&plugin)).or_default();
-        entry.approved_capabilities_hash = Some(cap_hash);
-        let to_save = target.clone();
-        persist_plugin_settings(host, project.as_ref(), plugin.scope, &to_save)?;
-    }
     for p in host.projects() {
         p.agents.notify_mcp_servers_changed();
         emit_plugin_projection_events(&p.sink);
@@ -2172,27 +2166,15 @@ pub async fn agent_plugins_install(
     })
     .await;
     host.end_request(request);
-    let (_, policy_key, cap_hash) = install_res?;
-
+    let (_, approval_key) = install_res?;
     if input.approve_capabilities
-        && let Some(hash) = cap_hash
+        && let Some(key) = approval_key
     {
-        let (mut user, mut workspace) = plugins_settings_layers(host, project.as_ref());
-        let target = match input.scope {
-            McpScope::User => &mut user,
-            McpScope::Workspace => workspace
-                .as_mut()
-                .ok_or_else(|| IdeError::invalid("Open a project to configure workspace agent plugins"))?,
-        };
-        let entry = target.entries.entry(policy_key).or_default();
-        entry.approved_capabilities_hash = Some(hash);
-        let to_save = target.clone();
-        persist_plugin_settings(host, project.as_ref(), input.scope, &to_save)?;
-    } else {
-        for p in host.projects() {
-            p.agents.notify_mcp_servers_changed();
-            emit_plugin_projection_events(&p.sink);
-        }
+        host.plugin_approvals.approve(key)?;
+    }
+    for p in host.projects() {
+        p.agents.notify_mcp_servers_changed();
+        emit_plugin_projection_events(&p.sink);
     }
 
     current_plugins_catalog(host, project.as_deref()).await

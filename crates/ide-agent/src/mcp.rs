@@ -69,6 +69,7 @@ fn to_mcp_server(scope: McpScope, name: &str, cfg: &AgentMcpServer) -> McpServer
         agents: cfg.agents.clone(),
         unapproved: false,
         plugin_id: None,
+        plugin_name: None,
     }
 }
 
@@ -76,9 +77,10 @@ fn to_mcp_server(scope: McpScope, name: &str, cfg: &AgentMcpServer) -> McpServer
 /// Workspace servers so standalone settings entries always take precedence on name clashes.
 pub fn merge_projected_servers(mut configured: Vec<McpServer>, projected: Vec<McpServer>) -> Vec<McpServer> {
     let existing: HashSet<String> = configured.iter().map(|s| s.name.clone()).collect();
+    // Same-named servers from different bundles are distinct rows (ids are `plugin:<bundle>:<server>`).
     let mut seen_projected: HashSet<String> = HashSet::new();
     for srv in projected {
-        if !existing.contains(&srv.name) && seen_projected.insert(srv.name.clone()) {
+        if !existing.contains(&srv.name) && seen_projected.insert(srv.id.clone()) {
             configured.push(srv);
         }
     }
@@ -1269,6 +1271,7 @@ mod tests {
             agents: Vec::new(),
             unapproved: false,
             plugin_id: None,
+            plugin_name: None,
         }
     }
 

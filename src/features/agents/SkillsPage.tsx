@@ -278,8 +278,13 @@ export function SkillsPage({ backend = defaultSkillsBackend }: { backend?: Skill
                     return (
                       <div key={`${state.skill.source}:${state.skill.name}`}>
                         {showPluginHeader && (
-                          <div className={styles.pluginGroupHeader} aria-label={`Plugin ${state.skill.pluginId}`}>
-                            {formatMessage(tx("from plugin {id}"), { id: state.skill.pluginId! })}
+                          <div
+                            className={styles.pluginGroupHeader}
+                            aria-label={`Plugin ${state.skill.pluginName ?? state.skill.pluginId}`}
+                          >
+                            {formatMessage(tx("from plugin {id}"), {
+                              id: state.skill.pluginName ?? state.skill.pluginId!,
+                            })}
                           </div>
                         )}
                         <SkillCard
@@ -366,7 +371,9 @@ function SkillCard({
           <Icon name={isExpanded ? "chevron-down" : "chevron-right"} size={13} className={page.chevron} />
           <span className={styles.skillName}>{skill.name}</span>
           {skill.pluginId && (
-            <span className={page.tag}>{formatMessage(tx("from plugin {id}"), { id: skill.pluginId })}</span>
+            <span className={page.tag}>
+              {formatMessage(tx("from plugin {id}"), { id: skill.pluginName ?? skill.pluginId })}
+            </span>
           )}
           {skill.description && (
             <span className={styles.subtitle} title={skill.description}>

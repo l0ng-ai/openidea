@@ -428,13 +428,8 @@ function agentPluginSettings(v: unknown): Required<AgentSettings>["plugins"] {
     if (!id.trim()) continue;
     const r = obj(raw);
     const config = stringMap(r.config);
-    const approvedCapabilitiesHash =
-      typeof r.approvedCapabilitiesHash === "string" && r.approvedCapabilitiesHash.trim()
-        ? r.approvedCapabilitiesHash.trim()
-        : undefined;
     entries[id] = {
       ...(Object.keys(config).length ? { config } : {}),
-      ...(approvedCapabilitiesHash ? { approvedCapabilitiesHash } : {}),
     };
   }
   return {

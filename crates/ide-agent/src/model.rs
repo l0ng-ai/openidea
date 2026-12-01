@@ -1022,6 +1022,10 @@ pub struct McpServer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub plugin_id: Option<String>,
+    /// Display name of the parent agent plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub plugin_name: Option<String>,
 }
 
 /// Payload for creating or updating a user or workspace MCP server.
@@ -1173,6 +1177,10 @@ pub struct AgentMemoryEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub plugin_id: Option<String>,
+    /// Display name of the parent agent plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub plugin_name: Option<String>,
 }
 
 /// A discovered memory entry paired with its resolved [`AgentMemoryMode`] and origin.
@@ -1349,6 +1357,10 @@ pub struct AgentSkill {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub plugin_id: Option<String>,
+    /// Display name of the parent agent plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub plugin_name: Option<String>,
 }
 
 /// A skill as Settings › Agents › Skills shows it: discovery plus the effective mode and
@@ -1555,6 +1567,10 @@ pub struct AgentPlugin {
     /// Scope this bundle is installed in. Native plugin folders and enablement config are
     /// resolved relative to this scope.
     pub scope: McpScope,
+    /// Workspace whose native configuration owns this row's enablement (workspace scope only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub workspace_root: Option<IpcPath>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also_in: Vec<AgentPluginSource>,
     pub formats: Vec<AgentPluginFormat>,
@@ -1655,6 +1671,25 @@ pub struct AgentMarketplaceBrowseResult {
     pub candidates: Vec<AgentMarketplaceCandidate>,
 }
 
+/// Whether a previewed plugin can be installed for one harness, and where it is already installed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPluginInstallTarget {
+    pub harness: String,
+    pub supported: bool,
+    /// Why the harness cannot install this plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub reason: Option<String>,
+    /// Whether this harness can enable the plugin for just one workspace.
+    pub workspace_supported: bool,
+    /// This harness already records the plugin for the user / for the current workspace.
+    pub installed_user: bool,
+    pub installed_workspace: bool,
+    /// The harness store already holds this plugin version's folder, so installing replaces it.
+    pub overwrite_required: bool,
+}
+
 /// Security and capability preview of an agent plugin bundle before installation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1698,8 +1733,8 @@ pub struct AgentPluginPreview {
     pub capabilities: AgentPluginCapabilities,
     pub files: Vec<crate::skill_installer::RemoteSkillFile>,
     pub scan_warnings: Vec<crate::skill_installer::SkillScanWarning>,
-    pub already_installed_user: bool,
-    pub already_installed_workspace: bool,
+    /// Per-harness install eligibility and existing installs for this plugin and marketplace.
+    pub targets: Vec<AgentPluginInstallTarget>,
 }
 
 /// Request payload to install a previewed agent plugin into a selected harness's native plugin directory.

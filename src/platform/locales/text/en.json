@@ -4902,8 +4902,8 @@
   "Confirm static security scan warnings": "Confirm static security scan warnings",
   "from plugin {id}": "from plugin {id}",
   "Target harness": "Target harness",
-  "requires a named marketplace": "requires a named marketplace",
   "unsupported manifest": "unsupported manifest",
   "Plugins installed by each agent harness, grouped by harness and scope. Changes update the harness's own configuration without staging or converting plugin files.": "Plugins installed by each agent harness, grouped by harness and scope. Changes update the harness's own configuration without staging or converting plugin files.",
-  "Replace the existing plugin directory": "Replace the existing plugin directory"
+  "Replace the existing plugin directory": "Replace the existing plugin directory",
+  "Copilot enables plugins for one repository only when they come from a marketplace.": "Copilot enables plugins for one repository only when they come from a marketplace."
 }
