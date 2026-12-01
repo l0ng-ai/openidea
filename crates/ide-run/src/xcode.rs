@@ -503,14 +503,11 @@ fn cached_settings(
     Ok(settings)
 }
 
-/// Folders [`project_stamp`] doesn't look into: dependencies and build output.
-const UNSTAMPED_DIRS: [&str; 7] =
-    ["SourcePackages", "Pods", "Carthage", "DerivedData", "build", "node_modules", "Tuist"];
-
 /// A hash of the paths and modification times of the files in `dir` that decide build settings:
 /// `project.pbxproj`, `contents.xcworkspacedata`, `*.xcscheme`, `*.xcconfig` and
-/// `Package.resolved`, four levels deep, outside hidden and [`UNSTAMPED_DIRS`] folders. A change
-/// there (Tuist or XcodeGen regenerating the project, an edited xcconfig) reads the settings again.
+/// `Package.resolved`, four levels deep, outside `Tuist` and the folders discovery skips
+/// ([`ide_core::project_roots::is_skipped_dir`]). A change there (Tuist or XcodeGen regenerating
+/// the project, an edited xcconfig) reads the settings again.
 /// An xcconfig deeper than that, or an `#include` from outside `dir`, is missed until the IDE restarts.
 pub fn project_stamp(dir: &Path) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -523,7 +520,7 @@ pub fn project_stamp(dir: &Path) -> u64 {
             let name = name.to_string_lossy();
             let Ok(meta) = entry.metadata() else { continue };
             if meta.is_dir() {
-                if depth > 1 && !name.starts_with('.') && !UNSTAMPED_DIRS.contains(&name.as_ref()) {
+                if depth > 1 && name != "Tuist" && !ide_core::project_roots::is_skipped_dir(&name) {
                     walk(&entry.path(), depth - 1, hasher);
                 }
             } else if name == "project.pbxproj"

@@ -1846,4 +1846,34 @@ mod tests {
         assert!(configs.iter().all(|c| c.command == "UE/UnrealEditor.exe" && c.cwd.is_none()));
         assert!(configs.iter().all(|c| c.debug_adapter.as_deref() == Some("lldb-dap") && c.kind == "unreal"));
     }
+
+    #[test]
+    fn dependency_and_build_folders_contribute_no_configurations() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let scheme = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/xcode/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme"),
+        )
+        .unwrap();
+        let package = "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(\n    name: \"Tool\",\n    products: [.executable(name: \"tool\", targets: [\"Tool\"])],\n    targets: [.executableTarget(name: \"Tool\")]\n)\n";
+        write("App.xcodeproj/xcshareddata/xcschemes/App.xcscheme", &scheme);
+        write("Packages/Tool/Package.swift", package);
+        write("SourcePackages/checkouts/lib/Rakefile", "task :build do\nend\n");
+        write("SourcePackages/checkouts/lib/Package.swift", package);
+        write("Pods/Pods.xcodeproj/xcshareddata/xcschemes/Pod.xcscheme", &scheme);
+        write("Carthage/Checkouts/lib/Makefile", "all:\n\ttrue\n");
+        write("DerivedData/App/SourcePackages/checkouts/lib/Package.swift", package);
+        let mut ids: Vec<_> = detect(root).into_iter().map(|c| c.id).collect();
+        ids.sort();
+        assert_eq!(
+            ids,
+            ["swiftpm:run:tool:Packages/Tool", "xcode:run:App.xcodeproj:App", "xcode:test:App.xcodeproj:App"]
+        );
+    }
 }
