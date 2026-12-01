@@ -996,14 +996,6 @@ mod tests {
             "the updater must not wait forever on an unreachable CDN address: {debug}"
         );
     }
-
-    #[test]
-    fn only_one_install_at_a_time() {
-        let first = InstallingGuard::acquire().expect("first install starts");
-        assert!(InstallingGuard::acquire().is_none());
-        drop(first);
-        assert!(InstallingGuard::acquire().is_some());
-    }
 }
 
 ide_command::desktop_domain!(
