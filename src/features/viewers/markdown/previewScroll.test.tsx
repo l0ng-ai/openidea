@@ -154,6 +154,28 @@ describe("preview-only scroll position", () => {
     ]);
   });
 
+  it("renders equations in raw HTML table cells and preserves code and attributes", async () => {
+    const view = open(mdCtx);
+    activate(view);
+    const source = String.raw`<TABLE><tr><th>Colour Set</th><td title="$a$"><b>$\mathbb{N}^{+}$</b> \(\theta\) <code>$literal$</code> \$5</td></tr></TABLE>`;
+    act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: source } }));
+    render(
+      <MarkdownEditor path={mdCtx.path} tabId="table">
+        <div />
+      </MarkdownEditor>,
+    );
+    await vi.waitFor(() => {
+      const cell = screen.getByRole("document").querySelector("td")!;
+      expect([...cell.querySelectorAll("[data-math-svg] svg")].map((svg) => svg.getAttribute("aria-label"))).toEqual([
+        String.raw`\mathbb{N}^{+}`,
+        String.raw`\theta`,
+      ]);
+      expect(cell.querySelector("code")?.textContent).toBe("$literal$");
+      expect(cell.getAttribute("title")).toBe("$a$");
+      expect(cell.lastChild?.textContent).toBe(String.raw` \$5`);
+    });
+  });
+
   it("keeps unchanged equations across edits and tab switches", async () => {
     const view = open(mdCtx);
     activate(view);

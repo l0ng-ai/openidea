@@ -90,6 +90,7 @@ import { attachPanZoom } from "../panZoom";
 import { createPreviewImageLoader } from "../previewImages";
 import { patchPreviewBlocks, hasPreviewBlocks } from "./previewBlocks";
 import { createPreviewWorker } from "./previewWorker";
+import { markTableMath } from "./tableMath";
 
 /**
  * Line of the heading `anchor` in the Markdown file `path`, from an open editor's text (unsaved
@@ -311,6 +312,10 @@ const previewGraphics = new WeakMap<HTMLElement, Map<string, HTMLElement[]>>();
 const highlightedCode = new WeakSet<HTMLElement>();
 const MATH_ATTRIBUTE = ' data-math="';
 
+function hasMathMarkup(html: string): boolean {
+  return html.includes(MATH_ATTRIBUTE) || (/<table[\s>]/i.test(html) && /[$\\]/.test(html));
+}
+
 function previewMarkup(source: Text, render: (text: string) => MarkdownMarkup, view: EditorView | null | undefined) {
   const parked = view && parkedPreviews.get(view);
   if (parked?.source === source) return parked.markup;
@@ -450,9 +455,7 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
     return offsets;
   }, [renderedSource, sync]);
   const hasMath =
-    typeof markup === "string"
-      ? markup.includes(MATH_ATTRIBUTE)
-      : markup.some((block) => block.html.includes(MATH_ATTRIBUTE));
+    typeof markup === "string" ? hasMathMarkup(markup) : markup.some((block) => hasMathMarkup(block.html));
   const renderSvg = hasMath ? use(loadSvgRenderer()) : null;
   const ref = useRef<HTMLDivElement>(null);
   const linkRequest = useRef(0);
@@ -497,12 +500,13 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
         const previousContent = previous.firstElementChild;
         const patch =
           typeof markup !== "string" &&
-          !markup.some((block) => block.html.includes(MATH_ATTRIBUTE) && declaresMathMacros(block.html));
+          !markup.some((block) => hasMathMarkup(block.html) && declaresMathMacros(block.html));
         const content =
           patch && previousContent instanceof HTMLElement && hasPreviewBlocks(previousContent)
             ? previousContent
             : newPreviewContent(patch ? "" : markdownMarkupHtml(markup));
         if (patch) patchPreviewBlocks(content, markup);
+        if (hasMath && content.querySelector("table")) markTableMath(content);
         previewGraphics.set(root, typesetPreview(content, previous, renderSvg));
         if (content.parentElement !== root) root.replaceChildren(content);
       }
@@ -516,7 +520,7 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
     return () => {
       if (view) parkedPreviews.set(view, { source: renderedSource, markup, root });
     };
-  }, [markup, renderedSource, slot, renderSvg]);
+  }, [markup, renderedSource, slot, renderSvg, hasMath]);
 
   const editingMarkdown = edit !== null;
   // Reuse cached diagrams before paint and keep their SVGs visible during source edits
