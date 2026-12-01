@@ -236,10 +236,11 @@ async fn run_detached_install(
     *state.updates.install_slot.lock() = None;
     let succeeded = result.is_ok();
     let _ = result_tx.send(Some(result));
-    if succeeded && !initiator_alive.load(Ordering::SeqCst) {
-        if let Some(windows) = app.try_state::<WindowsState>() {
-            crate::commands::caches::app_restart(app.clone(), windows);
-        }
+    if succeeded
+        && !initiator_alive.load(Ordering::SeqCst)
+        && let Some(windows) = app.try_state::<WindowsState>()
+    {
+        crate::commands::caches::app_restart(app.clone(), windows);
     }
 }
 
