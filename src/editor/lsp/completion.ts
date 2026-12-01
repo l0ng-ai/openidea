@@ -749,9 +749,17 @@ export function makeCompletion(item: CompletionItem, req: RequestContext): LspCo
     req,
     // CodeMirror merges options with the same label, detail and `apply`: overloads
     // sharing a filterText (`times(other: Int)`, `times(other: Long)`…) and the same
-    // name imported from different modules need their own.
+    // name imported from different modules need their own. A Java type's package is
+    // shown in the type column (`labelDescription` / `detail`), not CodeMirror's
+    // `detail`, and JDT.LS often defers the import edit until resolve — without a
+    // distinct apply, only one of those candidates is listed.
     apply:
-      cm.displayLabel || (item.filterText && item.filterText !== item.label) || item.additionalEdits.length
+      cm.displayLabel ||
+      (item.filterText && item.filterText !== item.label) ||
+      item.additionalEdits.length ||
+      item.labelDescription ||
+      item.detail ||
+      item.labelDetail
         ? (...a: Parameters<typeof applyLsp>) => applyLsp(...a)
         : applyLsp,
     info: (c: Completion) => renderInfo(c as LspCompletion),
