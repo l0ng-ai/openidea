@@ -130,6 +130,16 @@ describe("validateWorkflow", () => {
     expect(validateWorkflow({ debugger: { hotSwapAfterCompile: "invalid" } }).debugger.hotSwapAfterCompile).toBe("ask");
   });
 
+  it("defaults C/C++ debugger paths to empty and accepts absolute and relative paths", () => {
+    const defaults = { gdbExecutable: "", lldbDapExecutable: "" };
+    expect(validateWorkflow({}).debugger.cpp).toEqual(defaults);
+    expect(
+      validateWorkflow({ debugger: { cpp: { gdbExecutable: 14, lldbDapExecutable: null } } }).debugger.cpp,
+    ).toEqual(defaults);
+    const cpp = { gdbExecutable: "tools/gdb-16", lldbDapExecutable: "/opt/LLVM Tools/lldb-dap" };
+    expect(validateWorkflow({ debugger: { cpp } }).debugger.cpp).toEqual(cpp);
+  });
+
   it("falls back to defaults for missing or malformed values", () => {
     expect(validateWorkflow(undefined)).toEqual(DEFAULT_WORKFLOW);
     const v = validateWorkflow({
