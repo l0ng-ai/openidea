@@ -27,17 +27,22 @@ export function StashesPanel({ orientation = "vertical" }: { orientation?: "vert
   const rowHeight = useRowHeight(22);
   const project = useVcs((s) => s.root);
   const repos = useVcs((s) => s.roots);
+  const unavailableRoots = useVcs((s) => s.unavailableRoots);
+  const allUnavailable = repos.length === 0 && unavailableRoots.length > 0;
   const repo = useVcs((s) => s.repo);
   const version = useVcs((s) => s.version);
   const [tick, setTick] = useState(0);
   const [selection, setSelection] = useState<StashNode | null>(null);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
-  const request = useMemo(() => ({ project, repos, repo, version, tick }), [project, repos, repo, version, tick]);
+  const request = useMemo(
+    () => ({ project, repos, repo, version, tick, allUnavailable }),
+    [project, repos, repo, version, tick, allUnavailable],
+  );
   const [result, setResult] = useState<{ request: typeof request; stashes: StashEntry[]; error: string | null }>();
-  const loaded = result?.request === request;
+  const loaded = allUnavailable || result?.request === request;
   const sameProject =
     result?.request.project === project && result?.request.repos === repos && result?.request.repo === repo;
-  const stashes = sameProject ? result!.stashes : EMPTY_STASHES;
+  const stashes = !allUnavailable && sameProject ? result!.stashes : EMPTY_STASHES;
   const groups = useMemo(() => {
     const byRepo = new Map<string, StashGroup>();
     if (repos.length > 1) {
@@ -67,6 +72,7 @@ export function StashesPanel({ orientation = "vertical" }: { orientation?: "vert
   const selected = useMemo(() => new Set(selectedNode ? [nodeKey(selectedNode)] : []), [selectedNode]);
 
   useEffect(() => {
+    if (request.allUnavailable) return;
     let live = true;
     void Promise.all(
       (request.repos.length ? request.repos : [request.repo]).map(async (root) =>
@@ -109,7 +115,15 @@ export function StashesPanel({ orientation = "vertical" }: { orientation?: "vert
         rowHeight={rowHeight}
         aria-label="Stashes"
         className={styles.stashList}
-        empty={<span className={styles.empty}>{loaded ? (result.error ?? tx("No stashes")) : tx("Loading…")}</span>}
+        empty={
+          <span className={styles.empty}>
+            {allUnavailable
+              ? tx(unavailableRoots.length > 1 ? "Repositories are unavailable" : "Repository is unavailable")
+              : loaded
+                ? (result?.error ?? tx("No stashes"))
+                : tx("Loading…")}
+          </span>
+        }
         onSelectionChange={(_keys, lead) => setSelection(lead)}
         onContextMenu={(s, _keys, e) => {
           if (!s || isGroup(s) || !loaded) return;
@@ -162,7 +176,13 @@ export function StashesPanel({ orientation = "vertical" }: { orientation?: "vert
           />
         )}
         <IconButton icon="refresh" title="Refresh" size="small" onClick={() => setTick((n) => n + 1)} />
-        <IconButton icon="plus" title="Stash Changes…" size="small" onClick={() => void stashChanges()} />
+        <IconButton
+          icon="plus"
+          title="Stash Changes…"
+          size="small"
+          disabled={allUnavailable}
+          onClick={() => void stashChanges()}
+        />
         <span className={styles.sep} />
         <IconButton
           icon="check"

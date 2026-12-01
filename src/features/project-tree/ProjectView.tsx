@@ -59,6 +59,7 @@ import {
   themedFolderIconName,
   showContextMenu,
   SymbolBadge,
+  T,
   type DragSession,
   type TreeHandle,
   type TreeRowState,
@@ -105,6 +106,9 @@ import {
   autoExpand,
   clearRevealRequest,
   explainHiddenPath,
+  isPathUnavailable,
+  isReadOnlyPath,
+  isUnavailablePath,
   loadDir,
   loadVisibleDirs,
   loadOutline,
@@ -372,10 +376,19 @@ const Row = memo(function Row({
     node.dir && !node.placeholder && !!root && isModuleFolder(relativePath(root, node.path), node.root, build.modules);
   const isEditing =
     !!editing && (node.placeholder ? editing.kind === "new" : editing.kind === "rename" && editing.key === node.key);
-  const faded = node.ignored || deco.faded;
+  const unavailable = useProjectTree(
+    (s) => !node.placeholder && s.unavailableRoots.size > 0 && isPathUnavailable(node.path, s.unavailableRoots),
+  );
+  const faded = node.ignored || deco.faded || unavailable;
   // IDEA dims the icon of excluded folders only; git-ignored ones just get the ignored colour.
-  const dimIcon = node.excluded;
+  const dimIcon = node.excluded || unavailable;
   const label = deco.label ?? node.label;
+  const showUnavailableDetail = unavailable && node.root && !node.icon;
+  const detailTitle = showUnavailableDetail
+    ? detail
+      ? `${detail} · ${tx("unavailable")}`
+      : tx("unavailable")
+    : (detail ?? undefined);
   return (
     <span
       className={clsx(styles.content, cut && styles.cut, dropTarget && styles.dropTarget)}
@@ -383,6 +396,7 @@ const Row = memo(function Row({
       data-project-key={node.key}
       data-project-icon={icon}
       data-dir={node.dir || undefined}
+      data-unavailable={unavailable || undefined}
       title={deco.tooltip ?? hint ?? undefined}
       onClick={(e) => onClick(node, e)}
       onDoubleClick={(e) => onDoubleClick(node, e)}
@@ -415,19 +429,21 @@ const Row = memo(function Row({
                 // Project and module roots use semibold labels.
                 node.root && !node.icon && styles.rootLabel,
                 moduleFolder && styles.moduleLabel,
-                faded && !deco.color && styles.excluded,
+                (unavailable || (faded && !deco.color)) && styles.excluded,
                 file?.deprecated && styles.deprecated,
                 deco.error && styles.error,
               )}
-              style={deco.color ? { color: deco.color } : undefined}
+              style={!unavailable && deco.color ? { color: deco.color } : undefined}
               text={label}
               indices={matches}
               tone="accent"
             />
             {deco.suffix && <DecorationSuffix segments={deco.suffix} color={deco.suffixColor} />}
-            {detail && (
-              <span className={styles.detail} title={detail}>
+            {(detail || showUnavailableDetail) && (
+              <span className={styles.detail} title={detailTitle}>
                 {detail}
+                {detail && showUnavailableDetail ? " · " : null}
+                {showUnavailableDetail && <T>unavailable</T>}
               </span>
             )}
           </span>
@@ -748,6 +764,7 @@ export function ProjectView() {
       node.root ||
       node.placeholder ||
       node.readOnly ||
+      isUnavailablePath(node.path) ||
       useProjectTree.getState().editing
     )
       return;
@@ -794,7 +811,11 @@ export function ProjectView() {
       held = scroller.scrollTop;
       if (held !== before) {
         const target = folderAt(containerRef.current, pointer.x, pointer.y);
-        setDropTarget(target && !paths.some((p) => target.path === p || isInside(target.path, p)) ? target.key : null);
+        setDropTarget(
+          target && !isReadOnlyPath(target.path) && !paths.some((p) => target.path === p || isInside(target.path, p))
+            ? target.key
+            : null,
+        );
         frame = requestAnimationFrame(edgeScroll);
       }
     };
@@ -834,7 +855,8 @@ export function ProjectView() {
       keep();
       if (!frame) frame = requestAnimationFrame(edgeScroll);
       const target = folderAt(containerRef.current, ev.clientX, ev.clientY);
-      const valid = target && !paths.some((p) => target.path === p || isInside(target.path, p));
+      const valid =
+        target && !isReadOnlyPath(target.path) && !paths.some((p) => target.path === p || isInside(target.path, p));
       setDropTarget(valid ? target.key : null);
       if (target) files?.cancel();
       else files?.move(ev.clientX, ev.clientY);
@@ -848,7 +870,8 @@ export function ProjectView() {
     };
     const up = (ev: PointerEvent) => {
       const target = active ? folderAt(containerRef.current, ev.clientX, ev.clientY) : null;
-      const valid = target && !paths.some((p) => target.path === p || isInside(target.path, p));
+      const valid =
+        target && !isReadOnlyPath(target.path) && !paths.some((p) => target.path === p || isInside(target.path, p));
       const session = files;
       files = null;
       cleanup();
@@ -897,9 +920,9 @@ export function ProjectView() {
           const target = folderAt(containerRef.current, x, y);
           if (p.type === "drop") {
             setDropTarget(null);
-            if (target && p.paths.length) void importExternal(p.paths, target.path);
+            if (target && !isReadOnlyPath(target.path) && p.paths.length) void importExternal(p.paths, target.path);
           } else {
-            setDropTarget(target?.key ?? null);
+            setDropTarget(target && !isReadOnlyPath(target.path) ? target.key : null);
           }
         })
         .then((u) => {
@@ -919,12 +942,15 @@ export function ProjectView() {
     if (!el) return;
     return registerDropTarget(el, {
       accepts: (type) => type === REMOTE_FILES_DRAG,
-      over: (_, x, y) => setDropTarget(folderAt(el, x, y)?.key ?? null),
+      over: (_, x, y) => {
+        const target = folderAt(el, x, y);
+        setDropTarget(target && !isReadOnlyPath(target.path) ? target.key : null);
+      },
       leave: () => setDropTarget(null),
       drop: (data, x, y) => {
         setDropTarget(null);
         const target = folderAt(el, x, y);
-        if (!target) return;
+        if (!target || isReadOnlyPath(target.path)) return;
         const { server, paths } = JSON.parse(data.payload) as { server: string; paths: string[] };
         void executeAction("deployment.downloadRemoteInto", { server, paths, target: target.path });
       },

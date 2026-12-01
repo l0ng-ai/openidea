@@ -916,14 +916,19 @@ function logRepositoryScope(state: LogState) {
   const f = state.filters;
   const tab = state.logTabs.find((t) => t.id === state.shownLog);
   const tabRoots = tab?.repositories?.length ? tab.repositories : tab?.repo ? [tab.repo] : [];
-  const { roots: registeredRoots } = useVcs.getState();
+  const { roots: registeredRoots, unavailableRoots } = useVcs.getState();
+  if (!tabRoots.length && !registeredRoots.length && unavailableRoots.length > 0) {
+    return { repositories: [], ownerRoots: [] };
+  }
   const projectRepo = currentRepoRoot();
   const projectRoots = registeredRoots.length ? registeredRoots : projectRepo ? [projectRepo] : [];
   const ownerRoots = tabRoots.length ? tabRoots : projectRoots;
   const candidates = tabRoots.length
     ? tabRoots
     : f.repositories?.length
-      ? f.repositories
+      ? unavailableRoots.length
+        ? f.repositories.filter((r) => !unavailableRoots.includes(r))
+        : f.repositories
       : registeredRoots.length
         ? registeredRoots
         : [f.path || f.paths?.length ? projectRepo : currentRepo()];
@@ -1080,6 +1085,10 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
           // oxlint-disable-next-line no-await-in-loop -- external log windows open in repository order, one at a time
           await call(commands.vcsOpenExternalLog(repo));
       const { repositories: roots, ownerRoots } = logRepositoryScope(s);
+      if (!roots.length) {
+        setViewState(id, { commits: [], done: true, loading: false, error: null });
+        return;
+      }
       const limit = Math.min(replace ? Math.max(PAGE, s.commits.length) : PAGE, cap - loaded);
       const refs = await branchesByRepo(roots.filter((r): r is string => !!r));
       const knownRefs = new Set(
