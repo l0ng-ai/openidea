@@ -134,7 +134,7 @@ pub struct LineHunk {
     pub old_text: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BlameLine {
     pub commit: String,
@@ -241,7 +241,7 @@ pub struct BlockRevision {
     pub after_line: u32,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Commit {
     pub id: String,
