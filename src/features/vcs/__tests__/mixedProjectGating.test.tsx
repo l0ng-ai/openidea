@@ -13,7 +13,7 @@ import { resolveMenuItems } from "@/ui/Menu";
 import { gitMenuItems, vcsMenuLabel } from "@/workbench/contributions";
 import { registerVcsActions } from "../actions";
 import type { ChangeNode } from "../changes";
-import { currentPlan, useCommitTargetsGit } from "../commitSelection";
+import { currentPlan, installDraftRevision, useCommitTargetsGit } from "../commitSelection";
 import { buildChangeTree } from "../changes";
 import { useProject } from "@/platform/project";
 import { nodeMenu } from "../CommitView";
@@ -198,6 +198,20 @@ describe("a project with Git and Subversion roots", () => {
     expect(menu(svnFile)).not.toContain("Annotate with Git Blame");
     expect(menu(svnFile)).not.toContain("Stash Selected Files…");
     expect(menu(gitFile)).toEqual(expect.arrayContaining(["Annotate with Git Blame", "Stash Selected Files…"]));
+  });
+
+  it("turns Amend off once only Subversion files are checked (Review N10)", async () => {
+    const off = installDraftRevision();
+    try {
+      // The Git file checked: Amend stays.
+      useCommit.setState({ amend: true, checks: new Map([[svnFile, "none" as const]]) });
+      expect(useCommit.getState().amend).toBe(true);
+      // Only the Subversion file checked: it goes.
+      useCommit.setState({ checks: new Map([[gitFile, "none" as const]]) });
+      await vi.waitFor(() => expect(useCommit.getState().amend).toBe(false));
+    } finally {
+      off();
+    }
   });
 
   it("leaves a Git-only project as it was", () => {

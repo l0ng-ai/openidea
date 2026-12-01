@@ -22,7 +22,7 @@ import type { CommitProblem } from "./commitChecks";
 import { useChangelists } from "./changelists";
 import { protectedAmendBranches } from "./amendTargets";
 import { inclusionChecks, stagedRepositories, stagedRepositoryScope, stagingAreaOn, statusForCommit } from "./staging";
-import { sameCommitDraft, useCommit } from "./commitStore";
+import { sameCommitDraft, setAmend, useCommit } from "./commitStore";
 import { currentHunkText, hunkKeys, lineStarts } from "./hunks";
 import { baseName, rootOf, stripSlash } from "./model";
 import { saveAll } from "./ops";
@@ -76,6 +76,9 @@ export function installDraftRevision(): () => void {
       useCommit.setState({ checkResult: review.problems.length ? { ...review, stale: true } : null });
   };
   const offCommit = useCommit.subscribe((s, p) => {
+    // Amend is Git's: once only another system's files are checked, it goes, with the message
+    // it loaded (the checkbox is hidden then; the commit would be a plain Subversion one).
+    if (s.amend && s.checks !== p.checks && !commitTargetsGit()) void setAmend(false);
     if (!sameCommitDraft(s, p)) {
       revision++;
       invalidateReview();
@@ -156,16 +159,19 @@ export function useCommitTargetsGit(): boolean {
   const kinds = useVcs((s) => s.kinds);
   const roots = useVcs((s) => s.roots);
   const repo = useVcs((s) => s.repo);
-  // Only a project with Git and other roots needs the plan; it is read when what is checked
-  // changes, not on every render (typing the message).
-  return useMemo(() => {
-    const git = roots.filter((root) => (kinds[root] ?? "git") === "git").length;
-    if (!roots.length || git === roots.length) return true;
-    if (!git) return false;
-    const repositories = currentPlan().repositories;
-    return repositories.length ? repositories.some((r) => vcsKindOf(r) === "git") : vcsKindOf() === "git";
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- currentPlan reads these from the stores
-  }, [checks, status, kinds, roots, repo]);
+  // Read when what is checked changes, not on every render (typing the message).
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- commitTargetsGit reads these from the stores
+  return useMemo(() => commitTargetsGit(), [checks, status, kinds, roots, repo]);
+}
+
+/** [`useCommitTargetsGit`] now. Only a project with Git and other roots needs the plan. */
+export function commitTargetsGit(): boolean {
+  const { roots, kinds } = useVcs.getState();
+  const git = roots.filter((root) => (kinds[root] ?? "git") === "git").length;
+  if (!roots.length || git === roots.length) return true;
+  if (!git) return false;
+  const repositories = currentPlan().repositories;
+  return repositories.length ? repositories.some((r) => vcsKindOf(r) === "git") : vcsKindOf() === "git";
 }
 
 /** The included changes and their target repositories from a single status snapshot. */
