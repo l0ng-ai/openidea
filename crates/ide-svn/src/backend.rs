@@ -1813,6 +1813,10 @@ impl Backend for WorkingCopy {
         self.exclusively(|| self.record_move(from, to))
     }
 
+    fn file_size_at(&self, path: &Path, rev: Option<&str>) -> IdeResult<Option<u64>> {
+        self.size_at(path, &Rev::parse(rev))
+    }
+
     fn nested_roots(&self) -> Vec<PathBuf> {
         self.externals().unwrap_or_default()
     }

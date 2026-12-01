@@ -492,6 +492,30 @@ impl WorkingCopy {
     /// `command -r rev path`, which follows the file back through renames from
     /// its base; for a revision newer than the base, the path as it is there
     /// (`path@rev`).
+    /// The size of `path` at `rev` without reading it: the file on disk, its pristine copy in
+    /// `.svn/pristine` (BASE), or what `svn list` says (another revision). `None` when absent.
+    pub(crate) fn size_at(&self, path: &Path, rev: &Rev) -> IdeResult<Option<u64>> {
+        match rev {
+            Rev::Working => Ok(std::fs::metadata(path).ok().map(|m| m.len())),
+            Rev::Base => {
+                let out = match self.run(&[args(["info", "--xml"]), vec![target(path)]].concat()) {
+                    Ok(out) => out,
+                    Err(e) if is_absent(&e) => return Ok(None),
+                    Err(e) => return Err(e),
+                };
+                let Some(sum) = xml::info(&out)?.into_iter().next().and_then(|i| i.checksum) else { return Ok(None) };
+                let pristine =
+                    self.wc_root.join(".svn/pristine").join(&sum[..2.min(sum.len())]).join(format!("{sum}.svn-base"));
+                Ok(std::fs::metadata(pristine).ok().map(|m| m.len()))
+            }
+            Rev::Other(rev) => match self.pegged_at(&["list", "--xml"], path, rev, None) {
+                Ok(out) => Ok(xml::lists(&out)?.into_iter().flat_map(|(_, e)| e).find_map(|e| e.size)),
+                Err(e) if is_absent(&e) => Ok(None),
+                Err(e) => Err(e),
+            },
+        }
+    }
+
     pub(crate) fn pegged_at(
         &self,
         head: &[&str],

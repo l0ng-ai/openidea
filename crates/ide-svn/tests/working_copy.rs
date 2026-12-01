@@ -1096,3 +1096,20 @@ fn a_rollback_holds_the_working_copy_between_its_commands() {
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "a\n");
     two.set_property(&b, "y", Some("2")).unwrap();
 }
+
+/// Review of #7266, point 4: a file's size at a revision without reading it (the image preview
+/// refuses one too large before buffering it): on disk, its pristine copy, another revision.
+#[test]
+fn file_sizes_without_reading_the_files() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let a = write(&wc, "a.bin", "12345");
+    let rev = commit(&wc, std::slice::from_ref(&a), "five");
+    std::fs::write(&a, "1234567890").unwrap();
+    commit(&wc, std::slice::from_ref(&a), "ten");
+    std::fs::write(&a, "123").unwrap();
+    assert_eq!(wc.file_size_at(&a, Some("WT")).unwrap(), Some(3));
+    assert_eq!(wc.file_size_at(&a, Some("HEAD")).unwrap(), Some(10));
+    assert_eq!(wc.file_size_at(&a, Some(&rev)).unwrap(), Some(5));
+    assert_eq!(wc.file_size_at(&wc.root().join("none.bin"), Some("HEAD")).unwrap(), None);
+}

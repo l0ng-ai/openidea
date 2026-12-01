@@ -601,6 +601,26 @@ async fn a_git_project_in_an_unversioned_folder_of_a_checkout() {
     assert!(!status.iter().any(|f| f.path.0.ends_with("main.txt")), "{status:?}");
 }
 
+/// Review of #7266: a refresh of a folder with a checkout of its own below it refreshes that
+/// checkout's rows too (they dropped out: no path was its own).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_refresh_includes_a_nested_working_copy() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    std::fs::create_dir(root.join("sub")).unwrap();
+    std::fs::write(root.join("sub/s.txt"), "s\n").unwrap();
+    fx.svn(&root, &["add", "-q", "sub"]);
+    fx.svn(&root, &["commit", "-q", "-m", "a folder"]);
+    let inner = root.join("sub/inner");
+    fx.svn(&fx.base, &["checkout", "-q", &format!("{}/trunk", fx.url), inner.to_str().unwrap()]);
+    fx.svn(&root, &["propset", "-q", "svn:ignore", "inner", "sub"]);
+    std::fs::write(inner.join("sub/s.txt"), "s\nchanged\n").unwrap();
+    let (host, project) = open(&fx.base, &root).await;
+    until("both working copies", || project.backends().len() == 2).await;
+    let rows = vcs::vcs_status_paths(&host, "main", vec![root.join("sub")]).await.unwrap();
+    assert!(rows.iter().any(|f| f.path.0 == inner.join("sub/s.txt")), "{rows:?}");
+}
+
 /// The project tree's Delete schedules a file for deletion; its Undo brings the file back and
 /// takes the deletion back, keeping the restored content. (Review A4.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -707,10 +727,16 @@ async fn a_working_copy_that_cannot_report_is_told() {
     until("the working copy", || !project.backends().is_empty()).await;
     until("the Git repository", || !project.repos().is_empty()).await;
 
+    // A change of the working copy, read while it still answers.
+    std::fs::write(root.join("w.txt"), "w\n").unwrap();
+    let status = vcs::vcs_status(&host, "main").await.unwrap();
+    assert!(status.iter().any(|f| f.path.0.ends_with("w.txt")), "{status:?}");
     std::fs::write(&broken, "").unwrap();
     for _ in 0..3 {
         let status = vcs::vcs_status(&host, "main").await.unwrap();
         assert!(status.iter().any(|f| f.path.0.ends_with("tool/g.txt")), "{status:?}");
+        // Review of #7266: its rows stay while it cannot answer (they vanished).
+        assert!(status.iter().any(|f| f.path.0.ends_with("w.txt")), "{status:?}");
     }
     let told = told.lock().clone();
     assert_eq!(told.iter().filter(|t| t.starts_with("Changes of ")).count(), 1, "{told:?}");

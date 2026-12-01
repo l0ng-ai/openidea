@@ -242,6 +242,8 @@ pub struct Info {
     pub wc_root: Option<String>,
     /// `add`, `delete`, `normal`, `replace`.
     pub schedule: String,
+    /// The SHA-1 of the pristine copy (`.svn/pristine/<first two>/<sha1>.svn-base`).
+    pub checksum: Option<String>,
     /// Files svn left next to a conflict (`a.txt.mine`, `a.txt.r3`, `a.txt.prej`…), as absolute paths.
     pub conflict_files: Vec<String>,
     pub conflicts: Vec<Conflict>,
@@ -302,6 +304,7 @@ pub(crate) fn info(xml: &[u8]) -> IdeResult<Vec<Info>> {
                 repository_uuid: repository.map(|r| r.text_of("uuid")).unwrap_or_default().to_owned(),
                 wc_root: wc.map(|w| w.text_of("wcroot-abspath").to_owned()).filter(|p| !p.is_empty()),
                 schedule: wc.map(|w| w.text_of("schedule")).unwrap_or_default().to_owned(),
+                checksum: wc.map(|w| w.text_of("checksum").to_owned()).filter(|c| !c.is_empty()),
                 conflict_files,
                 conflicts,
                 lock: entry.child("lock").map(lock),
@@ -435,6 +438,8 @@ pub(crate) fn properties(xml: &[u8]) -> IdeResult<Vec<(String, String)>> {
 pub struct ListEntry {
     pub name: String,
     pub kind: String,
+    /// A file's size in bytes.
+    pub size: Option<u64>,
     pub revision: Option<u64>,
     pub time_ms: f64,
 }
@@ -450,6 +455,7 @@ pub(crate) fn lists(xml: &[u8]) -> IdeResult<Vec<(String, Vec<ListEntry>)>> {
                 .map(|e| ListEntry {
                     name: e.text_of("name").to_owned(),
                     kind: e.attr("kind").unwrap_or_default().to_owned(),
+                    size: e.text_of("size").parse().ok(),
                     revision: e.child("commit").and_then(|c| c.attr("revision")?.parse().ok()),
                     time_ms: e.child("commit").and_then(|c| time_ms(c.text_of("date"))).unwrap_or(0.0),
                 })

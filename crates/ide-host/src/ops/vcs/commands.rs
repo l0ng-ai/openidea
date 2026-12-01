@@ -783,6 +783,11 @@ pub async fn vcs_image_at(host: &Host, window: &str, path: PathBuf, rev: String)
             match project.backend_of(&path) {
                 // Another system's working copy (Subversion): its own reading at that revision.
                 Some(backend) => {
+                    // Its size first: an image too large to preview is never read into memory.
+                    let size = backend.file_size_at(&path, Some(&rev))?;
+                    if size.is_some_and(|n| n > ide_vfs::MAX_IMAGE_SIZE) {
+                        return Err(ide_core::IdeError::invalid(format!("{} is too large to preview", path.display())));
+                    }
                     let bytes = backend.file_bytes_at(&path, Some(&rev))?;
                     if bytes.as_ref().is_some_and(|b| b.len() > ide_vfs::MAX_IMAGE_SIZE as usize) {
                         return Err(ide_core::IdeError::invalid(format!("{} is too large to preview", path.display())));
