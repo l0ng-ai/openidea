@@ -346,3 +346,8 @@
   color: var(--fg-muted);
   font-size: var(--fs-small);
 }
+.inUse {
+  flex: none;
+  color: var(--warning);
+  font-size: var(--fs-small);
+}

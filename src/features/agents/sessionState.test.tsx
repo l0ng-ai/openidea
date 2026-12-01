@@ -55,6 +55,7 @@ const backend = vi.hoisted(() => ({
     title: string;
     cwd: string | null;
     updatedMs: number;
+    inUse?: boolean;
   }>,
   imported: [] as Array<[string, string]>,
   forked: [] as Array<[string, string, string]>,
@@ -2695,6 +2696,7 @@ describe("batch import", () => {
     title,
     cwd: null,
     updatedMs: 0,
+    inUse: false,
   });
   const a = session("a", "First");
   const b = session("b", "Second");
@@ -2814,7 +2816,14 @@ describe("import sessions dialog", () => {
     { provider: "claude", sessionId: "abc", title: "Login fix", cwd: "/work/app", updatedMs: 0 },
     { provider: "codex", sessionId: "thread-1", title: "Add tests", cwd: null, updatedMs: 0 },
   ];
-  const third = { provider: "claude", sessionId: "c3", title: "Fix flaky test", cwd: "/work/api", updatedMs: 0 };
+  const third = {
+    provider: "claude",
+    sessionId: "c3",
+    title: "Fix flaky test",
+    cwd: "/work/api",
+    updatedMs: 0,
+    inUse: false,
+  };
   const open = () => {
     render(<ImportSessionsOverlay />);
     act(() => showImportSessions());
@@ -3058,6 +3067,27 @@ describe("import sessions dialog", () => {
     expect(backend.imported).toEqual([["claude", "abc"]]);
     act(() => showImportSessions());
     await listed("Add tests");
+  });
+
+  it("forks by default when another app has a chosen session open", async () => {
+    backend.external = [...sessions, { ...third, inUse: true }];
+    open();
+    await listed("Fix flaky test");
+    expect(row(/Login fix/)).not.toHaveTextContent("In use");
+    expect(row(/Fix flaky test/)).toHaveTextContent("In use");
+    expect(screen.getByRole("button", { name: "Import" })).toHaveAttribute("data-dialog-default");
+    fireEvent.click(row(/Login fix/));
+    fireEvent.click(row(/Fix flaky test/), primary);
+    expect(screen.getByText(/Another app has this session open/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Fork 2" })).toHaveAttribute("data-dialog-default");
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter" });
+    });
+    expect(backend.imported).toEqual([]);
+    expect(backend.forked.map(([provider, id]) => [provider, id])).toEqual([
+      ["claude", "abc"],
+      ["claude", "c3"],
+    ]);
   });
 
   it("shows the full title and folder as a row tooltip", async () => {

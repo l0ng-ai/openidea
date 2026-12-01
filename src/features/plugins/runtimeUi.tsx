@@ -758,8 +758,15 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       }
       return true;
     case "openTerminal":
-      // The program was approved (`process:`) and verified by the host.
-      void executeAction("terminal.runCommand", { program: e.program, args: e.args, name: e.title, cwd: e.cwd });
+      // The program was approved (`process:`) and verified by the host. Its tab stays when it
+      // ends: a program that prints and exits would otherwise take its output with it.
+      void executeAction("terminal.runCommand", {
+        program: e.program,
+        args: e.args,
+        name: e.title,
+        cwd: e.cwd,
+        keepOpen: true,
+      });
       return true;
     case "outputChanged":
       setPluginOutput(e.pluginId, e.channel, e.text);

@@ -137,6 +137,8 @@ export function BranchesPanel() {
     [listedRepo, allBranches, selectedBranches],
   );
   const root = useVcs((s) => s.root);
+  const unavailableRoots = useVcs((s) => s.unavailableRoots);
+  const allUnavailable = !availableRepositories.length && unavailableRoots.length > 0;
   const branchesLoaded = useVcs((s) => s.branchesLoaded);
   const remoteBusy = useVcs((s) => s.remoteBusy);
   const current = useVcs((s) => s.branch?.head ?? null);
@@ -146,6 +148,7 @@ export function BranchesPanel() {
   const [tags, setTags] = useState<string[]>([]);
   // Branches reload when refs move (fetch, new tag…): the tags are re-read with them.
   useEffect(() => {
+    if (allUnavailable) return;
     let live = true;
     call(commands.vcsTags(availableRepositories[0] ?? currentRepo())).then(
       (t) => live && setTags(t),
@@ -154,7 +157,7 @@ export function BranchesPanel() {
     return () => {
       live = false;
     };
-  }, [root, selectedBranches, availableRepositories]);
+  }, [root, selectedBranches, availableRepositories, allUnavailable]);
   useEffect(() => {
     let live = true;
     void branchesByRepo(queriedRepositories)
@@ -171,11 +174,12 @@ export function BranchesPanel() {
   // A Subversion root lists its lines of development (trunk, branches, tags), not Git's groups.
   const lines = useVcsKind(listedRepo ?? scopedRepo ?? currentRepository) === "subversion" && repositories.length < 2;
   const allRoots = useMemo(() => {
-    if (!repositories.length && availableRepositories.length) return [];
+    if (allUnavailable || (!repositories.length && availableRepositories.length)) return [];
+    const shownTags = scopedRepo ? (allTags[scopedRepo] ?? []) : tags;
     if (repositories.length < 2)
       return lines
         ? buildLineTree(branches, favoritesOf(listedRepo))
-        : buildBranchTree(branches, favoritesOf(listedRepo), scopedRepo ? (allTags[scopedRepo] ?? []) : tags);
+        : buildBranchTree(branches, favoritesOf(listedRepo), shownTags);
     const list = repositories.map((repo) => ({
       root: repo,
       name: repoName(branchRoots[repo] ?? repo),
@@ -190,6 +194,7 @@ export function BranchesPanel() {
           currentRepository,
         );
   }, [
+    allUnavailable,
     repositories,
     availableRepositories,
     branchRoots,

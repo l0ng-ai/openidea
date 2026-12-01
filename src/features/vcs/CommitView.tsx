@@ -143,6 +143,7 @@ import { KIND_COLOR, KIND_LABEL, fileCount, stripSlash } from "./model";
 import { call, commands } from "@/platform/ipc";
 import type { FileStatus } from "@/bindings";
 import { OperationBanner } from "./operations";
+import { UnavailableReposBanner } from "./UnavailableReposBanner";
 import { runOp } from "./ops";
 import { ShelfPanel, loadShelves, useShelf } from "./shelf";
 import { annotateLabel, existsOnDisk, refreshNow, useAnyGit, useVcs } from "./store";
@@ -852,6 +853,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
   }, [dialogMode]);
 
   const repos = useVcs((s) => s.roots);
+  const unavailableRoots = useVcs((s) => s.unavailableRoots);
   const heads = useVcs((s) => s.heads);
   const projectRoot = useProject((s) => s.project?.root ?? null);
   const projectRoots = useEffectiveRoots();
@@ -1101,6 +1103,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
         </div>
       </div>
       {mode !== "dialog" && <OperationBanner />}
+      {mode !== "dialog" && <UnavailableReposBanner />}
       {ignored?.failed && (
         <span role="status" className={styles.empty}>
           <T>Could not load ignored files</T>
@@ -1223,7 +1226,13 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
           aria-label="Changes"
           empty={
             <span className={styles.empty}>
-              <T>No local changes</T>
+              <T>
+                {repos.length === 0 && unavailableRoots.length > 0
+                  ? unavailableRoots.length > 1
+                    ? "Repositories are unavailable"
+                    : "Repository is unavailable"
+                  : "No local changes"}
+              </T>
             </span>
           }
           renderNode={(n, st) => {
@@ -1438,8 +1447,9 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
   const scope = useStagedRepositoryScope();
   const excluded = useCommit((s) => s.excludedStagedRepos);
   const hasRepository = !scope || [...scope].some((repo) => !excluded.has(repo));
+  const hasAvailableRepo = useVcs((s) => s.roots.length > 0 || s.unavailableRoots.length === 0);
   const run = async (push: boolean, rebaseFixup = false) => {
-    if (useCommit.getState().operation) return;
+    if (!hasAvailableRepo || useCommit.getState().operation) return;
     const fixup = rebaseFixup ? pendingFixup(useCommit.getState().message, useCommit.getState().fixupTarget) : null;
     const committed = await commitChanges(() => setEmptyError(true), { requireSyncChecks: push || rebaseFixup });
     if (!committed) return;
@@ -1450,7 +1460,7 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
   return {
     emptyError,
     clearEmptyError: () => setEmptyError(false),
-    canCommit: hasRepository && (included > 0 || amend || merging) && !busy && !loadingAmend,
+    canCommit: hasAvailableRepo && hasRepository && (included > 0 || amend || merging) && !busy && !loadingAmend,
     run,
   };
 }
@@ -1474,6 +1484,7 @@ export function CommitMessageField({
   const historyTick = useCommit((s) => s.historyTick);
   const { emptyError } = runner;
   const amendRoot = useVcs((s) => (s.roots.length === 1 ? s.roots[0] : null));
+  const hasAvailableRepo = useVcs((s) => s.roots.length > 0 || s.unavailableRoots.length === 0);
 
   useEffect(() => {
     if (focusTick) ref.current?.focus();
@@ -1503,7 +1514,9 @@ export function CommitMessageField({
   return (
     <>
       <div className={styles.commitBar}>
-        {git && <Checkbox checked={amend} onChange={(v) => void setAmend(v)} label="Amend" />}
+        {git && (
+          <Checkbox checked={amend} disabled={!hasAvailableRepo} onChange={(v) => void setAmend(v)} label="Amend" />
+        )}
         {git && chooseAmendTarget && amendRoot && <AmendTargetMenu root={amendRoot} />}
         <IconButton
           icon="history"
@@ -1573,7 +1586,7 @@ export function CommitMessageField({
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
-            void runner.run(e.altKey);
+            if (runner.canCommit) void runner.run(e.altKey);
           } else if (e.key === "Escape") {
             e.currentTarget.blur();
           }

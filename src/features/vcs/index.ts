@@ -80,6 +80,7 @@ import {
   installVcsStore,
   onConflictsChanged,
   onConflictsCleared,
+  refreshNow,
   repoName,
   repoOf,
   selectRepo,
@@ -302,6 +303,51 @@ function installSubmoduleNotice(): () => void {
   });
 }
 
+/** Shows a sticky warning notification while any mapped repository is unreachable and expires it on recovery. */
+export function installUnavailableReposNotice(): () => void {
+  const notified = new Set<string>();
+  const sync = (unavailableRoots: readonly string[]) => {
+    const current = new Set(unavailableRoots);
+    for (const root of [...notified]) {
+      if (current.has(root)) continue;
+      notifications().expire?.(`vcs.unavailable:${root}`);
+      notified.delete(root);
+    }
+    for (const root of unavailableRoots) {
+      if (notified.has(root)) continue;
+      notified.add(root);
+      const name = repoName(root);
+      notifications().notify({
+        group: "vcs",
+        level: "warning",
+        key: `vcs.unavailable:${root}`,
+        title: tx`Repository ${name} is unavailable`,
+        body: tx`The directory ${root} cannot be reached. Make sure it is accessible or update Directory Mappings.`,
+        sticky: true,
+        actions: [
+          {
+            label: tx("Retry"),
+            run: () => {
+              void refreshNow();
+              void executeAction("project.refresh");
+            },
+          },
+          { label: tx("Directory Mappings…"), run: () => void executeAction("file.settings", "vcs.mappings") },
+        ],
+      });
+    }
+  };
+  sync(useVcs.getState().unavailableRoots);
+  const unsub = useVcs.subscribe((s, prev) => {
+    if (s.unavailableRoots !== prev.unavailableRoots) sync(s.unavailableRoots);
+  });
+  return () => {
+    unsub();
+    for (const root of notified) notifications().expire?.(`vcs.unavailable:${root}`);
+    notified.clear();
+  };
+}
+
 export function activate(): () => void {
   let resolvedNoticeRepo: string | null = null;
   onConflictsChanged((files) => {
@@ -348,6 +394,7 @@ export function activate(): () => void {
     installVcsStore(),
     installLfsNotice(),
     installSubmoduleNotice(),
+    installUnavailableReposNotice(),
     clearUnstashConflictNotices,
     installOperationNoticeExpiry(() => resolvedNoticeRepo),
     installRootSync(),

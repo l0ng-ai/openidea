@@ -1354,6 +1354,7 @@ impl Backend for WorkingCopy {
             time_ms: 0.0,
             summary: String::new(),
             origin_path: None,
+            origin_line: None,
         };
         // A file not committed yet (added): every line is new, and svn has nothing to annotate.
         if matches!(rev, Rev::Base | Rev::Working) && self.text_at(path, &Rev::Base, encoding)?.is_none() {
@@ -1388,6 +1389,8 @@ impl Backend for WorkingCopy {
                     time_ms: e.time_ms,
                     summary: messages.get(&r).and_then(|m| m.message.lines().next()).unwrap_or_default().to_owned(),
                     origin_path: None,
+                    // `svn blame` does not tell the line's number in that revision.
+                    origin_line: None,
                 },
                 None => pending.clone(),
             })

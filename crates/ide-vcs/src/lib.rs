@@ -141,6 +141,10 @@ pub struct BlameLine {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub origin_path: Option<ide_core::IpcPath>,
+    /// The line's 0-based number in the attributed commit's version of the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub origin_line: Option<u32>,
 }
 
 /// History for Selection: the commits that changed a block of lines, newest first.

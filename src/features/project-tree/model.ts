@@ -110,7 +110,8 @@ export function isVisible(entry: FileEntry, opts: TreeOptions): boolean {
   if (!unrealPathVisible(entry.path, opts)) return false;
   // Ignored names are also excluded on the backend; only "Show Hidden" brings them back.
   if (isIgnoredName(entry.name)) return opts.showHidden;
-  if (!opts.showExcluded && entry.ignored) return false;
+  // Git-ignored files stay visible (dimmed); the option hides only excluded ones.
+  if (!opts.showExcluded && entry.excluded) return false;
   return true;
 }
 

@@ -673,7 +673,10 @@ function blameExtension(lines: BlameLine[], source: BlameSource): Extension {
                     {
                       label: "Show Diff",
                       icon: "diff",
-                      run: () => void import("./annotateRevision").then((m) => m.showRevisionDiff(origin, l.commit)),
+                      run: () =>
+                        void import("./annotateRevision").then((m) =>
+                          m.showRevisionDiff(origin, l.commit, l.originLine),
+                        ),
                     },
                     {
                       label: "Copy Revision Number",

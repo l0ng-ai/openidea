@@ -604,7 +604,9 @@ fn external_change_in_two_places_patches_each() {
     std::thread::sleep(std::time::Duration::from_millis(10));
     let new = old.replace("line 20\n", "line 20x\n").replace("line 299\n", "line 299x\n");
     fs::write(&path, &new).unwrap();
+    let started = std::time::Instant::now();
     f.docs.on_disk_changed(std::slice::from_ref(&path));
+    let in_budget = started.elapsed() < ide_text::DIFF_BUDGET;
 
     assert_eq!(f.docs.snapshot(id).unwrap().text, new);
     let events = f.events.lock();
@@ -612,7 +614,18 @@ fn external_change_in_two_places_patches_each() {
         IdeEvent::DocPatched { changes, .. } => Some(changes),
         _ => None,
     });
-    assert_eq!(changes.map(Vec::len), Some(2));
+    let changes = changes.expect("a patch");
+    let mut replayed = ide_text::Document::new(&old);
+    replayed.apply(0, &ChangeSet { changes: changes.clone() }).unwrap();
+    assert_eq!(replayed.text(), new);
+    // Merged or not, the patch stays between the two edited lines.
+    let first = old.find("line 20\n").unwrap() as u32;
+    let last = (old.find("line 299\n").unwrap() + "line 299\n".len()) as u32;
+    assert!(changes[0].from >= first && changes[changes.len() - 1].to <= last, "{changes:?}");
+    // Past the diff budget (a loaded machine) the two regions may come as one, still correctly.
+    if in_budget {
+        assert_eq!(changes.len(), 2);
+    }
 }
 
 #[test]

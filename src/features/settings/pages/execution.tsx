@@ -11,6 +11,7 @@ import { useProject } from "@/platform/project";
 import type { SelectOption } from "@/ui";
 import { ColorSwatches, FormGroup, GlobListEditor, Row, SettingNumber, Toggle } from "../components/Form";
 import { usePageContext, useSetting } from "../components/context";
+import { PathInput } from "../languages/PathInput";
 import { useSettingsDialog } from "../model/staging";
 import { lazyPage } from "./lazyPage";
 import type { PageSpec } from "./spec";
@@ -24,6 +25,35 @@ const MavenPage = lazyPage("build.maven", () => import("../languages/LanguagePag
 export const BUILD_GROUP = "Build, Execution, Deployment";
 
 const L = WORKFLOW_LIMITS;
+
+const gdbLabel = "GDB executable";
+const lldbDapLabel = "LLDB DAP executable";
+
+function GdbExecutable() {
+  return (
+    <PathInput
+      k="debugger.cpp.gdbExecutable"
+      label={gdbLabel}
+      title={gdbLabel}
+      placeholder="Auto"
+      hint="Requires GDB 14 or newer. Leave blank for automatic discovery."
+      file
+    />
+  );
+}
+
+function LldbDapExecutable() {
+  return (
+    <PathInput
+      k="debugger.cpp.lldbDapExecutable"
+      label={lldbDapLabel}
+      title={lldbDapLabel}
+      placeholder="Auto"
+      hint="Leave blank for automatic discovery."
+      file
+    />
+  );
+}
 
 export const CONSOLE_ENCODINGS: SelectOption[] = [
   "UTF-8",
@@ -380,6 +410,13 @@ export const EXECUTION_PAGES: PageSpec[] = [
             key: "debugger.runToCursorInlay",
             label: "Show inlay Run to Cursor popup",
           },
+        ],
+      },
+      {
+        title: "C/C++",
+        options: [
+          { kind: "custom", label: gdbLabel, component: GdbExecutable },
+          { kind: "custom", label: lldbDapLabel, component: LldbDapExecutable },
         ],
       },
     ],

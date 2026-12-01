@@ -253,6 +253,11 @@ function TerminalOptions() {
               <BoundToggle k="terminal.closeOnExit" label="Close session when it ends" />
               <BoundToggle k="terminal.mouseReporting" label="Mouse reporting" />
               <BoundToggle k="terminal.copyOnSelection" label="Copy to clipboard on selection" />
+              <BoundToggle
+                k="terminal.osc52Clipboard"
+                label="Let programs copy to the clipboard (OSC 52)"
+                hint="For tmux, Neovim and other programs, also over SSH. Programs can't read the clipboard."
+              />
               <BoundToggle k="terminal.pasteOnMiddleClick" label="Paste on middle mouse button click" />
               <BoundToggle k="terminal.rightClickPaste" label="Paste on right click" />
               <BoundToggle
@@ -846,6 +851,7 @@ export const TOOLS_PAGES: PageSpec[] = [
               "Close session when it ends",
               "Mouse reporting",
               "Copy to clipboard on selection",
+              "Let programs copy to the clipboard (OSC 52)",
               "Paste on middle mouse button click",
               "Override IDE shortcuts",
               "Shell integration",

@@ -63,6 +63,22 @@ fn round_trip() {
 }
 
 #[test]
+fn docker_detach_round_trips_in_project_params() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut configs = sample();
+    for (config, (kind, detach)) in configs.iter_mut().zip([("docker-dockerfile", "true"), ("docker-image", "false")]) {
+        config.kind = kind.into();
+        config.extras.params.insert("detach".into(), detach.into());
+    }
+    save_user_configs(dir.path(), &configs).unwrap();
+
+    let project = fs::read_to_string(user_configs_path(dir.path())).unwrap();
+    assert!(project.contains("params = { detach = \"true\" }"), "{project}");
+    assert!(project.contains("params = { detach = \"false\" }"), "{project}");
+    assert_eq!(load_user_configs(dir.path()).unwrap(), configs);
+}
+
+#[test]
 fn preserves_unrelated_content() {
     let dir = tempfile::tempdir().unwrap();
     let path = user_configs_path(dir.path());

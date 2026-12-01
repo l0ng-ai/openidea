@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
-import type { CodeAction } from "@/bindings";
-import { unambiguousImport } from "./autoImport";
+import { describe, expect, it, vi } from "vitest";
+import type { CodeAction, WorkspaceEdit } from "@/bindings";
+import { readyOrganizeImportsAction, unambiguousImport } from "./autoImport";
 
 const action = (title: string, over: Partial<CodeAction> = {}): CodeAction => ({
   title,
@@ -12,6 +12,21 @@ const action = (title: string, over: Partial<CodeAction> = {}): CodeAction => ({
   data: null,
   server: 1,
   ...over,
+});
+
+const organizeEdit = (): WorkspaceEdit => ({
+  files: [
+    {
+      kind: "edit",
+      path: "/p/Sample.java",
+      edits: [
+        {
+          range: { start: { line: 3, col: 0 }, end: { line: 4, col: 0 } },
+          new_text: "",
+        },
+      ],
+    },
+  ],
 });
 
 describe("unambiguousImport", () => {
@@ -41,5 +56,48 @@ describe("unambiguousImport", () => {
     expect(unambiguousImport([action("using UnityEngine.SceneManagement;", { kind: "refactor" })])).toBeNull();
     expect(unambiguousImport([action("Remove unnecessary usings")])).toBeNull();
     expect(unambiguousImport([action("UnityEngine.SceneManagement.SceneManager")])).toBeNull();
+  });
+});
+
+describe("readyOrganizeImportsAction", () => {
+  const organize = (over: Partial<CodeAction> = {}) =>
+    action("Organize imports", { kind: "source.organizeImports", ...over });
+
+  it("resolves a lazy organize-imports action that has data but no edit", async () => {
+    const lazy = organize({ data: '{"id":"organize_imports"}' });
+    const resolved = { ...lazy, edit: organizeEdit() };
+    const resolve = vi.fn(async (a: CodeAction) => {
+      expect(a).toBe(lazy);
+      return resolved;
+    });
+    await expect(readyOrganizeImportsAction([lazy], resolve)).resolves.toBe(resolved);
+    expect(resolve).toHaveBeenCalledOnce();
+  });
+
+  it("uses an action that already has an edit without resolving", async () => {
+    const ready = organize({ edit: organizeEdit() });
+    const resolve = vi.fn(async (a: CodeAction) => a);
+    await expect(readyOrganizeImportsAction([ready], resolve)).resolves.toBe(ready);
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it("skips disabled actions and lazy actions that cannot be resolved to an edit", async () => {
+    const resolve = vi.fn(async (a: CodeAction) => a);
+    await expect(
+      readyOrganizeImportsAction(
+        [
+          organize({ disabledReason: "unavailable", edit: organizeEdit() }),
+          organize(),
+          action("Import 'HashMap' (java.util)", { data: "{}" }),
+        ],
+        resolve,
+      ),
+    ).resolves.toBeUndefined();
+    expect(resolve).not.toHaveBeenCalled();
+
+    const lazy = organize({ data: '{"id":"organize_imports"}' });
+    const unresolved = vi.fn(async (a: CodeAction) => a);
+    await expect(readyOrganizeImportsAction([lazy], unresolved)).resolves.toBeUndefined();
+    expect(unresolved).toHaveBeenCalledOnce();
   });
 });

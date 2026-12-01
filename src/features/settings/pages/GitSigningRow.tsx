@@ -40,6 +40,7 @@ export function GitSigningRow() {
 
 function SigningDialog({ projectRoot, onClose }: { projectRoot: string; onClose: () => void }) {
   const [roots, setRoots] = useState<VcsRoot[]>();
+  const [hasUnavailable, setHasUnavailable] = useState(false);
   const [repo, setRepo] = useState<string>();
   const [error, setError] = useState<string>();
   useEffect(() => {
@@ -47,8 +48,10 @@ function SigningDialog({ projectRoot, onClose }: { projectRoot: string; onClose:
     void call(commands.vcsRoots()).then(
       (roots) => {
         if (!live) return;
-        setRoots(roots);
-        setRepo(roots.find((root) => root.root === projectRoot)?.root ?? roots[0]?.root);
+        const available = roots.filter((root) => !root.unavailable);
+        setHasUnavailable(roots.length > 0 && available.length === 0);
+        setRoots(available);
+        setRepo(available.find((root) => root.root === projectRoot)?.root ?? available[0]?.root);
       },
       (error: unknown) => live && setError(message(error)),
     );
@@ -73,7 +76,11 @@ function SigningDialog({ projectRoot, onClose }: { projectRoot: string; onClose:
             {error}
           </div>
         ) : roots ? (
-          <T>No Git repositories are configured for this project.</T>
+          <T>
+            {hasUnavailable
+              ? "Configured Git repositories are currently unavailable."
+              : "No Git repositories are configured for this project."}
+          </T>
         ) : (
           <span role="status">
             <T>Loading…</T>

@@ -75,6 +75,8 @@ export interface GridProps {
   loadFull?: (cells: ReadonlyArray<{ row: number; col: number }>) => Promise<Cell[] | null>;
   /** The format plain ⌘C copies in (the toolbar's extractor; TSV by default). */
   copyFormat?: CopyFormat;
+  /** Plain ⌘C's replacement for the selected cells (SQL extractors need the rows and columns). */
+  copySelectedCells?: (rows: number[], cols: number[]) => void | Promise<void>;
   rowState?: (row: number) => "deleted" | "inserted" | null;
   isModified?: (row: number, col: number) => boolean;
   editable?: boolean;
@@ -320,6 +322,11 @@ export function Grid(props: GridProps) {
     if (!sel.rows?.length) return block;
     return [...new Set([...sel.rows, ...block])].sort((a, b) => a - b);
   };
+  const selectedCols = (): number[] => {
+    if (!sel) return [];
+    const n = norm(sel);
+    return Array.from({ length: n.right - n.left + 1 }, (_, i) => n.left + i);
+  };
   /** The selected cells, row by row: the block's columns of every selected row (as the Aggregates panel). */
   const selectedCells = (): Cell[] => {
     if (!sel) return [];
@@ -520,7 +527,8 @@ export function Grid(props: GridProps) {
     const mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === "c") {
       e.preventDefault();
-      copy(copyFormat, false);
+      if (props.copySelectedCells && sel) void props.copySelectedCells(selectedRows(), selectedCols());
+      else copy(copyFormat, false);
       return;
     }
     if (mod && e.key.toLowerCase() === "f" && props.onFind) {

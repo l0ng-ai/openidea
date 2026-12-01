@@ -8,7 +8,7 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import clsx from "clsx";
 import { Button, Checkbox, Icon, IconButton, Input, Popup, SearchField, Select, Tabs, T, type MenuItem } from "@/ui";
-import { EXPORT_FORMATS, exportData, type ExportData, type ExportFormat } from "./export";
+import { EXPORT_FORMATS, SQL_FORMATS, exportData, selectionWhere, type ExportData, type ExportFormat } from "./export";
 import { Grid, type CopyFormat, type GridColumn, type GridProps, type GridRange } from "./Grid";
 import type { Cell } from "./model";
 import {
@@ -78,6 +78,30 @@ export interface ExtractorMenu {
   table: () => ExportData | null | Promise<ExportData | null>;
 }
 
+async function copyRowsAs(extractor: ExtractorMenu, rows: readonly number[], format: ExportFormat) {
+  const data = await Promise.resolve(extractor.table());
+  if (!data) return;
+  const picked = rows.flatMap((row) => (data.rows[row] ? [data.rows[row]] : []));
+  if (picked.length) await writeClipboardText(exportData(format, { ...data, rows: picked }));
+}
+
+async function copySelectionAs(
+  extractor: ExtractorMenu,
+  rows: readonly number[],
+  cols: readonly number[],
+  format: ExportFormat,
+) {
+  const data = await Promise.resolve(extractor.table());
+  if (!data) return;
+  if (format === "where") {
+    const text = selectionWhere(data, rows, cols);
+    if (text) await writeClipboardText(text);
+    return;
+  }
+  const picked = rows.flatMap((row) => (data.rows[row] ? [data.rows[row]] : []));
+  if (picked.length) await writeClipboardText(exportData(format, { ...data, rows: picked }));
+}
+
 const PANEL_ENTRIES: ReadonlyArray<{ panel: DataPanel; label: string }> = [
   { panel: "record", label: "Show Record View" },
   { panel: "value", label: "Open in Value Editor" },
@@ -123,11 +147,7 @@ export function viewMenu(
 
 /** Copy as › SQL INSERT / UPDATE / DELETE of the whole selected rows, in the selected order. */
 function sqlCopies(rows: readonly number[], extractor: ExtractorMenu): MenuItem[] {
-  const copy = (format: ExportFormat) => () =>
-    void Promise.resolve(extractor.table()).then((data) => {
-      const picked = data && rows.flatMap((r) => (data.rows[r] ? [data.rows[r]] : []));
-      if (picked?.length) void writeClipboardText(exportData(format, { ...data!, rows: picked }));
-    });
+  const copy = (format: ExportFormat) => () => void copyRowsAs(extractor, rows, format);
   return [
     { label: "SQL INSERT", run: copy("sql") },
     { label: "SQL UPDATE", run: copy("sqlUpdates") },
@@ -242,6 +262,11 @@ export function DataView(props: DataViewProps) {
   }, [shaped, test, search.filterRows, rowCount, columns.length, value]);
   const at = (r: number) => (order ? order[r]! : r);
   const shown = order ? order.length : rowCount;
+  const extractor = props.extractor;
+  const copySelectedCells =
+    extractor && SQL_FORMATS.has(extractor.value)
+      ? (rows: number[], cols: number[]) => void copySelectionAs(extractor, rows.map(at), cols, extractor.value)
+      : undefined;
   const matches = useMemo(
     () => (test ? findCells(order ?? Array.from({ length: rowCount }, (_, i) => i), columns.length, value, test) : []),
     [test, order, rowCount, columns.length, value],
@@ -315,7 +340,8 @@ export function DataView(props: DataViewProps) {
             driver={props.driver}
             sort={sort}
             onSort={onSort}
-            copyAs={props.extractor && ((rows) => sqlCopies(rows.map(at), props.extractor!))}
+            copySelectedCells={copySelectedCells}
+            copyAs={extractor && ((rows) => sqlCopies(rows.map(at), extractor))}
             rowMenu={(rows) => {
               const own = props.rowMenu?.(rows.map(at)) ?? [];
               const view = viewMenu(panel, onPanelChange, props.extractor);
