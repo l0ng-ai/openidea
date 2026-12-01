@@ -644,7 +644,24 @@ fn a_case_only_rename_keeps_the_file_and_its_history() {
     assert_eq!(status.len(), 1, "{status:?}");
     assert_eq!((status[0].rel_path.as_str(), status[0].unstaged), ("Name.txt", Some(ChangeKind::Renamed)));
     assert_eq!(status[0].renamed_from.as_deref(), Some("name.txt"));
-    // Committed, the file's history goes on through the rename.
+    let names = || -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(wc.root())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.retain(|n| n != ".svn");
+        names
+    };
+    // Rolled back, the file is there under its old name with its base content. (Review N2.)
+    wc.discard(std::slice::from_ref(&renamed)).unwrap();
+    assert_eq!(names(), ["name.txt"]);
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "base\n");
+    assert!(wc.status().unwrap().is_empty(), "{:?}", wc.status());
+    // Again, and committed: the file's history goes on through the rename.
+    std::fs::write(&a, "edited\n").unwrap();
+    std::fs::rename(&a, &renamed).unwrap();
+    wc.file_moved(&a, &renamed).unwrap();
+    assert_eq!(names(), ["Name.txt"]);
     let r = commit(&wc, &[], "rename");
     let changed = repo.svn(&repo.base, &["log", "-v", "-q", "-r", &r, &repo.url]);
     assert!(changed.contains("A /trunk/Name.txt (from /trunk/name.txt:"), "{changed}");

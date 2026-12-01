@@ -252,8 +252,10 @@ impl Leftovers {
         if let Some(stash) = &self.stash {
             let _ = std::fs::remove_dir(stash);
         }
+        // Only under its own name: after a case-only rename is reverted on a case-insensitive
+        // file system, `Name.txt` still opens the restored `name.txt`.
         for file in &self.files {
-            if file.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
+            if listed_as(file) && file.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
                 let _ = std::fs::remove_file(file);
             }
         }
@@ -261,9 +263,19 @@ impl Leftovers {
         // The deepest first; a folder with anything left in it stays.
         folders.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
         for folder in folders {
-            let _ = std::fs::remove_dir(folder);
+            if listed_as(&folder) {
+                let _ = std::fs::remove_dir(folder);
+            }
         }
     }
+}
+
+/// Whether `path`'s folder holds an entry of exactly that name (case included). A name stored
+/// in another Unicode form than svn reports it (NFD on disk, NFC from svn) does not match: such
+/// a left-over stays as an unversioned file rather than being deleted.
+fn listed_as(path: &Path) -> bool {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return false };
+    std::fs::read_dir(parent).is_ok_and(|mut entries| entries.any(|e| e.is_ok_and(|e| e.file_name() == name)))
 }
 
 fn remove(path: &Path) {
