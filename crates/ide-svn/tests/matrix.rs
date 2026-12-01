@@ -900,7 +900,8 @@ fn apply(repo: &Repo, wc: &ide_svn::WorkingCopy, ops: &[Op]) {
 fn status_letter(repo: &Repo, wc: &ide_svn::WorkingCopy, rel: &str) -> char {
     let out = repo.svn(wc.root(), &["status", "--depth", "empty", rel]);
     out.lines()
-        .find(|l| l.len() > 8 && &l[8..] == rel)
+        // svn prints `\` between folders on Windows.
+        .find(|l| l.len() > 8 && l[8..].replace('\\', "/") == rel)
         .and_then(|l| l.chars().next())
         .map_or('_', |c| if c == ' ' { '_' } else { c })
 }
@@ -933,7 +934,7 @@ const TREE_ROWS: &[TreeRow] = &[
         theirs: &[Op::Write("source/added.txt", "added\n"), Op::Svn(&["add", "-q", "source/added.txt"])],
         mine: &[Op::Write("source/added.txt", "unversioned text\n")],
         victim: "source/added.txt",
-        ours: &[("source/added.txt", "_DMR")],
+        ours: &[("source/added.txt", "DMR")],
         excluded: &[],
     },
     TreeRow {
@@ -965,7 +966,7 @@ const TREE_ROWS: &[TreeRow] = &[
         theirs: &[Op::Svn(&["move", "-q", "source/s1.txt", "source/s1renamed.txt"])],
         mine: &[Op::Write("source/s1renamed.txt", "1*2*3\n")],
         victim: "source/s1renamed.txt",
-        ours: &[("source/s1renamed.txt", "_DMR")],
+        ours: &[("source/s1renamed.txt", "DMR")],
         excluded: &[],
     },
     TreeRow {
@@ -992,7 +993,7 @@ const TREE_ROWS: &[TreeRow] = &[
         theirs: &[Op::Write("source/addedDir/added.txt", "added\n"), Op::Svn(&["add", "-q", "source/addedDir"])],
         mine: &[Op::Write("source/addedDir/unv.txt", "unversioned\n")],
         victim: "source/addedDir",
-        ours: &[("source/addedDir", "_DMR"), ("source/addedDir/unv.txt", "_?")],
+        ours: &[("source/addedDir", "DMR"), ("source/addedDir/unv.txt", "?")],
         excluded: &[],
     },
     // IntelliJ disabled this row ("not a conflict since svn 1.7.7"); svn 1.15 reports it again.
@@ -1025,7 +1026,7 @@ const TREE_ROWS: &[TreeRow] = &[
         theirs: &[Op::Svn(&["move", "-q", "source", "source1"])],
         mine: &[Op::Write("source1/unv.txt", "unversioned\n")],
         victim: "source1",
-        ours: &[("source1", "_DMR"), ("source1/unv.txt", "_?")],
+        ours: &[("source1", "DMR"), ("source1/unv.txt", "?")],
         excluded: &[],
     },
     TreeRow {
@@ -1050,7 +1051,7 @@ const TREE_ROWS: &[TreeRow] = &[
         theirs: &[Op::Write("addedDir/added.txt", "added\n"), Op::Svn(&["add", "-q", "addedDir"])],
         mine: &[Op::Write("addedDir", "unversioned\n")],
         victim: "addedDir",
-        ours: &[("addedDir", "_DMR~")],
+        ours: &[("addedDir", "DMR~")],
         excluded: &[],
     },
     TreeRow {
@@ -1066,7 +1067,7 @@ const TREE_ROWS: &[TreeRow] = &[
         theirs: &[Op::Svn(&["move", "-q", "source", "source1"])],
         mine: &[Op::Write("source1", "unversioned\n")],
         victim: "source1",
-        ours: &[("source1", "_DMR~")],
+        ours: &[("source1", "DMR~")],
         excluded: &[],
     },
     TreeRow {
@@ -1090,7 +1091,7 @@ const TREE_ROWS: &[TreeRow] = &[
         theirs: &[Op::Write("addedDir.txt", "added\n"), Op::Svn(&["add", "-q", "addedDir.txt"])],
         mine: &[Op::Write("addedDir.txt/unv.txt", "unversioned\n")],
         victim: "addedDir.txt",
-        ours: &[("addedDir.txt", "_DMR~"), ("addedDir.txt/unv.txt", "_?")],
+        ours: &[("addedDir.txt", "DMR~"), ("addedDir.txt/unv.txt", "?")],
         excluded: &[],
     },
     TreeRow {
@@ -1106,7 +1107,7 @@ const TREE_ROWS: &[TreeRow] = &[
         theirs: &[Op::Svn(&["move", "-q", "source/s1.txt", "source/s1renamed.txt"])],
         mine: &[Op::Write("source/s1renamed.txt/file.txt", "unversioned\n")],
         victim: "source/s1renamed.txt",
-        ours: &[("source/s1renamed.txt", "_DMR~"), ("source/s1renamed.txt/file.txt", "_?")],
+        ours: &[("source/s1renamed.txt", "DMR~"), ("source/s1renamed.txt/file.txt", "?")],
         excluded: &[],
     },
     TreeRow {
@@ -1218,10 +1219,13 @@ fn tree_row(repo: &Repo, base: &str, i: usize, row: &TreeRow) -> Vec<String> {
     );
     check("commit refused", ours.commit("x", &chosen(&ours, &[]), &|_: &Path| Ok(utf8())).is_err(), String::new());
 
-    // Accept Yours.
+    // Accept Yours: the working copy stays as it is, on disk too.
+    let before = files_of(ours.root());
     match ours.accept_conflict_side(std::slice::from_ref(&victim), ide_vcs::ConflictSide::Ours) {
         Err(e) => check("accept yours", false, e.message),
         Ok(()) => {
+            let after = files_of(ours.root());
+            check("yours keeps the files", after == before, format!("before {before:?}\n after {after:?}"));
             let left = svn_status(repo, &ours);
             check(
                 "yours resolved",
