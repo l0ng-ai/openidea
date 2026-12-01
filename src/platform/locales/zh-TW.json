@@ -505,6 +505,7 @@
   "menu.editor.moveToOppositeGroup": "移動到另一群組",
   "menu.editor.openInOppositeGroup": "在相對群組中開啟",
   "menu.editor.changeSplitOrientation": "更改拆分方向",
+  "menu.editor.maximizeInSplit": "最大化編輯器 / 均分拆分",
   "menu.editor.unsplitAll": "全部取消拆分",
   "menu.navigate.showFilePath": "檔案路徑",
   "menu.navigate.customRegion": "自訂摺疊…",

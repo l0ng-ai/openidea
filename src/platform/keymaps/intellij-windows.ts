@@ -257,6 +257,7 @@ export const intellijWindows: Record<string, string[]> = {
   "editor.splitRight": [],
   "editor.splitAndMoveRight": [],
   "editor.splitAndMoveDown": [],
+  "editor.maximizeInSplit": [],
   "editor.nextSplitter": ["Alt+Tab"],
   "editor.prevSplitter": ["Alt+Shift+Tab"],
   "window.toggleFullScreen": [],

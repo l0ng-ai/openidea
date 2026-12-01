@@ -538,6 +538,7 @@
   "menu.editor.moveToOppositeGroup": "Move to Opposite Group",
   "menu.editor.openInOppositeGroup": "Open in Opposite Group",
   "menu.editor.changeSplitOrientation": "Change Splitter Orientation",
+  "menu.editor.maximizeInSplit": "Maximize Editor / Normalize Splits",
   "menu.editor.unsplitAll": "Unsplit All",
   "menu.navigate.showFilePath": "File Path",
   "menu.navigate.customRegion": "Custom Folding…",

@@ -256,6 +256,7 @@ export const intellijMacos: Record<string, string[]> = {
   "editor.splitRight": ["Meta+\\"],
   "editor.splitAndMoveRight": [],
   "editor.splitAndMoveDown": [],
+  "editor.maximizeInSplit": [],
   "editor.nextSplitter": ["Alt+Tab"],
   "editor.prevSplitter": ["Alt+Shift+Tab"],
   "window.toggleFullScreen": ["Meta+Ctrl+F"],

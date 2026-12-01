@@ -509,6 +509,7 @@
   "menu.editor.moveToOppositeGroup": "Переместить в противоположную группу",
   "menu.editor.openInOppositeGroup": "Открыть в противоположной группе",
   "menu.editor.changeSplitOrientation": "Изменить ориентацию разделения",
+  "menu.editor.maximizeInSplit": "Развернуть редактор / выровнять разделения",
   "menu.editor.unsplitAll": "Отменить все разделения",
   "menu.navigate.showFilePath": "Путь к файлу",
   "menu.navigate.customRegion": "Пользовательское сворачивание…",
