@@ -2578,6 +2578,12 @@ async fn dev_container_arguments_are_checked_before_docker_is_asked() {
     assert!(e.contains("does not exist") || e.contains("no existing parent"), "{e}");
     let e = error("devcontainer_up", json!({"config": "../devcontainer.json"})).await;
     assert!(e.contains("outside the project"), "{e}");
+    for tool in ["devcontainer_up", "devcontainer_rebuild"] {
+        for timeout in [0, -1] {
+            let e = error(tool, json!({"timeout": timeout})).await;
+            assert_eq!(e, "timeout must be positive", "{tool} {timeout}");
+        }
+    }
     // `exec` arguments.
     let e = error("devcontainer_exec", json!({"name": "t", "command": "  "})).await;
     assert_eq!(e, "command must not be empty");
@@ -2594,6 +2600,24 @@ async fn dev_container_arguments_are_checked_before_docker_is_asked() {
     h.host.trust.decide(&inventory, true, false).unwrap();
     let e = h.call_at(&inventory, "devcontainer_exec", json!({"name": "t", "command": "true"})).await.unwrap_err();
     assert!(e.starts_with("devcontainer_exec needs the project open in a window"), "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_with_only_named_configurations_says_to_pass_one() {
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    h.set("runWithoutConfirmation", json!(true));
+    std::fs::create_dir_all(h.root.join(".devcontainer/py")).unwrap();
+    std::fs::write(h.root.join(".devcontainer/py/devcontainer.json"), "{}").unwrap();
+    for (tool, args) in [
+        ("devcontainer_up", json!({})),
+        ("devcontainer_rebuild", json!({})),
+        ("devcontainer_exec", json!({"name": "t", "command": "true"})),
+    ] {
+        let e = h.error(tool, args).await;
+        assert!(e.contains("pass `config` with one of .devcontainer/py/devcontainer.json"), "{tool}: {e}");
+    }
 }
 
 /// Runs `docker` with `args`, returning its trimmed output (None when it failed).

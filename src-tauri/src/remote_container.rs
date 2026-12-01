@@ -28,7 +28,8 @@ async fn up(cli: &Path, docker: &Path, folder: &Path, config: &str, tail: &Tail)
     let (cli, docker, target, tail) =
         (cli.to_owned(), docker.to_owned(), Target::relative(folder, config), tail.clone());
     let cancel = ide_core::CancellationToken::new();
-    // The connect attempt dropped (window closed, superseded): the CLI stops with it.
+    // This future dropped (the command was cancelled): the CLI stops with it. A superseded
+    // attempt is not dropped and runs on; Reopen in Container is not held to one start per folder.
     let _stop = cancel.clone().drop_guard();
     tokio::task::spawn_blocking(move || {
         devcontainer::up(

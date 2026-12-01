@@ -8,7 +8,7 @@ use serde::Deserialize;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Building an image (and its features) can take a while on a first open.
 pub const UP_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -136,13 +136,17 @@ pub fn parse_up(stdout: &str) -> IdeResult<Up> {
     }
 }
 
-/// The folders whose `devcontainer up` runs now: one at a time per folder.
+/// The folders whose `devcontainer up` the MCP tools run now.
 static BUSY: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-struct Busy(PathBuf);
+/// Holds `folder` as having an `up` or rebuild of the MCP tools running; released on drop.
+#[derive(Debug)]
+pub struct Busy(PathBuf);
 
 impl Busy {
-    fn take(folder: &Path) -> IdeResult<Self> {
+    /// Takes `folder`, or refuses when another start of it runs. Only the MCP tools take it:
+    /// Reopen in Container does not, as a retry must not be refused for the length of a build.
+    pub fn take(folder: &Path) -> IdeResult<Self> {
         let mut busy = BUSY.lock();
         if busy.iter().any(|f| f == folder) {
             return Err(IdeError::unavailable(format!(
@@ -163,8 +167,7 @@ impl Drop for Busy {
 
 /// `devcontainer up` for `target`, with `extra_args` after the standard ones. Blocks until the
 /// CLI exits, `timeout` passes or `cancel` fires (the CLI and what it started are then
-/// stopped); its log lines go to `on_line`. A second `up` for the same folder is refused while
-/// one runs.
+/// stopped); its log lines go to `on_line`.
 pub fn up(
     cli: &Path,
     docker: &Path,
@@ -176,21 +179,26 @@ pub fn up(
 ) -> IdeResult<Up> {
     const TOOL: CliTool = CliTool::new("devcontainer", Decoding::Utf8Lossy);
     let timed_out = || IdeError::unavailable("devcontainer up did not finish in time");
-    let _busy = Busy::take(target.folder())?;
     if timeout.is_zero() {
         return Err(timed_out());
     }
     let mut cmd = Command::new(cli);
     cmd.arg("up").args(target.args()).arg("--docker-path").arg(docker).args(extra_args);
-    // Cancelled by `cancel` and, at the deadline, by this function.
+    // Cancelled by `cancel` and, at the deadline, by the watch below: also while the CLI has
+    // closed its pipes and runs on.
     let stop = cancel.child_token();
     let mut lines = TOOL.lines(cmd, &stop, CarriageReturn::Dropped)?;
-    let deadline = Instant::now() + timeout;
+    let (finished, deadline) = std::sync::mpsc::channel::<()>();
+    let watch = stop.clone();
+    std::thread::spawn(move || {
+        // Dropping `finished` (the function returned) ends the watch.
+        if deadline.recv_timeout(timeout) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            watch.cancel();
+        }
+    });
+    let _finished = finished;
     let (mut stdout, mut log) = (String::new(), Vec::new());
     loop {
-        if Instant::now() >= deadline {
-            stop.cancel();
-        }
         match lines.poll(&stop, Duration::from_millis(50)) {
             Ok(Poll::Line(Stream::Stdout, line)) => {
                 stdout.push_str(&line);
@@ -223,6 +231,8 @@ pub fn up(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::time::Instant;
 
     const ID: &str = "3f1c2b9a7d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8";
 
@@ -292,33 +302,55 @@ mod tests {
         cli
     }
 
+    #[test]
+    fn a_folder_is_held_by_one_start_at_a_time() {
+        let folder = Path::new("/work/held");
+        let first = Busy::take(folder).unwrap();
+        assert!(Busy::take(folder).unwrap_err().message.contains("already running"));
+        let other = Busy::take(Path::new("/work/other")).unwrap();
+        drop(first);
+        drop(Busy::take(folder).unwrap());
+        drop(other);
+    }
+
     #[cfg(unix)]
     #[test]
-    fn up_runs_for_one_folder_at_a_time_and_stops_the_cli_on_cancel() {
+    fn up_stops_the_cli_on_cancel() {
         let dir = tempfile::tempdir().unwrap();
         let started = dir.path().join("started");
         let cli = fake_cli(dir.path(), &format!("touch '{}'\nsleep 30 & wait", started.display()));
         let target = Target::new(dir.path().join("app"), None);
         let cancel = CancellationToken::new();
         let slow = {
-            let (cli, target, cancel) = (cli.clone(), target.clone(), cancel.clone());
+            let (cancel, target) = (cancel.clone(), target.clone());
             std::thread::spawn(move || up(&cli, Path::new("docker"), &target, &[], UP_TIMEOUT, &mut |_| {}, &cancel))
         };
         while !started.exists() {
             std::thread::sleep(Duration::from_millis(10));
         }
-        let busy = up(&cli, Path::new("docker"), &target, &[], UP_TIMEOUT, &mut |_| {}, &CancellationToken::new());
-        assert!(busy.unwrap_err().message.contains("already running"));
-        // Another folder is not held up.
-        let other = Target::new(dir.path().join("other"), None);
-        let quick_dir = tempfile::tempdir().unwrap();
-        let quick = fake_cli(quick_dir.path(), "exit 1");
-        assert!(up(&quick, Path::new("docker"), &other, &[], UP_TIMEOUT, &mut |_| {}, &cancel.child_token()).is_err());
         cancel.cancel();
         assert_eq!(slow.join().unwrap().unwrap_err().kind, ide_core::error::ErrorKind::Cancelled);
-        // The folder is free again.
-        let again = up(&quick, Path::new("docker"), &target, &[], UP_TIMEOUT, &mut |_| {}, &CancellationToken::new());
-        assert!(!again.unwrap_err().message.contains("already running"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn up_stops_a_cli_that_closed_its_pipes_and_runs_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = fake_cli(dir.path(), "exec 1>&- 2>&-\nsleep 30");
+        let target = Target::new(dir.path().join("app"), None);
+        let began = Instant::now();
+        let err = up(
+            &cli,
+            Path::new("docker"),
+            &target,
+            &[],
+            Duration::from_millis(300),
+            &mut |_| {},
+            &CancellationToken::new(),
+        )
+        .unwrap_err();
+        assert!(err.message.contains("did not finish in time"), "{}", err.message);
+        assert!(began.elapsed() < Duration::from_secs(10));
     }
 
     #[cfg(unix)]

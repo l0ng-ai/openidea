@@ -141,7 +141,7 @@ Six tools work on the project's [dev container](/en/guide/remote/containers) fro
 
 - `devcontainer_status` lists the project's `devcontainer.json` files and its containers with their state, image and ports, and says whether Docker and the Dev Containers CLI are ready.
 - `devcontainer_logs` returns the last lines of a container's log (200 by default, at most 5000).
-- `devcontainer_up` starts the container, building it if needed. `devcontainer_rebuild` removes it and builds it again; `noCache` skips the build cache.
+- `devcontainer_up` starts the container, building it if needed. `devcontainer_rebuild` removes it and builds it again; `noCache` skips the build cache. Both wait up to `timeout` milliseconds (30 minutes by default, and more than 0); the Dev Containers CLI is stopped when it passes.
 - `devcontainer_exec` runs a command in the container, with the user and environment a terminal in the container has. It runs in a tab of the Run tool window like `run_command`, takes the same `name`, `timeout`, `pattern`, `maxLinesCount` and `truncateMode` arguments, plus `envs` and `config`, and is followed up with `wait_for_run`, `read_run_output` and `stop_run`. It needs a window.
 - `devcontainer_stop` stops the container and the other containers of its Compose project. Nothing is removed.
 

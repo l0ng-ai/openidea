@@ -61,6 +61,7 @@ impl AgentRuns {
     /// only an explicit `stop_run` may end it. `argv` is the program and arguments to start
     /// instead of `command` in the shell (`command` is then only what the tab shows); it is
     /// replaced at every start, so a later shell command of the tab runs in the shell again.
+    /// It applies to the start of exactly this `command`: see [`AgentRuns::launch`].
     pub(crate) fn prepare(
         &self,
         root: &Path,
@@ -86,9 +87,10 @@ impl AgentRuns {
             return Err(run);
         }
         *run.window.lock() = window.to_owned();
+        s.previous = Some(Previous { command: s.command.clone(), cwd: s.cwd.clone(), argv: s.argv.clone() });
         s.command = command.to_owned();
         s.cwd = cwd.to_owned();
-        s.argv = argv.filter(|a| !a.is_empty());
+        s.argv = argv.filter(|a| !a.is_empty()).map(|a| (command.to_owned(), a));
         s.agent_start = true;
         s.start_error = None;
         s.closed_at = None;
@@ -98,11 +100,16 @@ impl AgentRuns {
         Ok(run)
     }
 
-    /// The agent's start did not reach the Run tool window: a tab that never ran is dropped.
+    /// The agent's start did not reach the Run tool window: a tab that never ran is dropped, and
+    /// one that did keeps the command (and argv) its window still has the configuration of.
     pub(crate) fn abandon(&self, run: &Arc<AgentRun>) {
         let never_ran = {
             let mut s = run.state.lock();
-            s.agent_start = false;
+            if std::mem::take(&mut s.agent_start)
+                && let Some(Previous { command, cwd, argv }) = s.previous.take()
+            {
+                (s.command, s.cwd, s.argv) = (command, cwd, argv);
+            }
             s.process.is_none()
         };
         if never_ran {
@@ -129,7 +136,9 @@ impl AgentRuns {
             }
         };
         *run.window.lock() = window.to_owned();
-        let argv = run.state.lock().argv.clone();
+        // The argv belongs to the command line it was prepared with; a start of another line (a
+        // rerun of the window's older configuration) runs that line in the shell.
+        let argv = run.state.lock().argv.clone().filter(|(shown, _)| *shown == line).map(|(_, argv)| argv);
         let (program, args) = match argv.as_deref() {
             Some([program, args @ ..]) => (program.clone(), args.to_vec()),
             _ => shell_invocation(config.extras.params.get(SHELL_PARAM).map(String::as_str), &line),
@@ -262,11 +271,20 @@ struct Process {
     stopped_by: Option<Actor>,
 }
 
+struct Previous {
+    command: String,
+    cwd: String,
+    argv: Option<(String, Vec<String>)>,
+}
+
 struct State {
     command: String,
     cwd: String,
-    /// The program and arguments the tab starts instead of `command` in the shell.
-    argv: Option<Vec<String>>,
+    /// The program and arguments the tab starts instead of the shell line, with the `command`
+    /// they were prepared for.
+    argv: Option<(String, Vec<String>)>,
+    /// What the tab was before the agent's pending start, for [`AgentRuns::abandon`].
+    previous: Option<Previous>,
     log: Option<(PathBuf, std::fs::File)>,
     log_len: u64,
     generation: u64,
@@ -336,6 +354,7 @@ impl AgentRun {
                 command: command.to_owned(),
                 cwd: cwd.to_owned(),
                 argv: None,
+                previous: None,
                 log: None,
                 log_len: 0,
                 generation: 0,
@@ -926,6 +945,41 @@ mod tests {
         let mut shell = agent_config("ls");
         runs.launch(root, "main", &mut shell).unwrap();
         assert_eq!((shell.command.as_str(), shell.args.last().map(String::as_str)), ("/bin/sh", Some("ls")));
+    }
+
+    #[test]
+    fn an_abandoned_start_leaves_the_tab_as_its_window_knows_it() {
+        let runs = AgentRuns::default();
+        let root = Path::new("/p");
+        let argv = ["devcontainer", "exec", "sh", "-c", "ls"].map(str::to_owned).to_vec();
+        let finish = |run: &AgentRun| {
+            let generation = run.state.lock().generation;
+            run.exited(generation, Some(0));
+        };
+        // A shell command, then a dev container one whose start never reaches the window: a
+        // rerun of the shell configuration still runs in the shell.
+        let run = runs.prepare(root, "main", "_agent_x", "ls", "", None).ok().unwrap();
+        runs.launch(root, "main", &mut agent_config("ls")).unwrap();
+        finish(&run);
+        runs.prepare(root, "main", "_agent_x", "in the container: ls", "", Some(argv.clone())).ok().unwrap();
+        runs.abandon(&run);
+        let mut rerun = agent_config("ls");
+        runs.launch(root, "main", &mut rerun).unwrap();
+        assert_eq!(rerun.command, "/bin/sh");
+        finish(&run);
+        // And the other way round: the dev container configuration keeps its argv.
+        runs.prepare(root, "main", "_agent_x", "in the container: ls", "", Some(argv)).ok().unwrap();
+        runs.launch(root, "main", &mut agent_config("in the container: ls")).unwrap();
+        finish(&run);
+        runs.prepare(root, "main", "_agent_x", "pwd", "", None).ok().unwrap();
+        runs.abandon(&run);
+        let mut rerun = agent_config("in the container: ls");
+        runs.launch(root, "main", &mut rerun).unwrap();
+        assert_eq!((rerun.command.as_str(), rerun.args.len()), ("devcontainer", 4));
+        // A line that is not the one the argv was prepared for never starts it.
+        let mut other = agent_config("something else");
+        runs.launch(root, "main", &mut other).unwrap();
+        assert_eq!(other.command, "/bin/sh");
     }
 
     #[test]
