@@ -902,12 +902,9 @@ impl WorkingCopy {
     /// (`a.txt` → `A.txt`) leaves `from` resolving to the renamed file: it is
     /// moved through a temporary name, and nothing is ever deleted from disk.
     fn record_move(&self, from: &Path, to: &Path) -> IdeResult<()> {
-        let (from_inside, to_inside) = (from.starts_with(self.root()), to.starts_with(self.root()));
-        if !from_inside || !to_inside {
-            // Moved out of the working copy: a deletion here. Moved in: a new file, left unversioned.
-            if from_inside {
-                self.files_deleted(&[from.to_path_buf()])?;
-            }
+        // The host asks the backend of the destination, so a move out never comes here (the
+        // file shows as missing). Moved in from elsewhere: a new file, left unversioned.
+        if !from.starts_with(self.root()) || !to.starts_with(self.root()) {
             return Ok(());
         }
         let versioned = match self.run(&[args(["info", "--xml"]), vec![target(from)]].concat()) {
