@@ -122,6 +122,16 @@ export function vcsKindOf(root?: string | null): VcsKind {
   return kindOf(s, root ?? s.repo ?? s.roots[0]);
 }
 
+/**
+ * `repo` when it is a root of `kind`, else the project's first root of that kind (else `repo`):
+ * Git's dialogs start on a Git repository and Subversion's on a working copy, whichever root
+ * is selected, as their repository pickers list only roots of their own system.
+ */
+export function rootOfKind(repo: string | null, kind: VcsKind = "git"): string | null {
+  if (vcsKindOf(repo) === kind) return repo;
+  return useVcs.getState().roots.find((root) => vcsKindOf(root) === kind) ?? repo;
+}
+
 /** The Annotate item for `path`: blame is Git's word, other systems annotate. */
 export function annotateLabel(path: string | null | undefined): string {
   return vcsKindOf(path ? repoOf(path) : null) === "git" ? "Annotate with Git Blame" : "Annotate";

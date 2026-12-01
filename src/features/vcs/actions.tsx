@@ -112,7 +112,7 @@ import {
 } from "./gitMenuDialogs";
 import { showNewWorktree } from "./NewWorktreeDialog";
 import { OPEN_WORKTREE_REVIEW } from "./worktreeReviews";
-import { currentRepo, currentRepoRoot, refreshNow, repoName, repoOf, statusOf, useVcs } from "./store";
+import { currentRepo, currentRepoRoot, refreshNow, repoName, repoOf, rootOfKind, statusOf, useVcs } from "./store";
 import {
   bulkStagePaths,
   canRestoreUnstaged,
@@ -558,7 +558,7 @@ export function registerVcsActions(): () => void {
       category: "Git",
       icon: "git-pull",
       when: VCS,
-      run: ({ arg }) => showPullDialog(operationRepo(arg)),
+      run: ({ arg }) => showPullDialog(rootOfKind(operationRepo(arg))),
     },
     {
       id: "vcs.pullRemoteBranch",
@@ -578,7 +578,7 @@ export function registerVcsActions(): () => void {
       category: "Git",
       when: VCS,
       keywords: ["merge branch"],
-      run: ({ arg }) => showMergeDialog(operationRepo(arg)),
+      run: ({ arg }) => showMergeDialog(rootOfKind(operationRepo(arg))),
     },
     {
       id: "vcs.rebase",
@@ -586,7 +586,7 @@ export function registerVcsActions(): () => void {
       category: "Git",
       when: VCS,
       keywords: ["rebase branch"],
-      run: ({ arg }) => showRebaseDialog(operationRepo(arg)),
+      run: ({ arg }) => showRebaseDialog(rootOfKind(operationRepo(arg))),
     },
     {
       id: "vcs.manageRemotes",
@@ -611,7 +611,7 @@ export function registerVcsActions(): () => void {
       keywords: ["worktree"],
       run: ({ arg }) =>
         showNewWorktree({
-          repo: operationRepo(arg),
+          repo: rootOfKind(operationRepo(arg)),
           source:
             arg && typeof arg === "object" && "source" in arg && typeof arg.source === "string"
               ? arg.source
@@ -1267,7 +1267,7 @@ export function registerVcsActions(): () => void {
       when: `${VCS} && ${SUBVERSION}`,
       visibleWhen: SUBVERSION,
       keywords: ["svn", "working copy locked"],
-      run: ({ arg }) => void svnCleanup(operationRepo(arg)),
+      run: ({ arg }) => void svnCleanup(rootOfKind(operationRepo(arg), "subversion")),
     },
     {
       id: "svn.lock",
@@ -1294,7 +1294,7 @@ export function registerVcsActions(): () => void {
       when: `${VCS} && ${SUBVERSION}`,
       visibleWhen: SUBVERSION,
       keywords: ["svn", "repository url"],
-      run: ({ arg }) => void svnRelocate(operationRepo(arg)),
+      run: ({ arg }) => void svnRelocate(rootOfKind(operationRepo(arg), "subversion")),
     },
     {
       id: "svn.properties",
