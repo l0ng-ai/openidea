@@ -103,6 +103,7 @@ fn convert(config: &mut LaunchConfig, to: &str) -> IdeResult<()> {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    #[cfg(unix)]
     use std::path::Path;
 
     fn cmake_launch() -> LaunchConfig {
