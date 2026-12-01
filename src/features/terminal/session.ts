@@ -132,6 +132,11 @@ export interface SessionOptions {
     program: string;
     args: string[];
     shell?: boolean;
+    /**
+     * The tab stays when the program ends, whatever "Close session when it ends" says: a
+     * program that prints and exits (`php artisan about`) would otherwise take its output with it.
+     */
+    keepOpen?: boolean;
     env?: Record<string, string>;
     spawn?: (cols: number, rows: number, output: Channel<string>) => Promise<import("@/bindings").TerminalInfo>;
     onExit?: (status: number | null, closed: boolean) => void;
