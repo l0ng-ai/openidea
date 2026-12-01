@@ -37,7 +37,7 @@ fn svn_fast(dir: &Path, args: &[&str]) {
 fn svn_in(dir: &Path, args: &[&str], fast: bool) {
     let mut command = Command::new("svn");
     command.args(args).arg("--non-interactive").arg("--config-dir").arg(config_dir()).current_dir(dir);
-    command.env("LC_MESSAGES", "C");
+    command.env_remove("LC_ALL").env("LC_MESSAGES", "C");
     if fast {
         command.env("SVN_I_LOVE_CORRUPTED_WORKING_COPIES_SO_DISABLE_SLEEP_FOR_TIMESTAMPS", "yes");
     }

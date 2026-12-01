@@ -10,33 +10,13 @@ use ide_core::error::ErrorKind;
 use ide_vcs::Backend;
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::process::{Child, Command};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
-struct Server(Child);
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 /// `svnserve` on a free port, open to anyone, serving the test repository.
-fn serve(repo: &Path) -> (Server, String) {
+fn serve(repo: &Path) -> (Svnserve, String) {
     std::fs::write(repo.join("conf/svnserve.conf"), "[general]\nanon-access = write\n").unwrap();
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let child = Command::new("svnserve")
-        .args(["-d", "--foreground", "--listen-host", "127.0.0.1", "--listen-port", &port.to_string(), "-r"])
-        .arg(repo)
-        .spawn()
-        .unwrap();
-    let started = Instant::now();
-    while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(started.elapsed() < Duration::from_secs(10), "svnserve did not start");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    (Server(child), format!("svn://127.0.0.1:{port}"))
+    svnserve(repo)
 }
 
 /// svnserve stopped (`SIGSTOP`) for as long as this lives; resumed when dropped, also when an
@@ -49,7 +29,7 @@ struct Paused<'a> {
 
 #[cfg(unix)]
 impl<'a> Paused<'a> {
-    fn new(server: &Server, cancel: &'a CancellationToken) -> Self {
+    fn new(server: &Svnserve, cancel: &'a CancellationToken) -> Self {
         let pid = server.0.id().to_string();
         assert!(Command::new("kill").args(["-STOP", &pid]).status().unwrap().success());
         Paused { pid, cancel }
@@ -262,7 +242,7 @@ fn server_certificate_prompts() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let _server = Server(server);
+    let _server = Svnserve(server);
     let started = Instant::now();
     while TcpStream::connect(("127.0.0.1", port)).is_err() {
         assert!(started.elapsed() < Duration::from_secs(10), "openssl s_server did not start");

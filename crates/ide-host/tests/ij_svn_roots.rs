@@ -87,6 +87,7 @@ impl Fixture {
             .args(["--non-interactive", "--config-dir"])
             .arg(self.base.join("svn-config"))
             .current_dir(cwd)
+            .env_remove("LC_ALL")
             .env("LC_MESSAGES", "C")
             .output()
             .unwrap();

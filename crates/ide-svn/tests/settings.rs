@@ -4,45 +4,25 @@
 
 mod common;
 
+use common::{Svnserve, svnserve};
 use ide_core::CancellationToken;
 use ide_core::error::ErrorKind;
 use ide_svn::{Depth, Prompt, PromptHandler, Settings, SvnContext, WorkingCopy};
 use parking_lot::Mutex;
-use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::process::{Child, Command};
+use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-struct Server(Child);
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 /// `svnserve` on a free port, serving `repo` to `alice` / `secret` only.
-fn serve(repo: &Path) -> (Server, String) {
+fn serve(repo: &Path) -> (Svnserve, String) {
     std::fs::write(
         repo.join("conf/svnserve.conf"),
         "[general]\nanon-access = none\nauth-access = write\npassword-db = passwd\nrealm = Test\n",
     )
     .unwrap();
     std::fs::write(repo.join("conf/passwd"), "[users]\nalice = secret\n").unwrap();
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let child = Command::new("svnserve")
-        .args(["-d", "--foreground", "--listen-host", "127.0.0.1", "--listen-port", &port.to_string(), "-r"])
-        .arg(repo)
-        .spawn()
-        .unwrap();
-    let started = Instant::now();
-    while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(started.elapsed() < Duration::from_secs(10), "svnserve did not start");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    (Server(child), format!("svn://127.0.0.1:{port}"))
+    svnserve(repo)
 }
 
 /// Answers like a user who types the wrong password first.

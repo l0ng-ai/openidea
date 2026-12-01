@@ -270,9 +270,9 @@ fn conflicts_locks_and_operations() {
     // A lock held elsewhere blocks the commit.
     theirs.update(&[], None, &cancel).unwrap();
     theirs.lock(std::slice::from_ref(&a2), "editing", false, &cancel).unwrap();
-    assert!(
-        theirs.entries(&[]).unwrap().is_empty() || theirs.entries(std::slice::from_ref(&a2)).unwrap()[0].lock.is_some()
-    );
+    let held = theirs.entries(std::slice::from_ref(&a2)).unwrap();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0].lock.as_ref().map(|l| l.comment.as_str()), Some("editing"));
     std::fs::write(&a, "blocked\n").unwrap();
     let err = mine.commit("blocked", &chosen(&mine, &[]), &|_: &Path| Ok(utf8())).unwrap_err();
     assert_eq!(err.kind, ErrorKind::PermissionDenied, "{err:?}");

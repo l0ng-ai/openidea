@@ -87,6 +87,7 @@ impl Fixture {
             .args(["--non-interactive", "--config-dir"])
             .arg(self.base.join("svn-config"))
             .current_dir(cwd)
+            .env_remove("LC_ALL")
             .env("LC_MESSAGES", "C")
             .output()
             .unwrap();
@@ -320,8 +321,18 @@ async fn an_untrusted_project_runs_no_svn() {
     until("no working copy", || project.backends().is_empty()).await;
 }
 
+/// A running `svnserve`, ended when dropped (also when a test fails).
+struct Svnserve(std::process::Child);
+
+impl Drop for Svnserve {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// `svnserve` on a free port that asks every client for alice / secret.
-fn serve_with_login(fx: &Fixture) -> (std::process::Child, String) {
+fn serve_with_login(fx: &Fixture) -> (Svnserve, String) {
     let repo = fx.base.join("repo");
     std::fs::write(
         repo.join("conf/svnserve.conf"),
@@ -331,7 +342,16 @@ fn serve_with_login(fx: &Fixture) -> (std::process::Child, String) {
     std::fs::write(repo.join("conf/passwd"), "[users]\nalice = secret\n").unwrap();
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let child = Command::new("svnserve")
-        .args(["-d", "--foreground", "--listen-host", "127.0.0.1", "--listen-port", &port.to_string(), "-r"])
+        .args([
+            "-d",
+            "--foreground",
+            "--threads",
+            "--listen-host",
+            "127.0.0.1",
+            "--listen-port",
+            &port.to_string(),
+            "-r",
+        ])
         .arg(&repo)
         .spawn()
         .unwrap();
@@ -340,7 +360,7 @@ fn serve_with_login(fx: &Fixture) -> (std::process::Child, String) {
         assert!(started.elapsed() < Duration::from_secs(10), "svnserve did not start");
         std::thread::sleep(Duration::from_millis(50));
     }
-    (child, format!("svn://127.0.0.1:{port}"))
+    (Svnserve(child), format!("svn://127.0.0.1:{port}"))
 }
 
 /// Two projects with their own Settings › Subversion: each runs its own svn, and svn's
@@ -352,7 +372,7 @@ async fn two_projects_keep_their_settings_and_prompts() {
     if !have(&["svnserve"]) {
         return;
     }
-    let (mut server, url) = serve_with_login(&fx);
+    let (_server, url) = serve_with_login(&fx);
     let checkout = |name: &str| {
         let dest = fx.base.join(name);
         fx.svn(
@@ -456,8 +476,6 @@ async fn two_projects_keep_their_settings_and_prompts() {
         std::fs::read_to_string(&log).unwrap().lines().any(|l| l.starts_with("update")),
         "project one used its wrapper"
     );
-    let _ = server.kill();
-    let _ = server.wait();
 }
 
 fn git_init(dir: &Path) {
@@ -628,24 +646,26 @@ async fn a_checkout_reports_progress_and_can_be_cancelled() {
     // A server that stops answering: Cancel returns at once.
     std::fs::write(fx.base.join("repo/conf/svnserve.conf"), "[general]\nanon-access = read\n").unwrap();
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let mut server = Command::new("svnserve")
-        .args([
-            "-d",
-            "--foreground",
-            "--threads",
-            "--listen-host",
-            "127.0.0.1",
-            "--listen-port",
-            &port.to_string(),
-            "-r",
-        ])
-        .arg(fx.base.join("repo"))
-        .spawn()
-        .unwrap();
+    let server = Svnserve(
+        Command::new("svnserve")
+            .args([
+                "-d",
+                "--foreground",
+                "--threads",
+                "--listen-host",
+                "127.0.0.1",
+                "--listen-port",
+                &port.to_string(),
+                "-r",
+            ])
+            .arg(fx.base.join("repo"))
+            .spawn()
+            .unwrap(),
+    );
     while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let pid = server.id().to_string();
+    let pid = server.0.id().to_string();
     assert!(Command::new("kill").args(["-STOP", &pid]).status().unwrap().success());
     let request = ide_core::RequestId::next();
     let host = Arc::new(host);
@@ -661,8 +681,7 @@ async fn a_checkout_reports_progress_and_can_be_cancelled() {
     host.cancel_request(request);
     let result = tokio::time::timeout(Duration::from_secs(20), running).await;
     let _ = Command::new("kill").args(["-CONT", &pid]).status();
-    let _ = server.kill();
-    let _ = server.wait();
+    drop(server);
     let err = result.expect("cancel stops the checkout").unwrap().unwrap_err();
     assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled, "{err:?}");
     assert!(started.elapsed() < Duration::from_secs(10));

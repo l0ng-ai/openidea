@@ -50,16 +50,18 @@ pub fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// A configuration folder of the tests' own, so nothing reads or writes `~/.subversion`.
+/// A configuration folder of the tests' own, so nothing reads or writes `~/.subversion`. In
+/// cargo's temporary folder for integration tests (inside `target/`), not the system's: a
+/// static is never dropped, so a temporary folder there would be left behind by each run.
 pub fn config_dir() -> &'static Path {
-    static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("config"), "[auth]\npassword-stores =\n").unwrap();
-        std::fs::write(dir.path().join("servers"), "[global]\nstore-passwords = no\nstore-auth-creds = no\n").unwrap();
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("svn-test-config");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config"), "[auth]\npassword-stores =\n").unwrap();
+        std::fs::write(dir.join("servers"), "[global]\nstore-passwords = no\nstore-auth-creds = no\n").unwrap();
         dir
     })
-    .path()
 }
 
 pub fn ctx() -> Arc<SvnContext> {
@@ -98,6 +100,7 @@ impl Repo {
             .arg("--config-dir")
             .arg(config_dir())
             .current_dir(cwd)
+            .env_remove("LC_ALL")
             .env("LC_MESSAGES", "C")
             .output()
             .unwrap();
@@ -160,4 +163,51 @@ pub fn rows(wc: &WorkingCopy) -> Vec<String> {
     let mut rows: Vec<String> = kinds(wc).into_iter().map(|(p, k)| format!("{p}:{k:?}")).collect();
     rows.sort();
     rows
+}
+
+/// A running `svnserve`, ended when dropped (also when a test fails).
+pub struct Svnserve(pub std::process::Child);
+
+impl Drop for Svnserve {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// `svnserve` serving `repo` on a free port of 127.0.0.1, and its `svn://` URL. Threads, not
+/// forks (a forked svnserve can crash in the repository's SQLite cache on macOS). A port taken
+/// between looking it up and listening is tried again with another.
+pub fn svnserve(repo: &Path) -> (Svnserve, String) {
+    for _ in 0..5 {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut child = Svnserve(
+            Command::new("svnserve")
+                .args([
+                    "-d",
+                    "--foreground",
+                    "--threads",
+                    "--listen-host",
+                    "127.0.0.1",
+                    "--listen-port",
+                    &port.to_string(),
+                    "-r",
+                ])
+                .arg(repo)
+                .spawn()
+                .unwrap(),
+        );
+        let started = std::time::Instant::now();
+        loop {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                return (child, format!("svn://127.0.0.1:{port}"));
+            }
+            if child.0.try_wait().unwrap().is_some() {
+                break; // The port was taken: try another.
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(10), "svnserve did not start");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    panic!("svnserve could not listen on a free port");
 }

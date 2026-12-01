@@ -192,6 +192,7 @@ fn locked(wc: &WorkingCopy) -> bool {
         .arg("--config-dir")
         .arg(config_dir())
         .current_dir(wc.root())
+        .env_remove("LC_ALL")
         .env("LC_MESSAGES", "C")
         .output()
         .unwrap();
