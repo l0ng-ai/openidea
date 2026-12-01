@@ -1717,16 +1717,13 @@ impl DbManager {
                 // Everything the script needs depends on the relation oid, so read that first and
                 // then the rest at once — five queries in flight against a pool of four, so one
                 // waits, but that is still two round trips instead of six.
-                let rel = pool.rows(&sql::postgres_relation(schema, name), 1).await?.into_iter().next();
-                let (oid, kind, owner, comment) = match rel.as_deref() {
-                    Some([Some(oid), Some(kind), owner, comment, ..]) => (
-                        oid.parse::<u32>().map_err(|e| IdeError::invalid(e.to_string()))?,
-                        kind.clone(),
-                        owner.clone(),
-                        comment.clone(),
-                    ),
-                    _ => return Err(missing()),
+                let rel = catalog_rows(&pool, &sql::postgres_relation(schema, name)).await?.into_iter().next();
+                let Some([Some(oid), Some(kind), owner, comment, persistence, partition_key, parent @ ..]) =
+                    rel.as_deref()
+                else {
+                    return Err(missing());
                 };
+                let oid = oid.parse::<u32>().map_err(|e| IdeError::invalid(e.to_string()))?;
                 if kind == "v" || kind == "m" {
                     let def = cells(pool.rows(&format!("SELECT pg_get_viewdef({oid}, true)"), 1).await?, 0);
                     let what = if kind == "m" { "materialized view" } else { "view" };
@@ -1734,31 +1731,43 @@ impl DbManager {
                     let target = sql::qualified(driver, schema, name);
                     return Ok(format!("create {what} {target} as\n{};\n", body.trim_end().trim_end_matches(';')));
                 }
+                let partition = match parent {
+                    [Some(parent_schema), Some(parent_table), Some(bound)] => Some(sql::DdlPartition {
+                        parent_schema: parent_schema.clone(),
+                        parent_table: parent_table.clone(),
+                        bound: bound.clone(),
+                    }),
+                    _ => None,
+                };
+                let is_partition = partition.is_some();
                 let (cols_q, keys_q, grants_q, index_q, trigger_q) = (
-                    sql::postgres_ddl_columns(oid),
-                    sql::postgres_ddl_constraints(oid),
+                    sql::postgres_ddl_columns(oid, is_partition),
+                    sql::postgres_ddl_constraints(oid, is_partition),
                     sql::postgres_ddl_grants(oid),
-                    sql::postgres_ddl_indexes(oid),
-                    sql::postgres_ddl_triggers(oid),
+                    sql::postgres_ddl_indexes(oid, is_partition),
+                    sql::postgres_ddl_triggers(oid, is_partition),
                 );
                 let (col_rows, key_rows, grant_rows, index_rows, trigger_rows) = futures::join!(
-                    pool.rows(&cols_q, MAX_META_ROWS),
+                    catalog_rows(&pool, &cols_q),
                     pool.rows(&keys_q, MAX_META_ROWS),
                     pool.rows(&grants_q, MAX_META_ROWS),
                     pool.rows(&index_q, MAX_META_ROWS),
-                    pool.rows(&trigger_q, MAX_META_ROWS),
+                    catalog_rows(&pool, &trigger_q),
                 );
                 let columns = col_rows?
                     .into_iter()
                     .filter_map(|r| {
                         let mut it = r.into_iter();
-                        Some(sql::DdlColumn {
-                            name: it.next().flatten()?,
-                            data_type: it.next().flatten()?,
-                            not_null: flag(&it.next().flatten()),
-                            default: it.next().flatten(),
-                            comment: it.next().flatten().filter(|c| !c.is_empty()),
-                        })
+                        let name = it.next().flatten()?;
+                        let data_type = it.next().flatten()?;
+                        let not_null = flag(&it.next().flatten());
+                        let expression = it.next().flatten();
+                        let comment = it.next().flatten().filter(|c| !c.is_empty());
+                        let identity = it.next().flatten();
+                        let generated = it.next().flatten();
+                        let value =
+                            sql::DdlColumnValue::from_catalog(identity.as_deref(), generated.as_deref(), expression);
+                        Some(sql::DdlColumn { name, data_type, not_null, value, comment })
                     })
                     .collect::<Vec<_>>();
                 let constraints = key_rows?
@@ -1779,8 +1788,13 @@ impl DbManager {
                     .collect::<Vec<_>>();
                 let triggers =
                     trigger_rows?.into_iter().filter_map(|r| r.into_iter().next().flatten()).collect::<Vec<_>>();
-                let extras = sql::DdlExtras { comment, owner, grants, triggers };
-                Ok(sql::postgres_table_ddl(schema, name, &columns, &constraints, &indexes, &extras))
+                let options = sql::DdlTableOptions {
+                    unlogged: persistence.as_deref() == Some("u"),
+                    partition_key: partition_key.clone(),
+                    partition,
+                };
+                let extras = sql::DdlExtras { comment: comment.clone(), owner: owner.clone(), grants, triggers };
+                Ok(sql::postgres_table_ddl(schema, name, &columns, &constraints, &indexes, &options, &extras))
             }
         }
     }
