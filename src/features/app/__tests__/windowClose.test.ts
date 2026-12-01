@@ -75,10 +75,10 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-async function close(general: Record<string, boolean>, lightEdit = false) {
+async function close(general: Record<string, boolean>, lightEdit = false, welcome = false) {
   useProject.setState({
-    project: lightEdit ? null : { root: "/project", name: "project" },
-    lightEdit,
+    project: welcome || lightEdit ? null : { root: "/project", name: "project" },
+    lightEdit: !welcome && lightEdit,
     settings: { general },
   } as never);
   uninstall = installCloseGuard(deps);
@@ -120,6 +120,28 @@ describe("native window close", () => {
     expect(prevented).not.toHaveBeenCalled();
     expect(ipc.commands.closeProject).not.toHaveBeenCalled();
     expect(forget).not.toHaveBeenCalled();
+  });
+
+  it("closes the Welcome window without the exit prompt when confirm exit is on", async () => {
+    const prevented = await close({ confirmExit: true }, false, true);
+    expect(prevented).not.toHaveBeenCalled();
+    expect(deps.ask).not.toHaveBeenCalled();
+    expect(ipc.commands.windowReadyToClose).toHaveBeenCalledOnce();
+  });
+
+  it("still asks to confirm the exit when the last project window closes instead of showing Welcome", async () => {
+    deps.ask = vi.fn(async () => ({ button: "cancel", checked: false }));
+    const prevented = await close({ confirmExit: true, closeWithoutWelcome: true });
+    expect(prevented).toHaveBeenCalledOnce();
+    expect(deps.ask).toHaveBeenCalledOnce();
+    expect(ipc.commands.closeProject).not.toHaveBeenCalled();
+  });
+
+  it("still asks to confirm the exit when a LightEdit window closes instead of showing Welcome", async () => {
+    deps.ask = vi.fn(async () => ({ button: "cancel", checked: false }));
+    const prevented = await close({ confirmExit: true, closeWithoutWelcome: true }, true);
+    expect(prevented).toHaveBeenCalledOnce();
+    expect(deps.ask).toHaveBeenCalledOnce();
   });
 
   it.each([false, true])("keeps tabs after cancelling unsaved changes (close window=%s)", async (closeWindow) => {
@@ -246,6 +268,31 @@ describe("quitting from outside the window", () => {
     await quitApp(d);
     expect(native.order).toEqual([]);
     expect(ipc.commands.appQuit).toHaveBeenCalledOnce();
+  });
+
+  it("quits without asking when only the Welcome screen is open", async () => {
+    useProject.setState({
+      project: null,
+      lightEdit: false,
+      settings: { general: { confirmExit: true } },
+    } as never);
+    const { d, asked } = recordingDeps("exit");
+    await quitApp(d);
+    expect(asked).toEqual([]);
+    expect(native.order).toEqual([]);
+    expect(ipc.commands.appQuit).toHaveBeenCalledOnce();
+  });
+
+  it("still asks to confirm the quit from a LightEdit window", async () => {
+    useProject.setState({
+      project: null,
+      lightEdit: true,
+      settings: { general: { confirmExit: true } },
+    } as never);
+    const { d, asked } = recordingDeps("cancel");
+    await quitApp(d);
+    expect(asked).toHaveLength(1);
+    expect(ipc.commands.appQuit).not.toHaveBeenCalled();
   });
 
   it("leaves a window with nothing to ask where it is while the app quits", async () => {
