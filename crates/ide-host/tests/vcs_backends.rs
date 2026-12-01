@@ -168,6 +168,9 @@ impl Backend for Fake {
     fn commit_files(&self, _: &str) -> IdeResult<Vec<ChangedFile>> {
         Ok(Vec::new())
     }
+    fn commit_file_change(&self, _: &str, _: &str) -> IdeResult<Option<ChangedFile>> {
+        Ok(None)
+    }
     fn commits_changes(&self, _: &[String]) -> IdeResult<Vec<RevisionChange>> {
         Ok(Vec::new())
     }
