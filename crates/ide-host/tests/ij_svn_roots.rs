@@ -47,12 +47,29 @@ struct Fixture {
     another: String,
 }
 
+/// A configuration folder of svn's for the test (no password stores, nothing remembered), and
+/// global settings of the test's host (`<base>/config`) that point svn at it.
+fn private_svn_config(base: &Path) {
+    let svn = base.join("svn-config");
+    std::fs::create_dir_all(&svn).unwrap();
+    std::fs::write(svn.join("config"), "[auth]\npassword-stores =\n").unwrap();
+    std::fs::write(svn.join("servers"), "[global]\nstore-passwords = no\nstore-auth-creds = no\n").unwrap();
+    std::fs::create_dir_all(base.join("config")).unwrap();
+    std::fs::write(
+        base.join("config/settings.toml"),
+        format!("[vcs.svn]\nuseCustomConfigDir = true\nconfigDir = {:?}\n", svn.to_string_lossy()),
+    )
+    .unwrap();
+}
+
 fn fixture() -> Option<Fixture> {
     if !have_svn() {
         return None;
     }
     let temp = tempfile::tempdir().unwrap();
     let base = dunce::canonicalize(temp.path()).unwrap();
+    // The hosts below read svn's configuration and logins from here, never ~/.subversion.
+    private_svn_config(&base);
     for name in ["repo", "another"] {
         assert!(Command::new("svnadmin").arg("create").arg(base.join(name)).status().unwrap().success());
     }

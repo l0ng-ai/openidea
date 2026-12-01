@@ -7,7 +7,7 @@
  * crates/ide-host/tests/svn.rs `a_working_copy_through_the_server_protocol`.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -62,6 +62,12 @@ test.skipIf(!svn)("commits and logs a Subversion working copy through the server
   const root = join(base, "wc");
   run(["checkout", "-q", `${url}/trunk`, root]);
 
+  // The server's svn reads the test's configuration, never ~/.subversion.
+  mkdirSync(join(base, "home", "config"), { recursive: true });
+  writeFileSync(
+    join(base, "home", "config", "settings.toml"),
+    `[vcs.svn]\nuseCustomConfigDir = true\nconfigDir = ${JSON.stringify(config)}\n`,
+  );
   server = await Server.start(join(base, "home"));
   disconnect = connectDesktop(server);
   await openProject(root);

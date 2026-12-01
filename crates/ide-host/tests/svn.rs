@@ -48,6 +48,21 @@ struct Fixture {
     url: String,
 }
 
+/// A configuration folder of svn's for the test (no password stores, nothing remembered), and
+/// global settings of the test's host (`<base>/config`) that point svn at it.
+fn private_svn_config(base: &Path) {
+    let svn = base.join("svn-config");
+    std::fs::create_dir_all(&svn).unwrap();
+    std::fs::write(svn.join("config"), "[auth]\npassword-stores =\n").unwrap();
+    std::fs::write(svn.join("servers"), "[global]\nstore-passwords = no\nstore-auth-creds = no\n").unwrap();
+    std::fs::create_dir_all(base.join("config")).unwrap();
+    std::fs::write(
+        base.join("config/settings.toml"),
+        format!("[vcs.svn]\nuseCustomConfigDir = true\nconfigDir = {:?}\n", svn.to_string_lossy()),
+    )
+    .unwrap();
+}
+
 /// A repository with `trunk` and `branches`, and an `svn` that never reads the user's own
 /// configuration or stores a login.
 fn fixture() -> Option<Fixture> {
@@ -56,6 +71,8 @@ fn fixture() -> Option<Fixture> {
     }
     let temp = tempfile::tempdir().unwrap();
     let base = dunce::canonicalize(temp.path()).unwrap();
+    // The hosts below read svn's configuration and logins from here, never ~/.subversion.
+    private_svn_config(&base);
     assert!(Command::new("svnadmin").arg("create").arg(base.join("repo")).status().unwrap().success());
     let fixture = Fixture { url: file_url(&base.join("repo")), base, _temp: temp };
     let (trunk, branches) = (format!("{}/trunk", fixture.url), format!("{}/branches", fixture.url));
@@ -127,6 +144,9 @@ async fn a_working_copy_through_the_shared_commands() {
 
     let roots = vcs::vcs_roots(&host, "main").await.unwrap();
     assert_eq!((roots.len(), roots[0].kind, roots[0].head.as_deref()), (1, VcsKind::Subversion, Some("trunk")));
+    // svn reads the test's own configuration, never the user's ~/.subversion.
+    let svn_settings = _project.svn.as_ref().unwrap().settings();
+    assert_eq!(svn_settings.config_dir, Some(fx.base.join("svn-config")));
 
     // Add, commit, log.
     let a = root.join("a.txt");
