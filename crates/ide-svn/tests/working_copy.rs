@@ -633,9 +633,8 @@ fn a_case_only_rename_keeps_the_file_and_its_history() {
     std::fs::write(&a, "edited\n").unwrap();
     let renamed = wc.root().join("Name.txt");
     std::fs::rename(&a, &renamed).unwrap();
-    if !a.exists() {
-        return; // A case-sensitive file system: an ordinary move, covered elsewhere.
-    }
+    // A case-insensitive file system (macOS, Windows) still finds `name.txt`; a case-sensitive
+    // one (Linux) makes it an ordinary move. Both end the same.
     wc.file_moved(&a, &renamed).unwrap();
     assert_eq!(std::fs::read_to_string(&renamed).unwrap(), "edited\n", "the file and its edits are kept");
     let names: Vec<String> =
@@ -645,6 +644,12 @@ fn a_case_only_rename_keeps_the_file_and_its_history() {
     assert_eq!(status.len(), 1, "{status:?}");
     assert_eq!((status[0].rel_path.as_str(), status[0].unstaged), ("Name.txt", Some(ChangeKind::Renamed)));
     assert_eq!(status[0].renamed_from.as_deref(), Some("name.txt"));
+    // Committed, the file's history goes on through the rename.
+    let r = commit(&wc, &[], "rename");
+    let changed = repo.svn(&repo.base, &["log", "-v", "-q", "-r", &r, &repo.url]);
+    assert!(changed.contains("A /trunk/Name.txt (from /trunk/name.txt:"), "{changed}");
+    let history = log(&wc, LogQuery { path: Some(renamed.clone().into()), ..Default::default() });
+    assert_eq!(history.len(), 2, "the rename and the file's first commit: {history:?}");
 }
 
 #[test]
@@ -800,7 +805,34 @@ fn a_commit_of_more_paths_than_fit_a_command_line_uses_a_targets_file() {
     paths.push(write(&wc, &format!("{dir}/中文 文件.txt"), "y\n"));
     let total: usize = paths.iter().map(|p| p.as_os_str().len() + 2).sum();
     assert!(total > 20_000, "{total} bytes of paths");
-    let rev = commit(&wc, &[wc.root().join("a-folder-with-a-rather-long-name-to-make-every-path-long-enough")], "many");
+    // svn as a wrapper that notes its arguments, to see the paths went through a file (Unix).
+    #[cfg(unix)]
+    let (wc, argv_log) = {
+        use std::os::unix::fs::PermissionsExt;
+        let log = repo.base.join("argv.log");
+        let wrapper = repo.base.join("svn-wrapper");
+        let real = which("svn").unwrap();
+        std::fs::write(
+            &wrapper,
+            format!("#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n", log.display(), real.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ctx = Arc::new(ide_svn::SvnContext::new(ide_svn::Settings {
+            executable: Some(wrapper),
+            config_dir: Some(config_dir().to_path_buf()),
+            ..ide_svn::Settings::default()
+        }));
+        (WorkingCopy::discover(wc.root(), ctx).unwrap().unwrap(), log)
+    };
+    // Every file, as the Changes view sends them when they are all checked.
+    let rev = commit(&wc, &paths, "many");
     assert_eq!(wc.commit_files(&rev).unwrap().len(), 161);
     assert!(wc.status().unwrap().is_empty());
+    #[cfg(unix)]
+    {
+        let argv = std::fs::read_to_string(&argv_log).unwrap();
+        let commit_line = argv.lines().find(|l| l.starts_with("commit")).unwrap();
+        assert!(commit_line.contains("--targets") && commit_line.len() < 2_000, "{commit_line}");
+    }
 }
