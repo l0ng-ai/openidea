@@ -101,6 +101,14 @@ impl Rev {
     }
 }
 
+/// `.svn/wc.db`'s time when it is at least a second old: a write after this then changes it,
+/// also where file times have whole seconds (HFS+, FAT). A younger one is not relied on.
+fn settled(db: Option<std::time::SystemTime>) -> Option<std::time::SystemTime> {
+    let db = db?;
+    let age = std::time::SystemTime::now().duration_since(db).ok()?;
+    (age >= std::time::Duration::from_secs(1)).then_some(db)
+}
+
 /// When a status was read, `.svn/wc.db`'s time then, and the status.
 type LastStatus = (std::time::Instant, Option<std::time::SystemTime>, Vec<StatusEntry>);
 
@@ -194,7 +202,7 @@ impl WorkingCopy {
 
     /// Reads the repository location again, after a switch, relocate or update.
     pub fn refresh(&self) -> IdeResult<()> {
-        let db = self.db_time();
+        let db = settled(self.db_time());
         let out = self.run(&[args(["info", "--xml"]), vec![target(&self.root)]].concat())?;
         if let Some(info) = xml::info(&out)?.first() {
             *self.repository.write() = repository(info);
@@ -276,7 +284,7 @@ impl WorkingCopy {
     }
 
     pub(crate) fn entries_at(&self, paths: &[PathBuf], flags: &[&str]) -> IdeResult<Vec<StatusEntry>> {
-        let db = self.db_time();
+        let db = settled(self.db_time());
         let head = [&["status", "--xml", "--ignore-externals"], flags].concat();
         let outputs = if paths.is_empty() {
             self.each_batch(&head, std::slice::from_ref(&self.root))?
