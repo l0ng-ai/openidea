@@ -93,8 +93,7 @@ fn detected_and_saved(
         .linked_projects
         .as_ref()
         .map(|_| ide_build::gradle::load_linked(root, &settings.languages.java.gradle));
-    let mut detected =
-        ide_run::detect_with_profiles(root, &excluded_poms, ide_run::cmake_profiles(root, &settings.cmake).as_deref());
+    let mut detected = ide_run::detect_with_cmake(root, &excluded_poms, &settings.cmake);
     detected.extend(ide_run::detect_builds(root, &linked_build_dirs(root, settings, gradle.as_deref(), &detected)));
     let mut all: Vec<RunConfig> = detected
         .into_iter()

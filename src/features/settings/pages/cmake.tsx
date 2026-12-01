@@ -61,7 +61,7 @@ function CMakePresets() {
         </div>
       )}
       <div className={styles.note}>
-        <T>Each checked configure preset becomes a profile, after the profiles below.</T>
+        <T>Each checked configure preset becomes a profile, after the saved profiles below.</T>
       </div>
     </Section>
   );
@@ -130,6 +130,14 @@ export function CMakeProfiles() {
             {profiles.length === 0 && <T>No CMake profiles. Click + to add one.</T>}
           </div>
         </div>
+        {saved === undefined && (
+          <div className={styles.note}>
+            <T>
+              Not saved yet: until a profile is edited or added, the build directories already configured in the project
+              (else build/) are used.
+            </T>
+          </div>
+        )}
       </Section>
       {current && (
         <Section title="Profile settings">

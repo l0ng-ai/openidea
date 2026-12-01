@@ -1546,3 +1546,35 @@ fn csproj_under_unreal_generated_directories_is_not_detected() {
     let c = detect(dir.path());
     assert!(c.is_empty(), "{:?}", ids(&c));
 }
+
+#[test]
+fn nested_cmake_projects_use_their_own_presets() {
+    use ide_core::settings::{CMakeProfile, CMakeSettings};
+    let presets = r#"{"version": 3, "configurePresets": [{"name": "dev", "binaryDir": "out/dev"}]}"#;
+    let dir = project(&[
+        ("one/CMakeLists.txt", "project(one)"),
+        ("one/CMakePresets.json", presets),
+        ("two/CMakeLists.txt", "project(two)"),
+    ]);
+    let preset_configures = |configs: &[RunConfig]| -> Vec<String> {
+        let mut ids: Vec<_> =
+            configs.iter().filter(|c| c.args.first().is_some_and(|a| a == "--preset")).map(|c| c.id.clone()).collect();
+        ids.sort();
+        ids
+    };
+    // The settings' explicit profiles describe the root project only, never nested ones.
+    let settings = CMakeSettings { profiles: Some(vec![CMakeProfile::default()]), ..Default::default() };
+    let configs = ide_run::detect_with_cmake(dir.path(), &[], &settings);
+    let ids = preset_configures(&configs);
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    assert!(ids[0].contains("cmake:preset:dev:configure") && ids[0].contains("one"), "{ids:?}");
+    assert!(!configs.iter().any(|c| c.id.contains("cmake:profile:")));
+    // Without presets, the nested project without any keeps the automatic discovery.
+    assert!(configs.iter().any(|c| c.id.contains("two") && c.args.first().is_some_and(|a| a == "-S")));
+    for settings in [
+        CMakeSettings { ignore_presets: true, ..Default::default() },
+        CMakeSettings { disabled_presets: vec!["dev".into()], ..Default::default() },
+    ] {
+        assert!(preset_configures(&ide_run::detect_with_cmake(dir.path(), &[], &settings)).is_empty());
+    }
+}

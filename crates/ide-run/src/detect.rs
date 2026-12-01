@@ -30,6 +30,26 @@ pub(crate) fn detect_with_profiles(
     excluded_poms: &[PathBuf],
     profiles: Option<&[ide_core::settings::CMakeProfile]>,
 ) -> Vec<RunConfig> {
+    detect_with_cmake_settings(root, excluded_poms, profiles, None)
+}
+
+/// The root CMake project uses the settings' profiles and its presets; nested CMake projects
+/// (a folder of several repositories) use their own presets, filtered by the same settings.
+pub(crate) fn detect_with_cmake(
+    root: &Path,
+    excluded_poms: &[PathBuf],
+    settings: &ide_core::settings::CMakeSettings,
+) -> Vec<RunConfig> {
+    let profiles = cmake::presets::profiles(root, settings);
+    detect_with_cmake_settings(root, excluded_poms, profiles.as_deref(), Some(settings))
+}
+
+fn detect_with_cmake_settings(
+    root: &Path,
+    excluded_poms: &[PathBuf],
+    profiles: Option<&[ide_core::settings::CMakeProfile]>,
+    cmake_settings: Option<&ide_core::settings::CMakeSettings>,
+) -> Vec<RunConfig> {
     let mut out = Vec::new();
     detect_node(root, &mut out);
     detect_projects(root, &["deno.json", "deno.jsonc"], detect_deno, &mut out);
@@ -71,7 +91,16 @@ pub(crate) fn detect_with_profiles(
     );
     for dir in ide_core::project_roots::discover(root, &["CMakeLists.txt"]) {
         let start = out.len();
-        cmake::detect(&dir, if dir == root { profiles } else { None }, &mut out);
+        if dir == root {
+            cmake::detect(&dir, profiles, &mut out);
+        } else {
+            // The settings' own profiles describe the root project's build directories only.
+            let nested = cmake_settings.and_then(|settings| {
+                let presets_only = ide_core::settings::CMakeSettings { profiles: None, ..settings.clone() };
+                cmake::presets::profiles(&dir, &presets_only)
+            });
+            cmake::detect(&dir, nested.as_deref(), &mut out);
+        }
         if dir != root {
             let scope = Scope::new(root, &dir);
             for config in &mut out[start..] {

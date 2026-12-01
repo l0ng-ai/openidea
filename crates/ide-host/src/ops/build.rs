@@ -203,9 +203,9 @@ pub async fn build_model(host: &Host, window: &str) -> IdeResult<BuildModel> {
 
 /// The configure presets of the project that would become CMake profiles (visible, condition
 /// true), ignoring the settings; a broken presets file is an error naming the problem.
-#[command(trust = trusted)]
+/// Reading the presets runs nothing, so an untrusted project lists them too.
+#[command(trust = always)]
 pub async fn cmake_presets(host: &Host, window: &str) -> IdeResult<Vec<String>> {
-    host.require_trust(window)?;
     let root = host.project(window)?.root.clone();
     blocking(move || {
         let profiles = ide_run::cmake_presets(&root).map_err(IdeError::invalid)?;

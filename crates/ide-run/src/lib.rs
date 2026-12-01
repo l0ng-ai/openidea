@@ -296,6 +296,16 @@ pub fn detect_with_profiles(
     detect::detect_with_profiles(root, excluded_poms, profiles)
 }
 
+/// Detects configurations with the CMake settings: their profiles and the presets of the root
+/// CMake project, and the presets of nested CMake projects.
+pub fn detect_with_cmake(
+    root: &Path,
+    excluded_poms: &[PathBuf],
+    cmake: &ide_core::settings::CMakeSettings,
+) -> Vec<RunConfig> {
+    detect::detect_with_cmake(root, excluded_poms, cmake)
+}
+
 /// Configurations of the Maven / Gradle builds a user linked in `dirs`, at any depth below `root` or outside it.
 pub fn detect_builds(root: &Path, dirs: &[PathBuf]) -> Vec<RunConfig> {
     detect::detect_builds(root, dirs)

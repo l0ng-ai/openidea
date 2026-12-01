@@ -83,7 +83,8 @@ Xcode 和 Command Line Tools 自带的 `clangd` 不运行 clang-tidy。如果项
 - **CMake Configure** 执行 `cmake --preset <名称> -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`。构建目录是预设的 `binaryDir`；没有时 IDE 会加上 `-B build/<名称>`。
 - **CMake Build** 和 **Build &lt;目标&gt;** 使用该配置预设的第一个构建预设执行 `cmake --build --preset <构建预设>`；没有构建预设时，像普通配置一样构建目录。
 - **CTest** 以同样的方式执行 `ctest --preset <测试预设>`。
-- 预设的 `environment` 也会用于运行配置，其 `CMAKE_BUILD_TYPE` 决定使用哪个构建类型（默认 `Debug`）。
+- 预设的 `environment` 也会用于运行配置。目标使用的构建类型取自其 `CMAKE_BUILD_TYPE`，没有时取其构建预设的 `configuration`（多配置生成器），默认 `Debug`。
+- 嵌套的 CMake 项目使用各自的预设；设置中的配置只用于根项目。
 
 IDE 支持 `include`、`inherits` 和各种条件（`equals`、`inList`、`matches`、`anyOf`、`not` 等），并展开 `${sourceDir}`、`${presetName}`、`$env{NAME}` 等宏。无法读取的文件（JSON 无效、名称重复、继承成环）会被跳过，**设置 › 构建、执行、部署 › CMake** 页面会显示原因。在该页面还可以关闭全部预设或单个预设。
 

@@ -389,6 +389,7 @@ export const commands = {
 	/**
 	 *  The configure presets of the project that would become CMake profiles (visible, condition
 	 *  true), ignoring the settings; a broken presets file is an error naming the problem.
+	 *  Reading the presets runs nothing, so an untrusted project lists them too.
 	 */
 	cmakePresets: () => typedError<string[], IdeError>(__TAURI_INVOKE("cmake_presets")),
 	/**  Reads the report a coverage run left behind. */

@@ -118,7 +118,7 @@ clipboard_text                               always             desktop      bin
 clipboard_write_image                        always             desktop      bindings async
 clipboard_write_text                         always             desktop      bindings async
 close_project                                always             project_host bindings spawn
-cmake_presets                                trusted            project_host bindings async
+cmake_presets                                always             project_host bindings async
 coverage_collect                             trusted            project_host bindings async
 coverage_import                              always             project_host bindings async
 coverage_prepare                             trusted            project_host bindings async

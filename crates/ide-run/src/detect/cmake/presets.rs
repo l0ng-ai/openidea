@@ -35,10 +35,20 @@ pub fn profiles(root: &Path, settings: &CMakeSettings) -> Option<Vec<CMakeProfil
                     !settings.disabled_presets.iter().any(|d| p.preset.as_ref().is_some_and(|r| r.configure == *d))
                 }));
             }
-            Err(e) => tracing::warn!(root = %root.display(), "ignoring CMake presets: {e}"),
+            Err(e) => warn_once(root, e),
         }
     }
     (settings.profiles.is_some() || !out.is_empty()).then_some(out)
+}
+
+/// Detection runs often; a broken presets file is logged when its problem first shows up.
+fn warn_once(root: &Path, problem: String) {
+    static REPORTED: std::sync::Mutex<BTreeMap<PathBuf, String>> = std::sync::Mutex::new(BTreeMap::new());
+    let mut reported = REPORTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if reported.get(root) != Some(&problem) {
+        tracing::warn!(root = %root.display(), "ignoring CMake presets: {problem}");
+        reported.insert(root.to_path_buf(), problem);
+    }
 }
 
 /// One profile per visible configure preset whose condition holds, in file order (the user
@@ -48,9 +58,10 @@ pub fn load(root: &Path) -> Result<Vec<CMakeProfile>, String> {
     let user = root.join(USER);
     if user.is_file() {
         // The user file implicitly includes the project file.
-        collect(&user, &mut raw, &mut HashSet::new(), root.join(PROJECT).is_file().then(|| root.join(PROJECT)))?;
+        let implicit = root.join(PROJECT).is_file().then(|| root.join(PROJECT));
+        collect(root, &user, &mut raw, &mut HashSet::new(), implicit)?;
     } else if root.join(PROJECT).is_file() {
-        collect(&root.join(PROJECT), &mut raw, &mut HashSet::new(), None)?;
+        collect(root, &root.join(PROJECT), &mut raw, &mut HashSet::new(), None)?;
     } else {
         return Ok(Vec::new());
     }
@@ -78,13 +89,6 @@ pub fn load(root: &Path) -> Result<Vec<CMakeProfile>, String> {
                 dir
             }
         };
-        let build_type = match &preset.value["cacheVariables"]["CMAKE_BUILD_TYPE"] {
-            Value::String(s) => Some(s.clone()),
-            Value::Object(o) => o.get("value").and_then(Value::as_str).map(String::from),
-            _ => None,
-        }
-        .map(|t| context.expand(&t))
-        .unwrap_or_else(|| "Debug".into());
         let companion = |resolver: &Resolver| -> Result<Option<(String, Value)>, String> {
             for other in &resolver.order {
                 let candidate = resolver.resolve(other)?;
@@ -99,6 +103,17 @@ pub fn load(root: &Path) -> Result<Vec<CMakeProfile>, String> {
             Ok(None)
         };
         let build_preset = companion(&build)?;
+        // Multi-config generators take the configuration from the build preset; single-config
+        // ones from CMAKE_BUILD_TYPE. Targets and run configurations follow the same one.
+        let build_type = match &preset.value["cacheVariables"]["CMAKE_BUILD_TYPE"] {
+            Value::String(s) => Some(s.clone()),
+            Value::Object(o) => o.get("value").and_then(Value::as_str).map(String::from),
+            _ => None,
+        }
+        .or_else(|| build_preset.as_ref().and_then(|(_, b)| b["configuration"].as_str().map(String::from)))
+        .map(|t| context.expand(&t))
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| "Debug".into());
         let mut build_args = Vec::new();
         // A build preset's own job count wins over the IDE's default one.
         if let Some(jobs) = build_preset.as_ref().and_then(|(_, b)| b["jobs"].as_u64()) {
@@ -130,7 +145,13 @@ struct Raw {
     test: Vec<(Value, PathBuf)>,
 }
 
-fn collect(file: &Path, raw: &mut Raw, seen: &mut HashSet<PathBuf>, implicit: Option<PathBuf>) -> Result<(), String> {
+fn collect(
+    root: &Path,
+    file: &Path,
+    raw: &mut Raw,
+    seen: &mut HashSet<PathBuf>,
+    implicit: Option<PathBuf>,
+) -> Result<(), String> {
     let key = dunce::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
     if !seen.insert(key) {
         // CMake allows a file to be included from several places; its presets count once.
@@ -139,11 +160,11 @@ fn collect(file: &Path, raw: &mut Raw, seen: &mut HashSet<PathBuf>, implicit: Op
     let text = fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let value: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
     let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
-    for include in implicit
-        .into_iter()
-        .chain(value["include"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|i| dir.join(i)))
-    {
-        collect(&include, raw, seen, None)?;
+    // From version 7, include paths may use the macros that need no preset ($penv, ${sourceDir}…).
+    let context = Context::for_file(root, &dir);
+    let includes = value["include"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    for include in implicit.into_iter().chain(includes.map(|i| dir.join(context.expand(i)))) {
+        collect(root, &include, raw, seen, None)?;
     }
     for (field, out) in
         [("configurePresets", &mut raw.configure), ("buildPresets", &mut raw.build), ("testPresets", &mut raw.test)]
@@ -244,6 +265,18 @@ impl<'a> Context<'a> {
             generator,
             file_dir: slash(&preset.file_dir),
             environment: preset.value["environment"].as_object().cloned().unwrap_or_default(),
+        }
+    }
+
+    /// For the paths of `include`: no preset, so `${presetName}`, `${generator}` and `$env{}`
+    /// (without a preset environment, the IDE's) have nothing preset-specific to expand to.
+    fn for_file(root: &Path, file_dir: &Path) -> Self {
+        Self {
+            source_dir: slash(root),
+            preset_name: "",
+            generator: None,
+            file_dir: slash(file_dir),
+            environment: Map::new(),
         }
     }
 
@@ -351,12 +384,22 @@ fn relative(root: &Path, dir: &str) -> String {
             other => normal.push(other),
         }
     }
-    let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let normal = dunce::simplified(&normal).to_path_buf();
-    match normal.strip_prefix(&root).or_else(|_| normal.strip_prefix(dunce::simplified(&root))) {
-        Ok(inner) => slash(inner),
-        Err(_) => slash(&normal),
+    let normal = dunce::simplified(&normal);
+    // `${sourceDir}` expands to the root as given, so compare with that first; the canonical
+    // form only helps when the preset spells the path differently (a symlink such as macOS's
+    // `/var` -> `/private/var`, or an 8.3 short name on Windows).
+    if let Ok(inner) = normal.strip_prefix(dunce::simplified(root)) {
+        return slash(inner);
     }
+    // The build directory may not exist yet: resolve its deepest existing ancestor.
+    let canonical = |p: &Path| dunce::canonicalize(p).ok();
+    canonical(root)
+        .and_then(|canonical_root| {
+            let (existing, resolved) = normal.ancestors().find_map(|a| Some((a, canonical(a)?)))?;
+            let resolved = resolved.join(normal.strip_prefix(existing).ok()?);
+            Some(slash(resolved.strip_prefix(&canonical_root).ok()?))
+        })
+        .unwrap_or_else(|| slash(normal))
 }
 
 fn condition(condition: &Value, context: &Context) -> bool {
@@ -479,6 +522,33 @@ mod tests {
         assert!(load(root.path()).unwrap_err().contains("duplicate"));
         fs::write(root.path().join(PROJECT), "{").unwrap();
         assert!(load(root.path()).is_err());
+    }
+
+    #[test]
+    fn build_preset_configuration_include_macros_and_unresolved_roots() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("app");
+        fs::create_dir_all(root.join("cmake")).unwrap();
+        write(
+            &root,
+            PROJECT,
+            json!({"version": 7, "include": ["${sourceDir}/cmake/more.json"],
+                "configurePresets": [{"name": "vs", "generator": "Ninja Multi-Config", "binaryDir": "${sourceDir}/out/vs"}],
+                "buildPresets": [{"name": "vs-release", "configurePreset": "vs", "configuration": "Release"}]}),
+        );
+        write(&root.join("cmake"), "more.json", json!({"version": 7, "configurePresets": [{"name": "extra"}]}));
+        let profiles = load(&root).unwrap();
+        assert_eq!(names(&profiles), ["extra", "vs"]);
+        // The build preset's configuration, so targets and runs match what CMake Build builds.
+        assert_eq!(profiles[1].build_type, "Release");
+        assert_eq!(profiles[1].build_dir, "out/vs");
+        // A root spelled differently from its canonical form (`..`, symlinks, 8.3 names) still
+        // gives relative build directories, existing or not.
+        let spelled = base.path().join("app").join("cmake").join("..");
+        assert_eq!(relative(&spelled, &slash(&root.join("out/vs"))), "out/vs");
+        fs::create_dir_all(root.join("out/vs")).unwrap();
+        assert_eq!(relative(&spelled, &slash(&root.join("out/vs"))), "out/vs");
+        assert_eq!(relative(&root, "../elsewhere"), slash(&base.path().join("elsewhere")));
     }
 
     #[test]

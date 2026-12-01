@@ -83,7 +83,8 @@ When the project root has a `CMakePresets.json` or `CMakeUserPresets.json`, each
 - **CMake Configure** runs `cmake --preset <name> -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`. The preset's `binaryDir` is the build directory; without one, the IDE adds `-B build/<name>`.
 - **CMake Build** and **Build &lt;target&gt;** run `cmake --build --preset <build preset>` with the first build preset of that configure preset. Without one they build the directory, like a profile.
 - **CTest** runs `ctest --preset <test preset>` the same way.
-- The preset's `environment` is set for the run configurations too, and its `CMAKE_BUILD_TYPE` picks the configuration (default `Debug`).
+- The preset's `environment` is set for the run configurations too. Its `CMAKE_BUILD_TYPE`, else the `configuration` of its build preset (multi-config generators), picks the configuration of the targets (default `Debug`).
+- Nested CMake projects use their own presets; the profiles of the settings only apply to the root project.
 
 The IDE follows `include`, `inherits` and conditions (`equals`, `inList`, `matches`, `anyOf`, `not`…), and expands macros such as `${sourceDir}`, `${presetName}` and `$env{NAME}`. A file it cannot read (invalid JSON, duplicate names, inheritance cycle) is skipped, and **Settings › Build, Execution, Deployment › CMake** shows why. On that page you can also turn off presets, or single presets.
 

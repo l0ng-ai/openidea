@@ -231,7 +231,7 @@ fn targets(
             if !name.is_empty() {
                 build_config.args.extend(["--config".into(), name.into()]);
             }
-            build_config.extras.params.insert("cmakeTargetKind".into(), format!("{:?}", target.kind));
+            build_config.extras.params.insert("cmakeTargetKind".into(), target.kind.as_str().into());
             if let Some(profile) = profile {
                 if name.is_empty() {
                     build_config.args.extend(["--config".into(), profile.build_type.clone()]);
@@ -522,7 +522,7 @@ mod tests {
         let runs: Vec<_> = configs.iter().filter(|c| c.kind == "cmake-application").map(|c| c.name.as_str()).collect();
         assert_eq!(runs, ["app"]);
         let core = configs.iter().find(|c| c.name == "Build core").unwrap();
-        assert_eq!(core.extras.params["cmakeTargetKind"], "StaticLibrary");
+        assert_eq!(core.extras.params["cmakeTargetKind"], "STATIC_LIBRARY");
         assert_eq!(build_configs(&configs, &core.id).unwrap().last().unwrap().id, core.id);
     }
 }

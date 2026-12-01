@@ -52,6 +52,19 @@ impl TargetKind {
         })
     }
 
+    /// CMake's own name for the type (`EXECUTABLE`, `STATIC_LIBRARY`…), as the File API spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Executable => "EXECUTABLE",
+            Self::StaticLibrary => "STATIC_LIBRARY",
+            Self::SharedLibrary => "SHARED_LIBRARY",
+            Self::ModuleLibrary => "MODULE_LIBRARY",
+            Self::ObjectLibrary => "OBJECT_LIBRARY",
+            Self::InterfaceLibrary => "INTERFACE_LIBRARY",
+            Self::Utility => "UTILITY",
+        }
+    }
+
     /// Libraries that produce something when built. Interface libraries have nothing to build.
     pub fn is_buildable_library(self) -> bool {
         matches!(self, Self::StaticLibrary | Self::SharedLibrary | Self::ModuleLibrary | Self::ObjectLibrary)

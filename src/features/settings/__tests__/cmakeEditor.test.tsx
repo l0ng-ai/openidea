@@ -107,3 +107,21 @@ it("shows why the presets file cannot be used", async () => {
   );
   expect(await screen.findByText("duplicate preset 'dev'")).toBeInTheDocument();
 });
+
+it("says the default profile is not used until it is saved", () => {
+  useSettingsDialog.setState({ base: validateSettings({}), staged: {} });
+  const view = render(
+    <PageContext.Provider value={CMAKE_CONTEXT}>
+      <CMakeProfiles />
+    </PageContext.Provider>,
+  );
+  expect(screen.getByText(/Not saved yet/)).toBeInTheDocument();
+  view.unmount();
+  useSettingsDialog.setState({ base: validateSettings({ cmake: { profiles: [DEFAULT_CMAKE_PROFILE] } }), staged: {} });
+  render(
+    <PageContext.Provider value={CMAKE_CONTEXT}>
+      <CMakeProfiles />
+    </PageContext.Provider>,
+  );
+  expect(screen.queryByText(/Not saved yet/)).toBeNull();
+});
