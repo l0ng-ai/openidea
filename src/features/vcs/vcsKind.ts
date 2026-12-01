@@ -6,6 +6,7 @@
  * Actions of the selected repository go by the `vcsKind` context key; actions over every
  * repository of the project (Stash, Worktrees) by `vcsAnyGit`.
  */
+import type { VcsKind } from "@/bindings";
 import type { Action } from "@/platform/actions";
 
 // Written as "not another system": a context without the keys (before the first status, a
@@ -118,4 +119,26 @@ export function gateByVcsKind(actions: Action[]): Action[] {
     const condition = GIT_ONLY.has(a.id) ? GIT : ANY_GIT_ONLY.has(a.id) ? ANY_GIT : null;
     return condition ? { ...a, when: and(a.when, condition), visibleWhen: and(a.visibleWhen, condition) } : a;
   });
+}
+
+/**
+ * How a root's version control system shows itself. A Subversion root has its own icon (a
+ * central repository with two working copies) wherever the system is shown: the branch
+ * widget, the tool window stripe, repository lists, Directory Mappings; Git keeps its icons.
+ */
+export function vcsIcon(kind: VcsKind): "subversion" | null {
+  return kind === "subversion" ? "subversion" : null;
+}
+
+/**
+ * The version control tool window's title: "SVN" for a Subversion root, "Git" otherwise. In
+ * a project with Git and Subversion roots it follows the selected root, as the actions do.
+ */
+export function vcsToolWindowTitle(kind: VcsKind): string {
+  return kind === "subversion" ? "SVN" : "Git";
+}
+
+/** The tool window's stripe icon: Subversion's for a Subversion root, the VCS icon otherwise. */
+export function vcsToolWindowIcon(kind: VcsKind): string {
+  return kind === "subversion" ? "subversion" : "toolwindow-git";
 }

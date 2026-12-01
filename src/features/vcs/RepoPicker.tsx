@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { Select } from "@/ui";
-import { repoName, useVcs } from "./store";
+import { repoName, useVcs, vcsKindOf } from "./store";
+import { vcsIcon } from "./vcsKind";
 
-/** The repository choice, shown only in projects with multiple Git roots. */
+/** The repository choice, shown only in projects with several roots; a Subversion root shows its icon. */
 export function RepoPicker({
   id,
   repo,
@@ -22,7 +23,12 @@ export function RepoPicker({
       aria-label="Repository"
       className={className}
       value={repo ?? roots[0] ?? null}
-      options={roots.map((root) => ({ value: root, label: repoName(root), verbatim: true }))}
+      options={roots.map((root) => ({
+        value: root,
+        label: repoName(root),
+        verbatim: true,
+        icon: vcsIcon(vcsKindOf(root)) ?? undefined,
+      }))}
       onChange={onChange}
     />
   );

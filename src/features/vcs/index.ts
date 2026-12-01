@@ -6,6 +6,7 @@
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { installBackendChangelists } from "./backendChangelists";
 import { gateByVcsKind } from "./vcsKind";
+import { registerVcsToolWindow } from "./vcsToolWindow";
 import { installGitEnabledContext, whileGitEnabled } from "@/platform/gitEnabled";
 import { useTodoSettings } from "@/platform/todo";
 import { editorsFor, registerEditorContribution } from "@/editor/api";
@@ -215,15 +216,7 @@ function registerGitContributions(): () => void {
     registerOverlay({ id: "vcs.syncCommits", component: SyncCommitsPopupHost }),
     activateConflictBanner(),
     trackCommitWindow(),
-    registerToolWindow({
-      id: "git",
-      title: "Git",
-      icon: "toolwindow-git",
-      anchor: "bottom",
-      order: 5,
-      component: lazyComponent(() => import("./GitLog").then((m) => m.GitToolWindow), { prefetch: true }),
-      headerContent: lazyComponent(() => import("./GitLog").then((m) => m.GitTabs)),
-    }),
+    registerVcsToolWindow(),
     registerEditorContribution({
       id: "vcs.changeMarkers",
       order: 60,

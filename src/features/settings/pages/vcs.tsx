@@ -25,7 +25,7 @@ import {
 import { choosePath } from "@/platform/choosePath";
 import { Row, SearchLabel, SettingSelect } from "../components/Form";
 import { useSetting } from "../components/context";
-import type { AgentModelCatalog, AgentProvider, FetchTagsMode } from "@/bindings";
+import type { AgentModelCatalog, AgentProvider, FetchTagsMode, VcsKind } from "@/bindings";
 import type { PageSpec } from "./spec";
 import { BoundToggle, Grid, Indented, RadioRow, TableEditor, ToggleNumber } from "./workflowControls";
 import styles from "./Workflow.module.css";
@@ -77,7 +77,7 @@ function MappingsTable() {
   const root = project?.root ?? null;
   const [{ excluded, added }, setMappings] = useSetting<VcsSettingsValid["mappings"]>("vcs.mappings", "project");
   const [detected, setDetected] = useState<string[] | null>(null);
-  const [registered, setRegistered] = useState<string[]>([]);
+  const [registered, setRegistered] = useState<{ root: string; kind: VcsKind }[]>([]);
   const [selection, setSelection] = useState<{ keys: ReadonlySet<string>; anchor: string | null }>(() => ({
     keys: new Set(),
     anchor: null,
@@ -91,7 +91,7 @@ function MappingsTable() {
     );
     const refreshRegistered = () =>
       call(commands.vcsRoots()).then(
-        (roots) => live && setRegistered(roots.map((repo) => repo.root)),
+        (roots) => live && setRegistered(roots.map((repo) => ({ root: repo.root, kind: repo.kind }))),
         () => live && setRegistered([]),
       );
     void refreshRegistered();
@@ -107,8 +107,11 @@ function MappingsTable() {
   const rows = useMemo(() => {
     if (!root) return [];
     const detectedKeys = new Set((detected ?? []).map((path) => mappingKey(root, path)));
-    const registeredKeys = new Set(registered.map((path) => mappingKey(root, path)));
-    const keys = new Set([...detectedKeys, ...added, ...excluded]);
+    const registeredKeys = new Set(registered.map((r) => mappingKey(root, r.root)));
+    // Working copies of other systems (Subversion) are found by their own scan, not Git's.
+    const kinds = new Map(registered.map((r) => [mappingKey(root, r.root), r.kind]));
+    const others = registered.filter((r) => r.kind !== "git").map((r) => mappingKey(root, r.root));
+    const keys = new Set([...detectedKeys, ...others, ...added, ...excluded]);
     if (!keys.size && detected === null && project?.isGit) keys.add(".");
     return [...keys]
       .sort((a, b) => (a === "." ? -1 : b === "." ? 1 : a.localeCompare(b)))
@@ -118,6 +121,7 @@ function MappingsTable() {
         detected: detectedKeys.has(key),
         knownRoot: detectedKeys.has(key) || registeredKeys.has(key),
         unregistered: excluded.includes(key),
+        kind: kinds.get(key) ?? ("git" as VcsKind),
       }));
   }, [root, detected, registered, added, excluded, project?.isGit]);
 
@@ -243,7 +247,12 @@ function MappingsTable() {
           </span>
         </td>
         <td>
-          {row.unregistered ? (
+          {row.kind === "subversion" ? (
+            <span className={styles.mappingDirectory}>
+              <Icon name="subversion" size={16} className={styles.mappingIcon} />
+              <T>Subversion</T>
+            </span>
+          ) : row.unregistered ? (
             <T>Git</T>
           ) : (
             <Select
