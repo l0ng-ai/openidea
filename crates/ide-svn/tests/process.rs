@@ -243,8 +243,7 @@ fn server_certificate_prompts() {
             context(&config, handler.clone()),
             &CancellationToken::new(),
         )
-        .err()
-        .expect("the server closes every connection");
+        .expect_err("the server closes every connection");
         (err, handler.asked.lock().clone())
     };
 

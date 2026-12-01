@@ -309,16 +309,17 @@ impl WorkingCopy {
         Ok(entries)
     }
 
-    /// Whether a folder above `path`, inside the working copy, is not under version control.
+    /// Whether a folder above `path`, inside the working copy, is not under version control:
+    /// its parent is enough (a versioned folder has versioned folders above it).
     fn under_unversioned(&self, path: &Path) -> IdeResult<bool> {
-        for dir in path.ancestors().skip(1).take_while(|d| d.starts_with(&self.root) && *d != self.root) {
-            match self.run(&[args(["info", "--xml"]), vec![target(dir)]].concat()) {
-                Ok(_) => return Ok(false),
-                Err(e) if is_absent(&e) => return Ok(true),
-                Err(e) => return Err(e),
-            }
+        let Some(dir) = path.parent().filter(|d| d.starts_with(&self.root) && *d != self.root) else {
+            return Ok(false);
+        };
+        match self.run(&[args(["info", "--xml"]), vec![target(dir)]].concat()) {
+            Ok(_) => Ok(false),
+            Err(e) if is_absent(&e) => Ok(true),
+            Err(e) => Err(e),
         }
-        Ok(false)
     }
 
     /// Whether svn ignores `path` (`svn:ignore`, `global-ignores`), itself or through a

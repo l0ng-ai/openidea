@@ -1161,10 +1161,10 @@ fn tree_row(repo: &Repo, base: &str, i: usize, row: &TreeRow) -> Vec<String> {
         ide_svn::WorkingCopy::discover(&dest, ctx()).unwrap().unwrap()
     };
     let (theirs, ours, other) = (get("theirs"), get("ours"), get("other"));
-    apply(&repo, &theirs, row.theirs);
+    apply(repo, &theirs, row.theirs);
     repo.svn(theirs.root(), &["commit", "-q", "-m", "theirs"]);
     for wc in [&ours, &other] {
-        apply(&repo, wc, row.mine);
+        apply(repo, wc, row.mine);
         wc.update(&[], None, &cancel).unwrap();
     }
     let mut check = |what: &str, ok: bool, detail: String| {
@@ -1177,7 +1177,7 @@ fn tree_row(repo: &Repo, base: &str, i: usize, row: &TreeRow) -> Vec<String> {
     check(
         "conflicted row",
         shown.contains(&format!("{}:Conflicted", row.victim)),
-        format!("{shown:?}\n{}", svn_status(&repo, &ours)),
+        format!("{shown:?}\n{}", svn_status(repo, &ours)),
     );
     let details = ours.conflict_details(&victim).unwrap();
     check(
@@ -1188,17 +1188,17 @@ fn tree_row(repo: &Repo, base: &str, i: usize, row: &TreeRow) -> Vec<String> {
     check("commit refused", ours.commit("x", &Default::default(), &|_: &Path| Ok(utf8())).is_err(), String::new());
 
     // Accept Yours.
-    match ours.accept_conflict_side(&[victim.clone()], ide_vcs::ConflictSide::Ours) {
+    match ours.accept_conflict_side(std::slice::from_ref(&victim), ide_vcs::ConflictSide::Ours) {
         Err(e) => check("accept yours", false, e.message),
         Ok(()) => {
-            let left = svn_status(&repo, &ours);
+            let left = svn_status(repo, &ours);
             check(
                 "yours resolved",
                 !left.lines().any(|l| l.as_bytes().get(6) == Some(&b'C') || l.starts_with('C')),
                 left.clone(),
             );
             for (rel, allowed) in row.ours {
-                let got = status_letter(&repo, &ours, rel);
+                let got = status_letter(repo, &ours, rel);
                 check(&format!("yours {rel}"), allowed.contains(got), format!("{got} not in {allowed:?}\n{left}"));
             }
         }
@@ -1208,7 +1208,7 @@ fn tree_row(repo: &Repo, base: &str, i: usize, row: &TreeRow) -> Vec<String> {
     match other.accept_conflict_side(&[victim], ide_vcs::ConflictSide::Theirs) {
         Err(e) => check("accept theirs", false, e.message),
         Ok(()) => {
-            let left = svn_status(&repo, &other);
+            let left = svn_status(repo, &other);
             check(
                 "theirs resolved",
                 !left.lines().any(|l| l.as_bytes().get(6) == Some(&b'C') || l.starts_with('C')),
