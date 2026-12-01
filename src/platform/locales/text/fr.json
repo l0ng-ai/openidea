@@ -5416,7 +5416,6 @@
   "Generator": "Générateur",
   "CMake arguments": "Arguments de CMake",
   "Build directory": "Répertoire de build",
-  "Build arguments": "Arguments de build",
   "CMake profile {0}": "Profil CMake {0}",
   ".NET Project": "Projet .NET",
   ".NET project": "Projet .NET",
@@ -5891,5 +5890,15 @@
   "From CMakePresets.json: read-only. Copy it (Ctrl+D) to edit a profile of your own.": "Issu de CMakePresets.json : lecture seule. Copiez-le (Ctrl+D) pour modifier votre propre profil.",
   "Let CMake decide": "Laisser CMake décider",
   "Quote arguments containing spaces. Build options go to cmake --build; use -- before native build tool options.": "Mettez entre guillemets les arguments contenant des espaces. Les options de build vont à cmake --build ; utilisez -- avant les options de l'outil de build natif.",
-  "Presets are listed with the profiles, disabled until enabled.": "Les presets sont listés avec les profils, désactivés tant qu'ils ne sont pas activés."
+  "Presets are listed with the profiles, disabled until enabled.": "Les presets sont listés avec les profils, désactivés tant qu'ils ne sont pas activés.",
+  "Toolchains": "Toolchains",
+  "Toolchain actions": "Actions de toolchain",
+  "No toolchains: CMake uses the tools found on PATH.": "Aucune toolchain : CMake utilise les outils trouvés dans le PATH.",
+  "Detect MinGW": "Détecter MinGW",
+  "The first toolchain is the default one; a CMake profile can choose another.": "La première toolchain est celle par défaut ; un profil CMake peut en choisir une autre.",
+  "Toolchain settings": "Paramètres de la toolchain",
+  "Toolset": "Jeu d'outils",
+  "Detect": "Détecter",
+  "Empty fields are detected: from the MinGW toolset, else from PATH. The compilers and the build tool are passed to CMake as CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_MAKE_PROGRAM.": "Les champs vides sont détectés : depuis le jeu d'outils MinGW, sinon depuis le PATH. Les compilateurs et l'outil de build sont passés à CMake via CMAKE_C_COMPILER, CMAKE_CXX_COMPILER et CMAKE_MAKE_PROGRAM.",
+  "No answer to --version": "Pas de réponse à --version"
 }

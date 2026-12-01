@@ -8221,7 +8221,6 @@
   "Generator": "Oluşturucu",
   "CMake arguments": "CMake bağımsız değişkenleri",
   "Build directory": "Derleme dizini",
-  "Build arguments": "Derleme bağımsız değişkenleri",
   "CMake profile {0}": "CMake profili {0}",
   ".NET Project": ".NET Projesi",
   ".NET project": ".NET projesi",
@@ -8910,5 +8909,15 @@
   "From CMakePresets.json: read-only. Copy it (Ctrl+D) to edit a profile of your own.": "CMakePresets.json'dan: salt okunur. Kendi profilinizi düzenlemek için kopyalayın (Ctrl+D).",
   "Let CMake decide": "CMake karar versin",
   "Quote arguments containing spaces. Build options go to cmake --build; use -- before native build tool options.": "Boşluk içeren bağımsız değişkenleri tırnak içine alın. Derleme seçenekleri cmake --build'e gider; yerel derleme aracı seçeneklerinden önce -- kullanın.",
-  "Presets are listed with the profiles, disabled until enabled.": "Ön ayarlar profillerle birlikte listelenir ve etkinleştirilene kadar devre dışıdır."
+  "Presets are listed with the profiles, disabled until enabled.": "Ön ayarlar profillerle birlikte listelenir ve etkinleştirilene kadar devre dışıdır.",
+  "Toolchains": "Araç zincirleri",
+  "Toolchain actions": "Araç zinciri eylemleri",
+  "No toolchains: CMake uses the tools found on PATH.": "Araç zinciri yok: CMake, PATH'te bulunan araçları kullanır.",
+  "Detect MinGW": "MinGW'yi algıla",
+  "The first toolchain is the default one; a CMake profile can choose another.": "İlk araç zinciri varsayılandır; bir CMake profili başka birini seçebilir.",
+  "Toolchain settings": "Araç zinciri ayarları",
+  "Toolset": "Araç seti",
+  "Detect": "Algıla",
+  "Empty fields are detected: from the MinGW toolset, else from PATH. The compilers and the build tool are passed to CMake as CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_MAKE_PROGRAM.": "Boş alanlar algılanır: MinGW araç setinden, yoksa PATH'ten. Derleyiciler ve derleme aracı CMake'e CMAKE_C_COMPILER, CMAKE_CXX_COMPILER ve CMAKE_MAKE_PROGRAM olarak iletilir.",
+  "No answer to --version": "--version yanıt vermedi"
 }

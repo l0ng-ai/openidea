@@ -87,6 +87,51 @@ pub fn apply(profile: &mut CMakeProfile, toolchain: &Toolchain) {
     profile.debugger = tools.debugger;
 }
 
+/// The executables a toolchain check looks up on `PATH` for each field the toolchain leaves
+/// empty, in order: what CMake itself would most likely pick.
+pub const FALLBACKS: [(&str, &[&str]); 5] = [
+    ("cmake", &["cmake"]),
+    ("buildTool", &["ninja", "make", "mingw32-make"]),
+    ("cCompiler", &["cc", "gcc", "clang"]),
+    ("cxxCompiler", &["c++", "g++", "clang++"]),
+    ("debugger", &["gdb", "lldb-dap"]),
+];
+
+/// MinGW and MSYS2 installs in their usual places (Windows only): directories holding
+/// `bin/gcc.exe`, MSYS2's environments first.
+pub fn detect_mingw() -> Vec<PathBuf> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    let root = PathBuf::from(format!("{drive}\\"));
+    for msys in [root.join("msys64"), root.join("msys2")] {
+        candidates.extend(["ucrt64", "mingw64", "clang64", "mingw32"].map(|env| msys.join(env)));
+    }
+    candidates.extend([root.join("mingw64"), root.join("MinGW"), root.join("mingw32")]);
+    if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        candidates.push(home.join("scoop").join("apps").join("mingw").join("current"));
+    }
+    if let Some(data) = std::env::var_os("ProgramData").map(PathBuf::from) {
+        candidates
+            .push(data.join("chocolatey").join("lib").join("mingw").join("tools").join("install").join("mingw64"));
+    }
+    for programs in ["ProgramFiles", "ProgramFiles(x86)"].iter().filter_map(std::env::var_os).map(PathBuf::from) {
+        // mingw-w64 installers: Program Files\mingw-w64\<version>\mingw64
+        if let Ok(versions) = std::fs::read_dir(programs.join("mingw-w64")) {
+            candidates.extend(versions.flatten().map(|v| v.path().join("mingw64")));
+        }
+    }
+    let mut found: Vec<PathBuf> = Vec::new();
+    for dir in candidates {
+        if dir.join("bin").join("gcc.exe").is_file() && !found.contains(&dir) {
+            found.push(dir);
+        }
+    }
+    found
+}
+
 /// `ctest` next to the toolchain's `cmake`.
 pub fn ctest_next_to(cmake: &Path) -> PathBuf {
     cmake.with_file_name(exe("ctest"))

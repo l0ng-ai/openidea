@@ -7572,7 +7572,6 @@
   "Generator": "生成器",
   "CMake arguments": "CMake 参数",
   "Build directory": "构建目录",
-  "Build arguments": "构建参数",
   "CMake profile {0}": "CMake 配置 {0}",
   ".NET Project": ".NET 项目",
   ".NET project": ".NET 项目",
@@ -11599,5 +11598,15 @@
   "From CMakePresets.json: read-only. Copy it (Ctrl+D) to edit a profile of your own.": "来自 CMakePresets.json：只读。复制它（Ctrl+D）即可编辑自己的配置。",
   "Let CMake decide": "由 CMake 决定",
   "Quote arguments containing spaces. Build options go to cmake --build; use -- before native build tool options.": "包含空格的参数请加引号。构建选项传给 cmake --build；原生构建工具的选项前请加 --。",
-  "Presets are listed with the profiles, disabled until enabled.": "预设与配置一同列出，启用之前处于禁用状态。"
+  "Presets are listed with the profiles, disabled until enabled.": "预设与配置一同列出，启用之前处于禁用状态。",
+  "Toolchains": "工具链",
+  "Toolchain actions": "工具链操作",
+  "No toolchains: CMake uses the tools found on PATH.": "没有工具链：CMake 使用 PATH 中找到的工具。",
+  "Detect MinGW": "检测 MinGW",
+  "The first toolchain is the default one; a CMake profile can choose another.": "第一个工具链为默认工具链；CMake 配置可以选择其他工具链。",
+  "Toolchain settings": "工具链设置",
+  "Toolset": "工具集",
+  "Detect": "自动检测",
+  "Empty fields are detected: from the MinGW toolset, else from PATH. The compilers and the build tool are passed to CMake as CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_MAKE_PROGRAM.": "空字段会自动检测：先从 MinGW 工具集，再从 PATH。编译器和构建工具以 CMAKE_C_COMPILER、CMAKE_CXX_COMPILER 和 CMAKE_MAKE_PROGRAM 传给 CMake。",
+  "No answer to --version": "--version 无响应"
 }

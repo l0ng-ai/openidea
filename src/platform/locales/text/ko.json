@@ -5643,7 +5643,6 @@
   "Generator": "생성기",
   "CMake arguments": "CMake 인수",
   "Build directory": "빌드 디렉터리",
-  "Build arguments": "빌드 인수",
   "CMake profile {0}": "CMake 프로필 {0}",
   ".NET Project": ".NET 프로젝트",
   ".NET project": ".NET 프로젝트",
@@ -6356,5 +6355,15 @@
   "From CMakePresets.json: read-only. Copy it (Ctrl+D) to edit a profile of your own.": "CMakePresets.json에서 가져옴: 읽기 전용입니다. 복사(Ctrl+D)하여 자신의 프로필로 편집하세요.",
   "Let CMake decide": "CMake가 결정",
   "Quote arguments containing spaces. Build options go to cmake --build; use -- before native build tool options.": "공백이 있는 인수는 따옴표로 묶으세요. 빌드 옵션은 cmake --build에 전달되며, 네이티브 빌드 도구 옵션 앞에는 --를 사용하세요.",
-  "Presets are listed with the profiles, disabled until enabled.": "프리셋은 프로필과 함께 표시되며, 사용하도록 설정하기 전까지 비활성화됩니다."
+  "Presets are listed with the profiles, disabled until enabled.": "프리셋은 프로필과 함께 표시되며, 사용하도록 설정하기 전까지 비활성화됩니다.",
+  "Toolchains": "툴체인",
+  "Toolchain actions": "툴체인 작업",
+  "No toolchains: CMake uses the tools found on PATH.": "툴체인 없음: CMake는 PATH에서 찾은 도구를 사용합니다.",
+  "Detect MinGW": "MinGW 감지",
+  "The first toolchain is the default one; a CMake profile can choose another.": "첫 번째 툴체인이 기본값이며, CMake 프로필에서 다른 툴체인을 선택할 수 있습니다.",
+  "Toolchain settings": "툴체인 설정",
+  "Toolset": "도구 집합",
+  "Detect": "감지",
+  "Empty fields are detected: from the MinGW toolset, else from PATH. The compilers and the build tool are passed to CMake as CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_MAKE_PROGRAM.": "빈 필드는 MinGW 도구 집합에서, 없으면 PATH에서 감지됩니다. 컴파일러와 빌드 도구는 CMAKE_C_COMPILER, CMAKE_CXX_COMPILER, CMAKE_MAKE_PROGRAM으로 CMake에 전달됩니다.",
+  "No answer to --version": "--version에 응답 없음"
 }

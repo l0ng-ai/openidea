@@ -5542,7 +5542,6 @@
   "Generator": "Gerador",
   "CMake arguments": "Argumentos do CMake",
   "Build directory": "Diretório de build",
-  "Build arguments": "Argumentos de build",
   "CMake profile {0}": "Perfil CMake {0}",
   ".NET Project": "Projeto .NET",
   ".NET project": "Projeto .NET",
@@ -6069,5 +6068,15 @@
   "From CMakePresets.json: read-only. Copy it (Ctrl+D) to edit a profile of your own.": "Do CMakePresets.json: somente leitura. Copie-o (Ctrl+D) para editar um perfil próprio.",
   "Let CMake decide": "Deixar o CMake decidir",
   "Quote arguments containing spaces. Build options go to cmake --build; use -- before native build tool options.": "Coloque entre aspas os argumentos com espaços. As opções de build vão para cmake --build; use -- antes das opções da ferramenta de build nativa.",
-  "Presets are listed with the profiles, disabled until enabled.": "Os presets aparecem com os perfis, desativados até serem ativados."
+  "Presets are listed with the profiles, disabled until enabled.": "Os presets aparecem com os perfis, desativados até serem ativados.",
+  "Toolchains": "Toolchains",
+  "Toolchain actions": "Ações de toolchain",
+  "No toolchains: CMake uses the tools found on PATH.": "Nenhuma toolchain: o CMake usa as ferramentas encontradas no PATH.",
+  "Detect MinGW": "Detectar MinGW",
+  "The first toolchain is the default one; a CMake profile can choose another.": "A primeira toolchain é a padrão; um perfil do CMake pode escolher outra.",
+  "Toolchain settings": "Configurações da toolchain",
+  "Toolset": "Conjunto de ferramentas",
+  "Detect": "Detectar",
+  "Empty fields are detected: from the MinGW toolset, else from PATH. The compilers and the build tool are passed to CMake as CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_MAKE_PROGRAM.": "Campos vazios são detectados: no conjunto de ferramentas MinGW, senão no PATH. Os compiladores e a ferramenta de build são passados ao CMake como CMAKE_C_COMPILER, CMAKE_CXX_COMPILER e CMAKE_MAKE_PROGRAM.",
+  "No answer to --version": "Sem resposta para --version"
 }

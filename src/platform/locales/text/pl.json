@@ -5527,7 +5527,6 @@
   "Generator": "Generator",
   "CMake arguments": "Argumenty CMake",
   "Build directory": "Katalog kompilacji",
-  "Build arguments": "Argumenty budowania",
   "CMake profile {0}": "Profil CMake {0}",
   ".NET Project": "Projekt .NET",
   ".NET project": "Projekt .NET",
@@ -6054,5 +6053,15 @@
   "From CMakePresets.json: read-only. Copy it (Ctrl+D) to edit a profile of your own.": "Z CMakePresets.json: tylko do odczytu. Skopiuj go (Ctrl+D), aby edytować własny profil.",
   "Let CMake decide": "Niech zdecyduje CMake",
   "Quote arguments containing spaces. Build options go to cmake --build; use -- before native build tool options.": "Argumenty zawierające spacje ujmij w cudzysłów. Opcje kompilacji trafiają do cmake --build; przed opcjami natywnego narzędzia kompilacji użyj --.",
-  "Presets are listed with the profiles, disabled until enabled.": "Presety są wyświetlane razem z profilami i pozostają wyłączone, dopóki ich nie włączysz."
+  "Presets are listed with the profiles, disabled until enabled.": "Presety są wyświetlane razem z profilami i pozostają wyłączone, dopóki ich nie włączysz.",
+  "Toolchains": "Łańcuchy narzędzi",
+  "Toolchain actions": "Akcje łańcucha narzędzi",
+  "No toolchains: CMake uses the tools found on PATH.": "Brak łańcuchów narzędzi: CMake używa narzędzi znalezionych w PATH.",
+  "Detect MinGW": "Wykryj MinGW",
+  "The first toolchain is the default one; a CMake profile can choose another.": "Pierwszy łańcuch narzędzi jest domyślny; profil CMake może wybrać inny.",
+  "Toolchain settings": "Ustawienia łańcucha narzędzi",
+  "Toolset": "Zestaw narzędzi",
+  "Detect": "Wykryj",
+  "Empty fields are detected: from the MinGW toolset, else from PATH. The compilers and the build tool are passed to CMake as CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_MAKE_PROGRAM.": "Puste pola są wykrywane: z zestawu narzędzi MinGW, a w przeciwnym razie z PATH. Kompilatory i narzędzie kompilacji są przekazywane do CMake jako CMAKE_C_COMPILER, CMAKE_CXX_COMPILER i CMAKE_MAKE_PROGRAM.",
+  "No answer to --version": "Brak odpowiedzi na --version"
 }

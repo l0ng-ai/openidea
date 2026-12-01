@@ -222,6 +222,106 @@ pub async fn cmake_profiles(host: &Host, window: &str) -> IdeResult<CMakeProfile
     .await
 }
 
+/// One tool of a toolchain as Settings › Toolchains shows it: the executable used (chosen, from the
+/// MinGW directory, else found on `PATH`) and its version, or why it cannot be used.
+#[derive(Clone, Debug, Default, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCheck {
+    pub path: Option<String>,
+    pub version: Option<String>,
+    pub problem: Option<String>,
+}
+
+/// Each tool of a toolchain, keyed as the toolchain's fields (`cmake`, `buildTool`, `cCompiler`,
+/// `cxxCompiler`, `debugger`).
+pub type ToolchainCheck = std::collections::BTreeMap<String, ToolCheck>;
+
+async fn check_tool(path: Option<std::path::PathBuf>) -> ToolCheck {
+    let Some(path) = path else {
+        return ToolCheck { problem: Some("Not found".into()), ..Default::default() };
+    };
+    let shown = Some(path.to_string_lossy().into_owned());
+    if !path.is_file() {
+        return ToolCheck { path: shown, problem: Some("Not found".into()), ..Default::default() };
+    }
+    let mut command = tokio::process::Command::new(&path);
+    command.arg("--version").stdin(std::process::Stdio::null()).kill_on_drop(true);
+    ide_core::process::prepare(command.as_std_mut());
+    match tokio::time::timeout(std::time::Duration::from_secs(5), command.output()).await {
+        Ok(Ok(output)) => {
+            let text = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
+            let version = text.lines().map(str::trim).find(|l| !l.is_empty()).map(String::from);
+            ToolCheck { path: shown, version, problem: None }
+        }
+        Ok(Err(e)) => ToolCheck { path: shown, problem: Some(e.to_string()), ..Default::default() },
+        Err(_) => ToolCheck { path: shown, problem: Some("No answer to --version".into()), ..Default::default() },
+    }
+}
+
+/// Settings › Toolchains: which executable each tool of `toolchain` resolves to, and its version.
+/// Only `--version` runs; the settings are IDE-wide, so no project needs to be trusted.
+#[command(trust = always)]
+pub async fn toolchain_check(toolchain: ide_core::settings::Toolchain) -> IdeResult<ToolchainCheck> {
+    let tools = ide_run::cmake_toolchain::tools(&toolchain);
+    let chosen = |key: &str| -> Option<std::path::PathBuf> {
+        match key {
+            "cmake" => tools.cmake.clone(),
+            "buildTool" => tools.build_tool.clone().map(Into::into),
+            "cCompiler" => tools.c_compiler.clone().map(Into::into),
+            "cxxCompiler" => tools.cxx_compiler.clone().map(Into::into),
+            _ => tools.debugger.clone(),
+        }
+    };
+    let search = match &tools.path {
+        Some(bin) => std::env::join_paths(
+            std::iter::once(bin.clone()).chain(std::env::split_paths(&ide_core::tool_path::search_path())),
+        )
+        .unwrap_or_else(|_| ide_core::tool_path::search_path()),
+        None => ide_core::tool_path::search_path(),
+    };
+    let mut out = ToolchainCheck::new();
+    for (key, names) in ide_run::cmake_toolchain::FALLBACKS {
+        let path = chosen(key)
+            .map(|p| {
+                // A bare name ("clang++") is looked up like CMake would.
+                if p.components().count() == 1 {
+                    ide_core::process::find_executable(&p.to_string_lossy(), &search).unwrap_or(p)
+                } else {
+                    p
+                }
+            })
+            .or_else(|| names.iter().find_map(|n| ide_core::process::find_executable(n, &search)));
+        out.insert(key.into(), check_tool(path).await);
+    }
+    Ok(out)
+}
+
+/// Settings › Toolchains: a toolchain for each MinGW / MSYS2 install found (Windows).
+#[command(trust = always)]
+pub async fn toolchains_detect() -> IdeResult<Vec<ide_core::settings::Toolchain>> {
+    blocking(|| {
+        Ok(ide_run::cmake_toolchain::detect_mingw()
+            .into_iter()
+            .map(|dir| {
+                let name = match dir.parent().and_then(|p| p.file_name()) {
+                    // MSYS2 environments: "MSYS2 ucrt64".
+                    Some(parent) if parent.to_string_lossy().starts_with("msys") => {
+                        format!("MSYS2 {}", dir.file_name().unwrap_or_default().to_string_lossy())
+                    }
+                    _ => format!("MinGW ({})", dir.display()),
+                };
+                ide_core::settings::Toolchain {
+                    name,
+                    kind: ide_core::settings::ToolchainKind::MinGw,
+                    path: dir.to_string_lossy().into_owned(),
+                    ..Default::default()
+                }
+            })
+            .collect())
+    })
+    .await
+}
+
 fn linked_gradle_paths(
     root: &Path,
     settings: &ide_core::settings::GradleSettings,
@@ -1702,9 +1802,9 @@ ide_command::domain!(
     build:
     build_compile_file,
     build_model,
-    cmake_profiles,
     build_run,
     build_sync,
+    cmake_profiles,
     gradle_dependencies,
     gradle_link_projects,
     gradle_published_catalog,
@@ -1714,4 +1814,6 @@ ide_command::domain!(
     maven_exclude_dependency,
     maven_goto_declaration,
     maven_managed_declarations,
+    toolchain_check,
+    toolchains_detect,
 );

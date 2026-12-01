@@ -767,6 +767,8 @@ term_resize                                  always             project_host bin
 term_spawn                                   always             project_host bindings async
 term_store_image                             always             project_host bindings async
 term_write                                   always             project_host bindings sync
+toolchain_check                              always             project_host bindings async
+toolchains_detect                            always             project_host bindings async
 tools_install                                outside_restricted project_host bindings async
 tools_list                                   outside_restricted project_host bindings async
 tools_uninstall                              outside_restricted project_host bindings async
