@@ -7,7 +7,7 @@
 //! the chosen paths.
 
 use crate::cli::{args, is_absent, target, url_target};
-use crate::workspace::{BATCH, Layout, Rev, WorkingCopy, decode};
+use crate::workspace::{BATCH, Layout, Rev, WorkingCopy, decode, normalize};
 use crate::xml::{self, LogEntry, StatusEntry};
 use ide_core::{CancellationToken, IdeError, IdeResult, error::ErrorKind};
 use ide_vcs::changelists::DEFAULT_ID;
@@ -444,7 +444,10 @@ impl WorkingCopy {
         let mut files = HashSet::new();
         for out in self.each_batch(&["info", "--xml"], &conflicted)? {
             for info in xml::info(&out)? {
-                files.extend(info.conflict_files.iter().map(|f| self.abs(f).to_string_lossy().into_owned()));
+                // Spelled as the status entries are (`normalize`): svn writes `\` there on Windows
+                // and the rows would not be recognised as the conflict's files.
+                files
+                    .extend(info.conflict_files.iter().map(|f| normalize(&self.abs(f)).to_string_lossy().into_owned()));
             }
         }
         Ok(files)
@@ -915,8 +918,9 @@ impl WorkingCopy {
         let as_arguments: Vec<OsString> = targets.iter().map(|t| target(t)).collect();
         let list = if as_arguments.iter().map(|a| a.len() + 1).sum::<usize>() > MAX_TARGET_ARGUMENTS {
             let mut list = tempfile::NamedTempFile::new()?;
+            // svn reads the file in its native encoding (the ANSI code page on Windows).
             for t in &as_arguments {
-                list.write_all(t.to_string_lossy().as_bytes())?;
+                list.write_all(&crate::cli::native_bytes(&t.to_string_lossy())?)?;
                 list.write_all(b"\n")?;
             }
             list.flush()?;

@@ -495,7 +495,7 @@ fn unescape_url(path: &str) -> String {
 }
 
 /// `path` without `.` and `..` components, without touching the disk.
-fn normalize(path: &Path) -> PathBuf {
+pub(crate) fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {

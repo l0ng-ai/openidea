@@ -19,6 +19,12 @@ pub use ops::{Depth, ResolveAccept};
 pub use workspace::{Layout, Repository, WorkingCopy};
 pub use xml::{Lock, StatusEntry};
 
+/// Whether svn can be given `text` (a file name, a list name) as an argument: on Windows, in the
+/// system's ANSI code page only (see [`cli::native_encoding`]).
+pub fn svn_can_name(text: &str) -> bool {
+    cli::native_bytes(text).is_ok()
+}
+
 use ide_core::IdeResult;
 use std::path::Path;
 use std::sync::Arc;

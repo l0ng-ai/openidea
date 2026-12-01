@@ -94,6 +94,72 @@ pub trait PromptHandler: Send + Sync {
     fn answer(&self, prompt: &Prompt) -> Option<String>;
 }
 
+/// Whether svn runs interactively (answering its own prompts). Not on Windows: svn there asks on
+/// a console, not on its pipes, and a command waits for an answer that never comes (seen in CI);
+/// a rejected login opens the login dialog instead.
+fn interactive(settings: &Settings) -> bool {
+    settings.interactive && !cfg!(windows)
+}
+
+/// What svn reads its arguments and `--targets` files in. On Windows that is the ANSI code page
+/// (svn converts its arguments to it: a name it cannot hold arrives as `?`); elsewhere UTF-8.
+pub(crate) fn native_encoding() -> &'static encoding_rs::Encoding {
+    #[cfg(windows)]
+    {
+        // SAFETY: GetACP takes no arguments and only reads the process's code page.
+        let page = unsafe { windows_sys::Win32::Globalization::GetACP() };
+        let label = match page {
+            874 => "windows-874".to_owned(),
+            932 => "shift_jis".to_owned(),
+            936 => "gbk".to_owned(),
+            949 => "euc-kr".to_owned(),
+            950 => "big5".to_owned(),
+            1250..=1258 => format!("windows-{page}"),
+            _ => "utf-8".to_owned(),
+        };
+        encoding_rs::Encoding::for_label(label.as_bytes()).unwrap_or(encoding_rs::UTF_8)
+    }
+    #[cfg(not(windows))]
+    encoding_rs::UTF_8
+}
+
+/// `text` in [`native_encoding`], or an error naming the characters svn could not be given.
+pub(crate) fn native_bytes(text: &str) -> IdeResult<Vec<u8>> {
+    native_bytes_in(text, native_encoding())
+}
+
+fn native_bytes_in(text: &str, encoding: &'static encoding_rs::Encoding) -> IdeResult<Vec<u8>> {
+    let (bytes, _, unmappable) = encoding.encode(text);
+    if unmappable {
+        return Err(IdeError::invalid(format!(
+            "svn on Windows reads names in the system code page ({}), which cannot hold {text:?}. \
+             Turn on \"Use Unicode UTF-8 for worldwide language support\" in Windows' region \
+             settings, or rename it",
+            encoding.name()
+        ))
+        .with_tool("svn"));
+    }
+    Ok(bytes.into_owned())
+}
+
+/// svn on Windows writes its text and XML output in text mode: each line ends in `\r\n`
+/// (a log message, a property value would keep the `\r`). `svn cat` and `svn diff` write their
+/// bytes as they are, and are not passed through this.
+fn lf_lines(out: Vec<u8>) -> Vec<u8> {
+    if !out.windows(2).any(|w| w == b"\r\n") {
+        return out;
+    }
+    let mut lf = Vec::with_capacity(out.len());
+    let mut bytes = out.iter().peekable();
+    while let Some(&b) = bytes.next() {
+        if b == b'\r' && bytes.peek() == Some(&&b'\n') {
+            continue;
+        }
+        lf.push(b);
+    }
+    lf
+}
+
 /// `svn --version --quiet` per executable.
 static VERSIONS: Mutex<Vec<(PathBuf, (u32, u32))>> = Mutex::new(Vec::new());
 
@@ -292,7 +358,8 @@ impl Svn {
     /// prompt handler is asked for a user name and password once, and the
     /// command runs again with them.
     pub fn run(&self, args: &[OsString], timeout: Duration, cancel: Option<&CancellationToken>) -> IdeResult<Vec<u8>> {
-        self.run_streaming(args, timeout, cancel, None)
+        let out = self.run_streaming(args, timeout, cancel, None)?;
+        Ok(if cfg!(windows) && args.iter().any(|a| a == "--xml") { lf_lines(out) } else { out })
     }
 
     /// [`run`](Self::run), with each line svn writes to its output passed to `on_line` as it
@@ -304,13 +371,19 @@ impl Svn {
         cancel: Option<&CancellationToken>,
         on_line: Option<&dyn Fn(String)>,
     ) -> IdeResult<Vec<u8>> {
+        // A name svn would get as `?` fails here, saying why, not in svn as "not found".
+        if native_encoding() != encoding_rs::UTF_8 {
+            for arg in args {
+                native_bytes(&arg.to_string_lossy())?;
+            }
+        }
         let error = match self.run_once(args, timeout, cancel, on_line) {
             Err(e) if is_login_required(&e) => e,
             result => return result,
         };
         let handler = self.ctx.prompts.read().clone();
         let signing_in = CREDENTIALS.with(|c| c.borrow().is_some());
-        let (Some(handler), false, false) = (handler, self.ctx.settings().interactive, signing_in) else {
+        let (Some(handler), false, false) = (handler, interactive(&self.ctx.settings()), signing_in) else {
             return Err(error);
         };
         // The repository URL svn names, if any, tells the user which login this is.
@@ -351,7 +424,7 @@ impl Svn {
             argv.extend(crate::cli::args(["--username", &username, "--password-from-stdin"]));
             stdin = Some(format!("{password}\n"));
         }
-        let prompts = self.ctx.prompts.read().clone().filter(|_| settings.interactive && stdin.is_none());
+        let prompts = self.ctx.prompts.read().clone().filter(|_| interactive(&settings) && stdin.is_none());
         argv.push(if prompts.is_some() { "--force-interactive" } else { "--non-interactive" }.into());
         let split = args.len().min(1);
         let argv: Vec<OsString> =
@@ -740,6 +813,23 @@ pub(crate) fn is_absent(error: &IdeError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_outside_the_code_page_svn_reads_in_are_refused() {
+        let western = encoding_rs::WINDOWS_1252;
+        assert_eq!(native_bytes_in("café.txt", western).unwrap(), b"caf\xe9.txt");
+        let err = native_bytes_in("中文 名字.txt", western).unwrap_err();
+        assert!(err.message.contains("windows-1252") && err.message.contains("UTF-8"), "{err:?}");
+        assert_eq!(native_bytes_in("中文 名字.txt", encoding_rs::GBK).unwrap().len(), 13);
+        assert!(native_bytes_in("emoji 🚀", encoding_rs::GBK).is_err());
+        assert_eq!(native_bytes_in("中文", encoding_rs::UTF_8).unwrap(), "中文".as_bytes());
+    }
+
+    #[test]
+    fn windows_text_output_ends_lines_in_lf() {
+        assert_eq!(lf_lines(b"<msg>subject\r\n\r\nbody</msg>\r\n".to_vec()), b"<msg>subject\n\nbody</msg>\n");
+        assert_eq!(lf_lines(b"a\rb\n".to_vec()), b"a\rb\n", "a lone CR stays");
+    }
 
     /// A kill recorded for an earlier command is not this one's. (Review N6.)
     #[cfg(unix)]
