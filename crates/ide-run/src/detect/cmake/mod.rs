@@ -1,21 +1,14 @@
 //! CMake targets come from the File API codemodel, including evaluated subdirectories.
 
+pub mod file_api;
+
 use super::{ConfigExt, config};
 use crate::{BeforeLaunchTask, RunConfig};
+use file_api::TargetKind;
 use ide_core::build_jobs::append_default_jobs;
 use ide_core::settings::CMakeProfile;
-use serde_json::Value;
 use std::fs;
-use std::path::{Path, PathBuf};
-
-fn json(path: &Path) -> Option<Value> {
-    serde_json::from_slice(&fs::read(path).ok()?).ok()
-}
-
-fn reply_file(reply: &Path, name: &str) -> Option<Value> {
-    // File API references are file names, never paths outside the reply directory.
-    (Path::new(name).components().count() == 1).then(|| json(&reply.join(name))).flatten()
-}
+use std::path::Path;
 
 fn before(config: &mut RunConfig, id: &str) {
     config.extras.before_launch.push(BeforeLaunchTask { kind: "build".into(), target: id.into() });
@@ -180,56 +173,31 @@ fn targets(
     out: &mut Vec<RunConfig>,
     names: &mut Names,
 ) {
-    let reply = build.join(".cmake/api/v1/reply");
-    let Some(index_path) = fs::read_dir(&reply).ok().and_then(|entries| {
-        entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                let name = p.file_name().unwrap_or_default().to_string_lossy();
-                name.starts_with("index-") && name.ends_with(".json")
-            })
-            .max()
-    }) else {
-        return;
-    };
-    let Some(index) = json(&index_path) else { return };
-    let Some(reference) = index["objects"]
-        .as_array()
-        .and_then(|a| a.iter().find(|o| o["kind"] == "codemodel" && o["version"]["major"] == 2))
-    else {
-        return;
-    };
-    let Some(model) = reference["jsonFile"].as_str().and_then(|n| reply_file(&reply, n)) else { return };
-    let Some(configurations) = model["configurations"].as_array() else { return };
-    let source_root = model["paths"]["source"].as_str().map(PathBuf::from).unwrap_or_else(|| root.into());
+    let Some(model) = file_api::read(build).and_then(|reply| reply.codemodel()) else { return };
+    let source_root = model.source.clone().unwrap_or_else(|| root.into());
     if source_root.canonicalize().ok() != root.canonicalize().ok() {
         return;
     }
-    let source_root = dunce::canonicalize(&source_root).unwrap_or(source_root);
-    for configuration in configurations {
-        let name = configuration["name"].as_str().unwrap_or("");
+    let canonical_root = dunce::canonicalize(&source_root).unwrap_or(source_root);
+    for configuration in &model.configurations {
+        let name = configuration.name.as_str();
         if profile.is_some_and(|p| !name.is_empty() && name != p.build_type) {
             continue;
         }
-        let Some(targets) = configuration["targets"].as_array() else { continue };
-        for target in targets {
-            let Some(target) = target["jsonFile"].as_str().and_then(|n| reply_file(&reply, n)) else { continue };
-            if target["type"] != "EXECUTABLE" {
+        let label = profile.map_or(name, |p| p.name.as_str());
+        for target in &configuration.targets {
+            let runnable = target.kind == TargetKind::Executable;
+            if target.generator_provided || !(runnable || target.kind.is_buildable_library()) {
                 continue;
             }
-            let (Some(target_name), Some(artifact)) =
-                (target["name"].as_str(), target["artifacts"][0]["path"].as_str())
-            else {
-                continue;
-            };
-            let id = format!("{prefix}:{name}:{target_name}");
+            let id = format!("{prefix}:{name}:{}", target.name);
             let target_build_id = format!("{id}:build");
-            let mut args = vec!["--build", dir, "--target", target_name];
+            let mut args = vec!["--build", dir, "--target", &target.name];
             if !name.is_empty() {
                 args.extend(["--config", name]);
             }
-            let mut build_config = config(&target_build_id, format!("Build {target_name}"), "cmake", "cmake", &args);
+            let mut build_config = config(&target_build_id, format!("Build {}", target.name), "cmake", "cmake", &args);
+            build_config.extras.params.insert("cmakeTargetKind".into(), format!("{:?}", target.kind));
             if let Some(profile) = profile {
                 if name.is_empty() {
                     build_config.args.extend(["--config".into(), profile.build_type.clone()]);
@@ -240,27 +208,20 @@ fn targets(
                 }
             }
             append_default_jobs(&mut build_config.args);
-            let label = profile.map_or(name, |p| p.name.as_str());
             names.push(out, build_config, dir, label);
+            let (true, Some(artifact)) = (runnable, target.artifacts.first()) else { continue };
             let binary = build.join(artifact);
             let mut run =
-                config(&id, target_name, "cmake-application", &binary.to_string_lossy(), &[]).debug("lldb-dap");
+                config(&id, &target.name, "cmake-application", &binary.to_string_lossy(), &[]).debug("lldb-dap");
             before(&mut run, &target_build_id);
-            let sources: Vec<String> = target["sources"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|s| {
-                    let p = source_root.join(s["path"].as_str()?);
-                    Some(p.to_string_lossy().replace('\\', "/"))
-                })
-                .collect();
+            let sources: Vec<String> =
+                target.sources.iter().map(|s| canonical_root.join(s).to_string_lossy().replace('\\', "/")).collect();
             run.extras.params.insert("cmakeSources".into(), sources.join("\n"));
-            if let Some(recorded) = model["paths"]["source"].as_str() {
-                run.extras.params.insert("cmakeSourceRoot".into(), recorded.into());
+            if let Some(recorded) = &model.source {
+                run.extras.params.insert("cmakeSourceRoot".into(), recorded.to_string_lossy().into_owned());
                 run.extras
                     .params
-                    .insert("cmakeCanonicalSourceRoot".into(), source_root.to_string_lossy().replace('\\', "/"));
+                    .insert("cmakeCanonicalSourceRoot".into(), canonical_root.to_string_lossy().replace('\\', "/"));
             }
             names.push(out, run, dir, label);
         }
@@ -304,7 +265,7 @@ pub fn build_configs(configs: &[RunConfig], id: &str) -> crate::IdeResult<Vec<Ru
     Ok(out)
 }
 
-/// Request the codemodel when executing a configure configuration.
+/// Request the File API objects (see [`file_api::QUERIES`]) when executing a configure configuration.
 pub fn prepare(config: &RunConfig, cwd: &Path) -> crate::IdeResult<()> {
     if config.kind == "cmake"
         && config.args.first().is_some_and(|a| a == "-S")
@@ -323,9 +284,7 @@ pub fn prepare(config: &RunConfig, cwd: &Path) -> crate::IdeResult<()> {
                 fs::remove_dir_all(files)?;
             }
         }
-        let query = build.join(".cmake/api/v1/query/client-openidea");
-        fs::create_dir_all(&query)?;
-        fs::write(query.join("codemodel-v2"), "")?;
+        file_api::write_queries(&build)?;
     }
     Ok(())
 }
@@ -333,6 +292,7 @@ pub fn prepare(config: &RunConfig, cwd: &Path) -> crate::IdeResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     #[test]
     fn profiles_select_file_api_configuration_and_apply_target_options() {
@@ -431,6 +391,55 @@ mod tests {
         assert!(!build.join("CMakeCache.txt").exists());
         assert!(!build.join("CMakeFiles").exists());
         assert!(build.join("keep.txt").exists());
-        assert!(build.join(".cmake/api/v1/query/client-openidea/codemodel-v2").exists());
+        for query in file_api::QUERIES {
+            assert!(build.join(".cmake/api/v1/query/client-openidea").join(query).exists(), "{query}");
+        }
+    }
+
+    #[test]
+    fn libraries_get_build_configs_but_no_run_configs() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("CMakeLists.txt"), "project(app)").unwrap();
+        let build = root.path().join("build");
+        fs::create_dir_all(&build).unwrap();
+        fs::write(build.join("CMakeCache.txt"), "").unwrap();
+        let target = |name: &str, kind: &str| {
+            (
+                format!("{name}.json"),
+                serde_json::json!({"id": name, "name": name, "type": kind, "artifacts": [{"path": name}]}),
+            )
+        };
+        let targets = [
+            target("app", "EXECUTABLE"),
+            target("core", "STATIC_LIBRARY"),
+            target("plugin", "MODULE_LIBRARY"),
+            target("headers", "INTERFACE_LIBRARY"),
+            target("app_autogen", "UTILITY"),
+            (
+                "ZERO_CHECK.json".into(),
+                serde_json::json!({"id": "z", "name": "ZERO_CHECK", "type": "EXECUTABLE", "isGeneratorProvided": true}),
+            ),
+        ];
+        let references: Vec<_> = targets.iter().map(|(file, _)| serde_json::json!({ "jsonFile": file })).collect();
+        let files: Vec<_> = targets.iter().map(|(file, value)| (file.as_str(), value.clone())).collect();
+        file_api::tests::write_reply(
+            &build,
+            &[(
+                "codemodel",
+                2,
+                "model.json",
+                serde_json::json!({"paths": {"source": root.path()}, "configurations": [{"name": "Debug", "targets": references}]}),
+            )],
+            &files,
+        );
+        let mut configs = Vec::new();
+        detect(root.path(), None, &mut configs);
+        let builds: Vec<_> = configs.iter().filter_map(|c| c.name.strip_prefix("Build ")).collect();
+        assert_eq!(builds, ["app", "core", "plugin"]);
+        let runs: Vec<_> = configs.iter().filter(|c| c.kind == "cmake-application").map(|c| c.name.as_str()).collect();
+        assert_eq!(runs, ["app"]);
+        let core = configs.iter().find(|c| c.name == "Build core").unwrap();
+        assert_eq!(core.extras.params["cmakeTargetKind"], "StaticLibrary");
+        assert_eq!(build_configs(&configs, &core.id).unwrap().last().unwrap().id, core.id);
     }
 }
