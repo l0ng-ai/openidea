@@ -46,6 +46,7 @@ import {
   reloadAll,
   reloadArchiveDirs,
   reloadLoadedDirs,
+  reloadUnavailableRoots,
   setChangedFiles,
   setOpenFiles,
   setScopeFiles,
@@ -278,7 +279,15 @@ export function activate(): () => void {
     if (s.selected !== prev.selected || s.lead !== prev.lead) publishLead();
   });
 
+  const onWindowFocus = () => {
+    if (useProjectTree.getState().unavailableRoots.size > 0) void reloadUnavailableRoots();
+  };
+  if (typeof window !== "undefined") window.addEventListener("focus", onWindowFocus);
+
   const disposers = [
+    () => {
+      if (typeof window !== "undefined") window.removeEventListener("focus", onWindowFocus);
+    },
     () => {
       clearTimeout(unityTimer);
       unityGeneration++;

@@ -186,6 +186,13 @@ describe("show diff from the annotate gutter", () => {
     );
   });
 
+  it("opens at the clicked line's place in the commit's version of the file", async () => {
+    await showRevisionDiff("/repo/a.py", sha, 100);
+    expect(mocks.openDiff).toHaveBeenCalledWith(expect.objectContaining({ line: 100, lineSide: "right" }), {
+      preview: false,
+    });
+  });
+
   it("shows the file as added when the commit added it", async () => {
     mocks.commitFiles.mockResolvedValue({ status: "ok", data: [{ path: "a.py", kind: "added", oldPath: null }] });
     await showRevisionDiff("/repo/a.py", sha);

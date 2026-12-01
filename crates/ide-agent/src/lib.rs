@@ -2050,46 +2050,63 @@ impl AgentManager {
             return Err(IdeError::invalid("wait until the agent is done"));
         }
         let epoch = self.shared.shutdown_epoch();
-        let live = source.ensure_session(epoch).await.map_err(IdeError::internal)?;
+        // A Codex fork must be opened by its own task: the creating app-server owns its writer.
+        // It can also fork a recorded thread whose writer is held by another process.
+        let codex_source = {
+            let s = source.state.lock();
+            (s.task.provider == "codex").then(|| s.session_id.clone()).flatten()
+        };
+        let live = if codex_source.is_none() {
+            Some(source.ensure_session(epoch).await.map_err(IdeError::internal)?)
+        } else {
+            None
+        };
         let total = turn_starts(&source.state.lock().history.conversation.main.entries).len() as u32;
         let keep = turns.unwrap_or(total).min(total);
-        if !live.capabilities.fork || (keep < total && !live.capabilities.rollback) {
+        let capabilities = live.as_ref().map(|l| l.capabilities).unwrap_or(source.state.lock().task.capabilities);
+        if !capabilities.fork || (keep < total && !capabilities.rollback) {
             return Err(IdeError::invalid("this agent can't copy a conversation from there"));
         }
-        let (cwd, provider_id, mcp_overrides, project_root) = {
-            let s = source.state.lock();
-            let t = &s.task;
-            (t.cwd.0.clone(), t.provider.clone(), t.mcp_overrides.clone(), t.project_root.clone().map(|p| p.0))
-        };
-        let mcp_servers = source.shared.mcp_servers_for_session(&provider_id, &live.init, &mcp_overrides);
-        let roots = source.shared.additional_directories(&live.init, &cwd, project_root.as_deref());
-        let skills_delivery = source.stage_skills(stage_key(live.driver), &cwd).await;
-        let memory_delivery = source.stage_memory(&provider_id, &cwd).await;
-        let cwd_s = dunce::canonicalize(&cwd).unwrap_or(cwd).to_string_lossy().into_owned();
-        let reply: Value = live
-            .peer
-            .request(
-                "session/fork",
-                {
-                    let mut params = session_params(
-                        &cwd_s,
-                        &mcp_servers,
-                        skills_delivery.as_ref(),
-                        memory_delivery.as_ref(),
-                        &roots,
-                    );
-                    params["sessionId"] = json!(live.session);
-                    params
-                },
-                None,
+        let session = if let Some(live) = &live {
+            let (cwd, provider_id, mcp_overrides, project_root) = {
+                let s = source.state.lock();
+                let t = &s.task;
+                (t.cwd.0.clone(), t.provider.clone(), t.mcp_overrides.clone(), t.project_root.clone().map(|p| p.0))
+            };
+            let mcp_servers = source.shared.mcp_servers_for_session(&provider_id, &live.init, &mcp_overrides);
+            let roots = source.shared.additional_directories(&live.init, &cwd, project_root.as_deref());
+            let skills_delivery = source.stage_skills(stage_key(live.driver), &cwd).await;
+            let memory_delivery = source.stage_memory(&provider_id, &cwd).await;
+            let cwd_s = dunce::canonicalize(&cwd).unwrap_or(cwd).to_string_lossy().into_owned();
+            let reply: Value = live
+                .peer
+                .request(
+                    "session/fork",
+                    {
+                        let mut params = session_params(
+                            &cwd_s,
+                            &mcp_servers,
+                            skills_delivery.as_ref(),
+                            memory_delivery.as_ref(),
+                            &roots,
+                        );
+                        params["sessionId"] = json!(live.session);
+                        params
+                    },
+                    None,
+                )
+                .await
+                .map_err(|e| IdeError::internal(source.describe(e)))?;
+            Some(
+                reply
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| IdeError::internal("the agent returned no session"))?
+                    .to_owned(),
             )
-            .await
-            .map_err(|e| IdeError::internal(source.describe(e)))?;
-        let session = reply
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| IdeError::internal("the agent returned no session"))?
-            .to_owned();
+        } else {
+            None
+        };
         let file = {
             let s = source.state.lock();
             let mut entries = s.history.conversation.main.entries.clone();
@@ -2115,7 +2132,7 @@ impl AgentManager {
             };
             TaskFile {
                 task,
-                session_id: Some(session),
+                session_id: session,
                 entries,
                 wanted: s.wanted.clone(),
                 pending_model: None,
@@ -2130,12 +2147,19 @@ impl AgentManager {
                 pending_rollback: total - keep,
                 title_renamed: s.title_renamed,
                 ephemeral: s.ephemeral,
-                pending_native_fork: None,
+                pending_native_fork: codex_source.map(|source| ForkStart { source, target: None }),
             }
         };
         // Copying may have started the source's agent: it stops again once idle.
-        source.release_when_idle();
+        if live.is_some() {
+            source.release_when_idle();
+        }
         let task = Task::restore(file, self.shared.clone());
+        if live.is_none() {
+            // Establish the fork before returning so its snapshot cannot drift while the source continues.
+            task.ensure_session(epoch).await.map_err(IdeError::internal)?;
+            task.release_when_idle();
+        }
         self.tasks.write().insert(task.id.clone(), task.clone());
         task.persist();
         task.emit_task();
@@ -4948,6 +4972,19 @@ impl Task {
                         tracing::info!("agent task {}: session/load failed: {e}", self.id);
                         if let Some(message) = self.sign_in_error(&e, Some(&sign_in_message)) {
                             return Err(SessionOpenError { message, allow_acp_fallback: false });
+                        }
+                        // A writer conflict is temporary: retrying must retain the original session ID.
+                        if spec.driver == provider::Driver::Codex
+                            && matches!(&e, RpcError::Server { message, .. } if message.contains("already has an active writer"))
+                        {
+                            return Err(SessionOpenError {
+                                message: format!(
+                                    "Couldn't reopen this conversation's {} session: {}",
+                                    spec.name,
+                                    self.describe(e)
+                                ),
+                                allow_acp_fallback: false,
+                            });
                         }
                         if pending_model.is_some() {
                             return Err(SessionOpenError {

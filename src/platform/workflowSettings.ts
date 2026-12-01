@@ -161,6 +161,7 @@ export interface DebuggerSettingsValid {
   flutterHotReloadOnSave: boolean;
   hotSwapAfterCompile: HotSwapPolicy;
   python: { attachSubprocess: boolean; gevent: boolean };
+  cpp: { gdbExecutable: string; lldbDapExecutable: string };
 }
 
 export interface RunSettingsValid {
@@ -204,6 +205,8 @@ export interface TerminalSettingsValid {
   closeOnExit: boolean;
   mouseReporting: boolean;
   copyOnSelection: boolean;
+  /** Programs may set the clipboard with OSC 52 (tmux, Neovim, TUIs over SSH); never read it. */
+  osc52Clipboard: boolean;
   pasteOnMiddleClick: boolean;
   /** Right-click pastes instead of opening the context menu (Ctrl or Shift + right-click still opens it). */
   rightClickPaste: boolean;
@@ -422,6 +425,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     debugServerPage: false,
     flutterHotReloadOnSave: true,
     hotSwapAfterCompile: "ask",
+    cpp: { gdbExecutable: "", lldbDapExecutable: "" },
     python: { attachSubprocess: true, gevent: false },
   },
   run: {
@@ -442,6 +446,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     closeOnExit: true,
     mouseReporting: true,
     copyOnSelection: false,
+    osc52Clipboard: true,
     pasteOnMiddleClick: true,
     rightClickPaste: false,
     overrideIdeShortcuts: true,
@@ -621,6 +626,7 @@ export function validateDebugger(raw: unknown): DebuggerSettingsValid {
   const d = DEFAULT_WORKFLOW.debugger;
   const v = obj(raw);
   const py = obj(v.python);
+  const cpp = obj(v.cpp);
   return {
     showOnBreakpoint: bool(v.showOnBreakpoint, d.showOnBreakpoint),
     focusAppOnBreakpoint: bool(v.focusAppOnBreakpoint, d.focusAppOnBreakpoint),
@@ -641,6 +647,10 @@ export function validateDebugger(raw: unknown): DebuggerSettingsValid {
     python: {
       attachSubprocess: bool(py.attachSubprocess, d.python.attachSubprocess),
       gevent: bool(py.gevent, d.python.gevent),
+    },
+    cpp: {
+      gdbExecutable: text(cpp.gdbExecutable, d.cpp.gdbExecutable),
+      lldbDapExecutable: text(cpp.lldbDapExecutable, d.cpp.lldbDapExecutable),
     },
   };
 }
@@ -688,6 +698,7 @@ export function validateTerminal(raw: unknown): TerminalSettingsValid {
     closeOnExit: bool(v.closeOnExit, d.closeOnExit),
     mouseReporting: bool(v.mouseReporting, d.mouseReporting),
     copyOnSelection: bool(v.copyOnSelection, d.copyOnSelection),
+    osc52Clipboard: bool(v.osc52Clipboard, d.osc52Clipboard),
     pasteOnMiddleClick: bool(v.pasteOnMiddleClick, d.pasteOnMiddleClick),
     rightClickPaste: bool(v.rightClickPaste, d.rightClickPaste),
     overrideIdeShortcuts: bool(v.overrideIdeShortcuts, d.overrideIdeShortcuts),

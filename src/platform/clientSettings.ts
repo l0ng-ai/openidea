@@ -63,6 +63,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "terminal.closeOnExit",
   "terminal.mouseReporting",
   "terminal.copyOnSelection",
+  "terminal.osc52Clipboard",
   "terminal.pasteOnMiddleClick",
   "terminal.rightClickPaste",
   "terminal.overrideIdeShortcuts",

@@ -47,22 +47,35 @@ pub fn schemes(root: &Path) -> Vec<XcodeScheme> {
     containers.iter().flat_map(|c| container_schemes(c)).collect()
 }
 
-/// The `.xcworkspace` `pod install` wrote next to the app's project, when `root` has a `Podfile`:
-/// the one named after an `.xcodeproj` in `root`, else the first by name (a leftover workspace
-/// may sit beside it). The project alone doesn't link the pods, so its schemes are built through
-/// this workspace, which usually has no schemes of its own. The frontend picks the same one
-/// (`podsWorkspace` in `src/features/run/cocoapodsActions.ts`).
-pub fn pods_workspace(root: &Path) -> Option<PathBuf> {
-    if !root.join("Podfile").is_file() {
-        return None;
-    }
+/// The `.xcworkspace` in `root` that its projects are built through. CocoaPods, Tuist and
+/// SwiftPM-workspace projects link their dependencies only in the workspace, which often has no
+/// schemes of its own, so the projects' schemes are built through it too. Without a `Podfile`
+/// only a workspace that is named after an `.xcodeproj` in `root`, or that references one
+/// ([`references_project`]), counts: a leftover or unrelated workspace would lack the schemes.
+/// With a `Podfile` it is the one `pod install` wrote: named after a project, else the first by
+/// name (the frontend's `podsWorkspace` in `src/features/run/cocoapodsActions.ts`).
+pub fn root_workspace(root: &Path) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = fs::read_dir(root).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
     dirs.sort();
     let has_ext = |p: &Path, ext: &str| p.extension().is_some_and(|e| e == ext);
-    let projects: Vec<_> = dirs.iter().filter(|p| has_ext(p, "xcodeproj")).filter_map(|p| p.file_stem()).collect();
+    let projects: Vec<&PathBuf> = dirs.iter().filter(|p| has_ext(p, "xcodeproj")).collect();
     let workspaces: Vec<&PathBuf> = dirs.iter().filter(|p| has_ext(p, "xcworkspace")).collect();
-    let named = workspaces.iter().find(|w| w.file_stem().is_some_and(|s| projects.contains(&s)));
-    named.or(workspaces.first()).map(|w| (*w).clone())
+    let named = workspaces.iter().find(|w| projects.iter().any(|p| p.file_stem() == w.file_stem()));
+    if root.join("Podfile").is_file() {
+        return named.or(workspaces.first()).map(|w| (*w).clone());
+    }
+    let names: Vec<&str> = projects.iter().filter_map(|p| p.file_name()?.to_str()).collect();
+    named.or_else(|| workspaces.iter().find(|w| references_project(w, &names))).map(|w| (*w).clone())
+}
+
+/// Whether the workspace's `contents.xcworkspacedata` has a `FileRef` to one of `projects` (bundle
+/// names in the workspace's own folder), as `group:App.xcodeproj` or `container:App.xcodeproj`.
+fn references_project(workspace: &Path, projects: &[&str]) -> bool {
+    let Ok(data) = fs::read_to_string(workspace.join("contents.xcworkspacedata")) else { return false };
+    data.split("location").skip(1).filter_map(|rest| rest.split('"').nth(1)).any(|location| {
+        let path = location.strip_prefix("group:").or_else(|| location.strip_prefix("container:"));
+        path.map(|p| p.trim_start_matches("./")).is_some_and(|p| projects.contains(&p))
+    })
 }
 
 /// The `Pods/` folder of a CocoaPods project: its `Pods.xcodeproj` is generated, not the app.
@@ -253,12 +266,10 @@ pub const MAC: &str = "macos";
 
 /// The `xcodebuild` arguments that pick what is built, and where, for a `kind = "xcode"`
 /// configuration: its `container`, `scheme` and `configuration` params and the `-destination`
-/// (`id=<udid>`, `platform=macOS`; None leaves it to the scheme).
-pub fn build_args(
-    params: &BTreeMap<String, String>,
-    destination: Option<&str>,
-    derived_data: &Path,
-) -> Result<Vec<String>, String> {
+/// (`id=<udid>`, `platform=macOS`; None leaves it to the scheme). There is no `-derivedDataPath`:
+/// a run builds where Xcode does, so Xcode's builds and the IDE's share one build folder, and the
+/// build log that xcode-build-server's `build_root` reads (`buildServer.json`) is the latest of either.
+pub fn build_args(params: &BTreeMap<String, String>, destination: Option<&str>) -> Result<Vec<String>, String> {
     let param = |key: &str| params.get(key).map(|v| v.trim()).filter(|v| !v.is_empty());
     let container = param("container").ok_or("No Xcode project or workspace is set")?;
     let scheme = param("scheme").ok_or("No scheme is set")?;
@@ -270,7 +281,6 @@ pub fn build_args(
     if let Some(destination) = destination {
         args.extend(["-destination".to_owned(), destination.to_owned()]);
     }
-    args.extend(["-derivedDataPath".to_owned(), derived_data.to_string_lossy().into_owned()]);
     Ok(args)
 }
 
@@ -458,13 +468,11 @@ fn output(dir: &Path, program: &str, args: &[String]) -> IdeResult<String> {
 /// Where a run of `params` builds: [`MAC_DESTINATION`] when the scheme's app runs on the Mac
 /// ([`runs_on_mac`]), else `id=<udid>` of the configured simulator or the default one. A Clean
 /// Build Folder of the configuration uses the same destination.
-pub fn destination(dir: &Path, params: &BTreeMap<String, String>, derived_data: &Path) -> IdeResult<String> {
+pub fn destination(dir: &Path, params: &BTreeMap<String, String>) -> IdeResult<String> {
     let simulator = params.get(SIMULATOR_PARAM).map_or("", String::as_str);
-    let args = [
-        build_args(params, None, derived_data).map_err(IdeError::invalid)?,
-        vec!["-showBuildSettings".into(), "-json".into()],
-    ]
-    .concat();
+    let args =
+        [build_args(params, None).map_err(IdeError::invalid)?, vec!["-showBuildSettings".into(), "-json".into()]]
+            .concat();
     if runs_on_mac(&output(dir, "xcodebuild", &args)?, simulator).map_err(IdeError::invalid)? {
         return Ok(MAC_DESTINATION.to_owned());
     }
@@ -476,20 +484,19 @@ pub fn destination(dir: &Path, params: &BTreeMap<String, String>, derived_data: 
 }
 
 /// Turns a `kind = "xcode"` configuration into the process that builds, installs and launches
-/// its scheme on the simulator, or on the physical device whose UDID [`SIMULATOR_PARAM`] holds. `dir` is the run's working directory; DerivedData goes under
-/// `cache_dir`. The configuration's environment reaches a simulator app as `SIMCTL_CHILD_*`.
+/// its scheme on the simulator, or on the physical device whose UDID [`SIMULATOR_PARAM`] holds. `dir` is the run's working directory; it builds in Xcode's
+/// DerivedData location ([`build_args`]). The configuration's environment reaches a simulator app as `SIMCTL_CHILD_*`.
 /// A macOS app ([`runs_on_mac`]) is built for `platform=macOS` and run directly, with no simulator.
-pub fn prepare(dir: &Path, cache_dir: &Path, config: &mut crate::RunConfig) -> IdeResult<()> {
+pub fn prepare(dir: &Path, config: &mut crate::RunConfig) -> IdeResult<()> {
     if !cfg!(target_os = "macos") {
         return Err(IdeError::unavailable("Xcode schemes run on macOS only"));
     }
     let params = &config.extras.params;
-    let derived_data = crate::xcode_clean::ide_derived_data(cache_dir);
     let show =
         |args: &[String]| output(dir, "xcodebuild", &[args, &["-showBuildSettings".into(), "-json".into()]].concat());
-    let destination = destination(dir, params, &derived_data)?;
+    let destination = destination(dir, params)?;
     if destination == MAC_DESTINATION {
-        let args = build_args(params, Some(MAC_DESTINATION), &derived_data).map_err(IdeError::invalid)?;
+        let args = build_args(params, Some(MAC_DESTINATION)).map_err(IdeError::invalid)?;
         let executable = mac_executable(&show(&args)?).map_err(IdeError::invalid)?;
         let app_args = crate::import::split_args(params.get("arguments").map_or("", String::as_str));
         config.command = "/bin/sh".into();
@@ -506,7 +513,7 @@ pub fn prepare(dir: &Path, cache_dir: &Path, config: &mut crate::RunConfig) -> I
     if let Some(reason) = device.as_ref().and_then(device_unready) {
         return Err(IdeError::unavailable(reason));
     }
-    let args = build_args(params, Some(&destination), &derived_data).map_err(IdeError::invalid)?;
+    let args = build_args(params, Some(&destination)).map_err(IdeError::invalid)?;
     let settings = show(&args)?;
     let (app, bundle_id) = built_app(&settings, device.is_some()).map_err(IdeError::invalid)?;
     let app_args = crate::import::split_args(params.get("arguments").map_or("", String::as_str));
@@ -666,30 +673,18 @@ mod tests {
             [("container", "App.xcworkspace"), ("scheme", "App"), ("configuration", "Staging")]
                 .map(|(k, v)| (k.to_owned(), v.to_owned()))
                 .into();
-        let dd = Path::new("/cache/DerivedData");
         assert_eq!(
-            build_args(&params, Some("id=U1"), dd).unwrap(),
-            [
-                "-workspace",
-                "App.xcworkspace",
-                "-scheme",
-                "App",
-                "-configuration",
-                "Staging",
-                "-destination",
-                "id=U1",
-                "-derivedDataPath",
-                "/cache/DerivedData"
-            ]
+            build_args(&params, Some("id=U1")).unwrap(),
+            ["-workspace", "App.xcworkspace", "-scheme", "App", "-configuration", "Staging", "-destination", "id=U1"]
         );
         params.insert("container".into(), "App.xcodeproj".into());
         params.remove("configuration");
         assert_eq!(
-            build_args(&params, Some("id=U1"), dd).unwrap()[..5],
+            build_args(&params, Some("id=U1")).unwrap()[..5],
             ["-project", "App.xcodeproj", "-scheme", "App", "-destination"]
         );
         params.remove("scheme");
-        assert_eq!(build_args(&params, Some("id=U1"), dd).unwrap_err(), "No scheme is set");
+        assert_eq!(build_args(&params, Some("id=U1")).unwrap_err(), "No scheme is set");
     }
 
     #[test]
@@ -790,23 +785,13 @@ mod tests {
             PathBuf::from("/dd/Build/Products/Debug/My App.app/Contents/MacOS/My App")
         );
         assert_eq!(mac_executable(&settings("macosx")).unwrap_err(), "The scheme builds no macOS application");
-        let dd = Path::new("/dd");
         let params: BTreeMap<String, String> =
             [("container", "App.xcodeproj"), ("scheme", "App")].map(|(k, v)| (k.to_owned(), v.to_owned())).into();
         assert_eq!(
-            build_args(&params, Some("platform=macOS"), dd).unwrap(),
-            [
-                "-project",
-                "App.xcodeproj",
-                "-scheme",
-                "App",
-                "-destination",
-                "platform=macOS",
-                "-derivedDataPath",
-                "/dd"
-            ]
+            build_args(&params, Some("platform=macOS")).unwrap(),
+            ["-project", "App.xcodeproj", "-scheme", "App", "-destination", "platform=macOS"]
         );
-        assert!(!build_args(&params, None, dd).unwrap().iter().any(|a| a == "-destination"));
+        assert!(!build_args(&params, None).unwrap().iter().any(|a| a == "-destination"));
     }
 
     /// The script builds, then runs the executable in its place: the stub app logs its arguments

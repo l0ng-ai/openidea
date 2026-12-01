@@ -287,6 +287,7 @@ fn uncommitted_lines(n: usize) -> Vec<BlameLine> {
             time_ms: now,
             summary: String::new(),
             origin_path: None,
+            origin_line: None,
         })
         .collect()
 }

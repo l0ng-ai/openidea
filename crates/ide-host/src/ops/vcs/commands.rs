@@ -217,6 +217,10 @@ pub struct VcsRoot {
     /// Conflicts staged during the current operation that can be reopened.
     #[serde(default)]
     pub resolved_conflicts: Vec<ide_core::IpcPath>,
+    /// The repository's worktree or git directory is missing or on an unmounted volume.
+    #[serde(default)]
+    #[specta(optional)]
+    pub unavailable: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, Type)]
@@ -576,6 +580,23 @@ pub async fn vcs_detected_roots(host: &Host, window: &str) -> IdeResult<Vec<Path
     blocking(move || project.detected_repository_roots()).await
 }
 
+fn unavailable_vcs_root(root: &Path) -> VcsRoot {
+    VcsRoot {
+        root: root.into(),
+        branch_root: root.into(),
+        operation: None,
+        interactive_rebase: false,
+        head: None,
+        head_commit: None,
+        shallow: false,
+        lfs: false,
+        uninitialized_submodules: Vec::new(),
+        has_remotes: None,
+        resolved_conflicts: Vec::new(),
+        unavailable: true,
+    }
+}
+
 /// The project's repositories, the primary one first.
 #[command(trust = always)]
 pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
@@ -587,10 +608,17 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
         let primary = repos.primary().map(|r| r.root().to_path_buf());
         let mut all: Vec<_> = repos.all().iter().collect();
         all.sort_by_key(|r| Some(r.root()) != primary.as_deref());
-        let roots: Vec<_> = all.into_iter().map(|repo| (repo, repo.metadata_dirs().ok())).collect();
+        let roots: Vec<_> = all
+            .into_iter()
+            .map(|repo| {
+                let dirs = repo.check_valid().ok().and_then(|()| repo.metadata_dirs().ok());
+                let available = dirs.is_some() && !repo.is_stale();
+                (repo, available, dirs)
+            })
+            .collect();
         let mut branch_roots = std::collections::HashMap::new();
-        for (repo, dirs) in &roots {
-            if let Some([git_dir, common_dir]) = dirs {
+        for (repo, available, dirs) in &roots {
+            if *available && let Some([git_dir, common_dir]) = dirs {
                 let first = branch_roots.entry(common_dir).or_insert(repo.root());
                 if git_dir == common_dir {
                     *first = repo.root();
@@ -599,7 +627,10 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
         }
         let mut roots: Vec<VcsRoot> = roots
             .iter()
-            .map(|(r, dirs)| {
+            .map(|(r, available, dirs)| {
+                if !available {
+                    return unavailable_vcs_root(r.root());
+                }
                 let branch_root = dirs.as_ref().and_then(|[_, common_dir]| branch_roots.get(common_dir));
                 let (head, head_commit) = r.head().unwrap_or_default();
                 let operation = r.operation().ok().flatten();
@@ -611,6 +642,11 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
                     .into_iter()
                     .map(Into::into)
                     .collect();
+                let has_remotes = trusted.then(|| r.has_remotes().ok()).flatten();
+                let shallow = r.is_shallow().unwrap_or(false);
+                if r.is_stale() {
+                    return unavailable_vcs_root(r.root());
+                }
                 VcsRoot {
                     root: r.root().into(),
                     branch_root: branch_root.copied().unwrap_or_else(|| r.root()).into(),
@@ -619,7 +655,7 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
                     interactive_rebase,
                     head,
                     head_commit,
-                    shallow: r.is_shallow().unwrap_or(false),
+                    shallow,
                     lfs: r.uses_lfs(),
                     uninitialized_submodules: r
                         .uninitialized_submodules()
@@ -627,8 +663,9 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
                         .iter()
                         .map(|path| ide_core::ipc_path::to_ipc(path))
                         .collect(),
-                    has_remotes: trusted.then(|| r.has_remotes().ok()).flatten(),
+                    has_remotes,
                     resolved_conflicts,
+                    unavailable: false,
                 }
             })
             .collect();

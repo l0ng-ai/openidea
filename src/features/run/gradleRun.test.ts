@@ -86,6 +86,7 @@ describe("Build and run using: Gradle", () => {
       "-Dopenidea.run.sourceSet=main",
       '-Dopenidea.run.args=["--port","8081 x"]',
       '-Dopenidea.run.jvmArgs=["-Xmx1g"]',
+      '-Dopenidea.run.env={"SPRING_PROFILES_ACTIVE":"dev"}',
       `-Dopenidea.run.workingDir=${CORE}`,
       `${DELEGATED_TOKEN}${runJvmToken(app, ROOT)}`,
       ":billing:core:openideaRun",
@@ -98,6 +99,36 @@ describe("Build and run using: Gradle", () => {
     expect(run.args).toContain("-Dopenidea.run.sourceSet=test");
     expect(run.args).toContain("-Dopenidea.run.workingDir=/w/shop/app");
     expect(run.args.slice(-2)).toEqual(["--offline", ":app:openideaRun"]);
+  });
+
+  it("forwards the run configuration's environment to the JavaExec task", () => {
+    const app: RunConfig = {
+      ...applicationConfig(
+        { className: "com.example.Application", spring: true },
+        `${CORE}/src/main/java/com/example/Application.java`,
+        [],
+      ),
+      env: { JASYPT_PASSWORD: "secret", SPRING_PROFILES_ACTIVE: "dev" },
+    };
+    const run = delegatedGradleConfig(app, CORE, ctx)!;
+    // The Gradle client still receives the merged environment...
+    expect(run.env).toEqual({
+      JAVA_HOME: "/jdk21",
+      JASYPT_PASSWORD: "secret",
+      SPRING_PROFILES_ACTIVE: "dev",
+    });
+    // ...and the init script applies it on the forked JVM, so a reused daemon cannot drop it.
+    expect(run.args).toContain(
+      `-Dopenidea.run.env=${JSON.stringify({ JASYPT_PASSWORD: "secret", SPRING_PROFILES_ACTIVE: "dev" })}`,
+    );
+    expect(RUN_SCRIPT).toContain("map('openidea.run.env')");
+    expect(RUN_SCRIPT).toContain("t.environment(env)");
+    const empty = delegatedGradleConfig(
+      applicationConfig({ className: "a.Main" }, "app/src/main/java/a/Main.java", []),
+      "app",
+      ctx,
+    )!;
+    expect(empty.args).toContain("-Dopenidea.run.env={}");
   });
 
   it("delegated run passes a stable token", () => {

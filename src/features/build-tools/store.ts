@@ -489,14 +489,36 @@ export async function moduleImportKind(
  * inside the project is already part of it.
  */
 export async function importModuleFromExistingSources() {
-  const root = useProject.getState().project?.root;
-  if (!root || useProject.getState().project?.workspace || !isTauri()) return;
+  const project = useProject.getState().project;
+  const root = project?.root;
+  if (!root || !isTauri()) return;
   const path = await choosePath({
     title: tx`Import Module from Existing Sources`,
     directory: true,
-    defaultPath: root,
+    defaultPath: project.workspace?.projects[0] ?? root,
   });
   if (!path) return;
+  // A window with several projects has no single build to link into: each attached root is a
+  // project with its own build, so the directory joins as another one, as Attach Project does.
+  if (project.workspace) {
+    const dir = lexicalPath(comparablePath(path)).replace(/\/$/, "");
+    const inside = project.workspace.projects
+      .map((p) => lexicalPath(comparablePath(p)).replace(/\/$/, ""))
+      .find((p) => dir === p || isInsideRoot(p, dir));
+    if (inside) {
+      const name = dir.split("/").pop() || dir;
+      notifications().notify({
+        group: "tools",
+        level: "info",
+        title: tx`Already in the project`,
+        body: tx`${name} is inside the opened project, so its sources are already part of it.`,
+        key: "module-import-inside",
+      });
+      return;
+    }
+    await executeAction("project.attachFolder", path);
+    return;
+  }
   const found = await moduleImportKind(path);
   if (!found) {
     notifications().notify({

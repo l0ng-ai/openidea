@@ -8,7 +8,20 @@ ui-mode = "C#"
 tree-sitter = "csharp"
 
 [[language-servers]]
+name = "roslyn-language-server"
+command = "roslyn-language-server"
+# --autoLoadProjects: the server finds and opens the solution or projects itself.
+args = ["--stdio", "--autoLoadProjects", "--telemetryLevel", "off"]
+root-markers = ["*.sln", "*.slnx", "*.csproj", "global.json", "Directory.Build.props", "ProjectSettings/ProjectVersion.txt"]
+install-hint = "Install Roslyn (C#) in Settings › Languages & Frameworks › Language Servers (needs the .NET 10 SDK), or csharp-ls for older SDKs"
+
+[language-servers.settings."csharp|completion"]
+dotnet_show_completion_items_from_unimported_namespaces = true
+
+[[language-servers]]
 name = "csharp-ls"
+# Alternative: used only when the server above is not installed.
+fallback = true
 command = "csharp-ls"
 root-markers = ["*.sln", "*.slnx", "*.csproj", "global.json", "Directory.Build.props", "ProjectSettings/ProjectVersion.txt"]
 install-hint = "dotnet tool install --global csharp-ls"

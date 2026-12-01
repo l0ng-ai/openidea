@@ -317,10 +317,10 @@ export function activate(): () => void {
         id: "maven.importExternal",
         title: "Import Module from Existing Sources",
         description:
-          "Choose a module directory. A pom.xml is linked as a Maven project and a Gradle settings or build script as a Gradle build; a folder with neither is attached as another root. The opened folder stays the project root, and no build file is edited.",
+          "Choose a module directory. A pom.xml is linked as a Maven project and a Gradle settings or build script as a Gradle build; a folder with neither is attached as another root. In a window with several projects, the directory is attached as another project. The opened folder stays the project root, and no build file is edited.",
         category: "Maven",
         icon: "plus",
-        when: "projectOpen && !workspaceOpen",
+        when: "projectOpen",
         keywords: ["import", "module", "existing", "sources", "external", "maven", "pom", "gradle"],
         run: () => importModuleFromExistingSources(),
       },

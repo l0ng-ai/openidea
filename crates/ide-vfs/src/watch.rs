@@ -146,7 +146,14 @@ impl Watcher {
         // `.git` that now exists (`git init`). `/` is no ancestor of `C:\…` on Windows, so take
         // the watch root's own topmost ancestor.
         let top = self.root.ancestors().last().unwrap_or(&self.root);
-        self.rules.invalidate_tree(self.rules.repo_root().unwrap_or(top));
+        let origin = self.rules.repo_root().unwrap_or(top);
+        self.rules.invalidate_tree(origin);
+        // After `git init`, a listing may have cached a nested stack whose keys
+        // stop at the new `.git` and never include `top`. Drop the watched tree
+        // itself too, which also covers a Windows `C:\` vs `\\?\C:\` mismatch.
+        if origin != self.root.as_path() {
+            self.rules.invalidate_tree(&self.root);
+        }
     }
 
     /// The watched directory (canonical).

@@ -457,6 +457,27 @@ describe("overwrite mode", () => {
     type("XYZ");
     expect(show(v)).toBe("abXYZ|\nx");
   });
+
+  it("overwrites a whole surrogate pair after the caret", () => {
+    for (const [text, typed, after] of [
+      ["|😀b", "A", "A|b"],
+      ["|ab😀c", "XYZ", "XYZ|c"],
+      ["|是\u200D全角", "非", "非|\u200D全角"],
+      // A DOM change from 😀 to 🨀 arrives as the new high surrogate alone.
+      ["|😀b", "\ud83e", "\ud83e|\ude00b"],
+    ]) {
+      const v = make(text!, overwriteField);
+      toggleOverwrite(v);
+      v.state.facet(EditorView.inputHandler).some((h) => h(v, 0, 0, typed!, () => v.state.update({})));
+      expect(show(v)).toBe(after);
+    }
+    // A caret between the halves of a pair (Go to Line:Column can put it there) replaces nothing on its own.
+    const v = make("|😀b", overwriteField);
+    toggleOverwrite(v);
+    v.dispatch({ selection: { anchor: 1 } });
+    v.state.facet(EditorView.inputHandler).some((h) => h(v, 1, 1, "", () => v.state.update({})));
+    expect(v.state.doc.toString()).toBe("😀b");
+  });
 });
 
 describe("smooth caret", () => {

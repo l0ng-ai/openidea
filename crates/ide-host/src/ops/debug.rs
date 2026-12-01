@@ -1,13 +1,15 @@
 mod kotlin;
 #[cfg(test)]
 mod kotlin_tests;
+#[cfg(test)]
+mod native_tests;
 mod output;
 
 use crate::Host;
 use ide_command::command;
 use ide_core::{DebugSessionId, IdeResult};
 use ide_dap::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Starts a session owned by this window: its events (and those of child sessions) go here only.
 #[command(trust = trusted)]
@@ -143,8 +145,10 @@ pub async fn debug_start(host: &Host, window: &str, config: LaunchConfig) -> Ide
     // No lldb-dap on this host (most Linux hosts): CodeLLDB, else GDB 14+.
     if config.adapter == "lldb-dap" {
         let (root, settings) = (root.clone(), settings.clone());
+        let project_root = project.root.clone();
         config = ide_dap::native::choose(config, move |command| {
-            ide_sdk::apply::tool_command(&root, &settings, command)
+            native_debugger_command(&project_root, &settings.debugger.cpp, command)
+                .or_else(|| ide_sdk::apply::tool_command(&root, &settings, command))
                 .or_else(|| ide_dap::adapter::resolve_binary(command, &root))
         })
         .await?;
@@ -161,11 +165,13 @@ pub async fn debug_start(host: &Host, window: &str, config: LaunchConfig) -> Ide
             .await?;
     }
     let java_analyzer = java_analyzer_command(host, window, &config)?;
+    let native = native_debugger_command(&project.root, &settings.debugger.cpp, &config.adapter);
     let custom = |command: &str| {
         if let Some(binary) = java_analyzer {
             return Some(binary.to_string_lossy().into_owned());
         }
-        let path = ide_sdk::apply::tool_command(&root, &settings, command)
+        let path = native
+            .or_else(|| ide_sdk::apply::tool_command(&root, &settings, command))
             .or_else(|| ruby_tools.into_iter().find(|(name, _)| *name == command).map(|(_, path)| path))?;
         Some(path.to_string_lossy().into_owned())
     };
@@ -195,6 +201,19 @@ pub async fn debug_start(host: &Host, window: &str, config: LaunchConfig) -> Ide
         attach_jvm_inspector(host, window, *id, port);
     }
     result
+}
+
+fn native_debugger_command(
+    root: &Path,
+    settings: &ide_core::settings::CppDebuggerSettings,
+    adapter: &str,
+) -> Option<PathBuf> {
+    let path = match adapter {
+        "gdb" => &settings.gdb_executable,
+        "lldb-dap" => &settings.lldb_dap_executable,
+        _ => return None,
+    };
+    ide_sdk::apply::setting_path(root, path)
 }
 
 /// For java-analyzer's debugger, the executable of the java-analyzer serving the module

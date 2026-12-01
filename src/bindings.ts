@@ -2830,8 +2830,8 @@ export const commands = {
 	path: string,
 } | null>("wsl_resolve", { path }),
 	/**
-	 *  Writes the BSP config at the project root with `tool`, then restarts the project's
-	 *  sourcekit-lsp so it reads it.
+	 *  Writes the BSP config at the project root with `tool`, adds it to `.git/info/exclude`
+	 *  ([`exclude_from_git`]), then restarts the project's sourcekit-lsp so it reads it.
 	 */
 	xcodeBspGenerate: (tool: string, container: string) => typedError<null, IdeError>(__TAURI_INVOKE("xcode_bsp_generate", { tool, container })),
 	/**
@@ -4660,6 +4660,8 @@ export type BlameLine_Deserialize = {
 	summary: string,
 	/**  The file blamed for this line when it had another path in the attributed commit. */
 	originPath?: IpcPath | null,
+	/**  The line's 0-based number in the attributed commit's version of the file. */
+	originLine?: number | null,
 };
 
 export type BlameLine_Serialize = {
@@ -4669,6 +4671,8 @@ export type BlameLine_Serialize = {
 	summary: string,
 	/**  The file blamed for this line when it had another path in the attributed commit. */
 	originPath?: IpcPath | null,
+	/**  The line's 0-based number in the attributed commit's version of the file. */
+	originLine?: number | null,
 };
 
 /**  History for Selection: the commits that changed a block of lines, newest first. */
@@ -5932,6 +5936,12 @@ export type CoverageSuite = {
 	files: FileCoverage[],
 };
 
+/**  C/C++ debugger executables. Empty paths use automatic discovery. */
+export type CppDebuggerSettings = {
+	gdbExecutable?: string,
+	lldbDapExecutable?: string,
+};
+
 /**  Payload for creating a new instruction or rule file. */
 export type CreateAgentMemoryInput = {
 	scope: McpScope,
@@ -6941,6 +6951,7 @@ export type DebuggerSettings = {
 	/**  Java: whether to reload changed classes into running debug sessions after compilation. */
 	hotSwapAfterCompile?: HotSwapPolicy,
 	python?: PythonDebuggerSettings,
+	cpp?: CppDebuggerSettings,
 };
 
 /**  An editor decoration. */
@@ -8193,6 +8204,11 @@ export type ExternalSession = {
 	cwd: string | null,
 	/**  File modification time, ms since the epoch. */
 	updatedMs: number | null,
+	/**
+	 *  Another live process (VS Code, a terminal Copilot CLI) has it open: importing would let two
+	 *  apps write the same session, so forking a copy is the safe choice.
+	 */
+	inUse: boolean,
 };
 
 /**  Tools › External Tools entry. */
@@ -15738,6 +15754,8 @@ export type TerminalSettings = {
 	closeOnExit?: boolean,
 	mouseReporting?: boolean,
 	copyOnSelection?: boolean,
+	/**  Programs may set the clipboard with OSC 52 (tmux, Neovim, TUIs over SSH); never read it. */
+	osc52Clipboard?: boolean,
 	pasteOnMiddleClick?: boolean,
 	/**  Right-click pastes instead of opening the context menu (Ctrl or Shift + right-click still opens it). */
 	rightClickPaste?: boolean,
@@ -16338,6 +16356,8 @@ export type VcsRoot = {
 	hasRemotes?: boolean | null,
 	/**  Conflicts staged during the current operation that can be reopened. */
 	resolvedConflicts?: IpcPath[],
+	/**  The repository's worktree or git directory is missing or on an unmounted volume. */
+	unavailable?: boolean,
 };
 
 /**  Version Control (main page) and its sub-pages. */
