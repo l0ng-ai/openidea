@@ -1394,7 +1394,18 @@ impl BackendScan<'_> {
             for folder in &folders {
                 // The folder itself (its working copy may start above it): every provider.
                 if !found.iter().any(|b| folder.starts_with(b.root())) {
+                    let before = found.len();
                     ask_providers(folder, self.providers, &mut found);
+                    // Found above the folder: the folder is not versioned in that checkout. A Git
+                    // project there is the Git repository's alone, not the whole checkout's (whose
+                    // other files would show as this project's changes).
+                    let above = found.get(before).is_some_and(|b| b.root() != folder && folder.starts_with(b.root()));
+                    if above
+                        && (folder.join(".git").exists()
+                            || !ide_vcs::marked_folders(folder, &[".git"], &skip).is_empty())
+                    {
+                        found.truncate(before);
+                    }
                 }
                 // Working copies nested below it, like nested Git repositories: a separate
                 // checkout or a directory external inside a working copy, or one inside a Git

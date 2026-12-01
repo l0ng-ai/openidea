@@ -576,6 +576,31 @@ async fn a_working_copy_inside_a_git_project() {
     assert_eq!(project.backends()[0].root(), root.join("parts"));
 }
 
+/// Review #3 Medium-10: a Git project in an unversioned folder of a checkout is the Git
+/// repository's alone; the whole checkout was a root of it too, its files the project's changes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_git_project_in_an_unversioned_folder_of_a_checkout() {
+    let Some(fx) = fixture() else { return };
+    let wc = fx.checkout("wc");
+    std::fs::write(wc.join("main.txt"), "m\n").unwrap();
+    fx.svn(&wc, &["add", "-q", "main.txt"]);
+    let root = wc.join("mygit");
+    std::fs::create_dir(&root).unwrap();
+    git_init(&root);
+    let host = Host::new(common::host_config(&fx.base)).with_subversion(false);
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    until("the Git repository", || !project.repos().is_empty()).await;
+    project.refresh_backends();
+    assert!(
+        project.backends().is_empty(),
+        "{:?}",
+        project.backends().iter().map(|b| b.root().to_owned()).collect::<Vec<_>>()
+    );
+    let status = vcs::vcs_status(&host, "main").await.unwrap();
+    assert!(!status.iter().any(|f| f.path.0.ends_with("main.txt")), "{status:?}");
+}
+
 /// The project tree's Delete schedules a file for deletion; its Undo brings the file back and
 /// takes the deletion back, keeping the restored content. (Review A4.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
