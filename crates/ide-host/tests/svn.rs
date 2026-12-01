@@ -1192,3 +1192,105 @@ async fn update_selected_paths_of_two_working_copies() {
         "only the selected file of antd"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn incoming_wc_info_branch_layout_compare_switch_and_restricted_mode() {
+    let Some(fx) = fixture() else { return };
+    let wc1 = fx.checkout("wc1");
+    std::fs::write(wc1.join("a.txt"), "v1\n").unwrap();
+    fx.svn(&wc1, &["add", "-q", "a.txt"]);
+    fx.svn(&wc1, &["commit", "-q", "-m", "initial"]);
+
+    // Second WC commits an incoming change while wc1 stays behind.
+    let wc2 = fx.checkout("wc2");
+    std::fs::write(wc2.join("a.txt"), "v2\n").unwrap();
+    fx.svn(&wc2, &["commit", "-q", "-m", "remote update"]);
+
+    // Create a branch & a custom branch container on the server.
+    let trunk_url = format!("{}/trunk", fx.url);
+    let feat_url = format!("{}/branches/feat", fx.url);
+    fx.svn(&fx.base, &["copy", "-q", "-m", "create feat", &trunk_url, &feat_url]);
+    let custom_exp_url = format!("{}/custom-branches/exp", fx.url);
+    fx.svn(&fx.base, &["mkdir", "-q", "--parents", "-m", "custom exp", &custom_exp_url]);
+
+    let (host, _project) = open(&fx.base, &wc1).await;
+
+    // 1. svn_incoming sees remote change to a.txt.
+    let incoming = svn::svn_incoming(&host, "main", ide_core::RequestId::next(), None).await.unwrap();
+    assert_eq!(incoming.iter().map(|c| c.rel_path.as_str()).collect::<Vec<_>>(), vec!["a.txt"]);
+
+    // 2. svn_working_copy_info returns info for all SVN roots in the project.
+    let infos = svn::svn_working_copy_info(&host, "main", None).await.unwrap();
+    assert_eq!(infos.len(), 1);
+    assert_eq!(infos[0].url, trunk_url);
+    assert_eq!(infos[0].repository_root, fx.url);
+    assert_eq!(infos[0].depth, "infinity");
+
+    // 3. svn_branch_layout picks up auto branches, and respects explicit branch_configurations.
+    let auto_layout = svn::svn_branch_layout(&host, "main", ide_core::RequestId::next(), None).await.unwrap();
+    assert!(auto_layout.branches.iter().any(|b| b.name == "feat"));
+
+    let cfg_json = serde_json::json!({
+        fx.url.clone(): {
+            "trunkUrl": trunk_url.clone(),
+            "branchLocations": [format!("{}/custom-branches", fx.url)]
+        }
+    });
+    host.project("main")
+        .unwrap()
+        .settings
+        .set(ide_workspace::settings::SettingsScope::Project, "vcs.svn.branchConfigurations", cfg_json)
+        .unwrap();
+    let cfg_layout = svn::svn_branch_layout(&host, "main", ide_core::RequestId::next(), None).await.unwrap();
+    assert_eq!(cfg_layout.branches.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), vec!["exp"]);
+
+    // 4. svn_switch_url switches wc1 to branches/feat, commits a file, and svn_compare_with_url detects it.
+    let reached = svn::svn_switch_url(
+        &host,
+        "main",
+        ide_core::RequestId::next(),
+        None,
+        feat_url.clone(),
+        None,
+        Some(svn::SvnDepth::Infinity),
+        Some(true),
+    )
+    .await
+    .unwrap();
+    assert!(reached.is_some());
+    assert_eq!(svn::svn_working_copy_info(&host, "main", None).await.unwrap()[0].url, feat_url);
+
+    std::fs::write(wc1.join("branch.txt"), "branch\n").unwrap();
+    fx.svn(&wc1, &["add", "-q", "branch.txt"]);
+    fx.svn(&wc1, &["commit", "-q", "-m", "branch file"]);
+    let diff =
+        svn::svn_compare_with_url(&host, "main", ide_core::RequestId::next(), None, trunk_url.clone()).await.unwrap();
+    assert!(diff.iter().any(|e| e.path == "branch.txt"));
+
+    // 5. Restricted Mode rejects all 5 commands with ErrorKind::Unavailable.
+    let untrusted_wc = fx.checkout("wc-untrusted");
+    let untrusted_host = Host::new(common::host_config(&fx.base)).with_subversion(false);
+    untrusted_host.open_project("restricted", &untrusted_wc).unwrap();
+    for err in [
+        svn::svn_incoming(&untrusted_host, "restricted", ide_core::RequestId::next(), None).await.unwrap_err(),
+        svn::svn_working_copy_info(&untrusted_host, "restricted", None).await.unwrap_err(),
+        svn::svn_branch_layout(&untrusted_host, "restricted", ide_core::RequestId::next(), None).await.unwrap_err(),
+        svn::svn_compare_with_url(&untrusted_host, "restricted", ide_core::RequestId::next(), None, trunk_url)
+            .await
+            .unwrap_err(),
+        svn::svn_switch_url(
+            &untrusted_host,
+            "restricted",
+            ide_core::RequestId::next(),
+            None,
+            feat_url,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err(),
+    ] {
+        assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable, "{err:?}");
+    }
+}

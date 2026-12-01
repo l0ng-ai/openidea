@@ -54,6 +54,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
 }
 
 .grow {
@@ -93,9 +94,67 @@
 }
 
 .metaCell {
+  flex: 0 0 auto;
   color: var(--fg-secondary);
   font-size: var(--fs-small);
   white-space: nowrap;
+}
+
+.panelWrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.panelToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.toolbarCount {
+  margin-inline-start: auto;
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+}
+
+.panelEmpty,
+.browserEmpty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 0;
+  padding: var(--space-4);
+  color: var(--fg-secondary);
+}
+
+.panelList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-2) var(--space-3);
+}
+
+.panelRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-control, 4px);
+  font-size: var(--fs-ui);
+}
+
+.panelRow:hover {
+  background: var(--bg-hover);
 }
 
 .path {
@@ -106,10 +165,19 @@
   white-space: nowrap;
 }
 
+.panelRow .path {
+  font-family: var(--font-mono);
+}
+
 .emptyBox {
   display: flex;
   justify-content: center;
   padding: var(--space-3);
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+}
+
+.metaLabel {
   color: var(--fg-secondary);
   font-size: var(--fs-small);
 }
@@ -124,4 +192,104 @@
   font-size: var(--fs-small);
   white-space: pre-wrap;
   color: var(--fg-secondary);
+}
+
+.revBadge {
+  flex: 0 0 auto;
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-control, 4px);
+  background: var(--bg-island);
+  color: var(--fg-strong);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+}
+
+.statusBadge,
+.statusAdded,
+.statusDeleted,
+.statusModified {
+  flex: 0 0 auto;
+  width: 1.5em;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-size: var(--fs-small);
+}
+
+.statusAdded {
+  color: var(--vcs-added);
+}
+
+.statusDeleted {
+  color: var(--vcs-deleted);
+}
+
+.statusModified {
+  color: var(--vcs-modified);
+}
+
+.conflictTag {
+  flex: 0 0 auto;
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-control, 4px);
+  background: var(--bg-island);
+  color: var(--danger);
+  font-size: var(--fs-small);
+}
+
+.wcCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: var(--space-2-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control, 4px);
+  background: var(--bg-island);
+}
+
+.wcHeader,
+.wcMetaLine,
+.wcActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.wcTitle {
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.branchesPaneUrl {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+}
+
+.locationColumn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.compareResultsWrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 0;
+}
+
+.compareList {
+  max-height: 280px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control, 4px);
+  padding: var(--space-1);
 }

@@ -893,6 +893,288 @@ impl WorkingCopy {
         WorkingCopy::discover(dest, ctx)?
             .ok_or_else(|| IdeError::internal(format!("no working copy at {}", dest.display())))
     }
+
+    /// Lists incoming repository updates for the working copy (`svn status -u --xml`).
+    pub fn incoming(&self, cancel: &CancellationToken) -> IdeResult<Vec<IncomingChange>> {
+        let argv = [args(["status", "-u", "--xml", "--"]), vec![target(self.root())]].concat();
+        let out = self.remote(&argv, Some(cancel))?;
+        let entries = xml::status(&out)?;
+        let mut items: Vec<IncomingChange> = entries
+            .into_iter()
+            .filter_map(|e| {
+                let raw_path = PathBuf::from(&e.path);
+                let abs = if raw_path.is_absolute() { raw_path } else { self.root().join(&raw_path) };
+                let rel_path = self.rel(&abs);
+                let item_changed = e.repos_item.as_deref().is_some_and(|s| s != "none" && s != "normal");
+                let props_changed = e.repos_props.as_deref().is_some_and(|s| s != "none" && s != "normal");
+                let has_lock = e.repos_lock.is_some();
+                if !item_changed && !props_changed && !has_lock {
+                    return None;
+                }
+                // `svn status -u` marks the root folder itself as `modified` whenever any descendant bumped revisions;
+                // only report the root if it has a property change or lock of its own.
+                if rel_path.is_empty() && !props_changed && !has_lock {
+                    return None;
+                }
+                let has_local_change = (e.item != "none" && e.item != "normal" && e.item != "unversioned")
+                    || (e.props != "none" && e.props != "normal");
+                Some(IncomingChange {
+                    path: abs.display().to_string(),
+                    rel_path,
+                    item: e.repos_item.unwrap_or_else(|| "none".into()),
+                    props: e.repos_props.unwrap_or_else(|| "none".into()),
+                    revision: e.repos_revision,
+                    author: e.repos_author,
+                    time_ms: e.repos_time_ms,
+                    has_local_change,
+                    locked_by: e.repos_lock.map(|l| l.owner).filter(|o| !o.is_empty()),
+                })
+            })
+            .collect();
+        items.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+        Ok(items)
+    }
+
+    /// Reads structured working copy metadata (`svn info --xml`) for Working Copies Info view.
+    pub fn working_copy_info(&self) -> IdeResult<WorkingCopyInfo> {
+        let out = self.run(&[args(["info", "--xml", "--"]), vec![target(self.root())]].concat())?;
+        let info = xml::info(&out)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| IdeError::internal("missing `svn info` entry for working copy"))?;
+        let format = info.wc_format.or_else(|| {
+            let out = self
+                .run(&[args(["info", "--show-item", "wc-format", "--"]), vec![target(self.root())]].concat())
+                .ok()?;
+            let s = String::from_utf8_lossy(&out).trim().to_owned();
+            (!s.is_empty()).then_some(s)
+        });
+        let is_switched = self.wc_root() != self.root()
+            && self
+                .run(&[args(["status", "--depth", "empty", "--xml", "--"]), vec![target(self.root())]].concat())
+                .ok()
+                .and_then(|raw| xml::status(&raw).ok())
+                .is_some_and(|entries| entries.iter().any(|e| e.switched));
+        Ok(WorkingCopyInfo {
+            root: self.root().display().to_string(),
+            url: info.url,
+            repository_root: info.repository_root,
+            uuid: info.repository_uuid,
+            revision: info.revision,
+            last_changed_rev: info.last_changed_rev,
+            last_changed_author: info.last_changed_author,
+            last_changed_time_ms: info.last_changed_date_ms,
+            depth: info.depth,
+            format,
+            is_switched,
+        })
+    }
+
+    /// Resolves trunk and branch/tag folders from explicit configuration or standard layout
+    /// and lists their subdirectories (`svn list --xml`).
+    pub fn branch_layout(
+        &self,
+        configured: Option<(&str, &[String])>,
+        cancel: &CancellationToken,
+    ) -> IdeResult<BranchLayout> {
+        let repo = self.current_repository();
+        let root_url = repo.root_url.trim_end_matches('/');
+        let default_base = match Layout::of(&repo.path) {
+            Some(layout) => format!("{root_url}{}", layout.base),
+            None => root_url.to_owned(),
+        };
+        let (trunk_url, branch_locations) = match configured {
+            Some((trunk, locs)) if !trunk.trim().is_empty() || !locs.is_empty() => (
+                Some(trunk.trim().trim_end_matches('/').to_owned()).filter(|s| !s.is_empty()),
+                locs.iter()
+                    .map(|l| l.trim().trim_end_matches('/').to_owned())
+                    .filter(|l| !l.is_empty())
+                    .collect::<Vec<_>>(),
+            ),
+            _ => (
+                Some(format!("{default_base}/trunk")),
+                vec![format!("{default_base}/branches"), format!("{default_base}/tags")],
+            ),
+        };
+
+        let mut branches = Vec::new();
+        for loc in &branch_locations {
+            let Ok(out) = self.remote(&[args(["list", "--xml", "--"]), vec![url_target(loc)]].concat(), Some(cancel))
+            else {
+                // Standard locations like `tags` may not exist yet in every repository.
+                continue;
+            };
+            let kind = if loc.ends_with("/tags") || loc.contains("/tags/") { "tag" } else { "branch" };
+            for (_, entries) in xml::lists(&out)? {
+                for entry in entries.into_iter().filter(|e| e.kind == "dir") {
+                    branches.push(BranchEntry {
+                        url: format!("{loc}/{}", escape_path(&entry.name)),
+                        name: entry.name,
+                        kind: kind.into(),
+                        revision: entry.revision,
+                        time_ms: entry.time_ms,
+                    });
+                }
+            }
+        }
+
+        Ok(BranchLayout {
+            current_url: repo.url,
+            repository_root: repo.root_url,
+            trunk_url,
+            branch_locations,
+            branches,
+        })
+    }
+
+    /// Summarized differences between this working copy's branch URL and `target_url`.
+    pub fn compare_with_url(&self, target_url: &str, cancel: &CancellationToken) -> IdeResult<Vec<BranchCompareEntry>> {
+        let target_url = validate_url(target_url)?;
+        let current_url = self.current_repository().url;
+        let out = self.remote(
+            &[
+                args(["diff", "--summarize", "--xml"]),
+                vec![format!("--old={}", url_target(&current_url).to_string_lossy()).into()],
+                vec![format!("--new={}", url_target(target_url).to_string_lossy()).into()],
+            ]
+            .concat(),
+            Some(cancel),
+        )?;
+        let prefix_old = format!("{}/", current_url.trim_end_matches('/'));
+        let prefix_new = format!("{}/", target_url.trim_end_matches('/'));
+        let mut entries: Vec<BranchCompareEntry> = xml::summarize(&out)?
+            .into_iter()
+            .filter(|s| s.item != "none" || s.props != "none")
+            .map(|s| {
+                let rel = s
+                    .path
+                    .strip_prefix(&prefix_old)
+                    .or_else(|| s.path.strip_prefix(&prefix_new))
+                    .unwrap_or(&s.path)
+                    .trim_start_matches('/')
+                    .to_owned();
+                BranchCompareEntry { path: rel, item: s.item, props: s.props, kind: s.kind }
+            })
+            .filter(|s| !s.path.is_empty())
+            .collect();
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(entries)
+    }
+
+    /// Switches the working copy to an arbitrary repository `url` with optional revision, sticky depth,
+    /// and `--ignore-ancestry`.
+    pub fn switch_with_options(
+        &self,
+        url: &str,
+        revision: Option<&str>,
+        depth: Option<Depth>,
+        ignore_ancestry: bool,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Option<u64>> {
+        let url = validate_url(url)?;
+        let rev = validate_revision(revision)?;
+        let mut argv = args(["switch", "--accept", "postpone", "-r", rev]);
+        if let Some(d) = depth {
+            argv.extend(args(["--set-depth", d.arg()]));
+        }
+        if ignore_ancestry {
+            argv.push("--ignore-ancestry".into());
+        }
+        argv.push("--".into());
+        argv.push(url_target(url));
+        // `switch` takes its working-copy path as written: no peg revision.
+        argv.push(self.root().into());
+        let out = String::from_utf8_lossy(&self.remote(&argv, Some(cancel))?).into_owned();
+        self.refresh()?;
+        Ok(reached_revision(&out))
+    }
+}
+
+/// Incoming remote change returned by [`WorkingCopy::incoming`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct IncomingChange {
+    pub path: String,
+    pub rel_path: String,
+    pub item: String,
+    pub props: String,
+    pub revision: Option<u64>,
+    pub author: String,
+    pub time_ms: f64,
+    pub has_local_change: bool,
+    pub locked_by: Option<String>,
+}
+
+/// Working copy metadata returned by [`WorkingCopy::working_copy_info`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkingCopyInfo {
+    pub root: String,
+    pub url: String,
+    pub repository_root: String,
+    pub uuid: String,
+    pub revision: Option<u64>,
+    pub last_changed_rev: Option<u64>,
+    pub last_changed_author: String,
+    pub last_changed_time_ms: f64,
+    pub depth: String,
+    pub format: Option<String>,
+    pub is_switched: bool,
+}
+
+/// One discovered branch or tag folder returned inside [`BranchLayout`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct BranchEntry {
+    pub name: String,
+    pub url: String,
+    pub kind: String,
+    pub revision: Option<u64>,
+    pub time_ms: f64,
+}
+
+/// Repository trunk and branch/tag layout returned by [`WorkingCopy::branch_layout`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct BranchLayout {
+    pub current_url: String,
+    pub repository_root: String,
+    pub trunk_url: Option<String>,
+    pub branch_locations: Vec<String>,
+    pub branches: Vec<BranchEntry>,
+}
+
+/// One summarized entry returned by [`WorkingCopy::compare_with_url`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchCompareEntry {
+    pub path: String,
+    pub item: String,
+    pub props: String,
+    pub kind: String,
+}
+
+fn validate_url(url: &str) -> IdeResult<&str> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') || !trimmed.contains("://") {
+        return Err(IdeError::invalid("Enter a valid Subversion repository URL"));
+    }
+    Ok(trimmed)
+}
+
+fn validate_revision(revision: Option<&str>) -> IdeResult<&str> {
+    let Some(raw) = revision.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok("HEAD");
+    };
+    if raw.eq_ignore_ascii_case("HEAD") {
+        return Ok("HEAD");
+    }
+    if raw.chars().all(|c| c.is_ascii_digit()) {
+        return Ok(raw);
+    }
+    if raw.starts_with('{')
+        && raw.ends_with('}')
+        && raw.len() >= 12
+        && raw[1..raw.len() - 1].bytes().all(|b| b.is_ascii_digit() || matches!(b, b'-' | b':' | b'T' | b' ' | b'Z'))
+    {
+        return Ok(raw);
+    }
+    Err(IdeError::invalid("Revision must be HEAD, a number, or {YYYY-MM-DD}"))
 }
 
 /// A tree conflict described as svn does, from its `--xml` fields: the local side is the

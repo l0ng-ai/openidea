@@ -763,6 +763,10 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 "Subversion",
                 vec![
                     act("svn.merge", "Merge From…"),
+                    act("svn.switchUrl", "Switch to URL…"),
+                    act("svn.compareWithBranch", "Compare with Branch…"),
+                    act("svn.configureBranches", "Configure Branches…"),
+                    SEP,
                     act("svn.cleanup", "Cleanup"),
                     act("svn.lock", "Lock…"),
                     act("svn.unlock", "Unlock"),

@@ -141,6 +141,7 @@ import { gateByVcsKind, SUBVERSION } from "./vcsKind";
 import { commitArg } from "./historyActions";
 import { openSvnMergeDialog, svnRevertRevision } from "./svnMerge";
 import { showSvnProperties, svnCleanup, svnLock, svnRelocate, svnUnlock, svnUpdateFiles } from "./svn";
+import { openSvnCompareWithBranchDialog, openSvnConfigureBranchesDialog, openSvnSwitchUrlDialog } from "./svnPanels";
 import { hasFileHistory, showCurrentRevision, trackFileHistory } from "./fileRevisions";
 
 const VCS = "vcsAvailable";
@@ -1332,6 +1333,33 @@ export function registerVcsActions(): () => void {
       visibleWhen: SUBVERSION,
       keywords: ["svn update", "file", "directory", "folder"],
       run: ({ arg, ctx }) => svnUpdateFiles(focusedPaths(arg, ctx)),
+    },
+    {
+      id: "svn.switchUrl",
+      title: "Switch to URL…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "switch", "branch", "url"],
+      run: ({ arg }) => openSvnSwitchUrlDialog(rootOfKind(operationRepo(arg), "subversion")),
+    },
+    {
+      id: "svn.compareWithBranch",
+      title: "Compare with Branch…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "compare", "diff", "branch"],
+      run: ({ arg }) => openSvnCompareWithBranchDialog(rootOfKind(operationRepo(arg), "subversion")),
+    },
+    {
+      id: "svn.configureBranches",
+      title: "Configure Branches…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "branches", "trunk", "tags"],
+      run: ({ arg }) => openSvnConfigureBranchesDialog(rootOfKind(operationRepo(arg), "subversion")),
     },
     {
       id: "svn.cleanup",

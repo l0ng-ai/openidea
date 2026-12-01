@@ -1999,6 +1999,12 @@ mod tests {
             revision: None,
             lock: None,
             changelist: None,
+            repos_item: None,
+            repos_props: None,
+            repos_revision: None,
+            repos_author: String::new(),
+            repos_time_ms: 0.0,
+            repos_lock: None,
         }
     }
 
