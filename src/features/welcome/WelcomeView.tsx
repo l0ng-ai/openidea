@@ -16,6 +16,7 @@ import { ProjectsPage } from "./ProjectsPage";
 import { loadRecent, useRecent } from "./recent";
 import { cancelReopen, useSession } from "./session";
 import styles from "./Welcome.module.css";
+import { ipcPath } from "@/platform/paths";
 
 export type WelcomePage = "projects" | "customize" | "plugins";
 
@@ -102,7 +103,7 @@ function useFolderDrop(): boolean {
           setOver(false);
           const { project, lightEdit } = useProject.getState();
           if (p.type === "drop" && p.paths.length && !project && !lightEdit)
-            void executeAction("file.openPaths", p.paths);
+            void executeAction("file.openPaths", p.paths.map(ipcPath));
         })
         .then((u) => {
           if (disposed) u();

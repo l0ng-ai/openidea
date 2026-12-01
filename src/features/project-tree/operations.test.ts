@@ -352,6 +352,16 @@ describe("OS file imports", () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
+  it("names a file dropped from Windows by its file name, not its whole path", async () => {
+    const imported = vi.spyOn(fs, "importLocal").mockResolvedValueOnce([]);
+    await importExternal(["E:\\Users\\me\\Downloads\\gdb-18.1.tar.gz"], "/p/target");
+    expect(imported).toHaveBeenCalledWith(
+      "E:/Users/me/Downloads/gdb-18.1.tar.gz",
+      "/p/target/gdb-18.1.tar.gz",
+      expect.anything(),
+    );
+  });
+
   it("reports skipped entries while keeping the imported folder", async () => {
     vi.spyOn(fs, "importLocal").mockResolvedValueOnce(["bundle/pipe: skipped special file"]);
     expect(await transfer(["/bundle"], "/p/target", "copy", undefined, "local")).toBe("/p/target/bundle");

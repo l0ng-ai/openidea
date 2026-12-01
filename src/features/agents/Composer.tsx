@@ -91,6 +91,7 @@ import { imageSrc } from "./imageActions";
 import { useAgentSettings } from "./agentSettings";
 import styles from "./Composer.module.css";
 import { isImeKey } from "@/platform/ime";
+import { ipcPath } from "@/platform/paths";
 
 const MAX_ITEMS = 12;
 const MAX_OPEN_EDITORS = 5;
@@ -1063,7 +1064,7 @@ export function Composer(props: ComposerProps) {
           setFileOver(false);
           if (p.type !== "drop" || !p.paths.length || !inBox(p.position)) return;
           const paths: string[] = [];
-          for (const path of p.paths) {
+          for (const path of p.paths.map(ipcPath)) {
             if (IMAGE_EXTENSIONS.test(path)) {
               void invokeLocal<string>("fs_read_image", { path }).then(
                 (url) => {
