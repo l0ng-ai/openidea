@@ -58,6 +58,13 @@ describe("new data source", () => {
     expect(screen.getByLabelText("Database:")).toHaveValue("");
   });
 
+  it("uses ClickHouse's own defaults after starting from PostgreSQL", () => {
+    render(<SourceDialog initial={null} />);
+    select("Data source type", "ClickHouse");
+    expect(screen.getByLabelText("Database:")).toHaveValue("default");
+    expect(screen.getByLabelText("User:")).toHaveValue("default");
+  });
+
   it("does not save the database password unless asked to", () => {
     render(<SourceDialog initial={null} />);
     expect(savePassword().checked).toBe(false);

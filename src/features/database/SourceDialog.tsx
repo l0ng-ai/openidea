@@ -897,7 +897,7 @@ export function SourceDialog({
         ...(v.driver === "clickhouse"
           ? {
               user: x.user || "default",
-              database: x.database || "default",
+              database: database || "default",
               options: { ...blankOptions(), ...x.options, transaction: "auto" as const },
             }
           : {}),
