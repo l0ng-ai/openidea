@@ -7,6 +7,7 @@
  * per tsconfig.json, to add the option; the IDE edits the file only after the user confirms.
  * With the option set and the plugin missing, it offers the install.
  */
+import { attachDocument } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -190,10 +191,10 @@ async function insertOption(tsconfig: string): Promise<boolean> {
     } else if (state !== "enabled") return false;
     // Guarded like an autosave: another program's change to tsconfig.json on disk is kept.
     if (await call(commands.docAutosave(doc.id))) return true;
-    // Refused: an editor takes the buffer (the option and any earlier unsaved text) before this
-    // reference goes, so nothing is dropped and the editor shows the conflict with the disk.
-    await maybeEditorService()
-      ?.openFile(tsconfig, { focus: true })
+    // Refused: the editor keeps the buffer (the option and any earlier unsaved text) open without
+    // a tab, as it does any unsaved file, before this reference goes; Save All still covers it.
+    await attachDocument(tsconfig)
+      .then((kept) => kept.release())
       .catch(() => {});
     return false;
   } catch {
