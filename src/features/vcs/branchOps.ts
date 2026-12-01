@@ -1700,7 +1700,11 @@ export async function checkoutInRepos(branch: NamedBranch, roots: readonly strin
 
 /** New Branch in every repository of `roots` (from HEAD or `from`), checked out by default. */
 export async function newBranchInRepos(roots: readonly string[], from?: BranchSource) {
-  return createBranch(roots, from);
+  // Git branches in the Git repositories (a popup for several roots also lists working copies).
+  return createBranch(
+    roots.filter((root) => vcsKindOf(root) === "git"),
+    from,
+  );
 }
 
 /** Merges `branch` across repositories and reviews their conflicts together. */
