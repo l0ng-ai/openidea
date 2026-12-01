@@ -1,7 +1,10 @@
 /**
  * A Subversion working copy through `openidea-server`: the shared `vcs_*` commands find it,
- * list its changes, commit them and read its log, as the desktop app does. Skipped when `svn`
- * or `svnadmin` is not installed. The server runs svn non-interactively.
+ * list its changes, commit them and read its log, called directly (the Commit window's own
+ * path is in src/features/vcs/__tests__/svnCommitWindow.test.ts). Skipped when `svn` or
+ * `svnadmin` is not installed, a failure in CI. The server runs svn non-interactively. CI's
+ * Rust job runs the same checks through the server protocol:
+ * crates/ide-host/tests/svn.rs `a_working_copy_through_the_server_protocol`.
  */
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
