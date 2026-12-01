@@ -80,7 +80,8 @@ fn m1_file_names_round_trip() {
     let rev = commit(&wc, &[], "edit them");
     // A rename keeps history, then a revert of the rename brings the name back.
     for (name, path) in names.iter().zip(&paths) {
-        let to = path.with_file_name(format!("renamed {}", path.file_name().unwrap().to_string_lossy()));
+        // `-`, not a space: Windows' svn cannot move to `renamed @leading.txt` (below).
+        let to = path.with_file_name(format!("renamed-{}", path.file_name().unwrap().to_string_lossy()));
         std::fs::rename(path, &to).unwrap();
         wc.file_moved(path, &to).unwrap();
         let status = wc.status_paths(std::slice::from_ref(&to)).unwrap();
@@ -90,6 +91,47 @@ fn m1_file_names_round_trip() {
     }
     assert!(wc.status().unwrap().is_empty(), "{:?}", rows(&wc));
     assert_eq!(wc.file_at(&paths[4], Some(&format!("{rev}^")), utf8()).unwrap().as_deref(), Some("one\n"));
+}
+
+/// svn splits a move's destination at its last `@` and tidies the part before: `sub/@a.txt`
+/// would become `sub@a.txt` (and on Windows `b @a.txt` would become `b@a.txt`). Such a move is
+/// recorded as a deletion and an addition, the file where the IDE put it.
+#[test]
+fn m1_moves_to_names_svn_would_change() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "one.txt", "1\n");
+    write(&wc, "two.txt", "2\n");
+    write(&wc, "sub/keep.txt", "k\n");
+    commit(&wc, &[p("one.txt"), p("two.txt"), p("sub"), p("sub/keep.txt")], "base");
+    let mut moves = vec![("one.txt", "sub/@one.txt")];
+    if cfg!(windows) {
+        moves.push(("two.txt", "b @two.txt"));
+    }
+    for (from, to) in &moves {
+        std::fs::rename(p(from), p(to)).unwrap();
+        wc.file_moved(&p(from), &p(to)).unwrap();
+        assert!(p(to).is_file() && !p(from).exists(), "{to}");
+    }
+    let mut want: Vec<String> =
+        moves.iter().flat_map(|(from, to)| [format!("{from}:Deleted"), format!("{to}:Added")]).collect();
+    want.sort();
+    assert_eq!(rows(&wc), want);
+    assert!(!p("sub@one.txt").exists() && !p("b@two.txt").exists());
+}
+
+/// Paths as the IDE may write them (`/` on Windows, `.` parts): a commit of files in new
+/// folders still takes the folders.
+#[test]
+fn m4_commit_of_paths_written_another_way() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    write(&wc, "new/deeper/f.txt", "f\n");
+    let odd = wc.root().join("new/./deeper/f.txt");
+    let rev = commit(&wc, &[odd], "odd");
+    assert_eq!(wc.commit_files(&rev).unwrap().len(), 1);
+    assert!(wc.status().unwrap().is_empty(), "{:?}", rows(&wc));
 }
 
 /// Paths longer than 260 characters (Windows' old limit) and folders many levels deep.
