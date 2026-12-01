@@ -714,7 +714,8 @@ pub(crate) fn classify(stderr: &str) -> IdeError {
         return tool(ErrorKind::InvalidInput, format!("out of date; update the working copy first: {message}"));
     }
     // Messages are read with LC_MESSAGES=C.
-    let absent_text = ["non-existent", "don't exist", "no pristine version"].iter().any(|t| message.contains(t));
+    let absent_text =
+        ["non-existent", "doesn't exist", "don't exist", "no pristine version"].iter().any(|t| message.contains(t));
     if any(ABSENT) || (any(&[170000, 200009]) && absent_text) {
         return IdeError::not_found(message);
     }
@@ -769,6 +770,7 @@ mod tests {
         assert!(is_absent(&classify(gone)));
         assert!(is_absent(&classify("svn: E160013: File not found: revision 1, path '/nope'")));
         assert!(is_absent(&classify("svn: E200009: '/w/new.txt' has no pristine version until it is committed")));
+        assert!(is_absent(&classify("svn: E170000: URL 'svn://h/r/trunk/gone' doesn't exist")));
         assert_eq!(classify("svn: E999999: something else").kind, ErrorKind::Internal);
         // A working copy written by a newer client (svn 1.15 cannot make one to test against).
         let newer = "svn: E155021: This client is too old to work with the working copy at\n'/w' (format 33).\n";
