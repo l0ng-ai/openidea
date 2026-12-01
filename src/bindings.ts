@@ -8662,7 +8662,7 @@ export type DocumentInfo = {
 	 */
 	canReloadEncoding: boolean,
 	/**
-	 *  Marks files above `ide_vfs::LARGE_FILE_THRESHOLD` for reduced editor
+	 *  Marks files above the editor's code insight size limit for reduced editor
 	 *  features such as disabling language servers and folding.
 	 */
 	large?: boolean,
@@ -8909,6 +8909,8 @@ export type EditorSettings = EditorSettings_Serialize | EditorSettings_Deseriali
 export type EditorSettings_Deserialize = {
 	fontFamily?: string,
 	fontSize?: number | null,
+	/**  Largest document (in MiB) eligible for syntax analysis and language-server features. */
+	maxCodeInsightFileSizeMb?: number,
 	lineHeight?: number | null,
 	tabSize?: number,
 	insertSpaces?: boolean,
@@ -8969,6 +8971,8 @@ export type EditorSettings_Deserialize = {
 export type EditorSettings_Serialize = {
 	fontFamily: string,
 	fontSize: number | null,
+	/**  Largest document (in MiB) eligible for syntax analysis and language-server features. */
+	maxCodeInsightFileSizeMb: number,
 	lineHeight: number | null,
 	tabSize: number,
 	insertSpaces: boolean,

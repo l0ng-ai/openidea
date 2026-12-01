@@ -1,4 +1,8 @@
 {
+  "Large Files": "Large Files",
+  "Maximum file size for code insight": "Maximum file size for code insight",
+  "Reopen files to apply the new limit.": "Reopen files to apply the new limit.",
+  "Code insight is disabled for this file because of its size.": "Code insight is disabled for this file because of its size.",
   "Duplicate Template": "Duplicate Template",
   "No SQL client": "No SQL client",
   "The saved DuckDB driver is unavailable.": "The saved DuckDB driver is unavailable.",
