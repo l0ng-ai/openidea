@@ -420,6 +420,7 @@
   "menu.editor.moveToOppositeGroup": "Mover al grupo opuesto",
   "menu.editor.openInOppositeGroup": "Abrir en el grupo opuesto",
   "menu.editor.changeSplitOrientation": "Cambiar orientación de la división",
+  "menu.editor.maximizeInSplit": "Maximizar editor / normalizar divisiones",
   "menu.editor.unsplitAll": "Quitar todas las divisiones",
   "menu.navigate.showFilePath": "Ruta del archivo",
   "menu.navigate.customRegion": "Plegado personalizado…",

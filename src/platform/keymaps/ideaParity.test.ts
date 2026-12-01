@@ -71,6 +71,7 @@ describe("IDEA keymap parity", () => {
     ["editor.scrollDown", [], ["Ctrl+Down"]],
     ["editor.scrollLeft", [], []],
     ["editor.scrollRight", [], []],
+    ["editor.maximizeInSplit", [], []],
     ["editor.scrollUpAndMove", [], []],
     ["editor.scrollDownAndMove", [], []],
     ["editor.moveUpAndScroll", [], []],

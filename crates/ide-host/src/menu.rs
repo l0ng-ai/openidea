@@ -915,6 +915,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 act("editor.moveToOppositeGroup", "Move to Opposite Group"),
                 act("editor.openInOppositeGroup", "Open in Opposite Group"),
                 act("editor.changeSplitOrientation", "Change Splitter Orientation"),
+                act("editor.maximizeInSplit", "Maximize Editor / Normalize Splits"),
                 act("editor.unsplitAll", "Unsplit All"),
                 act("editor.nextSplitter", "Go to Next Splitter"),
                 act("editor.prevSplitter", "Go to Previous Splitter"),

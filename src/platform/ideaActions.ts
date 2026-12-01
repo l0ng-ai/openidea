@@ -128,6 +128,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   MoveTabRight: "editor.splitAndMoveRight",
   MoveTabDown: "editor.splitAndMoveDown",
   Unsplit: "editor.unsplit",
+  MaximizeEditorInSplit: "editor.maximizeInSplit",
   ToggleDistractionFreeMode: "editor.toggleZen",
   ToggleZenMode: "view.toggleZenMode",
   EditorIncreaseFontSizeGlobal: "editor.increaseFontSizeAll",

@@ -426,6 +426,7 @@
   "menu.editor.moveToOppositeGroup": "반대쪽 그룹으로 이동",
   "menu.editor.openInOppositeGroup": "반대쪽 그룹에서 열기",
   "menu.editor.changeSplitOrientation": "분할 방향 변경",
+  "menu.editor.maximizeInSplit": "편집기 최대화 / 분할 균등화",
   "menu.editor.unsplitAll": "모든 분할 해제",
   "menu.navigate.showFilePath": "파일 경로",
   "menu.navigate.customRegion": "사용자 지정 접기…",

@@ -248,6 +248,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "editor.splitRight": ["Meta+\\"],
   "editor.splitAndMoveRight": [],
   "editor.splitAndMoveDown": [],
+  "editor.maximizeInSplit": [],
   "editor.toggleZen": ["Meta+K Z"],
   "view.toggleZenMode": [],
   "editor.toggleLineNumbers": [],

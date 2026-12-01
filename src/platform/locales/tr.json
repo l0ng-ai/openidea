@@ -500,6 +500,7 @@
   "menu.editor.moveToOppositeGroup": "Karşı Gruba Taşı",
   "menu.editor.openInOppositeGroup": "Karşı Grupta Aç",
   "menu.editor.changeSplitOrientation": "Bölme Yönünü Değiştir",
+  "menu.editor.maximizeInSplit": "Düzenleyiciyi Büyüt / Bölmeleri Eşitle",
   "menu.editor.unsplitAll": "Tüm Bölmeleri Kaldır",
   "menu.navigate.showFilePath": "Dosya Yolu",
   "menu.navigate.customRegion": "Özel Katlama…",

@@ -1785,6 +1785,14 @@ export function registerEditorActions(): () => void {
       run: () => ctrl.changeSplitOrientation(useTabs.getState().activePane),
     },
     {
+      id: "editor.maximizeInSplit",
+      title: "Maximize Editor / Normalize Splits",
+      category: "Window",
+      keywords: ["split", "editor group", "pane"],
+      when: "editorSplit",
+      run: () => ctrl.maximizeInSplit(useTabs.getState().activePane),
+    },
+    {
       id: "editor.openInOppositeGroup",
       title: "Open in Opposite Group",
       category: "Window",
