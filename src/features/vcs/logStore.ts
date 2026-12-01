@@ -314,31 +314,35 @@ export function setLogBranches(branches: readonly string[]) {
  * Follows a branch rename in `repo`: the Branch filter of every open view, the choice
  * remembered for the repository and "Log: branch" tabs keep tracking the branch
  * under its new name instead of filtering an unknown revision. A view or tab scoped to
- * other repositories keeps its branch of the same name.
+ * other repositories keeps its branch of the same name. `tagged`: `repo` also has a tag named
+ * `from`, which a Branches pane target may stand for, so the targets stay as they are.
  */
-export function renameBranchInLogFilters(repo: string, from: string, to: string) {
+export function renameBranchInLogFilters(repo: string, from: string, to: string, tagged = false) {
   const rename = (branches: readonly string[]) => branches.map((b) => (b === from ? to : b));
   const remembered = rememberedLogBranches(repo);
   if (remembered?.includes(from)) rememberLogBranches(repo, rename(remembered));
-  // Linked worktrees share their main repository's branches.
-  const { branchRoots } = useVcs.getState();
+  // Linked worktrees share their main repository's branches. A repository the project does not
+  // list (an external log) may be one of them, so only a listed one counts as another repository.
+  const { roots: listed, branchRoots } = useVcs.getState();
   const group = (root: string) => branchRoots[root] ?? root;
   const owns = (root: string) => group(root) === group(repo);
+  const other = (root: string) => (listed.includes(root) || root in branchRoots) && !owns(root);
   const tabRoots = (tab: LogTab | undefined) =>
     tab?.repositories?.length ? tab.repositories : tab?.repo ? [tab.repo] : [];
   const renamed = (filters: LogFilters, tab: LogTab | undefined): LogFilters | null => {
     const targets = filters.branchTargets?.length ? filters.branchTargets : null;
     if (targets) {
       // Targets name their repository: the filter follows only those in `repo`.
-      if (!targets.some((t) => t.ref === from && (!t.repo || owns(t.repo)))) return null;
-      const next = targets.map((t) => (t.ref === from && (!t.repo || owns(t.repo)) ? { ...t, ref: to } : t));
+      const follows = (t: LogBranchTarget) => !tagged && t.ref === from && (!t.repo || owns(t.repo));
+      if (!targets.some(follows)) return null;
+      const next = targets.map((t) => (follows(t) ? { ...t, ref: to } : t));
       return { ...filters, branches: [...new Set(next.map((t) => t.ref))], branchTargets: next };
     }
     if (!filters.branches.includes(from)) return null;
     // The repositories the view queries, as logRepositoryScope picks them.
     const roots = tabRoots(tab).length ? tabRoots(tab) : (filters.repositories ?? []);
     const queried = filters.repositories?.length ? roots.filter((r) => filters.repositories!.includes(r)) : roots;
-    if (queried.length && !queried.some(owns)) return null;
+    if (queried.length && queried.every(other)) return null;
     return { ...filters, branches: rename(filters.branches) };
   };
   const s = useGitLog.getState();
@@ -350,7 +354,7 @@ export function renameBranchInLogFilters(repo: string, from: string, to: string)
     if (next) setViewState(id, { filters: next });
   }
   const follows = (t: LogTab) =>
-    t.kind === "branch" && t.target === from && (!tabRoots(t).length || tabRoots(t).some(owns));
+    t.kind === "branch" && t.target === from && !(tabRoots(t).length && tabRoots(t).every(other));
   if (s.logTabs.some(follows))
     useGitLog.setState((l) => ({ logTabs: l.logTabs.map((t) => (follows(t) ? { ...t, target: to } : t)) }));
   if (shown) void reloadLog();

@@ -193,6 +193,23 @@ describe("renameBranchInLogFilters", () => {
     expect(useGitLog.getState().filters.branches).toEqual(["renamed", "feature"]);
   });
 
+  it("keeps the targets when the repository has a tag of the same name", () => {
+    project("/A");
+    useVcs.setState({ roots: ["/A", "/B"] });
+    setLogFilters({ branches: ["topic"], branchTargets: [{ repo: "/A", ref: "topic" }] });
+    renameBranchInLogFilters("/A", "topic", "renamed", true);
+    expect(useGitLog.getState().filters.branchTargets).toEqual([{ repo: "/A", ref: "topic" }]);
+  });
+
+  it("follows the rename in a log of a repository the project does not list", () => {
+    project("/A");
+    useVcs.setState({ roots: ["/A", "/B"] });
+    // An external log of a linked worktree outside the project.
+    useGitLog.setState({ filters: { ...emptyFilters(), branches: ["feature"], repositories: ["/elsewhere"] } });
+    renameBranchInLogFilters("/A", "feature", "renamed");
+    expect(useGitLog.getState().filters.branches).toEqual(["renamed"]);
+  });
+
   it("keeps a branch filter that queries only other repositories", () => {
     project("/A");
     useVcs.setState({ roots: ["/A", "/B"] });
