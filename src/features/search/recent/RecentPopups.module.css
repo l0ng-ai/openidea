@@ -192,6 +192,13 @@
 .locationName {
   font-weight: 600;
 }
+.dir {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--fg-subtle);
+}
 .changed {
   flex: none;
   margin-left: auto;
