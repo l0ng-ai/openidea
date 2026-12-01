@@ -67,10 +67,12 @@ export function Scrollbar({
     const el = target.current;
     if (!el) return;
     let lastLeft = el.scrollLeft;
+    let frame = 0;
     const sync = () => {
       geometry.current = layout(el, track.current, thumb.current, horizontal);
     };
-    const onScroll = () => {
+    const flush = () => {
+      frame = 0;
       const moved = el.scrollLeft !== lastLeft;
       lastLeft = el.scrollLeft;
       sync();
@@ -78,6 +80,17 @@ export function Scrollbar({
         track.current?.setAttribute("data-active", "");
         scheduleHide();
       }
+    };
+    // A same-frame scrollLeft revert (the Project tree's drag guard against WebKit
+    // autoscroll) must not move the thumb or flash the overlay. Thumb drags stay
+    // synchronous so the thumb still tracks the pointer in the same frame.
+    const onScroll = () => {
+      if (horizontal && !drag.current) {
+        if (!frame) frame = requestAnimationFrame(flush);
+        return;
+      }
+      if (frame) cancelAnimationFrame(frame);
+      flush();
     };
     el.addEventListener("scroll", onScroll, { passive: true });
     const observer = new ResizeObserver(() => {
@@ -99,6 +112,7 @@ export function Scrollbar({
       endDrag();
       window.removeEventListener("blur", endDrag);
       window.clearTimeout(hideTimer.current);
+      cancelAnimationFrame(frame);
       el.removeEventListener("scroll", onScroll);
       observer.disconnect();
       replaced.disconnect();
