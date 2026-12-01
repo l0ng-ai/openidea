@@ -16,7 +16,10 @@ pub use cli::{
     MIN_VERSION, Prompt, PromptHandler, Settings, SvnContext, detect as detected_executable, is_login_required,
     with_credentials,
 };
-pub use ops::{Depth, EligibleRevision, EligibleRevisionsPage, MergeOptions, MergeResult, ResolveAccept};
+pub use ops::{
+    CleanupOptions, Depth, EligibleRevision, EligibleRevisionsPage, MergeOptions, MergeResult, PropertyDiff,
+    ResolveAccept, UpdateOptions, UpdateResult,
+};
 pub use workspace::{Layout, Repository, WorkingCopy};
 pub use xml::{Lock, StatusEntry};
 

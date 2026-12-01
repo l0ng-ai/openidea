@@ -207,6 +207,83 @@ pub(crate) fn updated_items(output: &str) -> usize {
         .count()
 }
 
+/// Options for Subversion Cleanup (`svn cleanup`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CleanupOptions {
+    pub remove_unversioned: bool,
+    pub remove_ignored: bool,
+    pub include_externals: bool,
+    pub vacuum_pristines: bool,
+}
+
+/// Options for Subversion Update Directory (`svn update`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpdateOptions {
+    pub revision: Option<String>,
+    pub depth: Option<Depth>,
+    pub set_depth: bool,
+    pub ignore_externals: bool,
+}
+
+/// Summary counts and streamed output from `svn update`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpdateResult {
+    pub revision: Option<u64>,
+    pub updated: u32,
+    pub added: u32,
+    pub deleted: u32,
+    pub merged: u32,
+    pub conflicted: u32,
+    pub output: Vec<String>,
+}
+
+/// Working vs BASE comparison of a single Subversion property.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertyDiff {
+    pub name: String,
+    pub value: Option<String>,
+    pub base_value: Option<String>,
+}
+
+/// Strict 5-column parser for `svn update` output lines, ignoring headers/summaries.
+fn parse_svn_action_line(line: &str) -> Option<(u8, u8, u8)> {
+    let bytes = line.as_bytes();
+    if bytes.len() <= 5 || bytes[4] != b' ' {
+        return None;
+    }
+    let valid_col0 = matches!(bytes[0], b' ' | b'U' | b'A' | b'D' | b'G' | b'C' | b'E' | b'R');
+    let valid_col1 = matches!(bytes[1], b' ' | b'U' | b'C' | b'G' | b'M');
+    let valid_col2 = matches!(bytes[2], b' ' | b'B');
+    let valid_col3 = matches!(bytes[3], b' ' | b'C');
+    let any_status = bytes[0] != b' ' || bytes[1] != b' ' || bytes[2] != b' ' || bytes[3] != b' ';
+    if valid_col0 && valid_col1 && valid_col2 && valid_col3 && any_status && !line[5..].trim().is_empty() {
+        Some((bytes[0], bytes[1], bytes[3]))
+    } else {
+        None
+    }
+}
+
+fn parse_update_output(lines: Vec<String>) -> UpdateResult {
+    let joined = lines.join("\n");
+    let mut res = UpdateResult { revision: reached_revision(&joined), output: lines, ..UpdateResult::default() };
+    for line in &res.output {
+        if let Some((col0, col1, col3)) = parse_svn_action_line(line) {
+            if col0 == b'C' || col1 == b'C' || col3 == b'C' {
+                res.conflicted += 1;
+                continue;
+            }
+            match if col0 != b' ' { col0 } else { col1 } {
+                b'U' | b'R' => res.updated += 1,
+                b'A' => res.added += 1,
+                b'D' => res.deleted += 1,
+                b'G' => res.merged += 1,
+                _ => {}
+            }
+        }
+    }
+    res
+}
+
 /// The revision `svn update` / `switch` / `checkout` reports reaching: `At
 /// revision 7.`, `Updated to revision 7.`, `Checked out revision 7.`, and per
 /// target `Updated 'a' to r7.`
@@ -310,10 +387,61 @@ impl WorkingCopy {
         Ok((reached, updated_items(&out)))
     }
 
+    /// `svn update` with IDEA Update Directory options (revision, depth, set-depth, ignore-externals)
+    /// and streaming output.
+    pub fn update_with_options(
+        &self,
+        paths: &[PathBuf],
+        opts: &UpdateOptions,
+        cancel: &CancellationToken,
+        on_line: &dyn Fn(String),
+    ) -> IdeResult<UpdateResult> {
+        let rev = opts.revision.as_deref().map(str::trim).filter(|r| !r.is_empty()).unwrap_or("HEAD");
+        if rev != "HEAD" && !rev.chars().all(|c| c.is_ascii_digit()) {
+            return Err(IdeError::invalid("Revision must be HEAD or a positive number"));
+        }
+        let mut argv = args(["update", "--accept", "postpone", "-r", rev]);
+        if let Some(depth) = opts.depth {
+            let flag = if opts.set_depth { "--set-depth" } else { "--depth" };
+            argv.extend(args([flag, depth.arg()]));
+        }
+        if opts.ignore_externals {
+            argv.push("--ignore-externals".into());
+        }
+        argv.extend(targets(&self.paths_or_root(paths)?));
+        let collected = parking_lot::Mutex::new(Vec::new());
+        let tee = |line: String| {
+            on_line(line.clone());
+            collected.lock().push(line);
+        };
+        self.remote_streaming(&argv, Some(cancel), &tee)?;
+        let _ = self.refresh();
+        Ok(parse_update_output(collected.into_inner()))
+    }
+
     /// `svn cleanup`: finishes or rolls back an interrupted operation and releases its lock.
     pub fn cleanup(&self, cancel: &CancellationToken) -> IdeResult<()> {
         // The lock an interrupted operation leaves is the checkout's, wherever this folder is in it.
         self.remote(&[args(["cleanup"]), vec![target(self.wc_root())]].concat(), Some(cancel)).map(|_| ())
+    }
+
+    /// `svn cleanup` with optional unversioned/ignored removal, externals, and pristine vacuuming.
+    pub fn cleanup_with_options(&self, opts: &CleanupOptions, cancel: &CancellationToken) -> IdeResult<()> {
+        let mut argv = args(["cleanup"]);
+        if opts.remove_unversioned {
+            argv.push("--remove-unversioned".into());
+        }
+        if opts.remove_ignored {
+            argv.push("--remove-ignored".into());
+        }
+        if opts.include_externals {
+            argv.push("--include-externals".into());
+        }
+        if opts.vacuum_pristines {
+            argv.push("--vacuum-pristines".into());
+        }
+        argv.push(target(self.wc_root()));
+        self.remote(&argv, Some(cancel)).map(|_| ())
     }
 
     /// Marks the conflicts of `paths` resolved, keeping `accept`'s side.
@@ -834,11 +962,46 @@ impl WorkingCopy {
         xml::properties(&self.run(&[args(["proplist", "-v", "--xml"]), vec![target(path)]].concat())?)
     }
 
+    /// Working copy vs `BASE` properties of `path`. Newly scheduled items have an empty `BASE`.
+    pub fn properties_diff(&self, path: &Path) -> IdeResult<Vec<PropertyDiff>> {
+        let working: std::collections::BTreeMap<String, String> = self.properties(path)?.into_iter().collect();
+        let base: std::collections::BTreeMap<String, String> =
+            match self.run(&[args(["proplist", "-v", "--xml", "-r", "BASE"]), vec![target(path)]].concat()) {
+                Ok(out) => xml::properties(&out)?.into_iter().collect(),
+                Err(_) => std::collections::BTreeMap::new(),
+            };
+        let mut names: std::collections::BTreeSet<String> = working.keys().cloned().collect();
+        names.extend(base.keys().cloned());
+        Ok(names
+            .into_iter()
+            .map(|name| PropertyDiff { value: working.get(&name).cloned(), base_value: base.get(&name).cloned(), name })
+            .collect())
+    }
+
     /// Sets property `name` of `path` to `value`, or deletes it with `None`.
     pub fn set_property(&self, path: &Path, name: &str, value: Option<&str>) -> IdeResult<()> {
+        self.set_property_recursive(path, name, value, false)
+    }
+
+    /// Sets or deletes property `name` of `path`, optionally recursively (`-R`).
+    pub fn set_property_recursive(
+        &self,
+        path: &Path,
+        name: &str,
+        value: Option<&str>,
+        recursive: bool,
+    ) -> IdeResult<()> {
         self.require_inside(&[path.to_path_buf()])?;
         match value {
-            None => self.run(&[args(["propdel", "--", name]), vec![target(path)]].concat()).map(|_| ()),
+            None => {
+                let mut argv = args(["propdel"]);
+                if recursive {
+                    argv.push("-R".into());
+                }
+                argv.extend(args(["--", name]));
+                argv.push(target(path));
+                self.run(&argv).map(|_| ())
+            }
             Some(value) => {
                 let mut file = tempfile::NamedTempFile::new()?;
                 file.write_all(value.as_bytes())?;
@@ -848,6 +1011,9 @@ impl WorkingCopy {
                 if name.starts_with("svn:") {
                     argv.extend(args(["--encoding", "UTF-8"]));
                 }
+                if recursive {
+                    argv.push("-R".into());
+                }
                 argv.push("-F".into());
                 argv.push(file.path().into());
                 argv.extend(args(["--", name]));
@@ -855,6 +1021,18 @@ impl WorkingCopy {
                 self.run(&argv).map(|_| ())
             }
         }
+    }
+
+    /// Repository URL of `path` (`svn info --xml`).
+    pub fn url_of(&self, path: &Path) -> IdeResult<String> {
+        self.require_inside(&[path.to_path_buf()])?;
+        let out = self.run(&[args(["info", "--xml"]), vec![target(path)]].concat())?;
+        xml::info(&out)?
+            .into_iter()
+            .next()
+            .map(|info| info.url)
+            .filter(|url| !url.is_empty())
+            .ok_or_else(|| IdeError::invalid("Selected path is not under Subversion control"))
     }
 
     /// `svn checkout` of `url` into `dest` ("Get from Version Control").
