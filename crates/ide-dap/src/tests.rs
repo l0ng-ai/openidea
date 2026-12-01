@@ -4019,6 +4019,28 @@ async fn stop_detaches_from_an_attached_program() {
     assert_eq!(h.request("disconnect")["arguments"]["terminateDebuggee"], false);
 }
 
+/// Xcode Debug: lldb-dap attaches to the app a run launched suspended. Stop ends the app through
+/// the debugger; detaching would leave it stopped with the run's SIGTERM, holding the simulator.
+#[tokio::test]
+async fn stop_ends_a_native_program_a_run_started_for_the_debugger() {
+    let h = harness(Script::default());
+    let linked = |adapter: &str| LaunchConfig {
+        adapter: adapter.into(),
+        request: "attach".into(),
+        extra_json: Some(json!({ RUN_LINK: 7, "pid": 4242 }).to_string()),
+        ..config()
+    };
+    let id = h.start(linked("lldb-dap")).await.unwrap();
+    h.manager.stop(id).await.unwrap();
+    assert_eq!(h.request("disconnect")["arguments"]["terminateDebuggee"], true);
+
+    // Another adapter's attach to a run (a Gradle test worker JVM) still only detaches.
+    let h = harness(Script::default());
+    let id = h.start(linked("debugpy")).await.unwrap();
+    h.manager.stop(id).await.unwrap();
+    assert_eq!(h.request("disconnect")["arguments"]["terminateDebuggee"], false);
+}
+
 #[tokio::test]
 async fn cell_breakpoints_go_only_to_their_notebooks_kernel_session() {
     use crate::jvm_memory::test_support::bare_session_of;

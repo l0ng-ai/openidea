@@ -9,9 +9,10 @@
 
 use ide_core::{IdeError, IdeResult};
 use quick_xml::{Reader, XmlVersion, events::Event};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct XcodeScheme {
@@ -353,7 +354,11 @@ fn sh_quote(s: &str) -> String {
 /// The script a run executes: build, boot the simulator and show it (Xcode 27 replaced the
 /// Simulator app with DeviceHub), install, then launch with the app's output on the console.
 /// The app's arguments follow the script as `$@`. `simctl` passes SIGTERM on to the app but not
-/// the SIGINT a Stop sends, so the script turns that into a SIGTERM. With `wait_for_debugger` the
+/// the SIGINT a Stop sends, so the script turns that into a SIGTERM. A SIGTERM the app never acts
+/// on (a debugger held it) would leave `simctl` waiting for it forever, and the simulator would
+/// keep the next launch or test waiting too: after 3 s the app is terminated through the
+/// simulator (in the background: that waits too while a debugger holds the app), and after 5 s
+/// `simctl` is killed. With `wait_for_debugger` the
 /// app stays suspended until a debugger attaches; the script prints `<bundle id>: <pid>` for it
 /// (simctl prints that line too, but holds it back until it exits when its output is a pipe).
 pub fn launch_script(
@@ -374,10 +379,18 @@ pub fn launch_script(
          set +e\n\
          xcrun simctl launch --console-pty --terminate-running-process{wait} {udid} {bundle_id} \"$@\" &\n\
          launch=$!\n\
-         trap 'kill -TERM $launch 2>/dev/null' INT TERM\n\
+         trap 'stopped=1; kill -TERM $launch 2>/dev/null' INT TERM\n\
          {announce}\
          wait $launch; status=$?\n\
-         while kill -0 $launch 2>/dev/null; do wait $launch; status=$?; done\n\
+         tries=0\n\
+         while kill -0 $launch 2>/dev/null; do\n\
+         if [ -z \"$stopped\" ]; then wait $launch; status=$?; continue; fi\n\
+         tries=$((tries + 1))\n\
+         if [ $tries -eq 15 ]; then xcrun simctl terminate {udid} {bundle_id} >/dev/null 2>&1 & fi\n\
+         if [ $tries -ge 25 ]; then kill -KILL $launch 2>/dev/null; fi\n\
+         sleep 0.2\n\
+         done\n\
+         if [ -n \"$stopped\" ]; then wait $launch 2>/dev/null; s=$?; [ $s -eq 127 ] || status=$s; fi\n\
          exit $status\n",
         build.join(" "),
         wait = if wait_for_debugger { " --wait-for-debugger" } else { "" },
@@ -465,39 +478,147 @@ fn output(dir: &Path, program: &str, args: &[String]) -> IdeResult<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Where a run of `params` builds: [`MAC_DESTINATION`] when the scheme's app runs on the Mac
-/// ([`runs_on_mac`]), else `id=<udid>` of the configured simulator or the default one. A Clean
-/// Build Folder of the configuration uses the same destination.
-pub fn destination(dir: &Path, params: &BTreeMap<String, String>) -> IdeResult<String> {
-    let simulator = params.get(SIMULATOR_PARAM).map_or("", String::as_str);
-    let args =
-        [build_args(params, None).map_err(IdeError::invalid)?, vec!["-showBuildSettings".into(), "-json".into()]]
-            .concat();
-    if runs_on_mac(&output(dir, "xcodebuild", &args)?, simulator).map_err(IdeError::invalid)? {
-        return Ok(MAC_DESTINATION.to_owned());
+/// Reports a step of [`prepare`] to the run's console while no process is running yet.
+pub type Progress<'a> = &'a dyn Fn(&str);
+
+/// Build settings read by [`build_settings`], by working directory and `xcodebuild` arguments,
+/// with the [`project_stamp`] they were read at.
+type SettingsCache = HashMap<(PathBuf, Vec<String>), (u64, String)>;
+static SETTINGS: LazyLock<Mutex<SettingsCache>> = LazyLock::new(Default::default);
+
+/// `read()` (the settings for `key`), or what it returned before while the project's `stamp` is
+/// unchanged. Failures are not kept.
+fn cached_settings(
+    key: (PathBuf, Vec<String>),
+    stamp: u64,
+    read: impl FnOnce() -> IdeResult<String>,
+) -> IdeResult<String> {
+    if let Some((at, settings)) = SETTINGS.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
+        && *at == stamp
+    {
+        return Ok(settings.clone());
     }
-    let udid = match Some(simulator.trim()).filter(|s| !s.is_empty() && *s != MAC) {
-        Some(udid) => udid.to_owned(),
-        None => default_simulator(dir).ok_or_else(|| IdeError::unavailable("No iOS simulator is available"))?,
-    };
-    Ok(format!("id={udid}"))
+    let settings = read()?;
+    SETTINGS.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (stamp, settings.clone()));
+    Ok(settings)
+}
+
+/// Folders [`project_stamp`] doesn't look into: dependencies and build output.
+const UNSTAMPED_DIRS: [&str; 7] =
+    ["SourcePackages", "Pods", "Carthage", "DerivedData", "build", "node_modules", "Tuist"];
+
+/// A hash of the paths and modification times of the files in `dir` that decide build settings:
+/// `project.pbxproj`, `contents.xcworkspacedata`, `*.xcscheme`, `*.xcconfig` and
+/// `Package.resolved`, four levels deep, outside hidden and [`UNSTAMPED_DIRS`] folders. A change
+/// there (Tuist or XcodeGen regenerating the project, an edited xcconfig) reads the settings again.
+/// An xcconfig deeper than that, or an `#include` from outside `dir`, is missed until the IDE restarts.
+pub fn project_stamp(dir: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    fn walk(dir: &Path, depth: u32, hasher: &mut std::collections::hash_map::DefaultHasher) {
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                if depth > 1 && !name.starts_with('.') && !UNSTAMPED_DIRS.contains(&name.as_ref()) {
+                    walk(&entry.path(), depth - 1, hasher);
+                }
+            } else if name == "project.pbxproj"
+                || name == "contents.xcworkspacedata"
+                || name == "Package.resolved"
+                || name.ends_with(".xcscheme")
+                || name.ends_with(".xcconfig")
+            {
+                entry.path().hash(hasher);
+                meta.modified().ok().hash(hasher);
+            }
+        }
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    // `App.xcodeproj/xcshareddata/xcschemes/App.xcscheme` is four levels below `dir`.
+    walk(dir, 4, &mut hasher);
+    hasher.finish()
+}
+
+/// `xcodebuild -showBuildSettings -json` of `params` for `destination`, read once while the
+/// project's files are unchanged ([`project_stamp`]): a large workspace takes 10 s or more for it.
+fn build_settings(
+    dir: &Path,
+    params: &BTreeMap<String, String>,
+    destination: Option<&str>,
+    progress: Progress,
+) -> IdeResult<String> {
+    let args = [
+        build_args(params, destination).map_err(IdeError::invalid)?,
+        vec!["-showBuildSettings".into(), "-json".into()],
+    ]
+    .concat();
+    cached_settings((dir.to_path_buf(), args.clone()), project_stamp(dir), || {
+        let scheme = params.get("scheme").map_or("", |s| s.trim());
+        progress(&format!("Reading the build settings of scheme {scheme}…"));
+        let started = std::time::Instant::now();
+        let settings = output(dir, "xcodebuild", &args)?;
+        progress(&format!("Read the build settings in {:.1} s", started.elapsed().as_secs_f64()));
+        Ok(settings)
+    })
+}
+
+/// Where a run of `params` builds and the build settings for it: [`MAC_DESTINATION`] when the
+/// scheme's app runs on the Mac ([`runs_on_mac`]), else `id=<udid>` of the configured simulator
+/// or device, or the default simulator. A Clean Build Folder of the configuration uses the same
+/// destination. The settings are read once for the simulator or device, which also tells whether
+/// the app runs on the Mac instead; only a Mac app, or a scheme without that destination, reads
+/// them again.
+fn run_target(dir: &Path, params: &BTreeMap<String, String>, progress: Progress) -> IdeResult<(String, String)> {
+    let simulator = params.get(SIMULATOR_PARAM).map_or("", String::as_str);
+    let configured = Some(simulator.trim()).filter(|s| !s.is_empty() && *s != MAC).map(str::to_owned);
+    let udid = configured.or_else(|| if simulator.trim() == MAC { None } else { default_simulator(dir) });
+    if let Some(udid) = &udid {
+        let device = format!("id={udid}");
+        if let Ok(settings) = build_settings(dir, params, Some(&device), progress)
+            && !runs_on_mac(&settings, simulator).map_err(IdeError::invalid)?
+        {
+            return Ok((device, settings));
+        }
+    }
+    if runs_on_mac(&build_settings(dir, params, None, progress)?, simulator).map_err(IdeError::invalid)? {
+        return Ok((MAC_DESTINATION.to_owned(), build_settings(dir, params, Some(MAC_DESTINATION), progress)?));
+    }
+    let udid = udid
+        .or_else(|| default_simulator(dir))
+        .ok_or_else(|| IdeError::unavailable("No iOS simulator is available"))?;
+    let device = format!("id={udid}");
+    Ok((device.clone(), build_settings(dir, params, Some(&device), progress)?))
+}
+
+/// Where a run of `params` builds ([`run_target`]).
+pub fn destination(dir: &Path, params: &BTreeMap<String, String>) -> IdeResult<String> {
+    Ok(run_target(dir, params, &|_| {})?.0)
 }
 
 /// Turns a `kind = "xcode"` configuration into the process that builds, installs and launches
 /// its scheme on the simulator, or on the physical device whose UDID [`SIMULATOR_PARAM`] holds. `dir` is the run's working directory; it builds in Xcode's
 /// DerivedData location ([`build_args`]). The configuration's environment reaches a simulator app as `SIMCTL_CHILD_*`.
 /// A macOS app ([`runs_on_mac`]) is built for `platform=macOS` and run directly, with no simulator.
-pub fn prepare(dir: &Path, config: &mut crate::RunConfig) -> IdeResult<()> {
+/// The steps that take a while before the process starts go to `progress`.
+pub fn prepare(dir: &Path, config: &mut crate::RunConfig, progress: Progress) -> IdeResult<()> {
     if !cfg!(target_os = "macos") {
         return Err(IdeError::unavailable("Xcode schemes run on macOS only"));
     }
     let params = &config.extras.params;
-    let show =
-        |args: &[String]| output(dir, "xcodebuild", &[args, &["-showBuildSettings".into(), "-json".into()]].concat());
-    let destination = destination(dir, params)?;
+    // A physical device that can't take the app says so before the build settings are read.
+    let configured = params.get(SIMULATOR_PARAM).map(|s| s.trim()).filter(|s| !s.is_empty() && *s != MAC);
+    let devices = crate::simulator::devices(dir);
+    if let Some(reason) = configured.and_then(|u| devices.iter().find(|d| d.udid == u)).and_then(device_unready) {
+        return Err(IdeError::unavailable(reason));
+    }
+    let (destination, settings) = run_target(dir, params, progress)?;
     if destination == MAC_DESTINATION {
         let args = build_args(params, Some(MAC_DESTINATION)).map_err(IdeError::invalid)?;
-        let executable = mac_executable(&show(&args)?).map_err(IdeError::invalid)?;
+        let executable = mac_executable(&settings).map_err(IdeError::invalid)?;
         let app_args = crate::import::split_args(params.get("arguments").map_or("", String::as_str));
         config.command = "/bin/sh".into();
         config.args = ["-c".to_owned(), mac_launch_script(&args, &executable), "xcode-run".to_owned()]
@@ -509,12 +630,8 @@ pub fn prepare(dir: &Path, config: &mut crate::RunConfig) -> IdeResult<()> {
         return Ok(());
     }
     let udid = destination.trim_start_matches("id=").to_owned();
-    let device = crate::simulator::devices(dir).into_iter().find(|d| d.udid == udid);
-    if let Some(reason) = device.as_ref().and_then(device_unready) {
-        return Err(IdeError::unavailable(reason));
-    }
+    let device = devices.into_iter().find(|d| d.udid == udid);
     let args = build_args(params, Some(&destination)).map_err(IdeError::invalid)?;
-    let settings = show(&args)?;
     let (app, bundle_id) = built_app(&settings, device.is_some()).map_err(IdeError::invalid)?;
     let app_args = crate::import::split_args(params.get("arguments").map_or("", String::as_str));
     let wait = params.get(WAIT_FOR_DEBUGGER_PARAM).is_some_and(|v| !v.trim().is_empty());
@@ -659,6 +776,56 @@ mod tests {
         config.extras.params.insert(RESULT_BUNDLE_PARAM.into(), "/cov/r.xcresult".into());
         prepare_test(&mut config, dir.path(), dir.path()).unwrap();
         assert_eq!(config.args[3..], ["-resultBundlePath", "/cov/r.xcresult"]);
+    }
+
+    #[test]
+    fn build_settings_are_read_again_only_when_the_project_changes() {
+        let key = |n: &str| (PathBuf::from("/settings-cache-test"), vec![n.to_owned()]);
+        let reads = std::cell::Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            Ok(format!("settings {}", reads.get()))
+        };
+        assert_eq!(cached_settings(key("a"), 1, read).unwrap(), "settings 1");
+        assert_eq!(cached_settings(key("a"), 1, read).unwrap(), "settings 1");
+        assert_eq!(reads.get(), 1);
+        // Other arguments (scheme, destination) are read on their own.
+        assert_eq!(cached_settings(key("b"), 1, read).unwrap(), "settings 2");
+        // The project changed.
+        assert_eq!(cached_settings(key("a"), 2, read).unwrap(), "settings 3");
+        // A failed read is not kept.
+        assert!(cached_settings(key("c"), 1, || Err(IdeError::invalid("no"))).is_err());
+        assert_eq!(cached_settings(key("c"), 1, read).unwrap(), "settings 4");
+    }
+
+    #[test]
+    fn the_project_stamp_follows_the_files_that_decide_build_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let schemes = root.join("App.xcodeproj/xcshareddata/xcschemes");
+        fs::create_dir_all(&schemes).unwrap();
+        fs::write(root.join("App.xcodeproj/project.pbxproj"), "a").unwrap();
+        let first = project_stamp(root);
+        assert_eq!(project_stamp(root), first);
+        // Sources and dependencies don't count.
+        fs::create_dir_all(root.join("Sources")).unwrap();
+        fs::write(root.join("Sources/App.swift"), "let a = 1").unwrap();
+        fs::create_dir_all(root.join("SourcePackages/checkouts/Lib/Lib.xcodeproj")).unwrap();
+        fs::write(root.join("SourcePackages/checkouts/Lib/Lib.xcodeproj/project.pbxproj"), "x").unwrap();
+        fs::create_dir_all(root.join(".build")).unwrap();
+        fs::write(root.join(".build/Base.xcconfig"), "x").unwrap();
+        assert_eq!(project_stamp(root), first);
+        // A new shared scheme, an xcconfig, and a regenerated project do.
+        fs::write(schemes.join("App.xcscheme"), "<Scheme/>").unwrap();
+        let with_scheme = project_stamp(root);
+        assert_ne!(with_scheme, first);
+        fs::create_dir_all(root.join("Configs")).unwrap();
+        fs::write(root.join("Configs/Debug.xcconfig"), "A = 1").unwrap();
+        let with_config = project_stamp(root);
+        assert_ne!(with_config, with_scheme);
+        let pbxproj = fs::File::options().write(true).open(root.join("App.xcodeproj/project.pbxproj")).unwrap();
+        pbxproj.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+        assert_ne!(project_stamp(root), with_config);
     }
 
     #[test]
@@ -887,6 +1054,56 @@ mod tests {
              xcrun [simctl] [launch] [--console-pty] [--terminate-running-process] [U1] [dev.example.App] [--greeting] [hi there]\n\
              terminated\n"
         );
+    }
+
+    /// A Stop whose SIGTERM `simctl launch` never acts on (the app was held by a debugger) still
+    /// ends the run: the app is terminated through the simulator and `simctl` is killed.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_ends_a_launch_that_ignores_sigterm() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let stub = |tool: &str, then: &str| {
+            let path = dir.path().join(tool);
+            let body = format!(
+                "#!/bin/sh\nprintf '{tool}' >> \"$LOG\"; printf ' [%s]' \"$@\" >> \"$LOG\"; echo >> \"$LOG\"\n{then}"
+            );
+            fs::write(&path, body).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        stub("xcodebuild", "");
+        stub("open", "");
+        stub("xcrun", "[ \"$2\" = launch ] || exit 0\ntrap '' TERM\nwhile :; do sleep 0.05; done\n");
+        let script = launch_script(&[], "U1", Path::new("/dd/A.app"), "dev.example.App", false);
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", &script, "xcode-run"])
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+            .env("LOG", &log)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let launched = || fs::read_to_string(&log).unwrap_or_default().contains("[launch]");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !launched() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let stopped = std::time::Instant::now();
+        unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+        let deadline = stopped + std::time::Duration::from_secs(15);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                // The stub `simctl` ignores SIGTERM: take its whole group down with the script.
+                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+                let _ = child.wait();
+                panic!("the run never ended after Stop");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(stopped.elapsed() < std::time::Duration::from_secs(8), "ended after {:?}", stopped.elapsed());
+        assert!(fs::read_to_string(&log).unwrap().ends_with("xcrun [simctl] [terminate] [U1] [dev.example.App]\n"));
     }
 
     /// The device script builds, installs and launches through devicectl, turns a Stop's SIGINT

@@ -52,8 +52,19 @@ export function editCommand(command: "undo" | "redo" | "cut" | "copy" | "paste" 
     }
     if (command === "selectAll" && selectReadingPane(document.activeElement)) return;
     if (command === "paste") {
-      void readClipboardPlainText().then((text) => document.execCommand("insertText", false, text));
-      return;
+      const focused = document.activeElement;
+      const view = focused instanceof HTMLElement ? EditorView.findFromDOM(focused) : null;
+      const selection = view && view.contentDOM === focused ? view.state.selection : undefined;
+      return readClipboardPlainText().then((text) => {
+        if (view && selection?.ranges.some((range) => !range.empty)) {
+          // CodeMirror owns the selection, including Vim's Visual range. Replace it in
+          // one transaction so any cursor update sees the finished paste.
+          if (text && focused === document.activeElement && view.state.selection.eq(selection) && !view.state.readOnly)
+            view.dispatch(view.state.replaceSelection(text), { userEvent: "input.paste", scrollIntoView: true });
+        } else {
+          document.execCommand("insertText", false, text);
+        }
+      });
     }
     document.execCommand(command);
   };

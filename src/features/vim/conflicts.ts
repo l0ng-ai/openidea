@@ -47,13 +47,21 @@ const byStroke = new Map(VIM_KEYS.map((k) => [normalizeBinding(k.stroke), k]));
 /**
  * IdeaVim hands these strokes to the IDE in one Vim mode only: an editing mode pastes,
  * Visual mode copies. Every other mode keeps the stroke's Vim meaning, so Ctrl+V still
- * starts a Visual block in Normal mode.
+ * starts a Visual block in Normal and Visual mode.
  */
 const MODE_ACTIONS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   "Ctrl+V": { insert: "edit.paste" },
   "Shift+Insert": { insert: "edit.paste" },
   "Ctrl+C": { visual: "edit.copy" },
 };
+
+/** Paste strokes: given to the IDE in Visual mode, they replace the selection (IdeaVim's `ideaput`). */
+const PASTE_STROKES = new Set(["Ctrl+V", "Shift+Insert"]);
+
+/** The IDE action for a stroke the user gave to the IDE, in a mode where it acts on the selection. */
+export function ideActionFor(stroke: string, mode: string | null | undefined): string | null {
+  return mode === "visual" && PASTE_STROKES.has(normalizeBinding(stroke)) ? "edit.paste" : modeAction(stroke, mode);
+}
 
 /** The IDE action that replaces Vim's meaning of `stroke` in `mode`, if the mode changes it. */
 export function modeAction(stroke: string, mode: string | null | undefined): string | null {
