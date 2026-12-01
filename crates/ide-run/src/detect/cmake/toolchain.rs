@@ -43,15 +43,42 @@ pub fn tools(toolchain: &Toolchain) -> Tools {
     }
 }
 
-/// Folds `toolchain` into `profile`: cache variables the profile's own CMake options do not
-/// already set, the generator a MinGW build tool needs, `PATH`, and the programs to run.
+fn is_ninja(tool: &str) -> bool {
+    Path::new(tool).file_stem().is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case("ninja"))
+}
+
+/// Whether `generator` (empty: CMake's default) can drive `tool`: Visual Studio and Xcode use
+/// their own, Ninja generators need Ninja, Makefile generators a make.
+fn drives(generator: &str, tool: &str) -> bool {
+    let generator = generator.trim();
+    if generator.is_empty() {
+        true
+    } else if generator.starts_with("Ninja") {
+        is_ninja(tool)
+    } else if generator.ends_with("Makefiles") {
+        !is_ninja(tool)
+    } else {
+        false
+    }
+}
+
+/// Folds `toolchain` into `profile`: cache variables the profile does not already set (by its
+/// CMake options or its preset), the generator a MinGW build tool needs, `PATH`, and the
+/// programs to run.
 pub fn apply(profile: &mut CMakeProfile, toolchain: &Toolchain) {
     let tools = tools(toolchain);
+    let preset = profile.preset.as_ref();
     let sets = |name: &str| {
         profile.cmake_args.iter().any(|a| {
             a.strip_prefix("-D")
                 .is_some_and(|d| d.starts_with(&format!("{name}=")) || d.starts_with(&format!("{name}:")))
-        })
+        }) || preset.is_some_and(|p| p.cache_variables.iter().any(|v| v == name))
+    };
+    // A toolchain file picks the compilers and the build tool.
+    let toolchain_file = sets("CMAKE_TOOLCHAIN_FILE") || preset.is_some_and(|p| p.toolchain_file);
+    let fits = |name: &str, value: &str| match name {
+        "CMAKE_MAKE_PROGRAM" => drives(&profile.generator, value),
+        _ => true,
     };
     let defines: Vec<String> = [
         ("CMAKE_C_COMPILER", &tools.c_compiler),
@@ -59,7 +86,7 @@ pub fn apply(profile: &mut CMakeProfile, toolchain: &Toolchain) {
         ("CMAKE_MAKE_PROGRAM", &tools.build_tool),
     ]
     .into_iter()
-    .filter(|(name, _)| !sets(name))
+    .filter(|(name, value)| !toolchain_file && !sets(name) && value.as_deref().is_some_and(|v| fits(name, v)))
     .filter_map(|(name, value)| Some(format!("-D{name}={}", value.as_ref()?)))
     .collect();
     profile.cmake_args.splice(0..0, defines);
@@ -71,9 +98,7 @@ pub fn apply(profile: &mut CMakeProfile, toolchain: &Toolchain) {
         && profile.generator.trim().is_empty()
         && !sets_generator
     {
-        let ninja = tools.build_tool.as_deref().is_some_and(|t| {
-            Path::new(t).file_stem().is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case("ninja"))
-        });
+        let ninja = tools.build_tool.as_deref().is_some_and(is_ninja);
         profile.generator = if ninja { "Ninja" } else { "MinGW Makefiles" }.into();
     }
     if let Some(dir) = tools.path {

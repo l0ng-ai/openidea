@@ -139,6 +139,15 @@ pub fn load(root: &Path) -> Result<Vec<CMakeProfile>, String> {
         if let Some(jobs) = build_preset.as_ref().and_then(|(_, b)| b["jobs"].as_u64()) {
             build_args.extend(["-j".to_owned(), jobs.to_string()]);
         }
+        // `null` unsets a variable an inherited preset set.
+        let cache_variables: Vec<String> = preset.value["cacheVariables"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(_, value)| !value.is_null())
+            .map(|(key, _)| key.clone())
+            .collect();
+        let toolchain_file = preset.value["toolchainFile"].as_str().is_some_and(|f| !f.trim().is_empty());
         profiles.push(CMakeProfile {
             name: name.clone(),
             build_type,
@@ -158,6 +167,8 @@ pub fn load(root: &Path) -> Result<Vec<CMakeProfile>, String> {
                 configure: name.clone(),
                 build: build_preset.map(|(name, _)| name),
                 test: companion(&test)?.map(|(name, _)| name),
+                cache_variables,
+                toolchain_file,
             }),
         });
     }
@@ -626,5 +637,52 @@ mod tests {
         assert_eq!(profiles(root.path(), &settings, &[]), Some(vec![]));
         settings.profiles = None;
         assert_eq!(profiles(root.path(), &settings, &[]), None);
+    }
+
+    #[test]
+    fn a_toolchain_leaves_what_the_preset_sets_alone() {
+        let root = tempfile::tempdir().unwrap();
+        write(
+            root.path(),
+            PROJECT,
+            json!({"version": 3, "configurePresets": [
+                {"name": "base", "hidden": true, "binaryDir": "out/${presetName}",
+                    "cacheVariables": {"CMAKE_C_COMPILER": "clang", "CMAKE_MAKE_PROGRAM": "/opt/make"}},
+                {"name": "cache", "inherits": "base", "generator": "Unix Makefiles",
+                    "cacheVariables": {"CMAKE_MAKE_PROGRAM": null}},
+                {"name": "file", "generator": "Unix Makefiles", "binaryDir": "out/file", "toolchainFile": "cross.cmake"},
+                {"name": "file-var", "binaryDir": "out/file-var",
+                    "cacheVariables": {"CMAKE_TOOLCHAIN_FILE": "cross.cmake"}},
+                {"name": "vs", "generator": "Visual Studio 17 2022", "binaryDir": "out/vs"},
+                {"name": "multi", "generator": "Ninja Multi-Config", "binaryDir": "out/multi"},
+                {"name": "plain", "binaryDir": "out/plain"}]}),
+        );
+        let settings = CMakeSettings {
+            enabled_presets: ["cache", "file", "file-var", "vs", "multi", "plain"].map(String::from).to_vec(),
+            ..Default::default()
+        };
+        let mingw = Toolchain {
+            name: "MinGW".into(),
+            kind: ide_core::settings::ToolchainKind::MinGw,
+            path: "/mingw".into(),
+            ..Default::default()
+        };
+        let used = profiles(root.path(), &settings, &[mingw]).unwrap();
+        let defines = |name: &str| -> Vec<String> {
+            let profile = used.iter().find(|p| p.name == name).unwrap();
+            profile
+                .cmake_args
+                .iter()
+                .filter_map(|a| a.strip_prefix("-D")?.split('=').next().map(String::from))
+                .collect()
+        };
+        // Its own compiler stays; the make program it unset again comes from the toolchain.
+        assert_eq!(defines("cache"), ["CMAKE_CXX_COMPILER", "CMAKE_MAKE_PROGRAM"]);
+        assert!(defines("file").is_empty());
+        assert!(defines("file-var").is_empty());
+        // Visual Studio builds with MSBuild, Ninja Multi-Config with Ninja: never mingw32-make.
+        assert_eq!(defines("vs"), ["CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER"]);
+        assert_eq!(defines("multi"), ["CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER"]);
+        assert_eq!(defines("plain"), ["CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER", "CMAKE_MAKE_PROGRAM"]);
     }
 }

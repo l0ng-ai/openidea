@@ -678,6 +678,15 @@ pub struct CMakePresetRef {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub test: Option<String>,
+    /// Cache variables the resolved preset sets itself, read when presets are loaded (never
+    /// saved): a toolchain does not override them.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub cache_variables: Vec<String>,
+    /// The preset names a toolchain file, which picks the compilers.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub toolchain_file: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

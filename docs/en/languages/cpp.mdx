@@ -112,7 +112,7 @@ The IDE follows `include`, `inherits` and conditions (`equals`, `inList`, `match
 
 **Settings › Build, Execution, Deployment › Toolchains** lists the toolchains for every project; the first is the default. A toolchain is **System** (tools from the paths you give, else from `PATH`) or **MinGW** (a MinGW or MSYS2 directory: its `bin` goes first on `PATH`, with `gcc`, `g++`, `mingw32-make` and `gdb` from there, and the `MinGW Makefiles` generator unless the build tool is Ninja). **Detect MinGW** adds the MSYS2 environments and MinGW installs found in their usual places.
 
-Each tool can be set: **CMake** (configure, build, and the `ctest` next to it), **Build Tool** (`CMAKE_MAKE_PROGRAM`), **C Compiler** and **C++ Compiler** (`CMAKE_C_COMPILER`, `CMAKE_CXX_COMPILER`, unless the profile's options set them), and **Debugger** (preferred over lldb-dap for the profile's run configurations). Under each one the page shows the executable it resolves to and its version.
+Each tool can be set: **CMake** (configure, build, and the `ctest` next to it), **Build Tool** (`CMAKE_MAKE_PROGRAM`), **C Compiler** and **C++ Compiler** (`CMAKE_C_COMPILER`, `CMAKE_CXX_COMPILER`), and **Debugger** (preferred over lldb-dap for the profile's run configurations). Under each one the page shows the executable it resolves to and its version. A toolchain never overrides what the profile sets itself: a variable among its CMake options or its preset's `cacheVariables`, the compilers and build tool when it names a toolchain file, and the build tool when its generator cannot use it (Visual Studio, Xcode, or Ninja with a make).
 
 ### Makefiles
 

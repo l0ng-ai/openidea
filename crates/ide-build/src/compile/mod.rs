@@ -1740,7 +1740,7 @@ mod tests {
             preset: Some(ide_core::settings::CMakePresetRef {
                 configure: "dev".into(),
                 build: Some("dev-build".into()),
-                test: None,
+                ..Default::default()
             }),
             ..CMakeProfile::default()
         };
