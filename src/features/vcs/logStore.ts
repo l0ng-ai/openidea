@@ -325,7 +325,9 @@ export function renameBranchInLogFilters(repo: string, from: string, to: string)
   const { roots: listed, branchRoots } = useVcs.getState();
   const group = (root: string) => branchRoots[root] ?? root;
   const owns = (root: string) => group(root) === group(repo);
-  const other = (root: string) => (listed.includes(root) || root in branchRoots) && !owns(root);
+  const isListed = (root: string) => listed.includes(root) || root in branchRoots;
+  // A repository no longer listed (its mapping removed meanwhile) can't be told apart: as before.
+  const other = (root: string) => isListed(repo) && isListed(root) && !owns(root);
   const tabRoots = (tab: LogTab | undefined) =>
     tab?.repositories?.length ? tab.repositories : tab?.repo ? [tab.repo] : [];
   const renamed = (filters: LogFilters, tab: LogTab | undefined): LogFilters | null => {

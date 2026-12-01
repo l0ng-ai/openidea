@@ -180,6 +180,15 @@ describe("renameBranchInLogFilters", () => {
     expect(useGitLog.getState().filters.branches).toEqual(["renamed"]);
   });
 
+  it("renames as before when the renamed repository is no longer listed", () => {
+    project("/B");
+    useVcs.setState({ roots: ["/B"] });
+    const tab = openLogTab("branch", "topic");
+    selectGitTab("log");
+    renameBranchInLogFilters("/gone", "topic", "renamed");
+    expect(useGitLog.getState().logTabs.find((t) => t.id === tab)!.target).toBe("renamed");
+  });
+
   it("keeps a branch filter that queries only other repositories", () => {
     project("/A");
     useVcs.setState({ roots: ["/A", "/B"] });
