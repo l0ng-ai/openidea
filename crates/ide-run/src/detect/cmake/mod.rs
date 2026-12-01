@@ -1,5 +1,6 @@
 //! CMake targets come from the File API codemodel, including evaluated subdirectories.
 
+pub mod cache;
 pub mod file_api;
 pub mod presets;
 pub mod toolchain;

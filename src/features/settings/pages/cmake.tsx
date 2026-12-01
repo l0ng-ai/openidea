@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type KeyboardEvent } from "react";
-import type { CMakeProfile_Serialize as ListedProfile } from "@/bindings";
+import type { CacheEntry, CMakeProfile_Serialize as ListedProfile } from "@/bindings";
 import { DEFAULT_CMAKE_PROFILE, type CMakeProfileValid, type ToolchainValid } from "@/platform/cmakeSettings";
 import { formatArgs, parseArgs } from "@/platform/commandLine";
 import { tx } from "@/platform/i18n";
@@ -68,6 +68,108 @@ function usePresets(): { presets: ListedProfile[]; error: string | null } {
     };
   }, []);
   return state;
+}
+
+/** `-DNAME=value` / `-DNAME:TYPE=value` among CMake options: the cache variable it sets. */
+export function cacheOverride(arg: string): { name: string; value: string } | null {
+  const match = /^-D([^=:]+)(?::[^=]*)?=(.*)$/s.exec(arg);
+  return match ? { name: match[1]!, value: match[2]! } : null;
+}
+
+/** CMake options with `name` set to `value` (replacing an earlier -D of it), or without it (`null`). */
+export function withCacheValue(args: string[], entry: Pick<CacheEntry, "name" | "kind">, value: string | null) {
+  const rest = args.filter((a) => cacheOverride(a)?.name !== entry.name);
+  return value === null ? rest : [...rest, `-D${entry.name}${entry.kind ? `:${entry.kind}` : ""}=${value}`];
+}
+
+/** CLion's Cache variables: the build directory's `CMakeCache.txt`, edited through CMake options. */
+function CacheVariables({
+  buildDir,
+  cmakeArgs,
+  readOnly,
+  onChange,
+}: {
+  buildDir: string;
+  cmakeArgs: string[];
+  readOnly: boolean;
+  onChange: (args: string[]) => void;
+}) {
+  const [entries, setEntries] = useState<CacheEntry[] | null>(null);
+  const [advanced, setAdvanced] = useState(false);
+  useEffect(() => {
+    let live = true;
+    call(commands.cmakeCache(buildDir))
+      .then((list) => live && setEntries(list))
+      .catch(() => live && setEntries([]));
+    return () => {
+      live = false;
+    };
+  }, [buildDir]);
+  const overrides = new Map(
+    cmakeArgs.flatMap((a) => {
+      const o = cacheOverride(a);
+      return o ? [[o.name, o.value] as const] : [];
+    }),
+  );
+  if (entries === null) return null;
+  // Variables set by the options but not in the cache yet are shown too (in bold, as user-defined).
+  const known = new Set(entries.map((e) => e.name));
+  const rows: CacheEntry[] = [
+    ...entries.filter((e) => advanced || !e.advanced || overrides.has(e.name)),
+    ...[...overrides.keys()]
+      .filter((name) => !known.has(name))
+      .map((name) => ({ name, kind: "", value: "", help: "", advanced: false })),
+  ];
+  return (
+    <Row label="Cache variables" stacked>
+      {entries.length === 0 ? (
+        <div className={styles.note}>
+          <T>No CMakeCache.txt yet: the variables show once the profile is configured.</T>
+        </div>
+      ) : (
+        <Checkbox label="Show advanced" checked={advanced} onChange={setAdvanced} />
+      )}
+      {rows.length > 0 && (
+        <table className={own.cache} aria-label={tx("Cache variables")}>
+          <tbody>
+            {rows.map((entry) => {
+              const overridden = overrides.get(entry.name);
+              const value = overridden ?? entry.value;
+              const set = (next: string | null) => onChange(withCacheValue(cmakeArgs, entry, next));
+              return (
+                <tr key={entry.name} className={overridden === undefined ? "" : own.overridden} title={entry.help}>
+                  <td className={own.cacheName}>{entry.name}</td>
+                  <td>
+                    {entry.kind === "BOOL" ? (
+                      <Checkbox
+                        aria-label={entry.name}
+                        checked={/^(ON|TRUE|YES|Y|1)$/i.test(value)}
+                        disabled={readOnly}
+                        onChange={(on) => set(on ? "ON" : "OFF")}
+                      />
+                    ) : (
+                      <Input
+                        aria-label={entry.name}
+                        className={styles.wide}
+                        value={value}
+                        readOnly={readOnly}
+                        onChange={(e) => set(e.target.value)}
+                      />
+                    )}
+                  </td>
+                  <td>
+                    {overridden !== undefined && !readOnly && (
+                      <IconButton icon="undo" title="Revert" size="small" onClick={() => set(null)} />
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+    </Row>
+  );
 }
 
 /** A copy of `profile` the user can edit: a saved profile with the next free name. */
@@ -302,6 +404,13 @@ export function CMakeProfiles() {
               ),
             )}
           </datalist>
+          <CacheVariables
+            key={index}
+            buildDir={current.buildDir || defaultBuildDir(current.buildType)}
+            cmakeArgs={current.cmakeArgs}
+            readOnly={readOnly}
+            onChange={(cmakeArgs) => update({ cmakeArgs })}
+          />
           <Row label="Environment" stacked>
             <TableEditor
               rows={Object.entries(current.env).map(([name, value]) => ({ name, value }))}

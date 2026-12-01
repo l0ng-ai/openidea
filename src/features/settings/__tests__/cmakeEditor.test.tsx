@@ -6,8 +6,9 @@ import { parseArgs } from "@/platform/commandLine";
 import { PageContext } from "../components/context";
 import { validateSettings } from "../model/schema";
 import { useSettingsDialog } from "../model/staging";
-import { CMakeProfiles } from "../pages/cmake";
+import { cacheOverride, CMakeProfiles, withCacheValue } from "../pages/cmake";
 
+const cache = vi.hoisted(() => ({ entries: [] as object[] }));
 const presets = vi.hoisted(() => ({ result: { status: "ok", data: { profiles: [], presetsError: null } } as object }));
 const presetProfiles = (names: string[]) => ({
   status: "ok",
@@ -29,7 +30,14 @@ const presetProfiles = (names: string[]) => ({
 });
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
-  return { ...real, commands: { ...real.commands, cmakeProfiles: vi.fn(async () => presets.result) } };
+  return {
+    ...real,
+    commands: {
+      ...real.commands,
+      cmakeProfiles: vi.fn(async () => presets.result),
+      cmakeCache: vi.fn(async () => ({ status: "ok", data: cache.entries })),
+    },
+  };
 });
 
 const savedDialog = useSettingsDialog.getState();
@@ -38,6 +46,7 @@ const CMAKE_CONTEXT = { pageId: "build.cmake", scope: "project" } as const;
 afterEach(() => {
   cleanup();
   presets.result = { status: "ok", data: { profiles: [], presetsError: null } };
+  cache.entries = [];
   useSettingsDialog.setState(savedDialog, true);
 });
 
@@ -193,4 +202,53 @@ it("hides the presets of a remote server that predates them", async () => {
   await act(async () => {});
   expect(screen.queryByText(/not available remotely/)).toBeNull();
   expect(screen.queryByRole("switch", { name: "Use CMakePresets.json" })).toBeNull();
+});
+
+it("edits cache variables through the profile's CMake options, as CLion", async () => {
+  const entry = (name: string, kind: string, value: string, advanced = false) => ({
+    name,
+    kind,
+    value,
+    help: "",
+    advanced,
+  });
+  cache.entries = [
+    entry("CMAKE_BUILD_TYPE", "STRING", "Debug"),
+    entry("BUILD_TESTS", "BOOL", "ON"),
+    entry("CMAKE_AR", "FILEPATH", "/usr/bin/ar", true),
+  ];
+  useSettingsDialog.setState({
+    base: validateSettings({ cmake: { profiles: [{ ...DEFAULT_CMAKE_PROFILE, cmakeArgs: ["-DMINE=1"] }] } }),
+    staged: {},
+  });
+  render(
+    <PageContext.Provider value={CMAKE_CONTEXT}>
+      <CMakeProfiles />
+    </PageContext.Provider>,
+  );
+  const table = await screen.findByRole("table", { name: "Cache variables" });
+  // Advanced variables are hidden until asked for; set-but-unknown ones are listed too.
+  expect(within(table).queryByText("CMAKE_AR")).toBeNull();
+  expect(within(table).getByText("MINE")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("checkbox", { name: "Show advanced" }));
+  expect(within(table).getByText("CMAKE_AR")).toBeInTheDocument();
+  const args = () => {
+    const staged = useSettingsDialog.getState().staged["project|cmake.profiles"];
+    return (staged!.value as CMakeProfileValid[])[0]!.cmakeArgs;
+  };
+  fireEvent.change(within(table).getByLabelText("CMAKE_BUILD_TYPE"), { target: { value: "Release" } });
+  expect(args()).toEqual(["-DMINE=1", "-DCMAKE_BUILD_TYPE:STRING=Release"]);
+  await userEvent.click(within(table).getByRole("checkbox", { name: "BUILD_TESTS" }));
+  expect(args()).toContain("-DBUILD_TESTS:BOOL=OFF");
+  fireEvent.click(within(table).getAllByRole("button", { name: "Revert" })[0]!);
+  expect(args()).not.toContain("-DCMAKE_BUILD_TYPE:STRING=Release");
+});
+
+it("reads and rewrites -D options", () => {
+  expect(cacheOverride("-DNAME=a=b")).toEqual({ name: "NAME", value: "a=b" });
+  expect(cacheOverride("-DNAME:BOOL=ON")).toEqual({ name: "NAME", value: "ON" });
+  expect(cacheOverride("-G")).toBeNull();
+  const entry = { name: "NAME", kind: "STRING" };
+  expect(withCacheValue(["-DNAME=old", "-DOTHER=1"], entry, "new")).toEqual(["-DOTHER=1", "-DNAME:STRING=new"]);
+  expect(withCacheValue(["-DNAME:STRING=old"], entry, null)).toEqual([]);
 });

@@ -222,6 +222,22 @@ pub async fn cmake_profiles(host: &Host, window: &str) -> IdeResult<CMakeProfile
     .await
 }
 
+/// Settings › CMake › Cache variables: the `CMakeCache.txt` of `build_dir` (relative to the
+/// project, or absolute), empty while that directory is not configured. Reading runs nothing.
+#[command(trust = always)]
+pub async fn cmake_cache(
+    host: &Host,
+    window: &str,
+    build_dir: String,
+) -> IdeResult<Vec<ide_run::cmake_cache::CacheEntry>> {
+    let root = host.project(window)?.root.clone();
+    blocking(move || {
+        let cache = root.join(build_dir.trim()).join("CMakeCache.txt");
+        Ok(std::fs::read_to_string(cache).map(|text| ide_run::cmake_cache::parse(&text)).unwrap_or_default())
+    })
+    .await
+}
+
 /// One tool of a toolchain as Settings › Toolchains shows it: the executable used (chosen, from the
 /// MinGW directory, else found on `PATH`) and its version, or why it cannot be used.
 #[derive(Clone, Debug, Default, serde::Serialize, specta::Type)]
@@ -1804,6 +1820,7 @@ ide_command::domain!(
     build_model,
     build_run,
     build_sync,
+    cmake_cache,
     cmake_profiles,
     gradle_dependencies,
     gradle_link_projects,

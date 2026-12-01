@@ -74,35 +74,45 @@ For every `CMakeLists.txt` project, OpenIDEA creates run configurations:
 
 The targets come from CMake's File API, so they appear after the first configure. Interface libraries, utility targets (such as Qt's `*_autogen`) and the targets CMake adds itself (`ZERO_CHECK`, `ALL_BUILD`) get no configuration. Nested CMake projects (for example in a folder that holds several repositories) get their own set of configurations.
 
-Without profiles or presets, the IDE uses every subdirectory of the project that contains a `CMakeCache.txt`, or `build/` when there is none.
+Without saved profiles or enabled presets, the IDE uses every subdirectory of the project that contains a `CMakeCache.txt`, or `build/` when there is none.
+
+#### CMake profiles
+
+To control the build directories yourself, add profiles in **Settings › Build, Execution, Deployment › CMake**, laid out as in CLion: one list holds the saved profiles and the presets, with **Add**, **Remove**, **Copy** (<kbd>Ctrl+D</kbd>), **Move Up** and **Move Down**. Each profile has:
+
+| Field           | Meaning                                                                                                                                                                                  |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Enable profile  | A disabled profile stays in the list, greyed, and is not used.                                                                                                                           |
+| Name            | Shown in the profile switcher.                                                                                                                                                           |
+| Build type      | `Debug`, `Release`, `RelWithDebInfo`, `MinSizeRel` or your own (passed as `CMAKE_BUILD_TYPE`). Empty is CLion's **Default**: no build type, no `--config`.                               |
+| Toolchain       | **Use Default** (the first toolchain) or one of [Toolchains](#toolchains).                                                                                                               |
+| Generator       | Optional `-G` value, for example `Ninja`, `Unix Makefiles`, `MinGW Makefiles`, `Ninja Multi-Config`, `Visual Studio 17 2022` or `Xcode`. Empty lets CMake decide.                        |
+| CMake options   | Extra arguments for the configure step.                                                                                                                                                  |
+| Build directory | Empty means `cmake-build-<build type>`, for example `cmake-build-debug` (`cmake-build-default` for the Default build type).                                                              |
+| Build options   | Extra arguments for `cmake --build`; arguments after `--` go to the native build tool.                                                                                                   |
+| Cache variables | The build directory's `CMakeCache.txt` once configured (**Show advanced** for all). Editing a value adds `-DNAME:TYPE=value` to the CMake options, shown in bold; **Revert** removes it. |
+| Environment     | Set for configure, build, test and run.                                                                                                                                                  |
+
+As in CLion, only the **active profile** builds and runs. Pick it in the profile switcher of the title bar, next to the run configuration chooser (or with **Select CMake Profile…**); without a choice the first enabled profile is active. The run configurations keep the same ids whichever profile is active, so their customizations follow a switch. Changing the generator of an existing build directory clears its CMake cache on the next configure.
 
 #### CMake presets
 
-When the project root has a `CMakePresets.json` or `CMakeUserPresets.json`, each visible configure preset whose `condition` holds becomes a profile, after the profiles of the settings:
+A `CMakePresets.json` or `CMakeUserPresets.json` at the project root lists each visible configure preset whose `condition` holds after the saved profiles. As in CLion, a preset is read-only and **disabled until you enable it**; copy it to get an editable profile.
 
 - **CMake Configure** runs `cmake --preset <name> -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`. The preset's `binaryDir` is the build directory; without one, the IDE adds `-B build/<name>`.
 - **CMake Build** and **Build &lt;target&gt;** run `cmake --build --preset <build preset>` with the first build preset of that configure preset. Without one they build the directory, like a profile.
 - **CTest** runs `ctest --preset <test preset>` the same way.
 - The preset's `environment` is set for the run configurations too. Its `CMAKE_BUILD_TYPE`, else the `configuration` of its build preset (multi-config generators), picks the configuration of the targets (default `Debug`).
+- CLion's vendor field picks the toolchain: `"vendor": { "jetbrains.com/clion": { "toolchain": "MinGW" } }`.
 - Nested CMake projects use their own presets; the profiles of the settings only apply to the root project.
 
-The IDE follows `include`, `inherits` and conditions (`equals`, `inList`, `matches`, `anyOf`, `not`…), and expands macros such as `${sourceDir}`, `${presetName}` and `$env{NAME}`. A file it cannot read (invalid JSON, duplicate names, inheritance cycle) is skipped, and **Settings › Build, Execution, Deployment › CMake** shows why. On that page you can also turn off presets, or single presets.
+The IDE follows `include`, `inherits` and conditions (`equals`, `inList`, `matches`, `anyOf`, `not`…), and expands macros such as `${sourceDir}`, `${presetName}` and `$env{NAME}`. A file it cannot read (invalid JSON, duplicate names, inheritance cycle) is skipped, and the CMake settings page shows why. **Use CMakePresets.json** turns presets off altogether.
 
-#### CMake profiles
+#### Toolchains
 
-To control the build directories yourself, add profiles in **Settings › Build, Execution, Deployment › CMake**. Each profile has:
+**Settings › Build, Execution, Deployment › Toolchains** lists the toolchains for every project; the first is the default. A toolchain is **System** (tools from the paths you give, else from `PATH`) or **MinGW** (a MinGW or MSYS2 directory: its `bin` goes first on `PATH`, with `gcc`, `g++`, `mingw32-make` and `gdb` from there, and the `MinGW Makefiles` generator unless the build tool is Ninja). **Detect MinGW** adds the MSYS2 environments and MinGW installs found in their usual places.
 
-| Field                 | Meaning                                                                                                                                           |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Name                  | Shown next to the configuration names.                                                                                                            |
-| Build type            | `Debug`, `Release`, `RelWithDebInfo` or `MinSizeRel` (passed as `CMAKE_BUILD_TYPE`).                                                              |
-| Generator             | Optional `-G` value, for example `Ninja`, `Unix Makefiles`, `Ninja Multi-Config`, `Visual Studio 17 2022` or `Xcode`. Empty uses CMake's default. |
-| CMake arguments       | Extra arguments for the configure step.                                                                                                           |
-| Build directory       | Empty means `cmake-build-<build type>`, for example `cmake-build-debug`.                                                                          |
-| Build arguments       | Extra arguments for `cmake --build`.                                                                                                              |
-| Environment variables | Set for configure, build, test and run.                                                                                                           |
-
-Once profiles exist, only they (and the presets) are used. Changing the generator of an existing build directory clears its CMake cache on the next configure.
+Each tool can be set: **CMake** (configure, build, and the `ctest` next to it), **Build Tool** (`CMAKE_MAKE_PROGRAM`), **C Compiler** and **C++ Compiler** (`CMAKE_C_COMPILER`, `CMAKE_CXX_COMPILER`, unless the profile's options set them), and **Debugger** (preferred over lldb-dap for the profile's run configurations). Under each one the page shows the executable it resolves to and its version.
 
 ### Makefiles
 

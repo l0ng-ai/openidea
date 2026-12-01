@@ -6365,5 +6365,8 @@
   "Toolset": "도구 집합",
   "Detect": "감지",
   "Empty fields are detected: from the MinGW toolset, else from PATH. The compilers and the build tool are passed to CMake as CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_MAKE_PROGRAM.": "빈 필드는 MinGW 도구 집합에서, 없으면 PATH에서 감지됩니다. 컴파일러와 빌드 도구는 CMAKE_C_COMPILER, CMAKE_CXX_COMPILER, CMAKE_MAKE_PROGRAM으로 CMake에 전달됩니다.",
-  "No answer to --version": "--version에 응답 없음"
+  "No answer to --version": "--version에 응답 없음",
+  "Cache variables": "캐시 변수",
+  "No CMakeCache.txt yet: the variables show once the profile is configured.": "아직 CMakeCache.txt가 없습니다. 프로필을 구성하면 변수가 표시됩니다.",
+  "Show advanced": "고급 표시"
 }

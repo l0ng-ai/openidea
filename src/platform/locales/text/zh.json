@@ -11608,5 +11608,8 @@
   "Toolset": "工具集",
   "Detect": "自动检测",
   "Empty fields are detected: from the MinGW toolset, else from PATH. The compilers and the build tool are passed to CMake as CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_MAKE_PROGRAM.": "空字段会自动检测：先从 MinGW 工具集，再从 PATH。编译器和构建工具以 CMAKE_C_COMPILER、CMAKE_CXX_COMPILER 和 CMAKE_MAKE_PROGRAM 传给 CMake。",
-  "No answer to --version": "--version 无响应"
+  "No answer to --version": "--version 无响应",
+  "Cache variables": "缓存变量",
+  "No CMakeCache.txt yet: the variables show once the profile is configured.": "尚无 CMakeCache.txt：配置该配置后会显示变量。",
+  "Show advanced": "显示高级"
 }
