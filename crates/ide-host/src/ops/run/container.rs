@@ -1,5 +1,5 @@
-//! Docker and Compose run targets: the configuration becomes a local run of the
-//! docker CLI (see `ide_remote::docker`).
+//! Docker, Compose and WSL run targets: the configuration becomes a local run of the
+//! docker CLI (see `ide_remote::docker`) or of `wsl.exe` (see `ide_remote::wsl`).
 
 use crate::Host;
 use ide_core::remote_settings::{RunTarget, RunTargetKind};
@@ -69,6 +69,37 @@ pub(super) async fn prepare(
             },
         )?;
         Ok((config, note))
+    })
+    .await
+}
+
+/// `config` rewritten to run in `target`'s WSL distribution.
+pub(super) async fn prepare_wsl(
+    host: &Host,
+    root: &Path,
+    target: RunTarget,
+    config: RunConfig,
+) -> IdeResult<RunConfig> {
+    if !cfg!(windows) {
+        return Err(IdeError::invalid(format!(
+            "Run target '{}' is a WSL distribution: WSL needs Windows",
+            target.name
+        )));
+    }
+    let root = root.to_path_buf();
+    host.blocking(move || {
+        let linux_root = ide_remote::wsl::project_root(&target, &root)?;
+        let file_env = env_files(&root, &config)?;
+        let inherited = std::env::var("WSLENV").ok();
+        ide_remote::wsl::wsl_config(
+            &config,
+            &target,
+            &root,
+            &linux_root,
+            ide_core::wsl::EXE,
+            &file_env,
+            inherited.as_deref(),
+        )
     })
     .await
 }

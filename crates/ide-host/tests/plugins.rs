@@ -1590,6 +1590,28 @@ fn misbehave_with_language(dir: &Path) -> PathBuf {
     pkg
 }
 
+/// A language activation fired before the plugin was there (a remote server gets the desktop's
+/// packages after the window opened its files; a plugin installed with such a file open)
+/// activates it once it loads; one that never fired doesn't.
+#[test]
+fn plugins_loaded_after_their_activation_event_fired_activate() {
+    use ide_extension::ActivationEvent;
+    let tmp = tempfile::tempdir().unwrap();
+    let host = Arc::new(
+        PluginHost::new(tmp.path().join("plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap(),
+    );
+    host.load_all();
+    host.startup_finished();
+    host.activation_event(&ActivationEvent::Language("other".into()), None);
+    host.install_from_dir(&misbehave_with_language(tmp.path()), &Consent::all()).unwrap();
+    assert_eq!(host.info_of("misbehave").unwrap().status, PluginStatus::Inactive);
+    host.uninstall("misbehave").unwrap();
+
+    host.activation_event(&ActivationEvent::Language("mis".into()), None);
+    host.install_from_dir(&misbehave_with_language(tmp.path()), &Consent::all()).unwrap();
+    assert!(eventually(|| host.info_of("misbehave").is_ok_and(|i| i.status == PluginStatus::Active)));
+}
+
 /// Edit-path calls stop waiting at the soft deadline (the result is
 /// dropped, the instance kept) and are interrupted at the hard one.
 #[test]
@@ -8147,4 +8169,21 @@ fn contributes_skills_needs_api_1_15_and_warns_without_failing_plugin_on_bad_ent
     let dirs = f.host.skill_dirs(Some(&f.project), true);
     assert_eq!(dirs.len(), 1);
     assert!(dirs[0].ends_with("skills/good-skill"), "{dirs:?}");
+}
+
+#[test]
+fn restricting_a_project_without_its_plugins_announces_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let events: Events = Arc::default();
+    let sink = {
+        let events = events.clone();
+        move |client: Option<&str>, e: PluginEvent| events.lock().push((client.map(str::to_owned), e))
+    };
+    let host = PluginHost::new(tmp.path().join("plugins"), Arc::new(sink), Limits::default()).unwrap();
+    host.load_all();
+    events.lock().clear();
+    // A restricted window lists the plugins, which restricts its project again each time.
+    host.restrict_project(tmp.path());
+    host.restrict_project(tmp.path());
+    assert!(!events.lock().iter().any(|(_, e)| matches!(e, PluginEvent::CommandsChanged)));
 }

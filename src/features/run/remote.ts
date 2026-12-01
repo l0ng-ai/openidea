@@ -1,6 +1,6 @@
 /**
  * Run targets (Settings › Run Targets): configurations with a `target` run over
- * SSH or in a Docker / Compose container. Labels, the debug and executor guards,
+ * SSH, in a Docker / Compose container or in a WSL distribution. Labels, the debug and executor guards,
  * and the connection remedies of `runStart`.
  */
 import { withRunTarget } from "@/platform/runTargetSelection";
@@ -59,8 +59,9 @@ export function withTarget(config: RunConfig, target: string): RunConfig {
 const PYTHON_KINDS = new Set(["python", "pytest", "unittest", "doctest", "django-test", "celery"]);
 
 /**
- * The id of the Docker / Compose run target `config` runs in: its own target, else, for a Python
- * configuration, the project interpreter's (`target:<id>`, as ide-sdk's `run_target` picks it).
+ * The id of the Docker / Compose / WSL run target `config` runs in: its own target, else, for a
+ * Python configuration, the project interpreter's (`target:<id>`, as ide-sdk's `run_target` picks
+ * it). The paths such a run prints are looked up through `runContainerPath`.
  */
 export function containerTarget(
   config: RunConfig | null | undefined,
@@ -75,7 +76,7 @@ export function containerTarget(
     (python && interpreter.startsWith("target:") ? interpreter.slice("target:".length).trim() : null) ??
     withRunTarget(config).target;
   const target = id ? targetOf({ target: id }, targets) : undefined;
-  return target && inContainer(target) ? target.id : null;
+  return target && (inContainer(target) || target.kind === "wsl") ? target.id : null;
 }
 
 /**
@@ -121,23 +122,28 @@ export function remoteDebugBlocked(config: RunConfig, targets: readonly RuntimeR
 
 /**
  * Coverage and profiling read their results on this machine: tells so (offering
- * Run) and returns true when `config` runs in a container.
+ * Run) and returns true when `config` runs in a container or a WSL distribution.
  */
 export function containerExecutorBlocked(
   config: RunConfig,
   targets: readonly RuntimeRunTarget[] = allRunTargets(),
 ): boolean {
   const target = targetOf(config, targets);
-  if (!target || !inContainer(target)) return false;
+  if (!target || !(inContainer(target) || target.kind === "wsl")) return false;
   const where = target.name.trim() || target.id;
+  const wsl = target.kind === "wsl";
   notifications().notify({
     group: "run",
     level: "warning",
     key: "run.containerExecutor",
-    title: "Coverage and profiling are not supported in containers",
-    body: txTemplate(
-      `'${config.name}' runs in a container on ${where}. Run it, or choose “Local machine” under “Run on”.`,
-    ),
+    title: wsl
+      ? "Coverage and profiling are not supported on WSL"
+      : "Coverage and profiling are not supported in containers",
+    body: wsl
+      ? txTemplate(`'${config.name}' runs in WSL on ${where}. Run it, or choose “Local machine” under “Run on”.`)
+      : txTemplate(
+          `'${config.name}' runs in a container on ${where}. Run it, or choose “Local machine” under “Run on”.`,
+        ),
     actions: [
       { label: "Run", run: () => void executeAction("run.runConfig", config.id) },
       { label: "Edit Configuration…", run: () => void executeAction("run.editConfigs", config.id) },

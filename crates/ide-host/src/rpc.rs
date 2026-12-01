@@ -500,6 +500,7 @@ mod tests {
             subject: "rm -rf".into(),
             project: "/srv/app".into(),
             detail: None,
+            background: false,
         };
         let update = ide_core::updates::UpdateInfo {
             version: "9.9.9".into(),

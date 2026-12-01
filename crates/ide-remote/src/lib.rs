@@ -1,5 +1,6 @@
 //! Remote work over SSH: SFTP deployment ([`deploy`], [`mapping`]) and run
-//! configurations on run targets ([`target`]; Docker and Compose ones in [`docker`]).
+//! configurations on run targets ([`target`]; Docker and Compose ones in [`docker`], WSL
+//! ones in [`wsl`]).
 
 pub mod container_tunnel;
 pub mod deploy;
@@ -10,6 +11,7 @@ pub mod mapping;
 pub mod service;
 pub mod target;
 pub mod upload;
+pub mod wsl;
 
 pub use deploy::{
     Deployment, DeploymentCoverage, SyncAction, SyncEntry, SyncStatus, SyncStep, TransferReport, coverage,

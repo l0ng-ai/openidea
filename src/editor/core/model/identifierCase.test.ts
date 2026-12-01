@@ -39,6 +39,21 @@ describe("cycle identifier case", () => {
     expect(cycleIdentifierCase("MyVarName")).toBe("my_var_name");
   });
 
+  it("goes only through the styles turned on, starting from the one the name is written in", () => {
+    const camelSnake = { screaming: false, kebab: false, pascal: false };
+    expect(cycleIdentifierCase("myVarName", camelSnake)).toBe("my_var_name");
+    expect(cycleIdentifierCase("my_var_name", camelSnake)).toBe("myVarName");
+    // A name in a style that is turned off still moves on to the next one that is on.
+    expect(cycleIdentifierCase("my-var-name", camelSnake)).toBe("myVarName");
+    expect(cycleIdentifierCase("MyVarName", camelSnake)).toBe("my_var_name");
+    // Only the name's own style on: nothing else to go to.
+    expect(
+      cycleIdentifierCase("myVarName", { snake: false, screaming: false, kebab: false, pascal: false }),
+    ).toBeNull();
+    // One word in snake_case is written as in camelCase, so with Name and NAME off it stays.
+    expect(cycleIdentifierCase("name", { pascal: false, screaming: false })).toBeNull();
+  });
+
   it("gives one word its three spellings: name → Name → NAME", () => {
     expect(cycleIdentifierCase("name")).toBe("Name");
     expect(cycleIdentifierCase("Name")).toBe("NAME");

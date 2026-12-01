@@ -57,7 +57,7 @@ import {
 } from "./model";
 import { markdownHtml } from "./Markdown";
 
-function task(id: string, status: AgentStatus, updatedMs: number): AgentTask {
+function task(id: string, status: AgentStatus, createdMs: number, updatedMs = createdMs): AgentTask {
   return {
     id,
     title: id,
@@ -70,7 +70,7 @@ function task(id: string, status: AgentStatus, updatedMs: number): AgentTask {
     base: "main",
     baseCommit: "abc",
     error: null,
-    createdMs: 0,
+    createdMs,
     updatedMs,
     config: [],
     commands: [],
@@ -634,18 +634,21 @@ describe("usage meters", () => {
 });
 
 describe("agents model", () => {
-  it("groups tasks by what they need, newest first", () => {
+  it("groups tasks by what they need, keeping active groups in creation order and archived by last update", () => {
     const groups = groupTasks([
-      task("a", "ready", 1),
-      task("b", "needsInput", 2),
-      task("c", "running", 3),
-      task("d", "starting", 4),
-      task("e", "ready", 5),
+      task("a", "ready", 1, 90),
+      task("b", "needsInput", 2, 2),
+      task("c", "running", 3, 100),
+      task("d", "starting", 4, 4),
+      task("e", "ready", 5, 5),
+      task("arch-old-created-recent-archived", "archived", 1, 200),
+      task("arch-new-created-older-archived", "archived", 50, 100),
     ]);
     expect(groups.map((g) => [g.status, g.tasks.map((t) => t.id)])).toEqual([
       ["needsInput", ["b"]],
       ["running", ["d", "c"]],
       ["ready", ["e", "a"]],
+      ["archived", ["arch-old-created-recent-archived", "arch-new-created-older-archived"]],
     ]);
   });
 

@@ -636,23 +636,24 @@ impl ProcessManager {
         let mut cmd = CommandBuilder::new(&inv.program);
         cmd.args(&inv.args);
         cmd.cwd(cwd);
-        if env.clear {
-            cmd.env_clear();
-        } else {
-            for (k, v) in ide_core::process::host_env_fixes_in(cwd) {
-                match v {
-                    Some(v) => cmd.env(k, v),
-                    None => cmd.env_remove(k),
-                }
+        // See #6806: do not inherit portable-pty's registry-built Windows env block.
+        cmd.env_clear();
+        if !env.clear {
+            for (k, v) in ide_core::process::spawnable_host_vars_in(cwd) {
+                cmd.env(k, v);
             }
             for (k, v) in ide_core::process::shell_env_in(cwd) {
-                cmd.env(k, v);
+                if ide_core::process::is_spawnable_env_pair(&k, &v) {
+                    cmd.env(k, v);
+                }
             }
         }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         for (k, v) in &env.vars {
-            cmd.env(k, v);
+            if ide_core::process::is_spawnable_env_pair(std::ffi::OsStr::new(k), std::ffi::OsStr::new(v)) {
+                cmd.env(k, v);
+            }
         }
         #[cfg(unix)]
         let wait_writable = ide_core::input::nonblocking(

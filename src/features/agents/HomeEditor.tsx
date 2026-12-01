@@ -224,7 +224,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
             provider
               ? [
                   { id: "mcp", label: "MCP Servers…", icon: "plugin", run: openMcp },
-                  { id: "skills", label: "Skills…", icon: "bulb", run: openSkills },
+                  { id: "skills", label: "Skills…", icon: "skills", run: openSkills },
                   { id: "memory", label: "Memory…", icon: "history", run: openMemory },
                 ]
               : undefined
@@ -335,6 +335,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
             <Select
               variant="ghost"
               aria-label="Isolation"
+              alignDetails
               value={isolation}
               options={[
                 {

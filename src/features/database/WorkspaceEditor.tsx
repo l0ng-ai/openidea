@@ -742,7 +742,11 @@ export function WorkspaceEditor({ input }: { input: EditorInput }) {
             ) : (
               <div role="log" tabIndex={0} className={dbStyles.output} aria-label={t("Feedback")}>
                 {results.map(({ data }, index) => (
-                  <div key={index} className={dbStyles.outputLine}>
+                  <div
+                    // oxlint-disable-next-line react/no-array-index-key -- results are append-only; the result number is the identity
+                    key={index}
+                    className={dbStyles.outputLine}
+                  >
                     {resultLabel(index + 1)} · {t`${data.rows.length} rows`}
                     {data.elapsedMs !== null && ` · ${formatElapsed(data.elapsedMs)}`}
                   </div>

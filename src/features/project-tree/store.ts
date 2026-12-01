@@ -14,7 +14,9 @@ import { isIgnoredName } from "@/platform/ignoredNames";
 import { tx, txPart } from "@/platform/i18n";
 import { notifications } from "@/workbench/contributions";
 import { editorPrefs } from "@/platform/editorSettings";
+import { validateProjectStructure } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
+import { isConfiguredLibraryDirectory } from "./addLibrary";
 import { ipcPath } from "@/platform/paths";
 import { projectLocation } from "@/platform/remote";
 import {
@@ -331,8 +333,14 @@ export function selectModel(s: ProjectTreeState): TreeModel {
       model.roots[0].detail = s.unity.editorVersion ? `Unity ${s.unity.editorVersion}` : "Unity";
     if (s.unreal && s.mode === "unreal" && model.roots[0])
       model.roots[0].detail = s.unreal.engine ? `Unreal ${s.unreal.engine.id}` : "Unreal · engine not found";
+    const configured = validateProjectStructure(useProject.getState().settings?.projectStructure).libraries;
     const libraries = extraFolders(contributed).flatMap((r) =>
-      r.readOnly && r.path !== undefined && isSameOrInside(r.path, s.root!) ? [r.path] : [],
+      r.readOnly &&
+      r.path !== undefined &&
+      isSameOrInside(r.path, s.root!) &&
+      !isConfiguredLibraryDirectory(r.path, s.root!, configured)
+        ? [r.path]
+        : [],
     );
     model = withReadOnlyFolders(model, libraries);
   }

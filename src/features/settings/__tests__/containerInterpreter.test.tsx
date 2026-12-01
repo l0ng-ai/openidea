@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   packages: vi.fn(),
   effective: vi.fn(),
   cancel: vi.fn(),
+  distros: vi.fn(async () => ({ status: "ok", data: ["Ubuntu"] })),
+  pythons: vi.fn(async () => ({ status: "ok", data: ["/usr/bin/python3"] })),
 }));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -22,6 +24,9 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       sdkPythonPackages: mocks.packages,
       sdkPythonEffective: mocks.effective,
       cancelRequest: mocks.cancel,
+      wslDistros: mocks.distros,
+      sdkWslPythons: mocks.pythons,
+      sdkPythonHatchEnvs: vi.fn(async () => ({ status: "ok", data: [] })),
     },
   };
 });
@@ -38,6 +43,7 @@ const SNAPSHOT: ContainerPython = {
   target: "web",
   name: "Compose web",
   version: "3.12.7",
+  executable: "/usr/local/bin/python",
   image: "sha256:0123456789abcdef",
   folders: ["/cache/web/0123/fs/usr/local/lib/python3.12/site-packages"],
   packages: [
@@ -52,11 +58,13 @@ const TARGETS = [
 ];
 const PYTHON_INTERPRETER_CONTEXT = { pageId: "python.interpreter", scope: "project" } as const;
 
-function mount(interpreter: string) {
+function mount(interpreter: string, inherited = false) {
   const settings = structuredClone(DEFAULT_SETTINGS) as typeof DEFAULT_SETTINGS & Record<string, unknown>;
   settings.languages.python.interpreter = interpreter;
   settings.runTargets = TARGETS;
-  useSettingsDialog.setState({ base: settings, globalBase: structuredClone(DEFAULT_SETTINGS), staged: {}, query: "" });
+  const global = structuredClone(DEFAULT_SETTINGS) as typeof DEFAULT_SETTINGS & Record<string, unknown>;
+  if (inherited) global.runTargets = TARGETS;
+  useSettingsDialog.setState({ base: settings, globalBase: global, staged: {}, query: "" });
   render(
     <PageContext.Provider value={PYTHON_INTERPRETER_CONTEXT}>
       <PythonInterpreterPage />
@@ -97,6 +105,26 @@ describe("run target interpreter", () => {
     expect(mocks.packages).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Copy Libraries from the Container Again" }));
     await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(1));
+  });
+
+  it("adds a WSL interpreter's run target to the IDE-wide list only", async () => {
+    const { useProject } = await import("@/platform/project");
+    useProject.setState({ project: { root: "/p" } } as never);
+    mount("", true);
+    fireEvent.click(screen.getByRole("button", { name: "Add Interpreter…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "WSL" }));
+    await screen.findByPlaceholderText("/usr/bin/python3");
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    const staged = Object.values(useSettingsDialog.getState().staged) as {
+      scope: string;
+      key: string;
+      value: unknown;
+    }[];
+    const targets = staged.filter((c) => c.key === "runTargets");
+    expect(targets.map((c) => c.scope)).toEqual(["global"]);
+    const added = (targets[0]?.value as { id: string }[] | undefined)?.at(-1);
+    expect(added).toMatchObject({ kind: "wsl", distro: "Ubuntu", python: "/usr/bin/python3" });
+    expect(staged.find((c) => c.key === "languages.python.interpreter")?.value).toBe(`target:${added?.id}`);
   });
 
   it("offers the container targets in the interpreter list", async () => {

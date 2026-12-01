@@ -70,8 +70,19 @@
 .body {
   display: flex;
   flex-direction: column;
+  height: var(--usages-height);
+  min-height: var(--usages-min-height);
   padding: 2px 0;
   box-sizing: content-box;
+}
+/* Resized: the list takes the height the preview leaves. */
+.popup[data-resized] .focus {
+  flex: 1 1 0;
+}
+.popup[data-resized] .body {
+  flex: 1 1 0;
+  height: auto;
+  min-height: var(--usages-min-height);
 }
 .body > * {
   flex: 1;

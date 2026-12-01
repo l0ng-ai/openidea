@@ -142,6 +142,7 @@ export const intellijMacos: Record<string, string[]> = {
   // Before the HTTP / SQL consoles' ⌘↵ (Run), which wins there.
   "code.splitLine": ["Meta+Enter"],
   "editor.scrollToCenter": ["Ctrl+L"],
+  "tree.scrollToCenter": [],
   "editor.scrollUp": [],
   "editor.scrollDown": [],
   "editor.scrollLeft": [],
@@ -233,6 +234,7 @@ export const intellijMacos: Record<string, string[]> = {
   "file.saveAs": ["Meta+Shift+S"],
   "file.save": ["Meta+S"],
   "file.settings": ["Meta+,"],
+  "settings.copyPath": [],
   "file.projectStructure": ["Meta+;"],
   "file.openProject": ["Meta+Shift+Alt+O"],
   "file.newScratchFile": ["Meta+Shift+N"],
@@ -319,6 +321,7 @@ export const intellijMacos: Record<string, string[]> = {
   // ToggleZenMode has no default.
   "view.toggleZenMode": [],
   "editor.toggleLineNumbers": [],
+  "editor.toggleRenderedDocsForAll": [],
   "editor.toggleIndentGuides": [],
   "editor.toggleStickyLines": [],
   "editor.toggleWhitespaces": [],
@@ -326,6 +329,7 @@ export const intellijMacos: Record<string, string[]> = {
   "editor.toggleLocalWhitespaces": [],
   "editor.toggleLocalGutterIcons": [],
   "editor.toggleLocalIndentGuides": [],
+  "editor.toggleBreadcrumbs": [],
 
   // Build
   "build.buildProject": ["Meta+F9"],
@@ -389,6 +393,8 @@ export const intellijMacos: Record<string, string[]> = {
   "vcs.addToVcs": ["Meta+Alt+A"],
   "vcs.showDiff": ["Meta+D"],
   "vcs.log.changes.showDiff": ["Meta+D"],
+  "vcs.log.changes.createPatch": [],
+  "vcs.log.changes.copyPatch": [],
   "vcs.showDiffInNewWindow": [],
   "vcs.nextChange": ["Ctrl+Alt+Shift+Down"],
   "vcs.prevChange": ["Ctrl+Alt+Shift+Up"],
@@ -495,6 +501,7 @@ export const intellijMacos: Record<string, string[]> = {
   "agents.sendToAgent": [],
   // Agents task list (when it has focus)
   "agents.archiveTasks": ["Meta+Shift+E"],
+  "agents.deleteTasks": ["Delete", "Meta+Backspace"],
   // Database tool window (when the tree has focus; `db.openConsole` anywhere).
   "db.openConsole": ["Meta+Shift+L"],
   "db.newDataSource": [],

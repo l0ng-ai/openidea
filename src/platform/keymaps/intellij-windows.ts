@@ -143,6 +143,7 @@ export const intellijWindows: Record<string, string[]> = {
   // Before the HTTP / SQL consoles' Ctrl+Enter (Run), which wins there.
   "code.splitLine": ["Ctrl+Enter"],
   "editor.scrollToCenter": ["Ctrl+M"],
+  "tree.scrollToCenter": [],
   "editor.scrollUp": ["Ctrl+Up"],
   "editor.scrollDown": ["Ctrl+Down"],
   "editor.scrollLeft": [],
@@ -234,6 +235,7 @@ export const intellijWindows: Record<string, string[]> = {
   "file.saveAs": ["Ctrl+Shift+S"],
   "file.save": ["Ctrl+S"],
   "file.settings": ["Ctrl+Alt+S"],
+  "settings.copyPath": [],
   "file.projectStructure": ["Ctrl+Alt+Shift+S"],
   "file.openProject": [],
   "file.newScratchFile": ["Ctrl+Alt+Shift+Insert"],
@@ -313,6 +315,7 @@ export const intellijWindows: Record<string, string[]> = {
   // ToggleZenMode has no default.
   "view.toggleZenMode": [],
   "editor.toggleLineNumbers": [],
+  "editor.toggleRenderedDocsForAll": [],
   "editor.toggleIndentGuides": [],
   "editor.toggleStickyLines": [],
   "editor.toggleWhitespaces": [],
@@ -320,6 +323,7 @@ export const intellijWindows: Record<string, string[]> = {
   "editor.toggleLocalWhitespaces": [],
   "editor.toggleLocalGutterIcons": [],
   "editor.toggleLocalIndentGuides": [],
+  "editor.toggleBreadcrumbs": [],
 
   // Build
   "build.buildProject": ["Ctrl+F9"],
@@ -383,6 +387,8 @@ export const intellijWindows: Record<string, string[]> = {
   "vcs.addToVcs": ["Ctrl+Alt+A"],
   "vcs.showDiff": ["Ctrl+D"],
   "vcs.log.changes.showDiff": ["Ctrl+D"],
+  "vcs.log.changes.createPatch": [],
+  "vcs.log.changes.copyPatch": [],
   "vcs.showDiffInNewWindow": [],
   "vcs.nextChange": ["Ctrl+Alt+Shift+Down"],
   "vcs.prevChange": ["Ctrl+Alt+Shift+Up"],
@@ -493,6 +499,7 @@ export const intellijWindows: Record<string, string[]> = {
   "agents.sendToAgent": [],
   // Agents task list (when it has focus)
   "agents.archiveTasks": ["Ctrl+Shift+E"],
+  "agents.deleteTasks": ["Delete"],
   // Database tool window (when the tree has focus; `db.openConsole` anywhere).
   "db.openConsole": ["Ctrl+Shift+Q"],
   "db.newDataSource": [],

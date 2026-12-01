@@ -1,6 +1,7 @@
 /** Editor-side styling for LSP features (CodeMirror theme; tokens only). */
 import { EditorView } from "@codemirror/view";
 import {
+  FULL_ROW_PADDING,
   inlineBackground,
   inlineFramedFallback,
   inlineFramedModern,
@@ -428,6 +429,9 @@ export const lspTheme = EditorView.theme({
     WebkitTextFillColor: "currentcolor",
     textDecoration: "underline",
     textUnderlineOffset: "2px",
+    // The pointer cursor only applies over the mark's box: grow the box to the row so the
+    // gap above and below the font hovers (and clicks, via posAtCoords) as the link too.
+    paddingBlock: FULL_ROW_PADDING,
     cursor: "pointer",
   },
   ".cm-lsp-occurrence, .cm-lsp-occurrence-tail": {

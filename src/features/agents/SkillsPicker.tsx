@@ -78,7 +78,7 @@ export function SkillsPicker({
 
   return (
     <SessionPicker
-      icon="bulb"
+      icon="skills"
       brand="Skills"
       triggerTitles={{
         plain: tx("Skills ({active}/{total} active)"),

@@ -27,13 +27,14 @@ const PAGE: PageSpec = {
     },
   ],
 };
+const PAGE_CONTEXT = { pageId: PAGE.id, scope: "project" } as const;
 
 function renderPage(enabled: boolean) {
   const settings = { ...structuredClone(DEFAULT_SETTINGS), vcs: { git: { enabled } } } as typeof DEFAULT_SETTINGS;
   useProject.setState({ settings, project: null });
   openSettings(PAGE.id);
   render(
-    <PageContext.Provider value={{ pageId: PAGE.id, scope: "project" }}>
+    <PageContext.Provider value={PAGE_CONTEXT}>
       <OptionsPage spec={PAGE} />
     </PageContext.Provider>,
   );

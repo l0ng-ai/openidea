@@ -116,6 +116,18 @@ fn sample_price_units() -> Value {
 }
 
 #[test]
+fn resolves_copilot_home_from_agent_env_or_user_home() {
+    let home = std::path::Path::new("/home/test");
+    assert_eq!(
+        super::config_dir(&[("COPILOT_HOME".into(), "/custom/copilot".into())], Some(home)).as_deref(),
+        Some(std::path::Path::new("/custom/copilot"))
+    );
+    if std::env::var_os("COPILOT_HOME").is_none() {
+        assert_eq!(super::config_dir(&[], Some(home)), Some(home.join(".copilot")));
+    }
+}
+
+#[test]
 fn parses_an_enabled_auto_only_catalog() {
     let list = json!({
         "models": [],
@@ -434,6 +446,39 @@ impl Handler for FakeCopilotServer {
             "skills.discover" => Ok(json!({ "skills": [] })),
             "session.create" => Ok(json!({ "sessionId": "cop-sess-1" })),
             "session.resume" => Ok(json!({ "sessionId": params["sessionId"] })),
+            "sessions.fork" => Ok(json!({ "sessionId": "cop-sess-fork" })),
+            "session.getMessages" => Ok(json!({
+                "events": [
+                    {
+                        "type": "user.message",
+                        "data": { "content": "Fix the parser" }
+                    },
+                    {
+                        "type": "assistant.message",
+                        "data": {
+                            "messageId": "history-message",
+                            "reasoningText": "Inspect the grammar first.",
+                            "content": "I fixed the parser."
+                        }
+                    },
+                    {
+                        "type": "tool.execution_start",
+                        "data": {
+                            "toolCallId": "history-tool",
+                            "toolName": "view",
+                            "arguments": { "path": "/tmp/parser.rs" }
+                        }
+                    },
+                    {
+                        "type": "tool.execution_complete",
+                        "data": {
+                            "toolCallId": "history-tool",
+                            "success": true,
+                            "result": { "content": "fn parse() {}" }
+                        }
+                    }
+                ]
+            })),
             "session.model.getCurrent" => Ok(json!({ "modelId": "gemini-4-carbon" })),
             "session.model.switchTo" => Ok(json!({ "modelId": params["modelId"] })),
             "session.mode.set" => Ok(json!({})),
@@ -672,6 +717,81 @@ async fn shim_creates_session_with_copilot_defaults_switches_tiers_and_streams_t
             .iter()
             .any(|u| u["sessionUpdate"] == "usage_update" && u["size"] == 200_000 && u["used"] == 42_000)
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shim_loads_and_replays_copilot_history() {
+    let server =
+        Arc::new(FakeCopilotServer { peer: OnceLock::new(), calls: Mutex::new(Vec::new()), background_shell: false });
+    let updates = Arc::new(CollectUpdates(Mutex::new(Vec::new())));
+    let server_clone = server.clone();
+    let client = attach(updates.clone(), move |events| {
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (ar, aw) = tokio::io::split(a);
+        let (br, bw) = tokio::io::split(b);
+        let srv_peer = Peer::connect_framed(br, bw, server_clone.clone(), Framing::ContentLength);
+        let _ = server_clone.peer.set(srv_peer);
+        Ok(Peer::connect_framed(ar, aw, events, Framing::ContentLength))
+    })
+    .unwrap();
+
+    let init: Value = client.request("initialize", json!({}), None).await.unwrap();
+    assert!(init["agentCapabilities"]["sessionCapabilities"]["fork"].is_object());
+    let loaded: Value = client
+        .request("session/load", json!({ "sessionId": "cop-sess-1", "cwd": "/tmp", "mcpServers": [] }), None)
+        .await
+        .unwrap();
+    assert_eq!(loaded["sessionId"], "cop-sess-1");
+
+    assert!(
+        server
+            .calls
+            .lock()
+            .iter()
+            .any(|(method, params)| { method == "session.getMessages" && params["sessionId"] == "cop-sess-1" })
+    );
+    let seen = updates.0.lock();
+    assert!(
+        seen.iter().any(|u| u["sessionUpdate"] == "user_message_chunk" && u["content"]["text"] == "Fix the parser")
+    );
+    assert!(
+        seen.iter().any(
+            |u| u["sessionUpdate"] == "agent_thought_chunk" && u["content"]["text"] == "Inspect the grammar first."
+        )
+    );
+    assert!(
+        seen.iter()
+            .any(|u| u["sessionUpdate"] == "agent_message_chunk" && u["content"]["text"] == "I fixed the parser.")
+    );
+    assert!(seen.iter().any(|u| u["sessionUpdate"] == "tool_call" && u["toolCallId"] == "history-tool"));
+    assert!(seen.iter().any(|u| u["sessionUpdate"] == "tool_call_update" && u["toolCallId"] == "history-tool"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shim_forks_copilot_sessions_and_resumes_the_new_id() {
+    let server =
+        Arc::new(FakeCopilotServer { peer: OnceLock::new(), calls: Mutex::new(Vec::new()), background_shell: false });
+    let updates = Arc::new(CollectUpdates(Mutex::new(Vec::new())));
+    let server_clone = server.clone();
+    let client = attach(updates, move |events| {
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (ar, aw) = tokio::io::split(a);
+        let (br, bw) = tokio::io::split(b);
+        let srv_peer = Peer::connect_framed(br, bw, server_clone.clone(), Framing::ContentLength);
+        let _ = server_clone.peer.set(srv_peer);
+        Ok(Peer::connect_framed(ar, aw, events, Framing::ContentLength))
+    })
+    .unwrap();
+
+    let _: Value = client.request("initialize", json!({}), None).await.unwrap();
+    let forked: Value = client
+        .request("session/fork", json!({ "sessionId": "cop-sess-1", "cwd": "/tmp", "mcpServers": [] }), None)
+        .await
+        .unwrap();
+    assert_eq!(forked["sessionId"], "cop-sess-fork");
+    let calls = server.calls.lock();
+    assert!(calls.iter().any(|(method, params)| method == "sessions.fork" && params["sessionId"] == "cop-sess-1"));
+    assert!(calls.iter().any(|(method, params)| method == "session.resume" && params["sessionId"] == "cop-sess-fork"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

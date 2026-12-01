@@ -344,15 +344,18 @@ impl TerminalManager {
             resolve_cwd(&options.cwd)
         };
         cmd.cwd(&cwd);
-        // In a project folder: the project's environment (its direnv `.envrc`) too.
-        for (k, v) in ide_core::process::host_env_fixes_in(&cwd) {
-            match v {
-                Some(v) => cmd.env(k, v),
-                None => cmd.env_remove(k),
-            }
+        // portable-pty starts from a base env that re-reads HKCU\Environment on
+        // Windows. A REG_MULTI_SZ value's interior NULs split the environment
+        // block and CreateProcessW fails with os error 87 (#6806). Build the
+        // child's environment from sanitized host vars instead.
+        cmd.env_clear();
+        for (k, v) in ide_core::process::spawnable_host_vars_in(&cwd) {
+            cmd.env(k, v);
         }
         for (k, v) in env {
-            cmd.env(k, v);
+            if ide_core::process::is_spawnable_env_pair(std::ffi::OsStr::new(&k), std::ffi::OsStr::new(&v)) {
+                cmd.env(k, v);
+            }
         }
         apply_powershell_env(&shell, &mut cmd);
 

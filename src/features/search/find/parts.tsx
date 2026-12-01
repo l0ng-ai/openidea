@@ -5,8 +5,8 @@ import { Decoration, EditorView, keymap, drawSelection, type DecorationSet } fro
 import { defaultKeymap } from "@codemirror/commands";
 import { attachDocument, codePreviewExtensions, type DocumentAttachment } from "@/editor/api";
 import { tokenSpans, useLineTokens, type LineSource } from "@/editor/lineTokens";
+import { executeAction, getAction } from "@/platform/actions";
 import { effectiveBindings, registerKeyClaim } from "@/platform/keymap";
-import { getAction } from "@/platform/actions";
 import type { SearchQuery } from "@/platform/ipc";
 import { previewReplacement } from "./session";
 import { releasePreview, takePreview } from "./preview";
@@ -15,6 +15,7 @@ import type { PreviewLine } from "./replaceFlow";
 import styles from "./parts.module.css";
 import { T } from "@/ui";
 import { t, tx } from "@/platform/i18n";
+import { bookmarkGutter } from "../bookmarks/gutter";
 
 /**
  * A result line with matches highlighted; in replace mode shows `old → new`
@@ -114,11 +115,13 @@ export function CodePreview({
   line,
   highlights,
   version = 0,
+  showBookmarkGutter = false,
 }: {
   path: string | null;
   line: number;
   highlights: readonly PreviewHighlight[];
   version?: number;
+  showBookmarkGutter?: boolean;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -159,6 +162,14 @@ export function CodePreview({
               doc: att.text(),
               extensions: [
                 extensions,
+                ...(showBookmarkGutter
+                  ? [
+                      bookmarkGutter(
+                        path,
+                        (bookmarkLine) => void executeAction("navigate.toggleBookmark", { path, line: bookmarkLine }),
+                      ),
+                    ]
+                  : []),
                 previewMarks,
                 att.extension,
                 drawSelection(),
@@ -207,7 +218,7 @@ export function CodePreview({
         if (attachment) releasePreview(attachment);
       }
     };
-  }, [path, version]);
+  }, [path, version, showBookmarkGutter]);
 
   const current = !!path && loaded?.path === path && loaded.version === version;
   // A new file or line scrolls to the line; new highlights alone only repaint.

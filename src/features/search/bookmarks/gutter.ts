@@ -9,35 +9,37 @@ import { RangeSet, StateEffect, StateField, type Extension, type Text, type Tran
 import { EditorView, GutterMarker, ViewPlugin, gutter, type ViewUpdate } from "@codemirror/view";
 import { emptyGutterSpacer } from "@/editor/api";
 import { hasPrimaryModifier } from "@/platform/keymap";
-import { sortBookmarks, updateBookmarks, useBookmarks, type Bookmark } from "./store";
+import { tx } from "@/platform/i18n";
+import { iconMarkup } from "@/ui";
+import { bookmarkLabel, sortBookmarks, updateBookmarks, useBookmarks, type Bookmark } from "./store";
 
-const SVG_NS = "http://www.w3.org/2000/svg";
+const ICON_SIZE = 13;
 
 class BookmarkMarker extends GutterMarker {
-  constructor(readonly mnemonic: string | null) {
+  constructor(
+    readonly mnemonic: string | null,
+    readonly label: string,
+  ) {
     super();
   }
   override eq(other: GutterMarker): boolean {
-    return other instanceof BookmarkMarker && other.mnemonic === this.mnemonic;
+    return other instanceof BookmarkMarker && other.mnemonic === this.mnemonic && other.label === this.label;
   }
   override toDOM() {
     if (this.mnemonic) {
       const el = document.createElement("span");
       el.className = "cm-openidea-bookmarkMnemonic";
       el.textContent = this.mnemonic;
-      el.setAttribute("aria-label", `Bookmark ${this.mnemonic}`);
+      el.setAttribute("aria-label", tx`Bookmark ${this.mnemonic}: ${this.label}`);
+      el.title = this.label;
       return el;
     }
-    const svg = document.createElementNS(SVG_NS, "svg");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("width", "11");
-    svg.setAttribute("height", "11");
-    svg.setAttribute("aria-hidden", "true");
-    svg.classList.add("cm-openidea-bookmark");
-    const path = document.createElementNS(SVG_NS, "path");
-    path.setAttribute("d", "M7 4h10v16l-5-4-5 4z");
-    svg.appendChild(path);
-    return svg;
+    const el = document.createElement("span");
+    el.className = "cm-openidea-bookmarkMarker";
+    el.setAttribute("aria-label", tx`Bookmark: ${this.label}`);
+    el.title = this.label;
+    el.innerHTML = iconMarkup("bookmark", ICON_SIZE, "cm-openidea-bookmark") ?? "";
+    return el;
   }
 }
 
@@ -45,12 +47,11 @@ class SpacerMarker extends GutterMarker {
   override toDOM() {
     const el = document.createElement("span");
     el.style.display = "inline-block";
-    el.style.width = "11px";
+    el.style.width = `${ICON_SIZE}px`;
     return el;
   }
 }
 
-const plain = new BookmarkMarker(null);
 const spacer = new SpacerMarker();
 
 const setMarks = StateEffect.define<readonly Bookmark[]>();
@@ -60,7 +61,9 @@ function build(doc: Text, bookmarks: readonly Bookmark[]) {
   const ranges = bookmarks
     .filter((m) => m.line >= 0 && m.line < doc.lines && !seen.has(m.line) && seen.add(m.line))
     .sort((a, b) => a.line - b.line)
-    .map((m) => (m.mnemonic ? new BookmarkMarker(m.mnemonic) : plain).range(doc.line(m.line + 1).from));
+    .map((m) =>
+      new BookmarkMarker(m.mnemonic ?? null, bookmarkLabel(m) || tx("(empty line)")).range(doc.line(m.line + 1).from),
+    );
   return { bookmarks, markers: RangeSet.of(ranges) };
 }
 
@@ -209,12 +212,7 @@ const theme = EditorView.baseTheme({
   },
   // Not on the empty spacer, so the column collapses fully in files without bookmarks.
   ".cm-openidea-bookmarks .cm-gutterElement:not(:empty)": { padding: "0 2px" },
-  ".cm-openidea-bookmark": {
-    fill: "none",
-    stroke: "var(--accent)",
-    strokeWidth: "2",
-    strokeLinejoin: "round",
-  },
+  ".cm-openidea-bookmarkMarker": { display: "inline-flex", alignItems: "center" },
   ".cm-openidea-bookmarkMnemonic": {
     display: "inline-flex",
     alignItems: "center",

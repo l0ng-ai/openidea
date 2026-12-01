@@ -25,3 +25,16 @@ it("draws the ⌘-hover info as a popup in a view without the editor theme", () 
   expect(style.borderRadius).toBe("var(--radius-popup-large)");
   expect(style.overflow).toBe("visible");
 });
+
+it("fills the Ctrl-hover link's hover box to the full row height", () => {
+  view = new EditorView({
+    state: EditorState.create({ extensions: [lspTheme] }),
+    parent: document.body,
+  });
+  const link = document.createElement("span");
+  link.className = "cm-lsp-link";
+  view.dom.appendChild(link);
+  // The cursor is only over the mark's box, so the box has to reach the row's gap:
+  // jsdom re-serializes the calc, same value.
+  expect(getComputedStyle(link).paddingBlock).toBe("calc(0.5 * (1lh - 1em))");
+});

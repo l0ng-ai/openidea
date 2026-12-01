@@ -22,6 +22,7 @@ mod jvm_memory;
 pub mod kotlin;
 pub mod kotlin_lsp;
 mod memory;
+pub mod native;
 mod session;
 mod stream_trace;
 mod swiftpm;
@@ -618,9 +619,10 @@ pub(crate) fn take_debug_server(arguments: &mut Value) -> IdeResult<Option<Debug
 /// lldb-dap's ``/usr/lib/swift/libswiftCore.dylib`swift_willThrow`` for a frame without
 /// debug info. Opening it would show an error tab; without a path the stop selects the
 /// first frame with source instead. Non-file paths (`jdt://`, `<node_internals>`) stay.
+/// Rooted rather than absolute: on Windows a `/usr/…` path has a root but no drive.
 fn is_pseudo_path(source: Option<&Value>, path: &str) -> bool {
     let reference = source.and_then(|s| s.get("sourceReference")).and_then(Value::as_i64).unwrap_or(0);
-    reference > 0 && Path::new(path).is_absolute() && !Path::new(path).exists()
+    reference > 0 && Path::new(path).has_root() && !Path::new(path).exists()
 }
 
 /// DAP stack frame → [`StackFrame`] (1-based → 0-based).

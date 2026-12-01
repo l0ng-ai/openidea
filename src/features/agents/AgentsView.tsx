@@ -52,8 +52,8 @@ import {
   openHome,
   pinTasks,
   refreshExternalSessions,
-  reorderTask,
   reorderTaskGroup,
+  reorderTasks,
   showImportSessions,
   useAgents,
 } from "./store";
@@ -238,6 +238,8 @@ export function AgentsView() {
     searchingRef.current = matches !== null;
   }, [matches]);
   const cancelDragRef = useRef<(() => void) | undefined>(undefined);
+  /** Every task the current drag carries, in list order; set when it starts. */
+  const draggedIdsRef = useRef<string[]>([]);
   const [tasksEl, setTasksEl] = useState<HTMLDivElement | null>(null);
   const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(null);
   useEffect(() => {
@@ -266,11 +268,18 @@ export function AgentsView() {
       const { tasks, organize } = useAgents.getState();
       const source = tasks.get(data.payload);
       if (!source) return null;
+      // Dragging a selected task moves the whole selection.
+      const ids = draggedIdsRef.current.includes(source.id) ? draggedIdsRef.current : [source.id];
+      const sources = ids.flatMap((id) => {
+        const task = tasks.get(id);
+        return task ? [task] : [];
+      });
+      const sourceIds = sources.map((t) => t.id);
 
       if (targetKey === PINNED_SECTION) {
         return {
           indicator: { kind: "section", key: targetKey } as DropIndicator,
-          apply: () => pinTasks([source.id], true),
+          apply: () => pinTasks(sourceIds, true),
         };
       }
       if (targetKey.startsWith("ug:")) {
@@ -278,23 +287,33 @@ export function AgentsView() {
         if (!organize.groups.some((g) => g.id === groupId)) return null;
         return {
           indicator: { kind: "section", key: targetKey } as DropIndicator,
-          apply: () => moveTasksToGroup([source.id], groupId),
+          apply: () => moveTasksToGroup(sourceIds, groupId),
         };
       }
       if (targetKey.startsWith("g:")) {
-        if (sectionOfTask(source, organize) === targetKey) return null;
-        if (statusSection(taskGroupStatus(source)) !== targetKey) return null;
+        // A status group takes the tasks of its status that are elsewhere.
+        const movable = sources.filter(
+          (t) => sectionOfTask(t, organize) !== targetKey && statusSection(taskGroupStatus(t)) === targetKey,
+        );
+        if (!movable.length) return null;
         return {
           indicator: { kind: "section", key: targetKey } as DropIndicator,
-          apply: () => moveTasksToStatusGroup([source.id]),
+          apply: () => moveTasksToStatusGroup(movable.map((t) => t.id)),
         };
       }
       if (searchingRef.current) return null;
       const target = tasks.get(targetKey);
-      if (!target || !canReorderTask(source, target, organize)) return null;
+      if (!target || sourceIds.includes(target.id)) return null;
+      const movable = sources.filter((t) => canReorderTask(t, target, organize));
+      if (!movable.length) return null;
       return {
         indicator: { kind: "row", key: targetKey, position } as DropIndicator,
-        apply: () => reorderTask(source.id, target.id, position),
+        apply: () =>
+          reorderTasks(
+            movable.map((t) => t.id),
+            target.id,
+            position,
+          ),
       };
     };
     const update = () => {
@@ -383,11 +402,26 @@ export function AgentsView() {
     setHistoryOpen(false);
     void executeAction("agents.openTask", task);
   };
+  // A click or arrow key in the list opens the session but keeps focus in the list, so its
+  // shortcuts (Delete) still act on the selection; Enter and double-click focus the session.
+  const previewTask = (task: string) => {
+    if (inline) showTask(task);
+    else void executeAction("agents.openTask", { task, focus: false });
+  };
   const dockedTitle = docked ? (tasks.get(docked)?.title ?? docked) : null;
   const dragTask = (e: ReactPointerEvent<HTMLElement>, task: string, source: HTMLElement = e.currentTarget) => {
     suppressClickRef.current = false;
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
     cancelDragRef.current?.();
+    // A selected row drags the whole selection, in list order.
+    const current = selectedRef.current;
+    draggedIdsRef.current =
+      current.size > 1 && current.has(task)
+        ? roots
+            .flatMap((n) => (n.kind === "group" ? n.group.tasks : n.kind === "task" ? [n.task] : n.tasks))
+            .map((t) => t.id)
+            .filter((id, i, all) => current.has(id) && all.indexOf(id) === i)
+        : [task];
     cancelDragRef.current = startPointerDrag(
       e,
       source,
@@ -424,7 +458,7 @@ export function AgentsView() {
     }
     return [];
   };
-  const rowButton = (label: string, icon: "pin" | "archive" | "resume", run: () => void) => (
+  const rowButton = (label: string, icon: "pin" | "archive" | "agent-resume", run: () => void) => (
     <button
       type="button"
       className={styles.rowAction}
@@ -478,7 +512,7 @@ export function AgentsView() {
         if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
         if ((e.target as Element).closest("button, input, textarea, [data-tree-toggle]")) return;
         const key = (e.target as Element).closest<HTMLElement>("[data-tree-key]")?.dataset.treeKey;
-        if (key && tasks.has(key)) showTask(key);
+        if (key && tasks.has(key)) previewTask(key);
       }}
       onFocus={() => setFocusedTaskList(() => [...selectedRef.current])}
       onBlur={(e) => {
@@ -554,7 +588,7 @@ export function AgentsView() {
             lead?.kind === "task" &&
             sel.has(lead.task.id)
           )
-            showTask(lead.task.id);
+            previewTask(lead.task.id);
         }}
         onActivate={(n) => n.kind === "task" && showTask(n.task.id)}
         onContextMenu={(n, sel, e) => {
@@ -611,7 +645,7 @@ export function AgentsView() {
                   )}
                   <span className={styles.rowActions}>
                     {(interrupted || isWaitingForNetwork(n.task)) &&
-                      rowButton("Resume", "resume", () => void executeAction("agents.resumeTasks", [n.task.id]))}
+                      rowButton("Resume", "agent-resume", () => void executeAction("agents.resumeTasks", [n.task.id]))}
                     {pinned.has(n.task.id)
                       ? rowButton("Unpin", "pin", () => pinTasks([n.task.id], false))
                       : rowButton("Pin", "pin", () => pinTasks([n.task.id], true))}
@@ -720,7 +754,7 @@ export function AgentsView() {
                   <div className={styles.empty}>{externalError}</div>
                 ) : (
                   <div className={styles.external}>
-                    {external.map((s) => {
+                    {external.slice(0, 50).map((s) => {
                       const key = externalKey(s.provider, s.sessionId);
                       return (
                         <div key={key} className={styles.row} title={s.cwd ?? s.sessionId}>

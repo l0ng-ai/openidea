@@ -58,7 +58,7 @@ pub use jdtls::stream_trace::JdtStreamTracer;
 pub use kotlin_lsp::{KotlinDebugServer, KotlinDebugUnavailable};
 pub use launch::{LaunchError, Launcher, ProcessLauncher};
 pub use message_requests::answer as answer_message_request;
-pub use notebook::{NotebookCell, NotebookCellDoc, cell_uri};
+pub use notebook::{NotebookCell, NotebookCellDoc, NotebookCellText, cell_uri};
 pub use plugin_requests::plugin_method_allowed;
 pub use scope::{CandidateFiles, CandidateFn, CandidateQuery, MAX_CANDIDATES};
 pub use uri::{path_to_uri_string, uri_target, uri_to_path};
@@ -1598,10 +1598,20 @@ impl LspManager {
         cancel: Option<&CancellationToken>,
         timeout: Duration,
     ) -> IdeResult<R> {
-        let params = serde_json::to_value(params).map_err(|e| IdeError::internal(e.to_string()))?;
+        let mut params = serde_json::to_value(params).map_err(|e| IdeError::internal(e.to_string()))?;
+        // ImplementationParams accepts an optional client work-done token. Servers
+        // may report on it even when implementationProvider is advertised as `true`.
+        let progress = (method == "textDocument/implementation")
+            .then(|| t.server.track_request_progress(t.run.generation, self.sink(), cancel));
+        let cancel = if let Some(progress) = &progress {
+            params["workDoneToken"] = json!(progress.wire_token());
+            Some(progress.cancel.clone())
+        } else {
+            cancel.cloned()
+        };
         let stamp = self.injected_request_stamp(&params);
         let fut = async {
-            let mut value = t.run.peer.request::<Value, Value>(method, params, cancel.cloned()).await?;
+            let mut value = t.run.peer.request::<Value, Value>(method, params, cancel).await?;
             virtual_doc::normalize_uris(&mut value);
             serde_json::from_value(value).map_err(|e| RpcError::Protocol(format!("{method}: {e}")))
         };
@@ -2811,6 +2821,79 @@ impl LspManager {
         Ok(ts_file_moves::file_references(&result))
     }
 
+    /// Runs vtsls' own `command` for `doc`. typescript-language-server, TypeScript 7 and the
+    /// Vue / Astro servers have none of these commands: they need vtsls.
+    async fn vtsls_command(
+        &self,
+        doc: DocId,
+        command: &str,
+        arguments: impl FnOnce(&DocSnap, &Target) -> Option<Value>,
+        cancel: Option<&CancellationToken>,
+    ) -> IdeResult<(Target, Value)> {
+        let snap = self.snapshot(doc)?;
+        let t = self
+            .ready_targets(&snap.servers, |c| c.commands().iter().any(|c| c == command))
+            .await
+            .into_iter()
+            .find(|t| t.server.name == "vtsls")
+            .ok_or_else(|| IdeError::unavailable("This needs the vtsls TypeScript language server"))?;
+        let arguments =
+            arguments(&snap, &t).ok_or_else(|| IdeError::invalid(format!("invalid `{command}` arguments")))?;
+        let params = json!({ "command": command, "arguments": arguments });
+        let result = self.call(&t, "workspace/executeCommand", params, cancel, LONG_TIMEOUT).await?;
+        Ok((t, result))
+    }
+
+    /// Go to Source Definition: the JavaScript implementation of what `pos` refers to, not its
+    /// `.d.ts` declaration (vtsls' `typescript.goToSourceDefinition`).
+    pub async fn source_definition(&self, doc: DocId, pos: Pos, cancel: CancellationToken) -> IdeResult<Vec<Location>> {
+        let (t, result) = self
+            .vtsls_command(
+                doc,
+                "typescript.goToSourceDefinition",
+                |snap, t| Some(json!([snap.uri, snap.position(t, pos)])),
+                Some(&cancel),
+            )
+            .await?;
+        let locs: Vec<lsp::Location> = serde_json::from_value::<Option<_>>(result)
+            .map_err(|e| IdeError::internal(format!("typescript.goToSourceDefinition: {e}")))?
+            .unwrap_or_default();
+        let conv = self.conv(t.enc());
+        Ok(locs.iter().filter_map(|l| conv.location(l)).collect())
+    }
+
+    /// Opens the `tsconfig.json` / `jsconfig.json` of `doc`'s project, or the TS Server log:
+    /// vtsls answers with `window/showDocument` (or a message when there is none).
+    pub async fn open_typescript_file(&self, doc: DocId, what: TypeScriptFile) -> IdeResult<()> {
+        let (command, with_uri) = match what {
+            TypeScriptFile::ProjectConfig => {
+                let snap = self.snapshot(doc)?;
+                let js = snap.language.as_str().starts_with("javascript");
+                (if js { "javascript.goToProjectConfig" } else { "typescript.goToProjectConfig" }, true)
+            }
+            TypeScriptFile::ServerLog => ("typescript.openTsServerLog", false),
+        };
+        self.vtsls_command(doc, command, |snap, _| Some(if with_uri { json!([snap.uri]) } else { json!([]) }), None)
+            .await?;
+        Ok(())
+    }
+
+    /// The files tsserver suggests for vtsls' Move to File `command` (from a code action).
+    pub async fn move_to_file_targets(
+        &self,
+        doc: DocId,
+        command: Command,
+        cancel: CancellationToken,
+    ) -> IdeResult<Vec<PathBuf>> {
+        let snap = self.snapshot(doc)?;
+        let request = ts_file_moves::move_to_file_suggestions_request(&snap.path, &command.arguments)
+            .ok_or_else(|| IdeError::invalid("invalid Move to File command"))?;
+        let (_, result) = self
+            .vtsls_command(doc, ts_file_moves::COMMAND, |_, _| request.get("arguments").cloned(), Some(&cancel))
+            .await?;
+        Ok(ts_file_moves::move_to_file_suggestions(&result))
+    }
+
     /// Whether a server of `doc` (`server`, when given) provides the command `name`. Code actions
     /// can carry commands other editors' extensions run themselves after the edit (vtsls'
     /// `_typescript.didOrganizeImports`): no server provides those.
@@ -3322,10 +3405,17 @@ impl LspManager {
             if changes.is_empty() {
                 continue;
             }
+            // jdtls rebuilds a source file that changed on disk but keeps the diagnostics of the
+            // open files it checked before: a reference to a class another tool adds after
+            // rewriting the open file stays "cannot be resolved" until the file is reopened.
+            // Sending the open files again makes it check them against the new sources.
+            let recheck_open = jdtls && changes.iter().any(|(p, _)| p.extension().is_some_and(|e| e == "java"));
             let changes: Vec<Value> =
                 changes.iter().map(|(p, c)| json!({ "uri": uri::path_to_uri(p), "type": *c as u8 })).collect();
             if let Err(e) = run.peer.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes })) {
                 tracing::debug!("{}: didChangeWatchedFiles: {e}", s.name);
+            } else if recheck_open {
+                self.resync_documents(&s, run.generation);
             }
         }
     }
