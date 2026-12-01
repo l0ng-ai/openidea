@@ -27,6 +27,8 @@ import { seamlessSelection } from "@/editor/core/cm/selectionLayer";
 import { multiCaretMouse } from "@/editor/core/cm/multiCaret";
 import { findLanguageDescription, languageInfo, loadSupport } from "@/editor/core/cm/languages";
 import { effectiveIndent, indentExtension, tooltipBounds } from "@/editor/core/cm/setup";
+import { lineCommentStyle } from "@/editor/core/cm/comments";
+import { editorPrefs, lineCommentStyleFor } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
 import type { EditorSettings } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
@@ -75,6 +77,9 @@ export function CellEditor({
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const editorSettings = useProject((s) => s.settings?.editor);
+  const settings = useProject((s) => s.settings);
+  const commentStyle = useRef(new Compartment());
+  const comments = useRef(new Compartment());
   const indent = useRef(new Compartment());
   const readonly = useRef(new Compartment());
   const services = useRef(new Compartment());
@@ -129,6 +134,12 @@ export function CellEditor({
         redo: () => void session.redo().catch((e) => session.report(e)),
       }),
       embeddedEditorExtensions(session.path),
+      commentStyle.current.of(lineCommentStyle.of(lineCommentStyleFor(editorPrefs(settings), "python"))),
+      comments.current.of(
+        lineCommentStyle.of(
+          lineCommentStyleFor(editorPrefs({ editor: editorSettings }), type === "code" ? "python" : undefined),
+        ),
+      ),
       language.of([]),
       services.current.of(languageServices(type, initialDoc.current)),
       readonly.current.of(EditorState.readOnly.of(session.getState().frozen)),
@@ -217,6 +228,25 @@ export function CellEditor({
     }
     editor.focus();
   }, [reveal, id, session]);
+  useLayoutEffect(() => {
+    const editor = view.current;
+    if (!editor) return;
+
+    editor.dispatch({
+      effects: commentStyle.current.reconfigure(
+        lineCommentStyle.of(lineCommentStyleFor(editorPrefs(settings), "python")),
+      ),
+    });
+  }, [settings]);
+  useLayoutEffect(() => {
+    view.current?.dispatch({
+      effects: comments.current.reconfigure(
+        lineCommentStyle.of(
+          lineCommentStyleFor(editorPrefs({ editor: editorSettings }), type === "code" ? "python" : undefined),
+        ),
+      ),
+    });
+  }, [editorSettings, type]);
   return <div ref={host} className={styles.cellEditor} />;
 }
 
