@@ -8215,7 +8215,6 @@
   "No CMake profiles. Click + to add one.": "CMake profili yok. Eklemek için + işaretine tıklayın.",
   "CMake presets": "CMake ön ayarları",
   "Use CMakePresets.json": "CMakePresets.json kullan",
-  "Each checked configure preset becomes a profile, after the saved profiles below.": "İşaretlenen her yapılandırma ön ayarı, aşağıdaki kayıtlı profillerden sonra bir profil olur.",
   "Not saved yet: until a profile is edited or added, the build directories already configured in the project (else build/) are used.": "Henüz kaydedilmedi: bir profil düzenlenene veya eklenene kadar projede zaten yapılandırılmış derleme dizinleri (yoksa build/) kullanılır.",
   "Profile settings": "Profil ayarları",
   "Build type": "Derleme türü",
@@ -8223,8 +8222,6 @@
   "CMake arguments": "CMake bağımsız değişkenleri",
   "Build directory": "Derleme dizini",
   "Build arguments": "Derleme bağımsız değişkenleri",
-  "CMake default": "CMake varsayılanı",
-  "Quote arguments containing spaces. Build arguments go to cmake --build; use -- before native build tool options.": "Boşluk içeren bağımsız değişkenleri tırnak içine alın. Derleme bağımsız değişkenleri cmake --build komutuna gider; yerel derleme aracı seçeneklerinden önce -- kullanın.",
   "CMake profile {0}": "CMake profili {0}",
   ".NET Project": ".NET Projesi",
   ".NET project": ".NET projesi",
@@ -8906,5 +8903,12 @@
   "Select CMake Profile…": "CMake Profilini Seç…",
   "Use CMake Profile": "CMake Profilini Kullan",
   "Cannot select the CMake profile": "CMake profili seçilemiyor",
-  "CMake Settings…": "CMake Ayarları…"
+  "CMake Settings…": "CMake Ayarları…",
+  "Use Default": "Varsayılanı kullan",
+  "preset": "ön ayar",
+  "Enable profile": "Profili etkinleştir",
+  "From CMakePresets.json: read-only. Copy it (Ctrl+D) to edit a profile of your own.": "CMakePresets.json'dan: salt okunur. Kendi profilinizi düzenlemek için kopyalayın (Ctrl+D).",
+  "Let CMake decide": "CMake karar versin",
+  "Quote arguments containing spaces. Build options go to cmake --build; use -- before native build tool options.": "Boşluk içeren bağımsız değişkenleri tırnak içine alın. Derleme seçenekleri cmake --build'e gider; yerel derleme aracı seçeneklerinden önce -- kullanın.",
+  "Presets are listed with the profiles, disabled until enabled.": "Ön ayarlar profillerle birlikte listelenir ve etkinleştirilene kadar devre dışıdır."
 }

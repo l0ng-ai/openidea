@@ -5410,7 +5410,6 @@
   "No CMake profiles. Click + to add one.": "Aucun profil CMake. Cliquez sur + pour en ajouter un.",
   "CMake presets": "Presets CMake",
   "Use CMakePresets.json": "Utiliser CMakePresets.json",
-  "Each checked configure preset becomes a profile, after the saved profiles below.": "Chaque preset de configuration coché devient un profil, après les profils enregistrés ci-dessous.",
   "Not saved yet: until a profile is edited or added, the build directories already configured in the project (else build/) are used.": "Pas encore enregistré : tant qu'aucun profil n'est modifié ou ajouté, les répertoires de build déjà configurés dans le projet (sinon build/) sont utilisés.",
   "Profile settings": "Paramètres du profil",
   "Build type": "Type de build",
@@ -5418,8 +5417,6 @@
   "CMake arguments": "Arguments de CMake",
   "Build directory": "Répertoire de build",
   "Build arguments": "Arguments de build",
-  "CMake default": "Valeur par défaut de CMake",
-  "Quote arguments containing spaces. Build arguments go to cmake --build; use -- before native build tool options.": "Mettez entre guillemets les arguments contenant des espaces. Les arguments de build sont passés à cmake --build ; utilisez -- avant les options de l'outil de build natif.",
   "CMake profile {0}": "Profil CMake {0}",
   ".NET Project": "Projet .NET",
   ".NET project": "Projet .NET",
@@ -5887,5 +5884,12 @@
   "Select CMake Profile…": "Sélectionner le profil CMake…",
   "Use CMake Profile": "Utiliser le profil CMake",
   "Cannot select the CMake profile": "Impossible de sélectionner le profil CMake",
-  "CMake Settings…": "Paramètres CMake…"
+  "CMake Settings…": "Paramètres CMake…",
+  "Use Default": "Utiliser la valeur par défaut",
+  "preset": "preset",
+  "Enable profile": "Activer le profil",
+  "From CMakePresets.json: read-only. Copy it (Ctrl+D) to edit a profile of your own.": "Issu de CMakePresets.json : lecture seule. Copiez-le (Ctrl+D) pour modifier votre propre profil.",
+  "Let CMake decide": "Laisser CMake décider",
+  "Quote arguments containing spaces. Build options go to cmake --build; use -- before native build tool options.": "Mettez entre guillemets les arguments contenant des espaces. Les options de build vont à cmake --build ; utilisez -- avant les options de l'outil de build natif.",
+  "Presets are listed with the profiles, disabled until enabled.": "Les presets sont listés avec les profils, désactivés tant qu'ils ne sont pas activés."
 }

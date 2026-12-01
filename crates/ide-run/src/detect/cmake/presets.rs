@@ -142,7 +142,8 @@ pub fn load(root: &Path) -> Result<Vec<CMakeProfile>, String> {
         profiles.push(CMakeProfile {
             name: name.clone(),
             build_type,
-            generator: String::new(),
+            // Shown in the settings and kept by a copy; `cmake --preset` sets it by itself.
+            generator: generator.clone().unwrap_or_default(),
             cmake_args,
             build_dir,
             build_args,

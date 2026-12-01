@@ -5637,7 +5637,6 @@
   "No CMake profiles. Click + to add one.": "CMake 프로필이 없습니다. +를 클릭하여 추가하세요.",
   "CMake presets": "CMake 프리셋",
   "Use CMakePresets.json": "CMakePresets.json 사용",
-  "Each checked configure preset becomes a profile, after the saved profiles below.": "선택한 각 구성 프리셋은 아래에 저장된 프로필 다음에 프로필이 됩니다.",
   "Not saved yet: until a profile is edited or added, the build directories already configured in the project (else build/) are used.": "아직 저장되지 않음: 프로필을 편집하거나 추가할 때까지 프로젝트에 이미 구성된 빌드 디렉터리(없으면 build/)가 사용됩니다.",
   "Profile settings": "프로필 설정",
   "Build type": "빌드 유형",
@@ -5645,8 +5644,6 @@
   "CMake arguments": "CMake 인수",
   "Build directory": "빌드 디렉터리",
   "Build arguments": "빌드 인수",
-  "CMake default": "CMake 기본값",
-  "Quote arguments containing spaces. Build arguments go to cmake --build; use -- before native build tool options.": "공백이 포함된 인수는 따옴표로 묶으세요. 빌드 인수는 cmake --build에 전달됩니다. 네이티브 빌드 도구 옵션 앞에는 --를 사용하세요.",
   "CMake profile {0}": "CMake 프로필 {0}",
   ".NET Project": ".NET 프로젝트",
   ".NET project": ".NET 프로젝트",
@@ -6352,5 +6349,12 @@
   "Select CMake Profile…": "CMake 프로필 선택…",
   "Use CMake Profile": "CMake 프로필 사용",
   "Cannot select the CMake profile": "CMake 프로필을 선택할 수 없음",
-  "CMake Settings…": "CMake 설정…"
+  "CMake Settings…": "CMake 설정…",
+  "Use Default": "기본값 사용",
+  "preset": "프리셋",
+  "Enable profile": "프로필 사용",
+  "From CMakePresets.json: read-only. Copy it (Ctrl+D) to edit a profile of your own.": "CMakePresets.json에서 가져옴: 읽기 전용입니다. 복사(Ctrl+D)하여 자신의 프로필로 편집하세요.",
+  "Let CMake decide": "CMake가 결정",
+  "Quote arguments containing spaces. Build options go to cmake --build; use -- before native build tool options.": "공백이 있는 인수는 따옴표로 묶으세요. 빌드 옵션은 cmake --build에 전달되며, 네이티브 빌드 도구 옵션 앞에는 --를 사용하세요.",
+  "Presets are listed with the profiles, disabled until enabled.": "프리셋은 프로필과 함께 표시되며, 사용하도록 설정하기 전까지 비활성화됩니다."
 }

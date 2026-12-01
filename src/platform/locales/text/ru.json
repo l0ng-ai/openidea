@@ -7141,7 +7141,6 @@
   "No CMake profiles. Click + to add one.": "Нет профилей CMake. Нажмите +, чтобы добавить профиль.",
   "CMake presets": "Пресеты CMake",
   "Use CMakePresets.json": "Использовать CMakePresets.json",
-  "Each checked configure preset becomes a profile, after the saved profiles below.": "Каждый отмеченный пресет конфигурации становится профилем после сохранённых профилей ниже.",
   "Not saved yet: until a profile is edited or added, the build directories already configured in the project (else build/) are used.": "Ещё не сохранено: пока профиль не изменён или не добавлен, используются каталоги сборки, уже настроенные в проекте (иначе build/).",
   "Profile settings": "Настройки профиля",
   "Build type": "Тип сборки",
@@ -7149,8 +7148,6 @@
   "CMake arguments": "Аргументы CMake",
   "Build directory": "Каталог сборки",
   "Build arguments": "Аргументы сборки",
-  "CMake default": "По умолчанию для CMake",
-  "Quote arguments containing spaces. Build arguments go to cmake --build; use -- before native build tool options.": "Заключайте аргументы с пробелами в кавычки. Аргументы сборки передаются в cmake --build; используйте -- перед параметрами нативного инструмента сборки.",
   "CMake profile {0}": "Профиль CMake {0}",
   ".NET Project": "Проект .NET",
   ".NET project": "Проект .NET",
@@ -10287,5 +10284,12 @@
   "Select CMake Profile…": "Выбрать профиль CMake…",
   "Use CMake Profile": "Использовать профиль CMake",
   "Cannot select the CMake profile": "Не удалось выбрать профиль CMake",
-  "CMake Settings…": "Настройки CMake…"
+  "CMake Settings…": "Настройки CMake…",
+  "Use Default": "Использовать по умолчанию",
+  "preset": "пресет",
+  "Enable profile": "Включить профиль",
+  "From CMakePresets.json: read-only. Copy it (Ctrl+D) to edit a profile of your own.": "Из CMakePresets.json: только для чтения. Скопируйте его (Ctrl+D), чтобы редактировать собственный профиль.",
+  "Let CMake decide": "На усмотрение CMake",
+  "Quote arguments containing spaces. Build options go to cmake --build; use -- before native build tool options.": "Заключайте аргументы с пробелами в кавычки. Параметры сборки передаются в cmake --build; перед параметрами нативного инструмента сборки укажите --.",
+  "Presets are listed with the profiles, disabled until enabled.": "Пресеты показаны вместе с профилями и отключены, пока их не включить."
 }

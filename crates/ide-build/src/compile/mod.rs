@@ -428,6 +428,7 @@ fn cargo_steps(dir: &Path, kind: BuildKind) -> Vec<BuildStep> {
 fn cmake_steps(dir: &Path, kind: BuildKind, profile: Option<&CMakeProfile>) -> Vec<BuildStep> {
     let build_dir = match profile {
         Some(p) if !p.build_dir.trim().is_empty() => p.build_dir.trim().to_owned(),
+        Some(p) if p.build_type.is_empty() => "cmake-build-default".into(),
         Some(p) => format!("cmake-build-{}", p.build_type.to_lowercase()),
         None => {
             let mut configured: Vec<String> = std::fs::read_dir(dir)
@@ -468,7 +469,14 @@ fn cmake_steps(dir: &Path, kind: BuildKind, profile: Option<&CMakeProfile>) -> V
     }
     let mut build = match preset.and_then(|p| p.build.as_deref()) {
         Some(build) => BuildStep::new(cmake, &["--build", "--preset", build], dir, Format::Gcc),
-        None => BuildStep::new(cmake, &["--build", &build_dir, "--config", build_type], dir, Format::Gcc),
+        None => {
+            let mut build = BuildStep::new(cmake, &["--build", &build_dir], dir, Format::Gcc);
+            // CLion's "Default" build type: no configuration at all.
+            if !build_type.is_empty() {
+                build.args.extend(["--config".into(), build_type.into()]);
+            }
+            build
+        }
     };
     if kind == BuildKind::Rebuild {
         build.args.push("--clean-first".into());

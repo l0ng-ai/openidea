@@ -7566,7 +7566,6 @@
   "No CMake profiles. Click + to add one.": "没有 CMake 配置。点击 + 添加。",
   "CMake presets": "CMake 预设",
   "Use CMakePresets.json": "使用 CMakePresets.json",
-  "Each checked configure preset becomes a profile, after the saved profiles below.": "每个勾选的配置预设都会成为一个配置，排在下方已保存的配置之后。",
   "Not saved yet: until a profile is edited or added, the build directories already configured in the project (else build/) are used.": "尚未保存：在编辑或添加配置之前，使用项目中已配置的构建目录（没有时使用 build/）。",
   "Profile settings": "配置设置",
   "Build type": "构建类型",
@@ -7574,8 +7573,6 @@
   "CMake arguments": "CMake 参数",
   "Build directory": "构建目录",
   "Build arguments": "构建参数",
-  "CMake default": "CMake 默认",
-  "Quote arguments containing spaces. Build arguments go to cmake --build; use -- before native build tool options.": "包含空格的参数请加引号。构建参数传给 cmake --build；原生构建工具参数前请加 --。",
   "CMake profile {0}": "CMake 配置 {0}",
   ".NET Project": ".NET 项目",
   ".NET project": ".NET 项目",
@@ -11595,5 +11592,12 @@
   "Select CMake Profile…": "选择 CMake 配置…",
   "Use CMake Profile": "使用 CMake 配置",
   "Cannot select the CMake profile": "无法选择 CMake 配置",
-  "CMake Settings…": "CMake 设置…"
+  "CMake Settings…": "CMake 设置…",
+  "Use Default": "使用默认值",
+  "preset": "预设",
+  "Enable profile": "启用配置",
+  "From CMakePresets.json: read-only. Copy it (Ctrl+D) to edit a profile of your own.": "来自 CMakePresets.json：只读。复制它（Ctrl+D）即可编辑自己的配置。",
+  "Let CMake decide": "由 CMake 决定",
+  "Quote arguments containing spaces. Build options go to cmake --build; use -- before native build tool options.": "包含空格的参数请加引号。构建选项传给 cmake --build；原生构建工具的选项前请加 --。",
+  "Presets are listed with the profiles, disabled until enabled.": "预设与配置一同列出，启用之前处于禁用状态。"
 }

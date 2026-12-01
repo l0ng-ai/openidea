@@ -129,7 +129,7 @@ fn detect_configs(root: &Path, profiles: Option<&[CMakeProfile]>, out: &mut Vec<
 /// Configurations of the active profile; ids start with [`ACTIVE`].
 fn detect_profile(root: &Path, profile: &CMakeProfile, out: &mut Vec<RunConfig>, names: &mut Names) {
     let dir = if profile.build_dir.trim().is_empty() {
-        format!("cmake-build-{}", profile.build_type.to_lowercase())
+        default_build_dir(&profile.build_type)
     } else {
         profile.build_dir.clone()
     };
@@ -157,7 +157,7 @@ fn detect_profile(root: &Path, profile: &CMakeProfile, out: &mut Vec<RunConfig>,
     names.push(out, configure, &dir, &profile.name);
     let mut all = config(&build_id, "CMake Build", "cmake", "cmake", &[]);
     all.args = build_head(Some(profile), &dir);
-    if preset.and_then(|p| p.build.as_ref()).is_none() {
+    if preset.and_then(|p| p.build.as_ref()).is_none() && !profile.build_type.is_empty() {
         all.args.extend(["--config".into(), profile.build_type.clone()]);
     }
     all.args.extend_from_slice(&profile.build_args);
@@ -168,13 +168,13 @@ fn detect_profile(root: &Path, profile: &CMakeProfile, out: &mut Vec<RunConfig>,
     names.push(out, all, &dir, &profile.name);
     let mut test = match preset.and_then(|p| p.test.as_deref()) {
         Some(test) => config(format!("{prefix}:test"), "CTest", "cmake", "ctest", &["--preset", test]),
-        None => config(
-            format!("{prefix}:test"),
-            "CTest",
-            "cmake",
-            "ctest",
-            &["--test-dir", &dir, "-C", &profile.build_type],
-        ),
+        None => {
+            let mut test = config(format!("{prefix}:test"), "CTest", "cmake", "ctest", &["--test-dir", &dir]);
+            if !profile.build_type.is_empty() {
+                test.args.extend(["-C".into(), profile.build_type.clone()]);
+            }
+            test
+        }
     };
     test.args.push("--output-on-failure".into());
     before(&mut test, &build_id);
@@ -199,6 +199,13 @@ fn detect_profile(root: &Path, profile: &CMakeProfile, out: &mut Vec<RunConfig>,
 
 /// Id prefix of the active profile's configurations.
 pub const ACTIVE: &str = "cmake:profile";
+
+/// A profile's build directory when it names none, as CLion: `cmake-build-debug`, or
+/// `cmake-build-default` for the "Default" (empty) build type.
+pub fn default_build_dir(build_type: &str) -> String {
+    let build_type = if build_type.is_empty() { "default".to_owned() } else { build_type.to_lowercase() };
+    format!("cmake-build-{build_type}")
+}
 
 /// `cmake --build` with the profile's build preset, else with its directory.
 fn build_head(profile: Option<&CMakeProfile>, dir: &str) -> Vec<String> {
@@ -228,9 +235,13 @@ fn targets(
         return;
     }
     let canonical_root = dunce::canonicalize(&source_root).unwrap_or(source_root);
-    for configuration in &model.configurations {
+    for (index, configuration) in model.configurations.iter().enumerate() {
         let name = configuration.name.as_str();
-        if profile.is_some_and(|p| !name.is_empty() && name != p.build_type) {
+        // The profile's configuration; with CLion's "Default" build type (empty), the first one.
+        let wanted = |p: &CMakeProfile| {
+            if p.build_type.is_empty() { index == 0 } else { name.is_empty() || name == p.build_type }
+        };
+        if profile.is_some_and(|p| !wanted(p)) {
             continue;
         }
         let label = profile.map_or(name, |p| p.name.as_str());
@@ -254,7 +265,7 @@ fn targets(
             }
             build_config.extras.params.insert("cmakeTargetKind".into(), target.kind.as_str().into());
             if let Some(profile) = profile {
-                if name.is_empty() {
+                if name.is_empty() && !profile.build_type.is_empty() {
                     build_config.args.extend(["--config".into(), profile.build_type.clone()]);
                 }
                 build_config.args.extend_from_slice(&profile.build_args);
@@ -522,6 +533,20 @@ mod tests {
         assert_eq!(ctest, toolchain::ctest_next_to(std::path::Path::new("/opt/cmake/bin/cmake")));
         prepare(&ordered[0], root.path()).unwrap();
         assert!(root.path().join("out/dev/.cmake/api/v1/query/client-openidea/codemodel-v2").is_file());
+    }
+
+    #[test]
+    fn the_default_build_type_passes_no_configuration() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("CMakeLists.txt"), "project(app)").unwrap();
+        let profile = CMakeProfile { build_type: String::new(), ..Default::default() };
+        let mut configs = Vec::new();
+        detect(root.path(), Some(std::slice::from_ref(&profile)), &mut configs);
+        let args = |id: &str| configs.iter().find(|c| c.id == id).unwrap().args.clone();
+        assert!(args("cmake:profile:configure").contains(&"-DCMAKE_BUILD_TYPE=".to_owned()));
+        assert_eq!(args("cmake:profile:build")[..2], ["--build", "cmake-build-default"]);
+        assert!(!args("cmake:profile:build").contains(&"--config".to_owned()));
+        assert_eq!(args("cmake:profile:test"), ["--test-dir", "cmake-build-default", "--output-on-failure"]);
     }
 
     #[test]

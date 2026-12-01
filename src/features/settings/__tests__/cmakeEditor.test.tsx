@@ -1,7 +1,7 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
-import { DEFAULT_CMAKE_PROFILE } from "@/platform/cmakeSettings";
+import { DEFAULT_CMAKE_PROFILE, type CMakeProfileValid } from "@/platform/cmakeSettings";
 import { parseArgs } from "@/platform/commandLine";
 import { PageContext } from "../components/context";
 import { validateSettings } from "../model/schema";
@@ -11,7 +11,21 @@ import { CMakeProfiles } from "../pages/cmake";
 const presets = vi.hoisted(() => ({ result: { status: "ok", data: { profiles: [], presetsError: null } } as object }));
 const presetProfiles = (names: string[]) => ({
   status: "ok",
-  data: { profiles: names.map((name) => ({ name, enabled: false, preset: { configure: name } })), presetsError: null },
+  data: {
+    profiles: names.map((name) => ({
+      name,
+      buildType: "Debug",
+      generator: "Ninja",
+      cmakeArgs: [],
+      buildDir: `out/${name}`,
+      buildArgs: [],
+      env: { FROM: name },
+      enabled: false,
+      toolchain: "",
+      preset: { configure: name },
+    })),
+    presetsError: null,
+  },
 });
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -19,6 +33,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 });
 
 const savedDialog = useSettingsDialog.getState();
+const profileActions = () => within(screen.getByRole("toolbar", { name: "CMake profile actions" }));
 const CMAKE_CONTEXT = { pageId: "build.cmake", scope: "project" } as const;
 afterEach(() => {
   cleanup();
@@ -27,8 +42,8 @@ afterEach(() => {
 });
 
 it.each([
-  ["CMake arguments", "cmakeArgs"],
-  ["Build arguments", "buildArgs"],
+  ["CMake options", "cmakeArgs"],
+  ["Build options", "buildArgs"],
 ] as const)("round-trips spaces, quotes and empty values in %s", async (label, key) => {
   const args = ["two words", 'a "quote"', "it's", "", String.raw`C:\some path\file`];
   useSettingsDialog.setState({
@@ -76,30 +91,63 @@ it("displays each profile's arguments when switching profiles", () => {
       <CMakeProfiles />
     </PageContext.Provider>,
   );
-  fireEvent.change(screen.getByLabelText("CMake arguments"), { target: { value: '"unfinished ' } });
+  fireEvent.change(screen.getByLabelText("CMake options"), { target: { value: '"unfinished ' } });
   fireEvent.click(screen.getByRole("option", { name: "Release" }));
-  expect(parseArgs(screen.getByLabelText<HTMLInputElement>("CMake arguments").value)).toEqual([
+  expect(parseArgs(screen.getByLabelText<HTMLInputElement>("CMake options").value)).toEqual([
     "-DMESSAGE=release build",
   ]);
 });
 
-it("lists the project's presets and saves which ones are used", async () => {
+it("lists presets with the profiles, read-only, enabled one by one and copied to edit", async () => {
   presets.result = presetProfiles(["dev", "release"]);
-  useSettingsDialog.setState({ base: validateSettings({ cmake: { enabledPresets: ["dev"] } }), staged: {} });
+  useSettingsDialog.setState({
+    base: validateSettings({ cmake: { profiles: [DEFAULT_CMAKE_PROFILE], enabledPresets: ["dev"] } }),
+    staged: {},
+  });
   render(
     <PageContext.Provider value={CMAKE_CONTEXT}>
       <CMakeProfiles />
     </PageContext.Provider>,
   );
-  const dev = await screen.findByRole("checkbox", { name: "dev" });
-  expect(dev).toBeChecked();
-  expect(screen.getByRole("checkbox", { name: "release" })).not.toBeChecked();
-  // Presets are disabled until checked, as in CLion.
-  await userEvent.click(screen.getByRole("checkbox", { name: "release" }));
+  await screen.findByRole("option", { name: /^release/ });
+  expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Debug", "devpreset", "releasepreset"]);
+  // Presets are disabled until enabled, as in CLion.
+  fireEvent.click(screen.getByRole("option", { name: /^release/ }));
+  const enable = screen.getByRole("checkbox", { name: "Enable profile" });
+  expect(enable).not.toBeChecked();
+  expect(screen.getByLabelText<HTMLInputElement>("Build directory")).toHaveAttribute("readonly");
+  expect(profileActions().getByRole("button", { name: "Remove" })).toBeDisabled();
+  await userEvent.click(enable);
   expect(useSettingsDialog.getState().staged["project|cmake.enabledPresets"]?.value).toEqual(["dev", "release"]);
+  // A copy is a profile of one's own, editable.
+  fireEvent.keyDown(screen.getByRole("listbox", { name: "CMake profiles" }), { key: "d", ctrlKey: true });
+  const copied = useSettingsDialog.getState().staged["project|cmake.profiles"]?.value as CMakeProfileValid[];
+  expect(copied.map((p) => p.name)).toEqual(["Debug", "release-copy"]);
+  expect(copied[1]).toMatchObject({ buildDir: "out/release", generator: "Ninja", env: { FROM: "release" } });
+  expect(screen.getByLabelText<HTMLInputElement>("Build directory")).not.toHaveAttribute("readonly");
   await userEvent.click(screen.getByRole("switch", { name: "Use CMakePresets.json" }));
   expect(useSettingsDialog.getState().staged["project|cmake.ignorePresets"]?.value).toBe(true);
-  expect(screen.getByRole("checkbox", { name: "release" })).toBeDisabled();
+  expect(screen.queryByRole("option", { name: /^dev/ })).toBeNull();
+});
+
+it("disables, moves and removes saved profiles", async () => {
+  const profile = (name: string) => ({ ...DEFAULT_CMAKE_PROFILE, name });
+  useSettingsDialog.setState({
+    base: validateSettings({ cmake: { profiles: [profile("A"), profile("B")] } }),
+    staged: {},
+  });
+  render(
+    <PageContext.Provider value={CMAKE_CONTEXT}>
+      <CMakeProfiles />
+    </PageContext.Provider>,
+  );
+  const staged = () => useSettingsDialog.getState().staged["project|cmake.profiles"]?.value as CMakeProfileValid[];
+  await userEvent.click(screen.getByRole("checkbox", { name: "Enable profile" }));
+  expect(staged()[0]!.enabled).toBe(false);
+  fireEvent.click(profileActions().getByRole("button", { name: "Move Down" }));
+  expect(staged().map((p) => p.name)).toEqual(["B", "A"]);
+  fireEvent.click(profileActions().getByRole("button", { name: "Remove" }));
+  expect(staged().map((p) => p.name)).toEqual(["B"]);
 });
 
 it("shows why the presets file cannot be used", async () => {
