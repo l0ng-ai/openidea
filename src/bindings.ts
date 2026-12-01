@@ -14197,6 +14197,11 @@ export type ReplaceSummary = {
 	files: number,
 	replacements: number,
 	failed: number,
+	/**
+	 *  Files changed in the editor but not saved because the file changed on disk first;
+	 *  counted in `files` too.
+	 */
+	unsaved: number,
 	cancelled: boolean,
 	elapsedMs: number,
 };
