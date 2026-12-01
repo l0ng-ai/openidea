@@ -46,7 +46,13 @@ In a folder with a `buildServer.json` (the build server config for Xcode project
 
 The `clangd` that ships with Xcode and the Command Line Tools does not run clang-tidy. When a project has a `.clang-tidy` file and the IDE is using Apple's clangd, it shows a warning with an **Install** button that installs the LLVM build instead.
 
+### Preprocessor
+
+Code that an `#if`, `#ifdef` or `#else` branch leaves out for the current compile flags is greyed out, as clangd reports it. **View › Show Macro Expansion** (in Find Action) shows what the macro at the caret expands to, from clangd's hover; **Expand macro** under `⌥↵` / `Alt+Enter` replaces the macro with its expansion in the code.
+
 ## Setup
+
+**File › New › Project › C/C++** creates a CMake project in C or C++: an **Executable** (`src/main.cpp` or `src/main.c`) or a **Library**, static or shared (`include/<name>.h` and `src/<name>.cpp` or `.c`, the `include` folder public to the targets that link it). A shared library exports all its symbols on Windows too (`CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS`).
 
 When clangd is missing, opening a C or C++ file shows a "clangd is not installed" notification with **Install**. You can also install it from **Settings › Languages & Frameworks › Language Servers**.
 

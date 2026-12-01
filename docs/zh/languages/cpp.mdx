@@ -46,7 +46,13 @@ clangd 会在文件的各级父目录以及这些目录下的 `build/` 子目录
 
 Xcode 和 Command Line Tools 自带的 `clangd` 不运行 clang-tidy。如果项目里有 `.clang-tidy`，而 IDE 正在使用 Apple 的 clangd，会弹出提示并提供 **安装** 按钮，改装 LLVM 版本的 clangd。
 
+### 预处理器
+
+在当前编译参数下被 `#if`、`#ifdef` 或 `#else` 分支排除的代码会按 clangd 的报告显示为灰色。**视图 › 显示宏展开**（可在“查找操作”中运行）根据 clangd 的悬停信息显示光标处宏的展开结果；`⌥↵` / `Alt+Enter` 中的 **Expand macro** 则在代码中把宏替换为展开结果。
+
 ## 环境配置
+
+**文件 › 新建 › 项目 › C/C++** 创建 C 或 C++ 的 CMake 项目：**可执行文件**（`src/main.cpp` 或 `src/main.c`）或 **库**，静态或共享（`include/<名称>.h` 和 `src/<名称>.cpp` 或 `.c`，`include` 目录对链接它的目标公开）。共享库在 Windows 上也导出全部符号（`CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS`）。
 
 缺少 clangd 时，打开 C/C++ 文件会弹出“clangd 未安装”的通知，点 **安装** 即可。也可以在 **设置 › 语言和框架 › 语言服务器** 中安装。
 
