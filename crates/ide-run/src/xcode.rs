@@ -47,20 +47,35 @@ pub fn schemes(root: &Path) -> Vec<XcodeScheme> {
     containers.iter().flat_map(|c| container_schemes(c)).collect()
 }
 
-/// The `.xcworkspace` in `root` that its projects are built through: the one named after an
-/// `.xcodeproj` in `root`, else the first by name (a leftover workspace may sit beside it).
-/// CocoaPods, Tuist and SwiftPM-workspace projects link their dependencies only in the
-/// workspace, which often has no schemes of its own, so the projects' schemes are built through
-/// it too. For a CocoaPods project the frontend picks the same one (`podsWorkspace` in
-/// `src/features/run/cocoapodsActions.ts`).
+/// The `.xcworkspace` in `root` that its projects are built through. CocoaPods, Tuist and
+/// SwiftPM-workspace projects link their dependencies only in the workspace, which often has no
+/// schemes of its own, so the projects' schemes are built through it too. Without a `Podfile`
+/// only a workspace that is named after an `.xcodeproj` in `root`, or that references one
+/// ([`references_project`]), counts: a leftover or unrelated workspace would lack the schemes.
+/// With a `Podfile` it is the one `pod install` wrote: named after a project, else the first by
+/// name (the frontend's `podsWorkspace` in `src/features/run/cocoapodsActions.ts`).
 pub fn root_workspace(root: &Path) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = fs::read_dir(root).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
     dirs.sort();
     let has_ext = |p: &Path, ext: &str| p.extension().is_some_and(|e| e == ext);
-    let projects: Vec<_> = dirs.iter().filter(|p| has_ext(p, "xcodeproj")).filter_map(|p| p.file_stem()).collect();
+    let projects: Vec<&PathBuf> = dirs.iter().filter(|p| has_ext(p, "xcodeproj")).collect();
     let workspaces: Vec<&PathBuf> = dirs.iter().filter(|p| has_ext(p, "xcworkspace")).collect();
-    let named = workspaces.iter().find(|w| w.file_stem().is_some_and(|s| projects.contains(&s)));
-    named.or(workspaces.first()).map(|w| (*w).clone())
+    let named = workspaces.iter().find(|w| projects.iter().any(|p| p.file_stem() == w.file_stem()));
+    if root.join("Podfile").is_file() {
+        return named.or(workspaces.first()).map(|w| (*w).clone());
+    }
+    let names: Vec<&str> = projects.iter().filter_map(|p| p.file_name()?.to_str()).collect();
+    named.or_else(|| workspaces.iter().find(|w| references_project(w, &names))).map(|w| (*w).clone())
+}
+
+/// Whether the workspace's `contents.xcworkspacedata` has a `FileRef` to one of `projects` (bundle
+/// names in the workspace's own folder), as `group:App.xcodeproj` or `container:App.xcodeproj`.
+fn references_project(workspace: &Path, projects: &[&str]) -> bool {
+    let Ok(data) = fs::read_to_string(workspace.join("contents.xcworkspacedata")) else { return false };
+    data.split("location").skip(1).filter_map(|rest| rest.split('"').nth(1)).any(|location| {
+        let path = location.strip_prefix("group:").or_else(|| location.strip_prefix("container:"));
+        path.map(|p| p.trim_start_matches("./")).is_some_and(|p| projects.contains(&p))
+    })
 }
 
 /// The `Pods/` folder of a CocoaPods project: its `Pods.xcodeproj` is generated, not the app.

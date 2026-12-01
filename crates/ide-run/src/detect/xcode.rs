@@ -132,11 +132,7 @@ mod tests {
         assert_eq!(crate::xcode::root_workspace(root), Some(root.join("Aardvark.xcworkspace")));
     }
 
-    #[test]
-    fn a_workspace_without_schemes_builds_the_projects_schemes() {
-        // A Tuist (or hand-made) workspace beside the project, with no Podfile and no schemes.
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+    fn project_with_scheme(root: &Path) {
         let scheme = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/xcode/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme"),
@@ -145,14 +141,66 @@ mod tests {
         let schemes = root.join("App.xcodeproj/xcshareddata/xcschemes");
         std::fs::create_dir_all(&schemes).unwrap();
         std::fs::write(schemes.join("App.xcscheme"), &scheme).unwrap();
-        std::fs::create_dir(root.join("App.xcworkspace")).unwrap();
+    }
+
+    fn workspace(root: &Path, name: &str, location: &str) {
+        std::fs::create_dir(root.join(name)).unwrap();
+        let data = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Workspace\n   version = \"1.0\">\n   <FileRef\n      location = \"{location}\">\n   </FileRef>\n</Workspace>\n"
+        );
+        std::fs::write(root.join(name).join("contents.xcworkspacedata"), data).unwrap();
+    }
+
+    fn run_and_test_args(root: &Path) -> (Vec<String>, Vec<String>) {
         let args = |out: &[RunConfig]| out.iter().map(|c| c.args.join(" ")).collect::<Vec<_>>();
-        let mut out = Vec::new();
+        let (mut out, mut tests) = (Vec::new(), Vec::new());
         detect(root, &mut out);
-        assert_eq!(args(&out), ["-workspace App.xcworkspace -scheme App -configuration Staging"]);
-        let mut tests = Vec::new();
         super::super::xcode_test::detect(root, &mut tests);
-        assert_eq!(args(&tests), ["test -workspace App.xcworkspace -scheme App"]);
+        (args(&out), args(&tests))
+    }
+
+    #[test]
+    fn an_unrelated_workspace_beside_the_project_is_not_built() {
+        // No Podfile: a leftover or playground workspace that doesn't name the project.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        project_with_scheme(root);
+        workspace(root, "Playground.xcworkspace", "group:Playground.playground");
+        std::fs::create_dir(root.join("Old.xcworkspace")).unwrap();
+        assert_eq!(crate::xcode::root_workspace(root), None);
+        let (run, test) = run_and_test_args(root);
+        assert_eq!(run, ["-project App.xcodeproj -scheme App -configuration Staging"]);
+        assert_eq!(test, ["test -project App.xcodeproj -scheme App"]);
+        // A project in a subfolder with the same name is not this one.
+        workspace(root, "Sub.xcworkspace", "group:Sub/App.xcodeproj");
+        assert_eq!(crate::xcode::root_workspace(root), None);
+    }
+
+    #[test]
+    fn a_tuist_workspace_that_references_the_project_is_built() {
+        // Tuist names the workspace after the manifest, not after the project.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        project_with_scheme(root);
+        workspace(root, "Wasai.xcworkspace", "container:App.xcodeproj");
+        let (run, test) = run_and_test_args(root);
+        assert_eq!(run, ["-workspace Wasai.xcworkspace -scheme App -configuration Staging"]);
+        assert_eq!(test, ["test -workspace Wasai.xcworkspace -scheme App"]);
+        std::fs::remove_dir_all(root.join("Wasai.xcworkspace")).unwrap();
+        workspace(root, "Other.xcworkspace", "group:./App.xcodeproj");
+        assert_eq!(crate::xcode::root_workspace(root), Some(root.join("Other.xcworkspace")));
+    }
+
+    #[test]
+    fn a_workspace_without_schemes_builds_the_projects_schemes() {
+        // A hand-made workspace named after the project, with no Podfile and no schemes.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        project_with_scheme(root);
+        std::fs::create_dir(root.join("App.xcworkspace")).unwrap();
+        let (run, test) = run_and_test_args(root);
+        assert_eq!(run, ["-workspace App.xcworkspace -scheme App -configuration Staging"]);
+        assert_eq!(test, ["test -workspace App.xcworkspace -scheme App"]);
         // Workspace only: nothing to build without a scheme.
         std::fs::remove_dir_all(root.join("App.xcodeproj")).unwrap();
         let mut out = Vec::new();
