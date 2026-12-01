@@ -454,12 +454,12 @@ impl LspManager {
                 continue;
             }
             let uri = crate::uri::path_to_uri(&path);
+            let language = self.languages.detect(&path, text.lines().next());
+            if language.as_str() == "razor" && t.server.name == crate::razor::ROSLYN {
+                self.open_razor_document(uri.as_str(), false);
+                guard.razor.push(uri.clone());
+            }
             if t.server.hold_transient(&path, t.run.generation) {
-                let language = self.languages.detect(&path, text.lines().next());
-                if language.as_str() == "razor" && t.server.name == crate::razor::ROSLYN {
-                    self.open_razor_document(uri.as_str(), false);
-                    guard.razor.push(path.clone());
-                }
                 let params = json!({
                     "textDocument": { "uri": uri, "languageId": language.as_str(), "version": 0, "text": text }
                 });
@@ -495,8 +495,10 @@ pub(crate) struct TransientFiles<'a> {
     server: Arc<Server>,
     run: Running,
     pub files: Vec<(PathBuf, lsp::Uri)>,
-    /// The Razor documents among `files` opened on Roslyn, whose HTML Roslyn sends ([`crate::razor`]).
-    razor: Vec<PathBuf>,
+    /// The Razor documents among `files` held on Roslyn, whose HTML Roslyn sends
+    /// ([`crate::razor`]): each hold keeps the document's projection until this guard drops,
+    /// whichever holder opens or closes the file on Roslyn (or an editor takes it over).
+    razor: Vec<lsp::Uri>,
     /// Candidates that could not be opened.
     pub skipped: bool,
 }
@@ -525,13 +527,13 @@ impl TransientFiles<'_> {
     ) -> Option<tokio::sync::watch::Receiver<Vec<lsp::Diagnostic>>> {
         let _docs = self.mgr.docs.lock();
         let uri = crate::uri::path_to_uri(path);
+        if language.as_str() == "razor" && self.server.name == crate::razor::ROSLYN {
+            self.mgr.open_razor_document(uri.as_str(), false);
+            self.razor.push(uri.clone());
+        }
         let open = self.server.hold_transient(path, self.run.generation);
         let receiver = diagnostics.then(|| self.server.watch_transient_diagnostics(path));
         if open {
-            if language.as_str() == "razor" && self.server.name == crate::razor::ROSLYN {
-                self.mgr.open_razor_document(uri.as_str(), false);
-                self.razor.push(path.to_owned());
-            }
             let params =
                 json!({ "textDocument": { "uri": uri, "languageId": language.as_str(), "version": 0, "text": text } });
             if let Err(e) = self.run.peer.notify("textDocument/didOpen", params) {
@@ -551,27 +553,20 @@ impl<'a> TransientFiles<'a> {
 
 impl Drop for TransientFiles<'_> {
     fn drop(&mut self) {
-        if self.files.is_empty() {
-            return;
-        }
-        let mut closed_razor = Vec::new();
-        {
+        if !self.files.is_empty() {
             // Under the documents lock, so a user `didOpen` of the same file can't interleave.
             let _docs = self.mgr.docs.lock();
             for (path, uri) in self.files.drain(..) {
-                if !self.server.release_transient(&path, self.run.generation) {
-                    continue;
-                }
-                if let Err(e) = self.run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": uri } }))
+                if self.server.release_transient(&path, self.run.generation)
+                    && let Err(e) =
+                        self.run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": uri } }))
                 {
                     tracing::debug!("{}: didClose: {e}", self.server.name);
                 }
-                if self.razor.contains(&path) {
-                    closed_razor.push(uri);
-                }
             }
         }
-        for uri in closed_razor {
+        // After Roslyn's `didClose`, if this was the last holder of the file.
+        for uri in self.razor.drain(..) {
             self.mgr.close_razor_document(uri.as_str(), std::slice::from_ref(&self.server));
         }
     }

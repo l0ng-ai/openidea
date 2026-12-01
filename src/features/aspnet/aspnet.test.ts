@@ -45,7 +45,7 @@ namespace Shop.Controllers
         public IActionResult Index()
         {
             var text = $"{{ {Brace} }}"; // }
-            /* } */
+            /* } */ var hint = "PartialView(\\"_Row\\")"; // return View("Confirmation");
             return View(Sort());
         }
 
@@ -232,7 +232,7 @@ describe("ASP.NET Core conventions", () => {
     expect(at("}\n\n        private List", 2)).toBeNull();
     // A signature over two lines, and an expression body on the next one.
     expect(at("string? note")).toBe("Book");
-    expect(at('return View("Confirmation"')).toBe("Book");
+    expect(at('return View("Confirmation", id)')).toBe("Book");
     expect(at('View("~/Views')).toBe("Confirm");
     // Not actions: `[NonAction]`, static.
     expect(at("Helper")).toBeNull();
@@ -248,6 +248,9 @@ describe("ASP.NET Core conventions", () => {
       "/s/Views/Shared/_Row.cshtml",
       "/s/Views/Shows/Confirmation.cshtml",
     ]);
+    // Only real calls: not the ones in `Index`'s comment and string.
+    const index = await aspNetTargets(path, SHOWS, SHOWS.indexOf("return View(Sort());"), fs);
+    expect(index.map((t) => t.path)).toEqual(["/s/Views/Shows/Index.cshtml"]);
     // The overload at the caret: this `Book` names no other view.
     const get = await aspNetTargets(path, SHOWS, SHOWS.indexOf("public IActionResult Book() => View();"), fs);
     expect(get.map((t) => t.path)).toEqual(["/s/Views/Shows/Book.cshtml"]);

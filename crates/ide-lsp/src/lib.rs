@@ -3526,9 +3526,11 @@ impl LspManager {
         Ok(!self.doc_ready_targets(&snap, &snap.servers, |c| c.has("documentFormattingProvider")).await.is_empty())
     }
 
+    /// Servers for a snapshot of `path` at `snapshot`, which the request is about.
     async fn snapshot_targets(
         &self,
         path: &Path,
+        snapshot: &Path,
         language: &LanguageId,
         feature: &str,
         supports: impl Fn(&ServerCaps) -> bool,
@@ -3538,8 +3540,9 @@ impl LspManager {
         for server in &servers {
             self.ensure_started(server);
         }
-        // With the capabilities registered for a document like this one.
-        let doc = Some((language, path));
+        // With the capabilities registered for the snapshot: selectors match the document the
+        // server is sent, not the file it is a snapshot of.
+        let doc = Some((language, snapshot));
         let mut targets = self.targets_for(&servers, doc, supports).await;
         if targets.is_empty() {
             // A primary server can become unavailable while it initializes.
@@ -3557,12 +3560,14 @@ impl LspManager {
         Ok(targets)
     }
 
-    async fn text_format_targets(&self, path: &Path, language: &LanguageId) -> IdeResult<Vec<Target>> {
-        self.snapshot_targets(path, language, "snapshot formatting", |c| c.has("documentFormattingProvider")).await
+    async fn text_format_targets(&self, path: &Path, snapshot: &Path, language: &LanguageId) -> IdeResult<Vec<Target>> {
+        self.snapshot_targets(path, snapshot, language, "snapshot formatting", |c| c.has("documentFormattingProvider"))
+            .await
     }
 
     pub async fn can_format_text(&self, path: &Path, language: &LanguageId) -> bool {
-        self.text_format_targets(path, language).await.is_ok()
+        let Ok(snapshot) = scope::snapshot_path(path, "format") else { return false };
+        self.text_format_targets(path, &snapshot, language).await.is_ok()
     }
 
     /// Use a transient URI so requests in the editor still see the working buffer.
@@ -3574,7 +3579,7 @@ impl LspManager {
         options: FormatOptions,
     ) -> IdeResult<Vec<TextEdit>> {
         let path_to_snapshot = scope::snapshot_path(path, "format")?;
-        let targets = self.text_format_targets(path, language).await?;
+        let targets = self.text_format_targets(path, &path_to_snapshot, language).await?;
         let target = &targets[0];
         let mut opened = scope::TransientFiles::empty(self, target);
         opened.hold(&path_to_snapshot, language, text);

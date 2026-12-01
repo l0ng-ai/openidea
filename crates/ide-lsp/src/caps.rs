@@ -220,24 +220,37 @@ struct DocumentFilter {
 const LANGUAGE_ALIASES: &[(&str, &str)] = &[("aspnetcorerazor", "razor")];
 
 impl DocumentFilter {
+    /// `None` when the filter can't be read: not an object, a field this doesn't know (a
+    /// notebook's), or one of the wrong type. Such a filter selects no document, rather than
+    /// more documents than the server meant.
     fn parse(filter: &Value) -> Option<Self> {
-        let text = |key: &str| filter.get(key).and_then(Value::as_str).map(str::to_owned);
-        let pattern = match filter.get("pattern") {
+        let fields = filter.as_object()?;
+        if fields.keys().any(|key| !matches!(key.as_str(), "language" | "scheme" | "pattern")) {
+            return None;
+        }
+        let text = |key: &str| match fields.get(key) {
+            None | Some(Value::Null) => Some(None),
+            Some(Value::String(s)) => Some(Some(s.clone())),
+            Some(_) => None,
+        };
+        let (language, scheme) = (text("language")?, text("scheme")?);
+        let pattern = match fields.get("pattern") {
             None | Some(Value::Null) => None,
             // A relative pattern (`{ baseUri, pattern }`) is matched below its base.
             Some(Value::String(glob)) => Some(glob.clone()),
-            Some(relative) => {
+            Some(relative @ Value::Object(_)) => {
                 let base = relative.get("baseUri").and_then(|b| b.as_str().or_else(|| b.get("uri")?.as_str()));
                 let glob = relative.get("pattern").and_then(Value::as_str)?;
                 let base = base.and_then(crate::uri::uri_to_path)?;
                 Some(format!("{}/{glob}", base.to_string_lossy().replace('\\', "/").trim_end_matches('/')))
             }
+            Some(_) => return None,
         };
         let pattern = match pattern {
             Some(glob) => Some(GlobBuilder::new(&glob).literal_separator(true).build().ok()?.compile_matcher()),
             None => None,
         };
-        let filter = Self { language: text("language"), scheme: text("scheme"), pattern };
+        let filter = Self { language, scheme, pattern };
         (filter.language.is_some() || filter.scheme.is_some() || filter.pattern.is_some()).then_some(filter)
     }
 
@@ -809,6 +822,11 @@ mod tests {
             ("7", json!([{ "pattern": "**/*.{cshtml" }])),
             ("8", json!([{ "notebook": "jupyter-notebook" }])),
             ("9", json!("**/*.cshtml")),
+            // A field of the wrong type doesn't drop out, widening the filter to the others.
+            ("10", json!([{ "language": 42, "scheme": "file" }])),
+            ("11", json!([{ "scheme": "file", "pattern": 7 }])),
+            ("12", json!([{ "language": "razor", "notebookType": "x" }])),
+            ("13", json!([7])),
         ] {
             let options = json!({ "documentSelector": selector });
             assert!(c.register_scoped(id, "textDocument/formatting", Some(&options)), "{selector}");
@@ -818,7 +836,7 @@ mod tests {
         assert!(c.for_document("csharp", Path::new("/p/Home.cs")).is_none());
         // A null selector is the server's own documents.
         let options = json!({ "documentSelector": null });
-        assert!(!c.register_scoped("10", "textDocument/formatting", Some(&options)));
+        assert!(!c.register_scoped("14", "textDocument/formatting", Some(&options)));
     }
 
     #[test]

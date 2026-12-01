@@ -828,8 +828,12 @@ impl Handler for ClientHandler {
             "eslint/noLibrary" | "eslint/noConfig" | "eslint/openDoc" => Ok(json!({})),
             // Razor cohosting (`razor.rs`): the HTML of a Razor document, and its HTML requests.
             "razor/updateHtml" if self.server.name == crate::razor::ROSLYN => {
-                mgr.update_razor_html(&self.server, self.generation, &params);
-                Ok(Value::Null)
+                if mgr.update_razor_html(&self.server, self.generation, &params) {
+                    Ok(Value::Null)
+                } else {
+                    // For an open of the document closed since: Roslyn publishes it again.
+                    Err((codes::CONTENT_MODIFIED, "the Razor document was closed since".into()))
+                }
             }
             _ if self.server.name == crate::razor::ROSLYN && crate::razor::is_forwarded(&params) => {
                 Ok(mgr.forward_razor_html(&self.server, self.generation, method, &params))

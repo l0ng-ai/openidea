@@ -6,7 +6,7 @@
  * may have scoped CSS and JavaScript beside it (`Index.cshtml.css`, `Counter.razor.js`).
  */
 
-import { csharpMethods, type CSharpMethod } from "./csharp";
+import { codeOnly, csharpMethods, type CSharpMethod } from "./csharp";
 
 export interface AspNetFs {
   /** The file names in `dir`, or null when it doesn't exist. */
@@ -85,20 +85,28 @@ export function actionPosition(text: string, action: string): { line: number; co
   return method && { line: method.line, col: Math.max(method.col, 0) };
 }
 
-/** `View("Edit")`, `PartialView("_Row")`: the views a method renders by name. */
-const NAMED_VIEW = /\b(?:View|PartialView)\s*\(\s*"([^"]+)"/g;
+/** `View(`, `PartialView(`: calls that render a view, named by their first argument. */
+const VIEW_CALL = /\b(?:View|PartialView)\s*\(/g;
 
-/** The views `method` of `text` names in its body. */
-function namedViews(text: string, method: CSharpMethod): string[] {
-  return [...text.slice(method.from, method.to).matchAll(NAMED_VIEW)].map((m) => m[1]!);
+/**
+ * The views `method` of `text` renders by name: real calls with a string literal first
+ * (`View("Edit")`, `PartialView("_Row", row)`), not ones in comments or strings.
+ */
+function namedViews(text: string, method: CSharpMethod, code = codeOnly(text)): string[] {
+  const names: string[] = [];
+  for (const call of code.slice(method.from, method.to).matchAll(VIEW_CALL)) {
+    const after = method.from + call.index + call[0].length;
+    const literal = /^\s*"([^"\\\n]+)"/.exec(text.slice(after, after + 300));
+    if (literal) names.push(literal[1]!);
+  }
+  return names;
 }
 
 /** The action of `text` that renders the view `name` by name (`return View("Confirmation", …)`). */
 function rendererOf(text: string, name: string): { line: number; col: number; action: string } | undefined {
+  const code = codeOnly(text);
   const method = csharpMethods(text).find(
-    (m) =>
-      m.action &&
-      [...text.slice(m.from, m.to).matchAll(NAMED_VIEW)].some((v) => v[1]!.replace(/^.*\/|\.cshtml$/g, "") === name),
+    (m) => m.action && namedViews(text, m, code).some((view) => view.replace(/^.*\/|\.cshtml$/g, "") === name),
   );
   return method?.action ? { line: method.line, col: Math.max(method.col, 0), action: method.action } : undefined;
 }

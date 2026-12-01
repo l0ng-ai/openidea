@@ -3,15 +3,18 @@
 //! HTML of a document it sends the client the HTML it generated (`razor/updateHtml`) and asks
 //! the client the HTML half of a request (`textDocument/completion`, `hover`, `formatting`…,
 //! with params `{ textDocument, checksum, request }`). Those are answered by
-//! vscode-html-language-server on a virtual `…/Index.cshtml__virtual.html` document holding
-//! that HTML (the document's *projection*). When a Razor document closes, Roslyn is told
-//! (`razor/documentClosed`) and the virtual document is closed too.
+//! vscode-html-language-server on a virtual `…/Index.cshtml__virtual.html?razor` document
+//! holding that HTML (the document's *projection*; the query keeps it apart from any real file).
+//! When a Razor document closes, Roslyn is told (`razor/documentClosed`) and the virtual
+//! document is closed too.
 //!
 //! Requests from a server are handled concurrently, so a forwarded request can arrive before
 //! the update it was made with, and two requests can need different projections at once. A
-//! request waits for its update, and each change of the virtual document is sent together with
-//! the request that needs it ([`Projection::order`]): the HTML server answers every request on
-//! the HTML the request was made for, or the request gets its empty answer and Roslyn asks again.
+//! request waits for its update, and each change of a virtual document goes out together with
+//! the request that needs it, as do its open and close ([`State::dispatch`]): the HTML server
+//! answers every request on the HTML the request was made for, or the request gets its empty
+//! answer and Roslyn asks again. Updates handled before Roslyn has acknowledged the close of a
+//! document belong to the open before, and are turned down ([`State::closing`]).
 //!
 //! Roslyn registers its Razor features dynamically, for Razor documents only (`documentSelector:
 //! [{ language: "aspnetcorerazor", pattern: "**/*.{razor,cshtml}" }]`): its completion triggers,
@@ -28,15 +31,16 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::task::Poll;
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 /// The Roslyn language server, which hosts Razor.
 pub(crate) const ROSLYN: &str = "roslyn-language-server";
 /// The server that answers the HTML of Razor documents (`html.toml`).
 const HTML_SERVER: &str = "vscode-html-language-server";
-/// Appended to a Razor document's URI for its HTML, as the Razor tooling names it.
-const VIRTUAL_SUFFIX: &str = "__virtual.html";
+/// Appended to a Razor document's URI for its HTML, as the Razor tooling names it, with a query
+/// no URI of a real file has (`path_to_uri` never writes one; a `?` in a name is escaped).
+const VIRTUAL_SUFFIX: &str = "__virtual.html?razor";
 /// All a forwarded request may take, waits included: Roslyn answers the request it forwards
 /// for within the client's deadline for it (completion's is 5 s), with its C# part on top.
 const FORWARD_BUDGET: Duration = Duration::from_secs(4);
@@ -92,9 +96,6 @@ const DYNAMIC_FEATURES: &[&str] = &[
 /// A Razor document open in the IDE, and the HTML Roslyn generated for it.
 struct Projection {
     html: parking_lot::Mutex<Html>,
-    /// Held from bringing the HTML server's virtual document up to date for a request until
-    /// that request is sent, so no other change of the document comes between them.
-    order: tokio::sync::Mutex<()>,
     /// Bumped when the HTML changes or the document closes; forwarded requests wait on it.
     changed: tokio::sync::watch::Sender<u64>,
 }
@@ -131,11 +132,7 @@ enum Wait {
 
 impl Projection {
     fn new() -> Self {
-        Self {
-            html: parking_lot::Mutex::new(Html::default()),
-            order: tokio::sync::Mutex::new(()),
-            changed: tokio::sync::watch::channel(0).0,
-        }
+        Self { html: parking_lot::Mutex::new(Html::default()), changed: tokio::sync::watch::channel(0).0 }
     }
 
     fn check(&self, roslyn: (ServerId, u64), checksum: &str) -> Wait {
@@ -172,6 +169,14 @@ impl Projection {
 pub(crate) struct State {
     /// By the path of the Razor document.
     docs: parking_lot::Mutex<HashMap<PathBuf, Arc<Projection>>>,
+    /// Held while a virtual document is opened, changed or closed on the HTML server, and a
+    /// forwarded request is written right behind the change it needs: nothing comes between
+    /// them, and a request for a document being closed is written before its close or not at all.
+    dispatch: parking_lot::Mutex<()>,
+    /// Razor documents whose close Roslyn hasn't acknowledged yet (`razor/documentClosed`), by
+    /// path. Roslyn handles the close before a reopen, so its updates until then are for the
+    /// open before.
+    closing: parking_lot::Mutex<HashMap<PathBuf, usize>>,
 }
 
 /// Lets Roslyn register its Razor features for Razor documents ([`DYNAMIC_FEATURES`]).
@@ -257,18 +262,24 @@ impl LspManager {
         }
     }
 
-    /// `razor/updateHtml` from Roslyn instance `generation` of `roslyn`: new HTML for a Razor document.
-    pub(crate) fn update_razor_html(&self, roslyn: &Server, generation: u64, params: &Value) {
+    /// `razor/updateHtml` from Roslyn instance `generation` of `roslyn`: new HTML for a Razor
+    /// document. False when it is for an open of the document that has closed since, which the
+    /// caller turns down: Roslyn then publishes the HTML again after the close.
+    pub(crate) fn update_razor_html(&self, roslyn: &Server, generation: u64, params: &Value) -> bool {
         let Some(path) = params.pointer("/textDocument/uri").and_then(Value::as_str).and_then(uri_to_path) else {
-            return;
+            return true;
         };
-        // Not for a document closed since: that would bring it back.
-        let Some(projection) = self.razor.docs.lock().get(&path).cloned() else { return };
         let text = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let docs = self.razor.docs.lock();
+        if self.razor.closing.lock().get(&path).is_some_and(|n| *n > 0) {
+            return false;
+        }
+        // Not for a document that isn't open: that would bring it back.
+        let Some(projection) = docs.get(&path).cloned() else { return true };
         {
             let mut html = projection.html.lock();
             if html.roslyn.is_some_and(|(server, g)| server == roslyn.id && g > generation) {
-                return;
+                return true;
             }
             let checksum = text("checksum");
             if html.roslyn == Some((roslyn.id, generation)) {
@@ -287,7 +298,9 @@ impl LspManager {
             html.checksum = checksum;
             html.text = text("text");
         }
+        drop(docs);
         projection.changed.send_modify(|n| *n += 1);
+        true
     }
 
     /// The HTML server's answer to a request Roslyn instance `generation` of `roslyn` forwards
@@ -339,13 +352,15 @@ impl LspManager {
         if encoding != html_encoding {
             convert_positions(&mut request, &text, encoding, html_encoding);
         }
-        let order = projection.order.lock().await;
-        // Checked again: the HTML may have changed while this waited its turn.
-        self.send_razor_html(&projection, &host, &run, &virtual_uri, roslyn, checksum)?;
         let mut sent = std::pin::pin!(run.peer.request::<_, Value>(method, request, None));
-        // The first poll writes the request: right behind the update it needs.
-        let first = futures::poll!(sent.as_mut());
-        drop(order);
+        let first = {
+            let _dispatch = self.razor.dispatch.lock();
+            // Checked again: the HTML may have changed, or the document closed, meanwhile.
+            self.send_razor_html(&projection, &host, &run, &virtual_uri, roslyn, checksum)?;
+            // The first poll writes the request, right behind the update it needs; the answer
+            // is awaited below, which polls it again.
+            sent.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+        };
         let answer = match first {
             Poll::Ready(answer) => answer,
             Poll::Pending => sent.await,
@@ -430,43 +445,63 @@ impl LspManager {
             && virtual_uri(&path) == uri
     }
 
-    /// A Razor document closed (one of its opens): once no editor holds it, Roslyn forgets its
+    /// A Razor document closed (one of its opens): once nothing holds it, Roslyn forgets its
     /// HTML, and the HTML server its virtual document.
     pub(crate) fn close_razor_document(&self, uri: &str, servers: &[Arc<Server>]) {
         let Some(path) = uri_to_path(uri) else { return };
-        let sent = {
-            let mut docs = self.razor.docs.lock();
-            let Some(projection) = docs.get(&path).cloned() else { return };
-            let mut html = projection.html.lock();
-            html.opens = html.opens.saturating_sub(1);
-            if html.opens > 0 {
-                return;
-            }
-            docs.remove(&path);
-            let sent = html.sent.take();
-            drop(html);
-            // Requests waiting for this document's HTML give up.
-            projection.changed.send_modify(|n| *n += 1);
-            sent
-        };
-        if let Some(sent) = sent
-            && let Some(run) = sent.host.running_gen(sent.generation)
-            && let Err(e) =
-                run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": virtual_uri(&path) } }))
+        let roslyns: Vec<_> = servers.iter().filter(|s| s.name == ROSLYN).filter_map(|s| s.running()).collect();
         {
-            tracing::debug!("{HTML_SERVER}: didClose: {e}");
+            // After any request already written for it, and before a reopen's `didOpen`.
+            let _dispatch = self.razor.dispatch.lock();
+            let sent = {
+                let mut docs = self.razor.docs.lock();
+                let Some(projection) = docs.get(&path).cloned() else { return };
+                let mut html = projection.html.lock();
+                html.opens = html.opens.saturating_sub(1);
+                if html.opens > 0 {
+                    return;
+                }
+                docs.remove(&path);
+                if !roslyns.is_empty() {
+                    *self.razor.closing.lock().entry(path.clone()).or_default() += 1;
+                }
+                let sent = html.sent.take();
+                drop(html);
+                // Requests waiting for this document's HTML give up.
+                projection.changed.send_modify(|n| *n += 1);
+                sent
+            };
+            if let Some(sent) = sent
+                && let Some(run) = sent.host.running_gen(sent.generation)
+                && let Err(e) =
+                    run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": virtual_uri(&path) } }))
+            {
+                tracing::debug!("{HTML_SERVER}: didClose: {e}");
+            }
         }
-        for server in servers.iter().filter(|s| s.name == ROSLYN) {
-            let Some(run) = server.running() else { continue };
-            let uri = uri.to_owned();
-            // A request: Razor's cohosting has no document notifications.
-            self.runtime.spawn(async move {
+        if roslyns.is_empty() {
+            return;
+        }
+        let (uri, mgr) = (uri.to_owned(), self.me.clone());
+        // Requests: Razor's cohosting has no document notifications. Once Roslyn has answered,
+        // its updates for the document are for a later open.
+        self.runtime.spawn(async move {
+            for run in roslyns {
                 if let Err(e) = run.peer.request::<_, Value>("razor/documentClosed", json!({ "uri": uri }), None).await
                 {
                     tracing::debug!("{ROSLYN}: razor/documentClosed: {e}");
                 }
-            });
-        }
+            }
+            if let Some(mgr) = mgr.upgrade() {
+                let mut closing = mgr.razor.closing.lock();
+                if let Some(n) = closing.get_mut(&path) {
+                    *n -= 1;
+                    if *n == 0 {
+                        closing.remove(&path);
+                    }
+                }
+            }
+        });
     }
 }
 
@@ -572,6 +607,10 @@ mod tests {
             PathBuf::from("/p/Views/Index.cshtml")
         };
         let uri = virtual_uri(&path);
-        assert!(uri.starts_with("file:///") && uri.ends_with("Index.cshtml__virtual.html"));
+        assert!(uri.starts_with("file:///") && uri.ends_with("Index.cshtml__virtual.html?razor"));
+        // Not the URI of a real file of that name, nor of one with the query in its name.
+        let real = path.with_file_name("Index.cshtml__virtual.html");
+        assert_ne!(uri, path_to_uri_string(&real));
+        assert_ne!(uri, path_to_uri_string(&path.with_file_name("Index.cshtml__virtual.html?razor")));
     }
 }

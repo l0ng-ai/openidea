@@ -61,7 +61,7 @@ function holeEnd(text: string, i: number): number {
 }
 
 /** `text` with comments, strings and characters blanked (newlines kept): what's left is code. */
-function codeOnly(text: string): string {
+export function codeOnly(text: string): string {
   const out = text.split("");
   const blank = (from: number, to: number) => {
     for (let k = from; k < to; k++) if (out[k] !== "\n") out[k] = " ";
