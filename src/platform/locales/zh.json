@@ -393,6 +393,7 @@
   "menu.vcs.initSubmodules": "初始化子模块",
   "menu.vcs.syncSubmodules": "同步子模块 URL",
   "menu.subversion": "Subversion",
+  "menu.svn.merge": "合并自…",
   "menu.svn.cleanup": "清理",
   "menu.svn.lock": "锁定…",
   "menu.svn.unlock": "解锁",

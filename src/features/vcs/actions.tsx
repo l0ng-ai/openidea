@@ -136,6 +136,8 @@ import { tx } from "@/platform/i18n";
 
 import { addToIgnore } from "./ignore";
 import { gateByVcsKind, SUBVERSION } from "./vcsKind";
+import { commitArg } from "./historyActions";
+import { openSvnMergeDialog, svnRevertRevision } from "./svnMerge";
 import { showSvnProperties, svnCleanup, svnLock, svnRelocate, svnUnlock } from "./svn";
 import { hasFileHistory, showCurrentRevision, trackFileHistory } from "./fileRevisions";
 
@@ -1272,6 +1274,33 @@ export function registerVcsActions(): () => void {
       keywords: ["ignore", "unversioned", "exclude"],
       run: ({ arg, ctx }) => addToIgnore(focusedPaths(arg, ctx), destination),
     })),
+    {
+      id: "svn.merge",
+      title: "Merge From…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "reintegrate", "eligible"],
+      run: ({ arg }) => openSvnMergeDialog(rootOfKind(operationRepo(arg), "subversion")),
+    },
+    {
+      id: "svn.revertRevision",
+      title: "Reverse Merge Revision",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "undo commit", "revert revision"],
+      run: ({ arg }) => {
+        const raw =
+          arg && typeof arg === "object" && "kind" in arg && arg.kind === "file-history-commit" && "commit" in arg
+            ? (arg as { commit: unknown }).commit
+            : arg;
+        const c = commitArg(raw);
+        if (!c) return;
+        const repo = rootOfKind(commitRepo(c) ?? operationRepo(arg), "subversion");
+        void svnRevertRevision(repo, c.id);
+      },
+    },
     {
       id: "svn.cleanup",
       title: "Cleanup",

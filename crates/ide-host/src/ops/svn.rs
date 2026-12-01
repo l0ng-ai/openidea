@@ -32,7 +32,54 @@ fn with_working_copy<T>(
     };
     match backend.as_deref().and_then(as_svn) {
         Some(wc) => f(wc),
-        None => Err(IdeError::invalid("not in a Subversion working copy")),
+        None => Err(ide_core::IdeError::invalid("not in a Subversion working copy")),
+    }
+}
+
+/// An eligible source revision returned to the Merge From… dialog.
+#[derive(Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnEligibleRevision {
+    pub revision: u64,
+    pub author: String,
+    pub time_ms: f64,
+    pub message: String,
+}
+
+/// Options sent from the Subversion Merge From… dialog.
+#[derive(Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnMergeOptions {
+    pub source_url: String,
+    pub revisions: Option<String>,
+    #[serde(default)]
+    pub reintegrate: bool,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub record_only: bool,
+    #[serde(default)]
+    pub ignore_ancestry: bool,
+    #[serde(default)]
+    pub force: bool,
+    #[serde(default)]
+    pub ignore_whitespace: Option<String>,
+}
+
+/// Result counts and output lines from `svn_merge` / `svn_revert_revision`.
+#[derive(Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnMergeResult {
+    pub updated: u32,
+    pub added: u32,
+    pub deleted: u32,
+    pub conflicted: u32,
+    pub output: Vec<String>,
+}
+
+impl From<ide_svn::MergeResult> for SvnMergeResult {
+    fn from(r: ide_svn::MergeResult) -> Self {
+        Self { updated: r.updated, added: r.added, deleted: r.deleted, conflicted: r.conflicted, output: r.output }
     }
 }
 
@@ -258,15 +305,111 @@ pub async fn svn_checkout(
     result
 }
 
+/// VCS › Subversion › Merge From… (Select Revisions): unmerged revisions on `source_url`.
+#[command(trust = trusted)]
+pub async fn svn_eligible_revisions(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    source_url: String,
+    request: ide_core::RequestId,
+) -> IdeResult<Vec<SvnEligibleRevision>> {
+    let project = host.project(window)?;
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        with_working_copy(&project, repo.as_deref(), |wc| {
+            Ok(wc
+                .eligible_revisions(&source_url, &cancel)?
+                .into_iter()
+                .map(|r| SvnEligibleRevision {
+                    revision: r.revision,
+                    author: r.author,
+                    time_ms: r.time_ms,
+                    message: r.message,
+                })
+                .collect())
+        })
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// VCS › Subversion › Merge From…: runs `svn merge` with streaming output.
+#[command(trust = trusted)]
+pub async fn svn_merge(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    request: ide_core::RequestId,
+    options: SvnMergeOptions,
+    on_output: crate::ops::Channel<String>,
+) -> IdeResult<SvnMergeResult> {
+    let project = host.project(window)?;
+    let cancel = host.begin_request(request);
+    let dry_run = options.dry_run;
+    let result = blocking(move || {
+        let report = |line: String| {
+            let _ = on_output.send(line);
+        };
+        let opts = ide_svn::MergeOptions {
+            source_url: options.source_url,
+            revisions: options.revisions,
+            reintegrate: options.reintegrate,
+            dry_run: options.dry_run,
+            record_only: options.record_only,
+            ignore_ancestry: options.ignore_ancestry,
+            force: options.force,
+            ignore_whitespace: options.ignore_whitespace,
+        };
+        let res = with_working_copy(&project, repo.as_deref(), |wc| wc.merge_with_options(&opts, &cancel, &report))?;
+        if !dry_run {
+            project.vcs_changed();
+        }
+        Ok(res.into())
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Subversion Log › Reverse Merge Revision (`svn merge -c -REV`).
+#[command(trust = trusted)]
+pub async fn svn_revert_revision(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    request: ide_core::RequestId,
+    revision: u64,
+    on_output: crate::ops::Channel<String>,
+) -> IdeResult<SvnMergeResult> {
+    let project = host.project(window)?;
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        let report = |line: String| {
+            let _ = on_output.send(line);
+        };
+        let res = with_working_copy(&project, repo.as_deref(), |wc| wc.revert_revision(revision, &cancel, &report))?;
+        project.vcs_changed();
+        Ok(res.into())
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
 ide_command::domain!(
     svn:
     svn_accept_incoming_delete,
     svn_checkout,
     svn_cleanup,
+    svn_eligible_revisions,
     svn_lock,
+    svn_merge,
     svn_properties,
     svn_relocate,
     svn_repository_info,
+    svn_revert_revision,
     svn_set_property,
     svn_unlock,
     svn_version,

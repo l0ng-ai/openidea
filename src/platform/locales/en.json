@@ -393,6 +393,7 @@
   "menu.vcs.initSubmodules": "Initialize Submodules",
   "menu.vcs.syncSubmodules": "Sync Submodule URLs",
   "menu.subversion": "Subversion",
+  "menu.svn.merge": "Merge From…",
   "menu.svn.cleanup": "Cleanup",
   "menu.svn.lock": "Lock…",
   "menu.svn.unlock": "Unlock",

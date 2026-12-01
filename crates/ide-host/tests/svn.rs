@@ -247,6 +247,61 @@ async fn an_image_at_a_revision() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn svn_merge_eligible_revisions_and_revert_revision() {
+    let Some(fx) = fixture() else { return };
+    let trunk_url = format!("{}/trunk", fx.url);
+    let branch_url = format!("{}/branches/feat", fx.url);
+    fx.svn(&fx.base, &["copy", "-q", "-m", "branch feat", &trunk_url, &branch_url]);
+
+    let branch_wc = fx.base.join("branch-wc");
+    fx.svn(&fx.base, &["checkout", "-q", &branch_url, branch_wc.to_str().unwrap()]);
+    std::fs::write(branch_wc.join("feat.txt"), "feature line\n").unwrap();
+    fx.svn(&branch_wc, &["add", "-q", "feat.txt"]);
+    fx.svn(&branch_wc, &["commit", "-q", "-m", "feat commit"]);
+
+    let root = fx.checkout("wc");
+    let (host, _project) = open(&fx.base, &root).await;
+
+    let eligible = svn::svn_eligible_revisions(&host, "main", None, branch_url.clone(), ide_core::RequestId::next())
+        .await
+        .unwrap();
+    assert_eq!(eligible.len(), 1);
+    assert_eq!(eligible[0].message, "feat commit");
+    let rev = eligible[0].revision;
+
+    let channel = ide_host::ops::Channel::new(|_: String| {});
+    let merged = svn::svn_merge(
+        &host,
+        "main",
+        None,
+        ide_core::RequestId::next(),
+        svn::SvnMergeOptions {
+            source_url: branch_url,
+            revisions: Some(rev.to_string()),
+            reintegrate: false,
+            dry_run: false,
+            record_only: false,
+            ignore_ancestry: false,
+            force: false,
+            ignore_whitespace: Some("all".into()),
+        },
+        channel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(merged.added, 1);
+    assert!(root.join("feat.txt").exists());
+
+    fx.svn(&root, &["commit", "-q", "-m", "merge feat"]);
+    fx.svn(&root, &["update", "-q"]);
+    let channel2 = ide_host::ops::Channel::new(|_: String| {});
+    let reverted =
+        svn::svn_revert_revision(&host, "main", None, ide_core::RequestId::next(), rev + 1, channel2).await.unwrap();
+    assert_eq!(reverted.deleted, 1);
+    assert!(!root.join("feat.txt").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn svn_changelists_through_the_backend_changelist_commands() {
     let Some(fx) = fixture() else { return };
     let root = fx.checkout("wc");
