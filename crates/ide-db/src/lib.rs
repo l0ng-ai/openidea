@@ -447,6 +447,15 @@ fn read_table_properties(details: &mut TableDetails, row: Vec<Option<String>>) {
     );
     details.partitioning = next();
     details.persistence = next().as_deref().and_then(DbPersistence::from_catalog);
+    // PostgreSQL's `table_properties` carries the comment as its last column, so reading it here
+    // saves the separate query `table_comment` would make on the same `pg_class` row.
+    if let Some(comment) = next() {
+        // `table_comment` this replaces yielded `NULL` or empty for no comment, so an empty
+        // comment must not become `Some("")` — the DDL would emit an empty `COMMENT ON`.
+        if !comment.is_empty() {
+            details.comment = Some(comment);
+        }
+    }
 }
 
 fn flag(v: &Option<String>) -> bool {
@@ -1384,8 +1393,61 @@ impl DbManager {
         if driver == DbDriver::Jdbc {
             return Ok(TableDetails { columns, ..Default::default() });
         }
+        // Everything below describes the same table and none of it feeds the next, so it goes
+        // out together. Serialised, this is four round trips on the path that opens a table
+        // (`table_page_on` calls this for the primary key), which is what makes opening a table
+        // feel slow on a remote server. Five queries against a pool of four (`conn.rs`'s `MAX`),
+        // so one waits — still one round trip rather than five.
+        type Rows = Vec<Vec<Option<String>>>;
+        let keys = !matches!(driver, DbDriver::Clickhouse | DbDriver::Snowflake);
+        let (index_q, fk_q, trigger_q) = (
+            sql::indexes(driver, schema, table),
+            sql::table_foreign_keys(driver, schema, table),
+            sql::triggers(driver, schema, table),
+        );
+        let (index_rows, fk_rows, trigger_rows, comment_rows, property_rows) = futures::join!(
+            pool.rows(&index_q, MAX_META_ROWS),
+            async {
+                if !keys {
+                    return Ok::<Rows, IdeError>(Vec::new());
+                }
+                match pool.rows(&fk_q, MAX_META_ROWS).await {
+                    Ok(rows) => Ok(rows),
+                    Err(e) => {
+                        tracing::warn!("foreign keys: {}", e.message);
+                        Ok(Vec::new())
+                    }
+                }
+            },
+            async {
+                if !keys {
+                    return Ok::<Rows, IdeError>(Vec::new());
+                }
+                match pool.rows(&trigger_q, MAX_META_ROWS).await {
+                    Ok(rows) => Ok(rows),
+                    Err(e) => {
+                        tracing::warn!("triggers: {}", e.message);
+                        Ok(Vec::new())
+                    }
+                }
+            },
+            async {
+                // PostgreSQL reads it with the properties above; the engines without a
+                // `table_properties` query ask for it here.
+                match sql::table_comment(driver, schema, table) {
+                    Some(q) if sql::table_properties(driver, schema, table).is_none() => pool.rows(&q, 1).await,
+                    _ => Ok::<Rows, IdeError>(Vec::new()),
+                }
+            },
+            async {
+                match sql::table_properties(driver, schema, table) {
+                    Some(q) => catalog_rows(pool, &q).await,
+                    None => Ok::<Rows, IdeError>(Vec::new()),
+                }
+            },
+        );
         let mut indexes: Vec<IndexInfo> = Vec::new();
-        for r in pool.rows(&sql::indexes(driver, schema, table), MAX_META_ROWS).await? {
+        for r in index_rows? {
             let mut it = r.into_iter();
             let (Some(name), unique, Some(col)) = (it.next().flatten(), it.next().flatten(), it.next().flatten())
             else {
@@ -1401,11 +1463,7 @@ impl DbManager {
                 }),
             }
         }
-        let fk_rows = if matches!(driver, DbDriver::Clickhouse | DbDriver::Snowflake) {
-            Vec::new()
-        } else {
-            pool.rows(&sql::table_foreign_keys(driver, schema, table), MAX_META_ROWS).await.unwrap_or_default()
-        };
+        let fk_rows = fk_rows?;
         let mut foreign_keys = group_foreign_keys(fk_rows, &[]);
         // SQLite keys that reference the primary key implicitly: look it up.
         for k in foreign_keys.iter_mut().filter(|k| k.ref_columns.is_empty()) {
@@ -1418,15 +1476,7 @@ impl DbManager {
                 .collect();
         }
         foreign_keys.retain(|k| k.columns.len() == k.ref_columns.len());
-        let trigger_rows = if matches!(driver, DbDriver::Clickhouse | DbDriver::Snowflake) {
-            Vec::new()
-        } else {
-            pool.rows(&sql::triggers(driver, schema, table), MAX_META_ROWS).await.unwrap_or_else(|e| {
-                tracing::warn!("triggers: {}", e.message);
-                Vec::new()
-            })
-        };
-        let triggers = trigger_rows
+        let triggers = trigger_rows?
             .into_iter()
             .filter_map(|r| {
                 let mut it = r.into_iter();
@@ -1439,26 +1489,21 @@ impl DbManager {
                 Some(TriggerInfo { name, timing, events })
             })
             .collect();
-        let comment = match sql::table_comment(driver, schema, table) {
-            Some(q) => pool.rows(&q, 1).await.map_or_else(
-                |e| {
-                    tracing::warn!("table comment: {}", e.message);
-                    None
-                },
-                |rows| rows.into_iter().next().and_then(|r| r.into_iter().next().flatten()).filter(|c| !c.is_empty()),
-            ),
-            None => None,
-        };
+        let comment = comment_rows.map_or_else(
+            |e| {
+                tracing::warn!("table comment: {}", e.message);
+                None
+            },
+            |rows| rows.into_iter().next().and_then(|r| r.into_iter().next().flatten()).filter(|c| !c.is_empty()),
+        );
         let mut details = TableDetails { comment, columns, indexes, foreign_keys, triggers, ..Default::default() };
-        if let Some(q) = sql::table_properties(driver, schema, table) {
-            match catalog_rows(pool, &q).await {
-                Ok(rows) => {
-                    if let Some(row) = rows.into_iter().next() {
-                        read_table_properties(&mut details, row);
-                    }
+        match property_rows {
+            Ok(rows) => {
+                if let Some(row) = rows.into_iter().next() {
+                    read_table_properties(&mut details, row);
                 }
-                Err(e) => tracing::warn!("table properties: {}", e.message),
             }
+            Err(e) => tracing::warn!("table properties: {}", e.message),
         }
         Ok(details)
     }
@@ -1669,9 +1714,12 @@ impl DbManager {
                 ddl.map(|d| format!("{};\n", d.trim_end().trim_end_matches(';'))).ok_or_else(missing)
             }
             DbDriver::Postgres => {
+                // Everything the script needs depends on the relation oid, so read that first and
+                // then the rest at once — five queries in flight against a pool of four, so one
+                // waits, but that is still two round trips instead of six.
                 let rel = pool.rows(&sql::postgres_relation(schema, name), 1).await?.into_iter().next();
                 let (oid, kind, owner, comment) = match rel.as_deref() {
-                    Some([Some(oid), Some(kind), owner, comment]) => (
+                    Some([Some(oid), Some(kind), owner, comment, ..]) => (
                         oid.parse::<u32>().map_err(|e| IdeError::invalid(e.to_string()))?,
                         kind.clone(),
                         owner.clone(),
@@ -1686,41 +1734,51 @@ impl DbManager {
                     let target = sql::qualified(driver, schema, name);
                     return Ok(format!("create {what} {target} as\n{};\n", body.trim_end().trim_end_matches(';')));
                 }
-                let columns = pool
-                    .rows(&sql::postgres_ddl_columns(oid), MAX_META_ROWS)
-                    .await?
+                let (cols_q, keys_q, grants_q, index_q, trigger_q) = (
+                    sql::postgres_ddl_columns(oid),
+                    sql::postgres_ddl_constraints(oid),
+                    sql::postgres_ddl_grants(oid),
+                    sql::postgres_ddl_indexes(oid),
+                    sql::postgres_ddl_triggers(oid),
+                );
+                let (col_rows, key_rows, grant_rows, index_rows, trigger_rows) = futures::join!(
+                    pool.rows(&cols_q, MAX_META_ROWS),
+                    pool.rows(&keys_q, MAX_META_ROWS),
+                    pool.rows(&grants_q, MAX_META_ROWS),
+                    pool.rows(&index_q, MAX_META_ROWS),
+                    pool.rows(&trigger_q, MAX_META_ROWS),
+                );
+                let columns = col_rows?
                     .into_iter()
                     .filter_map(|r| {
                         let mut it = r.into_iter();
                         Some(sql::DdlColumn {
                             name: it.next().flatten()?,
-                            data_type: it.next().flatten().unwrap_or_default(),
+                            data_type: it.next().flatten()?,
                             not_null: flag(&it.next().flatten()),
                             default: it.next().flatten(),
-                            comment: it.next().flatten(),
+                            comment: it.next().flatten().filter(|c| !c.is_empty()),
                         })
                     })
                     .collect::<Vec<_>>();
-                let constraints = pool
-                    .rows(&sql::postgres_ddl_constraints(oid), MAX_META_ROWS)
-                    .await?
+                let constraints = key_rows?
                     .into_iter()
                     .filter_map(|r| {
                         let mut it = r.into_iter();
                         Some((it.next().flatten()?, it.next().flatten()?))
                     })
                     .collect::<Vec<_>>();
-                let indexes = cells(pool.rows(&sql::postgres_ddl_indexes(oid), MAX_META_ROWS).await?, 0);
-                let grants = pool
-                    .rows(&sql::postgres_ddl_grants(oid), MAX_META_ROWS)
-                    .await?
+                let indexes =
+                    index_rows?.into_iter().filter_map(|r| r.into_iter().next().flatten()).collect::<Vec<_>>();
+                let grants = grant_rows?
                     .into_iter()
                     .filter_map(|r| {
                         let mut it = r.into_iter();
                         Some((it.next().flatten()?, it.next().flatten()?, flag(&it.next().flatten())))
                     })
-                    .collect();
-                let triggers = cells(pool.rows(&sql::postgres_ddl_triggers(oid), MAX_META_ROWS).await?, 0);
+                    .collect::<Vec<_>>();
+                let triggers =
+                    trigger_rows?.into_iter().filter_map(|r| r.into_iter().next().flatten()).collect::<Vec<_>>();
                 let extras = sql::DdlExtras { comment, owner, grants, triggers };
                 Ok(sql::postgres_table_ddl(schema, name, &columns, &constraints, &indexes, &extras))
             }

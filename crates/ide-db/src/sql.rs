@@ -249,7 +249,7 @@ pub fn table_properties(driver: DbDriver, schema: &str, table: &str) -> Option<S
              JOIN pg_tablespace dt ON dt.oid = d.dattablespace WHERE d.datname = current_database())), \
              am.amname, array_to_string(array_cat(c.reloptions, \
              (SELECT array_agg('toast.' || o) FROM unnest(tc.reloptions) o)), chr(10)), \
-             pg_get_partkeydef(c.oid), c.relpersistence \
+             pg_get_partkeydef(c.oid), c.relpersistence, obj_description(c.oid, 'pg_class') \
              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
              LEFT JOIN pg_class tc ON tc.oid = c.reltoastrelid \
              LEFT JOIN pg_tablespace ts ON ts.oid = c.reltablespace LEFT JOIN pg_am am ON am.oid = c.relam \
@@ -709,6 +709,11 @@ pub fn postgres_relation(schema: &str, name: &str) -> String {
 }
 
 /// Rows: `name, type, not null (0/1), default, comment` of relation `oid`.
+///
+/// Read from `pg_attribute` with `format_type` rather than from `information_schema.columns`:
+/// that view reports `character varying` without the length, `numeric` without the precision,
+/// `ARRAY` for every array and `USER-DEFINED` for an enum, so a script built from it would not
+/// recreate the table. It also lists only the columns the current role holds privileges on.
 pub fn postgres_ddl_columns(oid: u32) -> String {
     format!(
         "SELECT a.attname, format_type(a.atttypid, a.atttypmod), CASE WHEN a.attnotnull THEN 1 ELSE 0 END, \
@@ -1414,6 +1419,22 @@ mod tests {
         // Single-schema (SQLite) and not-yet-supported drivers: no dropdown, no switch.
         assert_eq!(use_schema(DbDriver::Sqlite, "main"), None);
         assert_eq!(use_schema(DbDriver::Clickhouse, "default"), None);
+    }
+
+    #[test]
+    fn postgres_ddl_columns_reads_pg_attribute_not_information_schema() {
+        // `information_schema.columns.data_type` loses what a script needs to recreate the table:
+        // `character varying` without the length, `numeric` without the precision, `ARRAY` for
+        // every array and `USER-DEFINED` for an enum. It also lists only the columns the current
+        // role holds privileges on. The DDL must therefore read `pg_attribute` with
+        // `format_type(atttypid, atttypmod)`, which is what makes `varchar(255)`, `numeric(10,2)`,
+        // `text[]` and an enum name come out as written.
+        let q = postgres_ddl_columns(42);
+        assert!(q.contains("format_type(a.atttypid, a.atttypmod)"), "{q}");
+        assert!(q.contains("FROM pg_attribute a"), "{q}");
+        assert!(q.contains("left join pg_attrdef") || q.contains("LEFT JOIN pg_attrdef"), "{q}");
+        assert!(q.contains("attrelid = 42"), "{q}");
+        assert!(!q.contains("information_schema"), "{q}");
     }
 
     #[test]
