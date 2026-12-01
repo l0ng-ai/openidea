@@ -24,6 +24,7 @@ import {
   isLibraryPath,
   markLibraryFile,
   shownLine,
+  type DocumentAttachmentOptions,
   type NavigationLocation,
 } from "@/editor/api";
 import {
@@ -102,6 +103,7 @@ import {
   type TabsState,
 } from "./model/tabs";
 import { DocumentManager, useDocMeta } from "./model/document";
+import { attachDocument } from "./model/attachment";
 import { installDiskSync } from "./diskSync";
 import {
   closedDocuments,
@@ -771,6 +773,23 @@ export class EditorController implements SlotHost {
 
   slotFor(tabId: string): EditorSlot | null {
     return this.slots.get(tabId) ?? null;
+  }
+
+  /** Attach to a file for an edit without selecting its tab or creating a new one. */
+  async attachDocument(path: string, options?: DocumentAttachmentOptions) {
+    const doc = await attachDocument(this.manager, path, options);
+    if (options?.preserveTabHistory) {
+      const existing = findTab(useTabs.getState(), fileKey(path));
+      if (existing) {
+        try {
+          await this.ensureSlot(existing.tab.id);
+        } catch (e) {
+          doc.release();
+          throw e;
+        }
+      }
+    }
+    return doc;
   }
 
   /** Creates the slot of a file tab (opening its document) if needed. */
