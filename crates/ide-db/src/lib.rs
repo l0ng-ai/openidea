@@ -1761,9 +1761,6 @@ impl DbManager {
                         })
                     })
                     .collect::<Vec<_>>();
-                if columns.is_empty() {
-                    return Err(missing());
-                }
                 let constraints = key_rows?
                     .into_iter()
                     .filter_map(|r| {
