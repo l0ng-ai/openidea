@@ -421,7 +421,7 @@ fn cargo_steps(dir: &Path, kind: BuildKind) -> Vec<BuildStep> {
 }
 
 /// CLion's Build Project for a CMake project: configures the build directory when it has no
-/// `CMakeCache.txt` yet, then `cmake --build` (`--clean-first` to rebuild), one job per
+/// `CMakeCache.txt` or no File API reply yet, then `cmake --build` (`--clean-first` to rebuild), one job per
 /// logical CPU unless the profile's build arguments choose a count. The directory and
 /// options come from the CMake profile; without one, a configured directory of the project
 /// (the first by name), else `build`, as the generated run configurations use.
@@ -449,16 +449,26 @@ fn cmake_steps(dir: &Path, kind: BuildKind, profile: Option<&CMakeProfile>) -> V
     // The profile's toolchain may bring its own cmake.
     let cmake = profile.and_then(|p| p.cmake_program.as_ref()).map_or("cmake".into(), |c| c.to_string_lossy());
     let cmake = cmake.as_ref();
-    if !dir.join(&build_dir).join("CMakeCache.txt").is_file() {
+    let build_path = dir.join(&build_dir);
+    // Configured without the File API queries (by another tool, or before they were written):
+    // configure again so the targets, and their run configurations, become known.
+    let fresh = !build_path.join("CMakeCache.txt").is_file();
+    if fresh || !build_path.join(ide_core::cmake_file_api::REPLY).is_dir() {
+        // Best effort: without the queries the build still runs, only the targets stay unknown.
+        let _ = ide_core::cmake_file_api::write_queries(&build_path);
         let mut configure = match preset {
             // The preset sets the generator and cache variables.
             Some(preset) => BuildStep::new(cmake, &["--preset", &preset.configure], dir, Format::Gcc),
             None => {
                 let mut configure = BuildStep::new(cmake, &["-S", ".", "-B", &build_dir], dir, Format::Gcc);
-                if let Some(p) = profile.filter(|p| !p.generator.trim().is_empty()) {
+                // A configured directory keeps its generator (CMake refuses another one) and,
+                // without a profile, its build type.
+                if let Some(p) = profile.filter(|p| fresh && !p.generator.trim().is_empty()) {
                     configure.args.extend(["-G".into(), p.generator.clone()]);
                 }
-                configure.args.push(format!("-DCMAKE_BUILD_TYPE={build_type}"));
+                if fresh || profile.is_some() {
+                    configure.args.push(format!("-DCMAKE_BUILD_TYPE={build_type}"));
+                }
                 configure
             }
         };
@@ -1681,6 +1691,15 @@ mod tests {
             "an unconfigured project is configured first"
         );
         write(&cm, "cmake-build-release/CMakeCache.txt", "");
+        let p =
+            plan(&cm, &BuildModel::default(), BuildKind::Rebuild, None, None, None, &CancellationToken::new()).unwrap();
+        assert_eq!(
+            p.steps[0].args,
+            ["-S", ".", "-B", "cmake-build-release", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"],
+            "configured again, as it was, when it has no File API reply"
+        );
+        assert!(cm.join("cmake-build-release/.cmake/api/v1/query/client-openidea/codemodel-v2").is_file());
+        std::fs::create_dir_all(cm.join("cmake-build-release").join(ide_core::cmake_file_api::REPLY)).unwrap();
         let p =
             plan(&cm, &BuildModel::default(), BuildKind::Rebuild, None, None, None, &CancellationToken::new()).unwrap();
         assert_eq!(

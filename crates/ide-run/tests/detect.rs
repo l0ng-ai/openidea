@@ -934,10 +934,17 @@ fn cmake_detection_is_read_only_and_preserves_existing_build_directories() {
     assert!(!dir.path().join("build").exists());
     assert!(!dir.path().join("cmake-build-debug/.cmake").exists());
     let build = find(&configs, "cmake:cmake-build-debug:build");
-    assert!(build.extras.before_launch.is_empty(), "a configured build regenerates by itself");
+    // Configured by another tool, without File API reply: configure again to learn the targets.
+    assert_eq!(build.extras.before_launch[0].target, configure.id);
+    assert_eq!(configure.extras.params["cmakeNeedsConfigure"], "true");
     assert!(build.args.windows(2).any(|a| a == ["--config", "Release"]));
     let test = find(&configs, "cmake:cmake-build-debug:test");
     assert_eq!(test.extras.before_launch[0].target, build.id);
+    cmake_reply(dir.path(), "cmake-build-debug", &[("Release", &[])]);
+    let configs = detect(dir.path());
+    let build = find(&configs, "cmake:cmake-build-debug:build");
+    assert!(build.extras.before_launch.is_empty(), "a configured build regenerates by itself");
+    assert!(!find(&configs, "cmake:cmake-build-debug:configure").extras.params.contains_key("cmakeNeedsConfigure"));
 }
 
 fn cmake_reply(root: &Path, dir: &str, configurations: &[(&str, &[&str])]) {
@@ -1215,7 +1222,8 @@ fn cmake_profile_build_configures_only_without_a_cache() {
         let build_dir = root.path().join(if dir.is_empty() { "cmake-build-debug" } else { dir });
         for cached in [false, true] {
             if cached {
-                fs::create_dir_all(&build_dir).unwrap();
+                let relative = build_dir.strip_prefix(root.path()).unwrap().to_string_lossy().into_owned();
+                cmake_reply(root.path(), &relative, &[("Debug", &[])]);
                 // Generator changes are handled by an explicit Configure, not every Build.
                 fs::write(build_dir.join("CMakeCache.txt"), "CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n").unwrap();
             }

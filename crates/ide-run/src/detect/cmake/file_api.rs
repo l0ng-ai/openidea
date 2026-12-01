@@ -10,22 +10,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use ide_core::cmake_file_api::REPLY;
 /// Objects the IDE asks for: targets (codemodel), cache variables (Qt detection reads
 /// `Qt6_DIR`/`CMAKE_PREFIX_PATH`), compilers (toolchains) and the CMake input files.
-pub const QUERIES: [&str; 4] = ["codemodel-v2", "cache-v2", "toolchains-v1", "cmakeFiles-v1"];
-
-const CLIENT: &str = ".cmake/api/v1/query/client-openidea";
-const REPLY: &str = ".cmake/api/v1/reply";
-
-/// Ask CMake to answer [`QUERIES`] on the next configure of `build`.
-pub fn write_queries(build: &Path) -> std::io::Result<()> {
-    let query = build.join(CLIENT);
-    fs::create_dir_all(&query)?;
-    for name in QUERIES {
-        fs::write(query.join(name), "")?;
-    }
-    Ok(())
-}
+pub use ide_core::cmake_file_api::{QUERIES, write_queries};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetKind {
@@ -348,7 +336,7 @@ pub(crate) mod tests {
         let build = tempfile::tempdir().unwrap();
         write_queries(build.path()).unwrap();
         for name in QUERIES {
-            assert!(build.path().join(CLIENT).join(name).is_file(), "{name}");
+            assert!(build.path().join(".cmake/api/v1/query/client-openidea").join(name).is_file(), "{name}");
         }
     }
 }

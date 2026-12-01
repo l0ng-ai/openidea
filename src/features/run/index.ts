@@ -89,6 +89,7 @@ import {
 import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
 import { registerFlutterBuildActions } from "./flutterBuild";
 import { selectCMakeProfile, toggleCMakeProfiles } from "./CMakeProfileChooser";
+import { reloadCMakeProjects } from "./cmake";
 import { registerXcodeCleanActions } from "./xcodeClean";
 import { npmGutter } from "./npmGutter";
 import { launchSettingsGutter } from "./launchSettingsGutter";
@@ -396,6 +397,10 @@ function stopAction(arg?: unknown) {
       run: () => void stopSession(s.id),
     })),
     ...menuGroupItems("stopProcess", { paths: [] }),
+    // The build running in the Build window (Build Project, a CMake build configuration).
+    ...(ctx["build.running"] && getAction("build.stop")
+      ? [{ label: "Build", icon: "build-project", run: () => void executeAction("build.stop") }]
+      : []),
   ].filter((i): i is MenuItem & { run: () => void } => "run" in i && !!i.run);
   // A Debug launch has no Run process: with nothing else to stop, the title-bar Stop reaches
   // the debug session itself (the Debug window need not be focused).
@@ -1107,6 +1112,13 @@ export function activate(): () => void {
     }),
     useContextKeys.subscribe((s, prev) => {
       if (prev["build.running"] && !s["build.running"]) scheduleReload();
+    }),
+    // CMake build directories never described by CMake are configured once, so their targets show up.
+    useRun.subscribe((s, prev) => {
+      const root = useProject.getState().project?.root;
+      if (root && s.configs !== prev.configs) {
+        reloadCMakeProjects(root, s.configs, (config) => startRun(config, undefined, undefined, { show: false }));
+      }
     }),
     onIdeEvent("runExited", (e) => {
       if (useRun.getState().sessions.some((s) => s.runId === e.run && s.config.kind === "cmake")) scheduleReload();

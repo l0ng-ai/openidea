@@ -17,6 +17,18 @@ fn before(config: &mut RunConfig, id: &str) {
     config.extras.before_launch.push(BeforeLaunchTask { kind: "build".into(), target: id.into() });
 }
 
+/// Param set on a configure configuration whose build directory has no File API codemodel yet:
+/// the targets (and their run configurations) only show up once it has run, so the IDE runs it
+/// by itself, as CLion reloads the CMake project.
+pub const NEEDS_CONFIGURE: &str = "cmakeNeedsConfigure";
+
+/// `build` must be configured before building: not configured at all, or configured without the
+/// File API queries (by another tool, or before they were written), so the targets are unknown.
+/// `cmake --build` regenerates a configured directory by itself, but never answers new queries.
+fn needs_configure(build: &Path) -> bool {
+    !build.join("CMakeCache.txt").is_file() || file_api::read(build).and_then(|r| r.codemodel()).is_none()
+}
+
 #[derive(Default)]
 struct Names {
     contexts: Vec<(String, String)>,
@@ -105,12 +117,15 @@ fn detect_configs(root: &Path, profiles: Option<&[CMakeProfile]>, out: &mut Vec<
         }
         let mut configure = config(&configure_id, "CMake Configure", "cmake", "cmake", &args);
         configure.extras.params.insert("buildDir".into(), dir.clone());
+        let configured = !needs_configure(&build);
+        if !configured {
+            configure.extras.params.insert(NEEDS_CONFIGURE.into(), "true".into());
+        }
         names.push(out, configure, &dir, "");
         let mut all =
             config(&build_id, "CMake Build", "cmake", "cmake", &["--build", &dir, "--config", &configuration]);
         append_default_jobs(&mut all.args);
-        // `cmake --build` regenerates by itself once a build directory is configured.
-        if !build.join("CMakeCache.txt").is_file() {
+        if !configured {
             before(&mut all, &configure_id);
         }
         names.push(out, all, &dir, "");
@@ -155,6 +170,10 @@ fn detect_profile(root: &Path, profile: &CMakeProfile, out: &mut Vec<RunConfig>,
     configure.args.push("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON".into());
     configure.args.extend_from_slice(&profile.cmake_args);
     configure.extras.params.insert("buildDir".into(), dir.clone());
+    let configured = !needs_configure(&build);
+    if !configured {
+        configure.extras.params.insert(NEEDS_CONFIGURE.into(), "true".into());
+    }
     names.push(out, configure, &dir, &profile.name);
     let mut all = config(&build_id, "CMake Build", "cmake", "cmake", &[]);
     all.args = build_head(Some(profile), &dir);
@@ -163,7 +182,7 @@ fn detect_profile(root: &Path, profile: &CMakeProfile, out: &mut Vec<RunConfig>,
     }
     all.args.extend_from_slice(&profile.build_args);
     append_default_jobs(&mut all.args);
-    if !build.join("CMakeCache.txt").is_file() {
+    if !configured {
         before(&mut all, &configure_id);
     }
     names.push(out, all, &dir, &profile.name);
@@ -412,6 +431,15 @@ mod tests {
             let build = configured.iter().find(|c| c.id == id).unwrap();
             assert!(build.extras.before_launch.is_empty(), "{id} should use CMake's automatic regeneration");
         }
+        let configure = |configs: &[RunConfig]| configs.iter().find(|c| c.id == "cmake:profile:configure").cloned();
+        assert!(!configure(&configured).unwrap().extras.params.contains_key(NEEDS_CONFIGURE));
+        // Configured by another tool, without the File API queries: configure again to learn the targets.
+        fs::remove_dir_all(root.path().join("output/.cmake")).unwrap();
+        let mut unknown = Vec::new();
+        detect(root.path(), Some(std::slice::from_ref(&profile)), &mut unknown);
+        assert_eq!(configure(&unknown).unwrap().extras.params[NEEDS_CONFIGURE], "true");
+        let all = unknown.iter().find(|c| c.id == "cmake:profile:build").unwrap();
+        assert_eq!(all.extras.before_launch[0].target, "cmake:profile:configure");
     }
 
     #[test]
