@@ -8,7 +8,10 @@ import {
   connect,
   disconnect,
   forkTask,
+  retrySubmittedDraft,
+  sendMessage,
   startTask,
+  submittedDraft,
   updateComposer,
   updateDraft,
   useAgents,
@@ -17,6 +20,7 @@ import {
 const backend = vi.hoisted(() => ({
   create: vi.fn(),
   fork: vi.fn(),
+  prompt: vi.fn(),
   subscribe: vi.fn(),
   open: vi.fn(),
   close: vi.fn(),
@@ -36,6 +40,7 @@ vi.mock("@/platform/ipc", async (original) => ({
   commands: {
     agentCreate: backend.create,
     agentFork: backend.fork,
+    agentPrompt: backend.prompt,
     agentSubscribe: backend.subscribe,
     agentProviders: async () => ({ status: "ok", data: [] }),
   },
@@ -111,6 +116,20 @@ beforeEach(() => {
   updateComposer(HOME, { text: "submitted in A" });
 });
 afterEach(() => disconnect());
+
+it("retains the submitted file paths for retry without consuming a newer draft", async () => {
+  backend.prompt.mockResolvedValue(ok(null));
+  updateComposer("source", { text: "inspect", files: [{ path: "/project-a/a.txt", rel: "a.txt", attached: true }] });
+  await sendMessage("source", false);
+  const sent = backend.prompt.mock.calls[0]![1];
+  const original = submittedDraft("source", sent.text)!;
+  expect(original.files[0]?.path).toBe("/project-a/a.txt");
+  updateComposer("source", { text: "new draft" });
+  await retrySubmittedDraft("source", original);
+  expect(backend.prompt.mock.calls[1]![1]).toEqual(sent);
+  expect(composerDraft("source").text).toBe("new draft");
+  expect(submittedDraft("source", "a different message")).toBeUndefined();
+});
 
 const transitions = [
   "disconnect",
