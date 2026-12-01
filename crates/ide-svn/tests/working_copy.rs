@@ -583,7 +583,7 @@ fn text_property_and_tree_conflicts() {
     // Tree: edited here, deleted there.
     let details = mine.conflict_details(&path("gone.txt")).unwrap();
     assert_eq!(details[0].kind, ide_vcs::ConflictKind::Tree);
-    assert_eq!(details[0].description, "local file edit, incoming file delete upon update");
+    assert_eq!(details[0].description, "local file edit, incoming file delete or move upon update");
     assert!(details[0].incoming_delete);
     assert_eq!((details[0].left.as_deref(), details[0].right.as_deref()), (Some("2"), Some("3")));
     assert_eq!(mine.file_at(&path("gone.txt"), details[0].left.as_deref(), utf8()).unwrap().as_deref(), Some("base\n"));
