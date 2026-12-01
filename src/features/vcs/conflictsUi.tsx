@@ -454,15 +454,15 @@ function ConflictsDialog({
         </div>
         {other.length > 0 && (
           <div className={styles.details} role="note">
-            {other.map((d, i) =>
+            {other.map((d) =>
               d.kind === "property" ? (
-                <div key={i} className={styles.detail}>
+                <div key={`${d.kind}:${d.property ?? d.description}`} className={styles.detail}>
                   <strong>{tx`Property conflict: ${d.property ?? ""}`}</strong>
                   <span>{tx`Yours: ${d.mine ?? tx("(not set)")}`}</span>
                   <span>{tx`Theirs: ${d.theirs ?? tx("(not set)")}`}</span>
                 </div>
               ) : (
-                <div key={i} className={styles.detail}>
+                <div key={`${d.kind}:${d.property ?? d.description}`} className={styles.detail}>
                   <strong>
                     <T>Tree conflict</T>
                   </strong>

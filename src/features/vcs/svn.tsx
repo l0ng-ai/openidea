@@ -3,7 +3,7 @@
  * and Create Branch or Tag. Everything else a Subversion working copy does goes through the
  * Git feature's own actions and `vcs_*` commands, routed by the root's `vcsKind`.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { SvnProperty } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
@@ -93,13 +93,16 @@ export function showSvnProperties(path: string) {
 }
 
 function PropertiesDialog({ path, onClose }: { path: string; onClose: () => void }) {
-  const [rows, setRows] = useState<SvnProperty[] | null>(null);
+  // Each row keeps its key while its name is edited.
+  const [rows, setRows] = useState<(SvnProperty & { key: number })[] | null>(null);
+  const lastKey = useRef(0);
+  const keyed = (property: SvnProperty) => ({ ...property, key: ++lastKey.current });
   const [original, setOriginal] = useState<SvnProperty[]>([]);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     call(commands.svnProperties(path)).then(
       (properties) => {
-        setRows(properties);
+        setRows(properties.map(keyed));
         setOriginal(properties);
       },
       (e) => setError(e instanceof Error ? e.message : String(e)),
@@ -149,7 +152,7 @@ function PropertiesDialog({ path, onClose }: { path: string; onClose: () => void
           </p>
         )}
         {rows?.map((row, i) => (
-          <div key={i} className={styles.property}>
+          <div key={row.key} className={styles.property}>
             <Input
               mono
               aria-label={tx("Property name")}
@@ -174,7 +177,10 @@ function PropertiesDialog({ path, onClose }: { path: string; onClose: () => void
           </div>
         ))}
         <div>
-          <Button disabled={!rows} onClick={() => setRows((current) => [...(current ?? []), { name: "", value: "" }])}>
+          <Button
+            disabled={!rows}
+            onClick={() => setRows((current) => [...(current ?? []), keyed({ name: "", value: "" })])}
+          >
             <T>Add Property</T>
           </Button>
         </div>
