@@ -226,9 +226,15 @@ impl Provider {
     fn fake(&self) -> Arc<Fake> {
         self.found.lock().first().cloned().expect("a working copy was discovered")
     }
+    fn fake_at(&self, root: &Path) -> Arc<Fake> {
+        self.found.lock().iter().find(|f| f.root == root).cloned().expect("a working copy at that root")
+    }
 }
 
 impl BackendProvider for Provider {
+    fn marker(&self) -> Option<&str> {
+        Some(".fake-vcs")
+    }
     fn discover(&self, folder: &Path) -> IdeResult<Option<Arc<dyn Backend>>> {
         self.asked.fetch_add(1, Ordering::AcqRel);
         while self.hold.load(Ordering::Acquire) {
@@ -464,6 +470,8 @@ async fn restricted_mode_asks_no_provider_until_the_project_is_trusted() {
     let root = base.join("project");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join(".fake-vcs"), "").unwrap();
+    std::fs::create_dir_all(root.join("inner")).unwrap();
+    std::fs::write(root.join("inner/.fake-vcs"), "").unwrap();
     let provider = Arc::new(Provider::default());
     let host = host(&base, &provider);
     let project = host.open_project("main", &root).unwrap();
@@ -474,7 +482,7 @@ async fn restricted_mode_asks_no_provider_until_the_project_is_trusted() {
     assert!(vcs::vcs_status(&host, "main").await.is_err());
 
     host.set_project_trust(&root, true, false).await.unwrap();
-    until("the working copy", || !project.backends().is_empty()).await;
+    until("both working copies", || project.backends().len() == 2).await;
     assert!(provider.asked.load(Ordering::Acquire) > 0);
     assert!(vcs::vcs_status(&host, "main").await.unwrap().is_empty());
 
@@ -505,4 +513,95 @@ async fn a_slow_scan_started_before_restricting_does_not_bring_the_working_copy_
     until("the opening scan's answer", || provider.answered.load(Ordering::Acquire) > 0).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(project.backends.read().is_empty());
+}
+
+fn roots_of(project: &ide_host::Project) -> BTreeSet<PathBuf> {
+    project.backends().iter().map(|b| b.root().to_path_buf()).collect()
+}
+
+fn marked(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join(".fake-vcs"), "").unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn working_copies_nested_in_a_working_copy_are_found_like_nested_git_repositories() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    // A separate checkout inside the working copy, a directory external two levels down, and
+    // one in a dependency folder that is never searched.
+    let (inner, external) = (root.join("inner"), root.join("ext/lib"));
+    for dir in [&root, &inner, &external, &root.join("node_modules/pkg")] {
+        marked(dir);
+    }
+    let provider = Arc::new(Provider::default());
+    let host = host(&base, &provider);
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    until("the nested working copies", || project.backends().len() == 3).await;
+    assert_eq!(roots_of(&project), BTreeSet::from([root.clone(), inner.clone(), external.clone()]));
+
+    // The deepest working copy owns a path.
+    let owner = |path: &Path| project.backend_of(path).map(|b| b.root().to_path_buf());
+    assert_eq!(owner(&inner.join("b.txt")), Some(inner.clone()));
+    assert_eq!(owner(&external.join("x.txt")), Some(external.clone()));
+    assert_eq!(owner(&root.join("ext/y.txt")), Some(root.clone()));
+    assert_eq!(owner(&root.join("node_modules/pkg/z.txt")), Some(root.clone()));
+
+    // Each changed file is listed once, by its own working copy.
+    let (outer_file, inner_file) = (root.join("a.txt"), inner.join("b.txt"));
+    provider.fake_at(&root).changed.lock().extend([outer_file.clone(), inner_file.clone()]);
+    provider.fake_at(&inner).changed.lock().push(inner_file.clone());
+    let status = vcs::vcs_status(&host, "main").await.unwrap();
+    assert_eq!(status.len(), 2, "{status:?}");
+    assert_eq!(paths(&status), BTreeSet::from([outer_file, inner_file]));
+    let kinds: Vec<VcsKind> = vcs::vcs_roots(&host, "main").await.unwrap().iter().map(|r| r.kind).collect();
+    assert_eq!(kinds, [VcsKind::Perforce; 3]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_working_copy_inside_a_git_project_is_found() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    let wc = root.join("vendor-src/wc");
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    marked(&wc);
+    let provider = Arc::new(Provider::default());
+    let host = host(&base, &provider);
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    until("Git and the working copy", || !project.repos().is_empty() && !project.backends().is_empty()).await;
+    assert_eq!(roots_of(&project), BTreeSet::from([wc.clone()]));
+    assert!(project.backend_of(&wc.join("a.txt")).is_some());
+    assert!(project.backend_of(&root.join("a.txt")).is_none());
+    let roots: Vec<_> =
+        vcs::vcs_roots(&host, "main").await.unwrap().iter().map(|r| (r.root.0.clone(), r.kind)).collect();
+    assert_eq!(roots, [(root.clone(), VcsKind::Git), (wc.clone(), VcsKind::Perforce)]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_working_copy_checked_out_in_the_open_project_shows_up_and_goes() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/main.txt"), "x\n").unwrap();
+    let provider = Arc::new(Provider::default());
+    let host = host(&base, &provider);
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    until("the opening scan", || provider.answered.load(Ordering::Acquire) > 0).await;
+    assert!(project.backends().is_empty());
+
+    // A checkout writes its folder, the marker, then the files.
+    let checkout = root.join("checkout");
+    marked(&checkout);
+    std::fs::write(checkout.join("a.txt"), "a\n").unwrap();
+    until("the new working copy", || roots_of(&project) == BTreeSet::from([checkout.clone()])).await;
+
+    std::fs::remove_dir_all(&checkout).unwrap();
+    until("the removed working copy to go", || project.backends().is_empty()).await;
 }

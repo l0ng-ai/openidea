@@ -1102,7 +1102,7 @@ pub use rebase_editor::{
     RebaseEdit, RebaseEditKind, RebaseEditorOperation, RebaseEditorReply, RebaseFixupMessage, RebaseTodoRow,
 };
 pub use remotes::{FetchReport, Remote};
-pub use roots::{ProjectUpdateTarget, Repos};
+pub use roots::{ProjectUpdateTarget, Repos, marked_folders};
 pub use signing::{GitSigningConfig, GitSigningEdit, GpgSigningKey, SshSigningKey};
 pub use staged_text::{StagedText, StagedTextEdit, StagingLineHunk, StagingLineHunks};
 
