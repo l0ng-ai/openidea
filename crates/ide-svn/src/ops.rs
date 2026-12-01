@@ -273,7 +273,7 @@ impl WorkingCopy {
     /// `svn relocate`: the same repository moved, `url` being this working copy's
     /// new URL (another host or scheme, the same path in the repository).
     pub fn relocate(&self, url: &str, cancel: &CancellationToken) -> IdeResult<()> {
-        let repository = self.repository();
+        let repository = self.current_repository();
         let path = if repository.path == "/" { "" } else { repository.path.as_str() };
         // The whole checkout moves: its URLs change from the old repository root to the new one.
         let new_root = url
@@ -291,7 +291,7 @@ impl WorkingCopy {
     /// switch to: `trunk`, `branches/*`, `tags/*`, the current one marked. Empty
     /// outside that layout. Contacts the server.
     pub fn lines(&self, cancel: &CancellationToken) -> IdeResult<Vec<ide_vcs::Branch>> {
-        let repository = self.repository();
+        let repository = self.current_repository();
         let Some(layout) = Layout::of(&repository.path) else { return Ok(Vec::new()) };
         let base = format!("{}{}", repository.root_url, layout.base);
         let mut lines = Vec::new();
@@ -331,7 +331,7 @@ impl WorkingCopy {
     /// The URL of line `line` (`trunk`, `branches/x`) for this working copy:
     /// the same subfolder when it is one.
     fn line_url(&self, line: &str) -> IdeResult<String> {
-        let repository = self.repository();
+        let repository = self.current_repository();
         let layout = Layout::of(&repository.path)
             .ok_or_else(|| IdeError::invalid("the working copy is not in a trunk / branches / tags layout"))?;
         if line != "trunk" && !line.starts_with("branches/") && !line.starts_with("tags/") {
@@ -349,7 +349,7 @@ impl WorkingCopy {
     /// Create Branch or Tag: a server-side `svn copy` of the working copy's line at
     /// its newest revision to `line` (`branches/x`, `tags/x`); returns the new revision.
     pub fn create_line(&self, line: &str, message: &str, cancel: &CancellationToken) -> IdeResult<u64> {
-        let repository = self.repository();
+        let repository = self.current_repository();
         let layout = Layout::of(&repository.path)
             .ok_or_else(|| IdeError::invalid("the working copy is not in a trunk / branches / tags layout"))?;
         let source = format!("{}{}", repository.root_url, escape_path(&format!("{}/{}", layout.base, layout.line)));

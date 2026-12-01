@@ -160,7 +160,6 @@ fn a_switched_file_and_folder_are_no_changes() {
 
 /// The working copy root switched from a terminal: the branch widget shows the new line.
 /// IntelliJ SvnExternalCommitNoticedTest.testExternalRootSwitch.
-#[ignore = "bug: head_label reads the repository location cached at discover; a switch made outside the IDE is not seen until the IDE's own update, commit or switch"]
 #[test]
 fn a_root_switched_in_a_terminal_shows_its_new_line() {
     let Some(repo) = repo() else { return };
@@ -329,7 +328,6 @@ fn a_deleted_folder_told_and_not_told() {
 /// A folder deleted outside the IDE (svn reports it and its files missing) is one deleted
 /// folder, as one the IDE deleted is: one row, and the commit removes the folder.
 /// IntelliJ SvnDeleteTest.testDeletePackageWhenVcsRemoveDisabled (the Changes view after it).
-#[ignore = "bug: a missing folder shows as its files' Deleted rows; Commit deletes only the files, the folder stays in the repository and its own commit then fails E155011"]
 #[test]
 fn a_folder_deleted_outside_the_ide_is_one_change() {
     let Some(repo) = repo() else { return };

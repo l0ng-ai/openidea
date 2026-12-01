@@ -297,14 +297,22 @@ impl WorkingCopy {
         let entries = self.entries(paths)?;
         let parents = parents(&entries);
         let artifacts = self.conflict_files(&entries)?;
+        // A committed folder gone from disk is one deletion, as when the IDE deletes it.
+        let gone: Vec<&Path> = entries
+            .iter()
+            .filter(|e| e.item == "missing" && e.revision.is_some() && parents.contains(Path::new(&e.path)))
+            .map(|e| Path::new(&e.path))
+            .collect();
         Ok(entries
             .iter()
             .filter(|e| !artifacts.contains(&e.path))
+            .filter(|e| !gone.iter().any(|g| Path::new(&e.path).starts_with(g) && Path::new(&e.path) != *g))
             .filter_map(|e| {
                 let kind = change_kind(e)?;
                 // A folder is shown through the changes below it, unless it is a change of its
-                // own, or a copy or move: its unchanged files are not listed then.
-                if parents.contains(Path::new(&e.path)) && !own_change(e) && !e.copied {
+                // own, a copy or move (its unchanged files are not listed then), or gone.
+                let path = Path::new(&e.path);
+                if parents.contains(path) && !own_change(e) && !e.copied && !gone.contains(&path) {
                     return None;
                 }
                 let path = PathBuf::from(&e.path);
@@ -938,7 +946,9 @@ impl Backend for WorkingCopy {
 
     /// `trunk`, `branches/x` or `tags/x`; outside that layout, the last folder of the URL.
     fn head_label(&self) -> Option<String> {
-        let path = self.repository().path;
+        // Read again: the working copy may have been switched in a terminal.
+        let repository = self.current_repository();
+        let path = repository.path;
         match Layout::of(&path) {
             Some(layout) => Some(layout.line),
             // Without the standard layout: the folder's name; at the root, the repository's.
@@ -946,7 +956,7 @@ impl Backend for WorkingCopy {
                 .rsplit('/')
                 .find(|p| !p.is_empty())
                 .map(str::to_owned)
-                .or_else(|| self.repository().root_url.rsplit('/').find(|p| !p.is_empty()).map(str::to_owned)),
+                .or_else(|| repository.root_url.rsplit('/').find(|p| !p.is_empty()).map(str::to_owned)),
         }
     }
 

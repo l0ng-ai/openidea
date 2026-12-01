@@ -258,7 +258,6 @@ async fn one_commit_across_a_working_copy_and_the_ones_inside_it() {
 /// The project's working copy switched to a branch from a terminal: the branch widget shows
 /// the branch once the roots are looked at again. IntelliJ SvnExternalCommitNoticedTest
 /// .testExternalRootSwitch.
-#[ignore = "bug: the working copy keeps the repository location read when it was found (ide-svn head_label), and refreshing the roots keeps that working copy; a switch made in a terminal is not seen"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_root_switched_in_a_terminal_shows_its_new_line() {
     let Some(fx) = fixture() else { return };

@@ -538,9 +538,10 @@ fn rollback_of_folders_deleted_from_disk() {
     let wc = tree(&repo);
     let p = |n: &str| wc.root().join(n);
 
-    // A committed folder gone from disk: both files listed, the folder restored.
+    // A committed folder gone from disk: one deleted folder (as one the IDE deleted; svn
+    // lists its files missing too, as IntelliJ shows them), restored by Rollback.
     std::fs::remove_dir_all(p("app/lib")).unwrap();
-    assert_eq!(rows(&wc), ["app/lib/one.txt:Deleted", "app/lib/two.txt:Deleted"]);
+    assert_eq!(rows(&wc), ["app/lib:Deleted"]);
     wc.discard(&rollback_paths(&wc, "app/lib")).unwrap();
     assert!(wc.status().unwrap().is_empty(), "{}", svn_status(&repo, &wc));
     assert_eq!(read(&wc, "app/lib/two.txt"), "two\n");

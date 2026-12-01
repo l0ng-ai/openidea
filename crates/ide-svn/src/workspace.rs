@@ -163,6 +163,13 @@ impl WorkingCopy {
         &self.svn.ctx
     }
 
+    /// [`repository`](Self::repository) read again from the working copy (`svn info`, no
+    /// server): a switch or relocate made outside the IDE shows. Falls back to the last known.
+    pub fn current_repository(&self) -> Repository {
+        let _ = self.refresh();
+        self.repository()
+    }
+
     pub fn repository(&self) -> Repository {
         self.repository.read().clone()
     }
