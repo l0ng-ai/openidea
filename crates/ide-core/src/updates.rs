@@ -75,7 +75,6 @@ pub struct UpdateStatus {
     pub last_checked: Option<f64>,
     pub checking: bool,
     /// Process-wide state of the active or most recent update installation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install: Option<UpdateInstallState>,
 }
 
