@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const commit = vi.hoisted(() => vi.fn());
 const dialog = vi.hoisted(() => vi.fn());
+const reloadLog = vi.hoisted(() => vi.fn());
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -22,6 +23,10 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     },
   };
 });
+vi.mock("../logStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../logStore")>()),
+  reloadLog,
+}));
 vi.mock("../dialogs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../dialogs")>()),
   openDialog: dialog,
@@ -49,6 +54,7 @@ beforeEach(() => {
   useProject.setState({ settings: null });
   commit.mockClear();
   dialog.mockClear();
+  reloadLog.mockClear();
   useVcs.setState({
     available: false,
     root: "/p",
@@ -84,6 +90,8 @@ describe("Commit from the Commit window to a Subversion root", () => {
     expect(commit).toHaveBeenCalledTimes(1);
     const [root, message, options] = commit.mock.calls[0]!;
     expect([root, message, options.stage]).toEqual(["/p/wc", "Fix the sensor", ["/p/wc/a.txt"]]);
+    // The new revision shows in the Log: a working copy has no HEAD whose move reloads it.
+    expect(reloadLog).toHaveBeenCalledWith({ preserve: true });
   });
 
   it("commits nothing when no file is checked, even with Amend left on from a Git root", async () => {
