@@ -487,11 +487,21 @@ export async function confirmLeave(
   );
 }
 
+/**
+ * Whether quitting loses a session: this window has a project or LightEdit, or another window is
+ * open. Only a lone Welcome window quits without the prompt (IDEA asks only with open projects).
+ */
+async function guardsSession(): Promise<boolean> {
+  if (hasSession(useProject.getState())) return true;
+  const ctx = await commands.windowCloseContext().catch(() => null);
+  return !ctx || ctx.windows > 1;
+}
+
 /** Quit: confirm once (if enabled), then let the backend close every window. */
 export async function quitApp(deps: CloseDeps = defaultDeps): Promise<void> {
   if (!isTauri()) return;
   // The prompt guards losing a project or LightEdit session; on the Welcome screen there is none.
-  if (hasSession(useProject.getState()) && confirmExitEnabled(useProject.getState().settings)) {
+  if (confirmExitEnabled(useProject.getState().settings) && (await guardsSession())) {
     // Each window asks about its own processes as the backend closes it.
     const ok = await decideClose(
       {

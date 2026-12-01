@@ -283,6 +283,24 @@ describe("quitting from outside the window", () => {
     expect(ipc.commands.appQuit).toHaveBeenCalledOnce();
   });
 
+  it("still asks to confirm the quit from the Welcome screen while project windows are open", async () => {
+    useProject.setState({
+      project: null,
+      lightEdit: false,
+      settings: { general: { confirmExit: true } },
+    } as never);
+    vi.mocked(ipc.commands.windowCloseContext).mockResolvedValueOnce({
+      quitting: false,
+      windows: 2,
+      hasDocumentWindows: false,
+      batch: false,
+    });
+    const { d, asked } = recordingDeps("cancel");
+    await quitApp(d);
+    expect(asked).toHaveLength(1);
+    expect(ipc.commands.appQuit).not.toHaveBeenCalled();
+  });
+
   it("still asks to confirm the quit from a LightEdit window", async () => {
     useProject.setState({
       project: null,
