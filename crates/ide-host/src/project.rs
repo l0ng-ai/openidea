@@ -1274,15 +1274,13 @@ fn detect_repositories(
     build_cache: &Path,
     trusted: bool,
 ) -> IdeResult<Repos> {
-    let skip = nested_root_skip(settings);
     let mut roots = vec![root.to_path_buf()];
     roots.extend(content_roots(settings, root, build_cache, trusted));
-    Repos::discover_roots(&roots, &skip)
+    Repos::discover_roots(&roots, &repository_scan_skips(settings))
 }
 
-/// Folders the search for nested repositories and working copies leaves out: ignored names
-/// and Unity's generated folders.
-fn nested_root_skip(settings: &ide_core::settings::Settings) -> impl Fn(&Path) -> bool {
+/// Folders the search for nested repositories leaves out, besides hidden and dependency ones.
+fn repository_scan_skips(settings: &ide_core::settings::Settings) -> impl Fn(&Path) -> bool {
     let ignored = settings.ignored_names();
     move |p: &Path| {
         p.file_name().is_some_and(|n| {
@@ -1303,7 +1301,7 @@ fn repository_searched(root: &Path, dir: &Path, settings: &ide_core::settings::S
             .excluded
             .iter()
             .any(|p| dunce::canonicalize(VcsMappings::resolve(root, p)).is_ok_and(|e| e == dir))
-        && Repos::searched(root, dir, &nested_root_skip(settings))
+        && Repos::searched(root, dir, &repository_scan_skips(settings))
 }
 
 /// Asks `providers` in order about `folder`; the first to answer adds its working copy to
@@ -1364,7 +1362,7 @@ impl BackendScan<'_> {
             let mut folders = vec![root.to_path_buf()];
             folders.extend(content_roots(&settings, root, build_cache, trusted));
             let markers: Vec<&str> = self.providers.iter().filter_map(|p| p.marker()).collect();
-            let skip = nested_root_skip(&settings);
+            let skip = repository_scan_skips(&settings);
             for folder in &folders {
                 // The folder itself (its working copy may start above it): every provider.
                 if !found.iter().any(|b| folder.starts_with(b.root())) {
