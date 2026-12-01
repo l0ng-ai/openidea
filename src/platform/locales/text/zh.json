@@ -5240,6 +5240,7 @@
   "on": "位于",
   "Queue a message for when the agent is done (⌘↵ sends it now)": "排队一条消息，agent 做完后发送（⌘↵ 立即发送）",
   "Couldn't send the message": "消息发送失败",
+  "Couldn't retry the message": "无法重试发送消息",
   "Couldn't change the setting": "设置修改失败",
   "Couldn't update the queue": "队列更新失败",
   "Queued messages": "排队中的消息",
