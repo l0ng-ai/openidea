@@ -243,10 +243,13 @@ pub fn fs_scratches_dir(host: &Host) -> IdeResult<ide_core::IpcPath> {
 
 /// Toggle Read-only Attribute: sets the writable bit (and the open document's
 /// state). Returns whether the file is read-only now.
+/// Off the main thread: opening a file for edit can ask a server (`svn lock`, `p4 edit`) and
+/// wait for a login.
 #[command(trust = always)]
-pub fn fs_set_writable(host: &Host, window: &str, path: PathBuf, writable: bool) -> IdeResult<bool> {
-    match host.project(window) {
-        Ok(p) => {
+pub async fn fs_set_writable(host: &Host, window: &str, path: PathBuf, writable: bool) -> IdeResult<bool> {
+    let project = host.project(window).ok();
+    host.blocking(move || match project {
+        Some(p) => {
             // A checkout backend keeps files read-only until opened for edit (`p4 edit`), so
             // its server learns about the change to come. `backend_of` is empty unless trusted.
             if writable
@@ -257,8 +260,9 @@ pub fn fs_set_writable(host: &Host, window: &str, path: PathBuf, writable: bool)
             }
             p.documents.set_writable(&path, writable)
         }
-        Err(_) => ide_vfs::set_writable(&path, writable).map(|()| !writable),
-    }
+        None => ide_vfs::set_writable(&path, writable).map(|()| !writable),
+    })
+    .await
 }
 
 /// Moving to the trash can take a while (large trees): kept off the main thread.

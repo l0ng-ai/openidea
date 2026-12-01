@@ -329,7 +329,7 @@ async fn a_working_copy_answers_the_shared_vcs_commands() {
 
     vcs::vcs_stage(&host, "main", vec![file.clone()]).await.unwrap();
     assert_eq!(*fake.staged.lock(), std::slice::from_ref(&file));
-    fs::fs_set_writable(&host, "main", file.clone(), true).unwrap();
+    fs::fs_set_writable(&host, "main", file.clone(), true).await.unwrap();
     assert_eq!(*fake.opened.lock(), std::slice::from_ref(&file));
 
     // Rollback rewrites the file: Local History keeps the text from before, between labels.

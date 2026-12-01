@@ -861,6 +861,8 @@ export const commands = {
 	/**
 	 *  Toggle Read-only Attribute: sets the writable bit (and the open document's
 	 *  state). Returns whether the file is read-only now.
+	 *  Off the main thread: opening a file for edit can ask a server (`svn lock`, `p4 edit`) and
+	 *  wait for a login.
 	 */
 	fsSetWritable: (path: string, writable: boolean) => typedError<boolean, IdeError>(__TAURI_INVOKE("fs_set_writable", { path, writable })),
 	/**
