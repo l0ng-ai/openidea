@@ -30,9 +30,17 @@ const OFF_MAIN_THREAD: &[&str] = &[
     "run_env_files",
     "agent_entries",
     "agent_providers",
+    "agent_memory_list",
+    "agent_memory_create",
+    "agent_memory_promote",
+    "agent_memory_delete",
+    "agent_memory_reset_provider",
+    "plugin_post_events",
     "plugin_secrets",
+    "plugin_set_active_file",
     "plugin_set_secret",
     "spring_route_sources",
+    "python_route_sources",
 ];
 
 #[test]

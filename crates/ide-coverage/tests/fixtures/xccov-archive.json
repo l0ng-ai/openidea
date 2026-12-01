@@ -1,0 +1,226 @@
+{
+ "/Users/me/CovDemo/CovDemo/App.swift": [
+  {
+   "isExecutable": false,
+   "line": 1
+  },
+  {
+   "isExecutable": false,
+   "line": 2
+  },
+  {
+   "isExecutable": false,
+   "line": 3
+  },
+  {
+   "isExecutable": false,
+   "line": 4
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 5
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 6
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 7
+  }
+ ],
+ "/Users/me/CovDemo/CovDemo/Calculator.swift": [
+  {
+   "isExecutable": false,
+   "line": 1
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 2
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 3
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 4
+  },
+  {
+   "isExecutable": false,
+   "line": 5
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 6
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 7,
+   "subranges": [
+    {
+     "column": 19,
+     "executionCount": 0,
+     "length": 0
+    }
+   ]
+  },
+  {
+   "executionCount": 0,
+   "isExecutable": true,
+   "line": 8
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 9,
+   "subranges": [
+    {
+     "column": 1,
+     "executionCount": 0,
+     "length": 9
+    }
+   ]
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 10
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 11
+  },
+  {
+   "isExecutable": false,
+   "line": 12
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 13
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 14,
+   "subranges": [
+    {
+     "column": 18,
+     "executionCount": 0,
+     "length": 0
+    }
+   ]
+  },
+  {
+   "executionCount": 0,
+   "isExecutable": true,
+   "line": 15
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 16,
+   "subranges": [
+    {
+     "column": 1,
+     "executionCount": 0,
+     "length": 9
+    },
+    {
+     "column": 26,
+     "executionCount": 0,
+     "length": 0
+    }
+   ]
+  },
+  {
+   "executionCount": 0,
+   "isExecutable": true,
+   "line": 17
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 18,
+   "subranges": [
+    {
+     "column": 1,
+     "executionCount": 0,
+     "length": 9
+    }
+   ]
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 19
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 20
+  }
+ ],
+ "/Users/me/CovDemo/CovDemoTests/CalculatorTests.swift": [
+  {
+   "isExecutable": false,
+   "line": 1
+  },
+  {
+   "isExecutable": false,
+   "line": 2
+  },
+  {
+   "isExecutable": false,
+   "line": 3
+  },
+  {
+   "isExecutable": false,
+   "line": 4
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 5
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 6
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 7
+  },
+  {
+   "isExecutable": false,
+   "line": 8
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 9
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 10
+  },
+  {
+   "executionCount": 1,
+   "isExecutable": true,
+   "line": 11
+  }
+ ]
+}

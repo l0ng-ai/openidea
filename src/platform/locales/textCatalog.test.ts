@@ -142,6 +142,13 @@ const UNTRANSLATED = new Set<string>([
   // Command Rules pattern placeholders
   "cargo test",
   "rm -rf *",
+  // Agent Memory filenames, globs and CLI names
+  "AGENTS.md",
+  "Gemini CLI",
+  "Hermes Agent",
+  "rust-ipc-conventions",
+  "crates/**/*.rs, src/**/*.tsx",
+  "src/**/*.tsx",
   // Products, tools and formats
   "Amazon Aurora MySQL",
   "Amazon Redshift",

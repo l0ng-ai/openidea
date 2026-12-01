@@ -81,7 +81,7 @@ describe("preview-only scroll position", () => {
     second.unmount();
   });
 
-  it("handles a long preview gesture from its first pixel and leaves nested scrolling native", () => {
+  it("handles a long preview gesture from its first pixel and leaves nested scrolling native while it can move", () => {
     open(mdCtx);
     act(() => useMarkdownModes.setState((s) => ({ byTab: { ...s.byTab, t: "preview" } })));
     render(
@@ -96,10 +96,36 @@ describe("preview-only scroll position", () => {
     });
     const scrollBy = vi.fn();
     preview.scrollBy = scrollBy;
+    const scrolled: [number, number][] = [];
+    let left = 0;
+    let top = 0;
+    Object.defineProperties(preview, {
+      scrollLeft: { configurable: true, get: () => left, set: (v: number) => void (left = v) },
+      scrollTop: {
+        configurable: true,
+        get: () => top,
+        set: (v: number) => {
+          scrolled.push([left, v]);
+          top = v;
+        },
+      },
+    });
     const nested = document.createElement("pre");
     nested.style.overflowY = "auto";
     Object.defineProperties(nested, { clientHeight: { value: 30 }, scrollHeight: { value: 120 } });
     preview.appendChild(nested);
+    const snug = document.createElement("pre");
+    snug.style.overflowY = "auto";
+    Object.defineProperties(snug, { clientHeight: { value: 75 }, scrollHeight: { value: 76 } });
+    preview.appendChild(snug);
+    const scrolledDown = document.createElement("pre");
+    scrolledDown.style.overflowY = "auto";
+    Object.defineProperties(scrolledDown, {
+      clientHeight: { value: 30 },
+      scrollHeight: { value: 120 },
+      scrollTop: { value: 90 },
+    });
+    preview.appendChild(scrolledDown);
     const wheel = (target: Element, init: WheelEventInit) =>
       target.dispatchEvent(
         new WheelEvent("wheel", {
@@ -108,17 +134,23 @@ describe("preview-only scroll position", () => {
           ...init,
         }),
       );
-    expect(wheel(preview, { deltaY: 1 })).toBe(false);
     expect(wheel(preview, { deltaY: -300 })).toBe(true);
+    expect(wheel(preview, { deltaY: 1 })).toBe(false);
     expect(wheel(preview, { deltaY: 300, deltaMode: 1 })).toBe(true);
     expect(wheel(preview, { deltaY: 300, deltaX: 400 })).toBe(true);
     expect(wheel(nested, { deltaY: 300 })).toBe(true);
     expect(wheel(preview, { deltaY: 300, deltaX: 1 })).toBe(false);
+    expect(wheel(snug, { deltaY: 10 })).toBe(false);
+    expect(wheel(scrolledDown, { deltaY: 10 })).toBe(false);
+    expect(wheel(scrolledDown, { deltaY: -10 })).toBe(true);
     Object.defineProperty(preview, "scrollHeight", { value: 650 });
     expect(wheel(preview, { deltaY: 1 })).toBe(true);
-    expect(scrollBy.mock.calls).toEqual([
+    expect(scrollBy).not.toHaveBeenCalled();
+    expect(scrolled).toEqual([
       [0, 1],
-      [1, 300],
+      [1, 301],
+      [1, 311],
+      [1, 321],
     ]);
   });
 

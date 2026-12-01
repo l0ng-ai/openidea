@@ -1,6 +1,6 @@
 import { act, render } from "@testing-library/react";
 import { useRef } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Scrollbar } from "./Scrollbar";
 
 function Harness({ onScroll }: { onScroll: (top: number) => void }) {
@@ -13,7 +13,107 @@ function Harness({ onScroll }: { onScroll: (top: number) => void }) {
   );
 }
 
+function HorizontalHarness() {
+  const ref = useRef<HTMLDivElement>(null);
+  return (
+    <div style={{ position: "relative" }}>
+      <Scrollbar target={ref} contentWidth={800} horizontal />
+      <div ref={ref} data-testid="scroller" />
+    </div>
+  );
+}
+
+const flushFrame = () => act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+
+/** A scroller wide enough for the horizontal overlay to have a thumb. */
+function overflowX(scroller: HTMLElement, left = 0) {
+  let scrollLeft = left;
+  Object.defineProperties(scroller, {
+    clientWidth: { configurable: true, value: 200 },
+    scrollWidth: { configurable: true, value: 800 },
+    offsetLeft: { configurable: true, value: 0 },
+    scrollLeft: {
+      configurable: true,
+      get: () => scrollLeft,
+      set: (value: number) => void (scrollLeft = value),
+    },
+  });
+  return {
+    get left() {
+      return scrollLeft;
+    },
+    set left(value: number) {
+      scrollLeft = value;
+    },
+  };
+}
+
+/** A ResizeObserver the test fires by hand, for the elements it was told to observe. */
+function fakeResizeObserver() {
+  const observers = new Set<{ callback: () => void; targets: Set<Element> }>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      entry: { callback: () => void; targets: Set<Element> };
+      constructor(callback: () => void) {
+        this.entry = { callback, targets: new Set() };
+        observers.add(this.entry);
+      }
+      observe(target: Element) {
+        this.entry.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.entry.targets.delete(target);
+      }
+      disconnect() {
+        this.entry.targets.clear();
+      }
+    },
+  );
+  return (target: Element) => {
+    act(() => {
+      for (const o of observers) if (o.targets.has(target)) o.callback();
+    });
+  };
+}
+
 describe("Scrollbar", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("measures again when the scroller's content grows without the scroller resizing", async () => {
+    const resize = fakeResizeObserver();
+    const { getByTestId, container } = render(<Harness onScroll={() => {}} />);
+    const scroller = getByTestId("scroller");
+    const content = document.createElement("div");
+    scroller.append(content);
+    await Promise.resolve();
+    const size = { content: 100 };
+    Object.defineProperties(scroller, {
+      clientHeight: { configurable: true, value: 100 },
+      scrollHeight: { configurable: true, get: () => size.content },
+      scrollTop: { configurable: true, value: 0 },
+    });
+    const track = container.querySelector<HTMLElement>("[aria-hidden]")!;
+    const thumb = track.firstElementChild as HTMLElement;
+    resize(scroller);
+
+    // `contentHeight` stays the same, as in a Markdown preview reflowing at a late block width.
+    size.content = 200;
+    resize(content);
+    expect(thumb.style.height).toBe("50px");
+
+    const replaced = document.createElement("div");
+    act(() => {
+      scroller.replaceChildren(replaced);
+    });
+    await Promise.resolve();
+    size.content = 400;
+    resize(replaced);
+    expect(thumb.style.height).toBe("32px");
+  });
+
   it("notifies scroll listeners synchronously while the thumb is dragged", () => {
     const onScroll = vi.fn();
     const { getByTestId, container } = render(<Harness onScroll={onScroll} />);
@@ -54,6 +154,50 @@ describe("Scrollbar", () => {
     window.dispatchEvent(new Event("blur"));
     expect(thumb.dataset.dragging).toBeUndefined();
     expect(document.querySelector("[data-scrollbar-drag-surface]")).toBeNull();
+  });
+
+  it("does not move or reveal the horizontal overlay when scrollLeft is reverted in the same frame", async () => {
+    const { getByTestId, container } = render(<HorizontalHarness />);
+    const scroller = getByTestId("scroller");
+    overflowX(scroller, 0);
+    act(() => scroller.dispatchEvent(new Event("scroll")));
+    await flushFrame();
+    const track = container.querySelector<HTMLElement>("[data-horizontal-scrollbar]")!;
+    const thumb = track.firstElementChild as HTMLElement;
+    expect(track.getAttribute("data-active")).toBeNull();
+    expect(thumb.style.transform).toBe("translateX(0px)");
+
+    // WebKit autoscrolls toward the pointer, then the tree's drag guard snaps back.
+    Object.getOwnPropertyDescriptor(scroller, "scrollLeft")!.set!.call(scroller, 600);
+    act(() => scroller.dispatchEvent(new Event("scroll")));
+    Object.getOwnPropertyDescriptor(scroller, "scrollLeft")!.set!.call(scroller, 0);
+    act(() => scroller.dispatchEvent(new Event("scroll")));
+    await flushFrame();
+    expect({
+      active: track.getAttribute("data-active"),
+      transform: thumb.style.transform,
+      left: scroller.scrollLeft,
+    }).toEqual({
+      active: null,
+      transform: "translateX(0px)",
+      left: 0,
+    });
+  });
+
+  it("reveals and moves the horizontal overlay after a settled sideways scroll", async () => {
+    const { getByTestId, container } = render(<HorizontalHarness />);
+    const scroller = getByTestId("scroller");
+    const scroll = overflowX(scroller, 0);
+    act(() => scroller.dispatchEvent(new Event("scroll")));
+    await flushFrame();
+    const track = container.querySelector<HTMLElement>("[data-horizontal-scrollbar]")!;
+    const thumb = track.firstElementChild as HTMLElement;
+    scroll.left = 600;
+    act(() => scroller.dispatchEvent(new Event("scroll")));
+    await flushFrame();
+    // clientWidth 200, scrollWidth 800: thumb is 50px, range 150, offset 600 → translateX(150px).
+    expect(track.getAttribute("data-active")).toBe("");
+    expect(thumb.style.transform).toBe("translateX(150px)");
   });
 
   it.each([

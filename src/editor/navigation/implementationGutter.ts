@@ -13,11 +13,13 @@
  * The cache outlives the editor view (switching tabs remounts it) until other
  * files change, a language server settles or its classpath changes: on some servers (jdtls) every
  * implementation search walks the whole workspace, so asking again is costly.
- * Library sources ask no inheritors from the server (`isLibrarySource`).
+ * Library sources ask no inheritors from the server (`isLibrarySource`); explicit
+ * Go to Implementation still answers.
  */
-import { RangeSet, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
+import { RangeSet, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { iconAreaSource, mapLineStart } from "@/editor/core/cm/iconArea";
+import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/localAppearance";
 import { isLibrarySource, shownAgain, type EditorDocContext } from "@/editor/api";
 import { docOf, debounce, isUnavailable, lspRequest } from "@/editor/lsp/lsp";
 import { featureBackoff, onServerSettled } from "@/editor/lsp/availability";
@@ -161,9 +163,13 @@ export function noteOtherChanges() {
 }
 
 /** Settings › Editor › General › Gutter Icons groups that are on. */
-export function enabledGroups(prefs: Pick<EditorExtras, "showGutterIcons" | "gutterIconsDisabled">): Set<MarkerGroup> {
-  if (!prefs.showGutterIcons) return new Set();
-  return new Set((["inheritors", "supers"] as const).filter((g) => !prefs.gutterIconsDisabled.includes(g)));
+export function enabledGroups(
+  prefs: Pick<EditorExtras, "showGutterIcons" | "gutterIconsDisabled">,
+  state?: EditorState,
+): Set<MarkerGroup> {
+  const on = (group: MarkerGroup) =>
+    state ? gutterIconsOn(state, group, prefs) : prefs.showGutterIcons && !prefs.gutterIconsDisabled.includes(group);
+  return new Set((["inheritors", "supers"] as const).filter(on));
 }
 
 export interface MarkerDeps {
@@ -742,6 +748,9 @@ class MarkersPlugin {
       changes++;
       this.refresh();
     } else if (u.viewportChanged || (this.skipped && shownAgain(u))) this.refresh();
+    // A local Gutter Icons override can enable requests the global setting suppresses.
+    else if (u.startState.field(localAppearanceField, false) !== u.state.field(localAppearanceField, false))
+      this.refresh();
     // Other files may have changed meanwhile (a new implementation).
     else if (u.focusChanged && u.view.hasFocus) {
       const ctx = docOf(u.view);
@@ -772,7 +781,7 @@ class MarkersPlugin {
     }
     const gen = ++this.generation;
     this.cancelRequest();
-    const groups = enabledGroups(editorPrefs());
+    const groups = enabledGroups(editorPrefs(), view.state);
     if (!groups.size || gutterBackoff.active(ctx.doc)) {
       if (!groups.size) this.show([]);
       return;
@@ -818,11 +827,13 @@ class MarkersPlugin {
 }
 
 /**
- * In a library every method's overriders would be searched for across the whole project,
- * one search per visible method: only its classes and interfaces get ↓ markers.
+ * Library symbols are referenced everywhere, so an inheritor search walks the whole
+ * project and its dependencies (jdtls builds a full type hierarchy). A JDK interface
+ * such as `java.util.function.Function` then keeps the status bar at "Creating type
+ * hierarchy" and times out. Keep super-method markers, but ask for no inheritors.
  */
 export function libraryCandidates(candidates: readonly MarkerCandidate[]): MarkerCandidate[] {
-  return candidates.map((c) => (c.method && c.inheritable ? { ...c, inheritable: false } : c));
+  return candidates.map((c) => ({ ...c, inheritable: false, implicit: false }));
 }
 
 /** LSP access for one pass: this document's outline as known, others' opened on demand, each asked once. */
@@ -902,7 +913,7 @@ export function implementationGutter(ctx: EditorDocContext): Extension {
     // In the shared icon area, beside run icons and the rendered-doc toggle.
     iconAreaSource.of({
       order: 50,
-      markers: (view) => markerSet(view.state.field(markersField)),
+      markers: (view) => (gutterIconsOn(view.state) ? markerSet(view.state.field(markersField)) : RangeSet.empty),
       mousedown: (view, block, e) => {
         if (e.button !== 0) return false;
         const target = e.target instanceof Element ? e.target.closest<HTMLElement>(`.${styles.marker}`) : null;

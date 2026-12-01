@@ -345,6 +345,9 @@ pub struct WindowsState {
     restart: AtomicBool,
     /// Numbers windows of kinds that can open several times per project window.
     aux_serial: AtomicU64,
+    /// Auxiliary windows being built: commands run in parallel, so a burst of the same request
+    /// (Settings pressed repeatedly) would otherwise pass the already-open check together.
+    creating: Mutex<HashSet<String>>,
     /// Logical sizes remembered per [`AuxKind`] on macOS (`auxiliary-windows.json`), avoiding
     /// `tauri-plugin-window-state`'s physical-pixel scale-factor drift across mixed-DPI displays.
     #[cfg(target_os = "macos")]
@@ -597,6 +600,11 @@ impl WindowsState {
 
     pub fn focused(&self, label: &str) {
         *self.last_focused.lock() = Some(label.to_owned());
+    }
+
+    /// Claims the creation of window `label`; `None` while another request is already building it.
+    fn begin_creating(&self, label: &str) -> Option<CreatingWindow<'_>> {
+        self.creating.lock().insert(label.to_owned()).then(|| CreatingWindow { state: self, label: label.to_owned() })
     }
 
     pub fn forget(&self, label: &str) {
@@ -1111,7 +1119,10 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
     #[cfg(target_os = "linux")]
     decorate_csd(&window);
     #[cfg(target_os = "macos")]
-    crate::page_swipe::install(&window);
+    {
+        suppress_window_writing_tools_affordance(&window);
+        crate::page_swipe::install(&window);
+    }
     apply_zoom(app, &window);
     #[cfg(target_os = "macos")]
     align_titlebar(app, &window, app.try_state::<WindowsState>().is_some_and(|w| w.opens_project(window.label())));
@@ -1879,6 +1890,18 @@ pub struct AuxWindow {
 
 /// Opens an auxiliary window of `caller`'s project window, centred over it. A matching window
 /// receives the new launch ([`LAUNCH_EVENT`]) and is focused.
+/// Releases a [`WindowsState::begin_creating`] claim once the window exists (or failed to).
+struct CreatingWindow<'a> {
+    state: &'a WindowsState,
+    label: String,
+}
+
+impl Drop for CreatingWindow<'_> {
+    fn drop(&mut self) {
+        self.state.creating.lock().remove(&self.label);
+    }
+}
+
 pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWindow) -> IdeResult<()> {
     // Asked from an auxiliary window itself: open it for that window's parent.
     let parent_label = auxiliary_parent(caller.label()).unwrap_or(caller.label()).to_owned();
@@ -1895,6 +1918,14 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
         format!("{}-{parent_label}-{}", aux.kind.name(), windows.aux_serial.fetch_add(1, Ordering::Relaxed))
     } else {
         format!("{}-{parent_label}", aux.kind.name())
+    };
+    // Already being built for an earlier request: that window shows and focuses itself. Claimed
+    // before the check below, so a request arriving as the build finishes finds the window.
+    let Some(_creating) = windows.begin_creating(&label) else {
+        if aux.launch != Launch::default() {
+            windows.set_launch(&label, aux.launch);
+        }
+        return Ok(());
     };
     if let Some(existing) = app.get_webview_window(&label) {
         if aux.launch != Launch::default() {
@@ -1952,7 +1983,10 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     #[cfg(target_os = "linux")]
     decorate_csd(&window);
     #[cfg(target_os = "macos")]
-    crate::page_swipe::install(&window);
+    {
+        suppress_window_writing_tools_affordance(&window);
+        crate::page_swipe::install(&window);
+    }
     apply_zoom(app, &window);
     #[cfg(target_os = "macos")]
     align_titlebar(app, &window, false);
@@ -2536,8 +2570,14 @@ fn webview_profile<'a>(
 }
 
 /// Configure macOS `WKWebViewConfiguration` before `WKWebView` creation:
-/// - Disable macOS 15+ Apple Intelligence Writing Tools so its floating selection
-///   affordance does not appear over Markdown previews, Quick Documentation, or editors.
+/// - Disable WebKit's `PreferPageRenderingUpdatesNear60FPSEnabled` cap so ProMotion and other
+///   high-refresh displays (120Hz+) drive scrolling, `requestAnimationFrame`, and viewport updates
+///   at native refresh rate instead of throttling page rendering updates to 60fps.
+/// - Disable macOS 15+ Apple Intelligence Writing Tools (`writingToolsBehavior = None`) and, on
+///   macOS 27 where `WKWebView` ignores `writingToolsBehavior = None` for the Siri selection
+///   affordance (WebKit bug 327446), also disable `TextInputClientSelectionUpdatesEnabled` on
+///   `WKPreferences` and override `allowsWritingToolsAffordance` on `WryWebView` so the floating
+///   affordance never appears over Markdown previews, Quick Documentation, chat, or editors.
 /// - In debug builds, optionally reproduce WKWebView's user-font restriction when
 ///   `OPENIDEA_DEV_DISALLOW_USER_FONTS=1` is set (absent from release builds).
 #[cfg(target_os = "macos")]
@@ -2607,15 +2647,22 @@ fn configure_macos_webview_configuration(config: &objc2_web_kit::WKWebViewConfig
     use objc2_foundation::NSObjectProtocol;
 
     let mut configured = false;
+    let preferences = unsafe { config.preferences() };
+    if disable_macos_60fps_rendering_cap(&preferences) {
+        configured = true;
+    }
     if config.respondsToSelector(sel!(setWritingToolsBehavior:)) {
         unsafe {
             let _: () = msg_send![config, setWritingToolsBehavior: NSWritingToolsBehavior::None];
+        }
+        disable_macos_text_input_selection_updates(&preferences);
+        if let Some(wry_cls) = objc2::runtime::AnyClass::get(c"WryWebView") {
+            suppress_webview_class_writing_tools_affordance(wry_cls);
         }
         configured = true;
     }
     #[cfg(debug_assertions)]
     if std::env::var("OPENIDEA_DEV_DISALLOW_USER_FONTS").as_deref() == Ok("1") {
-        let preferences = unsafe { config.preferences() };
         if preferences.respondsToSelector(sel!(_setShouldAllowUserInstalledFonts:)) {
             unsafe {
                 let _: () = msg_send![&preferences, _setShouldAllowUserInstalledFonts: false];
@@ -2630,6 +2677,142 @@ fn configure_macos_webview_configuration(config: &objc2_web_kit::WKWebViewConfig
     configured
 }
 
+/// Toggle a private WebKit preference feature by key. Checks `_features` / `_setEnabled:forFeature:`
+/// (macOS 13.3+ / Safari 16.4+) first and falls back to `_experimentalFeatures` /
+/// `_setEnabled:forExperimentalFeature:` for earlier ProMotion macOS versions (12.0–13.2).
+#[cfg(target_os = "macos")]
+fn set_macos_webkit_feature(
+    preferences: &objc2_web_kit::WKPreferences,
+    feature_key: &objc2_foundation::NSString,
+    enabled: bool,
+) -> bool {
+    use objc2::{ClassType, msg_send, rc::Retained, runtime::AnyObject, sel};
+    use objc2_foundation::{NSArray, NSObjectProtocol, NSString};
+    use objc2_web_kit::WKPreferences;
+
+    fn find_feature(features: &NSArray<AnyObject>, target: &NSString) -> Option<Retained<AnyObject>> {
+        for i in 0..features.count() {
+            let feature = features.objectAtIndex(i);
+            let has_key: bool = unsafe { msg_send![&*feature, respondsToSelector: sel!(key)] };
+            if !has_key {
+                continue;
+            }
+            let key: Option<Retained<NSString>> = unsafe { msg_send![&*feature, key] };
+            if key.as_deref() == Some(target) {
+                return Some(feature);
+            }
+        }
+        None
+    }
+
+    let cls = WKPreferences::class();
+    if preferences.respondsToSelector(sel!(_setEnabled:forFeature:)) {
+        let responds: bool = unsafe { msg_send![cls, respondsToSelector: sel!(_features)] };
+        if responds {
+            let features: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![cls, _features] };
+            if let Some(features) = features
+                && let Some(feature) = find_feature(&features, feature_key)
+            {
+                unsafe {
+                    let _: () = msg_send![preferences, _setEnabled: enabled, forFeature: &*feature];
+                }
+                return true;
+            }
+        }
+    }
+    if preferences.respondsToSelector(sel!(_setEnabled:forExperimentalFeature:)) {
+        let responds: bool = unsafe { msg_send![cls, respondsToSelector: sel!(_experimentalFeatures)] };
+        if responds {
+            let features: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![cls, _experimentalFeatures] };
+            if let Some(features) = features
+                && let Some(feature) = find_feature(&features, feature_key)
+            {
+                unsafe {
+                    let _: () = msg_send![preferences, _setEnabled: enabled, forExperimentalFeature: &*feature];
+                }
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Disable WebKit's default 60fps page rendering update cap (`PreferPageRenderingUpdatesNear60FPSEnabled`)
+/// so ProMotion and high-refresh displays run scrolling and viewport updates at 120Hz+.
+#[cfg(target_os = "macos")]
+fn disable_macos_60fps_rendering_cap(preferences: &objc2_web_kit::WKPreferences) -> bool {
+    set_macos_webkit_feature(
+        preferences,
+        objc2_foundation::ns_string!("PreferPageRenderingUpdatesNear60FPSEnabled"),
+        false,
+    )
+}
+
+/// Work around WebKit bug 327446 on macOS 27: `WebViewImpl::selectionDidChange` sends selection
+/// updates to `NSTextInputContext` whenever `TextInputClientSelectionUpdatesEnabled` is true
+/// without checking `writingToolsBehavior == None`, triggering the Siri selection affordance.
+/// Turning this embedder feature off keeps `inputContext()` active for editable content (IME
+/// composition, dictation) while skipping non-editable selection notifications.
+#[cfg(target_os = "macos")]
+fn disable_macos_text_input_selection_updates(preferences: &objc2_web_kit::WKPreferences) -> bool {
+    set_macos_webkit_feature(preferences, objc2_foundation::ns_string!("TextInputClientSelectionUpdatesEnabled"), false)
+}
+
+/// Work around WebKit bug 327446 on macOS 27: `-[WKWebView allowsWritingToolsAffordance]` ignores
+/// `writingToolsBehavior == None` and returns `YES` for any ranged or editable selection. Override
+/// `allowsWritingToolsAffordance` on the `WKWebView` subclass (`WryWebView`) so AppKit always
+/// suppresses the affordance even if `NSTextInputContext` queries the view directly.
+#[cfg(target_os = "macos")]
+fn suppress_window_writing_tools_affordance(window: &WebviewWindow) {
+    let _ = crate::macos::with_web_view(window, |webview| unsafe {
+        let ptr = webview.cast::<objc2::runtime::AnyObject>();
+        if !ptr.is_null() {
+            let cls = (*ptr).class();
+            suppress_webview_class_writing_tools_affordance(cls);
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn suppress_webview_class_writing_tools_affordance(webview_cls: &objc2::runtime::AnyClass) -> bool {
+    use objc2::{
+        runtime::{AnyClass, AnyObject, Bool, Imp, Sel},
+        sel,
+    };
+
+    type AllowsAffordance = unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool;
+    unsafe extern "C-unwind" fn disallow_writing_tools_affordance(_this: *mut AnyObject, _cmd: Sel) -> Bool {
+        Bool::NO
+    }
+
+    // Only patch subclasses of WKWebView (such as WryWebView), never WKWebView itself.
+    let Some(wk_cls) = AnyClass::get(c"WKWebView") else {
+        return false;
+    };
+    if std::ptr::eq(webview_cls, wk_cls) {
+        return false;
+    }
+    let Some(super_cls) = webview_cls.superclass() else {
+        return false;
+    };
+    let selector = sel!(allowsWritingToolsAffordance);
+    if !super_cls.responds_to(selector) {
+        return false;
+    }
+    unsafe {
+        let imp: Imp = std::mem::transmute(disallow_writing_tools_affordance as AllowsAffordance);
+        if webview_cls.instance_method(selector).is_some_and(|m| std::ptr::fn_addr_eq(m.implementation(), imp)) {
+            return true;
+        }
+        let cls = (webview_cls as *const AnyClass).cast_mut();
+        let added = objc2::ffi::class_addMethod(cls, selector, imp, c"B@:".as_ptr());
+        if !added.as_bool() {
+            objc2::ffi::class_replaceMethod(cls, selector, imp, c"B@:".as_ptr());
+        }
+    }
+    true
+}
+
 #[cfg(not(target_os = "macos"))]
 fn macos_webview_configuration<'a>(
     _app: &AppHandle,
@@ -2640,6 +2823,16 @@ fn macos_webview_configuration<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_window_being_built_is_claimed_once_until_it_exists() {
+        let state = WindowsState::default();
+        let first = state.begin_creating("settings-main").expect("first request builds");
+        assert!(state.begin_creating("settings-main").is_none(), "a second request waits for the first");
+        assert!(state.begin_creating("settings-other").is_some(), "other windows are independent");
+        drop(first);
+        assert!(state.begin_creating("settings-main").is_some());
+    }
+
     use super::*;
 
     #[test]
@@ -2726,9 +2919,10 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_webview_configuration_disables_writing_tools() {
-        use objc2::{MainThreadMarker, msg_send, sel};
+        use objc2::{ClassType, MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject, sel};
         use objc2_app_kit::NSWritingToolsBehavior;
-        use objc2_foundation::NSObjectProtocol;
+        use objc2_foundation::{NSArray, NSObjectProtocol, NSString, ns_string};
+        use objc2_web_kit::WKPreferences;
 
         let Some(mtm) = MainThreadMarker::new() else {
             return;
@@ -2739,14 +2933,128 @@ mod tests {
             assert!(configured);
             let behavior: NSWritingToolsBehavior = unsafe { msg_send![&config, writingToolsBehavior] };
             assert_eq!(behavior, NSWritingToolsBehavior::None);
+
+            // If WebKit exposes the `TextInputClientSelectionUpdatesEnabled` embedder feature
+            // (macOS 27+), `configure_macos_webview_configuration` must turn it off.
+            let preferences = unsafe { config.preferences() };
+            let cls = WKPreferences::class();
+            let has_features: bool = unsafe { msg_send![cls, respondsToSelector: sel!(_features)] };
+            if has_features && preferences.respondsToSelector(sel!(_isEnabledForFeature:)) {
+                let features: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![cls, _features] };
+                let target = ns_string!("TextInputClientSelectionUpdatesEnabled");
+                if let Some(features) = features {
+                    for i in 0..features.count() {
+                        let feature = features.objectAtIndex(i);
+                        let has_key: bool = unsafe { msg_send![&*feature, respondsToSelector: sel!(key)] };
+                        if !has_key {
+                            continue;
+                        }
+                        let key: Option<Retained<NSString>> = unsafe { msg_send![&*feature, key] };
+                        if key.as_deref() == Some(target) {
+                            let enabled: bool = unsafe { msg_send![&preferences, _isEnabledForFeature: &*feature] };
+                            assert!(!enabled, "TextInputClientSelectionUpdatesEnabled must be disabled");
+                        }
+                    }
+                }
+            }
+
+            // If `WKWebView` implements `allowsWritingToolsAffordance`, overriding a `WKWebView`
+            // subclass (`WryWebView`) must replace `allowsWritingToolsAffordance` with `NO` while
+            // leaving `WKWebView` itself untouched.
+            if let Some(wk_cls) = objc2::runtime::AnyClass::get(c"WKWebView")
+                && wk_cls.responds_to(sel!(allowsWritingToolsAffordance))
+            {
+                assert!(
+                    !suppress_webview_class_writing_tools_affordance(wk_cls),
+                    "base WKWebView class must not be modified directly"
+                );
+                let sub_cls = objc2::runtime::ClassBuilder::new(c"OpenIdeaTestWebView", wk_cls)
+                    .map(|b| b.register())
+                    .unwrap_or_else(|| {
+                        objc2::runtime::AnyClass::get(c"OpenIdeaTestWebView").expect("OpenIdeaTestWebView should exist")
+                    });
+                assert!(suppress_webview_class_writing_tools_affordance(sub_cls));
+                assert!(suppress_webview_class_writing_tools_affordance(sub_cls));
+                let method = sub_cls
+                    .instance_method(sel!(allowsWritingToolsAffordance))
+                    .expect("subclass should resolve allowsWritingToolsAffordance");
+                let super_method = wk_cls
+                    .instance_method(sel!(allowsWritingToolsAffordance))
+                    .expect("WKWebView should resolve allowsWritingToolsAffordance");
+                assert!(
+                    !std::ptr::fn_addr_eq(method.implementation(), super_method.implementation()),
+                    "subclass must override WKWebView's allowsWritingToolsAffordance"
+                );
+                type AllowsAffordance =
+                    unsafe extern "C-unwind" fn(*const AnyObject, objc2::runtime::Sel) -> objc2::runtime::Bool;
+                let imp: AllowsAffordance = unsafe { std::mem::transmute(method.implementation()) };
+                let allowed = unsafe { imp(std::ptr::null(), sel!(allowsWritingToolsAffordance)) };
+                assert!(!allowed.as_bool());
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_webview_configuration_disables_60fps_rendering_cap() {
+        use objc2::{ClassType, MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject, sel};
+        use objc2_foundation::{NSArray, NSObjectProtocol, NSString, ns_string};
+        use objc2_web_kit::WKPreferences;
+
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let config = unsafe { objc2_web_kit::WKWebViewConfiguration::new(mtm) };
+        let configured = configure_macos_webview_configuration(&config);
+        let preferences = unsafe { config.preferences() };
+        let cls = WKPreferences::class();
+        let target = ns_string!("PreferPageRenderingUpdatesNear60FPSEnabled");
+
+        let find_key = |features: &NSArray<AnyObject>| -> Option<Retained<AnyObject>> {
+            for i in 0..features.count() {
+                let feature = features.objectAtIndex(i);
+                let has_key: bool = unsafe { msg_send![&*feature, respondsToSelector: sel!(key)] };
+                if !has_key {
+                    continue;
+                }
+                let key: Option<Retained<NSString>> = unsafe { msg_send![&*feature, key] };
+                if key.as_deref() == Some(target) {
+                    return Some(feature);
+                }
+            }
+            None
+        };
+
+        let has_features: bool = unsafe { msg_send![cls, respondsToSelector: sel!(_features)] };
+        if has_features && preferences.respondsToSelector(sel!(_isEnabledForFeature:)) {
+            let features: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![cls, _features] };
+            if let Some(features) = features
+                && let Some(feature) = find_key(&features)
+            {
+                assert!(configured);
+                let enabled: bool = unsafe { msg_send![&preferences, _isEnabledForFeature: &*feature] };
+                assert!(!enabled, "PreferPageRenderingUpdatesNear60FPSEnabled must be disabled");
+                return;
+            }
+        }
+
+        let has_experimental: bool = unsafe { msg_send![cls, respondsToSelector: sel!(_experimentalFeatures)] };
+        if has_experimental && preferences.respondsToSelector(sel!(_isEnabledForExperimentalFeature:)) {
+            let features: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![cls, _experimentalFeatures] };
+            if let Some(features) = features
+                && let Some(feature) = find_key(&features)
+            {
+                assert!(configured);
+                let enabled: bool = unsafe { msg_send![&preferences, _isEnabledForExperimentalFeature: &*feature] };
+                assert!(!enabled, "PreferPageRenderingUpdatesNear60FPSEnabled must be disabled");
+            }
         }
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_webview_configuration_handles_non_main_thread() {
-        use objc2::{MainThreadMarker, sel};
-        use objc2_foundation::NSObjectProtocol;
+        use objc2::MainThreadMarker;
 
         // Off-thread scheduling failure falls back to None instead of panicking.
         let result = std::thread::spawn(|| {
@@ -2774,7 +3082,7 @@ mod tests {
         // worker thread constructs and configures WKWebViewConfiguration on the main thread.
         if let Some(mtm) = MainThreadMarker::new() {
             let probe = unsafe { objc2_web_kit::WKWebViewConfiguration::new(mtm) };
-            let expects_config = probe.respondsToSelector(sel!(setWritingToolsBehavior:));
+            let expects_config = configure_macos_webview_configuration(&probe);
 
             let (work_tx, work_rx) = std::sync::mpsc::sync_channel::<Box<dyn FnOnce() + Send>>(1);
             let worker = std::thread::spawn(move || {

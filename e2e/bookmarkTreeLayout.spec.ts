@@ -59,3 +59,32 @@ test("line bookmarks keep their code or description readable in the dock", async
     )
     .toEqual({ path, line: 27 });
 });
+
+test("selecting a bookmark shows its code in the preview below the side-docked Bookmarks tree", async ({
+  workbench: page,
+}) => {
+  const path = "/dev/acme-api/PreviewBookmark.ts";
+  await page.evaluate(async (path) => {
+    const backend = "/src/editor/core/backend.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backend);
+    docBackend().files.set(path, "const previewBookmark = true;");
+    const store = "/src/features/search/bookmarks/store.ts";
+    const { updateBookmarks, toggleBookmark } = await import(/* @vite-ignore */ store);
+    updateBookmarks((items: unknown[]) => toggleBookmark(items, path, 0, "const previewBookmark = true;"));
+    const actions = "/src/platform/actions.ts";
+    await (await import(/* @vite-ignore */ actions)).executeAction("toolwindow.bookmarks");
+  }, path);
+
+  const previewButton = page.getByRole("button", { name: "Editor Preview" });
+  if ((await previewButton.getAttribute("aria-pressed")) !== "true") await previewButton.click();
+  const tree = page.getByRole("tree", { name: "Bookmarks" });
+  await tree.getByRole("treeitem", { name: /const previewBookmark/ }).click();
+  const preview = page.locator("#bookmarks-preview");
+  await expect(preview).toBeVisible();
+  const treeBounds = await tree.boundingBox();
+  const previewBounds = await preview.boundingBox();
+  expect(treeBounds).not.toBeNull();
+  expect(previewBounds).not.toBeNull();
+  expect(previewBounds!.y).toBeGreaterThanOrEqual(treeBounds!.y + treeBounds!.height);
+  await expect(preview.locator(".cm-content")).toContainText("const previewBookmark = true;");
+});

@@ -4,12 +4,22 @@
  */
 import { create } from "zustand";
 import type { Branch, Commit } from "@/bindings";
-import { executeAction, registerActions, type Action } from "@/platform/actions";
+import { executeAction, registerActions } from "@/platform/actions";
 import { relativePath } from "@/platform/project";
 import { notifications, toolWindowService } from "@/workbench/contributions";
-import { deleteBranches, newBranch, newBranchInRepos, toggleFavoriteBranch, updateBranches } from "./branchOps";
+import {
+  deleteBranches,
+  favoriteBranches,
+  newBranch,
+  newBranchInRepos,
+  setFavoriteBranch,
+  updateBranches,
+} from "./branchOps";
+import { isFavoriteBranch } from "./branches";
 import {
   applySelectedChanges,
+  canCreatePatchFromLogChanges,
+  canOpenRepositoryVersion,
   changesArg,
   compareChangesWithLocal,
   getFromRevision,
@@ -23,6 +33,8 @@ import { logOptions } from "./logOptions";
 import { goToRef, selectedCommits, toggleCherryHighlight, updateLogOptions, useGitLog } from "./logStore";
 import { commitKey, commitRepo } from "./multiRoot";
 import { dropSelectedChanges, extractSelectedChanges } from "./rebase";
+import { copyLogChangesAsPatch, showCreatePatchForLogChanges } from "./patches";
+import { openRevisionFile } from "./revisionInput";
 import { currentRepoRoot, focusRepo } from "./store";
 import { showCompareBranches, type BranchComparisonTarget, type BranchComparisonData } from "./CompareBranches";
 import { showCompareRevisions } from "./operations";
@@ -89,14 +101,13 @@ function branchTargets(arg: unknown): BranchTarget[] {
   return useBranchesPane.getState().selected;
 }
 
-const withBranch =
-  (fn: (b: Branch) => unknown): Action["run"] =>
-  async ({ arg }) => {
-    const target = branchArg(arg);
-    if (target?.repo) await focusRepo(target.repo);
-    const b = target?.branch;
-    if (b) void fn(b);
-  };
+/** The first target's branch in each repository it was picked in: a favorite when it is one in any, then set in all (IDEA). */
+async function toggleFavoriteTargets(targets: readonly BranchTarget[]) {
+  const picked = targets.filter((t) => t.branch && t.ref === targets[0]?.ref);
+  const favorite = picked.some((t) => isFavoriteBranch(t.branch!, favoriteBranches(t.repo)));
+  if (picked[0]?.repo) await focusRepo(picked[0].repo);
+  return Promise.all(picked.map((t) => setFavoriteBranch(t.branch!, !favorite, t.repo)));
+}
 
 export function canUpdateBranch(t: BranchTarget | null): boolean {
   return !!t?.branch && !t.branch.remote && !!t.branch.upstream;
@@ -210,7 +221,7 @@ export function registerLogPaneActions(): () => void {
       icon: "star",
       when: VCS,
       hidden: true,
-      run: withBranch(toggleFavoriteBranch),
+      run: ({ arg }) => toggleFavoriteTargets(branchTargets(arg)),
     },
     {
       id: "vcs.log.branches.navigate",
@@ -274,6 +285,45 @@ export function registerLogPaneActions(): () => void {
       run: ({ arg }) => {
         for (const c of changesArg(arg)) if (c.after) void openChangeSource(c);
       },
+    },
+    {
+      id: "vcs.log.changes.openRepositoryVersion",
+      title: "Open Repository Version",
+      description: "Open the selected files as they exist after the change",
+      category: "Git Log",
+      when: LOG,
+      hidden: true,
+      keyWhen: "vcsLogChangesFocus",
+      enabled: ({ arg }) => canOpenRepositoryVersion(changesArg(arg)),
+      run: ({ arg }) => {
+        for (const change of changesArg(arg)) {
+          if (!change.after || change.link === "dir") continue;
+          const repo = change.repo ?? currentRepoRoot();
+          if (repo) openRevisionFile(repo, change.after, change.path);
+        }
+      },
+    },
+    {
+      id: "vcs.log.changes.createPatch",
+      title: "Create Patch…",
+      category: "Git Log",
+      icon: "patch",
+      when: LOG,
+      hidden: true,
+      keyWhen: "vcsLogChangesFocus",
+      enabled: ({ arg }) => canCreatePatchFromLogChanges(changesArg(arg)),
+      run: ({ arg }) => showCreatePatchForLogChanges(changesArg(arg), useLogChanges.getState().commits),
+    },
+    {
+      id: "vcs.log.changes.copyPatch",
+      title: "Copy as Patch to Clipboard",
+      category: "Git Log",
+      icon: "copy",
+      when: LOG,
+      hidden: true,
+      keyWhen: "vcsLogChangesFocus",
+      enabled: ({ arg }) => canCreatePatchFromLogChanges(changesArg(arg)),
+      run: ({ arg }) => copyLogChangesAsPatch(changesArg(arg)),
     },
     {
       id: "vcs.log.changes.getFromRevision",

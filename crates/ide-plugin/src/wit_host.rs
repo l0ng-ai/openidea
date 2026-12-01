@@ -2,7 +2,7 @@
 //! types and the implementation of every import. Capabilities are checked
 //! here; a missing one returns `error::denied` (the plugin can degrade).
 
-use crate::runtime::{MAX_TITLE, StoreData, clip};
+use crate::runtime::{MAX_TITLE, SettingsTarget, StoreData, clip};
 use crate::sandbox;
 use crate::types::{
     EditorContext, EventKind, HostError, HttpRequest, NotificationLevel, PickItem, ProcessChunk, ProcessCommand,
@@ -27,6 +27,7 @@ pub(crate) mod bindings {
             "openidea:plugin/process.child": super::ChildRes,
             "openidea:plugin/ipc.connection": super::ConnectionRes,
             "openidea:plugin/net.websocket": super::WebSocketRes,
+            "openidea:plugin/net.response-stream": super::ResponseStreamRes,
             "openidea:plugin/auth.loopback": super::LoopbackRes,
         },
     });
@@ -260,6 +261,21 @@ pub struct WebSocketRes {
 impl Drop for WebSocketRes {
     fn drop(&mut self) {
         self.host.websocket_close(self.id);
+    }
+}
+
+/// A response body still arriving, owned by this plugin instance. Releasing
+/// the component resource closes the connection.
+pub struct ResponseStreamRes {
+    id: u64,
+    status: u16,
+    headers: Vec<(String, String)>,
+    host: std::sync::Arc<dyn crate::HostApi>,
+}
+
+impl Drop for ResponseStreamRes {
+    fn drop(&mut self) {
+        self.host.http_stream_close(self.id);
     }
 }
 
@@ -1195,14 +1211,10 @@ impl editor::Host for StoreData {
             .map_err(to_wit))
     }
     fn open(&mut self, path: String, selection: Option<wit::Range>) -> Fallible<()> {
-        if let Err(e) = self.require_window() {
-            return Ok(Err(e));
-        }
-        let real = match self.openable_path(&path) {
-            Ok(p) => p,
-            Err(e) => return Ok(Err(e)),
-        };
-        Ok(self.host.editor_open(self.client().unwrap(), &real, selection.map(core_range)).map_err(to_wit))
+        self.open_editor(path, selection, false)
+    }
+    fn open_as_text(&mut self, path: String, selection: Option<wit::Range>) -> Fallible<()> {
+        self.open_editor(path, selection, true)
     }
 }
 
@@ -1211,6 +1223,16 @@ fn core_range(r: wit::Range) -> ide_core::Range {
 }
 
 impl StoreData {
+    fn open_editor(&mut self, path: String, selection: Option<wit::Range>, as_text: bool) -> Fallible<()> {
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        let real = match self.openable_path(&path) {
+            Ok(p) => p,
+            Err(e) => return Ok(Err(e)),
+        };
+        Ok(self.host.editor_open(self.client().unwrap(), &real, selection.map(core_range), as_text).map_err(to_wit))
+    }
     /// A `project` resource's path: inside the resource's root, or — for a
     /// project window group — inside any of its member roots (as the editor and
     /// LSP resolve them). When no root accepts the path, the resource root's own
@@ -1866,12 +1888,11 @@ impl diagnostics::Host for StoreData {
     }
 }
 
-impl net::Host for StoreData {
-    fn fetch(&mut self, req: net::Request) -> Fallible<net::Response> {
-        let capability = match net_capability(&req.url) {
-            Ok(h) => h,
-            Err(e) => return Ok(Err(wit::Error::Invalid(e))),
-        };
+impl StoreData {
+    /// The host request for `req` once its grants (asking under `net:ask`),
+    /// secrets and body size are checked: shared by `fetch` and `fetch-stream`.
+    fn net_request(&mut self, req: net::Request) -> Result<HttpRequest, wit::Error> {
+        let capability = net_capability(&req.url).map_err(wit::Error::Invalid)?;
         let mut grants = self.granted.clone();
         if let Err(e) = self.require(capability.clone()) {
             // `net:ask`: an HTTPS (or loopback) host the manifest does not list
@@ -1880,35 +1901,38 @@ impl net::Host for StoreData {
             let askable =
                 matches!(&capability, Capability::Net(_)) && self.granted.iter().any(|g| g.covers(&Capability::NetAsk));
             let allowed = match &capability {
-                Capability::Net(host) if askable => match self.ask_net(host) {
-                    Ok(Some(_)) => true,
-                    Ok(None) => false,
-                    // A cancelled or failed question is not a refusal.
-                    Err(e) => return Ok(Err(e)),
-                },
+                // A cancelled or failed question is not a refusal.
+                Capability::Net(host) if askable => self.ask_net(host)?.is_some(),
                 _ => false,
             };
             if !allowed {
-                return Ok(Err(e));
+                return Err(e);
             }
             grants.push(capability.clone());
         }
-        if req.headers.iter().any(|h| h.value.contains("{{secret:"))
-            && let Err(e) = self.require(Capability::Secrets)
-        {
-            return Ok(Err(e));
+        if req.headers.iter().any(|h| h.value.contains("{{secret:")) {
+            self.require(Capability::Secrets)?;
         }
         if req.body.as_ref().is_some_and(|b| b.len() > MAX_REQUEST_BODY) {
-            return Ok(Err(wit::Error::Invalid("request body larger than 8 MiB".into())));
+            return Err(wit::Error::Invalid("request body larger than 8 MiB".into()));
         }
         let wanted = Duration::from_millis(u64::from(req.timeout_ms.unwrap_or(30_000)));
-        let request = HttpRequest {
+        Ok(HttpRequest {
             method: req.method,
             url: req.url,
             headers: req.headers.into_iter().map(|h| (h.name, h.value)).collect(),
             body: req.body,
             timeout: wanted.min(self.io_timeout()),
             grants,
+        })
+    }
+}
+
+impl net::Host for StoreData {
+    fn fetch(&mut self, req: net::Request) -> Fallible<net::Response> {
+        let request = match self.net_request(req) {
+            Ok(request) => request,
+            Err(e) => return Ok(Err(e)),
         };
         let token = self.cancel.token();
         let outcome = self.host.fetch(request, &token);
@@ -1922,6 +1946,28 @@ impl net::Host for StoreData {
                 body: r.body,
             })
             .map_err(to_wit))
+    }
+
+    fn fetch_stream(&mut self, req: net::Request) -> Fallible<Resource<ResponseStreamRes>> {
+        let request = match self.net_request(req) {
+            Ok(request) => request,
+            Err(e) => return Ok(Err(e)),
+        };
+        let token = self.cancel.token();
+        match self.host.fetch_stream(request, &token) {
+            Ok(head) => self
+                .push(ResponseStreamRes {
+                    id: head.id,
+                    status: head.status,
+                    headers: head.headers,
+                    host: self.host.clone(),
+                })
+                .map(Ok),
+            Err(e) => {
+                self.grant_io_error_grace();
+                Ok(Err(to_wit(e)))
+            }
+        }
     }
 
     fn websocket_connect(
@@ -1984,6 +2030,43 @@ impl net::HostWebsocket for StoreData {
     }
 
     fn drop(&mut self, this: Resource<WebSocketRes>) -> wasmtime::Result<()> {
+        self.table.delete(this)?;
+        Ok(())
+    }
+}
+
+impl net::HostResponseStream for StoreData {
+    fn status(&mut self, this: Resource<ResponseStreamRes>) -> wasmtime::Result<u16> {
+        Ok(self.table.get(&this)?.status)
+    }
+
+    fn headers(&mut self, this: Resource<ResponseStreamRes>) -> wasmtime::Result<Vec<net::Header>> {
+        let stream = self.table.get(&this)?;
+        Ok(stream
+            .headers
+            .iter()
+            .map(|(name, value)| net::Header { name: name.clone(), value: value.clone() })
+            .collect())
+    }
+
+    fn read(&mut self, this: Resource<ResponseStreamRes>, max_bytes: u32, timeout_ms: u32) -> Fallible<net::BodyChunk> {
+        let id = self.table.get(&this)?.id;
+        let timeout = Duration::from_millis(u64::from(timeout_ms)).min(self.io_timeout());
+        let max = (max_bytes as usize).min(1 << 20);
+        let outcome = self.host.http_stream_read(id, max, timeout, &self.cancel.token());
+        if outcome.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(outcome.map(|(bytes, done)| net::BodyChunk { bytes, done }).map_err(to_wit))
+    }
+
+    fn close(&mut self, this: Resource<ResponseStreamRes>) -> wasmtime::Result<()> {
+        let id = self.table.get(&this)?.id;
+        self.host.http_stream_close(id);
+        Ok(())
+    }
+
+    fn drop(&mut self, this: Resource<ResponseStreamRes>) -> wasmtime::Result<()> {
         self.table.delete(this)?;
         Ok(())
     }
@@ -2376,6 +2459,24 @@ impl settings::Host for StoreData {
     fn get(&mut self, key: String) -> wasmtime::Result<Option<String>> {
         let root = if self.invocation.global_settings { None } else { self.invocation.workspace_root.clone() };
         Ok(self.host.setting(root.as_deref(), &clip(key, 128)))
+    }
+
+    fn open(&mut self, page: Option<String>) -> Fallible<()> {
+        self.open_settings(SettingsTarget::Page(page.map(|p| clip(p, 128))))
+    }
+
+    fn open_permissions(&mut self) -> Fallible<()> {
+        self.open_settings(SettingsTarget::Permissions)
+    }
+}
+
+impl StoreData {
+    fn open_settings(&mut self, target: SettingsTarget) -> Fallible<()> {
+        if let Err(e) = self.require_interactive() {
+            return Ok(Err(e));
+        }
+        let client = self.invocation.client.clone();
+        Ok(self.host.open_settings(client.as_deref(), target).map_err(to_wit))
     }
 }
 

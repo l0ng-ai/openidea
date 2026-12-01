@@ -20,7 +20,12 @@ pub(crate) fn gx(e: impl std::fmt::Display) -> IdeError {
 }
 
 pub(crate) struct Cache {
-    repo: gix::ThreadSafeRepository,
+    /// `None` after the repository was replaced or went away. gitoxide memory-maps packs, and
+    /// reading a mapping whose volume was unmounted raises SIGBUS, so that handle is never reused.
+    repo: Option<gix::ThreadSafeRepository>,
+    /// The git and common directories `repo` was opened from.
+    dirs: [PathBuf; 2],
+    handles: Option<DirHandles>,
     files: [PathBuf; 4],
     stamp: Vec<Option<(SystemTime, u64)>>,
     /// `objects/pack` directory and its modification time. An external
@@ -47,6 +52,49 @@ fn stamp(files: &[PathBuf]) -> Vec<Option<(SystemTime, u64)>> {
             Some((metadata.modified().ok()?, metadata.len()))
         })
         .collect()
+}
+
+/// Tells whether the repository's directories are still the ones its handle was opened from.
+///
+/// Comparing paths is not enough: a remounted volume can have the same device, inodes and
+/// modification times. A descriptor opened before the unmount stays invalid after it.
+#[cfg(unix)]
+struct DirHandles([std::fs::File; 2]);
+
+#[cfg(unix)]
+impl DirHandles {
+    fn open(dirs: &[PathBuf; 2]) -> Option<Self> {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        // Any other descriptor makes a normal unmount (Eject) fail because the volume is busy.
+        #[cfg(target_os = "macos")]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_EVTONLY);
+        Some(Self([options.open(&dirs[0]).ok()?, options.open(&dirs[1]).ok()?]))
+    }
+
+    fn is_current(&self, dirs: &[PathBuf; 2]) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        self.0.iter().zip(dirs).all(|(held, dir)| match (held.metadata(), std::fs::metadata(dir)) {
+            (Ok(held), Ok(now)) => (held.dev(), held.ino()) == (now.dev(), now.ino()),
+            _ => false,
+        })
+    }
+}
+
+// ponytail: existence only, because an open directory handle blocks renaming it on Windows.
+// A volume that returns between two calls goes unnoticed; compare file ids if that matters.
+#[cfg(not(unix))]
+struct DirHandles;
+
+#[cfg(not(unix))]
+impl DirHandles {
+    fn open(dirs: &[PathBuf; 2]) -> Option<Self> {
+        Self.is_current(dirs).then_some(Self)
+    }
+
+    fn is_current(&self, dirs: &[PathBuf; 2]) -> bool {
+        dirs.iter().all(|dir| dir.is_dir())
+    }
 }
 
 /// The pack directory's modification time: adding or removing a pack file
@@ -77,7 +125,16 @@ pub(crate) fn discover(path: &Path) -> IdeResult<Option<Repo>> {
     let common_dir = absolute(repo.common_dir())?;
     let files = cache_files(&git_dir, &common_dir);
     let pack_dir = common_dir.join("objects").join("pack");
-    let cache = Cache { stamp: stamp(&files), files, repo: ts, pack_stamp: pack_stamp(&pack_dir), pack_dir };
+    let dirs = [git_dir.clone(), common_dir];
+    let cache = Cache {
+        stamp: stamp(&files),
+        files,
+        repo: Some(ts),
+        handles: DirHandles::open(&dirs),
+        dirs,
+        pack_stamp: pack_stamp(&pack_dir),
+        pack_dir,
+    };
     Ok(Some(Repo {
         execution_allowed: std::sync::atomic::AtomicBool::new(false),
         git_executable: std::sync::RwLock::new(crate::opening_git_executable()),
@@ -86,6 +143,7 @@ pub(crate) fn discover(path: &Path) -> IdeResult<Option<Repo>> {
         inner: std::sync::Mutex::new(cache),
         ignored: Default::default(),
         cli_status: Default::default(),
+        stale: std::sync::atomic::AtomicBool::new(false),
         automatic_shelf: Default::default(),
         log_index: Default::default(),
         ref_decorations: Default::default(),
@@ -113,28 +171,73 @@ pub(crate) fn absolute(p: &Path) -> IdeResult<PathBuf> {
 }
 
 impl Repo {
+    pub(crate) fn stale_error(&self) -> IdeError {
+        IdeError::unavailable(format!("git repository is no longer valid: {}", self.root.display()))
+    }
+
+    /// Verifies that the worktree root and its git directory exist on disk. A missing one marks
+    /// the repository stale and is logged once; when both are back (a drive reconnected, `git
+    /// worktree repair`), the mark is cleared, so a stale repository costs two `stat`s per check.
+    pub(crate) fn check_valid(&self) -> IdeResult<()> {
+        use std::sync::atomic::Ordering;
+        if self.root.is_dir() && self.git_dir.is_dir() {
+            if self.stale.swap(false, Ordering::AcqRel) {
+                tracing::info!("git repository is valid again: {}", self.root.display());
+            }
+            return Ok(());
+        }
+        if !self.stale.swap(true, Ordering::AcqRel) {
+            tracing::warn!(
+                "git repository is no longer valid, skipping it until it is back: worktree {}, git dir {}",
+                self.root.display(),
+                self.git_dir.display()
+            );
+        }
+        Err(self.stale_error())
+    }
+
     /// A thread-local gitoxide handle; reopened when configuration or packed refs change.
     /// gitoxide's packed-ref snapshot only reloads for a newer mtime, which a replacement may preserve.
+    /// A volume lost after this returns can still raise SIGBUS in the caller: gitoxide can't read
+    /// packs without mapping them.
     pub(crate) fn gix(&self) -> IdeResult<gix::Repository> {
         let _scope = self.execution_scope();
+        self.check_valid()?;
         if !self.execution_allowed.load(std::sync::atomic::Ordering::Acquire) {
             return gix::open_opts(&self.git_dir, gix::open::Options::default().filter_config_section(|_| false))
                 .map_err(gx);
         }
         let mut cache = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if !cache.handles.as_ref().is_some_and(|handles| handles.is_current(&cache.dirs)) {
+            cache.repo = None;
+            // Before the repository is opened, so that losing the volume meanwhile is noticed.
+            cache.handles = DirHandles::open(&cache.dirs);
+            if cache.handles.is_none() {
+                return Err(self.stale_error());
+            }
+        }
         let now = stamp(&cache.files);
         let pack_now = pack_stamp(&cache.pack_dir);
-        if now != cache.stamp || pack_now != cache.pack_stamp {
+        if cache.repo.is_none() || now != cache.stamp || pack_now != cache.pack_stamp {
             match gix::ThreadSafeRepository::open(&self.git_dir) {
                 Ok(fresh) => {
-                    cache.repo = fresh;
+                    cache.repo = Some(fresh);
                     cache.stamp = now;
                     cache.pack_stamp = pack_now;
                 }
-                Err(e) => tracing::warn!("reopening repository failed: {e}"),
+                Err(e) => {
+                    // Retried on the next change, not on every call (which flooded the log).
+                    cache.stamp = now;
+                    cache.pack_stamp = pack_now;
+                    self.check_valid()?;
+                    if cache.repo.is_none() {
+                        return Err(gx(e));
+                    }
+                    tracing::warn!("reopening repository failed: {e}");
+                }
             }
         }
-        let mut repo = cache.repo.to_thread_local();
+        let mut repo = cache.repo.as_ref().ok_or_else(|| self.stale_error())?.to_thread_local();
         repo.object_cache_size_if_unset(4 * 1024 * 1024);
         Ok(repo)
     }
@@ -543,4 +646,45 @@ pub(crate) fn is_ignored(repo: &gix::Repository, rel: &str) -> IdeResult<bool> {
 
 pub(crate) fn to_string(b: &BStr) -> String {
     b.to_str_lossy().into_owned()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::process::Command;
+    use std::sync::Arc;
+
+    fn run(cmd: &mut Command) {
+        assert!(cmd.status().unwrap().success(), "{cmd:?}");
+    }
+
+    /// What a remounted volume looks like: every path and modification time is the same, but
+    /// the files that the old handle mapped are gone. `tests/volume_loss.rs` does it for real.
+    #[test]
+    fn a_replaced_repository_is_reopened_even_when_its_stamps_are_the_same() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        let copy = tmp.path().join("copy");
+        run(Command::new("git").args(["init", "-q"]).arg(&root));
+        let repo = discover(&root).unwrap().unwrap();
+        repo.set_execution_allowed(true);
+        let store = || repo.gix().unwrap().objects.store();
+        let stamps = || {
+            let cache = repo.inner.lock().unwrap();
+            (stamp(&cache.files), pack_stamp(&cache.pack_dir))
+        };
+        let (first, before) = (store(), stamps());
+        assert!(Arc::ptr_eq(&first, &store()), "an unchanged repository keeps its handle");
+
+        run(Command::new("cp").arg("-pR").arg(&root).arg(&copy));
+        std::fs::rename(&root, tmp.path().join("old")).unwrap();
+        assert!(repo.gix().is_err());
+        assert!(repo.gix().is_err());
+        std::fs::rename(&copy, &root).unwrap();
+
+        assert_eq!(stamps(), before, "the stamps must not be what triggers the reopen");
+        let second = store();
+        assert!(!Arc::ptr_eq(&first, &second), "the handle to the replaced repository was reused");
+        assert!(Arc::ptr_eq(&second, &store()), "it is reopened once");
+    }
 }

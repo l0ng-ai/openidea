@@ -1,6 +1,8 @@
 mod common;
 
-use ide_core::{CancellationToken, ChangeSet, Diagnostic, IdeEvent, Pos, Range, Severity, TextChange};
+use ide_core::{
+    CancellationToken, ChangeSet, Diagnostic, IdeEvent, Pos, Range, Severity, TextChange, event::McpUiRequest,
+};
 use ide_host::mcp::{BackgroundProjects, FileProblems, FocusedEditor, Registry};
 use ide_host::{Host, HostConfig};
 use ide_mcp::ToolRegistry;
@@ -12,7 +14,8 @@ struct Harness {
     host: Arc<Host>,
     root: PathBuf,
     tmp: tempfile::TempDir,
-    events: Arc<std::sync::Mutex<Vec<IdeEvent>>>,
+    /// Every event, with the window whose sink it was emitted on.
+    events: Arc<std::sync::Mutex<Vec<(String, IdeEvent)>>>,
 }
 impl Harness {
     fn new() -> Self {
@@ -27,9 +30,9 @@ impl Harness {
         let events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = events.clone();
         let host = Arc::new(Host::new(HostConfig {
-            sink_for: Box::new(move |_| {
-                let events = sink.clone();
-                Arc::new(move |e| events.lock().unwrap().push(e))
+            sink_for: Box::new(move |window| {
+                let (window, events) = (window.to_owned(), sink.clone());
+                Arc::new(move |e| events.lock().unwrap().push((window.clone(), e)))
             }),
             local_data_dir: tmp.path().join("local"),
             ..common::host_config(tmp.path())
@@ -55,7 +58,7 @@ impl Harness {
     async fn request(&self) -> u32 {
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
-                if let Some(id) = self.events.lock().unwrap().iter().rev().find_map(|e| match e {
+                if let Some(id) = self.events.lock().unwrap().iter().rev().find_map(|(_, e)| match e {
                     IdeEvent::McpRequest { id, .. } => Some(*id),
                     _ => None,
                 }) {
@@ -66,6 +69,54 @@ impl Harness {
         })
         .await
         .unwrap()
+    }
+    /// The requests `window` shows: asked there and not closed since.
+    fn shown(&self, window: &str) -> Vec<(u32, McpUiRequest)> {
+        let mut shown = Vec::new();
+        for (_, event) in self.events.lock().unwrap().iter().filter(|(w, _)| w == window) {
+            match event {
+                IdeEvent::McpRequest { id, request } => shown.push((*id, request.clone())),
+                IdeEvent::McpRequestClosed { id } => shown.retain(|(open, _)| open != id),
+                _ => {}
+            }
+        }
+        shown
+    }
+    /// Waits until `window` shows `count` requests, and returns them.
+    async fn shown_in(&self, window: &str, count: usize) -> Vec<(u32, McpUiRequest)> {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let shown = self.shown(window);
+                if shown.len() >= count {
+                    return shown;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{window} shows no {count} requests"))
+    }
+    /// The request `window` shows, once it shows one.
+    async fn request_in(&self, window: &str) -> (u32, McpUiRequest) {
+        self.shown_in(window, 1).await.pop().unwrap()
+    }
+    /// Whether `window` was told that request `id` closed.
+    fn closed_in(&self, window: &str, id: u32) -> bool {
+        let events = self.events.lock().unwrap();
+        events
+            .iter()
+            .any(|(w, e)| w == window && matches!(e, IdeEvent::McpRequestClosed { id: closed } if *closed == id))
+    }
+    /// Reports `window` focused, as its frontend does when the user brings it to the front.
+    fn focus(&self, window: &str) {
+        self.host.mcp_reports.set_focused_editor(window, None, true);
+    }
+    /// Opens the window `second` on the folder `second` next to the open project.
+    fn open_second(&self) -> PathBuf {
+        let second = self.root.parent().unwrap().join("second");
+        std::fs::create_dir_all(&second).unwrap();
+        self.host.open_project("second", &second).unwrap();
+        second
     }
     async fn call(&self, name: &str, args: Value) -> String {
         let (host, root, name) = (self.host.clone(), self.root.clone(), name.to_owned());
@@ -252,6 +303,10 @@ async fn restricted_projects_have_only_read_tools_and_remote_projects_explain_th
     assert!(!h.host.project("main").unwrap().is_trusted());
     let registry = Registry::new(h.host.clone());
     assert!(registry.tools(&h.root).unwrap().iter().all(|t| t.read_only && !t.destructive));
+    // A tool that writes, called all the same, says why it can't run.
+    let refused = h.error("create_new_file", json!({"pathInProject":"x.txt","text":"no"})).await;
+    assert_eq!(refused, "Project is in Restricted Mode. Trust the project to enable execution.");
+    assert!(!h.root.join("x.txt").exists());
     assert!(!h.host.global_settings.effective().mcp_server.enabled);
     h.host.mcp_reports.set_remote("remote", PathBuf::from("/remote/project"));
     assert_eq!(
@@ -391,7 +446,11 @@ async fn mutations_preserve_unsaved_text_and_reject_metadata_and_escapes() {
     assert!(p.documents.is_dirty(doc.id).unwrap());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "old text\nneedle needle\n");
     assert!(
-        h.events.lock().unwrap().iter().any(|e| matches!(e, IdeEvent::DocPatched { doc: id, .. } if *id == doc.id))
+        h.events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, e)| matches!(e, IdeEvent::DocPatched { doc: id, .. } if *id == doc.id))
     );
     let edit_id = h
         .events
@@ -399,7 +458,7 @@ async fn mutations_preserve_unsaved_text_and_reject_metadata_and_escapes() {
         .unwrap()
         .iter()
         .rev()
-        .find_map(|event| match event {
+        .find_map(|(_, event)| match event {
             // Undoable like a refactoring, but marked as the agent's, so it isn't announced as one.
             IdeEvent::WorkspaceEditApplied { id, by_agent, .. } => {
                 assert!(*by_agent, "an MCP edit is the agent's");
@@ -438,14 +497,16 @@ async fn execution_requires_a_window_and_denial_never_runs_a_build() {
     h.host.mcp_requests.set_ready("main", true);
     let denied = h.error("build_project", json!({}));
     let answer = async {
-        let id = h.request().await;
+        let (id, request) = h.request_in("main").await;
+        // A window's own project is not a background one.
+        assert!(matches!(request, McpUiRequest::Confirm { background: false, .. }), "{request:?}");
         assert!(h.host.mcp_requests.answer("other", id, true, None).is_err());
         h.host.mcp_requests.answer("main", id, false, None).unwrap();
     };
     let (error, ()) = tokio::join!(denied, answer);
     assert!(error.contains("denied by the user"), "{error}");
     assert!(h.host.processes.list().is_empty());
-    assert!(h.events.lock().unwrap().iter().any(|e| matches!(e, IdeEvent::McpRequestClosed { .. })));
+    assert!(h.events.lock().unwrap().iter().any(|(_, e)| matches!(e, IdeEvent::McpRequestClosed { .. })));
     h.events.lock().unwrap().clear();
     let closed = h.error("build_project", json!({}));
     let close = async {
@@ -774,7 +835,7 @@ fn config_run_window(h: &Harness) -> Arc<std::sync::Mutex<Vec<ide_run::RunConfig
     tokio::spawn(async move {
         let mut handled = std::collections::HashSet::new();
         loop {
-            let request = events.lock().unwrap().iter().find_map(|e| match e {
+            let request = events.lock().unwrap().iter().find_map(|(_, e)| match e {
                 IdeEvent::McpRequest { id, request: ide_core::event::McpUiRequest::RunConfiguration { config } }
                     if !handled.contains(id) =>
                 {
@@ -847,11 +908,9 @@ async fn execute_reports_output_exit_code_and_requires_confirmation() {
     assert_eq!(tabs[0].name, "MCP test");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_project_without_a_window_runs_a_configuration_on_its_own() {
-    let h = Harness::new();
-    h.trust().await;
-    let config = ide_run::RunConfig {
+/// A shell configuration named `MCP test` that prints `windowless` and exits with 3.
+fn windowless_config() -> ide_run::RunConfig {
+    ide_run::RunConfig {
         id: "test".into(),
         name: "MCP test".into(),
         kind: "shell".into(),
@@ -864,8 +923,14 @@ async fn a_project_without_a_window_runs_a_configuration_on_its_own() {
         debug_adapter: None,
         allow_parallel: false,
         extras: Default::default(),
-    };
-    ide_run::save_user_configs(&h.root, &[config]).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_without_a_window_runs_a_configuration_on_its_own() {
+    let h = Harness::new();
+    h.trust().await;
+    ide_run::save_user_configs(&h.root, &[windowless_config()]).unwrap();
     h.host
         .global_settings
         .set(ide_workspace::SettingsScope::Global, "mcpServer.runWithoutConfirmation", json!(true))
@@ -873,7 +938,7 @@ async fn a_project_without_a_window_runs_a_configuration_on_its_own() {
     let result = h.json("execute_run_configuration", json!({"configurationName":"MCP test","timeout":10000})).await;
     assert_eq!(result["exitCode"], 3, "{result}");
     assert!(result["output"].as_str().unwrap().contains("windowless"));
-    assert!(!h.events.lock().unwrap().iter().any(|e| matches!(e, IdeEvent::McpRequest { .. })), "nothing asked");
+    assert!(!h.events.lock().unwrap().iter().any(|(_, e)| matches!(e, IdeEvent::McpRequest { .. })), "nothing asked");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1020,7 +1085,7 @@ async fn brave_mode_runs_tools_without_asking_only_from_the_global_settings() {
     .expect("ran without waiting for an answer")
     .unwrap();
     assert!(!format!("{result:?}").contains("denied"), "{result:?}");
-    assert!(!h.events.lock().unwrap().iter().any(|e| matches!(e, IdeEvent::McpRequest { .. })), "nothing asked");
+    assert!(!h.events.lock().unwrap().iter().any(|(_, e)| matches!(e, IdeEvent::McpRequest { .. })), "nothing asked");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1052,7 +1117,7 @@ fn run_tool_window(h: &Harness) -> Arc<std::sync::Mutex<Vec<ide_run::RunConfig>>
     tokio::spawn(async move {
         let mut handled = std::collections::HashSet::new();
         loop {
-            let request = events.lock().unwrap().iter().find_map(|e| match e {
+            let request = events.lock().unwrap().iter().find_map(|(_, e)| match e {
                 IdeEvent::McpRequest {
                     id,
                     request: ide_core::event::McpUiRequest::AgentRun { name, command, cwd, env },
@@ -1166,8 +1231,12 @@ async fn agent_commands_run_in_named_tabs_and_report_what_the_user_did() {
     assert_eq!(stopped["state"], "stoppedByAgent", "{stopped}");
     assert!(stopped.get("interventions").is_none());
 
-    // The user's Stop, rerun and closing the tab are reported with their time.
-    h.json("run_command", json!({"name": "server", "command": "sleep 30", "timeout": 0})).await;
+    // The user's Stop, rerun and closing the tab are reported with their time. A stop waits for the command
+    // itself: a Ctrl+C while the login shell still reads its profile can be taken by a profile command that
+    // handles it, and the shell then runs the command anyway.
+    let ready = json!({"name": "server", "command": "echo ready; sleep 30", "pattern": "(?m)^ready", "timeout": 10000});
+    let ready = h.json("run_command", ready).await;
+    assert_eq!((&ready["waitEnded"], &ready["state"]), (&json!("matched"), &json!("running")), "{ready}");
     ide_host::ops::run::run_stop(&h.host, "main", agent_process(&h, "_agent_server")).unwrap();
     let stop = h.json("wait_for_run", json!({"name": "server", "timeout": 10000})).await;
     assert!(stop["interventions"][0]["message"].as_str().unwrap().starts_with("The user stopped this command at"));
@@ -1217,7 +1286,10 @@ async fn agent_commands_run_in_named_tabs_and_report_what_the_user_did() {
     assert_eq!(head["output"], "one\n<<<...content truncated...>>>\n", "{head}");
 
     // Ctrl+C stops the command as stop_run does; terminal keys have no meaning on pipes.
-    h.json("run_command", json!({"name": "interrupt", "command": "sleep 30", "timeout": 0})).await;
+    let ready =
+        json!({"name": "interrupt", "command": "echo ready; sleep 30", "pattern": "(?m)^ready", "timeout": 10000});
+    let ready = h.json("run_command", ready).await;
+    assert_eq!((&ready["waitEnded"], &ready["state"]), (&json!("matched"), &json!("running")), "{ready}");
     let key = h.error("send_run_input", json!({"name": "interrupt", "keys": ["Up"]})).await;
     assert!(key.contains("runs on pipes"), "{key}");
     h.json("send_run_input", json!({"name": "interrupt", "keys": ["Ctrl+C"]})).await;
@@ -1539,20 +1611,89 @@ async fn a_folder_without_a_window_is_opened_by_its_first_tool_call() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn with_background_projects_off_a_folder_outside_the_open_projects_is_refused() {
+async fn with_background_projects_off_a_folder_outside_the_open_projects_lists_tools_and_refuses_calls() {
     let h = Harness::new();
     let inventory = h.root.parent().unwrap().join("inventory");
     std::fs::create_dir_all(&inventory).unwrap();
     let (_server, discovery) = h.server();
     let list = rpc(1, "tools/list", json!({}));
     let read = rpc(2, "tools/call", json!({"name":"read_file","arguments":{"file_path":"a.txt"}}));
-    for reply in bridged(&discovery, &inventory, &[list, read]).await {
-        assert_eq!(reply["error"]["code"], -32001, "{reply}");
-        let message = reply["error"]["message"].as_str().unwrap();
-        assert!(message.contains("isn't served in the background"), "{message}");
-    }
+    let replies = bridged(&discovery, &inventory, &[list, read]).await;
+    let tools = replies[0]["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "create_new_file" && t["annotations"]["readOnlyHint"] == false));
+    assert_eq!(replies[1]["error"]["code"], -32001, "{}", replies[1]);
+    let message = replies[1]["error"]["message"].as_str().unwrap();
+    assert!(message.contains("isn't served in the background"), "{message}");
     assert!(h.background().is_empty());
     assert_eq!(h.host.projects().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_in_a_folder_no_project_serves_lists_the_tools_and_each_call_names_its_project() {
+    let h = Harness::new();
+    // A folder that only holds repositories: one trusted, one not.
+    let work = h.root.parent().unwrap().join("work");
+    let (inventory, ledger) = (work.join("inventory"), work.join("ledger"));
+    for project in [&inventory, &ledger] {
+        std::fs::create_dir_all(project.join("src")).unwrap();
+    }
+    std::fs::write(inventory.join("src/stock.txt"), "forty crates\n").unwrap();
+    h.set("enabled", json!(true));
+    h.set("backgroundProjects", json!("listed"));
+    h.set("backgroundProjectPaths", json!([inventory, ledger]));
+    h.host.set_project_trust(&inventory, true, false).await.unwrap();
+    let (_server, discovery) = h.server();
+
+    let requests =
+        [rpc(1, "initialize", json!({})), rpc(2, "tools/list", json!({})), rpc(3, "openidea/servesFolder", json!({}))];
+    let replies = bridged(&discovery, &work, &requests).await;
+    let instructions = replies[0]["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("no project of its own: pass `projectPath`"), "{instructions}");
+    let tools = replies[1]["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "create_new_file" && t["annotations"]["readOnlyHint"] == false));
+    assert_eq!(replies[2]["result"], json!({ "root": null }), "{}", replies[2]);
+    assert!(h.background().is_empty(), "initialize, tools/list and servesFolder open nothing");
+
+    // A tool that writes is refused for the untrusted project before it loads; a call that
+    // names no project is refused too.
+    let create = rpc(
+        4,
+        "tools/call",
+        json!({"name":"create_new_file","arguments":{
+        "projectPath":ledger,"pathInProject":"notes.txt","text":"no"}}),
+    );
+    let unnamed = rpc(5, "tools/call", json!({"name":"read_file","arguments":{"file_path":"src/stock.txt"}}));
+    let replies = bridged(&discovery, &work, &[create, unnamed]).await;
+    assert_eq!(replies[0]["result"]["isError"], true, "{}", replies[0]);
+    let refused = replies[0]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(refused.contains("Restricted Mode"), "{refused}");
+    assert!(!ledger.join("notes.txt").exists());
+    assert_eq!(replies[1]["error"]["code"], -32001, "{}", replies[1]);
+    assert!(h.background().is_empty(), "refusals open nothing");
+
+    // Inside a served project, servesFolder names it, and loads nothing either.
+    let serves = [rpc(7, "openidea/servesFolder", json!({}))];
+    let replies = bridged(&discovery, &inventory.join("src"), &serves).await;
+    assert_eq!(replies[0]["result"], json!({ "root": inventory }), "{}", replies[0]);
+    assert!(h.background().is_empty());
+
+    let read = rpc(
+        6,
+        "tools/call",
+        json!({"name":"read_file","arguments":{
+        "projectPath":inventory,"file_path":"src/stock.txt"}}),
+    );
+    let replies = bridged(&discovery, &work, &[read]).await;
+    assert_eq!(replies[0]["result"]["content"][0]["text"], "L1: forty crates\nL2: ", "{replies:?}");
+    assert_eq!(h.background(), std::slice::from_ref(&inventory));
+
+    // A remote window's root is that host's to serve.
+    let remote = work.join("remote");
+    std::fs::create_dir_all(&remote).unwrap();
+    h.host.mcp_reports.set_remote("remote", remote.clone());
+    let replies = bridged(&discovery, &remote, &serves).await;
+    assert_eq!(replies[0]["result"], json!({ "root": null }), "{}", replies[0]);
+    h.host.close_project_detached("remote");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1596,14 +1737,15 @@ async fn post(server: &ide_mcp::McpServer, body: &Value) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_project_open_in_a_window_answers_before_any_background_project() {
+async fn a_project_open_in_a_window_answers_for_its_folders_that_no_nested_project_holds() {
     let h = Harness::new();
     let inventory = h.serve_inventory();
-    // A listed folder inside the open project: the window's project answers for it.
-    h.set("backgroundProjectPaths", json!([inventory, h.root.join("src")]));
+    // A listed folder around the open project leaves the project's folders to its window.
+    let around = h.root.parent().unwrap().to_path_buf();
+    h.set("backgroundProjectPaths", json!([inventory, around]));
     let (server, discovery) = h.server();
     let inside = json!({"projectPath": h.root.join("src"), "file_path": "src/b.txt"});
-    let read = rpc(1, "tools/call", json!({"name":"read_file","arguments":inside.clone()}));
+    let read = rpc(1, "tools/call", json!({"name":"read_file","arguments":inside}));
     let replies = bridged(&discovery, &inventory, &[read]).await;
     assert_eq!(replies[0]["result"]["content"][0]["text"], "L1: needle\nL2: ", "{replies:?}");
     assert!(h.background().is_empty());
@@ -1614,13 +1756,13 @@ async fn a_project_open_in_a_window_answers_before_any_background_project() {
     let unnamed = rpc(2, "tools/call", json!({"name":"read_file","arguments":{"file_path":"src/b.txt"}}));
     let reply = post(&server, &unnamed).await;
     assert_eq!(reply["result"]["content"][0]["text"], "L1: needle\nL2: ", "{reply}");
-    // Nor does a background project loaded inside the window's project take its folder over.
+    // A folder listed inside the window's project is a project of its own (#7040).
     let nested = h.root.join("src");
-    h.call_at(&nested, "read_file", json!({"file_path":"b.txt"})).await.unwrap();
-    assert_eq!(h.background(), [inventory.clone(), nested]);
-    let read = rpc(3, "tools/call", json!({"name":"read_file","arguments":inside}));
+    h.set("backgroundProjectPaths", json!([inventory, around, nested]));
+    let read = rpc(3, "tools/call", json!({"name":"read_file","arguments":{"projectPath":nested,"file_path":"b.txt"}}));
     let replies = bridged(&discovery, &inventory, &[read]).await;
     assert_eq!(replies[0]["result"]["content"][0]["text"], "L1: needle\nL2: ", "{replies:?}");
+    assert_eq!(h.background(), [inventory.clone(), nested]);
     // A second window on another root is served as before.
     let second = h.root.parent().unwrap().join("second");
     std::fs::create_dir_all(&second).unwrap();
@@ -1629,6 +1771,61 @@ async fn a_project_open_in_a_window_answers_before_any_background_project() {
     let read = h.call_at(&second, "read_file", json!({"file_path":"unique.txt"})).await.unwrap();
     assert_eq!(read, "L1: second project");
     assert_eq!(h.background().len(), 2);
+}
+
+/// The layout of #7040: `marker.txt` in the window's project and in `contracts`, a trusted
+/// repository inside it that trusted mode serves in the background.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nested_trusted_project_answers_for_its_folders_whether_or_not_a_window_is_open_around_it() {
+    let h = Harness::new();
+    std::fs::write(h.root.join("marker.txt"), "from packages").unwrap();
+    let contracts = h.root.join("contracts");
+    std::fs::create_dir_all(contracts.join(".git")).unwrap();
+    std::fs::create_dir_all(contracts.join("src")).unwrap();
+    std::fs::write(contracts.join("marker.txt"), "from contracts").unwrap();
+    std::fs::write(contracts.join("src/only.txt"), "only in contracts").unwrap();
+    h.trust().await;
+    h.host.trust.decide(&contracts, true, false).unwrap();
+    h.set("enabled", json!(true));
+    h.set("backgroundProjects", json!("trusted"));
+    let (server, discovery) = h.server();
+    let read = |file: &str| {
+        let arguments = json!({"projectPath": contracts, "file_path": file});
+        rpc(1, "tools/call", json!({"name":"read_file","arguments":arguments}))
+    };
+    let text = |reply: Value| reply["result"]["content"][0]["text"].as_str().map(str::to_owned).ok_or(reply);
+
+    h.host.close_project("main");
+    assert_eq!(text(post(&server, &read("marker.txt")).await), Ok("L1: from contracts".to_owned()));
+    // A window opens on the folder around it between two calls.
+    h.host.open_project("main", &h.root).unwrap();
+    assert_eq!(text(post(&server, &read("marker.txt")).await), Ok("L1: from contracts".to_owned()));
+    assert_eq!(text(post(&server, &read("src/only.txt")).await), Ok("L1: only in contracts".to_owned()));
+    let roots = rpc(2, "tools/call", json!({"name":"get_workspace_roots","arguments":{"projectPath":contracts}}));
+    let roots = post(&server, &roots).await;
+    assert_eq!(roots["result"]["structuredContent"]["projectRoot"], json!(contracts), "{roots}");
+    // The stdio bridge started in the nested project reaches it too.
+    let unnamed = rpc(3, "tools/call", json!({"name":"read_file","arguments":{"file_path":"marker.txt"}}));
+    let replies = bridged(&discovery, &contracts.join("src"), &[unnamed]).await;
+    assert_eq!(replies[0]["result"]["content"][0]["text"], "L1: from contracts", "{replies:?}");
+    assert_eq!(h.background(), std::slice::from_ref(&contracts));
+
+    // A folder of the window's project that no nested project holds stays with the window.
+    let outside = json!({"projectPath": h.root.join("src"), "file_path": "marker.txt"});
+    let reply = post(&server, &rpc(4, "tools/call", json!({"name":"read_file","arguments":outside}))).await;
+    assert_eq!(text(reply), Ok("L1: from packages".to_owned()));
+    assert_eq!(h.background(), std::slice::from_ref(&contracts), "it loads nothing");
+
+    // A remote window's project at the same path keeps its folders, the nested one included:
+    // they are that host's.
+    h.host.close_project("main");
+    h.host.mcp_reports.set_remote("remote", h.root.clone());
+    let reply = post(&server, &read("marker.txt")).await;
+    assert_eq!(
+        reply["result"]["content"][0]["text"],
+        "project is on a remote host; connect to the MCP server on that host"
+    );
+    h.host.close_project_detached("remote");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1657,29 +1854,213 @@ async fn tools_fed_by_a_window_say_that_a_background_project_has_none() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn tools_that_ask_the_user_fail_closed_in_a_background_project() {
+async fn tools_that_need_a_window_refuse_in_a_background_project_before_asking() {
     let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
     let inventory = h.serve_inventory();
     h.host.trust.decide(&inventory, true, false).unwrap();
-    for (tool, args) in [
-        ("build_project", json!({})),
-        ("run_command", json!({"name":"check","command":"true"})),
-        ("open_file_in_editor", json!({"filePath":"src/stock.txt"})),
-    ] {
-        let error = h.call_at(&inventory, tool, args).await.unwrap_err();
-        assert!(error.contains("no project window"), "{tool}: {error}");
+    let root = inventory.display();
+    // Running without confirmation does not give them a window either.
+    for brave in [false, true] {
+        h.set("runWithoutConfirmation", json!(brave));
+        for (tool, args) in [
+            ("run_command", json!({"name":"check","command":"true"})),
+            ("open_file_in_editor", json!({"filePath":"src/stock.txt"})),
+            ("xdebug_start_debugger_session", json!({"filePath":"src/stock.txt","line":1})),
+            ("xdebug_set_breakpoint", json!({"filePath":"src/stock.txt","line":1})),
+            ("xdebug_remove_breakpoint", json!({})),
+            ("xdebug_list_breakpoints", json!({})),
+        ] {
+            let error = h.call_at(&inventory, tool, args).await.unwrap_err();
+            assert_eq!(
+                error,
+                format!("{tool} needs the project open in a window: {root} is served in the background.")
+            );
+        }
     }
+    assert!(!h.events.lock().unwrap().iter().any(|(_, e)| matches!(e, IdeEvent::McpRequest { .. })), "nothing asked");
     assert!(h.host.processes.list().is_empty());
-    // Running without confirmation does not give `run_command` or the editor a window.
-    h.set("runWithoutConfirmation", json!(true));
-    for (tool, args) in [
-        ("run_command", json!({"name":"check","command":"true"})),
-        ("open_file_in_editor", json!({"filePath":"src/stock.txt"})),
-    ] {
-        let error = h.call_at(&inventory, tool, args).await.unwrap_err();
-        assert!(error.contains("no project window"), "{tool}: {error}");
-    }
     assert_eq!(h.background(), [inventory]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_background_project_asks_in_the_most_recently_focused_project_window() {
+    let h = Harness::new();
+    h.trust().await;
+    let second = h.open_second();
+    h.host.set_project_trust(&second, true, false).await.unwrap();
+    let inventory = h.serve_inventory();
+    h.host.trust.decide(&inventory, true, false).unwrap();
+    let error = h.call_at(&inventory, "build_project", json!({})).await.unwrap_err();
+    assert!(error.contains("no project window is available"), "{error}");
+    for window in ["main", "second"] {
+        h.host.mcp_requests.set_ready(window, true);
+    }
+    h.focus("second");
+    h.focus("main");
+    let denied = h.call_at(&inventory, "build_project", json!({}));
+    let deny = async {
+        let (id, request) = h.request_in("main").await;
+        let McpUiRequest::Confirm { background, project, .. } = request else { panic!("{request:?}") };
+        assert!(background);
+        assert_eq!(project, ide_core::ipc_path::to_ipc(&inventory));
+        assert!(h.shown("second").is_empty());
+        assert!(h.host.mcp_requests.answer("second", id, true, None).is_err());
+        h.host.mcp_requests.answer("main", id, false, None).unwrap();
+    };
+    let (error, ()) = tokio::join!(denied, deny);
+    assert!(error.unwrap_err().contains("denied by the user"));
+    assert!(h.host.processes.list().is_empty());
+
+    // Allowed there, a configuration runs on its own, as without a window under brave mode.
+    ide_run::save_user_configs(&inventory, &[windowless_config()]).unwrap();
+    let run =
+        h.call_at(&inventory, "execute_run_configuration", json!({"configurationName":"MCP test","timeout":10000}));
+    let allow = async {
+        let (id, request) = h.request_in("main").await;
+        assert!(matches!(request, McpUiRequest::Confirm { background: true, .. }), "{request:?}");
+        h.host.mcp_requests.answer("main", id, true, None).unwrap();
+    };
+    let (result, ()) = tokio::join!(run, allow);
+    let result: Value = serde_json::from_str(&result.unwrap()).unwrap();
+    assert_eq!(result["exitCode"], 3, "{result}");
+    assert!(result["output"].as_str().unwrap().contains("windowless"));
+
+    std::fs::write(inventory.join("api.http"), "### Health\nGET http://127.0.0.1:9/health\n").unwrap();
+    let denied = h.call_at(&inventory, "http_run_request", json!({"path":"api.http","index":0}));
+    let deny = async {
+        let (id, request) = h.request_in("main").await;
+        assert!(matches!(request, McpUiRequest::Confirm { background: true, .. }), "{request:?}");
+        h.host.mcp_requests.answer("main", id, false, None).unwrap();
+    };
+    let (error, ()) = tokio::join!(denied, deny);
+    assert!(error.unwrap_err().contains("denied by the user"));
+    assert!(h.shown("second").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_for_two_background_projects_queue_in_one_window() {
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    let inventory = h.serve_inventory();
+    let ledger = h.root.parent().unwrap().join("ledger");
+    std::fs::create_dir_all(&ledger).unwrap();
+    h.set("backgroundProjectPaths", json!([inventory, ledger]));
+    for root in [&inventory, &ledger] {
+        h.host.trust.decide(root, true, false).unwrap();
+    }
+    let first = h.call_at(&inventory, "build_project", json!({}));
+    let second = h.call_at(&ledger, "build_project", json!({}));
+    let deny = async {
+        let shown = h.shown_in("main", 2).await;
+        let mut projects: Vec<_> = shown
+            .iter()
+            .map(|(_, request)| match request {
+                McpUiRequest::Confirm { project, background: true, .. } => PathBuf::from(project),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        projects.sort();
+        assert_eq!(projects, [inventory.clone(), ledger.clone()]);
+        for (id, _) in shown {
+            h.host.mcp_requests.answer("main", id, false, None).unwrap();
+        }
+    };
+    let (first, second, ()) = tokio::join!(first, second, deny);
+    for error in [first.unwrap_err(), second.unwrap_err()] {
+        assert!(error.contains("denied by the user"), "{error}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_moves_when_its_window_closes_and_fails_when_none_is_left() {
+    let h = Harness::new();
+    h.trust().await;
+    let second = h.open_second();
+    h.host.set_project_trust(&second, true, false).await.unwrap();
+    let inventory = h.serve_inventory();
+    h.host.trust.decide(&inventory, true, false).unwrap();
+    for window in ["second", "main"] {
+        h.host.mcp_requests.set_ready(window, true);
+        h.focus(window);
+    }
+    let denied = h.call_at(&inventory, "build_project", json!({}));
+    let moves = async {
+        let (id, _) = h.request_in("main").await;
+        h.host.close_project_detached("main");
+        let (moved, _) = h.request_in("second").await;
+        assert_eq!(moved, id);
+        assert!(h.closed_in("main", id));
+        h.host.mcp_requests.answer("second", id, false, None).unwrap();
+    };
+    let (error, ()) = tokio::join!(denied, moves);
+    assert!(error.unwrap_err().contains("denied by the user"));
+
+    let closed = h.call_at(&inventory, "build_project", json!({}));
+    let close = async {
+        let (id, _) = h.request_in("second").await;
+        h.host.close_project_detached("second");
+        id
+    };
+    let (error, id) = tokio::join!(closed, close);
+    assert!(error.unwrap_err().contains("project window closed"));
+    assert!(h.closed_in("second", id));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_leaves_the_window_when_its_project_unloads_or_the_call_is_cancelled() {
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    let inventory = h.serve_inventory();
+    h.host.trust.decide(&inventory, true, false).unwrap();
+    let unloaded = h.call_at(&inventory, "build_project", json!({}));
+    let unload = async {
+        let (id, _) = h.request_in("main").await;
+        assert!(h.host.mcp_background.detach(&h.host, &inventory, None));
+        id
+    };
+    let (error, id) = tokio::join!(unloaded, unload);
+    assert!(error.unwrap_err().contains("project window closed"));
+    assert!(h.closed_in("main", id));
+
+    let (host, root, cancel) = (h.host.clone(), inventory.clone(), CancellationToken::new());
+    let token = cancel.clone();
+    let cancelled = tokio::task::spawn_blocking(move || Registry::new(host).call(&root, "build_project", "{}", token));
+    let (id, _) = h.request_in("main").await;
+    cancel.cancel();
+    assert!(cancelled.await.unwrap().is_err());
+    assert!(h.closed_in("main", id));
+    assert!(h.shown("main").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_untrusted_window_never_shows_a_background_request() {
+    let h = Harness::new();
+    h.trust().await;
+    let second = h.open_second();
+    let inventory = h.serve_inventory();
+    h.host.trust.decide(&inventory, true, false).unwrap();
+    // `second` is untrusted and focused last; its ready mark is a stale one.
+    for window in ["main", "second"] {
+        h.host.mcp_requests.set_ready(window, true);
+        h.focus(window);
+    }
+    let call = h.call_at(&inventory, "build_project", json!({}));
+    let moves = async {
+        let (id, _) = h.request_in("main").await;
+        assert!(h.shown("second").is_empty());
+        h.host.set_project_trust(&second, true, false).await.unwrap();
+        h.host.set_project_trust(&h.root, false, false).await.unwrap();
+        let (moved, _) = h.request_in("second").await;
+        assert_eq!(moved, id);
+        assert!(h.closed_in("main", id));
+        h.host.set_project_trust(&second, false, false).await.unwrap();
+    };
+    let (error, ()) = tokio::join!(call, moves);
+    assert!(error.unwrap_err().contains("project window closed"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1743,4 +2124,170 @@ async fn a_run_started_without_confirmation_works_in_a_background_project_and_ho
     assert_eq!(result["exitCode"], 0, "{result}");
     let loaded = h.host.mcp_background.snapshot(&h.host, std::time::Instant::now()).remove(0);
     assert_eq!(loaded.kept_open_by, None, "the call is over and the run has exited");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn debugger_tools_are_registered_with_their_expected_metadata() {
+    let h = Harness::new();
+    h.trust().await;
+    let tools = Registry::new(h.host.clone()).tools(&h.root).unwrap();
+    let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+    for name in [
+        "xdebug_get_debugger_status",
+        "xdebug_start_debugger_session",
+        "xdebug_control_session",
+        "xdebug_list_breakpoints",
+        "xdebug_set_breakpoint",
+        "xdebug_remove_breakpoint",
+        "xdebug_run_to_line",
+        "xdebug_get_threads",
+        "xdebug_get_stack",
+        "xdebug_get_frame_values",
+        "xdebug_get_value_by_path",
+        "xdebug_evaluate_expression",
+        "xdebug_set_variable",
+    ] {
+        assert!(names.contains(&name), "{name} is not registered");
+    }
+    let status = tools.iter().find(|t| t.name == "xdebug_get_debugger_status").unwrap();
+    assert!(status.read_only && !status.destructive);
+    let start = tools.iter().find(|t| t.name == "xdebug_start_debugger_session").unwrap();
+    assert!(!start.read_only && !start.destructive);
+    let control = tools.iter().find(|t| t.name == "xdebug_control_session").unwrap();
+    assert_eq!(control.input_schema["required"], json!(["action"]));
+    let set = tools.iter().find(|t| t.name == "xdebug_set_breakpoint").unwrap();
+    assert_eq!(set.input_schema["required"], json!([]));
+}
+
+/// Answers the debugger's breakpoint requests the way the editor does: it applies the edit to
+/// its current list and mirrors it to the backend.
+fn debugger_window(h: &Harness) {
+    use ide_core::event::McpUiRequest;
+    h.host.mcp_requests.set_ready("main", true);
+    let (host, events) = (h.host.clone(), h.events.clone());
+    tokio::spawn(async move {
+        let mut handled = std::collections::HashSet::new();
+        loop {
+            let request = events.lock().unwrap().iter().find_map(|(_, e)| match e {
+                IdeEvent::McpRequest { id, request }
+                    if !handled.contains(id)
+                        && matches!(
+                            request,
+                            McpUiRequest::SetBreakpoint { .. }
+                                | McpUiRequest::RemoveBreakpoints { .. }
+                                | McpUiRequest::FlushBreakpoints
+                        ) =>
+                {
+                    Some((*id, request.clone()))
+                }
+                _ => None,
+            });
+            let Some((id, request)) = request else {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                continue;
+            };
+            handled.insert(id);
+            let owner = host.owner_window("main").to_owned();
+            let (mut files, _, _) = host.debugger.breakpoints(&owner);
+            match request {
+                McpUiRequest::SetBreakpoint { path, breakpoint } => {
+                    let path = PathBuf::from(path);
+                    let line = breakpoint.line - 1;
+                    let bps = files.entry(path).or_default();
+                    bps.retain(|b| b.line != line);
+                    bps.push(ide_dap::Breakpoint {
+                        line,
+                        condition: breakpoint.condition,
+                        hit_condition: breakpoint.hit_condition,
+                        log_message: breakpoint.log_message,
+                        enabled: breakpoint.enabled,
+                    });
+                    bps.sort_by_key(|b| b.line);
+                }
+                McpUiRequest::RemoveBreakpoints { path, line } => match path {
+                    Some(path) => {
+                        if let Some(bps) = files.get_mut(&PathBuf::from(path)) {
+                            match line {
+                                Some(line) => bps.retain(|b| b.line != line - 1),
+                                None => bps.clear(),
+                            }
+                        }
+                    }
+                    None => files.clear(),
+                },
+                McpUiRequest::FlushBreakpoints => {}
+                _ => unreachable!(),
+            }
+            host.debugger.replace_breakpoints(&owner, files).await.unwrap();
+            let _ = host.mcp_requests.answer("main", id, true, None);
+        }
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn debugger_status_and_session_calls_without_a_session() {
+    let h = Harness::new();
+    h.trust().await;
+    assert_eq!(h.json("xdebug_get_debugger_status", json!({})).await, json!({"sessions": [], "activeSessionId": null}));
+    let err = h.error("xdebug_control_session", json!({"action": "RESUME"})).await;
+    assert!(err.contains("no active debug session"), "{err}");
+    let err = h.error("xdebug_start_debugger_session", json!({})).await;
+    assert!(err.contains("Pass either configurationName or filePath + line"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn debugger_breakpoints_can_be_set_listed_and_removed() {
+    let h = Harness::new();
+    h.trust().await;
+    debugger_window(&h);
+    std::fs::write(h.root.join("src/main.py"), "first\nsecond\nthird\n").unwrap();
+    let set =
+        h.json("xdebug_set_breakpoint", json!({"filePath": "src/main.py", "line": 2, "condition": "x > 1"})).await;
+    assert_eq!(set["id"], "line:src/main.py:2");
+    assert_eq!(set["line"], 2);
+    assert_eq!(set["lineText"], "second");
+    assert_eq!(set["verified"], false);
+    let listed = h.json("xdebug_list_breakpoints", json!({"filePath": "src/main.py"})).await;
+    let breakpoints = listed["breakpoints"].as_array().unwrap();
+    assert_eq!(breakpoints.len(), 1);
+    assert_eq!(breakpoints[0]["condition"], "x > 1");
+    assert_eq!(breakpoints[0]["enabled"], true);
+    // Updating one field leaves the others alone.
+    h.json("xdebug_set_breakpoint", json!({"breakpointId": "line:src/main.py:2", "enabled": false})).await;
+    let listed = h.json("xdebug_list_breakpoints", json!({"filePath": "src/main.py"})).await;
+    let breakpoints = listed["breakpoints"].as_array().unwrap();
+    assert_eq!(breakpoints[0]["condition"], "x > 1");
+    assert_eq!(breakpoints[0]["enabled"], false);
+    let removed = h.json("xdebug_remove_breakpoint", json!({"breakpointId": "line:src/main.py:2"})).await;
+    assert_eq!(removed["removed"], true);
+    assert_eq!(removed["count"], 1);
+    let listed = h.json("xdebug_list_breakpoints", json!({})).await;
+    assert_eq!(listed["breakpoints"].as_array().unwrap().len(), 0);
+    // Removing a missing breakpoint is idempotent.
+    let removed = h.json("xdebug_remove_breakpoint", json!({"breakpointId": "line:src/main.py:2"})).await;
+    assert_eq!(removed["removed"], false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn debugger_breakpoints_update_by_id_and_clear_by_file() {
+    let h = Harness::new();
+    h.trust().await;
+    debugger_window(&h);
+    std::fs::write(h.root.join("src/main.py"), "first\nsecond\nthird\n").unwrap();
+    h.json("xdebug_set_breakpoint", json!({"filePath": "src/main.py", "line": 1})).await;
+    h.json("xdebug_set_breakpoint", json!({"filePath": "src/main.py", "line": 3})).await;
+    let updated = h
+        .json(
+            "xdebug_set_breakpoint",
+            json!({"breakpointId": "line:src/main.py:3", "enabled": false, "condition": null}),
+        )
+        .await;
+    assert_eq!(updated["line"], 3);
+    let listed = h.json("xdebug_list_breakpoints", json!({"filePath": "src/main.py"})).await;
+    let breakpoints = listed["breakpoints"].as_array().unwrap();
+    assert_eq!(breakpoints.len(), 2);
+    assert_eq!(breakpoints[1]["enabled"], false);
+    assert_eq!(breakpoints[1]["condition"], Value::Null);
+    let removed = h.json("xdebug_remove_breakpoint", json!({"owner": "agent"})).await;
+    assert_eq!(removed["count"], 2);
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { GradleModel, MavenModel, MavenProject, RunConfig } from "@/platform/ipc";
+import type { GradleModel, MavenModel, MavenPlugin, MavenProject, RunConfig } from "@/platform/ipc";
 import {
   expandableKeys,
   goalCompletions,
@@ -285,6 +285,88 @@ describe("Maven runs", () => {
     expect(core.env).toEqual({ JAVA_HOME: "/jdk21" });
     const goal = mavenGoalConfig(core, ["compile"], maven, { offline: false, skipTests: false, profiles: {} });
     expect(goal.env).toEqual({});
+  });
+
+  // #5570: prefix goals of the project's effective plugins (inherited ones included) run under
+  // the plugin's coordinates, so plugins outside Maven's default groups resolve.
+  it("resolves plugin prefix goals from the project's effective plugins", () => {
+    const javaformat: MavenPlugin = {
+      groupId: "io.spring.javaformat",
+      artifactId: "spring-javaformat-maven-plugin",
+      version: "0.0.38",
+      prefix: "spring-javaformat",
+      goals: ["apply", "validate"],
+    };
+    const versionless: MavenPlugin = {
+      groupId: "com.acme",
+      artifactId: "demo-maven-plugin",
+      version: null,
+      prefix: "demo",
+      goals: ["run"],
+    };
+    const parentProj = project({
+      pom: "pom.xml",
+      dir: "",
+      groupId: "com.example",
+      artifactId: "parent",
+      version: "1.0.0-SNAPSHOT",
+      packaging: "pom",
+      displayName: "parent",
+      modules: ["child/pom.xml"],
+      plugins: [javaformat, versionless],
+    });
+    const childProj = project({
+      pom: "child/pom.xml",
+      dir: "child",
+      groupId: "com.example",
+      artifactId: "child",
+      version: "1.0.0-SNAPSHOT",
+      displayName: "child",
+      parent: "com.example:parent:1.0.0-SNAPSHOT",
+      aggregated: true,
+      // The effective model lists inherited plugins on the module too.
+      plugins: [javaformat, versionless],
+    });
+    const multi: MavenModel = { ...maven, projects: [parentProj, childProj] };
+    const opts = { offline: false, skipTests: false, profiles: {} };
+
+    const fromParent = mavenGoalConfig(parentProj, ["spring-javaformat:apply"], multi, opts);
+    expect(fromParent.name).toBe("parent [spring-javaformat:apply]");
+    expect(fromParent.args).toEqual(["io.spring.javaformat:spring-javaformat-maven-plugin:0.0.38:apply"]);
+
+    const fromChild = mavenGoalConfig(
+      childProj,
+      [
+        "-s",
+        "E:\\apache-maven-3.8.1\\conf\\settings.xml",
+        "spring-javaformat:apply",
+        "demo:run",
+        "spring-javaformat:validate@fmt",
+      ],
+      multi,
+      opts,
+    );
+    expect(fromChild.args).toEqual([
+      "-s",
+      "E:\\apache-maven-3.8.1\\conf\\settings.xml",
+      "io.spring.javaformat:spring-javaformat-maven-plugin:0.0.38:apply",
+      "com.acme:demo-maven-plugin:run",
+      "io.spring.javaformat:spring-javaformat-maven-plugin:0.0.38:validate@fmt",
+    ]);
+
+    // Unknown prefixes, full coordinates, lifecycle phases, and -D properties stay verbatim.
+    const unchanged = mavenGoalConfig(
+      childProj,
+      ["clean", "-Dfoo=bar:baz", "unknown:goal", "io.spring.javaformat:spring-javaformat-maven-plugin:0.0.38:validate"],
+      multi,
+      opts,
+    );
+    expect(unchanged.args).toEqual([
+      "clean",
+      "-Dfoo=bar:baz",
+      "unknown:goal",
+      "io.spring.javaformat:spring-javaformat-maven-plugin:0.0.38:validate",
+    ]);
   });
 
   it("parses typed command lines", () => {

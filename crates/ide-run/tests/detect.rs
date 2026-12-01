@@ -677,6 +677,49 @@ fn python_projects() {
 }
 
 #[test]
+fn flask_and_fastapi_apps() {
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let dir =
+        project(&[("requirements.txt", "flask\n"), ("app.py", "from flask import Flask\n\napp = Flask(__name__)\n")]);
+    let c = detect(dir.path());
+    let flask = find(&c, "flask:app");
+    // `FLASK_APP` / `FLASK_DEBUG` rather than `--app` / `--debug`, which Flask before 2.2 rejects.
+    assert_eq!(cmdline(flask), format!("{python} -m flask run"));
+    assert_eq!(flask.env.get("FLASK_APP").map(String::as_str), Some("app"));
+    assert_eq!(flask.env.get("FLASK_DEBUG").map(String::as_str), Some("1"));
+    assert_eq!(flask.kind, "flask");
+    assert_eq!(flask.debug_adapter.as_deref(), Some("debugpy"));
+
+    // `flask.Flask(…)` and a src layout.
+    let dir = project(&[("requirements.txt", ""), ("src/main.py", "import flask\nserver = flask.Flask(__name__)\n")]);
+    let c = detect(dir.path());
+    let flask = find(&c, "flask:src/main.py:server");
+    assert_eq!(flask.env.get("FLASK_APP").map(String::as_str), Some("src/main.py:server"));
+    let dir = project(&[("requirements.txt", ""), ("src/main.py", "import fastapi\napp = fastapi.FastAPI()\n")]);
+    let c = detect(dir.path());
+    let api = find(&c, "fastapi:src/main:app");
+    assert_eq!(cmdline(api), format!("{python} -m uvicorn main:app --reload --app-dir src"));
+
+    let dir = project(&[
+        ("pyproject.toml", "[project]\nname = 'api'\n"),
+        ("uv.lock", ""),
+        ("app/main.py", "from fastapi import FastAPI\n\napi: FastAPI = FastAPI(title='x')\n"),
+    ]);
+    let c = detect(dir.path());
+    let api = find(&c, "fastapi:app.main:api");
+    assert_eq!(cmdline(api), "uv run python -m uvicorn app.main:api --reload");
+    assert_eq!(api.kind, "fastapi");
+
+    // An app made inside a factory, or a module that only imports Flask, is left to the user.
+    let dir = project(&[
+        ("requirements.txt", ""),
+        ("app.py", "from flask import Flask\n\ndef create_app():\n    app = Flask(__name__)\n    return app\n"),
+        ("main.py", "import flask\nFlaskApp = 1\n"),
+    ]);
+    assert!(detect(dir.path()).iter().all(|c| c.kind != "flask"));
+}
+
+#[test]
 fn python_unittest_projects() {
     const UNITTEST: &str = "import unittest\n\nclass T(unittest.TestCase):\n    pass\n";
     // The standard library's unittest and no pytest: `python -m unittest`.
@@ -1027,6 +1070,26 @@ fn cmake_configures_before_the_first_build() {
     let configs = detect(dir.path());
     let build = find(&configs, "cmake:build:build");
     assert_eq!(build.extras.before_launch[0].target, "cmake:build:configure");
+}
+
+#[test]
+fn cmake_builds_ask_for_one_job_per_logical_cpu() {
+    let default = ide_core::build_jobs::default_jobs().to_string();
+    let jobs = |args: &[String]| {
+        let tail = &args[args.len() - 2..];
+        assert_eq!(tail[0], "-j", "{args:?}");
+        tail[1].clone()
+    };
+    let dir = project(&[("CMakeLists.txt", "project(demo)")]);
+    cmake_reply(dir.path(), "build", &[("Debug", &["hello"])]);
+    let configs = detect(dir.path());
+    assert_eq!(jobs(&find(&configs, "cmake:build:build").args), default);
+    let target = find(&configs, "cmake:build:Debug:hello:build");
+    assert_eq!(jobs(&target.args), default);
+    assert!(
+        !find(&configs, "cmake:build:test").args.iter().any(|arg| arg == "-j"),
+        "CTest runs the build itself; it is not a compiler build"
+    );
 }
 
 #[test]

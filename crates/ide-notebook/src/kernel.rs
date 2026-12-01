@@ -3,6 +3,7 @@
 //! Output routing ends at the matching shell reply AND IOPub idle. Readers remain
 //! alive and drain later background output, but never attribute it to another run.
 
+pub mod debug;
 mod process;
 mod transport;
 
@@ -14,8 +15,52 @@ use specta::Type;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
+
+/// A read of the variables running longer is interrupted. Its kernel is kept even if it does
+/// not drain; an Interrupt then stops it like a run.
+const READ_LIMIT: Duration = Duration::from_secs(5);
+
+pub use transport::remote::{KernelSpec, kernel_specs, normalize_server_url};
+
+/// Where a notebook's kernel runs.
+#[derive(Clone, PartialEq, Eq)]
+pub enum KernelTarget {
+    /// A kernel the IDE starts from this Python interpreter.
+    Local(PathBuf),
+    /// A kernel started on a Jupyter server.
+    Remote(RemoteKernel),
+}
+
+/// A kernel spec on a Jupyter server, and the token to reach it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RemoteKernel {
+    /// The server's base URL, ending in `/` (see [`normalize_server_url`]).
+    pub base: String,
+    pub token: String,
+    pub spec: String,
+}
+
+impl std::fmt::Debug for RemoteKernel {
+    // Leaves out the token.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteKernel").field("base", &self.base).field("spec", &self.spec).finish()
+    }
+}
+
+impl From<&Path> for KernelTarget {
+    fn from(python: &Path) -> Self {
+        Self::Local(python.to_path_buf())
+    }
+}
+
+impl From<&PathBuf> for KernelTarget {
+    fn from(python: &PathBuf) -> Self {
+        Self::Local(python.clone())
+    }
+}
 
 pub(super) type StatusCallback = Arc<dyn Fn(&Path, KernelState, Option<String>) + Send + Sync>;
 pub(super) type OutputCallback = Arc<dyn Fn(KernelOutput) + Send + Sync>;
@@ -65,8 +110,13 @@ struct Slot {
     interrupt: Mutex<Option<CancellationToken>>,
     stop: Mutex<Option<CancellationToken>>,
     closed: AtomicBool,
-    /// A silent inspection holds `operation`; a run waits for it instead of failing as busy.
-    inspecting: AtomicBool,
+    /// Inspections in flight. One holds `operation`; a run waits for it instead of failing as busy.
+    inspecting: AtomicUsize,
+    /// Interrupts the inspection holding `operation`.
+    inspection: Mutex<Option<CancellationToken>>,
+    /// Counts `cancel()` calls, so an inspection sees one that came before its token was set.
+    interrupts: AtomicUsize,
+    debug: transport::DebugPort,
 }
 
 impl Slot {
@@ -76,12 +126,20 @@ impl Slot {
             interrupt: Mutex::new(None),
             stop: Mutex::new(None),
             closed: AtomicBool::new(false),
-            inspecting: AtomicBool::new(false),
+            inspecting: AtomicUsize::new(0),
+            inspection: Mutex::new(None),
+            interrupts: AtomicUsize::new(0),
+            debug: transport::DebugPort::default(),
         }
     }
 
     fn cancel(&self) {
+        self.interrupts.fetch_add(1, Ordering::SeqCst);
         if let Some(token) = self.interrupt.lock().as_ref() {
+            token.cancel();
+        }
+        // A run waiting behind a stuck inspection is interrupted through it.
+        if let Some(token) = self.inspection.lock().as_ref() {
             token.cancel();
         }
     }
@@ -106,7 +164,7 @@ impl Drop for ActiveExecution<'_> {
 struct Inspecting<'a>(&'a Slot);
 impl Drop for Inspecting<'_> {
     fn drop(&mut self) {
-        self.0.inspecting.store(false, Ordering::Release);
+        self.0.inspecting.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -125,11 +183,12 @@ impl KernelManager {
     pub async fn execute(
         &self,
         notebook: &Path,
-        python: &Path,
+        target: impl Into<KernelTarget>,
         code: &str,
         cancel: CancellationToken,
         on_output: OutputCallback,
     ) -> IdeResult<ExecutionResult> {
+        let target = target.into();
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
@@ -154,13 +213,13 @@ impl KernelManager {
         // A second caller must not sit in a queue and execute stale source later.
         let mut running = match slot.operation.try_lock() {
             Ok(running) => running,
-            Err(_) if slot.inspecting.load(Ordering::Acquire) => slot.operation.lock().await,
+            Err(_) if slot.inspecting.load(Ordering::Acquire) > 0 => slot.operation.lock().await,
             Err(_) => return Err(IdeError::unavailable("notebook kernel is busy")),
         };
         if slot.closed.load(Ordering::Acquire) {
             return Err(IdeError::unavailable("notebook kernel was closed"));
         }
-        if running.as_ref().is_some_and(|r| r.python != python || r.is_finished())
+        if running.as_ref().is_some_and(|r| r.target != target || r.is_finished())
             && let Some(old) = running.take()
         {
             old.shutdown().await;
@@ -172,8 +231,9 @@ impl KernelManager {
             let (new, ready) = transport::Running::spawn(
                 self.runtime_dir.clone(),
                 notebook.to_path_buf(),
-                python.to_path_buf(),
+                target,
                 self.on_status.clone(),
+                slot.debug.clone(),
             );
             *slot.stop.lock() = Some(new.stop.clone());
             *running = Some(new);
@@ -218,27 +278,48 @@ impl KernelManager {
         if slot.interrupt.lock().is_some() {
             return Err(IdeError::unavailable("notebook kernel is busy"));
         }
-        // Flagged before locking, so a run arriving meanwhile waits rather than failing.
-        slot.inspecting.store(true, Ordering::Release);
+        let interrupts = slot.interrupts.load(Ordering::SeqCst);
+        // Counted before locking, so a run arriving meanwhile waits rather than failing.
+        slot.inspecting.fetch_add(1, Ordering::AcqRel);
         let _inspecting = Inspecting(&slot);
         let running = slot.operation.try_lock().map_err(|_| IdeError::unavailable("notebook kernel is busy"))?;
         let Some(kernel) = running.as_ref().filter(|r| !r.is_finished() && !slot.closed.load(Ordering::Acquire)) else {
             return Ok(None);
         };
-        // A fixed bound; a wedged `__repr__` is interrupted when the reply is dropped.
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            kernel.execute(
-                code,
-                Some(expressions),
-                CancellationToken::new(),
-                CancellationToken::new(),
-                Arc::new(|_| {}),
-            ),
-        )
-        .await
-        .map_err(|_| IdeError::unavailable("kernel did not answer within 10 seconds"))??;
-        Ok(result.user_expressions)
+        // Interrupt, restart and close reach it through `inspection` and the stop token.
+        let interrupt = CancellationToken::new();
+        *slot.inspection.lock() = Some(interrupt.clone());
+        if slot.interrupts.load(Ordering::SeqCst) != interrupts {
+            interrupt.cancel();
+        }
+        // Interrupted at the limit, never dropped: the waiting run needs the kernel drained.
+        let limit = CancellationToken::new();
+        let timer = tokio::spawn({
+            let limit = limit.clone();
+            async move {
+                tokio::time::sleep(READ_LIMIT).await;
+                limit.cancel();
+            }
+        });
+        let result = kernel.execute(code, Some(expressions), limit, interrupt, Arc::new(|_| {})).await;
+        timer.abort();
+        slot.inspection.lock().take();
+        Ok(result?.user_expressions)
+    }
+
+    /// Starts `target` for the notebook, or replaces a kernel of another target; a kernel
+    /// already running for `target` is kept.
+    pub async fn start(&self, notebook: &Path, target: impl Into<KernelTarget>) -> IdeResult<()> {
+        self.execute(notebook, target, "", CancellationToken::new(), Arc::new(|_| {})).await.map(|_| ())
+    }
+
+    /// Opens the debugger of the notebook's running kernel. One session at a time; it ends
+    /// when the returned value is dropped or the kernel stops.
+    pub fn debugger(&self, notebook: &Path) -> IdeResult<KernelDebugger> {
+        let slot = self.slots.lock().get(notebook).cloned();
+        let slot = slot.ok_or_else(|| IdeError::unavailable("the notebook's kernel is not running"))?;
+        let (control, inbox) = slot.debug.open()?;
+        Ok(KernelDebugger { control, inbox })
     }
 
     /// Cancels the active request, including startup. The execution future drains
@@ -246,6 +327,8 @@ impl KernelManager {
     pub async fn interrupt(&self, notebook: &Path) -> IdeResult<()> {
         let slot = self.slots.lock().get(notebook).cloned();
         if let Some(slot) = slot {
+            // A run paused at a breakpoint goes on first; paused, it would not answer in time.
+            slot.debug.release().await;
             slot.cancel();
             // Wait for native interrupt delivery/drain, not just token mutation.
             let _drained = slot.operation.lock().await;
@@ -262,10 +345,15 @@ impl KernelManager {
             return Err(IdeError::unavailable("notebook kernel was closed"));
         }
         let Some(old) = running.take() else { return Ok(()) };
-        let python = old.python.clone();
+        let target = old.target.clone();
         old.shutdown().await;
-        let (new, ready) =
-            transport::Running::spawn(self.runtime_dir.clone(), notebook.to_path_buf(), python, self.on_status.clone());
+        let (new, ready) = transport::Running::spawn(
+            self.runtime_dir.clone(),
+            notebook.to_path_buf(),
+            target,
+            self.on_status.clone(),
+            slot.debug.clone(),
+        );
         *slot.stop.lock() = Some(new.stop.clone());
         *running = Some(new);
         if slot.closed.load(Ordering::Acquire) {
@@ -333,6 +421,29 @@ impl Drop for KernelManager {
         for slot in self.slots.get_mut().values() {
             slot.closed.store(true, Ordering::Release);
             slot.stop();
+        }
+    }
+}
+
+/// A debug session on a notebook's kernel, in the Jupyter debugger protocol: DAP requests
+/// go out as `debug_request`, DAP responses and events come back.
+pub struct KernelDebugger {
+    control: tokio::sync::mpsc::Sender<jupyter_protocol::JupyterMessage>,
+    inbox: tokio::sync::mpsc::UnboundedReceiver<Value>,
+}
+
+impl KernelDebugger {
+    /// Sends a DAP request.
+    pub async fn send(&self, request: Value) -> IdeResult<()> {
+        let message: jupyter_protocol::JupyterMessage = jupyter_protocol::DebugRequest { content: request }.into();
+        self.control.send(message).await.map_err(|_| IdeError::unavailable("the notebook's kernel stopped"))
+    }
+
+    /// The next DAP response or event; `None` once the kernel stopped.
+    pub async fn receive(&mut self) -> Option<Value> {
+        tokio::select! {
+            message = self.inbox.recv() => message,
+            () = self.control.closed() => None,
         }
     }
 }

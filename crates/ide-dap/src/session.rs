@@ -125,6 +125,8 @@ pub(crate) struct Session {
     pub stream_tracer: parking_lot::Mutex<Option<Arc<dyn ide_jvm_inspect::StreamTracer>>>,
     /// Given at start: the class breakpoints must be armed before `configurationDone`.
     pub(crate) exception_classes: Option<Arc<dyn ide_jvm_inspect::ExceptionClassBreakpoints>>,
+    /// A notebook kernel's session: the prefix of its notebook's cell URIs (`…/a.ipynb#`).
+    pub(crate) notebook_cells: Option<String>,
     /// Held from `setExceptionBreakpoints`, which drops the class breakpoints, until they are
     /// armed again, so that the last list armed is the manager's.
     pub(crate) exception_turn: tokio::sync::Mutex<()>,
@@ -134,6 +136,16 @@ pub(crate) struct Session {
     /// Used only by a kotlin-lsp session: see [`Session::kotlin_lsp_quirks`].
     pub(crate) quirks: kotlin_lsp::Quirks,
     pub(crate) unity_startup_activity: Mutex<Instant>,
+    /// Temporary pathing jars / argfiles created for this session; removed on stop/drop.
+    temp_files: Mutex<Vec<TempFile>>,
+}
+
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// Which threads of the program are suspended: each from its `stopped` event until a
@@ -203,6 +215,14 @@ impl Suspension {
     pub fn get(&self) -> bool {
         let stops = self.0.lock();
         stops.all.is_some() || !stops.threads.is_empty()
+    }
+
+    /// The most recently stopped individual thread, when the stop named one. A stop of every
+    /// thread (`allThreadsStopped`) names none, so callers fall back to the adapter's first thread.
+    pub fn stopped_thread(&self) -> Option<i64> {
+        let stops = self.0.lock();
+        let latest = stops.latest()?;
+        stops.threads.iter().find(|&&(_, ticket)| ticket == latest).map(|&(id, _)| id)
     }
 
     /// A `stopped` event; `all`: its `allThreadsStopped`.
@@ -342,11 +362,13 @@ impl Session {
             run: None,
             stream_tracer: parking_lot::Mutex::new(None),
             exception_classes: None,
+            notebook_cells: None,
             exception_turn: tokio::sync::Mutex::default(),
             stream_trace: parking_lot::Mutex::new(None),
             stream_trace_done: parking_lot::Mutex::new(None),
             quirks: kotlin_lsp::Quirks::default(),
             unity_startup_activity: Mutex::new(Instant::now()),
+            temp_files: Mutex::new(Vec::new()),
         }
     }
 
@@ -425,6 +447,14 @@ impl Session {
 
     /// Sends the breakpoints of one file (disabled ones omitted, plus an optional
     /// temporary line) and returns verification states aligned with `breakpoints`.
+    /// Whether this session gets the breakpoints of `path`: a notebook cell's go only to the
+    /// session of that notebook's kernel, which knows the cell's code.
+    pub(crate) fn takes(&self, path: &Path) -> bool {
+        let path = path.to_string_lossy();
+        !path.starts_with(crate::NOTEBOOK_CELL_SCHEME)
+            || self.notebook_cells.as_deref().is_some_and(|cells| path.starts_with(cells))
+    }
+
     pub async fn send_breakpoints(
         &self,
         path: &Path,
@@ -570,6 +600,7 @@ impl Session {
         if let Some(mut program) = self.program.lock().take() {
             program.kill();
         }
+        self.temp_files.lock().clear();
     }
 }
 
@@ -1103,21 +1134,27 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
     // CodeLLDB's launcher clears the terminal first; the console keeps the session's earlier output.
     cmd.args(rest.iter().filter(|a| *a != "--clear-screen"));
     let cwd = args.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()).map_or(s.spec.cwd.as_path(), Path::new);
-    for (k, v) in ide_core::process::host_env_fixes_in(cwd) {
-        match v {
-            Some(v) => cmd.env(k, v),
-            None => cmd.env_remove(k),
-        }
+    // See #6806: do not inherit portable-pty's registry-built Windows env block.
+    cmd.env_clear();
+    for (k, v) in ide_core::process::spawnable_host_vars_in(cwd) {
+        cmd.env(k, v);
     }
     for (k, v) in ide_core::process::shell_env_in(cwd) {
-        cmd.env(k, v);
+        if ide_core::process::is_spawnable_env_pair(&k, &v) {
+            cmd.env(k, v);
+        }
     }
     cmd.env("TERM", "xterm-256color");
     cmd.cwd(cwd);
     if let Some(env) = args.get("env").and_then(Value::as_object) {
         for (k, v) in env {
             match v.as_str() {
-                Some(v) => cmd.env(k, v),
+                Some(v)
+                    if ide_core::process::is_spawnable_env_pair(std::ffi::OsStr::new(k), std::ffi::OsStr::new(v)) =>
+                {
+                    cmd.env(k, v)
+                }
+                Some(_) => {}
                 None => cmd.env_remove(k),
             };
         }
@@ -1307,43 +1344,112 @@ fn kotlin_jvm_args(user: Vec<String>, windows: bool) -> Vec<String> {
     args
 }
 
+fn json_string_list(args: &Value, key: &str) -> Vec<String> {
+    args.get(key)
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+fn json_args_len(args: &Value, key: &str) -> usize {
+    match args.get(key) {
+        Some(Value::String(s)) => s.len() + 3,
+        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(|s| s.len() + 3).sum(),
+        _ => 0,
+    }
+}
+
+/// Shortens `classPaths` for `java-analyzer dap` into a temporary manifest-only pathing jar when
+/// the command line would exceed the OS limit (e.g. Windows `CreateProcessW` `os error 206` on
+/// JDK 8 Spring Boot projects).
+pub(crate) fn shorten_java_analyzer_classpath(s: &Arc<Session>, args: &mut Value) -> ide_core::IdeResult<()> {
+    let cwd = args.get("cwd").and_then(Value::as_str).map(PathBuf::from).unwrap_or_else(|| s.spec.cwd.clone());
+    if let Some(jar) =
+        shorten_java_analyzer_classpath_with(args, &cwd, cfg!(windows), &ide_run::java_cmdline::default_temp_dir())?
+    {
+        s.temp_files.lock().push(TempFile(jar));
+    }
+    Ok(())
+}
+
+fn shorten_java_analyzer_classpath_with(
+    args: &mut Value,
+    cwd: &Path,
+    windows: bool,
+    temp_dir: &Path,
+) -> ide_core::IdeResult<Option<PathBuf>> {
+    let java = args.get("javaExec").and_then(Value::as_str).unwrap_or("java");
+    let class_paths = json_string_list(args, "classPaths");
+    let module_paths = json_string_list(args, "modulePaths");
+    let extra_len = json_args_len(args, "vmArgs")
+        + json_args_len(args, "args")
+        + args.get("mainClass").and_then(Value::as_str).map_or(0, |s| s.len() + 3);
+    let Some(jar) = ide_run::java_cmdline::shorten_classpath_to_jar(
+        Path::new(java),
+        &class_paths,
+        &module_paths,
+        extra_len,
+        cwd,
+        windows,
+        temp_dir,
+    )?
+    else {
+        return Ok(None);
+    };
+    args["classPaths"] = json!([jar.to_string_lossy()]);
+    Ok(Some(jar))
+}
+
 /// Launch with the IDE's resolved runtime and classpath; the adapter only attaches.
 pub(crate) async fn start_kotlin_debuggee(s: &Arc<Session>, args: &mut Value) -> ide_core::IdeResult<()> {
     use tokio::io::{AsyncBufReadExt, BufReader};
     let java = args.get("javaExec").and_then(Value::as_str).unwrap_or("java");
-    let strings = |key: &str| -> Vec<String> {
-        args.get(key)
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-            .unwrap_or_default()
-    };
-    let classpath =
-        std::env::join_paths(strings("classPaths")).map_err(|e| ide_core::IdeError::invalid(e.to_string()))?;
+    let classpath = std::env::join_paths(json_string_list(args, "classPaths"))
+        .map_err(|e| ide_core::IdeError::invalid(e.to_string()))?
+        .to_string_lossy()
+        .into_owned();
+    let mut java_args = kotlin_jvm_args(json_string_list(args, "vmArguments"), cfg!(windows));
+    // Let the JVM pick its own port (`:0`) and report it below: pre-picking a free
+    // port here races with other processes that may take it before the JVM binds.
+    java_args.push("-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:0".to_owned());
+    java_args.push("-cp".to_owned());
+    java_args.push(classpath);
+    let modules = json_string_list(args, "modulePaths");
+    if !modules.is_empty() {
+        java_args.push("--module-path".to_owned());
+        java_args.push(
+            std::env::join_paths(modules)
+                .map_err(|e| ide_core::IdeError::invalid(e.to_string()))?
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    java_args.push(
+        args.get("mainClass")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ide_core::IdeError::invalid("Missing Kotlin main class"))?
+            .to_owned(),
+    );
+    java_args.extend(json_string_list(args, "programArgs"));
+    if let Some(shortened) = ide_run::java_cmdline::shorten(
+        Path::new(java),
+        &java_args,
+        &s.spec.cwd,
+        cfg!(windows),
+        &ide_run::java_cmdline::default_temp_dir(),
+    )? {
+        java_args = shortened.args;
+        s.temp_files.lock().push(TempFile(shortened.file));
+    }
     let mut cmd = tokio::process::Command::new(java);
     cmd.current_dir(&s.spec.cwd);
     ide_core::process::prepare(cmd.as_std_mut());
-    cmd.args(kotlin_jvm_args(strings("vmArguments"), cfg!(windows)))
-        // Let the JVM pick its own port (`:0`) and report it below: pre-picking a free
-        // port here races with other processes that may take it before the JVM binds.
-        .arg("-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:0")
-        .arg("-cp")
-        .arg(classpath);
-    let modules = strings("modulePaths");
-    if !modules.is_empty() {
-        cmd.arg("--module-path")
-            .arg(std::env::join_paths(modules).map_err(|e| ide_core::IdeError::invalid(e.to_string()))?);
-    }
-    cmd.arg(
-        args.get("mainClass")
-            .and_then(Value::as_str)
-            .ok_or_else(|| ide_core::IdeError::invalid("Missing Kotlin main class"))?,
-    )
-    .args(strings("programArgs"))
-    .envs(ide_core::process::shell_env_in(&s.spec.cwd))
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .kill_on_drop(true);
+    cmd.args(&java_args)
+        .envs(ide_core::process::shell_env_in(&s.spec.cwd))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     if let Some(env) = args.get("env").and_then(Value::as_object) {
         for (k, v) in env {
             if let Some(v) = v.as_str() {
@@ -1661,5 +1767,42 @@ mod tests {
         }
         // SAFETY: signal 0 only checks whether the process exists.
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    }
+
+    #[test]
+    fn java_analyzer_long_windows_classpath_is_shortened_to_pathing_jar() {
+        let dir = tempfile::tempdir().unwrap();
+        let short_cp = vec![r"C:\app\target\classes".to_owned()];
+        let mut short_args = serde_json::json!({
+            "javaExec": r"E:\software\Java\jdk1.8.0_431\bin\java.exe",
+            "mainClass": "com.example.App",
+            "classPaths": short_cp,
+            "vmArgs": ["-Dspring.output.ansi.enabled=always"],
+            "args": [],
+        });
+        assert!(
+            super::shorten_java_analyzer_classpath_with(&mut short_args, dir.path(), true, dir.path())
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(short_args["classPaths"].as_array().unwrap().len(), 1);
+
+        let many: Vec<String> = (0..500)
+            .map(|i| format!(r"C:\Users\dev\.m2\repository\org\springframework\boot\dep-{i:04}\dep-{i:04}.jar"))
+            .collect();
+        let mut long_args = serde_json::json!({
+            "javaExec": r"E:\software\Java\jdk1.8.0_431\bin\java.exe",
+            "mainClass": "com.example.App",
+            "classPaths": many,
+            "vmArgs": ["-Dspring.output.ansi.enabled=always"],
+            "args": [],
+        });
+        let jar = super::shorten_java_analyzer_classpath_with(&mut long_args, dir.path(), true, dir.path())
+            .unwrap()
+            .expect("long Windows classpath must be shortened into a pathing jar");
+        assert!(jar.is_file());
+        let replaced = long_args["classPaths"].as_array().unwrap();
+        assert_eq!(replaced.len(), 1);
+        assert_eq!(replaced[0].as_str().unwrap(), jar.to_string_lossy());
     }
 }

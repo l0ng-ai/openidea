@@ -35,6 +35,7 @@ import {
   unselectOccurrence,
 } from "./cm/editing";
 import {
+  cutLineBackward,
   cutToLineEnd,
   deleteToLogicalLineEnd,
   deleteToLogicalLineStart,
@@ -138,7 +139,8 @@ import { togglePinSelectedContent } from "@/workbench/toolwindows/content";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
 import { toggleReadOnly } from "./fileAttributes";
 import { codeVisionShown, toggleCodeVision } from "./codeVision";
-import { appearanceSwitches, toggleAppearance, type AppearanceSwitch } from "./gutterMenu";
+import { breadcrumbsShown, toggleBreadcrumbs } from "./breadcrumbs";
+import { appearanceSwitches, localAppearanceSwitches, toggleAppearance, type AppearanceSwitch } from "./gutterMenu";
 import { openNavBarPopup } from "./view/NavBarPopup";
 import {
   cachedStructureQueries,
@@ -778,6 +780,42 @@ export async function toggleSchemeSwitch(key: SchemeSwitch, on = !editorPrefs()[
   }
 }
 
+function activeBreadcrumbsShown(): boolean {
+  const slot = activeSlot();
+  return !!slot && breadcrumbsShown(slot.tabId, editorPrefs().breadcrumbs, slot.model.info?.id);
+}
+
+/** IDEA's StickyLinesDisableForLangAction: the active document's known base language, if enabled. */
+function activeStickyLinesLanguage(): string | null {
+  // A notebook cell has no base document: never change the last text tab's language setting.
+  if (!appearanceSwitches.stickyLines.on() || focusedCellEditor()) return null;
+  return activeSlot()?.model.info?.id || null;
+}
+
+async function disableStickyLinesForLanguage(): Promise<void> {
+  const language = activeStickyLinesLanguage();
+  if (!language) return;
+  const disabled = editorPrefs().codeEditing.stickyLinesDisabledLanguages;
+  if (disabled.includes(language)) return;
+  try {
+    useProject.setState({
+      settings: await call(
+        commands.settingsSet(
+          "global",
+          "editor.codeEditing.stickyLinesDisabledLanguages",
+          JSON.stringify([...disabled, language]),
+        ),
+      ),
+    });
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot change the setting",
+      body: e instanceof Error ? e.message : String(e),
+    });
+  }
+}
+
 const appearanceSwitch = (id: string, s: AppearanceSwitch, keywords: string[]): Action => ({
   id,
   title: s.title,
@@ -786,6 +824,23 @@ const appearanceSwitch = (id: string, s: AppearanceSwitch, keywords: string[]): 
   toggled: s.on,
   run: () => toggleAppearance(s),
 });
+
+const localAppearanceSwitch = (id: string, key: keyof typeof localAppearanceSwitches): Action => {
+  const s = localAppearanceSwitches[key];
+  return {
+    id,
+    title: s.title,
+    description: "Toggle this appearance setting for the active editor without changing the global setting.",
+    category: "View",
+    keywords: s.keywords,
+    when: "textEditorActive",
+    enabled: () => !focusedCellEditor() && !!activeSlot(),
+    toggled: () => !focusedCellEditor() && (activeSlot()?.appearanceOn(key) ?? false),
+    run: () => {
+      if (!focusedCellEditor()) activeSlot()?.toggleLocalAppearance(key);
+    },
+  };
+};
 
 const schemeSwitch = (id: string, title: string, key: SchemeSwitch, keywords: string[]): Action => ({
   id,
@@ -896,11 +951,39 @@ export function registerEditorActions(): () => void {
     appearanceSwitch("editor.toggleLineNumbers", appearanceSwitches.lineNumbers, ["gutter", "hide line numbers"]),
     appearanceSwitch("editor.toggleIndentGuides", appearanceSwitches.indentGuides, ["indent lines", "indentation"]),
     appearanceSwitch("editor.toggleStickyLines", appearanceSwitches.stickyLines, ["sticky scroll"]),
+    {
+      id: "editor.disableStickyLinesForLanguage",
+      title: "Disable Sticky Lines for Language",
+      description: "Disable sticky lines for the current document's language without changing the global setting.",
+      category: "View",
+      keywords: ["sticky scroll", "language"],
+      when: "textEditorActive",
+      enabled: () => activeStickyLinesLanguage() !== null,
+      run: disableStickyLinesForLanguage,
+    },
     appearanceSwitch("editor.toggleWhitespaces", appearanceSwitches.whitespaces, [
       "render whitespace",
       "spaces",
       "tabs",
     ]),
+    localAppearanceSwitch("editor.toggleLocalLineNumbers", "lineNumbers"),
+    localAppearanceSwitch("editor.toggleLocalWhitespaces", "whitespaces"),
+    localAppearanceSwitch("editor.toggleLocalGutterIcons", "gutterIcons"),
+    localAppearanceSwitch("editor.toggleLocalIndentGuides", "indentGuides"),
+    {
+      id: "editor.toggleBreadcrumbs",
+      title: "Show Breadcrumbs",
+      description: "Toggle display of the Breadcrumbs bar in the current editor.",
+      category: "View",
+      keywords: ["breadcrumbs", "navigation bar", "hide breadcrumbs"],
+      when: "textEditorActive",
+      enabled: () => !focusedCellEditor() && !!activeSlot(),
+      toggled: activeBreadcrumbsShown,
+      run: () => {
+        const slot = activeSlot();
+        if (slot) toggleBreadcrumbs(slot.tabId, editorPrefs().breadcrumbs, slot.model.info?.id);
+      },
+    },
     {
       id: "editor.toggleCodeVision",
       title: "Code Vision",
@@ -924,6 +1007,10 @@ export function registerEditorActions(): () => void {
       keyWhen: "editorTextFocus || diffEditorFocus",
     }),
     edit("code.cutLineEnd", "Cut up to Line End", (v) => cutToLineEnd(v), {
+      category: "Editor Actions",
+      keyWhen: "editorTextFocus || diffEditorFocus",
+    }),
+    edit("code.cutLineBackward", "Cut Line Backward", (v) => cutLineBackward(v), {
       category: "Editor Actions",
       keyWhen: "editorTextFocus || diffEditorFocus",
     }),
@@ -1051,6 +1138,30 @@ export function registerEditorActions(): () => void {
         // Notebook cells have no doc-comment rendering: leave it, don't toggle the last text tab's.
         if (focusedCellEditor()) return;
         activeSlot()?.model.toggleRenderedDocs();
+      },
+    },
+    {
+      id: "editor.toggleRenderedDocsForAll",
+      title: "Render All Doc Comments",
+      category: "View",
+      keywords: ["render documentation comments", "javadoc", "rendered doc", "comments", "all editors"],
+      toggled: () => editorPrefs().appearance.renderDocComments,
+      run: async () => {
+        const on = !editorPrefs().appearance.renderDocComments;
+        try {
+          useProject.setState({
+            settings: await call(
+              commands.settingsSet("global", "editor.appearance.renderDocComments", JSON.stringify(on)),
+            ),
+          });
+          editorController().manager.resetRenderedDocs();
+        } catch (e) {
+          notifications().notify({
+            level: "error",
+            title: "Cannot change the setting",
+            body: e instanceof Error ? e.message : String(e),
+          });
+        }
       },
     },
     text("editor.toggleRenderedView", "Toggle Rendered View", (v) => toggleRenderedViewAtCaret(v), {
@@ -1261,7 +1372,7 @@ export function registerEditorActions(): () => void {
     edit("code.joinLines", "Join Lines", (v) => joinLines(v)),
     edit("code.toggleCase", "Toggle Case", (v) => toggleCase(v), { keywords: ["upper", "lower"] }),
     edit("code.transpose", "Transpose", (v) => transpose(v), { category: "Editor Actions" }),
-    edit("code.cycleCase", "Cycle Identifier Case", (v) => cycleCase(v), {
+    edit("code.cycleCase", "Cycle Identifier Case", (v) => cycleCase(v, editorPrefs().smartKeys.cycleCase), {
       keywords: ["camel", "snake", "kebab", "pascal", "screaming"],
     }),
     caret("code.addCaretsToLineEnds", "Add Carets to Ends of Selected Lines", (v) => addCaretsToLineEnds(v), {

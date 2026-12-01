@@ -158,24 +158,28 @@ pub async fn fs_read_dir(host: &Host, window: &str, path: PathBuf) -> IdeResult<
     // Runs on the blocking pool: on a network share (`\\wsl.localhost`) every stat is slow.
     let project = host.project(window);
     host.blocking(move || {
-        let excludes = project
-            .map(|p| {
-                // An attached project's folders follow its own exclusions.
-                let root = p.root_of(&path);
-                let globs = p.exclude_globs_in(&root);
-                // `read_dir` matches relative to the enclosing repository: re-anchor
-                // root patterns (`/build`) when the project is a repo subfolder.
-                let repo = root.ancestors().find(|d| d.join(".git").exists());
-                match repo.and_then(|r| root.strip_prefix(r).ok()).filter(|rel| !rel.as_os_str().is_empty()) {
-                    Some(rel) => {
-                        let rel = rel.to_string_lossy().replace('\\', "/");
-                        globs.into_iter().map(|g| if g.starts_with('/') { format!("/{rel}{g}") } else { g }).collect()
-                    }
-                    None => globs,
+        let Ok(p) = project else { return ide_vfs::read_dir(&path, &[]) };
+        // An attached project's folders follow its own exclusions.
+        let root = p.root_of(&path);
+        let globs = p.exclude_globs_in(&root);
+        // `read_dir` matches relative to the enclosing repository: re-anchor
+        // root patterns (`/build`) when the project is a repo subfolder. The
+        // watcher already found the project folder's repository; on a network
+        // share each `.git` probe up the tree is a round trip.
+        let repo = if root == p.root && p.watcher.root() == p.root {
+            p.watcher.repo_root().map(Path::to_path_buf)
+        } else {
+            root.ancestors().find(|d| d.join(".git").exists()).map(Path::to_path_buf)
+        };
+        let excludes =
+            match repo.as_deref().and_then(|r| root.strip_prefix(r).ok()).filter(|rel| !rel.as_os_str().is_empty()) {
+                Some(rel) => {
+                    let rel = rel.to_string_lossy().replace('\\', "/");
+                    globs.into_iter().map(|g| if g.starts_with('/') { format!("/{rel}{g}") } else { g }).collect()
                 }
-            })
-            .unwrap_or_default();
-        ide_vfs::read_dir(&path, &excludes)
+                None => globs,
+            };
+        p.watcher.read_dir(&path, &excludes)
     })
     .await
 }

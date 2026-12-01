@@ -344,15 +344,18 @@ impl TerminalManager {
             resolve_cwd(&options.cwd)
         };
         cmd.cwd(&cwd);
-        // In a project folder: the project's environment (its direnv `.envrc`) too.
-        for (k, v) in ide_core::process::host_env_fixes_in(&cwd) {
-            match v {
-                Some(v) => cmd.env(k, v),
-                None => cmd.env_remove(k),
-            }
+        // portable-pty starts from a base env that re-reads HKCU\Environment on
+        // Windows. A REG_MULTI_SZ value's interior NULs split the environment
+        // block and CreateProcessW fails with os error 87 (#6806). Build the
+        // child's environment from sanitized host vars instead.
+        cmd.env_clear();
+        for (k, v) in ide_core::process::spawnable_host_vars_in(&cwd) {
+            cmd.env(k, v);
         }
         for (k, v) in env {
-            cmd.env(k, v);
+            if ide_core::process::is_spawnable_env_pair(std::ffi::OsStr::new(&k), std::ffi::OsStr::new(&v)) {
+                cmd.env(k, v);
+            }
         }
         apply_powershell_env(&shell, &mut cmd);
 
@@ -1416,6 +1419,62 @@ mod tests {
         let _ = wait_exit(&h, info.id);
         let rest: String = rx.try_iter().collect();
         assert!(format!("{out}{rest}").contains("\x1b]7;file://"), "{out:?}");
+    }
+
+    /// Shell integration in a real shell: OSC 133 B after the prompt, the Python environment at
+    /// each prompt, and the key Run Highlighted Command clears the line with, in emacs and vi
+    /// command mode (where Ctrl-E Ctrl-U would not), so the next Enter runs nothing.
+    #[cfg(unix)]
+    fn check_prompt_integration(shell: &str, vi: &str) {
+        if !Path::new(shell).exists() {
+            return;
+        }
+        let home = std::env::temp_dir().join(format!("openidea-prompt-test-{}-{}", std::process::id(), vi.len()));
+        std::fs::create_dir_all(&home).unwrap();
+        for vi_mode in [false, true] {
+            let h = harness();
+            let mut opts = sh("");
+            opts.shell = Some(shell.into());
+            opts.args = Vec::new();
+            opts.shell_integration = true;
+            opts.env.insert("HOME".into(), home.to_string_lossy().into_owned());
+            opts.env.insert("ZDOTDIR".into(), home.to_string_lossy().into_owned());
+            opts.env.insert("VIRTUAL_ENV".into(), "/tmp/openidea-venv".into());
+            let (info, rx) = spawn_collect(&h, opts);
+            let mut out = read_until(&rx, "\x1b]133;B\x07");
+            if vi_mode {
+                h.manager.write(info.id, &format!("{vi}\n")).unwrap();
+                out += &read_until(&rx, "\x1b]133;B\x07");
+            }
+            h.manager.write(info.id, "echo RAN_$((40+2))").unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            if vi_mode {
+                h.manager.write(info.id, "\x1b").unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            h.manager.write(info.id, "\x1b[9999~").unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            h.manager.write(info.id, "\n").unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            h.manager.write(info.id, "exit\n").unwrap();
+            let _ = wait_exit(&h, info.id);
+            out.extend(rx.try_iter());
+            assert!(out.contains("\x1b]133;OpenIDEA;Env;VIRTUAL_ENV=/tmp/openidea-venv\x07"), "{shell}: {out:?}");
+            assert!(!out.contains("RAN_42"), "{shell} (vi: {vi_mode}) ran the cleared line: {out:?}");
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bash_integration_marks_the_prompt_and_clears_the_line() {
+        check_prompt_integration("/bin/bash", "set -o vi");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn zsh_integration_marks_the_prompt_and_clears_the_line() {
+        check_prompt_integration("/bin/zsh", "bindkey -v");
     }
 
     #[test]

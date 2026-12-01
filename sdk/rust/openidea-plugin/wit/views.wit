@@ -1,4 +1,4 @@
-package openidea:plugin@1.18.0;
+package openidea:plugin@1.19.0;
 
 /// Declarative views: tool windows declared
 /// under `[[contributes.views]]` and custom editors under
@@ -203,8 +203,20 @@ interface views {
 /// The plugin's own settings (`[contributes.settings]`), as the user set them
 /// (project over global) or the schema's default.
 interface settings {
+    use types.{error};
+
     /// The value of `key` as JSON (`true`, `3`, `"text"`), none if unknown.
     get: func(key: string) -> option<string>;
+    /// Opens Settings at one of the plugin's own pages in the window the
+    /// current command or event came from (API 1.19): `page` is the `id` of a
+    /// `[[contributes.settings.pages]]` entry, none for the plugin's settings
+    /// node itself. `invalid` outside a window's command or event, `not-found`
+    /// for a page the plugin does not declare (or without `[contributes.settings]`).
+    open: func(page: option<string>) -> result<_, error>;
+    /// Opens Settings › Plugins at this plugin's permissions, where the user
+    /// grants an optional capability it lacks (API 1.19). `invalid` outside a
+    /// window's command or event.
+    open-permissions: func() -> result<_, error>;
 }
 
 /// Optional export (world `plugin-views`): content of declared views and

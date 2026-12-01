@@ -32,6 +32,19 @@ describe("missing debug adapters", () => {
     );
   });
 
+  it("offers CodeLLDB when a C/C++ launch finds no debugger on its host (#7001)", () => {
+    const e = unavailable(
+      "No C/C++ debugger found: lldb-dap and CodeLLDB are not installed, and GDB 12.1 cannot debug through DAP (it needs GDB 14 or newer). Install CodeLLDB, or install lldb-dap or GDB 14 or newer on this host",
+    );
+    expect(missingAdapter("lldb-dap", e)).toMatchObject({
+      tool: "codelldb",
+      title: "No C/C++ debugger found",
+      action: "Install CodeLLDB and Debug",
+      body: e.message,
+    });
+    expect(missingAdapter("lldb-dap", invalid(e.message))).toBeNull();
+  });
+
   it("offers the managed install of the missing php-debug adapter", () => {
     const e = unavailable(
       "debug adapter `php-debug` not found (`php-debug-adapter` is neither installed by OpenIDEA nor on PATH). Install PHP Debug (Xdebug) in Settings › Languages & Frameworks › Language Servers, and enable Xdebug",

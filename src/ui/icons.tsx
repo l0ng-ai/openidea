@@ -345,6 +345,7 @@ const ICONS = {
   refresh: "general/refresh",
   quote: "openidea/general/quote",
   settings: "general/settings",
+  "project-structure": "general/projectStructure",
   help: "openidea/general/help",
   "page-first": "openidea/general/pageFirst",
   "page-last": "openidea/general/pageLast",
@@ -408,6 +409,7 @@ const ICONS = {
   keyboard: "general/keyboard",
   bulb: "codeInsight/intentionBulb",
   "bulb-fix": "codeInsight/quickfixBulb",
+  skills: "openidea/agents/skills",
   package: "nodes/package",
   plugin: "nodes/plugin",
   "soft-wrap": "general/softWrap",
@@ -523,6 +525,7 @@ const ICONS = {
   "restart-debug-filled": "run/restartDebug_stroke",
   "stop-filled": "run/stop_stroke",
   resume: "run/resume",
+  "agent-resume": "openidea/agents/resume",
   pause: "run/pause",
   "thread-running": "openidea/debugger/threadRunning",
   "thread-suspended": "openidea/debugger/threadSuspended",
@@ -1180,7 +1183,7 @@ const EXT_ICONS = table({
   "file-freemarker": "ftl ftlh ftlx",
   "file-astro": "astro",
   "file-json":
-    "json jsonc json5 jsonl ndjson geojson topojson webmanifest har avsc code-workspace code-snippets map uproject uplugin",
+    "json jsonc json5 jsonl ndjson geojson topojson webmanifest har avsc code-workspace code-snippets map uproject uplugin xcstrings",
   "file-md": "md mdx markdown mdown mkd mkdn mdwn ronn workbook",
   "file-word": "doc docx rtf odt",
   "file-pdf": "pdf",
@@ -1190,14 +1193,14 @@ const EXT_ICONS = table({
   "file-text": "txt text",
   "file-log": "log",
   "file-csv": "csv tsv",
-  "file-html": "html htm shtml html.tmpl djhtml",
+  "file-html": "html htm shtml html.tmpl djhtml jinja jinja2 j2",
   "file-xhtml": "xhtml",
   "file-css": "css pcss postcss",
   "file-less": "less",
   "file-sass": "sass",
   "file-scss": "scss",
   "file-xml":
-    "xml xsl xslt plist csproj fsproj vbproj props targets nuspec xaml axaml resx wsdl fxml iml jnlp rss atom " +
+    "xml xsl xslt plist entitlements xcprivacy csproj fsproj vbproj props targets nuspec xaml axaml resx wsdl fxml iml jnlp rss atom " +
     "xliff xlf storyboard xib tld pom",
   "file-xsd": "xsd",
   "file-shell": "sh bash zsh ksh ash dash bats fish command",
@@ -1208,11 +1211,11 @@ const EXT_ICONS = table({
   "file-proto": "proto",
   "file-image": "png jpg jpeg gif svg webp ico icns bmp tif tiff avif",
   "file-archive": "zip tar gz tgz bz2 xz zst 7z rar jar war whl egg",
-  "file-config": "ini cfg conf cnf inf reg url desktop service socket timer config",
+  "file-config": "ini cfg conf cnf inf reg url desktop service socket timer config xcconfig",
   "file-dotenv": "env",
   "file-lock": "lock lockb",
   "file-ignored": "dockerignore gitignore",
-  "file-properties": "properties prefs",
+  "file-properties": "properties prefs strings",
   "file-font": "ttf otf woff woff2",
   "file-patch": "patch diff rej",
   "file-java": "java",
@@ -1270,6 +1273,8 @@ const EXT_ICONS = table({
 
 /** Source files for languages without a file-type icon. */
 const CODE_EXT = new Set(["nim", "wit", "wat", "sol", "v", "sv"]);
+const JINJA_EXT = new Set(["jinja", "jinja2", "j2"]);
+const GENERIC_ICONS: ReadonlySet<IconName> = new Set(["file-text", "file-unknown", "file-code"]);
 
 let iconOverride: ((fileName: string) => IconName | null) | null = null;
 
@@ -1334,6 +1339,11 @@ export function fileIconName(fileName: string, path: string | null = null): Icon
   const dot = lower.lastIndexOf(".");
   if (dot <= 0) return "file-text";
   const ext = lower.slice(dot + 1);
+  // A Jinja2 template has the icon of what it renders (`nginx.conf.j2`); HTML when the name doesn't tell.
+  if (JINJA_EXT.has(ext)) {
+    const inner = fileIconName(fileName.slice(0, dot));
+    if (!GENERIC_ICONS.has(inner)) return inner;
+  }
   const prev = lower.lastIndexOf(".", dot - 1);
   const ext2 = prev > 0 ? lower.slice(prev + 1) : undefined;
   const icon = (ext2 && EXT_ICONS[ext2]) || EXT_ICONS[ext];

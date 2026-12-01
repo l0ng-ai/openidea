@@ -37,6 +37,15 @@ const DISCOVER_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(5) } else
 const EARLY_CANCEL: Duration = Duration::from_secs(2);
 const EXIT_GRACE: Duration = Duration::from_millis(100);
 
+/// Copilot's configuration directory (`COPILOT_HOME`, otherwise `<home>/.copilot`).
+pub(crate) fn config_dir(env: &[(String, String)], home: Option<&Path>) -> Option<PathBuf> {
+    env.iter()
+        .find(|(key, _)| key == "COPILOT_HOME")
+        .map(|(_, value)| PathBuf::from(value))
+        .or_else(|| std::env::var_os("COPILOT_HOME").map(PathBuf::from))
+        .or_else(|| home.map(|home| home.join(".copilot")))
+}
+
 /// Pre-session discovery result for `Shared::fetch_settings`.
 pub(crate) struct Discovered {
     pub commands: Vec<Value>,
@@ -462,6 +471,38 @@ fn apply_skills(params: &Value, req: &mut Value) {
     }
 }
 
+/// Applies `_meta.openidea.memory` to Copilot's `session.create` / `session.resume` payload:
+/// gates `store_memory` when auto-memory is `ReadOnly` or `Off`, disables custom instructions
+/// when all workspace/user instructions are muted, and appends shared OpenIDEA memories.
+fn apply_memory(params: &Value, req: &mut Value) {
+    let Some(mem) = params.pointer("/_meta/openidea/memory") else {
+        return;
+    };
+    if mem.get("copilotExcludeStoreMemory").and_then(Value::as_bool) == Some(true) {
+        let mut excluded: Vec<String> = req
+            .get("excludedTools")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        if !excluded.iter().any(|t| t == "store_memory") {
+            excluded.push("store_memory".into());
+        }
+        req["excludedTools"] = json!(excluded);
+    }
+    if mem.get("copilotDisableCustomInstructions").and_then(Value::as_bool) == Some(true) {
+        req["customInstructions"] = json!(false);
+    }
+    if let Some(sys) = mem.get("copilotSystemMessage").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        req["systemMessage"] = json!({
+            "mode": "append",
+            "content": sys,
+        });
+    }
+}
+
 fn invalid(message: impl Into<String>) -> ResponseError {
     error(codes::INVALID_PARAMS, message)
 }
@@ -519,6 +560,7 @@ impl CopilotShim {
             "initialize" => self.initialize().await,
             "session/new" => self.new_session(&params).await,
             "session/load" => self.load_session(&params).await,
+            "session/fork" => self.fork_session(&params).await,
             "session/set_config_option" => self.set_config(&params).await,
             "session/prompt" => self.prompt(&params, false).await,
             "_openidea/steer" => self.prompt(&params, true).await,
@@ -537,7 +579,7 @@ impl CopilotShim {
                 "loadSession": true,
                 "promptCapabilities": { "image": true, "audio": false, "embeddedContext": true },
                 "mcpCapabilities": { "http": true, "sse": true, "stdio": true },
-                "sessionCapabilities": { "close": {}, "list": {} },
+                "sessionCapabilities": { "fork": {}, "close": {}, "list": {} },
                 "_meta": { "openidea": { "steer": true, "backgroundTasks": true, "contextUsage": true } },
             },
             "agentInfo": {
@@ -588,6 +630,7 @@ impl CopilotShim {
             req["disabledMcpServers"] = disabled;
         }
         apply_skills(params, &mut req);
+        apply_memory(params, &mut req);
 
         let created = self.call("session.create", req).await?;
         let session_id = created
@@ -616,6 +659,25 @@ impl CopilotShim {
 
     async fn load_session(self: &Arc<Self>, params: &Value) -> Result<Value, ResponseError> {
         let session_id = str_param(params, "sessionId")?.to_owned();
+        let loaded = self.resume_session(params, &session_id).await?;
+        let actual_id = loaded.get("sessionId").and_then(Value::as_str).unwrap_or(&session_id).to_owned();
+        self.replay_history(&actual_id).await;
+        Ok(loaded)
+    }
+
+    async fn fork_session(self: &Arc<Self>, params: &Value) -> Result<Value, ResponseError> {
+        let source = str_param(params, "sessionId")?;
+        let forked = self.call("sessions.fork", json!({ "sessionId": source })).await?;
+        let target = forked
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| error(codes::INTERNAL_ERROR, "Copilot fork returned no sessionId"))?
+            .to_owned();
+        self.resume_session(params, &target).await
+    }
+
+    async fn resume_session(self: &Arc<Self>, params: &Value, session_id: &str) -> Result<Value, ResponseError> {
         let cwd = str_param(params, "cwd")?;
         let catalog = self.models().await?;
         let defaults = fetch_user_defaults(self.copilot(), &self.args).await;
@@ -639,9 +701,11 @@ impl CopilotShim {
             req["disabledMcpServers"] = disabled;
         }
         apply_skills(params, &mut req);
+        apply_memory(params, &mut req);
 
         let resumed = self.call("session.resume", req).await?;
-        if let Ok(current) = self.call("session.model.getCurrent", json!({ "sessionId": session_id })).await {
+        let actual_id = resumed.get("sessionId").and_then(Value::as_str).unwrap_or(session_id).to_owned();
+        if let Ok(current) = self.call("session.model.getCurrent", json!({ "sessionId": actual_id })).await {
             if let Some(model_id) = current.get("modelId").or_else(|| current.get("model")).and_then(Value::as_str) {
                 let _ = settings.set(&catalog, MODEL, model_id);
             }
@@ -652,7 +716,6 @@ impl CopilotShim {
                 let _ = settings.set(&catalog, CONTEXT_TIER, tier);
             }
         }
-        let actual_id = resumed.get("sessionId").and_then(Value::as_str).unwrap_or(&session_id).to_owned();
         let options = models::config_options(&catalog, &settings);
         self.state.lock().sessions.insert(actual_id.clone(), SessionEntry::new(settings));
         self.publish_commands(&actual_id, cwd);
@@ -661,6 +724,28 @@ impl CopilotShim {
             "sessionId": actual_id,
             "configOptions": options,
         }))
+    }
+
+    async fn replay_history(&self, session_id: &str) {
+        let history = match self.call("session.getMessages", json!({ "sessionId": session_id })).await {
+            Ok(history) => history,
+            Err(error) => {
+                tracing::warn!("copilot session {session_id}: could not load history: {}", error.message);
+                return;
+            }
+        };
+        let events = history.get("events").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let updates = {
+            let mut state = self.state.lock();
+            let Some(entry) = state.sessions.get_mut(session_id) else { return };
+            events
+                .iter()
+                .flat_map(|event| entry.translator.translate_history(session_id, event, None).updates)
+                .collect::<Vec<_>>()
+        };
+        for (target_session, update) in updates {
+            self.send_update(&target_session, update);
+        }
     }
 
     fn sync_usage_metrics(self: &Arc<Self>, session_id: &str) {

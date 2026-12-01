@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { renderMath } from "@/editor/lsp/markdownMath";
+import { renderMath } from "@/editor/lsp/renderMarkdownMath";
 import { renderMathSvg } from "./mathSvg";
 import { renderMarkdown } from "./render";
 

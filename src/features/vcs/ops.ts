@@ -24,6 +24,7 @@ import { flushChangelists } from "./changelists";
 import { pushHistoryRepo, rememberPushTarget } from "./pushHistory";
 import { describePush, formatPushOutcomes, partialPushReport, pushedCommits, type RepoPushOutcome } from "./pushReport";
 import { cancelIncomingCheck } from "./incomingRequest";
+import { githubHttpsFailureHelp } from "./githubHttpsFailure";
 import { beginGitWork, conflictedFiles, currentRepo, refreshNow, repoName, repoOf, useVcs } from "./store";
 
 // ---------------------------------------------------------------------------
@@ -188,6 +189,9 @@ const REMOTE_TITLE: Record<RemoteOp["op"], [string, string]> = {
   pull: ["Updating project", "Update"],
   updateProjectBranch: ["Updating project", "Update"],
   updateSubmodule: ["Updating project", "Update"],
+  pullLfs: ["Pulling LFS objects", "Pull LFS Objects"],
+  initSubmodules: ["Initializing submodules", "Initialize Submodules"],
+  syncSubmodules: ["Syncing submodule URLs", "Sync Submodule URLs"],
   resetToUpstream: ["Updating project", "Update"],
   pullFrom: ["Pulling", "Pull"],
   push: ["Pushing", "Push"],
@@ -400,7 +404,13 @@ export async function runRemoteRound<Op extends RemoteOp>(
                   ? "pull"
                   : op.op === "updateSubmodule"
                     ? "submodule update"
-                    : op.op;
+                    : op.op === "initSubmodules"
+                      ? "submodule update --init --recursive"
+                      : op.op === "syncSubmodules"
+                        ? "submodule sync --recursive"
+                        : op.op === "pullLfs"
+                          ? "lfs pull"
+                          : op.op;
       const description = target.detail ?? name ?? detail;
       logConsole("cmd", `git ${command}${description ? ` (${description})` : ""}`);
       if ((op.op === "updateProjectBranch" || (op.op === "pull" && !op.expectedBranch)) && targets.length > 1) {
@@ -542,6 +552,13 @@ export async function runRemoteRound<Op extends RemoteOp>(
             : first.op === "unshallow"
               ? tx("Could not fetch full Git history")
               : `${doneTitle} failed`;
+        const help = await githubHttpsFailureHelp(remaining.map(({ error }) => errorMessage(error)));
+        if (cancelRequested || useProject.getState().project !== project)
+          throw new IpcError({ kind: "cancelled", message: "cancelled" });
+        const actions = [
+          ...(partial || isFetch ? [gitConsoleNotificationAction()] : []),
+          ...(help ? [help.action] : []),
+        ];
         notify({
           level: "error",
           key: "vcs.remote",
@@ -552,9 +569,9 @@ export async function runRemoteRound<Op extends RemoteOp>(
                 ? tx(message)
                 : message,
             )
-            .concat(pruned)
+            .concat(pruned, help ? [help.message] : [])
             .join("\n"),
-          actions: partial || isFetch ? [gitConsoleNotificationAction()] : undefined,
+          actions: actions.length ? actions : undefined,
         });
       }
       if (!reported && isUpdate(first) && updated.length) await notifyUpdated(updated, "vcs.remote.updated");

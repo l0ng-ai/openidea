@@ -15,21 +15,22 @@ pub(crate) fn enabled(server_root: &Path) -> bool {
     if ide_language::marked_root(None, server_root, &markers).is_some() {
         return true;
     }
-    // ponytail: bounded walk, as for the path aliases; deeper workspace members go without.
+    files_below(server_root, "tsconfig.json")
+        .any(|p| p.parent().is_some_and(|dir| ide_language::marked_root(Some(dir), dir, &markers).is_some()))
+}
+
+/// The files named `name` in `root` and the packages below it, outside `node_modules`.
+pub(crate) fn files_below(root: &Path, name: &'static str) -> impl Iterator<Item = std::path::PathBuf> {
+    // A bounded walk, as for the path aliases; deeper workspace members are not seen.
     const MAX_DEPTH: usize = 4;
     const MAX_ENTRIES: usize = 50_000;
-    let mut walker = ignore::WalkBuilder::new(server_root);
+    let mut walker = ignore::WalkBuilder::new(root);
     walker
         .max_depth(Some(MAX_DEPTH))
-        .require_git(ide_core::ignored::inside_git_repo(server_root))
+        .require_git(ide_core::ignored::inside_git_repo(root))
         .follow_links(false)
         .filter_entry(|e| e.file_name() != "node_modules");
-    walker
-        .build()
-        .take(MAX_ENTRIES)
-        .flatten()
-        .filter(|e| e.file_name() == "tsconfig.json")
-        .any(|e| e.path().parent().is_some_and(|dir| ide_language::marked_root(Some(dir), dir, &markers).is_some()))
+    walker.build().take(MAX_ENTRIES).flatten().filter(move |e| e.file_name() == name).map(|e| e.into_path())
 }
 
 /// vtsls `globalPlugins` entry of the plugin installed under `location` (the folder holding its

@@ -1630,6 +1630,37 @@ describe("marketplace", () => {
       stop();
     });
 
+    it("shows a plugin's own reason below the IDE's description of a permission", async () => {
+      updatesBackend({
+        b: preview("b", "2.0.0", {
+          needsConsent: true,
+          capabilities: [
+            {
+              id: "net:api.example",
+              description: "Connect to api.example",
+              risk: "medium",
+              optional: true,
+              granted: false,
+              reason: "Fetches the schema you pick.",
+              reasonLocales: {},
+            },
+            { id: "storage", description: "Store data", risk: "low", optional: true, granted: false },
+          ],
+        }),
+      });
+      const stop = provideConsentDialog();
+      render(<ConsentDialogHost />);
+      const done = installFromDisk("b");
+      const reason = await screen.findByText("Fetches the schema you pick.");
+      expect(reason.closest("p")).toHaveTextContent("The plugin says: Fetches the schema you pick.");
+      expect(screen.getByText("Connect to api.example")).toBeInTheDocument();
+      // Only the capability that has one shows a reason.
+      expect(screen.getAllByText("The plugin says:")).toHaveLength(1);
+      await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));
+      await done.catch(() => {});
+      stop();
+    });
+
     it("lets the install consent dialog select and clear all optional permissions at once", async () => {
       const consents = updatesBackend({
         b: preview("b", "2.0.0", {

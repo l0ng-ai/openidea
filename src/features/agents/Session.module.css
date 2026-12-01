@@ -28,8 +28,14 @@
 .fitWidth .stream > * {
   width: 100%;
 }
-.fitWidth .userMessage > .user {
+.fitWidth .userMessage > .user,
+.fitWidth .userMessage > .editCard,
+.fitWidth .userMessage > .editNote,
+.fitWidth .userMessage > .editError {
   max-width: var(--session-card-width);
+}
+.fitWidth .userMessage > .editCard {
+  width: var(--edit-width, var(--session-card-width));
 }
 .fitWidth .composerArea {
   max-width: none;
@@ -149,18 +155,27 @@
   color: var(--fg-subtle);
 }
 
-/* The archived-task notice: an editor notification banner above the conversation. */
+/* Inset session notices share the composer and permission card geometry. */
 .banner {
   flex: none;
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--space-1) var(--space-2);
-  min-height: 36px;
-  padding: 9px 12px;
+  min-height: calc(var(--h-control) + var(--space-2) * 2);
+  padding: var(--space-1-5) var(--space-2);
   background: var(--bg-feedback-warning);
-  border-bottom: 1px solid var(--border-feedback-warning);
+  border: 1px solid var(--border-feedback-warning);
+  border-radius: var(--radius-control);
   color: var(--fg-strong);
+}
+.bannerNeutral {
+  background: var(--bg-elev);
+  border-color: var(--border-strong);
+}
+.bannerIcon {
+  flex: none;
+  color: var(--warning);
 }
 .bannerText {
   flex: 1 1 240px;
@@ -170,8 +185,41 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.bannerMeta {
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.bannerActions {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+}
 .bannerSpacer {
   flex: 1;
+}
+.recoveryDivider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-2) 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.recoveryRule {
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+.recoveryPill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 2px var(--space-2);
+  --icon-color: currentColor;
 }
 
 /* The conversation with its find bar. */
@@ -192,11 +240,17 @@
   overflow-x: hidden;
   overflow-anchor: none;
   padding: var(--space-3);
-  /* Room below the end that keeps the header of a section folded there in place (`Stream`). */
-  padding-bottom: calc(var(--space-3) + var(--stream-slack, 0px));
   display: flex;
   flex-direction: column;
   font-size: var(--agent-fs-ui, var(--fs-ui));
+}
+/* Room below the end that keeps the reader's place when the content above it gets shorter
+   (`Stream`). Not padding: a flex item is never shorter than its padding, so room taller than
+   the view would make the stream taller than its area. */
+.stream::after {
+  content: "";
+  flex: none;
+  height: var(--stream-slack, 0px);
 }
 /* Actual row heights keep WebKit's scrollbar and cross-message selections anchored. */
 .stream > * {
@@ -293,6 +347,15 @@
 }
 .userMessage > .user {
   width: fit-content;
+  max-width: min(var(--session-card-width), 720px);
+}
+.userMessage > .editCard {
+  width: var(--edit-width, min(var(--session-card-width), 720px));
+  min-width: min(100%, 220px);
+  max-width: min(var(--session-card-width), 720px);
+}
+.userMessage > .editNote,
+.userMessage > .editError {
   max-width: min(var(--session-card-width), 720px);
 }
 .userMessage > .messageHead {
@@ -475,31 +538,129 @@
   overflow-wrap: anywhere;
 }
 
+/* In-place bubble editor: matches the Islands composer frame and keeps the text origin fixed. */
+.editCard {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-tab);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border-popup);
+  cursor: text;
+  transition:
+    background var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+.editCard:focus-within {
+  background: var(--bg-field, var(--bg-button));
+  box-shadow:
+    inset 0 0 0 1px var(--focus-ring),
+    0 0 0 1px var(--focus-ring);
+}
+@media (prefers-reduced-motion: reduce) {
+  .editCard {
+    transition: none;
+  }
+}
+
+.editField {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-height: 280px;
+}
+
+.editMirror,
+.editMessage {
+  grid-area: 1 / 1;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 10px 4px;
+  border: 0;
+  font: inherit;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  box-sizing: border-box;
+}
+
+.editMirror {
+  visibility: hidden;
+  pointer-events: none;
+  max-height: 280px;
+  overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 .editMessage {
   width: 100%;
-  box-sizing: border-box;
-  padding: 6px 8px;
-  resize: vertical;
-  font: inherit;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  resize: none;
+  background: transparent;
   color: var(--fg-strong);
-  background: var(--bg-input);
-  border: 1px solid var(--accent);
-  border-radius: var(--radius-control);
+  caret-color: var(--fg-strong);
   outline: none;
 }
 
-.editBar {
+.editImages {
+  padding: 0 10px 4px;
+}
+.editImages .images {
+  margin-top: 0;
+}
+
+.editFooter {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: var(--space-2);
-  margin-top: 6px;
-  font-size: var(--fs-small);
+  padding: 2px 6px 6px 10px;
+  cursor: default;
+}
+
+.editHint {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  color: var(--fg-faint);
+  font-size: var(--fs-tiny, 11px);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.editHint kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
+  border-radius: var(--radius-small);
+  background: var(--bg-hover);
+  color: var(--fg-muted);
+  font-family: var(--font-keys, inherit);
+  font-size: var(--fs-tiny, 11px);
 }
 
 .editButtons {
-  display: flex;
-  gap: var(--space-1-5);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
   margin-left: auto;
+}
+
+.editError {
+  margin-top: var(--space-1-5);
+  font-size: var(--fs-small);
+}
+
+.editNote {
+  margin-top: var(--space-1);
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+  line-height: 1.35;
+  text-align: right;
 }
 
 .markdown {
@@ -1577,29 +1738,30 @@
   text-overflow: ellipsis;
 }
 
-/* An open AskUserQuestion: every question with its options, answered at once in the conversation. */
+/* Questions and forms use the same inset selection rows as the workbench lists. */
 .questionCard {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  padding: 12px;
+  padding: var(--space-3);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-control);
   background: var(--bg-elev);
   font-size: var(--agent-fs-ui, var(--fs-ui));
   container: question-card / inline-size;
 }
-/* A question that outlived its turn waits above the composer, at the composer's width. */
+/* A question that outlived its turn waits above the composer, at the composer's width. It scrolls within at most
+   half the window, and less when the session is shorter, so the composer and the card's buttons stay in view. */
 .questionCardPinned {
-  flex: none;
+  flex: 0 1 auto;
+  min-height: 0;
   max-height: 50vh;
   overflow-y: auto;
-  width: 100%;
+  width: calc(100% - var(--space-3) * 2);
   max-width: var(--session-content-width);
   margin: 0 auto 8px;
 }
 .fitWidth .questionCardPinned {
-  width: calc(100% - var(--space-3) * 2);
   max-width: none;
 }
 .questionTabCheck {
@@ -1634,43 +1796,43 @@
   border: 0;
 }
 .questionText {
-  margin-bottom: 6px;
+  margin-bottom: var(--space-1-5);
   padding: 0;
   color: var(--fg-strong);
+  font-weight: 600;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .questionTag {
-  margin: 0 8px 0 0;
-  padding: 1px 6px;
+  margin: 0 var(--space-2) 0 0;
+  padding: 1px var(--space-1-5);
   border-radius: var(--radius-small);
   background: var(--bg-hover);
   color: var(--fg-muted);
   font-size: var(--agent-fs-small, var(--fs-small));
+  font-weight: 400;
 }
 .questionLabel .questionTag {
-  margin: 0 0 0 8px;
+  margin: 0 0 0 var(--space-2);
 }
 .question .questionOption {
   display: flex;
   align-items: flex-start;
-  padding: 8px 10px;
-  border-radius: var(--radius-row);
+  min-height: var(--h-list-row);
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-selection);
 }
-/* Each option is a card of its own: separate targets, not one list with hairlines. */
-.question .questionChoices > * {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-row);
+.question .questionOption:not(:has(input:disabled)):hover {
+  background: var(--bg-tree-hover);
 }
-.question .questionChoices > *:hover {
-  border-color: var(--border-strong);
+.question .questionOption:has(input:checked) {
+  background: var(--bg-tree-selected);
 }
-.question .questionChoices > *:has(input:checked) {
-  border-color: var(--accent);
-  background: var(--bg-hover);
+.question .questionOption:has(input:checked):hover {
+  background: var(--bg-tree-selected);
 }
-.question .questionOption:hover {
-  background: var(--bg-hover);
+.question .questionOption:has(input:disabled) {
+  opacity: 0.6;
 }
 .questionOption > :first-child {
   margin-top: 1px;
@@ -1706,8 +1868,11 @@
   color: var(--fg-subtle);
   font-size: var(--agent-fs-small, var(--fs-small));
 }
+.questionOption:has(input:checked) :is(.questionDescription, .questionKey) {
+  color: var(--fg);
+}
 .questionOther {
-  margin: 2px 0 0 30px;
+  margin: var(--space-0-5) 0 0 calc(16px + var(--space-2) * 2);
 }
 .questionBody {
   display: flex;
@@ -1734,7 +1899,7 @@
 .questionPreview {
   display: grid;
   min-width: 0;
-  margin: 0 0 0 30px;
+  margin: 0 0 0 calc(16px + var(--space-2) * 2);
 }
 .questionPreviewItem {
   display: flex;
@@ -2214,6 +2379,17 @@
   gap: var(--space-2);
   color: var(--fg-secondary);
   font-size: var(--fs-small);
+}
+.contextBreakdownLink {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  cursor: pointer;
+}
+.contextBreakdownLink:hover {
+  text-decoration: underline;
 }
 .contextBreakdownShare {
   color: var(--fg);

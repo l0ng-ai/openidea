@@ -21,6 +21,24 @@ Installing a package, or allowing a linked or project plugin to run, opens a dia
 - a risk badge: **Low**, **Medium** or **High**;
 - a checkbox for **optional** capabilities (low-risk ones are pre-checked) or a bullet for **required** ones, which you accept by installing.
 
+### Explaining why (API 1.19)
+
+The description comes from the IDE and says what a capability allows, not what your plugin does with it. Add one sentence per capability under `[capabilities.reasons]`, so the user can judge what refusing it costs:
+
+```toml
+[capabilities]
+required = ["project.read"]
+optional = ["net:127.0.0.1", "clipboard.read"]
+
+[capabilities.reasons]
+"net:127.0.0.1" = "Connects to the SQL capture port of the local Java agent. Without it, paste the console log instead."
+"clipboard.read" = "Imports a log you copied, on the Log to SQL tab only."
+```
+
+The dialog and the plugin's details in **Settings › Plugins** show it below the IDE's description, marked as the plugin's own words; it never replaces that description. Keys must be capabilities listed under `required` or `optional`, or ones a contribution brings (`java.agent` from `[[contributes.javaAgents]]`, `project.read` from `[[contributes.documentIndexers]]`), and each reason is 1 to 500 characters. Translate it like the plugin's other strings, with the English text as the key in `locales/<tag>.json`.
+
+When code finds an optional capability refused, `host::open_permissions()` opens **Settings › Plugins** at the plugin's permissions, so a notice can offer a button that goes straight there (from a command or event only).
+
 When any granted capability is high-risk, the dialog warns that _High-risk permissions are equivalent to running arbitrary code on this machine._ It also warns when the package is not signed, or is signed with a different key than the installed version (see [Policy and security](/en/plugins/publishing/policy)).
 
 Later:
@@ -31,33 +49,33 @@ Later:
 
 ## Capability reference
 
-| Capability          | Risk   | Unlocks                                                                                                                                                           | API                           |
-| ------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| `project.read`      | Low    | `Project::root`, `read_file`, `find_files`, `symbols`, `search_text`, `host::projects`, publishing diagnostics, `problems`, opening editors, decorations          | 1.0                           |
-| `project.write`     | High   | `Project::write_file`: creates and replaces text files inside the open projects, never git's own files (`.git`)                                                   | 1.3                           |
-| `editor.read`       | Low    | `TextEditor::document`, `selections`, `host::open_editors`                                                                                                        | 1.0                           |
-| `editor.write`      | Medium | `TextEditor::apply_edits`                                                                                                                                         | 1.0                           |
-| `vcs.read`          | Low    | `vcs_status`, `vcs_remotes`, `vcs_log`, `vcs_blame`, `vcs_diff`, the pending commit, before-commit checks                                                         | 1.0                           |
-| `vcs.write`         | Medium | `vcs_fetch` (trusted projects only), `host::set_commit_message`                                                                                                   | 1.0                           |
-| `build.read`        | Low    | `build_dependencies`: the Maven / Gradle dependency graph the IDE resolved; trusted projects only                                                                 | 1.10                          |
-| `storage`           | Low    | `host::storage`, 64 MiB per plugin                                                                                                                                | 1.0                           |
-| `events`            | Low    | File opened, closed and saved, files changed, editor focused, repository changed, settings changed                                                                | 1.0                           |
-| `events.input`      | Medium | `action-performed` and `input-mode-changed` events (keystrokes and editor input)                                                                                  | 1.0                           |
-| `clipboard`         | Medium | `host::copy_to_clipboard` and the clipboard API in the plugin's web views                                                                                         | 1.0                           |
-| `clipboard.read`    | Medium | `host::read_clipboard`: the clipboard's text and image, only in commands and view actions the user ran (event handlers and other unattended calls are denied)     | 1.11                          |
-| `agents`            | Medium | `host::fork_agent_session`: fork a recorded native agent session (`claude` or `codex`) into a new task in the invoking window's project; trusted projects only    | 1.18                          |
-| `secrets`           | Medium | `{{secret:<name>}}` in request headers, `secret_is_set`, `secret_set`, `secret_delete`                                                                            | 1.0                           |
-| `net:<host>`        | Medium | `host::fetch` over HTTPS (and loopback HTTP) to that host; `*.example.com` matches subdomains                                                                     | 1.0                           |
-| `net:ask`           | Medium | Ask the user at the first request to an HTTPS host that isn't declared                                                                                            | 1.5                           |
-| `net.http:<host>`   | Medium | Unencrypted HTTP to that host                                                                                                                                     | 1.4                           |
-| `database.sources`  | Medium | Manage only the plugin's own project database sources and write their credentials; trusted projects only                                                          | 1.4                           |
-| `fs.read:<path>`    | High   | `host::fs` reads outside the projects, under that path                                                                                                            | 1.0 (the `fs` interface: 1.3) |
-| `fs.write:<path>`   | High   | `host::fs` writes outside the projects, under that path; does not imply reading                                                                                   | 1.3                           |
-| `process:<program>` | High   | Run that program: `run_process`, `run_command`, `start`, terminals, language servers, debug adapters, runs                                                        | 1.0                           |
-| `lsp:<server>`      | High   | Send that running language server its own requests (`language_server_request`); trusted projects only                                                             | 1.9                           |
-| `java.agent`        | High   | Run the plugin's Java agent inside the Java applications you start (see [Java agents](#java-agents))                                                              | 1.10                          |
-| `ipc:<path>`        | High   | Local Unix sockets or Windows named pipes on the project machine                                                                                                  | 1.4                           |
-| `ide.commands`      | High   | Run any IDE action or another plugin's command as if the user chose it, including running programs, committing and pushing. The plugin's own commands are exempt. | 1.4                           |
+| Capability          | Risk   | Unlocks                                                                                                                                                                    | API                           |
+| ------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| `project.read`      | Low    | `Project::root`, `read_file`, `find_files`, `symbols`, `search_text`, `host::projects`, publishing diagnostics, `problems`, opening editors, decorations                   | 1.0                           |
+| `project.write`     | High   | `Project::write_file`: creates and replaces text files inside the open projects, never git's own files (`.git`)                                                            | 1.3                           |
+| `editor.read`       | Low    | `TextEditor::document`, `selections`, `host::open_editors`                                                                                                                 | 1.0                           |
+| `editor.write`      | Medium | `TextEditor::apply_edits`                                                                                                                                                  | 1.0                           |
+| `vcs.read`          | Low    | `vcs_status`, `vcs_remotes`, `vcs_log`, `vcs_blame`, `vcs_diff`, the pending commit, before-commit checks                                                                  | 1.0                           |
+| `vcs.write`         | Medium | `vcs_fetch` (trusted projects only), `host::set_commit_message`                                                                                                            | 1.0                           |
+| `build.read`        | Low    | `build_dependencies`: the Maven / Gradle dependency graph the IDE resolved; trusted projects only                                                                          | 1.10                          |
+| `storage`           | Low    | `host::storage`, 64 MiB per plugin                                                                                                                                         | 1.0                           |
+| `events`            | Low    | File opened, closed and saved, files changed, editor focused, repository changed, settings changed                                                                         | 1.0                           |
+| `events.input`      | Medium | `action-performed` and `input-mode-changed` events (keystrokes and editor input)                                                                                           | 1.0                           |
+| `clipboard`         | Medium | `host::copy_to_clipboard` and the clipboard API in the plugin's web views                                                                                                  | 1.0                           |
+| `clipboard.read`    | Medium | `host::read_clipboard`: the clipboard's text and image, only in commands and view actions the user ran (event handlers and other unattended calls are denied)              | 1.11                          |
+| `agents`            | Medium | `host::fork_agent_session`: fork a recorded native agent session (`claude`, `codex`, or `copilot`) into a new task in the invoking window's project; trusted projects only | 1.18                          |
+| `secrets`           | Medium | `{{secret:<name>}}` in request headers, `secret_is_set`, `secret_set`, `secret_delete`                                                                                     | 1.0                           |
+| `net:<host>`        | Medium | `host::fetch` / `host::fetch_stream` over HTTPS (and loopback HTTP) to that host; `*.example.com` matches subdomains                                                       | 1.0                           |
+| `net:ask`           | Medium | Ask the user at the first request to an HTTPS host that isn't declared                                                                                                     | 1.5                           |
+| `net.http:<host>`   | Medium | Unencrypted HTTP to that host                                                                                                                                              | 1.4                           |
+| `database.sources`  | Medium | Manage only the plugin's own project database sources and write their credentials; trusted projects only                                                                   | 1.4                           |
+| `fs.read:<path>`    | High   | `host::fs` reads outside the projects, under that path                                                                                                                     | 1.0 (the `fs` interface: 1.3) |
+| `fs.write:<path>`   | High   | `host::fs` writes outside the projects, under that path; does not imply reading                                                                                            | 1.3                           |
+| `process:<program>` | High   | Run that program: `run_process`, `run_command`, `start`, terminals, language servers, debug adapters, runs                                                                 | 1.0                           |
+| `lsp:<server>`      | High   | Send that running language server its own requests (`language_server_request`); trusted projects only                                                                      | 1.9                           |
+| `java.agent`        | High   | Run the plugin's Java agent inside the Java applications you start (see [Java agents](#java-agents))                                                                       | 1.10                          |
+| `ipc:<path>`        | High   | Local Unix sockets or Windows named pipes on the project machine                                                                                                           | 1.4                           |
+| `ide.commands`      | High   | Run any IDE action or another plugin's command as if the user chose it, including running programs, committing and pushing. The plugin's own commands are exempt.          | 1.4                           |
 
 The **API** column is the oldest plugin API the manifest may admit when it declares the capability. For example, a manifest with `net.http:` must require `engines.openidea = "^1.4"` or later; installing and `openidea-plugin check` refuse it otherwise.
 

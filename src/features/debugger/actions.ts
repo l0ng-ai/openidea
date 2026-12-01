@@ -9,6 +9,7 @@ import {
   type AttachableProcess,
   type DebugSessionId,
   type LaunchConfig,
+  type McpBreakpoint,
   type RunConfig,
   type RunId,
 } from "@/platform/ipc";
@@ -25,14 +26,18 @@ import { lineHasCode } from "./breakpoints/codeLines";
 import { canPlaceBreakpoint, templateBreakpoints } from "./breakpoints/languages";
 import {
   breakpointsOf,
+  flushBreakpoints,
   removeAllBreakpoints,
+  removeBreakpoint,
   removeFileBreakpoints,
+  setFileBreakpoints,
   setMuted,
   toggleBreakpoint,
   toggleTemporaryBreakpoint,
   updateBreakpoint,
   useBreakpoints,
 } from "./breakpoints/store";
+import { makeBreakpoint, sortByLine } from "./breakpoints/model";
 import {
   removeAllSpecial,
   removeSpecialIn,
@@ -55,6 +60,8 @@ import { cancelHotSwapBuild, reloadChangedClasses } from "./hotswap";
 import { refreshMemory, useMemory } from "./memory/memoryState";
 import { closeInstances, instancesOutdated, showInstances, showReferrers, useInstances } from "./memory/instancesState";
 import { jumpToClass } from "./memory/jumpToClass";
+import { revealMemoryView, showMemoryAt } from "./memoryView/memoryViewState";
+import { revealDisassembly } from "./disassembly/disassemblyState";
 import { captureHeap } from "./heap/heapState";
 import { stopRecording, traceStreamChain } from "./streams/streamState";
 import { isTracing, useStreamTrace } from "./streams/streamStore";
@@ -66,9 +73,9 @@ import { DEVTOOLS_WINDOWS, devToolsUrl, refreshDevTools, WIDGET_PREVIEW_WINDOW }
 import { debugUnsupportedReason, launchConfigFor, withEnvFiles } from "./launch";
 import { attachConfig } from "./attach";
 import {
-  isPythonAttachTarget,
+  isTargetAttach,
   isRemoteConfig,
-  pythonAttachConfig,
+  targetAttachConfig,
   REMOTE_JVM,
   remoteAttachConfig,
   remoteJvmTarget,
@@ -79,11 +86,13 @@ import {
   evaluate,
   isLive,
   justDetached,
+  markInstructionStep,
   pausedThread,
   rerunSession,
   revealFrame,
   rootOf,
   selectedFrame,
+  selectFrame,
   sessionSupports,
   showExecutionPoint,
   startBrowserSession,
@@ -183,6 +192,34 @@ function notSupported(what: string, s: DebugSession) {
     key: "debug.unsupported",
     title: `${what} is not supported by ${s.adapter || "this debugger"}`,
   });
+}
+
+/**
+ * View Memory: the Memory View, at `reference` (a variable's or watch's memory reference) when given.
+ * Adapters without `readMemory` (most besides the native ones) say so instead.
+ */
+function viewMemory(reference: unknown) {
+  const s = activeSession();
+  if (!s || !isLive(s)) return;
+  if (!sessionSupports("readMemory", s)) return notSupported("View Memory", s);
+  // The address field shows the address itself: entered again, it reads the same memory.
+  if (typeof reference === "string") void showMemoryAt(s.id, reference, reference);
+  revealMemoryView();
+  toolWindowService().show("debug", true);
+}
+
+/**
+ * Show Disassembly: the Disassembly view, at the frame `frameId` (from the Frames list) when given,
+ * otherwise at the selected frame. Adapters without `disassemble` say so instead.
+ */
+function showDisassembly(frameId: unknown) {
+  const s = activeSession();
+  if (!s || !isLive(s)) return;
+  if (!sessionSupports("disassemble", s)) return notSupported("Disassembly", s);
+  if (typeof frameId === "number" && s.status === "paused" && s.frames.some((f) => f.id === frameId))
+    selectFrame(s.id, frameId, false);
+  revealDisassembly();
+  toolWindowService().show("debug", true);
 }
 
 /**
@@ -490,6 +527,9 @@ async function warnWithoutXdebug(launch: LaunchConfig) {
   });
 }
 
+/** How long an agent-started debug configuration may take to attach after its Debug action. */
+const MCP_START_WAIT_MS = 120_000;
+
 export function registerDebugActions(): () => void {
   // A stream trace runs the program from the paused thread, so nothing may move it until the trace ends.
   const paused = "debugSessionPaused && !debugStreamTracing";
@@ -506,6 +546,30 @@ export function registerDebugActions(): () => void {
           title,
           resumeExecution(t.s.id, () => call(commands.debugStep(t.s.id, t.thread, kind))),
         );
+    },
+  });
+
+  // Its stop selects the frame that holds the program counter, also one without source.
+  const stepInstruction = (id: string, title: string, kind: "over" | "into", icon: string): Action => ({
+    id,
+    title,
+    category: "Debug",
+    icon,
+    keywords: ["instruction", "assembly", "disassembly", "machine code"],
+    when: paused,
+    run: () => {
+      const t = pausedTarget();
+      if (!t) return;
+      if (!sessionSupports("instructionStepping", t.s)) return notSupported(title, t.s);
+      markInstructionStep(t.s.id, true);
+      const sent = resumeExecution(t.s.id, () => call(commands.debugStepInstruction(t.s.id, t.thread, kind)));
+      void report(
+        title,
+        sent.catch((e: unknown) => {
+          markInstructionStep(t.s.id, false);
+          throw e;
+        }),
+      );
     },
   });
 
@@ -559,12 +623,109 @@ export function registerDebugActions(): () => void {
       run: ({ arg }) => report(tx("Cannot start debugging"), startConfig(arg)),
     },
     {
+      id: "debug.mcpStart",
+      title: "Debug Configuration for an Agent",
+      description:
+        "Starts the configuration chosen by the MCP server's xdebug_start_debugger_session with the IDE's Debug action and reports the session it started.",
+      category: "Debug",
+      hidden: true,
+      when: "projectOpen",
+      run: async ({ arg }) => {
+        const { config, onStarted } = arg as { config: unknown; onStarted?: (id: number) => void };
+        const before = new Set(Object.keys(useDebug.getState().sessions));
+        const name = config && typeof config === "object" && "name" in config ? String(config.name) : undefined;
+        const fresh = () =>
+          Object.values(useDebug.getState().sessions).find(
+            (s) => !before.has(String(s.id)) && (name == null || s.name === name),
+          );
+        // The Run feature's Debug action runs before-launch tasks and prepares the launch;
+        // fall back to the debugger's own start when Run is not loaded.
+        if (getAction("run.debugConfig")) await executeAction("run.debugConfig", config);
+        else await startConfig(config);
+        // A build tool's JVM attaches once it is up, after the action returns.
+        const started =
+          fresh() ??
+          (await new Promise<ReturnType<typeof fresh>>((resolve) => {
+            const timer = setTimeout(() => {
+              off();
+              resolve(undefined);
+            }, MCP_START_WAIT_MS);
+            const off = useDebug.subscribe(() => {
+              const s = fresh();
+              if (!s) return;
+              clearTimeout(timer);
+              off();
+              resolve(s);
+            });
+          }));
+        if (!started) throw new Error("The debug session did not start");
+        onStarted?.(started.id);
+      },
+    },
+    {
+      id: "debug.mcpSetBreakpoint",
+      title: "Set a Breakpoint for an Agent",
+      description: "Applies one breakpoint edit to the editor's current list and mirrors it to the backend.",
+      category: "Debug",
+      hidden: true,
+      when: "projectOpen",
+      run: async ({ arg }) => {
+        const { path, breakpoint } = arg as { path: string; breakpoint: McpBreakpoint };
+        await flushBreakpoints();
+        const line = Math.max(0, breakpoint.line - 1);
+        const list = breakpointsOf(path).filter((b) => b.line !== line);
+        setFileBreakpoints(
+          path,
+          sortByLine([
+            ...list,
+            makeBreakpoint(line, {
+              enabled: breakpoint.enabled !== false,
+              condition: breakpoint.condition ?? null,
+              hitCondition: breakpoint.hitCondition ?? null,
+              logMessage: breakpoint.logMessage ?? null,
+              // A log message makes a logpoint (DAP never suspends for it).
+              suspend: breakpoint.logMessage ? false : undefined,
+            }),
+          ]),
+        );
+        await flushBreakpoints();
+      },
+    },
+    {
+      id: "debug.mcpRemoveBreakpoints",
+      title: "Remove Breakpoints for an Agent",
+      description: "Removes one line, a file's breakpoints or all of them from the editor's current list.",
+      category: "Debug",
+      hidden: true,
+      when: "projectOpen",
+      run: async ({ arg }) => {
+        const { path, line } = arg as { path: string | null; line: number | null };
+        await flushBreakpoints();
+        if (path == null) removeAllBreakpoints();
+        else if (line == null) removeFileBreakpoints(path);
+        else {
+          const found = breakpointsOf(path).find((b) => b.line === line - 1);
+          if (found) removeBreakpoint(path, found.id);
+        }
+        await flushBreakpoints();
+      },
+    },
+    {
+      id: "debug.mcpFlushBreakpoints",
+      title: "Flush Agent Breakpoints",
+      description: "Mirrors the editor's pending breakpoint edits to the backend before an agent reads them.",
+      category: "Debug",
+      hidden: true,
+      when: "projectOpen",
+      run: () => flushBreakpoints(),
+    },
+    {
       id: "debug.attach",
       title: "Attach Debugger",
       category: "Debug",
       hidden: true,
-      // Also debugpy to a Python program in a run target's container
-      // (arg: { name, adapter: "debugpy", hostName, port, remoteRoot, process }).
+      // Also debugpy or js-debug to a Python or Node.js program on a run target
+      // (arg: { name, adapter: "debugpy" | "js-debug", hostName, port, remoteRoot, process }).
       // Also a process from Attach to Process (arg: { attachable, process, runConfig }).
       description:
         "Attach the Java debugger to a JVM listening for JDWP (arg: { name, module, hostName, port, process })",
@@ -576,7 +737,7 @@ export function registerDebugActions(): () => void {
             if (!root) return;
             let launch: LaunchConfig;
             if (isAttachableTarget(arg)) launch = await attachConfig(arg.attachable, root);
-            else if (isPythonAttachTarget(arg)) launch = pythonAttachConfig(arg, root);
+            else if (isTargetAttach(arg)) launch = targetAttachConfig(arg, root);
             else if (isJavaAttachTarget(arg)) launch = await javaAttachConfig(arg, root);
             else return;
             const process = (arg.process ?? null) as RunId | null;
@@ -905,6 +1066,17 @@ export function registerDebugActions(): () => void {
     step("debug.stepOver", "Step Over", "over", "step-over"),
     step("debug.stepInto", "Step Into", "into", "step-into"),
     step("debug.stepOut", "Step Out", "out", "step-out"),
+    stepInstruction("debug.stepOverInstruction", "Step Over Instruction", "over", "step-over"),
+    stepInstruction("debug.stepIntoInstruction", "Step Into Instruction", "into", "step-into"),
+    {
+      // The Frames list passes the frame; without one, the selected frame.
+      id: "debug.showDisassembly",
+      title: "Show Disassembly",
+      category: "Debug",
+      keywords: ["assembly", "instructions", "machine code", "asm", "program counter"],
+      when: "debugSessionActive",
+      run: ({ arg }) => showDisassembly(arg),
+    },
     {
       id: "debug.forceStepOver",
       title: "Force Step Over",
@@ -1209,6 +1381,15 @@ export function registerDebugActions(): () => void {
         removeFileBreakpoints(path);
         removeSpecialIn(path);
       },
+    },
+    {
+      // Variables and watches pass their memory reference; without one the Memory View opens on its address field.
+      id: "debug.viewMemory",
+      title: "View Memory",
+      category: "Debug",
+      keywords: ["memory", "hex", "bytes", "address", "pointer", "dump"],
+      when: "debugSessionActive",
+      run: ({ arg }) => viewMemory(arg),
     },
     {
       id: "debug.evaluate",

@@ -1442,3 +1442,45 @@ async fn an_ephemeral_session_is_not_saved() {
     let args = cli.launched.lock()[0].clone();
     assert!(args.contains(&"--no-session-persistence".to_owned()), "{args:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn session_merges_skills_and_memory_into_claude_settings_and_add_dir_env() {
+    let cli = replay_cli(load_fixture("simple"));
+    let (config, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let cwd_path = std::fs::canonicalize(cwd.path()).unwrap();
+    let h =
+        Harness::connect(cli.clone(), config.path().into(), config.path().join("pending"), cwd_path, Vec::new()).await;
+    let params = json!({
+        "cwd": h.cwd,
+        "mcpServers": [],
+        "_meta": {
+            "openidea": {
+                "skills": {
+                    "claudeAddDir": "/tmp/farm-skills",
+                    "claudeSettings": "{\"skillOverrides\":{\"tdd\":\"user-invocable-only\"}}"
+                },
+                "memory": {
+                    "autoMemory": "readOnly",
+                    "claudeAutoMemory": false,
+                    "claudeMdExcludes": ["/repo/CLAUDE.local.md"],
+                    "claudeInstructionFiles": "claude-md-and-agents-md",
+                    "claudeAddDir": "/tmp/farm-memory",
+                    "claudeAdditionalDirsClaudeMd": true
+                }
+            }
+        }
+    });
+    h.request("session/new", params).await.unwrap();
+    let args = cli.launched.lock()[0].clone();
+    assert!(args.windows(2).any(|w| w == ["--add-dir", "/tmp/farm-skills"]), "{args:?}");
+    assert!(args.windows(2).any(|w| w == ["--add-dir", "/tmp/farm-memory"]), "{args:?}");
+    let settings_idx = args.iter().position(|a| a == "--settings").expect("--settings flag");
+    let parsed: Value = serde_json::from_str(&args[settings_idx + 1]).unwrap();
+    assert_eq!(parsed["skillOverrides"]["tdd"], "user-invocable-only");
+    assert_eq!(parsed["autoMemoryEnabled"], false);
+    assert_eq!(parsed["claudeMdExcludes"], json!(["/repo/CLAUDE.local.md"]));
+    assert_eq!(
+        parsed["pluginConfigs"]["cc-plugin-agents-md@builtin"]["options"]["instructionFiles"],
+        "claude-md-and-agents-md"
+    );
+}

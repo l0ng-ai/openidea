@@ -362,7 +362,7 @@ test("long Git Log filter values shorten inside their buttons", async ({ workben
   await expect(clear).toBeHidden();
 });
 
-test("a click in the User filter adds the user or takes them out", async ({ workbench: page }) => {
+test("a click in the User filter shows only that user's commits, without check marks", async ({ workbench: page }) => {
   const alice = "Alice <alice@example.com>";
   const bob = "Bob <bob@example.com>";
   await page.evaluate(
@@ -383,29 +383,18 @@ test("a click in the User filter adds the user or takes them out", async ({ work
   );
   const toolbar = page.getByRole("toolbar", { name: "Log filters" });
   const user = toolbar.getByRole("button", { name: /^User/ });
-  const item = (name: string) => page.getByRole("menuitemcheckbox", { name, exact: true });
-  const click = async (name: string) => {
-    await user.click();
-    await item(name).click();
-  };
+  const item = (name: string) => page.getByRole("menuitem", { name, exact: true });
   const logAuthors = () => page.evaluate(() => (window as { logAuthors?: unknown }).logAuthors);
 
-  await click(alice);
-  await click(bob);
-  await expect(user).toHaveText(`User: ${alice}, ${bob}`);
-  await expect.poll(logAuthors).toEqual([alice, bob]);
   await user.click();
-  await expect(item(alice)).toHaveAttribute("aria-checked", "true");
-  await expect(item(bob)).toHaveAttribute("aria-checked", "true");
-  await expect(item("Author <author@example.com>")).toHaveAttribute("aria-checked", "false");
   await item(alice).click();
+  await expect(user).toHaveText(`User: ${alice}`);
+  await expect.poll(logAuthors).toEqual([alice]);
+  await user.click();
+  await expect(page.getByRole("menuitemcheckbox", { name: alice, exact: true })).toHaveCount(0);
+  await item(bob).click();
   await expect(user).toHaveText(`User: ${bob}`);
   await expect.poll(logAuthors).toEqual([bob]);
-
-  await click(bob);
-  await expect(user).toHaveText("User");
-  await expect(toolbar.getByRole("button", { name: "Clear User filter" })).toBeHidden();
-  await expect.poll(logAuthors).toEqual([]);
 });
 
 test("Git Log puts affected changes on the changed-files toolbar and groups preview options", async ({

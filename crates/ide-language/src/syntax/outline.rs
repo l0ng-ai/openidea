@@ -180,7 +180,11 @@ fn collect(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str) -> Vec<Built>
         }
         names.sort_by_key(|n| n.start_byte());
         names.dedup_by_key(|n| n.id());
-        let base = names.iter().map(|n| name_text(n, text)).collect::<Vec<_>>().join(".");
+        let mut base = names.iter().map(|n| name_text(n, text)).collect::<Vec<_>>().join(".");
+        // Objective-C selectors: `- (id)initWithName:(id)n age:(int)a` is `initWithName:age:`.
+        if g.spec.name == "objc" && node.children(&mut node.walk()).any(|c| c.kind() == "method_parameter") {
+            base = names.iter().map(|n| format!("{}:", name_text(n, text))).collect();
+        }
         if base.is_empty() {
             continue;
         }
@@ -539,6 +543,12 @@ fn name_text(n: &Node, text: &str) -> String {
     let t = node_text(n, text);
     // Ruby / Elixir symbols: `:total` -> `total`.
     let t = if matches!(n.kind(), "simple_symbol" | "atom") { t.trim_start_matches(':') } else { t };
+    // Objective-C `#pragma mark - Lifecycle` -> `Lifecycle` (a bare `mark -` is a separator, so empty).
+    let t = if n.kind() == "preproc_arg" {
+        t.trim().trim_start_matches("mark").trim_start().trim_start_matches('-')
+    } else {
+        t
+    };
     clean(t, 120)
 }
 

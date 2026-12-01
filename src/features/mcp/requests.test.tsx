@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 
 const mocks = vi.hoisted(() => ({
   respond: vi.fn(async () => ({ status: "ok", data: null })),
+  respondValue: vi.fn(async () => ({ status: "ok", data: null })),
   open: vi.fn(),
-  execute: vi.fn(async (_id: string, _arg?: unknown) => {}),
+  execute: vi.fn(async (_id: string, _arg?: unknown): Promise<unknown> => undefined),
 }));
 vi.mock("@/platform/actions", async (original) => ({
   ...(await original<object>()),
@@ -12,7 +14,7 @@ vi.mock("@/platform/actions", async (original) => ({
 }));
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<object>()),
-  commands: { mcpRespond: mocks.respond },
+  commands: { mcpRespond: mocks.respond, mcpRespondWith: mocks.respondValue },
 }));
 vi.mock("@/workbench/contributions", () => ({ editorService: () => ({ openFile: mocks.open }) }));
 import { McpConfirmHost } from "./ConfirmDialog";
@@ -62,6 +64,50 @@ describe("MCP confirmations", () => {
     expect(mocks.respond).toHaveBeenCalledWith(4, false, null);
     expect(mocks.respond).toHaveBeenCalledWith(5, false, null);
   });
+  it("shows a background project's request without taking the focus and names the project", async () => {
+    const editor = document.createElement("input");
+    document.body.append(editor);
+    editor.focus();
+    await handleMcpRequest(19, { ...confirm, project: "/work/inventory", background: true });
+    await handleMcpRequest(20, { ...confirm, subject: "Build" });
+    render(<McpConfirmHost />);
+    expect(screen.getByText("Background project inventory")).toBeTruthy();
+    expect(screen.getByText("/work/inventory")).toBeTruthy();
+    expect(screen.queryByText("Project: /work/inventory")).toBeNull();
+    expect(document.activeElement).toBe(editor);
+    fireEvent.keyDown(editor, { key: "Enter" });
+    fireEvent.keyDown(editor, { key: "Escape" });
+    expect(mocks.respond).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    await waitFor(() => expect(mocks.respond).toHaveBeenCalledWith(19, true, null));
+    // The window's own request behind it takes the focus as before.
+    expect(screen.getByText("Project: /project")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Deny" }));
+    editor.remove();
+  });
+  it("shows the next background request without the focus the previous one was answered with", async () => {
+    const editor = document.createElement("input");
+    document.body.append(editor);
+    editor.focus();
+    await handleMcpRequest(23, { ...confirm, project: "/work/inventory", background: true });
+    await handleMcpRequest(24, { ...confirm, project: "/work/ledger", background: true });
+    render(<McpConfirmHost />);
+    await userEvent.click(screen.getByRole("button", { name: "Allow" }));
+    await waitFor(() => expect(mocks.respond).toHaveBeenCalledWith(23, true, null));
+    expect(screen.getByText("Background project ledger")).toBeTruthy();
+    // A held Enter must not answer the next project's request.
+    expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(false);
+    expect(document.activeElement).toBe(editor);
+    editor.remove();
+  });
+  it("leaves a background project's requests to the host when the window stops asking", async () => {
+    await handleMcpRequest(21, { ...confirm, background: true });
+    await handleMcpRequest(22, confirm);
+    denyAll();
+    expect(useMcpConfirms.getState().queue).toEqual([]);
+    await waitFor(() => expect(mocks.respond).toHaveBeenCalledWith(22, false, null));
+    expect(mocks.respond).toHaveBeenCalledTimes(1);
+  });
   it("drops expired requests, including failed answers that arrive later", async () => {
     await handleMcpRequest(6, confirm);
     const request = useMcpConfirms.getState().queue[0]!;
@@ -105,5 +151,32 @@ describe("MCP confirmations", () => {
     mocks.execute.mockRejectedValueOnce(new Error("The run did not start"));
     await handleMcpRequest(12, { type: "runConfiguration", config });
     expect(mocks.respond).toHaveBeenCalledWith(12, false, "The run did not start");
+  });
+  it("starts an agent's configuration in Debug mode and answers with the session id", async () => {
+    const config = { id: "server", name: "Server", kind: "shell", command: "npm run dev" };
+    mocks.execute.mockImplementationOnce(async (_id, arg) =>
+      (arg as { onStarted: (id: number) => void }).onStarted(42),
+    );
+    await handleMcpRequest(13, { type: "debugConfiguration", config });
+    expect(mocks.execute).toHaveBeenCalledWith("debug.mcpStart", { config, onStarted: expect.any(Function) });
+    expect(mocks.respondValue).toHaveBeenCalledWith(13, true, null, "42");
+    mocks.execute.mockRejectedValueOnce(new Error("The debug session did not start"));
+    await handleMcpRequest(14, { type: "debugConfiguration", config });
+    expect(mocks.respondValue).toHaveBeenCalledWith(14, false, "The debug session did not start", null);
+  });
+  it("applies breakpoint edits in the window and reports errors", async () => {
+    const breakpoint = { line: 3, enabled: true, condition: null, hitCondition: null, logMessage: null };
+    const set = { type: "setBreakpoint", path: "/project/src/main.py", breakpoint } as const;
+    await handleMcpRequest(15, set);
+    expect(mocks.execute).toHaveBeenCalledWith("debug.mcpSetBreakpoint", set);
+    expect(mocks.respond).toHaveBeenCalledWith(15, true, null);
+    const remove = { type: "removeBreakpoints", path: "/project/src/main.py", line: 3 } as const;
+    await handleMcpRequest(16, remove);
+    expect(mocks.execute).toHaveBeenCalledWith("debug.mcpRemoveBreakpoints", remove);
+    mocks.execute.mockRejectedValueOnce(new Error("No project window"));
+    await handleMcpRequest(17, set);
+    expect(mocks.respond).toHaveBeenCalledWith(17, false, "No project window");
+    await handleMcpRequest(18, { type: "flushBreakpoints" });
+    expect(mocks.execute).toHaveBeenCalledWith("debug.mcpFlushBreakpoints", undefined);
   });
 });

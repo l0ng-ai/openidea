@@ -556,3 +556,19 @@ async fn add_to_ignore_accepts_the_repositories_of_attached_projects() {
     assert!(!sibling_root.join(".gitignore").exists());
     host.close_project("main");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repository_created_in_the_project_is_known_when_init_returns() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let project_root = base.join("project");
+    std::fs::create_dir_all(&project_root).unwrap();
+    let host = Host::new(common::host_config(&base));
+    host.trust.decide(&project_root, true, false).unwrap();
+    let project = host.open_project("main", &project_root).unwrap();
+    assert!(project.repos().all().is_empty());
+
+    vcs::vcs_init(&host, "main", project_root.clone()).await.unwrap();
+    let roots: Vec<_> = project.repos().all().iter().map(|r| r.root().to_path_buf()).collect();
+    assert_eq!(roots, [project_root]);
+}

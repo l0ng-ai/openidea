@@ -13,32 +13,48 @@ import {
   type PopupAnchor,
 } from "@/ui";
 import { useRowHeight } from "@/ui/density";
+import { useTx } from "@/platform/i18n";
 import { useRunConfigTypes, runConfigTypes, type RunConfigTypeContribution } from "@/workbench/contributions";
 import styles from "./Run.module.css";
 
 export type TypeRow =
   | { kind: "group"; key: string; label: string }
-  | { kind: "type"; key: string; type: RunConfigTypeContribution; indices: number[] | null; nested: boolean };
+  | {
+      kind: "type";
+      key: string;
+      type: RunConfigTypeContribution;
+      /** The type's label in the UI language: what the row shows and the query matches. */
+      label: string;
+      indices: number[] | null;
+      nested: boolean;
+    };
 
 const ROW = 24;
 
-/** "Add New Configuration" rows: types by label, grouped ones under their group; filtered by `query`. */
-export function typeRows(types: readonly RunConfigTypeContribution[], query: string): TypeRow[] {
+/**
+ * "Add New Configuration" rows: types by label, grouped ones under their group; filtered by `query`. Labels and groups
+ * go through `translate` first, so the list is sorted, shown and searched in the UI language.
+ */
+export function typeRows(
+  types: readonly RunConfigTypeContribution[],
+  query: string,
+  translate: (text: string) => string = (text) => text,
+): TypeRow[] {
   const q = query.trim();
   const match = (t: RunConfigTypeContribution) =>
-    q ? (fuzzyMatch(t.label, q) ?? (t.group && fuzzyMatch(t.group, q) ? [] : null)) : null;
+    q ? (fuzzyMatch(translate(t.label), q) ?? (t.group && fuzzyMatch(translate(t.group), q) ? [] : null)) : null;
   const rows: TypeRow[] = [];
   const groups = new Map<string, RunConfigTypeContribution[]>();
   const entries: Array<{ label: string; group?: string; type?: RunConfigTypeContribution }> = [];
   for (const t of types) {
     if (!t.group) {
-      entries.push({ label: t.label, type: t });
+      entries.push({ label: translate(t.label), type: t });
       continue;
     }
     let g = groups.get(t.group);
     if (!g) {
       groups.set(t.group, (g = []));
-      entries.push({ label: t.group, group: t.group });
+      entries.push({ label: translate(t.group), group: t.group });
     }
     g.push(t);
   }
@@ -46,7 +62,8 @@ export function typeRows(types: readonly RunConfigTypeContribution[], query: str
   for (const e of entries) {
     if (e.type) {
       const indices = match(e.type);
-      if (!q || indices) rows.push({ kind: "type", key: e.type.id, type: e.type, indices, nested: false });
+      if (!q || indices)
+        rows.push({ kind: "type", key: e.type.id, type: e.type, label: e.label, indices, nested: false });
       continue;
     }
     const members = groups
@@ -54,8 +71,9 @@ export function typeRows(types: readonly RunConfigTypeContribution[], query: str
       .map((t) => ({ t, indices: match(t) }))
       .filter((x) => !q || x.indices);
     if (!members.length) continue;
-    rows.push({ kind: "group", key: `group:${e.group}`, label: e.group! });
-    for (const { t, indices } of members) rows.push({ kind: "type", key: t.id, type: t, indices, nested: true });
+    rows.push({ kind: "group", key: `group:${e.group}`, label: e.label });
+    for (const { t, indices } of members)
+      rows.push({ kind: "type", key: t.id, type: t, label: translate(t.label), indices, nested: true });
   }
   return rows;
 }
@@ -73,7 +91,8 @@ export function AddConfigPopup({
   const types = useRunConfigTypes((s) => s.types);
   const rowHeight = useRowHeight(ROW);
   const [query, setQuery] = useState("");
-  const rows = useMemo(() => typeRows(runConfigTypes(types), query), [types, query]);
+  const tx = useTx();
+  const rows = useMemo(() => typeRows(runConfigTypes(types), query, tx), [types, query, tx]);
   const isSection = (r: TypeRow) => r.kind === "group";
   const [active, setActive] = useState(-1);
   const clamped = Math.min(active, rows.length - 1);
@@ -149,10 +168,13 @@ export function AddConfigPopup({
           }
           renderItem={(r) =>
             r.kind === "type" ? (
-              <span className={clsx(styles.chooserRow, r.nested && styles.typeNested)} title={r.type.description}>
+              <span
+                className={clsx(styles.chooserRow, r.nested && styles.typeNested)}
+                title={r.type.description && tx(r.type.description)}
+              >
                 <Icon name={r.type.icon} size={16} className={styles.chooserIcon} />
                 <span className={styles.chooserName}>
-                  {r.indices?.length ? <HighlightedText text={r.type.label} indices={r.indices} /> : r.type.label}
+                  {r.indices?.length ? <HighlightedText text={r.label} indices={r.indices} /> : r.label}
                 </span>
               </span>
             ) : null

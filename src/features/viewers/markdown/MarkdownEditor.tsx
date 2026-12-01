@@ -8,7 +8,6 @@
 import {
   Suspense,
   use,
-  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -63,13 +62,16 @@ import {
 } from "./live";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { hasMermaid, MERMAID_SELECTOR, renderMermaidIn } from "./mermaid";
-import { declaresMathMacros, renderMath } from "@/editor/lsp/markdownMath";
+import { declaresMathMacros } from "@/editor/lsp/markdownMath";
+import { renderMath } from "@/editor/lsp/renderMarkdownMath";
 import type { renderMathSvg } from "./mathSvg";
 import { modeOf, pinMarkdownMode, useMarkdownModes } from "./modes";
 import { MarkdownLayoutActions } from "./MarkdownLayoutActions";
 import {
   ANCHOR_PREFIX,
-  createMarkdownRenderer,
+  createMarkdownMarkupRenderer,
+  markdownMarkupHtml,
+  type MarkdownMarkup,
   headingLine,
   isRenderedFence,
   previewLineAtOffset,
@@ -85,21 +87,9 @@ import { wheelZoomStep } from "@/platform/wheelZoom";
 import { iconNode } from "@/ui/iconNode";
 import { isMarkdownPath } from "../fileKinds";
 import { attachPanZoom } from "../panZoom";
-
-/** Loaded local images by absolute path (data URLs), shared by all previews. */
-const imageCache = new Map<string, Promise<string>>();
-const IMAGE_CACHE_LIMIT = 64;
-
-function imageUrl(path: string): Promise<string> {
-  let p = imageCache.get(path);
-  if (!p) {
-    p = call(commands.fsReadImage(path));
-    p.catch(() => imageCache.delete(path));
-    if (imageCache.size >= IMAGE_CACHE_LIMIT) imageCache.delete(imageCache.keys().next().value!);
-    imageCache.set(path, p);
-  }
-  return p;
-}
+import { createPreviewImageLoader } from "../previewImages";
+import { patchPreviewBlocks, hasPreviewBlocks } from "./previewBlocks";
+import { createPreviewWorker } from "./previewWorker";
 
 /**
  * Line of the heading `anchor` in the Markdown file `path`, from an open editor's text (unsaved
@@ -315,27 +305,47 @@ function loadSvgRenderer() {
   ));
 }
 
-let lastParse: { source: Text; html: string } | undefined;
-const parkedPreviews = new WeakMap<EditorView, { source: Text; root: HTMLElement; html: string }>();
+const previewMarkupCache = new WeakMap<Text, MarkdownMarkup>();
+const parkedPreviews = new WeakMap<EditorView, { source: Text; root: HTMLElement; markup: MarkdownMarkup }>();
 const previewGraphics = new WeakMap<HTMLElement, Map<string, HTMLElement[]>>();
+const highlightedCode = new WeakSet<HTMLElement>();
+const MATH_ATTRIBUTE = ' data-math="';
 
-function previewMarkup(source: Text, render: (text: string) => string, view: EditorView | null | undefined) {
+function previewMarkup(source: Text, render: (text: string) => MarkdownMarkup, view: EditorView | null | undefined) {
   const parked = view && parkedPreviews.get(view);
-  if (parked?.source === source) return parked.html;
-  if (lastParse?.source !== source) lastParse = { source, html: render(source.toString()) };
-  return lastParse.html;
+  if (parked?.source === source) return parked.markup;
+  let markup = previewMarkupCache.get(source);
+  if (markup === undefined) {
+    markup = render(source.toString());
+    previewMarkupCache.set(source, markup);
+  }
+  return markup;
 }
 
 function typesetPreview(content: HTMLElement, previous: HTMLElement, svg: typeof renderMathSvg | null) {
   const inputs = [...content.querySelectorAll<HTMLElement>("[data-math], [data-mermaid]")];
   // A declaration can change the meaning of a later formula with identical source.
   const declaresMacros = inputs.some((el) => el.hasAttribute("data-math") && declaresMathMacros(el.textContent ?? ""));
-  const available = previewGraphics.get(previous);
+  const available = new Map<string, HTMLElement[]>();
   const rendered = new Map<string, HTMLElement[]>();
+  const retained = new Set<HTMLElement>();
+  for (const [key, copies] of previewGraphics.get(previous) ?? []) {
+    const kept = [];
+    const detached = [];
+    for (const copy of copies) {
+      if (content.contains(copy)) {
+        kept.push(copy);
+        retained.add(copy);
+      } else detached.push(copy);
+    }
+    if (kept.length) rendered.set(key, kept);
+    if (detached.length) available.set(key, detached);
+  }
   for (const input of inputs) {
+    if (retained.has(input)) continue;
     if (input.hasAttribute("data-math") && (declaresMacros || input.childElementCount)) continue;
     const key = input.outerHTML;
-    const found = available?.get(key)?.pop();
+    const found = available.get(key)?.pop();
     if (found) input.replaceWith(found);
     const copies = rendered.get(key);
     if (copies) copies.push(found ?? input);
@@ -396,6 +406,7 @@ function attachCodeCopy(pre: HTMLElement, source: string) {
 function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; sync: boolean }) {
   const shown = useEditorShown();
   const text = useLiveMarkdown((s) => s[path]?.text);
+  const edit = useLiveMarkdown((s) => s[path]?.edit ?? null);
   const fontZoom = useLiveMarkdown((s) => s[path]?.fontZoom ?? 0);
   const fontSize = useMarkdownPreviewFontSize();
   const zoomScale = Number((Math.max(4, fontSize + fontZoom) / fontSize).toFixed(4));
@@ -405,18 +416,44 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
   const find = useLiveMarkdown((s) => s[path]?.find ?? null);
   const editorSelection = useLiveMarkdown((s) => s[path]?.editorSelection ?? "");
   const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
-  const deferred = useDeferredValue(text ?? Text.empty);
-  const [render] = useState(createMarkdownRenderer);
+  const nextSource = text ?? Text.empty;
+  const [render] = useState(createMarkdownMarkupRenderer);
   const slot = editorController().slotFor(tabId);
-  const html = useMemo(() => previewMarkup(deferred, render, slot?.live), [render, deferred, slot]);
+  const [rendered, setRendered] = useState(() => ({
+    source: nextSource,
+    markup: previewMarkup(nextSource, render, slot?.live),
+  }));
+  const { source: renderedSource, markup } = rendered;
+  const worker = useRef<ReturnType<typeof createPreviewWorker> | null>(null);
+  useEffect(
+    () => () => {
+      worker.current?.dispose();
+      worker.current = null;
+    },
+    [path, shown],
+  );
+  useEffect(() => {
+    if (!shown || (!worker.current && nextSource === renderedSource)) return;
+    const parser = (worker.current ??= createPreviewWorker(render, setRendered, rendered));
+    parser.queue(
+      nextSource,
+      edit?.after === nextSource ? edit : null,
+      (source, block) => sync && sourceEditingBlock(slot?.live, source, block.line, block.endLine),
+    );
+  }, [nextSource, edit, rendered, renderedSource, render, shown, slot, sync]);
+
   const sourceOffsets = useMemo(() => {
     if (!sync) return undefined;
     const offsets = [0];
-    for (let n = 2; n <= deferred.lines; n++) offsets.push(deferred.line(n).from);
-    offsets.push(deferred.length);
+    for (let n = 2; n <= renderedSource.lines; n++) offsets.push(renderedSource.line(n).from);
+    offsets.push(renderedSource.length);
     return offsets;
-  }, [deferred, sync]);
-  const renderSvg = html.includes(' data-math="') ? use(loadSvgRenderer()) : null;
+  }, [renderedSource, sync]);
+  const hasMath =
+    typeof markup === "string"
+      ? markup.includes(MATH_ATTRIBUTE)
+      : markup.some((block) => block.html.includes(MATH_ATTRIBUTE));
+  const renderSvg = hasMath ? use(loadSvgRenderer()) : null;
   const ref = useRef<HTMLDivElement>(null);
   const linkRequest = useRef(0);
   const blocks = useRef<ReturnType<typeof blocksOf>>([]);
@@ -449,18 +486,25 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
     const view = slot?.live;
     const parked = view && parkedPreviews.get(view);
     if (view) parkedPreviews.delete(view);
-    const cached = parked?.html === html ? parked.root : null;
+    const cached = parked?.markup === markup ? parked.root : null;
     if (cached !== root) {
       if (cached) {
         root.replaceChildren(...cached.children);
         const graphics = previewGraphics.get(cached);
         if (graphics) previewGraphics.set(root, graphics);
       } else {
-        const content = document.createElement("div");
-        content.dataset.previewBlocks = "";
-        content.innerHTML = html;
-        previewGraphics.set(root, typesetPreview(content, parked?.root ?? root, renderSvg));
-        root.replaceChildren(content);
+        const previous = parked?.root ?? root;
+        const previousContent = previous.firstElementChild;
+        const patch =
+          typeof markup !== "string" &&
+          !markup.some((block) => block.html.includes(MATH_ATTRIBUTE) && declaresMathMacros(block.html));
+        const content =
+          patch && previousContent instanceof HTMLElement && hasPreviewBlocks(previousContent)
+            ? previousContent
+            : newPreviewContent(patch ? "" : markdownMarkupHtml(markup));
+        if (patch) patchPreviewBlocks(content, markup);
+        previewGraphics.set(root, typesetPreview(content, previous, renderSvg));
+        if (content.parentElement !== root) root.replaceChildren(content);
       }
     }
     root.querySelectorAll("details").forEach((d, i) => {
@@ -470,31 +514,73 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
     blocks.current = blocksOf(root);
     invalidatePreviewIndex(root);
     return () => {
-      if (view) parkedPreviews.set(view, { source: deferred, html, root });
+      if (view) parkedPreviews.set(view, { source: renderedSource, markup, root });
     };
-  }, [html, deferred, slot, renderSvg]);
+  }, [markup, renderedSource, slot, renderSvg]);
 
-  // Mermaid diagrams: before paint, so cached ones don't flash their source.
+  const editingMarkdown = edit !== null;
+  // Reuse cached diagrams before paint and keep their SVGs visible during source edits
   useLayoutEffect(() => {
     const root = ref.current;
-    if (!root || !hasMermaid(root)) return;
-    const pass = renderMermaidIn(root, diagrams.current);
+    if (!root || !shown || !hasMermaid(root)) return;
+    const editor = slot?.live;
+    let waiting = false;
+    let pass: ReturnType<typeof renderMermaidIn> | undefined;
     let live = true;
-    if (pass.async) void pass.done.then(() => live && setDiagramsDrawn((n) => n + 1));
+    const shouldDefer = () =>
+      !!editor &&
+      editingMarkdown &&
+      sync &&
+      (editor.state.doc !== renderedSource || editor.contentDOM.ownerDocument.activeElement === editor.contentDOM);
+    const draw = () => {
+      pass?.cancel();
+      waiting = false;
+      const next = renderMermaidIn(root, diagrams.current, () => {
+        if (!shouldDefer()) return false;
+        waiting = true;
+        return true;
+      });
+      pass = next;
+      if (next.async) void next.done.then(() => live && pass === next && setDiagramsDrawn((n) => n + 1));
+    };
+    const resume = () => {
+      if (!live) return;
+      worker.current?.flush();
+      if (waiting && !shouldDefer()) draw();
+    };
+    const afterBlur = () => queueMicrotask(resume);
+    const off = useLiveMarkdown.subscribe((next, previous) => {
+      if (next[path]?.caretSeq !== previous[path]?.caretSeq) queueMicrotask(resume);
+    });
+    editor?.dom.addEventListener("focusout", afterBlur);
+    draw();
     return () => {
       live = false;
-      pass.cancel();
+      pass?.cancel();
+      off();
+      editor?.dom.removeEventListener("focusout", afterBlur);
     };
-  }, [html, theme]);
+  }, [editingMarkdown, markup, path, renderedSource, shown, slot, sync, theme]);
 
   // Images and code highlighting after each render.
   useEffect(() => {
     const root = ref.current;
-    if (!root) return;
+    if (!root || !shown) return;
     let live = true;
     const size = (img: HTMLImageElement, intrinsic?: { w: number; h: number } | null) =>
       applyImageZoomWidth(img, intrinsic, img.closest<HTMLElement>(`.${IMAGE_ZOOM}`) ?? img);
+    const resetImageSize = (img: HTMLImageElement) => {
+      const box = img.closest<HTMLElement>(`.${IMAGE_ZOOM}`) ?? img;
+      delete img.dataset.naturalWidth;
+      delete box.dataset.naturalWidth;
+      box.style.removeProperty("--image-width");
+    };
     const bindImageUrl = (img: HTMLImageElement, url: string, asyncLoad: boolean) => {
+      const changed = img.getAttribute("src") !== url;
+      if (changed && img.hasAttribute("src")) {
+        resetImageSize(img);
+        size(img);
+      }
       const svgSize = svgDataUrlSize(url);
       if (svgSize && size(img, svgSize) && asyncLoad) {
         setDiagramsDrawn((n) => n + 1);
@@ -509,11 +595,31 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
           setDiagramsDrawn((n) => n + 1);
         }
       };
-      if (img.getAttribute("src") !== url) img.src = url;
-      if (!img.hasAttribute("data-natural-width") && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      if (changed) img.src = url;
+      // Only trust synchronous naturalWidth when `src` did not change: right after assigning a new `src`,
+      // browsers still report the previous image's `complete` / `naturalWidth` until the new decode finishes.
+      if (
+        !changed &&
+        !img.hasAttribute("data-natural-width") &&
+        img.complete &&
+        img.naturalWidth > 0 &&
+        img.naturalHeight > 0
+      ) {
         size(img, { w: img.naturalWidth, h: img.naturalHeight });
       }
     };
+    const images = createPreviewImageLoader(
+      (img, url) => {
+        img.classList.remove(styles.blocked!);
+        bindImageUrl(img, url, true);
+      },
+      (img) => {
+        resetImageSize(img);
+        img.removeAttribute("src");
+        img.classList.add(styles.blocked!);
+        setDiagramsDrawn((n) => n + 1);
+      },
+    );
     const imgs = [...root.querySelectorAll<HTMLImageElement>("img[data-src]")];
     imgs.forEach((img) => {
       attachImagePanZoom(img);
@@ -529,25 +635,24 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
         img.title = "Remote images are not loaded";
         return;
       }
-      imageUrl(target.path).then(
-        (url) => live && bindImageUrl(img, url, true),
-        () => live && img.classList.add(styles.blocked!),
-      );
+      images.load(img, target.path);
     });
     root.querySelectorAll<HTMLElement>("pre > code").forEach((code) => {
       const pre = code.parentElement!;
       const src = (code.textContent ?? "").replace(/\n+$/, "");
       if (isRenderedFence(pre)) attachCodeCopy(pre, src);
-      if (code.closest(MERMAID_SELECTOR)) return;
+      if (code.closest(MERMAID_SELECTOR) || highlightedCode.has(code)) return;
+      highlightedCode.add(code);
       const lang = [...code.classList].find((c) => c.startsWith("language-"))?.slice("language-".length) ?? null;
       code.textContent = src;
       void highlightInto(code, src, lang);
     });
     return () => {
       live = false;
+      images.dispose();
       for (const img of imgs) img.onload = null;
     };
-  }, [html, path]);
+  }, [markup, path, shown]);
 
   useLayoutEffect(() => {
     const root = ref.current;
@@ -564,7 +669,7 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
 
   useLayoutEffect(() => {
     follower.current?.align();
-  }, [path, sync, html, sourceOffsets, diagramsDrawn, fontZoom, fontSize]);
+  }, [path, sync, markup, sourceOffsets, diagramsDrawn, fontZoom, fontSize]);
 
   useEffect(() => {
     const root = ref.current;
@@ -584,16 +689,37 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
       },
       { root, rootMargin: "100% 0px" },
     );
-    // The blocks to watch: the preview's content is replaced without a new `html` too (a parked
-    // preview restored on a tab switch, a theme or diagram re-render).
+    const containerSelector = ":scope > [data-preview-blocks]";
+    let container: Element | null = null;
     const observeBlocks = () => {
+      const next = root.querySelector(containerSelector);
+      if (next !== container) {
+        container = next;
+        replaced.disconnect();
+        replaced.observe(root, { childList: true });
+        if (container) replaced.observe(container, { childList: true });
+      }
       visibility.disconnect();
-      for (const block of root.querySelectorAll(":scope > [data-preview-blocks] > [data-line]"))
-        visibility.observe(block);
+      for (const block of container?.children ?? []) {
+        if (block.hasAttribute("data-line")) visibility.observe(block);
+      }
     };
-    observeBlocks();
-    const replaced = new MutationObserver(observeBlocks);
+    const replaced = new MutationObserver((records) => {
+      if (records.some((record) => record.target === root)) {
+        observeBlocks();
+        return;
+      }
+      for (const record of records) {
+        for (const block of record.removedNodes) {
+          if (block instanceof Element) visibility.unobserve(block);
+        }
+        for (const block of record.addedNodes) {
+          if (block instanceof Element && block.hasAttribute("data-line")) visibility.observe(block);
+        }
+      }
+    });
     replaced.observe(root, { childList: true });
+    observeBlocks();
 
     let timer: number | undefined;
     let restoredTop: number | undefined;
@@ -688,7 +814,7 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
       root.removeAttribute("data-constrain-blocks");
       follower.current?.resume();
     };
-  }, [html, sync]);
+  }, [sync]);
 
   useLayoutEffect(() => {
     const root = ref.current;
@@ -697,7 +823,7 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
     measure();
     root.addEventListener("toggle", measure, true);
     return () => root.removeEventListener("toggle", measure, true);
-  }, [html, diagramsDrawn, fontZoom, fontSize]);
+  }, [markup, diagramsDrawn, fontZoom, fontSize]);
 
   // Restore Preview Only after a mode change or eviction from the kept tabs.
   useEffect(() => {
@@ -738,14 +864,14 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
     root.scrollTop = saved;
     scrolledTo.current = root.scrollTop;
     if (root.scrollTop >= saved) restoreRetry.current = null;
-  }, [html, diagramsDrawn, fontZoom, fontSize, path, sync]);
+  }, [markup, diagramsDrawn, fontZoom, fontSize, path, sync]);
 
   // Preview only: go where the hidden editor's caret was sent (Structure, Go to Symbol…).
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root || !shown || caretSeq === seenCaret.current) return;
-    // First-open navigation can arrive before the destination's deferred Markdown is rendered.
-    if (!sync && deferred !== text) return;
+    // First-open navigation can arrive before the destination’s Markdown is rendered.
+    if (!sync && renderedSource !== text) return;
     seenCaret.current = caretSeq;
     if (sync) return;
     if (find && find.currentMatchIndex >= 0) {
@@ -767,7 +893,7 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
       restoreRetry.current = null;
     }
     setShownLine(path, caretLine);
-  }, [caretSeq, caretLine, shown, sync, path, find, deferred, text]);
+  }, [caretSeq, caretLine, shown, sync, path, find, renderedSource, text]);
 
   // Search (⌘F) and selection occurrence highlights in the preview.
   useLayoutEffect(() => {
@@ -837,7 +963,7 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
       document.removeEventListener("selectionchange", applySelection);
       root.removeEventListener("toggle", applyAll, true);
     };
-  }, [html, path, shown, sync, find, editorSelection, highlightSelection]);
+  }, [markup, path, shown, sync, find, editorSelection, highlightSelection]);
 
   useEffect(() => {
     const root = ref.current;
@@ -879,17 +1005,24 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
       const max = root.scrollHeight - root.clientHeight;
       if (max <= root.clientHeight || (e.deltaY > 0 ? root.scrollTop >= max : root.scrollTop <= 0)) return;
       for (let el = e.target instanceof Element ? e.target : null; el && el !== root; el = el.parentElement) {
-        if (el.scrollHeight <= el.clientHeight && (!e.deltaX || el.scrollWidth <= el.clientWidth)) continue;
+        // A code block's last line can overflow it by a pixel; that doesn't make it a vertical scroller.
+        const vertical =
+          el.scrollHeight - el.clientHeight > 1 &&
+          (e.deltaY > 0 ? el.scrollTop + el.clientHeight < el.scrollHeight - 1 : el.scrollTop > 0);
+        if (!vertical && (!e.deltaX || el.scrollWidth <= el.clientWidth)) continue;
         const style = getComputedStyle(el);
         if (
-          (el.scrollHeight > el.clientHeight && /^(auto|scroll)$/.test(style.overflowY)) ||
+          (vertical && /^(auto|scroll)$/.test(style.overflowY)) ||
           (e.deltaX && el.scrollWidth > el.clientWidth && /^(auto|scroll)$/.test(style.overflowX))
         )
           return;
       }
       // WebKit decides on the first wheel event whether it can scroll ahead of paint for the entire gesture.
       e.preventDefault();
-      root.scrollBy(e.deltaX, e.deltaY);
+      // Set the offsets rather than scrollBy: WebKit's compositor can fall behind a run of
+      // scrollBy calls and show a stale offset whose content was never painted.
+      root.scrollLeft += e.deltaX;
+      root.scrollTop += e.deltaY;
     };
     root.addEventListener("wheel", onPreviewWheel, { passive: false });
     root.addEventListener("wheel", onWheel, { capture: true, passive: false });
@@ -940,11 +1073,10 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
     const scrollTo = (id: string) => {
       const root = ref.current;
       if (!root) return;
-      const heading = root.querySelector(`[id="${CSS.escape(ANCHOR_PREFIX + slugify(id))}"]`);
-      const footnote = id.startsWith(ANCHOR_PREFIX)
-        ? root.querySelector(`[id="${CSS.escape(id)}"]:is([role="doc-footnote"], [role="doc-noteref"])`)
-        : null;
-      (footnote ?? heading)?.scrollIntoView();
+      const anchor =
+        root.querySelector(`[id="${CSS.escape(id)}"]`) ??
+        root.querySelector(`[id="${CSS.escape(ANCHOR_PREFIX + slugify(id))}"]`);
+      anchor?.scrollIntoView();
     };
     if (target.kind === "external") openExternal(target.url);
     else if (target.kind === "anchor") scrollTo(target.id);
@@ -981,4 +1113,24 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
       <Scrollbar target={ref} contentHeight={contentHeight} />
     </div>
   );
+}
+
+function newPreviewContent(html: string): HTMLElement {
+  const content = document.createElement("div");
+  content.dataset.previewBlocks = "";
+  if (html) content.innerHTML = html;
+  return content;
+}
+
+function sourceEditingBlock(
+  editor: EditorView | null | undefined,
+  rendered: Text,
+  line: number,
+  endLine: number,
+): boolean {
+  if (!editor) return false;
+  if (editor.state.doc !== rendered) return true;
+  if (editor.contentDOM.ownerDocument.activeElement !== editor.contentDOM) return false;
+  const caret = editor.state.doc.lineAt(editor.state.selection.main.head).number - 1;
+  return caret >= line && caret < endLine;
 }

@@ -4461,4 +4461,58 @@ mod linkage_tests {
             assert_eq!(poms, expected.map(|e| e.iter().map(|s| s.to_string()).collect::<Vec<_>>()), "{unlinked:?}");
         }
     }
+
+    #[test]
+    fn child_module_inherits_parent_declared_plugin_prefix_and_coordinates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("child")).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            r#"<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example</groupId>
+  <artifactId>parent</artifactId>
+  <version>1.0.0-SNAPSHOT</version>
+  <packaging>pom</packaging>
+  <modules><module>child</module></modules>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>io.spring.javaformat</groupId>
+        <artifactId>spring-javaformat-maven-plugin</artifactId>
+        <version>0.0.38</version>
+      </plugin>
+    </plugins>
+  </build>
+</project>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("child/pom.xml"),
+            r#"<project>
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>com.example</groupId>
+    <artifactId>parent</artifactId>
+    <version>1.0.0-SNAPSHOT</version>
+  </parent>
+  <artifactId>child</artifactId>
+</project>"#,
+        )
+        .unwrap();
+
+        let model = load_with_repo(root, None);
+        for pom in ["pom.xml", "child/pom.xml"] {
+            let proj = model.projects.iter().find(|p| p.pom == pom).expect(pom);
+            let plugin = proj
+                .plugins
+                .iter()
+                .find(|p| p.prefix == "spring-javaformat")
+                .unwrap_or_else(|| panic!("spring-javaformat plugin missing on {pom}: {:?}", proj.plugins));
+            assert_eq!(plugin.group_id, "io.spring.javaformat");
+            assert_eq!(plugin.artifact_id, "spring-javaformat-maven-plugin");
+            assert_eq!(plugin.version.as_deref(), Some("0.0.38"));
+        }
+    }
 }

@@ -2,13 +2,14 @@ import type { AgentEntry, AgentImage, AgentTask } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { isImeKey } from "@/platform/ime";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { isMacHost } from "@/platform/keymap";
 import { basename } from "@/platform/project";
 import { Button, copyText, fileIconName, Icon, IconButton, T } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import clsx from "clsx";
-import { memo, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { AgentReply, MessageActions, ReplyActions } from "../AgentReply";
-import { AgentSignInDialog } from "../AgentSignInDialog";
+import { CliSignInDialog } from "@/workbench/CliSignInDialog";
 import { ImageStrip } from "../ImageStrip";
 import { ReferencedText } from "../ReferenceChip";
 import styles from "../Session.module.css";
@@ -17,7 +18,7 @@ import { useAgentSettings } from "../agentSettings";
 import { messageTokens, parseMention } from "../composerModel";
 import { formatDuration, formatSentAt, userMessageText } from "../conversation";
 import { isSignInErrorMessage, useAgentErrorText } from "../loginHint";
-import { isBusy, type ReplyTimes, type ReplyTurn } from "../model";
+import { isBusy, recoveryDividerLabel, type ReplyTimes, type ReplyTurn } from "../model";
 import { useRevealedText } from "../reveal";
 import { forkTask, refreshProviders, rerunFrom, resendMessage, useAgents } from "../store";
 import { PermissionLine, QuestionForm, type QuestionAnswer } from "./QuestionForm";
@@ -261,7 +262,7 @@ function AgentErrorEntry({ task, message }: { task: AgentTask; message: string }
         )}
       </div>
       {signingIn && (
-        <AgentSignInDialog
+        <CliSignInDialog
           target={{ kind: "agent", id: task.provider, name }}
           onClose={() => setSigningIn(false)}
           onCompleted={() => {
@@ -285,7 +286,23 @@ function UserMessage({
   turn: number | null;
   turnCount: number;
 }) {
+  const tx = useTx();
   const [editing, setEditing] = useState(false);
+  const [editWidth, setEditWidth] = useState<number | null>(null);
+  const bubbleRef = useRef<HTMLDivElement>(null);
+  if (entry.recovery) {
+    return (
+      <div className={styles.recoveryDivider} role="separator">
+        <span className={styles.recoveryRule} aria-hidden="true" />
+        <span className={styles.recoveryPill}>
+          <Icon name="agent-resume" size={12} />
+          <span>{tx(recoveryDividerLabel(entry.recovery))}</span>
+          <MessageTime sentMs={entry.sentMs ?? null} doneMs={null} />
+        </span>
+        <span className={styles.recoveryRule} aria-hidden="true" />
+      </div>
+    );
+  }
   const failed = (title: string) => (e: unknown) => notifications().notify({ level: "error", title, body: String(e) });
   const fail = failed("Couldn't send the message");
   const archived = task.status === "archived";
@@ -296,20 +313,12 @@ function UserMessage({
   // A copy up to an earlier turn drops the later ones from the copied session.
   const canFork = idle && fork && (rollback || turn === turnCount - 1);
   const text = userMessageText(entry.text);
-  if (editing && turn !== null) {
-    return (
-      <MessageEditor
-        initial={text}
-        initialImages={entry.images ?? []}
-        later={turn < turnCount - 1}
-        onCancel={() => setEditing(false)}
-        onSend={async (text, images) => {
-          if (await rerunFrom(task.id, turn, text, images)) setEditing(false);
-        }}
-      />
-    );
-  }
   const images = entry.images ?? [];
+  const startEditing = () => {
+    const width = bubbleRef.current?.getBoundingClientRect().width ?? 0;
+    setEditWidth(width > 0 ? width : null);
+    setEditing(true);
+  };
   // Images are listed after the files in `attachments` and shown as thumbnails instead.
   // Files mentioned in the text are chips there already.
   const mentioned = new Set(
@@ -323,67 +332,80 @@ function UserMessage({
     <div className={clsx(styles.message, styles.userMessage)}>
       {/* Actions and the time sit beside the author on hover: the reply under it has the turn's duration. */}
       <div className={styles.messageHead}>
-        <MessageActions>
-          <IconButton size="small" icon="copy" title="Copy" onClick={() => void copyText(text)} />
-          {inPlace && entry.text && (
-            <IconButton size="small" icon="edit" title="Edit" onClick={() => setEditing(true)} />
-          )}
-          {inPlace && (
-            <IconButton
-              size="small"
-              icon="diff-revert"
-              iconSize={14}
-              title="Roll Back to Here"
-              action="agents.rollBackToMessage"
-              actionArg={{ task: task.id, turn }}
-            />
-          )}
-          {!archived && entry.text && entry.attachments.length === 0 && (
-            <IconButton
-              size="small"
-              icon="refresh"
-              title={inPlace ? "Run Again From Here" : "Send Again"}
-              onClick={() =>
-                void (
-                  inPlace
-                    ? rerunFrom(task.id, turn, entry.text, images, {
-                        title: "Run Again From Here",
-                        later: turn < turnCount - 1,
-                      })
-                    : resendMessage(task.id, entry.text)
-                ).catch(fail)
-              }
-            />
-          )}
-          {canFork && (
-            <IconButton
-              size="small"
-              icon="branch"
-              title="Fork"
-              onClick={() => void forkTask(task.id, turn + 1).catch(failed("Couldn't fork the task"))}
-            />
-          )}
-        </MessageActions>
+        {!(editing && turn !== null) && (
+          <MessageActions>
+            <IconButton size="small" icon="copy" title="Copy" onClick={() => void copyText(text)} />
+            {inPlace && entry.text && <IconButton size="small" icon="edit" title="Edit" onClick={startEditing} />}
+            {inPlace && (
+              <IconButton
+                size="small"
+                icon="diff-revert"
+                iconSize={14}
+                title="Roll Back to Here"
+                action="agents.rollBackToMessage"
+                actionArg={{ task: task.id, turn }}
+              />
+            )}
+            {!archived && entry.text && entry.attachments.length === 0 && (
+              <IconButton
+                size="small"
+                icon="refresh"
+                title={inPlace ? "Run Again From Here" : "Send Again"}
+                onClick={() =>
+                  void (
+                    inPlace
+                      ? rerunFrom(task.id, turn, entry.text, images, {
+                          title: "Run Again From Here",
+                          later: turn < turnCount - 1,
+                        })
+                      : resendMessage(task.id, entry.text)
+                  ).catch(fail)
+                }
+              />
+            )}
+            {canFork && (
+              <IconButton
+                size="small"
+                icon="branch"
+                title="Fork"
+                onClick={() => void forkTask(task.id, turn + 1).catch(failed("Couldn't fork the task"))}
+              />
+            )}
+          </MessageActions>
+        )}
         <MessageTime sentMs={entry.sentMs ?? null} doneMs={null} />
         <span className={styles.role}>
           <T>You</T>
         </span>
       </div>
-      <div className={styles.user}>
-        <ReferencedText text={text} cwd={task.cwd} />
-        <ImageStrip images={images} />
-        {files.length > 0 && (
-          <div className={styles.attachments}>
-            {files.map((a, i) => (
-              // oxlint-disable-next-line react/no-array-index-key -- attachments from different directories can share a basename
-              <span key={i} className={styles.attachment}>
-                <Icon name={fileIconName(a)} size={12} />
-                {a}
-              </span>
-            ))}
-          </div>
-        )}
-      </div>
+      {editing && turn !== null ? (
+        <MessageEditor
+          initial={text}
+          initialImages={images}
+          initialWidth={editWidth}
+          later={turn < turnCount - 1}
+          onCancel={() => setEditing(false)}
+          onSend={async (nextText, nextImages) => {
+            if (await rerunFrom(task.id, turn, nextText, nextImages)) setEditing(false);
+          }}
+        />
+      ) : (
+        <div ref={bubbleRef} className={styles.user}>
+          <ReferencedText text={text} cwd={task.cwd} />
+          <ImageStrip images={images} />
+          {files.length > 0 && (
+            <div className={styles.attachments}>
+              {files.map((a, i) => (
+                // oxlint-disable-next-line react/no-array-index-key -- attachments from different directories can share a basename
+                <span key={i} className={styles.attachment}>
+                  <Icon name={fileIconName(a)} size={12} />
+                  {a}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -392,12 +414,15 @@ function UserMessage({
 function MessageEditor({
   initial,
   initialImages,
+  initialWidth,
   later,
   onCancel,
   onSend,
 }: {
   initial: string;
   initialImages: AgentImage[];
+  /** Measured width of the bubble being replaced, so editing starts in place without jumping. */
+  initialWidth: number | null;
   /** Turns follow it (they are dropped on send). */
   later: boolean;
   onCancel: () => void;
@@ -409,6 +434,25 @@ function MessageEditor({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pending = useRef(false);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const box = textareaRef.current;
+    if (!box) return;
+    // Avoid native autoFocus scroll jumps; only nudge if the expanded footer sits past the bottom edge.
+    box.focus({ preventScroll: true });
+    box.setSelectionRange(box.value.length, box.value.length);
+    const card = cardRef.current;
+    const scroller = card?.closest(`.${styles.stream}`);
+    if (card && scroller instanceof HTMLElement) {
+      const view = scroller.getBoundingClientRect();
+      const rect = card.getBoundingClientRect();
+      if (rect.bottom > view.bottom) {
+        const nudge = Math.min(rect.bottom - view.bottom + 8, Math.max(0, rect.top - view.top));
+        if (nudge > 0) scroller.scrollTop += nudge;
+      }
+    }
+  }, []);
   const send = async () => {
     if ((!text.trim() && images.length === 0) || pending.current) return;
     pending.current = true;
@@ -428,59 +472,77 @@ function MessageEditor({
       setSending(false);
     }
   };
+  const cardStyle = initialWidth ? ({ "--edit-width": `${initialWidth}px` } as CSSProperties) : undefined;
   return (
-    <div className={styles.message}>
-      <textarea
-        className={styles.editMessage}
-        value={text}
-        rows={Math.min(Math.max(text.split("\n").length, 2), 12)}
-        autoFocus
-        readOnly={sending}
-        aria-label={tx("Message")}
-        onChange={(e) => setText(e.target.value)}
-        onFocus={(e) => e.currentTarget.setSelectionRange(text.length, text.length)}
-        onKeyDown={(e) => {
-          if (isImeKey(e.nativeEvent)) return;
-          if (e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
-            if (!pending.current) onCancel();
-          } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-            e.preventDefault();
-            void send();
-          }
-        }}
-      />
-      <ImageStrip images={images} onRemove={sending ? undefined : (i) => setImages(images.filter((_, j) => j !== i))} />
+    <>
+      <div ref={cardRef} className={styles.editCard} style={cardStyle}>
+        <div className={styles.editField}>
+          <div className={styles.editMirror} aria-hidden="true">
+            {text.endsWith("\n") ? `${text}\u200b` : text || "\u200b"}
+          </div>
+          <textarea
+            ref={textareaRef}
+            className={styles.editMessage}
+            value={text}
+            rows={1}
+            readOnly={sending}
+            aria-label={tx("Message")}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (isImeKey(e.nativeEvent)) return;
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!pending.current) onCancel();
+              } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                void send();
+              }
+            }}
+          />
+        </div>
+        {images.length > 0 && (
+          <div className={styles.editImages}>
+            <ImageStrip
+              images={images}
+              onRemove={sending ? undefined : (i) => setImages(images.filter((_, j) => j !== i))}
+            />
+          </div>
+        )}
+        <div className={styles.editFooter}>
+          <span className={styles.editHint} aria-hidden="true">
+            <kbd>{isMacHost() ? "⌘" : "Ctrl"}</kbd>
+            <kbd>↵</kbd>
+          </span>
+          <span className={styles.editButtons}>
+            <IconButton icon="close" title="Cancel" disabled={sending} onClick={onCancel} />
+            <SubmitButton
+              label="Send"
+              pending={sending}
+              disabled={(!text.trim() && images.length === 0) || sending}
+              onClick={() => void send()}
+            />
+          </span>
+        </div>
+      </div>
       {error && (
-        <div className={styles.error} role="alert">
+        <div className={clsx(styles.error, styles.editError)} role="alert">
           <Icon name="error" size={14} />
           <span>
             <T>Couldn't send the message</T>: {error}
           </span>
         </div>
       )}
-      <div className={styles.editBar}>
-        <span className={styles.muted}>
-          {later ? (
-            <T>
-              The messages after this one are replaced, and the files the agent changed since go back to how they were
-              before this message was sent.
-            </T>
-          ) : (
-            <T>The files the agent changed since go back to how they were before this message was sent.</T>
-          )}
-        </span>
-        <span className={styles.editButtons}>
-          <IconButton icon="close" title="Cancel" disabled={sending} onClick={onCancel} />
-          <SubmitButton
-            label="Send"
-            pending={sending}
-            disabled={(!text.trim() && images.length === 0) || sending}
-            onClick={() => void send()}
-          />
-        </span>
+      <div className={styles.editNote}>
+        {later ? (
+          <T>
+            The messages after this one are replaced, and the files the agent changed since go back to how they were
+            before this message was sent.
+          </T>
+        ) : (
+          <T>The files the agent changed since go back to how they were before this message was sent.</T>
+        )}
       </div>
-    </div>
+    </>
   );
 }

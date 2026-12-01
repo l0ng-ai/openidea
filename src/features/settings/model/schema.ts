@@ -10,7 +10,7 @@ import { validateCMake } from "@/platform/cmakeSettings";
 import { SUPPORTED_LOCALES, type Locale } from "@/platform/i18n";
 import { DEFAULT_IGNORED_NAMES } from "@/platform/ignoredNames";
 import { validateFileTypeOverrides, validateFileTypes, type FileTypeAssociations } from "@/platform/fileTypes";
-import type { AgentSettings, LanguageServerSettings, Settings } from "@/platform/ipc";
+import type { AgentSettings, JsonSchemaMapping, LanguageServerSettings, Settings } from "@/platform/ipc";
 import {
   DEFAULT_LANGUAGES,
   DEFAULT_PROJECT_STRUCTURE,
@@ -63,9 +63,32 @@ export interface CustomKeymapSettings {
   overrides: Record<string, string[]>;
 }
 
+export type JsonSchemaMappingValid = Required<JsonSchemaMapping>;
+
+export function validateJsonSchemas(raw: unknown): JsonSchemaMappingValid[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((m) => {
+    const o = obj(m);
+    return typeof o.name === "string"
+      ? [{ name: o.name, schema: typeof o.schema === "string" ? o.schema : "", files: stringList(o.files) }]
+      : [];
+  });
+}
+
+/** A mapping pattern that takes every JSON or YAML file in the project, such as `*.json`. */
+export function matchesEveryFile(pattern: string): boolean {
+  const p = pattern
+    .trim()
+    .replaceAll("\\", "/")
+    .replace(/^(?:\.\/|\/|\*\*\/)+/, "");
+  return ["*", "**", "*.*", "*.json", "*.jsonc", "*.yaml", "*.yml"].includes(p);
+}
+
 export interface ValidSettings extends WorkflowSettings {
   plugins: Record<string, Record<string, unknown>>;
   scopes: NamedScope[];
+  /** Languages & Frameworks › JSON Schema Mappings. */
+  jsonSchemas: JsonSchemaMappingValid[];
   fileColors: FileColorSettings;
   /** Database › Query Execution. */
   database: {
@@ -123,6 +146,8 @@ export interface ValidSettings extends WorkflowSettings {
   remoteDevelopment: { idleTimeoutMinutes: number };
   /** Tools › Download sources: a mirror prefix for the installer's release downloads. */
   toolDownloads: { githubMirror: string; configuredRegistriesOnly: boolean };
+  /** Settings Sync (global): the repository and the categories that sync. */
+  settingsSync: SettingsSyncValid;
   languages: LanguagesValid;
   cmake: ReturnType<typeof validateCMake>;
   projectStructure: ProjectStructureValid;
@@ -185,9 +210,24 @@ function validateSpelling(raw: unknown): SpellingValid {
 
 export { ACCENT_PRESETS } from "@/workbench/theme";
 
+type SettingsSyncValid = NonNullable<Settings["settingsSync"]>;
+const DEFAULT_SETTINGS_SYNC: SettingsSyncValid = {
+  repository: "",
+  auto: true,
+  appearance: true,
+  editor: true,
+  keymaps: true,
+  other: true,
+  templates: true,
+  macros: true,
+  ui: true,
+  plugins: true,
+};
+
 export const DEFAULT_SETTINGS: ValidSettings = {
   plugins: {},
   scopes: [],
+  jsonSchemas: [],
   fileColors: DEFAULT_FILE_COLORS,
   database: { inEditorResults: false, outputDestination: "databaseOutput", resolutionScopes: [] },
   general: {
@@ -232,6 +272,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   proxy: DEFAULT_PROXY,
   remoteDevelopment: { idleTimeoutMinutes: DEFAULT_REMOTE_IDLE_MINUTES },
   toolDownloads: { githubMirror: "", configuredRegistriesOnly: false },
+  settingsSync: DEFAULT_SETTINGS_SYNC,
   languages: DEFAULT_LANGUAGES,
   cmake: {},
   projectStructure: DEFAULT_PROJECT_STRUCTURE,
@@ -260,9 +301,17 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     sendWith: "enter",
     whileRunning: "queue",
     newTaskApprovals: "bypass",
+    networkRetryWindow: "1h",
+    resumeInterrupted: "ask",
+    confirmTerminateOnClose: true,
     defaults: {},
     mcpServers: {},
     skills: {},
+    memory: {
+      autoMemory: "inherit",
+      providers: {},
+      entries: {},
+    },
   },
   mcpServer: {
     enabled: false,
@@ -341,6 +390,32 @@ function agentSkillPolicies(v: unknown): Required<AgentSettings>["skills"] {
   return out;
 }
 
+function agentMemorySettings(v: unknown): Required<AgentSettings>["memory"] {
+  const m = obj(v);
+  const autoModes = ["inherit", "readWrite", "readOnly", "off"] as const;
+  const entryModes = ["auto", "always", "off"] as const;
+  const providers: NonNullable<Required<AgentSettings>["memory"]["providers"]> = {};
+  for (const [id, raw] of Object.entries(obj(m.providers))) {
+    if (!id.trim()) continue;
+    providers[id] = { autoMemory: oneOf(obj(raw).autoMemory, autoModes, "inherit") };
+  }
+  const entries: NonNullable<Required<AgentSettings>["memory"]["entries"]> = {};
+  for (const [id, raw] of Object.entries(obj(m.entries))) {
+    if (!id.trim()) continue;
+    const r = obj(raw);
+    const agents = stringList(r.agents);
+    entries[id] = {
+      mode: oneOf(r.mode, entryModes, "auto"),
+      ...(agents.length ? { agents } : {}),
+    };
+  }
+  return {
+    autoMemory: oneOf(m.autoMemory, autoModes, "inherit"),
+    providers,
+    entries,
+  };
+}
+
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], d: T): T =>
   typeof v === "string" && (allowed as readonly string[]).includes(v) ? (v as T) : d;
 const num = (v: unknown, d: number, { min, max }: { min: number; max: number }, int = false) => {
@@ -375,6 +450,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
   return {
     plugins: Object.fromEntries(Object.entries(obj(root.plugins)).map(([id, values]) => [id, obj(values)])),
     scopes: validateScopes(root.scopes),
+    jsonSchemas: validateJsonSchemas(root.jsonSchemas),
     fileColors: validateFileColors(root.fileColors),
     database: {
       inEditorResults: bool(obj(root.database).inEditorResults, d.database.inEditorResults),
@@ -451,6 +527,12 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
           : "",
       configuredRegistriesOnly: obj(root.toolDownloads).configuredRegistriesOnly === true,
     },
+    settingsSync: Object.fromEntries(
+      Object.entries(DEFAULT_SETTINGS_SYNC).map(([key, fallback]) => {
+        const value = obj(root.settingsSync)[key];
+        return [key, typeof value === typeof fallback ? value : fallback];
+      }),
+    ) as SettingsSyncValid,
     languages: validateLanguages(root.languages),
     cmake: validateCMake(root.cmake),
     projectStructure: validateProjectStructure(root.projectStructure),
@@ -486,9 +568,21 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       sendWith: oneOf(agents.sendWith, ["enter", "modEnter"] as const, d.agents.sendWith),
       whileRunning: oneOf(agents.whileRunning, ["queue", "steer"] as const, d.agents.whileRunning),
       newTaskApprovals: oneOf(agents.newTaskApprovals, ["bypass", "ask"] as const, d.agents.newTaskApprovals),
+      networkRetryWindow: oneOf(
+        agents.networkRetryWindow,
+        ["off", "15m", "1h", "4h", "24h"] as const,
+        d.agents.networkRetryWindow,
+      ),
+      resumeInterrupted: oneOf(
+        agents.resumeInterrupted,
+        ["ask", "restart", "window", "off"] as const,
+        d.agents.resumeInterrupted,
+      ),
+      confirmTerminateOnClose: bool(agents.confirmTerminateOnClose, d.agents.confirmTerminateOnClose),
       defaults: agentDefaults(agents.defaults),
       mcpServers: agentMcpServers(agents.mcpServers),
       skills: agentSkillPolicies(agents.skills),
+      memory: agentMemorySettings(agents.memory),
     },
     mcpServer: {
       enabled: bool(obj(root.mcpServer).enabled, d.mcpServer.enabled),

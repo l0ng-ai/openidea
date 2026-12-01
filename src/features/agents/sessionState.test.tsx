@@ -55,6 +55,7 @@ const backend = vi.hoisted(() => ({
     title: string;
     cwd: string | null;
     updatedMs: number;
+    inUse?: boolean;
   }>,
   imported: [] as Array<[string, string]>,
   forked: [] as Array<[string, string, string]>,
@@ -1348,6 +1349,7 @@ describe("an asynchronous Codex question", () => {
   it("accepts a typed answer without suggested choices", async () => {
     const answerKey = freeQuestion();
     const card = await screen.findByRole("form", { name: "What deadline?" });
+    expect(within(card).queryByRole("radio")).toBeNull();
     const submit = within(card).getByRole("button", { name: "Submit" });
     expect(submit).toBeDisabled();
     fireEvent.change(within(card).getByPlaceholderText("Type your answer"), { target: { value: "Tomorrow" } });
@@ -1371,6 +1373,21 @@ describe("an asynchronous Codex question", () => {
     } as AgentEntry;
     act(() => useAgents.setState({ entries: new Map([["A", [blocking]]]) }));
     expect(await screen.findByRole("form", { name: "Blocking question" })).not.toHaveClass(styles.questionCardPinned!);
+  });
+
+  it("uses the same pinned container for ACP forms as asynchronous questions", async () => {
+    const entry: AgentEntry = {
+      type: "permission",
+      id: 101,
+      title: "Project details",
+      options: [],
+      chosen: null,
+      form: { fields: [{ name: "project", title: "Project name", kind: "text", required: true }] },
+    };
+    backend.entries.set("A", [entry]);
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+    expect(await screen.findByRole("form", { name: "Project details" })).toHaveClass(styles.questionCardPinned!);
   });
 
   it("skips without submitting an answer", async () => {
@@ -2679,6 +2696,7 @@ describe("batch import", () => {
     title,
     cwd: null,
     updatedMs: 0,
+    inUse: false,
   });
   const a = session("a", "First");
   const b = session("b", "Second");
@@ -2798,7 +2816,14 @@ describe("import sessions dialog", () => {
     { provider: "claude", sessionId: "abc", title: "Login fix", cwd: "/work/app", updatedMs: 0 },
     { provider: "codex", sessionId: "thread-1", title: "Add tests", cwd: null, updatedMs: 0 },
   ];
-  const third = { provider: "claude", sessionId: "c3", title: "Fix flaky test", cwd: "/work/api", updatedMs: 0 };
+  const third = {
+    provider: "claude",
+    sessionId: "c3",
+    title: "Fix flaky test",
+    cwd: "/work/api",
+    updatedMs: 0,
+    inUse: false,
+  };
   const open = () => {
     render(<ImportSessionsOverlay />);
     act(() => showImportSessions());
@@ -2939,16 +2964,29 @@ describe("import sessions dialog", () => {
     expect(box.getAttribute("aria-activedescendant")).toBe(row(/Add tests/).id);
   });
 
-  it("filters by title and folder", async () => {
-    backend.external = [...sessions, third];
+  it("filters by title, folder, and session id, including past the first 50 sessions", async () => {
+    const older = Array.from({ length: 55 }, (_, i) => ({
+      provider: "copilot",
+      sessionId: `older-${i}`,
+      title: i === 53 ? "Storage team work summary" : `Routine sync ${i}`,
+      cwd: "/work",
+      updatedMs: 0,
+    }));
+    backend.external = [...sessions, third, ...older];
     open();
     await listed("Login fix");
+    expect(screen.queryByText("Storage team work summary")).toBeNull();
     fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "work/api" } });
     expect(screen.queryByText("Login fix")).toBeNull();
     expect(screen.getByText("Fix flaky test")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "ADD" } });
     expect(screen.getByText("Add tests")).toBeInTheDocument();
     expect(screen.queryByText("Fix flaky test")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "THREAD-1" } });
+    expect(screen.getByText("Add tests")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "Storage team" } });
+    expect(screen.getByText("Storage team work summary")).toBeInTheDocument();
+    expect(screen.queryByText("Only the 50 most recent sessions are shown.")).toBeNull();
   });
 
   it("does not import a session that the filter hides", async () => {
@@ -3031,6 +3069,27 @@ describe("import sessions dialog", () => {
     await listed("Add tests");
   });
 
+  it("forks by default when another app has a chosen session open", async () => {
+    backend.external = [...sessions, { ...third, inUse: true }];
+    open();
+    await listed("Fix flaky test");
+    expect(row(/Login fix/)).not.toHaveTextContent("In use");
+    expect(row(/Fix flaky test/)).toHaveTextContent("In use");
+    expect(screen.getByRole("button", { name: "Import" })).toHaveAttribute("data-dialog-default");
+    fireEvent.click(row(/Login fix/));
+    fireEvent.click(row(/Fix flaky test/), primary);
+    expect(screen.getByText(/Another app has this session open/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Fork 2" })).toHaveAttribute("data-dialog-default");
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter" });
+    });
+    expect(backend.imported).toEqual([]);
+    expect(backend.forked.map(([provider, id]) => [provider, id])).toEqual([
+      ["claude", "abc"],
+      ["claude", "c3"],
+    ]);
+  });
+
   it("shows the full title and folder as a row tooltip", async () => {
     backend.external = sessions;
     open();
@@ -3051,11 +3110,12 @@ describe("import sessions dialog", () => {
         cwd: null,
         updatedMs: 0,
       }));
-    backend.external = many(50);
+    // The backend lists every session; the dialog shows the 50 newest matches.
+    backend.external = many(51);
     open();
     await waitFor(() => expect(screen.getByText("Only the 50 most recent sessions are shown.")).toBeInTheDocument());
     act(() => hideImportSessions());
-    backend.external = many(49);
+    backend.external = many(50);
     act(() => showImportSessions());
     await listed("Session 0");
     expect(screen.queryByText("Only the 50 most recent sessions are shown.")).toBeNull();

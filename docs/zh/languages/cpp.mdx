@@ -12,7 +12,9 @@ OpenIDEA 通过 [clangd](https://clangd.llvm.org) 支持 C、C++、Objective-C �
 | Objective-C   | `.m`                                                                                                  | clangd     | lldb-dap   |
 | Objective-C++ | `.mm`                                                                                                 | clangd     | lldb-dap   |
 
-`.h` 文件默认按 C 打开。如果希望头文件按 C++ 处理，在 **设置 › 编辑器 › 文件类型** 中修改关联。
+`.h` 文件默认按 C 打开。如果希望头文件按 C++ 处理，或把 Objective-C 头文件按 Objective-C 处理（这样结构视图能列出其中的 `@interface` 和 `@protocol`），在 **设置 › 编辑器 › 文件类型** 中修改关联。
+
+Objective-C 文件的结构视图列出 `@interface`、`@implementation`、`@protocol` 块、分类（category）、按选择器命名的方法（`initWithName:age:`）、属性、实例变量、C 函数和 `#pragma mark` 标记。Objective-C++ 文件使用同一个语法，因此 Objective-C 块之外的 C++ 声明（命名空间、类）不会列出。
 
 ## 语言服务器
 
@@ -31,6 +33,14 @@ clangd 需要知道每个文件的编译参数，否则只能猜测，常见的�
 <Tip>
 clangd 会在文件的各级父目录以及这些目录下的 `build/` 子目录里查找 `compile_commands.json`。如果构建目录叫别的名字（例如 CMake 配置生成的 `cmake-build-debug`），在项目根目录添加一个 `.clangd`，写上 `CompileFlags: { CompilationDatabase: cmake-build-debug }`，或者把该文件复制或链接到项目根目录。
 </Tip>
+
+### Xcode 项目
+
+文件夹里有 `buildServer.json`（Xcode 项目的构建服务器配置，见 [Swift › Xcode 项目](/zh/languages/swift#xcode-项目)）时，C、C++、Objective-C 和 Objective-C++ 文件改由 sourcekit-lsp 处理，不再用 clangd。sourcekit-lsp 从构建服务器拿到每个文件的编译参数，再交给它自带的 clangd，因此 target 搜索路径里的头文件和生成的 `<Module>-Swift.h` 都能找到。同一项目的 Swift 文件和 C 系文件共用一个 sourcekit-lsp。只放在 `.bsp/` 下的构建服务器配置不在此列，因为 sbt、Mill 和 Bazel 也会写这个文件夹。没有 `buildServer.json`，或者没有安装 sourcekit-lsp 时，仍由 clangd 处理，方式同上。
+
+### 头文件与源文件
+
+**切换头文件/源文件**（可在“查找操作”中运行；`F10`，VS Code 键位下为 `⌥O` / `Alt+O`）打开当前文件对应的另一半：在 `Foo.h` 中打开 `Foo.m` 或 `Foo.cpp`，反之亦然。它先询问 clangd（`textDocument/switchSourceHeader`，能找到放在其他文件夹里的源文件）；clangd 没有为该文件运行或没有给出结果时，打开项目中同名、扩展名对应的文件，优先同一文件夹。**相关符号…**（`⌃⌘↑` / `Ctrl+Alt+Home`）则按名称列出所有匹配。
 
 ### Apple 自带的 clangd
 

@@ -25,14 +25,17 @@ pub mod sql;
 pub mod tools;
 mod watch;
 pub use watch::SourcesWatch;
+pub mod workspace;
+pub mod workspace_input;
 
 pub use catalog::{CatalogDatabase, CatalogSchema, SourceCatalog};
 pub use conn::{Held, Pool, QueryResult, ResultColumn, TruncatedCell};
 pub use history::HistoryEntry;
 pub use plan::{PlanNode, PlanProperty};
 pub use source::{
-    DataSource, DbColor, DbDriver, DbExternalTunnel, DbIntrospection, DbOptions, DbProperty, DbSchemaSelection,
-    DbSnowflake, DbSnowflakeAuth, DbSourceFolder, DbSsh, DbSshAuth, DbSslMode, DbTxMode, DbVisibilityChange,
+    DataSource, DbColor, DbDriver, DbDuckLake, DbDuckLakeKind, DbExternalTunnel, DbIntrospection, DbOptions,
+    DbProperty, DbSchemaSelection, DbSnowflake, DbSnowflakeAuth, DbSourceFolder, DbSsh, DbSshAuth, DbSslMode, DbTxMode,
+    DbVisibilityChange,
 };
 pub use sql::{CellValue, DbRowEdit, SortKey};
 
@@ -201,7 +204,7 @@ impl DbKeyKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 #[serde(rename = "DbTableDetails")]
 pub struct TableDetails {
@@ -213,6 +216,53 @@ pub struct TableDetails {
     pub indexes: Vec<IndexInfo>,
     pub foreign_keys: Vec<ForeignKey>,
     pub triggers: Vec<TriggerInfo>,
+    /// The role owning the table (PostgreSQL); `None` where the schema owns its tables.
+    #[serde(default)]
+    #[specta(optional)]
+    pub owner: Option<String>,
+    /// The table's tablespace, the database's default one when it names none (PostgreSQL).
+    #[serde(default)]
+    #[specta(optional)]
+    pub tablespace: Option<String>,
+    /// The table access method (PostgreSQL's `heap`, …); `None` for a partitioned table, and on
+    /// the engines without one.
+    #[serde(default)]
+    #[specta(optional)]
+    pub access_method: Option<String>,
+    /// The storage parameters set on the table, as `(name, value)`: PostgreSQL's reloptions,
+    /// its TOAST table's prefixed `toast.`. `None` on the engines without any.
+    #[serde(default)]
+    #[specta(optional)]
+    pub storage_options: Option<Vec<(String, String)>>,
+    /// The partition key (`RANGE (created)`); `None` when the table isn't partitioned.
+    #[serde(default)]
+    #[specta(optional)]
+    pub partitioning: Option<String>,
+    /// Whether the table is logged, unlogged or temporary (PostgreSQL).
+    #[serde(default)]
+    #[specta(optional)]
+    pub persistence: Option<DbPersistence>,
+}
+
+/// Whether a table's changes are written to the write-ahead log, and whether it outlives the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DbPersistence {
+    Permanent,
+    Unlogged,
+    Temporary,
+}
+
+impl DbPersistence {
+    /// PostgreSQL's `pg_class.relpersistence`.
+    fn from_catalog(v: &str) -> Option<Self> {
+        match v {
+            "p" => Some(Self::Permanent),
+            "u" => Some(Self::Unlogged),
+            "t" => Some(Self::Temporary),
+            _ => None,
+        }
+    }
 }
 
 /// One object privilege on a table: `grantee` may run `privilege` (`SELECT`, …), granted
@@ -330,6 +380,7 @@ pub struct DbManager {
     sessions: Mutex<HashMap<String, Session>>,
     /// Result pages read on from where the previous page stopped, not by running the statement again.
     cursors: conn::Cursors,
+    workspace_run: tokio::sync::Mutex<()>,
     /// The data sources as last read from disk, for [`DbManager::reconcile_sources`]
     /// (`None` until [`DbManager::watch_sources`]).
     on_disk: Mutex<Option<Vec<DataSource>>>,
@@ -376,6 +427,34 @@ async fn catalog_rows(pool: &Pool, q: &str) -> IdeResult<Vec<Vec<Option<String>>
             None => Err(e),
         },
         rows => rows,
+    }
+}
+
+/// One [`sql::table_properties`] row into `details`.
+fn read_table_properties(details: &mut TableDetails, row: Vec<Option<String>>) {
+    let mut it = row.into_iter().map(|v| v.filter(|v| !v.is_empty()));
+    let mut next = || it.next().flatten();
+    details.owner = next();
+    details.tablespace = next();
+    details.access_method = next();
+    details.storage_options = Some(
+        next()
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|o| o.split_once('='))
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect(),
+    );
+    details.partitioning = next();
+    details.persistence = next().as_deref().and_then(DbPersistence::from_catalog);
+    // PostgreSQL's `table_properties` carries the comment as its last column, so reading it here
+    // saves the separate query `table_comment` would make on the same `pg_class` row.
+    if let Some(comment) = next() {
+        // `table_comment` this replaces yielded `NULL` or empty for no comment, so an empty
+        // comment must not become `Some("")` — the DDL would emit an empty `COMMENT ON`.
+        if !comment.is_empty() {
+            details.comment = Some(comment);
+        }
     }
 }
 
@@ -478,6 +557,13 @@ pub fn split_target(target: &str) -> (&str, Option<&str>) {
     }
 }
 
+fn reject_duck_lake_password(password: Option<&str>) -> IdeResult<()> {
+    if password.is_some_and(|p| !p.is_empty()) {
+        return Err(IdeError::invalid("DuckLake uses a catalog file or named secret without a JDBC or SSH password"));
+    }
+    Ok(())
+}
+
 /// Says which leg failed when the database is unreachable from the SSH host.
 fn through_tunnel(e: IdeError, source: &DataSource, via: Option<&str>) -> IdeError {
     let Some(via) = via.filter(|_| e.kind == ErrorKind::Io) else { return e };
@@ -548,6 +634,7 @@ impl DbManager {
             on_disk: Mutex::default(),
             sessions: Mutex::default(),
             cursors: conn::Cursors::default(),
+            workspace_run: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -631,13 +718,16 @@ impl DbManager {
     /// Saves the data source list, preserving connections when only visibility rules change.
     /// Global ones (`global`) go to the app-wide list, the others to the project's.
     pub async fn save_sources(&self, mut sources: Vec<DataSource>) -> IdeResult<()> {
+        for source in &sources {
+            source.validate_duck_lake()?;
+        }
         if sources.iter().any(|s| s.global && s.plugin_owner.is_some()) {
             return Err(IdeError::invalid("plugin-owned data sources must stay project-scoped"));
         }
         let old = {
             let _guard = plugin::EDIT.lock();
             let old = self.sources().unwrap_or_default();
-            for source in sources.iter_mut().filter(|s| s.driver == DbDriver::Jdbc) {
+            for source in sources.iter_mut().filter(|s| s.driver == DbDriver::Jdbc && s.duck_lake.is_none()) {
                 // Retain the credential scope even when URL-only settings supplied the old authenticator.
                 if let Some(settings) = old.iter().find(|s| s.id == source.id).and_then(Self::non_password_snowflake) {
                     source.snowflake = Some(settings);
@@ -686,7 +776,7 @@ impl DbManager {
                             }
                         }
                         // Made global or project-level: its saved passwords move along.
-                        Some(n) if n.global != o.global => {
+                        Some(n) if n.global != o.global && n.duck_lake.is_none() && o.duck_lake.is_none() => {
                             for k in &keys {
                                 if let Some(p) = self.store_of(&o).get(k) {
                                     self.store_of(n).set(k, &p)?;
@@ -768,6 +858,9 @@ impl DbManager {
     /// the data source saves passwords (`None` forgets it).
     pub async fn set_password(&self, id: &str, password: Option<String>, save: bool) -> IdeResult<()> {
         let source = self.sources()?.into_iter().find(|s| s.id == id);
+        if source.as_ref().is_some_and(|s| s.duck_lake.is_some()) {
+            return reject_duck_lake_password(password.as_deref());
+        }
         let (store, key) = match source.as_ref() {
             Some(source) => (self.store_of(source), self.password_key(source)),
             None => (&self.saved_passwords, id.to_owned()),
@@ -778,7 +871,11 @@ impl DbManager {
     /// [`DbManager::set_password`] for the SSH password / key passphrase.
     /// A data source using an SSH configuration sets that configuration's secret.
     pub async fn set_ssh_secret(&self, id: &str, secret: Option<String>, save: bool) -> IdeResult<()> {
-        let config = self.sources()?.into_iter().find(|s| s.id == id).and_then(|s| s.ssh).map(|s| s.config);
+        let source = self.sources()?.into_iter().find(|s| s.id == id);
+        if source.as_ref().is_some_and(|s| s.duck_lake.is_some()) {
+            return reject_duck_lake_password(secret.as_deref());
+        }
+        let config = source.and_then(|s| s.ssh).map(|s| s.config);
         if let Some(c) = config.filter(|c| !c.trim().is_empty()) {
             let save = self.ssh.config(&c).map(|c| c.save_secret).unwrap_or(save);
             return self.ssh.set_secret(&c, secret, save);
@@ -823,6 +920,9 @@ impl DbManager {
     }
 
     async fn password(&self, source: &DataSource) -> Option<String> {
+        if source.duck_lake.is_some() {
+            return None;
+        }
         match self
             .secret(source, self.password_key(source), source.driver != DbDriver::Sqlite && source.save_password)
             .await
@@ -931,6 +1031,10 @@ impl DbManager {
         purpose: route::RouteUse,
     ) -> IdeResult<String> {
         let source = &source.resolved()?;
+        if source.duck_lake.is_some() {
+            reject_duck_lake_password(password.as_deref())?;
+            reject_duck_lake_password(ssh_secret.as_deref())?;
+        }
         let password = match password {
             Some(p) => Some(p),
             None => self.password(source).await,
@@ -1287,16 +1391,63 @@ impl DbManager {
             })
             .collect();
         if driver == DbDriver::Jdbc {
-            return Ok(TableDetails {
-                comment: None,
-                columns,
-                indexes: vec![],
-                foreign_keys: vec![],
-                triggers: vec![],
-            });
+            return Ok(TableDetails { columns, ..Default::default() });
         }
+        // Everything below describes the same table and none of it feeds the next, so it goes
+        // out together. Serialised, this is four round trips on the path that opens a table
+        // (`table_page_on` calls this for the primary key), which is what makes opening a table
+        // feel slow on a remote server. Five queries against a pool of four (`conn.rs`'s `MAX`),
+        // so one waits — still one round trip rather than five.
+        type Rows = Vec<Vec<Option<String>>>;
+        let keys = !matches!(driver, DbDriver::Clickhouse | DbDriver::Snowflake);
+        let (index_q, fk_q, trigger_q) = (
+            sql::indexes(driver, schema, table),
+            sql::table_foreign_keys(driver, schema, table),
+            sql::triggers(driver, schema, table),
+        );
+        let (index_rows, fk_rows, trigger_rows, comment_rows, property_rows) = futures::join!(
+            pool.rows(&index_q, MAX_META_ROWS),
+            async {
+                if !keys {
+                    return Ok::<Rows, IdeError>(Vec::new());
+                }
+                match pool.rows(&fk_q, MAX_META_ROWS).await {
+                    Ok(rows) => Ok(rows),
+                    Err(e) => {
+                        tracing::warn!("foreign keys: {}", e.message);
+                        Ok(Vec::new())
+                    }
+                }
+            },
+            async {
+                if !keys {
+                    return Ok::<Rows, IdeError>(Vec::new());
+                }
+                match pool.rows(&trigger_q, MAX_META_ROWS).await {
+                    Ok(rows) => Ok(rows),
+                    Err(e) => {
+                        tracing::warn!("triggers: {}", e.message);
+                        Ok(Vec::new())
+                    }
+                }
+            },
+            async {
+                // PostgreSQL reads it with the properties above; the engines without a
+                // `table_properties` query ask for it here.
+                match sql::table_comment(driver, schema, table) {
+                    Some(q) if sql::table_properties(driver, schema, table).is_none() => pool.rows(&q, 1).await,
+                    _ => Ok::<Rows, IdeError>(Vec::new()),
+                }
+            },
+            async {
+                match sql::table_properties(driver, schema, table) {
+                    Some(q) => catalog_rows(pool, &q).await,
+                    None => Ok::<Rows, IdeError>(Vec::new()),
+                }
+            },
+        );
         let mut indexes: Vec<IndexInfo> = Vec::new();
-        for r in pool.rows(&sql::indexes(driver, schema, table), MAX_META_ROWS).await? {
+        for r in index_rows? {
             let mut it = r.into_iter();
             let (Some(name), unique, Some(col)) = (it.next().flatten(), it.next().flatten(), it.next().flatten())
             else {
@@ -1312,11 +1463,7 @@ impl DbManager {
                 }),
             }
         }
-        let fk_rows = if matches!(driver, DbDriver::Clickhouse | DbDriver::Snowflake) {
-            Vec::new()
-        } else {
-            pool.rows(&sql::table_foreign_keys(driver, schema, table), MAX_META_ROWS).await.unwrap_or_default()
-        };
+        let fk_rows = fk_rows?;
         let mut foreign_keys = group_foreign_keys(fk_rows, &[]);
         // SQLite keys that reference the primary key implicitly: look it up.
         for k in foreign_keys.iter_mut().filter(|k| k.ref_columns.is_empty()) {
@@ -1329,15 +1476,7 @@ impl DbManager {
                 .collect();
         }
         foreign_keys.retain(|k| k.columns.len() == k.ref_columns.len());
-        let trigger_rows = if matches!(driver, DbDriver::Clickhouse | DbDriver::Snowflake) {
-            Vec::new()
-        } else {
-            pool.rows(&sql::triggers(driver, schema, table), MAX_META_ROWS).await.unwrap_or_else(|e| {
-                tracing::warn!("triggers: {}", e.message);
-                Vec::new()
-            })
-        };
-        let triggers = trigger_rows
+        let triggers = trigger_rows?
             .into_iter()
             .filter_map(|r| {
                 let mut it = r.into_iter();
@@ -1350,17 +1489,23 @@ impl DbManager {
                 Some(TriggerInfo { name, timing, events })
             })
             .collect();
-        let comment = match sql::table_comment(driver, schema, table) {
-            Some(q) => pool.rows(&q, 1).await.map_or_else(
-                |e| {
-                    tracing::warn!("table comment: {}", e.message);
-                    None
-                },
-                |rows| rows.into_iter().next().and_then(|r| r.into_iter().next().flatten()).filter(|c| !c.is_empty()),
-            ),
-            None => None,
-        };
-        Ok(TableDetails { comment, columns, indexes, foreign_keys, triggers })
+        let comment = comment_rows.map_or_else(
+            |e| {
+                tracing::warn!("table comment: {}", e.message);
+                None
+            },
+            |rows| rows.into_iter().next().and_then(|r| r.into_iter().next().flatten()).filter(|c| !c.is_empty()),
+        );
+        let mut details = TableDetails { comment, columns, indexes, foreign_keys, triggers, ..Default::default() };
+        match property_rows {
+            Ok(rows) => {
+                if let Some(row) = rows.into_iter().next() {
+                    read_table_properties(&mut details, row);
+                }
+            }
+            Err(e) => tracing::warn!("table properties: {}", e.message),
+        }
+        Ok(details)
     }
 
     /// The object privileges granted on `table`; empty, without a query, on the engines
@@ -1569,9 +1714,12 @@ impl DbManager {
                 ddl.map(|d| format!("{};\n", d.trim_end().trim_end_matches(';'))).ok_or_else(missing)
             }
             DbDriver::Postgres => {
+                // Everything the script needs depends on the relation oid, so read that first and
+                // then the rest at once — five queries in flight against a pool of four, so one
+                // waits, but that is still two round trips instead of six.
                 let rel = pool.rows(&sql::postgres_relation(schema, name), 1).await?.into_iter().next();
                 let (oid, kind, owner, comment) = match rel.as_deref() {
-                    Some([Some(oid), Some(kind), owner, comment]) => (
+                    Some([Some(oid), Some(kind), owner, comment, ..]) => (
                         oid.parse::<u32>().map_err(|e| IdeError::invalid(e.to_string()))?,
                         kind.clone(),
                         owner.clone(),
@@ -1586,41 +1734,51 @@ impl DbManager {
                     let target = sql::qualified(driver, schema, name);
                     return Ok(format!("create {what} {target} as\n{};\n", body.trim_end().trim_end_matches(';')));
                 }
-                let columns = pool
-                    .rows(&sql::postgres_ddl_columns(oid), MAX_META_ROWS)
-                    .await?
+                let (cols_q, keys_q, grants_q, index_q, trigger_q) = (
+                    sql::postgres_ddl_columns(oid),
+                    sql::postgres_ddl_constraints(oid),
+                    sql::postgres_ddl_grants(oid),
+                    sql::postgres_ddl_indexes(oid),
+                    sql::postgres_ddl_triggers(oid),
+                );
+                let (col_rows, key_rows, grant_rows, index_rows, trigger_rows) = futures::join!(
+                    pool.rows(&cols_q, MAX_META_ROWS),
+                    pool.rows(&keys_q, MAX_META_ROWS),
+                    pool.rows(&grants_q, MAX_META_ROWS),
+                    pool.rows(&index_q, MAX_META_ROWS),
+                    pool.rows(&trigger_q, MAX_META_ROWS),
+                );
+                let columns = col_rows?
                     .into_iter()
                     .filter_map(|r| {
                         let mut it = r.into_iter();
                         Some(sql::DdlColumn {
                             name: it.next().flatten()?,
-                            data_type: it.next().flatten().unwrap_or_default(),
+                            data_type: it.next().flatten()?,
                             not_null: flag(&it.next().flatten()),
                             default: it.next().flatten(),
-                            comment: it.next().flatten(),
+                            comment: it.next().flatten().filter(|c| !c.is_empty()),
                         })
                     })
                     .collect::<Vec<_>>();
-                let constraints = pool
-                    .rows(&sql::postgres_ddl_constraints(oid), MAX_META_ROWS)
-                    .await?
+                let constraints = key_rows?
                     .into_iter()
                     .filter_map(|r| {
                         let mut it = r.into_iter();
                         Some((it.next().flatten()?, it.next().flatten()?))
                     })
                     .collect::<Vec<_>>();
-                let indexes = cells(pool.rows(&sql::postgres_ddl_indexes(oid), MAX_META_ROWS).await?, 0);
-                let grants = pool
-                    .rows(&sql::postgres_ddl_grants(oid), MAX_META_ROWS)
-                    .await?
+                let indexes =
+                    index_rows?.into_iter().filter_map(|r| r.into_iter().next().flatten()).collect::<Vec<_>>();
+                let grants = grant_rows?
                     .into_iter()
                     .filter_map(|r| {
                         let mut it = r.into_iter();
                         Some((it.next().flatten()?, it.next().flatten()?, flag(&it.next().flatten())))
                     })
-                    .collect();
-                let triggers = cells(pool.rows(&sql::postgres_ddl_triggers(oid), MAX_META_ROWS).await?, 0);
+                    .collect::<Vec<_>>();
+                let triggers =
+                    trigger_rows?.into_iter().filter_map(|r| r.into_iter().next().flatten()).collect::<Vec<_>>();
                 let extras = sql::DdlExtras { comment, owner, grants, triggers };
                 Ok(sql::postgres_table_ddl(schema, name, &columns, &constraints, &indexes, &extras))
             }

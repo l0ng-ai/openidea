@@ -58,6 +58,8 @@ export interface SelectProps<V extends string = string> {
   renderValue?: (option: SelectOption<V> | undefined) => ReactNode;
   /** Show a search box in the popup (useful for long option lists); typing on the closed trigger opens it with that text. */
   searchable?: boolean;
+  /** Align descriptive details in a shared column rather than trailing metadata at the right. */
+  alignDetails?: boolean;
   /** Optional choice for an exact value entered into the search field. */
   customOption?: (query: string) => SelectOption<V>;
   /** The option under the pointer or keyboard while the list is open; `null` once it closes. */
@@ -87,6 +89,8 @@ export interface SelectListboxProps<V extends string = string> {
   /** Called with the chosen option; closing, if any, is the caller's. */
   onChoose: (value: V) => void;
   searchable?: boolean;
+  /** Align details for rows with the same leading icon/check slots. */
+  alignDetails?: boolean;
   customOption?: (query: string) => SelectOption<V>;
   /** Search text the list opens with. */
   initialQuery?: string;
@@ -108,6 +112,7 @@ export function SelectListbox<V extends string = string>({
   options,
   onChoose,
   searchable = false,
+  alignDetails = false,
   customOption,
   initialQuery = "",
   searchLabel,
@@ -124,6 +129,26 @@ export function SelectListbox<V extends string = string>({
   const [active, setActive] = useState<number | null>(null);
   const [query, setQuery] = useState(initialQuery);
   const listId = useId();
+  const popupInner = useRef<HTMLDivElement>(null);
+  const sizer = useRef<HTMLDivElement>(null);
+  // The list virtualizes its rows, so measure the full set of labels in the existing
+  // hidden sizer. Keep the column stable when searching and when the UI font changes.
+  useLayoutEffect(() => {
+    if (!alignDetails || !sizer.current || !popupInner.current) return;
+    const inner = popupInner.current;
+    const labels = Array.from(sizer.current.querySelectorAll<HTMLElement>(`.${styles.sizerLabel}`));
+    const measure = () => {
+      const width = Math.max(0, ...labels.map((label) => Math.ceil(label.getBoundingClientRect().width)));
+      inner.style.setProperty("--select-label-width", `${width}px`);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    labels.forEach((label) => observer.observe(label));
+    return () => {
+      observer.disconnect();
+      inner.style.removeProperty("--select-label-width");
+    };
+  }, [alignDetails, options, given]);
   const caretPlaced = useRef(false);
   const typeAhead = useRef({ text: "", at: -Infinity });
   const isSection = (o: SelectOption<V>) => !!o.section;
@@ -245,6 +270,7 @@ export function SelectListbox<V extends string = string>({
 
   return (
     <div
+      ref={popupInner}
       tabIndex={-1}
       data-autofocus={searchable ? undefined : true}
       onKeyDown={onPopupKey}
@@ -278,13 +304,20 @@ export function SelectListbox<V extends string = string>({
         </div>
       )}
       {/* Virtualised rows are absolutely positioned; this sizes the popup to the widest label. */}
-      <div aria-hidden className={styles.sizer}>
+      <div ref={sizer} aria-hidden className={styles.sizer}>
         {options.map((o) => (
           <div key={`${o.section ? "section" : "option"}:${o.value}`} className={styles.sizerRow}>
             <span className={styles.check} />
             {o.tree && <TreeIndent {...o.tree} />}
             {o.icon && <Icon name={o.icon} size={14} />}
-            <span className={o.emphasized ? styles.emphasized : undefined}>{labelOf(o)}</span>
+            <span
+              className={clsx(
+                o.emphasized && styles.emphasized,
+                alignDetails && !o.section && o.detail && styles.sizerLabel,
+              )}
+            >
+              {labelOf(o)}
+            </span>
             {o.detail && <span className={styles.sizerDetail}>{detailOf(o)}</span>}
           </div>
         ))}
@@ -320,13 +353,18 @@ export function SelectListbox<V extends string = string>({
               {o.tree && <TreeIndent {...o.tree} />}
               {o.icon && <Icon name={o.icon} size={14} />}
               <span
-                className={clsx(styles.optionLabel, detail && styles.withDetail, o.emphasized && styles.emphasized)}
+                className={clsx(
+                  styles.optionLabel,
+                  detail && styles.withDetail,
+                  detail && alignDetails && styles.alignedLabel,
+                  o.emphasized && styles.emphasized,
+                )}
                 title={label}
               >
                 {highlight(label)}
               </span>
               {detail && (
-                <span className={styles.detail} title={detail}>
+                <span className={clsx(styles.detail, alignDetails && styles.alignedDetail)} title={detail}>
                   {highlight(detail)}
                 </span>
               )}
@@ -371,6 +409,7 @@ export function Select<V extends string = string>({
   title,
   renderValue,
   searchable = false,
+  alignDetails = false,
   customOption,
   onPreview,
   onOpen,
@@ -453,6 +492,7 @@ export function Select<V extends string = string>({
           value={value}
           options={options}
           searchable={searchable}
+          alignDetails={alignDetails}
           customOption={customOption}
           initialQuery={initialQuery}
           onPreview={preview}

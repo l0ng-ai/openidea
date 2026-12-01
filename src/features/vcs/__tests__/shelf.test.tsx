@@ -80,6 +80,8 @@ beforeEach(() => {
   mocks.patch.mockResolvedValue(null);
   useVcs.setState({ root: "/repo", roots: [], repo: null, available: false, status: [] });
   useCommit.setState({ selectedShelf: "work\u0000a.txt" });
+  localStorage.removeItem("openidea.vcs.shelf.groupByDir");
+  localStorage.removeItem("openidea.vcs.shelf.diffPreview");
   useShelf.setState({ shelves: [entry], loaded: true, diffs: { work: diffs } });
   mocks.ipc.mockResolvedValueOnce([entry]).mockResolvedValue(diffs);
 });
@@ -242,6 +244,10 @@ describe("shelf scope and diffs", () => {
       expect(intellijMacos[action.id]).toEqual(["Meta+D"]);
       expect(isActionKeyEnabled(action, { vcsAvailable: true, shelfFocus: true })).toBe(true);
       expect(isActionKeyEnabled(action, { vcsAvailable: true, editorTextFocus: true })).toBe(false);
+      // The shelf panel is the diff source while the focus is inside it.
+      render(<ShelfPanel />);
+      await waitFor(() => expect(screen.getByText("Work")).toBeTruthy());
+      screen.getAllByRole("tree")[0]!.focus();
       await action.run({ ctx: { shelfFocus: true } });
       expect(mocks.openDiff).toHaveBeenCalledWith(expect.objectContaining({ path: "/repo/a.txt" }), { preview: true });
     } finally {
@@ -282,6 +288,62 @@ describe("shelf scope and diffs", () => {
     expect(screen.getByRole("menuitem", { name: "Rename…" }).getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(screen.getByRole("menuitem", { name: "Copy as Patch to Clipboard" }));
     expect(mocks.execute).toHaveBeenCalledWith("vcs.shelf.copyPatch", { id: "work", path: "a.txt" });
+  });
+  it("deletes the selected shelf with the Delete key", async () => {
+    useShelf.setState({ shelves: [entry] });
+    useCommit.setState({ selectedShelf: "work" });
+    render(<ShelfPanel />);
+    await waitFor(() => expect(screen.getByText("Work")).toBeTruthy());
+    fireEvent.keyDown(screen.getByRole("tree"), { key: "Delete" });
+    expect(mocks.execute).toHaveBeenCalledWith("vcs.shelf.delete", { id: "work", path: undefined });
+  });
+
+  it("groups shelved files by directory and exposes preview and tree controls", async () => {
+    const grouped: ShelvedChangeList = {
+      ...entry,
+      files: [
+        { path: "src/a.txt", kind: "modified", oldPath: null },
+        { path: "src/nested/b.txt", kind: "added", oldPath: null },
+      ],
+    };
+    const groupedDiff = [{ path: "src/a.txt", before: "base", after: "shelved", patch: "patch" }];
+    mocks.ipc.mockReset().mockResolvedValueOnce([grouped]).mockResolvedValue(groupedDiff);
+    localStorage.setItem("openidea.vcs.shelf.diffPreview", "false");
+    act(() => useProject.setState({ settings: { vcs: { commit: { nonModal: false } } } as never }));
+    useShelf.setState({
+      shelves: [grouped],
+      diffs: { work: groupedDiff },
+    });
+    useCommit.setState({ selectedShelf: "work\u0000src/a.txt" });
+    render(
+      <>
+        <ShelfPanel />
+        <ContextMenuHost />
+      </>,
+    );
+    await waitFor(() => expect(screen.getByText("Work")).toBeTruthy());
+    expect(useCommit.getState().selectedShelf).toBe("work\u0000src/a.txt");
+    fireEvent.click(screen.getByRole("button", { name: "View Options" }));
+    fireEvent.click(screen.getByText("Directory"));
+    expect(localStorage.getItem("openidea.vcs.shelf.groupByDir")).toBe("true");
+    expect(useCommit.getState().selectedShelf).toBe("work\u0000src/a.txt");
+    expect(screen.getAllByText("src")).toHaveLength(1);
+    fireEvent.mouseDown(screen.getByText("src"));
+    expect(screen.getByRole("button", { name: "Unshelve…" }).hasAttribute("disabled")).toBe(true);
+    fireEvent.keyDown(screen.getByRole("tree"), { key: "Delete" });
+    expect(mocks.execute).not.toHaveBeenCalledWith("vcs.shelf.delete", expect.anything());
+    fireEvent.click(screen.getByRole("button", { name: "Collapse All" }));
+    expect(screen.queryByText("a.txt")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
+    expect(screen.getByText("a.txt")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "View Options" }));
+    fireEvent.click(screen.getByText("Show Diff Preview"));
+    expect(localStorage.getItem("openidea.vcs.shelf.diffPreview")).toBe("true");
+    expect(screen.getByLabelText("Resize shelf preview")).toBeTruthy();
+    act(() => useProject.setState({ settings: { vcs: { commit: { nonModal: true } } } as never }));
+    expect(screen.queryByLabelText("Resize shelf preview")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "View Options" }));
+    expect(screen.queryByText("Show Diff Preview")).toBeNull();
   });
 });
 

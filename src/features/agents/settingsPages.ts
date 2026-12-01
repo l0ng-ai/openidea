@@ -1,6 +1,6 @@
 import { lazyComponent } from "@/ui";
 import { registerSettingsPages } from "@/workbench/contributions";
-import { AGENTS_GROUP, MCP_PAGE, POLICY_PAGE, REGISTRY_PAGE, SKILLS_PAGE } from "./model";
+import { AGENTS_GROUP, MCP_PAGE, MEMORY_PAGE, POLICY_PAGE, REGISTRY_PAGE, SKILLS_PAGE } from "./model";
 
 export function activateSettingsPages(): () => void {
   return registerSettingsPages([
@@ -28,6 +28,14 @@ export function activateSettingsPages(): () => void {
       order: 480,
       keywords: ["skills", "skill", "skill.md", "agents", "slash commands", "auto", "slash only"],
       component: lazyComponent(() => import("./SkillsPage").then((m) => m.SkillsPage)),
+    },
+    {
+      id: MEMORY_PAGE,
+      title: "Memory",
+      group: AGENTS_GROUP,
+      order: 485,
+      keywords: ["memory", "memories", "agents.md", "claude.md", "instructions", "rules", "auto memory"],
+      component: lazyComponent(() => import("./MemoryPage").then((m) => m.MemoryPage)),
     },
     {
       id: POLICY_PAGE,

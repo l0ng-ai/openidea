@@ -6,6 +6,7 @@ import { useProject } from "@/platform/project";
 import { lookup, t, useI18n } from "@/platform/i18n";
 import { commands, type MenuNode } from "@/platform/ipc";
 import { usePlatform } from "@/platform/platformInfo";
+import { hiddenMenuEntries, useWorkflowSettings } from "@/platform/workflowSettings";
 import { Icon, MenuList, Popup, type MenuItem } from "@/ui";
 import { useChromeIconSize } from "@/ui/density";
 import menuStyles from "@/ui/Menu.module.css";
@@ -27,6 +28,9 @@ export function menuItems(nodes: MenuNode[]): MenuItem[] {
       case "separator":
         return { kind: "separator" };
       case "placeholder":
+        if (n.id === "recent.local" || n.id.startsWith("recent.section:")) {
+          return { kind: "header", label: label(n.id, n.label), verbatim: n.id.startsWith("recent.section:") };
+        }
         return { id: n.id, label: label(n.id, n.label), disabled: true };
       case "submenu":
         return {
@@ -80,9 +84,18 @@ export function onLoneAlt(target: Window, onAlt: () => void): () => void {
   };
 }
 
+/** `nodes` without the entries `hidden` names (the backend may not have the latest list yet). */
+function withoutHidden(nodes: MenuNode[], hidden: readonly string[]): MenuNode[] {
+  if (!hidden.length) return nodes;
+  return nodes.flatMap((n): MenuNode[] => {
+    if ((n.kind === "submenu" || n.kind === "action") && hidden.includes(n.id)) return [];
+    return n.kind === "submenu" ? [{ ...n, children: withoutHidden(n.children, hidden) }] : [n];
+  });
+}
+
 async function loadMenus(): Promise<Submenu[]> {
   const model: MenuNode[] = await commands.menuModel().catch(() => []);
-  return model.filter(isSubmenu);
+  return withoutHidden(model, hiddenMenuEntries()).filter(isSubmenu);
 }
 
 type MainMenuProps = {
@@ -99,6 +112,7 @@ export function MainMenu({ row = false, ...props }: MainMenuProps) {
 function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged: boolean; row: boolean }) {
   useI18n((s) => s.locale);
   useContextKeys((s) => javaFileNameOf(s.editorPath));
+  const gitEnabled = useWorkflowSettings((w) => w.vcs.git.enabled);
   const iconSize = useChromeIconSize();
   const [menus, setMenus] = useState<Submenu[]>([]);
   const [expanded, setExpanded] = useState(false);
@@ -134,7 +148,7 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
     return () => {
       disposed = true;
     };
-  }, [merged, row]);
+  }, [merged, row, gitEnabled]);
   useEffect(() => {
     if (!(merged || row) || open === null) return;
     let disposed = false;
@@ -150,12 +164,16 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
     return () => onExpandedChange?.(false);
   }, [merged, expanded, onExpandedChange]);
 
-  // The invisible copy keeps the natural flex basis even while the slot shrinks.
-  // Measuring the allocated slot includes all neighbouring toolbar/caption controls.
+  // The invisible copy gives the full menu width; the visible presentation sizes the slot.
+  // Free space in the bar (its flex spacers) plus the slot is what the menu may take, so the
+  // collapsed slot shrinks to the hamburger instead of holding a blank gap.
   useLayoutEffect(() => {
     if (!merged || !slot.current || !measure.current) return;
     const update = () => {
-      const next = menus.length > 0 && slot.current!.clientWidth >= measure.current!.scrollWidth;
+      const free = [
+        ...(slot.current!.parentElement?.querySelectorAll<HTMLElement>("[data-toolbar-spacer]") ?? []),
+      ].reduce((w, el) => w + el.clientWidth, 0);
+      const next = menus.length > 0 && slot.current!.clientWidth + free >= measure.current!.scrollWidth;
       setFits(next);
       // Each presentation's menu closes with it, and must not reopen when it returns.
       if (next) setExpanded(false);
@@ -164,6 +182,7 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
     const observer = new ResizeObserver(update);
     observer.observe(slot.current);
     observer.observe(measure.current);
+    if (slot.current.parentElement) observer.observe(slot.current.parentElement);
     update();
     return () => observer.disconnect();
   }, [merged, menus]);

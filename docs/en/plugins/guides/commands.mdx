@@ -173,6 +173,7 @@ when = "editorLangId == markdown"   # optional
 | `searchResults.context` | Right-click menu of a search result                                           | 1.4  |
 | `services.context`      | Right-click menu of the IDE's own Services nodes (run configurations, Docker) | 1.18 |
 | `services.toolbar`      | Services toolbar, for the selected IDE-owned nodes                            | 1.18 |
+| `openIn`                | **Open In** submenu of the editor, editor tab and Project view menus          | 1.19 |
 
 Using a menu newer than 1.0 means declaring at least that API in `engines.openidea`.
 Every entry names a command the plugin declares. The menu's `when` applies alongside the
@@ -205,6 +206,18 @@ menu = "viewItem.context"
 view = "pods"
 command = "kube.logs"
 when = "viewItemKind == pod"
+```
+
+**Open In** (API 1.19). `openIn` entries join the IDE's own **Open In** targets (Project
+View, Associated Application, Terminal, Browser…) in the editor, editor tab and Project
+view menus. The command gets the file as for `projectView.context`; `submenu` isn't
+allowed, since the entry already sits in a submenu.
+
+```toml
+[[contributes.menus]]
+menu = "openIn"
+command = "bpmn.showInDiagrams"
+when = "editorLang == xml"
 ```
 
 **Services menus** (API 1.18). `services.context` and `services.toolbar` act on the nodes

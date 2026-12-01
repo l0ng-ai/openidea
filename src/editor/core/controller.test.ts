@@ -119,6 +119,42 @@ describe("restoring an editor session", () => {
   });
 });
 
+describe("EditorController disk conflict notification", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function conflict(deleted: boolean) {
+    const notify = vi.fn();
+    vi.spyOn(contributions, "notifications").mockReturnValue({ notify });
+    const backend = createMemoryBackend({ "/p/a.ts": "one\n" });
+    let handler: ((e: { doc: number; path: string; deleted: boolean }) => void) | undefined;
+    backend.onDiskConflict = (h) => {
+      handler = h;
+      return () => {};
+    };
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    handler!({ doc: 1, path: "/p/a.ts", deleted });
+    return notify.mock.calls[0]![0] as { title: string; body: string; actions: { label: string }[] };
+  }
+
+  it("offers Load Changes from Disk for a changed file", () => {
+    const n = conflict(false);
+    expect(n.title).toBe("a.ts changed on disk");
+    expect(n.actions.map((a) => a.label)).toContain("Load Changes from Disk");
+  });
+
+  it("reports a deleted file without a load action", () => {
+    const n = conflict(true);
+    expect(n.title).toBe("a.ts was deleted on disk");
+    expect(n.body).toBe(
+      "The file was deleted while it has unsaved changes in the editor. Saving recreates it with the editor's version.",
+    );
+    expect(n.actions.map((a) => a.label)).toEqual(["Keep Editor Changes"]);
+  });
+});
+
 describe("EditorController", () => {
   it("returns navigation context to the editor when activating a non-text tab", async () => {
     ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one\n" }));
@@ -127,6 +163,30 @@ describe("EditorController", () => {
     setProjectViewLead({ path: "/p/src", dir: true });
     await ctrl.openInput({ kind: "agent-session", key: "task" });
     expect(useProjectViewLead.getState().lead).toBeNull();
+  });
+
+  it("copies an open file's unsaved buffer without saving or retargeting its source", async () => {
+    const backend = createMemoryBackend({ "/p/source.txt": "saved\n" });
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    expect(await ctrl.copyAs("/p/not-open.txt", "/p/not-open-copy.txt")).toBeNull();
+
+    await ctrl.openFile("/p/source.txt", { focus: false });
+    const sourceTab = useTabs.getState().panes[useTabs.getState().activePane]!.active!;
+    const slot = ctrl.slotFor(sourceTab)!;
+    slot.dispatchLocal({
+      changes: { from: 0, to: slot.currentState().doc.length, insert: "dirty\n" },
+      userEvent: "input.type",
+    });
+    await vi.waitFor(() => expect(slot.model.getMeta().dirty).toBe(true));
+    const save = vi.spyOn(backend, "save");
+
+    expect(await ctrl.copyAs("/p/source.txt", "/p/copy.txt")).toBe(true);
+    expect(save).not.toHaveBeenCalled();
+    expect(backend.files.get("/p/source.txt")).toBe("saved\n");
+    expect(backend.files.get("/p/copy.txt")).toBe("dirty\n");
+    expect(ctrl.manager.get("/p/source.txt")?.getMeta()).toMatchObject({ path: "/p/source.txt", dirty: true });
+    expect(ctrl.manager.get("/p/copy.txt")).toBeUndefined();
   });
 
   it("goes back to the line a stand-in view shows (Markdown Preview only), not the hidden caret", async () => {
@@ -567,10 +627,14 @@ describe("EditorController", () => {
     expect(openFilePaths(useTabs.getState())).toEqual(["/p/a.ts"]);
   });
 
-  it("offers Find Usages immediately before Go To in the editor context menu", async () => {
-    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one\n" }));
+  // Go to Source Definition is vtsls': only in JavaScript and TypeScript files.
+  it.each([
+    ["/p/a.ts", ["navigate.sourceDefinition"]],
+    ["/p/a.py", []],
+  ])("offers Find Usages immediately before Go To in the editor context menu (%s)", async (path, typescript) => {
+    ctrl = new EditorController(createMemoryBackend({ [path]: "one\n" }));
     ctrl.start();
-    await ctrl.openFile("/p/a.ts", { focus: false });
+    await ctrl.openFile(path, { focus: false });
     const slot = ctrl.activeSlot!;
     const host = document.createElement("div");
     document.body.appendChild(host);
@@ -586,6 +650,7 @@ describe("EditorController", () => {
         "navigate.declaration",
         "navigate.implementation",
         "navigate.typeDeclaration",
+        ...typescript,
         "navigate.superMethod",
         "navigate.relatedSymbol",
         "navigate.gotoTest",

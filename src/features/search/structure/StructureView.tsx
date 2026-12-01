@@ -33,7 +33,16 @@ import {
   widgetLetter,
   type OutlineNode,
 } from "./outline";
-import { useCollapsedStructure, useLiveOutline, useOutline, useOutlineNodes, useStructureOptions } from "./store";
+import {
+  getOutlineNodes,
+  releaseInheritedMembers,
+  requestInheritedMembers,
+  useCollapsedStructure,
+  useLiveOutline,
+  useOutline,
+  useOutlineNodes,
+  useStructureOptions,
+} from "./store";
 import styles from "./StructureView.module.css";
 import { tx } from "@/platform/i18n";
 
@@ -301,8 +310,30 @@ export function FileStructureOverlay() {
 
 const POPUP_ROW = 22;
 
+type TemporaryFilter = "showFields" | "showNonPublic" | "showInherited";
+interface AutoFilter {
+  key: TemporaryFilter;
+  queryLength: number;
+}
+interface PopupFilters {
+  showFields: boolean;
+  showNonPublic: boolean;
+  showInherited: boolean;
+}
+const TEMPORARY_FILTERS: readonly TemporaryFilter[] = ["showFields", "showNonPublic", "showInherited"];
+
+function effectivePopupFilters(options: PopupFilters, autoFilters: readonly AutoFilter[]): PopupFilters {
+  const enabled = (key: TemporaryFilter) => autoFilters.some((entry) => entry.key === key);
+  return {
+    showFields: options.showFields || enabled("showFields"),
+    showNonPublic: options.showNonPublic || enabled("showNonPublic"),
+    showInherited: options.showInherited || enabled("showInherited"),
+  };
+}
+
 function FileStructureDialog() {
   useLiveOutline();
+  useEffect(() => () => releaseInheritedMembers(), []);
   const rowHeight = useRowHeight(POPUP_ROW);
   const path = useOutline((s) => s.path);
   const items = useOutline((s) => s.items);
@@ -313,8 +344,13 @@ function FileStructureDialog() {
   const showNonPublic = useStructureOptions((s) => s.showNonPublic);
   const showInherited = useStructureOptions((s) => s.showInherited);
   const inheritedSupported = useOutline((s) => s.inheritedSupported);
-  const nodes = useOutlineNodes();
   const [query, setQuery] = useState("");
+  const [autoFilters, setAutoFilters] = useState<AutoFilter[]>([]);
+  const effectiveOptions = useMemo(
+    () => effectivePopupFilters({ showFields, showNonPublic, showInherited }, autoFilters),
+    [showFields, showNonPublic, showInherited, autoFilters],
+  );
+  const nodes = useOutlineNodes(false, effectiveOptions);
   const [showOptions, setShowOptions] = useState(false);
   // IDEA opens the popup fully expanded.
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
@@ -322,7 +358,15 @@ function FileStructureDialog() {
   const tree = useRef<TreeHandle>(null);
   const optionsButton = useRef<HTMLButtonElement>(null);
 
-  const filter = useMemo(() => filterOutline(nodes, query, narrowDown), [nodes, query, narrowDown]);
+  const caretPath = useMemo(
+    () => (caret && caret.path === path ? symbolPathAt(nodes, { line: caret.line, col: caret.col }) : []),
+    [caret, path, nodes],
+  );
+  const caretKey = caretPath[caretPath.length - 1] ?? null;
+  const filter = useMemo(
+    () => filterOutline(nodes, query, narrowDown, caretPath),
+    [nodes, query, narrowDown, caretPath],
+  );
   const parents = useMemo(() => parentKeys(filter.nodes), [filter.nodes]);
   const byKey = useMemo(() => {
     const m = new Map<string, OutlineNode>();
@@ -335,20 +379,18 @@ function FileStructureDialog() {
     [filter.nodes, collapsed],
   );
 
-  // Preselect the symbol at the caret, then the best match while filtering.
-  const caretKey = useMemo(
-    () =>
-      caret && caret.path === path ? (symbolPathAt(nodes, { line: caret.line, col: caret.col }).pop() ?? null) : null,
-    [caret, path, nodes],
-  );
+  // Preselect the symbol at the caret, then the caret-aware best match while filtering.
   const hasQuery = !!query.trim();
   useLayoutEffect(() => {
-    const key = query.trim() ? filter.best : (caretKey ?? filter.nodes[0]?.key);
+    const key = hasQuery ? filter.preferred : (caretKey ?? filter.nodes[0]?.key);
     if (key) tree.current?.reveal(key);
     else tree.current?.clearSelection();
-  }, [query, caretKey, filter.best, filter.nodes]);
+  }, [query, hasQuery, caretKey, filter.preferred, filter.nodes]);
 
-  const close = () => useFileStructurePopup.setState({ open: false });
+  const close = () => {
+    releaseInheritedMembers();
+    useFileStructurePopup.setState({ open: false });
+  };
   const choose = (node: OutlineNode | undefined) => {
     if (!node || !path) return;
     close();
@@ -362,18 +404,66 @@ function FileStructureDialog() {
       return next;
     });
 
+  const availableFilters: Record<TemporaryFilter, boolean> = {
+    showFields: hasFields(items ?? []),
+    showNonPublic: hasVisibility(items ?? []),
+    showInherited: inheritedSupported,
+  };
+  const changeQuery = (nextQuery: string) => {
+    setQuery(nextQuery);
+    setCollapsed(new Set());
+    let nextAuto = autoFilters;
+    if (nextQuery.length < query.length) {
+      // IDEA restores every auto-click whose query was at least this long, newest first.
+      nextAuto = autoFilters.filter((entry) => entry.queryLength < nextQuery.length);
+      if (nextAuto.length !== autoFilters.length) {
+        if (
+          autoFilters.some((entry) => entry.key === "showInherited") &&
+          !nextAuto.some((entry) => entry.key === "showInherited")
+        )
+          releaseInheritedMembers();
+        setAutoFilters(nextAuto);
+        return;
+      }
+    }
+    if (!nextQuery.trim() || !narrowDown) {
+      setAutoFilters(nextAuto);
+      return;
+    }
+    const persisted = useStructureOptions.getState();
+    let options = effectivePopupFilters(persisted, nextAuto);
+    const hasMatch = () => filterOutline(getOutlineNodes(false, options), nextQuery, narrowDown).best !== null;
+    if (!hasMatch()) {
+      for (const key of TEMPORARY_FILTERS) {
+        if (options[key] || !availableFilters[key]) continue;
+        nextAuto = [{ key, queryLength: nextQuery.length }, ...nextAuto];
+        options = effectivePopupFilters(persisted, nextAuto);
+        if (key === "showInherited") requestInheritedMembers();
+        if (hasMatch()) break;
+      }
+    }
+    setAutoFilters(nextAuto);
+  };
+  const changeFilter = (key: TemporaryFilter, value: boolean) => {
+    // A manual edit takes ownership of the checkbox; later backspaces must not undo it.
+    setAutoFilters((entries) => entries.filter((entry) => entry.key !== key));
+    if (key === "showInherited") releaseInheritedMembers();
+    useStructureOptions.setState({ [key]: value });
+  };
+
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     const lead = tree.current?.leadKey() ?? null;
     const node = lead ? byKey.get(lead) : undefined;
     switch (e.key) {
       case "Enter":
+      case "F4":
         choose(node);
         break;
       case "Escape":
         // The first Esc clears the filter, the next one closes the popup.
         if (!query) return;
         e.stopPropagation();
-        setQuery("");
+        changeQuery("");
         break;
       case "ArrowDown":
       case "ArrowUp": {
@@ -433,22 +523,22 @@ function FileStructureDialog() {
           {(hasFields(items ?? []) || !showFields) && (
             <Checkbox
               label="Show fields"
-              checked={showFields}
-              onChange={(v) => useStructureOptions.setState({ showFields: v })}
+              checked={effectiveOptions.showFields}
+              onChange={(v) => changeFilter("showFields", v)}
             />
           )}
           {hasVisibility(items ?? []) && (
             <Checkbox
               label="Show non-public"
-              checked={showNonPublic}
-              onChange={(v) => useStructureOptions.setState({ showNonPublic: v })}
+              checked={effectiveOptions.showNonPublic}
+              onChange={(v) => changeFilter("showNonPublic", v)}
             />
           )}
           {inheritedSupported && (
             <Checkbox
               label="Show inherited members"
-              checked={showInherited}
-              onChange={(v) => useStructureOptions.setState({ showInherited: v })}
+              checked={effectiveOptions.showInherited}
+              onChange={(v) => changeFilter("showInherited", v)}
             />
           )}
         </div>
@@ -492,10 +582,7 @@ function FileStructureDialog() {
           aria-label={tx("Filter symbols")}
           spellCheck={false}
           autoComplete="off"
-          onChange={(e) => {
-            setQuery(e.target.value);
-            setCollapsed(new Set());
-          }}
+          onChange={(e) => changeQuery(e.target.value)}
           onKeyDown={onKeyDown}
         />
         {hasQuery && !narrowDown && !filter.best && filter.nodes.length > 0 && (

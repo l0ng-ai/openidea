@@ -950,7 +950,13 @@ export const VCS_PAGES: PageSpec[] = [
     title: "Git",
     order: 8,
     projectScope: true,
-    keywords: ["git", "executable", "push", "pull", "update"],
+    keywords: ["git", "executable", "push", "pull", "update", "disable git"],
+    master: {
+      key: "vcs.git.enabled",
+      label: "Enable Git integration",
+      hint: "Off, the IDE runs no git: repositories are not detected, and Git actions, menus and tool windows are hidden. Applies to all projects.",
+      scope: "global",
+    },
     sections: [
       {
         options: [
@@ -1127,7 +1133,9 @@ export const VCS_PAGES: PageSpec[] = [
             kind: "custom",
             label: "Fetch tags",
             keywords: ["Auto", "Sync", "Always", "Never", "prune"],
-            component: () => <SettingSelect k="vcs.git.fetchTagsMode" label="Fetch tags" options={FETCH_TAGS} />,
+            component: () => (
+              <SettingSelect k="vcs.git.fetchTagsMode" label="Fetch tags" options={FETCH_TAGS} alignDetails />
+            ),
           },
         ],
       },

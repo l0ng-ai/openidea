@@ -8,7 +8,7 @@ async function openRecent(page: Page, kind: "recentFiles" | "recentLocations") {
   }, kind);
 }
 
-test("Recent Files keeps directories beside names and leaves room for files in a narrow window", async ({
+test("Recent Files shows only names and keeps the selected path in the footer in a narrow window", async ({
   workbench: page,
 }) => {
   await stubDesktop(page);
@@ -20,20 +20,19 @@ test("Recent Files keeps directories beside names and leaves room for files in a
   const files = dialog.getByRole("listbox", { name: "Recent files" });
   const row = files.getByRole("option").first();
   const name = row.getByText("InvoiceService.ts", { exact: true });
-  const directory = row.getByText("src/orders", { exact: true });
+  const footer = dialog.locator("footer");
   await expect(name).toBeVisible();
-  const nameRight = await name.evaluate((el) => el.getBoundingClientRect().right);
-  const dirLeft = (await directory.boundingBox())!.x;
-  expect(dirLeft - nameRight).toBeLessThanOrEqual(8);
+  await expect(row).not.toContainText("src/orders");
+  await expect(footer.locator("bdi")).toHaveText("/dev/acme-api/src/orders/InvoiceService.ts");
 
   await page.setViewportSize({ width: 400, height: 500 });
   expect((await files.boundingBox())!.width).toBeGreaterThan(200);
   expect((await dialog.getByRole("textbox", { name: "Filter recent files" }).boundingBox())!.width).toBeGreaterThan(
     200,
   );
-  await expect.poll(() => directory.evaluate((el) => el.getBoundingClientRect().width)).toBeGreaterThan(20);
+  await expect(row).not.toContainText("src/orders");
+  await expect(footer.locator("bdi")).toHaveText("/dev/acme-api/src/orders/InvoiceService.ts");
   await expect(dialog.getByRole("button", { name: /Recent Locations/ })).toBeVisible();
-  const footer = dialog.locator("footer");
   await expect(footer).toBeInViewport({ ratio: 1 });
   expect(
     await dialog.locator("[data-dialog-body]").evaluate((el) => el.scrollHeight - el.clientHeight),

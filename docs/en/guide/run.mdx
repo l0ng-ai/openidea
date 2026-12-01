@@ -24,7 +24,7 @@ When a project opens, OpenIDEA scans its build files (also in nested projects of
 | `Cargo.toml`                                                                                      | `cargo run` for each binary, `cargo test`, `cargo build`; workspace members are included                                                                            |
 | `build.gradle(.kts)` / `pom.xml`                                                                  | Gradle and Maven run configurations                                                                                                                                 |
 | `go.mod` / `go.work`                                                                              | Go programs and tests                                                                                                                                               |
-| `pyproject.toml`, `setup.py`, `requirements.txt`, `pytest.ini`, `tox.ini`, `manage.py`, a `.venv` | Python programs, pytest, Django                                                                                                                                     |
+| `pyproject.toml`, `setup.py`, `requirements.txt`, `pytest.ini`, `tox.ini`, `manage.py`, a `.venv` | Python programs, pytest, Django, Flask and FastAPI apps                                                                                                             |
 | `composer.json`, `phpunit.xml`                                                                    | PHPUnit                                                                                                                                                             |
 | Ruby projects (`Gemfile`, `Rakefile`, …)                                                          | Rake tasks, RSpec, Minitest                                                                                                                                         |
 | `CMakeLists.txt`                                                                                  | CMake build and run targets                                                                                                                                         |
@@ -101,6 +101,8 @@ Open **Run › Edit Configurations…** (also in the run widget menu). The **Run
 | **Tomcat Server**                                       | A WAR application in a local Tomcat                                            |
 | **Python**                                              | A Python script or `-m` module                                                 |
 | **pytest** / **Django tests**                           | pytest tests, `manage.py test`                                                 |
+| **Flask server** / **FastAPI**                          | `flask run`, `uvicorn module:app`                                              |
+| **Celery**                                              | A Celery worker (with Beat), or one task sent with `celery call`               |
 | **Ruby** / **Rake** / **RSpec**                         | A Ruby script, a Rake task, RSpec examples                                     |
 | **PHPUnit**                                             | PHPUnit tests                                                                  |
 | **Go Build** / **Go Test**                              | A Go application, Go tests                                                     |
@@ -113,7 +115,7 @@ The debugger adds attach-only types such as **Remote JVM Debug**, **Go Remote**,
 
 ### Common fields
 
-- **Run on**: the local machine, or an SSH host defined in **Settings › Build, Execution, Deployment › Run Targets**. Debugging is not available on run targets. See [SSH](/en/guide/remote/ssh).
+- **Run on**: the local machine, or an SSH host defined in **Settings › Build, Execution, Deployment › Run Targets**. Python and Node.js configurations can be debugged on a run target (Node.js run with tsx not yet); see [Python debugging](/en/languages/python#debugging) and [JavaScript debugging](/en/languages/javascript#debugging). See [SSH](/en/guide/remote/ssh).
 - **Working directory**: relative to the project root; empty means the project root. It may use the path macros `$PROJECT_DIR$`, `$ContentRoot$`, `$MODULE_DIR$`, `$MODULE_WORKING_DIR$` and `$USER_HOME$`, expanded when the configuration starts, so a shared configuration works on every machine.
 - **Environment variables**: `VAR=value` pairs separated by `;`. The list button opens the **Environment Variables** dialog, where **Include system environment variables** can be turned off.
 - **Debug adapter**: which debugger **Debug** uses for this configuration (for example `debugpy`, `js-debug`, `codelldb`, `delve`).

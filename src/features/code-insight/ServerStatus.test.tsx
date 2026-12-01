@@ -57,4 +57,21 @@ describe("Language server status popup", () => {
     fireEvent.click(screen.getByRole("button", { name: /Language servers/ }));
     expect(screen.getByRole("button", { name: "Restart jdtls" })).toBeEnabled();
   });
+
+  it("offers Stop only for a server that is up or starting", () => {
+    for (const [status, stoppable] of [
+      ["ready", true],
+      ["busy", true],
+      ["starting", true],
+      ["stopped", false],
+      ["crashed", false],
+      ["missing", false],
+    ] as const) {
+      useServers.setState({ servers: new Map([[1 as never, server(status, null)]]) });
+      const { unmount } = render(<ServerStatus />);
+      fireEvent.click(screen.getByRole("button", { name: /Language servers/ }));
+      expect(!!screen.queryByRole("button", { name: "Stop jdtls" }), status).toBe(stoppable);
+      unmount();
+    }
+  });
 });

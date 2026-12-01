@@ -8,9 +8,9 @@ use crate::types::{
     PluginHover, PluginInlayHint, ProviderDocument, SemanticToken,
 };
 use crate::types::{
-    EventKind, HostError, HttpRequest, HttpResponse, Invocation, Limits, NotificationLevel, ProcessChunk,
-    ProcessCommand, ProcessOutput, Prompt, RepositoryStatus, StatusItem, SyntaxFold, SyntaxSymbol, SyntaxToken,
-    WorkbenchEvent,
+    EventKind, HostError, HttpRequest, HttpResponse, HttpStreamHead, Invocation, Limits, NotificationLevel,
+    ProcessChunk, ProcessCommand, ProcessOutput, Prompt, RepositoryStatus, StatusItem, SyntaxFold, SyntaxSymbol,
+    SyntaxToken, WorkbenchEvent,
 };
 use crate::types::{
     FieldValue, ServiceLog, ServiceLogToggle, ServicePane, ServiceTab, TableSort, View, ViewBody, ViewButton,
@@ -64,7 +64,7 @@ use views_bindings::exports::openidea::plugin::view_provider as wit_view;
 use views_bindings::openidea::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
-pub const API_VERSION: &str = "1.18";
+pub const API_VERSION: &str = "1.19";
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
@@ -77,6 +77,15 @@ pub const CANCELLED: &str = "was cancelled";
 /// What plugin code may ask of the IDE, per plugin. Implemented by the host,
 /// which routes notifications and status items to windows and edits to open
 /// documents. Capabilities are already checked when these are called.
+/// Where `settings.open` / `settings.open-permissions` take the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingsTarget {
+    /// The plugin's settings node, or the declared sub-page with this id.
+    Page(Option<String>),
+    /// Settings › Plugins with the plugin's permissions in view.
+    Permissions,
+}
+
 pub trait HostApi: Send + Sync {
     /// Creates/replaces this plugin's non-secret project connection settings.
     fn database_upsert(&self, root: &Path, source: crate::PluginDataSource) -> Result<(), HostError>;
@@ -175,8 +184,14 @@ pub trait HostApi: Send + Sync {
     fn reply_content_tab(&self, client: &str, request: &str, reply: crate::ContentTabReply) -> Result<(), HostError>;
     /// The invoking window's editors.
     fn open_editors(&self, client: &str) -> Result<Vec<crate::OpenEditor>, HostError>;
-    /// Opens a validated file and optionally selects a range.
-    fn editor_open(&self, client: &str, path: &Path, selection: Option<ide_core::Range>) -> Result<(), HostError>;
+    /// Opens a validated file and optionally selects a range; `as_text` skips custom editors.
+    fn editor_open(
+        &self,
+        client: &str,
+        path: &Path,
+        selection: Option<ide_core::Range>,
+        as_text: bool,
+    ) -> Result<(), HostError>;
     /// Changes the selections, or reveals a range, only in an editor of this window.
     fn editor_ranges(
         &self,
@@ -267,6 +282,9 @@ pub trait HostApi: Send + Sync {
     ) -> Result<Option<Vec<String>>, HostError>;
     /// Brings the plugin's declared view to the front in `client`'s window.
     fn reveal_view(&self, client: Option<&str>, view: &str) -> Result<(), HostError>;
+    /// Opens Settings in `client`'s window at one of the plugin's own pages
+    /// (`settings.open`, `settings.open-permissions`).
+    fn open_settings(&self, client: Option<&str>, target: SettingsTarget) -> Result<(), HostError>;
     /// Whether this stable id is a command declared by this plugin.
     fn owns_command(&self, id: &str) -> bool;
     /// Executes a stable command in the invoking window and waits for its result.
@@ -353,6 +371,20 @@ pub trait HostApi: Send + Sync {
     fn publish_diagnostics(&self, path: &Path, items: Vec<ide_core::Diagnostic>) -> Result<(), HostError>;
     /// Performs `request` (its host is granted), filling in secret placeholders.
     fn fetch(&self, request: HttpRequest, cancel: &CancellationToken) -> Result<HttpResponse, HostError>;
+    /// As [`HostApi::fetch`], returning once the headers arrive (`request.timeout`
+    /// bounds only that wait); the body is read with [`HostApi::http_stream_read`].
+    fn fetch_stream(&self, request: HttpRequest, cancel: &CancellationToken) -> Result<HttpStreamHead, HostError>;
+    /// The next body bytes of an owned stream, at most `max`: empty and not done
+    /// when nothing arrived within `timeout`; `true` once the body has ended.
+    fn http_stream_read(
+        &self,
+        id: u64,
+        max: usize,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<(Vec<u8>, bool), HostError>;
+    /// Closes an owned stream, including when its resource is dropped.
+    fn http_stream_close(&self, id: u64);
 
     fn websocket_connect(
         &self,
@@ -581,11 +613,14 @@ impl PluginEngine {
     pub fn compile_cached(&self, wasm: &Path, cache_dir: &Path) -> Result<Component, String> {
         let bytes = std::fs::read(wasm).map_err(|e| format!("{}: {e}", wasm.display()))?;
         let file = cache_dir.join(format!("{}.cwasm", self.cache_key(&bytes)));
-        if file.is_file() {
+        // Read into memory rather than `deserialize_file`: that maps the file and makes its pages
+        // executable, which the hardened runtime of the signed macOS app refuses ("failed to make
+        // memory executable"), so the cache never hit and every activation compiled again.
+        if let Ok(precompiled) = std::fs::read(&file) {
             // SAFETY: the cache directory belongs to the IDE (inside its plugins
             // directory) and is written only by `store_precompiled` below from
             // components this engine compiled; a corrupt file fails validation.
-            match unsafe { Component::deserialize_file(&self.engine, &file) } {
+            match unsafe { Component::deserialize(&self.engine, &precompiled) } {
                 Ok(component) => return Ok(component),
                 Err(e) => {
                     tracing::info!("discarding precompiled {}: {e}", file.display());
@@ -3002,6 +3037,26 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The second compile of the same component loads the cached one instead of compiling and
+    /// writing it again (a failed load deletes and rewrites the file).
+    #[test]
+    fn a_precompiled_component_is_loaded_from_the_cache() {
+        let engine = PluginEngine::new().unwrap();
+        let wasm = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello/dist/plugin.wasm");
+        let cache = tempfile::tempdir().unwrap();
+        engine.compile_cached(&wasm, cache.path()).unwrap();
+        let cached = || {
+            let entries: Vec<_> = std::fs::read_dir(cache.path()).unwrap().flatten().map(|e| e.path()).collect();
+            assert_eq!(entries.len(), 1, "{entries:?}");
+            let file = entries[0].clone();
+            (std::fs::metadata(&file).unwrap().modified().unwrap(), file)
+        };
+        let before = cached();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        engine.compile_cached(&wasm, cache.path()).unwrap();
+        assert_eq!(cached(), before, "loaded, not compiled and stored again");
+    }
 
     #[test]
     fn readonly_field_extensions_are_parsed_and_unknown_or_malformed_fields_are_skipped() {

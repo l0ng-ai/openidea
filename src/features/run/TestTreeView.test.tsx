@@ -5,7 +5,7 @@ import { registerActions } from "@/platform/actions";
 import { ContextMenuHost } from "@/ui";
 import { occurrenceNavigator } from "@/workbench/contributions";
 import { TestResults } from "./testing";
-import { TestTreeView } from "./TestTreeView";
+import { TestStatusBar, TestTreeView } from "./TestTreeView";
 import { testTree } from "./testTree";
 
 const nav = vi.hoisted(() => ({
@@ -85,6 +85,7 @@ describe("TestTreeView", () => {
       expect.objectContaining({ path: "MathTest.java", line: 9 }),
       "/p",
       true,
+      undefined,
       undefined,
     );
   });
@@ -277,6 +278,7 @@ describe("Previous / Next Failed Test", () => {
       expect.objectContaining({ path: "DbTest.java", line: 20 }),
       "/p",
       false,
+      undefined,
       undefined,
     );
     go(-1, true);
@@ -802,5 +804,30 @@ describe("Track Running Test", () => {
     expect(testTree.toggleTrackRunning).toBeNull();
     render(view);
     expect(testTree.trackRunning).toBe(false);
+  });
+});
+
+describe("TestStatusBar", () => {
+  // A runner that reports each test's time but no total (JUnit's tree messages) still shows the run's time.
+  it("shows the tests' summed time when the runner reports no total", () => {
+    const r = new TestResults();
+    r.apply([
+      { type: "result", path: ["MathTest", "adds()"], status: "passed", durationMs: 1000 },
+      { type: "result", path: ["MathTest", "subs()"], status: "passed", durationMs: 103 },
+    ]);
+    r.finish(0);
+    render(<TestStatusBar results={r} version={r.version} running={false} />);
+    expect(screen.getByRole("status").textContent).toContain("1.1 s");
+  });
+
+  it("prefers the runner's own total", () => {
+    const r = new TestResults();
+    r.apply([
+      { type: "result", path: ["MathTest", "adds()"], status: "passed", durationMs: 10 },
+      { type: "summary", durationMs: 2500 },
+    ]);
+    r.finish(0);
+    render(<TestStatusBar results={r} version={r.version} running={false} />);
+    expect(screen.getByRole("status").textContent).toContain("2.5 s");
   });
 });

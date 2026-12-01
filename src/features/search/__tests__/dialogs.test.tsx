@@ -11,12 +11,13 @@ const defaultFindFiles: SeDeps["findFiles"] = async (q) =>
 let findFiles = defaultFindFiles;
 let findSymbols: SeDeps["findSymbols"] = async () => [];
 let settings: NonNullable<SeDeps["settings"]> = async () => [];
+const textSearch = vi.fn<SeDeps["searchText"]>(async () => {});
 const fakeDeps = (): SeDeps => ({
   findFiles: (...args) => findFiles(...args),
   findSymbols: (...args) => findSymbols(...args),
   settings: () => settings(),
   categories: () => contributions.searchCategories(),
-  searchText: async () => {},
+  searchText: (...args) => textSearch(...args),
   cancel: () => {},
   nextRequestId: () => 1,
   actions: () => [...(globalThis as unknown as { __actions: () => [] }).__actions()],
@@ -61,7 +62,8 @@ vi.mock("../find/windowStore", async (orig) => ({
 
 const contributions = await import("@/workbench/contributions");
 const { commands, emitLocalIdeEvent } = await import("@/platform/ipc");
-const { RecentPopupsOverlay } = await import("../recent/RecentPopups");
+const { ContextMenuHost } = await import("@/ui");
+const { RecentPopupsOverlay, RECENT_FILES_SIZE_KEY } = await import("../recent/RecentPopups");
 const { cycleSwitcher, showRecentPopup, hideRecentPopup, useRecentPopup } = await import("../recent/store");
 const { openLocation } = await import("../common/open");
 const { usePlatform } = await import("@/platform/platformInfo");
@@ -71,7 +73,8 @@ const { SearchEverywhereOverlay } = await import("../everywhere/SearchEverywhere
 const { showSearchEverywhere, hideSearchEverywhere, useSearchEverywhere, pushSearchHistory, searchHistory } =
   await import("../everywhere/store");
 const { FindInFilesOverlay } = await import("../find/FindInFiles");
-const { showFindPopup, hideFindPopup } = await import("../find/store");
+const { TEXT_SEARCH_OPTIONS_KEY, loadTextSearchOptions, showFindPopup, hideFindPopup, useFindPopup } =
+  await import("../find/store");
 const { defaultPreset, useKeymap } = await import("@/platform/keymap");
 
 const tick = () => act(() => new Promise((r) => setTimeout(r, 100)));
@@ -80,6 +83,10 @@ beforeEach(() => {
   findFiles = defaultFindFiles;
   findSymbols = async () => [];
   settings = async () => [];
+  textSearch.mockClear();
+  useFindPopup.setState({ caseSensitive: false, wholeWord: false, isRegex: false });
+  localStorage.removeItem(TEXT_SEARCH_OPTIONS_KEY);
+  localStorage.removeItem(RECENT_FILES_SIZE_KEY);
   vi.mocked(openLocation).mockClear();
 });
 
@@ -127,6 +134,88 @@ describe("Search Everywhere dialog", () => {
     await tick();
     expect(run.mock.calls[0]![0].arg).toEqual({ query: "http://localhost:8080" });
     dispose();
+  });
+
+  it("cleans malformed persisted Text matching options", () => {
+    localStorage.setItem(
+      TEXT_SEARCH_OPTIONS_KEY,
+      JSON.stringify({ caseSensitive: true, wholeWord: "true", isRegex: 1 }),
+    );
+    expect(loadTextSearchOptions()).toEqual({ caseSensitive: true, wholeWord: false, isRegex: false });
+    localStorage.setItem(TEXT_SEARCH_OPTIONS_KEY, "not json");
+    expect(loadTextSearchOptions()).toEqual({ caseSensitive: false, wholeWord: false, isRegex: false });
+  });
+
+  it("shares Text match buttons, Alt mnemonics and persistence with Find in Files", async () => {
+    render(
+      <>
+        <SearchEverywhereOverlay />
+        <FindInFilesOverlay />
+      </>,
+    );
+    act(() => showSearchEverywhere("text", { query: "needle" }));
+    await tick();
+    const dialog = screen.getByRole("dialog", { name: "Search Everywhere" });
+    const input = within(dialog).getByRole("combobox", { name: "Search query" });
+    const optionButton = (name: string) => within(dialog).getByRole("button", { name });
+    for (const name of ["Match Case", "Words", "Regex"]) {
+      expect(optionButton(name)).toHaveAttribute("aria-pressed", "false");
+    }
+
+    const searches = textSearch.mock.calls.length;
+    fireEvent.click(optionButton("Match Case"));
+    expect(textSearch.mock.calls.length).toBeGreaterThan(searches);
+    expect(textSearch.mock.calls.at(-1)![1]).toMatchObject({
+      pattern: "needle",
+      caseSensitive: true,
+      wholeWord: false,
+      isRegex: false,
+    });
+    expect(optionButton("Match Case")).toHaveAttribute("aria-pressed", "true");
+
+    expect(fireEvent.keyDown(input, { key: "c", code: "KeyC", altKey: true })).toBe(false);
+    expect(fireEvent.keyDown(input, { key: "w", code: "KeyW", altKey: true })).toBe(false);
+    expect(fireEvent.keyDown(input, { key: "x", code: "KeyX", altKey: true })).toBe(false);
+    expect(useFindPopup.getState()).toMatchObject({ caseSensitive: false, wholeWord: true, isRegex: true });
+    expect(optionButton("Match Case")).toHaveAttribute("aria-pressed", "false");
+    expect(optionButton("Words")).toHaveAttribute("aria-pressed", "true");
+    expect(optionButton("Regex")).toHaveAttribute("aria-pressed", "true");
+    expect(textSearch.mock.calls.at(-1)![1]).toMatchObject({ caseSensitive: false, wholeWord: true, isRegex: true });
+    expect(JSON.parse(localStorage.getItem(TEXT_SEARCH_OPTIONS_KEY)!)).toEqual({
+      caseSensitive: false,
+      wholeWord: true,
+      isRegex: true,
+    });
+
+    act(() => {
+      hideSearchEverywhere();
+      showFindPopup(false, { query: "needle" });
+    });
+    await tick();
+    const findDialog = screen.getByRole("dialog", { name: "Find in Files" });
+    const findButton = (name: string) => within(findDialog).getByRole("button", { name });
+    expect(findButton("Match Case")).toHaveAttribute("aria-pressed", "false");
+    expect(findButton("Words")).toHaveAttribute("aria-pressed", "true");
+    expect(findButton("Regex")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(findButton("Match Case"));
+    fireEvent.click(findButton("Words"));
+    fireEvent.click(findButton("Regex"));
+    expect(useFindPopup.getState()).toMatchObject({ caseSensitive: true, wholeWord: false, isRegex: false });
+    expect(JSON.parse(localStorage.getItem(TEXT_SEARCH_OPTIONS_KEY)!)).toEqual({
+      caseSensitive: true,
+      wholeWord: false,
+      isRegex: false,
+    });
+
+    act(() => {
+      hideFindPopup();
+      showSearchEverywhere("text", { query: "needle" });
+    });
+    await tick();
+    const reopened = screen.getByRole("dialog", { name: "Search Everywhere" });
+    expect(within(reopened).getByRole("button", { name: "Match Case" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(reopened).getByRole("button", { name: "Words" })).toHaveAttribute("aria-pressed", "false");
+    expect(within(reopened).getByRole("button", { name: "Regex" })).toHaveAttribute("aria-pressed", "false");
   });
 
   it("refreshes the current file query after index invalidation finishes", async () => {
@@ -361,6 +450,39 @@ function clickOption(index: number, modifiers = {}) {
   fireEvent.click(row, modifiers);
 }
 
+describe("Search Everywhere result actions", () => {
+  it.each(["keyboard", "right click"] as const)("selects a file in the Project view from the %s menu", async (how) => {
+    const run = vi.fn();
+    const project = useProject.getState().project;
+    useProject.setState({ project: { root: "/p", name: "p", isGit: false } as never });
+    const dispose = registerAction({
+      id: "navigate.selectInProjectView",
+      title: "Select in Project View",
+      run: ({ arg }) => run(arg),
+    });
+    try {
+      render(
+        <>
+          <SearchEverywhereOverlay />
+          <ContextMenuHost />
+        </>,
+      );
+      act(() => showSearchEverywhere("files", { query: "order" }));
+      await tick();
+      if (how === "keyboard") fireEvent.keyDown(screen.getByLabelText("Search query"), { key: "Enter", altKey: true });
+      else fireEvent.contextMenu(resultOptions()[0]!);
+      await tick();
+      fireEvent.click(screen.getByRole("menuitem", { name: /Select in Project View/ }));
+      await tick();
+      expect(run).toHaveBeenCalledExactlyOnceWith("/p/src/OrderController.kt");
+      expect(useSearchEverywhere.getState().open).toBe(false);
+    } finally {
+      dispose();
+      useProject.setState({ project });
+    }
+  });
+});
+
 describe("Search Everywhere multi-selection", () => {
   it("extends, shrinks, crosses the anchor and clamps Shift selection; plain arrows select one", async () => {
     const input = await showDuplicateFiles();
@@ -562,6 +684,78 @@ describe("Search Everywhere multi-selection", () => {
   });
 });
 
+describe("Search Everywhere preview clicks", () => {
+  afterEach(() => act(() => useSearchEverywhere.setState({ preview: false })));
+
+  async function showFiles(preview: boolean) {
+    act(() => useSearchEverywhere.setState({ preview }));
+    return showDuplicateFiles();
+  }
+
+  it("selects a previewable row on single click without opening it", async () => {
+    await showFiles(true);
+    clickOption(1, { detail: 1 });
+    await tick();
+    expect(selectedOptions()).toEqual([resultOptions()[1]]);
+    expect(screen.getByRole("region", { name: "Preview" })).toBeInTheDocument();
+    expect(openLocation).not.toHaveBeenCalled();
+    expect(useSearchEverywhere.getState().open).toBe(true);
+  });
+
+  it("opens a previewable row on double click", async () => {
+    await showFiles(true);
+    clickOption(0, { detail: 1 });
+    expect(openLocation).not.toHaveBeenCalled();
+    clickOption(0, { detail: 2 });
+    await tick();
+    expect(openLocation).toHaveBeenCalledExactlyOnceWith("/p/one/index.ts", null, { side: false });
+    expect(useSearchEverywhere.getState().open).toBe(false);
+  });
+
+  it("opens a previewable row on single click when preview is off", async () => {
+    await showFiles(false);
+    clickOption(0, { detail: 1 });
+    await tick();
+    expect(openLocation).toHaveBeenCalledExactlyOnceWith("/p/one/index.ts", null, { side: false });
+    expect(useSearchEverywhere.getState().open).toBe(false);
+  });
+
+  it.each([
+    { shiftKey: false, side: false },
+    { shiftKey: true, side: true },
+  ])("opens the inspected result with Enter (shiftKey: $shiftKey)", async ({ shiftKey, side }) => {
+    const input = await showFiles(true);
+    clickOption(1, { detail: 1 });
+    expect(openLocation).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter", shiftKey });
+    await tick();
+    expect(openLocation).toHaveBeenCalledExactlyOnceWith("/p/two/index.ts", null, { side });
+    expect(useSearchEverywhere.getState().open).toBe(false);
+  });
+
+  it("opens a non-preview action row on single click even when preview is active", async () => {
+    const run = vi.fn();
+    const dispose = registerAction({ id: "test.previewClick", title: "Preview Click Action", category: "Test", run });
+    try {
+      render(<SearchEverywhereOverlay />);
+      act(() => {
+        useSearchEverywhere.setState({ preview: true });
+        showSearchEverywhere("actions", { query: "preview click" });
+      });
+      await tick();
+      const row = screen.getByRole("option", { name: /Preview Click Action/ });
+      fireEvent.mouseDown(row, { detail: 1 });
+      fireEvent.click(row, { detail: 1 });
+      await tick();
+      expect(run).toHaveBeenCalledOnce();
+      expect(openLocation).not.toHaveBeenCalled();
+      expect(useSearchEverywhere.getState().open).toBe(false);
+    } finally {
+      dispose();
+    }
+  });
+});
+
 describe("Recent Files multi-selection", () => {
   async function showFiles() {
     vi.spyOn(commands, "recentFiles").mockResolvedValue({ status: "ok", data: duplicateFiles.map((f) => f.path) });
@@ -654,6 +848,57 @@ describe("Recent Files database consoles", () => {
     act(() => showRecentPopup("files"));
     await tick();
     expect(screen.getByText("console [Orders]")).toBeInTheDocument();
+  });
+});
+
+describe("Recent Files window chrome", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("drags and resizes, and keeps the path only in the footer", async () => {
+    const path = "/p/src/Orders.java";
+    vi.spyOn(commands, "recentFiles").mockResolvedValue({ status: "ok", data: [path] });
+    render(<RecentPopupsOverlay />);
+    act(() => showRecentPopup("files"));
+    await tick();
+
+    const dialog = screen.getByRole("dialog", { name: "Recent Files" });
+    const header = dialog.querySelector<HTMLElement>("[data-dialog-drag]")!;
+    fireEvent.pointerDown(header, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 60, clientY: 40 });
+    fireEvent.pointerUp(window);
+    expect(dialog.style.translate).not.toBe("");
+
+    fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize" }), {
+      button: 0,
+      clientX: 0,
+      clientY: 0,
+    });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 500, clientY: 300 });
+    fireEvent.pointerUp(window);
+    expect([dialog.style.width, dialog.style.height]).toEqual(["560px", "300px"]);
+
+    expect(within(dialog).getByText("Orders.java")).toBeInTheDocument();
+    expect(within(dialog).queryByText("src")).toBeNull();
+    expect(dialog.querySelector("footer")!).toHaveTextContent(path);
+
+    act(() => hideRecentPopup());
+    act(() => showRecentPopup("files"));
+    await tick();
+    const reopened = screen.getByRole("dialog", { name: "Recent Files" });
+    expect([reopened.style.width, reopened.style.height]).toEqual(["560px", "300px"]);
+  });
+
+  it("shows the directory only beside files that share a name", async () => {
+    vi.spyOn(commands, "recentFiles").mockResolvedValue({
+      status: "ok",
+      data: ["/p/src/a/index.ts", "/p/src/b/index.ts", "/p/src/Orders.java"],
+    });
+    render(<RecentPopupsOverlay />);
+    act(() => showRecentPopup("files"));
+    await tick();
+
+    const rows = within(screen.getByRole("listbox", { name: "Recent files" })).getAllByRole("option");
+    expect(rows.map((r) => r.textContent)).toEqual(["index.ts/p/src/a", "index.ts/p/src/b", "Orders.java"]);
   });
 });
 

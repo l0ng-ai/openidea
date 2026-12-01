@@ -15,6 +15,12 @@ const MAX_DEPTH: usize = 4;
 /// Folders never searched for nested repositories (dependencies, build output).
 const SKIPPED: &[&str] = &["node_modules", "target", "build", "dist", "out", "vendor", "venv", "__pycache__"];
 
+/// A folder the nested-repository search neither looks at nor descends into.
+fn not_searched(path: &Path, skip: &dyn Fn(&Path) -> bool) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+    name.starts_with('.') || SKIPPED.contains(&name.as_ref()) || skip(path)
+}
+
 /// The repositories of a project, sorted by root; lookups pick the innermost one.
 #[derive(Clone, Default)]
 pub struct Repos {
@@ -46,6 +52,18 @@ impl Repos {
         Ok(Self { repos, primary })
     }
 
+    /// Whether [`Self::discover`] from `project_root` looks for a repository at `dir`, below it.
+    pub fn searched(project_root: &Path, dir: &Path, skip: &dyn Fn(&Path) -> bool) -> bool {
+        let Ok(rel) = dir.strip_prefix(project_root) else { return false };
+        let depth = rel.components().count();
+        let mut path = project_root.to_path_buf();
+        (1..=MAX_DEPTH).contains(&depth)
+            && rel.components().all(|c| {
+                path.push(c);
+                !not_searched(&path, skip)
+            })
+    }
+
     /// The repository containing `project_root` and every repository whose worktree
     /// root lies below it (up to [`MAX_DEPTH`] levels; hidden and dependency folders and
     /// folders `skip` rejects are not searched).
@@ -61,10 +79,8 @@ impl Repos {
                 if !entry.file_type().is_ok_and(|t| t.is_dir()) {
                     continue;
                 }
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
                 let path = entry.path();
-                if name.starts_with('.') || SKIPPED.contains(&name.as_ref()) || skip(&path) {
+                if not_searched(&path, skip) {
                     continue;
                 }
                 if path.join(".git").exists()
@@ -277,6 +293,10 @@ impl Repos {
         let mut first_error = None;
         let mut read = 0;
         for (repo, mine) in groups {
+            // A worktree deleted under the project: skipped (logged once) until it is back.
+            if repo.check_valid().is_err() {
+                continue;
+            }
             let nested: Vec<&Path> = self
                 .repos
                 .iter()
@@ -334,6 +354,34 @@ mod tests {
         std::fs::create_dir_all(dir).unwrap();
         let ok = Command::new("git").args(["init", "-q"]).current_dir(dir).status().is_ok_and(|s| s.success());
         assert!(ok, "git init in {}", dir.display());
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(ok, "git {args:?}");
+    }
+
+    #[test]
+    fn searched_matches_what_discover_finds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        git_init(&root);
+        let dirs = ["a", "a/b/c/d", "a/b/c/d/e", ".hidden/x", "vendor/x", "skipped/x", "a/skipped/x"];
+        for dir in dirs {
+            git_init(&root.join(dir));
+        }
+        let skip = |p: &Path| p.file_name().is_some_and(|n| n == "skipped");
+        let found = Repos::discover(&root, &skip).unwrap().roots();
+        for dir in dirs {
+            let dir = root.join(dir);
+            assert_eq!(Repos::searched(&root, &dir, &skip), found.contains(&dir), "{}", dir.display());
+        }
+        assert!(!Repos::searched(&root, &root, &skip), "the project root itself is no nested repository");
     }
 
     #[test]
@@ -493,15 +541,6 @@ mod tests {
         git_init(&root);
         std::fs::create_dir_all(root.join("web")).unwrap();
         std::fs::write(root.join("web/page.html"), "v1").unwrap();
-        let git = |dir: &Path, args: &[&str]| {
-            let ok = Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
-                .args(args)
-                .current_dir(dir)
-                .status()
-                .is_ok_and(|s| s.success());
-            assert!(ok, "git {args:?}");
-        };
         git(&root, &["add", "."]);
         git(&root, &["commit", "-qm", "init"]);
         git_init(&root.join("web"));
@@ -527,5 +566,92 @@ mod tests {
         assert_eq!(repos.all().len(), 2);
         assert_eq!(repos.primary().unwrap().root(), root.join("a"), "the first when none contains the project root");
         assert!(repos.for_path(&root.join("c.txt")).is_none());
+    }
+
+    #[test]
+    fn stale_worktree_is_marked_stale_and_skipped_on_subsequent_refreshes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        git_init(&root);
+        std::fs::write(root.join("README.md"), "hello\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", "init"]);
+
+        let wt = root.join("wt").join("mod").join("stale-wt");
+        git(&root, &["worktree", "add", "-q", "-b", "stale-wt", wt.to_str().unwrap()]);
+
+        let repos = Repos::discover(&root, &|_| false).unwrap();
+        assert_eq!(repos.all().len(), 2);
+        for r in repos.all() {
+            r.set_execution_allowed(true);
+            assert!(!r.is_stale());
+        }
+        let wt_repo = repos.at_root(&wt).unwrap().clone();
+        let main_repo = repos.at_root(&root).unwrap().clone();
+
+        // Move the worktree's git metadata dir away (a stale worktree, #5514).
+        let wt_git_dir = wt_repo.metadata_dirs().unwrap()[0].clone();
+        let moved = wt_git_dir.with_extension("moved");
+        std::fs::rename(&wt_git_dir, &moved).unwrap();
+        std::fs::write(root.join("dirty.txt"), "changed\n").unwrap();
+
+        // First status refresh detects the stale worktree, marks it stale, and still returns healthy repo changes.
+        let status = repos.status().unwrap();
+        assert!(wt_repo.is_stale(), "stale worktree must be marked stale after first failed refresh");
+        assert!(!main_repo.is_stale(), "healthy enclosing repo must stay active");
+        assert!(status.iter().any(|f| f.rel_path == "dirty.txt"), "{status:?}");
+
+        // Subsequent refreshes must skip the stale worktree without invoking its status callback again.
+        let called_roots = std::cell::RefCell::new(Vec::new());
+        let second = repos
+            .read_status(repos.all_status_groups(), |r, _| {
+                called_roots.borrow_mut().push(r.root().to_path_buf());
+                (r as &dyn Backend).status()
+            })
+            .unwrap();
+        assert_eq!(called_roots.into_inner(), vec![root.clone()], "stale worktree must not be retried");
+        assert!(second.iter().any(|f| f.rel_path == "dirty.txt"), "{second:?}");
+
+        // Querying paths solely inside the stale worktree also degrades cleanly without erroring or retrying.
+        let wt_paths = repos.status_paths(&[wt.join("README.md")]).unwrap();
+        assert!(wt_paths.is_empty());
+
+        // Once the metadata is back (`git worktree repair`, a drive reconnected), the worktree is read again.
+        std::fs::rename(&moved, &wt_git_dir).unwrap();
+        std::fs::write(wt.join("wt-dirty.txt"), "changed\n").unwrap();
+        let called_roots = std::cell::RefCell::new(Vec::new());
+        let third = repos
+            .read_status(repos.all_status_groups(), |r, _| {
+                called_roots.borrow_mut().push(r.root().to_path_buf());
+                (r as &dyn Backend).status()
+            })
+            .unwrap();
+        assert!(!wt_repo.is_stale(), "a restored worktree is no longer stale");
+        assert_eq!(called_roots.into_inner(), vec![root.clone(), wt.clone()]);
+        assert!(third.iter().any(|f| f.rel_path.ends_with("wt-dirty.txt")), "{third:?}");
+    }
+
+    #[test]
+    fn stale_worktree_directory_deletion_stops_reopening() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        git_init(&root);
+        std::fs::write(root.join("a.txt"), "1\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", "init"]);
+
+        let wt = root.join("wt-gone");
+        git(&root, &["worktree", "add", "-q", "-b", "wt-gone", wt.to_str().unwrap()]);
+        let wt_repo = Repo::discover(&wt).unwrap().unwrap();
+        wt_repo.set_execution_allowed(true);
+        assert!(wt_repo.head().is_ok());
+        assert!(!wt_repo.is_stale());
+
+        // Delete the worktree directory itself (triggers Windows os error 267 if git CLI is spawned there).
+        std::fs::remove_dir_all(&wt).unwrap();
+        assert!(wt_repo.head().is_err());
+        assert!(wt_repo.is_stale());
+        assert!(wt_repo.status().is_err());
+        assert!(wt_repo.ignored_files().is_err());
     }
 }

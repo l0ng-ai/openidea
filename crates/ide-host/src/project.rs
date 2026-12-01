@@ -57,6 +57,8 @@ pub struct Project {
     pub(crate) java_launches: crate::ops::java::cache::Sessions,
     /// Reasons this window was already told why Kotlin is debugged with kotlin-debug-adapter.
     pub(crate) kotlin_debug_notices: Mutex<HashSet<&'static str>>,
+    /// Files each Xcode configuration's last `xcodebuild` reported problems in, by configuration id.
+    pub(crate) xcodebuild_problems: Arc<Mutex<HashMap<String, Vec<PathBuf>>>>,
     /// The completion only some plugins asked to complete again ([`crate::ops::lsp::lsp_completion`]).
     pub(crate) completion_session: Mutex<Option<crate::ops::lsp::CompletionSession>>,
     /// Database tool window: data sources and their connections.
@@ -75,6 +77,7 @@ pub struct Project {
     pub(crate) widget_preview: ide_flutter::ToolServer,
     pub(crate) kotlin_bridge: Option<Arc<crate::kotlin_bridge::KotlinBridge>>,
     pub(crate) phpstan: Option<Arc<crate::phpstan::Phpstan>>,
+    pub(crate) swiftlint: Option<Arc<crate::swiftlint::SwiftLint>>,
     pub(crate) tsc_watch: Option<Arc<crate::tsc_watch::TscWatch>>,
     pub(crate) watcher: Arc<Watcher>,
     /// Watchers of the Project Structure content roots outside the project folder.
@@ -141,6 +144,8 @@ impl Host {
             self.environment.direnv_opened(&root, &sink);
         }
         let settings = SettingsStore::load(&self.config_dir, Some(&root));
+        // Builds may have changed while no watcher was looking.
+        ide_build::gradle::forget_build_dirs(&root);
         let detected_roots = Arc::new(RwLock::new(ide_workspace::roots::detect(&root)));
         let member_excludes: MemberExcludes = Arc::new(RwLock::new(member_excludes(&settings, &root)));
         let excludes = exclude_globs(&root, &settings.effective(), &detected_roots.read(), &member_excludes.read());
@@ -212,11 +217,14 @@ impl Host {
                 let root = member.as_ref().unwrap_or(window_root);
                 ide_sdk::apply::server_launch_overrides(cfg, &effective);
                 ide_sdk::apply::configure_server(cfg, root, server_root, &effective);
+                ide_sdk::json_schemas::configure(cfg, root, &effective.json_schemas);
                 crate::ts_code_style::configure(cfg, server_root, &effective);
                 ide_sdk::apply::configure_vue_module_resolution(cfg, &data_dir);
                 ide_sdk::apply::configure_path_aliases(cfg, server_root, &data_dir);
                 let css_modules = ide_tools::managed_npm_plugin(&data_dir, "css-modules-kit");
                 ide_sdk::apply::configure_css_modules(cfg, server_root, css_modules.as_deref());
+                let styled = ide_tools::managed_npm_plugin(&data_dir, "typescript-styled-plugin");
+                ide_sdk::apply::configure_styled(cfg, server_root, styled.as_deref());
                 // After the global plugins: they keep the IDE's copies.
                 ide_sdk::apply::configure_tsconfig_plugins(cfg, server_root, &data_dir);
                 let container_python = effective.languages.python.run_target().is_some();
@@ -412,6 +420,8 @@ impl Host {
             trusted.clone(),
         );
         documents.add_observer(phpstan.clone());
+        let swiftlint = crate::swiftlint::SwiftLint::new(root.clone(), sink.clone(), trusted.clone());
+        documents.add_observer(swiftlint.clone());
         let tsc_watch = crate::tsc_watch::TscWatch::new(root.clone(), settings.clone(), sink.clone(), trusted.clone());
         documents.add_observer(tsc_watch.clone());
         let repos = Arc::new(RwLock::new(Repos::enclosing(&root)?));
@@ -434,6 +444,7 @@ impl Host {
             let window = window.to_owned();
             let kotlin_bridge = kotlin_bridge.clone();
             let phpstan = phpstan.clone();
+            let swiftlint = swiftlint.clone();
             let repos = repos.clone();
             let git_metadata = git_metadata.clone();
             let settings = settings.clone();
@@ -463,6 +474,7 @@ impl Host {
                     index.update(&[&changed[..], &ignored].concat(), &[&batch.removed[..], &ignored_gone].concat());
                     kotlin_bridge.files_changed(changed.iter().chain(&batch.removed));
                     phpstan.files_removed(batch.removed.iter());
+                    swiftlint.files_removed(batch.removed.iter());
                     lsp.project_files_changed(batch.created.iter().chain(&batch.removed));
                     lsp.watched_files_changed(&batch.created, &batch.modified, &batch.removed, &batch.excluded_dirs);
                     if composer_changed(&root, changed.iter().chain(&batch.removed))
@@ -504,6 +516,7 @@ impl Host {
                     // Build files / conventional folders changed: re-detect roots.
                     let touched = changed.iter().chain(&batch.removed).filter_map(|p| p.strip_prefix(&root).ok());
                     if touched.into_iter().any(ide_workspace::roots::affects_roots) {
+                        ide_build::gradle::forget_build_dirs(&root);
                         let fresh = ide_workspace::roots::detect(&root);
                         if *detected_roots.read() != fresh {
                             // Detected excluded folders (`target`, `build`) leave the index too.
@@ -551,6 +564,21 @@ impl Host {
                             .map(|c| c.as_os_str().to_string_lossy().into_owned())
                             .collect();
                         matches!(rest.as_slice(), [first, ..] if first == "worktrees" && rest.len() <= 2)
+                    });
+                    // `git worktree add` writes the worktree's gitfile before its gitdir's
+                    // `HEAD`: a rescan in between finds no repository there yet, so that `HEAD`
+                    // rescans too while its worktree is unknown and one a rescan would find.
+                    git_dirs |= batch.vcs.iter().any(|p| {
+                        let Some(gitdir) = p.parent().filter(|_| p.ends_with("HEAD")) else { return false };
+                        if !gitdir.parent().is_some_and(|d| d.ends_with(".git/worktrees")) {
+                            return false;
+                        }
+                        // `gitdir` may be relative to itself (`git worktree add --relative-paths`).
+                        let worktree = std::fs::read_to_string(gitdir.join("gitdir"))
+                            .and_then(|gitfile| dunce::canonicalize(gitdir.join(gitfile.trim())));
+                        worktree.ok().as_deref().and_then(Path::parent).is_some_and(|dir| {
+                            !known.iter().any(|r| r == dir) && repository_searched(&root, dir, &settings.effective())
+                        })
                     });
                     // A repository folder moved or restored into the project: no `.git` event is
                     // written inside it before the watcher sees the new directory, its creation is
@@ -704,6 +732,7 @@ impl Host {
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
             java_launches: Default::default(),
             kotlin_debug_notices: Mutex::default(),
+            xcodebuild_problems: Arc::default(),
             completion_session: Mutex::default(),
             db,
             http_history,
@@ -711,6 +740,7 @@ impl Host {
             notebooks,
             kotlin_bridge: Some(kotlin_bridge),
             phpstan: Some(phpstan),
+            swiftlint: Some(swiftlint),
             tsc_watch: Some(tsc_watch),
             watcher,
             content_watchers: Mutex::new(content_watchers),
@@ -761,7 +791,11 @@ impl Host {
         {
             let weak = Arc::downgrade(&project);
             project.agents.set_git_executable_hook(Arc::new(move || weak.upgrade()?.git_executable()));
+            let weak = Arc::downgrade(&project);
+            project.agents.set_git_enabled_hook(Arc::new(move || weak.upgrade().is_some_and(|p| p.git_enabled())));
         }
+        // Before anything starts a language server or a tool in the project; a trusted project only.
+        crate::xcode_env::apply(&project);
         self.insert_project(window, project.clone());
         for (key, text, dirty) in &carried {
             let _ = project.documents.restore_untitled_buffer(key, text, *dirty);
@@ -772,6 +806,9 @@ impl Host {
         }
         if let Some(phpstan) = &project.phpstan {
             phpstan.start(&self.runtime);
+        }
+        if let Some(swiftlint) = &project.swiftlint {
+            swiftlint.start(&self.runtime);
         }
         if let Some(watch) = &project.tsc_watch {
             watch.apply(&self.runtime);
@@ -837,6 +874,13 @@ impl Host {
             let settings = settings.clone();
             agents.set_new_task_approvals_hook(Arc::new(move || settings.effective().agents.new_task_approvals));
         }
+        {
+            let settings = settings.clone();
+            agents.set_recovery_settings_hook(Arc::new(move || {
+                let effective = settings.effective();
+                (effective.agents.network_retry_window, effective.agents.resume_interrupted)
+            }));
+        }
         let approvals = self.mcp_approvals.clone();
         let secrets = self.agent_secrets.clone();
         let root = root.to_path_buf();
@@ -859,6 +903,19 @@ impl Host {
                 workspace_trusted,
                 workspace_roots: crate::ops::agent::workspace_skill_roots(&skill_root),
                 plugin_dirs,
+            }
+        }));
+        let mem_settings = settings.clone();
+        let mem_root = root.clone();
+        let mem_trust = self.trust.clone();
+        agents.set_memory_policy_hook(Box::new(move || {
+            let layer = |scope| mem_settings.layer(scope).agents.memory.clone();
+            let workspace_trusted = mem_trust.window_trusted(&mem_root).unwrap_or(false);
+            ide_agent::memory::MemoryPolicy {
+                user: layer(ide_workspace::settings::SettingsScope::Global),
+                workspace: layer(ide_workspace::settings::SettingsScope::Project),
+                workspace_trusted,
+                workspace_roots: crate::ops::agent::workspace_skill_roots(&mem_root),
             }
         }));
         agents.set_mcp_servers_hook(Box::new(move || {
@@ -976,6 +1033,7 @@ impl Host {
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
             java_launches: Default::default(),
             kotlin_debug_notices: Mutex::default(),
+            xcodebuild_problems: Arc::default(),
             completion_session: Mutex::default(),
             db,
             http_history,
@@ -983,6 +1041,7 @@ impl Host {
             notebooks,
             kotlin_bridge: None,
             phpstan: None,
+            swiftlint: None,
             tsc_watch: None,
             watcher: Arc::new(watcher),
             content_watchers: Mutex::new(Vec::new()),
@@ -1004,17 +1063,16 @@ impl Host {
     }
 }
 
+/// Why a tool that writes or runs refuses a project the user hasn't trusted.
+pub(crate) const RESTRICTED_MODE: &str = "Project is in Restricted Mode. Trust the project to enable execution.";
+
 impl Project {
     pub fn is_trusted(&self) -> bool {
         self.trusted.load(Ordering::Acquire)
     }
 
     pub fn require_trust(&self) -> IdeResult<()> {
-        if self.is_trusted() {
-            Ok(())
-        } else {
-            Err(IdeError::unavailable("Project is in Restricted Mode. Trust the project to enable execution."))
-        }
+        if self.is_trusted() { Ok(()) } else { Err(IdeError::unavailable(RESTRICTED_MODE)) }
     }
 
     /// LightEdit: follow external changes to the files of `dir` (its own entries only).
@@ -1123,6 +1181,10 @@ fn scan_repositories(
 /// The project-open scan and the watcher's rescan share these skip rules.
 fn discover_repositories(root: &Path, settings: &SettingsStore, build_cache: &Path, trusted: bool) -> IdeResult<Repos> {
     let settings = settings.effective();
+    // Git integration off: the project has no repositories, so nothing runs git for it.
+    if !settings.vcs.git.enabled {
+        return Ok(Repos::default());
+    }
     let found = detect_repositories(root, &settings, build_cache, trusted)?;
     let mappings = &settings.vcs.mappings;
     if mappings.is_empty() {
@@ -1138,18 +1200,34 @@ fn detect_repositories(
     build_cache: &Path,
     trusted: bool,
 ) -> IdeResult<Repos> {
+    let mut roots = vec![root.to_path_buf()];
+    roots.extend(content_roots(settings, root, build_cache, trusted));
+    Repos::discover_roots(&roots, &repository_scan_skips(settings))
+}
+
+/// Folders the search for nested repositories leaves out, besides hidden and dependency ones.
+fn repository_scan_skips(settings: &ide_core::settings::Settings) -> impl Fn(&Path) -> bool {
     let ignored = settings.ignored_names();
-    let skip = |p: &Path| {
+    move |p: &Path| {
         p.file_name().is_some_and(|n| {
             let name = n.to_string_lossy();
             ignored.is_ignored_name(&name)
                 || (ide_workspace::unity::GENERATED_DIRS.contains(&name.as_ref())
                     && p.parent().is_some_and(ide_workspace::unity::is_project))
         })
-    };
-    let mut roots = vec![root.to_path_buf()];
-    roots.extend(content_roots(settings, root, build_cache, trusted));
-    Repos::discover_roots(&roots, &skip)
+    }
+}
+
+/// Whether a scan of the project at `root` would look for a repository at `dir` and keep it.
+fn repository_searched(root: &Path, dir: &Path, settings: &ide_core::settings::Settings) -> bool {
+    settings.vcs.git.enabled
+        && !settings
+            .vcs
+            .mappings
+            .excluded
+            .iter()
+            .any(|p| dunce::canonicalize(VcsMappings::resolve(root, p)).is_ok_and(|e| e == dir))
+        && Repos::searched(root, dir, &repository_scan_skips(settings))
 }
 
 impl Project {
@@ -1169,6 +1247,11 @@ impl Project {
             &self.build_cache_dir(),
             self.is_trusted(),
         );
+    }
+
+    /// Settings › Version Control › Git › Enable Git integration (effective value).
+    pub fn git_enabled(&self) -> bool {
+        self.settings.read_effective(|s| s.vcs.git.enabled)
     }
 
     /// Settings › Version Control › Git › Path to Git executable, this project's value (its own

@@ -22,7 +22,7 @@ pub fn client_capabilities() -> Value {
         "window": {
             "workDoneProgress": true,
             "showMessage": { "messageActionItem": { "additionalPropertiesSupport": false } },
-            "showDocument": { "support": false }
+            "showDocument": { "support": true }
         },
         "workspace": {
             "applyEdit": true,

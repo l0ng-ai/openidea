@@ -21,6 +21,24 @@ optional = ["net:api.example.com", "secrets"]
 - 风险标记：**低**、**中** 或 **高**；
 - **optional** 能力前有复选框（低风险的默认勾选），**required** 能力前是圆点，安装即视为同意。
 
+### 说明用途（API 1.19）
+
+对话框里的说明来自 IDE，讲的是这个能力允许做什么，而不是你的插件拿它做什么。在 `[capabilities.reasons]` 下为每个能力写一句话，用户就能判断拒绝它会失去什么：
+
+```toml
+[capabilities]
+required = ["project.read"]
+optional = ["net:127.0.0.1", "clipboard.read"]
+
+[capabilities.reasons]
+"net:127.0.0.1" = "Connects to the SQL capture port of the local Java agent. Without it, paste the console log instead."
+"clipboard.read" = "Imports a log you copied, on the Log to SQL tab only."
+```
+
+授权对话框和 **设置 › 插件** 的插件详情会把这句话显示在 IDE 说明的下方，并标明是插件自己的说法；它不会替换 IDE 的说明。键必须是 `required` 或 `optional` 里列出的能力，或者由贡献点带来的能力（`[[contributes.javaAgents]]` 带来的 `java.agent`、`[[contributes.documentIndexers]]` 带来的 `project.read`），每条 1 到 500 个字符。翻译方式与插件的其他字符串相同：在 `locales/<tag>.json` 里以英文原文为键。
+
+代码发现某个 optional 能力被拒绝时，可以调用 `host::open_permissions()` 打开 **设置 › 插件** 并定位到本插件的权限，这样通知里可以放一个直接跳过去的按钮（仅限命令或事件中调用）。
+
 只要授予的能力里有高风险的，对话框就会提示：“高风险权限相当于在这台计算机上运行任意代码。”插件包未签名，或签名密钥与已安装版本不同时，对话框也会给出警告（见 [审核规则与安全](/zh/plugins/publishing/policy)）。
 
 之后：
@@ -31,33 +49,33 @@ optional = ["net:api.example.com", "secrets"]
 
 ## 能力一览
 
-| 能力                | 风险 | 解锁                                                                                                                           | API                        |
-| ------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------ | -------------------------- |
-| `project.read`      | 低   | `Project::root`、`read_file`、`find_files`、`symbols`、`search_text`、`host::projects`、发布诊断、`problems`、打开编辑器、装饰 | 1.0                        |
-| `project.write`     | 高   | `Project::write_file`：在打开的项目中创建和替换文本文件，但不能写 git 自己的文件（`.git`）                                     | 1.3                        |
-| `editor.read`       | 低   | `TextEditor::document`、`selections`、`host::open_editors`                                                                     | 1.0                        |
-| `editor.write`      | 中   | `TextEditor::apply_edits`                                                                                                      | 1.0                        |
-| `vcs.read`          | 低   | `vcs_status`、`vcs_remotes`、`vcs_log`、`vcs_blame`、`vcs_diff`、待提交的内容、提交前检查                                      | 1.0                        |
-| `vcs.write`         | 中   | `vcs_fetch`（仅受信任项目）、`host::set_commit_message`                                                                        | 1.0                        |
-| `build.read`        | 低   | `build_dependencies`：IDE 已解析的 Maven / Gradle 依赖图；仅限受信任的项目                                                     | 1.10                       |
-| `storage`           | 低   | `host::storage`，每个插件 64 MiB                                                                                               | 1.0                        |
-| `events`            | 低   | 文件打开、关闭、保存，文件变化，编辑器焦点变化，仓库变化，设置变化                                                             | 1.0                        |
-| `events.input`      | 中   | `action-performed` 和 `input-mode-changed` 事件（按键和编辑器输入）                                                            | 1.0                        |
-| `clipboard`         | 中   | `host::copy_to_clipboard`，以及插件 Web 视图中的剪贴板 API                                                                     | 1.0                        |
-| `clipboard.read`    | 中   | `host::read_clipboard`：读取剪贴板的文本和图片，仅限用户运行的命令和视图操作（事件处理器等无人值守的调用会被拒绝）             | 1.11                       |
-| `agents`            | 中   | `host::fork_agent_session`：把录制的原生 agent 会话（`claude` 或 `codex`）派生为当前窗口项目中的新任务；仅限受信任项目         | 1.18                       |
-| `secrets`           | 中   | 请求头中的 `{{secret:<name>}}`、`secret_is_set`、`secret_set`、`secret_delete`                                                 | 1.0                        |
-| `net:<host>`        | 中   | `host::fetch` 通过 HTTPS（以及回环地址的 HTTP）访问该主机；`*.example.com` 匹配子域名                                          | 1.0                        |
-| `net:ask`           | 中   | 第一次请求未声明的 HTTPS 主机时询问用户                                                                                        | 1.5                        |
-| `net.http:<host>`   | 中   | 通过未加密的 HTTP 访问该主机                                                                                                   | 1.4                        |
-| `database.sources`  | 中   | 只管理插件自己的项目数据源并写入其凭据；仅限受信任项目                                                                         | 1.4                        |
-| `fs.read:<path>`    | 高   | 通过 `host::fs` 读取项目外、该路径下的文件                                                                                     | 1.0（`fs` interface：1.3） |
-| `fs.write:<path>`   | 高   | 通过 `host::fs` 写入项目外、该路径下的文件；不包含读权限                                                                       | 1.3                        |
-| `process:<program>` | 高   | 运行该程序：`run_process`、`run_command`、`start`、终端、语言服务器、调试适配器、运行配置                                      | 1.0                        |
-| `lsp:<server>`      | 高   | 向正在运行的该语言服务器发送它自己的请求（`language_server_request`）；仅限受信任的项目                                        | 1.9                        |
-| `java.agent`        | 高   | 在你启动的 Java 应用中运行插件的 Java 代理（见下文“Java 代理”）                                                                | 1.10                       |
-| `ipc:<path>`        | 高   | 项目所在机器上的本地 Unix 套接字或 Windows 命名管道                                                                            | 1.4                        |
-| `ide.commands`      | 高   | 像用户亲自选择一样运行任意 IDE 操作或其他插件的命令，包括运行程序、提交和推送。插件自己的命令不受此限制。                      | 1.4                        |
+| 能力                | 风险 | 解锁                                                                                                                              | API                        |
+| ------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| `project.read`      | 低   | `Project::root`、`read_file`、`find_files`、`symbols`、`search_text`、`host::projects`、发布诊断、`problems`、打开编辑器、装饰    | 1.0                        |
+| `project.write`     | 高   | `Project::write_file`：在打开的项目中创建和替换文本文件，但不能写 git 自己的文件（`.git`）                                        | 1.3                        |
+| `editor.read`       | 低   | `TextEditor::document`、`selections`、`host::open_editors`                                                                        | 1.0                        |
+| `editor.write`      | 中   | `TextEditor::apply_edits`                                                                                                         | 1.0                        |
+| `vcs.read`          | 低   | `vcs_status`、`vcs_remotes`、`vcs_log`、`vcs_blame`、`vcs_diff`、待提交的内容、提交前检查                                         | 1.0                        |
+| `vcs.write`         | 中   | `vcs_fetch`（仅受信任项目）、`host::set_commit_message`                                                                           | 1.0                        |
+| `build.read`        | 低   | `build_dependencies`：IDE 已解析的 Maven / Gradle 依赖图；仅限受信任的项目                                                        | 1.10                       |
+| `storage`           | 低   | `host::storage`，每个插件 64 MiB                                                                                                  | 1.0                        |
+| `events`            | 低   | 文件打开、关闭、保存，文件变化，编辑器焦点变化，仓库变化，设置变化                                                                | 1.0                        |
+| `events.input`      | 中   | `action-performed` 和 `input-mode-changed` 事件（按键和编辑器输入）                                                               | 1.0                        |
+| `clipboard`         | 中   | `host::copy_to_clipboard`，以及插件 Web 视图中的剪贴板 API                                                                        | 1.0                        |
+| `clipboard.read`    | 中   | `host::read_clipboard`：读取剪贴板的文本和图片，仅限用户运行的命令和视图操作（事件处理器等无人值守的调用会被拒绝）                | 1.11                       |
+| `agents`            | 中   | `host::fork_agent_session`：把录制的原生 agent 会话（`claude`、`codex` 或 `copilot`）派生为当前窗口项目中的新任务；仅限受信任项目 | 1.18                       |
+| `secrets`           | 中   | 请求头中的 `{{secret:<name>}}`、`secret_is_set`、`secret_set`、`secret_delete`                                                    | 1.0                        |
+| `net:<host>`        | 中   | `host::fetch` / `host::fetch_stream` 通过 HTTPS（以及回环地址的 HTTP）访问该主机；`*.example.com` 匹配子域名                      | 1.0                        |
+| `net:ask`           | 中   | 第一次请求未声明的 HTTPS 主机时询问用户                                                                                           | 1.5                        |
+| `net.http:<host>`   | 中   | 通过未加密的 HTTP 访问该主机                                                                                                      | 1.4                        |
+| `database.sources`  | 中   | 只管理插件自己的项目数据源并写入其凭据；仅限受信任项目                                                                            | 1.4                        |
+| `fs.read:<path>`    | 高   | 通过 `host::fs` 读取项目外、该路径下的文件                                                                                        | 1.0（`fs` interface：1.3） |
+| `fs.write:<path>`   | 高   | 通过 `host::fs` 写入项目外、该路径下的文件；不包含读权限                                                                          | 1.3                        |
+| `process:<program>` | 高   | 运行该程序：`run_process`、`run_command`、`start`、终端、语言服务器、调试适配器、运行配置                                         | 1.0                        |
+| `lsp:<server>`      | 高   | 向正在运行的该语言服务器发送它自己的请求（`language_server_request`）；仅限受信任的项目                                           | 1.9                        |
+| `java.agent`        | 高   | 在你启动的 Java 应用中运行插件的 Java 代理（见下文“Java 代理”）                                                                   | 1.10                       |
+| `ipc:<path>`        | 高   | 项目所在机器上的本地 Unix 套接字或 Windows 命名管道                                                                               | 1.4                        |
+| `ide.commands`      | 高   | 像用户亲自选择一样运行任意 IDE 操作或其他插件的命令，包括运行程序、提交和推送。插件自己的命令不受此限制。                         | 1.4                        |
 
 **API** 一列是声明该能力时清单最低可以兼容的插件 API。例如声明了 `net.http:` 的清单必须要求 `engines.openidea = "^1.4"` 或更高，否则安装和 `openidea-plugin check` 都会拒绝。
 

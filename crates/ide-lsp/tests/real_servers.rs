@@ -428,6 +428,7 @@ async fn missing_binary_is_reported_with_install_hint() {
         tsserver_project: false,
         tsserver_project_extras: Default::default(),
         resync_on_configuration: false,
+        ignored_progress_token_prefixes: vec![],
         display_name: None,
         pinned: None,
     };
@@ -721,6 +722,7 @@ async fn typescript_language_server_end_to_end() {
         tsserver_project: false,
         tsserver_project_extras: Default::default(),
         resync_on_configuration: false,
+        ignored_progress_token_prefixes: vec![],
         display_name: None,
         pinned: None,
     };
@@ -775,6 +777,7 @@ fn npm_server(tools: &Path, name: &str, bin: &str, init: Option<serde_json::Valu
         tsserver_project: false,
         tsserver_project_extras: Default::default(),
         resync_on_configuration: false,
+        ignored_progress_token_prefixes: vec![],
         display_name: None,
         pinned: None,
     }
@@ -969,6 +972,135 @@ async fn bundler_path_aliases_resolve_below_tsconfig_paths() {
     tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
 }
 
+/// vtsls' own commands (#6922): Go to Source Definition opens a library's JavaScript instead
+/// of its `.d.ts`, Go to Project Configuration and Open TS Server Log answer with
+/// `window/showDocument`, JSDoc `{@link}` in hovers is a `file://…#L1,1` link, and Move to File
+/// suggests the project's files and moves a function with its imports in one applied edit. Set
+/// `OPENIDEA_TEST_NPM_TOOLS` to a dir with `npm i @vtsls/language-server@0.3.0 typescript@6`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires @vtsls/language-server and typescript@6 (OPENIDEA_TEST_NPM_TOOLS)"]
+async fn vtsls_commands_open_sources_configs_logs_and_move_to_file() {
+    let tools = std::path::PathBuf::from(std::env::var("OPENIDEA_TEST_NPM_TOOLS").expect("OPENIDEA_TEST_NPM_TOOLS"));
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    for dir in ["src", "node_modules/greeting"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    let files = [
+        ("package.json", "{\"name\":\"app\",\"private\":true}"),
+        ("tsconfig.json", "{\"files\":[],\"references\":[{\"path\":\"./src/tsconfig.app.json\"}]}"),
+        (
+            "src/tsconfig.app.json",
+            "{\"compilerOptions\":{\"strict\":true,\"composite\":true,\"module\":\"ESNext\",\"moduleResolution\":\"Bundler\"},\"include\":[\"./**/*.ts\"]}",
+        ),
+        (
+            "node_modules/greeting/package.json",
+            "{\"name\":\"greeting\",\"main\":\"index.js\",\"types\":\"index.d.ts\"}",
+        ),
+        ("node_modules/greeting/index.d.ts", "export declare function shout(s: string): string;\n"),
+        ("node_modules/greeting/index.js", "export function shout(s) {\n  return s.toUpperCase();\n}\n"),
+        (
+            "src/main.ts",
+            "import { shout } from \"greeting\";\nimport { greet, Greeter } from \"./util\";\n\n/** Uses {@link Greeter} to say hello. */\nexport function hello(name: string) {\n  return shout(greet(name));\n}\n\nexport const g = new Greeter();\n",
+        ),
+        (
+            "src/util.ts",
+            "export class Greeter {\n  greet(name: string) {\n    return `Hello, ${name}`;\n  }\n}\n\nexport function greet(name: string) {\n  return new Greeter().greet(name);\n}\n",
+        ),
+        ("src/strings.ts", "export const upper = (s: string) => s.toUpperCase();\n"),
+        ("src/app.ts", "import { greet } from \"./util\";\n\nconsole.log(greet(\"app\"));\n"),
+    ];
+    for (path, text) in files {
+        std::fs::write(root.join(path), text).unwrap();
+    }
+    // The IDE's settings hook: Move to File on, a TypeScript 6 lib, the log on.
+    let init = serde_json::json!({
+        "vtsls": { "enableMoveToFileCodeAction": true, "autoUseWorkspaceTsdk": true },
+        "typescript": {
+            "tsdk": tools.join("node_modules/typescript/lib").to_string_lossy(),
+            "tsserver": { "log": "verbose" },
+        },
+    });
+    let ts = lang("typescript", "ts", npm_server(&tools, "vtsls", "vtsls", Some(init)));
+    let (mgr, events) = manager(&root, LanguageRegistry::from_configs(vec![ts]));
+    let applied: Arc<Mutex<Vec<ide_core::WorkspaceEdit>>> = Arc::default();
+    mgr.set_apply_edit_hook(Box::new({
+        let applied = applied.clone();
+        move |edit| {
+            applied.lock().push(edit);
+            true
+        }
+    }));
+    let open = |path: &str| {
+        let doc = DocId::next();
+        let file = root.join(path);
+        mgr.did_open(doc, &file, &LanguageId::new("typescript"), 1, &std::fs::read_to_string(&file).unwrap());
+        doc
+    };
+    let (main, util) = (open("src/main.ts"), open("src/util.ts"));
+
+    // `shout`: Go to Declaration is the `.d.ts`, Go to Source Definition the `.js`.
+    let at = Pos::new(0, 10);
+    // The syntax server answers with the import itself until the project is loaded.
+    let dts = |d: &ide_core::Location| d.path.to_string_lossy().ends_with("greeting/index.d.ts");
+    let declaration = retry("declaration", Duration::from_secs(90), || {
+        let mgr = mgr.clone();
+        async move { mgr.goto(main, at, GotoKind::Definition).await.ok().filter(|d| d.iter().any(dts)) }
+    })
+    .await;
+    assert!(declaration.iter().all(dts), "{declaration:?}");
+    let source = mgr.source_definition(main, at, Default::default()).await.unwrap();
+    assert_eq!(source.len(), 1, "{source:?}");
+    assert_eq!(*source[0].path, *root.join("node_modules/greeting/index.js"));
+    assert_eq!(source[0].range.start, Pos::new(0, 16));
+
+    let shown = |events: &Events, suffix: &str| {
+        events
+            .lock()
+            .iter()
+            .any(|e| matches!(e, IdeEvent::LspShowDocument { path: Some(path), .. } if path.to_string_lossy().ends_with(suffix)))
+    };
+    mgr.open_typescript_file(main, ide_lsp::types::TypeScriptFile::ProjectConfig).await.unwrap();
+    retry("tsconfig.app.json shown", Duration::from_secs(10), || {
+        let found = shown(&events, "src/tsconfig.app.json").then_some(());
+        async move { found }
+    })
+    .await;
+    mgr.open_typescript_file(main, ide_lsp::types::TypeScriptFile::ServerLog).await.unwrap();
+    retry("tsserver.log shown", Duration::from_secs(10), || {
+        let found = shown(&events, "tsserver.log").then_some(());
+        async move { found }
+    })
+    .await;
+
+    let hover = mgr.hover(main, Pos::new(4, 17), Default::default()).await.unwrap();
+    let hover = format!("{hover:?}");
+    assert!(hover.contains("src/util.ts#L1%2C1"), "{hover}");
+
+    // Move to File on `greet`: tsserver suggests the other files, the move updates the importers.
+    let caret = Pos::new(6, 16);
+    let actions = mgr.code_actions(util, Range::new(caret, caret), vec!["refactor.move".into()]).await.unwrap();
+    let command = actions
+        .iter()
+        .find_map(|a| a.command.clone().filter(|c| c.command == "_typescript.moveToFileRefactoring"))
+        .unwrap_or_else(|| panic!("no Move to File: {actions:?}"));
+    let targets = mgr.move_to_file_targets(util, command.clone(), Default::default()).await.unwrap();
+    let strings = root.join("src/strings.ts");
+    assert!(targets.contains(&strings) && targets.contains(&root.join("src/app.ts")), "{targets:?}");
+    let mut moving = command;
+    moving.arguments.push(serde_json::json!(strings));
+    mgr.execute_command(util, moving).await.unwrap();
+    let edits = applied.lock().clone();
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    let edit = format!("{:?}", edits[0]);
+    for file in ["src/util.ts", "src/strings.ts", "src/app.ts", "src/main.ts"] {
+        assert!(edit.contains(&*root.join(file).to_string_lossy()), "{file}: {edit}");
+    }
+    assert!(edit.contains("export function greet(name: string)"), "{edit}");
+    assert!(edit.contains("import { greet } from \\\"./strings\\\""), "{edit}");
+    tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
+}
+
 /// CSS Modules Kit (`@css-modules-kit/ts-plugin`) on vtsls, which serves the `.module.css`
 /// files too (`languages: ["css"]`): definition and completion from TSX, references and rename
 /// from the stylesheet (#6071), with the settings hook's own plugin configuration. Exactly the
@@ -1078,6 +1210,83 @@ async fn css_modules_kit_navigates_between_tsx_and_module_css() {
             matches!(e, IdeEvent::Diagnostics { items, .. } if items.iter().any(|d| d.message.contains("the project copy")))
         });
         assert!(!project_copy_loaded, "{case}");
+        tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
+    }
+}
+
+/// `@styled/typescript-styled-plugin` on vtsls: CSS diagnostics, completion and hover inside
+/// styled-components and emotion templates (#6900), with the settings hook's own plugin
+/// configuration. A tsconfig that declares the plugin too still gets one copy: each
+/// diagnostic shows once. Set `OPENIDEA_TEST_NPM_TOOLS` to a dir with
+/// `npm i @vtsls/language-server typescript@6 @styled/typescript-styled-plugin@1.1.1`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires @vtsls/language-server and @styled/typescript-styled-plugin (OPENIDEA_TEST_NPM_TOOLS)"]
+async fn styled_plugin_checks_and_completes_css_in_templates() {
+    let tools = std::path::PathBuf::from(std::env::var("OPENIDEA_TEST_NPM_TOOLS").expect("OPENIDEA_TEST_NPM_TOOLS"));
+    // (library, its import and tag, the tsconfig declares the plugin)
+    let cases = [
+        ("styled-components", "import styled from 'styled-components';", "styled.div", false),
+        ("@emotion/styled", "import styled from '@emotion/styled';", "styled.div", true),
+        ("@emotion/react", "import { css } from '@emotion/react';", "css", false),
+    ];
+    for (library, import, tag, declared) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("package.json"), format!(r#"{{"name":"app","dependencies":{{"{library}":"*"}}}}"#))
+            .unwrap();
+        let plugins = if declared { r#", "plugins": [{ "name": "@styled/typescript-styled-plugin" }]"# } else { "" };
+        std::fs::write(
+            root.join("tsconfig.json"),
+            format!(r#"{{ "compilerOptions": {{ "strict": true, "module": "ESNext", "moduleResolution": "Bundler"{plugins} }}, "include": ["src"] }}"#),
+        )
+        .unwrap();
+        // The library itself isn't installed: the plugin goes by the tag name.
+        let types = "declare module 'styled-components' { const styled: any; export default styled; }\n\
+                     declare module '@emotion/styled' { const styled: any; export default styled; }\n\
+                     declare module '@emotion/react' { export const css: any; }\n";
+        std::fs::write(root.join("src/libs.d.ts"), types).unwrap();
+        let path = root.join("src/box.ts");
+        let text = format!("{import}\nexport const box = {tag}`\n  color: blue;\n  colr: red;\n  justify-con\n`;\n");
+        std::fs::write(&path, &text).unwrap();
+        let mut vtsls = npm_server(&tools, "vtsls", "vtsls", None);
+        vtsls.tsserver_project = true;
+        assert!(ide_sdk::apply::configure_styled(&mut vtsls, &root, Some(&tools)));
+        let data = tempfile::tempdir().unwrap();
+        assert!(!ide_sdk::apply::configure_tsconfig_plugins(&mut vtsls, &root, data.path()));
+        let registry = LanguageRegistry::from_configs(vec![lang("typescript", "ts", vtsls)]);
+        let (mgr, events) = manager(&root, registry);
+        let doc = DocId::next();
+        mgr.did_open(doc, &path, &LanguageId::new("typescript"), 1, &text);
+        let case = format!("{library}, declared: {declared}");
+
+        let unknown = retry("unknown property diagnostic", Duration::from_secs(90), || {
+            let found = events.lock().iter().rev().find_map(|e| match e {
+                IdeEvent::Diagnostics { path: p, items, .. } if p == &path => Some(
+                    items.iter().filter(|d| d.message.contains("Unknown property: 'colr'")).map(|d| d.range).collect(),
+                ),
+                _ => None,
+            });
+            async move { found.filter(|v: &Vec<_>| !v.is_empty()) }
+        })
+        .await;
+        assert_eq!(unknown.len(), 1, "{case}: one copy of the plugin, {unknown:?}");
+        assert_eq!(unknown[0].start.line, 3, "{case}");
+        let list = retry("CSS property completion", Duration::from_secs(30), || {
+            let mgr = mgr.clone();
+            async move {
+                let list = mgr.completion(doc, Pos::new(4, 13), None, Default::default()).await.ok()?;
+                list.items.iter().any(|i| i.label == "justify-content").then_some(list)
+            }
+        })
+        .await;
+        assert!(list.items.iter().any(|i| i.label == "justify-items"), "{case}");
+        let hover = retry("CSS property hover", Duration::from_secs(30), || {
+            let mgr = mgr.clone();
+            async move { mgr.hover(doc, Pos::new(2, 4), Default::default()).await.ok().flatten() }
+        })
+        .await;
+        assert!(hover.contents.value.to_lowercase().contains("color"), "{case}: {}", hover.contents.value);
         tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
     }
 }

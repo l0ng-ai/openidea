@@ -406,8 +406,14 @@ pub async fn serve(
 
     let result = loop {
         tokio::select! {
-            _ = shutdown.cancelled() => break Ok(()),
-            _ = terminate.recv() => break Ok(()),
+            _ = shutdown.cancelled() => {
+                host.set_agent_shutdown_reason(ide_agent::AgentShutdownReason::BackendStop);
+                break Ok(());
+            }
+            _ = terminate.recv() => {
+                host.set_agent_shutdown_reason(ide_agent::AgentShutdownReason::BackendUpgrade);
+                break Ok(());
+            }
             _ = async {
                 match &active {
                     Some(peer) => { peer.closed().await; }
@@ -445,6 +451,7 @@ pub async fn serve(
                     if busy {
                         let _ = stream.write_u8(BUSY).await;
                     } else if stream.write_u8(RETIRING).await.is_ok() {
+                        host.set_agent_shutdown_reason(ide_agent::AgentShutdownReason::BackendUpgrade);
                         retiring = Some(stream);
                         break Ok(());
                     }

@@ -1,14 +1,16 @@
 /** Actions of the project view (Find Action, keymap, other features via `executeAction`). */
-import { activeEditor } from "@/editor/api";
+import { activeEditor, focusedCellEditor } from "@/editor/api";
 import { executeAction, getAction, registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { FILE_COLOR_NAMES } from "@/platform/fileColors";
 import { canRevealInFileManager, revealInFileManagerLabel } from "@/platform/fileManager";
 import { dirname, useProject } from "@/platform/project";
+import { isUntitledUri } from "@/platform/virtualDocs";
 import { showContextMenu, type MenuItem } from "@/ui";
 import { maybeEditorService, menuGroupItems, toolWindowService } from "@/workbench/contributions";
 import { OPTION_LABELS, SORT_LABELS, flipToggle, isToggled } from "./HeaderActions";
-import { compareTarget, newMenuItems, revealLabel } from "./contextMenu";
+import { canAddAsLibrary, openAddAsLibraryDialog } from "./addLibrary";
+import { compareTarget, isModuleNode, newMenuItems, revealLabel } from "./contextMenu";
 import { LABELS, setFileColor } from "./fileColor";
 import { openNewPopup } from "./newPopupModel";
 import type { ProjectNode } from "./model";
@@ -40,7 +42,7 @@ import {
 import { nameOf, parentOf } from "./paths";
 import { showFilePathPopup } from "./filePath";
 import { canDownload, downloadTo } from "./download";
-import { showNewPopup, treeHandle } from "./ProjectView";
+import { showNewPopup, showQuickPreview, treeHandle } from "./ProjectView";
 import { lastFileRefactoring, undoFileRefactoring } from "./fileRefactor";
 import {
   VIEW_MODES,
@@ -254,6 +256,16 @@ export function registerProjectActions(): () => void {
       run: ({ arg }) => void selectInProjectView(typeof arg === "string" ? arg : null),
     },
     {
+      // IDEA's SelectOpenedFileInProjectView: the Project view toolbar's locate button.
+      id: "project.selectOpenedFile",
+      title: "Select Opened File",
+      category: "Project View",
+      icon: "locate",
+      when: OPEN,
+      keywords: ["locate", "reveal", "scroll from source", "select in project view"],
+      run: () => void selectInProjectView(null),
+    },
+    {
       id: "project.reveal",
       title: "Reveal in Project View",
       category: "Project View",
@@ -321,7 +333,27 @@ export function registerProjectActions(): () => void {
       title: "Jump to Source",
       category: "Project View",
       when: FOCUS,
-      run: openSelection,
+      run: () => {
+        // F4 / ⌘↓ on a module folder opens its settings instead.
+        const nodes = selectedNodes();
+        const only = nodes.length === 1 ? nodes[0]! : null;
+        if (only && isModuleNode(only)) void executeAction("project.openModuleSettings", only.path);
+        else openSelection();
+      },
+    },
+    {
+      id: "project.quickPreview",
+      title: "Quick Preview",
+      category: "Project View",
+      icon: "eye",
+      when: FOCUS,
+      keyWhen: "!popupOpen",
+      keywords: ["preview", "read", "peek", "space"],
+      enabled: ({ arg }) =>
+        typeof arg === "string" ? !!nodesFrom(arg).find((n) => !n.dir && !n.member) : selectedFiles().length === 1,
+      run: ({ arg }) => {
+        showQuickPreview(typeof arg === "string" ? arg : undefined);
+      },
     },
     {
       id: "project.openInRightSplit",
@@ -399,6 +431,21 @@ export function registerProjectActions(): () => void {
         if (arg !== undefined || ctx.projectViewFocus) return openCopyDialog(nodesFrom(arg));
         const path = activeEditor()?.ctx.path;
         if (path) openCopyDialog(nodesFrom(path));
+      },
+    },
+    {
+      id: "file.saveAs",
+      title: "Save As…",
+      category: "File",
+      keywords: ["save", "copy file"],
+      when: "textEditorActive",
+      enabled: () => {
+        const editor = activeEditor();
+        return !!editor && !editor.ctx.virtual && !isUntitledUri(editor.ctx.path) && !focusedCellEditor();
+      },
+      run: () => {
+        const path = activeEditor()?.ctx.path;
+        if (path) openCopyDialog(nodesFrom(path), { forceOpenInEditor: true });
       },
     },
     {
@@ -543,6 +590,19 @@ export function registerProjectActions(): () => void {
       run: ({ arg }) => {
         const target = compareTarget(nodesFrom(arg));
         if (target) delegate(target.action, target.arg);
+      },
+    },
+    {
+      id: "project.addAsLibrary",
+      title: "Add as Library…",
+      category: "Project View",
+      icon: "library",
+      when: OPEN,
+      keywords: ["jar", "dependency", "classpath", "project structure", "lib"],
+      enabled: ({ arg }) => canAddAsLibrary(nodesFrom(arg)),
+      run: ({ arg }) => {
+        const nodes = nodesFrom(arg);
+        if (canAddAsLibrary(nodes)) openAddAsLibraryDialog(nodes);
       },
     },
     {

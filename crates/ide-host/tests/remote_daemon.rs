@@ -941,3 +941,156 @@ async fn compose_service_survives_disconnect_and_is_removed_on_stop() {
     assert!(!guard.0.exists());
     assert!(compose_ids(true).await.is_empty(), "the stop command did not remove the compose service");
 }
+
+#[tokio::test]
+async fn remote_daemon_preserves_agent_across_disconnect_and_records_backend_stop_for_resume() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let base = tmp.path().join("server");
+    let project = home.join("demo");
+    std::fs::create_dir_all(&project).unwrap();
+    let agents_dir = base.join("config/agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+
+    // Custom ACP agent: blocks on "hold" while disconnected, finishes immediately on continuation prompt.
+    let agent_script = tmp.path().join("mock-acp-agent.sh");
+    let script = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}\n' "$id"
+      ;;
+    *'"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"remote-s1"}}\n' "$id"
+      ;;
+    *'"session/load"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+    *'"session/prompt"'*)
+      case "$line" in
+        *'"hold"'*)
+          sleep 30
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+          ;;
+        *)
+          printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"remote-s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"remote resumed"}}}}\n'
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+          ;;
+      esac
+      ;;
+  esac
+done
+"#;
+    std::fs::write(&agent_script, script).unwrap();
+    std::fs::set_permissions(&agent_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        agents_dir.join("mock.toml"),
+        format!("name = \"Mock Remote\"\ncommand = {:?}\nargs = []\n", agent_script.to_string_lossy()),
+    )
+    .unwrap();
+
+    let _guard = DaemonGuard(ide_host::daemon::paths_for(&base, &home, "~/demo").unwrap().socket);
+
+    // 1. Connect first client, open project, and start a long-running agent task.
+    let (first, _) = attach_client(&home, &base, "~/demo", 1);
+    initialize(&first).await;
+    invoke(&first, "open_project", json!({ "path": project })).await.unwrap();
+    invoke(&first, "project_trust_set", json!({ "path": project, "trusted": true, "folder": false })).await.unwrap();
+    let _ =
+        invoke(&first, "agent_subscribe", json!({ "onEvent": { "$channel": 1 }, "subscriber": "w1" })).await.unwrap();
+    let report1 = invoke(&first, "agent_reconcile_interrupted", json!({})).await.unwrap();
+    let instance1 = report1["instanceId"].as_str().unwrap().to_owned();
+
+    let created = invoke(
+        &first,
+        "agent_create",
+        json!({
+            "request": {
+                "projectRoot": null,
+                "prompt": { "text": "hold", "files": [], "images": [] },
+                "provider": "mock",
+                "config": [],
+                "isolation": "local",
+                "base": null,
+                "mcpOverrides": {},
+                "skillOverrides": {},
+                "idle": false,
+                "ephemeral": false,
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    let task_id = created["id"].as_str().unwrap().to_owned();
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let tasks = invoke(&first, "agent_subscribe", json!({ "onEvent": { "$channel": 2 }, "subscriber": "w1" }))
+                .await
+                .unwrap();
+            if tasks.as_array().unwrap().iter().any(|t| t["id"] == task_id && t["status"] == "running") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("remote agent task did not reach running");
+
+    // 2. Kill client relay (SSH disconnect / laptop sleep) and wait past the 1s idle timeout:
+    //    `has_live_work()` keeps the daemon and the agent turn alive!
+    first.kill();
+    first.exited().await;
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+
+    let (second, _) = attach_client(&home, &base, "~/demo", 1);
+    initialize(&second).await;
+    let tasks =
+        invoke(&second, "agent_subscribe", json!({ "onEvent": { "$channel": 1 }, "subscriber": "w2" })).await.unwrap();
+    let live_task = tasks.as_array().unwrap().iter().find(|t| t["id"] == task_id).unwrap();
+    assert_eq!(live_task["status"], json!("running"), "SSH disconnect must not interrupt a remote daemon's agent");
+    let report2 = invoke(&second, "agent_reconcile_interrupted", json!({})).await.unwrap();
+    assert_eq!(report2["instanceId"].as_str(), Some(instance1.as_str()));
+    assert_eq!(report2["firstReconcile"], json!(false));
+
+    // 3. Explicit Stop Remote Backend (`"shutdown"`) settles the active turn as `Interrupted (backendStop)`.
+    shutdown(&second).await;
+
+    // 4. Reconnect (spawns fresh daemon): new `instanceId`, task is `Interrupted (backendStop)`, and 1-click Resume finishes!
+    let (third, _) = attach_client(&home, &base, "~/demo", 5);
+    initialize(&third).await;
+    invoke(&third, "open_project", json!({ "path": project })).await.unwrap();
+    let tasks3 =
+        invoke(&third, "agent_subscribe", json!({ "onEvent": { "$channel": 1 }, "subscriber": "w3" })).await.unwrap();
+    let stopped_task = tasks3.as_array().unwrap().iter().find(|t| t["id"] == task_id).unwrap();
+    assert_eq!(stopped_task["status"], json!("ready"));
+    assert_eq!(stopped_task["interrupted"]["reason"], json!("backendStop"));
+
+    let report3 = invoke(&third, "agent_reconcile_interrupted", json!({})).await.unwrap();
+    assert_ne!(report3["instanceId"].as_str(), Some(instance1.as_str()));
+    assert_eq!(report3["firstReconcile"], json!(true));
+    assert_eq!(report3["interrupted"], json!([task_id]));
+
+    invoke(&third, "agent_resume_task", json!({ "task": task_id })).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let cur = invoke(&third, "agent_subscribe", json!({ "onEvent": { "$channel": 2 }, "subscriber": "w3" }))
+                .await
+                .unwrap();
+            let t = cur.as_array().unwrap().iter().find(|t| t["id"] == task_id).unwrap();
+            if t["status"] == "ready" && t.get("interrupted").is_none_or(Value::is_null) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("resumed remote task did not finish");
+
+    let entries = invoke(&third, "agent_entries", json!({ "task": task_id, "subagent": null })).await.unwrap();
+    assert!(entries.as_array().unwrap().iter().any(|e| e["type"] == "agent" && e["text"] == "remote resumed"));
+    shutdown(&third).await;
+}

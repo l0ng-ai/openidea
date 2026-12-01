@@ -17,18 +17,21 @@ import type {
   ShelfDiffFile,
 } from "@/bindings";
 import { setContext } from "@/platform/context";
-import { bindingsFor, normalizeBinding, registerKeyClaim, shortcutLabel } from "@/platform/keymap";
-import { openDiff, openVcsDiff, withChain, workingDiffData, type DiffData } from "./diffInput";
+import { shortcutLabel } from "@/platform/keymap";
+import { diffInput, openDiff, openVcsDiff, withChain, workingDiffData, type DiffData } from "./diffInput";
+import { useDiffSource } from "./diffSource";
 import { showCreatePatchForShelf } from "./patches";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
-import { workflowSettings } from "@/platform/workflowSettings";
+import { useWorkflowSettings, workflowSettings } from "@/platform/workflowSettings";
 import {
   Checkbox,
   Dialog,
+  EmptyState,
   Icon,
   IconButton,
   Input,
+  lazyComponent,
   Select,
   SplitGroup,
   SplitHandle,
@@ -39,7 +42,8 @@ import {
   T,
 } from "@/ui";
 import { notifications } from "@/workbench/contributions";
-import { groupOf } from "./changes";
+import { groupOf, moduleOf } from "./changes";
+import { useChangeModules } from "./changeModules";
 import { buildFileTree, dirKeys, type FileTreeNode } from "./fileTree";
 import { activeList, listOf, moveFiles, relOf, updateChangelists, useChangelists } from "./changelists";
 import { useCommit } from "./commitStore";
@@ -63,6 +67,27 @@ import styles from "./common.module.css";
 import viewStyles from "./CommitView.module.css";
 import shelfStyles from "./Shelf.module.css";
 import { tx } from "@/platform/i18n";
+
+const DiffEditor = lazyComponent(() => import("./DiffEditor").then((m) => m.DiffEditor));
+
+type ShelfViewOption = "groupByDir" | "groupByModule" | "diffPreview";
+
+function readShelfViewOption(option: ShelfViewOption, fallback: boolean): boolean {
+  try {
+    const saved = localStorage.getItem(`openidea.vcs.shelf.${option}`);
+    return saved === null ? fallback : saved === "true";
+  } catch {
+    return fallback;
+  }
+}
+
+function saveShelfViewOption(option: ShelfViewOption, value: boolean) {
+  try {
+    localStorage.setItem(`openidea.vcs.shelf.${option}`, String(value));
+  } catch {
+    // The view remains usable if browser storage is unavailable.
+  }
+}
 
 interface ShelfState {
   shelves: ShelvedChangeList[];
@@ -230,18 +255,24 @@ function ChangeChecklist<F>({
     walk(tree);
     return out;
   };
-  useEffect(() => {
-    if (!showDiff) return;
-    return registerKeyClaim((event, stroke) => {
-      if (!(event.target instanceof Node) || !content.current?.contains(event.target)) return false;
-      if (!bindingsFor("vcs.showDiff").some((binding) => normalizeBinding(binding) === stroke)) return false;
-      event.preventDefault();
-      event.stopPropagation();
-      const file = [...selectedNodes(), tree[0]!].flatMap((n) => filesBelow(n))[0];
-      if (file) showDiff(file);
-      return true;
-    });
-  });
+  const lead = () => [...selectedNodes(), tree[0]!].flatMap((n) => filesBelow(n))[0];
+  useDiffSource(
+    content,
+    diffOf
+      ? {
+          diff: () => {
+            const file = lead();
+            if (!file) return null;
+            const chain = filesBelow(tree[0]!);
+            return withChain(chain.map(diffOf), chain.indexOf(file));
+          },
+          show: () => {
+            const file = lead();
+            if (file) showDiff?.(file);
+          },
+        }
+      : null,
+  );
   const toggle = (...nodes: FileTreeNode<F>[]) => {
     const below = nodes.flatMap((n) => filesBelow(n));
     const include = !below.every((f) => selected.has(keyOf(f)));
@@ -564,6 +595,19 @@ interface ShelfNode {
   key: string;
   entry: ShelvedChangeList;
   file?: ShelvedChangeList["files"][number];
+  directory?: boolean;
+  module?: boolean;
+  label?: string;
+  children?: ShelfNode[];
+}
+
+function shelfDirKeys(nodes: readonly ShelfNode[], out: string[] = []): string[] {
+  for (const node of nodes)
+    if (node.children?.length) {
+      out.push(node.key);
+      shelfDirKeys(node.children, out);
+    }
+  return out;
 }
 
 export interface ShelfTarget {
@@ -610,13 +654,14 @@ export function shelfDiffs(target: ShelfTarget, local = false): DiffData[] {
     }));
 }
 
-export async function showShelfDiff(arg?: unknown, local = false, newTab = false) {
+/** The shelved diff of `arg` (the shelf's selection when omitted), its files as the chain. */
+async function shelfDiffData(arg?: unknown, local = false): Promise<DiffData | null> {
   const target = shelfTarget(arg);
-  if (!target) return;
+  if (!target) return null;
   if (!useShelf.getState().diffs[target.entry.id]) {
     const root = useVcs.getState().root;
     const files = await call(commands.vcsShelfDiff(target.entry.id));
-    if (useVcs.getState().root !== root) return;
+    if (useVcs.getState().root !== root) return null;
     useShelf.setState((s) => ({ diffs: { ...s.diffs, [target.entry.id]: files } }));
   }
   let items = shelfDiffs({ id: target.entry.id, path: target.path }, local);
@@ -633,10 +678,15 @@ export async function showShelfDiff(arg?: unknown, local = false, newTab = false
     );
     items = items.filter((_, i) => supported[i]);
   }
-  if (!items.length) return;
+  return items.length ? withChain(items, 0) : null;
+}
+
+export async function showShelfDiff(arg?: unknown, local = false, newTab = false) {
+  const data = await shelfDiffData(arg, local);
+  if (!data) return;
   // "Show Diff in a New Tab" asks for an editor tab whatever the commit interface.
-  if (newTab) await openDiff(withChain(items, 0), { preview: false });
-  else await openVcsDiff(withChain(items, 0), { preview: true });
+  if (newTab) await openDiff(data, { preview: false });
+  else await openVcsDiff(data, { preview: true });
 }
 
 export async function importShelfPatches(paths?: string[]) {
@@ -689,30 +739,35 @@ export function createShelfPatch(arg?: unknown) {
 
 function ShelfTree({
   nodes,
-  kind,
   selectedKey,
   empty,
+  expanded,
+  onExpandedChange,
+  grouped,
 }: {
   nodes: ShelfNode[];
-  kind: "changes" | "files";
   selectedKey: string | null;
   empty: string;
+  expanded: ReadonlySet<string>;
+  onExpandedChange: (expanded: Set<string>) => void;
+  grouped: boolean;
 }) {
   const selected = useMemo(() => new Set(selectedKey ? [selectedKey] : []), [selectedKey]);
-  const filePane = kind === "files";
   return (
     <Tree<ShelfNode>
       roots={nodes}
       getKey={(n) => n.key}
-      getLabel={(n) => (n.file ? baseName(n.file.path) : n.entry.name)}
-      getChildren={() => undefined}
-      isExpandable={() => false}
+      getLabel={(n) => (n.file ? baseName(n.file.path) : n.directory ? (n.label ?? "") : n.entry.name)}
+      getChildren={(n) => n.children}
+      isExpandable={(n) => !!n.children?.length}
+      expanded={expanded}
+      onExpandedChange={(next) => onExpandedChange(next)}
       selected={selected}
       onSelectionChange={(sel) => useCommit.setState({ selectedShelf: [...sel][0] ?? null })}
-      horizontalScroll={filePane}
-      rowHeight={filePane ? 40 : undefined}
+      horizontalScroll
       multiSelect={false}
       onActivate={(n) => {
+        if (n.directory) return;
         void executeAction(n.file ? "vcs.shelf.showDiff" : "vcs.unshelve", { id: n.entry.id, path: n.file?.path });
       }}
       onContextMenu={(node, _sel, e: MouseEvent) => {
@@ -731,10 +786,18 @@ function ShelfTree({
           }),
         ).then((supported) => showContextMenu(point, shelfMenu(node, supported.some(Boolean))));
       }}
-      aria-label={filePane ? "Shelved files" : "Shelved changes"}
+      aria-label="Shelved changes"
       empty={<span className={viewStyles.empty}>{tx(empty)}</span>}
       renderNode={(n) => {
         const file = n.file;
+        if (n.directory) {
+          return (
+            <>
+              <Icon name={n.module ? "module" : "folder"} size={16} className={viewStyles.icon} />
+              <span className={shelfStyles.patchName}>{n.label}</span>
+            </>
+          );
+        }
         if (file) {
           const directory = dirName(file.path);
           return (
@@ -744,7 +807,7 @@ function ShelfTree({
                 <span style={{ color: KIND_COLOR[file.kind === "untracked" ? "added" : file.kind] }}>
                   {baseName(file.path)}
                 </span>
-                {directory && <span className={shelfStyles.detail}>{directory}</span>}
+                {directory && !grouped && <span className={shelfStyles.detail}>{directory}</span>}
               </span>
             </>
           );
@@ -752,11 +815,13 @@ function ShelfTree({
         const time = n.entry.timeMs ? formatTime(n.entry.timeMs) : null;
         return (
           <>
-            <Icon name="shelve" size={16} className={viewStyles.icon} />
             <span className={shelfStyles.patchName} title={n.entry.name}>
               {n.entry.name}
             </span>
-            <span className={shelfStyles.detail}>{fileCount(n.entry.files.length)}</span>
+            <span className={shelfStyles.detail}>
+              {fileCount(n.entry.files.length)}
+              {time ? "," : ""}
+            </span>
             {time && (
               <span className={shelfStyles.date} title={time}>
                 {time}
@@ -775,8 +840,17 @@ export function ShelfPanel() {
   const loaded = useShelf((s) => s.loaded);
   const root = useVcs((s) => s.root);
   const selectedShelf = useCommit((s) => s.selectedShelf);
+  const shelfDiffFiles = useShelf((s) => s.diffs);
   const panelRef = useRef<HTMLDivElement>(null);
-  const [stacked, setStacked] = useState(true);
+  const viewRef = useRef<HTMLButtonElement>(null);
+  const [stacked, setStacked] = useState(false);
+  const [groupByDir, setGroupByDir] = useState(() => readShelfViewOption("groupByDir", false));
+  const [groupByModule, setGroupByModule] = useState(() => readShelfViewOption("groupByModule", false));
+  const changeModules = useChangeModules();
+  const nonModal = useWorkflowSettings((s) => s.vcs.commit.nonModal);
+  const [diffPreviewOption, setDiffPreview] = useState(() => readShelfViewOption("diffPreview", true));
+  const diffPreview = diffPreviewOption && !nonModal;
+  const [expanded, setExpanded] = useState<{ scope: string; keys: ReadonlySet<string> } | null>(null);
   useLayoutEffect(() => {
     const panel = panelRef.current;
     if (!panel) return;
@@ -791,20 +865,69 @@ export function ShelfPanel() {
     void loadShelves().catch(() => undefined);
     return () => setContext("shelfFocus", false);
   }, [root]);
-  const selectedId = selectedShelf?.split("\u0000", 1)[0];
-  const entry = shelves.find((s) => s.id === selectedId);
-  const patches = useMemo<ShelfNode[]>(() => shelves.map((s) => ({ key: s.id, entry: s })), [shelves]);
-  const files = useMemo<ShelfNode[]>(
-    () => entry?.files.map((file) => ({ key: `${entry.id}\u0000${file.path}`, entry, file })) ?? [],
-    [entry],
+  useDiffSource(panelRef, { diff: () => shelfDiffData(), show: () => showShelfDiff() });
+  const nodes = useMemo<ShelfNode[]>(
+    () =>
+      shelves.map((entry) => {
+        type F = (typeof entry.files)[number];
+        const build = (files: F[]) =>
+          groupByDir
+            ? buildFileTree(files, (file) => file.path.replaceAll("\\", "/"))
+            : files.map((file) => ({
+                key: `f:${file.path}`,
+                name: baseName(file.path),
+                file,
+                children: [],
+                count: 1,
+              }));
+        const convert = (node: FileTreeNode<F>): ShelfNode => ({
+          key: `${entry.id}\u0000${node.file ? node.file.path : node.key}`,
+          entry,
+          file: node.file ?? undefined,
+          directory: !node.file,
+          label: node.name,
+          children: node.file ? undefined : node.children.map(convert),
+        });
+        if (!groupByModule || !changeModules.length)
+          return { key: entry.id, entry, children: build(entry.files).map(convert) };
+        const byModule = new Map<string, { name: string; files: F[] }>();
+        const loose: F[] = [];
+        for (const file of entry.files) {
+          const rel = file.path.replaceAll("\\", "/");
+          const mod = moduleOf(rel.startsWith("/") || !root ? rel : `${stripSlash(root)}/${rel}`, changeModules);
+          if (!mod) loose.push(file);
+          else
+            (byModule.get(mod.path) ?? byModule.set(mod.path, { name: mod.name, files: [] }).get(mod.path)!).files.push(
+              file,
+            );
+        }
+        const children: ShelfNode[] = [...byModule].map(([path, m]) => ({
+          key: `${entry.id}\u0000m:${path}`,
+          entry,
+          directory: true,
+          module: true,
+          label: m.name,
+          children: build(m.files).map(convert),
+        }));
+        return { key: entry.id, entry, children: [...children, ...build(loose).map(convert)] };
+      }),
+    [shelves, groupByDir, groupByModule, changeModules, root],
   );
+  const allKeys = useMemo(() => shelfDirKeys(nodes), [nodes]);
+  const expansionScope = `${groupByDir}:${groupByModule}`;
+  const expandedKeys = expanded?.scope === expansionScope ? expanded.keys : new Set(allKeys);
+  const updateExpanded = (keys: Set<string>) => setExpanded({ scope: expansionScope, keys });
   const current = selectedShelf ? shelfTarget(selectedShelf) : null;
-  const patchTree = (
+  const previewDiff = diffPreview && current?.path ? shelfDiffs({ id: current.entry.id, path: current.path })[0] : null;
+  const previewInput = previewDiff ? diffInput(previewDiff) : null;
+  const tree = (
     <ShelfTree
-      nodes={patches}
-      kind="changes"
-      selectedKey={entry?.id ?? null}
+      nodes={nodes}
+      selectedKey={selectedShelf}
       empty={loaded ? "No shelved changes" : "Loading…"}
+      expanded={expandedKeys}
+      onExpandedChange={updateExpanded}
+      grouped={groupByDir}
     />
   );
   return (
@@ -812,6 +935,12 @@ export function ShelfPanel() {
       className={viewStyles.changes}
       ref={panelRef}
       data-shelf-panel
+      onKeyDown={(e) => {
+        if (e.defaultPrevented || e.altKey || e.ctrlKey || !current) return;
+        if (e.key !== "Delete" && !(e.key === "Backspace" && e.metaKey)) return;
+        e.preventDefault();
+        void executeAction("vcs.shelf.delete", { id: current.entry.id, path: current.path });
+      }}
       onFocusCapture={() => setContext("shelfFocus", true)}
       onBlurCapture={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("shelfFocus", false);
@@ -819,7 +948,6 @@ export function ShelfPanel() {
     >
       <div className={viewStyles.toolbar} role="toolbar" aria-label={tx("Shelf")}>
         <IconButton icon="refresh" action="vcs.shelf.refresh" size="small" />
-        <IconButton icon="shelve" action="vcs.shelve" size="small" />
         <span className={viewStyles.sep} />
         <IconButton
           icon="unshelve"
@@ -828,6 +956,71 @@ export function ShelfPanel() {
           disabled={!current}
           onClick={() => current && void executeAction("vcs.unshelve", { id: current.entry.id, path: current.path })}
         />
+        <IconButton
+          ref={viewRef}
+          icon="eye"
+          title="View Options"
+          size="small"
+          aria-haspopup="menu"
+          onClick={() => {
+            const rect = viewRef.current?.getBoundingClientRect();
+            if (!rect) return;
+            showContextMenu({ x: rect.left, y: rect.bottom + 2 }, [
+              { kind: "header", label: "Group By" },
+              {
+                label: "Directory",
+                checked: groupByDir,
+                run: () => {
+                  const value = !groupByDir;
+                  setGroupByDir(value);
+                  saveShelfViewOption("groupByDir", value);
+                },
+              },
+              ...(changeModules.length > 0
+                ? [
+                    {
+                      label: "Module",
+                      checked: groupByModule,
+                      run: () => {
+                        const value = !groupByModule;
+                        setGroupByModule(value);
+                        saveShelfViewOption("groupByModule", value);
+                      },
+                    },
+                  ]
+                : []),
+              ...(nonModal
+                ? []
+                : [
+                    { kind: "separator" as const },
+                    {
+                      label: "Show Diff Preview",
+                      checked: diffPreview,
+                      run: () => {
+                        const value = !diffPreview;
+                        setDiffPreview(value);
+                        saveShelfViewOption("diffPreview", value);
+                      },
+                    },
+                  ]),
+            ]);
+          }}
+        />
+        <IconButton
+          icon="expand-all"
+          title="Expand All"
+          size="small"
+          disabled={!allKeys.length}
+          onClick={() => updateExpanded(new Set(allKeys))}
+        />
+        <IconButton
+          icon="collapse-all"
+          title="Collapse All"
+          size="small"
+          disabled={!allKeys.length}
+          onClick={() => updateExpanded(new Set())}
+        />
+        <span className={viewStyles.sep} />
         <IconButton
           icon="trash"
           title="Delete"
@@ -838,31 +1031,35 @@ export function ShelfPanel() {
           }
         />
       </div>
-      {patches.length ? (
+      {nodes.length && diffPreview ? (
         <SplitGroup
           id="shelf-panes"
           className={shelfStyles.split}
           orientation={stacked ? "vertical" : "horizontal"}
           storageKey={`openidea.vcs.shelf.layout.${stacked ? "stacked" : "sideBySide"}`}
         >
-          <SplitPanel id="shelf-changes" defaultSize="50%" minSize="25%">
-            {patchTree}
+          <SplitPanel id="shelf-tree" defaultSize="50%" minSize="25%">
+            {tree}
           </SplitPanel>
-          <SplitHandle aria-label={tx("Resize shelf panes")} />
-          <SplitPanel id="shelf-files" defaultSize="50%" minSize="25%">
-            <div className={shelfStyles.filesHeader}>
-              <T>Shelved files</T>
-            </div>
-            <ShelfTree
-              nodes={files}
-              kind="files"
-              selectedKey={current?.path ? selectedShelf : null}
-              empty={entry ? "No files" : "Select a shelf to view its files"}
-            />
+          <SplitHandle aria-label={tx("Resize shelf preview")} />
+          <SplitPanel id="shelf-preview" defaultSize="50%" minSize="25%">
+            {previewInput ? (
+              <DiffEditor input={previewInput} />
+            ) : (
+              <EmptyState>
+                <T>
+                  {!current?.path
+                    ? "Select a file to preview its changes"
+                    : shelfDiffFiles[current.entry.id]
+                      ? "No diff available for this file"
+                      : "Loading…"}
+                </T>
+              </EmptyState>
+            )}
           </SplitPanel>
         </SplitGroup>
       ) : (
-        <div className={viewStyles.treeWrap}>{patchTree}</div>
+        <div className={viewStyles.treeWrap}>{tree}</div>
       )}
     </div>
   );

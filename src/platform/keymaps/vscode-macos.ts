@@ -41,6 +41,8 @@ export const vscodeMacos: Record<string, string[]> = {
   "db.exportData": [],
   "db.editCell": [],
   "navigate.relatedSymbol": [],
+  // vscode-clangd's clangd.switchheadersource.
+  "navigate.headerSource": ["Alt+O"],
   "navigate.nextError": ["F8"],
   "navigate.prevError": ["Shift+F8"],
   "navigate.callHierarchy": ["Alt+Shift+H"],
@@ -223,9 +225,11 @@ export const vscodeMacos: Record<string, string[]> = {
 
   // File / editor tabs
   "file.save": ["Meta+S"],
+  "file.saveAs": ["Meta+Shift+S"],
   "file.newUntitled": ["Meta+N"],
   "file.new": [],
   "file.settings": ["Meta+,"],
+  "settings.copyPath": [],
   "file.projectStructure": [],
   "file.openProject": ["Meta+O"],
   "file.newScratchFile": [],
@@ -250,6 +254,12 @@ export const vscodeMacos: Record<string, string[]> = {
   "editor.toggleIndentGuides": [],
   "editor.toggleStickyLines": [],
   "editor.toggleWhitespaces": [],
+  "editor.toggleLocalLineNumbers": [],
+  "editor.toggleLocalWhitespaces": [],
+  "editor.toggleLocalGutterIcons": [],
+  "editor.toggleLocalIndentGuides": [],
+  "editor.toggleRenderedDocsForAll": [],
+  "editor.toggleBreadcrumbs": [],
   "window.toggleFullScreen": ["Meta+Ctrl+F"],
   // Project window groups are an IntelliJ concept; VS Code has no counterpart.
   "window.nextTab": [],
@@ -261,6 +271,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "navigate.searchText": [],
   "code.splitLine": [],
   "editor.scrollToCenter": [],
+  "tree.scrollToCenter": [],
   "editor.scrollUp": [],
   "editor.scrollDown": [],
   "editor.scrollLeft": [],
@@ -305,6 +316,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "project.paste": ["Meta+V"],
   "project.copyAbsolutePath": ["Meta+Alt+C"],
   "project.open": ["Meta+Down"],
+  "project.quickPreview": ["Space"],
   // Explorer: Open to the Side.
   "project.openInRightSplit": ["Meta+Enter"],
   "project.reloadFromDisk": [],
@@ -331,6 +343,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "toolwindow.commit": [],
   "toolwindow.terminal": ["Ctrl+`"],
   "terminal.new": [],
+  "terminal.runHighlightedCommand": ["Meta+Enter"],
   "toolwindow.hideAll": ["Meta+B"],
   "toolwindow.maximize": [],
   "toolwindow.jumpToLast": [],
@@ -393,6 +406,8 @@ export const vscodeMacos: Record<string, string[]> = {
   "vcs.addToVcs": [],
   "vcs.showDiff": [],
   "vcs.log.changes.showDiff": [],
+  "vcs.log.changes.createPatch": [],
+  "vcs.log.changes.copyPatch": [],
   "vcs.showDiffInNewWindow": [],
   "vcs.nextChange": ["Alt+F5"],
   "vcs.prevChange": ["Alt+Shift+F5"],
@@ -409,6 +424,9 @@ export const vscodeMacos: Record<string, string[]> = {
   "vcs.unshelveSilently": [],
   "vcs.changelist.edit": [],
   "vcs.log.copyRevision": [],
+  "vcs.log.maximizeCommitMessage": [],
+  "vcs.log.refresh": [],
+  "vcs.log.focusTextFilter": [],
   "vcs.log.copyCommitSubject": [],
   "vcs.log.goToRef": [],
   "vcs.log.editMessage": [],
@@ -501,6 +519,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "db.showDiagram": [],
   "db.showDiagramPopup": [],
   "db.selectOpened": [],
+  "project.selectOpenedFile": [],
   "db.expandAll": [],
   "db.collapseAll": [],
   // Find in Files popup (findPopupOpen): after the editor's keys, so these win while it is open.
@@ -516,6 +535,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "agents.sendToAgent": [],
   // Agents task list (when it has focus)
   "agents.archiveTasks": ["Meta+Shift+E"],
+  "agents.deleteTasks": ["Meta+Backspace"],
   // Python Console: VS Code's Shift+Enter would shadow typing in Python files, so unbound.
   "python.console.executeSelection": [],
   // Search fields (find bar, Find in Files): last, so they win over editor keys while one is focused.

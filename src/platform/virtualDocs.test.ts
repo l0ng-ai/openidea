@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   gitRevisionOf,
   isVirtualUri,
@@ -6,8 +6,10 @@ import {
   libraryEntryPaths,
   virtualContainer,
   virtualName,
+  virtualDocument,
   virtualParent,
 } from "./virtualDocs";
+import { commands } from "./ipc";
 import { basename, dirname, relativeDir, relativePath } from "./project";
 
 const JDT =
@@ -149,5 +151,25 @@ describe("Git revision URIs", () => {
     expect(virtualName(uri)).toBe("app.ts");
     expect(gitRevisionOf("git-revision:zz/app.ts")).toBeNull();
     expect(gitRevisionOf("jdt://contents/x.jar/a/B.class")).toBeNull();
+  });
+});
+
+describe("virtualDocument cache", () => {
+  it("keeps the most recently used documents and fetches an evicted one again", async () => {
+    const fetch = vi
+      .spyOn(commands, "lspVirtualDocument")
+      .mockImplementation(async (uri) => ({ status: "ok", data: { uri, text: uri } }) as never);
+    const uris = Array.from({ length: 33 }, (_, i) => `jdt://contents/a${i}.class`);
+    await virtualDocument(uris[0]!);
+    // oxlint-disable-next-line no-await-in-loop -- the order of use is what the test checks
+    for (const uri of uris.slice(1, 32)) await virtualDocument(uri);
+    await virtualDocument(uris[0]!);
+    expect(fetch).toHaveBeenCalledTimes(32);
+    await virtualDocument(uris[32]!);
+    await virtualDocument(uris[0]!);
+    expect(fetch).toHaveBeenCalledTimes(33);
+    await virtualDocument(uris[1]!);
+    expect(fetch).toHaveBeenCalledTimes(34);
+    fetch.mockRestore();
   });
 });

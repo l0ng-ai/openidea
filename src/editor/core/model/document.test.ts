@@ -624,6 +624,29 @@ describe("DocumentManager + slots", () => {
     expect(slot.currentState().facet(languageFacet)?.name).not.toBe("angular");
   });
 
+  it("follows the encoding and line ending a reload from disk changed", async () => {
+    const { backend, manager } = setup({ "/p/a.txt": "abc" });
+    let handler: Parameters<NonNullable<typeof backend.onEncoding>>[0] = () => {};
+    backend.onEncoding = (h) => {
+      handler = h;
+      return () => {};
+    };
+    manager.stop();
+    manager.start();
+    const model = await manager.acquire("/p/a.txt");
+    try {
+      handler({ doc: model.doc, encoding: "utf-16le", hasBom: true, lineEnding: "crLf" });
+      expect(useDocMeta.getState()["/p/a.txt"]).toMatchObject({
+        encoding: "utf-16le",
+        hasBom: true,
+        lineEnding: "crLf",
+      });
+    } finally {
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
   it.each(["ts", "mts", "cts"])("loads Angular inline templates for .%s documents", async (ext) => {
     const path = `/p/src/app.${ext}`;
     const { manager } = setup({

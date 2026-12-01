@@ -218,6 +218,22 @@ describe("plugin menus", () => {
     off();
   });
 
+  it("projects Open In entries with the file as argument", () => {
+    const off = registerAction({ id: "plugin.b.show", title: "BPMN Files", run: () => {} });
+    const plugin = { id: "b", name: "B", status: "active", enabled: true } as unknown as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    syncUiContributions(
+      [{ pluginId: "b", point: "menus", key: "openIn/show", decl: { menu: "openIn", command: "show" } }],
+      [plugin],
+    );
+    expect(pluginMenuItems("openIn", ["/p/a.bpmn"], { line: 3, column: 0 })).toEqual([
+      { kind: "action", action: "plugin.b.show", arg: { path: "/p/a.bpmn", paths: ["/p/a.bpmn"], line: 3, column: 0 } },
+    ]);
+    expect(pluginMenuItems("projectView", ["/p/a.bpmn"])).toEqual([]);
+    off();
+  });
+
   it("projects view item menu entries with the item key as argument", () => {
     const off = registerAction({ id: "plugin.k.logs", title: "Logs", run: () => {} });
     syncUiContributions(

@@ -218,6 +218,15 @@ function fromBase64(b64: string): Uint8Array {
   return out;
 }
 
+let windowEventChain: Promise<void> = Promise.resolve();
+
+/** Serializes async window-event IPC calls so focus and document deltas arrive in order. */
+function enqueueWindowEvent(run: () => Promise<void>): Promise<void> {
+  const next = windowEventChain.then(run, run);
+  windowEventChain = next.catch(() => {});
+  return next;
+}
+
 export const tauriPluginsBackend: PluginsBackend = {
   list: () => call(commands.pluginList()),
   setEnabled: async (id, enabled) => {
@@ -286,8 +295,9 @@ export const tauriPluginsBackend: PluginsBackend = {
       signal.removeEventListener("abort", abort);
     }
   },
-  postEvents: async (events) => {
-    await commands.pluginPostEvents(events, editorContext());
+  postEvents: (events) => {
+    const editor = editorContext();
+    return enqueueWindowEvent(() => commands.pluginPostEvents(events, editor));
   },
   eventKinds: () => commands.pluginEventKinds(),
   statusItems: () => commands.pluginStatusItems(),
@@ -399,9 +409,10 @@ export const tauriPluginsBackend: PluginsBackend = {
   setSecret: async (pluginId, name, value) => {
     await call(commands.pluginSetSecret(pluginId, name, value));
   },
-  setActiveFile: async (path) => {
+  setActiveFile: (path) => {
     const editor = editorContext();
-    await commands.pluginSetActiveFile(path, editor && editor.path === path ? editor : null);
+    const snapshot = editor && editor.path === path ? editor : null;
+    return enqueueWindowEvent(() => commands.pluginSetActiveFile(path, snapshot));
   },
   setTheme: (pluginId, themeId) => call(commands.pluginSetTheme(pluginId, themeId)),
   setThemeFrame: async (color) => {

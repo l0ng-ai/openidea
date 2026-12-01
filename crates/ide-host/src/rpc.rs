@@ -375,6 +375,7 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::DocDiskConflict { .. }
         | IdeEvent::WorkspaceEditApplied { .. }
         | IdeEvent::DocLanguage { .. }
+        | IdeEvent::DocEncoding { .. }
         | IdeEvent::Diagnostics { .. }
         | IdeEvent::Task { .. }
         | IdeEvent::IndexState { .. }
@@ -385,6 +386,7 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::LspRefresh { .. }
         | IdeEvent::LspMessageRequest { .. }
         | IdeEvent::LspMessageRequestDone { .. }
+        | IdeEvent::LspShowDocument { .. }
         | IdeEvent::TerminalExited { .. }
         | IdeEvent::RunExited { .. }
         | IdeEvent::Debug { .. }
@@ -498,6 +500,7 @@ mod tests {
             subject: "rm -rf".into(),
             project: "/srv/app".into(),
             detail: None,
+            background: false,
         };
         let update = ide_core::updates::UpdateInfo {
             version: "9.9.9".into(),

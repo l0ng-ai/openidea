@@ -13,6 +13,7 @@ import {
   Icon,
   IconButton,
   Input,
+  SearchField,
   Select,
   SplitGroup,
   SplitHandle,
@@ -21,6 +22,7 @@ import {
   Tree,
   folderIconName,
   showContextMenu,
+  tooltipAttrs,
   type DialogButton,
   type FolderKind,
   type IconName,
@@ -32,7 +34,7 @@ import { call, commands, isTauri, nextRequestId, type FileEntry } from "@/platfo
 import { mergeLibraryGroups } from "@/platform/libraries";
 import type { BuildModel, LibraryGroup, WebArtifact } from "@/bindings";
 import { relativePath, useProject } from "@/platform/project";
-import { PageContext, useSetting, useSettingsFormFor } from "../components/context";
+import { PageContext, useSearchQuery, useSetting, useSettingsFormFor } from "../components/context";
 import {
   applySettings,
   closeProjectStructure,
@@ -40,7 +42,9 @@ import {
   resetPage,
   selectProjectStructureSection,
   useSettingsDialog,
+  type ProjectStructureSection,
 } from "../model/staging";
+import { matchesTerms, queryTerms } from "../model/pages";
 import {
   ARTIFACT_KINDS,
   DEPENDENCY_SCOPES,
@@ -64,7 +68,7 @@ import {
   type ProjectStructureValid,
 } from "@/platform/languageSettings";
 import { initProjectRoots, useDetectedRoots } from "@/platform/projectRoots";
-import { Row, Section } from "../components/Form";
+import { Row, SearchLabel, Section } from "../components/Form";
 import { detectSdks, forgetSdk, rememberSdk, useSdks, type SdkKind } from "./api";
 import { choosePath } from "@/platform/choosePath";
 import { DownloadJdkDialog } from "./DownloadJdkDialog";
@@ -72,15 +76,6 @@ import { SdkField, tildify, useDetected, useJdtlsJdk, useProjectSetting } from "
 import styles from "./Sdk.module.css";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
-
-export type ProjectStructureSectionId =
-  | "project"
-  | "modules"
-  | "dependencies"
-  | "libraries"
-  | "facets"
-  | "artifacts"
-  | "sdks";
 
 interface DirNode {
   path: string;
@@ -92,6 +87,15 @@ interface DirNode {
 }
 
 const inside = (root: string, path: string) => path === root || path.startsWith(root + "/");
+
+const isAbsolutePath = (path: string) => /^(?:[A-Za-z]:[\\/]|\/)/.test(path);
+
+const browseDefault = (root: string | null, value: string | undefined): string | undefined => {
+  const trimmed = value?.trim();
+  if (!trimmed) return root || undefined;
+  if (isAbsolutePath(trimmed)) return trimmed;
+  return root ? `${root}/${trimmed}` : trimmed;
+};
 
 const ROLES: Array<{ role: FolderRole; label: string; title: string; kind: FolderKind; cls: string }> = [
   { role: "source", label: "Sources", title: "Source Folders", kind: "source", cls: styles.sourceTitle! },
@@ -106,6 +110,19 @@ const ROLES: Array<{ role: FolderRole; label: string; title: string; kind: Folde
   },
   { role: "excluded", label: "Excluded", title: "Excluded Folders", kind: "excluded", cls: styles.excludedTitle! },
 ];
+
+type ModuleTab = "sources" | "paths";
+
+const MODULE_SEARCH_LABELS = {
+  sources: [
+    "Sources",
+    "Add Content Root",
+    "Exclude files:",
+    "Restore detected roots",
+    ...ROLES.flatMap(({ label, title }) => [label, title]),
+  ],
+  paths: ["Paths", "Module SDK & Compiler Output", "Module SDK", "Language level", "Output path", "Test output path"],
+};
 
 const PROJECT_JAVA_LEVEL_OPTIONS: SelectOption[] = JAVA_LANGUAGE_LEVELS.map((level) =>
   level ? { value: level, label: level } : { value: "", label: "SDK default", detail: "from build / JDK" },
@@ -260,7 +277,7 @@ function ContentRoots({ root, children }: { root: string; children: ReactNode })
       </div>
       <div className={clsx(styles.rootItem, styles.contentRoot)}>
         <Icon name="module" size={14} />
-        <span className={styles.rootPath} title={root}>
+        <span className={styles.rootPath} {...tooltipAttrs(root, undefined, true)}>
           {root}
         </span>
       </div>
@@ -268,7 +285,7 @@ function ContentRoots({ root, children }: { root: string; children: ReactNode })
       {list.map((r) => (
         <div key={r} className={clsx(styles.rootItem, styles.contentRoot)}>
           <Icon name="module" size={14} />
-          <span className={styles.rootPath} title={r}>
+          <span className={styles.rootPath} {...tooltipAttrs(r, undefined, true)}>
             {r}
           </span>
           <IconButton
@@ -376,7 +393,7 @@ function ProjectSection() {
                 const picked = await choosePath({
                   directory: true,
                   title: "Select Compiler Output Directory",
-                  defaultPath: compilerOutput || root || undefined,
+                  defaultPath: browseDefault(root, compilerOutput),
                 });
                 if (picked) setCompilerOutput(root && inside(root, picked) ? relativePath(root, picked) : picked);
               }}
@@ -416,7 +433,7 @@ function ModuleSourcesTab({ moduleKey }: { moduleKey: string }) {
   const [children, setChildren] = useState<Map<string, DirNode[]>>(new Map());
   const moduleRoot = root ? (moduleKey === "." ? root : `${root}/${moduleKey}`) : null;
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(moduleRoot ? [moduleRoot] : []));
-  const [selected, setSelected] = useState<DirNode | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const container = useRef<HTMLDivElement>(null);
   const [stacked, setStacked] = useState(false);
 
@@ -478,19 +495,16 @@ function ModuleSourcesTab({ moduleKey }: { moduleKey: string }) {
     };
   }, [root, ps.contentRoots, moduleRoot, moduleKey]);
 
-  if (!rootNode)
+  if (!root || !rootNode)
     return (
       <div className={styles.note}>
         <T>Open a project to configure its folders.</T>
       </div>
     );
 
-  const markable = selected?.rel ?? null;
-  const role = markable !== null ? rootRole(roots, markable) : null;
-  const mark = (r: FolderRole) => {
-    if (markable === null) return;
-    setPs(markFolder(ps, markable, role === r ? null : r, detected));
-  };
+  const markable = [...selected]
+    .filter((path) => inside(rootNode.path, path))
+    .map((path) => (path === root ? "" : relativePath(root, path)));
   const moduleDetected =
     moduleKey === "."
       ? detected
@@ -513,7 +527,7 @@ function ModuleSourcesTab({ moduleKey }: { moduleKey: string }) {
           const shown = x.path || name || ".";
           return (
             <div key={x.path} className={styles.rootItem}>
-              <span className={styles.rootPath} title={x.path || root || undefined}>
+              <span className={styles.rootPath} {...tooltipAttrs(x.path || root || undefined, undefined, true)}>
                 {shown}
                 {x.detectedFrom && <span className={styles.rootHint}> {tx`detected from ${x.detectedFrom}`}</span>}
               </span>
@@ -544,19 +558,25 @@ function ModuleSourcesTab({ moduleKey }: { moduleKey: string }) {
             <span>
               <T>Mark as:</T>
             </span>
-            {ROLES.map((r) => (
-              <button
-                key={r.role}
-                type="button"
-                className={styles.markButton}
-                aria-pressed={role === r.role}
-                disabled={markable === null || (!markable && r.role === "excluded")}
-                onClick={() => mark(r.role)}
-              >
-                <Icon name={folderIconName(r.kind)} size={14} />
-                {tx(r.label)}
-              </button>
-            ))}
+            {ROLES.map((r) => {
+              const folders = r.role === "excluded" ? markable.filter(Boolean) : markable;
+              const marked = folders.length > 0 && folders.every((path) => rootRole(roots, path) === r.role);
+              return (
+                <button
+                  key={r.role}
+                  type="button"
+                  className={styles.markButton}
+                  aria-pressed={marked}
+                  disabled={folders.length === 0}
+                  onClick={() =>
+                    setPs(folders.reduce((next, path) => markFolder(next, path, marked ? null : r.role, detected), ps))
+                  }
+                >
+                  <Icon name={folderIconName(r.kind)} size={14} />
+                  {tx(r.label)}
+                </button>
+              );
+            })}
           </div>
           <div className={styles.treeScroll}>
             <Tree<DirNode>
@@ -569,9 +589,9 @@ function ModuleSourcesTab({ moduleKey }: { moduleKey: string }) {
               loadChildren={load}
               expanded={expanded}
               onExpandedChange={(set) => setExpanded(set)}
-              multiSelect={false}
-              selected={selected ? new Set([selected.path]) : new Set()}
-              onSelectionChange={(_s, lead) => setSelected(lead)}
+              horizontalScroll
+              selected={selected}
+              onSelectionChange={setSelected}
               getIcon={(n) => {
                 if (n.rel === null) return n.contentRoot ? "module" : folderIconName("plain");
                 const r = rootRole(roots, n.rel);
@@ -615,6 +635,16 @@ interface DiscoveredModule {
   key: string;
   name: string;
   buildTool: "maven" | "gradle" | "custom";
+}
+
+/** The innermost module holding project-relative `rel` (`""` = project folder), else the root module. */
+export function moduleOfPath(modules: readonly { key: string }[], rel: string): string {
+  let best = ".";
+  for (const { key } of modules) {
+    if (key === "." || !(rel === key || rel.startsWith(`${key}/`))) continue;
+    if (best === "." || key.length > best.length) best = key;
+  }
+  return best;
 }
 
 /** One row of the Project Structure › Dependencies checklist. */
@@ -693,7 +723,7 @@ function ProjectDependencies() {
               onChange={(checked) => toggle(c.path, checked)}
               aria-label={tx`The project depends on ${c.name}`}
             />
-            <span className={styles.rootPath} title={c.path}>
+            <span className={styles.rootPath} {...tooltipAttrs(c.path, undefined, true)}>
               {tildify(c.path)}
             </span>
           </div>
@@ -785,7 +815,7 @@ function MemberDependencies({ members }: { members: readonly string[] }) {
                     onChange={(checked) => toggle(c.path, checked)}
                     aria-label={tx`The root depends on ${c.name}`}
                   />
-                  <span className={styles.rootPath} title={c.path}>
+                  <span className={styles.rootPath} {...tooltipAttrs(c.path, undefined, true)}>
                     {tildify(c.path)}
                   </span>
                 </div>
@@ -811,7 +841,14 @@ function ModulesSection() {
     "projectStructure.modules",
   );
   const [selectedModule, setSelectedModule] = useState<string>(".");
-  const [subTab, setSubTab] = useState<"sources" | "paths">("sources");
+  const [tabChoice, setTabChoice] = useState<{ tab: ModuleTab; query: string }>({ tab: "sources", query: "" });
+  const query = useSearchQuery();
+  const terms = queryTerms(query);
+  const matchingTabs = (["sources", "paths"] as const).filter((tab) =>
+    matchesTerms(["Modules", ...MODULE_SEARCH_LABELS[tab]], terms),
+  );
+  const [matchingTab, otherTab] = matchingTabs;
+  const subTab = matchingTab && !otherTab && tabChoice.query !== query ? matchingTab : tabChoice.tab;
   const [moduleError, setModuleError] = useState(false);
   const outId = useId();
   const testOutId = useId();
@@ -840,7 +877,20 @@ function ModulesSection() {
     return list;
   }, [projectName, model, modulesMap]);
 
-  const activeKey = modules.some((m) => m.key === selectedModule) ? selectedModule : ".";
+  // Open Module Settings: the innermost module holding the target path. The target stays
+  // until the user picks a module, so Maven / Gradle modules found later still win.
+  const moduleTarget = useSettingsDialog((s) => s.projectStructureModule);
+  const pickModule = (key: string) => {
+    if (moduleTarget !== null) useSettingsDialog.setState({ projectStructureModule: null });
+    setSelectedModule(key);
+  };
+
+  const activeKey =
+    moduleTarget !== null
+      ? moduleOfPath(modules, moduleTarget)
+      : modules.some((m) => m.key === selectedModule)
+        ? selectedModule
+        : ".";
   const currentModuleCfg: ModuleStructureValid = modulesMap?.[activeKey] ?? {
     jdk: "",
     languageLevel: "",
@@ -873,7 +923,7 @@ function ModulesSection() {
         [rel]: { jdk: "", languageLevel: "", compilerOutput: "", testCompilerOutput: "", dependencies: [] },
       });
     }
-    setSelectedModule(rel);
+    pickModule(rel);
   };
 
   const removeModule = () => {
@@ -881,10 +931,11 @@ function ModulesSection() {
     const next = { ...modulesMap };
     delete next[activeKey];
     setModulesMap(next);
-    setSelectedModule(".");
+    pickModule(".");
   };
 
   const activeMod = modules.find((m) => m.key === activeKey) ?? modules[0];
+  const customTestOutputSupported = activeKey === "." && activeMod?.buildTool === "custom";
 
   return (
     <div className={styles.page}>
@@ -929,7 +980,7 @@ function ModulesSection() {
                 key={m.key}
                 type="button"
                 className={clsx(styles.sideItem, m.key === activeKey && styles.sideItemActive)}
-                onClick={() => setSelectedModule(m.key)}
+                onClick={() => pickModule(m.key)}
               >
                 <Icon name="module" size={14} />
                 <span className={styles.sideItemLabel}>{m.name}</span>
@@ -952,7 +1003,7 @@ function ModulesSection() {
               role="tab"
               className={styles.sectionTab}
               aria-selected={subTab === "sources"}
-              onClick={() => setSubTab("sources")}
+              onClick={() => setTabChoice({ tab: "sources", query })}
             >
               <T>Sources</T>
             </button>
@@ -961,7 +1012,7 @@ function ModulesSection() {
               role="tab"
               className={styles.sectionTab}
               aria-selected={subTab === "paths"}
-              onClick={() => setSubTab("paths")}
+              onClick={() => setTabChoice({ tab: "paths", query })}
             >
               <T>Paths</T>
             </button>
@@ -1027,7 +1078,7 @@ function ModulesSection() {
                       const picked = await choosePath({
                         directory: true,
                         title: "Select Compiler Output Directory",
-                        defaultPath: currentModuleCfg.compilerOutput || root || undefined,
+                        defaultPath: browseDefault(root, currentModuleCfg.compilerOutput),
                       });
                       if (picked)
                         updateModuleCfg({
@@ -1040,20 +1091,24 @@ function ModulesSection() {
               <Row
                 label="Test output path"
                 htmlFor={testOutId}
-                hint="Custom test output paths are not supported yet. Maven and Gradle manage their own test output."
+                hint={
+                  customTestOutputSupported
+                    ? "Directory for test classes when not managed by Maven or Gradle."
+                    : "Custom test output paths are not supported yet. Maven and Gradle manage their own test output."
+                }
               >
                 <span className={styles.pathRow}>
                   <Input
                     id={testOutId}
                     mono
                     className={styles.pathInput}
-                    disabled
+                    disabled={!customTestOutputSupported}
                     value={currentModuleCfg.testCompilerOutput}
                     placeholder="target/test-classes"
                     onChange={(e) => updateModuleCfg({ testCompilerOutput: e.target.value })}
                   />
                   <IconButton
-                    disabled
+                    disabled={!customTestOutputSupported}
                     icon="folder-open"
                     size="small"
                     title="Browse…"
@@ -1061,7 +1116,7 @@ function ModulesSection() {
                       const picked = await choosePath({
                         directory: true,
                         title: "Select Test Output Directory",
-                        defaultPath: currentModuleCfg.testCompilerOutput || root || undefined,
+                        defaultPath: browseDefault(root, currentModuleCfg.testCompilerOutput),
                       });
                       if (picked)
                         updateModuleCfg({
@@ -1633,6 +1688,10 @@ function ArtifactsSection() {
   const artifacts = rawArtifacts ?? [];
   const [selectedIdx, setSelectedIdx] = useState<number>(0);
   const [webArtifacts, setWebArtifacts] = useState<WebArtifact[]>([]);
+  // Maven and Gradle package their own archives; the IDE builds these only without a build tool
+  // (Build › Build Artifacts, and Tomcat's "Deploy at the server startup").
+  const model = useBuildModelData(root);
+  const byBuildTool = !!model && (!!model.maven || (model.gradle?.length ?? 0) > 0);
   const nameId = useId();
   const outId = useId();
   const mainClassId = useId();
@@ -1684,10 +1743,12 @@ function ArtifactsSection() {
 
   return (
     <div className={styles.page}>
-      <div className={styles.note}>
-        <T>Custom artifact packaging is not supported yet. Build and deploy artifacts defined by Maven or Gradle.</T>
-      </div>
-      <fieldset disabled className={styles.pendingFeature}>
+      {byBuildTool && (
+        <div className={styles.note}>
+          <T>This project is built by Maven or Gradle: build and deploy the artifacts they define.</T>
+        </div>
+      )}
+      <fieldset disabled={byBuildTool} className={styles.pendingFeature}>
         <div className={styles.splitLayout}>
           <div className={styles.sideList}>
             <div className={styles.tableToolbar}>
@@ -2040,28 +2101,107 @@ function SdksSection() {
 // ---------------------------------------------------------------------------
 // Exported Pages
 
+interface StructureNavItem {
+  id: ProjectStructureSection;
+  label: string;
+  icon: IconName;
+  searchLabels: readonly string[];
+}
+
 const NAV_GROUPS: Array<{
   title: string;
-  items: Array<{ id: ProjectStructureSectionId; label: string; icon: IconName }>;
+  items: StructureNavItem[];
 }> = [
   {
     title: "Project Settings",
     items: [
-      { id: "project", label: "Project", icon: "folder" },
-      { id: "modules", label: "Modules", icon: "module" },
-      { id: "dependencies", label: "Dependencies", icon: "build-dependencies" },
-      { id: "libraries", label: "Libraries", icon: "folder-library" },
-      { id: "facets", label: "Facets", icon: "file-config" },
-      { id: "artifacts", label: "Artifacts", icon: "file-archive" },
+      {
+        id: "project",
+        label: "Project",
+        icon: "folder",
+        searchLabels: [
+          "Project name",
+          "Project SDK",
+          "SDK",
+          "Language level",
+          "Compiler output",
+          "Language Server",
+          "JDK",
+        ],
+      },
+      {
+        id: "modules",
+        label: "Modules",
+        icon: "module",
+        searchLabels: [
+          ...MODULE_SEARCH_LABELS.sources,
+          ...MODULE_SEARCH_LABELS.paths,
+          "Import Module from Existing Sources…",
+        ],
+      },
+      {
+        id: "dependencies",
+        label: "Dependencies",
+        icon: "build-dependencies",
+        searchLabels: ["Project Dependencies", "Add Project…"],
+      },
+      {
+        id: "libraries",
+        label: "Libraries",
+        icon: "folder-library",
+        searchLabels: ["Library Details", "Resolved Build & SDK Libraries", "Classes", "Sources", "Scope", "JAR"],
+      },
+      {
+        id: "facets",
+        label: "Facets",
+        icon: "file-config",
+        searchLabels: [
+          "Framework Facets",
+          "Framework",
+          "Web",
+          "Spring",
+          "JPA",
+          "Deployment descriptor",
+          "Web resource directory",
+        ],
+      },
+      {
+        id: "artifacts",
+        label: "Artifacts",
+        icon: "file-archive",
+        searchLabels: [
+          "Packaging Artifacts",
+          "JAR",
+          "WAR",
+          "WAR Exploded",
+          "Output directory",
+          "Main class",
+          "Included libraries",
+        ],
+      },
     ],
   },
   {
     title: "Platform Settings",
-    items: [{ id: "sdks", label: "SDKs", icon: "settings" }],
+    items: [
+      {
+        id: "sdks",
+        label: "SDKs",
+        icon: "settings",
+        searchLabels: ["JDK", "SDK home path", "Use as Project SDK", "Download JDK…", "Detect again"],
+      },
+    ],
   },
 ];
 
 const NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
+
+function matchingStructureSections(query: string): StructureNavItem[] {
+  const terms = queryTerms(query);
+  return terms.length
+    ? NAV_ITEMS.filter(({ label, searchLabels }) => matchesTerms([label, ...searchLabels], terms))
+    : NAV_ITEMS;
+}
 
 export function ProjectStructureDialog() {
   const open = useSettingsDialog((s) => s.projectStructureOpen);
@@ -2083,17 +2223,33 @@ function ProjectStructureStatus() {
 }
 
 function ProjectStructureDialogInner() {
-  const section = useSettingsDialog((s) => s.projectStructureSection);
-  const { staged, base, globalBase, saving } = useSettingsDialog();
+  const {
+    projectStructureSection: section,
+    projectStructureQuery: query,
+    staged,
+    base,
+    globalBase,
+    saving,
+  } = useSettingsDialog();
   const hasProject = useProject((s) => !!s.project);
   const scope = hasProject ? "project" : "global";
   const pageId = "projectStructure";
-  const ctx = useMemo(() => ({ pageId, scope }) as const, [scope]);
+  const ctx = useMemo(() => ({ pageId, scope, searchQuery: query }) as const, [scope, query]);
   const form = useSettingsFormFor(pageId, scope);
   const pending = useMemo(() => pendingChanges({ base, globalBase, staged }).length > 0, [base, globalBase, staged]);
 
   const activeGroup = NAV_GROUPS.find((g) => g.items.some((i) => i.id === section)) ?? NAV_GROUPS[0]!;
   const activeItem = activeGroup.items.find((i) => i.id === section) ?? activeGroup.items[0]!;
+  const visible = matchingStructureSections(query);
+  const visibleIds = new Set(visible.map((item) => item.id));
+
+  const onQuery = (value: string) => {
+    const next = matchingStructureSections(value);
+    const title = value.trim().toLowerCase();
+    const named = next.find((item) => [item.label, tx(item.label)].some((label) => label.toLowerCase() === title));
+    const selected = named ?? next.find((item) => item.id === section) ?? next[0];
+    useSettingsDialog.setState({ projectStructureQuery: value, projectStructureSection: selected?.id ?? section });
+  };
 
   const ok = async () => {
     if (await applySettings()) closeProjectStructure();
@@ -2106,12 +2262,22 @@ function ProjectStructureDialogInner() {
   ];
 
   const onNavKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape" && query) {
+      e.preventDefault();
+      e.stopPropagation();
+      onQuery("");
+      return;
+    }
     if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || e.altKey || e.metaKey || e.ctrlKey) return;
+    if (!visible.length) return;
     e.preventDefault();
-    const idx = NAV_ITEMS.findIndex((t) => t.id === section);
-    const nextIdx = e.key === "ArrowDown" ? Math.min(NAV_ITEMS.length - 1, idx + 1) : Math.max(0, idx - 1);
-    const next = NAV_ITEMS[nextIdx];
-    if (next) selectProjectStructureSection(next.id);
+    const idx = visible.findIndex((item) => item.id === section);
+    const nextIdx = e.key === "ArrowDown" ? Math.min(visible.length - 1, idx + 1) : Math.max(0, idx - 1);
+    const next = visible[nextIdx]!;
+    selectProjectStructureSection(next.id);
+    if (e.target instanceof HTMLElement && e.target.closest("[data-section]")) {
+      e.currentTarget.querySelector<HTMLButtonElement>("button[data-section='" + next.id + "']")?.focus();
+    }
   };
 
   return (
@@ -2141,27 +2307,45 @@ function ProjectStructureDialogInner() {
                 aria-label={tx("Project Structure sections")}
                 onKeyDown={onNavKeyDown}
               >
-                {NAV_GROUPS.map((group) => (
-                  <div key={group.title} className={styles.psNavGroup}>
-                    <div className={styles.psNavGroupHeader}>
-                      <T>{group.title}</T>
-                    </div>
-                    {group.items.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        className={clsx(styles.psNavItem, section === item.id && styles.psNavItemActive)}
-                        aria-current={section === item.id ? "page" : undefined}
-                        onClick={() => selectProjectStructureSection(item.id)}
-                      >
-                        <Icon name={item.icon} size={14} />
-                        <span>
-                          <T>{item.label}</T>
-                        </span>
-                      </button>
-                    ))}
+                <SearchField
+                  data-autofocus
+                  className={styles.psNavSearch}
+                  aria-label="Search settings"
+                  value={query}
+                  onChange={onQuery}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) e.preventDefault();
+                  }}
+                />
+                {visible.length === 0 && (
+                  <div className={styles.empty} role="status">
+                    <T>No matches</T>
                   </div>
-                ))}
+                )}
+                {NAV_GROUPS.map((group) => {
+                  const items = group.items.filter((item) => visibleIds.has(item.id));
+                  if (!items.length) return null;
+                  return (
+                    <div key={group.title} className={styles.psNavGroup}>
+                      <div className={styles.psNavGroupHeader}>
+                        <T>{group.title}</T>
+                      </div>
+                      {items.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={clsx(styles.psNavItem, section === item.id && styles.psNavItemActive)}
+                          data-section={item.id}
+                          aria-current={section === item.id ? "page" : undefined}
+                          onClick={() => selectProjectStructureSection(item.id)}
+                        >
+                          <Icon name={item.icon} size={14} />
+                          <SearchLabel text={item.label} />
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })}
               </nav>
             </SplitPanel>
             <SplitHandle aria-label={tx("Project Structure sections")} />

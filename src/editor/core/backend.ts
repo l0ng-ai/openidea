@@ -49,6 +49,8 @@ export interface DocBackend {
   openUntitled(name: string | null): Promise<DocumentInfo>;
   /** Save As for an untitled buffer: writes it to `path` and re-keys the document. */
   saveAs(doc: DocId, path: string): Promise<DocumentInfo>;
+  /** Copies a real file's current buffer to `path`; `false` when it already names the source. */
+  copyAs(doc: DocId, path: string): Promise<boolean>;
   close(doc: DocId): Promise<void>;
   edit(doc: DocId, baseVersion: number, changes: TextChange[]): Promise<number>;
   save(doc: DocId): Promise<void>;
@@ -79,8 +81,8 @@ export interface DocBackend {
   onDirty(handler: (e: DocDirtyEvent) => void): () => void;
   /** Files changed on disk (used to refresh nothing but closed-file state). */
   onFsChanged?(handler: (e: { removed: string[] }) => void): () => void;
-  /** A file changed on disk while its buffer had unsaved changes, which the buffer kept. */
-  onDiskConflict?(handler: (e: { doc: DocId; path: string }) => void): () => void;
+  /** A file changed on disk (or was deleted) while its buffer had unsaved changes, which the buffer kept. */
+  onDiskConflict?(handler: (e: { doc: DocId; path: string; deleted: boolean }) => void): () => void;
   /** Load Changes from Disk: drops the buffer's unsaved changes and reads its file again. */
   reloadDiscarding?(doc: DocId): Promise<void>;
   /**
@@ -93,6 +95,10 @@ export interface DocBackend {
    * Type), or its own mode (`DocumentInfo.uiMode`).
    */
   onLanguage?(handler: (e: { doc: DocId; language: string; uiMode: string | null }) => void): () => void;
+  /** A reload from disk changed an open document's encoding, BOM or line ending. */
+  onEncoding?(
+    handler: (e: { doc: DocId; encoding: string; hasBom: boolean; lineEnding: LineEnding }) => void,
+  ): () => void;
 }
 
 export const ipcBackend: DocBackend = {
@@ -100,6 +106,7 @@ export const ipcBackend: DocBackend = {
   openVirtual: (uri) => call(commands.docOpenVirtual(uri)),
   openUntitled: (name) => call(commands.docOpenUntitled(name)),
   saveAs: (doc, path) => call(commands.docSaveAs(doc, path)),
+  copyAs: (doc, path) => call(commands.docCopyAs(doc, path)),
   close: async (doc) => void (await call(commands.docClose(doc))),
   edit: (doc, baseVersion, changes) => call(commands.docEdit(doc, baseVersion, { changes })),
   save: async (doc) => void (await call(commands.docSave(doc))),
@@ -127,6 +134,7 @@ export const ipcBackend: DocBackend = {
     return () => void listener.then((unlisten) => unlisten());
   },
   onLanguage: (h) => onIdeEvent("docLanguage", (e) => h(e)),
+  onEncoding: (h) => onIdeEvent("docEncoding", (e) => h({ ...e, lineEnding: e.lineEnding as LineEnding })),
 };
 
 // ---------------------------------------------------------------------------
@@ -312,6 +320,15 @@ const MEM_LANGUAGES: LanguageInfo[] = [
     uiMode: "Batch",
     lineComment: "@REM",
     blockComment: null,
+    indent: { tabSize: 4, insertSpaces: true },
+  },
+  {
+    id: "sql",
+    name: "SQL",
+    extensions: ["sql", "ddl", "dml", "psql", "pgsql", "mysql"],
+    uiMode: "SQL",
+    lineComment: "--",
+    blockComment: ["/*", "*/"],
     indent: { tabSize: 4, insertSpaces: true },
   },
   ...["xml", "html", "vue", "css"].map((id): LanguageInfo => ({
@@ -578,6 +595,16 @@ export function createMemoryBackend(files: Record<string, string> = {}): MemoryB
       d.language = EXT_LANG[path.slice(path.lastIndexOf(".") + 1).toLowerCase()] ?? "plaintext";
       setDirty(d, before);
       return info(d);
+    },
+    async copyAs(doc, path) {
+      const d = get(doc);
+      if (d.uri)
+        throw new IpcError({ kind: "invalidInput", message: "only a file document can be copied to a new path" });
+      if (byPath.get(path) === doc) return false;
+      if (byPath.has(path)) throw new IpcError({ kind: "invalidInput", message: `${path} is already open` });
+      store.set(path, d.text);
+      savedBoms.set(path, d.hasBom);
+      return true;
     },
     edit(doc, baseVersion, changes) {
       return delay(() => {

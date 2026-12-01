@@ -124,6 +124,12 @@
   flex: none;
   color: var(--fg-subtle);
 }
+.textOptions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-0-5);
+}
 .hint {
   flex: none;
   color: var(--fg-faint);

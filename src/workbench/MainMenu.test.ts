@@ -88,6 +88,21 @@ describe("main menu model", () => {
     });
     expect(sub[1]).toMatchObject({ label: "No Recent Projects", disabled: true });
   });
+
+  it("renders Open Recent host placeholders as non-selectable headers", () => {
+    const items = menuItems([
+      { kind: "placeholder", id: "recent.local", label: "Local" },
+      { kind: "placeholder", id: "recent.section:ssh:dev@box:22", label: "SSH · dev@box:22" },
+    ]);
+    expect(items).toEqual([
+      { kind: "header", label: "Local", verbatim: false },
+      { kind: "header", label: "SSH · dev@box:22", verbatim: true },
+    ]);
+    expect(resolveMenuItems(items).map((r) => [r.kind, r.label])).toEqual([
+      ["header", "Local"],
+      ["header", "SSH · dev@box:22"],
+    ]);
+  });
 });
 
 describe("check marks in the main menu", () => {

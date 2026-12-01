@@ -451,6 +451,68 @@ export function zigTargets(content: string): RunTarget[] {
   return out;
 }
 
+/**
+ * The package directory of a SwiftPM test file (`Tests/<target>/…`, SwiftPM's layout): `""` for the
+ * project root, null for files outside a test target.
+ */
+export function swiftPackageDir(relPath: string): string | null {
+  const m = /^(?:(.*)\/)?Tests\/[^/]+\/.+\.swift$/.exec(relPath);
+  return m ? (m[1] ?? "") : null;
+}
+
+/**
+ * Swift tests: `func test…()` methods of `XCTestCase` subclasses, Swift Testing `@Test` functions
+ * (free or in a type), and the types holding them or marked `@Suite`. Paths are the enclosing types
+ * and the function (`[TallySuite, addsPrices]`), as `swift test --filter` and the results name them.
+ */
+export function swiftTargets(content: string): RunTarget[] {
+  if (content.length > MAX_SCAN || !/^\s*import\s+(XCTest|Testing)\b/m.test(content)) return [];
+  const out: RunTarget[] = [];
+  const types: { name: string; depth: number; line: number; xctest: boolean; suite: boolean; tests: number }[] = [];
+  let depth = 0;
+  let testAttr = false;
+  let suiteAttr = false;
+  content.split("\n").forEach((raw, i) => {
+    // Braces outside string literals and line comments decide nesting.
+    const line = raw.replace(/"(?:[^"\\]|\\.)*"/g, '""').replace(/\/\/.*$/, "");
+    if (/@Test\b/.test(line)) testAttr = true;
+    if (/@Suite\b/.test(line)) suiteAttr = true;
+    const type =
+      /\b(class|struct|actor|enum|extension)\s+(?!func\b|var\b|let\b|subscript\b)(\w+)(?:\s*:\s*([^{]*))?/.exec(line);
+    const func = /\bfunc\s+(\w+)\s*\(/.exec(line);
+    if (type) {
+      const xctest = type[1] === "class" && /\bXCTestCase\b/.test(type[3] ?? "");
+      types.push({ name: type[2]!, depth, line: i, xctest, suite: suiteAttr, tests: 0 });
+      testAttr = suiteAttr = false;
+    } else if (func) {
+      const owner = types[types.length - 1];
+      const direct = owner ? depth === owner.depth + 1 : depth === 0;
+      const xctest = !!owner?.xctest && direct && /^test/.test(func[1]!) && /\(\s*\)/.test(line);
+      if (direct && (testAttr || xctest)) {
+        const path = [...types.map((t) => t.name), func[1]!];
+        out.push({ line: i, kind: "test", name: path.join("."), path });
+        types.forEach((t) => t.tests++);
+      }
+      testAttr = suiteAttr = false;
+    }
+    for (const ch of line) {
+      if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        const t = types[types.length - 1];
+        if (t && depth === t.depth) {
+          types.pop();
+          if (t.tests || t.suite) {
+            const path = [...types.map((o) => o.name), t.name];
+            out.push({ line: t.line, kind: "suite", name: path.join("."), path });
+          }
+        }
+      }
+    }
+  });
+  return out.sort((a, b) => a.line - b.line);
+}
+
 /** Whether the project tests with Mocha or `node --test`, which look in `test/` by default, whatever a file's name. */
 export function testsInTestDirectory(configs: readonly RunConfig[]): boolean {
   return configs.some((c) => c.isTest && ["mocha", "node-test"].includes(frameworkFor(c)));

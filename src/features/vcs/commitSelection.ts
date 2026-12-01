@@ -22,7 +22,7 @@ import { useChangelists } from "./changelists";
 import { protectedAmendBranches } from "./amendTargets";
 import { inclusionChecks, stagedRepositories, stagedRepositoryScope, stagingAreaOn, statusForCommit } from "./staging";
 import { sameCommitDraft, useCommit } from "./commitStore";
-import { currentHunkText, hunkKeys } from "./hunks";
+import { currentHunkText, hunkKeys, lineStarts } from "./hunks";
 import { baseName, rootOf, stripSlash } from "./model";
 import { saveAll } from "./ops";
 import { currentRepo, refreshNow, useVcs, type VcsState } from "./store";
@@ -176,6 +176,7 @@ async function partialCommitFiles(paths: readonly string[]): Promise<{ files: Pa
     // oxlint-disable-next-line no-await-in-loop -- hunks are diffed per path before the stale-diff check and before pushing to the ordered result arrays
     const hunks = await commands.vcsDiffHunks(head ?? "", text);
     const keys = hunkKeys(text, hunks);
+    const starts = lineStarts(text);
     const excluded = excludedHunks.get(path) ?? excludedHunks.get(`${path}/`);
     const linesByHunk = excludedHunkLines.get(path) ?? excludedHunkLines.get(`${path}/`);
     if (linesByHunk && [...linesByHunk.keys()].some((key) => !keys.includes(key))) throw staleDiff();
@@ -190,7 +191,7 @@ async function partialCommitFiles(paths: readonly string[]): Promise<{ files: Pa
       lineHunks.push({
         range,
         oldText: h.oldText,
-        newText: currentHunkText(text, h),
+        newText: currentHunkText(text, h, starts),
         deletions: includedOffsets(oldLines, selection.old),
         additions: includedOffsets(lines, selection.current),
       });

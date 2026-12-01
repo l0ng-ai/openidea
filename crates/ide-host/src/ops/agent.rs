@@ -6,10 +6,12 @@ use crate::agent_secrets::{AgentSecrets, Kept};
 use ide_agent::registry::{AgentRegistry, RegistryPaths};
 use ide_agent::{
     AcpImportOutcome, AgentAcceptOutcome, AgentChange, AgentChanges, AgentChangesView, AgentCliOffer,
-    AgentCliUpdateResult, AgentCommand, AgentContextUsage, AgentEntry, AgentEvent, AgentLoginEvent, AgentModelCatalog,
-    AgentProbe, AgentPrompt, AgentProvider, AgentQueued, AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentTask,
-    CopilotAuthStatus, CustomAgentInput, ExternalSession, InstallRemoteSkillRequest, LoginLaunch, McpExternalSource,
-    McpImportSelection, McpProbeResult, McpScope, McpServer, McpServerInput, McpTransport, NewAgentTask,
+    AgentCliUpdateResult, AgentCommand, AgentContextUsage, AgentEntry, AgentEvent, AgentLoginEvent, AgentMemoryCatalog,
+    AgentMemoryEntryPolicy, AgentMemoryMode, AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog, AgentProbe,
+    AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued, AgentRecoveryReport, AgentSkillMode,
+    AgentSkillPolicy, AgentSkillState, AgentTask, AutoMemoryMode, CopilotAuthStatus, CreateAgentMemoryInput,
+    CustomAgentInput, ExternalSession, InstallRemoteSkillRequest, LoginLaunch, McpExternalSource, McpImportSelection,
+    McpProbeResult, McpScope, McpServer, McpServerInput, McpTransport, NewAgentTask, PromoteAgentMemoryInput,
     RemoteSkillBrowseResult, RemoteSkillPreview, SkillsPolicy,
 };
 use ide_command::command;
@@ -144,12 +146,18 @@ fn prepare_login_launch_env(
     env: &mut std::collections::BTreeMap<String, String>,
     host_has: impl Fn(&str) -> bool,
 ) {
-    if !is_remote {
-        return;
-    }
     let has_non_empty = |env: &std::collections::BTreeMap<String, String>, key: &str| {
         env.get(key).is_some_and(|v| !v.is_empty()) || host_has(key)
     };
+    // Skip `gh`'s `termenv` OSC 11 background-color probe during interactive login (`gh auth login`
+    // renders no markdown); if an OSC 11 reply arrives late over a PTY or SSH link, `survey` aborts
+    // with `unexpected escape sequence from terminal: ['\x1b' ']']`.
+    if target_is_gh && !has_non_empty(env, "GLAMOUR_STYLE") {
+        env.insert("GLAMOUR_STYLE".into(), "notty".into());
+    }
+    if !is_remote {
+        return;
+    }
     // `openidea-server` spawns sign-in commands in a real PTY even inside WSL, dev containers,
     // and `--web`, where `SSH_*` variables are absent; mark the session remote so CLIs such as
     // `copilot login` choose OAuth device-code sign-in over a remote-only loopback server.
@@ -610,6 +618,74 @@ pub fn agent_cancel(host: &Host, window: &str, task: String, subagent: Option<St
     host.project(window)?.agents.cancel(&task, subagent)
 }
 
+/// Resumes an interrupted task with a continuation turn (or immediately wakes a task waiting
+/// in the transient network outage retry loop).
+#[command(trust = trusted)]
+pub async fn agent_resume_task(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.resume(&task)).await
+}
+
+/// Resumes all interrupted tasks in the project and returns their IDs.
+#[command(trust = trusted)]
+pub async fn agent_resume_all_interrupted(host: &Host, window: &str) -> IdeResult<Vec<String>> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.resume_all_interrupted()).await
+}
+
+/// Clears a task's interrupted state without sending a continuation prompt.
+#[command(trust = always)]
+pub async fn agent_dismiss_interrupted(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.dismiss_interrupted(&task)).await
+}
+
+/// Marks a task as read (`unread = false`) when viewed by the user.
+#[command(trust = always)]
+pub async fn agent_mark_read(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.mark_read(&task)).await
+}
+
+/// Overrides the recovery / network auto-retry window (`None` = global default,
+/// `Some(0)` = Off / Ask, `Some(minutes)` = override) for `task`.
+#[command(trust = trusted)]
+pub async fn agent_set_recovery_window(host: &Host, window: &str, task: String, minutes: Option<u32>) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.set_recovery_window(&task, minutes)).await
+}
+
+/// Arms or clears the one-shot auto-resume flag on active/interrupted tasks before window close.
+#[command(trust = trusted)]
+pub async fn agent_set_auto_resume_once(host: &Host, window: &str, tasks: Vec<String>, enabled: bool) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || {
+        agents.set_auto_resume_once(&tasks, enabled);
+        Ok(())
+    })
+    .await
+}
+
+/// Wakes any task waiting in the transient network outage loop so reachability is probed now.
+#[command(trust = always)]
+pub fn agent_poke_network(host: &Host, window: &str) -> IdeResult<()> {
+    host.project(window)?.agents.poke_network();
+    Ok(())
+}
+
+/// Reconciles interrupted tasks once per `AgentManager` incarnation according to the user's
+/// recovery policy and safety guardrails.
+#[command(trust = trusted)]
+pub async fn agent_reconcile_interrupted(host: &Host, window: &str) -> IdeResult<AgentRecoveryReport> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || Ok(agents.reconcile_interrupted())).await
+}
+
 /// Stops one of the task's background tasks.
 #[command(trust = always)]
 pub async fn agent_stop_background(host: &Host, window: &str, task: String, background: String) -> IdeResult<()> {
@@ -1039,11 +1115,16 @@ pub async fn agent_mcp_test(host: &Host, window: &str, id: String) -> IdeResult<
     let cwd = project.as_ref().map(|p| p.root.clone()).or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
     match server.transport {
         McpTransport::Stdio => Ok(ide_agent::mcp::probe_stdio_server(&server, &cwd).await),
-        McpTransport::Http | McpTransport::Sse => Ok(probe_http_mcp_server(&server).await),
+        McpTransport::Http | McpTransport::Sse => {
+            Ok(probe_http_mcp_server(&server, &ide_core::proxy_settings::proxy()).await)
+        }
     }
 }
 
-async fn probe_http_mcp_server(server: &ide_core::settings::AgentMcpServer) -> McpProbeResult {
+async fn probe_http_mcp_server(
+    server: &ide_core::settings::AgentMcpServer,
+    proxy: &ide_core::proxy_settings::ProxySettings,
+) -> McpProbeResult {
     let started = std::time::Instant::now();
     let elapsed_ms = || u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
     let Some(url) = server.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) else {
@@ -1069,31 +1150,36 @@ async fn probe_http_mcp_server(server: &ide_core::settings::AgentMcpServer) -> M
             headers.insert(name, val);
         }
     }
-    let client =
-        match reqwest::Client::builder().default_headers(headers).timeout(std::time::Duration::from_secs(12)).build() {
-            Ok(c) => c,
-            Err(e) => {
-                return McpProbeResult {
-                    ok: false,
-                    server_name: None,
-                    server_version: None,
-                    protocol_version: None,
-                    tools: Vec::new(),
-                    duration_ms: elapsed_ms(),
-                    error: Some(format!("HTTP client error: {e}")),
-                };
-            }
-        };
+    let client = match ide_http::client::build(proxy) {
+        Ok(c) => c,
+        Err(e) => {
+            return McpProbeResult {
+                ok: false,
+                server_name: None,
+                server_version: None,
+                protocol_version: None,
+                tools: Vec::new(),
+                duration_ms: elapsed_ms(),
+                error: Some(format!("HTTP client error: {}", e.message)),
+            };
+        }
+    };
 
+    // The shared client has no MCP headers or 12 s limit of its own. The protocol's headers win over the
+    // configured ones, as they did over the client's default headers.
+    let post = |client: &reqwest::Client, url: &str, session_id: Option<&str>| {
+        let mut headers = headers.clone();
+        headers.insert(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"));
+        if let Some(value) = session_id.and_then(|sid| reqwest::header::HeaderValue::from_str(sid).ok()) {
+            headers.insert("mcp-session-id", value);
+        }
+        client.post(url).headers(headers).timeout(std::time::Duration::from_secs(12))
+    };
     let post_rpc = |session_id: Option<String>, body: serde_json::Value| {
         let client = client.clone();
         let url = url.to_owned();
         async move {
-            let mut req =
-                client.post(&url).header(reqwest::header::CONTENT_TYPE, "application/json").body(body.to_string());
-            if let Some(sid) = session_id.as_deref() {
-                req = req.header("Mcp-Session-Id", sid);
-            }
+            let req = post(&client, &url, session_id.as_deref()).body(body.to_string());
             let resp = req
                 .send()
                 .await
@@ -1142,7 +1228,7 @@ async fn probe_http_mcp_server(server: &ide_core::settings::AgentMcpServer) -> M
     };
 
     // Best-effort `notifications/initialized` + `tools/list`.
-    let mut not_req = client.post(url).header(reqwest::header::CONTENT_TYPE, "application/json").body(
+    let not_req = post(&client, url, session_id.as_deref()).body(
         serde_json::json!({
             "jsonrpc": "2.0",
             "method": "notifications/initialized",
@@ -1150,9 +1236,6 @@ async fn probe_http_mcp_server(server: &ide_core::settings::AgentMcpServer) -> M
         })
         .to_string(),
     );
-    if let Some(sid) = session_id.as_deref() {
-        not_req = not_req.header("Mcp-Session-Id", sid);
-    }
     let _ = not_req.send().await;
 
     let tools_res = post_rpc(
@@ -1219,6 +1302,17 @@ pub fn agent_set_skill_overrides(
     overrides: std::collections::BTreeMap<String, AgentSkillMode>,
 ) -> IdeResult<AgentTask> {
     host.project(window)?.agents.set_skill_overrides(&task, overrides)
+}
+
+/// Updates per-session memory overrides (auto-memory mode and per-entry modes) on `task`.
+#[command(trust = always)]
+pub fn agent_set_memory_overrides(
+    host: &Host,
+    window: &str,
+    task: String,
+    overrides: AgentMemoryOverrides,
+) -> IdeResult<AgentTask> {
+    host.project(window)?.agents.set_memory_overrides(&task, overrides)
 }
 
 /// Every skill discovered in the project, the user's folders and enabled plugins, with
@@ -1492,6 +1586,272 @@ fn host_skills_policy(host: &Host, project: Option<&crate::Project>) -> SkillsPo
     }
 }
 
+fn host_memory_policy(host: &Host, project: Option<&crate::Project>) -> ide_agent::memory::MemoryPolicy {
+    match project {
+        Some(project) => ide_agent::memory::MemoryPolicy {
+            user: project.settings.layer(ide_workspace::settings::SettingsScope::Global).agents.memory.clone(),
+            workspace: project.settings.layer(ide_workspace::settings::SettingsScope::Project).agents.memory.clone(),
+            workspace_trusted: project.trusted.load(std::sync::atomic::Ordering::Acquire),
+            workspace_roots: workspace_skill_roots(&project.root),
+        },
+        None => ide_agent::memory::MemoryPolicy {
+            user: host.global_settings.effective().agents.memory.clone(),
+            workspace: Default::default(),
+            workspace_trusted: true,
+            workspace_roots: Vec::new(),
+        },
+    }
+}
+
+fn memory_settings_layers(
+    host: &Host,
+    project: Option<&std::sync::Arc<crate::Project>>,
+) -> (AgentMemorySettings, Option<AgentMemorySettings>) {
+    let user = host.global_settings.effective().agents.memory.clone();
+    let workspace =
+        project.map(|p| p.settings.layer(ide_workspace::settings::SettingsScope::Project).agents.memory.clone());
+    (user, workspace)
+}
+
+fn is_default_memory_settings(s: &AgentMemorySettings) -> bool {
+    s.auto_memory == AutoMemoryMode::Inherit && s.providers.is_empty() && s.entries.is_empty()
+}
+
+fn persist_memory_settings(
+    host: &Host,
+    project: Option<&std::sync::Arc<crate::Project>>,
+    scope: McpScope,
+    settings: &AgentMemorySettings,
+) -> IdeResult<()> {
+    let value = if is_default_memory_settings(settings) {
+        serde_json::Value::Null
+    } else {
+        serde_json::to_value(settings).map_err(|e| IdeError::invalid(e.to_string()))?
+    };
+    let event = IdeEvent::SettingsChanged { key: "agents.memory".into() };
+    match scope {
+        McpScope::User => {
+            host.global_settings.set(ide_workspace::settings::SettingsScope::Global, "agents.memory", value)?;
+            for p in host.projects() {
+                p.settings.reload();
+                p.agents.notify_mcp_servers_changed();
+                p.sink.emit(event.clone());
+            }
+        }
+        McpScope::Workspace => {
+            let p = project.ok_or_else(|| IdeError::invalid("Open a project to configure workspace memory"))?;
+            p.settings.set(ide_workspace::settings::SettingsScope::Project, "agents.memory", value)?;
+            p.agents.notify_mcp_servers_changed();
+            p.sink.emit(event);
+        }
+    }
+    Ok(())
+}
+
+async fn current_memory_catalog(host: &Host, project: Option<&crate::Project>) -> IdeResult<AgentMemoryCatalog> {
+    let policy = host_memory_policy(host, project);
+    let home = host.home_dir();
+    blocking(move || {
+        let entries = ide_agent::memory::discover_memories(&policy.workspace_roots, home.as_deref());
+        Ok(ide_agent::memory::resolve_catalog(entries, None, &policy, home.as_deref()))
+    })
+    .await
+}
+
+/// Discovers every agent instruction file, path-scoped rule, and learned auto-memory note
+/// with resolved modes and per-provider auto-memory statuses.
+#[command(trust = always)]
+pub async fn agent_memory_list(host: &Host, window: &str) -> IdeResult<AgentMemoryCatalog> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    current_memory_catalog(host, project.as_deref()).await
+}
+
+/// Sets how memory entry `id` runs in `scope` (`settings.toml` vs `.openidea/settings.toml`),
+/// never modifying the file on disk.
+#[command(trust = always)]
+pub async fn agent_memory_set_mode(
+    host: &Host,
+    window: &str,
+    id: String,
+    scope: McpScope,
+    mode: AgentMemoryMode,
+    agents: Vec<String>,
+) -> IdeResult<AgentMemoryCatalog> {
+    let id = id.trim().to_owned();
+    if id.is_empty() {
+        return Err(IdeError::invalid("a memory entry needs an id"));
+    }
+    let clean_agents: Vec<String> = agents.into_iter().map(|a| a.trim().to_owned()).filter(|a| !a.is_empty()).collect();
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let (mut user, mut workspace) = memory_settings_layers(host, project.as_ref());
+    let apply = |layer: &mut AgentMemorySettings| -> bool {
+        if mode == AgentMemoryMode::Auto && clean_agents.is_empty() {
+            layer.entries.remove(&id).is_some()
+        } else {
+            let next = AgentMemoryEntryPolicy { mode, agents: clean_agents.clone() };
+            layer.entries.insert(id.clone(), next.clone()).as_ref() != Some(&next)
+        }
+    };
+    match scope {
+        McpScope::User => {
+            if apply(&mut user) {
+                persist_memory_settings(host, None, scope, &user)?;
+            }
+        }
+        McpScope::Workspace => {
+            let ws =
+                workspace.as_mut().ok_or_else(|| IdeError::invalid("Open a project to configure workspace memory"))?;
+            if apply(ws) {
+                let updated = ws.clone();
+                persist_memory_settings(host, project.as_ref(), scope, &updated)?;
+            }
+        }
+    }
+    current_memory_catalog(host, project.as_deref()).await
+}
+
+/// Sets the cross-session auto-memory policy (`Inherit`, `ReadWrite`, `ReadOnly`, `Off`)
+/// globally or for one `provider` in `scope`.
+#[command(trust = always)]
+pub async fn agent_memory_set_auto(
+    host: &Host,
+    window: &str,
+    scope: McpScope,
+    provider: Option<String>,
+    mode: AutoMemoryMode,
+) -> IdeResult<AgentMemoryCatalog> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let (mut user, mut workspace) = memory_settings_layers(host, project.as_ref());
+    let prov_key = provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| ide_agent::memory::normalize_provider_id(s).to_owned());
+    let apply = |layer: &mut AgentMemorySettings| -> bool {
+        match &prov_key {
+            None => {
+                let changed = layer.auto_memory != mode;
+                layer.auto_memory = mode;
+                changed
+            }
+            Some(key) => {
+                if mode == AutoMemoryMode::Inherit {
+                    layer.providers.remove(key).is_some()
+                } else {
+                    let next = AgentProviderMemoryPolicy { auto_memory: mode };
+                    layer.providers.insert(key.clone(), next.clone()).as_ref() != Some(&next)
+                }
+            }
+        }
+    };
+    match scope {
+        McpScope::User => {
+            if apply(&mut user) {
+                persist_memory_settings(host, None, scope, &user)?;
+            }
+        }
+        McpScope::Workspace => {
+            let ws =
+                workspace.as_mut().ok_or_else(|| IdeError::invalid("Open a project to configure workspace memory"))?;
+            if apply(ws) {
+                let updated = ws.clone();
+                persist_memory_settings(host, project.as_ref(), scope, &updated)?;
+            }
+        }
+    }
+    current_memory_catalog(host, project.as_deref()).await
+}
+
+/// Creates a new instruction or path-scoped rule file on disk.
+#[command(trust = always)]
+pub async fn agent_memory_create(
+    host: &Host,
+    window: &str,
+    input: CreateAgentMemoryInput,
+) -> IdeResult<AgentMemoryCatalog> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    if input.scope == McpScope::Workspace {
+        host.require_trust(window)?;
+    }
+    let ws_root = project.as_ref().map(|p| p.root.clone());
+    let home = host.home_dir();
+    blocking(move || {
+        ide_agent::memory::create_memory(&input, ws_root.as_deref(), home.as_deref()).map_err(IdeError::invalid)
+    })
+    .await?;
+    let event = IdeEvent::SettingsChanged { key: "agents.memory".into() };
+    for p in host.projects() {
+        p.agents.notify_mcp_servers_changed();
+        p.sink.emit(event.clone());
+    }
+    current_memory_catalog(host, project.as_deref()).await
+}
+
+/// Promotes a learned auto-memory note into `<workspace>/AGENTS.md`.
+#[command(trust = trusted)]
+pub async fn agent_memory_promote(
+    host: &Host,
+    window: &str,
+    input: PromoteAgentMemoryInput,
+) -> IdeResult<AgentMemoryCatalog> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let ws_root = project.root.clone();
+    let roots = workspace_skill_roots(&ws_root);
+    let home = host.home_dir();
+    blocking(move || {
+        let entries = ide_agent::memory::discover_memories(&roots, home.as_deref());
+        ide_agent::memory::promote_memory(&input, &entries, &ws_root).map_err(IdeError::invalid)
+    })
+    .await?;
+    let event = IdeEvent::SettingsChanged { key: "agents.memory".into() };
+    for p in host.projects() {
+        p.agents.notify_mcp_servers_changed();
+        p.sink.emit(event.clone());
+    }
+    current_memory_catalog(host, Some(&project)).await
+}
+
+/// Deletes a writable memory entry (learned auto-memory note or OpenIDEA shared memory file).
+#[command(trust = always)]
+pub async fn agent_memory_delete(host: &Host, window: &str, id: String) -> IdeResult<AgentMemoryCatalog> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    if id.starts_with("workspace::") {
+        host.require_trust(window)?;
+    }
+    let roots = project.as_ref().map(|p| workspace_skill_roots(&p.root)).unwrap_or_default();
+    let home = host.home_dir();
+    blocking(move || {
+        let entries = ide_agent::memory::discover_memories(&roots, home.as_deref());
+        ide_agent::memory::delete_memory(&id, &entries).map_err(IdeError::invalid)
+    })
+    .await?;
+    let event = IdeEvent::SettingsChanged { key: "agents.memory".into() };
+    for p in host.projects() {
+        p.agents.notify_mcp_servers_changed();
+        p.sink.emit(event.clone());
+    }
+    current_memory_catalog(host, project.as_deref()).await
+}
+
+/// Clears local auto-memory files for `provider` (`claude`, `codex`, or `hermes`).
+#[command(trust = always)]
+pub async fn agent_memory_reset_provider(host: &Host, window: &str, provider: String) -> IdeResult<AgentMemoryCatalog> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let roots = project.as_ref().map(|p| workspace_skill_roots(&p.root)).unwrap_or_default();
+    let home = host.home_dir();
+    blocking(move || {
+        ide_agent::memory::reset_provider_memory(&provider, &roots, home.as_deref()).map_err(IdeError::invalid)
+    })
+    .await?;
+    let event = IdeEvent::SettingsChanged { key: "agents.memory".into() };
+    for p in host.projects() {
+        p.agents.notify_mcp_servers_changed();
+        p.sink.emit(event.clone());
+    }
+    current_memory_catalog(host, project.as_deref()).await
+}
+
 fn validate_project_root(root: &std::path::Path, requested: Option<&std::path::Path>) -> IdeResult<std::path::PathBuf> {
     let Some(requested) = requested else {
         return Ok(root.to_path_buf());
@@ -1512,6 +1872,112 @@ fn validate_project_root(root: &std::path::Path, requested: Option<&std::path::P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_mcp_probe_goes_through_the_manual_proxy_and_keeps_its_headers() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let settings = ide_core::proxy_settings::ProxySettings {
+            mode: ide_core::proxy_settings::ProxyMode::Manual,
+            host: "127.0.0.1".into(),
+            port: address.port(),
+            ..Default::default()
+        };
+        let proxy = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                if reader.read_line(&mut head).unwrap() == 0 {
+                    break;
+                }
+            }
+            let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            head
+        });
+        let server = ide_core::settings::AgentMcpServer {
+            transport: McpTransport::Http,
+            url: Some("http://mcp-target.invalid/mcp".into()),
+            headers: [("X-Test".to_owned(), "1".to_owned())].into(),
+            ..Default::default()
+        };
+        let result = probe_http_mcp_server(&server, &settings).await;
+        assert!(!result.ok);
+        // A probe that bypassed the proxy leaves it waiting in `accept`; a dummy connection releases it.
+        let _ = std::net::TcpStream::connect(address);
+        let head = proxy.join().unwrap().to_ascii_lowercase();
+        assert!(head.starts_with("post http://mcp-target.invalid/mcp http/1.1"), "{head}");
+        assert!(head.contains("accept: application/json, text/event-stream"), "{head}");
+        assert!(head.contains("x-test: 1"), "{head}");
+    }
+
+    #[tokio::test]
+    async fn mcp_protocol_headers_win_over_configured_ones_in_all_three_requests() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut heads = Vec::new();
+            for reply in [
+                r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"t","version":"1"}}}"#,
+                "",
+                r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}"#,
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut raw = Vec::new();
+                let mut byte = [0u8; 1];
+                while !raw.ends_with(b"\r\n\r\n") {
+                    stream.read_exact(&mut byte).unwrap();
+                    raw.push(byte[0]);
+                }
+                let head = String::from_utf8(raw).unwrap().to_ascii_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .map_or(0, |value| value.trim().parse().unwrap());
+                let mut body = vec![0u8; length];
+                stream.read_exact(&mut body).unwrap();
+                heads.push(head);
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nMcp-Session-Id: s1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+            heads
+        });
+        let settings = ide_core::proxy_settings::ProxySettings {
+            mode: ide_core::proxy_settings::ProxyMode::None,
+            ..Default::default()
+        };
+        let server_config = ide_core::settings::AgentMcpServer {
+            transport: McpTransport::Http,
+            url: Some(format!("http://127.0.0.1:{port}/mcp")),
+            headers: [
+                ("Content-Type".to_owned(), "text/plain".to_owned()),
+                ("Mcp-Session-Id".to_owned(), "configured".to_owned()),
+                ("Accept".to_owned(), "text/x-configured".to_owned()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let result = probe_http_mcp_server(&server_config, &settings).await;
+        assert!(result.ok, "{:?}", result.error);
+        let heads = server.join().unwrap();
+        let values = |head: &str, name: &str| -> Vec<String> {
+            head.lines().filter_map(|line| line.strip_prefix(name)).map(|v| v.trim().to_owned()).collect()
+        };
+        for (i, head) in heads.iter().enumerate() {
+            assert_eq!(values(head, "content-type:"), ["application/json"], "request {i}: {head}");
+            assert_eq!(values(head, "accept:"), ["text/x-configured"], "request {i}: {head}");
+            // The first request has no session yet, so the configured value stands.
+            let session = if i == 0 { "configured" } else { "s1" };
+            assert_eq!(values(head, "mcp-session-id:"), [session], "request {i}: {head}");
+        }
+    }
 
     #[test]
     fn an_agent_installs_once_at_a_time() {
@@ -1602,25 +2068,36 @@ mod tests {
 
     #[test]
     fn prepare_login_launch_env_marks_remote_sessions_for_device_code_auth() {
-        let mut desktop_env = std::collections::BTreeMap::new();
-        prepare_login_launch_env(false, true, &mut desktop_env, |_| false);
-        assert!(desktop_env.is_empty());
+        let mut desktop_agent_env = std::collections::BTreeMap::new();
+        prepare_login_launch_env(false, false, &mut desktop_agent_env, |_| false);
+        assert!(desktop_agent_env.is_empty());
+
+        let mut desktop_gh_env = std::collections::BTreeMap::new();
+        prepare_login_launch_env(false, true, &mut desktop_gh_env, |_| false);
+        assert_eq!(desktop_gh_env.get("GLAMOUR_STYLE").map(String::as_str), Some("notty"));
+        assert!(!desktop_gh_env.contains_key("REMOTE_CONTAINERS"));
+        assert!(!desktop_gh_env.contains_key("GH_BROWSER"));
 
         let mut remote_agent_env = std::collections::BTreeMap::new();
         prepare_login_launch_env(true, false, &mut remote_agent_env, |_| false);
         assert_eq!(remote_agent_env.get("REMOTE_CONTAINERS").map(String::as_str), Some("1"));
         assert!(!remote_agent_env.contains_key("GH_BROWSER"));
+        assert!(!remote_agent_env.contains_key("GLAMOUR_STYLE"));
 
         let mut remote_gh_env = std::collections::BTreeMap::new();
         prepare_login_launch_env(true, true, &mut remote_gh_env, |_| false);
         assert_eq!(remote_gh_env.get("REMOTE_CONTAINERS").map(String::as_str), Some("1"));
         assert_eq!(remote_gh_env.get("GH_BROWSER").map(String::as_str), Some("true"));
+        assert_eq!(remote_gh_env.get("GLAMOUR_STYLE").map(String::as_str), Some("notty"));
 
-        // Preserves existing SSH/remote indicators and explicit browser settings.
+        // Preserves existing SSH/remote indicators, browser settings, and GLAMOUR_STYLE.
         let mut ssh_env = std::collections::BTreeMap::new();
-        prepare_login_launch_env(true, true, &mut ssh_env, |k| matches!(k, "SSH_CONNECTION" | "BROWSER"));
+        prepare_login_launch_env(true, true, &mut ssh_env, |k| {
+            matches!(k, "SSH_CONNECTION" | "BROWSER" | "GLAMOUR_STYLE")
+        });
         assert!(!ssh_env.contains_key("REMOTE_CONTAINERS"));
         assert!(!ssh_env.contains_key("GH_BROWSER"));
+        assert!(!ssh_env.contains_key("GLAMOUR_STYLE"));
     }
 }
 
@@ -1639,6 +2116,7 @@ ide_command::domain!(
     agent_copilot_auth_status,
     agent_create,
     agent_delete,
+    agent_dismiss_interrupted,
     agent_entries,
     agent_external_sessions,
     agent_fork,
@@ -1648,6 +2126,7 @@ ide_command::domain!(
     agent_hermes_profiles,
     agent_import_session,
     agent_login_spawn,
+    agent_mark_read,
     agent_mcp_discover_sources,
     agent_mcp_import,
     agent_mcp_import_selected,
@@ -1657,25 +2136,39 @@ ide_command::domain!(
     agent_mcp_save_json,
     agent_mcp_set_enabled,
     agent_mcp_test,
+    agent_memory_create,
+    agent_memory_delete,
+    agent_memory_list,
+    agent_memory_promote,
+    agent_memory_reset_provider,
+    agent_memory_set_auto,
+    agent_memory_set_mode,
+    agent_poke_network,
     agent_preview_copilot_models,
     agent_probe,
     agent_prompt,
     agent_providers,
+    agent_reconcile_interrupted,
     agent_refresh_models,
     agent_registry_install,
     agent_registry_list,
     agent_registry_remove,
     agent_rename,
     agent_respond,
+    agent_resume_all_interrupted,
+    agent_resume_task,
     agent_rollback,
     agent_rollback_changes,
     agent_send_queued_now,
     agent_set_additional_args,
+    agent_set_auto_resume_once,
     agent_set_command,
     agent_shell,
     agent_set_config,
     agent_set_env,
     agent_set_mcp_overrides,
+    agent_set_memory_overrides,
+    agent_set_recovery_window,
     agent_set_skill_overrides,
     agent_skills_browse,
     agent_skills_install,

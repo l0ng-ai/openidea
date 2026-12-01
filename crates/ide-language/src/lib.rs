@@ -29,9 +29,9 @@ pub use syntax::{
     set_external_syntax, shift_pos, shift_range,
 };
 pub use syntax::{
-    MethodBody, PhpAlignment, PytestFixture, PytestFixtureSlot, PytestFixtureUse, PytestFixtureUseKind, PytestModule,
-    PythonClassFacts, PythonFacts, PythonMethodFacts, PythonSuppression, bundler_aliases, resolve_fixture,
-    visible_fixtures,
+    MethodBody, PhpAlignment, PytestFixture, PytestFixtureSlot, PytestFixtureUse, PytestFixtureUseKind, PytestImport,
+    PytestModule, PythonClassFacts, PythonFacts, PythonMethodFacts, PythonSuppression, bundler_aliases,
+    resolve_fixture, visible_fixtures,
 };
 
 /// Parsed form of `languages/<id>.toml`. Backend-only; the UI gets [`LanguageInfo`].
@@ -227,6 +227,10 @@ pub struct LanguageServerConfig {
     /// it parses a document.
     #[serde(default)]
     pub resync_on_configuration: bool,
+    /// Server-created work-done tokens to ignore, including slash-delimited suffixes.
+    /// Client-created request tokens are handled independently.
+    #[serde(default)]
+    pub ignored_progress_token_prefixes: Vec<String>,
     /// Set by the settings hook: what the user sees as the server when another program serves
     /// in its place (TypeScript 7's own `tsc --lsp` for vtsls).
     #[serde(skip)]

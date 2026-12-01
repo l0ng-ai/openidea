@@ -259,6 +259,7 @@ describe("t / locales", () => {
   it("lists keys by prefix", () => {
     const keys = keysWithPrefix("menu.");
     expect(keys).toContain("menu.file.save");
+    expect(keys).toContain("menu.file.saveAs");
     expect(keys.every((k) => k.startsWith("menu."))).toBe(true);
   });
 });
@@ -283,6 +284,16 @@ describe("catalogs", () => {
   const OWN_SCRIPT = new Set(["zh", "ko"]);
   /** Product names intentionally kept as written in every locale. */
   const SAME_AS_ENGLISH = new Set([
+    "SCREAMING_SNAKE_CASE",
+    "camelCase",
+    // PostgreSQL storage parameters, the placeholder of Modify Table's Storage options field.
+    "fillfactor=70, autovacuum_enabled=false",
+    // The placeholder of an Xcode run configuration's project or workspace field.
+    "App.xcodeproj",
+    // The Swift settings field naming the Xcode a project uses.
+    "Xcode",
+    // GitHub's product name, the title of its tool window.
+    "GitHub Actions",
     "Flutter DevTools",
     // The package index's name, as a project link in the Python Packages tool window.
     "PyPI",
@@ -297,7 +308,11 @@ describe("catalogs", () => {
     "12288 MB",
     "16384 MB",
     "Docker",
+    // The OpenPGP signing format, in Configure GPG Signature.
+    "OpenPGP",
     "URL",
+    // The character set's name, as the Memory View's text column header.
+    "ASCII",
     "ID:",
     "Code Vision",
     "JUnit",
@@ -310,6 +325,9 @@ describe("catalogs", () => {
     "Java",
     "Python",
     "Python {short}",
+    "FastAPI",
+    // The FastAPI configuration's Application placeholder.
+    "main:app",
     "Flutter {framework}",
     "Dart {dart}",
     "C/C++",
@@ -317,6 +335,7 @@ describe("catalogs", () => {
     "Go",
     "Rust",
     "Kotlin",
+    "Swift",
     "Claude Code",
     "GitHub Copilot",
     "Codex",
@@ -365,13 +384,20 @@ describe("catalogs", () => {
     "Deno",
     "Node.js",
     "bun-dap (Bun)",
-    // DuckDB data source: the product name, the JDBC URL field and its path placeholder.
+    // DuckDB and DuckLake product names, the JDBC URL field and its path placeholder.
     "DuckDB",
+    "DuckLake",
     "JDBC URL",
     "path/to/database.duckdb",
     // Unreal Engine projects: the product name and the .uproject path placeholder.
     "Unreal Engine",
     "…/Game.uproject",
+    // Celery run configuration: the product and its worker, and the module / task placeholders.
+    "Celery",
+    "Worker",
+    "proj",
+    "proj.tasks",
+    "add",
   ]);
   const translated = SUPPORTED_LOCALES.filter((locale) => locale !== "en").sort();
 

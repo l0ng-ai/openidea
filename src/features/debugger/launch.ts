@@ -163,6 +163,16 @@ function debugpyLaunch(rc: RunConfig, cwd: string, templates: TemplateBreakpoint
     out.args = args.slice(1);
     if (args[0].endsWith("manage.py")) extra.django = true;
   }
+  // Werkzeug's in-browser debugger would catch exceptions before debugpy does. A reloader serves requests from
+  // a child process, which stops at breakpoints only when subprocesses are attached: without that, no reload.
+  const served = out.args ?? [];
+  const run = served.indexOf("run");
+  if (extra.module === "flask" && run >= 0) {
+    const off = ["--no-debugger", ...(dbg.python.attachSubprocess ? [] : ["--no-reload"])];
+    out.args = [...served.slice(0, run + 1), ...off.filter((a) => !served.includes(a)), ...served.slice(run + 1)];
+  } else if (extra.module === "uvicorn" && !dbg.python.attachSubprocess) {
+    out.args = served.filter((a) => a !== "--reload");
+  }
   // A Django Template's breakpoint needs `django` however Django starts (uvicorn, gunicorn, pytest-django).
   if (extra.module === "django" || templates.django) extra.django = true;
   // Jinja2 templates' breakpoints: Flask, or one already in a template (`python app.py`). Not on for every
@@ -388,12 +398,23 @@ function godotLaunch(rc: RunConfig, cwd: string): LaunchConfig {
 /** A native program under CodeLLDB, lldb-dap or GDB: program, args, cwd, env. */
 function nativeLaunch(rc: RunConfig, cwd: string, adapter: string): LaunchConfig {
   const out: LaunchConfig = { ...base(rc, adapter, cwd), program: resolveCommand(rc.command, cwd), args: [...rc.args] };
+  // `swift run [flags] <product> <args…>`: debug the product its before launch build left behind,
+  // found by the backend with `swift build [flags] --show-bin-path`.
+  let swiftpm: { product: string; buildArgs: string[] } | undefined;
+  const product = rc.kind === "swiftpm" ? rc.params?.product : undefined;
+  if (product && rc.args.includes(product)) {
+    const at = rc.args.indexOf(product);
+    out.program = join(cwd, rc.params?.program || product);
+    out.args = rc.args.slice(at + 1);
+    swiftpm = { product, buildArgs: rc.args.slice(1, at).filter((a) => a !== "--skip-build") };
+  }
   // lldb-dap takes the environment as `KEY=VALUE` strings.
   if (adapter === "lldb-dap") {
     const from = rc.params?.cmakeSourceRoot;
     const to = rc.params?.cmakeCanonicalSourceRoot;
     out.extraJson = JSON.stringify({
       env: Object.entries(rc.env).map(([k, v]) => `${k}=${v}`),
+      ...(swiftpm ? { swiftpm } : {}),
       ...(from && to && from !== to ? { sourceMap: [[from, to]] } : {}),
     });
   } else if (rc.kind === "zig-application" || rc.params?.language === "zig") {

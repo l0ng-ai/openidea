@@ -21,6 +21,8 @@ import {
   _provideOpenEditorPaths,
   _setActiveEditor,
   focusedCellEditor,
+  isLibraryPath,
+  markLibraryFile,
   shownLine,
   type NavigationLocation,
 } from "@/editor/api";
@@ -41,6 +43,7 @@ import {
   useTextEditorWrappers,
   type EditorCloseSession,
   type EditorInput,
+  type EditorKindContribution,
   type OpenOptions,
   type FileEditorResolution,
   type OpenEditorTab,
@@ -114,13 +117,21 @@ import {
 import { EditorSlot, type SlotHost } from "./model/slot";
 import { NavigationHistory } from "./model/navHistory";
 import { EditHistory } from "./model/editHistory";
-import { loadSession, restoreTabsState, serializeSession, storeSession, type FileViewState } from "./model/session";
+import {
+  loadSession,
+  restoreTabsState,
+  serializeSession,
+  sessionLibraryFiles,
+  storeSession,
+  type FileViewState,
+} from "./model/session";
 import { docBackend, type DocBackend } from "./backend";
 import { isClassFile } from "@/platform/classFiles";
 import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
 import type { VirtualDocument } from "@/platform/ipc";
 import type { Scheduler } from "./sync/DocSync";
 import { selectedLineContext, selectedLines } from "./selectedLines";
+import { clearBreadcrumbOverrides, pruneBreadcrumbOverrides } from "./breadcrumbs";
 
 export const fileKey = (path: string) => `file:${path}`;
 export const fileInput = (path: string): EditorInput => ({ kind: "file", key: fileKey(path), path });
@@ -282,12 +293,27 @@ export function tabTrailing(input: EditorInput, kinds: EditorKinds): ReactNode {
   }
 }
 
+/** A kind's tab tint; `undefined` when it has none (the tab falls back to file colours). */
+export function tabTint(input: EditorInput, kinds: EditorKinds): string | undefined {
+  const kind = kinds.get(input.kind);
+  try {
+    return kind?.tabTint?.(input);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Unsaved changes or a VCS status: what Close Unmodified Tabs and the tab limit's policy keep. */
 function tabModified(tab: Tab): boolean {
   return (
     (inputDirty(tab.input, useContributions.getState().editorKinds) ?? false) ||
     !!(tab.input.path && (useDocMeta.getState()[tab.input.path]?.dirty || getFileDecoration(tab.input.path)?.color))
   );
+}
+
+/** Whether `input` opens in the preview tab when asked: always for kinds that reuse one, else per the setting. */
+function previewTabsFor(input: EditorInput, kinds: ReadonlyMap<string, EditorKindContribution>): boolean {
+  return editorPrefs().tabs.previewTab || !!kinds.get(input.kind)?.reusesPreviewTab;
 }
 
 export class EditorController implements SlotHost {
@@ -486,7 +512,7 @@ export class EditorController implements SlotHost {
     if (this.manager.backend.onFsChanged)
       this.disposers.push(this.manager.backend.onFsChanged((e) => this.onFilesRemoved(e.removed)));
     if (this.manager.backend.onDiskConflict)
-      this.disposers.push(this.manager.backend.onDiskConflict((e) => this.onDiskConflict(e.path)));
+      this.disposers.push(this.manager.backend.onDiskConflict((e) => this.onDiskConflict(e.path, e.deleted)));
     const onWindowBlur = () => {
       if (this.autoSave() && !this.closeSession) {
         void this.manager.saveAll("auto");
@@ -528,6 +554,7 @@ export class EditorController implements SlotHost {
     this.preparedDocuments.clear();
     for (const slot of this.slots.values()) slot.dispose();
     this.slots.clear();
+    clearBreadcrumbOverrides();
     this.selectionRequests.clear();
     this.manager.stop();
     useTabs.setState(initialTabsState(), true);
@@ -544,6 +571,7 @@ export class EditorController implements SlotHost {
   private onTabsChanged(prev: TabsState, next: TabsState) {
     const live = new Set<string>();
     for (const p of Object.values(next.panes)) for (const t of p.tabs) live.add(t.id);
+    pruneBreadcrumbOverrides(live);
     for (const id of this.selectionRequests.keys()) if (!live.has(id)) this.selectionRequests.delete(id);
 
     for (const [id, slot] of this.slots) {
@@ -653,7 +681,7 @@ export class EditorController implements SlotHost {
     const kinds = useContributions.getState().editorKinds;
     storeSession(
       root,
-      serializeSession(useTabs.getState(), files, (input) => !!kinds.get(input.kind)?.restorable),
+      serializeSession(useTabs.getState(), files, (input) => !!kinds.get(input.kind)?.restorable, isLibraryPath),
     );
   }
 
@@ -690,6 +718,8 @@ export class EditorController implements SlotHost {
     if (this.forgottenSessions.delete(root)) return;
     const session = loadSession(root);
     if (!session) return;
+    // Before the documents open: a library source opens read-only.
+    for (const path of sessionLibraryFiles(session)) markLibraryFile(path);
     const state = restoreTabsState(session, fileKey);
     const kinds = useContributions.getState().editorKinds;
     for (const pane of Object.values(state.panes))
@@ -986,6 +1016,9 @@ export class EditorController implements SlotHost {
           { kind: "action", action: "navigate.declaration", label: "Declaration or Usages" },
           { kind: "action", action: "navigate.implementation", label: "Implementation(s)" },
           { kind: "action", action: "navigate.typeDeclaration", label: "Type Declaration" },
+          ...(/^(java|type)script(react)?$/.test(slot.model.getMeta()?.language ?? "")
+            ? [{ kind: "action" as const, action: "navigate.sourceDefinition", label: "Source Definition" }]
+            : []),
           { kind: "action", action: "navigate.superMethod", label: "Super Method" },
           { kind: "action", action: "navigate.relatedSymbol", label: "Related Symbol…" },
           { kind: "action", action: "navigate.gotoTest", label: "Test" },
@@ -1355,17 +1388,20 @@ export class EditorController implements SlotHost {
     await this.projectTransition;
     this.checkOpening(generation);
     // Files opened with another application, then images/binary/huge files in a
-    // contributed viewer, unless already open as text.
+    // contributed viewer, unless already open as text: in a tab, or kept without one for its
+    // unsaved changes, which a viewer without its own document would hide while Save writes them.
     if (!o.asText && !findTab(useTabs.getState(), fileKey(path))) {
-      if (o.external === false ? opensExternally(path) : await openFileExternally(path)) return;
+      const kept = this.manager.get(path)?.getMeta().dirty;
+      if (!kept && (o.external === false ? opensExternally(path) : await openFileExternally(path))) return;
       const viewer = await resolveFileEditor(path);
       if (viewer) {
+        const hides = kept && !documentLifecycle(viewer.input, useContributions.getState().editorKinds);
         try {
-          await this.admitInput(viewer.input, o, generation, viewer);
+          if (!hides) await this.admitInput(viewer.input, o, generation, viewer);
         } finally {
           await viewer.rollback();
         }
-        return;
+        if (!hides) return;
       }
     }
     await this.admitInput(fileInput(path), o, generation);
@@ -1499,7 +1535,7 @@ export class EditorController implements SlotHost {
       const kinds = useContributions.getState().editorKinds;
       const lifecycle = documentLifecycle(input, kinds);
       const canPreview = !lifecycle || (lifecycle.allowPreview && !documentDirty({ input, lifecycle }));
-      const preview = !!o.preview && editorPrefs().tabs.previewTab && canPreview;
+      const preview = !!o.preview && previewTabsFor(input, kinds) && canPreview;
       if (!activate && preview) return;
       const kind = kinds.get(input.kind);
       let paneId = s.panes[generation.pane] ? generation.pane : activate ? s.activePane : null;
@@ -1991,19 +2027,38 @@ export class EditorController implements SlotHost {
   }
   /** Reload from Disk: re-reads the open, unmodified documents of `paths`. */
   /**
-   * A file changed on disk while its buffer had unsaved changes: the buffer keeps them (autosave
-   * leaves the file alone) until the user loads the disk version or saves over it.
+   * A file changed on disk while its buffer had unsaved changes, or turned binary under a clean
+   * one: the buffer keeps its text (autosave leaves the file alone) until the user loads the disk
+   * version or saves over it. A deleted file has nothing to load: saving recreates it.
    */
-  private onDiskConflict(path: string) {
+  private onDiskConflict(path: string, deleted: boolean) {
     const key = `disk-conflict:${path}`;
+    if (deleted) {
+      // Nothing on disk to load: saving recreates the file.
+      notifications().notify({
+        level: "warning",
+        key,
+        sticky: true,
+        title: tx`${basename(path)} was deleted on disk`,
+        body: tx(
+          "The file was deleted while it has unsaved changes in the editor. Saving recreates it with the editor's version.",
+        ),
+        actions: [{ label: tx("Keep Editor Changes"), run: () => {} }],
+      });
+      return;
+    }
     notifications().notify({
       level: "warning",
       key,
       sticky: true,
       title: tx`${basename(path)} changed on disk`,
-      body: tx(
-        "The file was changed outside the IDE while it has unsaved changes in the editor. Saving keeps the editor's version and overwrites the file.",
-      ),
+      body: this.manager.get(path)?.getMeta().dirty
+        ? tx(
+            "The file was changed outside the IDE while it has unsaved changes in the editor. Saving keeps the editor's version and overwrites the file.",
+          )
+        : tx(
+            "The file was replaced outside the IDE with content that can't be shown as text. Saving keeps the editor's version and overwrites the file.",
+          ),
       actions: [
         {
           label: tx("Load Changes from Disk"),
@@ -2398,7 +2453,8 @@ export class EditorController implements SlotHost {
 
   activeInput(options?: { previewOnly?: boolean }): EditorInput | null {
     const tab = this.activeTabOf();
-    if (options?.previewOnly && (!tab?.preview || !editorPrefs().tabs.previewTab)) return null;
+    const kinds = useContributions.getState().editorKinds;
+    if (options?.previewOnly && (!tab?.preview || !previewTabsFor(tab.input, kinds))) return null;
     return tab?.input ?? null;
   }
 
@@ -2414,6 +2470,14 @@ export class EditorController implements SlotHost {
 
   activePath(): string | null {
     return this.activeSlot?.model.path ?? this.activeTabOf()?.input.path ?? null;
+  }
+
+  /** Copies an open file's current buffer without saving it; null when no editor document owns `path`. */
+  async copyAs(path: string, target: string): Promise<boolean | null> {
+    const model = this.manager.get(path);
+    if (!model || model.closed || model.virtual || isUntitledUri(path)) return null;
+    await model.sync.whenIdle();
+    return this.manager.backend.copyAs(model.doc, target);
   }
 
   activeCursor() {
