@@ -13,7 +13,7 @@ vi.mock("@/platform/ipc", async (orig) => {
 });
 
 import { useProject } from "@/platform/project";
-import { installTodoIndex, queueRefresh, rescanFiles, scanProject, useTodos } from "./store";
+import { installTodoIndex, queueRefresh, rescanFiles, scanProject, scanScope, useTodos } from "./store";
 
 const todo = (path: string): FileMatches => ({
   path,
@@ -35,13 +35,15 @@ function setup(root: string) {
   dispose.push(installTodoIndex(), clearMocks);
 }
 
-afterEach(() => {
+afterEach(async () => {
+  // End scans left running, so the next test starts with a free slot.
+  channels.splice(0).forEach((c) => c.onmessage(done));
+  await Promise.resolve();
   dispose.splice(0).forEach((f) => f());
-  channels.splice(0);
   project(null);
   vi.clearAllMocks();
   vi.useRealTimers();
-  useTodos.setState({ scanned: new Map(), scanning: false });
+  useTodos.setState({ scanned: new Map(), scanning: false, scoped: new Map(), scopedScanning: false });
 });
 
 it("drops the previous project's scan after the project changes", async () => {
@@ -92,6 +94,18 @@ it("a save in the new project still waits for the running scan", async () => {
   project("/b");
   void rescanFiles(["/b/x.ts"]);
   expect(backend.searchStart).toHaveBeenCalledOnce();
+});
+
+it("drops the previous project's Scope Based scan after the project changes", async () => {
+  setup("/a");
+  const old = scanScope("project", { kind: "project" });
+  project("/b");
+  expect(useTodos.getState().scopedScanning).toBe(false);
+  channels[0]!.onmessage({ type: "file", file: todo("/a/x.ts") });
+  channels[0]!.onmessage(done);
+  await old;
+  expect([...useTodos.getState().scoped.keys()]).toEqual([]);
+  expect(useTodos.getState().scopedScanning).toBe(false);
 });
 
 it("forgets refreshes queued for the previous project", async () => {

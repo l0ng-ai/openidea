@@ -261,8 +261,6 @@ export function installTodoIndex(): () => void {
     projectGen++;
     scanSeq++;
     scopeSeq++;
-    if (timer) clearTimeout(timer);
-    timer = null;
     pending.clear();
     pendingRemoved.clear();
     useTodos.setState({
