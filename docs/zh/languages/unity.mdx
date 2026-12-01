@@ -76,9 +76,9 @@ description: "把 OpenIDEA 设为 Unity 的外部脚本编辑器，浏览 Unity 
 
 ## 代码智能
 
-Unity 项目中的 C# 和普通 C# 项目使用同一个语言服务器 csharp-ls，安装方式见 [C# 与 .NET](/zh/languages/csharp)。即使还没有解决方案文件，Unity 项目也会被当作它的工作区根目录。
+Unity 项目中的 C# 和普通 C# 项目使用同一个语言服务器（Roslyn 或 csharp-ls），安装方式见 [C# 与 .NET](/zh/languages/csharp)。即使还没有解决方案文件，Unity 项目也会被当作它的工作区根目录。
 
-csharp-ls 读取 Unity 生成的 `.sln` 和 `.csproj` 文件。缺少这些文件时，**Unity 项目**视图会提示：
+语言服务器读取 Unity 生成的 `.sln` 和 `.csproj` 文件。缺少这些文件时，**Unity 项目**视图会提示：
 
 > 缺少 C# 项目文件。请在 Unity 的偏好设置 > 外部工具中选择外部脚本编辑器，然后重新生成项目文件。
 

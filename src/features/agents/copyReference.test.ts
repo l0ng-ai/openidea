@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { registerAction, registerActions } from "@/platform/actions";
+import { EditorState, EditorSelection } from "@codemirror/state";
+import { commands } from "@/bindings";
+import * as editorApi from "@/editor/api";
+import { executeAction, getAction, registerAction, registerActions } from "@/platform/actions";
+import * as context from "@/platform/context";
 import { useProject } from "@/platform/project";
 import * as contributions from "@/workbench/contributions";
 import type { MenuItem } from "@/ui";
@@ -24,6 +28,7 @@ beforeEach(() => {
   contributions.provideNotificationService({ notify });
   vi.spyOn(contributions, "editorService").mockReturnValue({} as contributions.EditorService);
   useProject.setState({ project: { root: "/w/api", workspace: { projects: ["/w/api", "/w/web"] } } as never });
+  context.setContext("projectOpen", true);
   useAgents.setState({ draft: { ...useAgents.getState().draft, projectRoot: "/w/api" } });
   disposers.push(
     registerActions(copyAgentReferenceActions),
@@ -38,6 +43,7 @@ afterEach(() => {
     .reverse()
     .forEach((dispose) => dispose());
   useProject.setState({ project: null });
+  context.clearContext("projectOpen");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -99,5 +105,35 @@ describe("Copy Path/Reference… › Agent Reference", () => {
       ),
     );
     expect(hint).not.toHaveBeenCalled();
+  });
+});
+
+describe("Copy Agent Reference without targets (shortcut, Find Action)", () => {
+  it("is listed for the keymap and Find Action", () => {
+    expect(getAction("agents.copyAgentReference")?.hidden).toBeFalsy();
+  });
+
+  it("copies the active editor's file with the selected lines", async () => {
+    const state = EditorState.create({
+      doc: "a\nb\nc\nd\n",
+      selection: EditorSelection.range(2, 6),
+    });
+    vi.spyOn(editorApi, "activeEditor").mockReturnValue({
+      view: { state },
+      ctx: { path: "/w/api/a.go" },
+    } as never);
+    await executeAction("agents.copyAgentReference");
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith("@a.go:2-3"));
+  });
+
+  it("copies the focused Project view's selection, folders with a slash", async () => {
+    vi.spyOn(context, "getContext").mockReturnValue({ ...context.getContext(), projectViewFocus: true });
+    vi.spyOn(contributions, "projectViewSelection").mockReturnValue(["/w/api/src", "/w/api/main.go"]);
+    vi.spyOn(commands, "fsEntryKind").mockImplementation(async (path) => ({
+      status: "ok",
+      data: path.endsWith("src") ? "dir" : "file",
+    }));
+    await executeAction("agents.copyAgentReference");
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith("@src/ @main.go"));
   });
 });

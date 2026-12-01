@@ -40,7 +40,7 @@ describe("buildModel", () => {
   const base: Listings = listings({
     "/r": [
       entry("/r/src", "dir"),
-      entry("/r/build", "dir", { ignored: true }),
+      entry("/r/build", "dir", { ignored: true, excluded: true }),
       entry("/r/.git", "dir", { hidden: true }),
       entry("/r/.gitignore"),
       entry("/r/README.md"),
@@ -56,9 +56,16 @@ describe("buildModel", () => {
     expect(m.byKey.get("/r/build")?.ignored).toBe(true);
   });
 
-  it("filters IDE-hidden names and excluded entries by option", () => {
+  it("filters IDE-hidden names and excluded entries by option, keeping git-ignored files", () => {
     const opts: TreeOptions = { ...DEFAULT_TREE_OPTIONS, showHidden: true, showExcluded: false };
-    expect(labels(buildModel(ROOT, base, opts), "/r")).toEqual(["src", ".git", ".gitignore", "README.md"]);
+    const withIgnored = listings({ "/r": [...base.get("/r")!, entry("/r/local.sqlite3", "file", { ignored: true })] });
+    expect(labels(buildModel(ROOT, withIgnored, opts), "/r")).toEqual([
+      "src",
+      ".git",
+      ".gitignore",
+      "README.md",
+      "local.sqlite3",
+    ]);
   });
 
   it("sorts names naturally, optionally mixing folders and files", () => {
