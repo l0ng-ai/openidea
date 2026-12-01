@@ -6,6 +6,7 @@
  */
 import type { CommitOptions, CommitSelection, FileStatus, PartialCommitFile, PartialCommitHunk } from "@/bindings";
 import { EditorView } from "@codemirror/view";
+import { useMemo } from "react";
 import { registerEditorContribution } from "@/editor/api";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
@@ -150,13 +151,21 @@ interface PlannedCommit extends CommitPlan {
  * hooks) follow it, not the selected root, in a project with Git and Subversion roots.
  */
 export function useCommitTargetsGit(): boolean {
-  useCommit((s) => s.checks);
-  useCommit((s) => s.amend);
-  useVcs((s) => s.status);
-  useVcs((s) => s.kinds);
-  useVcs((s) => s.repo);
-  const repositories = currentPlan().repositories;
-  return repositories.length ? repositories.some((repo) => vcsKindOf(repo) === "git") : vcsKindOf() === "git";
+  const checks = useCommit((s) => s.checks);
+  const status = useVcs((s) => s.status);
+  const kinds = useVcs((s) => s.kinds);
+  const roots = useVcs((s) => s.roots);
+  const repo = useVcs((s) => s.repo);
+  // Only a project with Git and other roots needs the plan; it is read when what is checked
+  // changes, not on every render (typing the message).
+  return useMemo(() => {
+    const git = roots.filter((root) => (kinds[root] ?? "git") === "git").length;
+    if (!roots.length || git === roots.length) return true;
+    if (!git) return false;
+    const repositories = currentPlan().repositories;
+    return repositories.length ? repositories.some((r) => vcsKindOf(r) === "git") : vcsKindOf() === "git";
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- currentPlan reads these from the stores
+  }, [checks, status, kinds, roots, repo]);
 }
 
 /** The included changes and their target repositories from a single status snapshot. */

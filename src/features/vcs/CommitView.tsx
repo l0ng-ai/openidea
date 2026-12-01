@@ -96,6 +96,7 @@ import {
   STAGE_WITHOUT_CONTENT,
   STASH_SILENTLY,
   TOGGLE_STAGED_REPOSITORIES,
+  hasIndex,
   stagingAreaOn,
   stashableRoots,
   statusForCommit,
@@ -407,7 +408,8 @@ export function nodeMenu(
   repos: readonly string[],
   opts?: { roots?: readonly ChangeNode[] },
 ): MenuItem[] {
-  const staging = stagingAreaOn();
+  // Rows of a root without an index (under Changes) have the menu of the checkbox tree.
+  const staging = stagingAreaOn() && !nodes.some((n) => n.group === "changes");
   const files = filesOf(nodes);
   const deletable = deletableFiles(nodes);
   const paths = files.map((f) => f.path);
@@ -687,9 +689,12 @@ function useCommitChecks() {
   const lists = useChangelists((s) => s.state);
   const staging = useStagingArea();
   const allowCommitAll = useWorkflowSettings((s) => s.vcs.commit.commitAllWhenNothingStaged);
+  // Which roots have an index decides how their files are included.
+  const kinds = useVcs((s) => s.kinds);
   return useMemo(
     () => inclusionChecks(status, root, lists, userChecks, staging, allowCommitAll),
-    [status, root, lists, userChecks, staging, allowCommitAll],
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- inclusionChecks reads the kinds from the store
+    [status, root, lists, userChecks, staging, allowCommitAll, kinds],
   );
 }
 
@@ -828,6 +833,10 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
   const checks = useCommitChecks();
   const includeByDefault = useWorkflowSettings((s) => s.vcs.commit.includeChangesByDefault);
   const checkboxes = mode !== "local" && !staging;
+  // With the staging area, files of a root without an index keep their checkboxes (Changes).
+  const checkable = (n: ChangeNode) =>
+    mode !== "local" && n.group !== "amend" && (checkboxes || (staging && n.group === "changes"));
+  const kinds = useVcs((s) => s.kinds);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(["group:unversioned", "group:ignored"]));
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -864,6 +873,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
       ignored?.files,
       changeModules,
       groupByModule,
+      (path) => hasIndex(path, { roots: repos, kinds }),
     );
     return amended ? [amended, ...changes] : changes;
   }, [
@@ -880,6 +890,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
     changeModules,
     groupByModule,
     amended,
+    kinds,
   ]);
   const [byKey, parents] = useMemo(() => {
     const m = new Map<string, ChangeNode>();
@@ -1099,8 +1110,8 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
         className={styles.treeWrap}
         data-changes-tree={mode}
         onKeyDownCapture={(e) => {
-          if (checkboxes && e.key === " " && !e.metaKey && !e.ctrlKey && selected.size) {
-            const nodes = selectedNodes().filter((node) => node.group !== "amend");
+          if (e.key === " " && !e.metaKey && !e.ctrlKey && selectedNodes().some(checkable)) {
+            const nodes = selectedNodes().filter(checkable);
             if (!nodes.length) return;
             e.preventDefault();
             e.stopPropagation();
@@ -1278,7 +1289,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                 {...dnd}
                 {...tooltipAttrs(n.warning)}
               >
-                {checkboxes && n.group !== "amend" && (
+                {checkable(n) && (
                   <CheckMark
                     checked={agg.checked}
                     indeterminate={agg.indeterminate}

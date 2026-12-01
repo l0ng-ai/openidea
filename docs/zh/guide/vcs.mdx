@@ -313,7 +313,7 @@ OpenIDEA 调用你安装的 `svn`（1.8 或更高版本），所以配置和已�
 - **启用交互模式**（默认开启，Windows 上默认关闭，因为 svn 会在 IDE 无法显示的控制台上提问）：按在终端中运行的方式执行 svn，它的提问（用户名、密码、客户端证书的口令、是否信任服务器证书）会弹出对话框。关闭后 svn 不再提问；登录被拒绝时，OpenIDEA 询问一次用户名和密码并重试。`svn+ssh://` 的口令使用和 Git over SSH 相同的提示。
 - **使用自定义配置目录**：给每条 svn 命令传 `--config-dir`，代替 `~/.subversion`。
 
-目录 externals 和项目中嵌套的检出各自是独立的工作副本，像嵌套的 Git 仓库一样列出各自的改动。在同时有 Git 仓库和 Subversion 工作副本的项目里，文件或提交的菜单提供它所属系统的操作；勾选了 Git 文件时，提交窗口显示 Git 的选项（Amend、Commit and Push、作者、sign-off、hooks）；只有所有根都是 Git 仓库时才使用暂存区。
+目录 externals 和项目中嵌套的检出各自是独立的工作副本，像嵌套的 Git 仓库一样列出各自的改动。在同时有 Git 仓库和 Subversion 工作副本的项目里，文件或提交的菜单提供它所属系统的操作；勾选了 Git 文件时，提交窗口显示 Git 的选项（Amend、Commit and Push、作者、sign-off、hooks）。开启暂存区时，Git 文件照常暂存，工作副本的文件在 Changes 下保留勾选框，两者互不影响。
 
 Subversion 暂时没有的功能：选区历史、只提交文件的部分改动、在 IDE 中合并分支，以及搁置。
 

@@ -23,18 +23,27 @@ const enabled = (vcs: { git: { stagingArea: boolean }; commit: { nonModal: boole
 
 /**
  * Whether the Commit tool window works on the index: only with the non-modal commit interface,
- * and only when every root is a Git repository, whichever is selected (as IntelliJ: a
- * Subversion working copy has no index, and its files would never leave "Unstaged").
+ * and for the project's Git repositories. A root of another system (a Subversion working copy,
+ * also an external or a checkout nested in a Git project) has no index: its files keep their
+ * checkboxes ([`hasIndex`]), and neither changes how the other commits.
  */
-export const stagingAreaOn = () => enabled(workflowSettings().vcs) && allGit(useVcs.getState());
+export const stagingAreaOn = () => enabled(workflowSettings().vcs) && anyGit(useVcs.getState());
 
 export const useStagingArea = () => {
-  const git = useVcs(allGit);
+  const git = useVcs(anyGit);
   return useWorkflowSettings((s) => enabled(s.vcs)) && git;
 };
 
-function allGit(s: { roots: readonly string[]; kinds: Readonly<Record<string, string>> }): boolean {
-  return s.roots.every((root) => (s.kinds[root] ?? "git") === "git");
+type Kinds = { roots: readonly string[]; kinds: Readonly<Record<string, string>> };
+
+function anyGit(s: Kinds): boolean {
+  return !s.roots.length || s.roots.some((root) => (s.kinds[root] ?? "git") === "git");
+}
+
+/** Whether `path` is in a Git repository, whose index the staging area shows. */
+export function hasIndex(path: string, s: Kinds = useVcs.getState()): boolean {
+  const root = rootOf(path, s.roots);
+  return !root || (s.kinds[root] ?? "git") === "git";
 }
 export const onStagingAreaChange = (listener: () => void) => onWorkflowSettingsChange((s) => enabled(s.vcs), listener);
 
@@ -164,5 +173,16 @@ export function inclusionChecks(
   staging = stagingAreaOn(),
   allowCommitAll = workflowSettings().vcs.commit.commitAllWhenNothingStaged,
 ): Map<string, CheckState> {
-  return staging ? stagingChecks(status, allowCommitAll) : withListDefaults(status, root, lists, checks);
+  if (!staging) return withListDefaults(status, root, lists, checks);
+  const vcs = useVcs.getState();
+  const indexed = status.filter((f) => hasIndex(f.path, vcs));
+  if (indexed.length === status.length) return stagingChecks(status, allowCommitAll);
+  // Files of a root without an index commit by their checkboxes.
+  const own = withListDefaults(
+    status.filter((f) => !hasIndex(f.path, vcs)),
+    root,
+    lists,
+    checks,
+  );
+  return new Map([...stagingChecks(indexed, allowCommitAll), ...own]);
 }

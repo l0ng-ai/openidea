@@ -7,14 +7,16 @@ import { resolveMenuItems } from "@/ui/Menu";
 import { gitMenuItems, vcsMenuLabel } from "@/workbench/contributions";
 import { registerVcsActions } from "../actions";
 import type { ChangeNode } from "../changes";
-import { useCommitTargetsGit } from "../commitSelection";
+import { currentPlan, useCommitTargetsGit } from "../commitSelection";
+import { buildChangeTree } from "../changes";
+import { useProject } from "@/platform/project";
 import { nodeMenu } from "../CommitView";
 import { stashTabs } from "../gitTabs";
 import { toggleBlock } from "../hunkInclusion";
 import { useCommit } from "../commitStore";
 import { registerHistoryActions } from "../historyActions";
 import { commitMenu } from "../log/commitMenu";
-import { stagingAreaOn } from "../staging";
+import { hasIndex, stagingAreaOn } from "../staging";
 import { useVcs } from "../store";
 import { installVcsArgContext } from "../vcsArgContext";
 
@@ -92,9 +94,47 @@ describe("a project with Git and Subversion roots", () => {
     expect(renderHook(() => useCommitTargetsGit()).result.current).toBe(false);
   });
 
-  it("works without the index while a root has none, whichever is selected", () => {
-    useVcs.setState({ repo: "/p/app" });
-    expect(stagingAreaOn()).toBe(false);
+  it("keeps Git's index while another root has none; that root's files keep their checkboxes", () => {
+    useProject.setState({ settings: { vcs: { git: { stagingArea: true }, commit: { nonModal: true } } } as never });
+    try {
+      const staged: FileStatus = { ...file(gitFile), staged: "modified", unstaged: null };
+      const status = [staged, file(svnFile)];
+      useVcs.setState({ status });
+      expect(stagingAreaOn()).toBe(true);
+      const tree = buildChangeTree(
+        status,
+        "/p",
+        false,
+        undefined,
+        ["/p/app", "/p/wc"],
+        true,
+        {},
+        true,
+        true,
+        [],
+        [],
+        false,
+        (path) => hasIndex(path),
+      );
+      expect(tree.map((n) => [n.group, n.files.map((f) => f.path)])).toEqual([
+        ["staged", [gitFile]],
+        ["changes", [svnFile]],
+      ]);
+      // The staged Git file and the checked Subversion file are committed; unchecked, only the Git one.
+      useCommit.setState({ checks: new Map() });
+      expect(
+        currentPlan()
+          .included.map((f) => f.path)
+          .sort(),
+      ).toEqual([gitFile, svnFile].sort());
+      useCommit.setState({ checks: new Map([[svnFile, "none" as const]]) });
+      expect(currentPlan().included.map((f) => f.path)).toEqual([gitFile]);
+      // A project of Subversion working copies only has no index at all.
+      useVcs.setState({ roots: ["/p/wc"], kinds: { "/p/wc": "subversion" } });
+      expect(stagingAreaOn()).toBe(false);
+    } finally {
+      useProject.setState({ settings: null });
+    }
   });
 
   it("shelves Git files only, and checks a working copy's files whole", () => {
