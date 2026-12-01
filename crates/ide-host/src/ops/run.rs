@@ -675,24 +675,16 @@ fn split_build_log(
     };
     let wait = config.extras.params.get(ide_run::xcode::WAIT_FOR_DEBUGGER_PARAM).is_some_and(|v| !v.trim().is_empty());
     let split = ide_run::xcode::RunOutputSplit::new(&path, wait);
-    let state = parking_lot::Mutex::new((split, file, false));
+    let state = parking_lot::Mutex::new((split, file));
     Arc::new(move |chunk: OutputChunk| {
         let mut guard = state.lock();
-        let (split, file, started) = &mut *guard;
-        // The process's exit is the first system line after its output (the command line is
-        // the one before it; Stop sends a signal and prints nothing).
-        let finished = *started && matches!(&chunk, OutputChunk::System { .. });
-        *started |= !matches!(&chunk, OutputChunk::System { .. });
-        let mut out = split.feed(chunk);
-        if finished {
-            let mut rest = split.finish();
-            rest.console.append(&mut out.console);
-            rest.log.push_str(&out.log);
-            out = rest;
-        }
-        if let Some(f) = file.as_mut() {
+        let (split, file) = &mut *guard;
+        let out = split.feed(chunk);
+        if let Some(f) = file.as_mut()
+            && !out.log.is_empty()
+        {
             let _ = f.write_all(out.log.as_bytes());
-            if !split.building() || finished {
+            if !split.building() {
                 let _ = f.flush();
             }
         }

@@ -685,6 +685,9 @@ pub struct RunOutputSplit {
     /// The build failed: what `xcodebuild` prints after its result line (the failed commands)
     /// goes to both, and the console names the log at the end.
     failed: bool,
+    /// The process has printed something: a system line starting a new line after that is
+    /// its exit (`Process finished with exit code …`), the one place [`Self::finish`] runs.
+    printed: bool,
 }
 
 /// What a chunk of a run's output became: text for the build log and chunks for the console.
@@ -708,6 +711,7 @@ impl RunOutputSplit {
             errors: Vec::new(),
             tail: Default::default(),
             failed: false,
+            printed: false,
         }
     }
 
@@ -716,11 +720,16 @@ impl RunOutputSplit {
         let (i, text) = match chunk {
             crate::OutputChunk::Stdout { text } => (0, text),
             crate::OutputChunk::Stderr { text } => (1, text),
-            system => {
-                out.console.push(system);
+            crate::OutputChunk::System { text } => {
+                // Other system lines (a note, a stop command) can come while it still builds.
+                if self.printed && text.starts_with('\n') {
+                    out = self.finish();
+                }
+                out.console.push(crate::OutputChunk::System { text });
                 return out;
             }
         };
+        self.printed = true;
         let mut rest = text.as_str();
         while self.building && !rest.is_empty() {
             let end = rest.find('\n').map_or(rest.len(), |e| e + 1);
@@ -745,9 +754,9 @@ impl RunOutputSplit {
         self.building
     }
 
-    /// The end of the run: a build that never finished (`xcodebuild` failed before its result
+    /// The end of the run, called by [`Self::feed`] on the process's exit line: a build that never finished (`xcodebuild` failed before its result
     /// line) shows its errors, an unfinished app line is passed on.
-    pub fn finish(&mut self) -> SplitOutput {
+    fn finish(&mut self) -> SplitOutput {
         let mut out = SplitOutput::default();
         if self.building {
             for i in 0..2 {
@@ -1004,6 +1013,37 @@ mod tests {
         let (_, console) =
             split(false, vec![err("xcodebuild: error: The project does not contain a scheme named \"X\".\n")]);
         assert_eq!(console[1], err("xcodebuild: error: The project does not contain a scheme named \"X\".\n"));
+    }
+
+    #[test]
+    fn only_the_exit_line_ends_the_build() {
+        let (log, console) = split(
+            false,
+            vec![
+                system("/bin/sh -c …\n"),
+                out("CompileSwift App.swift\n"),
+                system("kill-app.sh\n"),
+                err("Ld App\n** BUILD SUCCEEDED **\nhi\n"),
+                system("\nProcess finished with exit code 0\n"),
+            ],
+        );
+        assert_eq!(log, "CompileSwift App.swift\nLd App\n** BUILD SUCCEEDED **\n");
+        assert_eq!(
+            console,
+            [
+                system("/bin/sh -c …\n"),
+                system("kill-app.sh\n"),
+                system("Build succeeded\n"),
+                out("Build log: /c/App.log:1\n"),
+                err("hi\n"),
+                system("\nProcess finished with exit code 0\n"),
+            ]
+        );
+        // The exit line of a build that never got to its result line shows the build's end before it.
+        let (_, console) =
+            split(false, vec![err("xcodebuild: error: no scheme\n"), system("\nProcess finished with exit code 65\n")]);
+        assert_eq!(console.first(), Some(&system("Build failed\n")));
+        assert_eq!(console.last(), Some(&system("\nProcess finished with exit code 65\n")));
     }
 
     #[test]
