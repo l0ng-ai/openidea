@@ -1051,7 +1051,8 @@ impl AutomationService {
                 }
             }
             Err(err) => {
-                // Keep SendLater paused instead of silently losing the user's scheduled message.
+                // Keep SendLater paused instead of silently losing the user's scheduled message,
+                // and surface delivery errors for both SendLater and Loop schedules.
                 let paused_send_later = self
                     .with_mutated_state(|state| {
                         if let Some(found) = state.session_schedules.iter_mut().find(|s| s.id == sess.id)
@@ -1065,16 +1066,14 @@ impl AutomationService {
                     .unwrap_or(false);
                 if paused_send_later {
                     self.broadcast_changed(host);
-                    let ev = IdeEvent::Notify {
-                        level: NotifyLevel::Warning,
-                        title: "Scheduled message paused".into(),
-                        body: Some(err.to_string()),
-                    };
-                    if let Some((_, proj)) = host.window_project(&sess.project_root.0) {
-                        proj.sink.emit(ev);
-                    } else {
-                        (host.sink_for)("main").emit(ev);
-                    }
+                }
+                let title = if paused_send_later { "Scheduled message paused" } else { "Session loop delivery failed" };
+                let ev =
+                    IdeEvent::Notify { level: NotifyLevel::Warning, title: title.into(), body: Some(err.to_string()) };
+                if let Some((_, proj)) = host.window_project(&sess.project_root.0) {
+                    proj.sink.emit(ev);
+                } else {
+                    (host.sink_for)("main").emit(ev);
                 }
             }
         }

@@ -247,8 +247,16 @@ export function AutomationsEditor({
   };
 
   const handleMarkAllRead = async () => {
-    await backend.markRead(null, null);
-    await refreshAutomations(backend);
+    try {
+      await backend.markRead(null, null);
+      await refreshAutomations(backend);
+    } catch (e: unknown) {
+      notifications().notify({
+        level: "error",
+        title: tx("Couldn't mark runs as read"),
+        body: String(e),
+      });
+    }
   };
 
   const handleOpenRun = async (run: AutomationRun_Serialize) => {
@@ -309,6 +317,10 @@ export function AutomationsEditor({
   ];
 
   const { host } = snapshot;
+  const projectActiveSchedules = useMemo(
+    () => snapshot.automations.filter((a) => a.enabled && a.trigger.kind !== "manual").length,
+    [snapshot.automations],
+  );
 
   return (
     <div className={styles.editor} data-testid="automations-editor">
@@ -344,7 +356,7 @@ export function AutomationsEditor({
           <Button size="small" icon="download" disabled={untrustedProject} onClick={() => setImportOpen(true)}>
             <T>Import .automation.md</T>
           </Button>
-          {host.activeSchedules > 0 && (
+          {projectActiveSchedules > 0 && (
             <Button size="small" icon="pause" disabled={untrustedProject} onClick={() => void handlePauseAll()}>
               <T>Pause All</T>
             </Button>

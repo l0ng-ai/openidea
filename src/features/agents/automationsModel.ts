@@ -216,18 +216,28 @@ export function previewTriggerBrowser(trigger: AutomationTrigger, fromMs: number
 
   const out: number[] = [];
   let cursor = (Math.floor(fromMs / 60_000) + 1) * 60_000;
-  const maxSteps = 525_600;
-  for (let i = 0; i < maxSteps && out.length < count; i += 1, cursor += 60_000) {
+  const maxCursor = cursor + 5 * 366 * 86_400_000;
+  while (cursor <= maxCursor && out.length < count) {
     const parts = Object.fromEntries(fmt.formatToParts(new Date(cursor)).map((p) => [p.type, p.value]));
     const month = Number(parts.month);
     const day = Number(parts.day);
     const hour = Number(parts.hour) % 24;
     const minute = Number(parts.minute);
     const dow = DOW_MAP[(parts.weekday ?? "Sun").slice(0, 3).toUpperCase()] ?? 0;
-    if (!months.has(month) || !hours.has(hour) || !mins.has(minute)) continue;
     const dayMatch =
       domWild && dowWild ? true : domWild ? dows.has(dow) : dowWild ? doms.has(day) : doms.has(day) || dows.has(dow);
-    if (dayMatch) out.push(cursor);
+    if (!months.has(month) || !dayMatch) {
+      // Jump ahead safely toward midnight without overshooting a DST transition.
+      const skipMins = hour < 22 ? (22 - hour) * 60 - minute : 60 - minute;
+      cursor += Math.max(1, skipMins) * 60_000;
+      continue;
+    }
+    if (!hours.has(hour)) {
+      cursor += Math.max(1, 60 - minute) * 60_000;
+      continue;
+    }
+    if (mins.has(minute)) out.push(cursor);
+    cursor += 60_000;
   }
   return out;
 }
@@ -275,7 +285,7 @@ function buildFallbackSnapshot(remote: boolean): AutomationSnapshot_Serialize {
       nextRunMs,
       bootServiceKind: remote ? "systemdUser" : "LaunchAgent",
       bootServiceRegistered: activeSchedules > 0,
-      bootServicePath: activeSchedules > 0 ? "~/Library/LaunchAgents/ai.openidea.scheduler.plist" : null,
+      bootServicePath: activeSchedules > 0 ? "~/Library/LaunchAgents/ai.l0ng.openidea.scheduler.plist" : null,
       linuxLingerEnabled: remote ? true : null,
     },
   };

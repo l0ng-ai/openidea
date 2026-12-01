@@ -4897,6 +4897,7 @@
   "Couldn't export automation": "Couldn't export automation",
   "Paste a .automation.md template first.": "Paste a .automation.md template first.",
   "Couldn't pause automations": "Couldn't pause automations",
+  "Couldn't mark runs as read": "Couldn't mark runs as read",
   "Run Now": "Run Now",
   "Pause Schedule": "Pause Schedule",
   "Resume Schedule": "Resume Schedule",

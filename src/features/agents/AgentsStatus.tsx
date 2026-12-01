@@ -2,6 +2,7 @@
 import { useRef, useState } from "react";
 import { useTx } from "@/platform/i18n";
 import { Button, Icon, Popup, Spinner, T } from "@/ui";
+import { notifications } from "@/workbench/contributions";
 import {
   defaultAutomationsBackend,
   formatShortTimestamp,
@@ -122,7 +123,16 @@ export function AgentsStatus() {
                     size="small"
                     icon="pause"
                     onClick={() => {
-                      void defaultAutomationsBackend.pauseAll(false).then(() => refreshAutomations());
+                      void defaultAutomationsBackend
+                        .pauseAll(true)
+                        .then(() => refreshAutomations())
+                        .catch((e: unknown) => {
+                          notifications().notify({
+                            level: "error",
+                            title: tx("Couldn't pause automations"),
+                            body: String(e),
+                          });
+                        });
                       setPopoverOpen(false);
                     }}
                   >

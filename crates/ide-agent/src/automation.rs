@@ -514,10 +514,10 @@ impl CronSchedule {
     /// Computes the next occurrence strictly after `after_ms` (epoch milliseconds), searching up
     /// to 5 years ahead (covering Feb 29 leap-year schedules).
     ///
-    /// DST rules:
-    /// - Fall-back folds fire only on the first wall-clock pass (`ambig.earlier()`), never twice.
-    /// - Spring-forward gaps advance to the gap boundary (`ambig.compatible()`) once if still in
-    ///   the future, matching Vixie cron / GitHub Actions semantics.
+    /// DST rules (via `to_ambiguous_zoned(dt).compatible()`):
+    /// - Fall-back folds fire only on the first wall-clock pass (earlier offset), never twice.
+    /// - Spring-forward gaps advance across the gap once if still in the future, matching Vixie
+    ///   cron / GitHub Actions semantics.
     pub fn next_after_ms(&self, after_ms: f64) -> Option<f64> {
         let after_i64 = after_ms.floor() as i64;
         let next_min_sec = after_i64.div_euclid(60_000).saturating_add(1).saturating_mul(60);

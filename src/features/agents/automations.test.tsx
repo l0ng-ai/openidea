@@ -264,6 +264,13 @@ describe("Agent Automations model & UI", () => {
     );
     expect(everyDay[1]! - everyDay[0]!).toBe(86_400_000);
     expect(everyDay[2]! - everyDay[1]!).toBe(86_400_000);
+    // Leap-day schedule within 5-year horizon (matching Rust CronSchedule)
+    const leapHits = previewTriggerBrowser(
+      { kind: "cron", expression: "0 9 29 2 *", timeZone: "UTC" },
+      Date.parse("2026-03-01T00:00:00Z"),
+      1,
+    );
+    expect(leapHits).toEqual([Date.parse("2028-02-29T09:00:00Z")]);
     expect(describeTrigger({ kind: "weekdays", hour: 9, minute: 30, timeZone: "local" }, (s) => s)).toBe(
       "Weekdays · 09:30",
     );

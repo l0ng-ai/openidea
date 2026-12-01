@@ -11605,6 +11605,7 @@
   "Couldn't export automation": "无法导出自动化任务",
   "Paste a .automation.md template first.": "请先粘贴 .automation.md 模板内容。",
   "Couldn't pause automations": "无法暂停自动化任务",
+  "Couldn't mark runs as read": "无法将运行记录标记为已读",
   "Run Now": "立即运行",
   "Pause Schedule": "暂停计划",
   "Resume Schedule": "恢复计划",
