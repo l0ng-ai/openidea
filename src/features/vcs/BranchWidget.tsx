@@ -115,7 +115,8 @@ export function BranchWidget({ place = "toolbar" }: { place?: BranchWidgetPlace 
   const heads = useVcs((s) => s.heads);
   const branchRoot = useVcs((s) => (current ? (s.branchRoots[current] ?? current) : null));
   const selected = useVcs((s) => s.repo ?? s.roots[0] ?? null);
-  // Several repositories on different branches: the widget names the current one.
+  // Several repositories on different branches: the tooltip names the current one (the button,
+  // like IDEA's widget, shows only the branch).
   const diverged = widgetShowsRepo(roots.map((r) => ({ head: heads[r]?.head ?? null })));
   const pending = useVcs((s) => unfetchedBranch(s.unfetched, current, branch?.head, branch?.trackedTip));
   const open = useBranchesPopup((s) => s.open && (s.from ?? "toolbar") === place);
@@ -170,11 +171,6 @@ export function BranchWidget({ place = "toolbar" }: { place?: BranchWidgetPlace 
           size={16}
           className={styles.icon}
         />
-        {diverged && repo && (
-          <span className={styles.repo} data-toolbar-label={toolbar ? "" : undefined}>
-            {repo}
-          </span>
-        )}
         <span className={styles.name} data-toolbar-label={toolbar ? "" : undefined}>
           {inProgress(branch.operation)
             ? operationTitle(inProgress(branch.operation)!, branch.head)
