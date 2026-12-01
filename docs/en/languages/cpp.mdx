@@ -34,6 +34,15 @@ clangd needs the flags each file is compiled with. Without them it guesses, and 
 clangd looks for `compile_commands.json` in the file's parent directories and in a `build/` subdirectory of each. If your build directory has another name (for example `cmake-build-debug` from a CMake profile), add a `.clangd` file with `CompileFlags: { CompilationDatabase: cmake-build-debug }` or copy or link the file to the project root.
 </Tip>
 
+### Functions without a definition
+
+A function declared without a body (in a header, a namespace or a class) that clangd finds no definition for is greyed out, with "Function 'name' is declared but never defined" on hover. Pure virtual, defaulted and deleted functions, operators and the `signals:` of Qt classes (moc writes them) are left out. Nothing is decided while clangd is still indexing, since a definition in a file it has not indexed yet would look missing.
+
+It is the **Function declared but never defined** inspection (C/C++ group of **Settings › Editor › Inspections**, a weak warning by default), so it also shows in the Problems tool window. Its fixes, under `⌥↵` / `Alt+Enter`:
+
+- **Create Definition** writes an empty definition, qualified with its namespaces and classes and without default arguments, at the end of the header's source file (found as **Switch Header/Source** finds it), or of the file itself when it is a source file, and puts the caret in its body. Not offered for templates.
+- **Implement Inline** gives the declaration an empty body where it is (adding `inline` to a free function in a header).
+
 ### Xcode projects
 
 In a folder with a `buildServer.json` (the build server config for Xcode projects, see [Swift › Xcode projects](/en/languages/swift#xcode-projects)), C, C++, Objective-C and Objective-C++ files use sourcekit-lsp instead of clangd. sourcekit-lsp gets each file's flags from the build server and passes them to its own clangd, so headers on the target's search paths and the generated `<Module>-Swift.h` resolve. Swift and C-family files of the project share one sourcekit-lsp. A build server config only under `.bsp/` is not used for this, because sbt, Mill and Bazel write that folder too. Without `buildServer.json`, or when sourcekit-lsp is not installed, clangd serves the files as described above.
