@@ -29,7 +29,7 @@ import type {
   SymbolKind,
 } from "@/bindings";
 import { getContext } from "@/platform/context";
-import { contextFor, getAction, isActionVisible } from "@/platform/actions";
+import { argKeys, contextFor, getAction, isActionVisible } from "@/platform/actions";
 import { notifyEach } from "@/platform/listeners";
 import type { ProjectType } from "@/ui/projectType";
 import type { MenuItem } from "@/ui/Menu";
@@ -1690,7 +1690,7 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
   const act = (action: string, label?: string): MenuItem | null =>
     listed(action) ? { kind: "action", action, arg, ...(label ? { label } : {}) } : null;
   // Rows without an argument act on a repository: the one of the files, selected first.
-  const scope = some ? { context: ctx, before: vcsScope?.(paths) } : {};
+  const scope = some ? { context: argKeys([...paths]), before: vcsScope?.(paths) } : {};
   const action = (id: string, label?: string): MenuItem | null =>
     listed(id) ? { kind: "action", action: id, ...(label ? { label } : {}), ...scope } : null;
   const svn = ctx.vcsKind === "subversion";

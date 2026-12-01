@@ -241,15 +241,15 @@ export function registerArgContext(fn: ArgContext): () => void {
   };
 }
 
+/** The keys `arg` implies, to lay over the window's. */
+export function argKeys(arg: unknown): Partial<ContextKeys> {
+  if (arg === undefined) return {};
+  return Object.assign({}, ...argContexts.map((fn) => fn(arg)));
+}
+
 /** `ctx` with the keys `arg` implies. */
 export function contextFor(arg: unknown, ctx: ContextKeys = getContext()): ContextKeys {
-  if (arg === undefined || !argContexts.length) return ctx;
-  let out = ctx;
-  for (const fn of argContexts) {
-    const keys = fn(arg);
-    if (keys) out = { ...out, ...keys };
-  }
-  return out;
+  return arg === undefined || !argContexts.length ? ctx : { ...ctx, ...argKeys(arg) };
 }
 
 export function isActionEnabled(action: Action, ctx: ContextKeys = getContext(), arg?: unknown): boolean {
