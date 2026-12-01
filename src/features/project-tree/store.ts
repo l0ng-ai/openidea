@@ -1003,7 +1003,7 @@ function groupAncestors(model: TreeModel, key: string): string[] {
 
 /**
  * The view option that hides `path` below its shown ancestor `shown`: a hidden name
- * (Show Hidden Files) or an ignored entry (Show Excluded Files). Null when no option does.
+ * (Show Hidden Files) or an excluded entry (Show Excluded Files). Null when no option does.
  */
 export function hidingOption(path: string, shown: string): "showHidden" | "showExcluded" | null {
   const { listings, options } = get();
@@ -1011,7 +1011,7 @@ export function hidingOption(path: string, shown: string): "showHidden" | "showE
   let dir = shown;
   for (const name of path.slice(shown.length + 1).split("/")) {
     if (isIgnoredName(name)) return options.showHidden ? null : "showHidden";
-    if (listings.get(dir)?.find((e) => e.name === name)?.ignored) return options.showExcluded ? null : "showExcluded";
+    if (listings.get(dir)?.find((e) => e.name === name)?.excluded) return options.showExcluded ? null : "showExcluded";
     dir = `${dir}/${name}`;
   }
   return null;
