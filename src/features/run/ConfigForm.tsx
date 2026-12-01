@@ -832,13 +832,14 @@ function TypeField({
   }
   if (field.control === "checkbox")
     return <Checkbox checked={value === "true"} onChange={(on) => onChange(on ? "true" : "")} label={field.label} />;
-  if (field.control === "textarea")
+  if (field.control === "textarea" || field.control === "arguments")
     return (
       <ExpandableTextarea
         label={field.label}
         value={value}
         placeholder={field.placeholder}
         rows={field.rows}
+        commandLine={field.control === "arguments"}
         invalid={invalid}
         onChange={onChange}
       />

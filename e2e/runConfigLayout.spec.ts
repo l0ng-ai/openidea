@@ -56,7 +56,7 @@ test("expands VM options beside the field and returns edited text to the configu
     await expect(field).toHaveValue(original);
   }
 
-  const expand = config.getByRole("button", { name: "Expand (⇧⏎)", exact: true });
+  const expand = field.locator("xpath=..").getByRole("button", { name: "Expand (⇧⏎)", exact: true });
   await expand.click();
   await expect(editor).toBeFocused();
   await editor.fill(original + "\n-Ddemo.mode=local");
