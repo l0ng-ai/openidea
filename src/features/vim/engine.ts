@@ -12,7 +12,15 @@ import { strokeOf } from "@/platform/keymap";
 import { executeAction, getAction } from "@/platform/actions";
 import { showStatusInfo } from "@/workbench/contributions";
 import { installClipboardHooks } from "./clipboard";
-import { modeAction, modeMovedToIde, movedToIde, VIM_EDITOR_ATTR, VIM_MODE_ATTR, vimModeOf } from "./conflicts";
+import {
+  ideActionFor,
+  modeAction,
+  modeMovedToIde,
+  movedToIde,
+  VIM_EDITOR_ATTR,
+  VIM_MODE_ATTR,
+  vimModeOf,
+} from "./conflicts";
 import { useVimMode, type VimModeState } from "./mode";
 import { resolveActionId, type RcCommand, type SetOp } from "./rc";
 import { useVimSettings } from "./settings";
@@ -288,17 +296,26 @@ const ideHandledKeys = EditorView.domEventHandlers({
     if (!stroke) return false;
     const settings = useVimSettings.getState();
     const mode = vimModeOf(e.target);
-    const action = modeMovedToIde(stroke, settings.handlers, mode) ? modeAction(stroke, mode) : null;
-    if (!movedToIde(stroke, settings.handlers) && !action) return false;
-    if (action) {
-      // The mode gives this stroke an IDE meaning: paste while inserting, copy a Visual selection.
+    const ideOverride = movedToIde(stroke, settings.handlers);
+    const action = modeMovedToIde(stroke, settings.handlers, mode)
+      ? modeAction(stroke, mode)
+      : ideOverride && mode === "visual"
+        ? ideActionFor(stroke, mode)
+        : null;
+    const visualPaste = action === "edit.paste" && mode === "visual";
+    if (action && (!visualPaste || view.state.selection.ranges.some((range) => !range.empty))) {
       // Before the editor keymap: its default Ctrl-v scrolls the page, not pastes.
       e.preventDefault();
       void executeAction(action);
-      const cm = getCM(view);
-      if (cm?.state.vim?.visualMode) Vim.exitVisualMode(cm as never);
+      // Paste reads the clipboard asynchronously. Vim leaves Visual mode when the paste
+      // replaces the selection and sets the caret, so only copy needs an explicit exit.
+      if (action === "edit.copy") {
+        const cm = getCM(view);
+        if (cm?.state.vim?.visualMode) Vim.exitVisualMode(cm as never);
+      }
       return true;
     }
+    if (!ideOverride) return false;
     if (runScopeHandlers(view, e, "editor")) return true;
     // Returning true would cancel the browser's cut or paste: skip Vim's handler for this event only.
     const plugin = getCM(view)?.state.vimPlugin as { handleKey?: unknown } | undefined;
