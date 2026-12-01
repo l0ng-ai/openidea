@@ -83,10 +83,18 @@ function actionNameAt(lines: string[], i: number): string | null {
   return m[2]!;
 }
 
-/** The action whose method is nearest above `offset` (the action at the caret), if any. */
+/** The action at the caret: the method whose declaration or body holds `offset`, if any. */
 export function actionAt(text: string, offset: number): string | null {
-  const lines = text.slice(0, offset).split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
+  const lines = text.split("\n");
+  const caret = text.slice(0, offset).split("\n").length - 1;
+  // On an attribute line, the attributes belong to the method below them.
+  let below = caret;
+  while (below < lines.length - 1 && /^\s*\[/.test(lines[below]!)) below++;
+  if (below > caret) {
+    const action = actionNameAt(lines, below);
+    if (action) return action;
+  }
+  for (let i = caret; i >= 0; i--) {
     const action = actionNameAt(lines, i);
     if (action) return action;
     if (TYPE_DECLARATION.test(lines[i]!)) return null;

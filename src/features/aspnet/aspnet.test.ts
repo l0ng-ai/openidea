@@ -73,6 +73,11 @@ describe("ASP.NET Core conventions", () => {
   it("finds the action at the caret and its method", () => {
     expect(actionAt(HOME, HOME.indexOf("return View();"))).toBe("Index");
     expect(actionAt(HOME, HOME.indexOf('View("Privacy")'))).toBe("Privacy");
+    // On the method's own name, and on the attributes above it.
+    expect(actionAt(HOME, HOME.indexOf("Index()"))).toBe("Index");
+    expect(actionAt(HOME, HOME.indexOf("PrivacyAsync(int"))).toBe("Privacy");
+    expect(actionAt(HOME, HOME.indexOf('[HttpGet("privacy")]'))).toBe("Privacy");
+    expect(actionAt(HOME, HOME.indexOf("RedirectToAction"))).toBe("Save");
     expect(actionAt(HOME, HOME.indexOf("namespace"))).toBeNull();
     // Not the primary constructor, which comes before any method.
     expect(actionAt(HOME, HOME.indexOf("{"))).toBeNull();
