@@ -1582,6 +1582,11 @@ export async function stopSession(sessionId: string): Promise<void> {
   // a second Stop meanwhile skips the grace period and kills it.
   patchSession(sessionId, { stopped: true, status: "stopping" });
   const runId = session.runId;
+  // Xcode Debug: lldb-dap holds the app, which loses the SIGTERM the run's Stop sends it, and
+  // simctl then waits for it forever. Ending the debug session ends the app through the debugger.
+  if (session.config.kind === "xcode")
+    for (const d of useDebugRunSessions.getState().serviceSessions)
+      if (d.processId === runId && d.status !== "terminated") void d.stop({ stopProcess: false });
   const rt = runtimes.get(sessionId);
   if (rt) {
     if (rt.beforeStop && !rt.hookPending && !rt.stopSent) {

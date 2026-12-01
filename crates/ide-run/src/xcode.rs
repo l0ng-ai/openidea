@@ -353,7 +353,11 @@ fn sh_quote(s: &str) -> String {
 /// The script a run executes: build, boot the simulator and show it (Xcode 27 replaced the
 /// Simulator app with DeviceHub), install, then launch with the app's output on the console.
 /// The app's arguments follow the script as `$@`. `simctl` passes SIGTERM on to the app but not
-/// the SIGINT a Stop sends, so the script turns that into a SIGTERM. With `wait_for_debugger` the
+/// the SIGINT a Stop sends, so the script turns that into a SIGTERM. A SIGTERM the app never acts
+/// on (a debugger held it) would leave `simctl` waiting for it forever, and the simulator would
+/// keep the next launch or test waiting too: after 3 s the app is terminated through the
+/// simulator (in the background: that waits too while a debugger holds the app), and after 5 s
+/// `simctl` is killed. With `wait_for_debugger` the
 /// app stays suspended until a debugger attaches; the script prints `<bundle id>: <pid>` for it
 /// (simctl prints that line too, but holds it back until it exits when its output is a pipe).
 pub fn launch_script(
@@ -374,10 +378,18 @@ pub fn launch_script(
          set +e\n\
          xcrun simctl launch --console-pty --terminate-running-process{wait} {udid} {bundle_id} \"$@\" &\n\
          launch=$!\n\
-         trap 'kill -TERM $launch 2>/dev/null' INT TERM\n\
+         trap 'stopped=1; kill -TERM $launch 2>/dev/null' INT TERM\n\
          {announce}\
          wait $launch; status=$?\n\
-         while kill -0 $launch 2>/dev/null; do wait $launch; status=$?; done\n\
+         tries=0\n\
+         while kill -0 $launch 2>/dev/null; do\n\
+         if [ -z \"$stopped\" ]; then wait $launch; status=$?; continue; fi\n\
+         tries=$((tries + 1))\n\
+         if [ $tries -eq 15 ]; then xcrun simctl terminate {udid} {bundle_id} >/dev/null 2>&1 & fi\n\
+         if [ $tries -ge 25 ]; then kill -KILL $launch 2>/dev/null; fi\n\
+         sleep 0.2\n\
+         done\n\
+         if [ -n \"$stopped\" ]; then wait $launch 2>/dev/null; s=$?; [ $s -eq 127 ] || status=$s; fi\n\
          exit $status\n",
         build.join(" "),
         wait = if wait_for_debugger { " --wait-for-debugger" } else { "" },
@@ -887,6 +899,56 @@ mod tests {
              xcrun [simctl] [launch] [--console-pty] [--terminate-running-process] [U1] [dev.example.App] [--greeting] [hi there]\n\
              terminated\n"
         );
+    }
+
+    /// A Stop whose SIGTERM `simctl launch` never acts on (the app was held by a debugger) still
+    /// ends the run: the app is terminated through the simulator and `simctl` is killed.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_ends_a_launch_that_ignores_sigterm() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let stub = |tool: &str, then: &str| {
+            let path = dir.path().join(tool);
+            let body = format!(
+                "#!/bin/sh\nprintf '{tool}' >> \"$LOG\"; printf ' [%s]' \"$@\" >> \"$LOG\"; echo >> \"$LOG\"\n{then}"
+            );
+            fs::write(&path, body).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        stub("xcodebuild", "");
+        stub("open", "");
+        stub("xcrun", "[ \"$2\" = launch ] || exit 0\ntrap '' TERM\nwhile :; do sleep 0.05; done\n");
+        let script = launch_script(&[], "U1", Path::new("/dd/A.app"), "dev.example.App", false);
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", &script, "xcode-run"])
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+            .env("LOG", &log)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let launched = || fs::read_to_string(&log).unwrap_or_default().contains("[launch]");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !launched() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let stopped = std::time::Instant::now();
+        unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+        let deadline = stopped + std::time::Duration::from_secs(15);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                // The stub `simctl` ignores SIGTERM: take its whole group down with the script.
+                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+                let _ = child.wait();
+                panic!("the run never ended after Stop");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(stopped.elapsed() < std::time::Duration::from_secs(8), "ended after {:?}", stopped.elapsed());
+        assert!(fs::read_to_string(&log).unwrap().ends_with("xcrun [simctl] [terminate] [U1] [dev.example.App]\n"));
     }
 
     /// The device script builds, installs and launches through devicectl, turns a Stop's SIGINT
