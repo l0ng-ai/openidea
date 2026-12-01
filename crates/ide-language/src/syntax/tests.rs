@@ -2110,3 +2110,32 @@ fn outline_restructuredtext_unicode_crlf_and_cached_edits() {
     assert_eq!(updated[0].children[0].selection_range.end, Pos::new(4, 5));
     assert_ne!(items, updated);
 }
+
+fn rust_impl_traits(src: &str) -> Vec<(String, Option<Range>)> {
+    syntax().outline(&lang("rust"), src).into_iter().map(|i| (i.name, i.implements)).collect()
+}
+
+#[test]
+fn outline_rust_impl_names_the_trait_in_the_header() {
+    let at = |l, a, b| Some(Range::new(Pos::new(l, a), Pos::new(l, b)));
+    assert_eq!(rust_impl_traits("impl<T> fmt::Display for Foo<T> {}\n")[0].1, at(0, 13, 20));
+    assert_eq!(rust_impl_traits("impl<T: Clone> Shape<T> for\n    Holder<T>\nwhere T: Copy\n{}\n")[0].1, at(0, 15, 20));
+    assert_eq!(rust_impl_traits("impl Trait<{ N }> for Arr {}\n")[0].1, at(0, 5, 10));
+    assert_eq!(rust_impl_traits("impl Foo {}\n")[0].1, None);
+}
+
+#[test]
+fn merge_impl_traits_marks_server_impls_by_their_self_type() {
+    let src = "trait Shape {}\nimpl<T> Shape for\n    Holder<T> {\n    fn area(&self) {}\n}\n";
+    let ts = syntax().outline(&lang("rust"), src);
+    let ts_impl = ts.iter().find(|i| i.implements.is_some()).unwrap();
+    let mut server = ts_impl.clone();
+    server.name = "impl Shape for Holder<T>".into();
+    server.kind = SymbolKind::Variable;
+    server.implements = None;
+    server.selection_range = Range::new(Pos::new(2, 4), Pos::new(2, 13));
+    let mut lsp = vec![server];
+    crate::merge_impl_traits(&mut lsp, &ts);
+    assert_eq!(lsp[0].implements, ts_impl.implements);
+    assert_eq!(lsp[0].implements.unwrap().start, Pos::new(1, 8));
+}

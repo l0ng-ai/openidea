@@ -42,9 +42,9 @@ vi.mock("@/editor/lsp/popupStore", async (orig) => ({
 import {
   candidateKey,
   enclosingTypeName,
-  isRequiredRustFn,
   markerCandidates,
-  rustImplHeader,
+  rustImplType,
+  rustRequired,
   type LineMarker,
   type MarkerCandidate,
 } from "./lineMarkers";
@@ -52,6 +52,7 @@ import { Text } from "@codemirror/state";
 import {
   affectsMarkers,
   cachedMarkers,
+  eagerCandidates,
   emptyCache,
   enabledGroups,
   fillMarkers,
@@ -1206,6 +1207,18 @@ function rs(name: string, kind: SymbolKind, line: number, col: number, endLine =
   o.range.end = { line: endLine, col: RS[endLine]!.length };
   return o;
 }
+/** A trait impl as the backend reports it: the language server's item plus the syntax tree's `implements`. */
+function rsImpl(o: OutlineItem, traitLine: number, traitCol: number, trait: string): OutlineItem {
+  return {
+    ...o,
+    implements: { start: { line: traitLine, col: traitCol }, end: { line: traitLine, col: traitCol + trait.length } },
+  };
+}
+const RS_FMT_OUTLINE = (() => {
+  const fmt = item("fmt", "method", 1, 1, [], 7);
+  fmt.range.end = { line: 1, col: RS_FMT[1]!.length };
+  return [item("Display", "interface", 0, 2, [fmt], 10)];
+})();
 const RS_OUTLINE = [
   rs("Shape", "interface", 0, 10, 6, [
     rs("area", "method", 1, 7),
@@ -1213,14 +1226,19 @@ const RS_OUTLINE = [
     rs("unit", "function", 5, 7),
   ]),
   rs("Circle", "struct", 7, 11),
-  rs("impl Shape for Circle", "variable", 8, 16, 12, [
-    rs("area", "method", 9, 7),
-    rs("name", "method", 10, 7),
-    rs("unit", "function", 11, 7),
-  ]),
+  rsImpl(
+    rs("impl Shape for Circle", "variable", 8, 16, 12, [
+      rs("area", "method", 9, 7),
+      rs("name", "method", 10, 7),
+      rs("unit", "function", 11, 7),
+    ]),
+    8,
+    5,
+    "Shape",
+  ),
   rs("impl Circle", "variable", 13, 5, 15, [rs("radius", "method", 14, 7)]),
-  rs("impl Shape for Vec<T>", "variable", 16, 37, 21, [rs("area", "method", 20, 7)]),
-  rs("impl fmt::Display for Circle", "variable", 22, 24, 24, [rs("fmt", "method", 23, 7)]),
+  rsImpl(rs("impl Shape for Vec<T>", "variable", 16, 37, 21, [rs("area", "method", 20, 7)]), 16, 25, "Shape"),
+  rsImpl(rs("impl fmt::Display for Circle", "variable", 22, 24, 24, [rs("fmt", "method", 23, 7)]), 22, 10, "Display"),
 ];
 
 describe("Rust: trait and impl markers", () => {
@@ -1248,6 +1266,7 @@ describe("Rust: trait and impl markers", () => {
   it("asks the trait where the header names it, and each method where it is declared", () => {
     const c = candidates();
     expect(c.find((x) => x.line === 8)!.superGoto).toEqual({ kind: "definition", line: 8, col: 5 });
+    expect(c.find((x) => x.line === 16)!.superGoto).toEqual({ kind: "definition", line: 16, col: 25 });
     // `fmt::Display`: the last path segment, not the module.
     expect(c.find((x) => x.line === 22)!.superGoto).toEqual({ kind: "definition", line: 22, col: 10 });
     expect(c.find((x) => x.line === 10)!.superGoto).toEqual({ kind: "declaration", line: 10, col: 7 });
@@ -1257,23 +1276,25 @@ describe("Rust: trait and impl markers", () => {
     expect(markerCandidates(RS_OUTLINE, lines(RS)).some((c) => c.superGoto)).toBe(false);
   });
 
-  it("reads impl headers", () => {
-    expect(rustImplHeader("impl Shape for Circle {")).toEqual({ trait: { name: "Shape", col: 5 }, type: "Circle" });
-    expect(rustImplHeader("impl<T: Fn(u8) -> u8> a::b::Tr<T> for &'a mut Vec<T> {")).toEqual({
-      trait: { name: "Tr", col: 28 },
-      type: "Vec",
-    });
-    expect(rustImplHeader("unsafe impl Send for Foo {}")?.trait?.name).toBe("Send");
-    expect(rustImplHeader("impl<T> Circle<T> {")).toEqual({ trait: null, type: "Circle" });
-    expect(rustImplHeader("let impl_count = 1;")).toBeNull();
+  it("reads the implementing type of an impl header, over lines and with const generics", () => {
+    expect(rustImplType("impl Shape for Circle {")).toBe("Circle");
+    expect(rustImplType("impl<T: Fn(u8) -> u8> a::b::Tr<T> for &'a mut Vec<T> where T: Clone")).toBe("Vec");
+    expect(rustImplType("unsafe impl Send for Foo")).toBe("Foo");
+    expect(rustImplType("impl<T> Circle<T>")).toBe("Circle");
+    expect(rustImplType("impl<T> Shape<T> for  Holder<T> where T: Copy")).toBe("Holder");
+    expect(rustImplType("impl Tr<{ N }> for Arr")).toBe("Arr");
+    expect(rustImplType("let impl_count = 1;")).toBeNull();
   });
 
-  it("tells a required trait function from one with a default body", () => {
+  it("tells a required trait method from one with a default body by the trait file's outline", () => {
     const at = (line: number, col: number) => loc(RS_PATH, line, col);
-    expect(isRequiredRustFn(RS, at(1, 7))).toBe(true);
-    expect(isRequiredRustFn(RS, at(2, 7))).toBe(false);
-    expect(isRequiredRustFn(RS, at(5, 7))).toBe(true);
-    expect(isRequiredRustFn(["fn f(a: [u8; 4]) {", "}"], at(0, 3))).toBe(false);
+    expect(rustRequired(RS_OUTLINE, at(1, 7), RS)).toBe(true);
+    expect(rustRequired(RS_OUTLINE, at(2, 7), RS)).toBe(false);
+    expect(rustRequired(RS_OUTLINE, at(5, 7), RS)).toBe(true);
+    // Unknown counts as required.
+    expect(rustRequired(null, at(2, 7), RS)).toBe(true);
+    expect(rustRequired(RS_OUTLINE, at(3, 9), RS)).toBe(true);
+    expect(rustRequired(RS_OUTLINE, at(2, 7), null)).toBe(true);
   });
 
   it("names the type an impl method sits in, not its trait, with `where` lines before the brace", () => {
@@ -1325,7 +1346,7 @@ describe("Rust: trait and impl markers", () => {
           calls.supertypes++;
           throw new IpcError({ kind: "unavailable", message: "no type hierarchy" });
         },
-        outline: async () => RS_OUTLINE,
+        outline: async (path) => (path === RS_FMT_PATH ? RS_FMT_OUTLINE : RS_OUTLINE),
       },
       readFiles: async (paths) =>
         new Map(paths.map((p) => [p, p === RS_PATH ? RS : p === RS_FMT_PATH ? RS_FMT : null])),
@@ -1375,7 +1396,7 @@ describe("Rust: trait and impl markers", () => {
     expect(calls.gotos).toHaveLength(2);
   });
 
-  it("keeps ↓ when the server cannot answer go-to requests, and stops asking", async () => {
+  it("keeps ↓ when the server cannot answer any go-to request, and stops asking", async () => {
     const { deps } = analyzer();
     let asked = 0;
     deps.gotos = async () => {
@@ -1392,8 +1413,132 @@ describe("Rust: trait and impl markers", () => {
       "overridden",
       "implemented",
     ]);
-    // The first unavailable answer ends the pass's go-to requests and every later one.
-    expect(asked).toBe(1);
+    // Each kind is asked once and then remembered as unavailable.
+    expect(asked).toBe(2);
+    expect(cache.unsupported.has("supers")).toBe(false);
+  });
+
+  it("keeps the block ↑ markers when only the declaration provider is unavailable", async () => {
+    const { calls, deps } = analyzer();
+    const answer = deps.gotos!;
+    deps.gotos = async (kind, positions) => {
+      if (kind === "declaration") {
+        calls.gotos.push("declaration");
+        throw new IpcError({ kind: "unavailable", message: "no declaration provider" });
+      }
+      return answer(kind, positions);
+    };
+    const c = candidates();
+    const cache = emptyCache();
+    await fillMarkers(RS_PATH, c, ALL, deps, cache);
+    const ups = () => cachedMarkers(c, ALL, cache).filter((m) => m.kind === "implementing" || m.kind === "overriding");
+    expect(ups().map((m) => [m.line, m.method])).toEqual([
+      [8, false],
+      [16, false],
+      [22, false],
+    ]);
+    await fillMarkers(RS_PATH, c, ALL, deps, cache);
+    expect(ups()).toHaveLength(3);
+    expect(calls.gotos.sort()).toEqual(["declaration", "definition:8,16,22"]);
+  });
+
+  it("asks no further request kind once the pass is stale", async () => {
+    const calls: string[] = [];
+    let stale = false;
+    setInvokeRoute(async (command, args) => {
+      calls.push(command);
+      if (command === "lsp_gotos") stale = true;
+      const positions = (args as { positions: Pos[] }).positions;
+      return positions.map(() => []);
+    });
+    try {
+      const ctx = { doc: 1, path: RS_PATH, language: "rust", uiMode: null, readOnly: false };
+      const cache = emptyCache();
+      const deps = markerDeps(ctx, RS_OUTLINE, 1, cache, () => !stale);
+      await expect(fillMarkers(RS_PATH, candidates(), ALL, deps, cache)).rejects.toMatchObject({ kind: "cancelled" });
+      expect(calls.filter((x) => x === "lsp_gotos")).toHaveLength(1);
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
+  it("asks the ↑ lookups of candidates near the viewport only", () => {
+    const c = candidates();
+    const kept = (first: number, last: number) => eagerCandidates(c, first, last).map((x) => x.line);
+    expect(kept(0, 10)).toEqual(c.map((x) => x.line));
+    // Far from every impl: the trait and its methods (↓ requests) stay, the ↑ lookups wait for scrolling.
+    expect(kept(300, 310)).toEqual([0, 1, 2, 5]);
+  });
+
+  describe("headers over several lines", () => {
+    const SRC = [
+      "trait Shape<T> {",
+      "    fn area(&self);",
+      "}",
+      "impl<T> Shape<T> for",
+      "    Holder<T>",
+      "{",
+      "    fn area(&self) {}",
+      "}",
+      "impl Tr<{ N }> for Arr {",
+      "    fn go(&self) {}",
+      "}",
+    ];
+    const at = (line: number, col: number, end = col) => ({ start: { line, col }, end: { line, col: end } });
+    const holder = {
+      ...item("impl Shape<T> for Holder<T>", "variable", 3, 7, [item("area", "method", 6, 6, [], 7)], 4),
+      selection_range: at(4, 4, 13),
+      implements: at(3, 8, 13),
+    };
+    const arr = {
+      ...item("impl Tr<{ N }> for Arr", "variable", 8, 10, [item("go", "method", 9, 9, [], 7)], 19),
+      implements: at(8, 5, 7),
+    };
+    const required = item("area", "method", 1, 1, [], 7);
+    required.range.end = { line: 1, col: SRC[1]!.length };
+    const outline = [item("Shape", "interface", 0, 2, [required], 6), holder, arr];
+
+    it("marks a header whose type is on the next line, and one with a const generic", () => {
+      const c = markerCandidates(outline, lines(SRC), { rustTraits: true }).filter((x) => x.superGoto);
+      expect(c.map((x) => [x.line, x.name, x.superGoto])).toEqual([
+        [3, "Holder", { kind: "definition", line: 3, col: 8 }],
+        [6, "area", { kind: "declaration", line: 6, col: 7 }],
+        [8, "Arr", { kind: "definition", line: 8, col: 5 }],
+        [9, "go", { kind: "declaration", line: 9, col: 7 }],
+      ]);
+    });
+
+    it("names the type of a method of such an impl", () => {
+      expect(enclosingTypeName(SRC, loc("/p/a.rs", 6, 7))).toBe("Holder");
+      expect(enclosingTypeName(SRC, loc("/p/a.rs", 9, 7))).toBe("Arr");
+      // Only Rust reads an `impl` header.
+      expect(enclosingTypeName(["impl Foo {", "  x"], loc("/p/a.kt", 1, 2))).toBe("a");
+    });
+
+    it("answers ↑ for both", async () => {
+      const deps: MarkerDeps = {
+        implementations: async (positions) => positions.map(() => []),
+        gotos: async (kind, positions) =>
+          positions.map((p) => [
+            loc("/p/a.rs", kind === "definition" ? 0 : 1, p.line === 9 ? 7 : kind === "definition" ? 6 : 7),
+          ]),
+        supers: { supertypes: async () => [], outline: async () => outline },
+        readFiles: async (paths) => new Map(paths.map((p) => [p, SRC])),
+      };
+      const c = markerCandidates(outline, lines(SRC), { rustTraits: true });
+      const cache = emptyCache();
+      await fillMarkers("/p/a.rs", c, ALL, deps, cache);
+      expect(
+        cachedMarkers(c, ALL, cache)
+          .filter((m) => m.kind === "implementing" || m.kind === "overriding")
+          .map((m) => [m.line, m.kind]),
+      ).toEqual([
+        [3, "implementing"],
+        [6, "implementing"],
+        [8, "implementing"],
+        [9, "implementing"],
+      ]);
+    });
   });
 
   it("asks nothing of the ↑ group when it is off", async () => {

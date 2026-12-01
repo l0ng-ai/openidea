@@ -111,43 +111,43 @@ export function markerCandidates(
     for (const it of items) {
       const prefix = () => declarationPrefix(it, lineText);
       const at = it.selection_range.start;
-      // Rust: an `impl Trait for Type` block and its methods implement the trait; an inherent
-      // `impl Type` gets nothing.
-      if (options.rustTraits && RUST_IMPL.test(it.name)) {
-        const header = rustImplHeader(lineText(at.line));
-        if (header?.trait) {
-          const goto = (kind: "declaration" | "definition", line: number, col: number) => ({ kind, line, col });
+      // Rust: an `impl Trait for Type` block (the syntax tree names the trait: `implements`) and its
+      // methods implement the trait; an inherent `impl Type` gets nothing.
+      if (options.rustTraits && it.implements) {
+        const head = it.implements.start;
+        const goto = (kind: "declaration" | "definition", line: number, col: number) => ({ kind, line, col });
+        out.push({
+          symbol: it.name,
+          name:
+            rustImplType(it.name) ?? /[\p{L}_][\p{L}\p{N}_]*/u.exec(lineText(at.line).slice(at.col))?.[0] ?? it.name,
+          line: head.line,
+          col: head.col,
+          method: false,
+          abstract: false,
+          inheritable: false,
+          overriding: false,
+          owner: null,
+          superGoto: goto("definition", head.line, head.col),
+        });
+        for (const m of it.children) {
+          if (m.kind !== "method" && m.kind !== "function") continue;
+          const mat = m.selection_range.start;
           out.push({
-            symbol: it.name,
-            name: header.type,
-            line: at.line,
-            col: at.col,
-            method: false,
+            symbol: m.name,
+            name: m.name,
+            line: mat.line,
+            col: mat.col,
+            method: true,
             abstract: false,
             inheritable: false,
             overriding: false,
-            owner: null,
-            superGoto: goto("definition", at.line, header.trait.col),
+            owner: head,
+            superGoto: goto("declaration", mat.line, mat.col),
           });
-          for (const m of it.children) {
-            if (m.kind !== "method" && m.kind !== "function") continue;
-            const mat = m.selection_range.start;
-            out.push({
-              symbol: m.name,
-              name: m.name,
-              line: mat.line,
-              col: mat.col,
-              method: true,
-              abstract: false,
-              inheritable: false,
-              overriding: false,
-              owner: at,
-              superGoto: goto("declaration", mat.line, mat.col),
-            });
-          }
         }
         continue;
       }
+      if (options.rustTraits && RUST_IMPL.test(it.name)) continue;
       // Go: named types and their methods (`(*Square).Area`, outside the type) only satisfy
       // interfaces; nothing extends them.
       if (options.implicitInterfaces && !parent && IMPLICIT_KINDS.has(it.kind)) {
@@ -230,51 +230,77 @@ function skipAngles(text: string, from: number): number {
 
 const RUST_IDENT = /[\p{L}_][\p{L}\p{N}_]*/gu;
 
-/**
- * The header of a Rust `impl` on one line: the trait's last path segment (where go-to-definition
- * lands; null for an inherent impl) and the name of the implementing type. Null when the line holds
- * no impl header.
- */
-export function rustImplHeader(text: string): { trait: { name: string; col: number } | null; type: string } | null {
-  const impl = /\bimpl\b/.exec(text);
+/** Name of the type a Rust `impl [Trait for] Type` header (one or several lines joined) implements for; null without an `impl`. */
+export function rustImplType(header: string): string | null {
+  const impl = /^\s*(?:unsafe\s+)?impl\b\s*/.exec(header);
   if (!impl) return null;
-  let start = skipAngles(text, impl.index + 4 + (/^\s*/.exec(text.slice(impl.index + 4))?.[0].length ?? 0));
-  start += /^[\s!]*/.exec(text.slice(start))![0].length;
-  // The first `for` outside brackets splits the trait from the type.
+  const rest = header.slice(impl[0].length);
+  const body = rest.slice(skipAngles(rest, 0));
   let depth = 0;
   let split = -1;
-  for (let i = start; i < text.length && split < 0; i++) {
-    const c = text[i]!;
-    if ("<([".includes(c)) depth++;
-    else if (">)]".includes(c) && text[i - 1] !== "-") depth--;
-    else if (c === "{") break;
-    else if (depth === 0 && /^\s+for\s/.test(text.slice(i, i + 5))) split = i;
-  }
-  const typeText = text.slice(split < 0 ? start : split).replace(/^\s+for\s+/, "");
-  const type = typeText.replace(/\s*(\{.*|\bwhere\b.*)$/, "").replace(/^(?:&\s*(?:'\w+\s+)?(?:mut\s+)?|dyn\s+)+/, "");
-  const typeName = [...type.replace(/<.*$/, "").matchAll(RUST_IDENT)].pop()?.[0] ?? type.trim();
-  if (split < 0) return { trait: null, type: typeName };
-  const path = text.slice(start, split).replace(/<[^]*$/, "");
-  const last = [...path.matchAll(RUST_IDENT)].pop();
-  if (!last) return null;
-  return { trait: { name: last[0], col: start + last.index }, type: typeName };
-}
-
-/** Whether the Rust trait function at `target` has no body: its signature ends with `;` before any `{`. */
-export function isRequiredRustFn(lines: readonly string[] | null | undefined, target: Location): boolean {
-  if (!lines) return false;
-  let depth = 0;
-  for (let l = target.range.start.line; l < Math.min(lines.length, target.range.start.line + 12); l++) {
-    const text = lines[l] ?? "";
-    for (let i = l === target.range.start.line ? target.range.start.col : 0; i < text.length; i++) {
-      const c = text[i]!;
-      if ("([".includes(c)) depth++;
-      else if (")]".includes(c)) depth--;
-      else if (depth === 0 && c === ";") return true;
-      else if (depth === 0 && c === "{") return false;
+  let end = body.length;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i]!;
+    if ("<([{".includes(c)) depth++;
+    else if (">)]}".includes(c) && body[i - 1] !== "-") depth--;
+    else if (depth === 0 && split < 0 && /^\s+for\s/.test(body.slice(i, i + 5))) split = i;
+    else if (depth === 0 && /^\swhere\b/.test(body.slice(i, i + 7))) {
+      end = i;
+      break;
     }
   }
-  return false;
+  const type = body
+    .slice(split < 0 ? 0 : split, end)
+    .replace(/^\s+for\s+/, "")
+    .replace(/^(?:&\s*(?:'\w+\s+)?(?:mut\s+)?|dyn\s+)+/, "");
+  return [...type.replace(/<[^]*$/, "").matchAll(RUST_IDENT)].pop()?.[0] ?? null;
+}
+
+/**
+ * The `impl` header starting on `code[line]` (comment-free lines; it may continue on the following
+ * ones): the type it implements for and where its body opens. `{` inside brackets (`Trait<{ N }>`)
+ * is not the body.
+ */
+function rustImplHeader(code: readonly CodeLine[], line: number): { name: string; line: number; end: number } | null {
+  let depth = 0;
+  let text = "";
+  for (let l = line; l < code.length - 1 && l < line + 12; l++) {
+    const t = code[l] ?? "";
+    for (let i = 0; i < t.length; i++) {
+      const c = t[i]!;
+      if (c === "{" && depth === 0) {
+        const name = rustImplType(text);
+        return name ? { name, line: l, end: i } : null;
+      }
+      if ("<([{".includes(c)) depth++;
+      else if (">)]}".includes(c) && t[i - 1] !== "-") depth--;
+      text += c;
+    }
+    text += " ";
+  }
+  return null;
+}
+
+/**
+ * Whether the Rust trait method `target` has no default body: its item in the trait file's
+ * `outline` ends with `;`. Unknown (no outline, item or file) counts as required.
+ */
+export function rustRequired(
+  outline: readonly OutlineItem[] | null,
+  target: Location,
+  lines: readonly string[] | null | undefined,
+): boolean {
+  const find = (items: readonly OutlineItem[]): OutlineItem | null => {
+    for (const it of items) {
+      const { start } = it.selection_range;
+      if (start.line === target.range.start.line && start.col === target.range.start.col) return it;
+      const inner = find(it.children);
+      if (inner) return inner;
+    }
+    return null;
+  };
+  const found = outline && lines ? find(outline) : null;
+  return found && lines ? rustBodyless(found, (l) => lines[l] ?? "") : true;
 }
 
 /** Servers answer an implementation request on a declaration with the declaration itself too. */
@@ -283,7 +309,7 @@ export function withoutSelf(path: string, c: MarkerCandidate, targets: readonly 
 }
 
 const TYPE_DECLARATION =
-  /\b(?:class|interface|trait|object|struct|enum|record|impl)\s+([\p{L}_$][\p{L}\p{N}_$]*)|^\s*type\s+([\p{L}_][\p{L}\p{N}_]*)(?:\[[^\]]*\])?\s+(?:interface|struct)\b/u;
+  /\b(?:class|interface|trait|object|struct|enum|record)\s+([\p{L}_$][\p{L}\p{N}_$]*)|^\s*type\s+([\p{L}_][\p{L}\p{N}_]*)(?:\[[^\]]*\])?\s+(?:interface|struct)\b/u;
 /** A Go method's receiver type: `func (s *Square) Area()`. */
 const GO_RECEIVER = /^\s*func\s*\(\s*(?:[\p{L}_][\p{L}\p{N}_]*\s+)?\*?\s*([\p{L}_][\p{L}\p{N}_]*)/u;
 
@@ -301,6 +327,7 @@ type CodeLine = string | null;
 export function enclosingType(lines: readonly string[] | null | undefined, target: Location): string | null {
   if (!lines) return null;
   const targetLine = lines[target.range.start.line] ?? "";
+  const rust = target.path.endsWith(".rs");
   const receiver = GO_RECEIVER.exec(targetLine)?.[1];
   if (receiver) return receiver;
   const from = Math.max(0, target.range.start.line - 2000);
@@ -325,15 +352,23 @@ export function enclosingType(lines: readonly string[] | null | undefined, targe
     // A single-line docstring (fences open and close on the line) is text too.
     if (FENCES.some((f) => text.includes(f)) || /^\s*(\*|\/\*)/.test(line)) continue;
     code[l - from] = text;
-    // `impl<T> Trait for Type<T>` holds the methods of `Type`, whatever its generics and `where` lines.
-    const impl = /^\s*(?:unsafe\s+)?impl\b/.test(text) ? rustImplHeader(text) : null;
-    const m = impl ? null : TYPE_DECLARATION.exec(text);
-    if (impl) declarations.push({ line: l - from, end: text.indexOf("impl") + 4, name: impl.type, braced: true });
-    else if (m) declarations.push({ line: l - from, end: m.index + m[0].length, name: (m[1] ?? m[2])! });
+    // Rust: `impl<T> Trait for Type<T>` holds the methods of `Type`, whatever its generics, `where`
+    // lines and line breaks (resolved below, once the lines after the `impl` are known).
+    if (rust && /^\s*(?:unsafe\s+)?impl\b/.test(text)) {
+      declarations.push({ line: l - from, end: 0, name: "", braced: true });
+      continue;
+    }
+    const m = TYPE_DECLARATION.exec(text);
+    if (m) declarations.push({ line: l - from, end: m.index + m[0].length, name: (m[1] ?? m[2])! });
   }
   code.push(targetLine);
+  for (const d of declarations) {
+    if (d.name) continue;
+    const header = rustImplHeader(code, d.line);
+    Object.assign(d, header ?? { name: "" });
+  }
   const col = target.range.start.col;
-  for (const d of declarations.reverse()) if (bodyHolds(code, d.line, d.end, col, d.braced)) return d.name;
+  for (const d of declarations.reverse()) if (d.name && bodyHolds(code, d.line, d.end, col, d.braced)) return d.name;
   return null;
 }
 
@@ -458,16 +493,16 @@ export function implementsMarker(
 
 /**
  * ↑ marker of a Rust `impl Trait for Type` block, or of one of its methods: "Implements" the trait
- * (method), or "Overrides" a trait method that has a default body.
+ * (method), or "Overrides" a trait method that has a default body (`implementing` tells which).
  */
 export function rustSupersMarker(
   c: MarkerCandidate,
   targets: readonly Location[],
   files: ReadonlyMap<string, string[] | null>,
+  implementing: boolean,
 ): LineMarker | null {
   if (!c.method) return implementsMarker(c, targets, files);
   if (!targets.length) return null;
-  const implementing = targets.some((t) => isRequiredRustFn(files.get(t.path), t));
   const owners = nameList(targets.map((t) => targetName(files.get(t.path), t, true)));
   return {
     kind: implementing ? "implementing" : "overriding",

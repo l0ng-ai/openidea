@@ -52,6 +52,7 @@ import {
   implementsMarker,
   inheritorsMarker,
   markerCandidates,
+  rustRequired,
   rustSupersMarker,
   supersMarker,
   withoutSelf,
@@ -204,11 +205,17 @@ interface CacheEntry {
 export interface MarkerCache {
   entries: Map<string, CacheEntry>;
   unsupported: Set<MarkerGroup>;
+  /** Go-to kinds (Rust's ↑ markers) the server cannot answer: each is remembered apart from the other. */
+  unsupportedGotos: Set<GotoKind>;
   /** The Python inheritance graph for this document version, fetched once per cache. */
   inheritance?: Promise<ClassInheritance[] | null>;
 }
 
-export const emptyCache = (): MarkerCache => ({ entries: new Map(), unsupported: new Set() });
+export const emptyCache = (): MarkerCache => ({
+  entries: new Map(),
+  unsupported: new Set(),
+  unsupportedGotos: new Set(),
+});
 
 /**
  * Asks the server about the `candidates` not in `cache` yet (only the enabled
@@ -245,7 +252,12 @@ export async function fillMarkers(
     ? candidates.filter((c) => c.implicit && cache.entries.get(candidateKey(c))?.supers === undefined)
     : [];
   const viaGoto = askSupers
-    ? candidates.filter((c) => c.superGoto && cache.entries.get(candidateKey(c))?.supers === undefined)
+    ? candidates.filter(
+        (c) =>
+          c.superGoto &&
+          !cache.unsupportedGotos.has(c.superGoto.kind) &&
+          cache.entries.get(candidateKey(c))?.supers === undefined,
+      )
     : [];
 
   let implementations: Location[][] = [];
@@ -387,10 +399,10 @@ export async function fillMarkers(
   // Rust: the trait of an impl block and the trait method of an impl method, one batch per request kind.
   const gotoAnswers = new Map<MarkerCandidate, Location[]>();
   if (viaGoto.length && deps.gotos) {
-    try {
-      for (const kind of ["definition", "declaration"] as const) {
-        const group = viaGoto.filter((c) => c.superGoto!.kind === kind);
-        if (!group.length) continue;
+    for (const kind of ["definition", "declaration"] as const) {
+      const group = viaGoto.filter((c) => c.superGoto!.kind === kind);
+      if (!group.length) continue;
+      try {
         // One after the other: the pass shares one request id, and beginning it again cancels the first.
         // oxlint-disable-next-line no-await-in-loop -- sequential by design (shared request id)
         const found = await deps.gotos(
@@ -398,11 +410,10 @@ export async function fillMarkers(
           group.map((c) => ({ line: c.superGoto!.line, col: c.superGoto!.col })),
         );
         group.forEach((c, i) => gotoAnswers.set(c, found[i] ?? []));
+      } catch (e) {
+        if (isCancelled(e)) throw e;
+        if (isUnavailable(e)) cache.unsupportedGotos.add(kind);
       }
-    } catch (e) {
-      if (isCancelled(e)) throw e;
-      if (isUnavailable(e)) cache.unsupported.add("supers");
-      gotoAnswers.clear();
     }
   }
 
@@ -418,7 +429,31 @@ export async function fillMarkers(
     if (supers[i]!.length) entry(c).supers = supersMarker(c, supers[i]!, files);
   });
   implicit.forEach((c, i) => (entry(c).supers = implementsMarker(c, withoutSelf(path, c, satisfied[i] ?? []), files)));
-  for (const [c, found] of gotoAnswers) entry(c).supers = rustSupersMarker(c, withoutSelf(path, c, found), files);
+  await Promise.all(
+    [...gotoAnswers].map(async ([c, found]) => {
+      const targets = withoutSelf(path, c, found);
+      const required = c.method && targets.length ? await anyRequired(targets, files, deps.supers) : false;
+      entry(c).supers = rustSupersMarker(c, targets, files, required);
+    }),
+  );
+}
+
+/** Whether one of the trait methods at `targets` is required (declared without a body), by its trait file's outline. */
+async function anyRequired(
+  targets: readonly Location[],
+  files: ReadonlyMap<string, string[] | null>,
+  supers: SuperDeps,
+): Promise<boolean> {
+  const required = await Promise.all(
+    targets.map(async (t) => {
+      const outline = await supers.outline(t.path).catch((e) => {
+        if (isCancelled(e)) throw e;
+        return null;
+      });
+      return rustRequired(outline, t, files.get(t.path));
+    }),
+  );
+  return required.some(Boolean);
 }
 
 // One entry per declaration line: the server and the graph may point at the same
@@ -738,6 +773,17 @@ export function markerBatches(
   return batches;
 }
 
+/** Candidates one pass asks right away: a Rust ↑ lookup costs a request each, so only those near the viewport. */
+export function eagerCandidates(
+  candidates: readonly MarkerCandidate[],
+  firstVisible: number,
+  lastVisible: number,
+): MarkerCandidate[] {
+  const first = firstVisible - MARGIN_LINES;
+  const last = lastVisible + MARGIN_LINES;
+  return candidates.filter((c) => !c.superGoto || (c.line >= first && c.line <= last));
+}
+
 class MarkersPlugin {
   private refresh = debounce(() => void this.run(), DEBOUNCE_MS);
   private generation = 0;
@@ -777,6 +823,9 @@ class MarkersPlugin {
     if (u.docChanged) {
       // Other documents' markers may depend on this one.
       changes++;
+      // A running pass stops before its next request instead of waiting for the debounce.
+      this.generation++;
+      this.cancelRequest();
       this.refresh();
     } else if (u.viewportChanged || (this.skipped && shownAgain(u))) this.refresh();
     // A local Gutter Icons override can enable requests the global setting suppresses.
@@ -832,11 +881,18 @@ class MarkersPlugin {
       }
       const { candidates, items } = entry.outline;
       const { from, to } = view.viewport;
-      const batches = markerBatches(candidates, text.lineAt(from).number - 1, text.lineAt(to).number - 1);
+      const [first, last] = [text.lineAt(from).number - 1, text.lineAt(to).number - 1];
+      const batches = markerBatches(eagerCandidates(candidates, first, last), first, last);
       for (const batch of batches) {
         const request = (this.request = nextRequestId());
         // oxlint-disable-next-line no-await-in-loop -- batches are ordered; cancellation, staleness and UI updates follow each
-        await fillMarkers(ctx.path, batch, groups, markerDeps(ctx, items, request, entry.cache), entry.cache);
+        await fillMarkers(
+          ctx.path,
+          batch,
+          groups,
+          markerDeps(ctx, items, request, entry.cache, () => !stale()),
+          entry.cache,
+        );
         if (this.request === request) this.request = null;
         if (stale()) return;
         this.show(place(text, cachedMarkers(candidates, groups, entry.cache)));
@@ -874,18 +930,19 @@ export function markerDeps(
   items: OutlineItem[],
   request: RequestId,
   cache: MarkerCache,
+  wanted?: () => boolean,
 ): MarkerDeps {
   const supertypes = new Map<string, Promise<HierarchyItem[]>>();
   const subtypes = new Map<string, Promise<HierarchyItem[]>>();
   const outlines = new Map<string, Promise<OutlineItem[]>>([[ctx.path, Promise.resolve(items)]]);
   const hierarchy = (doc: number, pos: Pos, direction: "incoming" | "outgoing") =>
-    lspRequest(() => commands.lspTypeHierarchy(doc, pos, direction));
+    lspRequest(() => commands.lspTypeHierarchy(doc, pos, direction), wanted);
   return {
-    implementations: (positions) => lspRequest(() => commands.lspImplementations(request, ctx.doc, positions)),
+    implementations: (positions) => lspRequest(() => commands.lspImplementations(request, ctx.doc, positions), wanted),
     // rust-analyzer answers no type hierarchy: ↑ markers ask where a trait / trait method is declared.
     gotos:
       ctx.language === "rust"
-        ? (kind, positions) => lspRequest(() => commands.lspGotos(request, ctx.doc, kind, positions))
+        ? (kind, positions) => lspRequest(() => commands.lspGotos(request, ctx.doc, kind, positions), wanted)
         : undefined,
     supers: {
       supertypes: (path, pos) => {
@@ -918,7 +975,8 @@ export function markerDeps(
       },
       outline: (path) => {
         let p = outlines.get(path);
-        if (!p) outlines.set(path, (p = withDocument(path, (doc) => lspRequest(() => commands.docOutline(doc)))));
+        if (!p)
+          outlines.set(path, (p = withDocument(path, (doc) => lspRequest(() => commands.docOutline(doc), wanted))));
         return p;
       },
     },

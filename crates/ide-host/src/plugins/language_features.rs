@@ -447,6 +447,7 @@ pub(crate) fn outline(items: Vec<DocumentSymbol>) -> Vec<ide_core::OutlineItem> 
                 selection_range: i.selection_range,
                 children: vec![],
                 visibility: None,
+                implements: None,
             })
         })
         .collect();

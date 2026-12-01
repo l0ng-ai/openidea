@@ -814,6 +814,7 @@ pub fn document_symbols(conv: &Conv, path: &Path, r: lsp::DocumentSymbolResponse
                         selection_range: range,
                         children: Vec::new(),
                         visibility: None,
+                        implements: None,
                     }
                 })
                 .collect();
@@ -833,6 +834,7 @@ fn document_symbol(conv: &Conv, path: &Path, s: lsp::DocumentSymbol) -> OutlineI
         selection_range: conv.range(path, s.selection_range),
         children: s.children.unwrap_or_default().into_iter().map(|c| document_symbol(conv, path, c)).collect(),
         visibility: None,
+        implements: None,
     }
 }
 

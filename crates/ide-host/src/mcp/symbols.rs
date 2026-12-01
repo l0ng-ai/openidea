@@ -668,6 +668,7 @@ mod tests {
             selection_range: Range::new(range.start, range.start),
             children,
             visibility: None,
+            implements: None,
         };
         let method = outline(
             "total",

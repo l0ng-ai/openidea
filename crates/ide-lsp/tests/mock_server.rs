@@ -4344,6 +4344,12 @@ async fn goto_each_asks_the_requested_method_per_position() {
     assert_eq!(found[0].iter().map(|l| l.range.start.line).collect::<Vec<_>>(), vec![0]);
     assert!(found[1].is_empty());
     assert_eq!(s.requested("textDocument/declaration").len(), 2);
+    // A cancelled pass asks nothing more.
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    let err = h.mgr.goto_each(GotoKind::Declaration, doc, &[Pos::new(1, 20)], cancelled).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
+    assert_eq!(s.requested("textDocument/declaration").len(), 2);
     // The server does not advertise definitions: an unavailable server is not "no declarations".
     let err = h.mgr.goto_each(GotoKind::Definition, doc, &[Pos::new(1, 20)], Default::default()).await.unwrap_err();
     assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
