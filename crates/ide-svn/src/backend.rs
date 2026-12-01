@@ -222,7 +222,9 @@ impl WorkingCopy {
             .filter(|e| !artifacts.contains(&e.path))
             .filter_map(|e| {
                 let kind = change_kind(e)?;
-                if parents.contains(Path::new(&e.path)) && !own_change(e) {
+                // A folder is shown through the changes below it, unless it is a change of its
+                // own, or a copy or move: its unchanged files are not listed then.
+                if parents.contains(Path::new(&e.path)) && !own_change(e) && !e.copied {
                     return None;
                 }
                 let path = PathBuf::from(&e.path);
@@ -919,14 +921,22 @@ impl Backend for WorkingCopy {
     fn move_to_changelist(&self, paths: &[PathBuf], id: &str) -> IdeResult<()> {
         let changed = self.entries_of(paths)?;
         let mut chosen = Vec::new();
-        for path in self.inside(paths).into_iter().filter(|p| p.is_file()) {
-            let versioned = match changed.iter().find(|e| Path::new(&e.path) == path.as_path()) {
-                Some(e) => !matches!(e.item.as_str(), "unversioned" | "ignored" | "external"),
+        // Files only: svn keeps no folders in lists. A deleted file is no longer on disk.
+        for path in self.inside(paths).into_iter().filter(|p| !p.is_dir()) {
+            match changed.iter().find(|e| Path::new(&e.path) == path.as_path()) {
+                Some(e) if matches!(e.item.as_str(), "unversioned" | "ignored" | "external") => {}
+                Some(e) => {
+                    // A rename's row stands for both halves; a commit of the list needs both.
+                    chosen.extend(e.moved_from.iter().map(PathBuf::from));
+                    chosen.push(path);
+                }
                 // An unchanged file is not in `svn status`; it can be in a list too.
-                None => self.run(&[args(["info", "--xml"]), vec![target(&path)]].concat()).is_ok(),
-            };
-            if versioned {
-                chosen.push(path);
+                None if path.is_file()
+                    && self.run(&[args(["info", "--xml"]), vec![target(&path)]].concat()).is_ok() =>
+                {
+                    chosen.push(path)
+                }
+                None => {}
             }
         }
         if chosen.is_empty() {
