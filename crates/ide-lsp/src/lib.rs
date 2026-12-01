@@ -58,7 +58,7 @@ pub use jdtls::stream_trace::JdtStreamTracer;
 pub use kotlin_lsp::{KotlinDebugServer, KotlinDebugUnavailable};
 pub use launch::{LaunchError, Launcher, ProcessLauncher};
 pub use message_requests::answer as answer_message_request;
-pub use notebook::{NotebookCell, NotebookCellDoc, cell_uri};
+pub use notebook::{NotebookCell, NotebookCellDoc, NotebookCellText, cell_uri};
 pub use plugin_requests::plugin_method_allowed;
 pub use scope::{CandidateFiles, CandidateFn, CandidateQuery, MAX_CANDIDATES};
 pub use uri::{path_to_uri_string, uri_target, uri_to_path};
@@ -1598,10 +1598,20 @@ impl LspManager {
         cancel: Option<&CancellationToken>,
         timeout: Duration,
     ) -> IdeResult<R> {
-        let params = serde_json::to_value(params).map_err(|e| IdeError::internal(e.to_string()))?;
+        let mut params = serde_json::to_value(params).map_err(|e| IdeError::internal(e.to_string()))?;
+        // ImplementationParams accepts an optional client work-done token. Servers
+        // may report on it even when implementationProvider is advertised as `true`.
+        let progress = (method == "textDocument/implementation")
+            .then(|| t.server.track_request_progress(t.run.generation, self.sink(), cancel));
+        let cancel = if let Some(progress) = &progress {
+            params["workDoneToken"] = json!(progress.wire_token());
+            Some(progress.cancel.clone())
+        } else {
+            cancel.cloned()
+        };
         let stamp = self.injected_request_stamp(&params);
         let fut = async {
-            let mut value = t.run.peer.request::<Value, Value>(method, params, cancel.cloned()).await?;
+            let mut value = t.run.peer.request::<Value, Value>(method, params, cancel).await?;
             virtual_doc::normalize_uris(&mut value);
             serde_json::from_value(value).map_err(|e| RpcError::Protocol(format!("{method}: {e}")))
         };
@@ -3395,10 +3405,17 @@ impl LspManager {
             if changes.is_empty() {
                 continue;
             }
+            // jdtls rebuilds a source file that changed on disk but keeps the diagnostics of the
+            // open files it checked before: a reference to a class another tool adds after
+            // rewriting the open file stays "cannot be resolved" until the file is reopened.
+            // Sending the open files again makes it check them against the new sources.
+            let recheck_open = jdtls && changes.iter().any(|(p, _)| p.extension().is_some_and(|e| e == "java"));
             let changes: Vec<Value> =
                 changes.iter().map(|(p, c)| json!({ "uri": uri::path_to_uri(p), "type": *c as u8 })).collect();
             if let Err(e) = run.peer.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes })) {
                 tracing::debug!("{}: didChangeWatchedFiles: {e}", s.name);
+            } else if recheck_open {
+                self.resync_documents(&s, run.generation);
             }
         }
     }

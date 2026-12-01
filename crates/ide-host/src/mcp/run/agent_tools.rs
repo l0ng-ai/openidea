@@ -137,6 +137,7 @@ crashed, stoppedByAgent, stoppedByUser or startFailed; `exitCode`; `crash` with 
 process) and its output so far.{OUTPUT}{SEQUENCE}{INTERVENTIONS}"
         ),
         |call| async move {
+            call.needs_window()?;
             let name = tab_name(&call.str("name")?)?;
             let command = call.str("command")?;
             if command.trim().is_empty() {

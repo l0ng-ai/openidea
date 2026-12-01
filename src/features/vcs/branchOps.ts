@@ -17,6 +17,7 @@ import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
 import { openWorktree } from "./openWorktree";
+import { githubHttpsFailureHelp } from "./githubHttpsFailure";
 import { activeRepository } from "./activeRepository";
 import { ask, confirmChecked } from "@/workbench/messages";
 import { branchNamePrefixes, isFavoriteBranch, isProtectedBranch, pushRecent, shortRemoteName } from "./branches";
@@ -1460,6 +1461,11 @@ export async function updateBranches(targets: readonly BranchUpdateTarget[]) {
     const results = await runBranchUpdates(new Map([...byRepo].map(([repo, names]) => [repo, [...names]])));
     if (!results || useProject.getState().project !== project) return;
     const { lines, ...summary } = branchUpdateSummary(results, heads.length > 1);
+    const help = await githubHttpsFailureHelp(
+      results.flatMap((r) => (r.status === "failed" && r.message ? [r.message] : [])),
+    );
+    if (useProject.getState().project !== project) return;
+    if (help) lines.push(help.message);
     const body = createElement(Fragment, null, ...lines.map((line) => createElement("div", { key: line }, line)));
     const worktrees = [...new Set(results.flatMap((r) => (r.status === "failed" && r.worktree ? [r.worktree] : [])))];
     notifications().notify({
@@ -1468,10 +1474,13 @@ export async function updateBranches(targets: readonly BranchUpdateTarget[]) {
       userInitiated: true,
       ...summary,
       body,
-      actions: worktrees.map((path) => {
-        const name = repoName(path);
-        return { label: tx`Open Worktree ${name}`, run: () => void openWorktree(path, true) };
-      }),
+      actions: [
+        ...worktrees.map((path) => {
+          const name = repoName(path);
+          return { label: tx`Open Worktree ${name}`, run: () => void openWorktree(path, true) };
+        }),
+        ...(help ? [help.action] : []),
+      ],
     });
   }
   if (current.length && useProject.getState().project === project) await runRemoteRound(current);

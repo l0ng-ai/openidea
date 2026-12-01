@@ -34,6 +34,8 @@ import { SwiftPage } from "../languages/LanguagePages";
 import { DEFAULT_SETTINGS } from "../model/schema";
 import { openSettings } from "../model/staging";
 
+const PAGE_CONTEXT = { pageId: "languages.swift", scope: "project" } as const;
+
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
@@ -46,7 +48,7 @@ describe("Swift settings page", () => {
     useProject.setState({ settings, project: null });
     openSettings("languages.swift");
     render(
-      <PageContext.Provider value={{ pageId: "languages.swift", scope: "project" }}>
+      <PageContext.Provider value={PAGE_CONTEXT}>
         <SwiftPage />
       </PageContext.Provider>,
     );

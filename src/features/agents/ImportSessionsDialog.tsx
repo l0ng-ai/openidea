@@ -16,7 +16,7 @@ import {
 } from "./store";
 import styles from "./Agents.module.css";
 
-/** The backend lists at most this many sessions, newest first. */
+/** At most this many matching sessions are shown at once, newest first. */
 const LISTED_MAX = 50;
 const ROW = 24;
 
@@ -74,7 +74,7 @@ function ImportSessionsDialog() {
   const [frozen, setFrozen] = useState<Row[] | null>(null);
   const abort = useRef<AbortController | null>(null);
 
-  const rows = useMemo<Row[]>(() => {
+  const matched = useMemo<Row[]>(() => {
     const q = query.trim().toLowerCase();
     return external
       .map((s) => ({
@@ -87,8 +87,15 @@ function ImportSessionsDialog() {
         updatedMs: s.updatedMs ?? 0,
       }))
       .filter((r) => !importing.has(r.key))
-      .filter((r) => !q || r.title.toLowerCase().includes(q) || r.folder.toLowerCase().includes(q));
+      .filter(
+        (r) =>
+          !q ||
+          r.title.toLowerCase().includes(q) ||
+          r.folder.toLowerCase().includes(q) ||
+          r.sessionId.toLowerCase().includes(q),
+      );
   }, [external, importing, query, root]);
+  const rows = useMemo(() => matched.slice(0, LISTED_MAX), [matched]);
   const view = frozen ?? rows;
 
   // The lead is drawn as selected: keep it on a selected row the list still shows, else on none.
@@ -192,7 +199,7 @@ function ImportSessionsDialog() {
                 ? tx`Forking ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…`
                 : tx`Importing ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…`}
             </span>
-          ) : shown && external.length >= LISTED_MAX ? (
+          ) : shown && matched.length > LISTED_MAX ? (
             <span className={styles.chooserHint}>
               <T>Only the 50 most recent sessions are shown.</T>
             </span>

@@ -225,7 +225,9 @@ pub fn container_config(config: &RunConfig, run: &ContainerRun) -> IdeResult<Run
                 args.push("--no-TTY".into());
             }
         }
-        RunTargetKind::Ssh => return Err(IdeError::internal("an SSH target does not run in a container")),
+        RunTargetKind::Ssh | RunTargetKind::Wsl => {
+            return Err(IdeError::internal("this run target does not run in a container"));
+        }
     }
     args.extend(["--name".into(), run.name.to_owned(), "--label".into(), format!("openidea.run={}", config.id)]);
     args.extend(["--workdir".into(), command.cwd.clone()]);
@@ -341,7 +343,7 @@ pub fn python_probe_args(target: &RunTarget, root: &Path, name: &str, code: &str
             }
             args.extend(["run", "--no-deps", "--no-TTY"].map(String::from));
         }
-        RunTargetKind::Ssh => {
+        RunTargetKind::Ssh | RunTargetKind::Wsl => {
             return Err(IdeError::invalid(format!("Run target '{}' is not a container", target.name)));
         }
     }

@@ -360,9 +360,46 @@ fn find_binary_in(
 }
 
 /// [`find_binary`], plus Xcode's toolchain on macOS (`xcrun -f lldb-dap`): Xcode ships
-/// lldb-dap without putting it on `PATH`.
+/// lldb-dap without putting it on `PATH`. Elsewhere lldb-dap may carry its LLVM version.
 pub fn resolve_binary(command: &str, cwd: &Path) -> Option<PathBuf> {
-    find_binary(command, cwd).or_else(|| xcrun_tool(command, cwd))
+    find_binary(command, cwd).or_else(|| xcrun_tool(command, cwd)).or_else(|| {
+        (command == "lldb-dap" && !cfg!(windows))
+            .then(|| versioned_lldb_dap(&search_dirs(cwd), Path::new("/usr/lib")))
+            .flatten()
+    })
+}
+
+/// Debian and Ubuntu install LLVM's lldb-dap as `lldb-dap-18` (`lldb-vscode-14` before
+/// LLVM 18 renamed it; same protocol) on `PATH`, or only as `/usr/lib/llvm-18/bin/lldb-dap`.
+/// The newest LLVM wins.
+fn versioned_lldb_dap(dirs: &[PathBuf], lib: &Path) -> Option<PathBuf> {
+    let version = |name: &str| -> Option<u32> {
+        let v = name.strip_prefix("lldb-dap-").or_else(|| name.strip_prefix("lldb-vscode-"))?;
+        v.parse().ok()
+    };
+    let mut found: Vec<(u32, PathBuf)> = Vec::new();
+    for dir in dirs {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if let Some(v) = path.file_name().and_then(|n| n.to_str()).and_then(version)
+                && is_executable(&path, false)
+            {
+                found.push((v, path));
+            }
+        }
+    }
+    for entry in std::fs::read_dir(lib).into_iter().flatten().flatten() {
+        let Some(v) = entry.file_name().to_str().and_then(|n| n.strip_prefix("llvm-")?.parse::<u32>().ok()) else {
+            continue;
+        };
+        for name in ["lldb-dap", "lldb-vscode"] {
+            let path = entry.path().join("bin").join(name);
+            if is_executable(&path, false) {
+                found.push((v, path));
+            }
+        }
+    }
+    found.into_iter().max_by_key(|(v, _)| *v).map(|(_, p)| p)
 }
 
 /// `cwd`, inside a project, picks the project's Xcode (`DEVELOPER_DIR`).
@@ -472,7 +509,7 @@ fn is_app_execution_alias(path: &Path) -> bool {
 
 /// GDB's DAP interpreter (`-i dap`) shipped in GDB 14; older ones exit with
 /// "Interpreter `dap' unrecognized".
-const GDB_MIN_MAJOR: u32 = 14;
+pub(crate) const GDB_MIN_MAJOR: u32 = 14;
 
 /// `(major, minor)` of the first version number in the output of `gdb --version`
 /// (`GNU gdb (GDB) 14.2`, `GNU gdb (Ubuntu 12.1-0ubuntu1~22.04.2) 12.1`, `GNU gdb
@@ -513,24 +550,29 @@ pub fn parse_gdb_version(output: &str) -> Option<(u32, u32)> {
 
 /// Probe the already resolved and verified executable with its launch environment.
 async fn gdb_version(binary: &Path, spec: &AdapterSpec) -> IdeResult<Option<(u32, u32)>> {
+    Ok(probe_gdb_version(binary, &spec.cwd, &spec.env).await)
+}
+
+/// `(major, minor)` of `binary --version`, run in `cwd` with `env`; `None` when it doesn't say.
+pub(crate) async fn probe_gdb_version(binary: &Path, cwd: &Path, env: &[(String, String)]) -> Option<(u32, u32)> {
     let mut probe = Command::new(binary);
-    if let Some(path) = adapter_path(&spec.env, &spec.cwd) {
+    if let Some(path) = adapter_path(env, cwd) {
         probe.env("PATH", path);
     }
-    probe.current_dir(&spec.cwd);
+    probe.current_dir(cwd);
     ide_core::process::prepare(probe.as_std_mut());
     let probe = probe
         .arg("--version")
-        .envs(spec.env.iter().cloned())
+        .envs(env.iter().cloned())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .output();
     let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(15), probe).await else {
-        return Ok(None);
+        return None;
     };
-    Ok(parse_gdb_version(&String::from_utf8_lossy(&out.stdout)))
+    parse_gdb_version(&String::from_utf8_lossy(&out.stdout))
 }
 
 /// Refuse old GDB versions and report whether launch must follow configurationDone.
@@ -1024,6 +1066,28 @@ mod tests {
         assert!(gdb.install_hint.as_deref().is_some_and(|h| h.contains("14")), "{gdb:?}");
         assert_eq!(default_type("gdb"), Some("gdb"));
         assert!(builtin("nope").is_none());
+    }
+
+    /// Debian/Ubuntu's versioned lldb-dap (and lldb-vscode before LLVM 18): the newest LLVM wins.
+    #[cfg(unix)]
+    #[test]
+    fn finds_versioned_lldb_dap() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = |p: &Path| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "").unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let (bin, lib) = (tmp.path().join("bin"), tmp.path().join("lib"));
+        exe(&bin.join("lldb-vscode-14"));
+        std::fs::write(bin.join("lldb-dap-99"), "").unwrap(); // not executable
+        assert_eq!(versioned_lldb_dap(std::slice::from_ref(&bin), &lib), Some(bin.join("lldb-vscode-14")));
+        exe(&lib.join("llvm-18/bin/lldb-dap"));
+        assert_eq!(versioned_lldb_dap(std::slice::from_ref(&bin), &lib), Some(lib.join("llvm-18/bin/lldb-dap")));
+        exe(&bin.join("lldb-dap-19"));
+        assert_eq!(versioned_lldb_dap(std::slice::from_ref(&bin), &lib), Some(bin.join("lldb-dap-19")));
+        assert_eq!(versioned_lldb_dap(&[], &tmp.path().join("none")), None);
     }
 
     /// The first version number of `gdb --version`'s first line, however the distro decorates it.

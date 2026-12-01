@@ -682,6 +682,28 @@ pub static TOOLS: &[ToolSpec] = &[
         needs: &[],
     },
     ToolSpec {
+        name: "phpantom",
+        display: "PHPantom",
+        kind: LanguageServer,
+        commands: &["phpantom_lsp"],
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "PHPantom-dev/phpantom_lsp" },
+            assets: &[
+                rule(Mac, Arm64, "phpantom_lsp-aarch64-apple-darwin.tar.gz"),
+                rule(Mac, X64, "phpantom_lsp-x86_64-apple-darwin.tar.gz"),
+                rule(Linux, Arm64, "phpantom_lsp-aarch64-unknown-linux-gnu.tar.gz"),
+                rule(Linux, X64, "phpantom_lsp-x86_64-unknown-linux-gnu.tar.gz"),
+                rule(Windows, Arm64, "phpantom_lsp-aarch64-pc-windows-msvc.zip"),
+                rule(Windows, X64, "phpantom_lsp-x86_64-pc-windows-msvc.zip"),
+            ],
+            locate: &["phpantom_lsp"],
+        },
+        fallback: None,
+        version: ver("phpantom_lsp"),
+        homepage: "https://github.com/PHPantom-dev/phpantom_lsp",
+        needs: &[],
+    },
+    ToolSpec {
         name: "phoxite",
         display: "Phoxite",
         kind: LanguageServer,

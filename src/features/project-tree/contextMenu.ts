@@ -18,6 +18,7 @@ import {
   type MenuGroupContext,
 } from "@/workbench/contributions";
 import type { FolderRole } from "@/platform/languageSettings";
+import { canAddAsLibrary, isLibraryNode, openAddAsLibraryDialog } from "./addLibrary";
 import { directoryRole, markDirectory } from "./markDirectory";
 import { fileColorMenu } from "./fileColor";
 import type { ProjectNode } from "./model";
@@ -453,6 +454,8 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
         shortcut: isModuleNode(single) ? keyLabel("project.open") : undefined,
       }),
     );
+  if (inProject && single && isLibraryNode(single))
+    push(delegated("file.projectStructure", "libraries", "Open Library Settings", { icon: "project-structure" }));
 
   push({ kind: "separator" });
 
@@ -491,6 +494,13 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
       ],
     });
   }
+  if (inProject && canAddAsLibrary(nodes))
+    push({
+      id: "addAsLibrary",
+      label: "Add as Library…",
+      icon: "library",
+      run: () => openAddAsLibraryDialog(nodes),
+    });
   if (inProject && single && !single.root && !single.placeholder && !single.group) {
     const color = fileColorMenu(single.path, single.dir);
     if (color) push(color);

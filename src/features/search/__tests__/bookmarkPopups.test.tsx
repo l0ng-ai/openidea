@@ -66,7 +66,9 @@ describe("Bookmarks popup", () => {
     expect(useBookmarks.getState().items.map((b) => b.line)).toEqual([5, 0]);
     fireEvent.keyDown(list, { key: "F2" });
     expect(useBookmarkPopups.getState().editing).toEqual({ path: "/p/a", line: 5 });
+    expect(screen.getByText("Description:")).toBeInTheDocument();
     const input = screen.getByLabelText("Description");
+    expect(input.closest("form")).toBeInTheDocument();
     fireEvent.change(input, { target: { value: "main" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(useBookmarks.getState().items[0]!.description).toBe("main");
@@ -223,6 +225,29 @@ describe("bookmark gutter", () => {
     });
     await act(() => new Promise((r) => setTimeout(r, 0)));
     expect(view.dom.querySelector(".cm-openidea-bookmarkMnemonic")?.textContent).toBe("Q");
+    view.destroy();
+  });
+
+  it("renders an IntelliJ-style bookmark and shows its label in the hover tooltip", () => {
+    set([
+      { path: "/p/a", line: 0, text: "const answer = 42;", created: 1 },
+      { path: "/p/a", line: 1, text: "return answer;", created: 2, mnemonic: "Q", description: "Main result" },
+      { path: "/p/a", line: 2, text: "", created: 3 },
+    ]);
+    const view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc: "const answer = 42;\nreturn answer;\n\nlast",
+        extensions: bookmarkGutter("/p/a", () => {}),
+      }),
+    });
+
+    const icon = view.dom.querySelector(".cm-openidea-bookmark");
+    expect(icon?.tagName.toLowerCase()).toBe("svg");
+    expect(icon?.getAttribute("width")).toBe("13");
+    expect(view.dom.querySelector(".cm-openidea-bookmarkMarker")?.getAttribute("title")).toBe("const answer = 42;");
+    expect(view.dom.querySelector(".cm-openidea-bookmarkMnemonic")?.getAttribute("title")).toBe("Main result");
+    expect(view.dom.querySelectorAll("[title='(empty line)']")).toHaveLength(1);
     view.destroy();
   });
 });

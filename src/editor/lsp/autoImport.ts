@@ -16,13 +16,21 @@ import { offsetsToRange, rangeToOffsets } from "./positions";
 import { featureBackoff } from "./availability";
 
 const IDLE_MS = 1500;
+/**
+ * C#'s add-import fix: Roslyn (csharp-ls) titles it with the directive itself,
+ * `using UnityEngine.SceneManagement;`, never with the word "import".
+ */
+export const CSHARP_USING_FIX = /^using (?:static )?[\w.]+;$/;
 const IMPORT_TITLE = /\bimport\b/i;
 const importBackoff = featureBackoff();
 
 /** The single import fix among `actions`, if exactly one exists. */
 export function unambiguousImport(actions: readonly CodeAction[]): CodeAction | null {
   const imports = actions.filter(
-    (a) => !a.disabledReason && IMPORT_TITLE.test(a.title) && (!a.kind || a.kind.startsWith("quickfix")),
+    (a) =>
+      !a.disabledReason &&
+      (IMPORT_TITLE.test(a.title) || CSHARP_USING_FIX.test(a.title)) &&
+      (!a.kind || a.kind.startsWith("quickfix")),
   );
   return imports.length === 1 ? imports[0]! : null;
 }

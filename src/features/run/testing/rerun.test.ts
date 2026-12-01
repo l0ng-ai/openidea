@@ -244,6 +244,15 @@ describe("rerunFailedConfig", () => {
     ]);
   });
 
+  it("jvm: a failed invocation of a parameterized test reruns its method", async () => {
+    expect(
+      (await rerunFailedConfig(cfg("gradle", "./gradlew", ["test"]), [
+        ["com.a.FooTest", "add", "[2] b"],
+        ["com.a.FooTest", "add", "[3] c"],
+      ]))!.args,
+    ).toEqual(["test", "--tests", "com.a.FooTest.add"]);
+  });
+
   it("maven: a rerun replaces the previous selection and lets modules without the tests pass", async () => {
     const narrowed = cfg("maven", "./mvnw", [
       "test",

@@ -72,7 +72,8 @@ fn replace_root(s: &str, root: &str, remote: &str) -> String {
             out.push_str(remote);
             if root.contains('\\') {
                 let end = after
-                    .find(|c: char| c.is_whitespace() || matches!(c, ';' | ',' | '"' | '\''))
+                    // `:` too: past the drive letter, it only separates a POSIX path list.
+                    .find(|c: char| c.is_whitespace() || matches!(c, ';' | ':' | ',' | '"' | '\''))
                     .unwrap_or(after.len());
                 out.push_str(&after[..end].replace('\\', "/"));
                 after = &after[end..];
@@ -191,7 +192,7 @@ pub fn debugpy_probe(debug: &RemoteCommand, bootstrap: &str) -> String {
 /// `java` flags whose value is a path list that may point outside the project
 /// (`~/.m2` jars, `--module-path` entries): deployment sync only uploads the
 /// project root, so these entries need their own sync + rewrite (#2641).
-const PATH_LIST_FLAGS: [&str; 6] =
+pub(crate) const PATH_LIST_FLAGS: [&str; 6] =
     ["-cp", "-classpath", "--class-path", "-p", "--module-path", "--upgrade-module-path"];
 
 /// The separator of a `-cp` value on this (client) machine.
@@ -635,6 +636,11 @@ mod tests {
         assert_eq!(replace_root("/work/proj2/x:/work/proj/y", "/work/proj", "/srv"), "/work/proj2/x:/srv/y");
         assert_eq!(replace_root("/work/proj", "/work/proj", "/srv"), "/srv");
         assert_eq!(replace_root(r"C:\p\src/a.py C:\p2", r"C:\p", "/srv"), r"/srv/src/a.py C:\p2");
+        assert_eq!(
+            replace_root(r"C:\work\proj:C:\work\proj\src", r"C:\work\proj", "/mnt/c/work/proj"),
+            "/mnt/c/work/proj:/mnt/c/work/proj/src",
+            "each root of a PYTHONPATH list"
+        );
     }
 
     /// Unix/Windows spellings of the same layout: one inside-root entry, one

@@ -5,6 +5,14 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// The argument that names the project a call is for; the server routes the call by it.
+pub(crate) const PROJECT_PATH: &str = "projectPath";
+
+/// The schema of [`PROJECT_PATH`], which every tool takes.
+pub(crate) fn project_path() -> Value {
+    json!({ "type": "string", "description": "Any directory inside a project that is open in a window or served in the background. Defaults to the connection's project (`?project=`) or the only one open in a window." })
+}
+
 pub struct Call {
     pub client: String,
     pub tool: String,
@@ -88,11 +96,23 @@ impl Call {
             client: self.client.clone(),
             tool: self.tool.clone(),
             subject: subject.into(),
-            project: self.root().to_string_lossy().into_owned(),
+            project: ide_core::ipc_path::to_ipc(self.root()),
             detail,
+            background: super::BackgroundProjects::is_key(&self.window),
         })
         .await?;
         self.project.require_trust()
+    }
+    /// Refuses a tool that works through the project's window (its editors, Problems view, Run
+    /// tool window or breakpoints) when the project is served in the background without one.
+    pub fn needs_window(&self) -> IdeResult<()> {
+        if !super::BackgroundProjects::is_key(&self.window) {
+            return Ok(());
+        }
+        let (tool, root) = (&self.tool, self.root().display());
+        Err(IdeError::unavailable(format!(
+            "{tool} needs the project open in a window: {root} is served in the background."
+        )))
     }
     pub fn host(&self) -> Arc<Host> {
         self.host.clone()
@@ -242,9 +262,7 @@ impl Tool {
                 read_only: true,
                 destructive: false,
                 output_schema: None,
-                input_schema: json!({ "type": "object", "properties": {
-                    "projectPath": { "type": "string", "description": "Any directory inside a project that is open in a window or served in the background. Defaults to the connection's project (`?project=`) or the only one open in a window." }
-                }, "required": [] }),
+                input_schema: json!({ "type": "object", "properties": { PROJECT_PATH: project_path() }, "required": [] }),
             },
             handler: Arc::new(move |call| Box::pin(handler(call))),
         }

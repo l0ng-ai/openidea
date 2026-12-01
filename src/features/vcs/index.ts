@@ -422,6 +422,7 @@ export function activate(): () => void {
     registerEditorKind({
       kind: "git-merge-diff",
       standalone: true,
+      reusesPreviewTab: true,
       component: lazyComponent(() => import("./GitMergeDiff").then((m) => m.GitMergeDiff)),
       title: (input) => (input.data as { path: string }).path,
       icon: () => "diff",

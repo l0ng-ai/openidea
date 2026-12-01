@@ -153,9 +153,8 @@ function goArgs(base: string[], paths: string[][], file?: string): string[] | nu
 }
 
 function jvmArgs(config: RunConfig, paths: string[][]): string[] | null {
-  const tests = paths
-    .filter((p) => p.length >= 2)
-    .map((p) => ({ cls: p[0]!, method: p[p.length - 1]!.replace(/\(\)$/, "") }));
+  // `[class, method]`, or `[class, method, invocation]`: an invocation reruns its method.
+  const tests = paths.filter((p) => p.length >= 2).map((p) => ({ cls: p[0]!, method: p[1]!.replace(/\(.*\)$/, "") }));
   const classes = unique(paths.filter((p) => p.length === 1).map((p) => p[0]!));
   if (!tests.length && !classes.length) return null;
   if (isJunitRunner(config)) {

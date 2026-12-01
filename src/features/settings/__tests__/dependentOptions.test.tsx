@@ -12,6 +12,8 @@ import type { PageSpec } from "../pages/spec";
 
 afterEach(cleanup);
 
+const APPEARANCE_CONTEXT = { pageId: "appearance", scope: "global" } as const;
+
 const PAGE: PageSpec = {
   id: "test.dependentOptions",
   title: "Dependent options",
@@ -101,7 +103,7 @@ describe("dependent options of a checkbox", () => {
     useProject.setState({ settings, project: null });
     openSettings(appearance.id);
     render(
-      <PageContext.Provider value={{ pageId: appearance.id, scope: "global" }}>
+      <PageContext.Provider value={APPEARANCE_CONTEXT}>
         <OptionsPage spec={appearance} />
       </PageContext.Provider>,
     );

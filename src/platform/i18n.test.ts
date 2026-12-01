@@ -284,6 +284,8 @@ describe("catalogs", () => {
   const OWN_SCRIPT = new Set(["zh", "ko"]);
   /** Product names intentionally kept as written in every locale. */
   const SAME_AS_ENGLISH = new Set([
+    "SCREAMING_SNAKE_CASE",
+    "camelCase",
     // PostgreSQL storage parameters, the placeholder of Modify Table's Storage options field.
     "fillfactor=70, autovacuum_enabled=false",
     // The placeholder of an Xcode run configuration's project or workspace field.

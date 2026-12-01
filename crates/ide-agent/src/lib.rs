@@ -1409,19 +1409,23 @@ impl AgentManager {
             out.extend(external::claude_sessions(&dir, &root));
         }
         let home = self.shared.paths.home_dir.clone().or_else(home_dir);
-        if let Some(home) = home {
+        if let Some(home) = home.as_deref() {
             out.extend(external::codex_sessions(&home.join(".codex"), &root));
+        }
+        if let Some(spec) = self.shared.spec("copilot")
+            && let Some(dir) = native::copilot::config_dir(&spec.env, home.as_deref())
+        {
+            out.extend(external::copilot_sessions(&dir, home.as_deref(), &root));
         }
         let known = self.imported_session_ids();
         out.retain(|s| !known.contains(&s.session_id));
         out.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
-        out.truncate(50);
         out
     }
 
     /// Imports an external session as a task, loading it in the background to show its history (#312).
     pub fn import_session(&self, provider: &str, session_id: &str) -> IdeResult<AgentTask> {
-        if !matches!(provider, "claude" | "codex") {
+        if !matches!(provider, "claude" | "codex" | "copilot") {
             return Err(IdeError::invalid(format!("cannot import {provider} sessions")));
         }
         let spec = self.shared.spec(provider).ok_or_else(|| IdeError::invalid(format!("unknown agent {provider}")))?;
@@ -1488,9 +1492,21 @@ impl AgentManager {
             pending_native_fork: None,
         };
         let handle = Task::restore(file, self.shared.clone());
-        self.tasks.write().insert(task.id.clone(), handle.clone());
+        let epoch = {
+            let mut tasks = self.tasks.write();
+            let epoch = self.shared.shutdown_epoch();
+            tasks.insert(task.id.clone(), handle.clone());
+            epoch
+        };
         handle.emit_task();
         handle.persist();
+        // Loading the session replays its history into the task, so it shows before a first message.
+        self.shared.runtime.spawn(async move {
+            match handle.ensure_session(epoch).await {
+                Ok(_) => handle.release_when_idle(),
+                Err(e) => tracing::info!("agent task {}: loading the imported session failed: {e}", handle.id),
+            }
+        });
         Ok(task)
     }
 
@@ -1498,7 +1514,7 @@ impl AgentManager {
     /// recording as the agent's own fork, under an id the host chooses. The session must
     /// belong to this project and have been recorded in `cwd`.
     pub fn fork_session(&self, provider: &str, session_id: &str, cwd: &Path) -> IdeResult<AgentTask> {
-        if !matches!(provider, "claude" | "codex") {
+        if !matches!(provider, "claude" | "codex" | "copilot") {
             return Err(IdeError::invalid(format!("cannot fork {provider} sessions")));
         }
         if !canonical_uuid(session_id) {
@@ -1526,7 +1542,7 @@ impl AgentManager {
         let config = self.shared.known_config(&spec.id);
         let now = now_ms();
         let id = uuid::Uuid::new_v4().simple().to_string();
-        // The host names the fork's session id for claude; codex assigns its own.
+        // The host names the fork's session id for claude; codex and Copilot assign their own.
         let target = (provider == "claude").then(|| uuid::Uuid::new_v4().to_string());
         let task = AgentTask {
             project_root: Some(IpcPath(root)),
@@ -2762,7 +2778,6 @@ impl AgentManager {
             }
             s.task.title = title;
             s.title_renamed = true;
-            s.task.updated_ms = now_ms();
         }
         task.persist();
         task.emit_task();
@@ -3126,7 +3141,6 @@ impl AgentManager {
             let changed = s.task.mcp_overrides != cleaned;
             if changed {
                 s.task.mcp_overrides = cleaned;
-                s.task.updated_ms = now_ms();
             }
             (changed, s.busy, !s.background_tasks.is_empty(), s.snapshot())
         };
@@ -3158,7 +3172,6 @@ impl AgentManager {
             let changed = s.task.skill_overrides != cleaned;
             if changed {
                 s.task.skill_overrides = cleaned;
-                s.task.updated_ms = now_ms();
             }
             (changed, s.busy, !s.background_tasks.is_empty(), s.task.clone())
         };
@@ -3194,7 +3207,6 @@ impl AgentManager {
             let changed = s.task.memory_overrides != next_boxed;
             if changed {
                 s.task.memory_overrides = next_boxed;
-                s.task.updated_ms = now_ms();
             }
             (changed, s.busy, !s.background_tasks.is_empty(), s.task.clone())
         };

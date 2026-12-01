@@ -151,6 +151,23 @@ impl ClientHandler {
     }
 
     fn progress(&self, mgr: &LspManager, params: Value) {
+        if let Some(token) = params["token"].as_str() {
+            if let Some(id) = token.strip_prefix(crate::server::REQUEST_PROGRESS_PREFIX) {
+                if let (Ok(id), Ok(update)) = (id.parse::<u32>(), serde_json::from_value(params["value"].clone())) {
+                    self.server.request_progress(mgr.sink(), TaskId(id), update);
+                }
+                return;
+            }
+            if self
+                .server
+                .config
+                .ignored_progress_token_prefixes
+                .iter()
+                .any(|prefix| token.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+            {
+                return;
+            }
+        }
         let token = progress_key(&params["token"]);
         let value = &params["value"];
         let kind = value.get("kind").and_then(Value::as_str);

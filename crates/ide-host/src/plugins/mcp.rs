@@ -118,21 +118,50 @@ impl PluginHost {
             .find(|(p, n, _)| p == plugin && n == tool)
             .ok_or_else(|| IdeError::not_found("plugin MCP tool is no longer available"))?;
         let args: serde_json::Value = serde_json::from_str(arguments).map_err(|e| IdeError::invalid(e.to_string()))?;
-        let validator =
-            jsonschema::validator_for(&declared.input_schema).map_err(|e| IdeError::invalid(e.to_string()))?;
-        if !validator.is_valid(&args) {
-            return Err(IdeError::invalid("MCP arguments do not match inputSchema"));
-        }
-        let (tool, arguments) = (tool.to_owned(), arguments.to_owned());
+        let arguments = arguments_for(&declared.input_schema, args)?;
+        let tool = tool.to_owned();
         self.code_call_cancellable(plugin, invocation, "calling the MCP tool", Some(cancel), move |rt, inv| {
             rt.mcp_call(&tool, &arguments, inv)
         })
     }
 }
 
+/// `args` as the tool's `schema` takes them. Every listed tool takes `projectPath`, which the
+/// server routes a call by; a schema that refuses it gets the call without it.
+fn arguments_for(schema: &serde_json::Value, mut args: serde_json::Value) -> IdeResult<String> {
+    let validator = jsonschema::validator_for(schema).map_err(|e| IdeError::invalid(e.to_string()))?;
+    if !validator.is_valid(&args)
+        && let Some(args) = args.as_object_mut()
+    {
+        args.remove(crate::mcp::PROJECT_PATH);
+    }
+    if !validator.is_valid(&args) {
+        return Err(IdeError::invalid("MCP arguments do not match inputSchema"));
+    }
+    Ok(args.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_schema_gets_the_project_path_only_when_it_takes_it() {
+        let call = serde_json::json!({ "text": "hi", "projectPath": "/work/inventory" });
+        let strict = serde_json::json!({
+            "type": "object", "properties": { "text": { "type": "string" } }, "additionalProperties": false
+        });
+        assert_eq!(arguments_for(&strict, call.clone()).unwrap(), r#"{"text":"hi"}"#);
+        // Declared through a local `$ref` and required: the plugin keeps it.
+        let declared = serde_json::json!({
+            "$ref": "#/$defs/call",
+            "$defs": { "call": { "type": "object", "required": ["projectPath"], "additionalProperties": false,
+                "properties": { "text": { "type": "string" }, "projectPath": { "type": "string" } } } }
+        });
+        let kept: serde_json::Value = serde_json::from_str(&arguments_for(&declared, call).unwrap()).unwrap();
+        assert_eq!(kept["projectPath"], "/work/inventory");
+        assert!(arguments_for(&strict, serde_json::json!({ "text": 12, "projectPath": "/p" })).is_err());
+    }
     #[test]
     fn validates_names_schema_files_versions_and_schema_keywords_at_install() {
         let tmp = tempfile::tempdir().unwrap();

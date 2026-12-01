@@ -213,6 +213,7 @@ In OpenIDEA the user is asked first, then the IDE's own Debug action starts the 
 before-launch tasks and Debug tool window as when you press Debug. This needs a project window (it does not work \
 for a background project without one). Program output goes to the Debug console, not into this tool's result.",
         |call| async move {
+            call.needs_window()?;
             let target =
                 execution_target(call.opt_str("configurationName")?, call.opt_str("filePath")?, call.opt_i64("line")?)?;
             let envs = call.args.get("envs").filter(|v| !v.is_null()).map(|_| call.str_map("envs")).transpose()?;
@@ -490,6 +491,7 @@ optional `message` from the last verification. Function and data breakpoints are
 `function:` and `data:`. Call this before RESUME to check that an enabled breakpoint will be hit. Breakpoints set \
 with `xdebug_set_breakpoint` are the same ones the editor shows and persists.",
         |call| async move {
+            call.needs_window()?;
             // The editor mirrors every change to the backend synchronously on request, so
             // flushing its pending debounced syncs makes this the same list the editor shows.
             call.ask(McpUiRequest::FlushBreakpoints).await?;
@@ -589,6 +591,7 @@ suspends the thread and does not implement one-shot or stack-logging breakpoints
 `lineText` so the placement can be checked before RESUME. The breakpoint is shown in the editor's gutter and \
 persists with the project; this needs a project window.",
         |call| async move {
+            call.needs_window()?;
             let _guard = BREAKPOINT_EDITS.lock().await;
             let files = editor_breakpoints(&call);
             let (path, line0, relocate_from) = if let Some(id) = call.opt_str("breakpointId")? {
@@ -680,6 +683,7 @@ that file are removed; with neither (the default `owner=agent`), all line breakp
 Removal of a missing breakpoint is not an error: `removed` says whether anything was removed. `owner` is accepted \
 for compatibility. Function and data breakpoints are managed in the IDE; this needs a project window.",
         |call| async move {
+            call.needs_window()?;
             let _guard = BREAKPOINT_EDITS.lock().await;
             let owner = call.opt_str("owner")?;
             if owner.as_deref().is_some_and(|o| o != "agent" && o != "user") {

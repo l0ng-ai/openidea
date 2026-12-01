@@ -151,6 +151,36 @@ describe("file open order", () => {
     expect(activePath()).toBe("/p/b.ts");
   });
 
+  it("reuses one tab for kinds that ask for it while the preview tab is off", async () => {
+    useProject.setState({ settings: { editor: { tabs: { previewTab: false } } } });
+    dispose = registerEditorKind({
+      kind: "test-diff",
+      reusesPreviewTab: true,
+      component: () => null,
+      title: (input) => input.key,
+    });
+    const controller = setup();
+    const diff = (key: string) => ({ kind: "test-diff", key });
+    await controller.openInput(diff("one"), { preview: true, focus: false });
+    await controller.openInput(diff("two"), { preview: true, focus: false });
+    const tabs = () => Object.values(useTabs.getState().panes).flatMap((pane) => pane.tabs);
+    expect(tabs().map((t) => [t.input.key, t.preview])).toEqual([["two", true]]);
+    expect(controller.activeInput({ previewOnly: true })?.key).toBe("two");
+    // Files still don't preview.
+    await controller.openFile("/p/a.ts", { preview: true, focus: false });
+    await controller.openFile("/p/b.ts", { preview: true, focus: false });
+    expect(openFilePaths(useTabs.getState()).sort()).toEqual(["/p/a.ts", "/p/b.ts"]);
+    // A kept diff tab stays.
+    const pane = useTabs.getState().activePane;
+    controller.keepTab(pane, tabs().find((t) => t.input.key == "two")!.id);
+    await controller.openInput(diff("three"), { preview: true, focus: false });
+    expect(
+      tabs()
+        .filter((t) => t.input.kind == "test-diff")
+        .map((t) => t.input.key),
+    ).toEqual(["two", "three"]);
+  });
+
   it("keeps an earlier regular file without removing the newer preview", async () => {
     const { started, response } = delayProvider();
     const controller = setup();

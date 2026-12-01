@@ -107,7 +107,7 @@ async fn compose_target_is_the_python_interpreter() {
     eprintln!("run target interpreter: {after:?}");
     assert!(after.iter().all(|m| !m.contains("could not be resolved")), "{after:?}");
 
-    let info = ops::sdk::sdk_container_python(&host, WINDOW).unwrap().expect("a run target interpreter");
+    let info = ops::sdk::sdk_container_python(&host, WINDOW).await.unwrap().expect("a run target interpreter");
     eprintln!("snapshot: version {:?}, image {:?}, folders {:?}", info.version, info.image, info.folders);
     assert_eq!(info.name, "Compose web");
     assert!(info.version.as_deref().is_some_and(|v| v.starts_with("3.12.")), "{info:?}");

@@ -208,19 +208,41 @@ export function interpreterTarget(value: string | null | undefined): string | nu
   return v.slice(TARGET_PREFIX.length).trim() || null;
 }
 
-/** Docker and Compose run targets as interpreter choices (`target:<id>`). */
+/** The run target kinds whose Python can be the project interpreter (its libraries are read here). */
+const INTERPRETER_TARGET_KINDS: ReadonlySet<string> = new Set(["docker", "compose", "wsl"]);
+
+/** Docker, Compose and WSL run targets as interpreter choices (`target:<id>`). A new kind is
+ * added here once its libraries can be read; SSH targets have none on this machine. */
 export function targetChoices(targets: readonly RunTargetValid[]): SelectOption[] {
   return targets
-    .filter((t) => t.kind === "docker" || t.kind === "compose")
-    .map((t) => ({
-      value: `${TARGET_PREFIX}${t.id}`,
-      label: t.name || t.id,
-      verbatim: true,
-      detail: t.kind === "compose" ? tx`Docker Compose service ${t.service}` : tx`Docker image ${t.image}`,
-    }));
+    .filter((t) => INTERPRETER_TARGET_KINDS.has(t.kind))
+    .map((t) => {
+      const python = t.python || "python3";
+      return {
+        value: `${TARGET_PREFIX}${t.id}`,
+        label: t.name || t.id,
+        verbatim: true,
+        detail:
+          t.kind === "wsl"
+            ? tx`${python} in WSL ${t.distro}`
+            : t.kind === "compose"
+              ? tx`Docker Compose service ${t.service}`
+              : tx`Docker image ${t.image}`,
+      };
+    });
 }
 
-/** The project interpreter when it is a Docker or Compose run target's, with its library snapshot. */
+/** Installed WSL distributions; empty off Windows. */
+export function wslDistros(): Promise<string[]> {
+  return isTauri() ? call(commands.wslDistros()) : Promise.resolve([]);
+}
+
+/** The Pythons found in a WSL distribution (paths there). */
+export function wslPythons(distro: string): Promise<string[]> {
+  return isTauri() ? call(commands.sdkWslPythons(distro)) : Promise.resolve([]);
+}
+
+/** The project interpreter when it is a run target's, with its library snapshot. */
 export function containerPython(): Promise<ContainerPython | null> {
   return isTauri() ? call(commands.sdkContainerPython()) : Promise.resolve(null);
 }

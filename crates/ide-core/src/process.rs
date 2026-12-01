@@ -640,6 +640,30 @@ pub fn host_vars_in(dir: &Path) -> impl Iterator<Item = (OsString, OsString)> {
     apply_changes(std::env::vars_os().collect(), &child_env_changes(Some(dir))).into_iter()
 }
 
+/// Whether `(key, value)` can go into a Windows environment block (`KEY=VALUE\0`
+/// entries, then a final `\0`). `CreateProcessW` / `NtCreateUserProcess` returns
+/// `ERROR_INVALID_PARAMETER` (os error 87) when an entry has an empty name or an
+/// interior NUL. That happens when a `REG_MULTI_SZ` user environment value is
+/// loaded into the process or re-read from the registry (#6806): the extra NUL
+/// is treated as an entry separator and leaves a fragment with no `=`.
+pub fn is_spawnable_env_pair(key: &OsStr, value: &OsStr) -> bool {
+    !key.is_empty() && !contains_ascii(key, 0) && !contains_ascii(key, b'=') && !contains_ascii(value, 0)
+}
+
+fn contains_ascii(s: &OsStr, byte: u8) -> bool {
+    s.as_encoded_bytes().contains(&byte)
+}
+
+/// [`host_vars`] without pairs that a Windows PTY spawn would reject.
+pub fn spawnable_host_vars() -> impl Iterator<Item = (OsString, OsString)> {
+    host_vars().filter(|(k, v)| is_spawnable_env_pair(k, v))
+}
+
+/// [`host_vars_in`] without pairs that a Windows PTY spawn would reject.
+pub fn spawnable_host_vars_in(dir: &Path) -> impl Iterator<Item = (OsString, OsString)> {
+    host_vars_in(dir).filter(|(k, v)| is_spawnable_env_pair(k, v))
+}
+
 /// [`std::env::var_os`] as a child should see it (see [`host_env`]), the login shell's value
 /// included when this process lacks the variable.
 pub fn host_var_os(key: impl AsRef<OsStr>) -> Option<OsString> {
@@ -1267,6 +1291,35 @@ mod tests {
         assert_eq!(std::env::split_paths(&search).next(), Some(devshell.into()));
         crate::project_env::remove(root);
         assert!(host_vars_in(root).all(|(k, _)| k != "OPENIDEA_PROJECT_VAR"));
+    }
+
+    fn os_from_bytes(bytes: &[u8]) -> OsString {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(bytes.to_vec())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&bytes.iter().copied().map(u16::from).collect::<Vec<_>>())
+        }
+    }
+
+    #[test]
+    fn spawnable_env_pairs_reject_empty_keys_equals_and_interior_nuls() {
+        let ok_key = OsString::from("PATH");
+        let ok_val = OsString::from("/bin");
+        assert!(is_spawnable_env_pair(&ok_key, &ok_val));
+        assert!(!is_spawnable_env_pair(OsStr::new(""), &ok_val));
+        assert!(!is_spawnable_env_pair(OsStr::new("FOO=BAR"), &ok_val));
+        // A REG_MULTI_SZ value's interior NUL would split the environment block,
+        // leaving a fragment with no `=` (#6806). An empty name is also rejected.
+        assert!(!is_spawnable_env_pair(&os_from_bytes(b""), &os_from_bytes(b"132786")));
+        assert!(!is_spawnable_env_pair(&ok_key, &os_from_bytes(b"1788051509\x00132786")));
+        assert!(!is_spawnable_env_pair(&os_from_bytes(b"132786\x00"), &ok_val));
+        assert!(spawnable_host_vars().all(|(k, v)| is_spawnable_env_pair(&k, &v)));
+        assert!(spawnable_host_vars().any(|(k, _)| k == "PATH" || k == "Path"));
     }
 
     #[test]

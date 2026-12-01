@@ -973,9 +973,9 @@ export const commands = {
 	iosSimulatorOpenApp: () => typedError<null, IdeError>(__TAURI_INVOKE("ios_simulator_open_app")),
 	iosSimulatorShutdown: (udid: string) => typedError<null, IdeError>(__TAURI_INVOKE("ios_simulator_shutdown", { udid })),
 	/**
-	 *  The available iOS simulators, booted first; `None` outside macOS or when the project has no
-	 *  Xcode project or workspace at its root. Asked again whenever the chooser opens: `simctl` has
-	 *  no change feed, and one listing takes a fraction of a second.
+	 *  The available iOS simulators, booted first, then the paired iPhones and iPads; `None` outside
+	 *  macOS or when the project has no Xcode project or workspace at its root. Asked again whenever
+	 *  the chooser opens: `simctl` has no change feed, and one listing takes a fraction of a second.
 	 */
 	iosSimulators: () => typedError<IosSimulator[] | null, IdeError>(__TAURI_INVOKE("ios_simulators")),
 	/**  Incremental build of the jdtls workspace serving `module` (e.g. before HotSwap). */
@@ -1981,7 +1981,10 @@ export const commands = {
 	 */
 	scaffoldTargetTaken: (location: string, name: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("scaffold_target_taken", { location, name })),
 	scopeFiles: (pattern: string, limit: number) => typedError<ScopeFiles, IdeError>(__TAURI_INVOKE("scope_files", { pattern, limit })),
-	/**  The project interpreter when it is a Docker or Compose run target's, with its snapshot. */
+	/**
+	 *  The project interpreter when it is a Docker or Compose run target's, with its snapshot.
+	 *  Off the calling thread: a WSL interpreter's packages are read over `\\wsl.localhost`.
+	 */
 	sdkContainerPython: () => typedError<{
 	/**  The run target's id. */
 	target: string,
@@ -1989,8 +1992,10 @@ export const commands = {
 	name: string,
 	/**  The Python version of the snapshot in use; `None`: no snapshot yet. */
 	version: string | null,
-	/**  The image the snapshot was copied from. */
+	/**  The image the snapshot was copied from; `None` for WSL. */
 	image: string | null,
+	/**  The interpreter's path in the container or distribution. */
+	executable: string | null,
 	/**  The copied library folders on this machine. */
 	folders: IpcPath[],
 	/**  Packages of the snapshot (read-only). */
@@ -2006,8 +2011,10 @@ export const commands = {
 	name: string,
 	/**  The Python version of the snapshot in use; `None`: no snapshot yet. */
 	version: string | null,
-	/**  The image the snapshot was copied from. */
+	/**  The image the snapshot was copied from; `None` for WSL. */
 	image: string | null,
+	/**  The interpreter's path in the container or distribution. */
+	executable: string | null,
 	/**  The copied library folders on this machine. */
 	folders: IpcPath[],
 	/**  Packages of the snapshot (read-only). */
@@ -2116,6 +2123,11 @@ export const commands = {
 	 *  (`None`: it is used). The folders may not be saved yet.
 	 */
 	sdkPythonUserPathProblems: (paths: string[]) => typedError<(UserPathProblem | null)[], IdeError>(__TAURI_INVOKE("sdk_python_user_path_problems", { paths })),
+	/**
+	 *  The Pythons found in a WSL distribution, for Add Python Interpreter: the ones on its
+	 *  `PATH`, in `/usr/bin` and `/usr/local/bin`, pyenv's, and the project's virtualenv. Empty off Windows.
+	 */
+	sdkWslPythons: (distro: string) => typedError<string[], IdeError>(__TAURI_INVOKE("sdk_wsl_pythons", { distro })),
 	/**
 	 *  Find in Files. Results stream through `on_event`; ends with `Done`.
 	 *  Cancel with `cancel_request(request)`.
@@ -5872,8 +5884,10 @@ export type ContainerPython = {
 	name: string,
 	/**  The Python version of the snapshot in use; `None`: no snapshot yet. */
 	version: string | null,
-	/**  The image the snapshot was copied from. */
+	/**  The image the snapshot was copied from; `None` for WSL. */
 	image: string | null,
+	/**  The interpreter's path in the container or distribution. */
+	executable: string | null,
 	/**  The copied library folders on this machine. */
 	folders: IpcPath[],
 	/**  Packages of the snapshot (read-only). */
@@ -6063,6 +6077,20 @@ export type CustomKeymap = {
 	parent?: string,
 	/**  Action id → bindings on top of `parent`; an empty list unbinds. */
 	overrides?: { [key in string]: string[] },
+};
+
+/**  Editor › General › Smart Keys › Cycle Identifier Case: the styles the action goes through. */
+export type CycleCaseSettings = {
+	/**  `snake_case` */
+	snake?: boolean,
+	/**  `SCREAMING_SNAKE_CASE` */
+	screaming?: boolean,
+	/**  `kebab-case` */
+	kebab?: boolean,
+	/**  `camelCase` */
+	camel?: boolean,
+	/**  `PascalCase` */
+	pascal?: boolean,
 };
 
 /**
@@ -8224,7 +8252,7 @@ export type ExternalFormatterSettings = {
 
 /**  A session on this machine that no task holds yet. */
 export type ExternalSession = {
-	/**  The [`crate::AgentProvider`] id that owns it (`claude`, `codex`). */
+	/**  The [`crate::AgentProvider`] id that owns it (`claude`, `codex`, `copilot`). */
 	provider: string,
 	/**  The id resuming it names (`--resume`, `thread/resume`). */
 	sessionId: string,
@@ -10134,14 +10162,22 @@ export type InvalidateCachesOptions = {
 	buildCaches?: boolean,
 };
 
-/**  One simulator `simctl list devices available` reports. */
+/**
+ *  One simulator `simctl list devices available` reports, or one physical device
+ *  `devicectl list devices` knows.
+ */
 export type IosSimulator = {
 	udid: string,
 	name: string,
 	/**  The runtime, as Xcode shows it: `iOS 27.0`. */
 	runtime: string,
-	/**  `Booted`, `Shutdown`, `Booting`, `Shutting Down`. */
+	/**
+	 *  `Booted`, `Shutdown`, `Booting`, `Shutting Down`; for a physical device [`AVAILABLE`],
+	 *  [`UNAVAILABLE`] (not connected) or [`DEVELOPER_MODE_OFF`].
+	 */
 	state: string,
+	/**  An iPhone or iPad rather than a simulator. */
+	physical: boolean,
 };
 
 /**  A binary argument or result of an IPC command. */
@@ -11668,7 +11704,12 @@ export type McpTransport = "stdio" | "http" | "sse";
  *  the window's own Debug action builds the launch. `Breakpoints` replaces the window's
  *  breakpoints, which the editor owns, persists and mirrors to the backend.
  */
-export type McpUiRequest = { type: "confirm"; client: string; tool: string; subject: string; project: string; detail: string | null } | { type: "openFile"; path: IpcPath; line: number | null; column: number | null } | { type: "agentRun"; name: string; command: string; cwd: IpcPath; env: { [key in string]: string } } | { type: "runConfiguration"; config: unknown } | 
+export type McpUiRequest = { type: "confirm"; client: string; tool: string; subject: string; project: string; detail: string | null; 
+/**
+ *  The project is served without a window: the request shows in another project's window,
+ *  which names it and keeps the keyboard focus where it is.
+ */
+background?: boolean } | { type: "openFile"; path: IpcPath; line: number | null; column: number | null } | { type: "agentRun"; name: string; command: string; cwd: IpcPath; env: { [key in string]: string } } | { type: "runConfiguration"; config: unknown } | 
 /**  Start a run configuration in Debug mode as the IDE's Debug action would. */
 { type: "debugConfiguration"; config: unknown } | 
 /**
@@ -14474,7 +14515,10 @@ export type RunTarget = {
 	name?: string,
 	/**  [`SshConfiguration::id`] (SSH). */
 	sshConfig?: string,
-	/**  Remote folder the project is synchronised to and run from (SSH). */
+	/**
+	 *  Remote folder the project is synchronised to and run from (SSH); the project's Linux
+	 *  path, empty = its `/mnt/<drive>` path (WSL).
+	 */
 	projectRoot?: string,
 	/**  Upload changed project files before each run (SSH). */
 	syncBeforeRun?: boolean,
@@ -14504,6 +14548,8 @@ export type RunTarget = {
 	runOptions?: string,
 	/**  Run as the image's user instead of the project folder's owner (Linux). */
 	imageUser?: boolean,
+	/**  Distribution name, as `wsl.exe -l -q` lists it (WSL). */
+	distro?: string,
 };
 
 /**  Where a run target runs configurations. */
@@ -14513,7 +14559,12 @@ export type RunTargetKind =
 /**  A new container of an image (`docker run --rm`), the project bind-mounted. */
 "docker" | 
 /**  A new container of a Compose service (`docker compose run --rm`). */
-"compose";
+"compose" | 
+/**
+ *  A WSL distribution on this Windows machine (`wsl.exe -d <distro>`), the project read
+ *  through `/mnt/<drive>`.
+ */
+"wsl";
 
 export type RustSettings = {
 	/**  Directory holding `cargo` / `rustc`; empty = `PATH` / rustup default. */
@@ -15155,6 +15206,8 @@ export type SmartKeysSettings = {
 	insertDocStub?: boolean,
 	/**  Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`. */
 	backspaceUnindent?: string,
+	/**  The styles Cycle Identifier Case goes through. */
+	cycleCase?: CycleCaseSettings,
 };
 
 export type SourceFolder = {

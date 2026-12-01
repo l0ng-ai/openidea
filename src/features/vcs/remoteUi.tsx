@@ -26,6 +26,7 @@ import { openDialog } from "./dialogs";
 import { useBranches } from "./gitMenuDialogs";
 import { saveVcsSetting } from "./settingsUi";
 import { formatTime } from "./model";
+import { githubHttpsFailureHelp } from "./githubHttpsFailure";
 import {
   allRepos,
   errorMessage,
@@ -1506,12 +1507,13 @@ function pushReviewActions(review: readonly PushReviewTarget[]) {
   ];
 }
 
-function pushFailed(
+async function pushFailed(
   failures: RemoteFailure<PushOp>[],
   total: number,
   rejected: boolean,
   pushed: readonly RepoPushOutcome[],
-): false {
+): Promise<false> {
+  const project = useProject.getState().project;
   const isPartial = ({ error }: RemoteFailure<PushOp>) => !!partialPushReport(error);
   const names = (items: RemoteFailure<PushOp>[]) =>
     items.flatMap(({ target }) => (target.repo ? [repoName(target.repo)] : [])).join(", ");
@@ -1534,7 +1536,11 @@ function pushFailed(
         : tx(errorMessage(failures[0]!.error)),
     );
   }
-  const actions = pushReviewActions(review);
+  const help = await githubHttpsFailureHelp(failures.map(({ error }) => errorMessage(error)));
+  if (useProject.getState().project !== project) return false;
+  if (help) lines.push(help.message);
+  const actions = [...(pushReviewActions(review) ?? []), ...(help ? [help.action] : [])];
+  if (partiallyApplied.length) actions.push(gitConsoleNotificationAction());
   notifications().notify({
     group: "vcs",
     level: "error",
@@ -1547,7 +1553,7 @@ function pushFailed(
           ? "Push rejected"
           : "Push failed",
     body: lines.join("\n"),
-    actions: partiallyApplied.length ? [...(actions ?? []), gitConsoleNotificationAction()] : actions,
+    actions: actions.length ? actions : undefined,
   });
   return false;
 }

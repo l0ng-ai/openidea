@@ -458,7 +458,7 @@ export function AgentsView() {
     }
     return [];
   };
-  const rowButton = (label: string, icon: "pin" | "archive" | "resume", run: () => void) => (
+  const rowButton = (label: string, icon: "pin" | "archive" | "agent-resume", run: () => void) => (
     <button
       type="button"
       className={styles.rowAction}
@@ -645,7 +645,7 @@ export function AgentsView() {
                   )}
                   <span className={styles.rowActions}>
                     {(interrupted || isWaitingForNetwork(n.task)) &&
-                      rowButton("Resume", "resume", () => void executeAction("agents.resumeTasks", [n.task.id]))}
+                      rowButton("Resume", "agent-resume", () => void executeAction("agents.resumeTasks", [n.task.id]))}
                     {pinned.has(n.task.id)
                       ? rowButton("Unpin", "pin", () => pinTasks([n.task.id], false))
                       : rowButton("Pin", "pin", () => pinTasks([n.task.id], true))}
@@ -754,7 +754,7 @@ export function AgentsView() {
                   <div className={styles.empty}>{externalError}</div>
                 ) : (
                   <div className={styles.external}>
-                    {external.map((s) => {
+                    {external.slice(0, 50).map((s) => {
                       const key = externalKey(s.provider, s.sessionId);
                       return (
                         <div key={key} className={styles.row} title={s.cwd ?? s.sessionId}>
