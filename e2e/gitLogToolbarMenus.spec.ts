@@ -386,6 +386,9 @@ test("a click in the User filter shows only that user's commits, without check m
   const item = (name: string) => page.getByRole("menuitem", { name, exact: true });
   const logAuthors = () => page.evaluate(() => (window as { logAuthors?: unknown }).logAuthors);
 
+  // The menu opens with the authors known so far: a first open starts the background fetch.
+  await user.click();
+  await page.keyboard.press("Escape");
   await user.click();
   await item(alice).click();
   await expect(user).toHaveText(`User: ${alice}`);
