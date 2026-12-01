@@ -7929,6 +7929,7 @@
   "Install coding agents and configure how they launch, chat and connect to the IDE.": "安裝程式設計 Agent，並設定其啟動方式、聊天行為以及與 IDE 的連線。",
   "Fork Agent Task": "Fork Agent 任務",
   "Couldn't fork the task": "無法 Fork 任務",
+  "Couldn't retry the message": "無法重試該訊息",
   "Fork": "Fork",
   "Fork Conversation from Here": "從此處 Fork 對話",
   "Whole project": "整個專案",
