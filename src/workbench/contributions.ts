@@ -1689,8 +1689,10 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
   };
   const act = (action: string, label?: string): MenuItem | null =>
     listed(action) ? { kind: "action", action, arg, ...(label ? { label } : {}) } : null;
+  // Rows without an argument act on a repository: the one of the files, selected first.
+  const scope = some ? { context: ctx, before: vcsScope?.(paths) } : {};
   const action = (id: string, label?: string): MenuItem | null =>
-    listed(id) ? { kind: "action", action: id, ...(label ? { label } : {}) } : null;
+    listed(id) ? { kind: "action", action: id, ...(label ? { label } : {}), ...scope } : null;
   const svn = ctx.vcsKind === "subversion";
   const nonNull = (items: (MenuItem | null)[]): MenuItem[] => items.filter((i): i is MenuItem => i !== null);
   const ignoreSubmenu = ignore
@@ -1751,6 +1753,17 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     action("vcs.clone", "Get from Version Control…"),
   ];
   return items.filter((i): i is MenuItem => i !== null);
+}
+
+// Selects the repository of the given files before a repository-wide action runs from their
+// menu (a project with several repositories). Provided by features/vcs.
+let vcsScope: ((paths: readonly string[]) => (() => Promise<void>) | undefined) | undefined;
+
+export function provideVcsScope(fn: typeof vcsScope): () => void {
+  vcsScope = fn;
+  return () => {
+    if (vcsScope === fn) vcsScope = undefined;
+  };
 }
 
 // Project view selection, for actions run outside the project view (Find Action,

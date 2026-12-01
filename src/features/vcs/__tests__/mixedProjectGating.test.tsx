@@ -1,5 +1,11 @@
 import { renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// Selecting a repository loads its status and branches over IPC; here it only selects.
+vi.mock("../store", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../store")>();
+  return { ...real, focusRepo: async (root: string) => void real.useVcs.setState({ repo: root }) };
+});
 import type { Commit, FileStatus } from "@/bindings";
 import { getAction, isActionEnabled, isActionVisible } from "@/platform/actions";
 import { setContext } from "@/platform/context";
@@ -71,6 +77,22 @@ describe("a project with Git and Subversion roots", () => {
     expect(vcsMenuLabel([svnFile])).toBe("Subversion");
     expect(labels([svnFile])).toEqual(expect.arrayContaining(["Cleanup", "Lock…"]));
     expect(labels([svnFile])).not.toContain("Merge…");
+  });
+
+  it("shows and runs a file's repository-wide rows for the file's repository (Review N8)", async () => {
+    // The Subversion root is selected; a Git file's menu has Git's rows, and runs them on Git.
+    expect(labels([gitFile])).toEqual(expect.arrayContaining(["Branches…", "New Tag…", "Reset HEAD…"]));
+    expect(labels([gitFile])).not.toContain("Cleanup");
+    const row = resolveMenuItems(gitMenuItems({ paths: [gitFile], file: true })).find(
+      (item) => item.kind === "item" && item.label === "Reset HEAD…",
+    );
+    expect(row?.kind === "item" && row.disabled).toBe(false);
+    if (row?.kind === "item") row.run?.();
+    await vi.waitFor(() => expect(useVcs.getState().repo).toBe("/p/app"));
+    // Now the Git repository is selected; a Subversion file's menu has Cleanup and Relocate.
+    setContext("vcsKind", "git");
+    expect(labels([svnFile])).toEqual(expect.arrayContaining(["Cleanup", "Relocate…"]));
+    expect(labels([svnFile])).not.toContain("Reset HEAD…");
   });
 
   it("offers a Git commit's log actions while the Subversion root is selected", () => {

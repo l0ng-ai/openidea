@@ -14,7 +14,7 @@ import {
 import clsx from "clsx";
 import { create } from "zustand";
 import { getAction, isActionEnabled, isActionVisible, executeActionFrom, actionToggled } from "@/platform/actions";
-import { useContextKeys } from "@/platform/context";
+import { useContextKeys, type ContextKeys } from "@/platform/context";
 import { hasPrimaryModifier, shortcutLabel } from "@/platform/keymap";
 import { Icon, type IconName } from "./icons";
 import { Popup, type PopupAnchor } from "./Popup";
@@ -38,6 +38,10 @@ export type MenuItem =
       /** Overrides the action's icon; `null` shows the row without one. */
       icon?: IconName | (string & {}) | null;
       disabled?: boolean;
+      /** The context keys the row is shown and enabled in, instead of the current ones. */
+      context?: ContextKeys;
+      /** Runs before the action (e.g. selects the repository the row is for). */
+      before?: () => void | Promise<void>;
     }
   | {
       kind?: "item";
@@ -104,16 +108,18 @@ export function resolveMenuItems(items: MenuItem[]): Resolved[] {
     }
     if (item.kind === "action") {
       const a = getAction(item.action);
-      if (!a || !isActionVisible(a, undefined, item.arg)) return;
+      if (!a || !isActionVisible(a, item.context, item.arg)) return;
       out.push({
         kind: "item",
         key: typeof item.arg === "string" ? `${item.action}|${item.arg}` : item.action,
         label: (item.verbatim ? item.label : tx(item.label)) ?? a.title,
         icon: item.icon === null ? undefined : (item.icon ?? a.icon),
         shortcut: shortcutLabel(item.action),
-        disabled: !!item.disabled || !isActionEnabled(a, undefined, item.arg),
+        disabled: !!item.disabled || !isActionEnabled(a, item.context, item.arg),
         checked: item.checked ?? actionToggled(a),
-        run: () => void executeActionFrom("menu", item.action, item.arg),
+        run: item.before
+          ? () => void Promise.resolve(item.before?.()).then(() => executeActionFrom("menu", item.action, item.arg))
+          : () => void executeActionFrom("menu", item.action, item.arg),
       });
       return;
     }
