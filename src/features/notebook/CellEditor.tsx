@@ -134,7 +134,10 @@ export function CellEditor({
       embeddedEditorExtensions(session.path),
       comments.current.of(
         lineCommentStyle.of(
-          lineCommentStyleFor(editorPrefs({ editor: editorSettings }), type === "code" ? "python" : undefined),
+          lineCommentStyleFor(
+            editorPrefs({ editor: useProject.getState().settings?.editor }),
+            type === "code" ? "python" : undefined,
+          ),
         ),
       ),
       language.of([]),
