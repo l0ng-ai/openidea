@@ -31,7 +31,7 @@ clangd needs the flags each file is compiled with. Without them it guesses, and 
 - **`.clangd`**: clangd's own configuration file, for example to point `CompilationDatabase` at a build directory.
 
 <Tip>
-clangd looks for `compile_commands.json` in the file's parent directories and in a `build/` subdirectory of each. If your build directory has another name (for example `cmake-build-debug` from a CMake profile), add a `.clangd` file with `CompileFlags: { CompilationDatabase: cmake-build-debug }` or copy or link the file to the project root.
+With CMake profiles or enabled presets, clangd reads the **active profile's** `compile_commands.json`: OpenIDEA starts it with `--compile-commands-dir` set to that profile's build directory, and restarts it when you choose another profile in the title bar, or once the active profile's directory is configured for the first time. A `compile_commands.json` at the project root, a `.clangd` file naming a `CompilationDatabase`, or a `--compile-commands-dir` in the server's arguments take precedence. Otherwise clangd looks for `compile_commands.json` in the file's parent directories and in a `build/` subdirectory of each; for another directory, add a `.clangd` file with `CompileFlags: { CompilationDatabase: <dir> }`.
 </Tip>
 
 ### Xcode projects
