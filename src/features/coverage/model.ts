@@ -62,7 +62,8 @@ export function coverageSupports(config: Pick<RunConfig, "command" | "args" | "k
 
 /** Percentage (0–100), or null when there is nothing to cover. */
 export function percent(covered: number, total: number): number | null {
-  return total > 0 ? (covered / total) * 100 : null;
+  // Multiply first: (29 / 100) * 100 is 28.999999999999996, which floors to 28.
+  return total > 0 ? (covered * 100) / total : null;
 }
 
 /** IDEA style: `85% (17/20)`, whole percent unless below 1. */
