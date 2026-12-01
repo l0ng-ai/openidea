@@ -26,6 +26,7 @@ const {
   toSuggestions,
 } = await import("./inlineCompletion");
 const { lspDoc } = await import("./lsp");
+const { clearBackoffs } = await import("./availability");
 
 const item = (insertText: string, extra: Partial<InlineCompletionItem> = {}): InlineCompletionItem => ({
   insertText,
@@ -40,6 +41,7 @@ const views: EditorView[] = [];
 afterEach(() => {
   views.splice(0).forEach((v) => v.destroy());
   vi.clearAllMocks();
+  clearBackoffs();
 });
 
 function editor(doc: string, caret = doc.length) {
@@ -181,5 +183,65 @@ describe("inline completion without a provider", () => {
     expect(hintText()).toBeNull();
     expect(ghostDom(view)).toBeNull();
     ipc.lspInlineCompletion.mockReset();
+  });
+
+  it("inserts } from the trigger shortcut and stays silent when no provider supports it", async () => {
+    const view = editor('x = "test{');
+    ipc.lspInlineCompletion.mockResolvedValue(unavailable("basedpyright, pylsp doesn't support inline completion"));
+    const { useEditorRegistry } = await import("@/editor/api");
+    const { getAction } = await import("@/platform/actions");
+    useEditorRegistry.setState({ active: { view, ctx: view.state.facet(lspDoc)! } as never });
+    const off = registerInlineCompletionActions();
+    try {
+      await getAction("editor.inlineCompletion.trigger")!.run({ ctx: {}, arg: { typedKey: "}" } } as never);
+      await vi.waitFor(() => expect(view.state.doc.toString()).toBe('x = "test{}'));
+      expect(hintText()).toBeNull();
+      expect(ghostDom(view)).toBeNull();
+    } finally {
+      off();
+    }
+  });
+
+  it("lets a later } through the same shortcut after the provider was already unavailable", async () => {
+    const { setContext } = await import("@/platform/context");
+    const { installKeyboardDispatcher } = await import("@/platform/keymap");
+    const { useEditorRegistry } = await import("@/editor/api");
+    const view = editor('x = "a');
+    ipc.lspInlineCompletion.mockResolvedValue(unavailable("No language server available"));
+    expect(await requestInline(view, true)).toBe(false);
+    useEditorRegistry.setState({ active: { view, ctx: view.state.facet(lspDoc)! } as never });
+    setContext("editorTextFocus", true);
+    const off = registerInlineCompletionActions();
+    const uninstall = installKeyboardDispatcher(window);
+    const typeBrace = () => {
+      const e = new KeyboardEvent("keydown", {
+        key: "}",
+        code: "Backslash",
+        altKey: true,
+        bubbles: true,
+        composed: true,
+        cancelable: true,
+      });
+      view.contentDOM.dispatchEvent(e);
+      if (!e.defaultPrevented) {
+        const caret = view.state.selection.main.head;
+        view.dispatch({
+          changes: { from: caret, insert: "}" },
+          selection: { anchor: caret + 1 },
+          userEvent: "input.type",
+        });
+      }
+      return e;
+    };
+    try {
+      const e = typeBrace();
+      expect(e.defaultPrevented).toBe(false);
+      expect(view.state.doc.toString()).toBe('x = "a}');
+      expect(hintText()).toBeNull();
+      expect(ipc.lspInlineCompletion).toHaveBeenCalledOnce();
+    } finally {
+      uninstall();
+      off();
+    }
   });
 });
