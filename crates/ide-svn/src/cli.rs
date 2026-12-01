@@ -374,6 +374,8 @@ fn exec(
     cancel: Option<&CancellationToken>,
     on_line: Option<&dyn Fn(String)>,
 ) -> IdeResult<Vec<u8>> {
+    // Only what this command does counts: a kill before (a checkout, a discovery) is no news.
+    KILLED.with(|k| k.set(false));
     let piped_stdin = input.is_some() || prompts.is_some();
     cmd.stdin(if piped_stdin { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Interactive svn must not find the app's terminal: it would prompt there, not on its pipes.
@@ -738,6 +740,15 @@ pub(crate) fn is_absent(error: &IdeError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A kill recorded for an earlier command is not this one's. (Review N6.)
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_ends_on_its_own_was_not_killed() {
+        KILLED.with(|k| k.set(true));
+        exec(Command::new("true"), None, None, Duration::from_secs(10), None, None).unwrap();
+        assert!(!take_killed());
+    }
 
     #[test]
     fn classifies_real_failures() {
