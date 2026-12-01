@@ -25,11 +25,7 @@ use std::sync::Arc;
 /// A path, or a name not found on `PATH`, is used as it is; a single match returns its
 /// resolved path so Windows `PATHEXT` shims (`claude.cmd`, `codex.cmd`) start.
 pub(crate) fn newest_install(command: &str) -> String {
-    let path = ide_core::process::host_var_os("PATH")
-        .or_else(|| ide_core::process::shell_env().find(|(k, _)| *k == "PATH").map(|(_, v)| v.to_owned()))
-        .unwrap_or_default();
-    // Windows: read afresh, so a tool the user installed since the IDE started is found too.
-    newest_install_in(command, &ide_core::process::with_user_path(&path))
+    newest_install_in(command, &ide_core::tool_path::search_path())
 }
 
 fn newest_install_in(command: &str, search: &std::ffi::OsStr) -> String {
