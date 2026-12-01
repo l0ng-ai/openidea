@@ -651,7 +651,7 @@ impl Default for SettingsSyncSettings {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CMakeSettings {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Serialized as `null` when absent, so `cmake.profiles` stays a known settings key.
     #[specta(optional)]
     pub profiles: Option<Vec<CMakeProfile>>,
     /// `true` ignores `CMakePresets.json` / `CMakeUserPresets.json`; otherwise every visible

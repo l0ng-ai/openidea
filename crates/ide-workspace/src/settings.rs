@@ -884,6 +884,21 @@ mod tests {
     }
 
     #[test]
+    fn cmake_profiles_can_be_saved_next_to_the_other_cmake_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = tmp.path().join("proj");
+        std::fs::create_dir_all(proj.join(".openidea")).unwrap();
+        let store = SettingsStore::load(&tmp.path().join("cfg"), Some(&proj));
+        store.set(SettingsScope::Project, "cmake.activeProfile", json!("Debug")).unwrap();
+        store.set(SettingsScope::Project, "cmake.profiles", json!([{"name": "Debug", "enabled": true}])).unwrap();
+        let cmake = SettingsStore::load(&tmp.path().join("cfg"), Some(&proj)).effective().cmake;
+        assert_eq!(cmake.profiles.unwrap()[0].name, "Debug");
+        assert_eq!(cmake.active_profile, "Debug");
+        store.set(SettingsScope::Project, "cmake.profiles", serde_json::Value::Null).unwrap();
+        assert!(store.effective().cmake.profiles.is_none());
+    }
+
+    #[test]
     fn compose_file_choices_are_project_settings_and_survive_reload() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = tmp.path().join("cfg");
