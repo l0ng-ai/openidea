@@ -4,6 +4,7 @@
  * backend folding ranges, or from the syntax tree when there are none.
  * Clicking a sticky line scrolls to it, the caret where it was clicked.
  * With rainbow brackets on, its brackets keep their colours from the editor.
+ * Rainbow YAML keys, when that extension is installed, use the same tree and palette.
  */
 import { EditorSelection, Facet, type EditorState, type Extension } from "@codemirror/state";
 import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
@@ -11,6 +12,7 @@ import { foldNodeProp, syntaxTree } from "@codemirror/language";
 import { backendFolds } from "./folding";
 import { LINE_INSET } from "./lineInset";
 import { bracketScanner } from "./rainbowBrackets";
+import { rainbowYamlKeyColors, rainbowYamlKeyMarks } from "./rainbowYamlKeys";
 import { MAX_PREVIEW_LINE_LENGTH, previewHighlightSets, renderLineContent } from "./renderLineContent";
 import { editorLineNumber } from "./relativeLineNumbers";
 
@@ -145,6 +147,7 @@ class StickyScroll {
     tree: unknown;
     doc: unknown;
     scanner: unknown;
+    yamlColors: number | null;
     highlights: readonly unknown[];
   } | null = null;
   private gutterWidth = 0;
@@ -216,6 +219,7 @@ class StickyScroll {
         const numbers = numberWidth > 0 ? lines.map((n) => editorLineNumber(state, n)) : [];
         const tree = syntaxTree(state);
         const scanner = bracketScanner(this.view);
+        const yamlColors = rainbowYamlKeyColors(this.view);
         const highlights = previewHighlightSets(state);
         const prev = this.renderedFrom;
         const same =
@@ -225,6 +229,7 @@ class StickyScroll {
           prev.tree === tree &&
           prev.doc === (scanner ? state.doc : null) &&
           prev.scanner === scanner &&
+          prev.yamlColors === yamlColors &&
           sameSets(prev.highlights, highlights) &&
           texts.every((t, i) => t === prev.texts[i]) &&
           numbers.every((number, i) => number === prev.numbers[i]);
@@ -250,7 +255,15 @@ class StickyScroll {
           numberLeft !== this.numberLeft;
         if (rebuild) {
           this.lines = lines;
-          this.renderedFrom = { texts, numbers, tree, doc: scanner ? state.doc : null, scanner, highlights };
+          this.renderedFrom = {
+            texts,
+            numbers,
+            tree,
+            doc: scanner ? state.doc : null,
+            scanner,
+            yamlColors,
+            highlights,
+          };
           this.gutterWidth = gutterWidth;
           this.numberWidth = numberWidth;
           this.numberLeft = numberLeft;
@@ -280,12 +293,14 @@ class StickyScroll {
             inner.style.display = "inline-block";
             inner.style.paddingLeft = `${LINE_INSET}px`;
             const line = state.doc.line(n);
+            const shown = line.from + Math.min(MAX_PREVIEW_LINE_LENGTH, line.length);
             renderLineContent(
               state,
               n,
               inner,
-              scanner?.marks(state, line.from, line.from + Math.min(MAX_PREVIEW_LINE_LENGTH, line.length)),
+              scanner?.marks(state, line.from, shown),
               scanner?.colors,
+              rainbowYamlKeyMarks(this.view, line.from, shown),
             );
             text.appendChild(inner);
             row.appendChild(text);

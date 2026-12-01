@@ -63,6 +63,26 @@ const switches = [
   { id: "editor.toggleWhitespaces", key: "editor.showWhitespace", title: "Show Whitespaces", on: false },
 ];
 
+describe("color scheme toggle actions", () => {
+  it("toggles rainbow YAML keys without changing rainbow brackets", async () => {
+    const action = getAction("editor.toggleRainbowYamlKeys");
+    expect(action?.title).toBe("Rainbow YAML Keys");
+    expect(action?.category).toBe("Editor");
+    expect(action?.keywords).toEqual(["yaml keys", "mapping depth", "color scheme"]);
+    expect(actionToggled(action)).toBe(false);
+    expect(actionToggled(getAction("editor.toggleRainbowBrackets"))).toBe(false);
+
+    expect(await executeAction("editor.toggleRainbowYamlKeys")).toBe(true);
+    expect(ipc.settingsSet).toHaveBeenLastCalledWith("global", "editor.rainbowYamlKeys", "true");
+    expect(actionToggled(action)).toBe(true);
+    expect(actionToggled(getAction("editor.toggleRainbowBrackets"))).toBe(false);
+
+    await executeAction("editor.toggleRainbowYamlKeys");
+    expect(ipc.settingsSet).toHaveBeenLastCalledWith("global", "editor.rainbowYamlKeys", "false");
+    expect(actionToggled(action)).toBe(false);
+  });
+});
+
 describe("editor appearance toggle actions", () => {
   it.each(switches)("$title flips the global setting both ways", async ({ id, key, title, on }) => {
     const action = getAction(id);

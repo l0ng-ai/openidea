@@ -7,6 +7,7 @@
  */
 import { EditorView } from "@codemirror/view";
 import { BRACKET_COLORS } from "./rainbowBrackets";
+import { YAML_KEY_COLORS } from "./rainbowYamlKeys";
 import { LINE_INSET } from "./lineInset";
 import { GUIDE_COLORS } from "./indentGuides";
 import { inlineBackground, inlineFramedFallback, inlineFramedModern } from "./inlineBg";
@@ -351,6 +352,15 @@ export const openideaTheme = EditorView.theme({
     ]),
   ),
   ".cm-rainbow-bracket-unmatched, .cm-rainbow-bracket-unmatched *": { color: "var(--syn-invalid)" },
+
+  // Rainbow YAML keys (cm/rainbowYamlKeys.ts). Colour only: the mark is the inner span,
+  // so it overrides the keyword colour, and weight and style stay with that keyword.
+  ...Object.fromEntries(
+    Array.from({ length: YAML_KEY_COLORS }, (_, i) => [
+      `.cm-rainbow-yaml-key-${i + 1}`,
+      { color: `var(--syn-rainbow-${i + 1})` },
+    ]),
+  ),
 
   // Whitespace rendering
   ".cm-highlightSpace": {

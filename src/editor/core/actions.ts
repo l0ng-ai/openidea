@@ -773,7 +773,7 @@ function addNextOccurrence(view: EditorView) {
 }
 
 /** Settings › Editor › Color Scheme switches that are also toggle actions. */
-type SchemeSwitch = "semanticHighlighting" | "rainbowBrackets";
+type SchemeSwitch = "semanticHighlighting" | "rainbowBrackets" | "rainbowYamlKeys";
 
 export async function toggleSchemeSwitch(key: SchemeSwitch, on = !editorPrefs()[key]): Promise<void> {
   try {
@@ -953,6 +953,11 @@ export function registerEditorActions(): () => void {
     schemeSwitch("editor.toggleRainbowBrackets", "Rainbow Brackets", "rainbowBrackets", [
       "bracket pair colorization",
       "rainbow parentheses",
+      "color scheme",
+    ]),
+    schemeSwitch("editor.toggleRainbowYamlKeys", "Rainbow YAML Keys", "rainbowYamlKeys", [
+      "yaml keys",
+      "mapping depth",
       "color scheme",
     ]),
     appearanceSwitch("editor.toggleLineNumbers", appearanceSwitches.lineNumbers, ["gutter", "hide line numbers"]),

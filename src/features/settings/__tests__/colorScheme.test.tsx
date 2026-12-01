@@ -520,3 +520,50 @@ describe("Git colors", () => {
     expect(value("colorOverrides")).toEqual({ dark: { gitLocalBranch: { bold: true } } });
   });
 });
+
+function GlobalLanguageDefaults() {
+  const page = COLOR_SCHEME_PAGES.find((p) => p.id === "editor.colorScheme.language-defaults")!;
+  const Page = page.component!;
+  const ctx = useMemo(() => ({ pageId: page.id, scope: "global" as const }), [page.id]);
+  return (
+    <PageContext.Provider value={ctx}>
+      <Page />
+    </PageContext.Provider>
+  );
+}
+
+describe("rainbow YAML key setting", () => {
+  it("keeps the palette when the switch is turned off and leaves rainbow brackets alone", () => {
+    const view = render(<GlobalLanguageDefaults />);
+    const yaml = screen.getByRole("checkbox", { name: "Rainbow YAML keys" });
+    const brackets = screen.getByRole("checkbox", { name: "Rainbow brackets" });
+    expect(yaml).not.toBeChecked();
+    expect(brackets).not.toBeChecked();
+    expect(screen.getByText("Color YAML mapping keys by nesting depth.")).toBeInTheDocument();
+    const colors = screen.getAllByRole("textbox", { name: "Number of colors" });
+    expect(colors).toHaveLength(2);
+    expect(colors[1]).toBeDisabled();
+    expect(colors[1]).toHaveValue("5");
+
+    act(() => fireEvent.click(yaml));
+    expect(yaml).toBeChecked();
+    expect(brackets).not.toBeChecked();
+    expect(value("rainbowYamlKeys")).toBe(true);
+    expect(value("rainbowBrackets")).toBe(false);
+    const enabled = screen.getAllByRole("textbox", { name: "Number of colors" });
+    expect(enabled[0]).toBeDisabled();
+    expect(enabled[1]).toBeEnabled();
+
+    act(() => stage("editor.colorScheme", "global", "editor.rainbowYamlKeyColors", 2));
+    act(() => fireEvent.click(yaml));
+    expect(yaml).not.toBeChecked();
+    expect(value("rainbowYamlKeys")).toBe(false);
+    expect(value("rainbowYamlKeyColors")).toBe(2);
+    expect(screen.getAllByRole("textbox", { name: "Number of colors" })[1]).toBeDisabled();
+
+    act(() => fireEvent.click(yaml));
+    expect(value("rainbowYamlKeys")).toBe(true);
+    expect(value("rainbowYamlKeyColors")).toBe(2);
+    view.unmount();
+  });
+});
