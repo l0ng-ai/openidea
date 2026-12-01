@@ -993,15 +993,6 @@ impl WorkingCopy {
             .ok_or_else(|| IdeError::invalid("nothing was committed"))
     }
 
-    /// Records a move the IDE already made on disk. `svn mv` needs the source
-    /// in place, so the file goes back, `svn mv` moves it, and when that fails it
-    /// is recorded as a deletion and an addition (history does not follow then).
-    /// While that runs the file is briefly at `from` again: a file watcher may
-    /// report it there and then gone.
-    ///
-    /// A rename that only changes case on a case-insensitive file system
-    /// (`a.txt` → `A.txt`) leaves `from` resolving to the renamed file: it is
-    /// moved through a temporary name, and nothing is ever deleted from disk.
     /// `svn add --parents --force` of `paths`, with what is in them. Another repository's
     /// checkout inside (a folder with `.git`, `.svn` or `.hg`) is left out, as Git leaves out a
     /// nested repository: svn would add a `.git` folder as files of its own.
@@ -1027,6 +1018,15 @@ impl WorkingCopy {
         Ok(())
     }
 
+    /// Records a move the IDE already made on disk. `svn mv` needs the source
+    /// in place, so the file goes back, `svn mv` moves it, and when that fails it
+    /// is recorded as a deletion and an addition (history does not follow then).
+    /// While that runs the file is briefly at `from` again: a file watcher may
+    /// report it there and then gone.
+    ///
+    /// A rename that only changes case on a case-insensitive file system
+    /// (`a.txt` → `A.txt`) leaves `from` resolving to the renamed file: it is
+    /// moved through a temporary name, and nothing is ever deleted from disk.
     fn record_move(&self, from: &Path, to: &Path) -> IdeResult<()> {
         // The host asks the backend of the destination, so a move out never comes here (the
         // file shows as missing). Moved in from elsewhere: a new file, left unversioned.
