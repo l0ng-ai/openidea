@@ -17,12 +17,18 @@ vi.mock("../store", async (importOriginal) => {
     },
   };
 });
+// The Rollback dialog: which files it was opened for.
+const rollbackDialog = vi.hoisted(() => vi.fn());
+vi.mock("../changeOps", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../changeOps")>()),
+  showRollbackDialog: (files: { path: string }[]) => rollbackDialog(files.map((f) => f.path)),
+}));
 import type { Commit, FileStatus } from "@/bindings";
 import { getAction, isActionEnabled, isActionVisible, registerAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { resolveMenuItems } from "@/ui/Menu";
 import { gitMenuItems, vcsMenuLabel } from "@/workbench/contributions";
-import { registerVcsActions } from "../actions";
+import { currentChangeTree, registerVcsActions } from "../actions";
 import type { ChangeNode } from "../changes";
 import { currentPlan, installDraftRevision, useCommitTargetsGit } from "../commitSelection";
 import { buildChangeTree } from "../changes";
@@ -33,7 +39,7 @@ import { toggleBlock } from "../hunkInclusion";
 import { useCommit } from "../commitStore";
 import { registerHistoryActions } from "../historyActions";
 import { commitMenu } from "../log/commitMenu";
-import { hasIndex, stagingAreaOn } from "../staging";
+import { hasIndex, ROLLBACK_UNSTAGED, rollbackOfSelection, stagingAreaOn } from "../staging";
 import { useVcs } from "../store";
 import { installVcsArgContext } from "../vcsArgContext";
 
@@ -113,11 +119,13 @@ describe("a project with Git and Subversion roots", () => {
     const ran = vi.fn();
     const off = registerAction({ id: "test.svnRow", title: "Svn Row", run: ran });
     try {
-      const rows = resolveMenuItems(gitMenuItems({ paths: [svnFile], file: true }));
-      const relocate = rows.find((item) => item.kind === "item" && item.label === "Relocate…");
-      if (relocate?.kind === "item") relocate.run?.();
-      await vi.waitFor(() => expect(useVcs.getState().repo).toBe("/p/wc"));
-      expect(selected).toEqual(["select:/p/wc"]);
+      // The rows act on the file's working copy by its path (Review #3 Medium 12): nothing is
+      // selected first, so no line of it is listed either.
+      const items = gitMenuItems({ paths: [svnFile], file: true });
+      const relocate = items.find((i) => i.kind === "action" && i.action === "svn.relocate");
+      expect(relocate).toMatchObject({ arg: svnFile });
+      expect(relocate && "before" in relocate).toBe(false);
+      expect(selected).toEqual([]);
       // A `before` that fails (the server is down) still runs the row's action.
       const failing = resolveMenuItems([
         { kind: "action", action: "test.svnRow", before: () => Promise.reject(new Error("E170013")) },
@@ -253,6 +261,49 @@ describe("a project with Git and Subversion roots", () => {
     } finally {
       off();
     }
+  });
+
+  it("rolls back a working copy's selected rows from the toolbar with the staging area on (Review #3 Medium 14)", () => {
+    const row = (path: string, group: ChangeNode["group"], status: FileStatus = file(path)): ChangeNode => ({
+      key: `${group}:${path}`,
+      type: "file",
+      label: path.split("/").pop()!,
+      group,
+      files: [status],
+      path,
+    });
+    // Only a working copy's row selected: it rolls back whole (Git's unstaged-side Rollback had nothing).
+    expect(rollbackOfSelection([row(svnFile, "changes")])).toEqual({ action: "vcs.rollback", paths: [svnFile] });
+    // A Git file's unstaged side keeps Git's own Rollback.
+    expect(rollbackOfSelection([row(gitFile, "unstaged")])).toEqual({ action: ROLLBACK_UNSTAGED, paths: [gitFile] });
+    // The shortcut in the focused Commit window: the selected working-copy row, not Git's nothing.
+    useProject.setState({ settings: { vcs: { git: { stagingArea: true }, commit: { nonModal: true } } } as never });
+    setContext("activeToolWindow", "commit");
+    useCommit.setState({ selection: [svnFile], unstagedSelection: [] });
+    try {
+      getAction("vcs.rollback")!.run({ arg: undefined } as never);
+      expect(rollbackDialog).toHaveBeenCalledWith([svnFile]);
+    } finally {
+      setContext("activeToolWindow", undefined);
+      useCommit.setState({ selection: [], unstagedSelection: [] });
+      useProject.setState({ settings: null });
+    }
+    // Actions outside the tree group the rows as the Commit window does.
+    useProject.setState({ settings: { vcs: { git: { stagingArea: true }, commit: { nonModal: true } } } as never });
+    try {
+      expect(currentChangeTree().map((n) => [n.group, n.files.map((f) => f.path)])).toEqual([
+        ["unstaged", [gitFile]],
+        ["changes", [svnFile]],
+      ]);
+    } finally {
+      useProject.setState({ settings: null });
+    }
+  });
+
+  it("does not turn Amend on from its shortcut with only the working copy's files checked (Review #3 Medium 13)", async () => {
+    useCommit.setState({ amend: false, checks: new Map([[gitFile, "none" as const]]) });
+    await getAction("vcs.toggleAmend")!.run({ arg: undefined } as never);
+    expect(useCommit.getState().amend).toBe(false);
   });
 
   it("leaves a Git-only project as it was", () => {

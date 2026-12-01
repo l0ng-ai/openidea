@@ -102,3 +102,23 @@ describe("the branch a Git dialog shows while a working copy is selected (Review
     await waitFor(() => expect(result.current?.head).toBe("main"));
   });
 });
+
+describe("the Subversion submenu of a file's menu (Review #3 Medium 12)", () => {
+  it("cleans up and relocates the file's own working copy, not the selected or edited one", async () => {
+    const { gitMenuItems } = await import("@/workbench/contributions");
+    const { setContext } = await import("@/platform/context");
+    setContext("vcsKind", "subversion");
+    useVcs.setState({
+      roots: ["/p/wc", "/p/wc2"],
+      kinds: { "/p/wc": "subversion", "/p/wc2": "subversion" },
+      repo: "/p/wc",
+    });
+    const items = gitMenuItems({ paths: ["/p/wc2/a.txt"], file: true });
+    const row = (id: string) => items.find((i) => i.kind === "action" && i.action === id) as { arg?: unknown };
+    expect(row("svn.cleanup").arg).toBe("/p/wc2/a.txt");
+    expect(row("svn.relocate").arg).toBe("/p/wc2/a.txt");
+    await getAction("svn.cleanup")!.run({ arg: row("svn.cleanup").arg } as never);
+    expect(opened.mock.calls).toEqual([["cleanup", "/p/wc2"]]);
+    setContext("vcsKind", undefined);
+  });
+});

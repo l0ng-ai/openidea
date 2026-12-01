@@ -748,6 +748,9 @@ function MultiRepoPanel({
   const [expanded, setOpen] = useExpanded("multi");
   const options = usePopupOptions();
   const sync = useWorkflowSettings((s) => s.vcs.git.syncBranchOperations);
+  const kinds = useVcs((s) => s.kinds);
+  // Branch operations on all repositories are Git's (a working copy switches lines its own way).
+  const gitRoots = useMemo(() => roots.filter((root) => (kinds[root] ?? "git") === "git"), [roots, kinds]);
   const [all, setAll] = useState<Record<string, Branch[]>>({});
   const unfetched = useVcs((s) => s.unfetched);
   const { menuFor, setMenuFor, openTagMenu } = useBranchSubmenu();
@@ -797,8 +800,11 @@ function MultiRepoPanel({
         name: repoName(branchRoots[root] ?? root),
         head: heads[root]?.head ?? null,
         headCommit: heads[root]?.headCommit ?? null,
+        git: vcsKindOf(root) === "git",
       })),
-    [roots, heads, branchRoots],
+    // `kinds`: a root's system is known once the roots are read.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- vcsKindOf reads the kinds from the store
+    [roots, heads, branchRoots, kinds],
   );
   const op = useVcs((s) => inProgress(s.branch?.operation));
   const conflicts = useVcs((s) => s.status.filter((f) => f.unstaged === "conflicted").length);
@@ -806,13 +812,13 @@ function MultiRepoPanel({
     () => [
       ...operationActions(op, conflicts),
       ...popupActions.map((a) => {
-        if (a.id === "vcs.newBranch" && sync) return { ...a, arg: { repos: roots } };
-        if (a.id === "vcs.checkoutRevision") return { ...a, arg: sync ? { repos: roots } : { repo: current } };
+        if (a.id === "vcs.newBranch" && sync) return { ...a, arg: { repos: gitRoots } };
+        if (a.id === "vcs.checkoutRevision") return { ...a, arg: sync ? { repos: gitRoots } : { repo: current } };
         if (a.id === "vcs.newWorktree") return { ...a, arg: { repo: current } };
         return a;
       }),
     ],
-    [op, conflicts, roots, popupActions, sync, current],
+    [op, conflicts, gitRoots, popupActions, sync, current],
   );
   const rows = useMemo(
     () =>
@@ -857,9 +863,10 @@ function MultiRepoPanel({
     setRepoMenu(null);
     if (row.type === "common") {
       const checkedOutInWorktree = !row.branch.remote && roots.some((root) => worktreeFor(root, row.branch.name));
-      const shared = widgetShowsRepo(repos) ? null : (repos[0]?.head ?? null);
+      const gitRepos = repos.filter((r) => r.git !== false);
+      const shared = widgetShowsRepo(gitRepos) ? null : (gitRepos[0]?.head ?? null);
       setMenuFor({
-        items: commonBranchMenu(row.branch, roots, shared, closeAll, checkedOutInWorktree),
+        items: commonBranchMenu(row.branch, gitRoots, shared, closeAll, checkedOutInWorktree),
         label: tx`Branch ${row.branch.name}`,
         el,
       });

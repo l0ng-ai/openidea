@@ -108,6 +108,14 @@ describe("commit plan and rollback with renames", () => {
     });
     expect(rollbackPlan([added], true).discard).toEqual(["/p/added.ts"]);
   });
+
+  it("keeps a Subversion working copy's added file unless asked to delete it (Review #3 High 2)", () => {
+    // svn's rows have no staged side: an added file is `unstaged: added`.
+    const added = fs("wc/new.txt", { unstaged: "added" });
+    const modified = fs("wc/m.txt", { unstaged: "modified" });
+    expect(rollbackPlan([added, modified], false)).toEqual({ unstage: ["/p/wc/new.txt"], discard: ["/p/wc/m.txt"] });
+    expect(rollbackPlan([added], true)).toEqual({ unstage: [], discard: ["/p/wc/new.txt"] });
+  });
 });
 
 describe("Add to VCS", () => {

@@ -62,6 +62,17 @@ export function unstagedSelection(nodes: readonly ChangeNode[]): FileStatus[] {
   return filesOf(nodes.filter((node) => node.group === "unstaged")).filter(canRestoreUnstaged);
 }
 
+/**
+ * Rollback of selected rows with the staging area on: Git's unstaged side of them, else the
+ * rows of a working copy without an index (listed under Changes), which roll back whole.
+ */
+export function rollbackOfSelection(nodes: readonly ChangeNode[]): { action: string; paths: string[] } {
+  const unstaged = unstagedSelection(nodes).map((file) => file.path);
+  if (unstaged.length) return { action: ROLLBACK_UNSTAGED, paths: unstaged };
+  const others = filesOf(nodes.filter((node) => node.group === "changes")).filter((file) => !hasIndex(file.path));
+  return { action: "vcs.rollback", paths: others.map((file) => file.path) };
+}
+
 export function unstagingPaths(files: readonly FileStatus[]): string[] {
   return [
     ...new Set(
@@ -182,12 +193,27 @@ export function inclusionChecks(
   const vcs = useVcs.getState();
   const indexed = status.filter((f) => hasIndex(f.path, vcs));
   if (indexed.length === status.length) return stagingChecks(status, allowCommitAll);
-  // Files of a root without an index commit by their checkboxes.
-  const own = withListDefaults(
-    status.filter((f) => !hasIndex(f.path, vcs)),
-    root,
-    lists,
-    checks,
-  );
-  return new Map([...stagingChecks(indexed, allowCommitAll), ...own]);
+  // Files of a root without an index commit by their checkboxes (only theirs: a Git file's
+  // checkbox state from before the staging area must not override the index).
+  const others = status.filter((f) => !hasIndex(f.path, vcs));
+  const own = withListDefaults(others, root, lists, checks);
+  const otherPaths = new Set(others.map((f) => f.path));
+  for (const path of own.keys()) if (!otherPaths.has(path)) own.delete(path);
+  // Commit All is Git's when nothing is chosen: a checked working-copy file is a choice, so the
+  // Git repositories then commit what is staged in them, nothing else.
+  const ownChosen = [...own.values()].some((check) => check !== "none");
+  return new Map([...stagingChecks(indexed, allowCommitAll && !ownChosen), ...own]);
+}
+
+/** Whether the commit is Git's Commit All (nothing staged, nothing else chosen): the button says so. */
+export function commitsAll(
+  status: readonly FileStatus[],
+  root: string,
+  lists: ChangelistState,
+  checks: ReadonlyMap<string, CheckState>,
+  allowCommitAll: boolean,
+): boolean {
+  const vcs = useVcs.getState();
+  const inclusion = inclusionChecks(status, root, lists, checks, true, allowCommitAll);
+  return status.some((f) => hasIndex(f.path, vcs) && inclusion.get(f.path) === "all");
 }

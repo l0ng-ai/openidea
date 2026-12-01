@@ -58,7 +58,7 @@ import { commitDialogTreeSelection } from "./commitDialogSelection";
 import { amendPreviewNode } from "./amendPreview";
 import { SELECT_AMEND_TARGET, type EarlierAmend } from "./amendTargets";
 import { TOGGLE_IGNORED_FILES } from "./ignoredFiles";
-import { currentPlan } from "./commitSelection";
+import { commitTargetsGit, currentPlan } from "./commitSelection";
 import { canRevertResolved, gotoConflict, resolveAtCaret, revertResolved, showConflictsDialog } from "./conflictsUi";
 import { focusedDiffNavigator } from "./diffNavigator";
 import { showDiffWindow } from "./DiffWindow";
@@ -116,6 +116,7 @@ import { currentRepo, currentRepoRoot, refreshNow, repoName, repoOf, rootOfKind,
 import {
   bulkStagePaths,
   canRestoreUnstaged,
+  hasIndex,
   ROLLBACK_UNSTAGED,
   STAGE_ALL_TRACKED,
   STAGE_WITHOUT_CONTENT,
@@ -201,6 +202,8 @@ export function currentChangeTree(): ChangeNode[] {
     [],
     currentChangeModules(),
     commit.groupByModule,
+    // A working copy without an index lists its rows under Changes, as the Commit window does.
+    (path) => hasIndex(path),
   );
 }
 
@@ -475,7 +478,12 @@ export function registerVcsActions(): () => void {
       when: VCS,
       keyWhen: IN_COMMIT_WINDOW,
       toggled: () => useCommit.getState().amend,
-      run: () => void setAmend(!useCommit.getState().amend),
+      // Amend is Git's: with only a working copy's files checked there is no commit to amend.
+      run: () => {
+        const on = !useCommit.getState().amend;
+        if (on && !commitTargetsGit()) return;
+        void setAmend(on);
+      },
     },
     {
       id: SELECT_AMEND_TARGET,
@@ -834,7 +842,11 @@ export function registerVcsActions(): () => void {
         // instead — as IDEA's toolbar Rollback acts on the checked changes there.
         const focused = commitWindowFocused();
         if (focused && stagingAreaOn() && !explicit?.length) {
-          void executeAction(ROLLBACK_UNSTAGED, useCommit.getState().unstagedSelection);
+          const { unstagedSelection, selection } = useCommit.getState();
+          // A working copy's rows (no index, no unstaged side) roll back whole, as the toolbar's.
+          const others = unstagedSelection.length ? [] : selection.filter((path) => !hasIndex(path));
+          if (others.length) return showRollbackDialog(rollbackCandidates(others));
+          void executeAction(ROLLBACK_UNSTAGED, unstagedSelection);
           return;
         }
         const sel = useCommit.getState().selection;

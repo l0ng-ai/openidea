@@ -20,7 +20,7 @@ import { pushAfterCommit } from "../commitUi";
 import { incomingRoots } from "../incoming";
 import { gitRepos } from "../ops";
 import { pushDialogRoots } from "../remoteUi";
-import { bulkStagePaths, stashableRoots, statusForCommit } from "../staging";
+import { bulkStagePaths, commitsAll, inclusionChecks, stashableRoots, statusForCommit } from "../staging";
 import { useVcs } from "../store";
 
 const file = (path: string, more: Partial<FileStatus> = {}): FileStatus => ({
@@ -59,6 +59,25 @@ describe("Git's index and remote operations in a project with a Subversion worki
     expect(bulkStagePaths(status, true)).toEqual([gitFile]);
     expect(bulkStagePaths(status, false)).toEqual([gitFile]);
     expect(bulkStagePaths([file(svnFile)], true)).toEqual([]);
+  });
+
+  it("commits only the working copy's chosen file with the staging area on and nothing staged (Review #3 High 5)", () => {
+    const status = [file(gitFile), file(svnFile)];
+    const lists = { active: "default", lists: [{ id: "default", name: "Changes" }], files: {} };
+    const svnOnly = new Map([[svnFile, "all" as const]]);
+    const inclusion = inclusionChecks(status, "/p", lists as never, svnOnly, true, true);
+    expect([inclusion.get(gitFile), inclusion.get(svnFile)]).toEqual(["none", "all"]);
+    expect(commitsAll(status, "/p", lists as never, svnOnly, true)).toBe(false);
+    // Nothing chosen in the working copy: Git's Commit All as before.
+    const nothing = new Map([[svnFile, "none" as const]]);
+    expect(inclusionChecks(status, "/p", lists as never, nothing, true, true).get(gitFile)).toBe("all");
+    expect(commitsAll(status, "/p", lists as never, nothing, true)).toBe(true);
+    // A Git file's checkbox state from before the staging area does not override the index.
+    const stale = new Map([
+      [gitFile, "all" as const],
+      [svnFile, "all" as const],
+    ]);
+    expect(inclusionChecks(status, "/p", lists as never, stale, true, true).get(gitFile)).toBe("none");
   });
 
   it("stashes Git repositories only (P1 8)", () => {

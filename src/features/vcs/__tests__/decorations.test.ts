@@ -21,6 +21,8 @@ describe("effectiveKind", () => {
     expect(effectiveKind(fs("a", null, "modified"))).toBe("modified");
     expect(effectiveKind(fs("a", "modified", null))).toBe("modified");
     expect(effectiveKind(fs("a", "added", "modified"))).toBe("added");
+    // Added with no index: a working copy's scheduled file (Review #3 High 2), Git's intent-to-add.
+    expect(effectiveKind(fs("a", null, "added"))).toBe("added");
     expect(effectiveKind(fs("a", null, "untracked"))).toBe("untracked");
     expect(effectiveKind(fs("a", null, "deleted"))).toBe("deleted");
     expect(effectiveKind(fs("a", "deleted", null))).toBe("deleted");

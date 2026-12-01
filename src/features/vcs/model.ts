@@ -14,6 +14,8 @@ export function effectiveKind(fs: Pick<FileStatus, "staged" | "unstaged">): Effe
   if (unstaged === "ignored") return "ignored";
   // A file added to the index stays "added" (green) while it has further edits.
   if (staged === "added") return unstaged === "deleted" ? null : "added";
+  // Added without an index: a Subversion working copy's scheduled file, Git's intent-to-add.
+  if (!staged && unstaged === "added") return "added";
   if (unstaged === "deleted" || staged === "deleted") return "deleted";
   if (staged === "renamed") return "renamed";
   if (staged || unstaged) return "modified";
