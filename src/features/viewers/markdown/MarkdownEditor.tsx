@@ -88,6 +88,7 @@ import { iconNode } from "@/ui/iconNode";
 import { isMarkdownPath } from "../fileKinds";
 import { attachPanZoom } from "../panZoom";
 import { createPreviewImageLoader } from "../previewImages";
+import { usePreviewSourcePath } from "../usePreviewSourcePath";
 import { patchPreviewBlocks, hasPreviewBlocks } from "./previewBlocks";
 import { createPreviewWorker } from "./previewWorker";
 import { markTableMath } from "./tableMath";
@@ -144,7 +145,9 @@ export function MarkdownEditor({
   actionsInTabs?: boolean;
 }) {
   const mode = useMarkdownModes((s) => modeOf(s, tabId));
+  const shown = useEditorShown();
   const stacked = useMarkdownPreviewLayout() === "stacked";
+  const sourcePath = usePreviewSourcePath(path, tabId, shown && mode !== "editor");
   useEffect(() => pinMarkdownMode(tabId), [tabId]);
   const ref = useRef<HTMLDivElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
@@ -156,7 +159,7 @@ export function MarkdownEditor({
   useEffect(() => {
     const el = editorRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const viewOf = () => editorsFor(path).find((ed) => ed.tabId === tabId || el.contains(ed.view.dom))?.view;
+    const viewOf = () => editorsFor(sourcePath).find((ed) => ed.tabId === tabId || el.contains(ed.view.dom))?.view;
     let width = el.clientWidth;
     let anchor: ReturnType<typeof sourceResizeAnchor>;
     let pending = false;
@@ -199,7 +202,7 @@ export function MarkdownEditor({
       unsubscribe();
       ro.disconnect();
     };
-  }, [path, tabId]);
+  }, [sourcePath, tabId]);
 
   const splitBounds = mode === "split" ? { minSize: "10%", maxSize: "90%" } : {};
   const storageKey = stacked ? `${SPLIT_STORAGE_KEY}.stacked` : SPLIT_STORAGE_KEY;
@@ -229,7 +232,7 @@ export function MarkdownEditor({
                 </div>
               }
             >
-              <MarkdownPreview path={path} tabId={tabId} sync={mode === "split"} />
+              <MarkdownPreview path={sourcePath} filePath={path} tabId={tabId} sync={mode === "split"} />
             </Suspense>
           </SplitPanel>
         )}
@@ -408,7 +411,17 @@ function attachCodeCopy(pre: HTMLElement, source: string) {
   block.append(pre, button);
 }
 
-function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; sync: boolean }) {
+function MarkdownPreview({
+  path,
+  filePath,
+  tabId,
+  sync,
+}: {
+  path: string;
+  filePath: string;
+  tabId: string;
+  sync: boolean;
+}) {
   const shown = useEditorShown();
   const text = useLiveMarkdown((s) => s[path]?.text);
   const edit = useLiveMarkdown((s) => s[path]?.edit ?? null);
@@ -633,7 +646,7 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
         bindImageUrl(img, src, false);
         return;
       }
-      const target = resolveLink(path, src);
+      const target = resolveLink(filePath, src);
       if (target?.kind !== "file") {
         img.classList.add(styles.blocked!);
         img.title = "Remote images are not loaded";
@@ -656,7 +669,7 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
       images.dispose();
       for (const img of imgs) img.onload = null;
     };
-  }, [markup, path, shown]);
+  }, [markup, filePath, shown]);
 
   useLayoutEffect(() => {
     const root = ref.current;
@@ -1071,7 +1084,7 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
       return;
     }
     e.preventDefault();
-    const target = resolveLink(path, a.getAttribute("href") ?? "");
+    const target = resolveLink(filePath, a.getAttribute("href") ?? "");
     if (!target) return;
     const request = ++linkRequest.current;
     const scrollTo = (id: string) => {
@@ -1084,7 +1097,7 @@ function MarkdownPreview({ path, tabId, sync }: { path: string; tabId: string; s
     };
     if (target.kind === "external") openExternal(target.url);
     else if (target.kind === "anchor") scrollTo(target.id);
-    else if (target.path === path && target.anchor) scrollTo(target.anchor);
+    else if (target.path === filePath && target.anchor) scrollTo(target.anchor);
     else
       void (async () => {
         const line = target.line ?? (target.anchor ? await anchorLine(target.path, target.anchor) : undefined);
