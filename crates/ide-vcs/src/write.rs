@@ -133,7 +133,8 @@ pub(crate) fn blame(
     };
     let text = current_text.map(str::to_owned).unwrap_or_else(|| decode(&disk, encoding).into_owned());
     let ignore = ignore_revs_args(r);
-    let mut args = vec!["--literal-pathspecs", "blame", "--porcelain"];
+    // Annotate shows the mailmap-mapped author, the same identity the Log's Author column lists.
+    let mut args = vec!["--literal-pathspecs", "blame", "--porcelain", "--use-mailmap"];
     if options.ignore_whitespace {
         args.push("-w");
     }
