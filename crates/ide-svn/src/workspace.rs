@@ -215,7 +215,11 @@ impl WorkingCopy {
             "relocate",
             "upgrade",
         ];
+        // Only a killed svn leaves its lock (one that stopped by itself released it, and the
+        // lock may now be another svn's): Cleanup would take that other command's lock.
+        let killed = crate::cli::take_killed();
         if let Err(e) = &result
+            && killed
             && matches!(e.kind, ErrorKind::Cancelled | ErrorKind::TimedOut)
             && argv.first().and_then(|a| a.to_str()).is_some_and(|a| WRITERS.contains(&a))
         {

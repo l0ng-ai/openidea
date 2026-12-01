@@ -99,6 +99,30 @@ static VERSIONS: Mutex<Vec<(PathBuf, (u32, u32))>> = Mutex::new(Vec::new());
 
 thread_local! {
     static CREDENTIALS: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
+    /// The last svn this thread stopped had to be killed: it could not release a working-copy
+    /// lock it held. Read (and cleared) by [`take_killed`].
+    static KILLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the last svn command this thread stopped (cancelled, timed out) was killed before
+/// it could finish on its own; cleared by reading.
+pub(crate) fn take_killed() -> bool {
+    KILLED.with(|k| k.replace(false))
+}
+
+/// Stops svn: `SIGTERM` (svn cancels cleanly and releases its locks), then the whole tree.
+/// Records whether it ended killed (`SIGKILL`; always on Windows, which has no gentler stop).
+fn stop(child: &mut std::process::Child) {
+    terminate_tree(child, KILL_GRACE);
+    #[cfg(unix)]
+    let killed = {
+        use std::os::unix::process::ExitStatusExt;
+        // 9: SIGKILL.
+        child.wait().map_or(true, |status| status.signal() == Some(9))
+    };
+    #[cfg(not(unix))]
+    let killed = true;
+    KILLED.with(|k| k.set(killed));
 }
 
 /// How the svn commands of one project run: its settings and who answers
@@ -379,8 +403,18 @@ fn exec(
                 (Some(answer), Some(pipe)) => {
                     let _ = pipe.write_all(format!("{answer}\n").as_bytes()).and_then(|_| pipe.flush());
                 }
+                // Cancelled at a prompt: svn reads the end of its input and stops by itself
+                // (no lock is taken while it asks); stopped only if it does not.
                 _ => {
-                    terminate_tree(&mut child, KILL_GRACE);
+                    drop(stdin.take());
+                    let asked_to_end = Instant::now();
+                    while child.try_wait()?.is_none() {
+                        if asked_to_end.elapsed() >= KILL_GRACE {
+                            stop(&mut child);
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                     return Err(IdeError::cancelled());
                 }
             }
@@ -389,11 +423,11 @@ fn exec(
             break status;
         }
         if cancel.is_some_and(CancellationToken::is_cancelled) {
-            terminate_tree(&mut child, KILL_GRACE);
+            stop(&mut child);
             return Err(IdeError::cancelled());
         }
         if Instant::now() >= deadline {
-            terminate_tree(&mut child, KILL_GRACE);
+            stop(&mut child);
             return Err(IdeError::new(ErrorKind::TimedOut, "svn did not respond in time").with_tool("svn"));
         }
         // A question nobody here can answer (a keyring's own prompt): fail with its text
@@ -402,7 +436,7 @@ fn exec(
             && heard.elapsed() >= UNKNOWN_PROMPT
             && let Some(question) = stderr.unanswered()
         {
-            terminate_tree(&mut child, KILL_GRACE);
+            stop(&mut child);
             return Err(IdeError::unavailable(format!("svn asks something OpenIDEA cannot answer: {question}"))
                 .with_tool("svn"));
         }

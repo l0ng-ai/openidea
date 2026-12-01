@@ -466,6 +466,15 @@ impl WorkingCopy {
     /// Resolves a tree conflict whose incoming change deleted `path` by taking
     /// the deletion: the local item (kept by svn as a scheduled copy) goes too.
     pub fn accept_incoming_delete(&self, path: &Path) -> IdeResult<()> {
+        // Only for that conflict: a stale dialog (resolved in a terminal meanwhile) must not
+        // delete a file that is fine now.
+        let incoming_delete = self.conflicts_of(path)?.iter().any(|c| c.kind == "tree" && c.action == "delete");
+        if !incoming_delete {
+            return Err(IdeError::invalid(format!(
+                "{} has no tree conflict with an incoming deletion",
+                self.rel(path)
+            )));
+        }
         self.resolve(&[path.to_path_buf()], ResolveAccept::Working)?;
         if path.symlink_metadata().is_ok() {
             self.run(&[args(["delete", "--force"]), vec![target(path)]].concat())?;

@@ -587,6 +587,9 @@ fn text_property_and_tree_conflicts() {
     assert!(details[0].incoming_delete);
     assert_eq!((details[0].left.as_deref(), details[0].right.as_deref()), (Some("2"), Some("3")));
     assert_eq!(mine.file_at(&path("gone.txt"), details[0].left.as_deref(), utf8()).unwrap().as_deref(), Some("base\n"));
+    // Not on a file without that conflict (a stale dialog): it stays.
+    assert!(mine.accept_incoming_delete(&path("text.txt")).is_err());
+    assert!(path("text.txt").exists());
     mine.accept_incoming_delete(&path("gone.txt")).unwrap();
     assert!(!path("gone.txt").exists());
     assert_eq!(
