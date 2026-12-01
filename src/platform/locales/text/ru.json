@@ -10277,5 +10277,8 @@
   "Create Library": "Создать библиотеку",
   "Library name": "Имя библиотеки",
   "Library name cannot be empty.": "Имя библиотеки не может быть пустым.",
-  "A library with this name already exists.": "Библиотека с таким именем уже существует."
+  "A library with this name already exists.": "Библиотека с таким именем уже существует.",
+  "Compare Value with Clipboard": "Сравнить значение с буфером обмена",
+  "Cannot compare the value": "Не удается сравнить значение",
+  "The clipboard could not be read": "Не удалось прочитать буфер обмена"
 }

@@ -6342,5 +6342,8 @@
   "Create Library": "라이브러리 만들기",
   "Library name": "라이브러리 이름",
   "Library name cannot be empty.": "라이브러리 이름은 비워 둘 수 없습니다.",
-  "A library with this name already exists.": "이 이름의 라이브러리가 이미 존재합니다."
+  "A library with this name already exists.": "이 이름의 라이브러리가 이미 존재합니다.",
+  "Compare Value with Clipboard": "값을 클립보드와 비교",
+  "Cannot compare the value": "값을 비교할 수 없습니다",
+  "The clipboard could not be read": "클립보드를 읽을 수 없습니다"
 }
