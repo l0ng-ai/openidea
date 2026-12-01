@@ -414,7 +414,8 @@ fn exec(
     while let Ok(chunk) = rx.recv_timeout(Duration::from_millis(200)) {
         stderr.push(&chunk);
     }
-    if status.success() { Ok(stdout) } else { Err(classify(&String::from_utf8_lossy(&stderr.all))) }
+    // The error is what svn said after the last prompt it asked: the answered prompts are no part of it.
+    if status.success() { Ok(stdout) } else { Err(classify(&String::from_utf8_lossy(&stderr.all[stderr.seen..]))) }
 }
 
 /// English messages for matching, a UTF-8 character set for paths.
@@ -671,6 +672,23 @@ mod tests {
             Some(Prompt::StorePlaintext { .. })
         ));
         assert_eq!(parse_prompt("svn: E170013: Unable to connect\n"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_past_its_time_is_stopped_with_its_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("child.pid");
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(format!("sleep 30 & echo $! > '{}'; wait", pid_file.display()));
+        let started = Instant::now();
+        let err = exec(cmd, None, None, Duration::from_millis(300), None).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::TimedOut, "{err:?}");
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let alive = Command::new("kill").args(["-0", pid.trim()]).status().unwrap().success();
+        assert!(!alive, "the child svn started (ssh) is stopped too");
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 use crate::cli::{LOCAL, REMOTE, Svn, SvnContext, args, is_absent, pegged, target};
 use crate::xml::{self, StatusEntry};
+use ide_core::error::ErrorKind;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_vcs::TextEncoding;
 use parking_lot::RwLock;
@@ -176,12 +177,44 @@ impl WorkingCopy {
     }
 
     pub(crate) fn run(&self, args: &[OsString]) -> IdeResult<Vec<u8>> {
-        self.svn.run(args, LOCAL, None)
+        self.unlocked_after(args, self.svn.run(args, LOCAL, None))
     }
 
     /// A command that may contact the server.
     pub(crate) fn remote(&self, args: &[OsString], cancel: Option<&CancellationToken>) -> IdeResult<Vec<u8>> {
-        self.svn.run(args, REMOTE, cancel)
+        self.unlocked_after(args, self.svn.run(args, REMOTE, cancel))
+    }
+
+    /// A command that writes to the working copy, stopped mid-way (cancelled, timed out),
+    /// leaves its lock behind: svn notices no signal while it waits on the server, and is
+    /// killed. It held the lock, so Cleanup takes it back. Commands that only read take no
+    /// lock, and must not clean up: that would take the lock of an update still running.
+    fn unlocked_after(&self, argv: &[OsString], result: IdeResult<Vec<u8>>) -> IdeResult<Vec<u8>> {
+        const WRITERS: &[&str] = &[
+            "update",
+            "switch",
+            "merge",
+            "commit",
+            "revert",
+            "add",
+            "delete",
+            "move",
+            "resolve",
+            "changelist",
+            "propset",
+            "propdel",
+            "lock",
+            "unlock",
+            "relocate",
+            "upgrade",
+        ];
+        if let Err(e) = &result
+            && matches!(e.kind, ErrorKind::Cancelled | ErrorKind::TimedOut)
+            && argv.first().and_then(|a| a.to_str()).is_some_and(|a| WRITERS.contains(&a))
+        {
+            let _ = self.svn.run(&[args(["cleanup"]), vec![target(self.wc_root())]].concat(), LOCAL, None);
+        }
+        result
     }
 
     /// `command flags… paths…`, once per batch of paths.
