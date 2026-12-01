@@ -21,7 +21,12 @@ fn which(name: &str) -> Option<PathBuf> {
 
 /// Whether svn is installed: skipped locally without it, a failure in CI (`CI` set).
 fn have_svn() -> bool {
-    let missing: Vec<&str> = ["svn", "svnadmin"].into_iter().filter(|t| which(t).is_none()).collect();
+    have(&["svn", "svnadmin"])
+}
+
+/// Whether `tools` are installed, likewise.
+fn have(tools: &[&str]) -> bool {
+    let missing: Vec<&str> = tools.iter().copied().filter(|t| which(t).is_none()).collect();
     if missing.is_empty() {
         return true;
     }
@@ -226,4 +231,251 @@ async fn svn_changelists_through_the_backend_changelist_commands() {
         .await
         .unwrap();
     assert!(lists().await.is_empty());
+}
+
+/// An executable script `name` in `dir` (unix).
+#[cfg(unix)]
+fn script(dir: &Path, name: &str, text: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    std::fs::write(&path, text).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// A project nobody trusted runs no svn at all, not even the one its own
+/// `.openidea/settings.toml` names; trusting it looks for working copies again, with that svn.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_untrusted_project_runs_no_svn() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    let log = fx.base.join("runs.log");
+    let real = which("svn").unwrap();
+    let svn = script(
+        &fx.base,
+        "project-svn",
+        &format!("#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n", log.display(), real.display()),
+    );
+    std::fs::create_dir(root.join(".openidea")).unwrap();
+    std::fs::write(
+        root.join(".openidea/settings.toml"),
+        format!("[vcs.svn]\nexecutable = {:?}\n", svn.to_string_lossy()),
+    )
+    .unwrap();
+
+    let host = Host::new(common::host_config(&fx.base)).with_subversion(false);
+    let project = host.open_project("main", &root).unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(project.backends().is_empty());
+    assert!(vcs::vcs_roots(&host, "main").await.unwrap().is_empty());
+    assert!(!log.exists(), "svn ran: {}", std::fs::read_to_string(&log).unwrap_or_default());
+
+    host.set_project_trust(&root, true, false).await.unwrap();
+    until("the working copy", || !project.backends().is_empty()).await;
+    let roots = vcs::vcs_roots(&host, "main").await.unwrap();
+    assert_eq!(roots.iter().map(|r| r.kind).collect::<Vec<_>>(), [VcsKind::Subversion]);
+    assert!(std::fs::read_to_string(&log).unwrap().contains("info"), "the project's own svn runs once trusted");
+    // Restricted again: nothing of it is reported.
+    host.set_project_trust(&root, false, false).await.unwrap();
+    until("no working copy", || project.backends().is_empty()).await;
+}
+
+/// `svnserve` on a free port that asks every client for alice / secret.
+fn serve_with_login(fx: &Fixture) -> (std::process::Child, String) {
+    let repo = fx.base.join("repo");
+    std::fs::write(
+        repo.join("conf/svnserve.conf"),
+        "[general]\nanon-access = none\nauth-access = write\npassword-db = passwd\nrealm = Test\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join("conf/passwd"), "[users]\nalice = secret\n").unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let child = Command::new("svnserve")
+        .args(["-d", "--foreground", "--listen-host", "127.0.0.1", "--listen-port", &port.to_string(), "-r"])
+        .arg(&repo)
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(started.elapsed() < Duration::from_secs(10), "svnserve did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    (child, format!("svn://127.0.0.1:{port}"))
+}
+
+/// Two projects with their own Settings › Subversion: each runs its own svn, and svn's
+/// prompts open in the window of the project whose command asked, answered there.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_projects_keep_their_settings_and_prompts() {
+    let Some(fx) = fixture() else { return };
+    if !have(&["svnserve"]) {
+        return;
+    }
+    let (mut server, url) = serve_with_login(&fx);
+    let checkout = |name: &str| {
+        let dest = fx.base.join(name);
+        fx.svn(
+            &fx.base,
+            &[
+                "checkout",
+                "-q",
+                "--username",
+                "alice",
+                "--password",
+                "secret",
+                "--no-auth-cache",
+                &format!("{url}/trunk"),
+                dest.to_str().unwrap(),
+            ],
+        );
+        dest
+    };
+    let (one, two) = (checkout("one"), checkout("two"));
+    // Project one runs its svn through a wrapper of its own.
+    let log = fx.base.join("one.log");
+    let real = which("svn").unwrap();
+    let wrapper = script(
+        &fx.base,
+        "one-svn",
+        &format!("#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n", log.display(), real.display()),
+    );
+    for (root, settings) in [
+        (
+            &one,
+            format!(
+                "[vcs.svn]\nexecutable = {:?}\nuseCustomConfigDir = true\nconfigDir = {:?}\n",
+                wrapper.to_string_lossy(),
+                fx.base.join("cfg-one").to_string_lossy()
+            ),
+        ),
+        (
+            &two,
+            format!(
+                "[vcs.svn]\nuseCustomConfigDir = true\nconfigDir = {:?}\n",
+                fx.base.join("cfg-two").to_string_lossy()
+            ),
+        ),
+    ] {
+        std::fs::create_dir(root.join(".openidea")).unwrap();
+        fx.svn(root, &["propset", "-q", "svn:ignore", ".openidea", "."]);
+        std::fs::write(root.join(".openidea/settings.toml"), settings).unwrap();
+    }
+    for name in ["cfg-one", "cfg-two"] {
+        std::fs::create_dir(fx.base.join(name)).unwrap();
+        std::fs::write(fx.base.join(name).join("config"), "[auth]\npassword-stores =\n").unwrap();
+        std::fs::write(fx.base.join(name).join("servers"), "[global]\nstore-passwords = no\nstore-auth-creds = no\n")
+            .unwrap();
+    }
+
+    // Each window's prompts, answered as a user there would.
+    type Asked = Arc<parking_lot::Mutex<Vec<(String, String)>>>;
+    let asked: Asked = Arc::default();
+    let mut config = common::host_config(&fx.base);
+    let seen = asked.clone();
+    config.sink_for = Box::new(move |window: &str| {
+        let (seen, window) = (seen.clone(), window.to_owned());
+        Arc::new(move |event: ide_core::IdeEvent| {
+            if let ide_core::IdeEvent::Askpass { id, prompt, .. } = event {
+                seen.lock().push((window.clone(), prompt.clone()));
+                let answer = if prompt.contains("username") { "alice" } else { "secret" };
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(20));
+                    ide_host::svn::answer_prompt(id, Some(answer.into()));
+                });
+            }
+        })
+    });
+    let host = Host::new(config).with_subversion(true);
+    for (window, root) in [("w1", &one), ("w2", &two)] {
+        host.trust.decide(root, true, false).unwrap();
+        let project = host.open_project(window, root).unwrap();
+        until("the working copy", || !project.backends().is_empty()).await;
+    }
+    let ran_before = std::fs::read_to_string(&log).unwrap_or_default().lines().count();
+    assert!(ran_before > 0, "project one's svn found its working copy");
+
+    let update = |window: &'static str| {
+        let channel = ide_host::ops::Channel::new(|_: String| {});
+        let op = vcs::RemoteOp::UpdateProjectBranch { rebase: false };
+        vcs::vcs_remote(&host, window, None, ide_core::RequestId::next(), op, channel, None)
+    };
+    update("w2").await.unwrap();
+    let prompts = asked.lock().clone();
+    assert!(!prompts.is_empty() && prompts.iter().all(|(w, _)| w == "w2"), "{prompts:?}");
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap_or_default().lines().count(),
+        ran_before,
+        "project two used its own svn"
+    );
+    asked.lock().clear();
+    update("w1").await.unwrap();
+    let prompts = asked.lock().clone();
+    assert!(!prompts.is_empty() && prompts.iter().all(|(w, _)| w == "w1"), "{prompts:?}");
+    assert!(
+        std::fs::read_to_string(&log).unwrap().lines().any(|l| l.starts_with("update")),
+        "project one used its wrapper"
+    );
+    let _ = server.kill();
+    let _ = server.wait();
+}
+
+fn git_init(dir: &Path) {
+    assert!(Command::new("git").arg("init").arg("-q").arg(dir).status().unwrap().success());
+}
+
+/// A folder that is both a Git repository and an svn working copy is reported once, as Git;
+/// a Git repository inside a working copy keeps its own files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn git_and_svn_in_one_folder_or_nested() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    git_init(&root.join("tool"));
+    std::fs::write(root.join("tool/g.txt"), "g\n").unwrap();
+    std::fs::write(root.join("s.txt"), "s\n").unwrap();
+    let (host, project) = open(&fx.base, &root).await;
+    until("the nested Git repository", || !project.repos().is_empty()).await;
+    let mut roots: Vec<(VcsKind, String)> = vcs::vcs_roots(&host, "main")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.kind, r.root.0.file_name().unwrap().to_string_lossy().into_owned()))
+        .collect();
+    roots.sort_by(|a, b| a.1.cmp(&b.1));
+    assert_eq!(roots, [(VcsKind::Git, "tool".to_owned()), (VcsKind::Subversion, "wc".to_owned())]);
+    let status = vcs::vcs_status(&host, "main").await.unwrap();
+    let mut rows: Vec<String> =
+        status.iter().map(|f| f.path.0.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/")).collect();
+    rows.sort();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    assert!(rows.contains(&"s.txt") && rows.contains(&"tool/g.txt"), "{rows:?}");
+    assert!(!rows.contains(&"tool"), "the Git repository is no unversioned folder of the working copy: {rows:?}");
+
+    // Both in one folder.
+    let both = fx.checkout("both");
+    git_init(&both);
+    let host = Host::new(common::host_config(&fx.base)).with_subversion(false);
+    host.trust.decide(&both, true, false).unwrap();
+    let project = host.open_project("both", &both).unwrap();
+    until("the Git repository", || !project.repos().is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let kinds: Vec<VcsKind> = vcs::vcs_roots(&host, "both").await.unwrap().into_iter().map(|r| r.kind).collect();
+    assert_eq!(kinds, [VcsKind::Git]);
+}
+
+/// A working copy inside a Git project's folder. The shared scan (#7065's `scan_backends`)
+/// does not look below a Git root, so it is not found yet.
+#[ignore = "shared layer (#7065): the backend scan stops at a Git root; reported for that PR"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_working_copy_inside_a_git_project() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.base.join("gitproject");
+    std::fs::create_dir(&root).unwrap();
+    git_init(&root);
+    fx.svn(&root, &["checkout", "-q", &format!("{}/trunk", fx.url), "vendor"]);
+    let host = Host::new(common::host_config(&fx.base)).with_subversion(false);
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    until("the working copy", || !project.backends().is_empty()).await;
 }
