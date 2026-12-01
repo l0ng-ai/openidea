@@ -732,7 +732,6 @@ fn checkout_list_history_commit_and_update_over_each_protocol() {
 /// it is for, like the user name's did: svn prints the realm once, above `Username:`.
 /// (SvnNativeClientAuthTest's realm argument of `requestClientAuthentication`.)
 #[test]
-#[ignore = "bug: a Password prompt that follows a Username prompt has an empty realm"]
 fn the_password_prompt_after_the_user_name_names_the_server() {
     if !have(&["svnserve"]) {
         return;

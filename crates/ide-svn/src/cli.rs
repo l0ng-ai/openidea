@@ -463,6 +463,9 @@ struct Prompter {
     all: Vec<u8>,
     /// Where the text not yet looked at for a prompt starts.
     seen: usize,
+    /// The last `Authentication realm:` svn printed: a password prompt after a user name
+    /// prompt belongs to it without repeating it.
+    realm: String,
 }
 
 impl Prompter {
@@ -480,8 +483,21 @@ impl Prompter {
     /// The prompt svn is waiting on, once per prompt.
     fn prompt(&mut self) -> Option<Prompt> {
         let text = String::from_utf8_lossy(&self.all[self.seen..]).into_owned();
-        let prompt = parse_prompt(&text)?;
+        let mut prompt = parse_prompt(&text)?;
         self.seen = self.all.len();
+        match &mut prompt {
+            Prompt::Username { realm }
+            | Prompt::Password { realm, .. }
+            | Prompt::ClientCertificate { realm }
+            | Prompt::ClientCertificatePassphrase { realm, .. } => {
+                if realm.is_empty() {
+                    realm.clone_from(&self.realm);
+                } else {
+                    self.realm.clone_from(realm);
+                }
+            }
+            Prompt::ServerCertificate { .. } | Prompt::StorePlaintext { .. } => {}
+        }
         Some(prompt)
     }
 }
@@ -526,7 +542,10 @@ const AUTH: &[u32] = &[170001, 215004];
 /// The login worked; the server refuses this path to it.
 const FORBIDDEN: &[u32] = &[175013, 220001];
 const CERTIFICATE: &[u32] = &[230001];
-const UNREACHABLE: &[u32] = &[170013, 175012, 210002, 670002, 670008, 120108, 60, 61, 51, 54, 65];
+/// Connection failures; 7300xx and 731001 are how svn on Windows reports refused, reset,
+/// unreachable and unknown hosts (without an E170013 line in svn 1.8).
+const UNREACHABLE: &[u32] =
+    &[170013, 175012, 210002, 670002, 670008, 120108, 60, 61, 51, 54, 65, 730054, 730061, 730065, 731001];
 const NOT_WORKING_COPY: &[u32] = &[155007];
 const FORMAT: &[u32] = &[155021, 155036];
 const WC_LOCKED: &[u32] = &[155004, 155037];
@@ -628,6 +647,13 @@ mod tests {
         assert!(is_login_required(&classify(auth)));
         let gone = "svn: E170013: Unable to connect to a repository at URL 'svn://nonexistent.invalid/x'\nsvn: E670008: Unknown hostname 'nonexistent.invalid'\n";
         assert!(classify(gone).message.starts_with("Subversion server is unreachable"));
+        // svn 1.8 on Windows (IntelliJ's ServerUnavailableCallbackTest lists these).
+        for code in ["E730061", "E730054", "E730065", "E731001"] {
+            let windows = format!(
+                "svn: {code}: Unable to connect to a repository at URL 'http://h/x'\nsvn: {code}: Error running context\n"
+            );
+            assert!(classify(&windows).message.starts_with("Subversion server is unreachable"), "{code}");
+        }
         let locked = "svn: E195022: File '/w/a.txt' is locked in another working copy\nsvn: E160037: Cannot verify lock on path '/trunk/a.txt'; no matching lock-token available\n";
         assert_eq!(classify(locked).kind, ErrorKind::PermissionDenied);
         let conflict = "svn: E155015: Commit failed (details follow):\nsvn: E155015: Aborting commit: '/w/a.txt' remains in conflict\n";
@@ -645,6 +671,18 @@ mod tests {
         assert_eq!(classify(newer).kind, ErrorKind::Unavailable);
         let locked = "svn: E155004: Run 'svn cleanup' to remove locks\nsvn: E155004: Working copy '/w' locked.\n";
         assert!(classify(locked).message.contains("another svn command"));
+    }
+
+    #[test]
+    fn a_password_prompt_keeps_the_realm_of_the_user_name_prompt() {
+        let mut p = Prompter::default();
+        p.push(b"Authentication realm: <svn://h:3690> Test\nUsername: ");
+        assert_eq!(p.prompt(), Some(Prompt::Username { realm: "<svn://h:3690> Test".into() }));
+        p.push(b"Password for 'alice': ");
+        assert_eq!(
+            p.prompt(),
+            Some(Prompt::Password { realm: "<svn://h:3690> Test".into(), username: "alice".into() })
+        );
     }
 
     #[test]

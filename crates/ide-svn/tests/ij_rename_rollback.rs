@@ -423,7 +423,6 @@ fn discarding_a_moved_folder_discards_what_changed_inside_it() {
 /// moved folder move with it, and go back to where they were when the folder's move is
 /// discarded.
 #[test]
-#[ignore = "bug: discarding a moved folder deletes the unversioned files that were inside it"]
 fn discarding_a_moved_folder_puts_unversioned_files_back() {
     let Some(repo) = repo() else { return };
     let wc = tree(&repo);
@@ -468,7 +467,6 @@ fn discarding_a_moved_folder_puts_unversioned_files_back() {
 /// only local, the rule is rolled back too and the file is unversioned again; committed, it
 /// stays ignored.
 #[test]
-#[ignore = "bug: discarding a moved folder deletes the ignored files that were inside it"]
 fn discarding_a_moved_folder_puts_ignored_files_back() {
     let Some(repo) = repo() else { return };
     let wc = tree(&repo);
@@ -569,7 +567,6 @@ fn rollback_of_folders_deleted_from_disk() {
 /// SvnRollbackTest testRollbackAddedLocallyDeleted through the rows the Changes view lists: a
 /// new folder gone from disk has no row of its own, only its files.
 #[test]
-#[ignore = "bug: Rollback of the rows of a new folder deleted from disk leaves the folder as a new Deleted row"]
 fn rollback_of_the_rows_of_a_new_folder_deleted_from_disk() {
     let Some(repo) = repo() else { return };
     let wc = tree(&repo);
@@ -585,7 +582,6 @@ fn rollback_of_the_rows_of_a_new_folder_deleted_from_disk() {
 /// SvnRollbackTest testRollbackMovedDirectoryLocallyDeleted through the rows the Changes view
 /// lists: a moved folder gone from disk shows its files as deleted.
 #[test]
-#[ignore = "bug: Rollback of the rows of a moved folder deleted from disk fails with E155038"]
 fn rollback_of_the_rows_of_a_moved_folder_deleted_from_disk() {
     let Some(repo) = repo() else { return };
     let wc = tree(&repo);
