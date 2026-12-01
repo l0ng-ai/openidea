@@ -8901,5 +8901,8 @@
   "Create Library": "Kitaplık Oluştur",
   "Library name": "Kitaplık adı",
   "Library name cannot be empty.": "Kitaplık adı boş olamaz.",
-  "A library with this name already exists.": "Bu ada sahip bir kitaplık zaten var."
+  "A library with this name already exists.": "Bu ada sahip bir kitaplık zaten var.",
+  "Compare Value with Clipboard": "Değeri Panoyla Karşılaştır",
+  "Cannot compare the value": "Değer karşılaştırılamıyor",
+  "The clipboard could not be read": "Pano okunamadı"
 }

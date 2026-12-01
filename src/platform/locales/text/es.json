@@ -6237,5 +6237,8 @@
   "Create Library": "Crear biblioteca",
   "Library name": "Nombre de biblioteca",
   "Library name cannot be empty.": "El nombre de la biblioteca no puede estar vacío.",
-  "A library with this name already exists.": "Ya existe una biblioteca con este nombre."
+  "A library with this name already exists.": "Ya existe una biblioteca con este nombre.",
+  "Compare Value with Clipboard": "Comparar valor con el portapapeles",
+  "Cannot compare the value": "No se puede comparar el valor",
+  "The clipboard could not be read": "No se pudo leer el portapapeles"
 }

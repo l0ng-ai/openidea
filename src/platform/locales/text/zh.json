@@ -11650,5 +11650,8 @@
   "Make sure the repository directory is accessible and retry.": "请确保仓库目录可访问后重试。",
   "Repository {name} is unavailable": "仓库 {name} 不可用",
   "{count} repositories are unavailable": "{count} 个仓库不可用",
-  "The directory {root} cannot be reached. Make sure it is accessible or update Directory Mappings.": "无法访问目录 {root}。请确保该目录可访问，或更新目录映射。"
+  "The directory {root} cannot be reached. Make sure it is accessible or update Directory Mappings.": "无法访问目录 {root}。请确保该目录可访问，或更新目录映射。",
+  "Compare Value with Clipboard": "将值与剪贴板比较",
+  "Cannot compare the value": "无法比较该值",
+  "The clipboard could not be read": "无法读取剪贴板"
 }
