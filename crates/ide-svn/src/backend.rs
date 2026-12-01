@@ -979,12 +979,18 @@ impl WorkingCopy {
             return Ok(());
         }
         let svn_move = |from: &Path, to: &Path| {
-            // The destination of `svn move` is taken as written: no peg revision there.
+            // The destination of `svn move` cannot take a peg revision: a trailing `@` stays in
+            // the name. svn still splits it at its last `@` and tidies the part before, so some
+            // names would end up elsewhere: refused, and recorded below as delete and add.
+            if !svn_keeps_destination(to) {
+                return Err(IdeError::invalid(format!("svn cannot move a file to {}", to.display())));
+            }
             self.run(&[args(["move", "--parents"]), vec![target(from), to.as_os_str().to_owned()]].concat())
         };
         if same_file(from, to) {
             let name = from.file_name().unwrap_or_default().to_string_lossy();
-            let temp = from.with_file_name(format!(".{name}.{}.svn-rename", std::process::id()));
+            // No `@` in it, which svn would split the destination at.
+            let temp = from.with_file_name(format!(".{}.{}.svn-rename", name.replace('@', "_"), std::process::id()));
             // Back to the name svn knows, then to the new one by way of a third.
             std::fs::rename(to, from)?;
             if let Err(e) = svn_move(from, &temp) {
@@ -1026,6 +1032,17 @@ impl WorkingCopy {
         }
         self.run(&[args(["add", "--parents", "--force"]), vec![target(to)]].concat()).map(|_| ())
     }
+}
+
+/// Whether `svn move` puts a file at `to` as written. svn splits a destination at its last
+/// `@`, tidies the part before and joins them again: `sub/@a.txt` becomes `sub@a.txt` and, on
+/// Windows, which drops a trailing space or dot from a name, `b @a.txt` becomes `b@a.txt`.
+fn svn_keeps_destination(to: &Path) -> bool {
+    let text = to.to_string_lossy();
+    let Some(at) = text.rfind('@') else { return true };
+    let head = &text[..at];
+    let seg = head.rsplit(|c| c == '/' || (cfg!(windows) && c == '\\')).next().unwrap_or(head);
+    !(seg.is_empty() || seg == "." || seg == ".." || cfg!(windows) && seg.ends_with([' ', '.']))
 }
 
 /// `a` and `b` are different names of one file: a rename that only changed case on a

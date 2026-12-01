@@ -273,8 +273,10 @@ impl WorkingCopy {
         if path.is_absolute() { path.to_path_buf() } else { self.root.join(path) }
     }
 
+    /// `paths` in the working copy, written as svn's own (`\` between folders on Windows, where
+    /// the IDE may send `/`): status entries are looked up by their text.
     pub(crate) fn inside(&self, paths: &[PathBuf]) -> Vec<PathBuf> {
-        paths.iter().filter(|p| p.starts_with(&self.root)).cloned().collect()
+        paths.iter().filter(|p| p.starts_with(&self.root)).map(|p| normalize(p)).collect()
     }
 
     /// `svn status` of `paths` (absolute; empty = the whole working copy), with

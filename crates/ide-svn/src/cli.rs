@@ -422,7 +422,8 @@ impl Svn {
                 .with_tool("svn"));
             }
             argv.extend(crate::cli::args(["--username", &username, "--password-from-stdin"]));
-            stdin = Some(format!("{password}\n"));
+            // svn reads the line up to APR's line end, CRLF on Windows (an LF would stay in it).
+            stdin = Some(format!("{password}{}", if cfg!(windows) { "\r\n" } else { "\n" }));
         }
         let prompts = self.ctx.prompts.read().clone().filter(|_| interactive(&settings) && stdin.is_none());
         argv.push(if prompts.is_some() { "--force-interactive" } else { "--non-interactive" }.into());

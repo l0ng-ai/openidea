@@ -90,6 +90,8 @@ pub(crate) fn committed_revision(output: &str) -> Option<u64> {
 /// The property conflicts a `.prej` file describes: per property, svn's sentence
 /// about it and, where it prints them, the local and incoming values.
 pub(crate) fn property_conflicts(report: &str) -> Vec<ide_vcs::ConflictDetail> {
+    // svn on Windows writes it in CRLF lines.
+    let report = &report.replace("\r\n", "\n");
     let mut starts: Vec<usize> = report
         .match_indices("Trying to ")
         .map(|(i, _)| i)
@@ -661,6 +663,8 @@ mod tests {
         assert_eq!(conflicts[0].property.as_deref(), Some("color"));
         assert_eq!((conflicts[0].mine.as_deref(), conflicts[0].theirs.as_deref()), (Some("mine"), Some("theirs")));
         assert!(conflicts[0].description.starts_with("Trying to change property 'color' but the property"));
+        let windows = property_conflicts(&report.replace('\n', "\r\n"));
+        assert_eq!((windows[0].mine.as_deref(), windows[0].theirs.as_deref()), (Some("mine"), Some("theirs")));
         let deleted = "Trying to delete property 'x'\nbut the local property value is different.\n";
         assert_eq!(property_conflicts(deleted)[0].mine, None);
     }
