@@ -626,10 +626,15 @@ mod tests {
             "Canonical Name <canonical@example.com> Variant Name <variant@example.com>\n",
         )
         .unwrap();
-        git_as(dir, "Variant Name", "variant@example.com", &["commit", "--allow-empty", "-qm", "variant"]);
+        std::fs::write(dir.join("a.txt"), "hello\n").unwrap();
+        git(dir, &["add", "a.txt"]);
+        git_as(dir, "Variant Name", "variant@example.com", &["commit", "-qm", "variant"]);
         git_as(dir, "Other Name", "other@example.com", &["commit", "--allow-empty", "-qm", "other"]);
 
         let repo = crate::Repo::discover(dir).unwrap().unwrap();
+        // Annotate blame resolves `.mailmap` natively, matching the Log's Author column.
+        let blamed = repo.blame(&dir.join("a.txt"), None, None, encoding_rs::UTF_8).unwrap();
+        assert_eq!(blamed.iter().map(|l| l.author.as_str()).collect::<Vec<_>>(), ["Canonical Name"]);
         // The Log's User filter selects the canonical identity; every variant shows under it.
         let canonical = crate::LogQuery {
             authors: vec!["Canonical Name <canonical@example.com>".into()],
