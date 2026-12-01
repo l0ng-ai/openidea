@@ -52,13 +52,16 @@ export async function installCommonWindowBoot(): Promise<void> {
     installMiddleClickPasteGuard();
   }
   if (desktop) {
+    const fullscreen = os !== "macos" ? trackFullscreen() : () => false;
     // A double click on the title bar fills the work area; the backend steps the frame once per
     // presented webview frame, because AppKit's own zoom hides the page until the resize ends.
     installWindowDrag({
       toggleMaximize: () => call(commands.windowToggleZoom()).catch((e) => console.warn("cannot zoom the window", e)),
+      // Windows title-bar drag must not run in full screen (#6029).
+      isFullscreen: os === "windows" ? fullscreen : undefined,
     });
+    if (os !== "macos") installFullscreenDragGuard(fullscreen);
   }
-  if (os !== "macos" && desktop) installFullscreenDragGuard(trackFullscreen());
   installPointerFocus();
   installMiddleClickLinks();
   installImeKeyGuard();
