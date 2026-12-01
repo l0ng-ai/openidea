@@ -481,6 +481,10 @@ pub(crate) fn dispatch_menu_action(app: &tauri::AppHandle, id: &str) {
                     let _ = w.close();
                     return;
                 }
+                windows::MenuDestination::CycleWindows { forward } => {
+                    windows::cycle(app, w.label(), forward);
+                    return;
+                }
             };
             let event = menu::MenuEvent { route: &route, return_to };
             if let Err(e) = app.emit_to(label, menu::MENU_EVENT, &event) {

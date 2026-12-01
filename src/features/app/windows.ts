@@ -32,6 +32,7 @@ import { openTabColorPicker } from "@/workbench/TabColorPicker";
 import { cycleWindowTab, useWindowGroup } from "@/platform/windowGroups";
 import { editorSwitching } from "@/editor/api";
 import { showWorkspaceDialog } from "./WorkspaceDialog";
+import { windowCycleActions } from "./windowCycle";
 
 export const LAUNCH_EVENT = "openidea://launch";
 
@@ -704,18 +705,7 @@ export function windowActions(): Action[] {
         );
       },
     },
-    {
-      id: "window.next",
-      title: t("app.action.nextWindow"),
-      category: t("app.category.window"),
-      run: () => (isTauri() ? commands.windowCycle(true) : undefined),
-    },
-    {
-      id: "window.previous",
-      title: t("app.action.previousWindow"),
-      category: t("app.category.window"),
-      run: () => (isTauri() ? commands.windowCycle(false) : undefined),
-    },
+    ...windowCycleActions(),
     {
       id: "window.toggleFullScreen",
       title: t("app.action.toggleFullScreen"),

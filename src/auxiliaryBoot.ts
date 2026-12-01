@@ -1,9 +1,13 @@
+import { registerLocalizedActions } from "./features/app/locale";
+import { windowCycleActions } from "./features/app/windowCycle";
 import type { AuxKind } from "./platform/auxWindow";
 import { mountWindowRoot } from "./windowBoot";
 import { activateSecondaryWindow } from "./workbench/activateSecondary";
 
 export async function bootAuxiliaryWindow(aux: { kind: AuxKind; parent: string }): Promise<void> {
   activateSecondaryWindow();
+  // Every auxiliary window, whatever its kind, can reach the other windows with the keymap.
+  registerLocalizedActions(windowCycleActions);
   switch (aux.kind) {
     case "settings": {
       const { bootSettingsWindow } = await import("./settingsWindowBoot");
