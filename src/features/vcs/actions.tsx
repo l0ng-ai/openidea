@@ -163,6 +163,8 @@ function argPath(arg: unknown): string | undefined {
 function hasNoCommits(status: { staged: string | null; unstaged: string | null }): boolean {
   return (
     status.staged === "added" ||
+    // Subversion schedules an addition in the working copy (no staging area).
+    status.unstaged === "added" ||
     status.unstaged === "untracked" ||
     status.unstaged === "ignored" ||
     status.staged === "ignored"

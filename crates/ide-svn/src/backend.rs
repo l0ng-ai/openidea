@@ -779,7 +779,12 @@ impl Backend for WorkingCopy {
         let path = self.repository().path;
         match Layout::of(&path) {
             Some(layout) => Some(layout.line),
-            None => path.rsplit('/').find(|p| !p.is_empty()).map(str::to_owned),
+            // Without the standard layout: the folder's name; at the root, the repository's.
+            None => path
+                .rsplit('/')
+                .find(|p| !p.is_empty())
+                .map(str::to_owned)
+                .or_else(|| self.repository().root_url.rsplit('/').find(|p| !p.is_empty()).map(str::to_owned)),
         }
     }
 
@@ -1019,6 +1024,21 @@ impl Backend for WorkingCopy {
         encoding: TextEncoding,
     ) -> IdeResult<Vec<BlameLine>> {
         let rev = Rev::parse(revision);
+        let pending = BlameLine {
+            commit: "0".repeat(40),
+            author: "Not Committed Yet".into(),
+            time_ms: 0.0,
+            summary: String::new(),
+            origin_path: None,
+        };
+        // A file not committed yet (added): every line is new, and svn has nothing to annotate.
+        if matches!(rev, Rev::Base | Rev::Working) && self.text_at(path, &Rev::Base, encoding)?.is_none() {
+            let lines = match text {
+                Some(text) => text.split_inclusive('\n').count(),
+                None => String::from_utf8_lossy(&std::fs::read(path)?).split_inclusive('\n').count(),
+            };
+            return Ok(vec![pending; lines]);
+        }
         // Without a buffer, svn annotates the working file and leaves its uncommitted lines blank;
         // with one, the base is annotated and the buffer mapped onto it below.
         let out = match (&rev, text) {
@@ -1035,13 +1055,6 @@ impl Backend for WorkingCopy {
         revisions.sort_unstable();
         revisions.dedup();
         let messages = self.messages(&revisions)?;
-        let pending = BlameLine {
-            commit: "0".repeat(40),
-            author: "Not Committed Yet".into(),
-            time_ms: 0.0,
-            summary: String::new(),
-            origin_path: None,
-        };
         let annotated: Vec<BlameLine> = entries
             .iter()
             .map(|e| match e.revision {

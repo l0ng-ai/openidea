@@ -10,6 +10,7 @@ use common::*;
 use ide_core::CancellationToken;
 use ide_vcs::{Backend, ChangeKind, LogQuery, TextEncoding};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 fn base_of(wc: &ide_svn::WorkingCopy, path: &Path) -> Option<String> {
     wc.file_at(path, None, utf8()).unwrap()
@@ -1383,4 +1384,93 @@ fn m5_changelist_rules() {
     commit(&wc, &[p("b.txt")], "the list");
     assert!(list_files(&wc).is_empty(), "{:?}", list_files(&wc));
     assert_eq!(rows(&wc), ["d/f.txt:Modified"]);
+}
+
+// ---- 8. what the UI shows ----
+
+/// A repository without trunk/branches/tags: the branch widget has a label and a list, and
+/// does not fail. A brand-new empty repository has an empty log.
+#[test]
+fn m8_layouts_and_empty_logs() {
+    if !have(&["svn", "svnadmin"]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(dir.path()).unwrap();
+    assert!(Command::new("svnadmin").arg("create").arg(base.join("repo")).status().unwrap().success());
+    let url = file_url(&base.join("repo"));
+    let checkout = |from: &str, name: &str| {
+        let dest = base.join(name);
+        let out = Command::new("svn")
+            .args(["checkout", "-q", from, dest.to_str().unwrap(), "--non-interactive", "--config-dir"])
+            .arg(config_dir())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        ide_svn::WorkingCopy::discover(&dest, ctx()).unwrap().unwrap()
+    };
+    // Empty: revision 0.
+    let wc = checkout(&url, "empty");
+    assert!(log(&wc, LogQuery::default()).is_empty());
+    assert!(wc.status().unwrap().is_empty());
+    assert!(wc.branches().is_ok());
+    // No standard layout: the root itself.
+    write(&wc, "src/a.txt", "a\n");
+    wc.files_added(&[wc.root().join("src")]).unwrap();
+    commit(&wc, &[], "flat");
+    let label = wc.head_label();
+    assert!(label.is_some(), "{label:?}");
+    let branches = wc.branches().unwrap();
+    assert!(branches.len() <= 1, "{branches:?}");
+    // A folder of the flat repository checked out alone.
+    let sub = checkout(&format!("{url}/src"), "sub");
+    assert!(sub.head_label().is_some());
+    assert!(sub.branches().is_ok());
+    assert!(sub.switch_to("branches/none").is_err());
+}
+
+/// The log of a long history, page by page, and Annotate of a file not committed yet.
+#[test]
+fn m8_log_paging_and_annotate_of_a_new_file() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    // The history comes from a working copy of its own that nothing reads afterwards, so
+    // svn may skip its wait for the next second of file times (a minute for 60 commits).
+    let history = repo.checkout("history");
+    let a = write(&history, "a.txt", "0\n");
+    repo.svn(history.root(), &["add", "-q", "a.txt"]);
+    for i in 1..=60 {
+        // A size of its own each time: within one second, svn tells changes by size.
+        std::fs::write(&a, format!("{}\n", "x".repeat(i))).unwrap();
+        let out = Command::new("svn")
+            .args(["commit", "-q", "-m", &format!("change {i}"), "--non-interactive", "--config-dir"])
+            .arg(config_dir())
+            .current_dir(history.root())
+            .env("SVN_I_LOVE_CORRUPTED_WORKING_COPIES_SO_DISABLE_SLEEP_FOR_TIMESTAMPS", "yes")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    wc.update(&[], None, &CancellationToken::new()).unwrap();
+    let page = |skip: u32, limit: u32| -> Vec<String> {
+        wc.log(&LogQuery { skip, limit, ..Default::default() }, &CancellationToken::new())
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect()
+    };
+    let first = page(0, 25);
+    let second = page(25, 25);
+    let third = page(50, 25);
+    assert_eq!(first.first().map(String::as_str), Some("61"));
+    assert_eq!(first.len() + second.len() + third.len(), 61);
+    let all: Vec<String> = first.iter().chain(&second).chain(&third).cloned().collect();
+    let expected: Vec<String> = (1..=61).rev().map(|r| r.to_string()).collect();
+    assert_eq!(all, expected, "no revision twice or missed");
+
+    let new = write(&wc, "new.txt", "x\ny\n");
+    wc.files_added(std::slice::from_ref(&new)).unwrap();
+    let blame = wc.blame(&new, None, None, utf8()).unwrap();
+    assert_eq!(blame.len(), 2);
+    assert!(blame.iter().all(|l| l.author == "Not Committed Yet"), "{blame:?}");
 }
