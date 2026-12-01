@@ -50,7 +50,7 @@ function CheckLine({ check }: { check: ToolCheck | undefined }) {
   if (check.problem) {
     return (
       <div className={`${styles.note} ${styles.error}`}>
-        {check.path ? `${check.problem}: ${check.path}` : tx(check.problem)}
+        {check.path ? `${tx(check.problem)}: ${check.path}` : tx(check.problem)}
       </div>
     );
   }
