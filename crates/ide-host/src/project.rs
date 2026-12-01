@@ -385,8 +385,12 @@ impl Host {
             }));
         }
         {
-            let documents = documents.clone();
-            lsp.set_apply_edit_hook(Box::new(move |edit| documents.apply_workspace_edit(&edit).is_ok()));
+            // Weak: `documents` keeps `lsp` alive through its observers, so a strong handle here would be
+            // a cycle that leaks every closed project's documents, registry and language manager.
+            let documents = Arc::downgrade(&documents);
+            lsp.set_apply_edit_hook(Box::new(move |edit| {
+                documents.upgrade().is_some_and(|documents| documents.apply_workspace_edit(&edit).is_ok())
+            }));
         }
         let syntax = Arc::new(SyntaxCache::new(self.syntax()));
         documents.add_observer(Arc::new(SyntaxObserver(syntax.clone())));
