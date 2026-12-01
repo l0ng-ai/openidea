@@ -129,22 +129,29 @@ function matchBlockMath(src: string): { raw: string; text: string } | null {
 
 /** Masks math spans with `a`s (preserving newlines) so `*` and `_` inside math never trigger emphasis. */
 function maskInlineMath(src: string): string {
-  const delimiters = /[$\\]/g;
   let out = "";
   let start = 0;
+  for (const { index, raw } of inlineMathSpans(src, MASKED_PROTECTED_INLINE_DOLLAR)) {
+    out += src.slice(start, index) + raw.replace(/[^\r\n]/g, "a");
+    start = index + raw.length;
+  }
+  return start ? out + src.slice(start) : src;
+}
+
+export function* inlineMathSpans(src: string, protectedDollar = PROTECTED_INLINE_DOLLAR) {
+  const delimiters = /[$\\]/g;
   for (let at = delimiters.exec(src); at; at = delimiters.exec(src)) {
     const i = at.index;
     if (src[i] === "\\" && src[i + 1] !== "(" && src[i + 1] !== "[") {
       delimiters.lastIndex++;
       continue;
     }
-    const math = matchInlineMath(src.slice(i), MASKED_PROTECTED_INLINE_DOLLAR);
+    const math = matchInlineMath(src.slice(i), protectedDollar);
     if (math) {
-      out += src.slice(start, i) + math.raw.replace(/[^\r\n]/g, "a");
-      start = delimiters.lastIndex = i + math.raw.length;
+      yield { ...math, index: i };
+      delimiters.lastIndex = i + math.raw.length;
     }
   }
-  return start ? out + src.slice(start) : src;
 }
 
 export function mathExtension(): MarkedExtension {

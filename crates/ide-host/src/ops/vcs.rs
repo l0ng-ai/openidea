@@ -37,6 +37,10 @@ pub async fn vcs_status_paths(host: &Host, window: &str, paths: Vec<std::path::P
 /// by the backend [`crate::Project::backend_of`] routes it to. `paths` narrows them (empty:
 /// everything). A working copy that cannot answer (an unreachable server) is logged and
 /// skipped while another backend answered, so it never hides the Git changes.
+/// The last status failure said for each working copy root (see [`merged_status`]).
+static STATUS_FAILURES: parking_lot::Mutex<std::collections::BTreeMap<std::path::PathBuf, String>> =
+    parking_lot::Mutex::new(std::collections::BTreeMap::new());
+
 fn merged_status(project: &crate::Project, paths: Option<&[std::path::PathBuf]>) -> IdeResult<Vec<FileStatus>> {
     let settings = project.settings.effective();
     let repos = project.repos();
@@ -80,9 +84,20 @@ fn merged_status(project: &crate::Project, paths: Option<&[std::path::PathBuf]>)
             Ok(changes) => {
                 answered = true;
                 status.extend(changes.into_iter().filter(|f| owner(f) == Some(backend.root())));
+                STATUS_FAILURES.lock().remove(backend.root());
             }
             Err(e) => {
                 tracing::warn!("status of {}: {e}", backend.root().display());
+                // Said once per root and message, not on every refresh: the Changes view would
+                // otherwise show that root as unchanged without a word.
+                let root = backend.root().to_path_buf();
+                if STATUS_FAILURES.lock().insert(root.clone(), e.message.clone()).as_ref() != Some(&e.message) {
+                    project.sink.emit(ide_core::IdeEvent::Notify {
+                        level: ide_core::event::NotifyLevel::Warning,
+                        title: format!("Changes of {} could not be read", root.display()),
+                        body: Some(e.message.clone()),
+                    });
+                }
                 failure = Some(e);
             }
         }

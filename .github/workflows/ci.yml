@@ -150,8 +150,18 @@ jobs:
       - name: Linux deps
         if: runner.os == 'Linux'
         run: |
-          pkgs=(libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf)
+          pkgs=(libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf subversion sqlite3)
           dpkg -s "${pkgs[@]}" >/dev/null 2>&1 || { sudo apt-get update && sudo apt-get install -y "${pkgs[@]}"; }
+      # The Subversion tests run the real svn, svnadmin and svnserve (and sqlite3, to write a
+      # working copy's database); with CI set they fail instead of skipping when these are
+      # missing. Linux gets them with the deps above; macOS has sqlite3. Windows runners skip them.
+      - name: Subversion (macOS)
+        if: runner.os == 'macOS'
+        run: command -v svnadmin >/dev/null || brew install subversion
+      - name: Subversion version
+        if: runner.os != 'Windows'
+        shell: bash
+        run: svn --version --quiet && svnadmin --version --quiet && svnserve --version --quiet && sqlite3 --version
       # tauri-build checks that frontendDist exists.
       - run: pnpm install --frozen-lockfile && mkdir -p dist
         shell: bash
