@@ -419,32 +419,7 @@ export const commands = {
 	dbCreateDucklake: (jdbcDriver: string, directory: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_create_ducklake", { jdbcDriver, directory })),
 	dbDatabaseCatalog: (id: string, database: string) => typedError<DbCatalogSchema[], IdeError>(__TAURI_INVOKE("db_database_catalog", { id, database })),
 	dbDatabases: (id: string) => typedError<DbDatabases, IdeError>(__TAURI_INVOKE("db_databases", { id })),
-	dbDdl: (id: string, schema: string, table: string, details: {
-	/**  The table's comment; `None` when it has none, or the engine keeps no comments. */
-	comment?: string | null,
-	columns: DbColumnInfo[],
-	indexes: DbIndexInfo[],
-	foreignKeys: DbForeignKey[],
-	triggers: DbTriggerInfo[],
-	/**  The role owning the table (PostgreSQL); `None` where the schema owns its tables. */
-	owner?: string | null,
-	/**  The table's tablespace, the database's default one when it names none (PostgreSQL). */
-	tablespace?: string | null,
-	/**
-	 *  The table access method (PostgreSQL's `heap`, …); `None` for a partitioned table, and on
-	 *  the engines without one.
-	 */
-	accessMethod?: string | null,
-	/**
-	 *  The storage parameters set on the table, as `(name, value)`: PostgreSQL's reloptions,
-	 *  its TOAST table's prefixed `toast.`. `None` on the engines without any.
-	 */
-	storageOptions?: ([string, string])[] | null,
-	/**  The partition key (`RANGE (created)`); `None` when the table isn't partitioned. */
-	partitioning?: string | null,
-	/**  Whether the table is logged, unlogged or temporary (PostgreSQL). */
-	persistence?: DbPersistence | null,
-} | null) => typedError<string, IdeError>(__TAURI_INVOKE("db_ddl", { id, schema, table, details })),
+	dbDdl: (id: string, schema: string, table: string) => typedError<string, IdeError>(__TAURI_INVOKE("db_ddl", { id, schema, table })),
 	dbDisconnect: (id: string, wholeSource: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("db_disconnect", { id, wholeSource })),
 	dbDropDatabase: (id: string, database: string, statement: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_drop_database", { id, database, statement })),
 	/**  What made the dump at `path` and whether it creates its own database (from its first bytes). */

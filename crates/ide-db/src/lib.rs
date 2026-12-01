@@ -450,7 +450,11 @@ fn read_table_properties(details: &mut TableDetails, row: Vec<Option<String>>) {
     // PostgreSQL's `table_properties` carries the comment as its last column, so reading it here
     // saves the separate query `table_comment` would make on the same `pg_class` row.
     if let Some(comment) = next() {
-        details.comment = Some(comment);
+        // `table_comment` this replaces yielded `NULL` or empty for no comment, so an empty
+        // comment must not become `Some("")` — the DDL would emit an empty `COMMENT ON`.
+        if !comment.is_empty() {
+            details.comment = Some(comment);
+        }
     }
 }
 
@@ -1392,7 +1396,8 @@ impl DbManager {
         // Everything below describes the same table and none of it feeds the next, so it goes
         // out together. Serialised, this is four round trips on the path that opens a table
         // (`table_page_on` calls this for the primary key), which is what makes opening a table
-        // feel slow on a remote server.
+        // feel slow on a remote server. Five queries against a pool of four (`conn.rs`'s `MAX`),
+        // so one waits — still one round trip rather than five.
         type Rows = Vec<Vec<Option<String>>>;
         let keys = !matches!(driver, DbDriver::Clickhouse | DbDriver::Snowflake);
         let (index_q, fk_q, trigger_q) = (
@@ -1625,22 +1630,6 @@ impl DbManager {
     /// The DDL of table or view `name`: SQLite's stored statements, MySQL's
     /// `SHOW CREATE`, PostgreSQL's generated from the catalog.
     pub async fn ddl(&self, id: &str, schema: &str, name: &str) -> IdeResult<String> {
-        self.ddl_with(id, schema, name, None).await
-    }
-
-    /// The DDL of `schema.name`, reusing `details` the caller already read instead of asking the
-    /// catalog for the same columns and indexes again. `None` reads them here.
-    ///
-    /// The table data view already receives the whole [`TableDetails`] with every page it loads
-    /// (`table_page_on` reads it for the primary key), so the DDL action can hand it back rather
-    /// than pay for a second round trip.
-    pub async fn ddl_with(
-        &self,
-        id: &str,
-        schema: &str,
-        name: &str,
-        details: Option<&TableDetails>,
-    ) -> IdeResult<String> {
         let pool = self.pool(id).await?;
         let driver = pool.driver();
         let missing = || IdeError::not_found(format!("{schema}.{name}"));
@@ -1725,20 +1714,17 @@ impl DbManager {
                 ddl.map(|d| format!("{};\n", d.trim_end().trim_end_matches(';'))).ok_or_else(missing)
             }
             DbDriver::Postgres => {
-                // The data view has usually just read this table's columns and indexes; reuse
-                // them rather than asking the catalog the same thing again. Everything still
-                // needed depends on the relation oid, so read that first and then the rest at
-                // once — four queries in flight, which is what the pool has
-                // (`crates/ide-db/src/conn.rs`'s `MAX`).
-                let read = match details {
-                    Some(d) => d.clone(),
-                    None => Self::table_details_on(&pool, None, schema, name).await.map_err(|_| missing())?,
-                };
+                // Everything the script needs depends on the relation oid, so read that first and
+                // then the rest at once — five queries in flight against a pool of four, so one
+                // waits, but that is still two round trips instead of six.
                 let rel = pool.rows(&sql::postgres_relation(schema, name), 1).await?.into_iter().next();
-                let (oid, kind, owner) = match rel.as_deref() {
-                    Some([Some(oid), Some(kind), owner, ..]) => {
-                        (oid.parse::<u32>().map_err(|e| IdeError::invalid(e.to_string()))?, kind.clone(), owner.clone())
-                    }
+                let (oid, kind, owner, comment) = match rel.as_deref() {
+                    Some([Some(oid), Some(kind), owner, comment, ..]) => (
+                        oid.parse::<u32>().map_err(|e| IdeError::invalid(e.to_string()))?,
+                        kind.clone(),
+                        owner.clone(),
+                        comment.clone(),
+                    ),
                     _ => return Err(missing()),
                 };
                 if kind == "v" || kind == "m" {
@@ -1748,32 +1734,36 @@ impl DbManager {
                     let target = sql::qualified(driver, schema, name);
                     return Ok(format!("create {what} {target} as\n{};\n", body.trim_end().trim_end_matches(';')));
                 }
-                if read.columns.is_empty() {
-                    return Err(missing());
-                }
-                let (keys_q, grants_q, index_q, trigger_q) = (
+                let (cols_q, keys_q, grants_q, index_q, trigger_q) = (
+                    sql::postgres_ddl_columns(oid),
                     sql::postgres_ddl_constraints(oid),
                     sql::postgres_ddl_grants(oid),
                     sql::postgres_ddl_indexes(oid),
                     sql::postgres_ddl_triggers(oid),
                 );
-                let (key_rows, grant_rows, index_rows, trigger_rows) = futures::join!(
+                let (col_rows, key_rows, grant_rows, index_rows, trigger_rows) = futures::join!(
+                    pool.rows(&cols_q, MAX_META_ROWS),
                     pool.rows(&keys_q, MAX_META_ROWS),
                     pool.rows(&grants_q, MAX_META_ROWS),
                     pool.rows(&index_q, MAX_META_ROWS),
                     pool.rows(&trigger_q, MAX_META_ROWS),
                 );
-                let columns = read
-                    .columns
-                    .iter()
-                    .map(|c| sql::DdlColumn {
-                        name: c.name.clone(),
-                        data_type: c.data_type.clone(),
-                        not_null: !c.nullable,
-                        default: c.default.clone(),
-                        comment: c.comment.clone(),
+                let columns = col_rows?
+                    .into_iter()
+                    .filter_map(|r| {
+                        let mut it = r.into_iter();
+                        Some(sql::DdlColumn {
+                            name: it.next().flatten()?,
+                            data_type: it.next().flatten()?,
+                            not_null: flag(&it.next().flatten()),
+                            default: it.next().flatten(),
+                            comment: it.next().flatten().filter(|c| !c.is_empty()),
+                        })
                     })
                     .collect::<Vec<_>>();
+                if columns.is_empty() {
+                    return Err(missing());
+                }
                 let constraints = key_rows?
                     .into_iter()
                     .filter_map(|r| {
@@ -1792,7 +1782,7 @@ impl DbManager {
                     .collect::<Vec<_>>();
                 let triggers =
                     trigger_rows?.into_iter().filter_map(|r| r.into_iter().next().flatten()).collect::<Vec<_>>();
-                let extras = sql::DdlExtras { comment: read.comment.clone(), owner, grants, triggers };
+                let extras = sql::DdlExtras { comment, owner, grants, triggers };
                 Ok(sql::postgres_table_ddl(schema, name, &columns, &constraints, &indexes, &extras))
             }
         }

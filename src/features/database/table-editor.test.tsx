@@ -14,7 +14,6 @@ const backend = vi.hoisted(() => ({
   catalogPage: vi.fn(),
   applyEdits: vi.fn(),
   openDdl: vi.fn(),
-  rememberDetails: vi.fn(),
 }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -35,7 +34,6 @@ vi.mock("./store", () => ({
   withConnection: (_id: string, run: () => unknown) => run(),
   openDialog: vi.fn(),
   openDdl: backend.openDdl,
-  rememberDetails: backend.rememberDetails,
 }));
 
 vi.mock("@tanstack/react-virtual", () => ({

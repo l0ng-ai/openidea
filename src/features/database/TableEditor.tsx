@@ -33,7 +33,7 @@ import {
   type Cell,
   type PendingEdits,
 } from "./model";
-import { openDialog, openDdl, rememberDetails, sourceById, withConnection } from "./store";
+import { openDialog, openDdl, sourceById, withConnection } from "./store";
 import type { TableRef } from "./tableInput";
 import styles from "./Database.module.css";
 import { registerTableEditor, tableEditorChanged, type TableEditorHandle } from "./tableEditorFocus";
@@ -142,9 +142,6 @@ export function TableEditor({ input }: { input: EditorInput }) {
           ),
         );
         setLoadedPage({ key, page: p, error: null });
-        // The page carries the whole table structure; keeping it means Go to DDL and Modify
-        // Table read it from memory instead of asking the catalog again.
-        rememberDetails(ref.id, ref.schema, ref.table, p.details, ref.catalog);
         setEdits(emptyEdits());
       } catch (e) {
         if (!isCancelled(e))

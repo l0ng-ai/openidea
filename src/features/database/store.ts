@@ -1237,23 +1237,6 @@ export function loadGrants(id: string, schema: string, table: string): Promise<D
 }
 
 /**
- * Files the table structure a page request already returned into the details cache, so Modify
- * Table and Go to DDL do not query the same catalog rows again. `dbTablePage` carries the whole
- * `TableDetails` (`crates/ide-db`'s `table_page_on` reads it to know the primary key), so the
- * only thing missing was keeping it.
- */
-export function rememberDetails(
-  id: string,
-  schema: string,
-  table: string,
-  details: DbTableDetails,
-  catalog?: string,
-): void {
-  const key = detailsKey(id, schema, table, catalog);
-  useDatabase.setState((s) => ({ details: { ...s.details, [key]: { status: "ok", value: details } } }));
-}
-
-/**
  * Selects a table (or one of its columns) in the Database tool window,
  * loading and expanding the nodes that lead to it. Without `kind` the loaded
  * tables tell whether it is a table or a view.
@@ -2049,12 +2032,8 @@ export function readableDdl(text: string, driver: DbDriver | undefined): string 
 /** Go to DDL: the definition of a table / view, in a SQL file next to the data source's console. */
 export async function openDdl(id: string, schema: string, name: string, catalog?: string): Promise<void> {
   try {
-    // The open data view already holds this table's structure; handing it over is what makes the
-    // action open at once instead of waiting on a catalog read per table it describes.
-    const cached = useDatabase.getState().details[detailsKey(id, schema, name, catalog)];
-    const known = cached?.status === "ok" ? cached.value : null;
     const [text, console] = await Promise.all([
-      withConnection(id, () => call(commands.dbDdl(id, schema, name, known))),
+      withConnection(id, () => call(commands.dbDdl(id, schema, name))),
       call(commands.dbConsolePath(id)),
     ]);
     const safe = (s: string) => s.replace(/[^\w.-]+/g, "_");
@@ -2079,11 +2058,7 @@ export async function reloadDdl(path: string): Promise<void> {
   const target = useDatabase.getState().ddlFiles[path];
   if (!target) return;
   try {
-    const cached = useDatabase.getState().details[detailsKey(target.id, target.schema, target.table, target.catalog)];
-    const known = cached?.status === "ok" ? cached.value : null;
-    const text = await withConnection(target.id, () =>
-      call(commands.dbDdl(target.id, target.schema, target.table, known)),
-    );
+    const text = await withConnection(target.id, () => call(commands.dbDdl(target.id, target.schema, target.table)));
     await call(commands.dbExportFile(path, readableDdl(text, sourceById(target.id)?.driver)));
     notifications().notify({ level: "info", title: `Reloaded the DDL of ${target.table}`, key: "db-ddl-reload" });
   } catch (e) {
