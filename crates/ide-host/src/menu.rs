@@ -264,7 +264,22 @@ pub fn spec(os: Os) -> Vec<Entry> {
         act("file.save", "Save All"),
         act("templates.saveFileAsTemplate", "Save File as Template…"),
         act("file.reloadAllFromDisk", "Reload All from Disk"),
-        sub("fileProperties", "File Properties", vec![act("file.toggleReadOnly", "Make File Read-only / Writable")]),
+        sub(
+            "fileProperties",
+            "File Properties",
+            vec![
+                sub(
+                    "lineSeparators",
+                    "Line Separators",
+                    vec![
+                        act("file.lineSeparators.crLf", "CRLF - Windows (\\r\\n)"),
+                        act("file.lineSeparators.lf", "LF - Unix and macOS (\\n)"),
+                        act("file.lineSeparators.cr", "CR - Classic Mac OS (\\r)"),
+                    ],
+                ),
+                act("file.toggleReadOnly", "Make File Read-only / Writable"),
+            ],
+        ),
         SEP,
         act("file.projectStructure", "Project Structure…"),
         SEP,

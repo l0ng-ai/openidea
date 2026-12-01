@@ -137,7 +137,7 @@ import { editorPrefs } from "@/platform/editorSettings";
 import { notifications } from "@/workbench/contributions";
 import { togglePinSelectedContent } from "@/workbench/toolwindows/content";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
-import { toggleReadOnly } from "./fileAttributes";
+import { setLineSeparators, toggleReadOnly } from "./fileAttributes";
 import { codeVisionShown, toggleCodeVision } from "./codeVision";
 import { breadcrumbsShown, toggleBreadcrumbs } from "./breadcrumbs";
 import { appearanceSwitches, localAppearanceSwitches, toggleAppearance, type AppearanceSwitch } from "./gutterMenu";
@@ -537,6 +537,13 @@ const FOLD_LEVELS: Array<[number, string, string]> = [
   [4, "Expand to Level 4", "Expand All to Level 4"],
   [5, "Expand to Level 5", "Expand All to Level 5"],
 ];
+
+/** File › File Properties › Line Separators (IDEA's ConvertTo…LineSeparators). */
+const LINE_SEPARATORS = [
+  ["file.lineSeparators.crLf", "CRLF - Windows (\\r\\n)", "crLf"],
+  ["file.lineSeparators.lf", "LF - Unix and macOS (\\n)", "lf"],
+  ["file.lineSeparators.cr", "CR - Classic Mac OS (\\r)", "cr"],
+] as const;
 
 function foldLevel(view: EditorView, level: number, all: boolean) {
   const effects = expandToLevelEffects(view.state, level, all);
@@ -1527,6 +1534,22 @@ export function registerEditorActions(): () => void {
         if (slot && !focusedCellEditor()) toggleReadOnly(slot.model);
       },
     },
+    ...LINE_SEPARATORS.map(([id, title, lineEnding]) => ({
+      id,
+      title,
+      category: "File",
+      keywords: ["line separators", "line endings", "eol"],
+      when: "textEditorActive",
+      // Like the status bar widget: not for a read-only file, nor for a notebook cell.
+      enabled: () => {
+        const meta = focusedCellEditor() ? null : activeSlot()?.model.getMeta();
+        return !!meta && !meta.readOnly;
+      },
+      run: () => {
+        const slot = activeSlot();
+        if (slot && !focusedCellEditor()) void setLineSeparators(slot.model, lineEnding);
+      },
+    })),
     {
       id: "find.openInWindow",
       title: "Open Results in Find Window",
