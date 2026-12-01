@@ -523,6 +523,55 @@ describe("applying completions", () => {
     expect(a!.apply).not.toBe(b!.apply);
   });
 
+  it("keeps same-name imports from different modules apart", () => {
+    const { req } = setup("@RequestBod|");
+    const packages = ["org.springframework.web.bind.annotation", "io.swagger.v3.oas.annotations.parameters"];
+    const [a, b] = packages.map((labelDescription) =>
+      makeCompletion(
+        item({ label: "RequestBody", kind: "interface", insertText: "RequestBody", labelDescription }),
+        req,
+      ),
+    );
+    expect([a!.label, b!.label]).toEqual(["RequestBody", "RequestBody"]);
+    expect(a!.detail).toBeUndefined();
+    expect(b!.detail).toBeUndefined();
+    expect(typeColumnText(a!.lsp)).toBe(packages[0]);
+    expect(typeColumnText(b!.lsp)).toBe(packages[1]);
+    expect(a!.apply).not.toBe(b!.apply);
+  });
+
+  it("lists same-name Java imports from different packages", async () => {
+    const { view } = setup("@RequestBod|");
+    const packages = ["org.springframework.web.bind.annotation", "io.swagger.v3.oas.annotations.parameters"];
+    setInvokeRoute((cmd) => {
+      if (cmd === "cancel_request") return Promise.resolve(null);
+      if (cmd === "lsp_completion") {
+        return Promise.resolve({
+          isIncomplete: false,
+          items: packages.map((labelDescription) =>
+            item({ label: "RequestBody", kind: "interface", insertText: "RequestBody", labelDescription }),
+          ),
+        });
+      }
+      return Promise.resolve(null);
+    });
+    try {
+      view.dispatch({
+        effects: StateEffect.appendConfig.of([
+          lspDoc.of({ doc: 7144, path: "/p/Demo.java", language: "java", uiMode: "Java", readOnly: false }),
+          completionExtension(),
+        ]),
+      });
+      startCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state)).toHaveLength(2));
+      expect(currentCompletions(view.state).map((c) => typeColumnText((c as { lsp: CompletionItem }).lsp))).toEqual(
+        packages,
+      );
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
   it("replaces the rest of the identifier with ⇥", () => {
     const { view, req } = setup("service.cr|Order()");
     applyLspCompletion(view, makeCompletion(item({ insertText: "create" }), req), 8, 10, "replace");
