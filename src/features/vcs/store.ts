@@ -114,6 +114,32 @@ export function useVcsKind(root?: string | null): VcsKind {
   return useVcs((s) => kindOf(s, root ?? s.repo ?? s.roots[0]));
 }
 
+/** Hook: the project has a Git repository (or no repository yet): Stash and Worktrees apply. */
+export function useAnyGit(): boolean {
+  return useVcs((s) => !s.roots.length || s.roots.some((root) => kindOf(s, root) === "git"));
+}
+
+/** The version control system of `root`, or of the selected repository. */
+export function vcsKindOf(root?: string | null): VcsKind {
+  const s = useVcs.getState();
+  return kindOf(s, root ?? s.repo ?? s.roots[0]);
+}
+
+/**
+ * `repo` when it is a root of `kind`, else the project's first root of that kind (else `repo`):
+ * Git's dialogs start on a Git repository and Subversion's on a working copy, whichever root
+ * is selected, as their repository pickers list only roots of their own system.
+ */
+export function rootOfKind(repo: string | null, kind: VcsKind = "git"): string | null {
+  if (vcsKindOf(repo) === kind) return repo;
+  return useVcs.getState().roots.find((root) => vcsKindOf(root) === kind) ?? repo;
+}
+
+/** The Annotate item for `path`: blame is Git's word, other systems annotate. */
+export function annotateLabel(path: string | null | undefined): string {
+  return vcsKindOf(path ? repoOf(path) : null) === "git" ? "Annotate with Git Blame" : "Annotate";
+}
+
 function kindOf(s: Pick<VcsState, "kinds">, root: string | null | undefined): VcsKind {
   return (root && s.kinds[root]) || "git";
 }
@@ -285,9 +311,13 @@ export function refreshNow(): Promise<void> {
     useVcs.setState({ loading: true });
     try {
       const s = useVcs.getState();
+      // Git's branches are local refs. Another system's lines are on its server: they are read
+      // when the branches popup opens (`loadBranches`), never in a background refresh, so an
+      // offline server or a login prompt cannot hold up the Changes view.
+      const remoteLines = kindOf(s, s.repo ?? s.roots[0]) !== "git";
       const scoped = Promise.all([
         call(commands.vcsBranchInfo(s.repo)),
-        s.branchesLoaded ? call(commands.vcsBranches(s.repo)) : Promise.resolve(s.branches),
+        s.branchesLoaded && !remoteLines ? call(commands.vcsBranches(s.repo)) : Promise.resolve(s.branches),
         s.stashesLoaded ? call(commands.vcsStashes(s.repo)) : Promise.resolve(s.stashes),
       ]).then(
         (values) => ({ values }),
@@ -396,7 +426,8 @@ export function refreshNow(): Promise<void> {
         branchRoots: sameBranchRoots ? s.branchRoots : branchRoots,
       });
       if (repo !== s.repo || !sameRoots) useVcs.setState({ roots: sameRoots ? s.roots : roots, repo });
-      setContext("vcsKind", kindOf({ kinds }, repo));
+      // The root selected now: another may have been selected while this refresh ran.
+      setContext("vcsKind", kindOf({ kinds }, useVcs.getState().repo ?? repo));
       setContext(
         "vcsAnyGit",
         vcsRoots.some((r) => r.kind === "git"),

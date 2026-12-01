@@ -29,7 +29,7 @@ import { relTo } from "../model";
 import { branchesByRepo } from "../multiRoot";
 import { LogPathsEditor, chooseLogPaths } from "../PathFilterDialog";
 import { openExternalLog } from "../RevisionBrowser";
-import { currentRepo, repoName, useVcs } from "../store";
+import { currentRepo, repoName, useVcs, useVcsKind } from "../store";
 import { useDropdownMenu, useLogRepositories, useReadOnlyLog } from "./logHooks";
 import { fetchLogUsers, knownLogUsers } from "./logUsers";
 import { toggle } from "./shared";
@@ -108,6 +108,8 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   const [branches, setBranches] = useState(selectedBranches);
   const version = useVcs((s) => s.version);
   const root = useVcs((s) => s.root);
+  // A Subversion log is searched by message or revision number (`123`, `r123`).
+  const svn = useVcsKind() === "subversion";
   const repositories = useLogRepositories();
   const readOnly = useReadOnlyLog();
   useGitLog((s) => s.selection);
@@ -389,7 +391,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
           className={styles.textFilter}
           value={text}
           onChange={setText}
-          placeholder="Text or hash"
+          placeholder={svn ? "Text or revision" : "Text or hash"}
           aria-label="Filter by message"
           toggles={[
             {

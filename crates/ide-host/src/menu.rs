@@ -735,6 +735,18 @@ pub fn spec(os: Os) -> Vec<Entry> {
                     act("vcs.syncSubmodules", "Sync Submodule URLs"),
                 ],
             ),
+            // What only a Subversion working copy has; disabled for a Git repository.
+            sub(
+                "subversion",
+                "Subversion",
+                vec![
+                    act("svn.cleanup", "Cleanup"),
+                    act("svn.lock", "Lock…"),
+                    act("svn.unlock", "Unlock"),
+                    act("svn.relocate", "Relocate…"),
+                    act("svn.properties", "Properties…"),
+                ],
+            ),
             SEP,
             act("vcs.showLog", "Show Git Log"),
             sub(

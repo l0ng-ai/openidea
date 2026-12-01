@@ -243,10 +243,13 @@ pub fn fs_scratches_dir(host: &Host) -> IdeResult<ide_core::IpcPath> {
 
 /// Toggle Read-only Attribute: sets the writable bit (and the open document's
 /// state). Returns whether the file is read-only now.
+/// Off the main thread: opening a file for edit can ask a server (`svn lock`, `p4 edit`) and
+/// wait for a login.
 #[command(trust = always)]
-pub fn fs_set_writable(host: &Host, window: &str, path: PathBuf, writable: bool) -> IdeResult<bool> {
-    match host.project(window) {
-        Ok(p) => {
+pub async fn fs_set_writable(host: &Host, window: &str, path: PathBuf, writable: bool) -> IdeResult<bool> {
+    let project = host.project(window).ok();
+    host.blocking(move || match project {
+        Some(p) => {
             // A checkout backend keeps files read-only until opened for edit (`p4 edit`), so
             // its server learns about the change to come. `backend_of` is empty unless trusted.
             if writable
@@ -257,8 +260,9 @@ pub fn fs_set_writable(host: &Host, window: &str, path: PathBuf, writable: bool)
             }
             p.documents.set_writable(&path, writable)
         }
-        Err(_) => ide_vfs::set_writable(&path, writable).map(|()| !writable),
-    }
+        None => ide_vfs::set_writable(&path, writable).map(|()| !writable),
+    })
+    .await
 }
 
 /// Moving to the trash can take a while (large trees): kept off the main thread.
@@ -301,7 +305,34 @@ fn delete_recorded(project: Option<&Project>, path: &Path, undoable: bool) -> Id
 #[command(trust = always)]
 pub async fn fs_undo_delete(host: &Host, window: &str, undo: DeletionUndo) -> IdeResult<Vec<ide_core::IpcPath>> {
     let project = host.project(window)?;
-    host.blocking(move || Ok(project.history.restore_deletion_undo(undo))).await
+    host.blocking(move || {
+        let wanted = undo.paths();
+        let skipped = project.history.restore_deletion_undo(undo);
+        // The Delete scheduled the files for deletion in a working copy (`files_deleted`): Undo
+        // takes that back, keeping the restored content. Git records deletions at commit time.
+        // One call per working copy: its first folder takes the tree below with it anyway.
+        let mut by_backend: Vec<(std::sync::Arc<dyn ide_vcs::Backend>, Vec<PathBuf>)> = Vec::new();
+        for path in wanted.iter().filter(|p| !skipped.iter().any(|s| s.0 == **p)) {
+            let Some(backend) = project.backend_of(path) else { continue };
+            match by_backend.iter_mut().find(|(b, _)| b.root() == backend.root()) {
+                Some((_, paths)) => paths.push(path.clone()),
+                None => by_backend.push((backend, vec![path.clone()])),
+            }
+        }
+        for (backend, paths) in by_backend {
+            // The files are back either way; still scheduled for deletion, they would go at commit.
+            if let Err(e) = backend.unstage(&paths) {
+                tracing::warn!("undo of delete in {}: {e}", backend.root().display());
+                project.sink.emit(ide_core::IdeEvent::Notify {
+                    level: ide_core::event::NotifyLevel::Warning,
+                    title: "The restored files are still scheduled for deletion".into(),
+                    body: Some(e.message),
+                });
+            }
+        }
+        Ok(skipped)
+    })
+    .await
 }
 
 #[command(trust = always)]

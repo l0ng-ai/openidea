@@ -584,6 +584,7 @@ fn unavailable_vcs_root(root: &Path) -> VcsRoot {
     VcsRoot {
         root: root.into(),
         branch_root: root.into(),
+        // Only Git repositories are mapped (Directory Mappings).
         kind: VcsKind::Git,
         operation: None,
         interactive_rebase: false,
@@ -1189,9 +1190,12 @@ pub async fn vcs_commit_selection_changes(
 ) -> IdeResult<Vec<RevisionChange>> {
     let project = LogAccess::new(host, window, repo.as_deref());
     let cancel = host.begin_project_read_request(window, request);
-    let result =
-        blocking(move || project.with_log_repo_at(repo.as_deref(), |r| r.commit_selection_changes(&commits, &cancel)))
-            .await;
+    let result = blocking(move || match project.backend(repo.as_deref()) {
+        // Post-commit checks read what a commit changed, in a working copy of another system too.
+        Some(backend) => backend.commits_changes(&commits),
+        None => project.with_log_repo_at(repo.as_deref(), |r| r.commit_selection_changes(&commits, &cancel)),
+    })
+    .await;
     host.end_request(request);
     result
 }
@@ -1421,10 +1425,21 @@ pub async fn vcs_checkout(
         with_shelf_batch(&project, shelf_batch, || {
             // A non-Git working copy switches to another line of development (`svn switch`).
             if project.backend_at(repo.as_deref()).is_some() {
-                if create {
-                    return Err(ide_core::IdeError::unavailable("creating a branch is not supported here"));
-                }
                 return project.with_backend_recorded(repo.as_deref(), Some("Switch"), |b| {
+                    if create {
+                        // New Branch in a Subversion working copy: Create Branch or Tag (`svn copy` on
+                        // the server) to `branches/<name>`, or `tags/<name>` as typed, then switch to it.
+                        let wc = crate::ops::svn::as_svn(b).ok_or_else(|| {
+                            ide_core::IdeError::unavailable("creating a branch is not supported here")
+                        })?;
+                        let line = if branch.starts_with("branches/") || branch.starts_with("tags/") {
+                            branch.clone()
+                        } else {
+                            format!("branches/{branch}")
+                        };
+                        wc.create_line(&line, &format!("Create {line}"), &ide_core::CancellationToken::new())?;
+                        return b.switch_to(&line).map(|()| CheckoutOutcome::Done);
+                    }
                     b.switch_to(&branch).map(|()| CheckoutOutcome::Done)
                 });
             }
@@ -2066,8 +2081,14 @@ pub async fn vcs_update_branches(
 #[command(trust = always)]
 pub async fn vcs_conflict_versions(host: &Host, window: &str, path: PathBuf) -> IdeResult<ide_vcs::MergeVersions> {
     let project = host.project(window)?;
-    blocking(move || project.with_repo_of(&path, |r| r.merge_versions(&path, project.vcs_encoding(&path, Some(":2"))?)))
-        .await
+    blocking(move || {
+        project.with_backend_of(&path, |b| {
+            // Git reads the user's side from the index; a working copy without one, from the file.
+            let rev = if b.as_git().is_some() { ":2" } else { "WT" };
+            b.conflict_versions(&path, project.vcs_encoding(&path, Some(rev))?)
+        })
+    })
+    .await
 }
 
 #[command(trust = trusted)]
@@ -2083,8 +2104,7 @@ pub async fn vcs_accept_conflict_side(
         ide_vcs::ConflictSide::Ours => "Accept yours",
         ide_vcs::ConflictSide::Theirs => "Accept theirs",
     };
-    blocking(move || per_repo(&project, &paths, Some(label), |repo, paths| repo.accept_conflict_side(paths, side)))
-        .await
+    blocking(move || per_backend(&project, &paths, Some(label), |b, paths| b.accept_conflict_side(paths, side))).await
 }
 
 #[command(trust = trusted)]
@@ -2093,6 +2113,23 @@ pub async fn vcs_revert_resolved(host: &Host, window: &str, paths: Vec<PathBuf>)
     let project = host.project(window)?;
     blocking(move || per_repo(&project, &paths, Some("Revert resolved conflicts"), Repo::revert_resolved_conflicts))
         .await
+}
+
+/// Marks the conflicts of `paths` resolved with the files as they are (the merge editor
+/// saved its result): `git add`, `svn resolve --accept working`.
+#[command(trust = trusted)]
+pub async fn vcs_mark_resolved(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || per_backend(&project, &paths, Some("Mark resolved"), |b, paths| b.mark_resolved(paths))).await
+}
+
+/// The conflicts of `path` the merge editor does not show (property and tree conflicts of
+/// a Subversion working copy); none for a Git repository.
+#[command(trust = always)]
+pub async fn vcs_conflict_details(host: &Host, window: &str, path: PathBuf) -> IdeResult<Vec<ide_vcs::ConflictDetail>> {
+    let project = host.project(window)?;
+    blocking(move || project.with_backend_of(&path, |b| b.conflict_details(&path))).await
 }
 
 #[command(trust = always)]
@@ -3582,6 +3619,8 @@ ide_command::domain!(
     vcs_conflict_versions,
     vcs_accept_conflict_side,
     vcs_revert_resolved,
+    vcs_mark_resolved,
+    vcs_conflict_details,
     vcs_create_branch,
     vcs_undo_branch_creation,
     vcs_create_patch,

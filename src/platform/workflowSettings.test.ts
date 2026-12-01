@@ -1,8 +1,32 @@
 import { describe, expect, it } from "vitest";
 import { splitCommandLine } from "./commandLine";
-import { DEFAULT_WORKFLOW, validateWorkflow } from "./workflowSettings";
+import { usePlatform } from "./platformInfo";
+import { DEFAULT_WORKFLOW, validateVcs, validateWorkflow } from "./workflowSettings";
 
 describe("validateWorkflow", () => {
+  it("keeps Subversion's interactive mode on unless switched off", () => {
+    expect(validateVcs({}).svn).toEqual({
+      executable: "",
+      interactive: true,
+      useCustomConfigDir: false,
+      configDir: "",
+    });
+    const svn = { executable: "/opt/svn", interactive: false, useCustomConfigDir: true, configDir: "/tmp/svn" };
+    expect(validateVcs({ svn }).svn).toEqual(svn);
+    expect(validateVcs({ svn: { interactive: "no" } }).svn.interactive).toBe(true);
+  });
+
+  it("starts Subversion non-interactive on Windows, where svn would ask on a hidden console", () => {
+    const os = usePlatform.getState().os;
+    try {
+      usePlatform.setState({ os: "windows" });
+      expect(validateVcs({}).svn.interactive).toBe(false);
+      expect(validateVcs({ svn: { interactive: true } }).svn.interactive).toBe(true);
+    } finally {
+      usePlatform.setState({ os });
+    }
+  });
+
   it("keeps Git enabled unless switched off", () => {
     const enabled = (value: unknown) => validateWorkflow({ vcs: { git: { enabled: value } } }).vcs.git.enabled;
     expect(enabled(undefined)).toBe(true);

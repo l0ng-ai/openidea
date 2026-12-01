@@ -45,6 +45,7 @@ pub mod settings_sync;
 pub mod spell;
 pub mod ssh;
 pub mod stream_trace;
+pub mod svn;
 pub mod syntax;
 pub mod term;
 pub mod thread_dump;
@@ -133,6 +134,7 @@ ide_command::domains!(
     search_commands: crate::ops::search::commands,
     spell: crate::ops::spell,
     ssh: crate::ops::ssh,
+    svn: crate::ops::svn,
     stream_trace: crate::ops::stream_trace,
     syntax: crate::ops::syntax,
     term: crate::ops::term,
