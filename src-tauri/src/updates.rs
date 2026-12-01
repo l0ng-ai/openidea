@@ -23,6 +23,36 @@ pub(crate) struct DownloadedUpdate {
     pub path: PathBuf,
 }
 
+/// The `pkexec` arguments that install a downloaded `.rpm`, or `None` outside an RPM install on Linux.
+///
+/// The plugin's own `rpm -U` fails on RPM 6 (Fedora 43+), which refuses packages without an OpenPGP
+/// signature, and the release RPMs carry none. By now the download has passed the updater's minisign
+/// check (`verify_file`), and rpm still checks the payload digests.
+/// shortcut: drop `--nosignature` once CI signs the RPMs with `rpmsign --addsign`.
+pub fn rpm_install_args(
+    os: &str,
+    bundle: Option<tauri::utils::config::BundleType>,
+    package: &Path,
+) -> Option<Vec<std::ffi::OsString>> {
+    (os == "linux" && bundle == Some(tauri::utils::config::BundleType::Rpm))
+        .then(|| ["rpm", "-U", "--nosignature"].map(Into::into).into_iter().chain([package.into()]).collect())
+}
+
+/// Runs `pkexec` with [`rpm_install_args`], keeping rpm's own message in the error and the log.
+pub fn install_rpm(args: &[std::ffi::OsString]) -> IdeResult<()> {
+    let output = std::process::Command::new("pkexec")
+        .args(args)
+        .output()
+        .map_err(|error| IdeError::unavailable(format!("cannot run pkexec: {error}")))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let text = String::from_utf8_lossy(&output.stderr);
+    let message = format!("rpm update failed ({}): {}", output.status, text.trim());
+    tracing::error!("{message}");
+    Err(IdeError::internal(message))
+}
+
 /// Tauri patches the installer copies; the raw exe shipped in the portable zip keeps no bundle type.
 pub fn portable_target(os: &str, arch: &str, bundle: Option<tauri::utils::config::BundleType>) -> Option<String> {
     (os == "windows" && bundle.is_none()).then(|| format!("windows-{arch}-portable"))
@@ -284,6 +314,18 @@ fn ready_owner(preferred: Option<&str>, live: &[String], ready: &HashSet<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rpm_installs_on_linux_skip_the_signature_check_only() {
+        use tauri::utils::config::BundleType;
+        let package = Path::new("/home/u/.cache/updates/x.part");
+        let args = rpm_install_args("linux", Some(BundleType::Rpm), package).unwrap();
+        assert_eq!(args, ["rpm", "-U", "--nosignature", "/home/u/.cache/updates/x.part"]);
+        assert_eq!(rpm_install_args("linux", Some(BundleType::Deb), package), None);
+        assert_eq!(rpm_install_args("linux", Some(BundleType::AppImage), package), None);
+        assert_eq!(rpm_install_args("linux", None, package), None);
+        assert_eq!(rpm_install_args("macos", Some(BundleType::Rpm), package), None);
+    }
 
     #[test]
     fn only_unbundled_windows_builds_select_portable_updates() {

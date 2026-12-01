@@ -837,13 +837,24 @@ pub async fn app_install_update(
             return Err(IdeError::cancelled());
         }
         let _ = on_progress.send(UpdateProgress::Installing);
+        let path_for_install = path.clone();
         let installed = tauri::async_runtime::spawn_blocking(move || {
             #[cfg(windows)]
             if update.target.ends_with("-portable") {
                 let exe = tauri::utils::platform::current_exe()?;
                 return ide_tools::portable_update::install(&exe, &bytes);
             }
-            update.install(bytes).map_err(|e| IdeError::internal(e.to_string()))
+            if let Some(args) = crate::updates::rpm_install_args(
+                std::env::consts::OS,
+                tauri::utils::platform::bundle_type(),
+                &path_for_install,
+            ) {
+                return crate::updates::install_rpm(&args);
+            }
+            update.install(bytes).map_err(|e| {
+                tracing::error!(target = %update.target, error = %e, "update install failed");
+                IdeError::internal(e.to_string())
+            })
         })
         .await
         .map_err(|e| IdeError::internal(e.to_string()))?;
