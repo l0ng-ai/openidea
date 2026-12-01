@@ -929,9 +929,14 @@ pub async fn lsp_library_sources(
 
 #[command(trust = trusted)]
 pub async fn lsp_resolve_class_file(host: &Host, window: &str, path: std::path::PathBuf) -> IdeResult<String> {
-    // Opens compiled classes through JDT as decompiled class documents.
     let archive = ide_vfs::split_archive_path(&path);
-    host.project(window)?.lsp.java_class_file(&path, archive).await
+    host.project(window)?.lsp.java_class_file(&path, archive, read_internal_class_name(&path)).await
+}
+
+async fn read_internal_class_name(path: &Path) -> IdeResult<String> {
+    let bytes = tokio::fs::read(path).await?;
+    ide_build::jbuild::class_file_name(&bytes)
+        .ok_or_else(|| IdeError::not_found(format!("invalid class file: {}", path.display())))
 }
 
 /// References of the symbol at `pos`. `project_wide` also searches project files
@@ -2492,6 +2497,18 @@ pub fn plugin_formatters() -> IdeResult<Vec<crate::plugins::language_features::F
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn disk_class_name_comes_from_bytecode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("moved.class");
+        // Class header, UTF-8 and Class constants, then access_flags and this_class.
+        let bytes = b"\xca\xfe\xba\xbe\0\0\0\x3d\0\x03\x01\0\x0d\x70/Outer$Inner\x07\0\x01\0\x21\0\x02";
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(read_internal_class_name(&path).await.unwrap(), "p/Outer$Inner");
+        std::fs::write(&path, b"invalid").unwrap();
+        assert_eq!(read_internal_class_name(&path).await.unwrap_err().kind, ErrorKind::NotFound);
+    }
+
     #[test]
     fn a_plugin_offering_ghost_text_keeps_the_editor_asking() {
         use super::*;
