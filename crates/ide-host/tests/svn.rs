@@ -109,6 +109,12 @@ fn kinds(status: &[FileStatus]) -> Vec<(String, ChangeKind)> {
     out
 }
 
+/// Get from Version Control › Subversion, its progress lines dropped.
+async fn checkout(host: &Host, url: String, dest: PathBuf) -> ide_core::IdeResult<()> {
+    let channel = ide_host::ops::Channel::new(|_: String| {});
+    svn::svn_checkout(host, "main", ide_core::RequestId::next(), url, dest, channel).await
+}
+
 fn commit_options(paths: &[PathBuf]) -> CommitOptions {
     CommitOptions { stage: paths.iter().cloned().map(Into::into).collect(), ..Default::default() }
 }
@@ -174,7 +180,7 @@ async fn a_working_copy_through_the_shared_commands() {
     svn::svn_cleanup(&host, "main", None).await.unwrap();
     assert!(svn::svn_version(&host, "main", String::new()).await.unwrap().version.is_some());
     let fresh = fx.base.join("fresh");
-    svn::svn_checkout(&host, "main", format!("{}/trunk", fx.url), fresh.clone()).await.unwrap();
+    checkout(&host, format!("{}/trunk", fx.url), fresh.clone()).await.unwrap();
     assert_eq!(std::fs::read_to_string(fresh.join("a.txt")).unwrap(), "merged\n");
     let _ = CancellationToken::new();
 }
@@ -272,7 +278,7 @@ async fn an_untrusted_project_runs_no_svn() {
     assert!(!log.exists(), "svn ran: {}", std::fs::read_to_string(&log).unwrap_or_default());
     // Get from Version Control in its window checks out with the global settings' svn.
     let fresh = fx.base.join("fresh");
-    svn::svn_checkout(&host, "main", format!("{}/trunk", fx.url), fresh.clone()).await.unwrap();
+    checkout(&host, format!("{}/trunk", fx.url), fresh.clone()).await.unwrap();
     assert!(fresh.join(".svn").is_dir());
     assert!(
         !log.exists(),
@@ -571,4 +577,73 @@ async fn a_working_copy_that_cannot_report_is_told() {
     }
     let told = told.lock().clone();
     assert_eq!(told.iter().filter(|t| t.starts_with("Changes of ")).count(), 1, "{told:?}");
+}
+
+/// Get from Version Control › Subversion reports svn's progress line by line, and its Cancel
+/// stops a checkout the server holds up. (Review A7, F3.)
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_checkout_reports_progress_and_can_be_cancelled() {
+    let Some(fx) = fixture() else { return };
+    if !have(&["svnserve"]) {
+        return;
+    }
+    let seed = fx.checkout("seed");
+    for name in ["a.txt", "b.txt"] {
+        std::fs::write(seed.join(name), "x\n").unwrap();
+    }
+    fx.svn(&seed, &["add", "-q", "a.txt", "b.txt"]);
+    fx.svn(&seed, &["commit", "-q", "-m", "files"]);
+    let host = Host::new(common::host_config(&fx.base)).with_subversion(false);
+    let lines: Arc<parking_lot::Mutex<Vec<String>>> = Arc::default();
+    let seen = lines.clone();
+    let channel = ide_host::ops::Channel::new(move |line: String| seen.lock().push(line));
+    let dest = fx.base.join("fresh");
+    svn::svn_checkout(&host, "main", ide_core::RequestId::next(), format!("{}/trunk", fx.url), dest.clone(), channel)
+        .await
+        .unwrap();
+    let lines = lines.lock().clone();
+    assert!(lines.iter().any(|l| l.ends_with("a.txt")) && lines.iter().any(|l| l.ends_with("b.txt")), "{lines:?}");
+
+    // A server that stops answering: Cancel returns at once.
+    std::fs::write(fx.base.join("repo/conf/svnserve.conf"), "[general]\nanon-access = read\n").unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut server = Command::new("svnserve")
+        .args([
+            "-d",
+            "--foreground",
+            "--threads",
+            "--listen-host",
+            "127.0.0.1",
+            "--listen-port",
+            &port.to_string(),
+            "-r",
+        ])
+        .arg(fx.base.join("repo"))
+        .spawn()
+        .unwrap();
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let pid = server.id().to_string();
+    assert!(Command::new("kill").args(["-STOP", &pid]).status().unwrap().success());
+    let request = ide_core::RequestId::next();
+    let host = Arc::new(host);
+    let running = {
+        let host = host.clone();
+        let channel = ide_host::ops::Channel::new(|_: String| {});
+        let url = format!("svn://127.0.0.1:{port}/trunk");
+        let dest = fx.base.join("stuck");
+        tokio::spawn(async move { svn::svn_checkout(&host, "main", request, url, dest, channel).await })
+    };
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let started = std::time::Instant::now();
+    host.cancel_request(request);
+    let result = tokio::time::timeout(Duration::from_secs(20), running).await;
+    let _ = Command::new("kill").args(["-CONT", &pid]).status();
+    let _ = server.kill();
+    let _ = server.wait();
+    let err = result.expect("cancel stops the checkout").unwrap().unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled, "{err:?}");
+    assert!(started.elapsed() < Duration::from_secs(10));
 }

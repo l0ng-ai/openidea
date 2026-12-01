@@ -359,7 +359,8 @@ export function CloneDialog({
       if (text) setProgress({ line: text, fraction: progressFraction(text) });
     };
     try {
-      if (svn) await callDesktop("svn_checkout", { url: cloneUrl.trim(), dest: target });
+      if (svn)
+        await callDesktop("svn_checkout", { request: id, url: cloneUrl.trim(), dest: target, onOutput: channel });
       else
         await callDesktop("vcs_clone", { request: id, url: cloneUrl.trim(), dest: target, depth, onOutput: channel });
       writeParent(parentOf(target));

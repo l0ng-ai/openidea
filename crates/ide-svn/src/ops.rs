@@ -530,6 +530,20 @@ impl WorkingCopy {
         ctx: Arc<SvnContext>,
         cancel: &CancellationToken,
     ) -> IdeResult<WorkingCopy> {
+        Self::checkout_reporting(url, revision, dest, depth, ctx, cancel, &|_| {})
+    }
+
+    /// [`checkout`](Self::checkout), with svn's progress lines (`A    src/main.rs`) passed to
+    /// `on_line` as they come.
+    pub fn checkout_reporting(
+        url: &str,
+        revision: Option<&str>,
+        dest: &Path,
+        depth: Depth,
+        ctx: Arc<SvnContext>,
+        cancel: &CancellationToken,
+        on_line: &dyn Fn(String),
+    ) -> IdeResult<WorkingCopy> {
         let parent = dest.parent().filter(|p| p.is_dir()).unwrap_or(Path::new("."));
         let svn = Svn::new(ctx.clone(), parent)?;
         let argv = [
@@ -537,7 +551,7 @@ impl WorkingCopy {
             vec!["--".into(), url_target(url), dest.as_os_str().to_owned()],
         ]
         .concat();
-        svn.run(&argv, REMOTE, Some(cancel))?;
+        svn.run_streaming(&argv, REMOTE, Some(cancel), Some(on_line))?;
         WorkingCopy::discover(dest, ctx)?
             .ok_or_else(|| IdeError::internal(format!("no working copy at {}", dest.display())))
     }

@@ -2243,9 +2243,10 @@ export const commands = {
 	svnAcceptIncomingDelete: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("svn_accept_incoming_delete", { path })),
 	/**
 	 *  Get from Version Control › Subversion: `svn checkout` of `url` into `dest`, with the
-	 *  window's project settings when it has a project, the global ones otherwise.
+	 *  window's project settings when it has a project, the global ones otherwise. svn's progress
+	 *  lines go to `on_output`; `cancel_request(request)` stops it (as Git's clone).
 	 */
-	svnCheckout: (url: string, dest: string) => typedError<null, IdeError>(__TAURI_INVOKE("svn_checkout", { url, dest })),
+	svnCheckout: (request: RequestId, url: string, dest: string, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("svn_checkout", { request, url, dest, onOutput })),
 	/**
 	 *  VCS › Subversion › Cleanup: finishes or undoes an interrupted operation and
 	 *  releases the working copy's lock.

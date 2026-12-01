@@ -212,9 +212,17 @@ pub async fn svn_version(host: &Host, window: &str, executable: String) -> IdeRe
 }
 
 /// Get from Version Control › Subversion: `svn checkout` of `url` into `dest`, with the
-/// window's project settings when it has a project, the global ones otherwise.
+/// window's project settings when it has a project, the global ones otherwise. svn's progress
+/// lines go to `on_output`; `cancel_request(request)` stops it (as Git's clone).
 #[command(trust = always)]
-pub async fn svn_checkout(host: &Host, window: &str, url: String, dest: PathBuf) -> IdeResult<()> {
+pub async fn svn_checkout(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    url: String,
+    dest: PathBuf,
+    on_output: crate::ops::Channel<String>,
+) -> IdeResult<()> {
     let project = host.project(window).ok();
     let ctx = match project.as_ref().and_then(|p| p.svn.clone()) {
         Some(ctx) => {
@@ -230,10 +238,16 @@ pub async fn svn_checkout(host: &Host, window: &str, url: String, dest: PathBuf)
             ctx
         }
     };
-    blocking(move || {
-        WorkingCopy::checkout(&url, None, &dest, ide_svn::Depth::Infinity, ctx, &CancellationToken::new()).map(|_| ())
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        let report = |line: String| {
+            let _ = on_output.send(line);
+        };
+        WorkingCopy::checkout_reporting(&url, None, &dest, ide_svn::Depth::Infinity, ctx, &cancel, &report).map(|_| ())
     })
-    .await
+    .await;
+    host.end_request(request);
+    result
 }
 
 ide_command::domain!(

@@ -219,7 +219,7 @@ pub(crate) fn version_of(exe: &Path) -> IdeResult<(u32, u32)> {
     let mut cmd = Command::new(exe);
     cmd.current_dir(std::env::temp_dir()).args(["--version", "--quiet"]);
     locale(&mut cmd);
-    let out = exec(cmd, None, None, LOCAL, None)?;
+    let out = exec(cmd, None, None, LOCAL, None, None)?;
     let text = String::from_utf8_lossy(&out);
     let version = parse_version(&text)
         .ok_or_else(|| IdeError::internal(format!("unexpected `svn --version` output: {}", text.trim())))?;
@@ -292,7 +292,19 @@ impl Svn {
     /// prompt handler is asked for a user name and password once, and the
     /// command runs again with them.
     pub fn run(&self, args: &[OsString], timeout: Duration, cancel: Option<&CancellationToken>) -> IdeResult<Vec<u8>> {
-        let error = match self.run_once(args, timeout, cancel) {
+        self.run_streaming(args, timeout, cancel, None)
+    }
+
+    /// [`run`](Self::run), with each line svn writes to its output passed to `on_line` as it
+    /// comes (a checkout's progress).
+    pub fn run_streaming(
+        &self,
+        args: &[OsString],
+        timeout: Duration,
+        cancel: Option<&CancellationToken>,
+        on_line: Option<&dyn Fn(String)>,
+    ) -> IdeResult<Vec<u8>> {
+        let error = match self.run_once(args, timeout, cancel, on_line) {
             Err(e) if is_login_required(&e) => e,
             result => return result,
         };
@@ -309,10 +321,16 @@ impl Svn {
         let Some(password) = handler.answer(&Prompt::Password { realm, username: username.clone() }) else {
             return Err(IdeError::cancelled());
         };
-        with_credentials(&username, &password, || self.run_once(args, timeout, cancel))
+        with_credentials(&username, &password, || self.run_once(args, timeout, cancel, on_line))
     }
 
-    fn run_once(&self, args: &[OsString], timeout: Duration, cancel: Option<&CancellationToken>) -> IdeResult<Vec<u8>> {
+    fn run_once(
+        &self,
+        args: &[OsString],
+        timeout: Duration,
+        cancel: Option<&CancellationToken>,
+        on_line: Option<&dyn Fn(String)>,
+    ) -> IdeResult<Vec<u8>> {
         let settings = self.ctx.settings();
         let exe = checked_executable(&settings)?;
         // Options of every command go right after the subcommand, ahead of a `--` in `args`.
@@ -344,7 +362,7 @@ impl Svn {
             cmd.env(key, value);
         }
         locale(&mut cmd);
-        exec(cmd, stdin.as_deref(), prompts, timeout, cancel)
+        exec(cmd, stdin.as_deref(), prompts, timeout, cancel, on_line)
     }
 }
 
@@ -354,6 +372,7 @@ fn exec(
     prompts: Option<Arc<dyn PromptHandler>>,
     timeout: Duration,
     cancel: Option<&CancellationToken>,
+    on_line: Option<&dyn Fn(String)>,
 ) -> IdeResult<Vec<u8>> {
     let piped_stdin = input.is_some() || prompts.is_some();
     cmd.stdin(if piped_stdin { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -370,13 +389,33 @@ fn exec(
     if prompts.is_none() {
         stdin = None;
     }
+    // Output as it comes: it keeps the command alive (the timeout counts silence, so a long
+    // checkout that keeps reporting is never cut off) and reaches `on_line`.
+    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();
     let stdout = child.stdout.take().map(|mut pipe| {
         std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf);
-            buf
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = pipe.read(&mut buf) {
+                if n == 0 || out_tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
         })
     });
+    let mut out = Vec::new();
+    let mut line_start = 0;
+    let take_output = |chunk: Vec<u8>, out: &mut Vec<u8>, line_start: &mut usize| {
+        out.extend_from_slice(&chunk);
+        if let Some(on_line) = on_line {
+            while let Some(end) = out[*line_start..].iter().position(|b| *b == b'\n') {
+                let line = String::from_utf8_lossy(&out[*line_start..*line_start + end]).trim_end().to_owned();
+                *line_start += end + 1;
+                if !line.is_empty() {
+                    on_line(line);
+                }
+            }
+        }
+    };
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     if let Some(mut pipe) = child.stderr.take() {
         std::thread::spawn(move || {
@@ -392,9 +431,14 @@ fn exec(
     let mut deadline = Instant::now() + timeout;
     let mut heard = Instant::now();
     let status = loop {
+        while let Ok(chunk) = out_rx.try_recv() {
+            take_output(chunk, &mut out, &mut line_start);
+            deadline = deadline.max(Instant::now() + timeout);
+        }
         while let Ok(chunk) = rx.try_recv() {
             stderr.push(&chunk);
             heard = Instant::now();
+            deadline = deadline.max(Instant::now() + timeout);
             let Some(prompt) = stderr.prompt() else { continue };
             let asked = Instant::now();
             let answer = prompts.as_ref().and_then(|handler| handler.answer(&prompt));
@@ -428,7 +472,7 @@ fn exec(
         }
         if Instant::now() >= deadline {
             stop(&mut child);
-            return Err(IdeError::new(ErrorKind::TimedOut, "svn did not respond in time").with_tool("svn"));
+            return Err(IdeError::new(ErrorKind::TimedOut, "svn wrote nothing for too long").with_tool("svn"));
         }
         // A question nobody here can answer (a keyring's own prompt): fail with its text
         // instead of waiting for the timeout.
@@ -443,7 +487,13 @@ fn exec(
         std::thread::sleep(Duration::from_millis(10));
     };
     drop(stdin);
-    let stdout = stdout.map(|t| t.join().unwrap_or_default()).unwrap_or_default();
+    if let Some(reader) = stdout {
+        let _ = reader.join();
+    }
+    while let Ok(chunk) = out_rx.try_recv() {
+        take_output(chunk, &mut out, &mut line_start);
+    }
+    let stdout = out;
     // The reader thread ends with the pipe; whatever it has not sent yet is the error's tail.
     while let Ok(chunk) = rx.recv_timeout(Duration::from_millis(200)) {
         stderr.push(&chunk);
@@ -748,13 +798,27 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn the_timeout_counts_silence_and_lines_come_as_written() {
+        // 1.2 s of work that reports every 0.1 s, with a 0.4 s timeout: never silent that long.
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg("i=0; while [ $i -lt 12 ]; do echo \"A    file$i\"; sleep 0.1; i=$((i+1)); done");
+        let lines = std::sync::Mutex::new(Vec::new());
+        let on_line = |line: String| lines.lock().unwrap().push(line);
+        exec(cmd, None, None, Duration::from_millis(400), None, Some(&on_line)).unwrap();
+        let lines = lines.into_inner().unwrap();
+        assert_eq!(lines.len(), 12);
+        assert_eq!(lines[0], "A    file0");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_command_past_its_time_is_stopped_with_its_children() {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("child.pid");
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg(format!("sleep 30 & echo $! > '{}'; wait", pid_file.display()));
         let started = Instant::now();
-        let err = exec(cmd, None, None, Duration::from_millis(300), None).unwrap_err();
+        let err = exec(cmd, None, None, Duration::from_millis(300), None, None).unwrap_err();
         assert_eq!(err.kind, ErrorKind::TimedOut, "{err:?}");
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
         let pid = std::fs::read_to_string(&pid_file).unwrap();
