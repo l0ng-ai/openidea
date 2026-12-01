@@ -97,6 +97,10 @@ export function ProjectHeaderActions() {
   const hasSelection = useProjectTree(hasVisibleSelection);
   return (
     <>
+      {/* New File */}
+      <IconButton icon="file" action="project.newFile" title="New File" size="small" />
+      {/* New Folder */}
+      <IconButton icon="folder" action="project.newFolder" title="New Folder" size="small" />
       {!alwaysSelect && (
         <IconButton
           icon="locate"
