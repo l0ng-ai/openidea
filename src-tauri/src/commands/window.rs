@@ -532,7 +532,9 @@ pub fn menu_set_disabled(window: WebviewWindow, app: AppHandle, menu_state: Stat
     {
         return;
     }
-    let disabled: std::collections::HashSet<String> = ids.into_iter().collect();
+    // Items that run elsewhere (in the project window, or here in the backend) are not this page's to grey out.
+    let disabled: std::collections::HashSet<String> =
+        ids.into_iter().filter(|id| windows::menu_runs_in_page(window.label(), id)).collect();
     if *menu_state.disabled.lock() == disabled {
         return;
     }

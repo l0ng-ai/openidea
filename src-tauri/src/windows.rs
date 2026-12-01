@@ -769,8 +769,50 @@ pub enum MenuDestination<'a> {
     CycleWindows { forward: bool },
 }
 
-/// Actions an auxiliary window always leaves to its project window.
-const PARENT_ACTIONS: [&str; 4] = ["app.quit", "file.settings", "file.projectStructure", "file.newProjectsSettings"];
+/// Actions an auxiliary window always leaves to its project window, which stays where it is: they
+/// open their own window or change every window.
+const PARENT_ACTIONS: [&str; 6] = [
+    "app.quit",
+    "file.settings",
+    "file.projectStructure",
+    "file.newProjectsSettings",
+    "view.toggleTheme",
+    "file.togglePowerSave",
+];
+
+/// Application actions no auxiliary window's page registers. Chosen there they run in the project
+/// window, brought to the front to show what they open (About, a file chooser, a popup).
+const APP_ACTIONS: [&str; 29] = [
+    "app.about",
+    "app.checkForUpdates",
+    "app.installCli",
+    "app.uninstallCli",
+    "file.newProject",
+    "file.newUntitled",
+    "file.openProject",
+    "file.openFile",
+    "file.openInNewWindow",
+    crate::menu::OPEN_RECENT_ACTION,
+    "file.renameProject",
+    "file.exportSettings",
+    "file.importSettings",
+    "file.importJetBrainsSettings",
+    "file.importJetBrainsRecentProjects",
+    "file.syncSettings",
+    "file.invalidateCaches",
+    "help.keymapReference",
+    "help.showLog",
+    "project.attach",
+    "vcs.clone",
+    "view.quickSwitchScheme",
+    "view.notifications",
+    "welcome.recentProjects",
+    "window.new",
+    "window.mergeAllWindows",
+    "workspace.create",
+    "workspace.manage",
+    "workspace.open",
+];
 
 /// Where menu item `action` runs while window `label` is focused. As in IDEA, the menu stays usable
 /// with Settings open: it runs in the project window, whose enablement (no focused editor) the menu shows.
@@ -785,9 +827,29 @@ pub fn menu_destination<'a>(label: &'a str, action: &str) -> MenuDestination<'a>
         Some((_, parent)) if PARENT_ACTIONS.contains(&action) => {
             MenuDestination::Parent { label: parent, raise: false }
         }
-        Some((kind, parent)) if kind.runs_menu_in_parent() => MenuDestination::Parent { label: parent, raise: true },
+        Some((kind, parent)) if kind.runs_menu_in_parent() || APP_ACTIONS.contains(&action) => {
+            MenuDestination::Parent { label: parent, raise: true }
+        }
         Some(_) if action == "editor.closeTab" => MenuDestination::Close,
         Some(_) => MenuDestination::Own,
+    }
+}
+
+/// Whether menu item `action` runs in window `label`'s own page, which then decides its enablement.
+/// The others run elsewhere whatever that page registers: they stay enabled there.
+pub fn menu_runs_in_page(label: &str, action: &str) -> bool {
+    menu_destination(label, action) == MenuDestination::Own
+}
+
+/// Whether the key equivalent of menu item `action`, pressed in window `label`, runs the item. A
+/// page declines the keys it has no action for, and for an item that runs in that page the keymap
+/// has spoken; items that never run there (window cycling, application actions from an auxiliary
+/// window) still need the key.
+pub fn key_equivalent_runs(label: &str, action: &str) -> bool {
+    match menu_destination(label, action) {
+        MenuDestination::CycleWindows { .. } => true,
+        MenuDestination::Parent { .. } => PARENT_ACTIONS.contains(&action) || APP_ACTIONS.contains(&action),
+        MenuDestination::Own | MenuDestination::Close => false,
     }
 }
 
@@ -3158,6 +3220,48 @@ mod tests {
         assert_eq!(next_label(["main", "project-1", "project-3"]), "project-2");
     }
 
+    /// A routed action that the menu doesn't have (renamed, removed) would silently fall back to
+    /// the auxiliary window's page, where it does nothing.
+    #[test]
+    fn actions_routed_to_the_project_window_are_menu_items() {
+        let mac = crate::menu::action_ids(&crate::menu::spec(crate::menu::Os::Mac));
+        for action in PARENT_ACTIONS.iter().chain(&APP_ACTIONS) {
+            assert!(
+                mac.contains(action) || *action == crate::menu::OPEN_RECENT_ACTION,
+                "{action} is not in the macOS menu"
+            );
+        }
+    }
+
+    #[test]
+    fn key_equivalents_run_only_items_outside_the_page() {
+        for (label, action, runs) in [
+            // The diff window's page has no About: its key goes to the project window.
+            ("diff-main-1", "app.about", true),
+            ("diff-main-1", "file.settings", true),
+            ("settings-main", "help.showLog", true),
+            ("diff-main-1", "window.next", true),
+            ("main", "window.previous", true),
+            // The keymap already declined these: the page runs them, or nothing does.
+            ("main", "app.about", false),
+            ("diff-main-1", "window.toggleFullScreen", false),
+            ("diff-main-1", "find.inFile", false),
+            ("settings-main", "find.inFile", false),
+            ("comparison-main-0", "editor.closeTab", false),
+        ] {
+            assert_eq!(key_equivalent_runs(label, action), runs, "{label} {action}");
+        }
+    }
+
+    #[test]
+    fn only_items_run_by_the_page_follow_its_enablement() {
+        assert!(menu_runs_in_page("main", "app.about"));
+        assert!(menu_runs_in_page("diff-main-1", "find.inFile"));
+        assert!(!menu_runs_in_page("diff-main-1", "app.about"));
+        assert!(!menu_runs_in_page("diff-main-1", "window.next"));
+        assert!(!menu_runs_in_page("diff-main-1", "editor.closeTab"));
+    }
+
     #[test]
     fn window_cycling_reaches_auxiliary_windows() {
         let order = window_cycle_order(["project-1", "diff-main-42", "settings-main", "main", "editor-project-1-3"]);
@@ -3770,13 +3874,26 @@ mod tests {
             ("comparison-main-0", "app.quit", Parent { label: "main", raise: false }),
             ("comparison-main-0", "editor.closeTab", Close),
             ("diff-main-1", "vcs.diff.next", Own),
-            ("deployment-main", "app.about", Own),
+            // Its page has no About: before, choosing it there did nothing.
+            ("deployment-main", "app.about", Parent { label: "main", raise: true }),
+            ("deployment-main", "vcs.diff.next", Own),
             // ⌘` from any window, its page's actions and a dialog's parent notwithstanding.
             ("main", "window.next", CycleWindows { forward: true }),
             ("diff-main-1", "window.next", CycleWindows { forward: true }),
             ("diff-main-1", "window.previous", CycleWindows { forward: false }),
             ("settings-main", "window.next", CycleWindows { forward: true }),
             ("editor-project-2-4", "window.previous", CycleWindows { forward: false }),
+            // Application actions no auxiliary page registers run in its project window.
+            ("diff-main-1", "app.about", Parent { label: "main", raise: true }),
+            ("editor-project-2-4", "file.openFile", Parent { label: "project-2", raise: true }),
+            ("deployment-main", "help.showLog", Parent { label: "main", raise: true }),
+            ("comparison-main-0", "file.openRecentProject", Parent { label: "main", raise: true }),
+            ("diff-main-1", "view.toggleTheme", Parent { label: "main", raise: false }),
+            ("main", "app.about", Own),
+            // Toggle Full Screen is the window's own: every auxiliary page registers it.
+            ("diff-main-1", "window.toggleFullScreen", Own),
+            // What concerns the project itself stays with the window (greyed out where unregistered).
+            ("diff-main-1", "file.closeProject", Own),
         ] {
             assert_eq!(menu_destination(label, action), expected, "{label} {action}");
         }
