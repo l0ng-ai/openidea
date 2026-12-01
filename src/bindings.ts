@@ -4638,6 +4638,8 @@ export type BlameLine_Deserialize = {
 	summary: string,
 	/**  The file blamed for this line when it had another path in the attributed commit. */
 	originPath?: IpcPath | null,
+	/**  The line's 0-based number in the attributed commit's version of the file. */
+	originLine?: number | null,
 };
 
 export type BlameLine_Serialize = {
@@ -4647,6 +4649,8 @@ export type BlameLine_Serialize = {
 	summary: string,
 	/**  The file blamed for this line when it had another path in the attributed commit. */
 	originPath?: IpcPath | null,
+	/**  The line's 0-based number in the attributed commit's version of the file. */
+	originLine?: number | null,
 };
 
 /**  History for Selection: the commits that changed a block of lines, newest first. */
