@@ -7529,6 +7529,7 @@
   "Path From Repository Root": "相對於存放庫根的路徑",
   "Agent Reference": "智能體引用",
   "Copy Agent Reference": "複製智能體引用",
+  "Copies the `@` reference of the Project view selection, or of the editor's file and selected lines, for pasting into a terminal agent.": "複製專案視圖所選內容的 `@` 引用，或編輯器目前檔案及所選行的引用，用於貼上到終端機智能體中。",
   "Paste preview": "貼上預覽",
   "Filter clipboard history": "篩選剪貼簿歷史",
   "Add Imports": "新增匯入",

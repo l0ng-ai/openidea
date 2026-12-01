@@ -61,7 +61,7 @@ IDE 安装工具从不需要 `sudo`。工具装在本地数据目录下 IDE 自�
 | `go install`           | gopls、Delve、sqls。需要 Go。                                                                                                                                                         |
 | `rustup component add` | rust-analyzer（不可用时改为从 Open VSX 下载）。                                                                                                                                       |
 | `gem install`          | Solargraph 装到独立的 gem 目录；Ruby LSP 装到项目使用的 Ruby 中。                                                                                                                     |
-| `dotnet tool install`  | csharp-ls、FsAutoComplete。需要 .NET SDK。                                                                                                                                            |
+| `dotnet tool install`  | Roslyn（C#）、csharp-ls、FsAutoComplete。需要 .NET SDK。                                                                                                                              |
 | 下载发布包             | clangd、CodeLLDB、vscode-js-debug、JDT LS、java-debug、Kotlin LSP、Lua、Marksman、Taplo、ZLS、terraform-ls 等，来源包括 GitHub、Open VSX、Maven Central、Eclipse 下载站和 HashiCorp。 |
 | 内置                   | JDT LS 使用的 Lombok agent 随应用一起提供。                                                                                                                                           |
 
@@ -94,7 +94,7 @@ IDE 安装工具从不需要 `sudo`。工具装在本地数据目录下 IDE 自�
 | Astro               | `astro`            | `.astro`                                                    | 是   | —           | **astro-ls** + **oxlint**                                                                         | —                        |
 | Batch               | `bat`              | `.bat`, `.cmd`                                              | 是   | —           | —                                                                                                 | —                        |
 | C                   | `c`                | `.c`, `.h`                                                  | 是   | 是          | **clangd**                                                                                        | lldb-dap                 |
-| C#                  | `csharp`           | `.cs`, `.csx`                                               | 是   | 是          | **csharp-ls**                                                                                     | **netcoredbg**           |
+| C#                  | `csharp`           | `.cs`, `.csx`                                               | 是   | 是          | **roslyn-language-server** → **csharp-ls**                                                        | **netcoredbg**           |
 | C++                 | `cpp`              | `.cpp`, `.cc`, `.cxx`, `.c++`, `.hpp`, …                    | 是   | 是          | **clangd**                                                                                        | lldb-dap                 |
 | Clojure             | `clojure`          | `.clj`, `.cljs`, `.cljc`, `.cljd`, `.edn`, …                | 是   | —           | **clojure-lsp**                                                                                   | —                        |
 | CMake               | `cmake`            | `.cmake`                                                    | 是   | 是          | **neocmakelsp** → cmake-language-server                                                           | —                        |
