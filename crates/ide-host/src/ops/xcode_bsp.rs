@@ -15,14 +15,35 @@ use std::process::{Command, Stdio};
 /// The generators, in order of preference, and their arguments for `container`.
 const TOOLS: [&str; 2] = ["xcode-build-server", "sourcekit-xcode-bsp"];
 
-fn tool_args(tool: &str, container: &str) -> Vec<String> {
+fn tool_args(tool: &str, container: &str, build_root: Option<&Path>) -> Vec<String> {
     if tool == "sourcekit-xcode-bsp" {
         // Detects the workspace or project in the working directory itself.
         return vec!["init".into()];
     }
     let flag = if container.ends_with(".xcworkspace") { "-workspace" } else { "-project" };
     // Without `-scheme` it binds the scheme built last.
-    vec!["config".into(), flag.into(), container.into()]
+    let mut args: Vec<String> = vec!["config".into(), flag.into(), container.into()];
+    if let Some(dir) = build_root {
+        args.extend(["--build_root".into(), dir.to_string_lossy().into_owned()]);
+    }
+    args
+}
+
+/// The DerivedData folder Xcode (and a run) builds `container` in, read from the build settings of
+/// the first scheme in `root`'s projects. Without it xcode-build-server reads the build settings of
+/// the workspace's first scheme, which may be a package's with none (an `IndexError` on a Tuist
+/// workspace whose first scheme is a Swift package). `None` leaves it to xcode-build-server.
+fn build_root(root: &Path, container: &str) -> Option<std::path::PathBuf> {
+    let scheme = ide_run::xcode::schemes(root).into_iter().next()?.name;
+    let flag = if container.ends_with(".xcworkspace") { "-workspace" } else { "-project" };
+    let mut cmd = Command::new("xcodebuild");
+    ide_core::process::prepare(&mut cmd)
+        .args([flag, container, "-scheme", &scheme, "-showBuildSettings", "-json"])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    let out = cmd.output().ok().filter(|o| o.status.success())?;
+    ide_run::xcode_clean::derived_data_of(&String::from_utf8_lossy(&out.stdout))
 }
 
 /// The config `tool` writes at the project root.
@@ -121,7 +142,8 @@ pub async fn xcode_bsp_generate(host: &Host, window: &str, tool: String, contain
             .ok_or_else(|| IdeError::unavailable(format!("{tool} is not installed")))?;
         let mut cmd = Command::new(exe);
         ide_core::process::prepare(&mut cmd)
-            .args(tool_args(&tool, &container))
+            // An absolute path: with `--build_root` it is written to the config as given.
+            .args(tool_args(&tool, &root.join(&container).to_string_lossy(), build_root(&root, &container).as_deref()))
             .current_dir(&root)
             .env("PATH", &search)
             .stdin(Stdio::null());
@@ -169,9 +191,20 @@ mod tests {
 
     #[test]
     fn passes_the_container_to_xcode_build_server() {
-        assert_eq!(tool_args("xcode-build-server", "A.xcworkspace"), ["config", "-workspace", "A.xcworkspace"]);
-        assert_eq!(tool_args("xcode-build-server", "A.xcodeproj"), ["config", "-project", "A.xcodeproj"]);
-        assert_eq!(tool_args("sourcekit-xcode-bsp", "A.xcodeproj"), ["init"]);
+        assert_eq!(tool_args("xcode-build-server", "A.xcworkspace", None), ["config", "-workspace", "A.xcworkspace"]);
+        assert_eq!(tool_args("xcode-build-server", "A.xcodeproj", None), ["config", "-project", "A.xcodeproj"]);
+        let dd = Path::new("/Users/me/Library/Developer/Xcode/DerivedData/A-abc");
+        assert_eq!(
+            tool_args("xcode-build-server", "A.xcworkspace", Some(dd)),
+            [
+                "config",
+                "-workspace",
+                "A.xcworkspace",
+                "--build_root",
+                "/Users/me/Library/Developer/Xcode/DerivedData/A-abc"
+            ]
+        );
+        assert_eq!(tool_args("sourcekit-xcode-bsp", "A.xcodeproj", Some(dd)), ["init"]);
     }
 
     fn git_in(dir: &Path, args: &[&str]) {
