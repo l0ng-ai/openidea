@@ -315,7 +315,9 @@ fn m2_externals_are_left_to_themselves() {
     std::fs::write(&shared, "edited here\n").unwrap();
     assert_eq!(rows(&wc), ["shared.txt:Modified"]);
     commit(&wc, &[], "outer");
-    assert!(svn_status(&repo, &wc).contains("ext/l.txt") || svn_status(&repo, &wc).contains("ext"));
+    // The outer commit left the external's change alone: svn still lists it, in the external.
+    let left = repo.svn(wc.root(), &["status"]);
+    assert!(left.lines().any(|l| l.starts_with('M') && l.ends_with("l.txt")), "{left}");
     // The external's own working copy still has its change.
     let ext = ide_svn::WorkingCopy::discover(&wc.root().join("ext"), ctx()).unwrap().unwrap();
     assert_eq!(rows(&ext), ["l.txt:Modified"]);
@@ -1450,20 +1452,20 @@ fn m8_layouts_and_empty_logs() {
     let wc = checkout(&url, "empty");
     assert!(log(&wc, LogQuery::default()).is_empty());
     assert!(wc.status().unwrap().is_empty());
-    assert!(wc.branches().is_ok());
-    // No standard layout: the root itself.
+    // No trunk / branches / tags: no lines to list.
+    assert!(wc.branches().unwrap().is_empty());
+    // No standard layout: the root itself, named after the repository.
     write(&wc, "src/a.txt", "a\n");
     wc.files_added(&[wc.root().join("src")]).unwrap();
     commit(&wc, &[], "flat");
-    let label = wc.head_label();
-    assert!(label.is_some(), "{label:?}");
-    let branches = wc.branches().unwrap();
-    assert!(branches.len() <= 1, "{branches:?}");
-    // A folder of the flat repository checked out alone.
+    assert_eq!(wc.head_label().as_deref(), Some("repo"));
+    assert!(wc.branches().unwrap().is_empty());
+    // A folder of the flat repository checked out alone: named after the folder.
     let sub = checkout(&format!("{url}/src"), "sub");
-    assert!(sub.head_label().is_some());
-    assert!(sub.branches().is_ok());
-    assert!(sub.switch_to("branches/none").is_err());
+    assert_eq!(sub.head_label().as_deref(), Some("src"));
+    assert!(sub.branches().unwrap().is_empty());
+    let err = sub.switch_to("branches/none").unwrap_err();
+    assert!(err.message.contains("layout"), "{err:?}");
 }
 
 /// The log of a long history, page by page, and Annotate of a file not committed yet.
@@ -1633,4 +1635,41 @@ fn m8_log_of_several_odd_paths() {
     let found: Vec<String> =
         wc.log(&query, &CancellationToken::new()).unwrap().into_iter().map(|c| c.summary).collect();
     assert_eq!(found, ["dash only", "at only", "all three"]);
+}
+
+/// Commit with paths left out (`exclude`): what is excluded stays, also below a chosen new
+/// folder. (Review T10.)
+#[test]
+fn m4_commit_leaves_excluded_paths() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "a.txt", "a\n");
+    write(&wc, "b.txt", "b\n");
+    write(&wc, "new/keep.txt", "k\n");
+    write(&wc, "new/later.txt", "l\n");
+    wc.files_added(&[p("a.txt"), p("b.txt"), p("new")]).unwrap();
+    let options = ide_vcs::CommitOptions {
+        stage: [p("a.txt"), p("b.txt"), p("new/keep.txt"), p("new/later.txt")].into_iter().map(Into::into).collect(),
+        exclude: [p("b.txt"), p("new/later.txt")].into_iter().map(Into::into).collect(),
+        ..Default::default()
+    };
+    let r = wc.commit("some", &options, &|_: &Path| Ok(utf8())).unwrap();
+    let changed = repo.svn(&repo.base, &["log", "-v", "-q", "-r", &r, &repo.url]);
+    assert!(changed.contains("/trunk/a.txt") && changed.contains("/trunk/new/keep.txt"), "{changed}");
+    assert!(!changed.contains("b.txt") && !changed.contains("later.txt"), "{changed}");
+    assert_eq!(rows(&wc), ["b.txt:Added", "new/later.txt:Added"]);
+
+    // A new, unversioned folder chosen as a whole, one file in it left out.
+    write(&wc, "fresh/x.txt", "x\n");
+    write(&wc, "fresh/y.txt", "y\n");
+    let options = ide_vcs::CommitOptions {
+        stage: vec![p("fresh").into()],
+        exclude: vec![p("fresh/y.txt").into()],
+        ..Default::default()
+    };
+    let r = wc.commit("folder", &options, &|_: &Path| Ok(utf8())).unwrap();
+    let changed = repo.svn(&repo.base, &["log", "-v", "-q", "-r", &r, &repo.url]);
+    assert!(changed.contains("/trunk/fresh/x.txt") && !changed.contains("y.txt"), "{changed}");
+    assert!(rows(&wc).contains(&"fresh/y.txt:Untracked".to_owned()), "{:?}", rows(&wc));
 }

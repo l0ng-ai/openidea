@@ -138,6 +138,27 @@ fn list_name(id: &str) -> IdeResult<Option<&str>> {
     id.strip_prefix("list:").map(Some).ok_or_else(|| IdeError::invalid(format!("no Subversion changelist {id}")))
 }
 
+/// The files below `dir` (not `.svn`, `.git` or `.hg`), however deep.
+fn files_below(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                if !matches!(entry.file_name().to_str(), Some(".svn" | ".git" | ".hg")) {
+                    stack.push(path);
+                }
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 /// Where `path` was before the moves among `added`: svn names the source of a folder moved
 /// inside a moved folder by its place in the moved one (`renamed/inner`), so each enclosing
 /// move is undone in turn (`lib/inner`).
@@ -766,11 +787,17 @@ impl WorkingCopy {
             return Err(IdeError::invalid("no changes to commit"));
         }
         // What svn must be told before it can commit them: new files, files deleted on disk.
-        let schedule: Vec<PathBuf> = selection
-            .iter()
-            .filter(|e| matches!(e.item.as_str(), "unversioned" | "missing"))
-            .map(|e| PathBuf::from(&e.path))
-            .collect();
+        // A new folder with paths left out of the commit comes in with its other files only.
+        let excluded: Vec<&Path> = options.exclude.iter().map(|p| p.0.as_path()).collect();
+        let mut schedule: Vec<PathBuf> = Vec::new();
+        for e in selection.iter().filter(|e| matches!(e.item.as_str(), "unversioned" | "missing")) {
+            let path = PathBuf::from(&e.path);
+            if e.item == "unversioned" && path.is_dir() && excluded.iter().any(|x| x.starts_with(&path)) {
+                schedule.extend(files_below(&path).into_iter().filter(|f| !excluded.iter().any(|x| f.starts_with(x))));
+            } else {
+                schedule.push(path);
+            }
+        }
         self.stage(&schedule)?;
         let all = self.entries(&[])?;
         let by_path: HashMap<&str, &StatusEntry> = all.iter().map(|e| (e.path.as_str(), e)).collect();
