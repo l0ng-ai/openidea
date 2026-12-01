@@ -226,10 +226,10 @@ async fn svn_changelists_through_the_backend_changelist_commands() {
     let default = ide_vcs::changelists::DEFAULT_ID.to_owned();
     vcs::vcs_backend_changelist_move(&host, "main", vec![b.clone()], default).await.unwrap();
     assert!(!fx.svn(&root, &["status", "b.txt"]).contains("Changelist"));
-    vcs::vcs_backend_changelist_delete(&host, "main", Some(root.clone()), "from cli".into()).await.unwrap();
+    vcs::vcs_backend_changelist_delete(&host, "main", Some(root.clone()), "list:from cli".into()).await.unwrap();
     assert!(lists().await.is_empty());
     // A Git file is not the working copy's to list.
-    assert!(vcs::vcs_backend_changelist_move(&host, "main", vec![git.join("g.txt")], "ui".into()).await.is_err());
+    assert!(vcs::vcs_backend_changelist_move(&host, "main", vec![git.join("g.txt")], "list:ui".into()).await.is_err());
 
     // A commit drops the committed file's list.
     fx.svn(&root, &["changelist", "-q", "ui", "a.txt"]);

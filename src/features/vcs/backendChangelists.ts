@@ -13,10 +13,13 @@
  * and empty lists are the IDE's alone, as are all files of Git repositories.
  */
 import type { BackendChangelist, Changelist, ChangelistState, FileStatus } from "@/bindings";
+import { tx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { notifications } from "@/workbench/contributions";
 import { DEFAULT_LIST_ID, listOf, useChangelists } from "./changelists";
 import { groupOf } from "./changes";
 import { relTo, rootOf, stripSlash } from "./model";
+import { errorMessage } from "./ops";
 import { useVcs } from "./store";
 
 /** Project-relative path → the list's name in the working copy; absent = in no list. */
@@ -130,30 +133,59 @@ export function installBackendChangelists(): () => void {
     const result = reconcile(useChangelists.getState().state, candidates, actual, previous, seen);
     if (result.state !== useChangelists.getState().state) useChangelists.setState({ state: result.state });
     const next = new Map(actual);
-    const jobs: { root: string; name: string | null; paths: string[] }[] = [];
+    const jobs: { root: string; name: string | null; paths: string[]; rels: string[] }[] = [];
     for (const { name, rels } of result.moves) {
-      const byRoot = new Map<string, string[]>();
+      const byRoot = new Map<string, { paths: string[]; rels: string[] }>();
       for (const rel of rels) {
         const path = files[candidates.indexOf(rel)]!.path;
         const r = rootOf(path, roots);
-        if (r) byRoot.set(r, [...(byRoot.get(r) ?? []), stripSlash(path)]);
-        if (name === null) next.delete(rel);
-        else next.set(rel, name);
+        if (!r) continue;
+        const job = byRoot.get(r) ?? { paths: [], rels: [] };
+        job.paths.push(stripSlash(path));
+        job.rels.push(rel);
+        byRoot.set(r, job);
       }
-      for (const [r, paths] of byRoot) jobs.push({ root: r, name, paths });
+      for (const [r, job] of byRoot) jobs.push({ root: r, name, ...job });
     }
-    // One after another: each move takes its working copy's lock.
+    // One after another: each move takes its working copy's lock. A move that fails leaves its
+    // files as the working copy has them, to try again; the others still go.
+    const failures: string[] = [];
     await jobs.reduce(async (done, job) => {
       await done;
-      const id =
-        job.name === null
-          ? DEFAULT_LIST_ID
-          : (ids.get(job.root)?.get(job.name) ??
-            (await call(commands.vcsBackendChangelistCreate(job.root, job.name, ""))));
-      await call(commands.vcsBackendChangelistMove(job.paths, id));
+      try {
+        const id =
+          job.name === null
+            ? DEFAULT_LIST_ID
+            : (ids.get(job.root)?.get(job.name) ??
+              (await call(commands.vcsBackendChangelistCreate(job.root, job.name, ""))));
+        await call(commands.vcsBackendChangelistMove(job.paths, id));
+        for (const rel of job.rels) {
+          if (job.name === null) next.delete(rel);
+          else next.set(rel, job.name);
+        }
+      } catch (error) {
+        failures.push(errorMessage(error));
+      }
     }, Promise.resolve());
+    // Another project opened meanwhile: its own look starts afresh.
+    if (disposed || useVcs.getState().root !== root) return;
     previous = next;
     seen = new Set(candidates);
+    report(failures);
+  };
+
+  /** Says once why the working copy's lists could not follow the IDE's (not on every retry). */
+  let reported = "";
+  const report = (failures: string[]) => {
+    const text = failures.join("\n");
+    if (text && text !== reported)
+      notifications().notify({
+        group: "vcs",
+        level: "warning",
+        title: tx("Changelists could not be written to the working copy"),
+        body: text,
+      });
+    reported = text;
   };
 
   const schedule = () => {

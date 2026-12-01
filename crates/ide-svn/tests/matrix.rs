@@ -1385,7 +1385,8 @@ fn m5_changelist_rules() {
     std::fs::write(p("a.txt"), "edited\n").unwrap();
     std::fs::write(p("d/f.txt"), "edited\n").unwrap();
 
-    for name in ["my list 列表 🎉", "Changes", "-starts-with-dash"] {
+    // "default" too: the IDE's default list is "in no list", a list of that name is not.
+    for name in ["my list 列表 🎉", "Changes", "default", "-starts-with-dash"] {
         let id = wc.create_changelist(name, "").unwrap();
         wc.move_to_changelist(&[p("a.txt")], &id).unwrap();
         assert_eq!(list_files(&wc), [(name.to_owned(), vec!["a.txt".to_owned()])]);

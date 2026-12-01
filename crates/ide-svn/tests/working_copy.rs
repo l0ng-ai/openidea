@@ -497,12 +497,12 @@ fn lines_of_development_properties_locks_and_changelists() {
     assert!(repo.svn(wc.root(), &["status"]).contains("--- Changelist 'UI':"));
     wc.move_to_changelist(std::slice::from_ref(&a), ide_vcs::changelists::DEFAULT_ID).unwrap();
     assert_eq!(lists(&wc), [("from cli".to_owned(), vec![b.clone()])]);
-    wc.move_to_changelist(std::slice::from_ref(&a), "from cli").unwrap();
-    wc.delete_changelist("from cli").unwrap();
+    wc.move_to_changelist(std::slice::from_ref(&a), "list:from cli").unwrap();
+    wc.delete_changelist("list:from cli").unwrap();
     assert!(lists(&wc).is_empty());
     assert!(!repo.svn(wc.root(), &["status"]).contains("Changelist"));
     // A commit drops the committed files' list.
-    wc.move_to_changelist(std::slice::from_ref(&b), "to commit").unwrap();
+    wc.move_to_changelist(std::slice::from_ref(&b), "list:to commit").unwrap();
     commit(&wc, std::slice::from_ref(&b), "b");
     assert!(lists(&wc).is_empty());
 }

@@ -124,6 +124,20 @@ fn only_checkouts(dir: &Path, depth: usize) -> bool {
     any
 }
 
+/// The id of svn changelist `name`: prefixed, so that a list named like the IDE's default
+/// list (`default`) is still a list of its own.
+fn list_id(name: &str) -> String {
+    format!("list:{name}")
+}
+
+/// The svn changelist an id names; `None` for the IDE's default list (in no svn list).
+fn list_name(id: &str) -> IdeResult<Option<&str>> {
+    if id == DEFAULT_ID {
+        return Ok(None);
+    }
+    id.strip_prefix("list:").map(Some).ok_or_else(|| IdeError::invalid(format!("no Subversion changelist {id}")))
+}
+
 /// Where `path` was before the moves among `added`: svn names the source of a folder moved
 /// inside a moved folder by its place in the moved one (`renamed/inner`), so each enclosing
 /// move is undone in turn (`lib/inner`).
@@ -1081,30 +1095,32 @@ impl Backend for WorkingCopy {
         Ok(Some(
             lists
                 .into_iter()
-                .map(|(name, files)| BackendChangelist { id: name.clone(), name, comment: String::new(), files })
+                .map(|(name, files)| BackendChangelist { id: list_id(&name), name, comment: String::new(), files })
                 .collect(),
         ))
     }
 
     /// svn has no empty changelists: the list exists once a file is moved to it.
     fn create_changelist(&self, name: &str, _comment: &str) -> IdeResult<String> {
-        if name.trim().is_empty() || name == DEFAULT_ID {
+        if name.trim().is_empty() {
             return Err(IdeError::invalid("a changelist needs a name of its own"));
         }
-        Ok(name.to_owned())
+        Ok(list_id(name))
     }
 
     /// A rename moves the list's files to the new name; svn keeps no comment.
     fn edit_changelist(&self, id: &str, name: &str, _comment: &str) -> IdeResult<()> {
-        if id == name {
+        let Some(old) = list_name(id)? else { return Err(IdeError::invalid("the default list has no svn list")) };
+        if old == name {
             return Ok(());
         }
-        let files = self.changelist_files(id)?;
+        let files = self.changelist_files(old)?;
         if files.is_empty() { Ok(()) } else { self.set_changelist(&files, Some(name)) }
     }
 
     fn delete_changelist(&self, id: &str) -> IdeResult<()> {
-        let files = self.changelist_files(id)?;
+        let Some(name) = list_name(id)? else { return Ok(()) };
+        let files = self.changelist_files(name)?;
         if files.is_empty() { Ok(()) } else { self.set_changelist(&files, None) }
     }
 
@@ -1131,10 +1147,11 @@ impl Backend for WorkingCopy {
                 None => {}
             }
         }
+        let name = list_name(id)?;
         if chosen.is_empty() {
             return Ok(());
         }
-        self.set_changelist(&chosen, (id != DEFAULT_ID).then_some(id))
+        self.set_changelist(&chosen, name)
     }
 
     fn status(&self) -> IdeResult<Vec<FileStatus>> {
