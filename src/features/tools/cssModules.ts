@@ -168,7 +168,8 @@ async function pluginMissing(): Promise<boolean> {
 
 /**
  * Adds `cmkOptions` to the tsconfig.json as the editor has it (an open one may hold unsaved
- * changes), then saves it: vtsls and the CSS route read the file on disk. True once it is on disk.
+ * changes), then saves it: vtsls and the CSS route read the file on disk. True once it is on disk;
+ * false, writing nothing, when the file changed on disk after the editor read it.
  */
 async function insertOption(tsconfig: string): Promise<boolean> {
   const doc = await call(commands.docOpen(tsconfig)).catch(() => null);
@@ -187,8 +188,8 @@ async function insertOption(tsconfig: string): Promise<boolean> {
         }),
       );
     } else if (state !== "enabled") return false;
-    await call(commands.docSave(doc.id));
-    return true;
+    // Guarded like an autosave: another program's change to tsconfig.json on disk is kept.
+    return await call(commands.docAutosave(doc.id));
   } catch {
     return false;
   } finally {
