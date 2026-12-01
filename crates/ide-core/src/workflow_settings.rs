@@ -46,8 +46,15 @@ pub struct SvnSettings {
 }
 
 impl Default for SvnSettings {
+    /// Interactive except on Windows: svn there asks on the console, which an IDE's child
+    /// process has hidden, so a prompt could not be answered (not verified on Windows yet).
     fn default() -> Self {
-        Self { executable: String::new(), interactive: true, use_custom_config_dir: false, config_dir: String::new() }
+        Self {
+            executable: String::new(),
+            interactive: !cfg!(windows),
+            use_custom_config_dir: false,
+            config_dir: String::new(),
+        }
     }
 }
 

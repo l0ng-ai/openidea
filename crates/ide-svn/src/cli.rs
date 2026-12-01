@@ -378,6 +378,14 @@ fn exec(
     cmd.stdin(if piped_stdin { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Interactive svn must not find the app's terminal: it would prompt there, not on its pipes.
     prepare(if prompts.is_some() { own_session(&mut cmd) } else { own_group(&mut cmd) });
+    // Windows: a child keeps a hidden console, where svn would ask instead of on its pipes.
+    // Without any console it asks on stdin / stderr (to be verified on Windows).
+    #[cfg(windows)]
+    if prompts.is_some() {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        cmd.creation_flags(DETACHED_PROCESS);
+    }
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound { IdeError::missing_tool("svn") } else { IdeError::from(e) }
     })?;

@@ -12,6 +12,7 @@ import type {
   StashDiffTarget,
 } from "@/bindings";
 import { call, commands } from "./ipc";
+import { usePlatform } from "./platformInfo";
 import { useProject } from "./project";
 import { DEFAULT_REMOTE, validateRemote, type RemoteSettings } from "./remoteSettings";
 
@@ -587,7 +588,8 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
     },
     svn: {
       executable: text(obj(v.svn).executable, d.svn.executable),
-      interactive: bool(obj(v.svn).interactive, d.svn.interactive),
+      // Off by default on Windows, as the backend's default (svn asks on a hidden console there).
+      interactive: bool(obj(v.svn).interactive, usePlatform.getState().os !== "windows" && d.svn.interactive),
       useCustomConfigDir: bool(obj(v.svn).useCustomConfigDir, d.svn.useCustomConfigDir),
       configDir: text(obj(v.svn).configDir, d.svn.configDir),
     },
