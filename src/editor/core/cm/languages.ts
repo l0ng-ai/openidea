@@ -254,6 +254,12 @@ const OWN_MODES = [
   }),
   LanguageDescription.of({ name: "JSP", load: () => import("./jsp").then((m) => m.jsp()) }),
   LanguageDescription.of({
+    name: "Razor",
+    alias: ["razor", "cshtml", "aspnetcorerazor"],
+    extensions: ["cshtml", "razor"],
+    load: () => import("./razor").then((m) => m.razor()),
+  }),
+  LanguageDescription.of({
     name: "Django Template",
     alias: ["django-html", "djhtml"],
     extensions: ["djhtml"],

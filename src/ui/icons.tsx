@@ -128,6 +128,7 @@ const ICONS = {
   "file-vue": "fileTypes/vue",
   "file-svelte": "openidea/fileTypes/svelte",
   "file-jsp": "openidea/fileTypes/jsp",
+  "file-razor": "openidea/fileTypes/razor",
   "file-freemarker": "openidea/fileTypes/freemarker",
   "file-astro": "fileTypes/astro",
   "file-yaml": "fileTypes/yaml",
@@ -1180,6 +1181,7 @@ const EXT_ICONS = table({
   "file-vue": "vue",
   "file-svelte": "svelte",
   "file-jsp": "jsp jspx jspf jsph tag tagf tagx",
+  "file-razor": "cshtml razor",
   "file-freemarker": "ftl ftlh ftlx",
   "file-astro": "astro",
   "file-json":

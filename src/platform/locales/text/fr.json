@@ -5877,5 +5877,11 @@
   "Create Library": "Créer une bibliothèque",
   "Library name": "Nom de la bibliothèque",
   "Library name cannot be empty.": "Le nom de la bibliothèque ne peut pas être vide.",
-  "A library with this name already exists.": "Une bibliothèque portant ce nom existe déjà."
+  "A library with this name already exists.": "Une bibliothèque portant ce nom existe déjà.",
+  "Razor File": "Fichier Razor",
+  "Partial View": "Vue partielle",
+  "Razor Page": "Page Razor",
+  "Razor Component": "Composant Razor",
+  "Page Model": "Modèle de page",
+  "Code-Behind": "Code-behind"
 }

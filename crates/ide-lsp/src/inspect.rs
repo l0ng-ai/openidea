@@ -192,7 +192,7 @@ impl LspManager {
             .servers
             .iter()
             .zip(ready)
-            .filter_map(|(s, run)| Some(Target { server: s.clone(), run: run? }))
+            .filter_map(|(s, run)| Some(Target::new(s.clone(), run?)))
             .filter(|t| t.caps().restriction.diagnostics())
             .collect();
         if targets.is_empty() {
@@ -304,7 +304,7 @@ impl LspManager {
                 error: None,
             };
             let Some(run) = run else { return Some((report, Vec::new())) };
-            let t = Target { server: server.clone(), run };
+            let t = Target::new(server.clone(), run);
             if !t.caps().restriction.diagnostics() {
                 return None;
             }
