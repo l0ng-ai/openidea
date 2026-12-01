@@ -1088,15 +1088,7 @@ pub async fn probe_stdio_server(server: &AgentMcpServer, cwd: &Path) -> McpProbe
             env.push((k.clone(), v.clone()));
         }
     }
-    let search_path = env
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-        .map(|(_, v)| std::ffi::OsString::from(v))
-        .or_else(|| ide_core::process::host_var_os("PATH"))
-        .unwrap_or_default();
-    let program = ide_core::process::find_executable(raw_cmd, &search_path)
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| raw_cmd.to_owned());
+    let program = ide_jsonrpc::resolve_spawn_program(raw_cmd, &env).to_string_lossy().into_owned();
 
     let stderr_lines = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
     let stderr_capture = stderr_lines.clone();
