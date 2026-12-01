@@ -852,7 +852,11 @@ impl ProgressThrottle {
 /// first. On Windows the NSIS installer replaces this process and ends it, so the code
 /// after `install` — including a later `remove_file` — never runs there, and the package
 /// (about 64 MB) would stay in the update cache for good.
-pub(crate) fn install_verified(path: &Path, bytes: Vec<u8>, install: impl FnOnce(Vec<u8>) -> IdeResult<()>) -> IdeResult<()> {
+pub(crate) fn install_verified(
+    path: &Path,
+    bytes: Vec<u8>,
+    install: impl FnOnce(Vec<u8>) -> IdeResult<()>,
+) -> IdeResult<()> {
     let _ = std::fs::remove_file(path);
     install(bytes)
 }
