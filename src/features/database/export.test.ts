@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DbDriver } from "@/platform/ipc";
-import { exportData, type ExportData, type ExportFormat } from "./export";
+import { exportData, selectionWhere, type ExportData, type ExportFormat } from "./export";
 
 const data = (value: string, type = "NUMERIC", driver: DbDriver = "postgres"): ExportData => ({
   columns: [{ name: "value", type }],
@@ -229,6 +229,13 @@ describe("SQL statements of rows (#6143)", () => {
     );
     expect(exportData("where", rows)).toBe(`WHERE (id = 2) OR (id = 1)`);
     expect(exportData("where", { ...rows, rows: rows.rows.slice(1) })).toBe(`WHERE id = 1`);
+  });
+
+  it("writes a selected column as IN and a single value as equality", () => {
+    expect(selectionWhere(rows, [0, 1], [0])).toBe(`WHERE id IN (2, 1)`);
+    expect(selectionWhere(rows, [0], [1])).toBe(`WHERE name = 'O''Hara'`);
+    expect(selectionWhere(rows, [0, 1], [1])).toBe(`WHERE name IN ('O''Hara', 'Ann')`);
+    expect(selectionWhere(rows, [0], [1, 2])).toBe(`WHERE name = 'O''Hara' AND note IS NULL`);
   });
 
   it("matches on every column, saying so, when no key is known, and writes IS NULL for a null", () => {
