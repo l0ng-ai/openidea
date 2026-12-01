@@ -825,7 +825,7 @@ function newRuntime(config: RunConfig): SessionRuntime {
   const stdout =
     framework === "go"
       ? new GoTestOutput(feed)
-      : framework === "phpunit" || framework === "jvm" || framework === "cypress" // Cypress: its `teamcity` reporter
+      : framework === "phpunit" || framework === "jvm" || framework === "cypress" || framework === "catch2" // Cypress, Catch2: their `teamcity` reporter
         ? new TeamcityOutput(feed, framework !== "phpunit")
         : framework === "ruby" && config.kind !== "rspec"
           ? new RubyTestOutput(feed)
