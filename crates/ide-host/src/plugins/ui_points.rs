@@ -119,7 +119,9 @@ const COMMIT_MESSAGE_MENU: &str = "commit.message";
 const SERVICES_MENUS: [&str; 2] = ["services.context", "services.toolbar"];
 /// The Open In › submenu of the editor, editor tab and project view menus: the command gets the file.
 const OPEN_IN_MENU: &str = "openIn";
-const MENU_IDS: [&str; 13] = [
+/// Context menu of tables/views in the Database tool window (API 1.20).
+const DATABASE_TABLE_MENU: &str = "database.table.context";
+const MENU_IDS: [&str; 14] = [
     "editor.context",
     "projectView.context",
     "editorTab.context",
@@ -133,6 +135,7 @@ const MENU_IDS: [&str; 13] = [
     SERVICES_MENUS[0],
     SERVICES_MENUS[1],
     OPEN_IN_MENU,
+    DATABASE_TABLE_MENU,
 ];
 const MAX_TITLE: usize = 256;
 const MAX_SETTINGS: usize = 200;
@@ -199,6 +202,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     }
     if SERVICES_MENUS.contains(&d.menu.as_str()) {
         pkg.manifest.needs_api(&format!("contributes.menus: {}", d.menu), 18)?;
+    }
+    if d.menu == DATABASE_TABLE_MENU {
+        pkg.manifest.needs_api(&format!("contributes.menus: {DATABASE_TABLE_MENU}"), 20)?;
     }
     if d.menu == OPEN_IN_MENU {
         pkg.manifest.needs_api(&format!("contributes.menus: {OPEN_IN_MENU}"), 19)?;
@@ -1372,6 +1378,20 @@ pub(super) fn locales(pkg: &Package, _decl: toml::Value) -> Result<UiDecl, Strin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn database_table_menu_requires_api20_and_a_declared_command() {
+        use ide_extension::{Manifest, Package};
+        for (api, valid) in [("^1.19", false), ("^1.20", true)] {
+            let source = format!(
+                "id='schema'\nname='Schema'\nversion='1.0.0'\nengines.openidea='{api}'\n[[contributes.commands]]\nid='generate'\ntitle='Generate Mapper'"
+            );
+            let pkg = Package::new(Manifest::parse(&source).unwrap(), std::path::PathBuf::from("/unused"));
+            let decl=toml::from_str("menu='database.table.context'\ncommand='generate'\nsubmenu='Generate'\nwhen='databaseObjectKind == table'").unwrap();
+            assert_eq!(super::menu(&pkg, decl).is_ok(), valid);
+            let undeclared = toml::from_str("menu='database.table.context'\ncommand='unknown'").unwrap();
+            assert!(super::menu(&pkg, undeclared).is_err());
+        }
+    }
     use super::*;
 
     #[test]

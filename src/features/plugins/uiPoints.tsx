@@ -96,6 +96,7 @@ interface MenuDecl {
     | "commit.message"
     | "services.context"
     | "services.toolbar"
+    | "database.table.context"
     | "openIn";
   view?: string | null;
   command: string;
@@ -183,6 +184,53 @@ export function pluginViewItemMenuItems(pluginId: string, view: string, key: str
     const action = pluginActionId(pluginId, decl.command);
     if (!getAction(action)) continue;
     addGrouped(out, groups, pluginId, decl.submenu, { kind: "action", action, arg: key });
+  }
+  return flattenSingleGroups(out);
+}
+
+/** Non-secret table context passed to Database table menu commands (API 1.20). */
+export interface DatabaseTableContext {
+  sourceId: string;
+  catalog: string | null;
+  schema: string;
+  table: string;
+  kind: string;
+  driver: string;
+}
+
+/** The right-clicked table is included in selection by the Database tree. */
+export function pluginDatabaseTableMenuItems(tables: readonly DatabaseTableContext[]): MenuItem[] {
+  if (!tables.length) return [];
+  const out: MenuItem[] = [];
+  const groups = new Map<string, MenuItem[]>();
+  // Explicitly pick non-secret fields; never forward a DataSource or DbNode.
+  const arg = JSON.stringify({
+    tables: tables.map(({ sourceId, catalog, schema, table, kind, driver }) => ({
+      sourceId,
+      catalog,
+      schema,
+      table,
+      kind,
+      driver,
+    })),
+  });
+  for (const { pluginId, decl } of contextItems.values()) {
+    if (decl.menu !== "database.table.context") continue;
+    if (
+      !tables.every((table) =>
+        evaluateWhen(decl.when ?? undefined, {
+          ...getContext(),
+          databaseDriver: table.driver,
+          databaseObjectKind: table.kind,
+          databaseSchema: table.schema,
+          databaseTable: table.table,
+          databaseSelectionCount: tables.length,
+        }),
+      )
+    )
+      continue;
+    const action = pluginActionId(pluginId, decl.command);
+    if (getAction(action)) addGrouped(out, groups, pluginId, decl.submenu, { kind: "action", action, arg });
   }
   return flattenSingleGroups(out);
 }
