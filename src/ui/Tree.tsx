@@ -180,18 +180,23 @@ export interface TreeProps<T> {
 function useContentWidth<T>(
   scroller: RefObject<HTMLDivElement | null>,
   rows: readonly Row<T>[],
-  enabled: boolean,
+  props: TreeProps<T>,
+  query: string,
+  selected: ReadonlySet<string>,
 ): number {
+  const enabled = !!props.horizontalScroll;
   const [width, setWidth] = useState(0);
   const latestRows = useRef(rows);
-  const schedule = useRef<(() => void) | null>(null);
+  const schedule = useRef<((remeasure?: boolean) => void) | null>(null);
   useEffect(() => {
     if (!enabled) return;
     const element = scroller.current;
     if (!element) return;
     const cache = new Map<string, number>();
-    const observed = new Set<HTMLElement>();
+    let observed = new Set<Element>();
+    const resized = new Set<Element>();
     let measuredRows: readonly Row<T>[] | null = null;
+    let remeasure = true;
     let maximum = 0;
     let frame = 0;
     const measure = () => {
@@ -201,6 +206,9 @@ function useContentWidth<T>(
       if (element.clientWidth === 0) return;
       const rows = latestRows.current;
       const mounted = [...element.querySelectorAll<HTMLElement>("[data-row]")];
+      const measuring = remeasure ? mounted : mounted.filter((row) => !observed.has(row) || resized.has(row));
+      remeasure = false;
+      resized.clear();
       let recompute = false;
       if (measuredRows !== rows) {
         const keys = new Set(rows.map((row) => row.key));
@@ -214,10 +222,10 @@ function useContentWidth<T>(
       }
       // Measure max-content, not the viewport's min-width floor. Batch writes and
       // restore before paint so selection backgrounds still fill the viewport.
-      const minimums = mounted.map((row) => row.style.minWidth);
-      for (const row of mounted) row.style.minWidth = "0";
-      const widths = mounted.map((row) => row.offsetWidth);
-      mounted.forEach((row, index) => {
+      const minimums = measuring.map((row) => row.style.minWidth);
+      for (const row of measuring) row.style.minWidth = "0";
+      const widths = measuring.map((row) => row.offsetWidth);
+      measuring.forEach((row, index) => {
         row.style.minWidth = minimums[index]!;
         const key = rows[Number(row.dataset.row)]?.key;
         if (key === undefined) return;
@@ -235,18 +243,24 @@ function useContentWidth<T>(
       // Reconcile and measure together: never publish an intermediate shrink.
       setWidth(maximum);
       // Rows resize without a render when fonts or zoom change.
-      const current = new Set(mounted);
+      const current = new Set<Element>(mounted);
       for (const row of observed) if (!current.has(row)) observer.unobserve(row);
       for (const row of mounted) if (!observed.has(row)) observer.observe(row);
-      observed.clear();
-      for (const row of mounted) observed.add(row);
+      observed = current;
     };
     // Measuring forces layout: coalesce renders and resizes into one pass per
     // frame instead of measuring inside every commit.
-    const request = () => {
+    const request = (all = false) => {
+      remeasure ||= all;
       frame ||= requestAnimationFrame(measure);
     };
-    const observer = new ResizeObserver(request);
+    const observer = new ResizeObserver((entries) => {
+      for (const { target } of entries) {
+        if (target === element) remeasure = true;
+        else resized.add(target);
+      }
+      request();
+    });
     observer.observe(element);
     schedule.current = request;
     request();
@@ -256,9 +270,13 @@ function useContentWidth<T>(
       observer.disconnect();
     };
   }, [enabled, scroller]);
-  // Rows or the virtual window may have changed; keep `rows` in step with the DOM.
+  // Content changes can alter intrinsic width without changing the displayed width.
   useLayoutEffect(() => {
     latestRows.current = rows;
+    schedule.current?.(true);
+  }, [rows, props, query, selected]);
+  // The virtual window can change independently of the tree's contents.
+  useLayoutEffect(() => {
     schedule.current?.();
   });
   // Offscreen widths are estimates after label/font/indent changes; mounting
@@ -384,7 +402,7 @@ export function Tree<T>(props: TreeProps<T>) {
 
   const byKey = useMemo(() => new Map(allRows.map((r) => [r.key, r])), [allRows]);
   const emptyState = !rows.length && !!empty && !query;
-  const contentWidth = useContentWidth(scrollRef, rows, !!props.horizontalScroll);
+  const contentWidth = useContentWidth(scrollRef, rows, props, query, selected);
   const horizontalOverlay = !!props.horizontalScroll && !!props.overlayHorizontalScrollbar;
   const reordering = useTreeReorder(scrollRef, rows, emptyState ? undefined : props.reorder);
   // aria-posinset / aria-setsize among visible siblings (rows are virtualised).
