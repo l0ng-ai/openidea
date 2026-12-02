@@ -53,6 +53,7 @@ import {
   setMarketUrl,
   refreshCatalog,
   refreshPlugins,
+  refreshTrustedOnly,
   reloadPlugin,
   setAllInstalledEnabled,
   setPluginCapability,
@@ -60,6 +61,7 @@ import {
   approvePluginNetSetting,
   forgetPluginNetSetting,
   setPluginEnabled,
+  setTrustedOnly,
   uninstallPlugin,
   updateAllPlugins,
   usePlugins,
@@ -1066,6 +1068,7 @@ interface GearActions {
   importIntellijFile: () => void;
   importInstalledIntellij: () => void;
   editRepository: () => void;
+  setTrustedOnly: () => void;
 }
 
 /** Asks for the marketplace index URL; an empty one restores the default. */
@@ -1082,9 +1085,21 @@ async function editMarketUrl() {
   if (url !== null) await setMarketUrl(url);
 }
 
-function gearMenu(plugins: readonly PluginInfo[], updates: number, actions: GearActions): MenuItem[] {
+function gearMenu(
+  plugins: readonly PluginInfo[],
+  updates: number,
+  trustedOnly: boolean,
+  actions: GearActions,
+): MenuItem[] {
   const installed = plugins.filter((p) => p.source === "installed");
   return [
+    {
+      label: "Only Trusted Plugins",
+      checked: trustedOnly,
+      hint: "Block plugins without a verified marketplace publisher and hide them from Installed.",
+      run: actions.setTrustedOnly,
+    },
+    { kind: "separator" },
     {
       label: updates > 0 ? tx`Update All Plugins (${updates})` : "Update All Plugins",
       disabled: updates === 0,
@@ -1477,7 +1492,7 @@ function useSuggestions(market: readonly MarketPlugin[] | null): Map<string, str
  * `initialTab` picks the one shown first (the marketplace by default).
  */
 export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab } = {}) {
-  const { plugins, loaded, loading, error, installing, catalog, catalogError, market, marketUrl, marketError } =
+  const { plugins, loaded, loading, error, installing, catalog, catalogError, market, marketUrl, marketError, trustedOnly } =
     usePlugins();
   const downloading = usePlugins((s) => Object.keys(s.downloading).length > 0);
   const [tab, setTab] = useState<Tab>(initialTab);
@@ -1501,6 +1516,7 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
 
   useEffect(() => {
     void refreshPlugins();
+    void refreshTrustedOnly();
     void refreshCatalog();
     void refreshMarket(false);
   }, []);
@@ -1531,7 +1547,10 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
   );
   const marketOrder = [...groups.suggested, ...groups.featured, ...groups.community, ...groups.examples];
 
-  const shown = useMemo(() => filterPlugins(plugins, query), [plugins, query]);
+  const shown = useMemo(
+    () => filterPlugins(trustedOnly ? plugins.filter((p) => p.publisher !== null) : plugins, query),
+    [plugins, query, trustedOnly],
+  );
   const downloaded = shown.filter((p) => p.source === "installed");
   const dev = shown.filter((p) => p.source === "dev");
   const linked = shown.filter((p) => p.source === "linked");
@@ -1599,12 +1618,13 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
     const r = e.currentTarget.getBoundingClientRect();
     showContextMenu(
       { x: r.left, y: r.bottom + 2 },
-      gearMenu(plugins, updates, {
+      gearMenu(plugins, updates, trustedOnly, {
         canImport: useProject.getState().project?.trusted === true,
         install: (packageFile) => void installFromDisk(undefined, packageFile).then(showInstalled),
         importIntellijFile: () => void importIntellijTheme().then(showInstalled),
         importInstalledIntellij: () => showInstalledIntellijThemes(showInstalled),
         editRepository: () => void editMarketUrl(),
+        setTrustedOnly: () => void setTrustedOnly(!trustedOnly),
       }),
     );
   };
