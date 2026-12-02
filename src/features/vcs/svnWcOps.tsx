@@ -516,7 +516,7 @@ export function SvnPropertiesDiffDialog({ path, onClose }: { path: string; onClo
       width={620}
       buttons={[
         { label: "Cancel", role: "cancel", disabled: busy },
-        { label: busy ? "Saving…" : "Save", role: "default", disabled: invalid, onClick: () => void save() },
+        { label: "Save", role: "default", disabled: invalid, onClick: () => void save() },
       ]}
     >
       <div className={styles.properties}>

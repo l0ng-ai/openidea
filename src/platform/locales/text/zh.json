@@ -12427,7 +12427,6 @@
   "Updating…": "正在更新…",
   "Update depth permanently (--set-depth)": "永久更新深度 (--set-depth)",
   "Ignore externals": "忽略外部定义",
-  "Saving…": "正在保存…",
   "Remove Row": "移除行",
   "BASE: {baseValue}": "基准值：{baseValue}",
   "Property preset": "属性预设",

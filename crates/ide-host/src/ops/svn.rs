@@ -641,6 +641,7 @@ pub async fn svn_update_options(
         let target_hint = repo.as_deref().or_else(|| paths.first().map(PathBuf::as_path));
         let res =
             with_working_copy(&project, target_hint, |wc| wc.update_with_options(&paths, &opts, &cancel, &report))?;
+        project.refresh_backends();
         project.vcs_changed();
         Ok(SvnUpdateResult {
             revision: res.revision.and_then(|r| u32::try_from(r).ok()),
