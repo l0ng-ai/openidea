@@ -20,6 +20,7 @@ interface Entry {
 
 const cache = new Map<string, Entry>();
 let compileDir: string | null = null;
+let macosSysroot: string | null = null;
 let locateUnavailable = false;
 
 export function clearRuntimeCache() {
@@ -64,6 +65,7 @@ export async function locateTools(
     try {
       const res = await call(commands.sdkLocateTools(todo, near || null));
       compileDir = res.compileDir;
+      macosSysroot = res.macosSysroot ?? null;
       found = new Map(res.tools.map((t) => [t.name, t.path ? { path: t.path, version: t.version } : null]));
     } catch {
       // The backend predates `sdk_locate_tools` (needs a restart).
@@ -158,6 +160,7 @@ export async function toolEnv(
   return {
     tool: (n) => tools.get(n),
     compileDir: compileDir ?? "/tmp/openidea-run",
+    macosSysroot,
     windows: isWindows(),
     python: py,
     php: phpInterpreter,
