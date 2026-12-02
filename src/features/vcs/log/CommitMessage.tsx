@@ -66,18 +66,33 @@ function CommitReferences({ refs }: { refs: string[] }) {
   );
 }
 
-/** A commit's message and metadata; `compact` (one of several selected): without the body. */
-export function CommitMessage({ commit, compact = false }: { commit: Commit; compact?: boolean }) {
+/**
+ * A commit's message and metadata; `compact` (one of several selected): without the body.
+ * `onNavigate` runs before a hash or branch link goes to its commit (the dialog closes, like IDEA's popup).
+ */
+export function CommitMessage({
+  commit,
+  compact = false,
+  onNavigate,
+}: {
+  commit: Commit;
+  compact?: boolean;
+  onNavigate?: () => void;
+}) {
   const { details, error } = useCommitDetails(commit, !compact);
   const repo = commitRepo(commit) ?? currentRepo();
   const git = useVcsKind(repo) === "git";
+  const goTo = (rev: string) => {
+    onNavigate?.();
+    void goToRef(rev, repo);
+  };
   return (
     <div className={clsx(compact && styles.commitEntry)}>
       <CommitMessageContent
         commit={commit}
         message={details?.message || commit.message}
         compact={compact}
-        renderText={(text) => <CommitMessageText text={text} repo={repo} />}
+        renderText={(text) => <CommitMessageText text={text} goTo={goTo} />}
         revision={
           <button
             type="button"
@@ -105,7 +120,7 @@ export function CommitMessage({ commit, compact = false }: { commit: Commit; com
           {commit.parents.map((id, i) => (
             <span key={id}>
               {i > 0 ? ", " : ""}
-              <button type="button" className={styles.linkButton} onClick={() => void goToRef(id, repo)}>
+              <button type="button" className={styles.linkButton} onClick={() => goTo(id)}>
                 {id.slice(0, 8)}
               </button>
             </span>
@@ -122,7 +137,7 @@ export function CommitMessage({ commit, compact = false }: { commit: Commit; com
               ? details.containingBranches.map((branch, i) => (
                   <span key={branch}>
                     {i > 0 ? ", " : ""}
-                    <button type="button" className={styles.linkButton} onClick={() => void goToRef(branch, repo)}>
+                    <button type="button" className={styles.linkButton} onClick={() => goTo(branch)}>
                       {branch}
                     </button>
                   </span>
@@ -163,7 +178,7 @@ function CommitMessageDialog({ commits, onClose }: { commits: readonly Commit[];
       <div className={clsx(styles.messageDialog, selectableText)}>
         {commits.map((commit) => (
           <div key={`${commitRepo(commit) ?? ""}:${commit.id}`} className={styles.messageDialogEntry}>
-            <CommitMessage commit={commit} />
+            <CommitMessage commit={commit} onNavigate={onClose} />
           </div>
         ))}
       </div>
@@ -210,11 +225,11 @@ export function CommitSignature({ commit }: { commit: Commit }) {
   );
 }
 
-function CommitMessageText({ text, repo }: { text: string; repo: string | null | undefined }) {
+function CommitMessageText({ text, goTo }: { text: string; goTo: (rev: string) => void }) {
   return text.split(/\b([a-fA-F0-9]{7,64})\b/g).map((part, i) =>
     i % 2 ? (
       // oxlint-disable-next-line react/no-array-index-key -- hashes can repeat; position is the identity
-      <button type="button" className={styles.linkButton} key={i} onClick={() => void goToRef(part, repo)}>
+      <button type="button" className={styles.linkButton} key={i} onClick={() => goTo(part)}>
         {part}
       </button>
     ) : (
