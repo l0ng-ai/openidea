@@ -1494,7 +1494,7 @@ export const commands = {
 	p4Reconcile: (root: string | null, paths: string[], change: number | null, preview: boolean) => typedError<OperationResult, IdeError>(__TAURI_INVOKE("p4_reconcile", { root, paths, change, preview })),
 	/**  Resolves `paths` (empty = everything unresolved) the way `mode` says. */
 	p4Resolve: (root: string | null, paths: string[], mode: ResolveMode) => typedError<OperationResult, IdeError>(__TAURI_INVOKE("p4_resolve", { root, paths, mode })),
-	/**  Reverts opened files that did not change, in one changelist or (`None`) everywhere. */
+	/**  Reverts opened files of the workspace that did not change, in one changelist or (`None`) all of them. */
 	p4RevertUnchanged: (root: string | null, change: number | null) => typedError<OperationResult, IdeError>(__TAURI_INVOKE("p4_revert_unchanged", { root, change })),
 	/**  Deletes shelved files of a changelist (`depot_files` empty = its whole shelf). */
 	p4ShelfDelete: (root: string | null, change: number, depotFiles: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("p4_shelf_delete", { root, change, depotFiles })),

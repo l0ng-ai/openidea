@@ -26,25 +26,20 @@ impl Workspace {
         build_partial_patch(&self.rel(path), old, new, &hunks)
     }
 
-    fn working_text(path: &Path, encoding: TextEncoding) -> String {
-        std::fs::read(path).map(|b| decode(&b, encoding)).unwrap_or_default()
+    fn working_text(&self, path: &Path, encoding: TextEncoding) -> String {
+        self.read_working(path).map(|b| decode(&b, encoding)).unwrap_or_default()
     }
 
     fn working_patch(&self, path: &Path, encoding: TextEncoding) -> IdeResult<String> {
         let old = self.base_text(path, encoding)?;
-        let new = Self::working_text(path, encoding);
-        Ok(self.patch(path, old.as_deref().map(String::as_str).unwrap_or_default(), &new))
+        let new = self.working_text(path, encoding);
+        Ok(self.patch(path, old.as_deref().unwrap_or_default(), &new))
     }
 
     /// The files of a changelist with what it did to each (`p4 describe -s`;
     /// `shelved:<n>` reads the shelf of a pending one).
     pub fn change_files(&self, change: &str) -> IdeResult<Vec<(String, String, u32)>> {
-        let mut argv = args(["describe", "-s"]);
-        match change.strip_prefix("shelved:") {
-            Some(number) => argv.extend(args(["-S", number])),
-            None => argv.push(change.trim_end_matches('^').to_owned()),
-        }
-        let out = self.tagged(&argv)?;
+        let out = self.tagged(&describe_argv(change)?)?;
         let Some(record) = out.records.first() else {
             return Err(IdeError::not_found(format!("changelist {change} does not exist")));
         };
@@ -62,7 +57,7 @@ impl Workspace {
 
     /// The full description of a changelist.
     pub fn description(&self, change: &str) -> IdeResult<String> {
-        let out = self.tagged(&args(["describe", "-s", change.trim_end_matches('^')]))?;
+        let out = self.tagged(&describe_argv(change)?)?;
         match out.records.first() {
             Some(record) => Ok(record.text("desc").trim_end().to_owned()),
             None => Err(IdeError::not_found(format!("changelist {change} does not exist"))),
@@ -128,6 +123,22 @@ impl Workspace {
             .filter(|f| (wanted.is_empty() || wanted.contains(&f.path.0)) && !excluded.contains(&&f.path.0))
             .collect())
     }
+}
+
+/// `p4 describe -s` of a change (`120`, `120^`) or of a pending change's shelf
+/// (`shelved:120`). Anything else is refused, so nothing reaches `p4` as an option.
+fn describe_argv(change: &str) -> IdeResult<Vec<String>> {
+    let (shelved, number) = match change.strip_prefix("shelved:") {
+        Some(number) => (true, number),
+        None => (false, change.trim_end_matches('^')),
+    };
+    let number: u32 = number.parse().map_err(|_| IdeError::invalid(format!("{change} is not a Perforce change")))?;
+    let mut argv = args(["describe", "-s"]);
+    if shelved {
+        argv.push("-S".to_owned());
+    }
+    argv.push(number.to_string());
+    Ok(argv)
 }
 
 pub(crate) fn action_kind(action: &str) -> ChangeKind {
@@ -207,7 +218,7 @@ impl Backend for Workspace {
 
     fn file_at(&self, path: &Path, rev: Option<&str>, encoding: TextEncoding) -> IdeResult<Option<String>> {
         match rev {
-            None | Some("HEAD" | ":0" | "") => Ok(self.base_text(path, encoding)?.map(|t| t.as_ref().clone())),
+            None | Some("HEAD" | ":0" | "") => self.base_text(path, encoding),
             rev => self.text_at(path, rev, encoding),
         }
     }
@@ -247,10 +258,10 @@ impl Backend for Workspace {
                 return Err(IdeError::cancelled());
             }
             let old = match against {
-                None => self.base_text(&file, encoding)?.map(|t| t.as_ref().clone()),
+                None => self.base_text(&file, encoding)?,
                 rev => self.text_at(&file, rev, encoding)?,
             };
-            let new = Self::working_text(&file, encoding);
+            let new = self.working_text(&file, encoding);
             patch.push_str(&self.patch(&file, old.as_deref().unwrap_or_default(), &new));
             if patch.len() > max_bytes {
                 let mut cut = max_bytes;
@@ -295,7 +306,16 @@ impl Backend for Workspace {
         for chunk in changes.chunks(crate::workspace::BATCH) {
             let mut argv = args(["describe", "-s"]);
             argv.extend(chunk.iter().cloned());
-            for r in self.tagged(&argv)?.records {
+            // A change the user may not describe (another depot's, a protected one) leaves its
+            // lines with what annotate itself knows; it does not fail the whole annotate.
+            let out = match self.tagged(&argv) {
+                Ok(out) => out,
+                Err(e) => {
+                    tracing::debug!("p4 describe for annotate: {e}");
+                    continue;
+                }
+            };
+            for r in out.records {
                 let time = r.get("time").and_then(|t| t.parse::<f64>().ok()).unwrap_or(0.0) * 1000.0;
                 let summary = r.text("desc").lines().next().unwrap_or_default().to_owned();
                 described.insert(r.text("change"), (time, summary, r.text("user")));
@@ -454,16 +474,26 @@ impl Backend for Workspace {
     fn diff_with_worktree(&self, rev: &str) -> IdeResult<Vec<ChangedFile>> {
         // What the synced revisions changed since `rev`, then what is opened on top of them.
         let mut files = self.diff_revisions(rev, "#have")?;
-        for opened in self.opened(&[])?.into_iter().filter(|f| f.action != "move/delete" || f.moved_from.is_none()) {
+        let opened = self.opened(&[])?;
+        // A move is one entry at its new path, as `status_of` reports it.
+        let moved: Vec<String> = opened.iter().filter_map(|f| f.moved_from.clone()).collect();
+        for opened in opened.into_iter().filter(|f| !(f.action == "move/delete" && moved.contains(&f.rel_path))) {
             let kind = match opened.kind() {
-                ChangeKind::Renamed => ChangeKind::Added,
                 ChangeKind::Conflicted => ChangeKind::Modified,
                 kind => kind,
             };
+            let old_path = opened.moved_from.clone().filter(|_| kind == ChangeKind::Renamed);
+            if let Some(old) = &old_path {
+                files.retain(|f| &f.path != old);
+            }
             match files.iter_mut().find(|f| f.path == opened.rel_path) {
                 Some(existing) if kind == ChangeKind::Deleted => existing.kind = ChangeKind::Deleted,
+                Some(existing) if old_path.is_some() => {
+                    existing.kind = kind;
+                    existing.old_path = old_path;
+                }
                 Some(_) => {}
-                None => files.push(ChangedFile { path: opened.rel_path, kind, old_path: None, link: None }),
+                None => files.push(ChangedFile { path: opened.rel_path, kind, old_path, link: None }),
             }
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -476,7 +506,9 @@ impl Backend for Workspace {
         for file in self.diff_with_worktree(rev)? {
             let path = self.abs(&file.path);
             let old = self.text_at(&path, Some(rev), encoding)?.unwrap_or_default();
-            let new = if path.is_file() { Self::working_text(&path, encoding) } else { String::new() };
+            // A file outside the client view keeps its depot path: there is nothing of it on disk.
+            let new =
+                if self.inside(&path) && path.is_file() { self.working_text(&path, encoding) } else { String::new() };
             let (mut added, mut removed) = (0, 0);
             for hunk in diff_hunks(&old, &new) {
                 added += hunk.lines;
@@ -537,7 +569,8 @@ impl Backend for Workspace {
                 "move/add" => "renamed",
                 _ => "modified",
             };
-            let binary = file.file_type.starts_with("binary") || file.file_type.starts_with("ubinary");
+            // `binary`, `ubinary`, `xbinary`, and the modifiers of each (`binary+l`).
+            let binary = file.file_type.contains("binary");
             let mut truncated = false;
             let diff = if binary {
                 None

@@ -92,24 +92,29 @@ impl Workspace {
                 form.push_str(&format!("Change:\t{number}\n\nStatus:\tpending\n\n"));
                 for field in ["Type", "Stream"] {
                     if let Some(value) = spec.get(field) {
-                        form.push_str(&format!("{field}:\t{value}\n\n"));
+                        form.push_str(&format!("{field}:\t{}\n\n", one_line(value)));
                     }
                 }
                 for (field, values) in [("Jobs", spec.list("Jobs")), ("Files", spec.list("Files"))] {
                     if !values.is_empty() {
                         extra.push(format!(
                             "{field}:\n{}\n",
-                            values.iter().map(|v| format!("\t{v}\n")).collect::<String>()
+                            values.iter().map(|v| format!("\t{}\n", one_line(v))).collect::<String>()
                         ));
                     }
                 }
             }
             None => form.push_str("Change:\tnew\n\nStatus:\tnew\n\n"),
         }
-        form.push_str(&format!("Client:\t{}\n\nUser:\t{}\n\nDescription:\n", connection.client, connection.user));
+        form.push_str(&format!(
+            "Client:\t{}\n\nUser:\t{}\n\nDescription:\n",
+            one_line(&connection.client),
+            one_line(&connection.user)
+        ));
         let description = if description.trim().is_empty() { "<no description>" } else { description };
+        // Every line of the description is indented, so none can start another field.
         for line in description.lines() {
-            form.push_str(&format!("\t{line}\n"));
+            form.push_str(&format!("\t{}\n", line.replace('\r', " ")));
         }
         form.push('\n');
         form.extend(extra);
@@ -259,6 +264,9 @@ impl Workspace {
         if jobs.is_empty() {
             return Ok(());
         }
+        if jobs.iter().any(|j| j.starts_with('-')) {
+            return Err(IdeError::invalid("a job name cannot start with '-'"));
+        }
         let mut argv = args(["fix"]);
         if remove {
             argv.push("-d".to_owned());
@@ -266,5 +274,20 @@ impl Workspace {
         argv.extend(args(["-c", &change.to_string()]));
         argv.extend(jobs.iter().cloned());
         self.tagged(&argv).map(|_| ())
+    }
+}
+
+/// A value of a spec form on one line. The server supplied it (a changelist's
+/// `Type`, `Stream`, `Files`…); a line break in it would start another field
+/// of the form that `p4 change -i` reads back.
+fn one_line(value: &str) -> String {
+    value.replace(['\n', '\r'], " ")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_form_value_stays_on_its_line() {
+        assert_eq!(super::one_line("restricted\nClient:\tother"), "restricted Client:\tother");
     }
 }

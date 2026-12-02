@@ -1,0 +1,53 @@
+---
+title: "Perforce"
+description: "Work in a Perforce (Helix Core) client workspace: pending changelists, submit, sync, shelves and resolve."
+---
+
+A project inside a Perforce client workspace gets the same Commit tool window, diff viewer, annotate and log as a Git repository. The workspace is a VCS root next to any Git repositories of the project.
+
+OpenIDEA runs the `p4` command-line client you have installed, so `P4CONFIG` files, `p4 set` values, tickets and your server's settings apply as they do in a terminal. You need `p4` on `PATH` (or in a usual install folder) and a client workspace whose root holds the project or one of its content roots.
+
+## Set up
+
+<Steps>
+  <Step title="Install p4">
+    Install the Helix command-line client and check that `p4 info` in the project folder names your client and its root.
+  </Step>
+  <Step title="Trust the project">
+    OpenIDEA looks for the workspace only in a trusted project. A `P4CONFIG` file can name a program to run as the
+    server (`P4PORT=rsh:…`), so in [Restricted Mode](/en/guide/quickstart#trust-the-project) `p4` never runs. Trusting
+    the open project is enough: the workspace shows up without reopening it.
+  </Step>
+  <Step title="Log in">
+    When the server asks for a ticket, run **Log In to Perforce…** from **Find Action**. The password goes to `p4 login`
+    on standard input; the ticket is stored where `p4` keeps it.
+  </Step>
+</Steps>
+
+## What changes for a Perforce workspace
+
+| Place                          | In a Perforce workspace                                                                                                                                  |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Commit** tool window         | The changelists are the workspace's pending changelists, read from the server. New, rename, delete and moving files between them are sent to the server. |
+| Commit button                  | **Submit**: the selected files are submitted under the commit message. Amend, fixup and the Git options (author, sign-off, hooks) are not shown.         |
+| Branch widget                  | The stream of a stream client, else the client name.                                                                                                     |
+| **Update Project**             | `p4 sync` of the workspace.                                                                                                                              |
+| Log, diff, annotate            | Submitted changelists. Annotate names the change that wrote each line, following a file's history through branches.                                      |
+| Read-only files                | Synced files are read-only until opened. Typing into one offers **Open for Edit**; **Make File Writable** opens it for edit too.                         |
+| New, delete, rename in the IDE | Opened for add, delete or move, so history follows a renamed file.                                                                                       |
+| Git-only actions               | Hidden while a Perforce workspace is the selected repository. A project with no Git repository has no Stash or Shelf tab.                                |
+
+## Perforce actions
+
+The **Perforce** submenu of the Project view, editor and Commit window context menus has **Open for Edit**, **Sync to Head**, **Sync to Revision…**, **Reconcile Offline Work…**, **Resolve…** and **Revert Unchanged Files**. **Find Action** also has **Shelve Changelist…**, **Unshelve…**, **Delete Shelved Files…**, **Integrate…** and **Log In to Perforce…**.
+
+- **Reconcile Offline Work…** finds files edited, added or deleted outside Perforce and opens them.
+- **Resolve…** resolves files a sync or an unshelve left unresolved: merge automatically, accept yours or theirs, or merge and leave conflict markers.
+- **Integrate…** integrates, merges or copies between two depot paths; on a stream client it can take the parent stream as the source.
+- Sync, unshelve, resolve and revert record [Local History](/en/guide/vcs#blame-and-history) labels before and after, as Git operations do.
+
+## Not supported
+
+- Streams: switching a client to another stream, and stream specs.
+- Jobs, labels and changelist fixes from the UI.
+- History for Selection, partial submit of a file's changes, and amending a submitted changelist.
