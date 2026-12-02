@@ -13,8 +13,8 @@ mod workspace;
 mod xml;
 
 pub use cli::{
-    MIN_VERSION, Prompt, PromptHandler, Settings, SvnContext, detect as detected_executable, is_login_required,
-    with_credentials,
+    BranchConfig, MIN_VERSION, Prompt, PromptHandler, Settings, SvnContext, detect as detected_executable,
+    is_login_required, with_credentials,
 };
 pub use ops::{
     BranchCompareEntry, BranchEntry, BranchLayout, Depth, EligibleRevision, EligibleRevisionsPage, IncomingChange,

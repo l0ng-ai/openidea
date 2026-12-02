@@ -1350,7 +1350,10 @@ export function registerVcsActions(): () => void {
       when: `${VCS} && ${SUBVERSION}`,
       visibleWhen: SUBVERSION,
       keywords: ["svn", "compare", "diff", "branch"],
-      run: ({ arg }) => openSvnCompareWithBranchDialog(rootOfKind(operationRepo(arg), "subversion")),
+      run: ({ arg, ctx }) => {
+        const targetPath = focusedPaths(arg, ctx)[0] ?? null;
+        openSvnCompareWithBranchDialog(rootOfKind(operationRepo(arg), "subversion"), targetPath);
+      },
     },
     {
       id: "svn.configureBranches",

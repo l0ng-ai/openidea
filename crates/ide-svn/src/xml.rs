@@ -156,12 +156,22 @@ impl StatusEntry {
 }
 
 pub(crate) fn status(xml: &[u8]) -> IdeResult<Vec<StatusEntry>> {
+    Ok(status_with_against(xml)?.0)
+}
+
+pub(crate) fn status_with_against(xml: &[u8]) -> IdeResult<(Vec<StatusEntry>, Option<u64>)> {
     let root = parse(xml)?;
     let mut out = Vec::new();
     let targets: Vec<&str> =
         root.children.iter().filter(|g| g.name == "target").map(|g| g.attr("path").unwrap_or_default()).collect();
+    let mut against_revision = None;
     for group in &root.children {
         let changelist = (group.name == "changelist").then(|| group.attr("name").unwrap_or_default().to_owned());
+        if group.name == "target"
+            && let Some(rev) = group.child("against").and_then(|a| a.attr("revision")).and_then(|r| r.parse().ok())
+        {
+            against_revision = Some(rev);
+        }
         for entry in group.all("entry") {
             let Some(wc) = entry.child("wc-status") else { continue };
             let path = entry.attr("path").unwrap_or_default();
@@ -206,7 +216,7 @@ pub(crate) fn status(xml: &[u8]) -> IdeResult<Vec<StatusEntry>> {
             });
         }
     }
-    Ok(out)
+    Ok((out, against_revision))
 }
 
 fn lock(node: &Node) -> Lock {

@@ -23,9 +23,18 @@ import { Button, Checkbox, Dialog, Icon, IconButton, Input, Select, Spinner, T, 
 import { notifications } from "@/workbench/contributions";
 import { openDialog } from "./dialogs";
 import { formatTime } from "./model";
-import { errorMessage, logConsole, runOp } from "./ops";
-import { saveVcsSetting } from "./settingsUi";
-import { refreshNow, repoName, rootOfKind, useVcs } from "./store";
+import { errorMessage, logConsole } from "./ops";
+import { saveVcsSettingOrThrow } from "./settingsUi";
+import {
+  notifySvnProjectUpdated,
+  notifySvnWorkingCopiesChanged,
+  refreshNow,
+  repoName,
+  repoOf,
+  rootOfKind,
+  useSvnPanelRefresh,
+  useVcs,
+} from "./store";
 import { svnCleanup, svnRelocate } from "./svn";
 import commonStyles from "./common.module.css";
 import styles from "./svn.module.css";
@@ -68,22 +77,50 @@ function validateOptionalRevision(value: string): string | null {
 }
 
 function resolveSvnRepo(repo?: string | null): string | null {
-  if (repo) return rootOfKind(repo, "subversion") ?? repo;
+  if (repo) {
+    const enclosing = repoOf(repo);
+    return rootOfKind(enclosing ?? repo, "subversion") ?? enclosing ?? repo;
+  }
   return rootOfKind(null, "subversion");
 }
 
 function configForRepo(
   configs: Record<string, SvnBranchConfigValid>,
-  repoRootUrl?: string | null,
   wcRoot?: string | null,
   currentUrl?: string | null,
+  repoRootUrl?: string | null,
 ): SvnBranchConfigValid | null {
-  const candidates = [repoRootUrl, currentUrl, wcRoot].map((v) => (v ? normalizeUrl(v) : "")).filter(Boolean);
-  for (const [k, cfg] of Object.entries(configs)) {
-    const key = normalizeUrl(k);
-    if (candidates.includes(key)) return cfg;
+  // Check explicit per-working-copy keys before falling back to URL or repository-root keys.
+  const candidates = [wcRoot, currentUrl, repoRootUrl].map((v) => (v ? normalizeUrl(v) : "")).filter(Boolean);
+  const entries = Object.entries(configs).map(([k, cfg]) => [normalizeUrl(k), cfg] as const);
+  for (const candidate of candidates) {
+    const hit = entries.find(([key]) => key === candidate);
+    if (hit) return hit[1];
   }
   return null;
+}
+
+function defaultLayoutBase(currentUrl?: string | null, repoRootUrl?: string | null): string {
+  const url = currentUrl ? normalizeUrl(currentUrl) : "";
+  if (url) {
+    const root = repoRootUrl ? normalizeUrl(repoRootUrl) : "";
+    const rel = root && url.startsWith(root) ? url.slice(root.length) : url;
+    const match = rel.match(/\/(trunk|branches|tags)(\/|$)/);
+    if (match && match.index !== undefined) {
+      const prefixLen = url.length - rel.length + match.index;
+      return normalizeUrl(url.slice(0, prefixLen));
+    }
+  }
+  return repoRootUrl ? normalizeUrl(repoRootUrl) : "";
+}
+
+function relativeDisplayPath(repo: string, path?: string | null): string | null {
+  if (!path) return null;
+  const normRepo = normalizeUrl(repo);
+  const normPath = normalizeUrl(path);
+  if (!normPath || normPath === normRepo) return null;
+  if (normPath.startsWith(`${normRepo}/`)) return normPath.slice(normRepo.length + 1);
+  return normPath;
 }
 
 function branchChoiceOptions(layout: SvnBranchLayout | null): SelectOption[] {
@@ -134,16 +171,20 @@ export function openSvnConfigureBranchesDialog(repo?: string | null) {
   openDialog((close) => <SvnConfigureBranchesDialog repo={targetRepo} onClose={close} />);
 }
 
-export function openSvnCompareWithBranchDialog(repo?: string | null) {
-  const targetRepo = resolveSvnRepo(repo);
+export function openSvnCompareWithBranchDialog(repo?: string | null, path?: string | null) {
+  const targetRepo = resolveSvnRepo(repo ?? path);
   if (!targetRepo) return;
-  openDialog((close) => <SvnCompareWithBranchDialog repo={targetRepo} onClose={close} />);
+  const targetPath = path && normalizeUrl(path) !== normalizeUrl(targetRepo) ? path : null;
+  openDialog((close) => <SvnCompareWithBranchDialog repo={targetRepo} path={targetPath} onClose={close} />);
 }
 
-export function openSvnSwitchUrlDialog(repo?: string | null) {
-  const targetRepo = resolveSvnRepo(repo);
-  if (!targetRepo) return;
-  openDialog((close) => <SvnSwitchUrlDialog repo={targetRepo} onClose={close} />);
+export function openSvnSwitchUrlDialog(repo?: string | null, initialUrl?: string | null) {
+  const vcsRoot = resolveSvnRepo(repo);
+  if (!vcsRoot) return;
+  const targetPath = repo && normalizeUrl(repo) !== normalizeUrl(vcsRoot) ? repo : null;
+  openDialog((close) => (
+    <SvnSwitchUrlDialog repo={vcsRoot} targetPath={targetPath} initialUrl={initialUrl} onClose={close} />
+  ));
 }
 
 // ---------------------------------------------------------------------------
@@ -153,6 +194,7 @@ export function SvnIncomingPanel() {
   const roots = useVcs((s) => s.roots);
   const kinds = useVcs((s) => s.kinds);
   const selectedRepo = useVcs((s) => s.repo);
+  const incomingVersion = useSvnPanelRefresh((s) => s.incomingVersion);
   const svnRoots = useMemo(() => roots.filter((r) => kinds[r] === "subversion"), [roots, kinds]);
   const defaultRepo =
     (selectedRepo && kinds[selectedRepo] === "subversion" ? selectedRepo : null) ?? svnRoots[0] ?? null;
@@ -167,7 +209,7 @@ export function SvnIncomingPanel() {
     error: null,
   });
 
-  const fetchKey = repo ? `${repo}::${tick}` : "";
+  const fetchKey = repo ? `${repo}::${tick}::${incomingVersion}` : "";
   const loading = !!fetchKey && state.key !== fetchKey;
   const changes = useMemo(() => (state.key === fetchKey ? state.changes : []), [state, fetchKey]);
   const error = state.key === fetchKey ? state.error : null;
@@ -269,7 +311,13 @@ export function SvnIncomingPanel() {
 export function SvnWorkingCopiesPanel() {
   const roots = useVcs((s) => s.roots);
   const kinds = useVcs((s) => s.kinds);
+  const heads = useVcs((s) => s.heads);
+  const wcInfoVersion = useSvnPanelRefresh((s) => s.wcInfoVersion);
   const svnRoots = useMemo(() => roots.filter((r) => kinds[r] === "subversion"), [roots, kinds]);
+  const headSignature = useMemo(
+    () => svnRoots.map((r) => `${r}=${heads[r]?.head ?? ""}@${heads[r]?.headCommit ?? ""}`).join("\0"),
+    [svnRoots, heads],
+  );
   const [tick, setTick] = useState(0);
   const [state, setState] = useState<{ key: string; infos: SvnWorkingCopyInfo[]; error: string | null }>({
     key: "",
@@ -277,7 +325,7 @@ export function SvnWorkingCopiesPanel() {
     error: null,
   });
 
-  const fetchKey = svnRoots.length ? `${svnRoots.join("\0")}::${tick}` : "";
+  const fetchKey = svnRoots.length ? `${svnRoots.join("\0")}::${headSignature}::${tick}::${wcInfoVersion}` : "";
   const loading = !!fetchKey && state.key !== fetchKey;
   const infos = state.key === fetchKey ? state.infos : [];
   const error = state.key === fetchKey ? state.error : null;
@@ -352,19 +400,40 @@ export function SvnWorkingCopiesPanel() {
                 </span>
               </div>
               <div className={styles.wcActions}>
-                <Button onClick={() => void svnCleanup(info.root).then(reload)}>
+                <Button
+                  onClick={() =>
+                    void svnCleanup(info.root).then(() => {
+                      reload();
+                      notifySvnWorkingCopiesChanged();
+                    })
+                  }
+                >
                   <T>Cleanup</T>
                 </Button>
-                <Button onClick={() => void svnRelocate(info.root).then(reload)}>
+                <Button
+                  onClick={() =>
+                    void svnRelocate(info.root).then(() => {
+                      reload();
+                      notifySvnWorkingCopiesChanged();
+                    })
+                  }
+                >
                   <T>Relocate…</T>
                 </Button>
-                <Button onClick={() => openSvnSwitchUrlDialog(info.root)}>
+                <Button onClick={() => openSvnSwitchUrlDialog(info.root, info.url)}>
                   <T>Switch to URL…</T>
                 </Button>
-                <Button onClick={() => openSvnCompareWithBranchDialog(info.root)}>
+                <Button
+                  onClick={() =>
+                    openSvnCompareWithBranchDialog(
+                      resolveSvnRepo(info.root) ?? info.root,
+                      info.isSwitched ? info.root : null,
+                    )
+                  }
+                >
                   <T>Compare with Branch…</T>
                 </Button>
-                <Button onClick={() => openSvnConfigureBranchesDialog(info.root)}>
+                <Button onClick={() => openSvnConfigureBranchesDialog(resolveSvnRepo(info.root) ?? info.root)}>
                   <T>Configure Branches…</T>
                 </Button>
               </div>
@@ -401,8 +470,8 @@ export function SvnConfigureBranchesDialog({ repo, onClose }: { repo: string; on
   }, [repo]);
 
   const info = infoState.key === repo ? infoState.info : null;
-  const savedCfg = configForRepo(branchConfigurations, info?.repositoryRoot, repo, info?.url);
-  const rootBase = info?.repositoryRoot ? normalizeUrl(info.repositoryRoot) : "";
+  const savedCfg = configForRepo(branchConfigurations, repo, info?.url, info?.repositoryRoot);
+  const rootBase = defaultLayoutBase(info?.url, info?.repositoryRoot);
 
   const defaultTrunk = savedCfg?.trunkUrl || (rootBase ? `${rootBase}/trunk` : "");
   const defaultLocations = useMemo(
@@ -440,13 +509,13 @@ export function SvnConfigureBranchesDialog({ repo, onClose }: { repo: string; on
     setBusy(true);
     setError(null);
     try {
-      const key = rootBase || repo;
+      const key = normalizeUrl(repo);
       const existing = { ...workflowSettings().vcs.svn.branchConfigurations };
       existing[key] = {
         trunkUrl: normalizeUrl(trunkUrl),
         branchLocations: locations,
       };
-      await saveVcsSetting("vcs.svn.branchConfigurations", existing);
+      await saveVcsSettingOrThrow("vcs.svn.branchConfigurations", existing);
       await refreshNow();
       notifications().notify({
         group: "vcs",
@@ -530,7 +599,15 @@ export function SvnConfigureBranchesDialog({ repo, onClose }: { repo: string; on
 // ---------------------------------------------------------------------------
 // Compare with Branch Dialog
 
-export function SvnCompareWithBranchDialog({ repo, onClose }: { repo: string; onClose: () => void }) {
+export function SvnCompareWithBranchDialog({
+  repo,
+  path,
+  onClose,
+}: {
+  repo: string;
+  path?: string | null;
+  onClose: () => void;
+}) {
   const [layoutState, setLayoutState] = useState<{ key: string; layout: SvnBranchLayout | null }>({
     key: "",
     layout: null,
@@ -558,6 +635,8 @@ export function SvnCompareWithBranchDialog({ repo, onClose }: { repo: string; on
   const layout = layoutState.key === repo ? layoutState.layout : null;
   const choices = useMemo(() => branchChoiceOptions(layout), [layout]);
   const branchUrl = urlDraft ?? choices[0]?.value ?? "";
+  const compareTargetDisplay = relativeDisplayPath(repo, path);
+  const compareTargetArg = compareTargetDisplay && path ? path : null;
 
   const compare = async () => {
     if (busy) return;
@@ -568,9 +647,9 @@ export function SvnCompareWithBranchDialog({ repo, onClose }: { repo: string; on
     }
     setBusy(true);
     setError(null);
-    logConsole("cmd", `svn diff --summarize --xml <current> ${target}`);
+    logConsole("cmd", `svn diff --summarize --xml ${compareTargetArg ?? repo} ${target}`);
     try {
-      const entries = await call(commands.svnCompareWithUrl(nextRequestId(), repo, target));
+      const entries = await call(commands.svnCompareWithUrl(nextRequestId(), repo, target, compareTargetArg));
       setResults(entries);
     } catch (e) {
       setError(errorMessage(e));
@@ -598,6 +677,16 @@ export function SvnCompareWithBranchDialog({ repo, onClose }: { repo: string; on
       resizable="both"
     >
       <div className={commonStyles.form}>
+        {compareTargetDisplay && (
+          <div className={commonStyles.inlinePrompt}>
+            <span className={commonStyles.fieldLabel}>
+              <T>Target</T>
+            </span>
+            <span className={styles.branchesPaneUrl} title={path ?? compareTargetDisplay}>
+              {compareTargetDisplay}
+            </span>
+          </div>
+        )}
         {layout?.currentUrl && (
           <div className={commonStyles.inlinePrompt}>
             <span className={commonStyles.fieldLabel}>
@@ -694,7 +783,17 @@ export function SvnCompareWithBranchDialog({ repo, onClose }: { repo: string; on
 // ---------------------------------------------------------------------------
 // Switch to URL Dialog
 
-export function SvnSwitchUrlDialog({ repo, onClose }: { repo: string; onClose: () => void }) {
+export function SvnSwitchUrlDialog({
+  repo,
+  targetPath,
+  initialUrl,
+  onClose,
+}: {
+  repo: string;
+  targetPath?: string | null;
+  initialUrl?: string | null;
+  onClose: () => void;
+}) {
   const [layoutState, setLayoutState] = useState<{ key: string; layout: SvnBranchLayout | null }>({
     key: "",
     layout: null,
@@ -722,7 +821,8 @@ export function SvnSwitchUrlDialog({ repo, onClose }: { repo: string; onClose: (
 
   const layout = layoutState.key === repo ? layoutState.layout : null;
   const choices = useMemo(() => branchChoiceOptions(layout), [layout]);
-  const url = urlDraft ?? layout?.currentUrl ?? "";
+  const url = urlDraft ?? initialUrl ?? layout?.currentUrl ?? "";
+  const switchTarget = targetPath ?? repo;
 
   const submit = async () => {
     if (busy) return;
@@ -742,10 +842,14 @@ export function SvnSwitchUrlDialog({ repo, onClose }: { repo: string; onClose: (
     const setDepth: SvnDepth | null = depth === "working" ? null : (depth as SvnDepth);
     logConsole("cmd", `svn switch ${targetUrl}`);
     try {
-      await runOp(tx("Subversion Switch"), () =>
-        call(commands.svnSwitchUrl(nextRequestId(), repo, targetUrl, rev, setDepth, ignoreAncestry)),
-      );
+      await call(commands.svnSwitchUrl(nextRequestId(), switchTarget, targetUrl, rev, setDepth, ignoreAncestry));
       await refreshNow();
+      notifySvnProjectUpdated();
+      notifications().notify({
+        group: "vcs",
+        level: "info",
+        title: tx`Switched ${repoName(switchTarget)} to ${targetUrl}`,
+      });
       onClose();
     } catch (e) {
       setError(errorMessage(e));

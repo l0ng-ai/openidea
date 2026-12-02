@@ -7,7 +7,7 @@
 //! the chosen paths.
 
 use crate::cli::{args, is_absent, target, url_target};
-use crate::workspace::{BATCH, Layout, Rev, WorkingCopy, decode, normalize, unescape_url};
+use crate::workspace::{BATCH, Rev, WorkingCopy, decode, normalize, unescape_url};
 use crate::xml::{self, LogEntry, StatusEntry};
 use ide_core::{CancellationToken, IdeError, IdeResult, error::ErrorKind};
 use ide_vcs::changelists::DEFAULT_ID;
@@ -1316,20 +1316,18 @@ impl Backend for WorkingCopy {
         VcsKind::Subversion
     }
 
-    /// `trunk`, `branches/x` or `tags/x`; outside that layout, the last folder of the URL.
+    /// `trunk`, `branches/x`, `<container>/x` or `tags/x`; outside configured/standard layout, the last folder of the URL.
     fn head_label(&self) -> Option<String> {
         // Read again: the working copy may have been switched in a terminal.
         let repository = self.current_repository();
-        let path = repository.path;
-        match Layout::of(&path) {
-            Some(layout) => Some(layout.line),
-            // Without the standard layout: the folder's name; at the root, the repository's.
-            None => path
-                .rsplit('/')
-                .find(|p| !p.is_empty())
-                .map(str::to_owned)
-                .or_else(|| repository.root_url.rsplit('/').find(|p| !p.is_empty()).map(str::to_owned)),
+        if let Some(line) = self.current_line_name(&repository) {
+            return Some(line);
         }
+        let path = repository.path;
+        path.rsplit('/')
+            .find(|p| !p.is_empty())
+            .map(str::to_owned)
+            .or_else(|| repository.root_url.rsplit('/').find(|p| !p.is_empty()).map(str::to_owned))
     }
 
     fn file_bytes_at(&self, path: &Path, rev: Option<&str>) -> IdeResult<Option<Vec<u8>>> {

@@ -556,15 +556,16 @@ pub async fn svn_working_copy_info(
     project.require_trust()?;
     blocking(move || {
         if let Some(path) = repo.as_deref() {
-            return with_working_copy(&project, Some(path), |wc| Ok(vec![wc.working_copy_info()?.into()]));
+            return with_working_copy(&project, Some(path), |wc| Ok(vec![wc.working_copy_info_for(path)?.into()]));
         }
-        let mut infos = Vec::new();
+        let mut infos: Vec<SvnWorkingCopyInfo> = Vec::new();
         for backend in project.backends() {
             if let Some(wc) = as_svn(backend.as_ref()) {
-                infos.push(wc.working_copy_info()?.into());
+                infos.extend(wc.working_copy_infos()?.into_iter().map(Into::into));
             }
         }
-        infos.sort_by(|a: &SvnWorkingCopyInfo, b: &SvnWorkingCopyInfo| a.root.cmp(&b.root));
+        infos.sort_by(|a, b| a.root.cmp(&b.root));
+        infos.dedup_by(|a, b| a.root == b.root);
         Ok(infos)
     })
     .await
@@ -582,21 +583,9 @@ pub async fn svn_branch_layout(
     project.require_trust()?;
     let cancel = host.begin_request(request);
     let result = blocking(move || {
-        let configs = project.settings.read_effective(|s| s.vcs.svn.branch_configurations.clone());
+        project.apply_svn_settings();
         with_working_copy(&project, repo.as_deref(), |wc| {
-            let r = wc.repository();
-            let norm_repo_root = r.root_url.trim_end_matches('/');
-            let norm_url = r.url.trim_end_matches('/');
-            let norm_wc_root = wc.root().to_string_lossy().replace('\\', "/");
-            let norm_wc_root = norm_wc_root.trim_end_matches('/');
-            let found = configs.iter().find_map(|(k, cfg)| {
-                let key = k.trim().trim_end_matches('/');
-                (key == norm_repo_root || key == norm_url || key == norm_wc_root).then_some(cfg)
-            });
-            let layout = match found {
-                Some(cfg) => wc.branch_layout(Some((&cfg.trunk_url, &cfg.branch_locations)), &cancel)?,
-                None => wc.branch_layout(None, &cancel)?,
-            };
+            let layout = wc.branch_layout(None, &cancel)?;
             Ok(SvnBranchLayout {
                 current_url: layout.current_url,
                 repository_root: layout.repository_root,
@@ -660,7 +649,7 @@ pub async fn svn_merge(
     result
 }
 
-/// Summarizes differences between a Subversion working copy branch URL and `target_url`.
+/// Summarizes differences between the selected working-copy item (or the whole working copy) and `target_url`.
 #[command(trust = trusted)]
 pub async fn svn_compare_with_url(
     host: &Host,
@@ -668,14 +657,16 @@ pub async fn svn_compare_with_url(
     request: ide_core::RequestId,
     repo: Option<PathBuf>,
     target_url: String,
+    path: Option<PathBuf>,
 ) -> IdeResult<Vec<SvnBranchCompareEntry>> {
     let project = host.project(window)?;
     project.require_trust()?;
     let cancel = host.begin_request(request);
     let result = blocking(move || {
-        with_working_copy(&project, repo.as_deref(), |wc| {
+        let lookup = path.as_deref().or(repo.as_deref());
+        with_working_copy(&project, lookup, |wc| {
             Ok(wc
-                .compare_with_url(&target_url, &cancel)?
+                .compare_with_url(&target_url, path.as_deref(), &cancel)?
                 .into_iter()
                 .map(|e| SvnBranchCompareEntry { path: e.path, item: e.item, props: e.props, kind: e.kind })
                 .collect())
@@ -711,7 +702,8 @@ pub async fn svn_revert_revision(
     result
 }
 
-/// Switches a Subversion working copy to an arbitrary repository URL with optional revision/depth.
+/// Switches a Subversion working copy (or subtree target when `repo` points inside a checkout)
+/// to an arbitrary repository URL with optional revision/depth.
 #[command(trust = trusted)]
 #[allow(clippy::too_many_arguments)]
 pub async fn svn_switch_url(
@@ -729,7 +721,8 @@ pub async fn svn_switch_url(
     let cancel = host.begin_request(request);
     let result = blocking(move || {
         let rev = with_working_copy(&project, repo.as_deref(), |wc| {
-            wc.switch_with_options(
+            wc.switch_path_with_options(
+                repo.as_deref(),
                 &url,
                 revision.as_deref(),
                 depth.map(Into::into),

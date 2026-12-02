@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
   svnBranchLayout: vi.fn(),
   svnCompareWithUrl: vi.fn(),
   svnSwitchUrl: vi.fn(),
-  saveVcsSetting: vi.fn(),
+  saveVcsSettingOrThrow: vi.fn(),
   executeAction: vi.fn(),
   refreshNow: vi.fn(),
   svnCleanup: vi.fn(),
@@ -59,7 +59,8 @@ vi.mock("@/workbench/contributions", async (importOriginal) => {
 });
 
 vi.mock("../settingsUi", () => ({
-  saveVcsSetting: (...args: unknown[]) => mocks.saveVcsSetting(...args),
+  saveVcsSetting: (...args: unknown[]) => mocks.saveVcsSettingOrThrow(...args),
+  saveVcsSettingOrThrow: (...args: unknown[]) => mocks.saveVcsSettingOrThrow(...args),
 }));
 
 vi.mock("../svn", async (importOriginal) => ({
@@ -76,7 +77,7 @@ vi.mock("../store", async (importOriginal) => {
   };
 });
 
-import { useVcs } from "../store";
+import { notifySvnProjectUpdated, useVcs } from "../store";
 import {
   SvnCompareWithBranchDialog,
   SvnConfigureBranchesDialog,
@@ -149,7 +150,7 @@ beforeEach(() => {
   mocks.svnBranchLayout.mockResolvedValue({ status: "ok", data: BRANCH_LAYOUT });
   mocks.svnCompareWithUrl.mockResolvedValue({ status: "ok", data: COMPARE_ENTRIES });
   mocks.svnSwitchUrl.mockResolvedValue({ status: "ok", data: 43 });
-  mocks.saveVcsSetting.mockResolvedValue(undefined);
+  mocks.saveVcsSettingOrThrow.mockResolvedValue(undefined);
   mocks.executeAction.mockResolvedValue(undefined);
   mocks.refreshNow.mockResolvedValue(undefined);
   mocks.svnCleanup.mockResolvedValue(undefined);
@@ -162,7 +163,7 @@ afterEach(() => {
 });
 
 describe("Subversion Incoming, Working Copies Info, Branches, Compare, and Switch URL", () => {
-  it("renders incoming remote changes and triggers Refresh / Update Project", async () => {
+  it("renders incoming remote changes, refreshes after Update Project notification, and triggers Update Project", async () => {
     render(<SvnIncomingPanel />);
 
     expect(await screen.findByText("src/main.rs")).toBeTruthy();
@@ -172,6 +173,12 @@ describe("Subversion Incoming, Working Copies Info, Branches, Compare, and Switc
 
     fireEvent.click(screen.getByRole("button", { name: "Update Project…" }));
     expect(mocks.executeAction).toHaveBeenCalledWith("vcs.update");
+
+    mocks.svnIncoming.mockResolvedValueOnce({ status: "ok", data: [] });
+    await act(async () => {
+      notifySvnProjectUpdated();
+    });
+    expect(await screen.findByText("No incoming changes")).toBeTruthy();
   });
 
   it("renders working copy info cards and triggers cleanup action", async () => {
@@ -187,7 +194,7 @@ describe("Subversion Incoming, Working Copies Info, Branches, Compare, and Switc
     expect(mocks.svnCleanup).toHaveBeenCalledWith(WC_ROOT);
   });
 
-  it("saves Subversion branch configuration to workflow settings", async () => {
+  it("saves per-root Subversion branch configuration and keeps dialog open on failure", async () => {
     const onClose = vi.fn();
     render(<SvnConfigureBranchesDialog repo={WC_ROOT} onClose={onClose} />);
 
@@ -197,23 +204,31 @@ describe("Subversion Incoming, Working Copies Info, Branches, Compare, and Switc
     });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
 
+    mocks.saveVcsSettingOrThrow.mockRejectedValueOnce(new Error("settings write failed"));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    expect(await screen.findByText("settings write failed")).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
     });
 
-    await waitFor(() => expect(mocks.saveVcsSetting).toHaveBeenCalled());
-    expect(mocks.saveVcsSetting).toHaveBeenCalledWith("vcs.svn.branchConfigurations", {
-      [REPO_ROOT]: {
+    await waitFor(() => expect(mocks.saveVcsSettingOrThrow).toHaveBeenCalledTimes(2));
+    expect(mocks.saveVcsSettingOrThrow).toHaveBeenLastCalledWith("vcs.svn.branchConfigurations", {
+      [WC_ROOT]: {
         trunkUrl: `${REPO_ROOT}/trunk`,
         branchLocations: [`${REPO_ROOT}/branches`, `${REPO_ROOT}/tags`, `${REPO_ROOT}/custom-branches`],
       },
     });
-    expect(onClose).toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("compares working copy against selected branch URL and filters paths", async () => {
-    render(<SvnCompareWithBranchDialog repo={WC_ROOT} onClose={() => {}} />);
+  it("compares selected path against branch counterpart and filters paths", async () => {
+    render(<SvnCompareWithBranchDialog repo={WC_ROOT} path={`${WC_ROOT}/notes.txt`} onClose={() => {}} />);
 
+    expect(await screen.findByText("notes.txt")).toBeTruthy();
     expect(await screen.findByDisplayValue(`${REPO_ROOT}/trunk`)).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Target URL"), {
       target: { value: `${REPO_ROOT}/branches/feature-x` },
@@ -224,10 +239,18 @@ describe("Subversion Incoming, Working Copies Info, Branches, Compare, and Switc
     });
 
     expect(await screen.findByText("src/feature.rs")).toBeTruthy();
-    expect(mocks.svnCompareWithUrl).toHaveBeenCalledWith(6100, WC_ROOT, `${REPO_ROOT}/branches/feature-x`);
+    expect(mocks.svnCompareWithUrl).toHaveBeenCalledWith(
+      6100,
+      WC_ROOT,
+      `${REPO_ROOT}/branches/feature-x`,
+      `${WC_ROOT}/notes.txt`,
+    );
   });
 
-  it("switches working copy to custom URL with revision, sticky depth, and ignoreAncestry", async () => {
+  it("keeps switch dialog open on rejected URL and refreshes working copy cards on success", async () => {
+    render(<SvnWorkingCopiesPanel />);
+    expect(await screen.findByText(`${REPO_ROOT}/trunk`)).toBeTruthy();
+
     const onClose = vi.fn();
     render(<SvnSwitchUrlDialog repo={WC_ROOT} onClose={onClose} />);
 
@@ -240,12 +263,23 @@ describe("Subversion Incoming, Working Copies Info, Branches, Compare, and Switc
     fireEvent.click(await screen.findByRole("option", { name: "Immediates (direct children)" }));
     fireEvent.click(screen.getByLabelText("Ignore ancestry"));
 
+    mocks.svnSwitchUrl.mockResolvedValueOnce({ status: "error", error: { message: "URL does not exist" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Switch" }));
+    });
+    expect(await screen.findByText("URL does not exist")).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+
+    mocks.svnWorkingCopyInfo.mockResolvedValueOnce({
+      status: "ok",
+      data: [{ ...WC_INFO, url: `${REPO_ROOT}/branches/feature-x`, revision: 43 }],
+    });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Switch" }));
     });
 
-    await waitFor(() => expect(mocks.svnSwitchUrl).toHaveBeenCalled());
-    expect(mocks.svnSwitchUrl).toHaveBeenCalledWith(
+    await waitFor(() => expect(mocks.svnSwitchUrl).toHaveBeenCalledTimes(2));
+    expect(mocks.svnSwitchUrl).toHaveBeenLastCalledWith(
       6100,
       WC_ROOT,
       `${REPO_ROOT}/branches/feature-x`,
@@ -253,6 +287,8 @@ describe("Subversion Incoming, Working Copies Info, Branches, Compare, and Switc
       "immediates",
       true,
     );
-    expect(onClose).toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(`${REPO_ROOT}/branches/feature-x`)).toBeTruthy();
+    expect(screen.getByText("r43")).toBeTruthy();
   });
 });

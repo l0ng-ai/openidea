@@ -12427,7 +12427,7 @@
   "No differences found": "未发现差异",
   "Copied path": "已复制路径",
   "Enter a valid Subversion repository URL": "请输入有效的 Subversion 仓库 URL",
-  "Subversion Switch": "Subversion 切换",
+  "Switched {switchTarget} to {targetUrl}": "已将 {switchTarget} 切换到 {targetUrl}",
   "Switch Working Copy URL ({repo})": "切换工作副本 URL（{repo}）",
   "Switching…": "正在切换…",
   "To URL": "目标 URL"

@@ -5521,7 +5521,7 @@
   "No differences found": "No differences found",
   "Copied path": "Copied path",
   "Enter a valid Subversion repository URL": "Enter a valid Subversion repository URL",
-  "Subversion Switch": "Subversion Switch",
+  "Switched {switchTarget} to {targetUrl}": "Switched {switchTarget} to {targetUrl}",
   "Switch Working Copy URL ({repo})": "Switch Working Copy URL ({repo})",
   "Switching…": "Switching…",
   "To URL": "To URL"

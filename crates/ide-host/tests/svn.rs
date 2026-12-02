@@ -1215,9 +1215,11 @@ async fn incoming_wc_info_branch_layout_compare_switch_and_restricted_mode() {
 
     let (host, _project) = open(&fx.base, &wc1).await;
 
-    // 1. svn_incoming sees remote change to a.txt.
+    // 1. svn_incoming sees remote change to a.txt with revision/author/timestamp metadata.
     let incoming = svn::svn_incoming(&host, "main", ide_core::RequestId::next(), None).await.unwrap();
     assert_eq!(incoming.iter().map(|c| c.rel_path.as_str()).collect::<Vec<_>>(), vec!["a.txt"]);
+    assert!(incoming[0].revision.is_some());
+    assert!(incoming[0].time_ms > 0.0);
 
     // 2. svn_working_copy_info returns info for all SVN roots in the project.
     let infos = svn::svn_working_copy_info(&host, "main", None).await.unwrap();
@@ -1226,12 +1228,13 @@ async fn incoming_wc_info_branch_layout_compare_switch_and_restricted_mode() {
     assert_eq!(infos[0].repository_root, fx.url);
     assert_eq!(infos[0].depth, "infinity");
 
-    // 3. svn_branch_layout picks up auto branches, and respects explicit branch_configurations.
+    // 3. svn_branch_layout picks up auto branches, and respects explicit per-root branch_configurations
+    // (propagated to Backend::branches / VCS branches popup as well).
     let auto_layout = svn::svn_branch_layout(&host, "main", ide_core::RequestId::next(), None).await.unwrap();
     assert!(auto_layout.branches.iter().any(|b| b.name == "feat"));
 
     let cfg_json = serde_json::json!({
-        fx.url.clone(): {
+        wc1.display().to_string(): {
             "trunkUrl": trunk_url.clone(),
             "branchLocations": [format!("{}/custom-branches", fx.url)]
         }
@@ -1243,6 +1246,8 @@ async fn incoming_wc_info_branch_layout_compare_switch_and_restricted_mode() {
         .unwrap();
     let cfg_layout = svn::svn_branch_layout(&host, "main", ide_core::RequestId::next(), None).await.unwrap();
     assert_eq!(cfg_layout.branches.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), vec!["exp"]);
+    let backend_branches = vcs::vcs_branches(&host, "main", None).await.unwrap();
+    assert!(backend_branches.iter().any(|b| b.name == "custom-branches/exp"));
 
     // 4. svn_switch_url switches wc1 to branches/feat, commits a file, and svn_compare_with_url detects it.
     let reached = svn::svn_switch_url(
@@ -1263,9 +1268,49 @@ async fn incoming_wc_info_branch_layout_compare_switch_and_restricted_mode() {
     std::fs::write(wc1.join("branch.txt"), "branch\n").unwrap();
     fx.svn(&wc1, &["add", "-q", "branch.txt"]);
     fx.svn(&wc1, &["commit", "-q", "-m", "branch file"]);
-    let diff =
-        svn::svn_compare_with_url(&host, "main", ide_core::RequestId::next(), None, trunk_url.clone()).await.unwrap();
+    let diff = svn::svn_compare_with_url(&host, "main", ide_core::RequestId::next(), None, trunk_url.clone(), None)
+        .await
+        .unwrap();
     assert!(diff.iter().any(|e| e.path == "branch.txt"));
+
+    // Comparing a single locally-modified file against an equal branch URL reports it.
+    std::fs::write(wc1.join("branch.txt"), "branch local edit\n").unwrap();
+    let file_diff = svn::svn_compare_with_url(
+        &host,
+        "main",
+        ide_core::RequestId::next(),
+        None,
+        feat_url.clone(),
+        Some(wc1.join("branch.txt")),
+    )
+    .await
+    .unwrap();
+    assert!(file_diff.iter().any(|e| e.path == "branch.txt" && e.item == "modified"), "{file_diff:?}");
+    fx.svn(&wc1, &["revert", "-q", "branch.txt"]);
+
+    // Switched descendant sharing parent `.svn` appears in svn_working_copy_info(None).
+    fx.svn(&fx.base, &["mkdir", "-q", "-m", "sub", &format!("{trunk_url}/sub")]);
+    fx.svn(&wc1, &["switch", "-q", "--ignore-ancestry", &feat_url]);
+    fx.svn(&fx.base, &["mkdir", "-q", "-m", "feat sub", &format!("{feat_url}/sub")]);
+    fx.svn(&wc1, &["update", "-q"]);
+    let sub_dir = wc1.join("sub");
+    svn::svn_switch_url(
+        &host,
+        "main",
+        ide_core::RequestId::next(),
+        Some(sub_dir.clone()),
+        format!("{trunk_url}/sub"),
+        None,
+        None,
+        Some(true),
+    )
+    .await
+    .unwrap();
+    let all_infos = svn::svn_working_copy_info(&host, "main", None).await.unwrap();
+    assert!(
+        all_infos.iter().any(|i| i.root == sub_dir.display().to_string() && i.is_switched),
+        "expected switched descendant in wc info: {all_infos:?}"
+    );
 
     // 5. Restricted Mode rejects all 5 commands with ErrorKind::Unavailable.
     let untrusted_wc = fx.checkout("wc-untrusted");
@@ -1275,7 +1320,7 @@ async fn incoming_wc_info_branch_layout_compare_switch_and_restricted_mode() {
         svn::svn_incoming(&untrusted_host, "restricted", ide_core::RequestId::next(), None).await.unwrap_err(),
         svn::svn_working_copy_info(&untrusted_host, "restricted", None).await.unwrap_err(),
         svn::svn_branch_layout(&untrusted_host, "restricted", ide_core::RequestId::next(), None).await.unwrap_err(),
-        svn::svn_compare_with_url(&untrusted_host, "restricted", ide_core::RequestId::next(), None, trunk_url)
+        svn::svn_compare_with_url(&untrusted_host, "restricted", ide_core::RequestId::next(), None, trunk_url, None)
             .await
             .unwrap_err(),
         svn::svn_switch_url(
