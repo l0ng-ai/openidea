@@ -99,6 +99,8 @@ describe("the .NET solution tree", () => {
       ["App", "/repo/src/App/App.csproj", true],
       ["App.Tests", "/repo/tests/App.Tests/App.Tests.csproj", true],
     ]);
+    // The group node's context menu is its `.sln`'s (#7421).
+    expect(solution.menuPath).toBe("/repo/App.sln");
   });
 
   it("shows the solution label through the tx template", async () => {

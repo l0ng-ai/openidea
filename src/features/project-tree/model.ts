@@ -65,6 +65,8 @@ export interface ProjectNode {
   note?: string;
   /** A node grouping other nodes, without a folder of its own ("External Libraries"). */
   group?: boolean;
+  /** A group node: the file whose context-menu groups its menu shows (a solution's `.sln`). */
+  menuPath?: string;
   /** Library sources: no new / rename / move / delete. */
   readOnly?: boolean;
   /** A declaration of the file itself ("Show Members"); navigating lands on its `selection_range`. */
@@ -299,6 +301,8 @@ export interface ExtraRoot {
   detail?: string;
   dot?: string;
   note?: string;
+  /** A group node: the file whose context-menu groups the node shows. */
+  menuPath?: string;
   readOnly?: boolean;
   /** Listed above the project folder (IDEA's module group of the build). */
   beforeProject?: boolean;
@@ -482,6 +486,7 @@ export function withExtraRoots(
       dot: extra.dot,
       note: extra.note,
       group: true,
+      menuPath: extra.menuPath,
       readOnly: true,
     };
     out.byKey.set(key, node);

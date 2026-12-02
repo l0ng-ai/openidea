@@ -35,6 +35,7 @@ import {
   OWNS_FILE_DROP,
   getFileDecoration,
   opensExternally,
+  menuGroupItems,
   prepareMenuGroups,
   useFileDecoration,
   useFileDecorations,
@@ -757,6 +758,13 @@ export function ProjectView() {
     }
     const nodes = [...sel].map((k) => m.byKey.get(k)).filter((n): n is ProjectNode => !!n && !n.placeholder);
     const target = nodes.length ? nodes : [node];
+    const menuPath = target.length === 1 ? target[0]!.menuPath : undefined;
+    if (menuPath) {
+      // A solution group: only the contributed items of its `.sln` (Build, Add Existing Project…).
+      const items = menuGroupItems("projectView", { paths: [menuPath], dirs: [false] });
+      if (items.length) showContextMenu(e, items);
+      return;
+    }
     if (target.every((n) => n.group) || target.some((n) => n.member)) return;
     // Contributed groups and collapsed library folders may read the filesystem first (bounded wait).
     const at = { x: e.clientX, y: e.clientY };
