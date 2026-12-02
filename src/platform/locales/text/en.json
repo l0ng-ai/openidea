@@ -1628,6 +1628,7 @@
   "(whitespace)": "(whitespace)",
   "Copied {text}": "Copied {text}",
   "Add Imports": "Add Imports",
+  "Resolving WAR artifact…": "Resolving WAR artifact…",
   "Resolving reference…": "Resolving reference…",
   "Insert imports on paste": "Insert imports on paste",
   "Path with line number": "Path with line number",
@@ -5191,5 +5192,14 @@
   "Host requirements": "Host requirements",
   "{memoryBytes} RAM": "{memoryBytes} RAM",
   "{storageBytes} storage": "{storageBytes} storage",
-  "OOM killed": "OOM killed"
+  "OOM killed": "OOM killed",
+  "{reasons}, use {alternative}": "{reasons}, use {alternative}",
+  "Deprecated: {deprecation}": "Deprecated: {deprecation}",
+  "Audit packages": "Audit packages",
+  "Vulnerable ({severity})": "Vulnerable ({severity})",
+  "Transitive package {id} {version} has a known {severity} severity vulnerability: {url}": "Transitive package {id} {version} has a known {severity} severity vulnerability: {url}",
+  "Package {id} {version} has a known {severity} severity vulnerability: {url}": "Package {id} {version} has a known {severity} severity vulnerability: {url}",
+  "Package {id} {version} is deprecated ({reasons}); use {alternative} instead": "Package {id} {version} is deprecated ({reasons}); use {alternative} instead",
+  "Package {id} {version} is deprecated ({reasons})": "Package {id} {version} is deprecated ({reasons})",
+  "Audit NuGet Packages": "Audit NuGet Packages"
 }

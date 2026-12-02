@@ -102,7 +102,7 @@ export async function updateApplication(session: UpdateSession, mode: string): P
       // Synced: the deployment has the new outputs, but the WAR it was exploded from is older.
       let built = false;
       if (mode === "redeploy" || !(await syncTomcatOutputs(session.config, mode === "resources"))) {
-        await buildTomcatArtifact(session.config);
+        await buildTomcatArtifact(session.config, { fullWar: true });
         built = true;
         await call(commands.runTomcatUpdate(session.config, mode));
       }
@@ -113,7 +113,7 @@ export async function updateApplication(session: UpdateSession, mode: string): P
         // A redeploy explodes the WAR into the deployment again: after a sync that WAR predates
         // the change (a class added since would be removed), so it is rebuilt first.
         if (!swapped) {
-          if (!built) await buildTomcatArtifact(session.config);
+          if (!built) await buildTomcatArtifact(session.config, { fullWar: true });
           await call(commands.runTomcatUpdate(session.config, "redeploy"));
         }
       }

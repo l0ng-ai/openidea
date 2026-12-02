@@ -16,7 +16,9 @@ import {
   runTests,
   searchPackages,
   selectDotnet,
+  selectedProject,
 } from "./store";
+import { cancelAudit, resetAudit, runAudit } from "./audit";
 import { cancelCentral, checkUpdates, refreshCentral, resetCentral, useCentral } from "./central";
 import { cancelSources, changeSource, loadSources, resetSources, type SourceOperation } from "./sources";
 import {
@@ -60,6 +62,7 @@ export function activate() {
           cancelDotnet();
           cancelSources();
           cancelCentral();
+          cancelAudit();
           cancelDotnetEdit();
         },
       },
@@ -119,8 +122,19 @@ export function activate() {
         title: op === "build" ? "Build .NET Project" : op === "restore" ? "Restore .NET Project" : "Clean .NET Project",
         category: "Build",
         when: "projectOpen",
-        run: ({ arg }: { arg?: unknown }) => buildDotnet(op, arg),
+        run: ({ arg }: { arg?: unknown }) => buildDotnet(op, arg, runAudit),
       })),
+      {
+        id: "dotnet.audit",
+        title: "Audit NuGet Packages",
+        category: "Build",
+        when: "projectOpen",
+        run: async () => {
+          toolWindowService().show(NUGET, true);
+          const project = selectedProject()?.path;
+          if (project && (await runAudit(project)) && selectedProject()?.path === project) await checkUpdates();
+        },
+      },
       {
         id: "dotnet.packages",
         title: "Refresh NuGet Packages",
@@ -238,6 +252,7 @@ export function activate() {
         resetDotnet();
         resetSources();
         resetCentral();
+        resetAudit();
       }
     }),
     // #5635: build / restore / clean act on the right-clicked solution or project.
@@ -263,6 +278,7 @@ export function activate() {
     resetDotnet();
     resetSources();
     resetCentral();
+    resetAudit();
     disposers.reverse().forEach((d) => d());
   };
 }
