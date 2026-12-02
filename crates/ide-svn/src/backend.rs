@@ -77,7 +77,7 @@ fn parents(entries: &[StatusEntry]) -> HashSet<PathBuf> {
 }
 
 /// `paths` without those below another of them.
-fn outermost(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+pub(crate) fn outermost(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
     paths.sort();
     paths.dedup();
     let mut out: Vec<PathBuf> = Vec::new();
@@ -458,7 +458,7 @@ impl WorkingCopy {
     /// A path as a diff argument: relative to the root, so the patch names
     /// files as `git diff` does. `svn diff` reads a peg revision only when
     /// comparing with a repository revision; against the base it takes the path as written.
-    fn diff_target(&self, path: &Path, pegged: bool) -> OsString {
+    pub(crate) fn diff_target(&self, path: &Path, pegged: bool) -> OsString {
         let rel = self.rel(path);
         // `./` keeps a name starting with `-` from being an option and one starting with `@`
         // from being a peg revision (E125001).
@@ -754,7 +754,7 @@ impl WorkingCopy {
         Ok(())
     }
 
-    fn revert(&self, paths: &[PathBuf]) -> IdeResult<()> {
+    pub(crate) fn revert(&self, paths: &[PathBuf]) -> IdeResult<()> {
         let entries = self.entries_selected(paths)?;
         // Folders moved here: what svn never tracked in them goes back with the folder.
         let moved_here: Vec<PathBuf> = entries

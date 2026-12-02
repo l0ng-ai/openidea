@@ -25,6 +25,7 @@ const WRITERS: &[&str] = &[
     "changelist",
     "propset",
     "propdel",
+    "patch",
     "lock",
     "unlock",
     "relocate",
