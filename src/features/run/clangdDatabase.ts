@@ -11,7 +11,8 @@ import { useRun } from "./store";
 const isConfigure = (c: RunConfig) => c.kind === "cmake" && ["-S", "--preset"].includes(c.args[0] ?? "");
 
 /** The active profile's configure configuration (`cmakeProfile` marks a profile's). */
-const activeConfigure = (configs: readonly RunConfig[]) => configs.find((c) => isConfigure(c) && c.params?.cmakeProfile);
+const activeConfigure = (configs: readonly RunConfig[]) =>
+  configs.find((c) => isConfigure(c) && c.params?.cmakeProfile);
 
 /** The active profile's build directory: its configure configuration's. */
 export function activeCMakeBuildDir(configs: readonly RunConfig[]): string | null {
