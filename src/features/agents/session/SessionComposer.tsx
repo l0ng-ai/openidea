@@ -122,7 +122,7 @@ function InterruptedBanner({ task }: { task: AgentTask }) {
         <span className={styles.bannerMeta}>{age(intr.atMs ?? 0)}</span>
       </span>
       <div className={styles.bannerActions}>
-        <RecoveryWindowPicker task={task} />
+        {intr.reason !== "cursorCapacity" && <RecoveryWindowPicker task={task} />}
         <Button
           size="small"
           variant="primary"
@@ -141,7 +141,7 @@ function InterruptedBanner({ task }: { task: AgentTask }) {
               .finally(() => setResuming(false));
           }}
         >
-          <T>Resume</T>
+          {intr.reason === "cursorCapacity" ? <T>Retry</T> : <T>Resume</T>}
         </Button>
         <IconButton
           icon="close"

@@ -36,11 +36,12 @@ describe("clampSelectionToRow", () => {
     expect(selection.toString()).toBe("Last");
   });
 
-  it("collapses a selection made entirely outside the row", () => {
+  it("leaves a selection moved entirely outside the row in place", () => {
     const { reply, next } = conversation();
     const selection = document.getSelection()!;
     selection.setBaseAndExtent(next, 0, next, 4);
     clampSelectionToRow(selection, reply);
-    expect(selection.isCollapsed).toBe(true);
+    expect(selection.toString()).toBe("Next");
+    expect(selection.anchorNode).toBe(next);
   });
 });

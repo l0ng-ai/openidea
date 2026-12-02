@@ -2,34 +2,39 @@ import type { Page } from "@playwright/test";
 import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
 
 /** Supply detected configurations without launching desktop processes. */
-async function configure(page: Page, extra = 0) {
-  await page.evaluate(async (extra) => {
-    const storePath = "/src/features/run/store.ts";
-    const projectPath = "/src/platform/project.ts";
-    const { useRun } = await import(storePath);
-    const { useProject } = await import(projectPath);
-    localStorage.setItem(`openidea.services.runTypes:${useProject.getState().project.root}`, '["spring-boot","npm"]');
-    useRun.setState({
-      configs: [
-        ["gateway", "spring-boot"],
-        ["portal", "spring-boot"],
-        ["web", "npm"],
-        ["worker", "npm"],
-        ...Array.from({ length: extra }, (_, i) => [`app-${i}`, "spring-boot"]),
-      ].map(([id, kind]) => ({
-        id,
-        name: id,
-        kind,
-        command: kind,
-        args: [],
-        env: {},
-        cwd: null,
-        detected: true,
-        isTest: false,
-        debugAdapter: null,
-      })),
-    });
-  }, extra);
+async function configure(page: Page, extra = 0, useDefaults = false) {
+  await page.evaluate(
+    async ({ extra, useDefaults }) => {
+      const storePath = "/src/features/run/store.ts";
+      const projectPath = "/src/platform/project.ts";
+      const { useRun } = await import(storePath);
+      const { useProject } = await import(projectPath);
+      const key = `openidea.services.runTypes:${useProject.getState().project.root}`;
+      if (useDefaults) localStorage.removeItem(key);
+      else localStorage.setItem(key, '["spring-boot","npm"]');
+      useRun.setState({
+        configs: [
+          ["gateway", "spring-boot"],
+          ["portal", "spring-boot"],
+          ["web", "npm"],
+          ["worker", "npm"],
+          ...Array.from({ length: extra }, (_, i) => [`app-${i}`, "spring-boot"]),
+        ].map(([id, kind]) => ({
+          id,
+          name: id,
+          kind,
+          command: kind,
+          args: [],
+          env: {},
+          cwd: null,
+          detected: true,
+          isTest: false,
+          debugAdapter: null,
+        })),
+      });
+    },
+    { extra, useDefaults },
+  );
   if (!(await page.getByRole("tree", { name: "Services", exact: true }).isVisible()))
     await page.keyboard.press("Meta+8");
   await expect(page.getByRole("tree", { name: "Services", exact: true })).toBeVisible();
@@ -47,6 +52,36 @@ async function move(page: Page, source: string, target: string) {
   await page.mouse.move(to.x + 70, to.y + 3, { steps: 8 });
   await page.mouse.up();
 }
+
+test("Services shows Spring Boot run configurations and their running ports by default", async ({
+  workbench: page,
+}) => {
+  await configure(page, 0, true);
+  const tree = page.getByRole("tree", { name: "Services", exact: true });
+  await expect(tree.getByRole("treeitem")).toHaveText(["Spring Boot", "gateway", "portal"]);
+  await page.evaluate(async () => {
+    const storePath = "/src/features/run/store.ts";
+    const { useRun } = (await import(/* @vite-ignore */ storePath)) as typeof import("../src/features/run/store");
+    const config = useRun.getState().configs.find((config) => config.id === "gateway")!;
+    useRun.setState({
+      sessions: [
+        {
+          id: "gateway-run",
+          config,
+          runId: null,
+          status: "running",
+          exitCode: null,
+          startedAt: Date.now(),
+          endedAt: null,
+          stdinClosed: true,
+          httpPort: 8080,
+          httpPath: "/api",
+        },
+      ],
+    });
+  });
+  await expect(tree.getByRole("treeitem", { name: /gateway/ })).toContainText(":8080/api/");
+});
 
 test("Services favors details and stacks the panes when docked to the side", async ({ workbench: page }) => {
   await configure(page);

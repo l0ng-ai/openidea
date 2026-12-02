@@ -378,6 +378,16 @@ export function activate(): void | (() => void) {
         run: se("symbols"),
       },
       {
+        // The request mappings the IDE indexed (Search Everywhere's Endpoints): type a URL, open its
+        // handler. No default shortcut; RestfulToolkit users bind `Ctrl+\` in Settings › Keymap.
+        id: "navigate.gotoEndpoint",
+        title: "Go to Endpoint…",
+        category: "Navigate",
+        keywords: ["url", "route", "request mapping", "service url"],
+        when: "projectOpen",
+        run: se("endpoints"),
+      },
+      {
         id: "navigate.findAction",
         title: "Find Action…",
         category: "Help",
