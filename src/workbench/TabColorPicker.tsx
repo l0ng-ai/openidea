@@ -24,6 +24,11 @@ let lastPointer: { x: number; y: number } | null = null;
 if (typeof window !== "undefined")
   window.addEventListener("pointerdown", (e) => (lastPointer = { x: e.clientX, y: e.clientY }), { capture: true });
 
+/** Where the pointer last went down, for a popup opened from a menu item; null before any click. */
+export function menuItemPoint(): { x: number; y: number } | null {
+  return lastPointer;
+}
+
 /** Change Project Color… from a menu: the picker opens at the chosen item (the window centre from the keyboard). */
 export function openProjectColorPicker(root: string, name: string): void {
   const at = lastPointer ?? { x: window.innerWidth / 2 - 110, y: window.innerHeight / 3 };

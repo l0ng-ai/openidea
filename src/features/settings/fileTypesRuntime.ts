@@ -3,7 +3,7 @@
  * Project view and editor tab menus (`files.fileTypeOverrides`, project scope,
  * as IDEA keeps them per project) and file icons for the user's patterns.
  */
-import { executeAction, registerActions } from "@/platform/actions";
+import { registerActions } from "@/platform/actions";
 import { call, commands, isTauri, type LanguageInfo_Serialize as LanguageInfo } from "@/platform/ipc";
 import {
   overrideKey,
@@ -16,7 +16,8 @@ import {
 import { onLanguageListChanged } from "@/platform/languageList";
 import { loadSettings, useProject } from "@/platform/project";
 import { fileIconName, setFileIconOverride, type IconName, type MenuItem } from "@/ui";
-import { registerMenuGroup } from "@/workbench/contributions";
+import { registerMenuGroup, registerOverlay } from "@/workbench/contributions";
+import { OverrideFileTypeHost, openOverrideFileTypePopup } from "./OverrideFileTypePopup";
 
 let languages: LanguageInfo[] | null = null;
 let loading: Promise<LanguageInfo[]> | null = null;
@@ -38,6 +39,10 @@ function currentOverrides(): Record<string, string> {
   );
 }
 
+function currentOverride(path: string): string | undefined {
+  return currentOverrides()[overrideKey(path, useProject.getState().project?.root ?? null)];
+}
+
 async function writeOverride(path: string, language: string | null) {
   const root = useProject.getState().project?.root ?? null;
   const next = { ...currentOverrides() };
@@ -51,17 +56,9 @@ async function writeOverride(path: string, language: string | null) {
 function overrideMenu(path: string): MenuItem[] {
   const langs = languages ?? [];
   if (!langs.length) return [];
-  const current = currentOverrides()[overrideKey(path, useProject.getState().project?.root ?? null)];
+  const current = currentOverride(path);
   const items: MenuItem[] = [
-    {
-      label: "Override File Type",
-      submenu: langs.map((l) => ({
-        label: l.name,
-        verbatim: true,
-        checked: l.id === current,
-        run: () => void executeAction("file.overrideFileType", { path, language: l.id }),
-      })),
-    },
+    { kind: "action", action: "file.overrideFileType", arg: { path }, label: "Override File Type" },
   ];
   if (current)
     items.push({
@@ -110,6 +107,7 @@ export function activateFileTypes(): () => void {
         run: ({ arg }) => {
           const { path, language } = (arg ?? {}) as { path?: string; language?: string };
           if (path && language) void writeOverride(path, language);
+          else if (path) openOverrideFileTypePopup(path, currentOverride(path) ?? null, languages ?? []);
         },
       },
       {
@@ -123,6 +121,7 @@ export function activateFileTypes(): () => void {
         },
       },
     ]),
+    registerOverlay({ id: "settings.overrideFileType", component: OverrideFileTypeHost }),
     registerMenuGroup({
       id: "settings.fileType",
       menus: ["projectView", "editorTab"],
