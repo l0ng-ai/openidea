@@ -7,7 +7,6 @@
 use crate::cli::{REMOTE, Svn, SvnContext, args, is_absent, target, url_target};
 use crate::workspace::{BATCH, Layout, Repository, WorkingCopy, unescape_url};
 use crate::xml;
-use ide_core::error::ErrorKind;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -732,7 +731,11 @@ impl WorkingCopy {
                 Ok(out) => {
                     for (_, entries) in xml::lists(&out)? {
                         for entry in entries.iter().filter(|e| e.kind == "dir") {
-                            lines.push(make_line(format!("{}/{}", loc.label, entry.name), entry.revision, entry.time_ms));
+                            lines.push(make_line(
+                                format!("{}/{}", loc.label, entry.name),
+                                entry.revision,
+                                entry.time_ms,
+                            ));
                         }
                     }
                 }

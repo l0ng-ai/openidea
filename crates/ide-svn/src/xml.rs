@@ -277,7 +277,6 @@ pub struct Info {
     pub schedule: String,
     /// The SHA-1 of the pristine copy (`.svn/pristine/<first two>/<sha1>.svn-base`).
     pub checksum: Option<String>,
-    pub depth: String,
     pub wc_format: Option<String>,
     pub last_changed_rev: Option<u64>,
     pub last_changed_author: String,
@@ -351,7 +350,6 @@ pub(crate) fn info(xml: &[u8]) -> IdeResult<Vec<Info>> {
                 wc_root: wc.map(|w| w.text_of("wcroot-abspath").to_owned()).filter(|p| !p.is_empty()),
                 schedule: wc.map(|w| w.text_of("schedule")).unwrap_or_default().to_owned(),
                 checksum: wc.map(|w| w.text_of("checksum").to_owned()).filter(|c| !c.is_empty()),
-                depth: wc.map(|w| w.text_of("depth")).unwrap_or_default().to_owned(),
                 wc_format: wc.map(|w| w.text_of("wc-format").to_owned()).filter(|s| !s.is_empty()),
                 last_changed_rev: commit.and_then(|c| c.attr("revision")?.parse().ok()),
                 last_changed_author: commit.map(|c| c.text_of("author").to_owned()).unwrap_or_default(),
