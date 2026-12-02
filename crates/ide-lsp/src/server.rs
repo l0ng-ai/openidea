@@ -29,6 +29,8 @@ pub struct Running {
     pub caps: Arc<RwLock<ServerCaps>>,
     /// `workspace/didChangeWatchedFiles` registrations.
     pub watchers: Arc<RwLock<crate::file_watch::FileWatchers>>,
+    /// The registrations by document selector of a `dynamic-documents` server.
+    pub documents: Arc<RwLock<crate::doc_selectors::DocumentSelectors>>,
 }
 
 pub enum Conn {

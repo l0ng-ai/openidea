@@ -103,9 +103,7 @@ impl LspManager {
             });
         }
         self.language_servers(&lang).iter().any(|ls| {
-            if ls.require_root_marker
-                && crate::launch::marked_root(&self.project_root, path, &ls.root_markers).is_none()
-            {
+            if !self.in_scope(ls, path) {
                 return false;
             }
             let mut cfg = ls.clone();
