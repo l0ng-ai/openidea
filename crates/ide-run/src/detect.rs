@@ -1450,6 +1450,17 @@ fn detect_php(root: &Path, out: &mut Vec<RunConfig>) {
     if root.join("artisan").is_file() {
         out.push(config("php:artisan-serve", "artisan serve", "php", "php", &["artisan", "serve"]).debug("php-debug"));
     }
+    // A Symfony application: PHP's own web server on the front controller's folder. The
+    // Symfony CLI's `symfony serve` is not required, and cannot be given Xdebug's options.
+    if requires("symfony/framework-bundle")
+        && root.join("bin/console").is_file()
+        && root.join("public/index.php").is_file()
+    {
+        out.push(
+            config("php:symfony-serve", "Symfony server", "php", "php", &["-S", "127.0.0.1:8000", "-t", "public"])
+                .debug("php-debug"),
+        );
+    }
     let scripts = composer.as_ref().and_then(|c| c.get("scripts")).and_then(Json::as_object);
     for name in scripts.into_iter().flat_map(|m| m.keys()) {
         if is_composer_event(name) {
