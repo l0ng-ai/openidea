@@ -11926,7 +11926,7 @@
   "A SwiftUI app in an Xcode project.": "Xcode 项目中的 SwiftUI 应用。",
   "App": "应用",
   "Framework & Library": "框架与库",
-  "Bundle Identifier:": "Bundle Identifier:",
+  "Bundle Identifier:": "Bundle 标识符:",
   "Install Xcode 16 or later from the App Store, then run xcode-select -s /Applications/Xcode.app.": "请从 App Store 安装 Xcode 16 或更高版本，然后运行 xcode-select -s /Applications/Xcode.app。",
   "Interface:": "界面:",
   "Organization Identifier:": "组织标识符:",
