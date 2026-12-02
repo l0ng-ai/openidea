@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
+import { _setFocusedCellEditor } from "@/editor/api";
 import { executeAction, getAction, isActionKeyEnabled, registerAction } from "@/platform/actions";
 import { useContextKeys } from "@/platform/context";
 import { installKeyboardDispatcher, shortcutLabel, useKeymap } from "@/platform/keymap";
@@ -346,5 +348,79 @@ describe("editor Copy Path/Reference chooser", () => {
     await popup().items[0]!.run();
     await vi.waitFor(() => expect(notify).toHaveBeenCalledWith(expect.objectContaining({ level: "error" })));
     expect(hint).not.toHaveBeenCalled();
+  });
+
+  it("opens file path flavours for a focused notebook cell without line numbers or Reference", async () => {
+    const nbPath = "/p/src/analysis.ipynb";
+    const paneId = controller.useTabs.getState().activePane;
+    controller.useTabs.setState((s) => ({
+      ...s,
+      panes: {
+        ...s.panes,
+        [paneId]: {
+          ...s.panes[paneId]!,
+          tabs: [
+            ...s.panes[paneId]!.tabs,
+            {
+              id: "nb-1",
+              input: { kind: "notebook", key: `notebook:${nbPath}`, path: nbPath },
+              preview: false,
+              pinned: false,
+            },
+          ],
+          active: "nb-1",
+          mru: ["nb-1", ...s.panes[paneId]!.mru],
+        },
+      },
+    }));
+    const contexts: MenuGroupContext[] = [];
+    disposers.push(
+      registerMenuGroup({
+        id: "test.nb.link",
+        menus: ["copyPath"],
+        items: (_menu, ctx) => {
+          contexts.push(ctx);
+          return [{ id: "test.nbLink", label: "Host Link", verbatim: true, preview: "https://host/nb", run: vi.fn() }];
+        },
+      }),
+    );
+    const cell = new EditorView({ doc: "x = 1\n", parent: host });
+    cell.focus();
+    _setFocusedCellEditor(cell);
+    try {
+      await executeAction("editor.copyPathReference");
+      expect(popup().items.map((item) => [item.id, item.preview])).toEqual([
+        ["project.copyAbsolutePath", nbPath],
+        ["project.copyFileName", "analysis.ipynb"],
+        ["project.copyRelativePath", "src/analysis.ipynb"],
+        ["project.copySourceRootPath", "analysis.ipynb"],
+        ["test.nbLink", "https://host/nb"],
+      ]);
+      expect(contexts).toEqual([{ paths: [nbPath] }]);
+      await popup().items[0]!.run();
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith(nbPath));
+      // Line-numbered actions stay off in a notebook cell rather than copying the background text tab.
+      writeText.mockClear();
+      await executeAction("editor.copyPathWithLineNumber");
+      await executeAction("editor.copyAbsolutePathWithLineNumber");
+      expect(writeText).not.toHaveBeenCalled();
+    } finally {
+      _setFocusedCellEditor(null);
+      cell.destroy();
+    }
+  });
+
+  it("does not open the chooser when a focused notebook cell has no active file path", async () => {
+    controller.useTabs.setState(initialTabsState(), true);
+    const cell = new EditorView({ doc: "x = 1\n", parent: host });
+    cell.focus();
+    _setFocusedCellEditor(cell);
+    try {
+      await executeAction("editor.copyPathReference");
+      expect(useLspPopup.getState().popup).toBeNull();
+    } finally {
+      _setFocusedCellEditor(null);
+      cell.destroy();
+    }
   });
 });

@@ -39,6 +39,10 @@ pub(crate) fn server(name: &str) -> LanguageServerConfig {
         connect: None,
         fallback: false,
         replaces: Vec::new(),
+        dynamic_documents: false,
+        language_id: None,
+        joins: None,
+        files: Vec::new(),
         features: Vec::new(),
         code_action_kinds: Vec::new(),
         max_java: None,
@@ -3254,6 +3258,59 @@ fn intelephense_gets_the_required_stubs_and_include_paths() {
     let mut other = server("phpactor");
     configure_server(&mut other, tmp.path(), tmp.path(), &s);
     assert_eq!(other.initialization_options, None);
+}
+
+#[test]
+fn phoxite_gets_the_php_settings_at_startup_and_on_every_configuration_change() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    // Auto: Phoxite reads the version and the `ext-*` stubs from composer.json itself.
+    std::fs::write(tmp.path().join("composer.json"), r#"{"require": {"php": "^8.1", "ext-redis": "*"}}"#).unwrap();
+    let mut cfg = server("phoxite");
+    configure_server(&mut cfg, tmp.path(), tmp.path(), &Settings::default());
+    assert_eq!((cfg.initialization_options, cfg.settings), (None, None));
+
+    let mut s = Settings::default();
+    s.languages.php.language_level = "8.3".into();
+    s.languages.php.stubs = vec!["wordpress".into(), " ".into()];
+    s.languages.php.include_paths = vec!["../platform".into()];
+    s.languages.php.interpreter = "/opt/php83/bin/php".into();
+    // As the settings resolve it (a drive is added on Windows).
+    let interpreter = crate::apply::setting_path(tmp.path(), "/opt/php83/bin/php").unwrap();
+    let own = json!({
+        "phpVersion": "8.3",
+        "includePaths": [tmp.path().join("../platform").to_string_lossy()],
+        "stubs": ["wordpress"],
+        "analyzers": {"phpPath": interpreter.to_string_lossy()},
+    });
+    let mut cfg = server("phoxite");
+    cfg.initialization_options = Some(toml::Value::try_from(json!({"cacheDir": "/cache"})).unwrap());
+    configure_server(&mut cfg, tmp.path(), tmp.path(), &s);
+    assert_eq!(
+        serde_json::to_value(&cfg.initialization_options).unwrap(),
+        json!({"cacheDir": "/cache", "settings": own})
+    );
+    // What `workspace/didChangeConfiguration` carries: Phoxite reads the `phoxite` section.
+    assert_eq!(cfg.settings, Some(json!({"phoxite": own})));
+
+    // The server's own settings in Settings › Language Servers go on top, wrapped or not.
+    for user in [
+        json!({"frameworks": {"wordpress": "enabled"}, "phpVersion": "8.4"}),
+        json!({"phoxite": {"frameworks": {"wordpress": "enabled"}, "phpVersion": "8.4"}}),
+    ] {
+        let mut s = s.clone();
+        s.language_servers.entry("phoxite".into()).or_default().settings = Some(user);
+        let mut cfg = server("phoxite");
+        configure_server(&mut cfg, tmp.path(), tmp.path(), &s);
+        let sent = &cfg.settings.as_ref().unwrap()["phoxite"];
+        assert_eq!(sent["frameworks"], json!({"wordpress": "enabled"}));
+        assert_eq!((&sent["phpVersion"], &sent["stubs"]), (&json!("8.4"), &json!(["wordpress"])));
+        assert_eq!(&serde_json::to_value(&cfg.initialization_options).unwrap()["settings"], sent);
+    }
+
+    let mut other = server("intelephense");
+    configure_server(&mut other, tmp.path(), tmp.path(), &s);
+    assert_eq!(other.settings, None);
 }
 
 #[test]

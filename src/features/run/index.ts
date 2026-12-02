@@ -80,7 +80,7 @@ import { runBeforeLaunch } from "./beforeLaunch";
 import { compoundChildren, createdConfigs } from "./configs";
 import { targetDebuggable, remoteDebugBlocked } from "./remote";
 import { debugOnTarget } from "./targetDebug";
-import { isDebugOnly, registerBuiltinTypes } from "./types";
+import { isDebugOnly, registerBuiltinTypes, typeForConfig } from "./types";
 import { isZigBuildStep, zigDebugTarget } from "./zigDebug";
 import { junitType } from "./junitType";
 import {
@@ -218,6 +218,28 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
     return notifyCwdError(config, e);
   }
   if (!(await prepareLaunch(config, chain, show))) return;
+  const originalConfig = config;
+  const typePrepare = typeForConfig(config)?.prepareLaunch;
+  let typePrepared = false;
+  if (typePrepare && (config.kind.startsWith("plugin:") || typeForConfig(config)?.matches)) {
+    try {
+      config = await typePrepare(config);
+      typePrepared = true;
+    } catch (error) {
+      notifications().notify({
+        group: "run",
+        level: "error",
+        title: `Cannot run '${config.name}'`,
+        body: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+  }
+  const debugArg = typePrepared
+    ? { config, origin: originalConfig, ...(show === false ? { show: false } : {}) }
+    : show === false
+      ? { config, show: false }
+      : config;
   if (config.kind === UNITY_CONFIG_KIND) return showUnityAttach(config);
   // Python on an SSH / Docker / Compose target: debugpy there, the debugger attaches.
   if (targetDebuggable(config) && getAction("debug.attach")) {
@@ -226,7 +248,7 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
   }
   // A plugin configuration whose debugger attaches to a process the run starts.
   if (attachesToChild(config) && getAction("debug.attach")) {
-    await debugAttachingToChild(config, { show, prepared: true });
+    await debugAttachingToChild(config, { show, prepared: true, typePrepared });
     return;
   }
   // An Xcode scheme: the app is launched suspended on the simulator and lldb-dap attaches to it.
@@ -236,7 +258,7 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
   }
   // Remote JVM Debug, Go Remote…: the debugger attaches, nothing is launched here.
   if (isDebugOnly(config) && getAction("debug.startConfig")) {
-    await executeAction("debug.startConfig", show === false ? { config, show: false } : config);
+    await executeAction("debug.startConfig", debugArg);
     return;
   }
   // A single compiled file (rustc / clang / zig): build with debug info, then debug the binary.
@@ -283,7 +305,7 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
     }
   }
   if (getAction("debug.startConfig")) {
-    await executeAction("debug.startConfig", show === false ? { config, show: false } : config);
+    await executeAction("debug.startConfig", debugArg);
     return;
   }
   notifications().notify({
@@ -293,7 +315,7 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
     body: tx`Running '${config.name}' without the debugger.`,
     key: "run-no-debugger",
   });
-  await startRun(config, undefined, undefined, { prepared: true, show });
+  await startRun(config, undefined, undefined, { prepared: true, typePrepared, show });
 }
 
 async function debugSelected() {

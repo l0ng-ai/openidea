@@ -83,7 +83,15 @@ describe("the Git feature's actions for a Subversion working copy", () => {
 
   it("offers Subversion's own actions only there", () => {
     withActions(() => {
-      for (const id of ["svn.cleanup", "svn.lock", "svn.unlock", "svn.relocate", "svn.properties"]) {
+      for (const id of [
+        "svn.merge",
+        "svn.revertRevision",
+        "svn.cleanup",
+        "svn.lock",
+        "svn.unlock",
+        "svn.relocate",
+        "svn.properties",
+      ]) {
         const action = getAction(id)!;
         expect(isActionVisible(action, SVN) && isActionEnabled(action, SVN), id).toBe(true);
         expect(isActionVisible(action, GIT), id).toBe(false);
