@@ -317,6 +317,7 @@ describe("catalogs", () => {
     // The character set's name, as the Memory View's text column header.
     "ASCII",
     "ID:",
+    "Perforce",
     "Code Vision",
     "JUnit",
     "HotSwap",
