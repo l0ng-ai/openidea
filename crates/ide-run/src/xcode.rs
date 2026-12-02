@@ -196,13 +196,14 @@ fn resolve(reference: &str, container: &Path) -> PathBuf {
 /// Completes an `xcodebuild test` launch: a simulator destination unless the configuration names
 /// one, and a fresh `-resultBundlePath` under `bundles` (xcodebuild refuses an existing one). The
 /// bundles of this configuration's earlier runs are removed. Run with Coverage names the bundle
-/// itself in [`RESULT_BUNDLE_PARAM`].
+/// itself in [`RESULT_BUNDLE_PARAM`]. `xcodebuild` runs with [`XCODEBUILD_ENV`].
 pub fn prepare_test(config: &mut crate::RunConfig, dir: &Path, bundles: &Path) -> std::io::Result<()> {
     if !config.args.iter().any(|a| a == "-destination")
         && let Some(udid) = default_simulator(dir)
     {
         config.args.extend(["-destination".to_owned(), format!("id={udid}")]);
     }
+    config.env.insert(XCODEBUILD_ENV.0.to_owned(), XCODEBUILD_ENV.1.to_owned());
     if let Some(at) = config.args.iter().position(|a| a == "-resultBundlePath") {
         config.args.drain(at..(at + 2).min(config.args.len()));
     }
@@ -336,6 +337,19 @@ pub fn built_app(settings: &str, device: bool) -> Result<(PathBuf, String), Stri
     Ok((Path::new(get("TARGET_BUILD_DIR")?).join(get("WRAPPER_NAME")?), get("PRODUCT_BUNDLE_IDENTIFIER")?.to_owned()))
 }
 
+/// The environment variable `xcodebuild` runs with, and its value. A project in the JSON5 format
+/// (`project.xcproj`, Tuist's `projectFormat: .xcproj`) gets new GUIDs for a target's package
+/// product build files in every process, from Swift's per-process hash seed. The build
+/// description depends on them, so each `xcodebuild` created it again: 10 s or more of a
+/// large workspace's build with nothing to do. A fixed seed lets it reuse the last one, as
+/// Xcode's long-lived build service does.
+pub const XCODEBUILD_ENV: (&str, &str) = ("SWIFT_DETERMINISTIC_HASHING", "1");
+
+/// `xcodebuild` with [`XCODEBUILD_ENV`] in a script; the app it launches doesn't get it.
+fn xcodebuild() -> String {
+    format!("{}={} xcodebuild", XCODEBUILD_ENV.0, XCODEBUILD_ENV.1)
+}
+
 /// Quotes `s` as one `sh` word.
 fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
@@ -362,7 +376,7 @@ pub fn launch_script(
     let (udid, app, bundle_id) = (sh_quote(udid), sh_quote(&app.to_string_lossy()), sh_quote(bundle_id));
     format!(
         "set -e\n\
-         xcodebuild {} build\n\
+         {} {} build\n\
          xcrun simctl bootstatus {udid} -b >/dev/null\n\
          open -a Simulator 2>/dev/null || open -a DeviceHub 2>/dev/null || true\n\
          xcrun simctl install {udid} {app}\n\
@@ -382,6 +396,7 @@ pub fn launch_script(
          done\n\
          if [ -n \"$stopped\" ]; then wait $launch 2>/dev/null; s=$?; [ $s -eq 127 ] || status=$s; fi\n\
          exit $status\n",
+        xcodebuild(),
         build.join(" "),
         wait = if wait_for_debugger { " --wait-for-debugger" } else { "" },
         announce = if wait_for_debugger { announce_suspended(&udid, &bundle_id) } else { String::new() },
@@ -414,7 +429,7 @@ pub fn device_launch_script(build_args: &[String], udid: &str, name: &str, app: 
     let hint = sh_quote(&format!("Could not launch the app on {name}. If it is locked, unlock it and run again."));
     format!(
         "set -e\n\
-         xcodebuild {} -allowProvisioningUpdates build\n\
+         {} {} -allowProvisioningUpdates build\n\
          xcrun devicectl device install app --device {udid} {app}\n\
          set +e\n\
          result=$(mktemp)\n\
@@ -426,6 +441,7 @@ pub fn device_launch_script(build_args: &[String], udid: &str, name: &str, app: 
          if [ -z \"$stopped\" ] && ! grep -q '\"outcome\" *: *\"success\"' \"$result\" 2>/dev/null; then echo {hint} >&2; fi\n\
          rm -f \"$result\"\n\
          exit $status\n",
+        xcodebuild(),
         build.join(" "),
     )
 }
@@ -448,7 +464,12 @@ fn device_unready(device: &crate::simulator::IosSimulator) -> Option<String> {
 /// reaches the console and a Stop's SIGINT reaches the app. Its arguments follow as `$@`.
 pub fn mac_launch_script(build_args: &[String], executable: &Path) -> String {
     let build: Vec<String> = build_args.iter().map(|a| sh_quote(a)).collect();
-    format!("set -e\nxcodebuild {} build\nexec {} \"$@\"\n", build.join(" "), sh_quote(&executable.to_string_lossy()))
+    format!(
+        "set -e\n{} {} build\nexec {} \"$@\"\n",
+        xcodebuild(),
+        build.join(" "),
+        sh_quote(&executable.to_string_lossy())
+    )
 }
 
 /// The `-destination` of a run of `params` on a Mac.
@@ -1212,6 +1233,8 @@ mod tests {
         };
         prepare_test(&mut config, dir.path(), dir.path()).unwrap();
         assert_eq!(config.args[..3], ["test", "-destination", "id=X"]);
+        // The build description is reused across runs of a JSON5 (`project.xcproj`) project.
+        assert_eq!(config.env.get("SWIFT_DETERMINISTIC_HASHING").map(String::as_str), Some("1"));
         assert_eq!(config.args[3], "-resultBundlePath");
         assert!(config.args[4].contains("xcode_test_A-") && config.args[4].ends_with(".xcresult"));
         assert_eq!(config.args.len(), 5);
@@ -1420,11 +1443,11 @@ mod tests {
             fs::write(path, body).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
         };
-        stub(&dir.path().join("xcodebuild"), "");
+        stub(&dir.path().join("xcodebuild"), "echo \"hashing=$SWIFT_DETERMINISTIC_HASHING\" >> \"$LOG\"\n");
         let exe = dir.path().join("My App");
         stub(
             &exe,
-            "echo \"GREETING=$GREETING\" >> \"$LOG\"\ntrap 'echo stopped >> \"$LOG\"; exit 0' INT\nwhile :; do sleep 0.05; done\n",
+            "echo \"GREETING=$GREETING hashing=$SWIFT_DETERMINISTIC_HASHING\" >> \"$LOG\"\ntrap 'echo stopped >> \"$LOG\"; exit 0' INT\nwhile :; do sleep 0.05; done\n",
         );
         let build = ["-scheme".to_owned(), "It's".to_owned(), "-destination".to_owned(), "platform=macOS".to_owned()];
         let mut child = std::process::Command::new("/bin/sh")
@@ -1445,8 +1468,9 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&log).unwrap(),
             "xcodebuild [-scheme] [It's] [-destination] [platform=macOS] [build]\n\
+             hashing=1\n\
              My App [--greeting] [hi there]\n\
-             GREETING=hello\n\
+             GREETING=hello hashing=\n\
              stopped\n"
         );
     }
@@ -1467,7 +1491,7 @@ mod tests {
             fs::write(&path, body).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         };
-        stub("xcodebuild", "");
+        stub("xcodebuild", "echo \"hashing=$SWIFT_DETERMINISTIC_HASHING\" >> \"$LOG\"\n");
         stub("open", "");
         stub(
             "xcrun",
@@ -1492,6 +1516,7 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&log).unwrap(),
             "xcodebuild [-project] [My App.xcodeproj] [-scheme] [It's] [build]\n\
+             hashing=1\n\
              xcrun [simctl] [bootstatus] [U1] [-b]\n\
              open [-a] [Simulator]\n\
              xcrun [simctl] [install] [U1] [/dd/My App.app]\n\
