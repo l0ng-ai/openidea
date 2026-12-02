@@ -61,6 +61,7 @@ import { TOGGLE_IGNORED_FILES } from "./ignoredFiles";
 import { commitTargetsGit, currentPlan } from "./commitSelection";
 import { canRevertResolved, gotoConflict, resolveAtCaret, revertResolved, showConflictsDialog } from "./conflictsUi";
 import { focusedDiffNavigator } from "./diffNavigator";
+import { diffBlamePane, toggleDiffBlame } from "./diffBlame";
 import { showDiffWindow } from "./DiffWindow";
 import {
   changeNodeDiff,
@@ -370,6 +371,11 @@ function showGitWindow() {
 
 async function annotate(arg: unknown) {
   const path = argPath(arg);
+  if (!path && getContext().diffEditorFocus) {
+    const pane = focusedBlamePane();
+    if (pane) await toggleDiffBlame(pane);
+    return;
+  }
   let handle = activeEditor();
   if (path && handle?.ctx.path !== path) {
     await editorService().openFile(path, { focus: true });
@@ -380,6 +386,11 @@ async function annotate(arg: unknown) {
     return;
   }
   await toggleAnnotations(handle.view, handle.ctx.path);
+}
+
+function focusedBlamePane() {
+  const viewer = focusedDiffNavigator()?.viewer?.();
+  return viewer ? diffBlamePane(viewer, viewer.focusedPane()) : null;
 }
 
 /** VCS Operations popup: the change and file entries, then Git's own, then Local History. */
@@ -1070,12 +1081,17 @@ export function registerVcsActions(): () => void {
       when: VCS,
       keywords: ["blame", "annotations"],
       toggled: () => {
+        if (getContext().diffEditorFocus) {
+          const pane = focusedBlamePane();
+          return !!pane && annotationsShown(pane.view);
+        }
         const ed = activeEditor();
         return !!ed && annotationsShown(ed.view);
       },
       // As in IDEA, a file Git has no commit of (unversioned, ignored, or added and not yet
       // committed) has nothing to annotate; shown annotations can always be closed.
-      enabled: ({ arg }) => {
+      enabled: ({ arg, ctx }) => {
+        if (!argPath(arg) && ctx.diffEditorFocus) return !!focusedBlamePane();
         const ed = activeEditor();
         const path = argPath(arg) ?? ed?.ctx.path;
         if (!path || (ed?.ctx.path === path && annotationsShown(ed.view))) return true;

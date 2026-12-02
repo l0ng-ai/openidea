@@ -224,17 +224,28 @@ pub(crate) fn read_dir_with(
 #[serde(rename_all = "camelCase")]
 pub struct LoadedText {
     pub text: String,
+    /// Size of the bytes read from disk or the archive entry, before decoding.
+    #[serde(skip)]
+    pub source_bytes: u64,
     /// WHATWG encoding label, e.g. `utf-8`, `gbk`, `utf-16le`.
     pub encoding: String,
     pub has_bom: bool,
     /// File looked binary; `text` is empty and the UI should show a placeholder.
     pub binary: bool,
-    /// File exceeds [`LARGE_FILE_THRESHOLD`]: expensive features are disabled.
+    /// File exceeds the code insight limit for this load.
     #[specta(optional)]
     pub large: bool,
     /// File exceeds [`READ_ONLY_THRESHOLD`]: opened read-only.
     pub too_large: bool,
     pub mtime_ms: f64,
+}
+
+impl LoadedText {
+    /// Classifies this load using the editor's limit, including the hard read-only boundary.
+    pub fn with_code_insight_limit(mut self, max_bytes: u64) -> Self {
+        self.large = self.too_large || self.source_bytes > max_bytes;
+        self
+    }
 }
 
 /// Loads a text file, detecting BOM / encoding (chardetng) and binary content.

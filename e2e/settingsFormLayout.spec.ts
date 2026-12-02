@@ -74,6 +74,47 @@ test("settings forms share control columns and keep font metrics on one row", as
   }
 });
 
+test("toolchain, encoding and Subversion settings align field frames across sections", async ({ workbench: page }) => {
+  await page.keyboard.press("Meta+,");
+  const body = page.getByRole("dialog", { name: "Settings", exact: true }).locator("[class*='pageBody']");
+  for (const [id, title, count] of [
+    ["languages.go", "Go", 2],
+    ["languages.java", "Java", 4],
+    ["languages.rust", "Rust", 4],
+    ["languages.node", "JavaScript Runtime", 4],
+    ["languages.php", "PHP", 4],
+    ["build.maven", "Maven", 8],
+    ["editor.fileEncodings", "File Encodings", 4],
+    ["vcs.svn", "Subversion", 2],
+  ] as const) {
+    await selectPage(page, id);
+    await expect(page.getByLabel("Breadcrumb").locator('[aria-current="page"]')).toHaveText(title);
+    if (id === "vcs.svn") {
+      await body.getByRole("checkbox", { name: "Use custom configuration directory" }).check();
+      await expect(body.getByRole("textbox", { name: /Configuration directory/ })).toBeEnabled();
+    }
+    const fields = body
+      .getByRole("button")
+      .and(body.locator("[aria-haspopup='listbox']"))
+      .or(body.getByRole("textbox"))
+      .or(body.getByRole("combobox"))
+      .and(body.locator(':not([aria-label="Thread count"])'));
+    await expect(fields).toHaveCount(count);
+    for (const width of [1200, 800, 520]) {
+      await page.setViewportSize({ width, height: 800 });
+      for (const group of [fields, body.getByRole("button", { name: "Browse…", exact: true })]) {
+        const edges = await group.evaluateAll((elements) =>
+          elements.map((element) => {
+            const { left, right } = element.getBoundingClientRect();
+            return [Math.round(left), Math.round(right)];
+          }),
+        );
+        for (const edge of edges.slice(1)) expect(edge, `${id} at ${width}px`).toEqual(edges[0]);
+      }
+    }
+  }
+});
+
 for (const locale of ["en", "zh"]) {
   test(`${locale} forms fit narrow settings panes without horizontal scrolling`, async ({ workbench: page }) => {
     await page.keyboard.press("Meta+,");

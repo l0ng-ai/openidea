@@ -2,7 +2,8 @@ import { tx } from "@/platform/i18n";
 import type { JavaLaunchInfo, RunConfig } from "@/platform/ipc";
 import { formatCompileErrors } from "@/platform/javaLaunch";
 import { stripAnsi } from "@/ui/ansi";
-import { startRun } from "./store";
+import { upsertTask } from "@/workbench/tasks";
+import { startRun, stopSession } from "./store";
 
 const MAX_ERRORS = 10;
 
@@ -15,6 +16,18 @@ const COMPILE_ERROR = [
   /^.+\.(?:java|groovy|scala):\d+: error: /,
   /^e: .+\.kts?:\d+:\d+ /,
 ];
+
+/** Extracts a concise status-bar progress line from Maven / Gradle output. */
+function buildProgressLine(text: string): string | null {
+  for (const raw of text.split("\n")) {
+    const line = stripAnsi(raw).trim();
+    const maven = /^\[INFO\]\s+(?:Building\s+|---\s+|Compiling\s+|Packaging\s+|Copying\s+)(.+)$/.exec(line);
+    if (maven) return line.replace(/^\[INFO\]\s+/, "");
+    const gradle = /^>\s+Task\s+(:[^\s]+.*)$/.exec(line);
+    if (gradle) return gradle[1]!;
+  }
+  return null;
+}
 
 /** Collects the distinct compiler errors of a build's output, without colour codes; `lines()` keeps the first `MAX_ERRORS`. */
 export function compileErrorCollector() {
@@ -40,16 +53,35 @@ function failure(details: readonly string[]): Error {
 }
 
 export async function runUpdateBuild(build: RunConfig): Promise<void> {
+  const taskId = `update-build:${build.id}`;
+  let sessionId: string | null = null;
+  let cancelled = false;
+  const cancel = () => {
+    cancelled = true;
+    if (sessionId) void stopSession(sessionId);
+  };
   let finish!: (ok: boolean) => void;
   const exited = new Promise<boolean>((resolve) => {
     finish = resolve;
   });
   const errors = compileErrorCollector();
-  const session = await startRun(build, undefined, undefined, {
-    onLine: errors.add,
-    onExit: (code, stopped) => finish(code === 0 && !stopped),
-  });
-  if (!session || session.status === "failed" || !(await exited)) throw failure(errors.lines());
+  upsertTask({ id: taskId, title: build.name, message: null, fraction: null, done: false, cancel });
+  try {
+    const session = await startRun(build, undefined, undefined, {
+      onLine: (text) => {
+        errors.add(text);
+        const progress = buildProgressLine(text);
+        if (progress)
+          upsertTask({ id: taskId, title: build.name, message: progress, fraction: null, done: false, cancel });
+      },
+      onExit: (code, stopped) => finish(code === 0 && !stopped),
+    });
+    sessionId = session?.id ?? null;
+    if (cancelled && sessionId) await stopSession(sessionId);
+    if (!session || session.status === "failed" || !(await exited) || cancelled) throw failure(errors.lines());
+  } finally {
+    upsertTask({ id: taskId, title: build.name, message: null, fraction: 1, done: true });
+  }
 }
 
 /** The error for an update whose Java build failed, with the compiler's errors so the user sees what to fix. */

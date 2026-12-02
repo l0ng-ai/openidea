@@ -16,12 +16,13 @@ pub fn ide_derived_data(cache_dir: &Path) -> PathBuf {
 
 /// Turns a [`KIND`] configuration into `xcodebuild clean` of the build its `xcode` configuration
 /// runs: the same container, scheme, configuration, destination (the simulator, or the Mac for a
-/// macOS app). `dir` is the configuration's working directory.
+/// macOS app), and the same environment. `dir` is the configuration's working directory.
 pub fn prepare(dir: &Path, config: &mut crate::RunConfig) -> IdeResult<()> {
     let params = &config.extras.params;
     let destination = destination(dir, params)?;
     config.args = clean_args(params, &destination).map_err(IdeError::invalid)?;
     config.command = "xcodebuild".into();
+    crate::xcode::set_xcodebuild_env(&mut config.env);
     Ok(())
 }
 

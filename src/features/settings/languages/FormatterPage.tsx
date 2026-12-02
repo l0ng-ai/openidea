@@ -199,7 +199,7 @@ export function RuffPage() {
       pathLabel="Ruff path"
       pathHint="Auto: managed installation, then PATH. An explicit path overrides auto detection."
       configurationDirectory
-      providerHint="Ruff reads the nearest pyproject.toml ([tool.ruff]), ruff.toml, or .ruff.toml. Use it before the language server when preferred."
+      providerHint="Ruff reads the nearest pyproject.toml ([tool.ruff]), ruff.toml, or .ruff.toml. When selected, Ruff formats Python before the language server, even below a pyproject.toml with [tool.black]."
       saveLabel="Format on save"
       saveHint="Run Ruff formatting on save for enabled languages when it is the selected formatting provider."
     >
@@ -216,7 +216,7 @@ export function BlackPage() {
       pathLabel="Black path"
       pathHint="Auto: the project interpreter's environment, managed installation, then PATH. An explicit path overrides auto detection."
       autoLabel="Automatic (projects with [tool.black])"
-      providerHint="Black formats Python instead of Ruff below a pyproject.toml with [tool.black], or when it is the selected provider."
+      providerHint="Black formats Python instead of Ruff below a pyproject.toml with [tool.black]. When selected, Black formats Python without [tool.black] too, and before a selected Ruff."
       saveHint="Run Black on save for enabled languages when it is the selected formatting provider. Reformat code in Actions on Save also runs it."
     />
   );

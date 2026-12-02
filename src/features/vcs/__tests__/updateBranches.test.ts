@@ -269,6 +269,17 @@ describe("Checkout and Update", () => {
     ]);
   });
 
+  it("reports a failed HEAD read before the update", async () => {
+    mocks.checkout.mockResolvedValue({ status: "ok", data: { kind: "done" } });
+    mocks.head.mockResolvedValue({ status: "error", error: { kind: "io", message: "Cannot read HEAD" } });
+    await checkoutAndUpdate(branch("topic"));
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ level: "error", userInitiated: true, body: "Cannot read HEAD" }),
+    );
+    expect(mocks.updateCurrent).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
   it("updates nothing when the checkout did not happen", async () => {
     mocks.checkout.mockResolvedValue({ status: "error", error: { kind: "failed", message: "nope" } });
     await checkoutAndUpdate(branch("topic"));
