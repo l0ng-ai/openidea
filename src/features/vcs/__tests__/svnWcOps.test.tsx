@@ -4,10 +4,13 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { commands } from "@/platform/ipc";
 import { useVcs } from "../store";
 import {
+  escapeSvnIgnoreLiteral,
+  groupSvnIgnoreTargets,
   svnCopyUrl,
   SvnCleanupDialog,
   svnIgnorePattern,
   svnIgnorePatternsForPath,
+  svnIgnoreSubmenuItems,
   SvnPropertiesDiffDialog,
   SvnUnlockDialog,
   SvnUpdateOptionsDialog,
@@ -51,13 +54,32 @@ describe("Subversion WC operations (ignore, property diff, cleanup, unlock, upda
     useVcs.setState(useVcs.getInitialState(), true);
   });
 
-  it("extracts svn:ignore exact and wildcard extension patterns and copies item URL", async () => {
+  it("extracts & escapes svn:ignore literals, groups multi-parent ignores, and copies item URL", async () => {
+    expect(escapeSvnIgnoreLiteral("report[1].log")).toBe("report[[]1[]].log");
+    expect(svnIgnorePatternsForPath("/wc/report[1].log")).toEqual({ name: "report[[]1[]].log", extPattern: "*.log" });
     expect(svnIgnorePatternsForPath("/wc/build.log")).toEqual({ name: "build.log", extPattern: "*.log" });
     expect(svnIgnorePatternsForPath("/wc/.env")).toEqual({ name: ".env", extPattern: null });
 
-    vi.mocked(commands.svnIgnorePattern).mockResolvedValueOnce({ status: "ok", data: null });
+    const sameExt = groupSvnIgnoreTargets(["/wc/a/a.log", "/wc/b/b.log"]);
+    expect(sameExt.sharedExtPattern).toBe("*.log");
+    expect(sameExt.groups.map((g) => g.parent)).toEqual(["/wc/a", "/wc/b"]);
+
+    const mixedExt = groupSvnIgnoreTargets(["/wc/a/a.log", "/wc/b/b.txt"]);
+    expect(mixedExt.sharedExtPattern).toBeNull();
+    expect(svnIgnoreSubmenuItems(["/wc/a/a.log", "/wc/b/b.txt"])).toHaveLength(1);
+
+    vi.mocked(commands.svnIgnorePattern).mockResolvedValue({ status: "ok", data: null });
+    const menuItems = svnIgnoreSubmenuItems(["/wc/a/a.log", "/wc/b/b.log"]);
+    expect(menuItems).toHaveLength(2);
+    const extItem = menuItems[1];
+    if (!extItem || !("run" in extItem) || !extItem.run) throw new Error("expected runnable menu item");
+    extItem.run();
+    await waitFor(() => expect(commands.svnIgnorePattern).toHaveBeenCalledTimes(2));
+    expect(commands.svnIgnorePattern).toHaveBeenNthCalledWith(1, "/wc/a/a.log", "*.log");
+    expect(commands.svnIgnorePattern).toHaveBeenNthCalledWith(2, "/wc/b/b.log", "*.log");
+
     await svnIgnorePattern("/wc/build.log", "*.log");
-    expect(commands.svnIgnorePattern).toHaveBeenCalledWith("/wc/build.log", "*.log");
+    expect(commands.svnIgnorePattern).toHaveBeenLastCalledWith("/wc/build.log", "*.log");
 
     vi.mocked(commands.svnItemUrl).mockResolvedValueOnce({
       status: "ok",
@@ -67,14 +89,19 @@ describe("Subversion WC operations (ignore, property diff, cleanup, unlock, upda
     expect(writeClipboardText).toHaveBeenCalledWith("https://svn.example.com/repo/trunk/a.txt");
   });
 
-  it("renders SvnPropertiesDiffDialog against BASE, supports presets & recursive save", async () => {
-    vi.mocked(commands.svnPropertiesDiff).mockResolvedValueOnce({
-      status: "ok",
-      data: [{ name: "svn:eol-style", value: "LF", baseValue: "native" }],
-    });
+  it("renders SvnPropertiesDiffDialog against BASE, supports presets & recursive save even when unchanged", async () => {
+    vi.mocked(commands.svnPropertiesDiff)
+      .mockResolvedValueOnce({
+        status: "ok",
+        data: [{ name: "svn:eol-style", value: "LF", baseValue: "native" }],
+      })
+      .mockResolvedValueOnce({
+        status: "ok",
+        data: [{ name: "svn:eol-style", value: "native", baseValue: "native" }],
+      });
     vi.mocked(commands.svnSetPropertyOptions).mockResolvedValue({ status: "ok", data: null });
 
-    render(<SvnPropertiesDiffDialog path="/wc/a.txt" onClose={vi.fn()} />);
+    const { unmount } = render(<SvnPropertiesDiffDialog path="/wc/a.txt" onClose={vi.fn()} />);
     await waitFor(() => expect(screen.getByDisplayValue("svn:eol-style")).toBeTruthy());
     expect(screen.getByText("Modified")).toBeTruthy();
     expect(screen.getByText("BASE: native")).toBeTruthy();
@@ -84,6 +111,16 @@ describe("Subversion WC operations (ignore, property diff, cleanup, unlock, upda
     fireEvent.click(screen.getByText("Save"));
     await waitFor(() =>
       expect(commands.svnSetPropertyOptions).toHaveBeenCalledWith("/wc/a.txt", "svn:eol-style", "CRLF", true),
+    );
+    unmount();
+
+    // Unchanged value + Set recursively still applies the recursive set.
+    render(<SvnPropertiesDiffDialog path="/wc/sub" onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByDisplayValue("native")).toBeTruthy());
+    fireEvent.click(screen.getByLabelText("Set recursively (-R)"));
+    fireEvent.click(screen.getByText("Save"));
+    await waitFor(() =>
+      expect(commands.svnSetPropertyOptions).toHaveBeenCalledWith("/wc/sub", "svn:eol-style", "native", true),
     );
   });
 

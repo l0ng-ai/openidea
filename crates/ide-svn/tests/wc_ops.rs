@@ -84,3 +84,51 @@ fn properties_diff_recursive_cleanup_update_options_and_url() {
     assert_eq!(updated.added, 1);
     assert!(wc_dir.join("sub/c.txt").exists());
 }
+
+#[test]
+fn cleanup_scopes_deletion_to_project_preserves_nested_vcs_and_escapes_ignore_literals() {
+    let Some(r) = common::repo() else { return };
+    let trunk_url = format!("{}/trunk", r.url);
+    let cancel = CancellationToken::new();
+
+    let seed = r.base.join("seed");
+    r.svn(&r.base, &["checkout", "-q", &trunk_url, seed.to_str().unwrap()]);
+    std::fs::create_dir_all(seed.join("sub")).unwrap();
+    std::fs::write(seed.join("sub/file.txt"), "ok\n").unwrap();
+    r.svn(&seed, &["add", "-q", "sub"]);
+    r.svn(&seed, &["commit", "-q", "-m", "seed sub"]);
+
+    let full_wc = r.base.join("full-wc");
+    r.svn(&r.base, &["checkout", "-q", &trunk_url, full_wc.to_str().unwrap()]);
+
+    // Untracked sibling outside sub/ MUST survive cleanup run on sub/.
+    let sibling = full_wc.join("sibling_untracked.txt");
+    std::fs::write(&sibling, "keep me\n").unwrap();
+
+    // Untracked normal file inside sub/ MUST be removed, while nested Git repo MUST survive.
+    let sub_root = full_wc.join("sub");
+    let inside_untracked = sub_root.join("junk.tmp");
+    std::fs::write(&inside_untracked, "delete me\n").unwrap();
+    let nested_git = sub_root.join("nested-git");
+    std::fs::create_dir_all(nested_git.join(".git")).unwrap();
+    std::fs::write(nested_git.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(nested_git.join("readme.md"), "repo\n").unwrap();
+
+    let sub_wc = WorkingCopy::discover(&sub_root, common::ctx()).unwrap().expect("sub wc");
+    sub_wc
+        .cleanup_with_options(&CleanupOptions { remove_unversioned: true, ..CleanupOptions::default() }, &cancel)
+        .unwrap();
+
+    assert!(!inside_untracked.exists(), "untracked file inside sub/ should be deleted");
+    assert!(sibling.exists(), "untracked sibling outside sub/ must be preserved");
+    assert!(nested_git.join(".git/HEAD").exists(), "nested .git repository must not be deleted");
+    assert!(nested_git.join("readme.md").exists(), "files inside nested git repository must not be deleted");
+
+    // Escaped literal ignore pattern matches `report[1].log` only, not `report1.log`.
+    std::fs::write(sub_root.join("report[1].log"), "a\n").unwrap();
+    std::fs::write(sub_root.join("report1.log"), "b\n").unwrap();
+    sub_wc.ignore(&sub_root, "report[[]1[]].log").unwrap();
+    let visible: Vec<String> = sub_wc.entries(&[]).unwrap().into_iter().map(|e| e.path).collect();
+    assert!(!visible.iter().any(|p| p.ends_with("report[1].log")), "{visible:?}");
+    assert!(visible.iter().any(|p| p.ends_with("report1.log")), "{visible:?}");
+}

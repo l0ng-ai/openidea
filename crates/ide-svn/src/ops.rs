@@ -208,12 +208,14 @@ pub(crate) fn updated_items(output: &str) -> usize {
 }
 
 /// Options for Subversion Cleanup (`svn cleanup`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CleanupOptions {
     pub remove_unversioned: bool,
     pub remove_ignored: bool,
     pub include_externals: bool,
     pub vacuum_pristines: bool,
+    /// Scope for `--remove-unversioned` / `--remove-ignored` (defaults to `self.root()`, never parent checkouts).
+    pub target: Option<PathBuf>,
 }
 
 /// Options for Subversion Update Directory (`svn update`).
@@ -350,6 +352,20 @@ fn targets(paths: &[PathBuf]) -> Vec<OsString> {
     paths.iter().map(|p| target(p)).collect()
 }
 
+fn contains_nested_vcs(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name == ".git" || name == ".svn" {
+            return true;
+        }
+        if entry.file_type().is_ok_and(|t| t.is_dir()) && contains_nested_vcs(&entry.path()) {
+            return true;
+        }
+    }
+    false
+}
+
 impl WorkingCopy {
     /// `paths` inside the working copy, or its root for none given. Paths that are all
     /// outside it are an error, not the whole working copy.
@@ -425,15 +441,13 @@ impl WorkingCopy {
         self.remote(&[args(["cleanup"]), vec![target(self.wc_root())]].concat(), Some(cancel)).map(|_| ())
     }
 
-    /// `svn cleanup` with optional unversioned/ignored removal, externals, and pristine vacuuming.
+    /// `svn cleanup` with optional scoped unversioned/ignored removal, externals, and pristine vacuuming.
     pub fn cleanup_with_options(&self, opts: &CleanupOptions, cancel: &CancellationToken) -> IdeResult<()> {
+        let scope = opts.target.as_deref().unwrap_or(self.root());
+        if opts.remove_unversioned || opts.remove_ignored {
+            self.require_inside(&[scope.to_path_buf()])?;
+        }
         let mut argv = args(["cleanup"]);
-        if opts.remove_unversioned {
-            argv.push("--remove-unversioned".into());
-        }
-        if opts.remove_ignored {
-            argv.push("--remove-ignored".into());
-        }
         if opts.include_externals {
             argv.push("--include-externals".into());
         }
@@ -441,7 +455,37 @@ impl WorkingCopy {
             argv.push("--vacuum-pristines".into());
         }
         argv.push(target(self.wc_root()));
-        self.remote(&argv, Some(cancel)).map(|_| ())
+        self.remote(&argv, Some(cancel))?;
+
+        if !(opts.remove_unversioned || opts.remove_ignored) {
+            return Ok(());
+        }
+
+        let scope_canon = dunce::canonicalize(scope).unwrap_or_else(|_| scope.to_path_buf());
+        let status_out = self.run(&[args(["status", "--no-ignore", "--xml", "--"]), vec![target(scope)]].concat())?;
+        let mut targets_to_delete: Vec<PathBuf> = xml::status(&status_out)?
+            .into_iter()
+            .filter(|e| {
+                (opts.remove_unversioned && e.item == "unversioned") || (opts.remove_ignored && e.item == "ignored")
+            })
+            .filter_map(|e| {
+                let raw = PathBuf::from(&e.path);
+                let abs = if raw.is_absolute() { raw } else { self.root().join(&raw) };
+                let canon = dunce::canonicalize(&abs).unwrap_or_else(|_| abs.clone());
+                (canon != scope_canon && canon.starts_with(&scope_canon)).then_some(abs)
+            })
+            .collect();
+        // Sort longest-first so nested children are handled safely if both parent and child appear.
+        targets_to_delete.sort_by_key(|p| std::cmp::Reverse(p.as_os_str().len()));
+        for path in targets_to_delete {
+            let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+            if meta.file_type().is_symlink() || meta.file_type().is_file() {
+                let _ = std::fs::remove_file(&path);
+            } else if meta.file_type().is_dir() && !contains_nested_vcs(&path) {
+                let _ = std::fs::remove_dir_all(&path);
+            }
+        }
+        Ok(())
     }
 
     /// Marks the conflicts of `paths` resolved, keeping `accept`'s side.

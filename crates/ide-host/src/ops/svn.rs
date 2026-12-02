@@ -537,13 +537,17 @@ pub async fn svn_revert_revision(
     result
 }
 
-/// Adds `pattern` to the `svn:ignore` property of `path` (or its parent directory).
+/// Adds `pattern` to the `svn:ignore` property of `path`'s parent directory.
 #[command(trust = trusted)]
 pub async fn svn_ignore_pattern(host: &Host, window: &str, path: PathBuf, pattern: String) -> IdeResult<()> {
     let project = host.project(window)?;
     blocking(move || {
-        let dir = if path.is_dir() { &path } else { path.parent().unwrap_or(&path) };
-        with_working_copy(&project, Some(&path), |wc| wc.ignore(dir, &pattern))?;
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .ok_or_else(|| IdeError::invalid("cannot ignore a working copy root"))?
+            .to_path_buf();
+        with_working_copy(&project, Some(&dir), |wc| wc.ignore(&dir, &pattern))?;
         project.vcs_changed();
         Ok(())
     })
@@ -602,6 +606,7 @@ pub async fn svn_cleanup_options(
             remove_ignored: options.remove_ignored,
             include_externals: options.include_externals,
             vacuum_pristines: options.vacuum_pristines,
+            target: None,
         };
         with_working_copy(&project, repo.as_deref(), |wc| wc.cleanup_with_options(&opts, &CancellationToken::new()))?;
         project.vcs_changed();

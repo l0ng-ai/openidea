@@ -31,12 +31,75 @@ const PROPERTY_PRESETS = [
   "svn:externals",
 ] as const;
 
-/** Exact base name (`foo.log`) and wildcard extension (`*.log`) ignore patterns for `path`. */
+/** Escapes SVN glob metacharacters (`[`, `]`, `*`, `?`) so literal file names match only themselves. */
+export function escapeSvnIgnoreLiteral(name: string): string {
+  return name.replace(/[[\]*?]/g, (c) => (c === "[" ? "[[]" : c === "]" ? "[]]" : c === "*" ? "[*]" : "[?]"));
+}
+
+function splitIgnorePath(path: string): { parent: string; rawName: string; name: string; extPattern: string | null } {
+  const clean = path.replace(/[\\/]+$/, "");
+  const sep = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
+  const parent = sep >= 0 ? clean.slice(0, sep) : "";
+  const rawName = sep >= 0 ? clean.slice(sep + 1) : clean;
+  const dot = rawName.lastIndexOf(".");
+  const ext = dot > 0 && dot < rawName.length - 1 ? rawName.slice(dot) : null;
+  return {
+    parent,
+    rawName,
+    name: escapeSvnIgnoreLiteral(rawName),
+    extPattern: ext ? `*${escapeSvnIgnoreLiteral(ext)}` : null,
+  };
+}
+
+/** Escaped exact base name (`report[[]1[]].log`) and wildcard extension (`*.log`) ignore patterns for `path`. */
 export function svnIgnorePatternsForPath(path: string): { name: string; extPattern: string | null } {
-  const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
-  const dot = name.lastIndexOf(".");
-  const extPattern = dot > 0 && dot < name.length - 1 ? `*${name.slice(dot)}` : null;
+  const { name, extPattern } = splitIgnorePath(path);
   return { name, extPattern };
+}
+
+export interface SvnIgnoreGroup {
+  parent: string;
+  items: { path: string; rawName: string; pattern: string }[];
+  representativePath: string;
+}
+
+/**
+ * Groups selected paths by parent directory so multi-folder ignores target each parent once,
+ * offering a wildcard extension pattern only when every selected item shares the same extension.
+ */
+export function groupSvnIgnoreTargets(paths: readonly string[]): {
+  groups: SvnIgnoreGroup[];
+  sharedExtPattern: string | null;
+} {
+  const byParent = new Map<string, SvnIgnoreGroup>();
+  let sharedExt: string | null = null;
+  let mixedExt = paths.length === 0;
+
+  for (const path of paths) {
+    const { parent, rawName, name: pattern, extPattern } = splitIgnorePath(path);
+    if (!rawName) continue;
+    if (!extPattern) {
+      mixedExt = true;
+    } else if (sharedExt === null) {
+      sharedExt = extPattern;
+    } else if (sharedExt !== extPattern) {
+      mixedExt = true;
+    }
+
+    let group = byParent.get(parent);
+    if (!group) {
+      group = { parent, items: [], representativePath: path };
+      byParent.set(parent, group);
+    }
+    if (!group.items.some((item) => item.pattern === pattern)) {
+      group.items.push({ path, rawName, pattern });
+    }
+  }
+
+  return {
+    groups: [...byParent.values()],
+    sharedExtPattern: mixedExt ? null : sharedExt,
+  };
 }
 
 export async function svnIgnorePattern(path: string, pattern: string) {
@@ -50,41 +113,58 @@ export async function svnIgnorePattern(path: string, pattern: string) {
   }
 }
 
+export async function svnIgnoreNames(paths: readonly string[]) {
+  const { groups } = groupSvnIgnoreTargets(paths);
+  const ops = groups.flatMap((group) => group.items);
+  if (!ops.length) return;
+  try {
+    for (const item of ops) {
+      logConsole("cmd", `svn propset svn:ignore +${item.pattern} ${item.path}`);
+      // oxlint-disable-next-line no-await-in-loop -- serial writes avoid Subversion wc.db lock contention
+      await call(commands.svnIgnorePattern(item.path, item.pattern));
+    }
+    await refreshNow();
+    notifications().notify({
+      group: "vcs",
+      level: "info",
+      title: ops.length > 1 ? tx`Added ${ops.length} items to svn:ignore` : tx`Added ${ops[0]!.pattern} to svn:ignore`,
+    });
+  } catch (e) {
+    notifications().notify({ group: "vcs", level: "error", title: tx("svn:ignore failed"), body: errorMessage(e) });
+  }
+}
+
+export async function svnIgnoreSharedExtension(paths: readonly string[]) {
+  const { groups, sharedExtPattern } = groupSvnIgnoreTargets(paths);
+  if (!sharedExtPattern || !groups.length) return;
+  try {
+    for (const group of groups) {
+      logConsole("cmd", `svn propset svn:ignore +${sharedExtPattern} ${group.representativePath}`);
+      // oxlint-disable-next-line no-await-in-loop -- serial writes avoid Subversion wc.db lock contention
+      await call(commands.svnIgnorePattern(group.representativePath, sharedExtPattern));
+    }
+    await refreshNow();
+    notifications().notify({ group: "vcs", level: "info", title: tx`Added ${sharedExtPattern} to svn:ignore` });
+  } catch (e) {
+    notifications().notify({ group: "vcs", level: "error", title: tx("svn:ignore failed"), body: errorMessage(e) });
+  }
+}
+
 export function svnIgnoreSubmenuItems(paths: readonly string[]): MenuItem[] {
-  const first = paths[0];
-  if (!first) return [];
-  const { name, extPattern } = svnIgnorePatternsForPath(first);
+  const { groups, sharedExtPattern } = groupSvnIgnoreTargets(paths);
+  const firstItem = groups[0]?.items[0];
+  if (!firstItem) return [];
+  const totalItems = groups.reduce((sum, g) => sum + g.items.length, 0);
   const items: MenuItem[] = [
     {
-      label: paths.length > 1 ? tx`Ignore ${paths.length} selected items` : tx`Ignore ${name}`,
-      run: () => {
-        void (async () => {
-          for (const p of paths) {
-            const { name: itemName } = svnIgnorePatternsForPath(p);
-            // oxlint-disable-next-line no-await-in-loop -- serial writes avoid Subversion wc.db lock contention
-            await call(commands.svnIgnorePattern(p, itemName));
-          }
-          await refreshNow();
-          notifications().notify({
-            group: "vcs",
-            level: "info",
-            title: paths.length > 1 ? tx`Added ${paths.length} items to svn:ignore` : tx`Added ${name} to svn:ignore`,
-          });
-        })().catch((e) => {
-          notifications().notify({
-            group: "vcs",
-            level: "error",
-            title: tx("svn:ignore failed"),
-            body: errorMessage(e),
-          });
-        });
-      },
+      label: totalItems > 1 ? tx`Ignore ${totalItems} selected items` : tx`Ignore ${firstItem.rawName}`,
+      run: () => void svnIgnoreNames(paths),
     },
   ];
-  if (extPattern) {
+  if (sharedExtPattern) {
     items.push({
-      label: tx`Ignore ${extPattern}`,
-      run: () => void svnIgnorePattern(first, extPattern),
+      label: tx`Ignore ${sharedExtPattern}`,
+      run: () => void svnIgnoreSharedExtension(paths),
     });
   }
   return items;
@@ -403,7 +483,7 @@ export function SvnPropertiesDiffDialog({ path, onClose }: { path: string; onClo
       .filter((d) => d.value !== null && !kept.has(d.name))
       .map((d) => ({ name: d.name, value: null as string | null }));
     const sets = [...kept]
-      .filter(([name, value]) => had.get(name) !== value)
+      .filter(([name, value]) => recursive || had.get(name) !== value)
       .map(([name, value]) => ({ name, value: value as string | null }));
     const changes = [...deletes, ...sets];
     try {

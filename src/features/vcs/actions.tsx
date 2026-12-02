@@ -141,7 +141,7 @@ import { gateByVcsKind, SUBVERSION } from "./vcsKind";
 import { commitArg } from "./historyActions";
 import { openSvnMergeDialog, svnRevertRevision } from "./svnMerge";
 import { showSvnProperties, svnCleanup, svnLock, svnRelocate, svnUnlock, svnUpdateFiles } from "./svn";
-import { openSvnUpdateOptionsDialog, svnCopyUrl, svnIgnorePattern, svnIgnorePatternsForPath } from "./svnWcOps";
+import { openSvnUpdateOptionsDialog, svnCopyUrl, svnIgnoreNames, svnIgnoreSharedExtension } from "./svnWcOps";
 import { hasFileHistory, showCurrentRevision, trackFileHistory } from "./fileRevisions";
 
 const VCS = "vcsAvailable";
@@ -1414,10 +1414,7 @@ export function registerVcsActions(): () => void {
       visibleWhen: SUBVERSION,
       keywords: ["svn", "svn:ignore", "ignore"],
       run: ({ arg, ctx }) => {
-        const [path] = focusedPaths(arg, ctx);
-        if (!path) return;
-        const { name } = svnIgnorePatternsForPath(path);
-        void svnIgnorePattern(path, name);
+        void svnIgnoreNames(focusedPaths(arg, ctx));
       },
     },
     {
@@ -1428,10 +1425,7 @@ export function registerVcsActions(): () => void {
       visibleWhen: SUBVERSION,
       keywords: ["svn", "svn:ignore", "extension"],
       run: ({ arg, ctx }) => {
-        const [path] = focusedPaths(arg, ctx);
-        if (!path) return;
-        const { extPattern } = svnIgnorePatternsForPath(path);
-        if (extPattern) void svnIgnorePattern(path, extPattern);
+        void svnIgnoreSharedExtension(focusedPaths(arg, ctx));
       },
     },
     {

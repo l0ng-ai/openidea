@@ -365,6 +365,12 @@ async fn svn_wc_ops_ignore_property_diff_cleanup_update_options_and_url() {
     svn::svn_ignore_pattern(&host, "main", ignored.clone(), "*.log".into()).await.unwrap();
     assert!(vcs::vcs_status(&host, "main").await.unwrap().iter().all(|f| f.rel_path != "build.log"));
 
+    // Ignoring a new unversioned directory sets svn:ignore on its versioned parent directory.
+    let new_dir = root.join("unversioned-dir");
+    std::fs::create_dir_all(&new_dir).unwrap();
+    svn::svn_ignore_pattern(&host, "main", new_dir.clone(), "unversioned-dir".into()).await.unwrap();
+    assert!(vcs::vcs_status(&host, "main").await.unwrap().iter().all(|f| f.rel_path != "unversioned-dir"));
+
     let untracked = root.join("scratch.tmp");
     std::fs::write(&untracked, "tmp").unwrap();
     svn::svn_cleanup_options(
