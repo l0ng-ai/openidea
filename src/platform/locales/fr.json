@@ -188,7 +188,7 @@
   "menu.completion": "Complétion de code",
   "menu.folding": "Pliage",
   "menu.code.foldSelection": "Plier la sélection / supprimer la région",
-  "menu.git": "Git",
+  "menu.git": "{vcs, select, svn {SVN} vcs {VCS} other {Git}}",
   "menu.help": "Aide",
   "menu.mainMenu": "Menu principal",
   "window.caption.minimize": "Réduire",

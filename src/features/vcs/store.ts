@@ -150,7 +150,15 @@ export function annotateLabel(path: string | null | undefined): string {
 
 /** Keeps [`setOtherVcsRoots`] in step with the project's roots (Enable Git integration leaves them). */
 export function trackOtherVcsRoots(): () => void {
-  const sync = (s: VcsState) => setOtherVcsRoots(s.roots.some((root) => kindOf(s, root) !== "git"));
+  const sync = (s: VcsState) => {
+    const kinds = new Set(s.roots.map((root) => kindOf(s, root)));
+    const [only] = kinds;
+    const menu = kinds.size > 1 ? "vcs" : only === "subversion" ? "svn" : only === "perforce" ? "vcs" : "git";
+    setOtherVcsRoots(
+      [...kinds].some((kind) => kind !== "git"),
+      menu,
+    );
+  };
   sync(useVcs.getState());
   const off = useVcs.subscribe(sync);
   return () => {

@@ -16854,11 +16854,18 @@ export type SvnProperty = {
 	value: string,
 };
 
-/**  Where a working copy points: VCS › Subversion › Relocate shows the current URL. */
+/**
+ *  Where a working copy points (VCS › Subversion › Relocate shows the current URL), and what
+ *  the Working Copies tab shows of it.
+ */
 export type SvnRepositoryInfo = {
 	url: string,
 	rootUrl: string,
+	uuid: string,
 	revision: number | null,
+	depth: string,
+	/**  The oldest svn release that reads the working copy (`1.8`); `None` before svn 1.15. */
+	format: string | null,
 };
 
 /**  Settings › Version Control › Subversion (`vcs.svn`). */

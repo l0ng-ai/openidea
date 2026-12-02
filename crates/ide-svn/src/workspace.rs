@@ -25,6 +25,7 @@ const WRITERS: &[&str] = &[
     "changelist",
     "propset",
     "propdel",
+    "patch",
     "lock",
     "unlock",
     "relocate",
@@ -47,6 +48,10 @@ pub struct Repository {
     pub path: String,
     /// The revision of the working-copy root.
     pub revision: Option<u64>,
+    /// The working-copy root's depth (`infinity`, `immediates`, `files`, `empty`).
+    pub depth: String,
+    /// The oldest svn release that reads the working copy (`1.8`), when svn tells it.
+    pub format: Option<String>,
 }
 
 /// Where a repository path sits in the standard `trunk` / `branches` / `tags` layout.
@@ -605,6 +610,8 @@ fn repository(info: &xml::Info) -> Repository {
         uuid: info.repository_uuid.clone(),
         path: if path.is_empty() { "/".into() } else { unescape_url(path) },
         revision: info.revision,
+        depth: info.depth.clone(),
+        format: info.format.clone(),
     }
 }
 
