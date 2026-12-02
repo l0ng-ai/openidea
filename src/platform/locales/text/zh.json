@@ -11996,5 +11996,7 @@
   "Add source": "添加源",
   "Credentials are handled by dotnet and its credential providers; the IDE does not store them.": "凭据由 dotnet 及其凭据提供程序处理，IDE 不保存。",
   "Refresh NuGet Package Sources": "刷新 NuGet 包源",
-  "Change NuGet Package Source": "修改 NuGet 包源"
+  "Change NuGet Package Source": "修改 NuGet 包源",
+  "Remove credentials from the package source URL before adding it.": "添加前，请先删除包源 URL 中的凭据信息。",
+  "Choose the NuGet.Config file that defines this source to change it.": "要修改此源，请选择定义该源的 NuGet.Config 文件。"
 }

@@ -15,6 +15,7 @@ async function stubSources(page: Parameters<typeof installDotnetHost>[0]) {
     ({ config, userConfig }) => {
       const sources = [
         { name: "local", url: "/dev/acme/feed", enabled: true },
+        { name: "shared", url: "https://pkgs.example.com/v3/index.json", enabled: true },
         // A password inside the URL: the window must not show it.
         { name: "private", url: "https://bob:s3cret-pw@pkgs.example.com/v3/index.json", enabled: false },
       ];
@@ -24,10 +25,18 @@ async function stubSources(page: Parameters<typeof installDotnetHost>[0]) {
         // Other windows of the NuGet view (central package state) ask MSBuild too.
         if (args[0] === "msbuild") return '{"Properties":{},"Items":{}}';
         if (args[1] === "config") return `${config}\n${userConfig}\n`;
-        if (verb === "list")
-          return `Registered Sources:\n\n${sources
+        if (verb === "list") {
+          const target = args.at(-1);
+          const listed =
+            target === config
+              ? sources.filter((s) => s.name !== "shared")
+              : target === userConfig
+                ? sources.filter((s) => s.name === "shared")
+                : sources;
+          return `Registered Sources:\n\n${listed
             .map((s, i) => `  ${i + 1}.  ${s.name} [${s.enabled ? "Enabled" : "Disabled"}]\n      ${s.url}`)
             .join("\n")}\n`;
+        }
         if (verb === "add") sources.push({ name: args[args.indexOf("--name") + 1]!, url: args[3]!, enabled: true });
         else if (verb === "remove")
           sources.splice(
@@ -54,6 +63,9 @@ test("lists the effective sources, masks URL credentials and toggles a source in
   await expect(list).toContainText("https://***@pkgs.example.com");
   await expect(page.getByText("s3cret-pw")).toHaveCount(0);
   await expect(page.getByLabel("NuGet.Config file")).toHaveValue(CONFIG);
+  await expect(
+    list.getByRole("listitem").filter({ hasText: "shared" }).getByRole("button", { name: "Disable" }),
+  ).toBeDisabled();
   await shot(page, "d1-sources", list.getByText(/private/));
   await list.getByRole("listitem").filter({ hasText: "private" }).getByRole("button", { name: "Enable" }).click();
   await expect
@@ -91,6 +103,9 @@ test("adds and removes a source; the user-wide file is a labelled, explicit choi
   await page.getByLabel("NuGet.Config file").selectOption(USER_CONFIG);
   await expect(page.getByRole("status")).toContainText("every project");
   await shot(page, "d1-user-wide", page.getByRole("status"));
+  await expect(
+    list.getByRole("listitem").filter({ hasText: "shared" }).getByRole("button", { name: "Disable" }),
+  ).toBeEnabled();
   await page.getByLabel("NuGet.Config file").selectOption(CONFIG);
   await list.getByRole("listitem").filter({ hasText: "team" }).getByRole("button", { name: "Remove" }).click();
   await expect
@@ -115,5 +130,5 @@ test("a failing dotnet command shows its message and keeps the list", async ({ w
     .getByRole("button", { name: "Remove" })
     .click();
   await expect(page.getByRole("alert")).toContainText("Unable to find a source");
-  await expect(page.getByRole("list", { name: "Package sources" }).getByRole("listitem")).toHaveCount(2);
+  await expect(page.getByRole("list", { name: "Package sources" }).getByRole("listitem")).toHaveCount(3);
 });

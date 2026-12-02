@@ -53,6 +53,10 @@ describe("choosing the NuGet.Config to write", () => {
     expect(first).toEqual({ path: "/w/NuGet.Config", scope: "workspace", exists: false });
     expect(second!.scope).toBe("user");
   });
+  it("keeps distinct POSIX directories separate", () => {
+    const files = configChoices(["/home/user/project/NuGet.Config"], "/home/user/Project");
+    expect(files.map((file) => file.scope)).toEqual(["workspace", "user"]);
+  });
   it("matches Windows paths case-insensitively", () => {
     expect(configChoices(["c:\\Repo\\nuget.config"], "C:\\Repo")[0]!.scope).toBe("workspace");
   });

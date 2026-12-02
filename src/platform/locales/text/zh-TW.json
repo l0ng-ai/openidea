@@ -9663,5 +9663,18 @@
   "unsupported manifest": "不支援的清單格式",
   "Plugins installed by each agent harness, grouped by harness and scope. Changes update the harness's own configuration without staging or converting plugin files.": "依代理與作用域顯示各代理原生安裝的外掛。變更會寫入目標代理自己的設定，不會暫存或轉換外掛檔案。",
   "Replace the existing plugin directory": "取代既有的外掛目錄",
-  "Copilot enables plugins for one repository only when they come from a marketplace.": "Copilot 僅能為單一儲存庫啟用來自外掛市場的外掛。"
+  "Copilot enables plugins for one repository only when they come from a marketplace.": "Copilot 僅能為單一儲存庫啟用來自外掛市場的外掛。",
+  "Package sources": "套件來源",
+  "Write changes to": "將變更寫入",
+  "NuGet.Config file": "NuGet.Config 檔案",
+  "User-wide: {path}": "使用者層級：{path}",
+  "This file applies to every project of this user.": "此檔案適用於此使用者的所有專案。",
+  "Source name": "來源名稱",
+  "Source URL or folder": "來源網址或資料夾",
+  "Add source": "新增來源",
+  "Credentials are handled by dotnet and its credential providers; the IDE does not store them.": "認證由 dotnet 及其認證提供者處理，IDE 不會儲存。",
+  "Refresh NuGet Package Sources": "重新整理 NuGet 套件來源",
+  "Change NuGet Package Source": "變更 NuGet 套件來源",
+  "Remove credentials from the package source URL before adding it.": "新增前，請先移除套件來源網址中的認證資訊。",
+  "Choose the NuGet.Config file that defines this source to change it.": "若要變更此來源，請選擇定義該來源的 NuGet.Config 檔案。"
 }
