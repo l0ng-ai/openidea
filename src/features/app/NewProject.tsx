@@ -153,6 +153,8 @@ const APPLE_PLATFORMS: readonly { id: string; label: string }[] = [
   { id: "macos", label: "macOS" },
 ];
 const isXcodeTemplate = (g: GeneratorInfo | null | undefined) => !!g && g.platforms.length > 0;
+/** What finds the Xcode Project entry in the generator search, besides its templates' names. */
+const XCODE_KEYWORDS = ["xcode project", "ios", "ipados", "macos", "apple", "iphone", "ipad", "swiftui", "app"];
 
 /**
  * Generators in list order, with a heading per group. The Xcode templates are one entry, where
@@ -162,7 +164,7 @@ function groupedEntries(catalog: readonly GeneratorInfo[], query: string) {
   const q = query.trim().toLowerCase();
   const matches = (g: GeneratorInfo) =>
     !q || g.name.toLowerCase().includes(q) || g.group.toLowerCase().includes(q) || g.id.includes(q);
-  const xcodeMatches = !q || ["xcode", "ios", "macos", "apple"].some((w) => w.includes(q) || q.includes(w));
+  const xcodeMatches = !q || XCODE_KEYWORDS.some((w) => w.includes(q));
   const groups = new Map<string, GeneratorInfo[]>();
   let xcodeListed = false;
   for (const g of catalog) {

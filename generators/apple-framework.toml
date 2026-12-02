@@ -102,6 +102,8 @@ DerivedData/
 .build/
 *.xcuserstate
 .DS_Store
+# Written by the IDE with paths of this machine.
+buildServer.json
 '''
 
 [[files]]

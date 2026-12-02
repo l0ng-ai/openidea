@@ -261,6 +261,18 @@ describe("File › New Project… Xcode Project", () => {
     expect(screen.getByText("No templates match the filter")).toBeInTheDocument();
   });
 
+  it("finds the Xcode Project entry by platform, framework and template words", async () => {
+    render(<NewProjectOverlay />);
+    act(() => showNewProject());
+    const search = await screen.findByLabelText("Search generators");
+    for (const q of ["iOS", "macOS", "App", "SwiftUI", "Xcode", "framework"]) {
+      fireEvent.change(search, { target: { value: q } });
+      expect(screen.getAllByRole("option", { name: "Xcode Project" }), q).toHaveLength(1);
+    }
+    fireEvent.change(search, { target: { value: "django" } });
+    expect(screen.queryByRole("option", { name: "Xcode Project" })).toBeNull();
+  });
+
   it("goes on to the options, previews the bundle identifier and submits the platform", async () => {
     await openChooser();
     fireEvent.click(screen.getByRole("tab", { name: "Multiplatform" }));
