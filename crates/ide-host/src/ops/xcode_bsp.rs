@@ -227,8 +227,18 @@ pub enum XcodeIndexBuild {
     Failed { message: String },
 }
 
-/// Project roots with a background build running, so a second check doesn't start another.
-static RUNNING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+/// Project roots with a background build running and the token that stops it: a second check
+/// doesn't start another, and Run stops it ([`stop_index_build`]).
+static RUNNING: std::sync::Mutex<Vec<(PathBuf, CancellationToken)>> = std::sync::Mutex::new(Vec::new());
+
+/// Stops `root`'s background build, if one runs: an Xcode run, test or clean is about to build
+/// in the same DerivedData and would otherwise wait for it at its low priority. The run's build
+/// carries on from what it built.
+pub(crate) fn stop_index_build(root: &Path) {
+    for (_, cancel) in RUNNING.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(r, _)| r == root) {
+        cancel.cancel();
+    }
+}
 
 /// Builds what Run builds (its first configuration, for its destination) at low priority
 /// (`taskpolicy -c utility`), when the project's xcode-build-server config has no build log to
@@ -243,17 +253,19 @@ pub async fn xcode_index_build(host: &Host, window: &str) -> IdeResult<XcodeInde
     if has_build_log(&build_root) || !cfg!(target_os = "macos") {
         return Ok(XcodeIndexBuild::NotNeeded);
     }
+    // Also stopped when the project closes.
+    let cancel = project.closed.child_token();
     {
         let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-        if running.contains(&root) {
+        if running.iter().any(|(r, _)| r == &root) {
             return Ok(XcodeIndexBuild::NotNeeded);
         }
-        running.push(root.clone());
+        running.push((root.clone(), cancel.clone()));
     }
-    let (sink, closed) = (project.sink.clone(), project.closed.clone());
+    let sink = project.sink.clone();
     let dir = root.clone();
-    let result = super::blocking(move || index_build(&dir, &build_root, &sink, &closed)).await;
-    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| r != &root);
+    let result = super::blocking(move || index_build(&dir, &build_root, &sink, &cancel)).await;
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(r, _)| r != &root);
     let result = result?;
     if matches!(result, XcodeIndexBuild::Built | XcodeIndexBuild::Failed { .. }) {
         for server in project.lsp.servers().into_iter().filter(|s| s.name == "sourcekit-lsp") {
@@ -270,13 +282,12 @@ fn index_build(
     root: &Path,
     build_root: &Path,
     sink: &ide_core::SharedSink,
-    closed: &CancellationToken,
+    cancel: &CancellationToken,
 ) -> IdeResult<XcodeIndexBuild> {
     let params = ide_run::xcode::first_run_params(root)
         .ok_or_else(|| IdeError::unavailable("The Xcode project has no scheme to build"))?;
     let scheme = params.get("scheme").cloned().unwrap_or_default();
     let task = TaskId::next();
-    let cancel = CancellationToken::new();
     let _cancel_handle = ide_core::task::on_cancel(task, {
         let cancel = cancel.clone();
         move || cancel.cancel()
@@ -291,7 +302,7 @@ fn index_build(
             cancellable: !done,
         });
     };
-    let stopped = || cancel.is_cancelled() || closed.is_cancelled();
+    let stopped = || cancel.is_cancelled();
     progress(Some("Reading build settings…".into()), false);
     let result = (|| {
         // The same destination Run picks, so Run reuses what this builds.
@@ -529,6 +540,17 @@ mod tests {
         )
         .unwrap();
         assert!(has_build_log(&dd));
+    }
+
+    #[test]
+    fn a_run_stops_the_background_build_of_its_project_only() {
+        let (mine, other) = (CancellationToken::new(), CancellationToken::new());
+        let (a, b) = (PathBuf::from("/a11-test/App"), PathBuf::from("/a11-test/Other"));
+        RUNNING.lock().unwrap().extend([(a.clone(), mine.clone()), (b.clone(), other.clone())]);
+        stop_index_build(&a);
+        RUNNING.lock().unwrap().retain(|(r, _)| r != &a && r != &b);
+        assert!(mine.is_cancelled());
+        assert!(!other.is_cancelled());
     }
 
     #[test]
