@@ -1,10 +1,11 @@
 """Runs a script, module (-m) or code (-c) under a profiler for the IDE's Profile action.
 
-Usage: python python_profile.py cprofile <out dir> [--stop <pipe>] (<script> | -m <module> | -c <code>) [args...]
+Usage: python python_profile.py (cprofile | yappi) <out dir> [--stop <pipe>] (<script> | -m <module> | -c <code>) [args...]
 
 Runs the target as `python <target>` would (it is `__main__` until the process exits, its
 exit code is kept) and writes <out>/profile.pstats when it ends, also when Stop interrupts
-it (KeyboardInterrupt).
+it (KeyboardInterrupt). yappi (wall clock, so a coroutine's time includes its awaits, every
+thread) also writes <out>/thread-<id>.pstats per thread and <out>/threads.json.
 `--stop`: where Stop cannot interrupt the process itself (Windows), its stop command opens
 this named pipe (a FIFO elsewhere); the profile is then saved and the run interrupted.
 """
@@ -116,13 +117,39 @@ def cprofile(out):
     return profiler.enable, save
 
 
+def yappi_profiler(out):
+    import json
+
+    import yappi
+
+    yappi.set_context_name_callback(lambda: threading.current_thread().name)
+    yappi.set_clock_type("wall")
+
+    def start():
+        # Every thread that starts afterwards; the watcher and this launcher's own frames are older.
+        yappi.start(builtins=True)
+
+    def save():
+        yappi.stop()
+        yappi.get_func_stats().save(os.path.join(out, "profile.pstats"), type="pstat")
+        threads = []
+        for t in yappi.get_thread_stats():
+            stats = yappi.get_func_stats(filter={"ctx_id": t.id})
+            stats.save(os.path.join(out, "thread-%d.pstats" % t.id), type="pstat")
+            threads.append({"id": t.id, "name": t.name, "total": t.ttot})
+        with open(os.path.join(out, "threads.json"), "w") as f:
+            json.dump(threads, f)
+
+    return start, save
+
+
 def main():
     args = sys.argv[1:]
     profiler, out, target = args[0], args[1], args[2:]
     stop_file = None
     if target[:1] == ["--stop"]:
         stop_file, target = target[1], target[2:]
-    start, save = {"cprofile": cprofile}[profiler](out)
+    start, save = {"cprofile": cprofile, "yappi": yappi_profiler}[profiler](out)
     save = Once(save)
     if stop_file:
         # The watcher blocks before profiling starts, so it stays out of the profile.

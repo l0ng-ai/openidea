@@ -34,6 +34,7 @@ const profile: Profile = {
   ],
   methods: [],
   calls: [],
+  threads: [],
 };
 
 function cfg(command: string, args: string[], kind = "shell"): RunConfig {

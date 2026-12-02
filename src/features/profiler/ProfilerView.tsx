@@ -5,8 +5,8 @@
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
-import type { Profile } from "@/platform/ipc";
-import { Button, EmptyState, Icon, IconButton, Input, Tabs, Tree, T } from "@/ui";
+import { call, commands, type Profile } from "@/platform/ipc";
+import { Button, EmptyState, Icon, IconButton, Input, Select, Tabs, Tree, T } from "@/ui";
 import { editorService } from "@/workbench/contributions";
 import { executeAction } from "@/platform/actions";
 import {
@@ -21,7 +21,14 @@ import {
   share,
   type CallSite,
 } from "./model";
-import { activeSnapshot, closeSnapshot, useProfiler, type ProfilerTab } from "./store";
+import {
+  activeSnapshot,
+  closeSnapshot,
+  setSnapshotThread,
+  useProfiler,
+  type ProfilerTab,
+  type Snapshot,
+} from "./store";
 import styles from "./Profiler.module.css";
 import { useTx } from "@/platform/i18n";
 
@@ -395,6 +402,36 @@ function CallSiteList({
   );
 }
 
+/** "All threads merged" and each thread of a yappi run, busiest first. */
+function ThreadSelect({ snapshot }: { snapshot: Snapshot }) {
+  const tx = useTx();
+  const { spec, profile } = snapshot;
+  if (!spec || spec.kind !== "pythonRun" || profile.threads.length < 2) return null;
+  const options = [
+    { value: "all", label: tx("All threads merged") },
+    ...profile.threads.map((t) => ({
+      value: String(t.id),
+      label: `${t.name} (${formatWeight((t.total ?? 0) * 1000, "ms")})`,
+    })),
+  ];
+  const select = (v: string) => {
+    const thread = v === "all" ? null : Number(v);
+    void call(commands.profilerCollect({ ...spec, thread }))
+      // The other thread's own list stays: the selector lists every thread of the run.
+      .then((p) => setSnapshotThread(snapshot.id, { ...p, threads: profile.threads }, thread))
+      .catch(() => undefined);
+  };
+  return (
+    <Select
+      aria-label="Thread"
+      variant="ghost"
+      value={snapshot.thread == null ? "all" : String(snapshot.thread)}
+      options={options}
+      onChange={select}
+    />
+  );
+}
+
 export function ProfilerView() {
   const tx = useTx();
   const snapshot = useProfiler((s) => activeSnapshot(s));
@@ -432,6 +469,7 @@ export function ProfilerView() {
             { id: "methods", label: "Method List" },
           ]}
         />
+        <ThreadSelect snapshot={snapshot} />
         <span className={styles.muted}>{profileSummary(profile, tx)}</span>
         {tab !== "tree" && (
           <Input

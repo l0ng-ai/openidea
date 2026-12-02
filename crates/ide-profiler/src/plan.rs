@@ -4,8 +4,10 @@ use crate::{ProfileMode, ProfilePrepared, ProfileSpec, ProfilerInstall};
 use ide_run::RunConfig;
 use ide_run::wrap::{self, program_name};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 const ASYNC_PROFILER_HOME: &str = "https://github.com/async-profiler/async-profiler/releases";
+const YAPPI_HOME: &str = "https://github.com/sumerc/yappi";
 const PY_SPY_HOME: &str = "https://github.com/benfred/py-spy";
 const PYTHON_LAUNCHER: &str = include_str!("python_profile.py");
 
@@ -96,25 +98,23 @@ fn python(
     let beside =
         Path::new(&py.interpreter[0]).parent().map(|d| d.join(if cfg!(windows) { "py-spy.exe" } else { "py-spy" }));
     let found = beside.filter(|p| p.is_file()).or_else(|| wrap::find_tool("py-spy", config, dir, root));
+    // yappi imported by the interpreter itself: it profiles every thread and coroutine.
+    let yappi = match profiler {
+        "cprofile" | "py-spy" => false,
+        _ => has_yappi(config, dir, &py),
+    };
+    if yappi {
+        return python_launcher(config, dir, out, py, "yappi", "yappi");
+    }
+    if profiler == "yappi" {
+        return missing_python_tool("yappi", YAPPI_HOME, dir, &py);
+    }
     let py_spy = match (profiler, found) {
         ("cprofile", _) => return cprofile(config, dir, out, py),
         ("py-spy", Some(found)) => found,
         // On macOS py-spy samples only as root, which a run from the IDE isn't.
         (_, Some(found)) if !cfg!(target_os = "macos") => found,
-        ("py-spy", None) => {
-            let install = (py.manager.is_none()).then(|| {
-                let mut argv = py.interpreter.clone();
-                argv.extend([s("-m"), s("pip"), s("install"), s("py-spy")]);
-                let (command, args) = argv.split_first().map(|(c, a)| (c.clone(), a.to_vec())).unwrap_or_default();
-                ProfilerInstall { command, args, cwd: Some(dir.to_path_buf().into()) }
-            });
-            return ProfilePrepared::MissingTool {
-                tool: s("py-spy"),
-                message: s("Profiling Python with py-spy needs py-spy."),
-                install,
-                homepage: Some(PY_SPY_HOME.into()),
-            };
-        }
+        ("py-spy", None) => return missing_python_tool("py-spy", PY_SPY_HOME, dir, &py),
         _ => return cprofile(config, dir, out, py),
     };
     let mut args = vec![
@@ -139,6 +139,35 @@ fn python(
         mode: ProfileMode::Cpu,
     };
     ready("py-spy", launch, spec)
+}
+
+/// Whether the run's interpreter (`uv run python`, a virtualenv's) can import yappi.
+fn has_yappi(config: &RunConfig, dir: &Path, py: &wrap::PythonCommand) -> bool {
+    let Some((command, args)) = py.interpreter.split_first() else { return false };
+    ide_core::process::prepare(&mut Command::new(command))
+        .args(args)
+        .args(["-c", "import yappi"])
+        .current_dir(dir)
+        .envs(&config.env)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// Profiling needs `tool`, which `pip install` puts into the interpreter's environment;
+/// where a project manager (uv, poetry) owns the environment the user adds it there.
+fn missing_python_tool(tool: &str, homepage: &str, dir: &Path, py: &wrap::PythonCommand) -> ProfilePrepared {
+    let install = py.manager.is_none().then(|| {
+        let mut argv = py.interpreter.clone();
+        argv.extend([s("-m"), s("pip"), s("install"), s(tool)]);
+        let (command, args) = argv.split_first().map(|(c, a)| (c.clone(), a.to_vec())).unwrap_or_default();
+        ProfilerInstall { command, args, cwd: Some(dir.to_path_buf().into()) }
+    });
+    ProfilePrepared::MissingTool {
+        tool: s(tool),
+        message: format!("Profiling Python with {tool} needs {tool}."),
+        install,
+        homepage: Some(homepage.into()),
+    }
 }
 
 /// Runs the script, module or `-c` code under cProfile with the configuration's own interpreter
@@ -174,8 +203,12 @@ fn python_launcher(
     }
     argv.extend(py.target);
     (launch.command, launch.args) = argv.split_first().map(|(c, a)| (c.clone(), a.to_vec())).unwrap_or_default();
-    let spec =
-        ProfileSpec::PythonRun { profiler: s(profiler), dir: out.to_path_buf().into(), root: dir.to_path_buf().into() };
+    let spec = ProfileSpec::PythonRun {
+        profiler: s(profiler),
+        dir: out.to_path_buf().into(),
+        root: dir.to_path_buf().into(),
+        thread: None,
+    };
     ready(profiler, launch, spec)
 }
 
@@ -420,7 +453,7 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(dir.path().join("python_profile.py")).unwrap(), PYTHON_LAUNCHER);
         let (out, root) = (dir.path().to_path_buf().into(), dir.path().to_path_buf().into());
-        assert_eq!(spec, ProfileSpec::PythonRun { profiler: "cProfile".into(), dir: out, root });
+        assert_eq!(spec, ProfileSpec::PythonRun { profiler: "cProfile".into(), dir: out, root, thread: None });
         assert_eq!(launch.extras.stop_command.is_some(), cfg!(windows));
 
         // py-spy installed: Automatic takes it except on macOS, where it would need root.
@@ -429,6 +462,27 @@ mod tests {
         assert_eq!(python_plan(&c, dir.path(), "auto").0, auto);
         assert_eq!(python_plan(&c, dir.path(), "cprofile").0, "cProfile");
         assert_eq!(python_plan(&c, dir.path(), "py-spy").0, "py-spy");
+    }
+
+    #[test]
+    fn choosing_yappi_without_it_offers_to_install_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let python = dir.path().join("python").to_string_lossy().into_owned();
+        std::fs::write(&python, "").unwrap();
+        let c = cfg("python", &python, &["main.py"]);
+        match prepare(dir.path(), &c, dir.path(), ProfileMode::Cpu, "yappi") {
+            ProfilePrepared::MissingTool { tool, install: Some(i), .. } => {
+                assert_eq!(tool, "yappi");
+                assert_eq!((i.command, i.args), (python, v(&["-m", "pip", "install", "yappi"])));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Under uv the project's manager owns the environment: no pip command.
+        let uv = cfg("python", "uv", &["run", "python", "main.py"]);
+        assert!(matches!(
+            prepare(dir.path(), &uv, dir.path(), ProfileMode::Cpu, "yappi"),
+            ProfilePrepared::MissingTool { install: None, .. }
+        ));
     }
 
     #[test]

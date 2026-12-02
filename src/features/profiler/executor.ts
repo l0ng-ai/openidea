@@ -91,7 +91,13 @@ async function prepare(config: RunConfig, mode: ProfileMode): Promise<ExecutorLa
       void (async () => {
         try {
           const profile = await call(commands.profilerCollect(spec));
-          addSnapshot(config.name, profile, mode === "liveObjects" ? liveNotice(stopped) : treeNotice(profile));
+          addSnapshot(
+            config.name,
+            profile,
+            mode === "liveObjects" ? liveNotice(stopped) : treeNotice(profile),
+            undefined,
+            spec,
+          );
           try {
             toolWindowService().show("profiler", true);
           } catch {

@@ -194,6 +194,16 @@ jobs:
         with:
           path: ${{ runner.temp }}/jbuild-maven-repository
           key: ${{ steps.jbuild-maven-cache.outputs.cache-primary-key }}
+      # python_yappi.rs profiles real runs; without yappi in an interpreter those tests return early.
+      - uses: actions/setup-python@v5
+        if: runner.environment == 'github-hosted'
+        with: { python-version: "3.12" }
+      - name: Install yappi for the Python profiler tests
+        if: runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          python -m pip install yappi
+          echo "YAPPI_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
       - run: cargo nextest run --workspace --no-fail-fast
       - name: Remote backend with Docker Compose
         # Self-hosted runner containers do not mount /var/run/docker.sock (scripts/selfhost-runner/README.md).
