@@ -3563,6 +3563,8 @@ export type AgentImage = {
 	/**  Base64, without a `data:` prefix. */
 	data: string,
 	name: string | null,
+	/**  The `[Image #n]` label in the prompt text for an inline attachment. */
+	inlineNumber?: number | null,
 };
 
 /**  Recovery metadata recorded when an active turn was interrupted before finishing. */
@@ -5993,6 +5995,7 @@ export type CMakeSettings = CMakeSettings_Serialize | CMakeSettings_Deserialize;
 
 /**  Absent profiles retain automatic discovery for existing projects. */
 export type CMakeSettings_Deserialize = {
+	/**  Serialized as `null` when absent, so `cmake.profiles` stays a known settings key. */
 	profiles?: CMakeProfile_Deserialize[] | null,
 	/**
 	 *  `true` ignores `CMakePresets.json` / `CMakeUserPresets.json`; otherwise every visible
@@ -6013,6 +6016,7 @@ export type CMakeSettings_Deserialize = {
 
 /**  Absent profiles retain automatic discovery for existing projects. */
 export type CMakeSettings_Serialize = {
+	/**  Serialized as `null` when absent, so `cmake.profiles` stays a known settings key. */
 	profiles?: CMakeProfile_Serialize[] | null,
 	/**
 	 *  `true` ignores `CMakePresets.json` / `CMakeUserPresets.json`; otherwise every visible
