@@ -118,7 +118,7 @@ it("shows the service port announced by a debug session's application", () => {
   appendConsole(1, "stdout", "Tomcat started on port 8080 (http) with context path '/'\n");
   useDebugRunSessions.setState({ serviceSessions: [summary(1, { httpPort: 8080 })] });
   render(<ServicesTreeView />);
-  expect(within(screen.getByRole("tree")).getByText(":8080")).toBeTruthy();
+  expect(within(screen.getByRole("tree")).getByText(":8080/")).toBeTruthy();
 });
 
 it("debugs a service in place without switching to the Debug tool window", async () => {
