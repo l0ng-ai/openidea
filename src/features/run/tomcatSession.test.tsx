@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import type { RunConfig } from "@/platform/ipc";
 import { resetRuns, startRun, useRun, type RunSession } from "./store";
 import { SessionPanel } from "./RunView";
-import { onTomcatOutputLine, onTomcatSessionExit, useTomcatSessions } from "./tomcatSession";
+import { onTomcatOutputLine, onTomcatSessionExit, refreshTomcatDeployments, useTomcatSessions } from "./tomcatSession";
 
 const ipcMocks = vi.hoisted(() => ({
   runStart: vi.fn(async () => ({ status: "ok" as const, data: { id: 101, pty: false } })),
@@ -237,5 +237,25 @@ describe("TomcatSessionPanel", () => {
     const state = useTomcatSessions.getState().sessions[session.id]!;
     expect(state.serverReady).toBe(true);
     expect(state.startupMs).toBe(412);
+  });
+
+  it("keeps a failed deployment through localized readiness and descriptor refresh", async () => {
+    const cfg = tomcatConfig();
+    const session = (await startRun(cfg))!;
+    onTomcatOutputLine(
+      session.id,
+      cfg,
+      "SEVERE Error deploying deployment descriptor [/tmp/base/conf/Catalina/localhost/demo.xml]",
+    );
+    onTomcatOutputLine(
+      session.id,
+      cfg,
+      "信息 [main] org.apache.catalina.startup.Catalina.start 服务器在[412]毫秒内启动",
+    );
+    await refreshTomcatDeployments(session.id, cfg);
+
+    const state = useTomcatSessions.getState().sessions[session.id]!;
+    expect(state.serverReady).toBe(true);
+    expect(state.deployments[0]).toMatchObject({ status: "failed", error: expect.stringContaining("SEVERE") });
   });
 });
