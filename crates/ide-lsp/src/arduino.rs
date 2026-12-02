@@ -52,7 +52,9 @@ impl LspManager {
         let project = self.project_root_for(path);
         if sketch_root(&project, path).is_some() {
             let server = self.server_for(cfg, &LanguageId::new("arduino"), path);
-            server.add_language(language);
+            if server.add_language(language) {
+                server.announce_languages(&self.sink);
+            }
             let mut servers = vec![server];
             servers.extend(
                 self.language_servers(language)

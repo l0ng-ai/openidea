@@ -296,11 +296,31 @@ impl Server {
         true
     }
 
-    pub fn add_language(&self, language: &LanguageId) {
+    /// Whether `language` was new to this instance.
+    pub fn add_language(&self, language: &LanguageId) -> bool {
         let mut langs = self.languages.lock();
-        if !langs.contains(language) {
-            langs.push(language.clone());
+        if langs.contains(language) {
+            return false;
         }
+        langs.push(language.clone());
+        true
+    }
+
+    /// Reports the current status again while the server runs, so the UI's list of the
+    /// languages it serves (`LspManager::servers`) catches up with one it was given since.
+    pub fn announce_languages(&self, sink: &SharedSink) {
+        let (status, message) = self.status.lock().clone();
+        if !matches!(status, ServerStatus::Starting | ServerStatus::Ready | ServerStatus::Busy) {
+            return;
+        }
+        let event = IdeEvent::LanguageServer {
+            server: self.id,
+            name: self.name.clone(),
+            label: self.display_name(),
+            status,
+            message,
+        };
+        self.emit(sink, event);
     }
 
     pub fn languages(&self) -> Vec<LanguageId> {
