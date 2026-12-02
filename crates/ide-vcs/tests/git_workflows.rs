@@ -42,6 +42,9 @@ fn configure(dir: &Path) {
     ] {
         git_in(dir, &["config", k, v]);
     }
+    if cfg!(windows) {
+        git_in(dir, &["config", "core.longpaths", "true"]);
+    }
 }
 
 impl Fixture {
@@ -3711,8 +3714,7 @@ fn blocked_restore_keeps_the_deletion_record_for_the_next_attempt() {
 }
 
 /// A folder and file name whose 700 paths overflow one command line (32,000 chars on Windows,
-/// 120,000 elsewhere), while each absolute path stays within Windows' 260-char `MAX_PATH`,
-/// which Git for Windows enforces without `core.longpaths`.
+/// 120,000 elsewhere).
 fn overlong_names() -> (String, String) {
     if cfg!(windows) { ("f".repeat(40), "n".repeat(60)) } else { ("f".repeat(100), "n".repeat(110)) }
 }
