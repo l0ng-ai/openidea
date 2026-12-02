@@ -87,6 +87,21 @@ impl TrustStore {
         self.state.lock().clone()
     }
 
+    /// Re-reads persisted `project-trust.json` from disk so trust revocations made by another
+    /// OpenIDEA process (e.g. desktop revoking trust while `--scheduler` or `--daemon` runs)
+    /// take effect immediately before scheduled execution.
+    pub fn reload(&self) -> IdeResult<()> {
+        let loaded = match std::fs::read(&self.file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| IdeError::invalid(e.to_string())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(TrustDecisions::default()),
+            Err(e) => Err(e.into()),
+        };
+        let mut state = self.state.lock();
+        let res = loaded.as_ref().map(|_| ()).map_err(Clone::clone);
+        *state = loaded;
+        res
+    }
+
     pub fn trusted(&self, path: &Path) -> IdeResult<bool> {
         let root = dunce::canonicalize(path)?;
         let decisions = self.decisions()?;

@@ -279,6 +279,36 @@ describe("Agents docked view", () => {
       { kind: "action", action: "agents.useToolWindow", icon: "", checked: true },
       { kind: "action", action: "agents.useEditor", icon: "", checked: false },
       { kind: "separator" },
+      { kind: "action", action: "agents.automations", label: "Automations…", icon: "clock" },
+      {
+        kind: "item",
+        id: "automated-runs-filter",
+        label: "Automated Runs",
+        submenu: [
+          {
+            kind: "action",
+            action: "agents.automatedRunsAttention",
+            label: "Active & Needs Input",
+            icon: "",
+            checked: true,
+          },
+          {
+            kind: "action",
+            action: "agents.automatedRunsAll",
+            label: "Show All",
+            icon: "",
+            checked: false,
+          },
+          {
+            kind: "action",
+            action: "agents.automatedRunsHidden",
+            label: "Hide All",
+            icon: "",
+            checked: false,
+          },
+        ],
+      },
+      { kind: "separator" },
       { kind: "action", action: "agents.newTaskGroup", label: "New Group…", icon: "plus" },
       { kind: "action", action: "agents.importSessions", icon: "download" },
     ]);

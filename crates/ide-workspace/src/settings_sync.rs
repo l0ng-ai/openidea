@@ -70,6 +70,7 @@ const NEVER: &[&[&str]] = &[
     &["agents", "skills"],
     &["agents", "memory"],
     &["agents", "plugins"],
+    &["agents", "automations"],
     &["terminal", "shellPath"],
     &["toolDownloads", "githubMirror"],
     &["notifications", "systemNotifications"],

@@ -199,6 +199,10 @@ pub struct AgentTask {
     /// Per-session recovery / network auto-retry window override in minutes (`0` = Off; `None` = inherit global).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_window_mins: Option<u32>,
+    /// Provenance metadata when this task was created or continued by an [`crate::automation::AgentAutomation`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub automation: Option<Box<crate::automation::AgentTaskAutomation>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -454,11 +458,29 @@ pub struct AgentPrompt {
     pub images: Vec<AgentImage>,
 }
 
+/// Provenance carried with a scheduled turn (`SameTask`, `Send Later`, or `/loop`), including
+/// while queued behind a busy turn, so trust and approval ceilings are re-checked at dispatch.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledTurnMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<crate::automation::AutomationPermissionMode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_choices: Vec<AgentConfigChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_schedule_id: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentQueued {
     pub id: String,
     pub prompt: AgentPrompt,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(skip)]
+    pub scheduled: Option<ScheduledTurnMeta>,
 }
 
 /// A setting chosen for a new task, by [`AgentConfigOption::id`].
@@ -920,7 +942,7 @@ pub struct AgentModelCatalog {
 }
 
 /// Streamed to the window that subscribed (`AgentManager::subscribe_as`).
-#[derive(Clone, Debug, Serialize, Type)]
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum AgentEvent {
     /// A task was created or its metadata changed.

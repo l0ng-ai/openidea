@@ -175,6 +175,10 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentPluginSettings)]
     pub plugins: AgentPluginSettings,
+    /// Scheduled agent automations and headless scheduler host policies (`[agents.automations]`).
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentAutomationSettings)]
+    pub automations: AgentAutomationSettings,
 }
 
 impl Default for AgentSettings {
@@ -208,6 +212,7 @@ impl Default for AgentSettings {
             skills: BTreeMap::new(),
             memory: AgentMemorySettings::default(),
             plugins: AgentPluginSettings::default(),
+            automations: AgentAutomationSettings::default(),
         }
     }
 }
@@ -385,6 +390,73 @@ pub struct AgentPluginSettings {
     #[serde(deserialize_with = "or_default", skip_serializing_if = "BTreeMap::is_empty")]
     #[specta(type = BTreeMap<String, AgentPluginEntryPolicy>)]
     pub entries: BTreeMap<String, AgentPluginEntryPolicy>,
+}
+
+/// When OpenIDEA holds an OS idle-sleep assertion during active automation turns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AutomationPreventSleep {
+    /// Prevent idle sleep while plugged into AC power.
+    #[default]
+    Ac,
+    /// Prevent idle sleep whenever an automated turn is running.
+    Always,
+    /// Never hold an idle-sleep assertion.
+    Never,
+}
+
+/// What the scheduler does when one or more scheduled occurrences fell due while asleep or offline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AutomationMisfirePolicy {
+    /// Coalesce all missed occurrences into at most one catch-up run once awake and online.
+    #[default]
+    RunOnce,
+    /// Skip missed occurrences and advance to the next future slot.
+    Skip,
+}
+
+/// Agent automation and headless scheduler settings (`[agents.automations]`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentAutomationSettings {
+    /// Automatically register the headless login/boot scheduler service while at least one
+    /// automation is enabled, and unregister it when none remain enabled.
+    pub auto_start_service: bool,
+    /// Keep the local OpenIDEA host alive in the background when windows close while local
+    /// automations are enabled.
+    pub keep_alive_in_background: bool,
+    /// Prevent system idle sleep while an automated turn is running.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AutomationPreventSleep)]
+    pub prevent_sleep: AutomationPreventSleep,
+    /// Default policy for scheduled occurrences missed during sleep, offline downtime, or reboot.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AutomationMisfirePolicy)]
+    pub misfire_policy: AutomationMisfirePolicy,
+    /// Keep `openidea-server --daemon` alive across disconnects while the remote host has
+    /// enabled scheduled automations.
+    pub keep_remote_daemon_alive: bool,
+    /// Automatically remove temporary automation worktrees when a run finishes with zero diff
+    /// and zero commits.
+    pub auto_clean_worktrees: bool,
+    /// Maximum retained non-clean automation worktrees per automation before pruning oldest
+    /// finished ones.
+    pub max_dirty_worktrees: u32,
+}
+
+impl Default for AgentAutomationSettings {
+    fn default() -> Self {
+        Self {
+            auto_start_service: false,
+            keep_alive_in_background: true,
+            prevent_sleep: AutomationPreventSleep::Ac,
+            misfire_policy: AutomationMisfirePolicy::RunOnce,
+            keep_remote_daemon_alive: true,
+            auto_clean_worktrees: true,
+            max_dirty_worktrees: 5,
+        }
+    }
 }
 
 /// A hand-edited value these settings don't know reads as the default, rather than

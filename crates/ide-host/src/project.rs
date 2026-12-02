@@ -955,7 +955,21 @@ impl Host {
             .with_local_external_tunnels(self.local_database_tunnels),
         );
         let http_history = Arc::new(ide_http::History::new(self.data_dir.join("http-history").join(project_key)));
-        let agents = Arc::new(ide_agent::AgentManager::new(
+        let agents = self.automations.take_or_build_project_agents(self, root, project_key, settings, sink);
+        (db, http_history, agents)
+    }
+
+    pub(crate) fn create_agent_manager(
+        &self,
+        root: &Path,
+        project_key: &str,
+        settings: &Arc<SettingsStore>,
+        sink: &SharedSink,
+        force_git_enabled: Option<bool>,
+    ) -> Arc<ide_agent::AgentManager> {
+        let live_external =
+            self.automations.live_external_task_ids_for((project_key != "__chat_automations__").then_some(root));
+        let agents = Arc::new(ide_agent::AgentManager::new_with_live_tasks(
             ide_agent::AgentPaths {
                 project_root: root.to_path_buf(),
                 store_dir: self.data_dir.join("agents").join(project_key),
@@ -978,11 +992,59 @@ impl Host {
                 })),
             },
             self.runtime.clone(),
+            &live_external,
         ));
         let settings = settings.clone();
         {
             let settings = settings.clone();
+            agents.set_security_hook(Arc::new(move || settings.effective().agent_security));
+        }
+        {
+            let settings = settings.clone();
             agents.set_new_task_approvals_hook(Arc::new(move || settings.effective().agents.new_task_approvals));
+        }
+        {
+            let trust = self.trust.clone();
+            agents.set_repo_trust_hook(Arc::new(move |repo_root| {
+                let _ = trust.reload();
+                trust.window_trusted(repo_root).unwrap_or(false)
+            }));
+        }
+        if project_key != "__chat_automations__" {
+            let trust = self.trust.clone();
+            agents.set_dispatch_trust_hook(Arc::new(move |proj_root, isolation| {
+                let _ = trust.reload();
+                if !trust.window_trusted(proj_root).unwrap_or(false) {
+                    return Err(format!("Paused: project {} is not trusted (Restricted Mode).", proj_root.display()));
+                }
+                if isolation == ide_agent::Isolation::Worktree
+                    && let Ok(Some(canon_repo)) = ide_agent::canonical_repo_root(proj_root)
+                    && !trust.window_trusted(&canon_repo).unwrap_or(false)
+                {
+                    return Err(format!(
+                        "Paused: Git repository {} is not trusted (trust the repository root before running worktree automations).",
+                        canon_repo.display()
+                    ));
+                }
+                Ok(())
+            }));
+        }
+        {
+            let automations = self.automations.clone();
+            let config_dir = self.config_dir.clone();
+            let data_dir = self.data_dir.clone();
+            let home_dir = self.home_dir();
+            let sink_c = sink.clone();
+            agents.set_scheduled_blocked_hook(Arc::new(move |meta, reason| {
+                automations.pause_blocked_scheduled_turn_raw(
+                    &config_dir,
+                    &data_dir,
+                    home_dir.as_deref(),
+                    Some(&sink_c),
+                    meta,
+                    reason,
+                );
+            }));
         }
         {
             let settings = settings.clone();
@@ -990,6 +1052,12 @@ impl Host {
                 let effective = settings.effective();
                 (effective.agents.network_retry_window, effective.agents.resume_interrupted)
             }));
+        }
+        if let Some(git_on) = force_git_enabled {
+            agents.set_git_enabled_hook(Arc::new(move || git_on));
+        } else {
+            let settings = settings.clone();
+            agents.set_git_enabled_hook(Arc::new(move || settings.effective().vcs.git.enabled));
         }
         let approvals = self.mcp_approvals.clone();
         let secrets = self.agent_secrets.clone();
@@ -1050,7 +1118,7 @@ impl Host {
             let mcp_executable = self.mcp_executable.clone();
             agents.set_mcp_executable_hook(Box::new(move || mcp_executable.read().clone()));
         }
-        (db, http_history, agents)
+        agents
     }
 }
 

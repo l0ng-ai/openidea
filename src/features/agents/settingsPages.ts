@@ -3,6 +3,7 @@ import { registerSettingsPages } from "@/workbench/contributions";
 import {
   AGENT_PLUGINS_PAGE,
   AGENTS_GROUP,
+  AUTOMATIONS_PAGE,
   MCP_PAGE,
   MEMORY_PAGE,
   POLICY_PAGE,
@@ -52,6 +53,14 @@ export function activateSettingsPages(): () => void {
       order: 485,
       keywords: ["memory", "memories", "agents.md", "claude.md", "instructions", "rules", "auto memory"],
       component: lazyComponent(() => import("./MemoryPage").then((m) => m.MemoryPage)),
+    },
+    {
+      id: AUTOMATIONS_PAGE,
+      title: "Automations",
+      group: AGENTS_GROUP,
+      order: 488,
+      keywords: ["automations", "cron", "schedule", "loop", "send later", "daemon", "worktree", "reboot"],
+      component: lazyComponent(() => import("./AutomationsSettingsPage").then((m) => m.AutomationsSettingsPage)),
     },
     {
       id: POLICY_PAGE,

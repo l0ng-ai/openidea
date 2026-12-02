@@ -25,10 +25,10 @@ toml_edit.workspace = true
 tracing.workspace = true
 parking_lot.workspace = true
 dunce.workspace = true
+jiff.workspace = true
 uuid.workspace = true
 tempfile.workspace = true
 semver = "1"
-jiff.workspace = true
 sha1 = "0.10"
 
 [target.'cfg(unix)'.dependencies]

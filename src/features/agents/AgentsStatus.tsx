@@ -1,46 +1,159 @@
-/** Status bar widget: tasks waiting for the user / running; opens the most urgent one. */
-import { Icon, Spinner, T } from "@/ui";
+/** Status bar widget: tasks waiting for the user / running, plus active scheduler host popover. */
+import { useRef, useState } from "react";
+import { useTx } from "@/platform/i18n";
+import { Button, Icon, Popup, Spinner, T } from "@/ui";
+import { notifications } from "@/workbench/contributions";
+import {
+  defaultAutomationsBackend,
+  formatShortTimestamp,
+  openAutomations,
+  refreshAutomations,
+  useAutomations,
+  useAutomationsSync,
+} from "./automationsModel";
 import { isInterrupted } from "./model";
 import { openTask, useAgents } from "./store";
 import styles from "./Agents.module.css";
+import autoStyles from "./Automations.module.css";
 
 export function AgentsStatus() {
+  useAutomationsSync();
+  const tx = useTx();
   const tasks = useAgents((s) => s.tasks);
   const unread = useAgents((s) => s.unread);
+  const host = useAutomations((s) => s.snapshot.host);
+  const schedulerBtnRef = useRef<HTMLButtonElement>(null);
+  const [popoverOpen, setPopoverOpen] = useState(false);
+
   const list = [...tasks.values()];
   const unseen = list.filter((t) => unread.has(t.id)).sort((a, b) => (b.updatedMs ?? 0) - (a.updatedMs ?? 0));
   const input = list.filter((t) => t.status === "needsInput");
   const interrupted = list.filter(isInterrupted).sort((a, b) => (b.updatedMs ?? 0) - (a.updatedMs ?? 0));
   const running = list.filter((t) => t.status === "running" || t.status === "starting").length;
-  if (!input.length && !interrupted.length && !running && !unseen.length) return null;
+  const hasTasks = !!(input.length || interrupted.length || running || unseen.length);
+  const hasSchedules = host.activeSchedules > 0 || host.unreadRuns > 0 || host.needsInputRuns > 0;
+  if (!hasTasks && !hasSchedules) return null;
+
   const target =
     input[0] ?? interrupted[0] ?? unseen[0] ?? list.find((t) => t.status === "running" || t.status === "starting");
+
   return (
-    <button type="button" className={styles.statusItem} onClick={() => target && openTask(target.id)}>
-      {input.length > 0 && (
-        <span className={styles.statusPart}>
-          <Icon name="warning" size={13} />
-          {input.length} <T>needs input</T>
-        </span>
+    <>
+      {hasTasks && (
+        <button type="button" className={styles.statusItem} onClick={() => target && openTask(target.id)}>
+          {input.length > 0 && (
+            <span className={styles.statusPart}>
+              <Icon name="warning" size={13} />
+              {input.length} <T>needs input</T>
+            </span>
+          )}
+          {interrupted.length > 0 && (
+            <span className={styles.statusPart}>
+              <Icon name="pause" size={13} className={styles.interrupted} />
+              {interrupted.length} <T>interrupted</T>
+            </span>
+          )}
+          {running > 0 && (
+            <span className={styles.statusPart}>
+              <Spinner size={10} />
+              {running} <T>running</T>
+            </span>
+          )}
+          {unseen.length > 0 && (
+            <span className={styles.statusPart}>
+              <span className={styles.unreadDot} aria-hidden="true" />
+              {unseen.length} <T>unread</T>
+            </span>
+          )}
+        </button>
       )}
-      {interrupted.length > 0 && (
-        <span className={styles.statusPart}>
-          <Icon name="pause" size={13} className={styles.interrupted} />
-          {interrupted.length} <T>interrupted</T>
-        </span>
+      {hasSchedules && (
+        <>
+          <button
+            ref={schedulerBtnRef}
+            type="button"
+            className={styles.statusItem}
+            data-testid="status-scheduler-button"
+            aria-haspopup="dialog"
+            aria-expanded={popoverOpen}
+            onClick={() => setPopoverOpen((v) => !v)}
+          >
+            <span className={styles.statusPart}>
+              <Icon name="clock" size={13} />
+              {host.activeSchedules > 0 ? (
+                <>
+                  {host.activeSchedules} <T>scheduled</T>
+                </>
+              ) : (
+                <>
+                  {host.unreadRuns} <T>automation unread</T>
+                </>
+              )}
+            </span>
+          </button>
+          <Popup
+            open={popoverOpen}
+            anchor={schedulerBtnRef}
+            onClose={() => setPopoverOpen(false)}
+            aria-label={tx("Agent Automations Scheduler")}
+          >
+            <div className={autoStyles.statusPopover} data-testid="status-scheduler-popover">
+              <div className={autoStyles.statusPopoverHeader}>
+                <span>{host.remote ? tx("Remote Daemon Scheduler") : tx("Local Host Scheduler")}</span>
+                <span className={autoStyles.tag}>
+                  {host.activeSchedules === 1 ? tx("1 active") : tx`${host.activeSchedules} active`}
+                </span>
+              </div>
+              <div className={autoStyles.statusPopoverMeta}>
+                <span>
+                  <T>Login auto-start:</T> {host.bootServiceRegistered ? tx("Registered") : tx("Idle")}
+                </span>
+                {host.nextRunMs ? (
+                  <span>
+                    <T>Next scheduled run:</T> {formatShortTimestamp(host.nextRunMs)}
+                  </span>
+                ) : null}
+                {host.unreadRuns > 0 ? (
+                  <span>{host.unreadRuns === 1 ? tx("1 unread run") : tx`${host.unreadRuns} unread runs`}</span>
+                ) : null}
+              </div>
+              <div className={autoStyles.statusPopoverActions}>
+                {host.activeSchedules > 0 && (
+                  <Button
+                    size="small"
+                    icon="pause"
+                    onClick={() => {
+                      void defaultAutomationsBackend
+                        .pauseAll(true)
+                        .then(() => refreshAutomations())
+                        .catch((e: unknown) => {
+                          notifications().notify({
+                            level: "error",
+                            title: tx("Couldn't pause automations"),
+                            body: String(e),
+                          });
+                        });
+                      setPopoverOpen(false);
+                    }}
+                  >
+                    <T>Pause All</T>
+                  </Button>
+                )}
+                <Button
+                  size="small"
+                  variant="primary"
+                  onClick={() => {
+                    setPopoverOpen(false);
+                    openAutomations();
+                  }}
+                >
+                  <T>Open Automations</T>
+                </Button>
+              </div>
+            </div>
+          </Popup>
+        </>
       )}
-      {running > 0 && (
-        <span className={styles.statusPart}>
-          <Spinner size={10} />
-          {running} <T>running</T>
-        </span>
-      )}
-      {unseen.length > 0 && (
-        <span className={styles.statusPart}>
-          <span className={styles.unreadDot} aria-hidden="true" />
-          {unseen.length} <T>unread</T>
-        </span>
-      )}
-    </button>
+    </>
   );
 }

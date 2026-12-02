@@ -4,6 +4,7 @@
 //! runs one on a remote machine and serves it over JSON-RPC ([`rpc`]).
 
 pub mod agent_secrets;
+pub mod automations;
 pub mod catalogue;
 #[cfg(unix)]
 pub mod daemon;
@@ -107,6 +108,8 @@ pub struct Host {
     pub mcp_agent_runs: mcp::AgentRuns,
     /// Projects the MCP server serves without a window.
     pub mcp_background: mcp::BackgroundProjects,
+    /// Host-owned scheduled agent automations and in-session follow-up timers.
+    pub automations: Arc<automations::AutomationService>,
     pub(crate) agent_catalogs: Arc<ide_agent::AgentCatalogs>,
     pub trust: std::sync::Arc<trust::TrustStore>,
     pub(crate) mcp_approvals: Arc<trust::McpServerApprovals>,
@@ -255,6 +258,8 @@ impl Host {
         let migration = ssh.clone();
         runtime.spawn_blocking(move || migration.start_password_migration());
         ssh.set_configs(global_settings.effective().ssh.configs);
+        let boot_override = if cfg!(test) { Some(data_dir.join("boot-services-test")) } else { None };
+        let automations = automations::AutomationService::new(&data_dir, boot_override);
         let host = Self {
             plugin_host: RwLock::default(),
             local_database_tunnels: false,
@@ -267,6 +272,7 @@ impl Host {
             mcp_requests: Default::default(),
             mcp_agent_runs: Default::default(),
             mcp_background: Default::default(),
+            automations,
             agent_catalogs: Arc::default(),
             trust: std::sync::Arc::new(trust::TrustStore::load(&config_dir, &data_dir)),
             mcp_approvals: Arc::new(trust::McpServerApprovals::load(&data_dir)),
@@ -506,13 +512,20 @@ impl Host {
         let processes = self.processes.detach_project_kills(&project.root);
         let terminals = self.terminals.detach_key(self.owner_window(window));
         let root = (!project.light).then(|| project.root.clone());
+        let shutdown_agents = if !project.light
+            && self.automations.retain_on_window_close(self, &project.root, &project.agents, agent_reason)
+        {
+            Vec::new()
+        } else {
+            vec![project.agents.clone()]
+        };
         let handle = self.spawn_project_shutdown(ShutdownWork {
             notebooks: vec![project.notebooks.clone()],
             bridges: project.kotlin_bridge.iter().cloned().collect(),
             lsp: Some(project.lsp.clone()),
             // Debug sessions under the root belong to windows: a project served without one starts none.
             debug: Some((self.debugger.clone(), window.to_owned(), (!background).then(|| project.root.clone()))),
-            agents: vec![project.agents.clone()],
+            agents: shutdown_agents,
             agent_reason,
             terminals: Some(terminals),
             processes: Some(processes),
@@ -641,6 +654,7 @@ impl Host {
     }
 
     pub fn shutdown_notebooks_on_exit_with(&self, agent_reason: ide_agent::AgentShutdownReason) {
+        self.automations.stop();
         let projects = self.projects();
         let mut pending: Vec<_> = self.closing.lock().drain(..).map(|entry| entry.handle).collect();
         if !projects.is_empty() {
