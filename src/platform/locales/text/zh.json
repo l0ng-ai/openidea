@@ -12030,5 +12030,8 @@
   "Analyzers": "分析器",
   "The project was not added to the solution": "项目未添加到解决方案",
   "The solution already contains a project with the same name as {names}.": "解决方案中已有与 {names} 同名的项目。",
-  "Language server updates are available": "语言服务器有可用更新"
+  "Language server updates are available": "语言服务器有可用更新",
+  "Vue Language Server version": "Vue 语言服务器版本",
+  "Auto uses 3.0.x for Vue 2 projects and the latest release for Vue 3.": "自动选择时，Vue 2 项目使用 3.0.x，Vue 3 项目使用最新版本。",
+  "Enter latest, 3.0.x, or an exact Vue Language Server version.": "请输入 latest、3.0.x 或 Vue 语言服务器的具体版本。"
 }
