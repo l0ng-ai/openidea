@@ -251,6 +251,7 @@ impl Host {
                 ide_sdk::apply::configure_server(cfg, root, server_root, &effective);
                 ide_sdk::json_schemas::configure(cfg, root, &effective.json_schemas);
                 crate::ts_code_style::configure(cfg, server_root, &effective);
+                crate::ts_code_style::configure_inlay_hints(cfg, &effective);
                 ide_sdk::apply::configure_vue_module_resolution(cfg, &data_dir);
                 ide_sdk::apply::configure_path_aliases(cfg, server_root, &data_dir);
                 let css_modules = ide_tools::managed_npm_plugin(&data_dir, "css-modules-kit");
@@ -1496,7 +1497,18 @@ impl BackendScan<'_> {
             for folder in &folders {
                 // The folder itself (its working copy may start above it): every provider.
                 if !found.iter().any(|b| folder.starts_with(b.root())) {
+                    let before = found.len();
                     ask_providers(folder, self.providers, &mut found);
+                    // Found above the folder: the folder is not versioned in that checkout. A Git
+                    // project there is the Git repository's alone, not the whole checkout's (whose
+                    // other files would show as this project's changes).
+                    let above = found.get(before).is_some_and(|b| b.root() != folder && folder.starts_with(b.root()));
+                    if above
+                        && (folder.join(".git").exists()
+                            || !ide_vcs::marked_folders(folder, &[".git"], &skip).is_empty())
+                    {
+                        found.truncate(before);
+                    }
                 }
                 // Working copies nested below it, like nested Git repositories: a separate
                 // checkout or a directory external inside a working copy, or one inside a Git
@@ -1511,6 +1523,17 @@ impl BackendScan<'_> {
                     let marked = self.providers.iter().filter(|p| p.marker().is_some_and(|m| nested.join(m).exists()));
                     ask_providers(&nested, marked, &mut found);
                 }
+            }
+            // Working copies the backends know of inside them (externals in `vendor/`, deeper
+            // than the search goes), and those inside these in turn.
+            let mut i = 0;
+            while i < found.len() {
+                for nested in found[i].nested_roots() {
+                    if nested.starts_with(root) && !found.iter().any(|b| b.root() == nested) {
+                        ask_providers(&nested, self.providers, &mut found);
+                    }
+                }
+                i += 1;
             }
         }
         let roots =

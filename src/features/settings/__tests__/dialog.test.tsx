@@ -154,7 +154,7 @@ describe("Settings dialog", () => {
     fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Release" } });
     fireEvent.change(within(dialog).getByLabelText("Build type"), { target: { value: "Release" } });
     fireEvent.change(within(dialog).getByLabelText("Generator"), { target: { value: "Ninja" } });
-    fireEvent.change(within(dialog).getByLabelText("Build arguments"), { target: { value: "-j 8" } });
+    fireEvent.change(within(dialog).getByLabelText("Build options"), { target: { value: "-j 8" } });
     expect(settingsSet).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
     const write = settingsSet.mock.calls.find((c) => c[1] === "cmake.profiles")!;
@@ -213,7 +213,8 @@ describe("Settings dialog", () => {
   it("finds the Maven toolchains setting", async () => {
     useProject.setState({ project: { root: "/project" } as never });
     const dialog = await openDialog("build.maven");
-    fireEvent.change(within(dialog).getByLabelText("Search settings"), { target: { value: "Toolchains" } });
+    // "Toolchains" alone names the Build › Toolchains page.
+    fireEvent.change(within(dialog).getByLabelText("Search settings"), { target: { value: "Toolchains file" } });
     expect(within(dialog).getByLabelText("Toolchains file")).toBeInTheDocument();
   });
 

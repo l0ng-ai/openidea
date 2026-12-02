@@ -19,7 +19,7 @@ vi.mock("@/platform/ipc", async (orig) => {
   return { ...real, isTauri: () => true, commands: { ...real.commands, ...ipc } };
 });
 
-const { inlayDecorations, inlayExtension, inlayMenuItems } = await import("./inlay");
+const { inlayDecorations, inlayExtension, inlayMenuItems, truncateParts, MAX_LABEL_LENGTH } = await import("./inlay");
 const { lspDoc } = await import("./lsp");
 const { usePlatform } = await import("@/platform/platformInfo");
 const { resetNavigationModifier } = await import("@/platform/navigationModifier");
@@ -84,6 +84,29 @@ describe("background inlay hints", () => {
     await afterPass();
     expect(ipc.lspInlayHints).toHaveBeenCalledWith(7, expect.anything());
     expect(shown(view)).toBe(1);
+  });
+
+  it("updates hint and part tooltips while keeping the full truncated label", async () => {
+    const label = ": " + "InferredType".repeat(5);
+    const withTooltips = (tooltip: string, partTooltip: string) => ({
+      ...hint,
+      label,
+      tooltip,
+      parts: [{ value: label, tooltip: partTooltip, location: null }],
+    });
+    ipc.lspInlayHints.mockResolvedValue(ok([withTooltips("Old hint", "Old part")]));
+    const view = editor();
+    await afterPass();
+    const widget = () => view.dom.querySelector<HTMLElement>(".cm-lsp-inlay")!;
+    expect(widget().title).toBe(`${label}\n\nOld hint`);
+    expect(widget().querySelector("span")!.title).toBe(`${label}\n\nOld part`);
+
+    ipc.lspInlayHints.mockResolvedValue(ok([withTooltips("New hint", "New part")]));
+    view.dispatch({ changes: { from: view.state.doc.length, insert: " " } });
+    await afterPass();
+    expect(widget().textContent).toHaveLength(MAX_LABEL_LENGTH);
+    expect(widget().title).toBe(`${label}\n\nNew hint`);
+    expect(widget().querySelector("span")!.title).toBe(`${label}\n\nNew part`);
   });
 
   it("keeps the shown hints while the server is busy answering empty, and clears once it settles", async () => {
@@ -183,6 +206,45 @@ describe("inlay hints", () => {
     expect(openFile).not.toHaveBeenCalled();
     part.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, ctrlKey: true }));
     expect(openFile).toHaveBeenCalledWith("/p/foo.rs", { selection: { line: 4, col: 7 }, focus: true });
+  });
+
+  it("cuts a long label to the maximum length, with the full text on hover", () => {
+    // vtsls' type of an optional-chained object: `{ id: number; title: string; … }`.
+    const long = `: { ${Array.from({ length: 12 }, (_, i) => `field${i}: string;`).join(" ")} }`;
+    const view = editorWith([{ ...hint, label: long, parts: [] }]);
+    const el = view.dom.querySelector<HTMLElement>(".cm-lsp-inlay")!;
+    expect(el.textContent).toHaveLength(MAX_LABEL_LENGTH);
+    expect(el.textContent).toBe(`${long.slice(0, MAX_LABEL_LENGTH - 1)}…`);
+    expect(el.title).toBe(long);
+    // The server's tooltip stays, below the full label.
+    const withTooltip = editorWith([{ ...hint, label: long, parts: [], tooltip: "Inferred type" }]);
+    expect(withTooltip.dom.querySelector<HTMLElement>(".cm-lsp-inlay")!.title).toBe(`${long}\n\nInferred type`);
+    // A short label is shown whole, with no hover text of its own.
+    const short = editorWith([{ ...hint, label: ": number", parts: [] }]).dom.querySelector<HTMLElement>(
+      ".cm-lsp-inlay",
+    )!;
+    expect(short.textContent).toBe(": number");
+    expect(short.title).toBe("");
+  });
+
+  it("cuts long label parts, keeping the navigable parts before the cut", () => {
+    const tail = "x".repeat(80);
+    const parts = [...hint.parts, { value: tail, tooltip: null, location: null }];
+    const view = editorWith([{ ...hint, label: parts.map((p) => p.value).join(""), parts }]);
+    const el = view.dom.querySelector<HTMLElement>(".cm-lsp-inlay")!;
+    expect(el.textContent).toHaveLength(MAX_LABEL_LENGTH);
+    expect(el.querySelector(".cm-lsp-inlay-part")!.textContent).toBe("Foo");
+    expect(el.title).toBe(`: Foo${tail}`);
+    // The navigable part keeps its tooltip, below the full label.
+    expect(el.querySelector<HTMLElement>(".cm-lsp-inlay-part")!.title).toBe(`: Foo${tail}\n\nstruct Foo`);
+  });
+
+  it("truncates across parts at exactly the maximum length", () => {
+    expect(truncateParts(["abc", "def"], 6)).toEqual(["abc", "def"]);
+    expect(truncateParts(["abc", "def"], 5)).toEqual(["abc", "d…"]);
+    expect(truncateParts(["abcd", "ef"], 5)).toEqual(["abcd…"]);
+    expect(truncateParts(["abcdef"], 3)).toEqual(["ab…"]);
+    expect(truncateParts([], 3)).toEqual([]);
   });
 
   it("offers to disable hints of the clicked kind", () => {

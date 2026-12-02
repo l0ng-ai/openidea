@@ -183,7 +183,8 @@ export function showPullDialog(repo?: string | null) {
 
 /** The repository's branch info: the store's for the selected repository, else read from git. */
 export function useBranchInfo(repo: string | null) {
-  const [initial] = useState(() => ({ repo: rootOfKind(currentRepo()), info: useVcs.getState().branch }));
+  // The store's branch is the selected repository's, whatever its system (a working copy's `trunk`).
+  const [initial] = useState(() => ({ repo: currentRepo(), info: useVcs.getState().branch }));
   const [loaded, setLoaded] = useState<{ repo: string | null; info: BranchInfo | null } | null>(null);
   useEffect(() => {
     if (repo === initial.repo) return;

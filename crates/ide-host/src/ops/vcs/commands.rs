@@ -780,7 +780,22 @@ pub async fn vcs_image_at(host: &Host, window: &str, path: PathBuf, rev: String)
             {
                 return Err(ide_core::IdeError::invalid("image is not on a local drive or an opened share"));
             }
-            project.with_log_repo_of(&path, read)?
+            match project.backend_of(&path) {
+                // Another system's working copy (Subversion): its own reading at that revision.
+                Some(backend) => {
+                    // Its size first: an image too large to preview is never read into memory.
+                    let size = backend.file_size_at(&path, Some(&rev))?;
+                    if size.is_some_and(|n| n > ide_vfs::MAX_IMAGE_SIZE) {
+                        return Err(ide_core::IdeError::invalid(format!("{} is too large to preview", path.display())));
+                    }
+                    let bytes = backend.file_bytes_at(&path, Some(&rev))?;
+                    if bytes.as_ref().is_some_and(|b| b.len() > ide_vfs::MAX_IMAGE_SIZE as usize) {
+                        return Err(ide_core::IdeError::invalid(format!("{} is too large to preview", path.display())));
+                    }
+                    bytes
+                }
+                None => project.with_log_repo_of(&path, read)?,
+            }
         } else {
             read(external.as_deref().ok_or_else(|| ide_core::IdeError::unavailable("external Git log is not open"))?)?
         };
@@ -1452,6 +1467,10 @@ pub async fn vcs_checkout(
                             format!("branches/{branch}")
                         };
                         wc.create_line(&line, &format!("Create {line}"), &ide_core::CancellationToken::new())?;
+                        // A tag is a snapshot to keep, not a line to work on: the working copy stays.
+                        if line.starts_with("tags/") {
+                            return Ok(CheckoutOutcome::Done);
+                        }
                         return b.switch_to(&line).map(|()| CheckoutOutcome::Done);
                     }
                     b.switch_to(&branch).map(|()| CheckoutOutcome::Done)
@@ -1960,10 +1979,14 @@ pub async fn vcs_remote(
         if matches!(op, RemoteOp::Pull { .. } | RemoteOp::UpdateProjectBranch { .. })
             && project.backend_at(repo.as_deref()).is_some()
         {
-            return with_shelf_batch(&project, shelf_batch, || {
+            let result = with_shelf_batch(&project, shelf_batch, || {
                 project
                     .with_backend_recorded(repo.as_deref(), Some("Update"), |b| b.update(&cancel, &out).map(|()| None))
             });
+            // An update brings or takes away externals (working copies of their own): the roots
+            // are known when it returns, not only once a later scan runs.
+            project.refresh_backends();
+            return result;
         }
         with_shelf_batch(&project, shelf_batch, || {
             project.with_repo_recorded(repo.as_deref(), recorded, |r| match op {
@@ -3272,11 +3295,14 @@ pub async fn vcs_shelve(host: &Host, window: &str, name: String, paths: Vec<Path
     host.require_trust(window)?;
     let project = host.project(window)?;
     blocking(move || {
+        let shelf = shelf_dir(&project.root);
+        if let Some(backend) = paths.iter().find_map(|path| project.backend_of(path)) {
+            return shelve_working_copy(&project, backend.as_ref(), &shelf, &name, &paths);
+        }
         let groups = project.repos().group(&paths);
         if groups.is_empty() || groups.iter().map(|(_, selected)| selected.len()).sum::<usize>() != paths.len() {
             return Err(ide_core::IdeError::invalid("select files in a git repository to shelve"));
         }
-        let shelf = shelf_dir(&project.root);
         if let [(repo, selected)] = groups.as_slice() {
             keep_private(&project.root);
             return project
@@ -3300,6 +3326,40 @@ pub async fn vcs_shelve(host: &Host, window: &str, name: String, paths: Vec<Path
         Ok(entry)
     })
     .await
+}
+
+/// Shelve Changes in a Subversion working copy: the patch goes on the shelf, then the files
+/// are rolled back. Files of other working copies or Git repositories are shelved on their own.
+fn shelve_working_copy(
+    project: &Project,
+    backend: &dyn Backend,
+    shelf: &Path,
+    name: &str,
+    paths: &[PathBuf],
+) -> IdeResult<ShelvedChangeList> {
+    let wc = crate::ops::svn::as_svn(backend)
+        .ok_or_else(|| ide_core::IdeError::invalid("Shelve Changes is available for Git and Subversion only"))?;
+    if paths.iter().any(|path| project.backend_of(path).is_none_or(|other| other.root() != wc.root())) {
+        return Err(ide_core::IdeError::invalid(
+            "select files of one Subversion working copy to shelve; shelve the others separately",
+        ));
+    }
+    let patch = wc.shelf_patch(paths)?;
+    keep_private(&project.root);
+    let entry = ide_vcs::shelf::save(shelf, name, wc.root(), backend.head_label(), &patch)?;
+    project.backend_recorded(backend, Some("Shelve"), |_| wc.shelf_revert(paths, &patch))?;
+    project.vcs_changed();
+    Ok(entry)
+}
+
+/// The Subversion working copy a shelved selection was made in, if it was.
+fn shelved_working_copy(
+    project: &Project,
+    selection: &ide_vcs::shelf::ShelfSelection,
+) -> Option<std::sync::Arc<dyn Backend>> {
+    project
+        .backend_at(Some(selection.repo.as_deref()?))
+        .filter(|backend| crate::ops::svn::as_svn(backend.as_ref()).is_some())
 }
 
 #[command(trust = always)]
@@ -3333,13 +3393,25 @@ pub async fn vcs_unshelve(
     blocking(move || {
         let shelf = shelf_dir(&project.root);
         let selections = ide_vcs::shelf::selections(&shelf, &id, path.as_deref())?;
-        for selection in &selections {
-            project.with_repo_at(selection.repo.as_deref(), |_| Ok(()))?;
+        let working_copies: Vec<_> =
+            selections.iter().map(|selection| shelved_working_copy(&project, selection)).collect();
+        for (selection, wc) in selections.iter().zip(&working_copies) {
+            if wc.is_none() {
+                project.with_repo_at(selection.repo.as_deref(), |_| Ok(()))?;
+            }
         }
         let mut result = ApplyOutcome { applied: Vec::new(), conflicts: Vec::new() };
-        for selection in &selections {
-            let outcome =
-                project.with_repo_recorded(selection.repo.as_deref(), Some("Unshelve"), |r| selection.apply(r))?;
+        for (selection, wc) in selections.iter().zip(&working_copies) {
+            let outcome = match wc {
+                Some(backend) => project.backend_recorded(backend.as_ref(), Some("Unshelve"), |b| {
+                    let wc = crate::ops::svn::as_svn(b)
+                        .ok_or_else(|| ide_core::IdeError::invalid("not a Subversion working copy"))?;
+                    wc.unshelve(selection.patch())
+                })?,
+                None => {
+                    project.with_repo_recorded(selection.repo.as_deref(), Some("Unshelve"), |r| selection.apply(r))?
+                }
+            };
             if remove && outcome.conflicts.is_empty() {
                 ide_vcs::shelf::delete_paths(&shelf, &id, &outcome.applied)?;
             }
@@ -3394,6 +3466,16 @@ pub async fn vcs_shelf_diff(host: &Host, window: &str, id: String) -> IdeResult<
         let shelf = shelf_dir(&project.root);
         let mut files = Vec::new();
         for selection in ide_vcs::shelf::selections(&shelf, &id, None)? {
+            if let Some(backend) = shelved_working_copy(&project, &selection) {
+                // The base each file had: the shelved hunks were made against it. A folder's
+                // change is its properties, which the patch shows.
+                let root = backend.root().to_path_buf();
+                files.extend(selection.diff_files_on(|path| match root.join(path) {
+                    path if path.is_dir() => Ok(None),
+                    path => backend.file_bytes_at(&path, Some("BASE")),
+                }));
+                continue;
+            }
             files.extend(project.with_repo_at(selection.repo.as_deref(), |r| selection.diff_files(r))?);
         }
         Ok(files)

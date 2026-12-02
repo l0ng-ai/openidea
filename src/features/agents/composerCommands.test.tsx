@@ -139,6 +139,7 @@ beforeEach(() => {
   useAgents.setState({
     providers: [claude],
     draft: { provider: "claude", config: {}, isolation: "local", base: null },
+    composers: new Map(),
   });
   updateComposer(HOME, emptyDraft());
 });
@@ -618,9 +619,11 @@ describe("New Task composer paste", () => {
       clipboardData: { types: [], files: [], getData: () => "" },
     });
     await waitFor(() =>
-      expect(composerDraft(HOME).images).toEqual([{ mimeType: "image/png", data: "iVBORw0KGgo=", name: "image" }]),
+      expect(composerDraft(HOME).images).toEqual([
+        { mimeType: "image/png", data: "iVBORw0KGgo=", name: "image", inlineNumber: 1 },
+      ]),
     );
-    expect(textOf(screen.getByRole("textbox"))).toBe("");
+    expect(textOf(screen.getByRole("textbox"))).toBe("[Image #1]");
   });
 
   it.each([
@@ -641,8 +644,18 @@ describe("New Task composer paste", () => {
     expect(allowed).toBe(false);
     await waitFor(() => expect(composerDraft(HOME).images).toHaveLength(1));
     expect(clipboardImage).toHaveBeenCalledTimes(1);
-    expect(composerDraft(HOME).text).toBe(text);
-    expect(EditorView.findFromDOM(box)!.state.selection.main).toMatchObject({ anchor, head });
+    const marker = "[Image #1]";
+    expect(composerDraft(HOME).text).toBe(text.slice(0, head) + marker + text.slice(head));
+    const state = EditorView.findFromDOM(box)!.state;
+    const selection = state.selection.main;
+    if (anchor === head) {
+      expect(selection).toMatchObject({ anchor: head + marker.length, head: head + marker.length });
+    } else {
+      expect(state.sliceDoc(selection.from, selection.to)).toBe(
+        text.slice(Math.min(anchor, head), Math.max(anchor, head)),
+      );
+      expect(selection.anchor > selection.head).toBe(anchor > head);
+    }
   });
 
   it.each([
@@ -688,8 +701,8 @@ describe("New Task composer paste", () => {
     expect(textOf(box)).toBe("keep prompt");
     typeIn(box, "edited while reading");
     await act(async () => finish({ status: "ok", data: "data:image/png;base64,iVBORw0KGgo=" }));
-    expect(textOf(box)).toBe("edited while reading");
-    expect(composerDraft(HOME)).toMatchObject({ text: "edited while reading", images: [expect.anything()] });
+    expect(textOf(box)).toBe("[Image #1]edited while reading");
+    expect(composerDraft(HOME)).toMatchObject({ text: "[Image #1]edited while reading", images: [expect.anything()] });
   });
 
   it("attaches an image file without replacing selected text or reading the native clipboard", async () => {
@@ -705,8 +718,8 @@ describe("New Task composer paste", () => {
       },
     });
     await waitFor(() => expect(composerDraft(HOME).images).toHaveLength(1));
-    expect(composerDraft(HOME).images[0]).toMatchObject({ name: "shot.png", mimeType: "image/png" });
-    expect(textOf(box)).toBe("keep prompt");
+    expect(composerDraft(HOME).images[0]).toMatchObject({ name: "shot.png", mimeType: "image/png", inlineNumber: 1 });
+    expect(textOf(box)).toBe("keep[Image #1] prompt");
     expect(clipboardImage).not.toHaveBeenCalled();
   });
 
@@ -763,7 +776,7 @@ describe("New Task composer OS file drop", () => {
     drop(["/Users/me/Desktop/recording one.mov", "/Users/me/Desktop/shot.png", "/Users/me/Desktop/huge.png"]);
     await waitFor(() => expect(composerDraft(HOME).files).toHaveLength(2));
     expect(composerDraft(HOME)).toEqual({
-      text: "",
+      text: "[Image #1]",
       files: [
         {
           path: "/Users/me/Desktop/recording one.mov",
@@ -772,7 +785,8 @@ describe("New Task composer OS file drop", () => {
         },
         { path: "/Users/me/Desktop/huge.png", rel: "huge.png", attached: true },
       ],
-      images: [{ mimeType: "image/png", data: "iVBORw0KGgo=", name: "shot.png" }],
+      images: [{ mimeType: "image/png", data: "iVBORw0KGgo=", name: "shot.png", inlineNumber: 1 }],
+      imageSequence: 1,
     });
     expect(screen.getByTitle("/Users/me/Desktop/recording one.mov")).toHaveTextContent("recording one.mov");
     fireEvent.click(

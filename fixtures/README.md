@@ -22,6 +22,7 @@ something to show.
 | `php-app/`       | PHP 8.5, Composer                                               | `composer quote`                    | `vendor/bin/pest`    | `OPENIDEA_FAIL=1 vendor/bin/pest`         | unused variable in `ThresholdCustoms.php`                |
 | `unittest-app/`  | Python 3.10+ (standard library only)                            | —                                   | `python -m unittest`; doctests in `inventory/stock.py` | `OPENIDEA_FAIL=1 python -m unittest`  | unused import in `inventory/stock.py`                    |
 | `django-app/`    | Python 3.10+, Django 5.2+                                       | `python manage.py runserver`        | `python manage.py test` | `OPENIDEA_FAIL=1 python manage.py test` | unused import in `shop/views.py`                         |
+| `aspnet-app/`    | .NET 10 SDK (ASP.NET Core MVC and Razor Pages, no packages)    | `dotnet run`                        | —                    | —                                     | unused variable in `Controllers/ShowsController.cs`      |
 | `python-profiling/` | Python 3.10+ (standard library only)                      | `python cpu_heavy.py` (Run › Profile) | —                  | —                                     | —                                                        |
 | `tailwind-app/`  | Node 22+, pnpm/npm, Tailwind CSS 4, React                       | `pnpm dev`                          | —                    | —                                     | `flex` conflicting with `block` in `src/App.tsx`         |
 | `zig-app/`       | Zig 0.17                                                        | `zig build run`                     | `zig build test`     | —                                     | —                                                        |
@@ -58,6 +59,8 @@ For `ts-app` / `playwright-app` / `mocha-app` / `polyglot/web` run `pnpm install
 venv (`python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'`; add `ipykernel` to run
 `notebooks/variables.ipynb`, which exercises the Jupyter Variables tool window); for
 `php-app` run `composer install` (debugging it needs Xdebug in the PHP on `PATH`).
+For `aspnet-app`, its views need `roslyn-language-server` (May 2026 or newer)
+and `vscode-langservers-extracted` for code insight in `.cshtml` and `.razor` files.
 
 Missing language servers / debuggers can be installed from the IDE:
 **Settings › Languages & Frameworks › Language Servers**, or from the
@@ -106,6 +109,24 @@ language detection and highlighting.
       (check the preview) and undo restores them.
 - [ ] Reformat (`⌘⌥L`), comment line (`⌘/`), duplicate line (`⌘D`) and extend
       selection (`⌥↑`) behave like IDEA.
+
+### Razor views (`aspnet-app`)
+
+- [ ] `.cshtml` and `.razor` files open with the Razor file icon; markup, C# and `@` constructs
+      are highlighted, and `tickets@example.com` / `@@cornerstage` in `Shows/Details.cshtml` stay text.
+- [ ] Completion after `Model.` in `Shows/Details.cshtml` lists `Title`, `Venue`, …; HTML
+      completion works in markup; hover on `Model.Price` shows its type.
+- [ ] `<vc:seats-left>` and `<component>` are coloured as tag helpers; `asp-action` as an attribute.
+- [ ] `⌘B` on `"_ShowCard"`, `"Book"` (`asp-action`), `"/About"` (`asp-page`), `"Dashboard"`
+      (`asp-controller` with `asp-area`), `"_Layout"`, `View("Confirmation")` and
+      `RedirectToAction("Index")` opens the partial, action, page, controller, layout, view and action.
+- [ ] Navigate › Related Symbol on `ShowsController.Details` opens `Views/Shows/Details.cshtml`, and
+      back; on the `POST` `Book` it offers `Book.cshtml` and `Confirmation.cshtml`, and from
+      `Confirmation.cshtml` it goes to `Book`; on `Pages/About.cshtml` it offers the page model; on
+      `Shows/Index.cshtml` the scoped CSS.
+- [ ] Typing `<div>` inside the `@if` of `Shows/Index.cshtml` closes the tag; renaming an opening
+      tag renames its closing tag; `@*` closes the comment; code blocks fold and indent.
+- [ ] **New › Razor File** offers View, Partial View, Layout, Razor Page and Razor Component.
 
 ### TODO
 

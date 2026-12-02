@@ -2913,6 +2913,12 @@
   "PHP Class": "PHP Class",
   "Java Class": "Java Class",
   "C# Class": "C# Class",
+  "Razor File": "Razor File",
+  "Partial View": "Partial View",
+  "Razor Page": "Razor Page",
+  "Razor Component": "Razor Component",
+  "Page Model": "Page Model",
+  "Code-Behind": "Code-Behind",
   "Kotlin Class/File": "Kotlin Class/File",
   "HTML File": "HTML File",
   "Markdown File": "Markdown File",
@@ -4303,6 +4309,7 @@
   "Copy Image": "Copy Image",
   "Couldn't copy the image": "Couldn't copy the image",
   "Closing labels": "Closing labels",
+  "JavaScript and TypeScript types": "JavaScript and TypeScript types",
   "Roll Back to Here": "Roll Back to Here",
   "Couldn't roll back": "Couldn't roll back",
   "This message and the ones after it are removed, and the files the agent changed since go back to how they were before it was sent. The message returns to the composer.": "This message and the ones after it are removed, and the files the agent changed since go back to how they were before it was sent. The message returns to the composer.",
@@ -5112,5 +5119,10 @@
   "Cannot find root-relative module \"{rawSpec}\"": "Cannot find root-relative module \"{rawSpec}\"",
   "Cannot resolve module \"{rawSpec}\" from {importerPath}": "Cannot resolve module \"{rawSpec}\" from {importerPath}",
   "Open External Link?": "Open External Link?",
-  "This MDX preview wants to open an external URL in your browser:": "This MDX preview wants to open an external URL in your browser:"
+  "This MDX preview wants to open an external URL in your browser:": "This MDX preview wants to open an external URL in your browser:",
+  "Build Xcode projects in the background for code insight": "Build Xcode projects in the background for code insight",
+  "Until an Xcode project's first build, sourcekit-lsp can't resolve types from its other targets. Builds what Run builds, at low priority, once.": "Until an Xcode project's first build, sourcekit-lsp can't resolve types from its other targets. Builds what Run builds, at low priority, once.",
+  "Code insight for {container} reads its last build. Without one yet, it is built in the background.": "Code insight for {container} reads its last build. Without one yet, it is built in the background.",
+  "Background build for code insight failed": "Background build for code insight failed",
+  "Code insight reads what it built. Run shows the whole build log.": "Code insight reads what it built. Run shows the whole build log."
 }

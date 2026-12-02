@@ -8,7 +8,7 @@ import { registerArgContext } from "@/platform/actions";
 import { rootOf } from "./model";
 import { commitRepo } from "./multiRoot";
 import { provideVcsScope } from "@/workbench/contributions";
-import { focusRepo, useVcs } from "./store";
+import { focusRepo, selectRepo, useVcs } from "./store";
 
 /** The roots `arg` names: paths, commits of a repository, or a `{ path | repo | root }` target. */
 function rootsOf(arg: unknown, roots: readonly string[]): (string | null)[] {
@@ -54,10 +54,12 @@ export function installVcsArgContext(): () => void {
  * repository: it is selected first, when the project has several and another is selected.
  */
 function scopeOf(paths: readonly string[]): (() => Promise<void>) | undefined {
-  const { roots, repo } = useVcs.getState();
+  const { roots, repo, kinds } = useVcs.getState();
   // Files of several repositories: no one repository to act on.
   const found = new Set(rootsOf([...paths], roots));
   const [root] = found;
   if (roots.length < 2 || found.size !== 1 || !root || root === repo) return undefined;
-  return () => focusRepo(root);
+  // Git's rows (Push…, Branches…) need its branches; another system's (Cleanup, Relocate…) only
+  // the selection, not a server round trip that could fail first.
+  return () => ((kinds[root] ?? "git") === "git" ? focusRepo(root) : selectRepo(root));
 }

@@ -189,7 +189,7 @@
   "menu.completion": "Autocompletado de código",
   "menu.folding": "Plegado",
   "menu.code.foldSelection": "Plegar selección / Quitar región",
-  "menu.git": "Git",
+  "menu.git": "{vcs, select, svn {SVN} vcs {VCS} other {Git}}",
   "menu.help": "Ayuda",
   "menu.mainMenu": "Menú principal",
   "window.caption.minimize": "Minimizar",
