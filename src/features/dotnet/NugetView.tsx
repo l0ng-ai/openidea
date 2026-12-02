@@ -7,6 +7,8 @@ import { useEffect, useState } from "react";
 import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { Button, Input } from "@/ui";
+import { openExternalUrl } from "@/platform/openUrl";
+import { useAudit } from "./audit";
 import { useCentral } from "./central";
 import { ensureDotnetModel, useDotnet } from "./store";
 import { SourcesPanel } from "./SourcesPanel";
@@ -23,16 +25,23 @@ export function NugetView() {
   const project = s.model.projects.find((p) => p.path === s.selected);
   const central = useCentral();
   const info = central.project === s.selected ? central.info : null;
-  const working = s.busy || central.busy;
+  const audit = useAudit();
+  const result = audit.results[s.selected];
+  const working = s.busy || central.busy || audit.busy;
   const note = (p: { id: string; transitive?: boolean }) => {
     const key = p.id.toLowerCase();
     const override = info?.overrides[key];
     const file = baseName(info?.versions[key]?.file ?? "");
     const latest = central.latest[key];
+    const found = result?.deprecated[key];
+    const reasons = found?.reasons.join(", ") ?? "";
+    const alternative = found?.alternative;
+    const deprecation = alternative ? tx`${reasons}, use ${alternative}` : reasons;
     return [
       override ? tx`Version override ${override} in the project` : "",
       !override && file ? (p.transitive ? tx`Pinned in ${file}` : tx`Defined in ${file}`) : "",
       latest ? tx`Newer version available: ${latest}` : "",
+      deprecation ? tx`Deprecated: ${deprecation}` : "",
     ]
       .filter(Boolean)
       .join(" · ");
@@ -64,6 +73,9 @@ export function NugetView() {
           />
           {tx("Include prereleases")}
         </label>
+        <Button disabled={working || !project} onClick={() => action("audit")}>
+          {tx("Audit packages")}
+        </Button>
         {working && <Button onClick={() => action("cancel")}>{tx("Cancel")}</Button>}
       </div>
       {central.error && (
@@ -73,6 +85,11 @@ export function NugetView() {
       )}
       {info?.enabled && (
         <div role="status">{tx("Central package management is on: versions are set in Directory.Packages.props.")}</div>
+      )}
+      {audit.error && (
+        <div role="alert" className={styles.error}>
+          {audit.error}
+        </div>
       )}
       {s.error && (
         <div role="alert" className={styles.error}>
@@ -150,6 +167,19 @@ export function NugetView() {
                     {p.id} {p.version} {p.transitive ? tx("Transitive") : ""}
                     {note(p) && ` · ${note(p)}`}
                   </span>
+                  {result?.vulnerable[p.id.toLowerCase()]?.advisories.map((a) => (
+                    <a
+                      key={`${a.severity}:${a.url}`}
+                      href={a.url}
+                      className={styles.advisory}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        void openExternalUrl(a.url);
+                      }}
+                    >
+                      {tx`Vulnerable (${a.severity})`}
+                    </a>
+                  ))}
                   {latest && !p.transitive && (
                     <Button disabled={working} onClick={() => action("packageChange", { id: p.id, version: latest })}>
                       {tx`Update to ${latest}`}

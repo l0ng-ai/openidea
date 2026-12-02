@@ -14,7 +14,9 @@ import {
   runTests,
   searchPackages,
   selectDotnet,
+  selectedProject,
 } from "./store";
+import { cancelAudit, resetAudit, runAudit } from "./audit";
 import { cancelCentral, checkUpdates, refreshCentral, resetCentral, useCentral } from "./central";
 import { cancelSources, changeSource, loadSources, resetSources, type SourceOperation } from "./sources";
 import { isDotnetProjectPath, isDotnetSolutionPath } from "./target";
@@ -50,6 +52,7 @@ export function activate() {
           cancelDotnet();
           cancelSources();
           cancelCentral();
+          cancelAudit();
         },
       },
       {
@@ -67,8 +70,25 @@ export function activate() {
         title: op === "build" ? "Build .NET Project" : op === "restore" ? "Restore .NET Project" : "Clean .NET Project",
         category: "Build",
         when: "projectOpen",
-        run: ({ arg }: { arg?: unknown }) => buildDotnet(op, arg),
+        run: async ({ arg }: { arg?: unknown }) => {
+          await buildDotnet(op, arg);
+          // A restore may bring in other versions: audit that project again (never on build or clean).
+          if (op !== "restore") return;
+          const target = typeof arg === "string" && arg ? arg : selectedProject()?.path;
+          if (target && !isDotnetSolutionPath(target)) await runAudit(target);
+        },
       })),
+      {
+        id: "dotnet.audit",
+        title: "Audit NuGet Packages",
+        category: "Build",
+        when: "projectOpen",
+        run: async () => {
+          toolWindowService().show(NUGET, true);
+          // Vulnerable and deprecated packages, then the outdated check: one command each, as the CLI allows one filter at a time.
+          if (await runAudit()) await checkUpdates();
+        },
+      },
       {
         id: "dotnet.packages",
         title: "Refresh NuGet Packages",
@@ -165,6 +185,7 @@ export function activate() {
         resetDotnet();
         resetSources();
         resetCentral();
+        resetAudit();
       }
     }),
     // #5635: build / restore / clean act on the right-clicked solution or project.
@@ -189,6 +210,7 @@ export function activate() {
     resetDotnet();
     resetSources();
     resetCentral();
+    resetAudit();
     disposers.reverse().forEach((d) => d());
   };
 }

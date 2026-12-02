@@ -5135,5 +5135,14 @@
   "Central package management is on: versions are set in Directory.Packages.props.": "Central package management is on: versions are set in Directory.Packages.props.",
   "Refresh Central Package Management": "Refresh Central Package Management",
   "Check NuGet Package Updates": "Check NuGet Package Updates",
-  "Update to {latest}": "Update to {latest}"
+  "Update to {latest}": "Update to {latest}",
+  "{reasons}, use {alternative}": "{reasons}, use {alternative}",
+  "Deprecated: {deprecation}": "Deprecated: {deprecation}",
+  "Audit packages": "Audit packages",
+  "Vulnerable ({severity})": "Vulnerable ({severity})",
+  "Transitive package {id} {version} has a known {severity} severity vulnerability: {url}": "Transitive package {id} {version} has a known {severity} severity vulnerability: {url}",
+  "Package {id} {version} has a known {severity} severity vulnerability: {url}": "Package {id} {version} has a known {severity} severity vulnerability: {url}",
+  "Package {id} {version} is deprecated ({reasons}); use {alternative} instead": "Package {id} {version} is deprecated ({reasons}); use {alternative} instead",
+  "Package {id} {version} is deprecated ({reasons})": "Package {id} {version} is deprecated ({reasons})",
+  "Audit NuGet Packages": "Audit NuGet Packages"
 }
