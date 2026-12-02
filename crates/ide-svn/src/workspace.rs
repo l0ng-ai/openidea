@@ -301,14 +301,14 @@ impl WorkingCopy {
         f()
     }
 
-    /// Streams output lines from a remote command while preserving lock cleanup on kill.
+    /// Streams output lines from a remote command under the per-checkout write lock with lock cleanup on kill.
     pub(crate) fn remote_streaming(
         &self,
         args: &[OsString],
         cancel: Option<&CancellationToken>,
         on_line: &dyn Fn(String),
     ) -> IdeResult<Vec<u8>> {
-        self.unlocked_after(args, self.svn.run_streaming(args, REMOTE, cancel, Some(on_line)))
+        self.writing(args, || self.unlocked_after(args, self.svn.run_streaming(args, REMOTE, cancel, Some(on_line))))
     }
 
     /// A command that writes to the working copy, stopped mid-way (cancelled, timed out),

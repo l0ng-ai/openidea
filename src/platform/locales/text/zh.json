@@ -12023,7 +12023,6 @@
   "Whitespace handling": "空白处理",
   "Dry run (test merge without modifying files)": "演练（仅测试合并而不修改文件）",
   "Updated: {updated}, Added: {added}, Deleted: {deleted}, Conflicted: {conflicted}": "已更新：{updated}，已添加：{added}，已删除：{deleted}，冲突：{conflicted}",
-  "Search Everywhere: {title}": "随处搜索：{title}",
   "Subversion Local Changes": "Subversion 本地更改",
   "There are uncommitted local changes in this working copy. Review or roll them back before merging, or continue anyway.": "此工作副本中存在未提交的本地更改。请在合并前检查或回滚这些更改，或直接继续。",
   "The listed local changes are gone. You can retry merging.": "所列本地更改已清除，您可以重试合并。",
