@@ -5126,5 +5126,14 @@
   "Add source": "Add source",
   "Credentials are handled by dotnet and its credential providers; the IDE does not store them.": "Credentials are handled by dotnet and its credential providers; the IDE does not store them.",
   "Refresh NuGet Package Sources": "Refresh NuGet Package Sources",
-  "Change NuGet Package Source": "Change NuGet Package Source"
+  "Change NuGet Package Source": "Change NuGet Package Source",
+  "Version override {override} in the project": "Version override {override} in the project",
+  "Pinned in {file}": "Pinned in {file}",
+  "Defined in {file}": "Defined in {file}",
+  "Newer version available: {latest}": "Newer version available: {latest}",
+  "Include prereleases": "Include prereleases",
+  "Central package management is on: versions are set in Directory.Packages.props.": "Central package management is on: versions are set in Directory.Packages.props.",
+  "Refresh Central Package Management": "Refresh Central Package Management",
+  "Check NuGet Package Updates": "Check NuGet Package Updates",
+  "Update to {latest}": "Update to {latest}"
 }
