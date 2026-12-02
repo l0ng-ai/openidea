@@ -4,7 +4,7 @@ import { javascript } from "@codemirror/lang-javascript";
 import { syntaxHighlighting } from "@codemirror/language";
 import { Prec, EditorState } from "@codemirror/state";
 import { EditorView, Decoration } from "@codemirror/view";
-import { _addEditor, _removeEditor, type TextEditorHandle } from "@/editor/api";
+import { _addEditor, _removeEditor, documentSynced, type TextEditorHandle } from "@/editor/api";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
 import { renderLineContent, previewHighlights } from "@/editor/core/cm/renderLineContent";
 import { lspDoc } from "@/editor/lsp/lsp";
@@ -19,6 +19,7 @@ import {
   foregroundStyle,
   syntaxTokenTheme,
   syntaxDecorationPluginsChanged,
+  type SyntaxDecorationQuery,
   type SyntaxDecorationBatch,
   type SyntaxDecorationMark,
 } from "../syntaxDecorations";
@@ -70,6 +71,10 @@ describe("syntax snapshot", () => {
     expect(nodes.some((node) => node.name.length > 0 && node.range.start.line === 0)).toBe(true);
     expect(nodes.some((node) => node.range.start.line === 1 || node.range.end.line >= 1)).toBe(true);
     for (const node of nodes) if (node.parent != null) expect(nodes[node.parent]).toBeTruthy();
+    const variables = nodes.filter((node) => node.name === "VariableDefinition");
+    expect(variables).toHaveLength(2);
+    expect(variables.map(({ parent }) => nodes[parent!]?.name)).toEqual(["VariableDeclaration", "VariableDeclaration"]);
+    expect(nodes.filter((node) => node.name === "Script")).toHaveLength(1);
   });
 
   it("counts UTF-16 columns", () => {
@@ -310,6 +315,7 @@ describe("syntax decorations", () => {
       parent: document.body,
       doc: "const value = 1;\n",
       extensions: [
+        javascript(),
         lspDoc.of(ctx),
         syntaxDecorationExtensions({
           active: () => true,
@@ -379,11 +385,19 @@ describe("syntax decoration lifecycle", () => {
     return { promise, resolve, reject };
   }
 
-  function editor(query: (doc: number, query: { epoch: number }) => Promise<SyntaxDecorationBatch>) {
+  function editor(
+    query: (doc: number, query: SyntaxDecorationQuery, signal: AbortSignal) => Promise<SyntaxDecorationBatch>,
+    synced: () => Promise<void> = () => Promise.resolve(),
+  ) {
     const view = new EditorView({
       parent: document.body,
       doc: "const value = 1;\n",
-      extensions: [lspDoc.of(ctx), syntaxDecorationExtensions({ active: () => true, query })],
+      extensions: [
+        javascript(),
+        lspDoc.of(ctx),
+        documentSynced.of(synced),
+        syntaxDecorationExtensions({ active: () => true, query }),
+      ],
     });
     views.push(view);
     return view;
@@ -407,8 +421,10 @@ describe("syntax decoration lifecycle", () => {
     vi.useFakeTimers();
     let answer = deferred();
     let epoch = 0;
-    const view = editor((_doc, query) => {
+    let signal: AbortSignal | undefined;
+    const view = editor((_doc, query, requestSignal) => {
       epoch = query.epoch;
+      signal = requestSignal;
       answer = deferred();
       return answer.promise;
     });
@@ -416,8 +432,40 @@ describe("syntax decoration lifecycle", () => {
     const pending = answer;
     views.splice(views.indexOf(view), 1);
     view.destroy();
+    expect(signal?.aborted).toBe(true);
     pending.resolve({ version: 1, epoch, stale: false, marks: [mark("rainbow-1")] });
     await pending.promise;
+  });
+
+  it("coalesces typing, waits for synced edits and cancels superseded requests", async () => {
+    vi.useFakeTimers();
+    let sync!: () => void;
+    const synced = new Promise<void>((resolve) => {
+      sync = resolve;
+    });
+    const signals: AbortSignal[] = [];
+    const pending = deferred();
+    const view = editor(
+      (_doc, _query, signal) => {
+        signals.push(signal);
+        return pending.promise;
+      },
+      () => synced,
+    );
+    const edit = () => view.dispatch({ changes: { from: 0, insert: " " } });
+    for (let i = 0; i < 5; i++) {
+      edit();
+      await vi.advanceTimersByTimeAsync(25);
+    }
+    await vi.advanceTimersByTimeAsync(50);
+    expect(signals).toHaveLength(0);
+    sync();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(signals).toHaveLength(1);
+    edit();
+    expect(signals[0]?.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(signals).toHaveLength(2);
   });
 
   it("ignores a rejected provider answer that arrives after destroy", async () => {
@@ -452,6 +500,7 @@ describe("syntax decoration plugin set", () => {
       parent: document.body,
       doc: "const value = 1;\n",
       extensions: [
+        javascript(),
         lspDoc.of(ctx),
         syntaxDecorationExtensions({
           active: () => true,

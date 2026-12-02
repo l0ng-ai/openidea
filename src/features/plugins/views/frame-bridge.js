@@ -15,13 +15,15 @@
  * its requests only from the frames of editor panels. Overlays
  * (`[[contributes.overlays]]`) load theirs with `?openidea=overlay` and get
  * `openidea.overlay` the same way, and dialogs (`[[contributes.dialogs]]`,
- * `?openidea=dialog`) `openidea.dialog`.
+ * `?openidea=dialog`) `openidea.dialog`, and run-configuration forms
+ * (`[[contributes.runConfigTypes]]`, `?openidea=run-config`) `openidea.runConfig`.
  */
 (initialTheme) => {
   const TAG = "openidea-view";
   const listeners = [];
   const themeListeners = [];
   const documentListeners = [];
+  const runConfigListeners = [];
   const editorListeners = {
     target: [],
     viewport: [],
@@ -34,6 +36,7 @@
   const editorPanel = /(?:^|[?&])openidea=editor-panel(?:&|$)/.test(location.search.slice(1));
   const overlayFrame = /(?:^|[?&])openidea=overlay(?:&|$)/.test(location.search.slice(1));
   const dialogFrame = /(?:^|[?&])openidea=dialog(?:&|$)/.test(location.search.slice(1));
+  const runConfigFrame = /(?:^|[?&])openidea=run-config(?:&|$)/.test(location.search.slice(1));
   const pending = new Map();
   const root = document.documentElement;
   let theme = null;
@@ -122,6 +125,8 @@
       if (p) "error" in m ? p.reject(new Error(String(m.error))) : p.resolve(m.value);
     } else if (m.document) {
       for (const l of documentListeners) safely(l, m.document);
+    } else if (runConfigFrame && m.runConfig && typeof m.runConfig === "object") {
+      for (const l of runConfigListeners) safely(l, m.runConfig);
     } else if (editorPanel && typeof m.editor === "string") {
       // Only those lists: not `constructor` and the like.
       const list = editorListeners[m.editor];
@@ -203,6 +208,15 @@
     place: ({ anchor, width, height } = {}) => call("overlay.place", { anchor, width, height }),
   });
 
+  /** The run configuration being edited (`[[contributes.runConfigTypes]]`). */
+  const runConfigApi = Object.freeze({
+    get: () => call("runConfig.get"),
+    patch: (patch) => call("runConfig.patch", { patch }),
+    setErrors: (errors) => call("runConfig.setErrors", { errors }),
+    setHeight: (height) => call("runConfig.setHeight", { height: Number(height) }),
+    onChange: listen(runConfigListeners),
+  });
+
   window.openidea = Object.freeze({
     /** To the plugin's code (`ViewEvent::Message`). */
     postMessage: (text) => window.parent.postMessage({ tag: TAG, text: String(text) }, "*"),
@@ -231,5 +245,6 @@
     ...(editorPanel ? { editor: editorApi } : {}),
     ...(overlayFrame ? { overlay: overlayApi } : {}),
     ...(dialogFrame ? { dialog: Object.freeze({ close: () => call("dialog.close") }) } : {}),
+    ...(runConfigFrame ? { runConfig: runConfigApi } : {}),
   });
 };

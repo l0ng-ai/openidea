@@ -16,7 +16,12 @@ export function attachesToChild(config: RunConfig): boolean {
 /** Starts the run, then attaches; resolves with the run's session once it started (null when it didn't). */
 export async function debugAttachingToChild(
   config: RunConfig,
-  options: { show?: boolean; prepared?: boolean; onExit?: (code: number | null, stopped: boolean) => void } = {},
+  options: {
+    show?: boolean;
+    prepared?: boolean;
+    typePrepared?: boolean;
+    onExit?: (code: number | null, stopped: boolean) => void;
+  } = {},
 ): Promise<RunSession | null> {
   const session = await startRun(config, undefined, undefined, options);
   const runId = session?.runId ?? null;

@@ -189,6 +189,46 @@ pub fn include_paths(root: &Path, s: &Settings) -> Vec<String> {
         .collect()
 }
 
+/// What Settings › PHP says, as Phoxite's own settings: the PHP version when one is chosen
+/// (Phoxite reads `composer.json` itself for Auto, and the stubs of its `ext-*`), the include
+/// paths, the additional stubs and the interpreter that runs the project's analysers. The
+/// `settings` of Settings › Language Servers › Phoxite go on top, written as Phoxite's own
+/// object or wrapped in `phoxite`. Nothing is set when all of that is empty.
+///
+/// Phoxite takes its settings from `initializationOptions.settings` at startup and replaces
+/// them all with each `workspace/didChangeConfiguration`, where it reads the `phoxite`
+/// section: both carry the same object, so the notification that follows startup changes
+/// nothing.
+pub fn configure_phoxite(cfg: &mut LanguageServerConfig, root: &Path, s: &Settings) {
+    let php = &s.languages.php;
+    let mut own = json!({});
+    let level = php.language_level.trim();
+    if version(level).is_some() {
+        own["phpVersion"] = json!(level);
+    }
+    let include = include_paths(root, s);
+    if !include.is_empty() {
+        own["includePaths"] = json!(include);
+    }
+    let stubs: Vec<&str> = php.stubs.iter().map(|stub| stub.trim()).filter(|stub| !stub.is_empty()).collect();
+    if !stubs.is_empty() {
+        own["stubs"] = json!(stubs);
+    }
+    if let Some(interpreter) = setting_path(root, &php.interpreter) {
+        own["analyzers"] = json!({ "phpPath": interpreter.to_string_lossy() });
+    }
+    if let Some(user) = s.language_servers.get(&cfg.name).and_then(|ls| ls.settings.as_ref()) {
+        merge(&mut own, user.get("phoxite").unwrap_or(user).clone());
+    }
+    if own.as_object().is_none_or(|own| own.is_empty()) {
+        return;
+    }
+    merge_init_options(cfg, json!({ "settings": own.clone() }));
+    let mut settings = cfg.settings.take().filter(Value::is_object).unwrap_or_else(|| json!({}));
+    merge(&mut settings, json!({ "phoxite": own }));
+    cfg.settings = Some(settings);
+}
+
 /// `vendor/bin/phpstan analyse` of `files` with a JSON report and the configuration file of
 /// Settings › PHP, run from `root` with Xdebug off: in debug mode it would try to reach a
 /// debugger on every run. The selected PHP runs the script itself (and is first on `PATH`, as for

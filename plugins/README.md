@@ -160,6 +160,7 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 | `overlays`          | `id`, `web`, `width`, `height` (pixels, 40–800), `anchor?`, `when?`, `interactive?` — floats over the workbench, never takes the focus (API 1.18; _Overlays_)                                                                                                                                                | no            |
 | `runAnything`       | `prefix`, `title?` — Run Anything lines starting with `prefix`, answered by the `run-anything-provider` export (API 1.18; _Run Anything entries_)                                                                                                                                                            | no            |
 | `dialogs`           | `id`, `title`, `web`, `width` (320–1600), `height` (200–1200) — a modal, resizable dialog opened by `views::reveal(id)` (API 1.18; _Dialogs_)                                                                                                                                                                | no            |
+| `runConfigTypes`    | `id`, `label`, `web`, `layout?` (`embedded` / `full`), `height?`, `icon?`, `iconDark?`, `group?`, `command?`, `args?`, `prepareCommand?`, `matchConfigPrefix?`, `defaults?` — a custom Run/Debug Configurations form (`openidea.runConfig`; API 1.20; _Custom run configuration forms_)                      | no            |
 | `fileIcons`         | `id`, `patterns` (file names), `icon` (SVG), `iconDark?` — whatever icon theme is in use                                                                                                                                                                                                                     | no            |
 | `fileTemplates`     | `id`, `name`, `extension`, `path`; API 1.3: `fileName`, `variables = [{ name, prompt }]` — New menu                                                                                                                                                                                                          | no            |
 | `commitChecks`      | `id`, `title` — a before-commit check in Commit Options (see _Commits_)                                                                                                                                                                                                                                      | yes           |
@@ -1945,10 +1946,16 @@ impl SyntaxDecorations for MyPlugin {
 ```
 
 ```toml
+[capabilities]
+required = ["editor.read"]
+
 [[contributes.providers]]
 kinds = ["syntax-decorations"]
 languages = ["yaml"]
 ```
+
+The [syntax decorations test plugin](../crates/ide-plugin/tests/fixtures/syntax-decorations)
+demonstrates the provider on JavaScript.
 
 The host sends one `SyntaxDecorationRequest` for the ranges it is painting
 and a bounded syntax snapshot of at most 8192 nodes. Visible ranges are added
@@ -1992,8 +1999,8 @@ their own layer. Where a syntax-decoration mark covers the same characters,
 its foreground is the inner one, so it wins over a `set-styled` colour; a
 background or underline from `set-styled` still shows.
 
-No extra capability is required. The host only sends a document that is open
-in the calling window, and only to plugins that declared its language. A
+The host sends a snapshot only to plugins with an `editor.read` grant that
+declared the document's language. The document must be open in the calling window. A
 project plugin still only receives documents inside the project where it was
 granted. The plugin cannot ask for a different document. Ranges outside the
 document or outside the requested ranges, a parent index that does not point
@@ -2004,13 +2011,12 @@ is the one that shows. Ranges that only partly overlap are split where they
 meet. Each plugin keeps the characters only it covers, and the shared
 characters are nested. Plugin id does not decide that case.
 
-The editor waits 50 ms and then sends one request, so a burst of edits becomes
-one call. Cancelling that timer drops a request that has not started. A
-request that has started runs to the editor-provider budget (normally 50 ms
-soft / 500 ms hard), with the same fuel and memory limits as other provider
-calls. The editor does not cancel that in-flight IPC call. It discards the
-answer when the document version, the viewport, the syntax tree or the plugin
-set changed while the plugin was running. Disabling or uninstalling a plugin
+The editor waits 50 ms and syncs pending edits before sending one request
+for the latest snapshot. A new refresh or a closed editor cancels a pending
+or in-flight request. Calls use the editor-provider deadline (normally 50 ms
+soft / 500 ms hard) and the same fuel and memory limits as other providers.
+The editor discards answers superseded by a document, viewport, syntax tree
+or provider change. Disabling or uninstalling a plugin
 stops its actor, which drops a call that actor was still running; other
 plugins' answers in the same request are kept. A timeout, a trap or an invalid
 answer contributes no marks. Disabling, uninstalling or unloading the plugin
@@ -2736,6 +2742,50 @@ The page talks to the plugin's code as any web view does (`openidea.postMessage`
 IDE, so a dialog needs no capability. Only a dialog's page has `openidea.dialog`.
 For something that stays open beside the editor without taking the keyboard,
 use an [overlay](#overlays) or a tool window.
+
+#### Custom run configuration forms
+
+With API 1.20 (`engines.openidea = "^1.20"`), `[[contributes.runConfigTypes]]`
+contributes a run configuration type whose settings form in **Run | Edit
+Configurations…** is rendered by a package web page (`?openidea=run-config`):
+
+```toml
+[[contributes.runConfigTypes]]
+id = "smart-tomcat"
+label = "SmartTomcat"
+group = "Servers"
+icon = "icons/tomcat.svg"
+iconDark = "icons/tomcat_dark.svg"
+web = "web/run-config.html"
+layout = "embedded"           # "embedded" (default) or "full" (replaces everything below Name)
+height = 360                  # embedded height in pixels, 120–1200
+ownsWorkingDirectory = false
+ownsEnvironment = false
+prepareCommand = "prepare"    # optional command invoked before Run/Debug; returns a JSON patch
+matchConfigPrefix = ""        # optional id prefix for matching plugin:<id>:<config> entries
+```
+
+Inside the page, `openidea.runConfig` provides `get()`, `patch(patch)`,
+`setErrors(errors)`, `setHeight(height)`, and `onChange(fn)` to read and update
+the staged `RunConfig` draft (including `params`, `command`, `args`, `cwd`, `env`,
+`debugAdapter`, and `name`), surface validation errors that block OK/Apply/Run,
+and resize embedded forms.
+
+**Process grants and host launch checks.** Every launch (Run, Debug, and any
+`stopCommand`) goes through host-owned plugin authorization:
+
+- Declare and obtain `process:<program>` for both the executable launched on
+  Run/Debug (`command`, whether set in the manifest, form `patch()`, or
+  `prepareCommand`) and any program named by `stopCommand`. The host resolves
+  the exact pinned binary via the grant ledger before starting or debugging.
+- `stopCommand` is parsed as `<program> [args...]` without a shell, invokes the
+  approved binary directly, and re-verifies its `process:` grant and file pin
+  at Stop time (rejected if revoked or changed, though process termination still
+  proceeds).
+- `env` may only add non-inherited variables (replacing inherited variables such
+  as `PATH` or loader variables such as `LD_PRELOAD` / `DYLD_INSERT_LIBRARIES`
+  is refused, capped at 64 entries), and `cwd` must stay inside the trusted
+  project root.
 
 ### Web frame PTYs (API 1.3)
 

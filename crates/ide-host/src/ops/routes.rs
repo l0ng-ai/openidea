@@ -1,5 +1,6 @@
 //! Web framework routes, source side: the project's files that could declare a route
-//! (Spring's Java and Kotlin, Flask's and FastAPI's Python), with their text. The UI owns
+//! (Spring's Java and Kotlin, Flask's and FastAPI's Python, Laravel's and Symfony's PHP
+//! and YAML), with their text. The UI owns
 //! the parsers and the index they feed, so this side stays a cheap scan.
 
 use crate::Host;
@@ -31,7 +32,12 @@ pub(crate) struct RouteFiles {
     extensions: &'static [&'static str],
     words: &'static [&'static str],
     owners: &'static [&'static str],
+    /// Folders whose files declare no route of the project.
+    skipped: &'static [&'static str],
 }
+
+/// Installed packages (a virtualenv the ignore rules don't cover) declare their own examples.
+const PACKAGES: &[&str] = &["site-packages"];
 
 /// Spring mappings: Java and Kotlin sources that name a request mapping annotation and a
 /// controller or Feign client, the only classes the UI reads them from. Other `…Mapping`
@@ -41,16 +47,28 @@ pub(crate) const SPRING: RouteFiles = RouteFiles {
     extensions: &["java", "kt", "kts"],
     words: &["RequestMapping", "GetMapping", "PostMapping", "PutMapping", "DeleteMapping", "PatchMapping"],
     owners: &["Controller", "FeignClient"],
+    skipped: PACKAGES,
 };
 /// Flask and FastAPI routes: Python sources that import either (blueprints, routers and the
 /// modules registering them all do).
-pub(crate) const PYTHON: RouteFiles = RouteFiles { extensions: &["py"], words: &["flask", "fastapi"], owners: &[] };
+pub(crate) const PYTHON: RouteFiles =
+    RouteFiles { extensions: &["py"], words: &["flask", "fastapi"], owners: &[], skipped: PACKAGES };
+/// Laravel and Symfony routes: PHP sources that call the `Route` facade or carry a `Route`
+/// attribute or annotation, and the YAML files that give a route its controller. Not the
+/// installed packages, nor what the frameworks generate (Symfony's `var`, Laravel's `storage`).
+pub(crate) const PHP: RouteFiles = RouteFiles {
+    extensions: &["php", "yaml", "yml"],
+    words: &["Route::", "#[Route", "@Route", "controller:"],
+    owners: &[],
+    skipped: &["vendor", "node_modules", "var", "storage"],
+};
 
 impl RouteFiles {
     fn declares_routes(&self, path: &Path) -> bool {
-        path.extension().and_then(|e| e.to_str()).is_some_and(|e| self.extensions.contains(&e))
-            // Installed packages (a virtualenv the ignore rules don't cover) declare their own examples.
-            && !path.components().any(|c| c.as_os_str() == "site-packages")
+        path.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| self.extensions.iter().any(|ext| e.eq_ignore_ascii_case(ext)))
+            && !path.components().any(|c| self.skipped.iter().any(|folder| c.as_os_str() == *folder))
     }
 }
 
@@ -61,7 +79,7 @@ pub(crate) fn sources_in(root: &Path, excludes: &[String], kind: RouteFiles) -> 
     let bytes = AtomicUsize::new(0);
     let truncated = AtomicBool::new(false);
     ide_vfs::walk_files(root, excludes, |path| {
-        if !kind.declares_routes(path) {
+        if !kind.declares_routes(path.strip_prefix(root).unwrap_or(path)) {
             return;
         }
         if bytes.load(Ordering::Relaxed) >= MAX_BYTES {
@@ -114,6 +132,11 @@ pub async fn spring_route_sources(host: &Host, window: &str) -> IdeResult<Vec<Ro
 /// Every Flask / FastAPI source of the project, for the request-path index.
 pub async fn python_route_sources(host: &Host, window: &str) -> IdeResult<Vec<RouteSource>> {
     route_sources(host, window, PYTHON, "python").await
+}
+
+/// Every Laravel / Symfony route source of the project, for the request-path index.
+pub async fn php_route_sources(host: &Host, window: &str) -> IdeResult<Vec<RouteSource>> {
+    route_sources(host, window, PHP, "php").await
 }
 
 async fn route_sources(
@@ -178,6 +201,34 @@ mod tests {
         assert_eq!(files.len(), 2, "{:?}", files.iter().map(|f| &f.path).collect::<Vec<_>>());
         assert!(files[0].path.ends_with("api/routers/items.py"), "{:?}", files[0].path);
         assert!(files[1].path.ends_with("app.py"), "{:?}", files[1].path);
+    }
+
+    #[test]
+    fn php_and_yaml_sources_that_name_a_route_are_read_outside_packages_and_caches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let write = |rel: &str, text: &str| {
+            let path = tmp.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("var/site/routes/web.PHP", "<?php Route::get('/', fn () => 'home');");
+        write("var/site/src/Controller/BlogController.php", "<?php #[Route('/blog')] class BlogController {}");
+        write("var/site/config/routes.yaml", "home:\n  path: /\n  controller: App\\Controller\\Home::index\n");
+        write("var/site/config/services.yaml", "services:\n  _defaults: { autowire: true }\n");
+        write("var/site/src/Entity/Post.php", "<?php class Post {}");
+        write("var/site/vendor/laravel/framework/routes.php", "<?php Route::get('/x', fn () => 1);");
+        write("var/site/var/cache/dev/url_generating_routes.php", "<?php // #[Route('/blog')]");
+        write("var/site/storage/framework/views/a.php", "<?php Route::has('x');");
+        let root = tmp.path().join("var/site");
+        let files = sources_in(&root, &[], PHP);
+        let found: Vec<String> = files
+            .iter()
+            .map(|f| Path::new(&*f.path).strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(found, ["config/routes.yaml", "routes/web.PHP", "src/Controller/BlogController.php"]);
+        // A Java package of such a name is still a place for controllers.
+        assert!(SPRING.declares_routes(Path::new("src/main/java/shop/storage/StorageController.java")));
+        assert!(!PHP.declares_routes(Path::new("storage/framework/views/a.php")));
     }
 
     #[test]

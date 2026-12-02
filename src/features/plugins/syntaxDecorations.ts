@@ -16,12 +16,13 @@ import {
   type Range as CmRange,
 } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
-import { registerEditorContribution, useEditorRegistry, type EditorDocContext } from "@/editor/api";
+import { registerEditorContribution, shownAgain, useEditorRegistry, whenSynced } from "@/editor/api";
 import { enclosingHeaders } from "@/editor/core/cm/stickyScroll";
 import { MAX_PREVIEW_LINE_LENGTH, previewHighlights } from "@/editor/core/cm/renderLineContent";
 import { docOf, debounce } from "@/editor/lsp/lsp";
 import { offsetsToRange, rangeToOffsets } from "@/editor/lsp/positions";
-import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
+import { call, commands, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
+import { hasInvokeRoute } from "@/platform/tauriCore";
 import type { Range, SyntaxDecoration, SyntaxDecorationBatch, SyntaxNodeSnapshot } from "@/bindings";
 import { usePlugins } from "./store";
 import { MAX_SYNTAX_RANGES, syntaxSnapshot, type SyntaxSpan } from "./syntaxSnapshot";
@@ -78,6 +79,7 @@ export function syntaxDecorationSet(doc: EditorState["doc"], marks: readonly Syn
   const built: CmRange<Decoration>[] = [];
   const seen = new Set<string>();
   for (const mark of marks) {
+    if (!Object.hasOwn(SYNTAX_TOKEN_CLASS, mark.token)) continue;
     const cls = SYNTAX_TOKEN_CLASS[mark.token];
     const foreground = foregroundStyle(mark.token);
     if ((!cls && !foreground) || mark.plugin.length === 0 || mark.plugin.length > 200) continue;
@@ -135,41 +137,45 @@ let languages: ReadonlySet<string> | null = null;
 /** Bumped when the plugin set changes, before the language list is reloaded. */
 let pluginEpoch = 0;
 
-function setSyntaxDecorationLanguages(next: ReadonlySet<string> | null): void {
-  languages = next;
-}
-
 /** Drops in-flight answers. The language list is empty until the reload finishes. */
 export function syntaxDecorationPluginsChanged(): void {
   languages = null;
   pluginEpoch += 1;
-  poke();
+  poke(true);
 }
 
 function languageActive(language: string): boolean {
   return languages != null && (languages.has("*") || languages.has(language));
 }
 
-async function hostLanguages(): Promise<void> {
-  if (!isTauri()) {
-    languages = new Set();
-    return;
-  }
+async function hostLanguages(): Promise<ReadonlySet<string>> {
+  if (!isTauri() && !hasInvokeRoute()) return new Set();
   try {
-    languages = new Set(await commands.pluginSyntaxDecorationLanguages());
+    return new Set(await commands.pluginSyntaxDecorationLanguages());
   } catch {
-    languages = new Set();
+    return new Set();
   }
 }
 
-async function hostDecorations(doc: number, query: SyntaxDecorationQuery): Promise<SyntaxDecorationBatch> {
-  return await call(commands.pluginSyntaxDecorations(doc, query.ranges, query.nodes, query.epoch));
+async function hostDecorations(
+  doc: number,
+  query: SyntaxDecorationQuery,
+  signal: AbortSignal,
+): Promise<SyntaxDecorationBatch> {
+  const request = nextRequestId();
+  const abort = () => void commands.cancelRequest(request).catch(() => {});
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    return await call(commands.pluginSyntaxDecorations(request, doc, query.ranges, query.nodes, query.epoch));
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
 }
 
 export function syntaxDecorationExtensions(
   options: {
     active?: (language: string) => boolean;
-    query?: (doc: number, query: SyntaxDecorationQuery) => Promise<SyntaxDecorationBatch>;
+    query?: (doc: number, query: SyntaxDecorationQuery, signal: AbortSignal) => Promise<SyntaxDecorationBatch>;
   } = {},
 ): Extension {
   const active = options.active ?? languageActive;
@@ -183,6 +189,7 @@ export function syntaxDecorationExtensions(
       class {
         private generation = 0;
         private destroyed = false;
+        private running: AbortController | null = null;
         private readonly schedule = debounce(() => void this.run(), 50);
         constructor(private readonly view: EditorView) {
           this.refresh();
@@ -193,18 +200,23 @@ export function syntaxDecorationExtensions(
             tr.effects.some((effect) => effect.is(syntaxDecorationsRefresh)),
           );
           const treeChanged = syntaxTree(update.startState) !== syntaxTree(update.state);
-          if (forced || update.docChanged || update.viewportChanged || update.geometryChanged || treeChanged)
+          if (forced || shownAgain(update) || update.docChanged || update.viewportChanged || treeChanged)
             this.refresh();
         }
         destroy() {
           this.destroyed = true;
           this.generation += 1;
           this.schedule.cancel?.();
+          this.running?.abort();
         }
         private refresh() {
           if (this.destroyed) return;
           this.generation++;
-          this.schedule();
+          this.running?.abort();
+          this.schedule.cancel();
+          const language = docOf(this.view)?.language;
+          const hasMarks = this.view.state.field(marksField).size !== 0;
+          if ((language && active(language)) || hasMarks) this.schedule();
         }
         /** False once the view is gone or a newer refresh has started. */
         private canApply(generation: number): boolean {
@@ -233,26 +245,32 @@ export function syntaxDecorationExtensions(
           const generation = this.generation;
           const doc = docOf(view);
           const clear = () => this.clear(generation);
-          if (!doc || doc.virtual || doc.large || !active(doc.language)) {
+          if (!view.dom.isConnected || !doc || doc.virtual || doc.large || !active(doc.language)) {
             clear();
             return;
           }
           const state = view.state;
-          const spans = syntaxDecorationSpans(state, view.visibleRanges);
-          if (!spans.length) {
-            clear();
-            return;
-          }
-          const nodes = syntaxSnapshot(state, spans);
-          const ranges = spans.map((span) => offsetsToRange(state.doc, span.from, span.to));
           const owner = pluginEpoch;
-          const current = () => this.canApply(generation) && owner === pluginEpoch && view.state.doc === state.doc;
+          const current = () =>
+            this.canApply(generation) && owner === pluginEpoch && view.dom.isConnected && view.state.doc === state.doc;
+          const running = (this.running = new AbortController());
           let batch: SyntaxDecorationBatch;
           try {
-            batch = await query(doc.doc, { ranges, nodes, epoch: generation });
+            await whenSynced(view);
+            if (!current()) return;
+            const spans = syntaxDecorationSpans(state, view.visibleRanges);
+            const nodes = syntaxSnapshot(state, spans);
+            if (!nodes.length) {
+              clear();
+              return;
+            }
+            const ranges = spans.map((span) => offsetsToRange(state.doc, span.from, span.to));
+            batch = await query(doc.doc, { ranges, nodes, epoch: generation }, running.signal);
           } catch {
-            if (this.canApply(generation) && view.state.doc !== state.doc) clear();
+            if (current()) clear();
             return;
+          } finally {
+            if (this.running === running) this.running = null;
           }
           if (!current() || batch.epoch !== generation) return;
           if (batch.stale) {
@@ -266,10 +284,11 @@ export function syntaxDecorationExtensions(
   ];
 }
 
-function poke() {
+function poke(clear = false) {
   for (const editor of useEditorRegistry.getState().editors) {
     try {
-      editor.view.dispatch({ effects: syntaxDecorationsRefresh.of(null) });
+      const refresh = syntaxDecorationsRefresh.of(null);
+      editor.view.dispatch({ effects: clear ? [setMarks.of(Decoration.none), refresh] : refresh });
     } catch {
       // The editor can close while a plugin list reload is in flight.
     }
@@ -280,24 +299,29 @@ function poke() {
 export function startPluginSyntaxDecorations(): () => void {
   let disposed = false;
   const reload = () => {
-    void hostLanguages().then(() => {
-      if (!disposed) poke();
+    const epoch = pluginEpoch;
+    void hostLanguages().then((next) => {
+      if (disposed || epoch !== pluginEpoch) return;
+      languages = next;
+      poke();
     });
   };
-  const offPlugins = usePlugins.subscribe(() => {
+  const offPlugins = usePlugins.subscribe((state, prev) => {
+    if (state.plugins === prev.plugins) return;
     syntaxDecorationPluginsChanged();
     reload();
   });
-  const offSettings = isTauri()
-    ? onIdeEvent("settingsChanged", (event) => {
-        if (event.key.startsWith("appearance.") || event.key.includes("theme") || event.key.includes("colorScheme"))
-          return;
-        poke();
-      })
-    : () => {};
+  const offSettings =
+    isTauri() || hasInvokeRoute()
+      ? onIdeEvent("settingsChanged", (event) => {
+          if (event.key.startsWith("appearance.") || event.key.includes("theme") || event.key.includes("colorScheme"))
+            return;
+          poke();
+        })
+      : () => {};
   const off = registerEditorContribution({
     id: "plugins.syntaxDecorations",
-    extensions: (_ctx: EditorDocContext) => syntaxDecorationExtensions(),
+    extensions: (ctx) => (ctx.virtual || ctx.large ? [] : syntaxDecorationExtensions()),
   });
   reload();
   return () => {
@@ -305,7 +329,6 @@ export function startPluginSyntaxDecorations(): () => void {
     offPlugins();
     offSettings();
     off();
-    setSyntaxDecorationLanguages(null);
-    poke();
+    syntaxDecorationPluginsChanged();
   };
 }

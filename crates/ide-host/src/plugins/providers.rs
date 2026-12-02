@@ -19,7 +19,9 @@
 //! description = "Create one at https://example.com/keys"
 //! ```
 
-use ide_extension::{Disposable, ExtensionPoint, Package, Placement, Prepared, UiDecl, decode, validate_item_id};
+use ide_extension::{
+    Capability, Disposable, ExtensionPoint, Package, Placement, Prepared, UiDecl, decode, validate_item_id,
+};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -209,6 +211,9 @@ impl ExtensionPoint for ProvidersPoint {
         }
         if d.kinds.contains(&ProviderKind::SyntaxDecorations) {
             pkg.manifest.needs_api("contributes.providers: syntax-decorations", 20)?;
+            if !pkg.manifest.capabilities.all().any(|cap| *cap == Capability::EditorRead) {
+                return Err("contributes.providers: syntax-decorations needs the `editor.read` capability".into());
+            }
         }
         if d.kinds.iter().any(|k| {
             matches!(
@@ -408,6 +413,40 @@ impl PluginHost {
                 self.finish_provider_call(&plugin, &actor, started, result).map(|r| (plugin, r))
             })
             .collect()
+    }
+
+    fn edit_calls_cancellable<R: Send + 'static>(
+        &self,
+        plugins: impl IntoIterator<Item = Arc<LoadedPlugin>>,
+        cancel: &CancellationToken,
+        f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
+    ) -> Vec<(Arc<LoadedPlugin>, R)> {
+        std::thread::scope(|scope| {
+            let calls: Vec<_> = plugins
+                .into_iter()
+                .map(|plugin| {
+                    let f = f.clone();
+                    scope.spawn(move || {
+                        if cancel.is_cancelled() {
+                            return None;
+                        }
+                        let (actor, activated) = self.ensure_active(&plugin, None).ok()?;
+                        if activated {
+                            self.changed();
+                        }
+                        let started = Instant::now();
+                        let hard = self.limits.edit_hard;
+                        let result =
+                            actor.call_edit_cancellable(cancel, CANCEL_GRACE, self.limits.edit_soft, move |rt| {
+                                f(rt, hard)
+                            });
+                        let items = self.finish_provider_call(&plugin, &actor, started, result)?;
+                        (!cancel.is_cancelled()).then_some((plugin, items))
+                    })
+                })
+                .collect();
+            calls.into_iter().filter_map(|call| call.join().ok().flatten()).collect()
+        })
     }
 
     pub(super) fn finish_provider_call<R>(
@@ -621,33 +660,19 @@ impl PluginHost {
         doc: &ProviderDocument,
         cancel: &CancellationToken,
     ) -> Vec<(String, Vec<ide_core::Diagnostic>)> {
-        std::thread::scope(|scope| {
-            let calls: Vec<_> = self
-                .provider_plugins(ProviderKind::Diagnostics, &doc.language)
-                .into_iter()
-                .filter(|p| p.dev_root.is_none() || p.dev_root.as_deref() == project)
-                .map(|p| {
-                    scope.spawn(move || {
-                        if cancel.is_cancelled() {
-                            return None;
-                        }
-                        let (actor, activated) = self.ensure_active(&p, None).ok()?;
-                        if activated {
-                            self.changed();
-                        }
-                        let (d, timeout) = (doc.clone(), self.limits.edit_hard);
-                        let started = Instant::now();
-                        let result =
-                            actor.call_edit_cancellable(cancel, CANCEL_GRACE, self.limits.edit_soft, move |rt| {
-                                rt.provide_diagnostics(&d, timeout)
-                            });
-                        let items = self.finish_provider_call(&p, &actor, started, result)?;
-                        (!cancel.is_cancelled()).then(|| (p.id().to_owned(), items))
-                    })
-                })
-                .collect();
-            calls.into_iter().filter_map(|call| call.join().ok().flatten()).collect()
-        })
+        let mut plugins = self
+            .provider_plugins(ProviderKind::Diagnostics, &doc.language)
+            .into_iter()
+            .filter(|p| p.dev_root.is_none() || p.dev_root.as_deref() == project)
+            .peekable();
+        if plugins.peek().is_none() {
+            return Vec::new();
+        }
+        let doc = Arc::new(doc.clone());
+        self.edit_calls_cancellable(plugins, cancel, move |rt, timeout| rt.provide_diagnostics(&doc, timeout))
+            .into_iter()
+            .map(|(plugin, items)| (plugin.id().to_owned(), items))
+            .collect()
     }
 
     pub fn provide_hover(&self, doc: &ProviderDocument, at: ide_core::Pos) -> Vec<PluginHover> {
@@ -680,14 +705,22 @@ impl PluginHost {
         doc: &ProviderDocument,
         ranges: &[ide_core::Range],
         nodes: &[ide_plugin::SyntaxNodeSnapshot],
+        cancel: &CancellationToken,
     ) -> Vec<ide_plugin::SyntaxDecoration> {
-        if ide_plugin::validate_syntax_snapshot(&doc.text, ranges, nodes).is_err() {
+        if ranges.is_empty() || nodes.is_empty() || cancel.is_cancelled() {
             return Vec::new();
         }
-        let owned_ranges = ranges.to_vec();
-        let owned_nodes = nodes.to_vec();
-        let d = doc.clone();
-        self.document_calls(ProviderKind::SyntaxDecorations, doc, move |rt, timeout| {
+        let plugins: Vec<_> = self
+            .syntax_decoration_plugins(&doc.language)
+            .filter(|p| p.dev_root.as_ref().is_none_or(|root| doc.path.starts_with(root)))
+            .collect();
+        if plugins.is_empty() || ide_plugin::validate_syntax_snapshot(&doc.text, ranges, nodes).is_err() {
+            return Vec::new();
+        }
+        let owned_ranges = Arc::<[_]>::from(ranges);
+        let owned_nodes = Arc::<[_]>::from(nodes);
+        let d = Arc::new(doc.clone());
+        self.edit_calls_cancellable(plugins, cancel, move |rt, timeout| {
             rt.provide_syntax_decorations(&d, &owned_ranges, &owned_nodes, timeout)
         })
         .into_iter()
@@ -697,12 +730,23 @@ impl PluginHost {
                 ide_plugin::SyntaxDecoration { plugin: id.clone(), range: mark.range, token: mark.token }
             })
         })
+        .take(ide_plugin::MAX_SYNTAX_MARKS)
         .collect()
+    }
+
+    fn syntax_decoration_plugins(&self, language: &str) -> impl Iterator<Item = Arc<LoadedPlugin>> {
+        self.provider_plugins(ProviderKind::SyntaxDecorations, language)
+            .into_iter()
+            .filter(|plugin| plugin.meta.lock().granted.contains(&Capability::EditorRead))
     }
 
     /// Languages with a `syntax-decorations` provider, without loading any plugin.
     pub fn syntax_decoration_languages(&self) -> Vec<String> {
-        self.providers.languages(ProviderKind::SyntaxDecorations)
+        self.providers
+            .languages(ProviderKind::SyntaxDecorations)
+            .into_iter()
+            .filter(|language| self.syntax_decoration_plugins(language).next().is_some())
+            .collect()
     }
 
     /// Whether a usable plugin offers ghost text for `language`.
