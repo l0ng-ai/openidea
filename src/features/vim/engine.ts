@@ -26,6 +26,8 @@ import { useVimMode, type VimModeState } from "./mode";
 import { resolveActionId, type RcCommand, type SetOp } from "./rc";
 import { useVimSettings } from "./settings";
 import { mapFunctionTextObjects } from "./textObjects";
+import { resetLineNumberOptions } from "./lineNumbers";
+export { setLineNumberOptionsActive } from "./lineNumbers";
 
 /** Insert/Replace state as seen by transactions (mode changes are queued). */
 // Vim's `u` / `Ctrl-R` call CodeMirror's history; an editor that keeps its history elsewhere
@@ -604,6 +606,7 @@ function adjustedOption(name: string, op: SetOp, value: string): string | number
 export function applyRcCommands(commands: readonly RcCommand[]): string[] {
   defineExCommands();
   Vim.mapclear();
+  resetLineNumberOptions();
   shadowLeaderBuiltins(commands);
   // `mapclear` drops them with the user mappings; before those, which may remap them.
   mapFunctionTextObjects();
