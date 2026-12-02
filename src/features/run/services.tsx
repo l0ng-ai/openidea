@@ -563,7 +563,10 @@ function browserActions(sessions: readonly ServiceSession[]): ServiceItemAction[
   for (const s of sessions) {
     if (!liveServiceSession(s)) continue;
     const port = (s.run && isLive(s.run) ? s.run.httpPort : undefined) ?? serviceDebugger(s)?.httpPort;
-    if (port && Number.isInteger(port) && port > 0 && port < 65536) urls.set(`http://localhost:${port}`, s.config.name);
+    if (!port || !Number.isInteger(port) || port <= 0 || port >= 65536) continue;
+    // The context path the embedded server announced: "/api" → http://localhost:8080/api/.
+    const path = (s.run && isLive(s.run) ? s.run.httpPath : undefined) ?? serviceDebugger(s)?.httpPath ?? "";
+    urls.set(`http://localhost:${port}${path ? `${path}/` : ""}`, s.config.name);
   }
   return [
     {

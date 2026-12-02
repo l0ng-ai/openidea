@@ -3282,6 +3282,60 @@ pub(crate) mod injections_bindings {
 }
 
 impl bindings::openidea::plugin::database::Host for StoreData {
+    fn describe_table(
+        &mut self,
+        project: Resource<ProjectRes>,
+        table: bindings::openidea::plugin::database::TableRef,
+    ) -> Fallible<bindings::openidea::plugin::database::TableSchema> {
+        if let Err(e) = self.require(Capability::DatabaseSchema) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let table = crate::PluginDatabaseTableRef {
+            source_id: table.source_id,
+            catalog: table.catalog,
+            schema: table.schema,
+            table: table.table,
+        };
+        let result =
+            self.host.database_table_schema(&root, self.client(), &table, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        use bindings::openidea::plugin::database as db;
+        Ok(result
+            .map(|s| db::TableSchema {
+                comment: s.comment,
+                columns: s
+                    .columns
+                    .into_iter()
+                    .map(|c| db::ColumnSchema {
+                        name: c.name,
+                        data_type: c.data_type,
+                        nullable: c.nullable,
+                        default_value: c.default_value,
+                        primary_key: c.primary_key,
+                        comment: c.comment,
+                    })
+                    .collect(),
+                indexes: s
+                    .indexes
+                    .into_iter()
+                    .map(|i| db::IndexSchema { name: i.name, unique: i.unique, columns: i.columns })
+                    .collect(),
+                foreign_keys: s
+                    .foreign_keys
+                    .into_iter()
+                    .map(|f| db::ForeignKeySchema {
+                        columns: f.columns,
+                        referenced_schema: f.referenced_schema,
+                        referenced_table: f.referenced_table,
+                        referenced_columns: f.referenced_columns,
+                    })
+                    .collect(),
+            })
+            .map_err(to_wit))
+    }
     fn upsert_source(
         &mut self,
         project: Resource<ProjectRes>,
