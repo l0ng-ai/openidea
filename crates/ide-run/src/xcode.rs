@@ -419,22 +419,23 @@ fn watch_exits(udid: &str) -> String {
     )
 }
 
-/// Script lines that run after `simctl launch` ended without a Stop: the app is the first copy
+/// Script lines that run after a successful `simctl launch` without a Stop: the app is the first copy
 /// of `bundle_id` (quoted for `sh`) the simulator started tracking after the launch began
-/// (`$tracked` copies before it); they wait up to 5 s each for it and for its wait status and make it the run's exit status. A signal ends the run with `128 + signal` and
+/// (`$tracked` copies before it); they wait up to 5 s total for it and its wait status.
+/// A signal ends the run with `128 + signal` and
 /// says so on stderr: `App terminated (SIGKILL)` for a kill (from the app switcher, say), else
 /// `App crashed (SIGTRAP)` followed, once the simulator wrote it (at most 10 s), by a link to
 /// the crash report for that pid.
 fn report_exit(bundle_id: &str) -> String {
     format!(
-        "if [ -z \"$stopped\" ]; then\n\
+        "if [ \"$status\" -eq 0 ] && [ -z \"$stopped\" ]; then\n\
          tries=0\n\
          while [ \"$(grep -cF \"Now tracking process: [app<\"{bundle_id}\"(\" \"$exits\")\" -le \"$tracked\" ] && [ $tries -lt 25 ] && [ -z \"$stopped\" ]; do sleep 0.2; tries=$((tries + 1)); done\n\
          pid=$(grep -F \"Now tracking process: [app<\"{bundle_id}\"(\" \"$exits\" | sed -n \"$((tracked + 1))p\" | sed -n 's/.*>:\\([0-9][0-9]*\\)].*/\\1/p')\n\
          while [ -n \"$pid\" ] && ! grep -qF \">:$pid] termination reported by launchd\" \"$exits\" && [ $tries -lt 25 ] && [ -z \"$stopped\" ]; do sleep 0.2; tries=$((tries + 1)); done\n\
          w=\n\
          [ -z \"$pid\" ] || w=$(grep -F \">:$pid] termination reported by launchd\" \"$exits\" | tail -n 1 | sed -n 's/.*, \\([0-9][0-9]*\\))$/\\1/p')\n\
-         if [ -n \"$w\" ] && [ $((w & 127)) -ne 0 ]; then\n\
+         if [ -z \"$stopped\" ] && [ -n \"$w\" ] && [ $((w & 127)) -ne 0 ]; then\n\
          sig=$((w & 127)); status=$((128 + sig))\n\
          case $sig in\n\
          1|2|9|15) echo \"App terminated (SIG$(kill -l $sig))\" >&2 ;;\n\
@@ -447,7 +448,7 @@ fn report_exit(bundle_id: &str) -> String {
          if [ -n \"$report\" ]; then echo \"Crash report: $report:1\" >&2\n\
          elif [ -z \"$stopped\" ]; then echo 'No crash report yet: the simulator writes it to ~/Library/Logs/DiagnosticReports later' >&2; fi ;;\n\
          esac\n\
-         elif [ -n \"$w\" ]; then status=$((w >> 8 & 255))\n\
+         elif [ -z \"$stopped\" ] && [ -n \"$w\" ]; then status=$((w >> 8 & 255))\n\
          fi\n\
          fi\n"
     )
@@ -1786,11 +1787,11 @@ mod tests {
              [ -z \"$REPORT\" ] || {\n\
              printf '{}\\n{\\n  \"pid\" : 4200,\\n}' > \"$HOME/Library/Logs/DiagnosticReports/Other.ips\"\n\
              printf '{}\\n{\\n  \"pid\" : 42,\\n}' > \"$HOME/Library/Logs/DiagnosticReports/$REPORT\"; }\n\
-             exit 0 ;;\n\
+             exit \"$SIMCTL_STATUS\" ;;\n\
              esac\n",
         );
         let script = launch_script(&[], "U1", Path::new("/dd/A.app"), "dev.example.App", false);
-        let run = |exit_line: &str, report: &str| {
+        let run = |exit_line: &str, report: &str, simctl_status: i32| {
             let _ = fs::remove_file(dir.path().join("launched"));
             for entry in fs::read_dir(&reports).unwrap() {
                 fs::remove_file(entry.unwrap().path()).unwrap();
@@ -1801,6 +1802,7 @@ mod tests {
                 .env("HOME", dir.path())
                 .env("EXIT_LINE", exit_line)
                 .env("REPORT", report)
+                .env("SIMCTL_STATUS", simctl_status.to_string())
                 .output()
                 .unwrap();
             assert_ended(&dir.path().join("watcher"));
@@ -1811,7 +1813,7 @@ mod tests {
 
         let report = reports.join("A-2026-12-02-160707.ips");
         assert_eq!(
-            run(&ended(5), "A-2026-12-02-160707.ips"),
+            run(&ended(5), "A-2026-12-02-160707.ips", 0),
             (
                 Some(133),
                 format!(
@@ -1821,14 +1823,15 @@ mod tests {
             )
         );
         assert_eq!(
-            run(&ended(9), "").1,
+            run(&ended(9), "", 0).1,
             "Fatal error: Index out of range\nApp terminated (SIGKILL)\n",
             "a kill is no crash and has no report to wait for"
         );
-        assert_eq!(run(&ended(9), "").0, Some(137));
-        assert_eq!(run(&ended(3 << 8), ""), (Some(3), "Fatal error: Index out of range\n".to_owned()));
-        assert_eq!(run(&ended(0), ""), (Some(0), "Fatal error: Index out of range\n".to_owned()));
-        assert_eq!(run("", ""), (Some(0), "Fatal error: Index out of range\n".to_owned()));
+        assert_eq!(run(&ended(9), "", 0).0, Some(137));
+        assert_eq!(run(&ended(3 << 8), "", 0), (Some(3), "Fatal error: Index out of range\n".to_owned()));
+        assert_eq!(run(&ended(0), "", 0), (Some(0), "Fatal error: Index out of range\n".to_owned()));
+        assert_eq!(run(&ended(0), "", 42), (Some(42), "Fatal error: Index out of range\n".to_owned()));
+        assert_eq!(run("", "", 0), (Some(0), "Fatal error: Index out of range\n".to_owned()));
     }
 
     /// Waits up to 2 s for the process whose pid `file` holds to be gone.
