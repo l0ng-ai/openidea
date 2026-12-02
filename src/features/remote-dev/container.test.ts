@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { IpcError } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { provideProjectTrustPrompt } from "@/platform/projectTrust";
 import { useRemote } from "@/platform/remote";
 
 const mocks = vi.hoisted(() => ({
@@ -8,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   notify: vi.fn(),
   confirm: vi.fn(),
   checkRequirements: vi.fn(),
+  readDir: vi.fn(),
   tauri: false,
 }));
 vi.mock("@/workbench/projectWindow", () => ({ openRemoteProject: mocks.open }));
@@ -21,13 +23,14 @@ vi.mock("@/platform/ipc", async (original) => {
     commands: {
       ...actual.commands,
       remoteDevcontainerCheckRequirements: mocks.checkRequirements,
+      fsReadDir: mocks.readDir,
     },
   };
 });
 
-import { reopenInContainer } from "./container";
+import { installDevContainerNotifications, openDevContainer, reopenInContainer } from "./container";
 
-const project = (root: string) => ({ root, name: "app", trusted: true }) as never;
+const project = (root: string, trusted = true) => ({ root, name: "app", trusted }) as never;
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -44,6 +47,60 @@ it("opens the local project's dev container", async () => {
     "/Users/me/app",
   );
   expect(mocks.notify).not.toHaveBeenCalled();
+});
+
+it("requires trust before checking requirements or starting the container", async () => {
+  mocks.tauri = true;
+  const trust = vi.fn().mockResolvedValue(false);
+  const dispose = provideProjectTrustPrompt(trust);
+  try {
+    await expect(openDevContainer("/unknown", ".devcontainer/special/devcontainer.json")).rejects.toMatchObject({
+      kind: "cancelled",
+    });
+    expect(trust).toHaveBeenCalledWith("/unknown", "local", true);
+    expect(mocks.checkRequirements).not.toHaveBeenCalled();
+    expect(mocks.open).not.toHaveBeenCalled();
+  } finally {
+    dispose();
+  }
+});
+
+it("opens the configuration from the editor and ignores unrelated paths", async () => {
+  const root = "/Users/me/app";
+  const config = ".devcontainer/python/devcontainer.json";
+  mocks.readDir.mockResolvedValue({ status: "ok", data: [] });
+  await reopenInContainer(`${root}/example/devcontainer.json`);
+  expect(mocks.open).not.toHaveBeenCalled();
+  await reopenInContainer(`${root}/${config}`);
+  expect(mocks.open).toHaveBeenCalledWith({ kind: "devContainer", folder: root, config }, root);
+});
+
+it("offers a trusted project once and remembers Don't ask again", async () => {
+  const root = "/container-notifications";
+  const preference = `openidea.devContainer.ignore:${root}`;
+  localStorage.removeItem(preference);
+  useProject.setState({ project: project(root, false) });
+  mocks.readDir.mockResolvedValue({ status: "ok", data: [{ name: ".devcontainer.json", kind: "file" }] });
+  const dispose = installDevContainerNotifications();
+  try {
+    expect(mocks.readDir).not.toHaveBeenCalled();
+    useProject.setState({ project: project(root) });
+    await vi.waitFor(() => expect(mocks.notify).toHaveBeenCalledTimes(1));
+    useProject.setState({ project: null });
+    useProject.setState({ project: project(root) });
+    expect(mocks.readDir).toHaveBeenCalledTimes(1);
+    mocks.notify.mock.calls[0]![0].actions[1].run();
+    expect(localStorage.getItem(preference)).toBe("1");
+  } finally {
+    dispose();
+  }
+  const restart = installDevContainerNotifications();
+  try {
+    expect(mocks.readDir).toHaveBeenCalledTimes(1);
+  } finally {
+    restart();
+    localStorage.removeItem(preference);
+  }
 });
 
 it("does nothing in a remote window or without a project", async () => {

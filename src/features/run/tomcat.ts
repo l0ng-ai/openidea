@@ -242,13 +242,20 @@ export function tomcatDeploymentConfigs(config: RunConfig): RunConfig[] {
 export interface BuildTomcatOptions {
   /** Rebuild the WAR even if the existing archive is current (e.g. for Redeploy). */
   fullWar?: boolean;
+  /** Build only the selected deployment. */
+  deploymentIndex?: number;
   /** Echoes build steps into the owning launch console while the build runs. */
   report?: (text: string, kind?: "system" | "stderr") => void;
 }
 
 /** Builds the WAR of every artifact deployment that is out of date, streaming progress to Build & status bar. */
 export async function buildTomcatArtifact(config: RunConfig, options: BuildTomcatOptions = {}): Promise<void> {
-  for (const deployment of tomcatDeploymentConfigs(config)) {
+  const deployments = tomcatDeploymentConfigs(config);
+  const selected =
+    options.deploymentIndex == null
+      ? deployments
+      : deployments.slice(options.deploymentIndex, options.deploymentIndex + 1);
+  for (const deployment of selected) {
     if ((deployment.params?.deployment ?? "artifact") !== "artifact") continue;
     const request = nextRequestId();
     const follower = followLaunchBuild(request, tx`Build before launch: ${config.name}`, options.report);
@@ -340,11 +347,14 @@ export function isTomcatStartupLine(line: string): boolean {
   );
 }
 
-export function tomcatBrowserUrl(config: RunConfig): string {
-  const p = config.params ?? {};
-  const explicit = p.browserUrl?.trim();
-  if (explicit) return explicit;
-  const host = "localhost";
+export function tomcatDeploymentUrl(
+  config: RunConfig,
+  deploymentConfig: RunConfig = config,
+  index = 0,
+  contextPath?: string,
+): string {
+  const p = deploymentConfig.params ?? {};
+  const port = config.params?.httpPort || "8080";
   const name =
     p.artifactName ||
     p.deploymentPath
@@ -353,7 +363,12 @@ export function tomcatBrowserUrl(config: RunConfig): string {
       .pop()
       ?.replace(/\.war$/i, "") ||
     "";
-  const rawContext = p.contextPath?.trim() || (name && name !== "ROOT" ? `/${name}` : "/");
-  const normalized = rawContext === "/" ? "/" : `/${rawContext.replace(/^\/+|\/+$/g, "")}/`;
-  return `http://${host}:${p.httpPort || "8080"}${normalized}`;
+  const explicit = index === 0 ? config.params?.browserUrl?.trim() : undefined;
+  if (explicit) return explicit;
+  const context = contextPath || p.contextPath?.trim() || (name && name !== "ROOT" ? `/${name}` : "/");
+  return `http://localhost:${port}${context === "/" ? "/" : `/${context.replace(/^\/+|\/+$/g, "")}/`}`;
+}
+
+export function tomcatBrowserUrl(config: RunConfig): string {
+  return tomcatDeploymentUrl(config);
 }

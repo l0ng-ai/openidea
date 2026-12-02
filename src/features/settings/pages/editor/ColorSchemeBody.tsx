@@ -1803,8 +1803,8 @@ export function ColorSchemePage({
   const attr = ATTRIBUTES.find((a) => a.id === selected);
   const language = attr?.language;
   const inherited = useMemo(
-    () => (attr ? resolvedAttribute(id, attr.id, customs, redGreen, themeTokens) : {}),
-    [id, attr, customs, redGreen, themeTokens],
+    () => (attr ? resolvedAttribute(id, attr.id, customs, redGreen, themeTokens, mine) : {}),
+    [id, attr, customs, redGreen, themeTokens, mine],
   );
   const vars = useMemo(() => {
     const next = {
