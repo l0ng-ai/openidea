@@ -25,10 +25,10 @@ export function openOverrideFileTypePopup(
   languages: readonly { id: string; name: string }[],
 ): void {
   const options = languages.map((l) => ({ value: l.id, label: l.name, verbatim: true }));
-  // Next to the chosen row: the menu's active row (tab stop), which follows the pointer and the
-  // keyboard; hovering doesn't move focus to it.
-  const rows = document.querySelectorAll("[role='menu'] [role='menuitem'][tabindex='0']");
-  const row = rows[rows.length - 1]?.getBoundingClientRect();
+  // Next to the chosen row: the menu runs this inside the click or key event on that row
+  // (hovering highlights a row without focusing it, so focus can be on another one).
+  const target = window.event?.target;
+  const row = (target instanceof Element ? target.closest("[role='menuitem']") : null)?.getBoundingClientRect();
   const anchor: PopupAnchor = row ? { x: row.right, y: row.top } : "center";
   // Open once the menu has closed and given focus back, so the popup returns focus there.
   setTimeout(() => useOverridePopup.setState({ request: { path, current, languages: options, anchor, seq: ++seq } }));
