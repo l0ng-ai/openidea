@@ -325,7 +325,7 @@ export const commands = {
 	/**
 	 *  Downloads and installs the available update, streaming progress to `on_progress`.
 	 *  Cancellable through `request` until the download completes; the UI then restarts
-	 *  with `app_restart`. One install runs at a time.
+	 *  with `app_restart`. One install runs at a time; additional callers join the active install.
 	 */
 	appInstallUpdate: (source: UpdateSource, request: RequestId, onProgress: Channel<UpdateProgress>) => typedError<null, IdeError>(__TAURI_INVOKE("app_install_update", { source, request, onProgress })),
 	appLogLocation: () => typedError<LogLocation, IdeError>(__TAURI_INVOKE("app_log_location")),
@@ -18028,6 +18028,17 @@ export type UpdateInfo = {
 	date: string | null,
 };
 
+/**  Stage of an application-wide update installation, broadcast to every window. */
+export type UpdateInstallPhase = { phase: "downloading"; downloaded: number | null; total: number | null } | { phase: "installing" } | { phase: "installed" } | { phase: "cancelled" } | { phase: "failed"; message: string };
+
+/**  Process-wide state of the active or most recent update installation. */
+export type UpdateInstallState = {
+	version: string,
+	source: UpdateSource,
+	requestId: RequestId,
+	phase: UpdateInstallPhase,
+};
+
 /**  Progress of [`app_install_update`], streamed to the UI's background task. */
 export type UpdateProgress = 
 /**  Bytes received so far; `total` when the server sends a length. */
@@ -18041,6 +18052,8 @@ export type UpdateStatus = {
 	/**  Unix milliseconds of the last successful check in this process. */
 	lastChecked: number | null,
 	checking: boolean,
+	/**  Process-wide state of the active or most recent update installation. */
+	install: UpdateInstallState | null,
 };
 
 export type UpstreamTracking = {

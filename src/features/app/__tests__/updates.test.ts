@@ -31,6 +31,10 @@ const appInstallUpdate = vi.fn((_source: string, _request: number, ch: Channel) 
 const appCheckUpdate = vi.fn(() => check.promise);
 const appUpdateWindowReady = vi.fn(async (_ready: boolean, _systemLocale: string) => ({ status: "ok", data: null }));
 const appUpdateAnnouncement = vi.fn(async () => ({ status: "ok", data: true }));
+const appUpdateStatus = vi.fn(async () => ({
+  status: "ok",
+  data: { lastChecked: null, checking: false, install: null },
+}));
 const updateListeners = new Map<string, (event: { update: UpdateInfo }) => void>();
 const appRestart = vi.fn(async () => null);
 const cancelRequest = vi.fn(async () => null);
@@ -57,6 +61,7 @@ vi.mock("@/platform/ipc", async (orig) => {
       appCheckUpdate,
       appUpdateWindowReady,
       appUpdateAnnouncement,
+      appUpdateStatus,
       appRestart,
       cancelRequest,
       appBuildInfo,
@@ -71,6 +76,8 @@ const {
   installUpdate,
   notifyUpdate,
   progressText,
+  syncUpdateStatus,
+  _resetUpdateObserverForTests,
   CHECK_TASK_ID,
   INSTALL_TASK_ID,
   UPDATE_KEY,
@@ -96,6 +103,7 @@ beforeEach(() => {
   check = deferred();
   provideNotificationService({ notify: (n) => void notes.push(n), expire: (k) => void expired.push(k) });
   useTasks.setState({ tasks: [] });
+  _resetUpdateObserverForTests();
   useProject.setState({ project: null, lightEdit: false, settings: null });
 });
 
@@ -500,5 +508,46 @@ describe("progressText", () => {
       fraction: null,
     });
     expect(progressText({ type: "downloading", downloaded: 10, total: 5 }).fraction).toBe(1);
+  });
+});
+
+describe("cross-window install observation", () => {
+  it("shows download progress, cancel, installing stage, and restart prompt from broadcast status", () => {
+    useProject.setState({ project: { root: "/p" } as never, lightEdit: false, settings: null });
+    syncUpdateStatus({
+      lastChecked: 1000,
+      checking: false,
+      install: {
+        version: "0.1.56",
+        source: "cnb",
+        requestId: 42,
+        phase: { phase: "downloading", downloaded: 21 * 1024 * 1024, total: 84 * 1024 * 1024 },
+      },
+    });
+    expect(task(INSTALL_TASK_ID)).toMatchObject({ title: "Downloading OpenIDEA 0.1.56", fraction: 0.25, done: false });
+    task(INSTALL_TASK_ID)!.cancel!();
+    expect(cancelRequest).toHaveBeenCalledWith(42);
+
+    syncUpdateStatus({
+      lastChecked: 1000,
+      checking: false,
+      install: { version: "0.1.56", source: "cnb", requestId: 42, phase: { phase: "installing" } },
+    });
+    expect(task(INSTALL_TASK_ID)).toMatchObject({
+      message: "Installing…",
+      fraction: null,
+      done: false,
+      cancel: undefined,
+    });
+
+    syncUpdateStatus({
+      lastChecked: 1000,
+      checking: false,
+      install: { version: "0.1.56", source: "cnb", requestId: 42, phase: { phase: "installed" } },
+    });
+    expect(task(INSTALL_TASK_ID)?.done).toBe(true);
+    expect(notes.at(-1)).toMatchObject({ title: "OpenIDEA 0.1.56 is installed", sticky: true, key: UPDATE_KEY });
+    notes.at(-1)!.actions![0]!.run();
+    expect(appRestart).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,6 +1,7 @@
+use crate::RequestId;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
@@ -46,12 +47,35 @@ pub struct UpdateCheck {
     pub update: Option<UpdateInfo>,
 }
 
+/// Stage of an application-wide update installation, broadcast to every window.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(tag = "phase", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum UpdateInstallPhase {
+    Downloading { downloaded: f64, total: Option<f64> },
+    Installing,
+    Installed,
+    Cancelled,
+    Failed { message: String },
+}
+
+/// Process-wide state of the active or most recent update installation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInstallState {
+    pub version: String,
+    pub source: UpdateSource,
+    pub request_id: RequestId,
+    pub phase: UpdateInstallPhase,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateStatus {
     /// Unix milliseconds of the last successful check in this process.
     pub last_checked: Option<f64>,
     pub checking: bool,
+    /// Process-wide state of the active or most recent update installation.
+    pub install: Option<UpdateInstallState>,
 }
 
 /// One schedule and announcement history for the desktop process, independent of its windows.
@@ -59,7 +83,8 @@ pub struct UpdateStatus {
 pub struct UpdatePolicy {
     attempted: Option<Instant>,
     pub status: UpdateStatus,
-    announced: HashSet<String>,
+    /// Announced versions mapped to the window that received the automatic announcement (`None` for manual checks).
+    announced: HashMap<String, Option<String>>,
 }
 
 impl UpdatePolicy {
@@ -80,12 +105,44 @@ impl UpdatePolicy {
     }
 
     pub fn announced(&self, version: &str) -> bool {
-        self.announced.contains(version)
+        self.announced.contains_key(version)
     }
 
     /// Manual checks always show their result, but also count as an announcement.
     pub fn announce(&mut self, version: &str) -> bool {
-        self.announced.insert(version.to_owned())
+        self.announce_for_window(version, None)
+    }
+
+    /// Records an announcement, tracking the owner window for automatic announcements so a
+    /// surviving window can be notified if the original owner closes before installing.
+    pub fn announce_for_window(&mut self, version: &str, owner: Option<&str>) -> bool {
+        if self.announced.contains_key(version) {
+            return false;
+        }
+        self.announced.insert(version.to_owned(), owner.map(str::to_owned));
+        true
+    }
+
+    /// Releases automatic announcements owned by a closed window so another ready window can show them.
+    /// Returns `true` if any announcement was released.
+    pub fn release_window_announcements(&mut self, window: &str) -> bool {
+        if self.install_in_progress() || self.install_completed() {
+            return false;
+        }
+        let before = self.announced.len();
+        self.announced.retain(|_, owner| owner.as_deref() != Some(window));
+        self.announced.len() != before
+    }
+
+    pub fn install_in_progress(&self) -> bool {
+        matches!(
+            self.status.install.as_ref().map(|i| &i.phase),
+            Some(UpdateInstallPhase::Downloading { .. } | UpdateInstallPhase::Installing)
+        )
+    }
+
+    pub fn install_completed(&self) -> bool {
+        matches!(self.status.install.as_ref().map(|i| &i.phase), Some(UpdateInstallPhase::Installed))
     }
 }
 
@@ -147,5 +204,26 @@ mod tests {
         assert!(policy.announce("0.1.41"));
         assert!(!policy.announce("0.1.40"));
         assert!(UpdatePolicy::default().announce("0.1.40"));
+    }
+
+    #[test]
+    fn closing_announced_owner_releases_automatic_announcement_unless_installing_or_installed() {
+        let mut policy = UpdatePolicy::default();
+        assert!(policy.announce_for_window("0.1.56", Some("main")));
+        assert!(!policy.release_window_announcements("project-2"));
+        assert!(policy.announced("0.1.56"));
+
+        assert!(policy.release_window_announcements("main"));
+        assert!(!policy.announced("0.1.56"));
+
+        assert!(policy.announce_for_window("0.1.56", Some("project-2")));
+        policy.status.install = Some(UpdateInstallState {
+            version: "0.1.56".into(),
+            source: UpdateSource::Github,
+            request_id: RequestId(1),
+            phase: UpdateInstallPhase::Downloading { downloaded: 10.0, total: Some(100.0) },
+        });
+        assert!(!policy.release_window_announcements("project-2"));
+        assert!(policy.announced("0.1.56"));
     }
 }

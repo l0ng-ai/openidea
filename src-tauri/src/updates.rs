@@ -2,16 +2,22 @@
 
 mod download;
 
-use crate::commands::window::{UpdateSource, check_update, update_endpoint_env, updater, updates_configured};
+use crate::commands::window::{
+    ProgressThrottle, UpdateProgress, UpdateSource, check_update, update_endpoint_env, updater, updates_configured,
+};
 use crate::state::AppState;
-use ide_core::updates::{UpdateCheck, UpdatePolicy};
-use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult};
+use crate::windows::WindowsState;
+use ide_core::error::ErrorKind;
+use ide_core::updates::{UpdateCheck, UpdateInstallPhase, UpdateInstallState, UpdatePolicy};
+use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult, RequestId};
 use parking_lot::Mutex;
 use std::collections::HashSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::Update;
 use tokio::sync::Notify;
@@ -38,6 +44,13 @@ pub fn configured_source(state: &AppState) -> UpdateSource {
     )
 }
 
+struct ActiveInstall {
+    initiator_window: String,
+    initiator_alive: Arc<AtomicBool>,
+    progress_tx: tokio::sync::broadcast::Sender<UpdateProgress>,
+    result_rx: tokio::sync::watch::Receiver<Option<IdeResult<()>>>,
+}
+
 #[derive(Default)]
 pub struct Updates {
     started: AtomicBool,
@@ -46,6 +59,7 @@ pub struct Updates {
     pub wake: Notify,
     gate: tokio::sync::Mutex<()>,
     pub state: Mutex<CheckState>,
+    install_slot: Mutex<Option<ActiveInstall>>,
 }
 
 #[derive(Default)]
@@ -58,6 +72,175 @@ pub struct CheckState {
 impl Updates {
     pub fn forget_window(&self, window: &str) {
         self.ready.lock().remove(window);
+        if let Some(active) = self.install_slot.lock().as_ref()
+            && active.initiator_window == window
+        {
+            active.initiator_alive.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Releases update state owned by a closed top-level window and re-announces to a surviving ready window.
+pub fn window_closed(app: &AppHandle, window: &str) {
+    let state = app.state::<AppState>();
+    state.updates.forget_window(window);
+    if state.updates.state.lock().policy.release_window_announcements(window) {
+        announce_available(app);
+    }
+}
+
+/// Starts a process-wide update install (or joins the active one) so closing the initiating window
+/// neither hides progress nor blocks other windows.
+pub async fn install_update(
+    app: &AppHandle,
+    initiator_window: &str,
+    source: UpdateSource,
+    request: RequestId,
+    on_progress: Channel<UpdateProgress>,
+) -> IdeResult<()> {
+    let (mut progress_rx, mut result_rx, snapshot) = {
+        let state = app.state::<AppState>();
+        let mut slot = state.updates.install_slot.lock();
+        if let Some(active) = slot.as_ref() {
+            let snap = state.updates.state.lock().policy.status.install.as_ref().and_then(|i| match &i.phase {
+                UpdateInstallPhase::Downloading { downloaded, total } => {
+                    Some(UpdateProgress::Downloading { downloaded: *downloaded, total: *total })
+                }
+                UpdateInstallPhase::Installing => Some(UpdateProgress::Installing),
+                _ => None,
+            });
+            (active.progress_tx.subscribe(), active.result_rx.clone(), snap)
+        } else {
+            let (progress_tx, progress_rx) = tokio::sync::broadcast::channel(32);
+            let (result_tx, result_rx) = tokio::sync::watch::channel(None);
+            let initiator_alive = Arc::new(AtomicBool::new(true));
+            let known_version = state
+                .updates
+                .state
+                .lock()
+                .result
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .and_then(|r| r.update.as_ref())
+                .map(|u| u.version.clone())
+                .unwrap_or_default();
+            *slot = Some(ActiveInstall {
+                initiator_window: initiator_window.to_owned(),
+                initiator_alive: Arc::clone(&initiator_alive),
+                progress_tx: progress_tx.clone(),
+                result_rx: result_rx.clone(),
+            });
+            state.updates.state.lock().policy.status.install = Some(UpdateInstallState {
+                version: known_version,
+                source,
+                request_id: request,
+                phase: UpdateInstallPhase::Downloading { downloaded: 0.0, total: None },
+            });
+            emit_status(&state);
+            let app_bg = app.clone();
+            tauri::async_runtime::spawn(async move {
+                run_detached_install(app_bg, source, request, initiator_alive, progress_tx, result_tx).await;
+            });
+            (progress_rx, result_rx, None)
+        }
+    };
+    if let Some(p) = snapshot {
+        let _ = on_progress.send(p);
+    }
+    loop {
+        if let Some(res) = result_rx.borrow().clone() {
+            return res;
+        }
+        tokio::select! {
+            changed = result_rx.changed() => {
+                if changed.is_err() {
+                    return Err(IdeError::internal("update task ended unexpectedly"));
+                }
+            }
+            msg = progress_rx.recv() => {
+                if let Ok(p) = msg { let _ = on_progress.send(p); }
+            }
+        }
+    }
+}
+async fn run_detached_install(
+    app: AppHandle,
+    source: UpdateSource,
+    request: RequestId,
+    initiator_alive: Arc<AtomicBool>,
+    progress_tx: tokio::sync::broadcast::Sender<UpdateProgress>,
+    result_tx: tokio::sync::watch::Sender<Option<IdeResult<()>>>,
+) {
+    let state = app.state::<AppState>();
+    let token = state.host.begin_request(request);
+    let result = async {
+        let mut throttle = ProgressThrottle::default();
+        let app_for_progress = app.clone();
+        let progress_tx_dl = progress_tx.clone();
+        let downloaded = tokio::select! {
+            result = download_update(&app, source, &token, |version| {
+                let st = app.state::<AppState>();
+                if let Some(install) = st.updates.state.lock().policy.status.install.as_mut() {
+                    install.version = version.to_owned();
+                }
+                emit_status(&st);
+            }, move |done, total| {
+                if let Some(p) = throttle.report(done, total) {
+                    if let UpdateProgress::Downloading { downloaded, total } = &p {
+                        let st = app_for_progress.state::<AppState>();
+                        if let Some(install) = st.updates.state.lock().policy.status.install.as_mut() {
+                            install.phase = UpdateInstallPhase::Downloading { downloaded: *downloaded, total: *total };
+                        }
+                        emit_status(&st);
+                    }
+                    let _ = progress_tx_dl.send(p);
+                }
+            }) => result?,
+            _ = token.cancelled() => return Err(IdeError::cancelled()),
+        };
+        let DownloadedUpdate { update, bytes, path } = downloaded;
+        if token.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if let Some(install) = state.updates.state.lock().policy.status.install.as_mut() {
+            install.version = update.version.clone();
+            install.phase = UpdateInstallPhase::Installing;
+        }
+        emit_status(&state);
+        let _ = progress_tx.send(UpdateProgress::Installing);
+        let installed = tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(windows)]
+            if update.target.ends_with("-portable") {
+                let exe = tauri::utils::platform::current_exe()?;
+                return ide_tools::portable_update::install(&exe, &bytes);
+            }
+            update.install(bytes).map_err(|e| IdeError::internal(e.to_string()))
+        })
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))?;
+        if installed.is_ok() {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+        installed
+    }
+    .await;
+    state.host.end_request(request);
+    if let Some(install) = state.updates.state.lock().policy.status.install.as_mut() {
+        install.phase = match &result {
+            Ok(()) => UpdateInstallPhase::Installed,
+            Err(e) if e.kind == ErrorKind::Cancelled => UpdateInstallPhase::Cancelled,
+            Err(e) => UpdateInstallPhase::Failed { message: e.to_string() },
+        };
+    }
+    emit_status(&state);
+    *state.updates.install_slot.lock() = None;
+    let succeeded = result.is_ok();
+    let _ = result_tx.send(Some(result));
+    if succeeded
+        && !initiator_alive.load(Ordering::SeqCst)
+        && let Some(windows) = app.try_state::<WindowsState>()
+    {
+        crate::commands::caches::app_restart(app.clone(), windows);
     }
 }
 
@@ -150,6 +333,7 @@ pub(crate) async fn download_update(
     app: &AppHandle,
     source: UpdateSource,
     token: &CancellationToken,
+    on_version: impl FnOnce(&str),
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> IdeResult<DownloadedUpdate> {
     let updater = updater(app, source)?.ok_or_else(|| IdeError::unavailable("updates are not configured"))?;
@@ -157,6 +341,7 @@ pub(crate) async fn download_update(
         cancellable(token, async { updater.check().await.map_err(|error| IdeError::unavailable(error.to_string())) })
             .await?
             .ok_or_else(|| IdeError::not_found("no update available"))?;
+    on_version(&update.version);
     let directory = app
         .path()
         .app_cache_dir()
@@ -265,8 +450,12 @@ fn announce_available(app: &AppHandle) {
     let Some(owner) = owner else { return };
     let update = {
         let current = state.updates.state.lock();
-        let update = current.result.as_ref().and_then(|r| r.as_ref().ok()).and_then(|r| r.update.clone());
-        update.filter(|update| !current.policy.announced(&update.version))
+        if current.policy.install_in_progress() || current.policy.install_completed() {
+            None
+        } else {
+            let update = current.result.as_ref().and_then(|r| r.as_ref().ok()).and_then(|r| r.update.clone());
+            update.filter(|update| !current.policy.announced(&update.version))
+        }
     };
     if let Some(update) = update {
         state.window_sink(&owner).emit(IdeEvent::UpdateAvailable { update });
