@@ -138,16 +138,27 @@ export function solutionChildren(
     path,
     file: true,
   });
-  const nest = (prefix: string[]): ProjectViewRootEntry[] =>
-    folders
-      .filter((f) => f.path.length === prefix.length + 1 && prefix.every((name, i) => f.path[i] === name))
-      .map((f) => ({
-        id: `folder:${f.path.join("/")}`,
-        label: f.path.at(-1)!,
-        icon: "folder",
-        children: [...nest(f.path), ...f.projects.map(leaf), ...f.files.map(file)],
-      }));
-  return [...nest([]), ...solution.projects.filter((p) => !inFolders.has(p)).map(leaf)];
+  const roots: ProjectViewRootEntry[] = [];
+  const foldersByPath = new Map<string, ProjectViewRootEntry[]>();
+  const pathId = (path: string[]) => path.map(encodeURIComponent).join("/");
+  // SLNX can declare "/src/libs/" without a separate element for "/src/".
+  for (const folder of folders) {
+    let siblings = roots;
+    for (const [index, name] of folder.path.entries()) {
+      const id = pathId(folder.path.slice(0, index + 1));
+      let children = foldersByPath.get(id);
+      if (!children) {
+        children = [];
+        foldersByPath.set(id, children);
+        siblings.push({ id: `folder:${id}`, label: name, icon: "folder", children });
+      }
+      siblings = children;
+    }
+  }
+  for (const folder of folders) {
+    foldersByPath.get(pathId(folder.path))?.push(...folder.projects.map(leaf), ...folder.files.map(file));
+  }
+  return [...roots, ...solution.projects.filter((project) => !inFolders.has(project)).map(leaf)];
 }
 
 /**

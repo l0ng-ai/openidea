@@ -33,11 +33,14 @@ test("nested solution folders hold projects and solution items that open in the 
         ],
         solutions: [
           {
-            path: "/dev/acme-api/Acme.sln",
+            path: "/dev/acme-api/Acme.slnx",
             projects: ["/dev/acme-api/src/libs/Core/Core.csproj", "/dev/acme-api/App/App.csproj"],
             folders: [
-              { path: ["src"], files: ["/dev/acme-api/README.md"], projects: [] },
-              { path: ["src", "libs"], files: [], projects: ["/dev/acme-api/src/libs/Core/Core.csproj"] },
+              {
+                path: ["src", "libs"],
+                files: ["/dev/acme-api/README.md"],
+                projects: ["/dev/acme-api/src/libs/Core/Core.csproj"],
+              },
               { path: ["src", "libs", "core"], files: [], projects: [] },
             ],
           },

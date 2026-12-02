@@ -196,7 +196,7 @@ export function solutionFolders(text: string, xml: boolean, dir: string): Soluti
     if (e.type !== SOLUTION_FOLDER_TYPE) continue;
     const path = pathOf(guid);
     if (!path) continue;
-    const key = path.join("/");
+    const key = JSON.stringify(path);
     const folder = folders.get(key) ?? { path, files: [], projects: [] };
     folder.files.push(...e.items.map((f) => absolute(dir, f)));
     folders.set(key, folder);
@@ -204,7 +204,7 @@ export function solutionFolders(text: string, xml: boolean, dir: string): Soluti
   for (const [guid, e] of entries) {
     const up = parent.get(guid);
     const path = e.type !== SOLUTION_FOLDER_TYPE && isProject(e.path) && up ? pathOf(up) : null;
-    if (path) folders.get(path.join("/"))?.projects.push(absolute(dir, e.path));
+    if (path) folders.get(JSON.stringify(path))?.projects.push(absolute(dir, e.path));
   }
   return [...folders.values()].sort((a, b) => a.path.length - b.path.length);
 }
@@ -321,7 +321,7 @@ export async function dotnetWorkspace(root: string, signal?: AbortSignal): Promi
       else if (/\.slnx?$/i.test(entry.name)) {
         // oxlint-disable-next-line no-await-in-loop -- solution projects feed the shared `paths` set in traversal order
         const text = await call(commands.fsReadText(entry.path));
-        const xml = entry.name.endsWith(".slnx");
+        const xml = /\.slnx$/i.test(entry.name);
         const projects = solutionPaths(text, xml, dirname(entry.path));
         const folders = solutionFolders(text, xml, dirname(entry.path));
         solutions.push({ path: entry.path, projects, ...(folders.length && { folders }) });

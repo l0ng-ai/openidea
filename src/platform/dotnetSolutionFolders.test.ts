@@ -52,6 +52,18 @@ describe("solutionFolders (.sln)", () => {
     expect(solutionFolders(text, false, "/s").map((f) => f.path.join("/"))).toEqual(["a", "b", "a/shared", "b/shared"]);
   });
 
+  it("distinguishes a literal slash in a solution folder name from nesting", () => {
+    const text = sln(
+      folder("a/b", "F1", ["literal.txt"]),
+      folder("a", "F2"),
+      folder("b", "F3", ["nested.txt"]),
+      nested(["F3", "F2"]),
+    );
+    const folders = solutionFolders(text, false, "/s");
+    expect(folders.find((f) => f.path.length === 1 && f.path[0] === "a/b")?.files).toEqual(["/s/literal.txt"]);
+    expect(folders.find((f) => f.path.length === 2)?.files).toEqual(["/s/nested.txt"]);
+  });
+
   it("resolves projects outside the solution folder, with spaces and 中文", () => {
     const text = sln(
       folder("测试 folder", "F1"),
