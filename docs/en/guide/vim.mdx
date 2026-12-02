@@ -47,6 +47,8 @@ Supported lines:
 
 `set clipboard+=unnamedplus` (or `unnamed`) also copies yanks, deletes and changes without a register to the system clipboard. The `"+` register always reads and writes the system clipboard.
 
+`<C-g>u` on the right-hand side of an Insert-mode mapping breaks the undo sequence, as in Vim.
+
 Anything else (functions, `if`, `autocmd`, plugin commands) is reported as ignored and never executed.
 
 ### Map keys to IDE actions

@@ -3,6 +3,7 @@
  * is turned on: the per-editor extension, OpenIDEA's Ex commands (`:w`, `:q`,
  * `:action`) and applying the rc file.
  */
+import { isolateHistory } from "@codemirror/commands";
 import { EditorState, Prec, StateEffect, StateField, Transaction, type Extension } from "@codemirror/state";
 import { EditorView, ViewPlugin, runScopeHandlers } from "@codemirror/view";
 import { CodeMirror, Vim, getCM, vim } from "@replit/codemirror-vim";
@@ -438,6 +439,8 @@ export function vimExtension(ctx?: EditorDocContext): Extension {
       vim(),
       modeTracker(ctx),
     ]),
+    pendingInsertUndoBreak,
+    insertUndoBreakExtender,
     imeCleanup,
     vimTheme,
     EditorView.editorAttributes.of({ [VIM_EDITOR_ATTR]: "true" }),
@@ -463,6 +466,42 @@ export function runIdeAction(id: string | undefined): string | null {
   later(() => void executeAction(resolved));
   return resolved;
 }
+
+/** Set by `<C-g>u`: the next transaction closes the current history event. */
+const insertUndoBreak = StateEffect.define<null>();
+
+const pendingInsertUndoBreak = StateField.define<boolean>({
+  create: () => false,
+  update(value, tr) {
+    if (tr.effects.some((e) => e.is(insertUndoBreak))) value = true;
+    // The extender below marks the next transaction; clear the flag with it.
+    if (value && tr.annotation(isolateHistory)) value = false;
+    return value;
+  },
+});
+
+/**
+ * codemirror-vim ends an Insert-mode mapping with a selection transaction of
+ * its own. A cursor update right after `<C-g>u` must be isolated on both sides
+ * so the following text starts a new group; a text change is isolated before
+ * it, so it starts that group itself and later typing joins it.
+ */
+const insertUndoBreakExtender = EditorState.transactionExtender.of((tr) => {
+  if (!tr.startState.field(pendingInsertUndoBreak, false)) return null;
+  return { annotations: isolateHistory.of(tr.docChanged ? "before" : "full") };
+});
+
+/**
+ * Vim's insert-mode `<C-g>u` breaks the undo sequence. codemirror-vim has no
+ * such command and types unknown `<...>` keys literally while running a
+ * mapping, so `inoremap . .<C-g>u` wrote ".<C-g>u" into the document. The
+ * engine patch binds `<C-g>u` to this action, which requests the break.
+ */
+const INSERT_UNDO_BREAK = "openideaUndoBreak";
+
+Vim.defineAction(INSERT_UNDO_BREAK, (cm) => {
+  cm.cm6.dispatch({ effects: insertUndoBreak.of(null) });
+});
 
 let exDefined = false;
 
