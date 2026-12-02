@@ -8530,6 +8530,7 @@
   "(whitespace)": "（空白）",
   "Nothing to paste: the clipboard history is empty": "没有可粘贴的内容：剪贴板历史为空",
   "Escape text on paste in string literals": "粘贴到字符串字面量时转义文本",
+  "Resolving WAR artifact…": "正在解析 WAR 构建产物…",
   "Resolving reference…": "正在解析引用…",
   "Clipboard history": "剪贴板历史",
   "Select imports to add to the pasted code:": "选择要为粘贴的代码添加的导入：",
@@ -12052,5 +12053,14 @@
   "Auto uses 3.0.x for Vue 2 projects and the latest release for Vue 3.": "自动选择时，Vue 2 项目使用 3.0.x，Vue 3 项目使用最新版本。",
   "Enter latest, 3.0.x, or an exact Vue Language Server version.": "请输入 latest、3.0.x 或 Vue 语言服务器的具体版本。",
   "Increase Preview Font Size": "增大预览字体",
-  "Decrease Preview Font Size": "减小预览字体"
+  "Decrease Preview Font Size": "减小预览字体",
+  "{reasons}, use {alternative}": "{reasons}，请改用 {alternative}",
+  "Deprecated: {deprecation}": "已弃用：{deprecation}",
+  "Audit packages": "审计包",
+  "Vulnerable ({severity})": "存在漏洞（{severity}）",
+  "Transitive package {id} {version} has a known {severity} severity vulnerability: {url}": "传递依赖包 {id} {version} 存在已知的{severity}级漏洞：{url}",
+  "Package {id} {version} has a known {severity} severity vulnerability: {url}": "包 {id} {version} 存在已知的{severity}级漏洞：{url}",
+  "Package {id} {version} is deprecated ({reasons}); use {alternative} instead": "包 {id} {version} 已弃用（{reasons}），请改用 {alternative}",
+  "Package {id} {version} is deprecated ({reasons})": "包 {id} {version} 已弃用（{reasons}）",
+  "Audit NuGet Packages": "审计 NuGet 包"
 }
