@@ -115,7 +115,6 @@ pub struct Project {
     pub light: bool,
 }
 
-/// Selects the same managed Vue executable for Volar and the vtsls companion plugin.
 /// clangd reads the active CMake profile's `compile_commands.json`, as CLion's code insight follows
 /// its profile switcher, instead of one it would find by itself in a parent folder or its `build/`
 /// (another profile's, or a stale one). Left alone: an explicit `--compile-commands-dir`, a
@@ -141,6 +140,7 @@ fn configure_clangd_database(
     }
 }
 
+/// Selects the same managed Vue executable for Volar and the vtsls companion plugin.
 fn configure_vue_release(settings: &mut ide_core::settings::Settings, project_root: &Path, app_data: &Path) {
     let name = ide_tools::vue::SERVER;
     if settings.tool_path(name).is_some()
