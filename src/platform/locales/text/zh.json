@@ -11985,5 +11985,6 @@
   "Product Name:": "产品名称:",
   "Use letters, digits, spaces, hyphens and underscores, starting with a letter, digit or underscore": "只能使用字母、数字、空格、连字符和下划线，并以字母、数字或下划线开头",
   "iOS": "iOS",
-  "macOS": "macOS"
+  "macOS": "macOS",
+  "Language server updates are available": "语言服务器有可用更新"
 }

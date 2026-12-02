@@ -83,3 +83,9 @@
   -webkit-user-select: text;
   user-select: text;
 }
+
+/* Some server has a newer version (Update in its row). */
+.updateBadge {
+  margin-left: 4px;
+  color: var(--accent);
+}
