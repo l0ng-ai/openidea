@@ -82,7 +82,7 @@ OpenIDEA 能识别 `Dockerfile`、`Containerfile`、`Dockerfile.<名称>`、`*.d
 
 边栏中会显示运行图标：
 
-- Dockerfile 的 `FROM` 行：最终阶段提供 **Run '…'**（先构建再运行）和 **构建镜像 '…'**，命名的中间阶段提供 **Build Stage '…'**。
+- Dockerfile 的 `FROM` 行：最终阶段提供 **Run '…'**（先构建镜像，再在后台启动容器，并在 **Services** 中打开它的日志）和 **构建镜像 '…'**，命名的中间阶段提供 **Build Stage '…'**。
 - Compose 文件：`services:` 行提供 **Compose Up (All Services)**，每个服务行提供 **Compose Up '…'**。
 - **修改运行配置…** 打开生成的配置，方便保存和修改。
 
@@ -94,20 +94,22 @@ OpenIDEA 能识别 `Dockerfile`、`Containerfile`、`Dockerfile.<名称>`、`*.d
 
 <AccordionGroup>
   <Accordion title="Dockerfile">
-    构建镜像；勾选 **运行构建的镜像** 时再用它启动容器。
+    构建镜像；勾选 **运行构建的镜像** 时再用它启动容器。容器默认在后台运行（**在后台运行 (-d)** 默认勾选）：构建和启动是两步，运行窗口只显示构建输出，命令返回后容器仍在 Docker 守护进程里；随后 **Services** 工具窗口自动选中该容器并显示它的 **日志**，关掉窗口或 IDE 容器也不会退出。取消勾选则容器前台运行，**停止** 执行 `docker stop`；后台容器在 **Services** 工具窗口中启停。
+
+    **服务器** 决定构建和运行都走哪个 Docker 守护进程（`docker` CLI 按该连接设置 `DOCKER_HOST`）：选远程连接时镜像在远程构建，本地不需要运行 daemon，只需要 `docker` CLI。
 
     **Dockerfile**（相对于项目根目录）、**上下文文件夹**、**镜像标签**、**构建阶段**、**构建实参**（`KEY=value; OTHER=value`）、**构建选项**（例如 `--no-cache --platform linux/amd64`）、**运行构建的镜像**、**命令**，以及下面的容器字段。
 
   </Accordion>
   <Accordion title="Docker 镜像">
-    用镜像启动容器：**镜像 ID 或名称**、**运行前拉取镜像**、**命令**，以及下面的容器字段。
+    用镜像启动容器，同样默认后台运行并在 **Services** 中打开日志：**镜像 ID 或名称**、**运行前拉取镜像**、**命令**，以及下面的容器字段。
   </Accordion>
   <Accordion title="Docker Compose">
     启动 Compose 服务：**Compose 文件**（用 `;` 分隔）、**Services**（留空表示全部）、**项目名称**、**在后台运行 (-d)**、**启动前构建镜像 (--build)**、**Up 选项**。停止前台运行时会执行 `docker compose down`。
   </Accordion>
 </AccordionGroup>
 
-容器字段：**容器名称**、**绑定端口**（`8080:80, 5005:5005`）、**绑定挂载**（`./data:/data; cache:/root/.cache`）、**容器环境**、**运行选项**（例如 `--rm --network host`）。每次运行前会删除同名的旧容器；**停止** 执行 `docker stop`。
+容器字段：**容器名称**、**绑定端口**（`8080:80, 5005:5005`）、**绑定挂载**（`./data:/data; cache:/root/.cache`）、**容器环境**、**运行选项**（例如 `--rm --network host`）。每次运行前会删除同名的旧容器；前台运行的 **停止** 执行 `docker stop`，后台运行的容器在 **Services** 中停止。
 
 ## 部署（SFTP）
 
