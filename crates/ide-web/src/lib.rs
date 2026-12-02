@@ -11,7 +11,9 @@
 //! on this machine and [`open`] launches one, or the system default.
 
 mod browsers;
+pub mod file_api;
 mod server;
 
 pub use browsers::{Browser, installed, open};
+pub use file_api::{FileApiHandler, FileApiRequest, FileApiServer};
 pub use server::WebServer;
