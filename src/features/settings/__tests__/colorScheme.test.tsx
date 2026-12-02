@@ -284,7 +284,7 @@ describe("Go scheme attributes", () => {
     expect(value("colorOverrides")).toEqual({
       dark: { packageReference: { foreground: "#139839" }, "go.packageReference": { bold: true } },
     });
-    expect(preview.style.getPropertyValue("--syn-namespace-bold")).toBe("var(--fw-code-bold, 700)");
+    expect(preview.style.getPropertyValue("--syn-go-package-bold")).toBe("var(--fw-code-bold, 700)");
 
     act(() => fireEvent.click(screen.getByRole("button", { name: "Restore Defaults" })));
     expect(value("colorOverrides")).toEqual({});
