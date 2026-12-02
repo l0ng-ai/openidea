@@ -17,6 +17,17 @@ OpenIDEA highlights PHP files (`.php`, `.phtml`, `.phpt` and older `.php3`–`.p
 
 While Phoxite or DEVSENSE serves a project, `laravel-lsp` is not started: they answer the Laravel strings themselves.
 
+Phoxite, once it finds one of these platforms in the project, also reads the platform's own files, so the names it knows in PHP (services, routes, hooks, configuration paths, language keys) complete and navigate there too:
+
+| Platform  | Files                                                                                          |
+| --------- | ---------------------------------------------------------------------------------------------- |
+| WordPress | JavaScript and TypeScript files, and `block.json`                                              |
+| Drupal    | A module's or theme's `*.yml` (`*.services.yml`, `*.routing.yml`, `*.info.yml`, …) and `.info` |
+| Magento   | A module's `etc/**/*.xml`, layout and UI component XML, and `schema.graphqls`                  |
+| Joomla    | Manifests, forms and other XML, `language/**/*.ini` and `joomla.asset.json`                    |
+
+Those files keep their own language servers (the YAML, XML and TypeScript ones); Phoxite adds its answers to theirs, in the project where it already runs for PHP.
+
 DEVSENSE is usable without a licence for everyday code insight (completion, hover, go to definition, references, diagnostics, Laravel and Blade support); its refactorings and call/type hierarchy need a DEVSENSE licence.
 
 Intelephense checks code against the project's PHP version (see [Language level](#language-level)) and indexes the stubs and include paths you configure.

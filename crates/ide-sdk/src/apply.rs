@@ -1804,6 +1804,7 @@ fn custom_server(name: &str, ls: &LanguageServerSettings) -> LanguageServerConfi
         connect: None,
         fallback: false,
         replaces: Vec::new(),
+        dynamic_documents: false,
         features: Vec::new(),
         code_action_kinds: Vec::new(),
         max_java: None,

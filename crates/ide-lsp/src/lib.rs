@@ -13,6 +13,7 @@ mod clang_tidy;
 mod closing_labels;
 mod compose;
 mod convert;
+mod doc_selectors;
 mod external_project;
 mod file_ops;
 mod file_watch;
@@ -831,6 +832,15 @@ impl LspManager {
             }
             out.push(server);
         }
+        // The running servers that asked for the document themselves, by selector.
+        for server in self.servers.lock().iter().filter(|s| s.config.dynamic_documents && path.starts_with(&s.root)) {
+            if !out.iter().any(|s| s.id == server.id)
+                && server.running().is_some_and(|run| run.documents.read().opens(language.as_str(), path))
+            {
+                server.add_language(language);
+                out.push(server.clone());
+            }
+        }
         out
     }
 
@@ -897,6 +907,14 @@ impl LspManager {
         }
         for server in &start {
             self.ensure_started(server);
+        }
+    }
+
+    /// A server asked for other documents: the open ones it now reads are sent to it. One it
+    /// no longer asks for stays with it until closed, and gets no answers there.
+    fn document_selectors_changed(&self) {
+        if let Some(me) = self.me.upgrade() {
+            self.runtime.spawn(async move { me.attach_fallbacks() });
         }
     }
 
@@ -1117,8 +1135,13 @@ impl LspManager {
                 return;
             }
         };
-        let run =
-            Running { generation, peer: peer.clone(), caps: Arc::new(RwLock::new(caps)), watchers: Default::default() };
+        let run = Running {
+            generation,
+            peer: peer.clone(),
+            caps: Arc::new(RwLock::new(caps)),
+            watchers: Default::default(),
+            documents: Default::default(),
+        };
         if !server.set_initializing(run.clone()) {
             Self::kill_peer(&server, &peer).await;
             return;
@@ -1264,6 +1287,9 @@ impl LspManager {
         }
         if server.name == "csharp-ls" {
             params["capabilities"]["experimental"]["csharp"]["metadataUris"] = json!(true);
+        }
+        if cfg.dynamic_documents {
+            params["capabilities"]["textDocument"]["synchronization"]["dynamicRegistration"] = json!(true);
         }
         if server.name == razor::ROSLYN {
             razor::configure_client_capabilities(&mut params["capabilities"]);

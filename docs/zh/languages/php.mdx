@@ -17,6 +17,17 @@ OpenIDEA 开箱即可高亮 PHP 文件（`.php`、`.phtml`、`.phpt` 以及老�
 
 Phoxite 或 DEVSENSE 为项目提供服务时不会启动 `laravel-lsp`：Laravel 相关的字符串由它们自己处理。
 
+Phoxite 在项目中识别出下列平台后，还会读取平台自己的文件，因此它在 PHP 中认识的名字（服务、路由、钩子、配置路径、语言键）在这些文件中同样可以补全和跳转：
+
+| 平台      | 文件                                                                                 |
+| --------- | ------------------------------------------------------------------------------------ |
+| WordPress | JavaScript 和 TypeScript 文件，以及 `block.json`                                     |
+| Drupal    | 模块或主题的 `*.yml`（`*.services.yml`、`*.routing.yml`、`*.info.yml` 等）和 `.info` |
+| Magento   | 模块的 `etc/**/*.xml`、布局和 UI 组件 XML，以及 `schema.graphqls`                    |
+| Joomla    | 清单、表单等 XML，`language/**/*.ini` 和 `joomla.asset.json`                         |
+
+这些文件仍由各自语言的服务器（YAML、XML、TypeScript）处理，Phoxite 的结果与它们的合并；Phoxite 只在已为 PHP 运行的项目中读取这些文件。
+
 DEVSENSE 无需许可证即可用于日常代码智能（补全、悬停、跳转、查找引用、诊断，以及 Laravel 和 Blade 支持）；其重构以及调用/类型层次结构需要 DEVSENSE 许可证。
 
 Intelephense 会按项目的 PHP 版本检查代码（见下文“语言级别”），并索引你配置的 stub 和包含路径。
