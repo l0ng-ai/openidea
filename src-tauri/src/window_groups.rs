@@ -82,6 +82,35 @@ fn changed(app: &AppHandle) {
     app.state::<AppState>().sink.emit(IdeEvent::WindowGroupsChanged);
 }
 
+/// macOS, main thread, `label` focused: when AppKit showed its tab without `select` (the Window
+/// menu), the group's selection follows, as it is saved and decides which tab a close hides.
+#[cfg(target_os = "macos")]
+pub fn focused(app: &AppHandle, label: &str) {
+    let state = app.state::<WindowsState>();
+    if state.quitting() {
+        return;
+    }
+    // Held from reading the members to the update, so a merge cannot change the group in between.
+    let mut groups = state.groups.lock();
+    let Some(members) = groups.group(label).map(|g| g.members.clone()) else { return };
+    let members: Vec<_> = members.iter().filter_map(|m| app.get_webview_window(m)).collect();
+    // A late focus of a tab `select` has already left is not the shown one; during a merge or
+    // join the native group does not hold every member yet, and `select` still has to anchor it.
+    if !app.get_webview_window(label).is_some_and(|w| crate::macos::shown_tab(&w, &members)) {
+        return;
+    }
+    let shown = groups.shown(label);
+    drop(groups);
+    if shown {
+        changed(app);
+        app.state::<AppState>().sink.emit(IdeEvent::WindowFullscreenChanged);
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = persist(&app).await;
+        });
+    }
+}
+
 /// A presented group window moved or resized. Native tabs (macOS) share one frame already.
 pub fn frame_changed(app: &AppHandle, label: &str) {
     #[cfg(not(target_os = "macos"))]

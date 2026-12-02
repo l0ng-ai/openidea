@@ -308,6 +308,8 @@ pub fn run() {
             if let Some(w) = window.try_state::<WindowsState>() {
                 w.focused(window.label());
             }
+            #[cfg(target_os = "macos")]
+            window_groups::focused(window.app_handle(), window.label());
         }
         tauri::WindowEvent::Focused(false) => application_focus::changed(window.app_handle(), false),
         tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
