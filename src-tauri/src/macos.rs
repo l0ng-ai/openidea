@@ -162,6 +162,13 @@ fn native(window: &WebviewWindow) -> Option<&'static NSWindow> {
     Some(unsafe { &*pointer.cast::<NSWindow>() })
 }
 
+/// Whether `window` is the tab its native tab group shows. Main thread only.
+pub fn shown_tab(window: &WebviewWindow) -> bool {
+    native(window).is_some_and(|native| {
+        native.tabGroup().and_then(|g| g.selectedWindow()).is_some_and(|w| std::ptr::eq(Retained::as_ptr(&w), native))
+    })
+}
+
 fn same_group(a: &NSWindow, b: &NSWindow) -> bool {
     match (a.tabGroup(), b.tabGroup()) {
         (Some(a), Some(b)) => Retained::as_ptr(&a) == Retained::as_ptr(&b),

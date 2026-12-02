@@ -82,6 +82,25 @@ fn changed(app: &AppHandle) {
     app.state::<AppState>().sink.emit(IdeEvent::WindowGroupsChanged);
 }
 
+/// macOS, main thread, `label` focused: when AppKit showed its tab without `select` (the Window
+/// menu), the group's selection follows, as it is saved and decides which tab a close hides.
+#[cfg(target_os = "macos")]
+pub fn focused(app: &AppHandle, label: &str) {
+    let state = app.state::<WindowsState>();
+    // A late focus of a tab `select` has already left is not the shown one.
+    if state.quitting() || !app.get_webview_window(label).is_some_and(|w| crate::macos::shown_tab(&w)) {
+        return;
+    }
+    if state.groups.lock().shown(label) {
+        changed(app);
+        app.state::<AppState>().sink.emit(IdeEvent::WindowFullscreenChanged);
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = persist(&app).await;
+        });
+    }
+}
+
 /// A presented group window moved or resized. Native tabs (macOS) share one frame already.
 pub fn frame_changed(app: &AppHandle, label: &str) {
     #[cfg(not(target_os = "macos"))]
