@@ -1946,10 +1946,16 @@ impl SyntaxDecorations for MyPlugin {
 ```
 
 ```toml
+[capabilities]
+required = ["editor.read"]
+
 [[contributes.providers]]
 kinds = ["syntax-decorations"]
 languages = ["yaml"]
 ```
+
+The [syntax decorations test plugin](../crates/ide-plugin/tests/fixtures/syntax-decorations)
+demonstrates the provider on JavaScript.
 
 The host sends one `SyntaxDecorationRequest` for the ranges it is painting
 and a bounded syntax snapshot of at most 8192 nodes. Visible ranges are added
@@ -1990,8 +1996,8 @@ their own layer. Where a syntax-decoration mark covers the same characters,
 its foreground is the inner one, so it wins over a `set-styled` colour; a
 background or underline from `set-styled` still shows.
 
-No extra capability is required. The host only sends a document that is open
-in the calling window, and only to plugins that declared its language. A
+The host sends a snapshot only to plugins with an `editor.read` grant that
+declared the document's language. The document must be open in the calling window. A
 project plugin still only receives documents inside the project where it was
 granted. The plugin cannot ask for a different document. Ranges outside the
 document or outside the requested ranges, a parent index that does not point
@@ -2002,13 +2008,12 @@ is the one that shows. Ranges that only partly overlap are split where they
 meet. Each plugin keeps the characters only it covers, and the shared
 characters are nested. Plugin id does not decide that case.
 
-The editor waits 50 ms and then sends one request, so a burst of edits becomes
-one call. Cancelling that timer drops a request that has not started. A
-request that has started runs to the editor-provider budget (normally 50 ms
-soft / 500 ms hard), with the same fuel and memory limits as other provider
-calls. The editor does not cancel that in-flight IPC call. It discards the
-answer when the document version, the viewport, the syntax tree or the plugin
-set changed while the plugin was running. Disabling or uninstalling a plugin
+The editor waits 50 ms and syncs pending edits before sending one request
+for the latest snapshot. A new refresh or a closed editor cancels a pending
+or in-flight request. Calls use the editor-provider deadline (normally 50 ms
+soft / 500 ms hard) and the same fuel and memory limits as other providers.
+The editor discards answers superseded by a document, viewport, syntax tree
+or provider change. Disabling or uninstalling a plugin
 stops its actor, which drops a call that actor was still running; other
 plugins' answers in the same request are kept. A timeout, a trap or an invalid
 answer contributes no marks. Disabling, uninstalling or unloading the plugin

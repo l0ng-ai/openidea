@@ -1712,7 +1712,7 @@ export const commands = {
 	 *  Foreground marks for one open document. An unknown document, a document the
 	 *  window does not have, or an invalid snapshot answers with no marks.
 	 */
-	pluginSyntaxDecorations: (doc: DocId, ranges: Range[], nodes: SyntaxNodeSnapshot[], epoch: number) => typedError<SyntaxDecorationBatch, IdeError>(__TAURI_INVOKE("plugin_syntax_decorations", { doc, ranges, nodes, epoch })),
+	pluginSyntaxDecorations: (request: RequestId, doc: DocId, ranges: Range[], nodes: SyntaxNodeSnapshot[], epoch: number) => typedError<SyntaxDecorationBatch, IdeError>(__TAURI_INVOKE("plugin_syntax_decorations", { request, doc, ranges, nodes, epoch })),
 	/**  Marks a keyed tab closed before ending its process. */
 	pluginTerminalSessionClose: (operation: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_terminal_session_close", { operation })),
 	/**  Starts only the pinned command recorded for this window's terminal operation. */

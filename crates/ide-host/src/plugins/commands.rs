@@ -7,7 +7,7 @@ use super::{
 use crate::Host;
 use crate::ops::blocking;
 use ide_command::command;
-use ide_core::{DocId, IdeResult, Range, RequestId};
+use ide_core::{DocId, IdeError, IdeResult, Range, RequestId};
 use ide_plugin::{Invocation, ProviderDocument, SyntaxDecorationBatch, SyntaxNodeSnapshot};
 use ide_workspace::settings::SettingsScope;
 use std::collections::BTreeMap;
@@ -244,32 +244,53 @@ pub fn plugin_syntax_decoration_languages(plugins: &Arc<PluginHost>) -> Vec<Stri
 
 /// Foreground marks for one open document. An unknown document, a document the
 /// window does not have, or an invalid snapshot answers with no marks.
+#[allow(clippy::too_many_arguments)]
 #[command(trust = trusted)]
 pub async fn plugin_syntax_decorations(
     host: &Host,
     plugins: &Arc<PluginHost>,
     window: &str,
+    request: RequestId,
     doc: DocId,
     ranges: Vec<Range>,
     nodes: Vec<SyntaxNodeSnapshot>,
     epoch: u64,
 ) -> IdeResult<SyntaxDecorationBatch> {
-    let Some(snap) = host.project(window).ok().and_then(|project| project.documents.snapshot(doc).ok()) else {
+    let Ok(project) = host.project(window) else {
         return Ok(SyntaxDecorationBatch { version: 0, epoch, stale: false, marks: Vec::new() });
     };
-    let version = u64::from(snap.version);
-    // `large` is the code insight limit stamped when the document was opened.
-    if snap.large {
-        return Ok(SyntaxDecorationBatch { version, epoch, stale: false, marks: Vec::new() });
-    }
-    let document = ProviderDocument { path: snap.path.0, language: snap.language.0, version, text: snap.text };
     let plugins = plugins.clone();
-    let marks = blocking(move || Ok(plugins.provide_syntax_decorations(&document, &ranges, &nodes))).await?;
+    let documents = project.documents.clone();
+    let cancel = host.begin_project_request(window, request);
+    let work_cancel = cancel.clone();
+    let result = blocking(move || {
+        if work_cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let Ok(snap) = documents.snapshot(doc) else { return Ok(None) };
+        let version = u64::from(snap.version);
+        // `large` is the code insight limit stamped when the document was opened.
+        if snap.large {
+            return Ok(Some((version, Vec::new())));
+        }
+        let document = ProviderDocument { path: snap.path.0, language: snap.language.0, version, text: snap.text };
+        let marks = plugins.provide_syntax_decorations(&document, &ranges, &nodes, &work_cancel);
+        Ok(Some((version, marks)))
+    })
+    .await;
+    host.end_request(request);
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    let Some((version, marks)) = result? else {
+        return Ok(SyntaxDecorationBatch { version: 0, epoch, stale: false, marks: Vec::new() });
+    };
     let current = host
         .project(window)
         .ok()
-        .and_then(|project| project.documents.snapshot(doc).ok())
-        .map(|snap| u64::from(snap.version));
+        .filter(|current| Arc::ptr_eq(current, &project))
+        .and_then(|project| project.documents.version(doc).ok())
+        .map(u64::from);
     if current != Some(version) {
         return Ok(SyntaxDecorationBatch {
             version: current.unwrap_or(version),

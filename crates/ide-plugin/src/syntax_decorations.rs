@@ -53,16 +53,25 @@ fn overlaps(a: Range, b: Range) -> bool {
 }
 
 fn parents_ok(nodes: &[SyntaxNodeSnapshot]) -> bool {
-    for (i, node) in nodes.iter().enumerate() {
-        let mut seen = vec![false; nodes.len()];
-        let mut parent = node.parent;
-        while let Some(idx) = parent {
-            let idx = idx as usize;
-            if idx >= nodes.len() || idx == i || seen[idx] {
+    let mut visiting = vec![false; nodes.len()];
+    let mut checked = vec![false; nodes.len()];
+    let mut path = Vec::new();
+    for i in 0..nodes.len() {
+        let mut next = Some(i);
+        while let Some(index) = next {
+            if index >= nodes.len() || visiting[index] {
                 return false;
             }
-            seen[idx] = true;
-            parent = nodes[idx].parent;
+            if checked[index] {
+                break;
+            }
+            visiting[index] = true;
+            path.push(index);
+            next = nodes[index].parent.map(|parent| parent as usize);
+        }
+        for index in path.drain(..) {
+            visiting[index] = false;
+            checked[index] = true;
         }
     }
     true
@@ -105,7 +114,10 @@ pub fn filter_syntax_marks(text: &str, ranges: &[Range], marks: Vec<PluginSyntax
     marks
         .into_iter()
         .filter(|m| {
-            syntax_token_allowed(&m.token) && lines.contains(m.range) && ranges.iter().any(|r| overlaps(m.range, *r))
+            syntax_token_allowed(&m.token)
+                && m.range.start < m.range.end
+                && lines.contains(m.range)
+                && ranges.iter().any(|r| overlaps(m.range, *r))
         })
         .take(MAX_SYNTAX_MARKS)
         .collect()
