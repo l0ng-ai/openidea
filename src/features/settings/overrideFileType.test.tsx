@@ -15,6 +15,17 @@ vi.mock("@/platform/ipc", async (original) => {
     },
   };
 });
+const floating = vi.hoisted(() => ({ references: [] as unknown[] }));
+vi.mock("@floating-ui/react-dom", async (original) => {
+  const real = await original<typeof import("@floating-ui/react-dom")>();
+  return {
+    ...real,
+    useFloating: (options: Parameters<typeof real.useFloating>[0]) => {
+      floating.references.push(options?.elements?.reference);
+      return real.useFloating(options);
+    },
+  };
+});
 vi.mock("@/platform/project", async (original) => ({
   ...(await original<typeof import("@/platform/project")>()),
   loadSettings: vi.fn(async () => {}),
@@ -59,8 +70,14 @@ async function openPopup(menu: "projectView" | "editorTab" = "projectView") {
   owner.focus();
   const ctx = { paths: [PATH], dirs: [false] };
   await prepareMenuGroups(menu, ctx);
-  act(() => showContextMenu({ x: 10, y: 10 }, menuGroupItems(menu, ctx), { owner }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "Override File Type" }));
+  // Another row comes first, as in the real menus: the menu focuses it on opening.
+  const items = [{ label: "Copy Path/Reference…", run: () => {} }, ...menuGroupItems(menu, ctx)];
+  act(() => showContextMenu({ x: 10, y: 10 }, items, { owner }));
+  const row = screen.getByRole("menuitem", { name: "Override File Type" });
+  row.getBoundingClientRect = () => new DOMRect(40, 200, 180, 24);
+  // The pointer highlights the row without focusing it.
+  fireEvent.pointerEnter(row, { clientX: 60, clientY: 210 });
+  fireEvent.click(row);
   return screen.findByLabelText("Filter languages");
 }
 
@@ -124,6 +141,19 @@ describe("Override File Type (#7553)", () => {
     );
     expect(recorded).toEqual([["file.overrideFileType", { path: PATH, language: "my-plugin-lang" }]]);
     expect(screen.getByRole("button", { name: "notes.txt" })).toHaveFocus();
+  });
+
+  it("opens next to the row the pointer chose", async () => {
+    await openPopup();
+    const anchored = floating.references.at(-1) as { getBoundingClientRect(): DOMRect };
+    expect(anchored.getBoundingClientRect()).toMatchObject({ x: 220, y: 200 });
+  });
+
+  it("records choosing the current language again, as the submenu did", async () => {
+    const search = await openPopup();
+    fireEvent.change(search, { target: { value: "plain" } });
+    await act(async () => void fireEvent.keyDown(search, { key: "Enter" }));
+    expect(recorded).toEqual([["file.overrideFileType", { path: PATH, language: "plaintext" }]]);
   });
 
   it("closes on Escape without a change and gives focus back", async () => {

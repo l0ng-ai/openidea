@@ -25,8 +25,10 @@ export function openOverrideFileTypePopup(
   languages: readonly { id: string; name: string }[],
 ): void {
   const options = languages.map((l) => ({ value: l.id, label: l.name, verbatim: true }));
-  // Next to the chosen row, whether the pointer or the keyboard chose it.
-  const row = document.activeElement?.closest("[role='menuitem']")?.getBoundingClientRect();
+  // Next to the chosen row: the menu's active row (tab stop), which follows the pointer and the
+  // keyboard; hovering doesn't move focus to it.
+  const rows = document.querySelectorAll("[role='menu'] [role='menuitem'][tabindex='0']");
+  const row = rows[rows.length - 1]?.getBoundingClientRect();
   const anchor: PopupAnchor = row ? { x: row.right, y: row.top } : "center";
   // Open once the menu has closed and given focus back, so the popup returns focus there.
   setTimeout(() => useOverridePopup.setState({ request: { path, current, languages: options, anchor, seq: ++seq } }));
@@ -57,7 +59,7 @@ export function OverrideFileTypeHost() {
         empty={<div className={styles.empty}>{tx("No matching languages")}</div>}
         onChoose={(language) => {
           close();
-          if (language !== current) void executeAction("file.overrideFileType", { path, language });
+          void executeAction("file.overrideFileType", { path, language });
         }}
         aria-label="Languages"
       />
