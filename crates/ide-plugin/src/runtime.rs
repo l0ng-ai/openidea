@@ -64,7 +64,7 @@ use views_bindings::exports::openidea::plugin::view_provider as wit_view;
 use views_bindings::openidea::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
-pub const API_VERSION: &str = "1.19";
+pub const API_VERSION: &str = "1.20";
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
@@ -87,6 +87,17 @@ pub enum SettingsTarget {
 }
 
 pub trait HostApi: Send + Sync {
+    /// Read only the schema of a connected project table; database.schema was checked.
+    fn database_table_schema(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _table: &crate::PluginDatabaseTableRef,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<crate::PluginDatabaseTableSchema, HostError> {
+        Err(HostError::Invalid("Database schema access is unavailable on this host".into()))
+    }
     /// Creates/replaces this plugin's non-secret project connection settings.
     fn database_upsert(&self, root: &Path, source: crate::PluginDataSource) -> Result<(), HostError>;
     /// Removes only an owned data source and its credentials.

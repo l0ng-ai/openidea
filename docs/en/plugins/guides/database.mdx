@@ -6,8 +6,9 @@ description: "Create and manage plugin-owned data sources in the Database tool w
 A plugin that starts or knows about a database (a local dev stack, a cloud tool, a
 container runner) can add a data source to the project's **Database** tool window, so the
 user doesn't have to type the connection settings. The plugin manages only the sources it
-created; it never sees user-created sources, other plugins' sources or any stored
-password. Once a source exists, the user works with it through the normal
+created through `database.sources`; it never reads stored passwords. API 1.20
+adds a separate `database.schema` permission for reading table metadata from connected
+project data sources, including user-created sources. Once a source exists, the user works with it through the normal
 [Database tools](/en/guide/database).
 
 This is the `database` host interface (`database.wit`, API 1.4).
@@ -103,3 +104,84 @@ seconds, and the call can be cancelled.
 
 The [`data-tools` fixture](https://github.com/l0ng-ai/openidea/tree/main/crates/ide-plugin/tests/fixtures/data-tools)
 calls every function from commands.
+
+## Table menus and schema inspection (API 1.20)
+
+A code generator can contribute commands to `database.table.context`. The menu is
+available on table, view and materialized-view nodes. An optional `when` expression
+must match every selected table. Mixed selections containing folders or columns do
+not show these commands. Right-clicking outside the selection targets that table alone.
+
+```toml
+engines.openidea = "^1.20"
+
+[capabilities]
+required = ["project.read"]
+optional = ["database.schema", "project.write"]
+
+[[contributes.commands]]
+id = "generate"
+title = "Generate mapper"
+
+[[contributes.menus]]
+menu = "database.table.context"
+command = "generate"
+when = "databaseObjectKind == table"
+```
+
+The command argument is a JSON string with `tables`, in selection order:
+
+```json
+{
+  "tables": [
+    {
+      "sourceId": "pg:inventory",
+      "catalog": null,
+      "schema": "public",
+      "table": "users",
+      "kind": "table",
+      "driver": "postgres"
+    }
+  ]
+}
+```
+
+`sourceId` is an opaque host identifier; pass it back unchanged. `catalog` is
+present for catalog-aware tables (for example, attached DuckDB databases).
+The menu provides `databaseDriver`, `databaseObjectKind` (`table`, `view`,
+`materializedView`), `databaseSchema`, `databaseTable`, and
+`databaseSelectionCount` to `when`. These keys are local to this menu.
+
+Read each selected table with the Rust SDK:
+
+```rust
+use openidea_plugin::{DatabaseTableRef, Error, Invocation};
+
+fn inspect(ctx: &Invocation, argument: &str) -> Result<(), Error> {
+    let project = ctx.project().ok_or("Open a project first")?;
+    let value: serde_json::Value = serde_json::from_str(argument)
+        .map_err(|e| Error::Invalid(e.to_string()))?;
+    let tables: Vec<DatabaseTableRef> = serde_json::from_value(value["tables"].clone())
+        .map_err(|e| Error::Invalid(e.to_string()))?;
+    for table in tables {
+        let schema = project.database_table_schema(&table)?;
+        // Generate files from schema.columns, schema.indexes and schema.foreign_keys.
+        // Writing project files requires project.write separately.
+        let _ = schema;
+    }
+    Ok(())
+}
+```
+
+`Project::database_table_schema` maps to WIT `database.describe-table(project, table)`.
+It returns the table comment; columns with type, nullability, default, primary-key
+flag and comment; indexes with uniqueness and column names; and foreign-key
+references. Availability and detail depend on the database driver.
+
+Every call requires `database.schema` and a trusted, open project. This permission
+does not grant `database.sources`, and source ownership is not required. The source
+must already be connected through the Database tool window; inspection does not
+connect it or request credentials. No SQL execution, connection settings, passwords
+or row data are exposed. Requests respect cancellation and the host I/O deadline;
+missing or invisible tables fail, and each metadata collection is limited to 4096
+entries. Remote projects use the project's existing Database subsystem.

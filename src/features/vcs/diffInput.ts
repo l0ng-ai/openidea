@@ -9,7 +9,7 @@ import { editorService, type EditorInput } from "@/workbench/contributions";
 import { baseName, effectiveKind } from "./model";
 import { readWorkingText } from "./ops";
 import { changeFileNodes, groupFileNodes, renamedFromPath, stagingSide, type ChangeNode } from "./changes";
-import { currentRepoRoot, statusOf } from "./store";
+import { currentRepoRoot, repoOf, statusOf, vcsKindOf } from "./store";
 import { repositoryPath } from "./repositoryPaths";
 import { stagingAreaOn } from "./staging";
 import { stagingVersions } from "./stagingVersions";
@@ -379,8 +379,15 @@ export async function readDiffSide(path: string, side: DiffSide): Promise<string
   switch (side.type) {
     case "rev":
       return call(commands.vcsFileAt(side.path ?? path, side.rev));
-    case "worktree":
-      return readWorkingText(path);
+    case "worktree": {
+      const text = await readWorkingText(path);
+      // A working copy's folder (a row for its properties) has no text on disk: its side is
+      // its properties, as the working copy reads them.
+      if (text === null && vcsKindOf(repoOf(path)) !== "git") {
+        return call(commands.vcsFileAt(path, "WT")).catch(() => null);
+      }
+      return text;
+    }
     case "file":
       return readWorkingText(side.path);
     case "text":

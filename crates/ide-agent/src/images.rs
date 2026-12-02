@@ -16,14 +16,19 @@ pub(crate) fn from_content(content: &Value) -> Option<AgentImage> {
             if let (Some(data), Some(mime)) = (str_of(content, "data"), str_of(content, "mimeType"))
                 && mime.starts_with("image/")
             {
-                return Some(AgentImage { mime_type: mime.into(), data: data.into(), name: None });
+                return Some(AgentImage { mime_type: mime.into(), data: data.into(), name: None, inline_number: None });
             }
             from_uri(str_of(content, "uri")?)
         }
         "resource" => {
             let resource = content.get("resource")?;
             let (data, mime) = (str_of(resource, "blob")?, str_of(resource, "mimeType")?);
-            mime.starts_with("image/").then(|| AgentImage { mime_type: mime.into(), data: data.into(), name: None })
+            mime.starts_with("image/").then(|| AgentImage {
+                mime_type: mime.into(),
+                data: data.into(),
+                name: None,
+                inline_number: None,
+            })
         }
         "resource_link" => {
             let uri = str_of(content, "uri")?;
@@ -51,6 +56,7 @@ pub(crate) fn from_uri(uri: &str) -> Option<AgentImage> {
             mime_type: mime.into(),
             data: data.into(),
             name: None,
+            inline_number: None,
         });
     }
     uri.starts_with("file://").then(|| from_file(Path::new(&uri_path(uri))))?
@@ -67,6 +73,7 @@ pub(crate) fn from_file(path: &Path) -> Option<AgentImage> {
         mime_type: mime.into(),
         data: base64::engine::general_purpose::STANDARD.encode(bytes),
         name: path.file_name().and_then(|n| n.to_str()).map(str::to_owned),
+        inline_number: None,
     })
 }
 

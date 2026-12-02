@@ -98,6 +98,8 @@ struct Editor {
     selections: Vec<Range>,
 }
 
+type DatabaseSchemaKey = (String, String, Option<String>, String, String);
+
 #[derive(Default)]
 struct State {
     capabilities: Vec<String>,
@@ -199,6 +201,7 @@ struct State {
     database_sources: BTreeMap<(String, String), PluginDataSource>,
     database_credentials: BTreeSet<(String, String)>,
     database_connections: Vec<(String, String)>,
+    database_schemas: BTreeMap<DatabaseSchemaKey, DatabaseTableSchema>,
     lsp_responses: BTreeMap<(String, String), String>,
     lsp_requests: Vec<MockServerMessage>,
     lsp_notifications: Vec<MockServerMessage>,
@@ -319,6 +322,13 @@ impl MockHost {
         self.state.borrow_mut().owned_commands.insert(stable);
     }
 
+    /// Supplies metadata of an already connected table, without any credentials or row data.
+    pub fn set_database_table_schema(&self, root: &str, table: &DatabaseTableRef, schema: DatabaseTableSchema) {
+        self.state.borrow_mut().database_schemas.insert(
+            (root.into(), table.source_id.clone(), table.catalog.clone(), table.schema.clone(), table.table.clone()),
+            schema,
+        );
+    }
     /// Supplies search responses without duplicating the IDE search engine.
     pub fn on_search(&self, handler: impl Fn(&TextQuery, u32) -> Result<TextSearch, Error> + 'static) {
         self.state.borrow_mut().search = Some(Box::new(handler));
@@ -2693,6 +2703,24 @@ pub mod current {
         Ok(())
     }
 
+    pub fn database_table_schema(project: &ProjectRes, table: &DatabaseTableRef) -> Result<DatabaseTableSchema, Error> {
+        with(|s| {
+            require(s, "database.schema")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            s.database_schemas
+                .get(&(
+                    project.root.clone(),
+                    table.source_id.clone(),
+                    table.catalog.clone(),
+                    table.schema.clone(),
+                    table.table.clone(),
+                ))
+                .cloned()
+                .ok_or_else(|| Error::NotFound("no connected table".into()))
+        })
+    }
     pub fn database_upsert(project: &ProjectRes, source: &PluginDataSource) -> Result<(), Error> {
         with(|s| {
             require(s, "database.sources")?;
