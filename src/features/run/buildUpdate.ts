@@ -55,8 +55,10 @@ function failure(details: readonly string[]): Error {
 export async function runUpdateBuild(build: RunConfig): Promise<void> {
   const taskId = `update-build:${build.id}`;
   let sessionId: string | null = null;
+  let cancelled = false;
   const cancel = () => {
-    if (sessionId) void stopSession?.(sessionId);
+    cancelled = true;
+    if (sessionId) void stopSession(sessionId);
   };
   let finish!: (ok: boolean) => void;
   const exited = new Promise<boolean>((resolve) => {
@@ -75,7 +77,8 @@ export async function runUpdateBuild(build: RunConfig): Promise<void> {
       onExit: (code, stopped) => finish(code === 0 && !stopped),
     });
     sessionId = session?.id ?? null;
-    if (!session || session.status === "failed" || !(await exited)) throw failure(errors.lines());
+    if (cancelled && sessionId) await stopSession(sessionId);
+    if (!session || session.status === "failed" || !(await exited) || cancelled) throw failure(errors.lines());
   } finally {
     upsertTask({ id: taskId, title: build.name, message: null, fraction: 1, done: true });
   }

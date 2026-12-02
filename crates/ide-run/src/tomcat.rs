@@ -506,37 +506,6 @@ pub fn state_dir(base: &Path, config: &RunConfig) -> PathBuf {
 /// The archive records a build leaves in a deployment's state directory, kept across launches.
 const ARTIFACT_RECORDS: [&str; 3] = ["artifact-path.txt", "artifact-id.txt", "artifact-project.txt"];
 
-/// Whether `path` is an output directory managed by the IDE's incremental Java build (`java-build/.../out/...`).
-fn is_jbuild_output(path: &Path) -> bool {
-    let mut saw_java_build = false;
-    for component in path.components() {
-        if let std::path::Component::Normal(name) = component {
-            if name == "java-build" {
-                saw_java_build = true;
-            } else if saw_java_build && name == "out" {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// Whether `pom.xml` uses `maven-war-plugin` features (overlays or filtered webResources) that
-/// raw file copying cannot replicate safely.
-fn war_plugin_needs_maven(module: &Path) -> bool {
-    let Ok(pom) = fs::read_to_string(module.join("pom.xml")) else { return false };
-    let Some(war) = war_plugin(&pom) else { return false };
-    if war.contains("<overlays>") {
-        return true;
-    }
-    if let Some(resources) = tag_block(war, "webResources")
-        && resources.contains("<filtering>true</filtering>")
-    {
-        return true;
-    }
-    false
-}
-
 pub fn free_port() -> IdeResult<u16> {
     Ok(TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port())
 }
@@ -823,16 +792,8 @@ pub fn sync_outputs(base: &Path, module: &Path, class_paths: &[PathBuf], resourc
     if !dest.join("WEB-INF").is_dir() {
         return Ok(false);
     }
-    let dirs: Vec<&PathBuf> = class_paths.iter().filter(|p| p.is_dir()).collect();
-    let (mut own, mut others): (Vec<&PathBuf>, Vec<&PathBuf>) =
-        dirs.iter().copied().partition(|p| p.starts_with(module));
-    if own.is_empty()
-        && let Some((first, rest)) = dirs.split_first()
-        && is_jbuild_output(first)
-    {
-        own.push(*first);
-        others = rest.to_vec();
-    }
+    let (own, others): (Vec<&PathBuf>, Vec<&PathBuf>) =
+        class_paths.iter().filter(|p| p.is_dir()).partition(|p| p.starts_with(module));
     if own.is_empty() || others.iter().any(|d| modified_since(d, since)) {
         return Ok(false);
     }
@@ -1049,53 +1010,6 @@ fn find_built_war(root: &Path, module: Option<&Path>) -> Option<PathBuf> {
     newest.map(|(_, path)| path)
 }
 
-/// Whether an out-of-date Maven/Gradle WAR artifact can be updated incrementally on launch
-/// (compiling only the WAR module and syncing changed classes and web resources into the
-/// existing exploded deployment) instead of rebuilding and re-exploding the whole WAR.
-pub fn can_sync_launch(root: &Path, base: &Path, config: &RunConfig, modules: &[PathBuf]) -> bool {
-    let p = &config.extras.params;
-    if p.get("deployment").map(String::as_str).unwrap_or("artifact") != "artifact" {
-        return false;
-    }
-    let selected = p.get("artifact").filter(|s| !s.is_empty());
-    if selected.is_some_and(|id| id.starts_with("project:")) {
-        return false;
-    }
-    if !base.join("deployment/WEB-INF").is_dir() {
-        return false;
-    }
-    let recorded_id = fs::read_to_string(base.join("artifact-id.txt")).ok();
-    if !selected.is_none_or(|id| recorded_id.as_deref().map(str::trim) == Some(id.as_str())) {
-        return false;
-    }
-    let Some(war) = fs::read_to_string(base.join("artifact-path.txt"))
-        .ok()
-        .map(|s| PathBuf::from(s.trim()))
-        .filter(|war| war.is_file() && is_war(war))
-    else {
-        return false;
-    };
-    let Some(war_time) = fs::metadata(&war).and_then(|m| m.modified()).ok() else {
-        return false;
-    };
-    let module = artifact_module_dir(root, config);
-    if war_plugin_needs_maven(&module) {
-        return false;
-    }
-    let other_modules = modules.iter().map(|m| root.join(m));
-    for dir in [module.clone(), root.to_path_buf()].into_iter().chain(other_modules) {
-        if dir != module && newest_mtime_under(&dir.join("src")).is_some_and(|time| time > war_time) {
-            return false;
-        }
-        for name in ["pom.xml", "build.gradle", "build.gradle.kts"] {
-            if fs::metadata(dir.join(name)).and_then(|m| m.modified()).is_ok_and(|time| time > war_time) {
-                return false;
-            }
-        }
-    }
-    true
-}
-
 /// Whether the WAR a Tomcat config deploys is newer than the module's sources, so its
 /// "Before launch › Build" task can be skipped (IDEA's up-to-date check). Conservative:
 /// a missing WAR or a newer source/build file means it is not current. Besides the WAR
@@ -1120,44 +1034,34 @@ pub fn artifact_is_current(root: &Path, base: &Path, config: &RunConfig, modules
         },
     };
     let Some(war_time) = newest_mtime_under(&war) else { return false };
-    let mut own_newest = newest_mtime_under(&module.join("src"));
+    let mut newest = newest_mtime_under(&module.join("src"));
     // Web content packaged from outside `src` (a custom `warSourceDirectory`, `webResources`
     // directories, a custom Gradle web app dir) also lands in the WAR — the running-session
     // sync copies it from these same folders — so a save there must rebuild too (#2685).
     for (dir, _) in web_sources(&module) {
         if let Some(time) = newest_mtime_under(&dir)
-            && own_newest.is_none_or(|cur| time > cur)
+            && newest.is_none_or(|cur| time > cur)
         {
-            own_newest = Some(time);
+            newest = Some(time);
         }
     }
-    let mut external_newest: Option<std::time::SystemTime> = None;
     let other_modules = modules.iter().map(|m| root.join(m));
     for dir in [module.clone(), root.to_path_buf()].into_iter().chain(other_modules) {
         if dir != module
             && let Some(time) = newest_mtime_under(&dir.join("src"))
-            && external_newest.is_none_or(|cur| time > cur)
+            && newest.is_none_or(|cur| time > cur)
         {
-            external_newest = Some(time);
+            newest = Some(time);
         }
         for name in ["pom.xml", "build.gradle", "build.gradle.kts"] {
             if let Ok(time) = fs::metadata(dir.join(name)).and_then(|m| m.modified())
-                && external_newest.is_none_or(|cur| time > cur)
+                && newest.is_none_or(|cur| time > cur)
             {
-                external_newest = Some(time);
+                newest = Some(time);
             }
         }
     }
-    if external_newest.is_some_and(|time| time > war_time) {
-        return false;
-    }
-    // An incremental sync into `base/deployment` advances `synced-files.json` past the WAR's
-    // mtime for the WAR module's own classes and web resources without repacking the WAR.
-    let synced_time = (id_matches && base.join("deployment/WEB-INF").is_dir())
-        .then(|| fs::metadata(base.join("synced-files.json")).and_then(|m| m.modified()).ok())
-        .flatten();
-    let effective_time = synced_time.map_or(war_time, |sync| sync.max(war_time));
-    own_newest.is_none_or(|time| time <= effective_time)
+    newest.is_none_or(|time| time <= war_time)
 }
 
 pub fn deployment(root: &Path, base: &Path, config: &RunConfig, resources_only: bool) -> IdeResult<PathBuf> {
@@ -1183,19 +1087,6 @@ pub fn deployment(root: &Path, base: &Path, config: &RunConfig, resources_only: 
                 })?,
             };
             let dest = base.join("deployment");
-            // Preserve an incrementally synced exploded deployment when it is at least as new
-            // as the WAR archive it was originally exploded from.
-            if !resources_only
-                && id_matches
-                && dest.join("WEB-INF").is_dir()
-                && let (Ok(war_time), Ok(sync_time)) = (
-                    fs::metadata(&war).and_then(|m| m.modified()),
-                    fs::metadata(base.join("synced-files.json")).and_then(|m| m.modified()),
-                )
-                && sync_time >= war_time
-            {
-                return Ok(dest);
-            }
             explode(&war, &dest, resources_only)?;
             Ok(dest)
         }
@@ -1285,87 +1176,6 @@ pub fn patch_catalina_properties(props: &str, extra_jars: &[String]) -> String {
     out
 }
 
-fn remove_path(path: &Path) -> IdeResult<()> {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.into()),
-    };
-    if meta.file_type().is_dir() {
-        fs::remove_dir_all(path)?;
-    } else {
-        fs::remove_file(path)?;
-    }
-    Ok(())
-}
-
-fn keeps_artifact_cache(dir: &Path, config: &RunConfig) -> bool {
-    let p = &config.extras.params;
-    if p.get("deployment").map(String::as_str).unwrap_or("artifact") != "artifact" {
-        return false;
-    }
-    let selected = p.get("artifact").filter(|s| !s.is_empty());
-    let recorded_id = fs::read_to_string(dir.join("artifact-id.txt")).ok();
-    selected.is_none_or(|id| recorded_id.as_deref().map(str::trim) == Some(id.as_str()))
-}
-
-fn clean_state_dir(dir: &Path, keep_exploded: bool, keep_deployments_subdir: bool) -> IdeResult<()> {
-    if !dir.is_dir() {
-        return Ok(());
-    }
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if ARTIFACT_RECORDS.contains(&name_str.as_ref()) {
-            continue;
-        }
-        if keep_exploded && matches!(name_str.as_ref(), "deployment" | "synced-files.json") {
-            continue;
-        }
-        if keep_deployments_subdir && name_str == "deployments" {
-            continue;
-        }
-        remove_path(&entry.path())?;
-    }
-    Ok(())
-}
-
-/// Removes Tomcat runtime state (`conf`, `logs`, `temp`, `work`, `webapps`, stale entries)
-/// while retaining each active artifact deployment's archive records and exploded cache so
-/// repeated launches can sync incrementally instead of re-exploding from scratch.
-fn clean_runtime_base(base: &Path, deployments: &[RunConfig]) -> IdeResult<()> {
-    if !base.exists() {
-        fs::create_dir_all(base)?;
-        return Ok(());
-    }
-    let keep_first = deployments.first().is_some_and(|d| keeps_artifact_cache(base, d));
-    let has_extras = deployments.len() > 1;
-    clean_state_dir(base, keep_first, has_extras)?;
-    if has_extras {
-        let extras_root = base.join("deployments");
-        if extras_root.is_dir() {
-            let active: std::collections::HashMap<String, &RunConfig> = deployments
-                .iter()
-                .skip(1)
-                .filter_map(|d| d.extras.params.get("deploymentIndex").cloned().map(|idx| (idx, d)))
-                .collect();
-            for entry in fs::read_dir(&extras_root)? {
-                let entry = entry?;
-                let key = entry.file_name().to_string_lossy().into_owned();
-                if let Some(d) = active.get(&key) {
-                    let keep = keeps_artifact_cache(&entry.path(), d);
-                    clean_state_dir(&entry.path(), keep, false)?;
-                } else {
-                    remove_path(&entry.path())?;
-                }
-            }
-        }
-    }
-    fs::create_dir_all(base)?;
-    Ok(())
-}
-
 pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<()> {
     // Batch scripts and their environment variables require ordinary Windows paths.
     let home = dunce::canonicalize(root.join(
@@ -1394,10 +1204,24 @@ pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<(
         TomcatPorts { http: port, https, ajp, shutdown },
         &secret,
     )?;
-    // Build runs before prepare; retain each deployment's archive identity and exploded
-    // artifact cache while recreating Tomcat's runtime directories (conf, logs, temp, work, webapps).
+    // Build runs before prepare; retain each deployment's archive identity while recreating the runtime.
     let deployments = deployment_configs(config)?;
-    clean_runtime_base(&base, &deployments)?;
+    let metadata: Vec<_> = deployments
+        .iter()
+        .map(|d| state_dir(&base, d))
+        .flat_map(|dir| ARTIFACT_RECORDS.map(|name| dir.join(name)))
+        .filter_map(|path| fs::read(&path).ok().map(|bytes| (path, bytes)))
+        .collect();
+    if base.exists() {
+        fs::remove_dir_all(&base)?;
+    }
+    fs::create_dir_all(&base)?;
+    for (path, bytes) in metadata {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        fs::write(path, bytes)?;
+    }
     copy_tree(&source.join("conf"), &base.join("conf"))?;
     let deploy_apps = config.extras.params.get("deployTomcatApps").is_some_and(|v| v == "true");
     let hosts = base.join("conf/Catalina");
@@ -2631,102 +2455,5 @@ mod tests {
         let ctx = fs::read_to_string(runtime.join("conf/Catalina/localhost/EJSH.xml")).unwrap();
         assert!(ctx.contains(&format!("docBase=\"{}\"", escape(&exploded.to_string_lossy()))), "{ctx}");
         assert!(artifact_is_current(root, &runtime, &c, &[]));
-    }
-
-    #[test]
-    fn sync_outputs_supports_jbuild_output_directories_and_detects_stale_dependencies() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let (base, module) = (root.join("base"), root.join("web"));
-        let dest = base.join("deployment");
-        let own_out = root.join("cache/build/java-build/_root/out/com.demo.web/classes");
-        let dep_out = root.join("cache/build/java-build/_root/out/com.demo.core/classes");
-        for dir in [dest.join("WEB-INF/classes"), own_out.clone(), dep_out.clone()] {
-            fs::create_dir_all(dir).unwrap();
-        }
-        fs::write(dest.join("WEB-INF/classes/App.class"), "old").unwrap();
-        fs::write(own_out.join("App.class"), "new").unwrap();
-        fs::write(base.join("artifact-path.txt"), "web.war").unwrap();
-
-        let paths = [own_out.clone(), dep_out.clone()];
-        assert!(sync_outputs(&base, &module, &paths, false).unwrap());
-        assert_eq!(fs::read_to_string(dest.join("WEB-INF/classes/App.class")).unwrap(), "new");
-
-        // A dependency module compiled in jbuild after the sync still triggers a full WAR rebuild.
-        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
-        fs::File::create(dep_out.join("Core.class")).unwrap().set_modified(later).unwrap();
-        assert!(!sync_outputs(&base, &module, &paths, false).unwrap());
-    }
-
-    #[test]
-    fn can_sync_launch_and_prepare_preserve_incrementally_synced_deployment() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let home = root.join("Tomcat Home");
-        fs::create_dir_all(home.join("bin")).unwrap();
-        fs::create_dir_all(home.join("conf")).unwrap();
-        fs::write(home.join("bin/catalina.sh"), "").unwrap();
-        fs::write(home.join("bin/catalina.bat"), "").unwrap();
-        archive(
-            &home.join("lib/catalina.jar"),
-            &[("org/apache/catalina/util/ServerInfo.properties", "server.info=Apache Tomcat/10.1")],
-        );
-        let server = "<Server port='8005'><Service><Connector port='8080'/><Engine name='Catalina'><Host name='localhost'/></Engine></Service></Server>";
-        fs::write(home.join("conf/server.xml"), server).unwrap();
-
-        let web = root.join("web");
-        let core = root.join("core");
-        fs::create_dir_all(web.join("src/main/java")).unwrap();
-        fs::create_dir_all(web.join("target/classes")).unwrap();
-        fs::create_dir_all(core.join("src/main/java")).unwrap();
-        fs::write(web.join("pom.xml"), "<project/>").unwrap();
-        fs::write(core.join("pom.xml"), "<project/>").unwrap();
-        fs::write(web.join("src/main/java/App.java"), "class App { int v = 1; }").unwrap();
-        fs::write(core.join("src/main/java/Core.java"), "class Core {}").unwrap();
-        let war = web.join("target/web.war");
-        archive(&war, &[("WEB-INF/web.xml", "<web-app/>"), ("WEB-INF/classes/App.class", "v1")]);
-
-        let cache = root.join("cache");
-        let mut c = config();
-        c.cwd = Some(ide_core::IpcPath(PathBuf::from("web")));
-        for (k, v) in [
-            ("tomcatHome", "Tomcat Home"),
-            ("deployment", "artifact"),
-            ("artifact", "maven:web/pom.xml"),
-            ("artifactName", "web"),
-        ] {
-            c.extras.params.insert(k.into(), v.into());
-        }
-        let base = effective_base_dir(root, &cache, &c).unwrap();
-        fs::create_dir_all(&base).unwrap();
-        fs::write(base.join("artifact-id.txt"), "maven:web/pom.xml").unwrap();
-        fs::write(base.join("artifact-path.txt"), war.to_string_lossy().as_bytes()).unwrap();
-
-        let modules = [PathBuf::from("web"), PathBuf::from("core")];
-        // First launch: not exploded yet, so cannot incrementally sync.
-        assert!(!can_sync_launch(root, &base, &c, &modules));
-        prepare(root, &cache, &mut c).unwrap();
-        assert_eq!(fs::read_to_string(base.join("deployment/WEB-INF/classes/App.class")).unwrap(), "v1");
-
-        // Edit only the WAR module: eligible for incremental launch sync.
-        std::thread::sleep(std::time::Duration::from_millis(25));
-        fs::write(web.join("src/main/java/App.java"), "class App { int v = 2; }").unwrap();
-        assert!(!artifact_is_current(root, &base, &c, &modules));
-        assert!(can_sync_launch(root, &base, &c, &modules));
-
-        // Sync compiled class and prepare for relaunch: runtime work is cleaned, synced class survives!
-        fs::write(web.join("target/classes/App.class"), "v2").unwrap();
-        assert!(sync_outputs(&base, &web, &[web.join("target/classes")], false).unwrap());
-        fs::write(base.join("work/stale"), "old").unwrap();
-        prepare(root, &cache, &mut c).unwrap();
-        assert!(!base.join("work/stale").exists());
-        assert_eq!(fs::read_to_string(base.join("deployment/WEB-INF/classes/App.class")).unwrap(), "v2");
-        assert!(artifact_is_current(root, &base, &c, &modules));
-
-        // Editing a dependency module or pom.xml forces a full WAR rebuild instead of incremental sync.
-        std::thread::sleep(std::time::Duration::from_millis(25));
-        fs::write(core.join("src/main/java/Core.java"), "class Core { int x; }").unwrap();
-        assert!(!artifact_is_current(root, &base, &c, &modules));
-        assert!(!can_sync_launch(root, &base, &c, &modules));
     }
 }

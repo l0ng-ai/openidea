@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
-import { useTasks } from "@/workbench/tasks";
+import { cancelTask, useTasks } from "@/workbench/tasks";
 
 const mocks = vi.hoisted(() => ({
   startRun: vi.fn(),
@@ -37,6 +37,19 @@ describe("compileErrorCollector", () => {
 });
 
 describe("runUpdateBuild", () => {
+  const build: RunConfig = {
+    id: "tomcat-build:demo",
+    name: "Build Tomcat",
+    kind: "maven",
+    command: "mvn",
+    args: ["package"],
+    cwd: null,
+    env: {},
+    detected: false,
+    isTest: false,
+    debugAdapter: null,
+  };
+
   it("reports build progress in background tasks while running and marks done on exit", async () => {
     useTasks.setState({ tasks: [] });
     mocks.startRun.mockImplementationOnce(async (_build, _reuse, _base, opts) => {
@@ -45,19 +58,20 @@ describe("runUpdateBuild", () => {
       queueMicrotask(() => opts.onExit(0, false));
       return { id: "run1", status: "running" };
     });
-    const build: RunConfig = {
-      id: "tomcat-build:demo",
-      name: "Build Tomcat",
-      kind: "maven",
-      command: "mvn",
-      args: ["package"],
-      cwd: null,
-      env: {},
-      detected: false,
-      isTest: false,
-      debugAdapter: null,
-    };
     await runUpdateBuild(build);
     expect(useTasks.getState().tasks.find((t) => t.id === "update-build:tomcat-build:demo")?.done).toBe(true);
+  });
+
+  it("stops a build cancelled while its run session is starting", async () => {
+    useTasks.setState({ tasks: [] });
+    mocks.startRun.mockImplementationOnce(async (_build, _reuse, _base, opts) => {
+      cancelTask("update-build:tomcat-build:demo");
+      mocks.stopSession.mockImplementationOnce(async () => opts.onExit(null, true));
+      return { id: "pending-build", status: "running" };
+    });
+
+    await expect(runUpdateBuild(build)).rejects.toThrow();
+    expect(mocks.stopSession).toHaveBeenCalledWith("pending-build");
+    expect(useTasks.getState().tasks).toEqual([]);
   });
 });

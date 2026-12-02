@@ -240,7 +240,7 @@ export function tomcatDeploymentConfigs(config: RunConfig): RunConfig[] {
 }
 
 export interface BuildTomcatOptions {
-  /** Skip incremental launch sync and rebuild the full WAR archive (e.g. for Redeploy). */
+  /** Rebuild the WAR even if the existing archive is current (e.g. for Redeploy). */
   fullWar?: boolean;
   /** Echoes build steps into the owning launch console while the build runs. */
   report?: (text: string, kind?: "system" | "stderr") => void;
@@ -256,7 +256,8 @@ export async function buildTomcatArtifact(config: RunConfig, options: BuildTomca
     channel.onmessage = (event) => follower.onEvent(event);
     let build: RunConfig | null;
     try {
-      // oxlint-disable-next-line no-await-in-loop -- one build at a time, like IDEA's Before launch
+      follower.onEvent({ kind: "progress", message: tx("Resolving WAR artifact…"), fraction: null });
+      // oxlint-disable-next-line no-await-in-loop -- deployments build in order
       build = await call(commands.runTomcatBuild(deployment, request, channel, options.fullWar ?? false));
       follower.finish("success");
     } catch (e) {
@@ -332,8 +333,11 @@ const TOMCAT_DURATION = /\[\d[\d,.\s]*\]|\b\d[\d,.\s]*\s*(?:ms|millisecond|Milli
 
 /** Whether `line` announces that Tomcat finished starting up (any JVM locale). */
 export function isTomcatStartupLine(line: string): boolean {
-  if (TOMCAT_STARTUP_PATTERNS.some((re) => re.test(line))) return true;
-  return TOMCAT_CATALINA_START.test(line) && !TOMCAT_SEVERE_LEVEL.test(line) && TOMCAT_DURATION.test(line);
+  if (TOMCAT_SEVERE_LEVEL.test(line)) return false;
+  return (
+    TOMCAT_STARTUP_PATTERNS.some((re) => re.test(line)) ||
+    (TOMCAT_CATALINA_START.test(line) && TOMCAT_DURATION.test(line))
+  );
 }
 
 export function tomcatBrowserUrl(config: RunConfig): string {

@@ -517,6 +517,7 @@ describe("Tomcat launch build progress and startup detection", () => {
     expect(isTomcatStartupLine("严重 [main] org.apache.catalina.startup.Catalina.start 必需的服务组件启动失败")).toBe(
       false,
     );
+    expect(isTomcatStartupLine("SEVERE: Server startup in [1234] milliseconds timed out")).toBe(false);
     expect(isTomcatStartupLine("Starting service [Catalina]")).toBe(false);
   });
 
