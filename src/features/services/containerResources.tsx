@@ -6,6 +6,7 @@
  * into `extraLimitActions` without rewriting the dashboard layout.
  */
 import { useEffect, useState } from "react";
+import { create } from "zustand";
 import { tx } from "@/platform/i18n";
 import {
   call,
@@ -16,18 +17,86 @@ import {
   type DockerContainerStats,
 } from "@/platform/ipc";
 import { Button, Icon, Spinner, T } from "@/ui";
+import { openChangeLimitsDialog } from "@/features/remote-dev/ChangeLimitsDialog";
 import {
   formatCpuLimit,
   formatMemoryLimit,
   formatOomSummary,
   limitSourceLabel,
   openDevContainerConfig,
+  parseUsageMemoryBytes,
   resolveDevContainerLimits,
   type DevContainerLimitAction,
 } from "@/features/remote-dev/devcontainerResources";
+import { notifications } from "@/workbench/contributions";
 import { isDevContainer } from "./model";
-import { endpointOf } from "./store";
+import { endpointOf, errorMessage } from "./store";
 import styles from "./Services.module.css";
+
+interface LimitsStoreState {
+  revisions: Record<string, number>;
+  latest: Record<string, DevContainerResourceStatus>;
+}
+
+const useDevContainerLimitsStore = create<LimitsStoreState>(() => ({ revisions: {}, latest: {} }));
+
+function limitsStoreKey(conn: string, containerId: string): string {
+  return `${conn}\0${containerId}`;
+}
+
+/** Notifies Services views that a dev container's limits changed so dashboards update immediately. */
+export function notifyDevContainerLimitsChanged(
+  conn: string,
+  containerId: string,
+  updated?: DevContainerResourceStatus,
+): void {
+  const key = limitsStoreKey(conn, containerId);
+  useDevContainerLimitsStore.setState((s) => ({
+    revisions: { ...s.revisions, [key]: (s.revisions[key] ?? 0) + 1 },
+    latest: updated ? { ...s.latest, [key]: updated } : s.latest,
+  }));
+}
+
+/** Opens the Change Limits… dialog for a running dev container in Services › Docker › Dev Containers. */
+export async function openServiceDevContainerLimitsDialog(
+  conn: string,
+  container: DockerContainer,
+  currentStatus?: DevContainerResourceStatus | null,
+  liveStats?: DockerContainerStats | null,
+): Promise<DevContainerResourceStatus | null> {
+  const folder = devContainerFolderOf(container);
+  if (!folder) return null;
+  const config = devContainerConfigOf(container);
+
+  let status = currentStatus ?? null;
+  if (!status) {
+    try {
+      status = await call(commands.dockerDevcontainerStatus(endpointOf(conn), folder, config, container.id));
+    } catch (e) {
+      notifications().notify({
+        group: "docker",
+        level: "error",
+        title: tx("Could not inspect dev container limits"),
+        body: errorMessage(e),
+      });
+      return null;
+    }
+  }
+
+  const currentMemBytes = parseUsageMemoryBytes(liveStats?.memUsage ?? status.usage?.memUsage);
+  return openChangeLimitsDialog({
+    containerName: container.name,
+    status,
+    currentMemoryUsageBytes: currentMemBytes,
+    onApply: async (cpus, memoryBytes) => {
+      const updated = await call(
+        commands.dockerDevcontainerSetLimits(endpointOf(conn), folder, config, container.id, cpus, memoryBytes),
+      );
+      notifyDevContainerLimitsChanged(conn, container.id, updated);
+      return updated;
+    },
+  });
+}
 
 export interface ContainerInspectLimits {
   oomKilled: boolean;
@@ -61,7 +130,10 @@ export function useDevContainerResourceStatus(
   const isDev = isDevContainer(container);
   const folder = isDev ? devContainerFolderOf(container) : null;
   const config = isDev ? devContainerConfigOf(container) : "";
-  const scope = folder ? `${conn}\0${container.id}\0${container.state}\0${folder}\0${config}` : "";
+  const storeKey = limitsStoreKey(conn, container.id);
+  const revision = useDevContainerLimitsStore((s) => s.revisions[storeKey] ?? 0);
+  const pushed = useDevContainerLimitsStore((s) => s.latest[storeKey] ?? null);
+  const scope = folder ? `${conn}\0${container.id}\0${container.state}\0${folder}\0${config}\0${revision}` : "";
 
   const [state, setState] = useState<{ scope: string; data: DevContainerResourceStatus | null }>({
     scope: "",
@@ -81,9 +153,11 @@ export function useDevContainerResourceStatus(
     return () => {
       alive = false;
     };
-  }, [conn, container.id, container.state, folder, config, scope]);
+  }, [conn, container.id, container.state, folder, config, revision, scope]);
 
-  return state.scope === scope ? state.data : null;
+  if (state.scope === scope) return state.data;
+  if (revision > 0 && pushed && pushed.container?.state === container.state) return pushed;
+  return null;
 }
 
 /** Whether a container exited because of the OOM killer (`OOMKilled` or exit 137). */
@@ -169,8 +243,8 @@ export function ContainerResourcesSection({
 }: ContainerResourcesSectionProps) {
   const isDev = isDevContainer(container);
   const resolved = resolveDevContainerLimits(devStatus);
-  const cpuLimit = inspect?.cpuLimit ?? resolved?.cpus ?? null;
-  const memoryLimitBytes = inspect?.memoryLimitBytes ?? resolved?.memoryBytes ?? null;
+  const cpuLimit = devStatus ? (resolved?.cpus ?? null) : (inspect?.cpuLimit ?? null);
+  const memoryLimitBytes = devStatus ? (resolved?.memoryBytes ?? null) : (inspect?.memoryLimitBytes ?? null);
   const vmCpus = resolved?.dockerVmCpus ?? null;
   const vmMemBytes = resolved?.dockerVmMemoryBytes ?? null;
   const sourceLabel = resolved ? limitSourceLabel(resolved.source, resolved.configPath) : null;

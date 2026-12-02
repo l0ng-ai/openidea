@@ -3,7 +3,7 @@
 //! against this machine and the Docker VM before starting the container).
 
 use crate::mcp::tool::{Call, Output, Param, ParamType, Tool};
-use crate::ops::devcontainer::{check_requirements, inspect_status};
+use crate::ops::devcontainer::{apply_saved_override, check_requirements, inspect_status};
 use ide_core::{IdeError, IdeResult};
 use ide_docker::DockerEndpoint;
 use serde_json::json;
@@ -43,13 +43,14 @@ fn devcontainer_cli(local_data_dir: &Path) -> IdeResult<PathBuf> {
 fn devcontainer_status() -> Tool {
     Tool::new(
         "devcontainer_status",
-        "Inspects the project's dev container (read-only): returns effective CPU and memory limits, configured limits from `devcontainer.json` (`runArgs`) or Compose (`deploy.resources.limits`), live usage (`docker stats`), OOM exit status (`OOMKilled` / exit 137) in plain words with the configuring file path, and `hostRequirements` compared against this machine and the Docker VM.",
+        "Inspects the project's dev container (read-only): returns effective CPU and memory limits, configured limits from `devcontainer.json` (`runArgs`) or Compose (`deploy.resources.limits`), any active per-machine IDE local override, live usage (`docker stats`), OOM exit status (`OOMKilled` / exit 137) in plain words with the configuring file path, and `hostRequirements` compared against this machine and the Docker VM.",
         |call| async move {
             let config = resolve_config(&call)?;
             let root = call.root().to_path_buf();
+            let local_data = call.host().local_data_dir.clone();
             let status = call
                 .host()
-                .blocking(move || inspect_status(&DockerEndpoint::Default, &root, &config, None))
+                .blocking(move || inspect_status(&local_data, &DockerEndpoint::Default, &root, &config, None))
                 .await?;
             Output::json(status)
         },
@@ -64,7 +65,7 @@ fn devcontainer_status() -> Tool {
 fn devcontainer_up() -> Tool {
     Tool::new(
         "devcontainer_up",
-        "Checks `hostRequirements` (`cpus`, `memory`, `storage`) in `devcontainer.json` against this machine and the Docker VM, warns before building when they fall short, and runs `devcontainer up` to build or start the project's dev container. Never rewrites `devcontainer.json` or Compose files.",
+        "Checks `hostRequirements` (`cpus`, `memory`, `storage`) in `devcontainer.json` against this machine and the Docker VM, warns before building when they fall short, runs `devcontainer up` to build or start the project's dev container, and re-applies any saved per-machine IDE resource limit overrides. Never rewrites `devcontainer.json` or Compose files.",
         |call| async move {
             let config = resolve_config(&call)?;
             let ignore_host_requirements = call.flag("ignoreHostRequirements", false)?;
@@ -86,7 +87,7 @@ fn devcontainer_up() -> Tool {
                     .blocking(move || check_requirements(&root, &config, &DockerEndpoint::Default))
                     .await?
             };
-            let warnings: Vec<String> = check.shortfalls.iter().map(|s| s.message.clone()).collect();
+            let mut warnings: Vec<String> = check.shortfalls.iter().map(|s| s.message.clone()).collect();
             if !check.met && !ignore_host_requirements {
                 return Output::json(json!({
                     "started": false,
@@ -154,12 +155,29 @@ fn devcontainer_up() -> Tool {
                 });
             }
             let up = parsed?;
+            {
+                let local_data = call.host().local_data_dir.clone();
+                let root = root.clone();
+                let config = config.clone();
+                let cid = up.container.clone();
+                if let Err(error) = call
+                    .host()
+                    .blocking(move || {
+                        apply_saved_override(&local_data, &DockerEndpoint::Default, &root, &config, &cid)
+                    })
+                    .await
+                {
+                    tracing::warn!(%error, container = %up.container, "failed to re-apply saved dev container resource limits after devcontainer up");
+                    warnings.push(format!("Could not re-apply saved resource limits: {}", error.message));
+                }
+            }
             let status = {
+                let local_data = call.host().local_data_dir.clone();
                 let root = root.clone();
                 let config = config.clone();
                 let cid = up.container.clone();
                 call.host()
-                    .blocking(move || inspect_status(&DockerEndpoint::Default, &root, &config, Some(&cid)))
+                    .blocking(move || inspect_status(&local_data, &DockerEndpoint::Default, &root, &config, Some(&cid)))
                     .await
                     .ok()
             };
@@ -172,6 +190,7 @@ fn devcontainer_up() -> Tool {
                 "hostRequirements": check,
                 "limits": status.as_ref().map(|s| &s.limits),
                 "configuredLimits": status.as_ref().and_then(|s| s.configured_limits.as_ref()),
+                "localOverride": status.as_ref().and_then(|s| s.local_override.as_ref()),
                 "usage": status.as_ref().and_then(|s| s.usage.as_ref()),
             }))
         },

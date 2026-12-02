@@ -12,6 +12,7 @@ import { confirm } from "@/workbench/messages";
 import { tx } from "@/platform/i18n";
 import { confirmLeaveProject, useProject } from "@/platform/project";
 import { ConnectHost } from "./ConnectDialog";
+import { closeChangeLimitsDialog, DevContainerLimitsDialogHost } from "./ChangeLimitsDialog";
 import { installConnectHandoff, showConnect } from "./connectWindow";
 import { reopenInContainer } from "./container";
 import { installDirenvNotifications, reloadEnvironment } from "./environment";
@@ -89,6 +90,7 @@ export function activate(): () => void {
     installReconnect(),
     installDirenvNotifications(),
     registerOverlay({ id: "remote.connect", component: ConnectHost }),
+    registerOverlay({ id: "remote.devcontainerLimits", component: DevContainerLimitsDialogHost }),
     installConnectHandoff(),
     registerStatusItem({
       id: "remote.location",
@@ -223,5 +225,6 @@ export function activate(): () => void {
   return () => {
     disposers.reverse().forEach((d) => d());
     closeConnectDialog();
+    closeChangeLimitsDialog();
   };
 }

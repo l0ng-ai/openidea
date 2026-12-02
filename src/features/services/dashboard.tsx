@@ -20,7 +20,7 @@ import type {
   DockerVolume,
 } from "@/platform/ipc";
 import { call, commands, isTauri } from "@/platform/ipc";
-import { useTx, useTxTemplate } from "@/platform/i18n";
+import { tx, useTx, useTxTemplate } from "@/platform/i18n";
 import { Button, EmptyState, Icon, IconButton, Spinner, T } from "@/ui";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import { notifications, useToolWindowShown } from "@/workbench/contributions";
@@ -56,7 +56,9 @@ import { hasComposeSource, jumpToContainerComposeSource, openComposeFile } from 
 import {
   ContainerOomBanner,
   ContainerResourcesSection,
+  devContainerFolderOf,
   isContainerOomKilled,
+  openServiceDevContainerLimitsDialog,
   useDevContainerResourceStatus,
 } from "./containerResources";
 import { containerOp, endpointOf, errorMessage, useServices } from "./store";
@@ -1282,6 +1284,17 @@ export function ContainerDashboard({
         devStatus={devStatus}
         cpuPercent={cpuPct}
         memoryPercent={memPair?.percent ?? (stats ? parsePercent(stats.memPerc) : 0)}
+        extraLimitActions={
+          isDevContainer(container) && running && devContainerFolderOf(container)
+            ? [
+                {
+                  id: "changeLimits",
+                  label: tx("Change Limits…"),
+                  run: () => void openServiceDevContainerLimitsDialog(conn, container, devStatus, stats),
+                },
+              ]
+            : undefined
+        }
         renderProgress={(pct) => <LineProgress percent={pct} />}
       />
 

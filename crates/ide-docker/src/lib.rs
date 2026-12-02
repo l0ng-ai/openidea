@@ -359,6 +359,48 @@ pub fn find_devcontainer(
     Ok(find_devcontainer_in(&containers, folder, config_path))
 }
 
+fn format_update_cpus(cpus: f64) -> String {
+    if !cpus.is_finite() || cpus <= 0.0 {
+        return "0".to_owned();
+    }
+    let s = format!("{cpus:.4}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// Builds the CLI arguments for `docker update` for container `id`.
+pub fn update_args(id: &str, update: &DockerContainerUpdate) -> Vec<String> {
+    let mut args = vec!["update".to_owned()];
+    if let Some(cpus) = update.cpus {
+        args.push("--cpus".to_owned());
+        args.push(format_update_cpus(cpus));
+    }
+    if let Some(mem) = update.memory_bytes {
+        let swap = update.memory_swap_bytes.unwrap_or(if mem == 0 { 0 } else { mem as i64 });
+        args.push("--memory".to_owned());
+        args.push(mem.to_string());
+        args.push("--memory-swap".to_owned());
+        args.push(swap.to_string());
+    }
+    args.push(id.to_owned());
+    args
+}
+
+/// Applies live CPU / memory limits to a container via `docker update` (or Engine API).
+pub fn update_container_resources(ep: &DockerEndpoint, id: &str, update: &DockerContainerUpdate) -> IdeResult<()> {
+    let id = check_id(id)?;
+    if update.cpus.is_none() && update.memory_bytes.is_none() {
+        return Ok(());
+    }
+    if docker_executable().is_none()
+        && let Some(ran) = engine::update_container_resources(ep, id, update, QUICK)
+    {
+        return ran;
+    }
+    let owned = update_args(id, update);
+    let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+    run(ep, &refs, QUICK).map(drop)
+}
+
 /// Per-volume disk usage (`docker system df -v --format '{{json .Volumes}}'`).
 pub fn volume_sizes(ep: &DockerEndpoint) -> IdeResult<std::collections::BTreeMap<String, String>> {
     if docker_executable().is_none()
@@ -775,5 +817,24 @@ mod local_tests {
         }
         assert!(endpoint_is_local(&DockerEndpoint::Socket { path: "/run/user/1000/docker.sock".into() }).unwrap());
         assert!(!endpoint_is_local(&DockerEndpoint::Tcp { host: "build:2376".into(), tls_cert_dir: None }).unwrap());
+    }
+
+    #[test]
+    fn builds_docker_update_args_for_setting_and_clearing_limits() {
+        let set = update_args(
+            "abc123",
+            &DockerContainerUpdate {
+                cpus: Some(2.5),
+                memory_bytes: Some(4 * 1024 * 1024 * 1024),
+                memory_swap_bytes: None,
+            },
+        );
+        assert_eq!(set, ["update", "--cpus", "2.5", "--memory", "4294967296", "--memory-swap", "4294967296", "abc123"]);
+
+        let clear = update_args(
+            "abc123",
+            &DockerContainerUpdate { cpus: Some(0.0), memory_bytes: Some(0), memory_swap_bytes: None },
+        );
+        assert_eq!(clear, ["update", "--cpus", "0", "--memory", "0", "--memory-swap", "0", "abc123"]);
     }
 }

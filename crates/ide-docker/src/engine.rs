@@ -7,8 +7,8 @@
 
 use crate::{
     COMPOSE_DIR, COMPOSE_FILES, COMPOSE_PROJECT, COMPOSE_SERVICE, ContainerOp, DockerAvailability, DockerContainer,
-    DockerEndpoint, DockerHostResources, DockerImage, DockerImageLayer, DockerLogLine, DockerNetwork, DockerObject,
-    DockerProcessList, DockerSnapshot, DockerVolume, parse_info, split_csv,
+    DockerContainerUpdate, DockerEndpoint, DockerHostResources, DockerImage, DockerImageLayer, DockerLogLine,
+    DockerNetwork, DockerObject, DockerProcessList, DockerSnapshot, DockerVolume, parse_info, split_csv,
 };
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::Deserialize;
@@ -191,6 +191,18 @@ fn request(addr: &Address, method: &str, path: &str, timeout: Duration) -> IdeRe
         "{method} {path} HTTP/1.1\r\nHost: docker\r\nUser-Agent: openidea\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
     );
     conn.write_all(head.as_bytes())?;
+    read_response(&mut conn)
+}
+
+/// Engine API call with a JSON body (`POST /containers/{id}/update`).
+fn request_json(addr: &Address, method: &str, path: &str, body: &str, timeout: Duration) -> IdeResult<Response> {
+    let mut conn = Conn::connect(addr, timeout)?;
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: docker\r\nUser-Agent: openidea\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    conn.write_all(head.as_bytes())?;
+    conn.write_all(body.as_bytes())?;
     read_response(&mut conn)
 }
 
@@ -458,6 +470,35 @@ pub(crate) fn container_op(
             };
             check(request(&addr, "POST", &path, timeout)?)?;
         }
+        Ok(())
+    })())
+}
+
+/// Updates CPU and memory limits of container `id` (`POST /containers/{id}/update`).
+pub(crate) fn update_container_resources(
+    ep: &DockerEndpoint,
+    id: &str,
+    update: &DockerContainerUpdate,
+    timeout: Duration,
+) -> Option<IdeResult<()>> {
+    let addr = address(ep)?;
+    Some((|| {
+        let mut payload = serde_json::Map::new();
+        if let Some(cpus) = update.cpus {
+            let nano = if cpus <= 0.0 { 0i64 } else { (cpus * 1_000_000_000.0).round() as i64 };
+            payload.insert("NanoCpus".into(), serde_json::json!(nano));
+        }
+        if let Some(mem) = update.memory_bytes {
+            let swap = update.memory_swap_bytes.unwrap_or(if mem == 0 { 0 } else { mem as i64 });
+            payload.insert("Memory".into(), serde_json::json!(mem));
+            payload.insert("MemorySwap".into(), serde_json::json!(swap));
+        }
+        if payload.is_empty() {
+            return Ok(());
+        }
+        let body = serde_json::Value::Object(payload).to_string();
+        let path = format!("/containers/{}/update", path_segment(id));
+        check(request_json(&addr, "POST", &path, &body, timeout)?)?;
         Ok(())
     })())
 }

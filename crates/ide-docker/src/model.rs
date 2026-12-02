@@ -189,6 +189,20 @@ pub struct DockerContainerResourceInspect {
     pub labels: BTreeMap<String, String>,
 }
 
+/// Resource limit changes passed to `docker update` / `POST /containers/{id}/update`.
+///
+/// For `cpus` and `memory_bytes`: `None` leaves the setting unchanged, `Some(0)` clears the limit
+/// back to unlimited, and a positive value enforces the new cap. When setting a positive
+/// `memory_bytes` without an explicit `memory_swap_bytes`, swap is matched to `memory_bytes` so
+/// Docker never rejects the update against a lower pre-existing `MemorySwap` limit.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DockerContainerUpdate {
+    pub cpus: Option<f64>,
+    pub memory_bytes: Option<u64>,
+    pub memory_swap_bytes: Option<i64>,
+}
+
 /// Everything the Services tree shows, fetched in one go.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -515,6 +529,35 @@ pub fn parse_container_stats(text: &str) -> Option<DockerContainerStats> {
         block_io: r.block_io,
         pids: r.pids,
     })
+}
+
+/// Parses the current memory usage (left side of `used / limit`) from `docker stats` `MemUsage`
+/// (e.g. `"512MiB / 4GiB"`, `"1.42GiB / 8GiB"`, `"256MB / 2GB"`).
+pub fn parse_mem_usage_bytes(mem_usage: &str) -> Option<u64> {
+    let used = mem_usage.split('/').next()?.trim();
+    if used.is_empty() {
+        return None;
+    }
+    let split = used.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(used.len());
+    let (num_str, unit_raw) = used.split_at(split);
+    let num: f64 = num_str.parse().ok()?;
+    if !num.is_finite() || num < 0.0 {
+        return None;
+    }
+    let mult: f64 = match unit_raw.trim() {
+        "" | "B" | "b" => 1.0,
+        "KiB" | "Ki" => 1024.0,
+        "MiB" | "Mi" => 1024.0 * 1024.0,
+        "GiB" | "Gi" => 1024.0 * 1024.0 * 1024.0,
+        "TiB" | "Ti" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        "kB" | "KB" | "K" | "k" => 1000.0,
+        "MB" | "M" | "m" => 1000.0 * 1000.0,
+        "GB" | "G" | "g" => 1000.0 * 1000.0 * 1000.0,
+        "TB" | "T" | "t" => 1000.0 * 1000.0 * 1000.0 * 1000.0,
+        _ => return None,
+    };
+    let bytes = (num * mult).round();
+    (bytes.is_finite() && bytes >= 0.0 && bytes <= u64::MAX as f64).then_some(bytes as u64)
 }
 
 /// `docker info --format` template for daemon / VM CPU and memory capacity.
@@ -936,5 +979,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(found.id, "running-c");
+    }
+
+    #[test]
+    fn parses_docker_stats_memory_usage_bytes() {
+        assert_eq!(parse_mem_usage_bytes("512MiB / 4GiB"), Some(512 * 1024 * 1024));
+        assert_eq!(parse_mem_usage_bytes("1.5GiB / 8GiB"), Some(1536 * 1024 * 1024));
+        assert_eq!(parse_mem_usage_bytes("250MB / 2GB"), Some(250_000_000));
+        assert_eq!(parse_mem_usage_bytes("0B / 0B"), Some(0));
+        assert_eq!(parse_mem_usage_bytes("invalid"), None);
     }
 }

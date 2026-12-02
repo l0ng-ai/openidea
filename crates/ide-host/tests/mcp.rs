@@ -2539,10 +2539,27 @@ async fn devcontainer_mcp_tools_report_limits_and_warn_on_host_requirements_befo
     assert_eq!(status["configuredLimits"]["cpus"], 2.0, "{status}");
     assert_eq!(status["configuredLimits"]["memoryBytes"], 4u64 * 1024 * 1024 * 1024, "{status}");
     assert_eq!(status["configuredLimits"]["source"], "devcontainerRunArgs", "{status}");
+    assert!(status["localOverride"].is_null(), "{status}");
     assert_eq!(status["hostRequirements"]["met"], false, "{status}");
     let shortfalls = status["hostRequirements"]["shortfalls"].as_array().unwrap();
     assert!(shortfalls.iter().any(|s| s["resource"] == "cpus"), "{status}");
     assert!(shortfalls.iter().any(|s| s["resource"] == "memory"), "{status}");
+
+    // Saving a per-project local override shows up in `devcontainer_status` without modifying `devcontainer.json`.
+    ide_host::ops::devcontainer::save_override(
+        &h.host.local_data_dir,
+        &h.root,
+        "",
+        Some(ide_workspace::devcontainer::LocalResourceOverride {
+            cpus: Some(4.0),
+            memory_bytes: Some(8u64 * 1024 * 1024 * 1024),
+        }),
+    )
+    .unwrap();
+    let overridden = h.json("devcontainer_status", json!({})).await;
+    assert_eq!(overridden["localOverride"]["cpus"], 4.0, "{overridden}");
+    assert_eq!(overridden["localOverride"]["memoryBytes"], 8u64 * 1024 * 1024 * 1024, "{overridden}");
+    assert_eq!(overridden["configuredLimits"]["source"], "devcontainerRunArgs", "{overridden}");
 
     // Trusting exposes `devcontainer_up`, which warns before building when `hostRequirements` fall short.
     h.trust().await;
