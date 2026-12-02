@@ -218,9 +218,8 @@ fn context(config: &Path, handler: std::sync::Arc<Answers>) -> std::sync::Arc<id
 #[test]
 #[cfg_attr(windows, ignore = "svn's own prompts: interactive mode is not available on Windows")]
 fn server_certificate_prompts() {
-    // openssl is a helper here, not what is tested: without it the test is skipped, in CI too.
-    let openssl = Command::new("openssl").arg("version").output().is_ok_and(|o| o.status.success());
-    if !have(&["svn"]) || !openssl {
+    // openssl is a helper here: skipped without it locally, required in CI (`have`).
+    if !have(&["svn", "openssl"]) {
         return;
     }
     let dir = tempfile::tempdir().unwrap();

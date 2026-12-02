@@ -114,14 +114,15 @@ describe("Scrollbar", () => {
     expect(thumb.style.height).toBe("32px");
   });
 
-  it("notifies scroll listeners synchronously while the thumb is dragged", () => {
+  it("uses the last pointer move per frame and flushes it on release", async () => {
     const onScroll = vi.fn();
     const { getByTestId, container } = render(<Harness onScroll={onScroll} />);
     const scroller = getByTestId("scroller");
+    const scrollHeight = vi.fn(() => 1000);
     let top = 0;
     Object.defineProperties(scroller, {
       clientHeight: { value: 100 },
-      scrollHeight: { value: 1000 },
+      scrollHeight: { get: scrollHeight },
       scrollTop: { get: () => top, set: (v: number) => (top = v) },
     });
     scroller.scrollTo = ((options: ScrollToOptions) => {
@@ -131,6 +132,7 @@ describe("Scrollbar", () => {
       scroller.dispatchEvent(new Event("scroll"));
     });
     onScroll.mockClear();
+    scrollHeight.mockClear();
 
     const track = container.querySelector<HTMLElement>("[aria-hidden]")!;
     const thumb = track.firstElementChild as HTMLElement;
@@ -140,13 +142,21 @@ describe("Scrollbar", () => {
     expect(document.querySelector("[data-scrollbar-drag-surface]")).not.toBeNull();
     document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 2 }));
     expect(document.querySelector("[data-scrollbar-drag-surface]")).not.toBeNull();
+    track.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, clientY: 32 }));
     track.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, clientY: 46 }));
+    expect(onScroll).not.toHaveBeenCalled();
+    await flushFrame();
 
     // A 32px thumb travels 68px of the track for 900px of content: 36px ≈ 476px.
     expect(top).toBeCloseTo((36 / 68) * 900);
     expect(onScroll).toHaveBeenCalledTimes(1);
     expect(onScroll).toHaveBeenLastCalledWith(top);
-    track.dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true, pointerId: 1 }));
+    expect(thumb.style.transform).toBe("translateY(36px)");
+    expect(scrollHeight).not.toHaveBeenCalled();
+    track.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, clientY: 61 }));
+    track.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1 }));
+    expect(top).toBeCloseTo((51 / 68) * 900);
+    expect(onScroll).toHaveBeenCalledTimes(2);
     expect(document.querySelector("[data-scrollbar-drag-surface]")).toBeNull();
 
     thumb.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1, button: 0, clientY: 10 }));

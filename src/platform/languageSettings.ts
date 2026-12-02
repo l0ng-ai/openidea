@@ -262,6 +262,8 @@ export interface LanguagesValid {
       activeProfiles: string;
       /** Delegate IDE build/run actions to Maven (`javac`) instead of jdtls (ECJ). */
       delegateBuild: boolean;
+      /** Exact Maven goals the IDE may skip in compile phases. */
+      ignoredCompileGoals: string[];
       /** Download dependencies' `-sources.jar` when jdtls imports the project. */
       downloadSources: boolean;
       /** Always update snapshots: `-U` on Maven runs, `java.maven.updateSnapshots` for jdtls. */
@@ -381,6 +383,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
       threads: "",
       activeProfiles: "",
       delegateBuild: false,
+      ignoredCompileGoals: [],
       downloadSources: false,
       updateSnapshots: false,
       runTestsUsing: "ide",
@@ -612,6 +615,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
         threads: text(maven.threads, d.java.maven.threads),
         activeProfiles: text(maven.activeProfiles, d.java.maven.activeProfiles),
         delegateBuild: bool(maven.delegateBuild, d.java.maven.delegateBuild),
+        ignoredCompileGoals: strings(maven.ignoredCompileGoals),
         downloadSources: bool(maven.downloadSources, d.java.maven.downloadSources),
         updateSnapshots: bool(maven.updateSnapshots, d.java.maven.updateSnapshots),
         runTestsUsing: oneOf(maven.runTestsUsing, ["ide", "maven"] as const, d.java.maven.runTestsUsing),

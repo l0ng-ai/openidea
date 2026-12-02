@@ -55,6 +55,75 @@ fn maven_resources_select_projects_by_coordinates_not_by_basedir() {
     assert_eq!(maven_project_selection(projects.iter()), "org.starry:cloud,org.starry:organ");
 }
 
+#[test]
+fn maven_compile_goal_overrides_apply_to_cached_models_and_can_be_removed() {
+    let goal = "org.apache.maven.plugins:maven-jar-plugin:jar";
+    let project = ProjectModel {
+        artifact_id: "app".into(),
+        other_compilers: vec![format!("{goal}@default-jar"), format!("{goal}@extra-jar")],
+        ..Default::default()
+    };
+    let cached: ProjectModel = serde_json::from_str(&serde_json::to_string(&project).unwrap()).unwrap();
+    assert!(cached.unsupported(false, &[]).unwrap().contains(goal));
+    assert_eq!(cached.unsupported(false, &[goal.into()]), None);
+    assert_eq!(cached.unsupported(false, &[format!(" {goal} ")]), None);
+    assert!(cached.unsupported(false, &[]).unwrap().contains(goal));
+    assert_eq!(cached.other_compilers, project.other_compilers);
+}
+
+#[test]
+fn maven_compile_goal_overrides_match_exact_goals_and_keep_other_executions() {
+    let jar = "org.apache.maven.plugins:maven-jar-plugin:jar";
+    let kotlin = "org.jetbrains.kotlin:kotlin-maven-plugin:compile";
+    let mut project = ProjectModel {
+        artifact_id: "app".into(),
+        other_compilers: vec![format!("{jar}@default-jar")],
+        ..Default::default()
+    };
+    for unmatched in [
+        "",
+        "*",
+        "org.apache.maven.plugins:maven-jar-plugin",
+        "maven-jar-plugin:jar",
+        "org.apache.maven.plugins:maven-jar-plugin:test-jar",
+        "org.apache.maven.plugins:*:jar",
+    ] {
+        assert!(project.unsupported(false, &[unmatched.into()]).is_some(), "{unmatched}");
+    }
+    project.other_compilers.push(format!("{kotlin}@compile"));
+    let reason = project.unsupported(false, &[jar.into()]).unwrap();
+    assert!(reason.contains(kotlin));
+    assert!(!reason.contains(jar));
+}
+
+#[test]
+fn maven_compile_goal_overrides_do_not_affect_gradle_or_other_safety_checks() {
+    let goal = "org.apache.maven.plugins:maven-jar-plugin:jar";
+    let ignored = [goal.into()];
+    let mut project = ProjectModel {
+        artifact_id: "app".into(),
+        other_compilers: vec![format!("{goal}@default-jar")],
+        ..Default::default()
+    };
+    project.gradle_path = Some(":app".into());
+    assert!(project.unsupported(false, &ignored).is_some());
+    project.gradle_path = None;
+    project.problems.push("unresolved dependency".into());
+    assert!(project.unsupported(false, &ignored).unwrap().contains("unresolved dependency"));
+    project.problems.clear();
+    project.test_generators.push("org.example:generator:test@tests".into());
+    assert_eq!(project.unsupported(false, &ignored), None);
+    assert!(project.unsupported(true, &ignored).unwrap().contains("generates test sources"));
+    project.test_generators.clear();
+    project.main.compiler = Some(CompilerConfig { compiler_id: Some("eclipse".into()), ..Default::default() });
+    assert!(project.unsupported(false, &ignored).unwrap().contains("eclipse"));
+    project.main.compiler = Some(CompilerConfig { multi_release_output: Some(true), ..Default::default() });
+    assert!(project.unsupported(false, &ignored).unwrap().contains("multi-release"));
+    project.main.compiler =
+        Some(CompilerConfig { processor_path_error: Some("missing processor".into()), ..Default::default() });
+    assert!(project.unsupported(false, &ignored).unwrap().contains("missing processor"));
+}
+
 /// A JDK (`JAVA_HOME`) and Maven on the search path, else `None` (the test is skipped).
 fn tools() -> Option<(PathBuf, PathBuf)> {
     let home = std::env::var_os("JAVA_HOME").map(PathBuf::from).filter(|h| h.join("bin").is_dir())?;
@@ -169,6 +238,17 @@ impl Fixture {
     }
 
     fn build(&self, target: Target) -> LaunchOutputs {
+        match self.try_build(target, &[]) {
+            Ok(Built::Done(outputs)) => outputs,
+            Ok(Built::Unsupported(reason)) => {
+                let output = build_output_tail(&self.events.lock().unwrap());
+                panic!("unsupported: {reason}\n{output}");
+            }
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+
+    fn try_build(&self, target: Target, ignored_maven_compile_goals: &[String]) -> IdeResult<Built> {
         let jdk = |_: Option<u32>| None;
         let build = JavaBuild {
             root: &self.root,
@@ -177,18 +257,12 @@ impl Fixture {
             jar: Path::new(JAR),
             jar_version: "test",
             local_repo: None,
+            ignored_maven_compile_goals,
             service: &self.service,
             jdk: &jdk,
         };
         let on_event = |e: BuildEvent| self.events.lock().unwrap().push(e);
-        match build.build(target, BuildKind::Build, &CancellationToken::new(), &on_event) {
-            Ok(Built::Done(outputs)) => outputs,
-            Ok(Built::Unsupported(reason)) => {
-                let output = build_output_tail(&self.events.lock().unwrap());
-                panic!("unsupported: {reason}\n{output}");
-            }
-            Err(e) => panic!("{e:?}"),
-        }
+        build.build(target, BuildKind::Build, &CancellationToken::new(), &on_event)
     }
 
     /// The steps of the launch builds since the last call.
@@ -211,6 +285,37 @@ impl Fixture {
         assert_eq!(built.failure, None, "{:?}", built.messages);
         self.steps()
     }
+}
+
+#[test]
+fn a_real_maven_compile_goal_can_be_skipped_with_a_cached_reactor() {
+    let pom = APP_POM.replace(
+        "</build>",
+        concat!(
+            "<plugins><plugin><groupId>org.apache.maven.plugins</groupId>",
+            "<artifactId>maven-jar-plugin</artifactId><version>3.4.1</version>",
+            "<executions><execution><id>early-jar</id><phase>compile</phase>",
+            "<goals><goal>jar</goal></goals></execution></executions></plugin></plugins></build>",
+        ),
+    );
+    let Some(f) = Fixture::new(&[
+        ("app/pom.xml", &pom),
+        ("lib/src/main/java/l/L.java", "package l; public class L {}"),
+        ("app/src/main/java/a/A.java", "package a; public class A { l.L dependency; }"),
+    ]) else {
+        return;
+    };
+    let module = f.root.join("app");
+    let go = |ignored: &[String]| f.try_build(Target::Launch { module: &module, test: false }, ignored).unwrap();
+    let goal = "org.apache.maven.plugins:maven-jar-plugin:jar";
+    assert!(matches!(go(&[]), Built::Unsupported(reason) if reason.contains(goal)));
+    f.steps();
+    let Built::Done(output) = go(&[goal.into()]) else { panic!("expected the configured build to use javac") };
+    assert!(output.failure.is_none(), "{:?}", output.messages);
+    assert!(f.out("t.app/classes/a/A.class").is_file());
+    assert!(!f.root.join("app/target/app-1.jar").exists());
+    assert!(f.steps().iter().all(|step| step.starts_with("javac")), "the prepared model was reused");
+    assert!(matches!(go(&[]), Built::Unsupported(reason) if reason.contains(goal)));
 }
 
 #[test]
@@ -258,6 +363,8 @@ fn builds_maven_modules_with_javac_and_only_what_changed() {
     let steps = f.steps_of_launch();
     assert_eq!(steps.len(), 1, "{steps:?}");
     assert!(steps[0].contains("resources:resources") && steps[0].contains("-pl t:app"), "{steps:?}");
+    // #7340: content replaced without a newer mtime is copied too.
+    assert!(steps[0].contains("-Dmaven.resources.overwrite=true"), "{steps:?}");
     assert_eq!(fs::read_to_string(f.out("t.app/classes/app.properties")).unwrap(), "version=1\nmore=1\n");
 
     // A deleted source leaves no class behind.
@@ -581,6 +688,7 @@ fn leaves_gradle_projects_with_other_compilers_to_gradle() {
         jar: Path::new(JAR),
         jar_version: "test",
         local_repo: None,
+        ignored_maven_compile_goals: &[],
         service: &f.service,
         jdk: &jdk,
     };

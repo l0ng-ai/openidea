@@ -8,7 +8,7 @@ import { confirm, confirmChecked, showError } from "@/workbench/messages";
 import { promptInput } from "@/workbench/inputDialogs";
 import { ContextMenuHost, dragSession, hideContextMenu } from "@/ui";
 import { AgentsHeaderActions, AgentsView } from "./AgentsView";
-import { GROUP_DRAG, SESSION_KIND, TASK_DRAG } from "./model";
+import { GROUP_DRAG, REGISTRY_PAGE, SESSION_KIND, TASK_DRAG } from "./model";
 import { usePlatform } from "@/platform/platformInfo";
 import { archiveTask, unarchiveTask, deleteTask, dockTask, openTask, useAgents } from "./store";
 import { taskActions, taskMenu, useAgentsHeaderMenu } from "./taskActions";
@@ -142,6 +142,21 @@ function setup() {
     </>,
   );
 }
+
+it("removes the redundant Automations header button and opens Agent Settings from the gear", () => {
+  const settings = vi.fn();
+  const unregister = registerActions([{ id: "file.settings", title: "Settings…", run: settings }]);
+  try {
+    const { container } = render(<AgentsHeaderActions />);
+    expect(container.querySelectorAll("button")).toHaveLength(2);
+    const gear = screen.getByRole("button", { name: "Agent Settings" });
+    expect(gear).toHaveAttribute("data-tooltip", "Agent Settings");
+    fireEvent.click(gear);
+    expect(actions.executeAction).toHaveBeenCalledWith("file.settings", REGISTRY_PAGE);
+  } finally {
+    unregister();
+  }
+});
 
 describe("Agents selection", () => {
   it.each([SESSION_KIND, "file"])("right-clicking a task keeps the current %s view open", (kind) => {

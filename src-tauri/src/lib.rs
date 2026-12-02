@@ -38,6 +38,8 @@ mod theme_frame;
 #[cfg(target_os = "macos")]
 mod titlebar;
 mod updates;
+#[cfg(any(windows, test))]
+mod window_display;
 mod window_groups;
 #[cfg(any(windows, test))]
 mod window_work_area;
@@ -49,6 +51,7 @@ mod windows_error_mode;
 mod windows_webview_keys;
 #[cfg(windows)]
 mod windows_webview_recovery;
+mod xcode_icon;
 
 use parking_lot::Mutex;
 use state::AppState;
@@ -288,19 +291,33 @@ pub fn run() {
             }
             #[cfg(target_os = "linux")]
             linux_window_state::save_before_close(window.app_handle());
+            // A background tab's detached page is suspended: it would never answer the close, and a
+            // prompt it shows would stay off screen while the rest of the group closes around it.
+            #[cfg(target_os = "macos")]
+            if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+                macos::attach(&webview);
+            }
             if let Some(w) = window.try_state::<WindowsState>() {
                 w.close_requested(window.label());
             }
         }
         tauri::WindowEvent::Focused(true) => {
             application_focus::changed(window.app_handle(), true);
+            #[cfg(windows)]
+            window_display::remember(window);
             if let Some(w) = window.try_state::<WindowsState>() {
                 w.focused(window.label());
             }
+            #[cfg(target_os = "macos")]
+            window_groups::focused(window.app_handle(), window.label());
         }
         tauri::WindowEvent::Focused(false) => application_focus::changed(window.app_handle(), false),
         tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
             window_groups::frame_changed(window.app_handle(), window.label());
+            #[cfg(windows)]
+            if matches!(event, tauri::WindowEvent::Moved(_)) {
+                window_display::remember(window);
+            }
         }
         tauri::WindowEvent::Destroyed => {
             // Also release a view that failed during startup, before the parent could watch it.

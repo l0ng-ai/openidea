@@ -8,7 +8,7 @@ import { installBackendChangelists } from "./backendChangelists";
 import { gateByVcsKind } from "./vcsKind";
 import { registerVcsToolWindow } from "./vcsToolWindow";
 import { installVcsArgContext } from "./vcsArgContext";
-import { installGitEnabledContext, whileGitEnabled } from "@/platform/gitEnabled";
+import { installGitEnabledContext, whileVcsEnabled } from "@/platform/gitEnabled";
 import { useTodoSettings } from "@/platform/todo";
 import { editorsFor, registerEditorContribution } from "@/editor/api";
 import {
@@ -78,6 +78,7 @@ import {
   annotateLabel,
   existsOnDisk,
   installVcsStore,
+  trackOtherVcsRoots,
   onConflictsChanged,
   onConflictsCleared,
   refreshNow,
@@ -392,6 +393,7 @@ export function activate(): () => void {
   const disposers = [
     installGitEnabledContext(),
     installVcsStore(),
+    trackOtherVcsRoots(),
     installLfsNotice(),
     installSubmoduleNotice(),
     installUnavailableReposNotice(),
@@ -509,8 +511,9 @@ export function activate(): () => void {
       },
       icon: () => "history",
     }),
-    // Everything that shows or runs Git: registered only while Settings › Git › Enable Git integration is on.
-    whileGitEnabled(registerGitContributions),
+    // Everything that shows or runs Git: registered only while Settings › Git › Enable Git integration
+    // is on, or while the project has a working copy of another system (Git's own parts hidden by `vcsKind`).
+    whileVcsEnabled(registerGitContributions),
   ];
   return () => {
     onConflictsChanged(() => undefined);

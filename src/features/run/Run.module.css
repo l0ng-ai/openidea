@@ -735,6 +735,16 @@
 .formHeader > .field {
   grid-column: 1 / -1;
 }
+/* WebKitGTK shifts the tracks of a scrolling subgrid as the dialog resizes (#7469): on Linux the
+   header and the options share a fixed label column instead. */
+html[data-os="linux"] .configFields {
+  --run-config-columns: 150px minmax(0, 1fr);
+  grid-template-columns: var(--run-config-columns);
+}
+html[data-os="linux"] .formSettings {
+  grid-template-columns: var(--run-config-columns);
+  column-gap: var(--space-3);
+}
 .editFormTomcat {
   overflow: hidden;
 }
@@ -1174,6 +1184,9 @@
 }
 
 @container run-config-content (max-width: 360px) {
+  html[data-os="linux"] .configFields {
+    --run-config-columns: minmax(0, 1fr);
+  }
   .configFields,
   .editForm > .field {
     grid-template-columns: minmax(0, 1fr);
@@ -1188,8 +1201,8 @@
   justify-content: flex-end;
 }
 .runMarker {
-  width: 14px;
-  height: 14px;
+  width: var(--openidea-gutter-icon-size, 14px);
+  height: var(--openidea-gutter-icon-size, 14px);
   display: flex;
   align-items: center;
   justify-content: center;

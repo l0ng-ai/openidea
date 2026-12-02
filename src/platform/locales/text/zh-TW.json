@@ -2568,7 +2568,6 @@
   "Fix Ruff safe lint issues": "修復 Ruff 安全的 lint 問題",
   "Runs ruff check --fix-only on Python files before composing the commit. This does not format code.": "提交前對 Python 檔案執行 ruff check --fix-only。此操作不會格式化程式碼。",
   "oxfmt formats an enabled language instead of Prettier below an oxfmt configuration file (.oxfmtrc.json, oxfmt.config.ts) or when it is the selected provider.": "在 oxfmt 設定檔（.oxfmtrc.json、oxfmt.config.ts）所在目錄及其子目錄中，或選擇 oxfmt 作為格式化工具時，oxfmt 將代替 Prettier 格式化已啟用的語言。",
-  "Ruff reads the nearest pyproject.toml ([tool.ruff]), ruff.toml, or .ruff.toml. When selected, Ruff formats Python before the language server, even below a pyproject.toml with [tool.black].": "Ruff 會讀取最近的 pyproject.toml（[tool.ruff]）、ruff.toml 或 .ruff.toml。選擇 Ruff 後，它會先於語言伺服器格式化 Python，即使所在的 pyproject.toml 含有 [tool.black]。",
   "Enabled languages": "啟用的語言",
   "Reformat Code needs {name}. Install it via {method}?": "重新格式化程式碼需要 {name}。是否透過 {method} 安裝？",
   "Install Missing Tool": "安裝缺失的工具",
@@ -9744,5 +9743,6 @@
   "Vue Language Server version": "Vue 語言伺服器版本",
   "Auto uses 3.0.x for Vue 2 projects and the latest release for Vue 3.": "自動選擇時，Vue 2 專案使用 3.0.x，Vue 3 專案使用最新版本。",
   "Enter latest, 3.0.x, or an exact Vue Language Server version.": "請輸入 latest、3.0.x 或 Vue 語言伺服器的確切版本。",
+  "Ruff reads the nearest pyproject.toml ([tool.ruff]), ruff.toml, or .ruff.toml. When selected, Ruff formats Python before the language server, even below a pyproject.toml with [tool.black].": "Ruff 會讀取最近的 pyproject.toml（[tool.ruff]）、ruff.toml 或 .ruff.toml。選擇 Ruff 後，它會先於語言伺服器格式化 Python，即使所在的 pyproject.toml 含有 [tool.black]。",
   "Black formats Python instead of Ruff below a pyproject.toml with [tool.black]. When selected, Black formats Python without [tool.black] too, and before a selected Ruff.": "在含 [tool.black] 的 pyproject.toml 所在目錄及其子目錄中，Black 取代 Ruff 格式化 Python。選擇 Black 後，沒有 [tool.black] 時也由它格式化，並優先於已選擇的 Ruff。"
 }

@@ -10,7 +10,7 @@ import { installTerminalDrop } from "./drop";
 import { installDomRowCache } from "./domRowCache";
 import { installTerminalPaste, pasteIntoTerminal } from "./paste";
 import { ownTerminalInput } from "./imeInput";
-import { Terminal, type IDisposable } from "@xterm/xterm";
+import type { Terminal, IDisposable } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import "./xtermInput.css";
@@ -28,6 +28,7 @@ import { LINK_HANDLER, fontFor, openExternal, openFileLink } from "./session";
 import { MIN_CONTRAST_RATIO, readLinkColor, readTerminalTheme, remeasureWhenFontsLoad } from "./theme";
 import { installLinkHighlights, xtermLink, type LinkHighlightController } from "./linkHighlights";
 import { installModifierPathLinks, type ModifierPathLinksController } from "./pathLinks";
+import { createXterm } from "./xterm";
 
 const live = new Map<Terminal, { links: LinkHighlightController; paths: ModifierPathLinksController }>();
 
@@ -44,7 +45,7 @@ export function applyThemeToEmbedded() {
 export function createEmbeddedTerminal(host: HTMLElement, opts: EmbeddedTerminalOptions): EmbeddedTerminal {
   const settings = workflowSettings().terminal;
   const font = fontFor(settings);
-  const term = new Terminal({
+  const term = createXterm({
     ...windowsPtyOptions(),
     linkHandler: LINK_HANDLER,
     fontFamily: font.family,
@@ -56,7 +57,6 @@ export function createEmbeddedTerminal(host: HTMLElement, opts: EmbeddedTerminal
     cursorBlink: settings.cursorBlink,
     cursorWidth: 2,
     cursorInactiveStyle: "outline",
-    allowProposedApi: true,
     scrollback: 10_000,
     macOptionIsMeta: settings.optionAsMeta,
     macOptionClickForcesSelection: true,

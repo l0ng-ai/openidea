@@ -2,7 +2,7 @@
 import { useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { getAction, executeAction } from "@/platform/actions";
-import { BarButton, Button, IconButton, Popup, T } from "@/ui";
+import { BarButton, Button, Icon, IconButton, Popup, T } from "@/ui";
 import { downloadJdkActions } from "@/platform/jdk";
 import { relativePath, useProject } from "@/platform/project";
 import {
@@ -17,6 +17,7 @@ import {
 } from "./servers";
 import styles from "./ServerStatus.module.css";
 import { tx } from "@/platform/i18n";
+import { useToolUpdates } from "@/workbench/contributions";
 
 export function ServerStatus() {
   const map = useServers((s) => s.servers);
@@ -28,6 +29,9 @@ export function ServerStatus() {
   // features/tools owns installing; without it, fall back to the manual hint text.
   const canInstall = !!getAction("tools.install");
   const canConfigure = !!getAction("tools.languageServers");
+  const latestVersions = useToolUpdates((s) => s.latest);
+  // Installed servers with a newer version; the same tool can back several servers.
+  const updatable = canInstall ? servers.filter((s) => latestVersions[s.name]) : [];
   if (!summary) return null;
   return (
     <>
@@ -40,6 +44,14 @@ export function ServerStatus() {
       >
         <span className={clsx(styles.dot, styles[summary.tone])} aria-hidden />
         {summary.text}
+        {updatable.length > 0 && (
+          <Icon
+            name="arrow-up"
+            size={12}
+            className={styles.updateBadge}
+            label={tx("Language server updates are available")}
+          />
+        )}
       </BarButton>
       <Popup
         open={open}
@@ -56,6 +68,7 @@ export function ServerStatus() {
           {servers.map((s) => {
             // jdtls without a JDK new enough to run it: "Download JDK 25".
             const [jdkFix] = s.status === "misconfigured" ? downloadJdkActions(s.message) : [];
+            const latest = latestVersions[s.name];
             return (
               <div key={s.id} className={styles.server}>
                 <div className={styles.line}>
@@ -81,6 +94,19 @@ export function ServerStatus() {
                     </Button>
                   ) : (
                     <>
+                      {latest && updatable.includes(s) && (
+                        <Button
+                          size="small"
+                          aria-label={tx`Update ${s.name}`}
+                          title={tx`Version ${latest} is available.`}
+                          onClick={() => {
+                            setOpen(false);
+                            void executeAction("tools.install", s.name);
+                          }}
+                        >
+                          <T>Update</T>
+                        </Button>
+                      )}
                       {s.status === "missing" && canInstall && (
                         <Button
                           size="small"

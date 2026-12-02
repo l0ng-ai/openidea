@@ -709,11 +709,16 @@ function blameExtension(lines: BlameLine[], source: BlameSource): Extension {
                       icon: "commit",
                       run: () => void executeAction("vcs.showCommit", l.commit),
                     },
-                    {
-                      label: "Ignore This Commit",
-                      icon: "hide",
-                      run: () => void ignoreCommit(path, l.commit, () => view.plugin(refresher)?.schedule(0)),
-                    },
+                    // Git's blame.ignoreRevsFile: svn has no list of revisions to skip.
+                    ...(vcsKindOf(repoOf(path)) === "git"
+                      ? [
+                          {
+                            label: "Ignore This Commit",
+                            icon: "hide",
+                            run: () => void ignoreCommit(path, l.commit, () => view.plugin(refresher)?.schedule(0)),
+                          },
+                        ]
+                      : []),
                   ]
                 : []),
               optionsMenu(),

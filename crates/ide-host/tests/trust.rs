@@ -199,9 +199,8 @@ async fn malicious_project_stays_editable_then_starts_in_place_after_trust() {
         )
     };
     assert!(sync().await.is_err(), "restricted build marker: {}", root.join("build.marker").exists());
-    assert!(
-        ops::sdk::sdk_locate_tools(&host, "missing-window", vec!["server".into()], Some(root.clone())).await.is_err()
-    );
+    // SDK lookups run from the Welcome screen too (#7389), but a restricted project still refuses them.
+    assert!(ops::sdk::sdk_locate_tools(&host, "main", vec!["server".into()], Some(root.clone())).await.is_err());
     assert!(host.authorize("main", TrustClass::Trusted).is_err());
     tokio::time::sleep(Duration::from_millis(200)).await;
     for marker in ["hook.marker", "lsp.marker", "build.marker"] {

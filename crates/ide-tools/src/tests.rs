@@ -642,6 +642,52 @@ exit 1"#,
     assert!(!calls.contains("registry.npmjs.org"), "{calls}");
 }
 
+#[cfg(unix)]
+#[test]
+fn vue_installs_the_selected_release_without_replacing_other_projects() {
+    let env = Env::new();
+    env.script(&env.sys, "node", "exit 0");
+    env.script(
+        &env.sys,
+        "npm",
+        r#"prefix=""; version=""
+for arg in "$@"; do
+  [ "$previous" = "--prefix" ] && prefix="$arg"
+  case "$arg" in
+    @vue/language-server@3.0.x) version=3.0.8;;
+    @vue/language-server@3.1.2) version=3.1.2;;
+    @vue/language-server@latest) version=3.2.0;;
+  esac
+  previous="$arg"
+done
+[ -n "$version" ] || exit 1
+/bin/mkdir -p "$prefix/node_modules/.bin" "$prefix/node_modules/@vue/language-server"
+printf '{"version":"%s"}\n' "$version" > "$prefix/node_modules/@vue/language-server/package.json"
+printf '#!/bin/sh\necho %s\n' "$version" > "$prefix/node_modules/.bin/vue-language-server"
+/bin/chmod +x "$prefix/node_modules/.bin/vue-language-server""#,
+    );
+    let project = env._tmp.path().join("vue-two");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("package.json"), r#"{"dependencies":{"vue":"^2.7.16"}}"#).unwrap();
+    let tools = env.tools();
+    let legacy = tools.clone().with_work_dir(Some(project));
+    let manual = legacy
+        .clone()
+        .with_downloads(ToolDownloadSettings { vue_language_server_version: "3.1.2".into(), ..Default::default() });
+    let install = |tools: &Tools| tools.install(vue::SERVER, &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    let stable_info = install(&tools);
+    let legacy_info = install(&legacy);
+    let manual_info = install(&manual);
+    assert_eq!(stable_info.version.as_deref(), Some("3.2.0"));
+    assert_eq!(legacy_info.version.as_deref(), Some("3.0.8"));
+    assert_eq!(manual_info.version.as_deref(), Some("3.1.2"));
+    let path = |release| vue::managed_command(env.root.parent().unwrap(), release);
+    assert_eq!(legacy_info.path.as_deref(), Some(path("3.0.x").as_path()));
+    assert_eq!(manual_info.path.as_deref(), Some(path("3.1.2").as_path()));
+    assert_eq!(tools.info_for(vue::SERVER, None).unwrap().version.as_deref(), Some("3.2.0"));
+    assert_eq!(legacy.info_for(vue::SERVER, None).unwrap().version.as_deref(), Some("3.0.8"));
+}
+
 /// Servers that load TypeScript as a library get one with its JS API: `@latest`
 /// is TypeScript 7 (native, no `ts.server`), which crashed vue-language-server (#25).
 /// Uninstalling one keeps the TypeScript another installed server still uses.

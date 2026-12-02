@@ -800,12 +800,13 @@ impl Documents {
                 state.encoding_chosen = before.encoding_chosen;
                 state.has_bom = before.has_bom;
                 state.doc.set_line_ending(before.doc.line_ending());
-                let mtime = fs::metadata(&state.path).map(|m| ide_vfs::mtime_ms(&m)).unwrap_or(0.0);
+                let (mtime, len) =
+                    fs::metadata(&state.path).map(|m| (ide_vfs::mtime_ms(&m), m.len())).unwrap_or_default();
                 let disk_failed =
                     text_path(&state.path).is_ok_and(|path| failed_paths.iter().any(|failed| path.starts_with(failed)));
                 let dirty = disk_failed || (before.dirty && differs_from_disk(state)?);
                 let disk_conflict = state.disk_conflict;
-                state.synced(mtime);
+                state.synced(mtime, len);
                 if dirty {
                     // The restored buffer differs from the file: no text of it is known to be clean,
                     // and a warned external change must still stop autosave.
@@ -856,7 +857,7 @@ impl Documents {
                 self.replace_locked(id, state, &loaded.text)?;
                 state.encoding = loaded.encoding;
                 state.has_bom = loaded.has_bom;
-                state.synced(loaded.mtime_ms);
+                state.synced(loaded.mtime_ms, loaded.source_bytes);
                 Ok(())
             })?;
         }

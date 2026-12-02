@@ -175,7 +175,7 @@ impl CliTool {
                 Poll::Finished => break,
             }
         }
-        Ok((lines.finish(cancel)?, stderr_tail))
+        Ok((lines.finish(cancel)?.success(), stderr_tail))
     }
 
     /// Starts `cmd` with a reader thread per pipe, for a caller that drives the loop itself
@@ -301,9 +301,9 @@ impl Lines {
         }
     }
 
-    /// Waits for the child to exit and returns whether it did so successfully. Fails, after
-    /// killing it, when `cancel` fires first.
-    pub fn finish(mut self, cancel: &CancellationToken) -> IdeResult<bool> {
+    /// Waits for the child to exit and returns how it exited. Fails, after killing it, when
+    /// `cancel` fires first.
+    pub fn finish(mut self, cancel: &CancellationToken) -> IdeResult<std::process::ExitStatus> {
         let status = loop {
             if let Some(status) = self.child.try_wait()? {
                 break status;
@@ -314,6 +314,6 @@ impl Lines {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        Ok(status.success())
+        Ok(status)
     }
 }

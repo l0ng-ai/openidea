@@ -916,7 +916,7 @@ const docsTheme = EditorView.theme({
     alignItems: "center",
     justifyContent: "center",
     // An icon's width, like the other icons of the area, so showing it doesn't widen the area.
-    width: "14px",
+    width: "var(--openidea-gutter-icon-size, 14px)",
     height: "var(--openidea-editor-line-height, var(--lh-code))",
     padding: "0",
     border: "none",

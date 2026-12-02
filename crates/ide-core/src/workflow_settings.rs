@@ -477,12 +477,15 @@ pub struct BuildSettings {
     pub open_tool_window: String,
     /// When to focus the Build tool window: `always` | `onError` | `never`.
     pub focus_tool_window: String,
+    /// Build an Xcode project in the background when xcode-build-server has no build log to read
+    /// yet, so cross-file code insight works before the first Run.
+    pub xcode_index_build: bool,
 }
 
 impl Default for BuildSettings {
     fn default() -> Self {
         // Builds open the tool window without taking focus.
-        Self { open_tool_window: "always".into(), focus_tool_window: "never".into() }
+        Self { open_tool_window: "always".into(), focus_tool_window: "never".into(), xcode_index_build: true }
     }
 }
 
@@ -664,7 +667,6 @@ pub struct TerminalSettings {
     pub override_ide_shortcuts: bool,
     pub shell_integration: bool,
     pub highlight_hyperlinks: bool,
-    pub highlight_selection: bool,
     /// Highlights typed commands the IDE recognises; Run Highlighted Command runs them with it.
     pub run_commands_using_ide: bool,
     pub option_as_meta: bool,
@@ -704,7 +706,6 @@ impl Default for TerminalSettings {
             override_ide_shortcuts: true,
             shell_integration: true,
             highlight_hyperlinks: true,
-            highlight_selection: true,
             run_commands_using_ide: true,
             option_as_meta: false,
             escape_to_editor: false,
