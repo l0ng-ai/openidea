@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { watchPluginMarkers, usePluginMarkers, invalidatePluginMarkers } from "./markerStore";
+import { watchPluginMarkers, usePluginMarkers, invalidatePluginMarkers, settlePluginMarkers } from "./markerStore";
 import { invalidateNavigationProviders } from "@/editor/api";
 const mock = vi.hoisted(() => vi.fn());
 vi.mock("@/platform/ipc", async (original) => ({
@@ -34,20 +34,39 @@ it("discards in-flight results after the project/provider epoch changes", async 
   await vi.advanceTimersByTimeAsync(250);
   expect(usePluginMarkers.getState().entries.size).toBe(0);
 });
-it("invalidates both changed files and markers targeting them", () => {
+it("keeps the markers of changed files, and markers targeting them, until their reindex settles", async () => {
+  vi.useFakeTimers();
+  const range = { start: { line: 0, col: 0 }, end: { line: 0, col: 1 } };
+  const entry = {
+    path: "/p/A.xml",
+    version: 1,
+    markers: [{ range, targets: [{ path: "/p/A.java", range }], pluginId: "p", icon: null }],
+  };
+  mock.mockResolvedValue({ status: "ok", data: [entry] });
+  off.push(watchPluginMarkers("/p/A.xml"));
+  await vi.advanceTimersByTimeAsync(250);
+  expect(usePluginMarkers.getState().entries.get("/p/A.xml")).toEqual(entry);
+
+  invalidatePluginMarkers(["/p/A.java"]);
+  // While reindexing, the host has no current markers for it (#7422).
+  mock.mockResolvedValue({ status: "ok", data: [] });
+  invalidateNavigationProviders();
+  await vi.advanceTimersByTimeAsync(250);
+  expect(usePluginMarkers.getState().entries.get("/p/A.xml")).toEqual(entry);
+
+  settlePluginMarkers(["/p/A.java"]);
+  invalidateNavigationProviders();
+  await vi.advanceTimersByTimeAsync(250);
+  expect(usePluginMarkers.getState().entries.size).toBe(0);
+});
+
+it("drops every marker at once when the providers are reset", () => {
   const range = { start: { line: 0, col: 0 }, end: { line: 0, col: 1 } };
   usePluginMarkers.setState({
     entries: new Map([
-      [
-        "/p/A.xml",
-        {
-          path: "/p/A.xml",
-          version: 1,
-          markers: [{ range, targets: [{ path: "/p/A.java", range }], pluginId: "p", icon: null }],
-        },
-      ],
+      ["/p/A.xml", { path: "/p/A.xml", version: 1, markers: [{ range, targets: [], pluginId: "p", icon: null }] }],
     ]),
   });
-  invalidatePluginMarkers(["/p/A.java"]);
+  invalidatePluginMarkers();
   expect(usePluginMarkers.getState().entries.size).toBe(0);
 });

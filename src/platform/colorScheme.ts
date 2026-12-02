@@ -879,17 +879,24 @@ export function listSchemes(customs: CustomColorSchemes = {}) {
  * A scheme's tokens with a custom scheme's attributes and then `overrides` applied; tokens that
  * tokens.css derives from an overridden one follow it unless they are overridden themselves. With
  * `redGreen`, a built-in scheme's red-green variant; a custom scheme keeps its parent's own colours.
+ * `themeTokens` are those of a plugin theme the scheme follows, over the scheme's and under overrides.
  */
 export function resolvedSchemeTokens(
   id: string,
   customs: CustomColorSchemes = {},
   redGreen = false,
   overrides?: Record<string, TextAttributesOverride>,
+  themeTokens?: Record<string, string>,
 ): Vars {
   const custom = customSchemes(customs)[id];
   const builtin = isBuiltinTheme(id);
   const base = builtin ? id : (custom?.parent ?? "light");
-  const fixed: Vars = new Map([...overrideDeclarations(custom?.attributes), ...overrideDeclarations(overrides)]);
+  // A plugin theme the scheme follows paints over the built-in one, as its stylesheet does in the editor.
+  const fixed: Vars = new Map([
+    ...Object.entries(themeTokens ?? {}),
+    ...overrideDeclarations(custom?.attributes),
+    ...overrideDeclarations(overrides),
+  ]);
   return new Map(schemeTokens(base, source, redGreen && builtin, fixed));
 }
 
@@ -929,12 +936,13 @@ export function resolvedAttribute(
   attrId: string,
   customs: CustomColorSchemes = {},
   redGreen = false,
+  themeTokens?: Record<string, string>,
 ): TextAttributesOverride {
   const attr = ATTRIBUTES.find((a) => a.id === attrId);
   if (!attr) return {};
   const custom = customSchemes(customs)[id];
   const own = custom?.attributes[attr.id];
-  const vars = resolvedSchemeTokens(id, customs, redGreen);
+  const vars = resolvedSchemeTokens(id, customs, redGreen, undefined, themeTokens);
   if (attr.language) {
     const scoped = overrideDeclarations(custom?.attributes, attr.language);
     for (const [key, value] of scoped) vars.set(key, value);
