@@ -343,6 +343,18 @@ pub fn upgrade_cmake_profile_ids(
     suppressed.iter_mut().for_each(upgrade);
 }
 
+/// Keeps edits to CMake profile configurations while refreshing their generated launch details.
+pub fn refresh_saved_cmake_profiles(saved: &mut [RunConfig], detected: &[RunConfig]) {
+    for config in saved {
+        if let Some(fresh) = detected
+            .iter()
+            .find(|d| d.id == config.id && d.kind == config.kind && d.extras.params.contains_key("cmakeProfile"))
+        {
+            detect::cmake::refresh_saved(config, fresh);
+        }
+    }
+}
+
 /// Configurations of the Maven / Gradle builds a user linked in `dirs`, at any depth below `root` or outside it.
 pub fn detect_builds(root: &Path, dirs: &[PathBuf]) -> Vec<RunConfig> {
     detect::detect_builds(root, dirs)

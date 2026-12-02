@@ -648,7 +648,7 @@ mod tests {
             json!({"version": 3, "configurePresets": [
                 {"name": "base", "hidden": true, "binaryDir": "out/${presetName}",
                     "cacheVariables": {"CMAKE_C_COMPILER": "clang", "CMAKE_MAKE_PROGRAM": "/opt/make"}},
-                {"name": "cache", "inherits": "base", "generator": "Unix Makefiles",
+                {"name": "cache", "inherits": "base", "generator": "MinGW Makefiles",
                     "cacheVariables": {"CMAKE_MAKE_PROGRAM": null}},
                 {"name": "file", "generator": "Unix Makefiles", "binaryDir": "out/file", "toolchainFile": "cross.cmake"},
                 {"name": "file-var", "binaryDir": "out/file-var",
@@ -683,6 +683,6 @@ mod tests {
         // Visual Studio builds with MSBuild, Ninja Multi-Config with Ninja: never mingw32-make.
         assert_eq!(defines("vs"), ["CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER"]);
         assert_eq!(defines("multi"), ["CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER"]);
-        assert_eq!(defines("plain"), ["CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER", "CMAKE_MAKE_PROGRAM"]);
+        assert_eq!(defines("plain"), ["CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER"]);
     }
 }

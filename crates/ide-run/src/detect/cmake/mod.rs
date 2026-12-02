@@ -238,7 +238,37 @@ pub fn legacy_prefix(root: &Path, settings: &ide_core::settings::CMakeSettings) 
 
 /// `id` under the active profile's current prefix when it has the `legacy` one.
 pub fn upgrade_id(id: &str, legacy: &str) -> Option<String> {
-    id.strip_prefix(legacy).map(|rest| format!("{ACTIVE}:{rest}"))
+    let rest = id.strip_prefix(legacy)?;
+    if matches!(rest, "configure" | "build" | "test") {
+        return Some(format!("{ACTIVE}:{rest}"));
+    }
+    let (_, target) = rest.split_once(':')?;
+    Some(format!("{ACTIVE}:target:{target}"))
+}
+
+/// Refreshes the launch details generated from the active profile when a saved edit wins.
+pub(crate) fn refresh_saved(saved: &mut RunConfig, detected: &RunConfig) {
+    let switched = saved.extras.params.get("cmakeProfile") != detected.extras.params.get("cmakeProfile");
+    saved.command.clone_from(&detected.command);
+    if detected.kind == "cmake" && switched {
+        saved.args.clone_from(&detected.args);
+    }
+    for key in [
+        "buildDir",
+        "cmakeProfile",
+        NEEDS_CONFIGURE,
+        "cmakeTargetKind",
+        "cmakeSources",
+        "cmakeSourceRoot",
+        "cmakeCanonicalSourceRoot",
+        "debugger",
+    ] {
+        if let Some(value) = detected.extras.params.get(key) {
+            saved.extras.params.insert(key.into(), value.clone());
+        } else {
+            saved.extras.params.remove(key);
+        }
+    }
 }
 
 /// A profile's build directory when it names none, as CLion: `cmake-build-debug`, or
@@ -294,7 +324,7 @@ fn targets(
             // One configuration per target for the active profile; automatic discovery can see
             // several configurations of a multi-config build directory.
             let id = match profile {
-                Some(_) => format!("{prefix}:{}", target.name),
+                Some(_) => format!("{prefix}:target:{}", target.name),
                 None => format!("{prefix}:{name}:{}", target.name),
             };
             let target_build_id = format!("{id}:build");
@@ -557,8 +587,11 @@ mod tests {
         assert_eq!(args("cmake:profile:configure"), ["--preset", "dev", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]);
         assert_eq!(args("cmake:profile:build")[..3], ["--build", "--preset", "dev-build"]);
         assert_eq!(args("cmake:profile:test"), ["--preset", "dev-test", "--output-on-failure"]);
-        assert_eq!(args("cmake:profile:app:build")[..5], ["--build", "--preset", "dev-build", "--target", "app"]);
-        assert_eq!(find(&configs, "cmake:profile:app").extras.params["cmakeProfile"], "dev");
+        assert_eq!(
+            args("cmake:profile:target:app:build")[..5],
+            ["--build", "--preset", "dev-build", "--target", "app"]
+        );
+        assert_eq!(find(&configs, "cmake:profile:target:app").extras.params["cmakeProfile"], "dev");
         // Only the active profile: no configuration of `bare` until it is switched to.
         assert!(configs.iter().all(|c| c.extras.params.get("cmakeProfile").is_some_and(|p| p == "dev")));
         let run = configs.iter().find(|c| c.kind == "cmake-application").unwrap();

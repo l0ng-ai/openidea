@@ -44,21 +44,23 @@ pub fn tools(toolchain: &Toolchain) -> Tools {
 }
 
 fn is_ninja(tool: &str) -> bool {
-    Path::new(tool).file_stem().is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case("ninja"))
+    tool_name(tool) == "ninja" || tool_name(tool) == "ninja-build"
 }
 
-/// Whether `generator` (empty: CMake's default) can drive `tool`: Visual Studio and Xcode use
-/// their own, Ninja generators need Ninja, Makefile generators a make.
+fn tool_name(tool: &str) -> String {
+    let name = tool.rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+    name.strip_suffix(".exe").unwrap_or(&name).to_owned()
+}
+
+/// Whether the chosen generator is known to use this tool.
 fn drives(generator: &str, tool: &str) -> bool {
-    let generator = generator.trim();
-    if generator.is_empty() {
-        true
-    } else if generator.starts_with("Ninja") {
-        is_ninja(tool)
-    } else if generator.ends_with("Makefiles") {
-        !is_ninja(tool)
-    } else {
-        false
+    match generator.trim() {
+        "Ninja" | "Ninja Multi-Config" => is_ninja(tool),
+        "Unix Makefiles" | "MSYS Makefiles" => matches!(tool_name(tool).as_str(), "make" | "gmake"),
+        "MinGW Makefiles" => tool_name(tool) == "mingw32-make",
+        "NMake Makefiles" => tool_name(tool) == "nmake",
+        "NMake Makefiles JOM" => tool_name(tool) == "jom",
+        _ => false,
     }
 }
 
@@ -67,6 +69,22 @@ fn drives(generator: &str, tool: &str) -> bool {
 /// programs to run.
 pub fn apply(profile: &mut CMakeProfile, toolchain: &Toolchain) {
     let tools = tools(toolchain);
+    let explicit_generator = profile.cmake_args.iter().enumerate().rev().find_map(|(index, arg)| {
+        arg.strip_prefix("-G").map(|value| {
+            if value.is_empty() { profile.cmake_args.get(index + 1).map_or("", String::as_str) } else { value }
+        })
+    });
+    // CMake might choose Visual Studio or NMake on Windows, so name the MinGW generator
+    // when the profile leaves that choice to the IDE.
+    if toolchain.kind == ToolchainKind::MinGw
+        && profile.preset.is_none()
+        && profile.generator.trim().is_empty()
+        && explicit_generator.is_none()
+    {
+        let ninja = tools.build_tool.as_deref().is_some_and(is_ninja);
+        profile.generator = if ninja { "Ninja" } else { "MinGW Makefiles" }.into();
+    }
+    let generator = explicit_generator.unwrap_or(&profile.generator);
     let preset = profile.preset.as_ref();
     let sets = |name: &str| {
         profile.cmake_args.iter().any(|a| {
@@ -77,7 +95,7 @@ pub fn apply(profile: &mut CMakeProfile, toolchain: &Toolchain) {
     // A toolchain file picks the compilers and the build tool.
     let toolchain_file = sets("CMAKE_TOOLCHAIN_FILE") || preset.is_some_and(|p| p.toolchain_file);
     let fits = |name: &str, value: &str| match name {
-        "CMAKE_MAKE_PROGRAM" => drives(&profile.generator, value),
+        "CMAKE_MAKE_PROGRAM" => drives(generator, value),
         _ => true,
     };
     let defines: Vec<String> = [
@@ -90,17 +108,6 @@ pub fn apply(profile: &mut CMakeProfile, toolchain: &Toolchain) {
     .filter_map(|(name, value)| Some(format!("-D{name}={}", value.as_ref()?)))
     .collect();
     profile.cmake_args.splice(0..0, defines);
-    // A preset names its own generator; otherwise MinGW's make needs its generator (CMake would
-    // pick Visual Studio or NMake on Windows).
-    let sets_generator = profile.cmake_args.iter().any(|a| a == "-G" || a.starts_with("-G"));
-    if toolchain.kind == ToolchainKind::MinGw
-        && profile.preset.is_none()
-        && profile.generator.trim().is_empty()
-        && !sets_generator
-    {
-        let ninja = tools.build_tool.as_deref().is_some_and(is_ninja);
-        profile.generator = if ninja { "Ninja" } else { "MinGW Makefiles" }.into();
-    }
     if let Some(dir) = tools.path {
         let inherited = profile.env.get("PATH").cloned().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
         let joined = std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&inherited)))

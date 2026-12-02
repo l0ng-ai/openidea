@@ -96,6 +96,7 @@ fn detected_and_saved(
     let (mut saved, mut suppressed) = (saved.to_vec(), suppressed.to_vec());
     ide_run::upgrade_cmake_profile_ids(root, &settings.cmake, &mut saved, &mut suppressed);
     let mut detected = ide_run::detect_with_cmake(root, &excluded_poms, &settings.cmake, &settings.toolchains);
+    ide_run::refresh_saved_cmake_profiles(&mut saved, &detected);
     detected.extend(ide_run::detect_builds(root, &linked_build_dirs(root, settings, gradle.as_deref(), &detected)));
     let mut all: Vec<RunConfig> = detected
         .into_iter()
@@ -973,6 +974,60 @@ mod ownership_tests {
         container_python_path(&mut none, &["/elsewhere".into()], root);
         assert!(none.is_empty());
     }
+    #[test]
+    fn saved_cmake_configs_follow_the_active_profile_and_keep_launch_customizations() {
+        use ide_core::settings::CMakeProfile;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::write(root.join("CMakeLists.txt"), "project(app)").unwrap();
+        let profile = |name: &str| {
+            let reply = root.join(name).join(".cmake/api/v1/reply");
+            std::fs::create_dir_all(&reply).unwrap();
+            std::fs::write(
+                reply.join("index-1.json"),
+                r#"{"objects":[{"kind":"codemodel","version":{"major":2},"jsonFile":"model.json"}]}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                reply.join("model.json"),
+                r#"{"configurations":[{"name":"","targets":[{"jsonFile":"app.json"}]}]}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                reply.join("app.json"),
+                r#"{"name":"app","type":"EXECUTABLE","artifacts":[{"path":"app"}]}"#,
+            )
+            .unwrap();
+            CMakeProfile { name: name.into(), build_dir: name.into(), ..Default::default() }
+        };
+        let mut settings = ide_core::settings::Settings::default();
+        settings.cmake.profiles = Some(vec![profile("first"), profile("second")]);
+        let mut saved = detected_and_saved(root, &settings, &[], &[]);
+        let app = saved.iter_mut().find(|c| c.id == "cmake:profile:target:app").unwrap();
+        app.name = "Custom app".into();
+        app.args.push("--custom".into());
+        app.env.insert("APP_MODE".into(), "custom".into());
+        app.extras.before_launch.push(ide_run::BeforeLaunchTask {
+            kind: "run".into(),
+            target: "user:prepare".into(),
+            ..Default::default()
+        });
+        let tasks = app.extras.before_launch.clone();
+
+        settings.cmake.active_profile = "second".into();
+        let configs = detected_and_saved(root, &settings, &saved, &[]);
+        let find = |id: &str| configs.iter().find(|c| c.id == id).unwrap();
+        let app = find("cmake:profile:target:app");
+        assert_eq!(Path::new(&app.command), root.join("second/app"));
+        assert_eq!(app.name, "Custom app");
+        assert_eq!(app.args, ["--custom"]);
+        assert_eq!(app.env["APP_MODE"], "custom");
+        assert_eq!(app.extras.before_launch, tasks);
+        assert_eq!(find("cmake:profile:target:app:build").args[1], "second");
+        assert_eq!(find("cmake:profile:configure").extras.params["buildDir"], "second");
+    }
+
     #[test]
     fn unlinked_builds_do_not_reappear_as_detected_application_configs() {
         let temp = tempfile::tempdir().unwrap();

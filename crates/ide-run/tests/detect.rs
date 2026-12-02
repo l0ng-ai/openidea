@@ -1040,8 +1040,8 @@ fn cmake_multiconfig_names_use_configuration_without_redundant_directory() {
 fn only_the_active_cmake_profile_is_detected_under_the_same_ids() {
     use ide_core::settings::CMakeProfile;
     let root = project(&[("CMakeLists.txt", "project(demo)")]);
-    cmake_reply(root.path(), "out/debug", &[("Debug", &["hello"])]);
-    cmake_reply(root.path(), "out/release", &[("Release", &["hello"])]);
+    cmake_reply(root.path(), "out/debug", &[("Debug", &["hello", "build", "configure", "test"])]);
+    cmake_reply(root.path(), "out/release", &[("Release", &["hello", "build", "configure", "test"])]);
     let development = CMakeProfile { name: "Development".into(), build_dir: "out/debug".into(), ..Default::default() };
     let production = CMakeProfile {
         name: "Production".into(),
@@ -1055,12 +1055,13 @@ fn only_the_active_cmake_profile_is_detected_under_the_same_ids() {
         let active = &profiles[0];
         for (id, name) in [("configure", "CMake Configure"), ("build", "CMake Build"), ("test", "CTest")] {
             assert_eq!(find(&configs, &format!("cmake:profile:{id}")).name, name);
+            assert_eq!(find(&configs, &format!("cmake:profile:target:{id}")).name, id);
         }
-        let hello = find(&configs, "cmake:profile:hello");
+        let hello = find(&configs, "cmake:profile:target:hello");
         assert_eq!(hello.name, "hello");
         assert!(hello.command.replace('\\', "/").contains(&active.build_dir), "{}", hello.command);
         assert_eq!(hello.extras.params["cmakeProfile"], active.name);
-        assert_eq!(find(&configs, "cmake:profile:hello:build").name, "Build hello");
+        assert_eq!(find(&configs, "cmake:profile:target:hello:build").name, "Build hello");
         assert!(configs.iter().all(|c| c.extras.params["cmakeProfile"] == active.name));
     }
 }
@@ -1595,6 +1596,8 @@ fn saved_configurations_of_the_active_profile_keep_their_ids_from_before_the_swi
         active_profile: "Release".into(),
         ..Default::default()
     };
+    cmake_reply(dir.path(), "cmake-build-release", &[("Release", &["app"])]);
+    fs::remove_file(dir.path().join("cmake-build-release/CMakeCache.txt")).unwrap();
     let detected = ide_run::detect_with_cmake(dir.path(), &[], &settings, &[]);
     // Saved when every profile was detected: Release, the second profile, had `cmake:profile:1:`.
     let mut build = find(&detected, "cmake:profile:build").clone();
@@ -1603,14 +1606,21 @@ fn saved_configurations_of_the_active_profile_keep_their_ids_from_before_the_swi
     build.extras.before_launch[0].target = "cmake:profile:1:configure".into();
     let mut other = build.clone();
     other.id = "cmake:profile:0:build".into();
-    let mut saved = vec![build, other];
-    let mut removed = vec!["cmake:profile:1:test".to_owned(), "cmake:profile:0:test".to_owned()];
+    let mut app = find(&detected, "cmake:profile:target:app").clone();
+    app.id = "cmake:profile:1::app".into();
+    app.extras.before_launch[0].target = "cmake:profile:1:Release:app:build".into();
+    let mut saved = vec![build, other, app];
+    let mut removed =
+        ["cmake:profile:1:test", "cmake:profile:0:test", "cmake:profile:1:Release:app:build"].map(String::from);
     ide_run::upgrade_cmake_profile_ids(dir.path(), &settings, &mut saved, &mut removed);
-    assert_eq!(ids(&saved), ["cmake:profile:build", "cmake:profile:0:build"]);
+    assert_eq!(ids(&saved), ["cmake:profile:build", "cmake:profile:0:build", "cmake:profile:target:app"]);
     assert_eq!(saved[0].extras.before_launch[0].target, "cmake:profile:configure");
-    assert_eq!(removed, ["cmake:profile:test", "cmake:profile:0:test"]);
+    assert_eq!(saved[2].extras.before_launch[0].target, "cmake:profile:target:app:build");
+    assert_eq!(removed, ["cmake:profile:test", "cmake:profile:0:test", "cmake:profile:target:app:build"]);
     // The ids are the ones detection gives, so the customization replaces the detected one.
     assert!(detected.iter().any(|c| c.id == saved[0].id));
+    assert!(detected.iter().any(|c| c.id == saved[2].id));
+    assert!(detected.iter().any(|c| c.id == removed[2]));
     // Without saved profiles (automatic discovery or presets only) there were no such ids.
     let presets = CMakeSettings { profiles: None, ..settings };
     let mut untouched = vec!["cmake:profile:0:test".to_owned()];
