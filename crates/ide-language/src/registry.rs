@@ -441,8 +441,154 @@ impl LanguageRegistry {
                 return languages[*i].id.clone();
             }
         }
+        if is_cpp_standard_header(path, file_name, first_line) && languages.iter().any(|l| l.id.as_str() == "cpp") {
+            return LanguageId::new("cpp");
+        }
         LanguageId::plain_text()
     }
+}
+
+/// Extensionless ISO C++98–C++26 standard library header names (sorted).
+const CPP_STANDARD_HEADERS: &[&str] = &[
+    "algorithm",
+    "any",
+    "array",
+    "atomic",
+    "barrier",
+    "bit",
+    "bitset",
+    "cassert",
+    "ccomplex",
+    "cctype",
+    "cerrno",
+    "cfenv",
+    "cfloat",
+    "charconv",
+    "chrono",
+    "cinttypes",
+    "ciso646",
+    "climits",
+    "clocale",
+    "cmath",
+    "codecvt",
+    "compare",
+    "complex",
+    "concepts",
+    "condition_variable",
+    "contracts",
+    "coroutine",
+    "csetjmp",
+    "csignal",
+    "cstdalign",
+    "cstdarg",
+    "cstdbool",
+    "cstddef",
+    "cstdint",
+    "cstdio",
+    "cstdlib",
+    "cstring",
+    "ctgmath",
+    "ctime",
+    "cuchar",
+    "cwchar",
+    "cwctype",
+    "debugging",
+    "deque",
+    "exception",
+    "execution",
+    "expected",
+    "filesystem",
+    "flat_map",
+    "flat_set",
+    "format",
+    "forward_list",
+    "fstream",
+    "functional",
+    "future",
+    "generator",
+    "hazard_pointer",
+    "hive",
+    "initializer_list",
+    "inplace_vector",
+    "iomanip",
+    "ios",
+    "iosfwd",
+    "iostream",
+    "istream",
+    "iterator",
+    "latch",
+    "limits",
+    "linalg",
+    "list",
+    "locale",
+    "map",
+    "mdspan",
+    "memory",
+    "memory_resource",
+    "mutex",
+    "new",
+    "numbers",
+    "numeric",
+    "optional",
+    "ostream",
+    "print",
+    "queue",
+    "random",
+    "ranges",
+    "ratio",
+    "rcu",
+    "regex",
+    "scoped_allocator",
+    "semaphore",
+    "set",
+    "shared_mutex",
+    "simd",
+    "source_location",
+    "span",
+    "spanstream",
+    "sstream",
+    "stack",
+    "stacktrace",
+    "stdexcept",
+    "stdfloat",
+    "stop_token",
+    "streambuf",
+    "string",
+    "string_view",
+    "strstream",
+    "syncstream",
+    "system_error",
+    "text_encoding",
+    "thread",
+    "tuple",
+    "type_traits",
+    "typeindex",
+    "typeinfo",
+    "unordered_map",
+    "unordered_set",
+    "utility",
+    "valarray",
+    "variant",
+    "vector",
+    "version",
+];
+
+fn is_cpp_include_dir(name: &str) -> bool {
+    name.eq_ignore_ascii_case("include")
+        || name.eq_ignore_ascii_case("inc")
+        || name.eq_ignore_ascii_case("c++")
+        || name.eq_ignore_ascii_case("libsupc++")
+        || name.eq_ignore_ascii_case("stlport")
+}
+
+/// Extensionless C++ standard library header below an `include` tree when its first line
+/// carries no mode marker (or `first_line` was not supplied).
+fn is_cpp_standard_header(path: &Path, file_name: &str, first_line: Option<&str>) -> bool {
+    !file_name.is_empty()
+        && !file_name.contains('.')
+        && !first_line.is_some_and(|l| l.starts_with("#!"))
+        && CPP_STANDARD_HEADERS.binary_search(&file_name).is_ok()
+        && path.ancestors().skip(1).filter_map(|dir| dir.file_name()?.to_str()).any(is_cpp_include_dir)
 }
 
 /// `path` has a listed extension and lies under a matching folder with a root marker.
@@ -1571,5 +1717,116 @@ mod tests {
         assert_eq!(reg.get(&LanguageId::new("rust")).unwrap().name, "My Rust");
         assert_eq!(detect(&reg, "x.rsx"), "rust");
         assert_eq!(reg.all().iter().filter(|l| l.id.as_str() == "rust").count(), 1);
+    }
+
+    #[test]
+    fn cpp_standard_headers_table_is_sorted_and_clean() {
+        for pair in CPP_STANDARD_HEADERS.windows(2) {
+            assert!(pair[0] < pair[1], "CPP_STANDARD_HEADERS out of order: {:?} >= {:?}", pair[0], pair[1]);
+        }
+        for &name in CPP_STANDARD_HEADERS {
+            assert!(!name.is_empty() && !name.contains('.'), "bad C++ header entry {name:?}");
+            assert_eq!(name, name.to_ascii_lowercase(), "C++ header entry must be lower case: {name:?}");
+        }
+    }
+
+    #[test]
+    fn detects_extensionless_cpp_standard_headers() {
+        let reg = reg();
+
+        let first_lines = [
+            // GCC libstdc++ and libsupc++
+            "// <vector> -*- C++ -*-",
+            "// Standard iostream objects -*- C++ -*-",
+            "// -*- C++ -*- forwarding header.",
+            "// The -*- C++ -*- dynamic memory management header.",
+            "// Exception Handling support header for -*- C++ -*-",
+            // LLVM libc++ and Emacs mode lines
+            "// -*- C++ -*-",
+            "/* -*- mode: c++; tab-width: 4 -*- */",
+            // Microsoft MSVC STL
+            "// vector standard header",
+            "// cstdint standard header (core)",
+            "// version standard header (core)",
+            "// xstring internal header",
+            "// xtr1common internal header (core)",
+            "// hash_map extension header",
+            "// filesystem experimental header",
+            "// vector stl/clr header",
+        ];
+        for line in first_lines {
+            assert_eq!(reg.detect(Path::new("header"), Some(line)).as_str(), "cpp", "{line}");
+        }
+
+        let include_paths = [
+            "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include/vector",
+            "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include/iostream",
+            "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include/string",
+            "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include/algorithm",
+            "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include/memory",
+            "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include/unordered_map",
+            "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include/cstdint",
+            "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include/filesystem",
+            "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include/optional",
+            "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include/variant",
+            "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include/span",
+            "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include/format",
+            "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include/print",
+            "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include/expected",
+            "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include/mdspan",
+            "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include/flat_map",
+            "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include/inplace_vector",
+            "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include/version",
+            "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include/experimental/filesystem",
+            "stl/inc/ranges",
+            "/usr/include/c++/14/vector",
+            "/usr/include/c++/14/tr1/memory",
+            "/usr/include/c++/14/experimental/optional",
+            "libstdc++-v3/libsupc++/new",
+            "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/string_view",
+            "/opt/sdk/stlport/unordered_set",
+        ];
+        for path in include_paths {
+            assert_eq!(reg.detect(Path::new(path), None).as_str(), "cpp", "{path}");
+            assert_eq!(reg.detect(Path::new(path), Some("/* Copyright (c) Vendor */")).as_str(), "cpp", "{path}");
+        }
+
+        #[cfg(windows)]
+        for path in [
+            r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207\include\vector",
+            r"D:\MinGw\mingw64\lib\gcc\x86_64-w64-mingw32\14.2.0\include\c++\iostream",
+        ] {
+            assert_eq!(reg.detect(Path::new(path), None).as_str(), "cpp", "{path}");
+        }
+
+        let untouched = [
+            ("README", None, "plaintext"),
+            ("include/README", None, "plaintext"),
+            ("LICENSE", None, "plaintext"),
+            ("include/LICENSE", None, "plaintext"),
+            ("Makefile", None, "makefile"),
+            ("include/Makefile", None, "makefile"),
+            ("Dockerfile", None, "dockerfile"),
+            ("include/Dockerfile", None, "dockerfile"),
+            ("version", Some("1.2.3"), "plaintext"),
+            ("app/version", None, "plaintext"),
+            ("scripts/format", None, "plaintext"),
+            ("docs/list", Some("todo"), "plaintext"),
+            ("src/new", None, "plaintext"),
+            ("include/VERSION", None, "plaintext"),
+            ("include/notes", None, "plaintext"),
+            ("include/vector.txt", None, "plaintext"),
+            ("include/vector.zzz", None, "plaintext"),
+            ("include/format", Some("#!/usr/bin/env python3"), "python"),
+            ("include/list", Some("#!/bin/sh"), "shellscript"),
+            ("include/print", Some("#!/usr/bin/env custom-runner"), "plaintext"),
+            ("noext", Some("// -*- C -*-"), "plaintext"),
+            ("noext", Some("// -*- Objective-C++ -*-"), "plaintext"),
+            ("noext", Some("Emacs uses -*- C++ -*- mode markers."), "plaintext"),
+            ("x.h", Some("// -*- C++ -*-"), "c"),
+        ];
+        for (path, first_line, expected) in untouched {
+            assert_eq!(reg.detect(Path::new(path), first_line).as_str(), expected, "{path} ({first_line:?})");
+        }
     }
 }
