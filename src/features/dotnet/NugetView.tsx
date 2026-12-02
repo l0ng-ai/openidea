@@ -8,6 +8,7 @@ import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { Button, Input } from "@/ui";
 import { ensureDotnetModel, useDotnet } from "./store";
+import { SourcesPanel } from "./SourcesPanel";
 import styles from "./Nuget.module.css";
 
 export function NugetView() {
@@ -54,6 +55,7 @@ export function NugetView() {
       </label>
       {project && (
         <>
+          <SourcesPanel project={project.path} />
           <form
             className={styles.toolbar}
             onSubmit={(e) => {
