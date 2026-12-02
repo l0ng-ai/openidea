@@ -7,7 +7,7 @@
 //! | runtime | profiler | output |
 //! |---|---|---|
 //! | Node.js (scripts, npm scripts) | `node --cpu-prof` (via `NODE_OPTIONS`) | `.cpuprofile` JSON |
-//! | Python | cProfile (`python_profile.py`), or `py-spy record --format raw` | pstats, or collapsed stacks |
+//! | Python | yappi or cProfile (`python_profile.py`), or `py-spy record --format raw` | pstats, or collapsed stacks |
 //! | JVM applications | async-profiler agent (`JAVA_TOOL_OPTIONS`) | collapsed stacks |
 //! | native / `cargo run` (Linux) | `perf record -g`, then `perf script` | perf script text |
 //!
@@ -112,7 +112,7 @@ pub struct CallEdge {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
-    /// `node --cpu-prof`, `py-spy`, `async-profiler`, `perf`.
+    /// `node --cpu-prof`, `yappi`, `cProfile`, `py-spy`, `async-profiler`, `perf`.
     pub profiler: String,
     /// `ms` (time-weighted), `samples` (sample or live-object counts) or `bytes` (allocated).
     pub unit: String,

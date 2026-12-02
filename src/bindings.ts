@@ -11948,7 +11948,7 @@ export type ProcessMemory = {
 };
 
 export type Profile = {
-	/**  `node --cpu-prof`, `py-spy`, `async-profiler`, `perf`. */
+	/**  `node --cpu-prof`, `yappi`, `cProfile`, `py-spy`, `async-profiler`, `perf`. */
 	profiler: string,
 	/**  `ms` (time-weighted), `samples` (sample or live-object counts) or `bytes` (allocated). */
 	unit: string,

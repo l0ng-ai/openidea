@@ -4405,6 +4405,8 @@
   "cProfile": "cProfile",
   "py-spy": "py-spy",
   "yappi": "yappi",
+  "yappi records callers and callees, not whole stacks: the flame graph and call tree are estimated from them. The method list is exact. Times are wall clock: a thread that waits counts as busy, and threads and coroutines overlap, so merged times can exceed the run's duration.": "yappi records callers and callees, not whole stacks: the flame graph and call tree are estimated from them. The method list is exact. Times are wall clock: a thread that waits counts as busy, and threads and coroutines overlap, so merged times can exceed the run's duration.",
+  "Couldn't show that thread": "Couldn't show that thread",
   "All threads merged": "All threads merged",
   "Automatic uses yappi (every thread and coroutine) when the interpreter has it installed, else py-spy where it is installed and can sample without root (not on macOS), else cProfile from the standard library.": "Automatic uses yappi (every thread and coroutine) when the interpreter has it installed, else py-spy where it is installed and can sample without root (not on macOS), else cProfile from the standard library.",
   "No safe lint fixes to apply": "No safe lint fixes to apply",

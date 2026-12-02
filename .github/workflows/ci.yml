@@ -199,11 +199,15 @@ jobs:
         if: runner.environment == 'github-hosted'
         with: { python-version: "3.12" }
       - name: Install yappi for the Python profiler tests
-        if: runner.environment == 'github-hosted'
+        # Self-hosted runners may have no Python; the tests then return early.
+        continue-on-error: ${{ runner.environment == 'self-hosted' }}
         shell: bash
         run: |
-          python -m pip install yappi
-          echo "YAPPI_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
+          py=$(command -v python || command -v python3)
+          "$py" -m venv "$RUNNER_TEMP/yappi-venv"
+          venv_py=$(ls "$RUNNER_TEMP"/yappi-venv/bin/python "$RUNNER_TEMP"/yappi-venv/Scripts/python.exe 2>/dev/null | head -1)
+          "$venv_py" -m pip install yappi
+          echo "YAPPI_PYTHON=$venv_py" >> "$GITHUB_ENV"
       - run: cargo nextest run --workspace --no-fail-fast
       - name: Remote backend with Docker Compose
         # Self-hosted runner containers do not mount /var/run/docker.sock (scripts/selfhost-runner/README.md).

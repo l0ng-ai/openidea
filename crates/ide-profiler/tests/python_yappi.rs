@@ -181,6 +181,126 @@ fn paths_with_spaces_work() {
     assert_eq!(p.frames[f.frame as usize].file.as_deref(), Some(project.join("spaced script.py").as_path()));
 }
 
+#[test]
+fn recursion_counts_total_and_primitive_calls_as_cprofile_does() {
+    let Some(python) = yappi_python() else { return };
+    let project = tempfile::tempdir().unwrap();
+    write(project.path(), "rec.py", "def rec(n):\n    return 0 if n == 0 else 1 + rec(n - 1)\nrec(50)\n");
+    let out = tempfile::tempdir().unwrap();
+    let (mut cmd, spec) = plan(&python, project.path(), &["rec.py"], out.path());
+    assert!(finish(cmd.spawn().unwrap()).success());
+    let p = collect(&spec).unwrap();
+    let rec = method(&p, "rec").unwrap();
+    assert_eq!((rec.calls, rec.primitive_calls), (Some(51.0), Some(1.0)));
+}
+
+#[test]
+fn builtins_are_named_like_cprofile_names_them() {
+    let Some(python) = yappi_python() else { return };
+    let project = tempfile::tempdir().unwrap();
+    // A project file named like a built-in module must not be taken for its source.
+    write(project.path(), "time", "");
+    write(project.path(), "builtins", "");
+    write(project.path(), "b.py", "import time\ntime.sleep(0.01)\nsorted([1])\nprint(len([]))\n");
+    let out = tempfile::tempdir().unwrap();
+    let (mut cmd, spec) = plan(&python, project.path(), &["b.py"], out.path());
+    cmd.stdout(Stdio::null());
+    assert!(finish(cmd.spawn().unwrap()).success());
+    let p = collect(&spec).unwrap();
+    for name in ["<built-in method time.sleep>", "<built-in function len>"] {
+        let m = method(&p, name).unwrap_or_else(|| panic!("no {name}"));
+        let frame = &p.frames[m.frame as usize];
+        assert_eq!((frame.name.as_str(), frame.file.is_none()), (name, true), "{frame:?}");
+    }
+}
+
+/// The interpreter joins non-daemon threads after the main thread returns; their work counts.
+#[test]
+fn work_of_threads_that_outlive_the_main_thread_is_profiled() {
+    let Some(python) = yappi_python() else { return };
+    let project = tempfile::tempdir().unwrap();
+    write(
+        project.path(),
+        "late.py",
+        "import threading, time\nfrom concurrent.futures import ThreadPoolExecutor\n\ndef late():\n    time.sleep(0.3)\n    sum(range(100))\n\nthreading.Thread(target=late, name='late').start()\nThreadPoolExecutor(1).submit(late)\n",
+    );
+    let out = tempfile::tempdir().unwrap();
+    let (mut cmd, spec) = plan(&python, project.path(), &["late.py"], out.path());
+    assert!(finish(cmd.spawn().unwrap()).success());
+    let p = collect(&spec).unwrap();
+    // One call from the thread, one from the pool's worker.
+    assert_eq!(method(&p, "<built-in function sum>").unwrap().calls, Some(2.0));
+    let late = p.threads.iter().find(|t| t.name == "late").unwrap();
+    assert!(late.total >= 0.25, "{late:?}");
+}
+
+#[test]
+fn many_short_threads_list_only_the_busiest() {
+    let Some(python) = yappi_python() else { return };
+    let project = tempfile::tempdir().unwrap();
+    write(
+        project.path(),
+        "many.py",
+        "import threading, time\n\ndef short():\n    pass\n\ndef busy():\n    time.sleep(0.2)\n\nb = threading.Thread(target=busy, name='busy')\nb.start()\nfor _ in range(300):\n    t = threading.Thread(target=short)\n    t.start()\n    t.join()\nb.join()\n",
+    );
+    let out = tempfile::tempdir().unwrap();
+    let (mut cmd, spec) = plan(&python, project.path(), &["many.py"], out.path());
+    assert!(finish(cmd.spawn().unwrap()).success());
+    let p = collect(&spec).unwrap();
+    assert_eq!(p.threads.len(), 64);
+    assert!(p.threads.iter().any(|t| t.name == "busy"));
+    assert_eq!(method(&p, "short").unwrap().calls, Some(300.0), "the merged profile has every thread");
+    let files = std::fs::read_dir(out.path())
+        .unwrap()
+        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("thread-"))
+        .count();
+    assert_eq!(files, 64);
+}
+
+/// Child processes (multiprocessing) run as they would without the profiler; the exit code is kept.
+#[test]
+fn a_multiprocessing_pool_and_a_subprocess_exit_cleanly() {
+    let Some(python) = yappi_python() else { return };
+    let project = tempfile::tempdir().unwrap();
+    write(
+        project.path(),
+        "mp.py",
+        "import multiprocessing as mp, subprocess, sys\n\ndef square(x):\n    return x * x\n\nif __name__ == '__main__':\n    with mp.get_context('spawn').Pool(2) as pool:\n        print(pool.map(square, [1, 2, 3]))\n    sys.exit(subprocess.call([sys.executable, '-c', 'raise SystemExit(5)']))\n",
+    );
+    let out = tempfile::tempdir().unwrap();
+    let (mut cmd, spec) = plan(&python, project.path(), &["mp.py"], out.path());
+    cmd.env("PYTHON_GIL", "1");
+    let mut child = cmd.spawn().unwrap();
+    let mut printed = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut printed).unwrap();
+    assert_eq!(printed.trim(), "[1, 4, 9]");
+    assert_eq!(finish(child).code(), Some(5));
+    collect(&spec).unwrap();
+}
+
+#[test]
+fn a_missing_or_damaged_thread_list_leaves_the_merged_profile() {
+    let Some(python) = yappi_python() else { return };
+    let project = tempfile::tempdir().unwrap();
+    write(project.path(), "t.py", THREADS);
+    let out = tempfile::tempdir().unwrap();
+    let (mut cmd, spec) = plan(&python, project.path(), &["t.py"], out.path());
+    assert!(finish(cmd.spawn().unwrap()).success());
+    std::fs::write(out.path().join("threads.json"), "{ not json").unwrap();
+    assert!(collect(&spec).unwrap().threads.is_empty());
+    std::fs::remove_file(out.path().join("threads.json")).unwrap();
+    let p = collect(&spec).unwrap();
+    assert!(p.threads.is_empty() && method(&p, "in_pool").is_some());
+    // A thread whose file is gone is not listed; asking for it reports the missing file.
+    std::fs::write(
+        out.path().join("threads.json"),
+        r#"[{"id":0,"name":"MainThread","total":1.0},{"id":99,"name":"gone","total":2.0}]"#,
+    )
+    .unwrap();
+    assert_eq!(collect(&spec).unwrap().threads.iter().map(|t| t.id).collect::<Vec<_>>(), [0]);
+    assert!(collect(&thread_spec(&spec, 99)).is_err());
+}
+
 /// The first Stop (SIGINT) writes the snapshot, threads included.
 #[cfg(unix)]
 #[test]
@@ -244,6 +364,8 @@ fn the_stop_pipe_ends_the_run_and_keeps_its_profile() {
     assert!(method(&p, "sum").is_some());
     // The watcher that waited for Stop stays out of the profile.
     assert!(method(&p, "watch").is_none() && method(&p, "stop_waiter").is_none());
+    // A run that was stopped is one thread, not two with the watcher.
+    assert_eq!(p.threads.len(), 1, "{:?}", p.threads);
 }
 
 fn venv(base: &str, dir: &Path) -> String {

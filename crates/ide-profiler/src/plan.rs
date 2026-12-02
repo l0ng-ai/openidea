@@ -141,16 +141,37 @@ fn python(
     ready("py-spy", launch, spec)
 }
 
-/// Whether the run's interpreter (`uv run python`, a virtualenv's) can import yappi.
+/// Whether the run's interpreter (`uv run python`, a virtualenv's) can import yappi. A probe
+/// that takes longer than `PROBE_SECS` (a project manager syncing its environment) counts as no.
 fn has_yappi(config: &RunConfig, dir: &Path, py: &wrap::PythonCommand) -> bool {
+    const PROBE_SECS: u64 = 20;
     let Some((command, args)) = py.interpreter.split_first() else { return false };
-    ide_core::process::prepare(&mut Command::new(command))
+    let Ok(mut child) = ide_core::process::prepare(&mut Command::new(command))
         .args(args)
         .args(["-c", "import yappi"])
         .current_dir(dir)
         .envs(&config.env)
-        .output()
-        .is_ok_and(|o| o.status.success())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(PROBE_SECS);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
 }
 
 /// Profiling needs `tool`, which `pip install` puts into the interpreter's environment;

@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEve
 import clsx from "clsx";
 import { call, commands, type Profile } from "@/platform/ipc";
 import { Button, EmptyState, Icon, IconButton, Input, Select, Tabs, Tree, T } from "@/ui";
-import { editorService } from "@/workbench/contributions";
+import { editorService, notifications } from "@/workbench/contributions";
 import { executeAction } from "@/platform/actions";
 import {
   callSites,
@@ -402,6 +402,8 @@ function CallSiteList({
   );
 }
 
+let latestThread = 0;
+
 /** "All threads merged" and each thread of a yappi run, busiest first. */
 function ThreadSelect({ snapshot }: { snapshot: Snapshot }) {
   const tx = useTx();
@@ -416,10 +418,20 @@ function ThreadSelect({ snapshot }: { snapshot: Snapshot }) {
   ];
   const select = (v: string) => {
     const thread = v === "all" ? null : Number(v);
+    const mine = ++latestThread;
     void call(commands.profilerCollect({ ...spec, thread }))
-      // The other thread's own list stays: the selector lists every thread of the run.
-      .then((p) => setSnapshotThread(snapshot.id, { ...p, threads: profile.threads }, thread))
-      .catch(() => undefined);
+      // Only the last pick counts when the reads finish out of order.
+      .then((p) => mine === latestThread && setSnapshotThread(snapshot.id, p, thread))
+      .catch((e) => {
+        if (mine !== latestThread) return;
+        notifications().notify({
+          group: "run",
+          level: "error",
+          key: "profiler-thread",
+          title: tx("Couldn't show that thread"),
+          body: e instanceof Error ? e.message : String(e),
+        });
+      });
   };
   return (
     <Select

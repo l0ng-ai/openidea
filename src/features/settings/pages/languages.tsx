@@ -279,7 +279,7 @@ export const LANGUAGE_PAGES: PageSpec[] = [
     title: "Profiler",
     group: LANGUAGES_GROUP,
     order: 403.27,
-    keywords: ["profiler", "profile", "cprofile", "py-spy", "performance"],
+    keywords: ["profiler", "profile", "cprofile", "py-spy", "yappi", "performance"],
     component: PythonProfilerPage,
   },
   {

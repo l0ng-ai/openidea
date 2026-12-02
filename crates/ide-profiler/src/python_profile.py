@@ -117,30 +117,72 @@ def cprofile(out):
     return profiler.enable, save
 
 
+WATCHER = "openidea-stop-watcher"
+# A yappi run lists at most this many threads (the busiest); the merged profile has them all.
+MAX_THREADS = 64
+
+
 def yappi_profiler(out):
     import json
+    import marshal
 
     import yappi
 
     yappi.set_context_name_callback(lambda: threading.current_thread().name)
     yappi.set_clock_type("wall")
+    launcher = os.path.abspath(__file__)
 
     def start():
         # Every thread that starts afterwards; the watcher and this launcher's own frames are older.
         yappi.start(builtins=True)
 
+    def key(k):
+        # A built-in has no file: yappi names its module, cProfile writes `~`.
+        file, line, name = k
+        if line or os.path.isabs(file) or file == "~" or os.sep in file:
+            return k
+        if not name.startswith("<"):
+            name = "<built-in function %s>" % name if file == "builtins" else "<built-in method %s.%s>" % (file, name)
+        return ("~", 0, name)
+
+    def write(stats, name):
+        """Saves `stats` as cProfile's pstats: yappi writes (total calls, primitive calls) where
+        cProfile has (primitive, total), and names built-ins by module."""
+        path = os.path.join(out, name)
+        stats.save(path, type="pstat")
+        with open(path, "rb") as f:
+            table = marshal.load(f)
+        fixed = {}
+        for k, (a, b, tt, ct, callers) in table.items():
+            if k[0] == launcher:
+                continue
+            callers = {key(c): v for c, v in callers.items() if c[0] != launcher}
+            fixed[key(k)] = (b, a, tt, ct, callers)
+        with open(path, "wb") as f:
+            marshal.dump(fixed, f)
+
     def save():
         yappi.stop()
-        yappi.get_func_stats().save(os.path.join(out, "profile.pstats"), type="pstat")
-        threads = []
-        for t in yappi.get_thread_stats():
-            stats = yappi.get_func_stats(filter={"ctx_id": t.id})
-            stats.save(os.path.join(out, "thread-%d.pstats" % t.id), type="pstat")
-            threads.append({"id": t.id, "name": t.name, "total": t.ttot})
+        write(yappi.get_func_stats(), "profile.pstats")
+        threads = [t for t in yappi.get_thread_stats() if t.name != WATCHER]
+        threads.sort(key=lambda t: -t.ttot)
+        listed = []
+        for t in threads[:MAX_THREADS]:
+            write(yappi.get_func_stats(filter={"ctx_id": t.id}), "thread-%d.pstats" % t.id)
+            listed.append({"id": t.id, "name": t.name, "total": t.ttot})
         with open(os.path.join(out, "threads.json"), "w") as f:
-            json.dump(threads, f)
+            json.dump(listed, f)
 
     return start, save
+
+
+def finish_threads():
+    """Lets non-daemon threads (and thread pools) end first, as Python does when the main
+    thread returns, so their work is in the profile."""
+    try:
+        threading._shutdown()
+    except Exception:
+        pass
 
 
 def main():
@@ -154,11 +196,16 @@ def main():
     if stop_file:
         # The watcher blocks before profiling starts, so it stays out of the profile.
         ready = threading.Event()
-        threading.Thread(target=watch, args=(stop_waiter(stop_file), ready, save), daemon=True).start()
+        threading.Thread(target=watch, args=(stop_waiter(stop_file), ready, save), name=WATCHER, daemon=True).start()
         ready.wait()
     start()
     try:
-        run(target)
+        try:
+            run(target)
+        finally:
+            # Not after Stop: it ends a run that may be waiting for them.
+            if not isinstance(sys.exc_info()[1], KeyboardInterrupt):
+                finish_threads()
     finally:
         save()
 
