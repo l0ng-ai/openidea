@@ -37,6 +37,10 @@ export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
     providers: {},
     entries: {},
   },
+  plugins: {
+    marketplaces: [],
+    entries: {},
+  },
   automations: {
     autoStartService: false,
     keepAliveInBackground: true,

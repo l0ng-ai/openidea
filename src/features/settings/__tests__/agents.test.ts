@@ -35,6 +35,10 @@ describe("agent chat settings", () => {
         providers: {},
         entries: {},
       },
+      plugins: {
+        marketplaces: [],
+        entries: {},
+      },
       automations: {
         autoStartService: false,
         keepAliveInBackground: true,

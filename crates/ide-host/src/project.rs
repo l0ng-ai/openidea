@@ -1096,6 +1096,21 @@ impl Host {
                 workspace_roots: crate::ops::agent::workspace_skill_roots(&mem_root),
             }
         }));
+        let plug_settings = settings.clone();
+        let plug_root = root.clone();
+        let plug_trust = self.trust.clone();
+        let plug_approvals = self.plugin_approvals.clone();
+        agents.set_plugins_policy_hook(Box::new(move || {
+            let layer = |scope| plug_settings.layer(scope).agents.plugins.clone();
+            let workspace_trusted = plug_trust.window_trusted(&plug_root).unwrap_or(false);
+            ide_agent::plugins::PluginsPolicy {
+                user: layer(ide_workspace::settings::SettingsScope::Global),
+                workspace: layer(ide_workspace::settings::SettingsScope::Project),
+                workspace_trusted,
+                workspace_roots: crate::ops::agent::workspace_skill_roots(&plug_root),
+                approved_capabilities: plug_approvals.snapshot(),
+            }
+        }));
         agents.set_mcp_servers_hook(Box::new(move || {
             crate::ops::agent::session_mcp_servers(&settings, &approvals, &secrets, &root)
         }));

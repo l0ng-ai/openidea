@@ -170,6 +170,11 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentMemorySettings)]
     pub memory: AgentMemorySettings,
+    /// Agent plugin bundle policies (`[agents.plugins]`): registered marketplaces and non-sensitive
+    /// config. Enablement lives in each harness's native config; capability consent is stored per machine.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentPluginSettings)]
+    pub plugins: AgentPluginSettings,
     /// Scheduled agent automations and headless scheduler host policies (`[agents.automations]`).
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentAutomationSettings)]
@@ -206,6 +211,7 @@ impl Default for AgentSettings {
             mcp_servers: BTreeMap::new(),
             skills: BTreeMap::new(),
             memory: AgentMemorySettings::default(),
+            plugins: AgentPluginSettings::default(),
             automations: AgentAutomationSettings::default(),
         }
     }
@@ -361,6 +367,29 @@ pub struct AgentMemorySettings {
     #[serde(deserialize_with = "or_default", skip_serializing_if = "BTreeMap::is_empty")]
     #[specta(type = BTreeMap<String, AgentMemoryEntryPolicy>)]
     pub entries: BTreeMap<String, AgentMemoryEntryPolicy>,
+}
+
+/// One agent plugin bundle's policy in Settings › Agents › Plugins
+/// (`[agents.plugins.entries."<harness>:<plugin>@<marketplace>"]`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentPluginEntryPolicy {
+    /// Non-sensitive `userConfig` / `variables` key-value pairs; sensitive values live in OS Keychain.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub config: BTreeMap<String, String>,
+}
+
+/// Agent plugin bundle settings (`[agents.plugins]`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentPluginSettings {
+    /// Registered plugin marketplaces (`owner/repo[#ref]`, GitHub URL, or local directory/manifest path).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marketplaces: Vec<String>,
+    /// Per-plugin non-sensitive native option hints, keyed by `<harness>:<plugin>@<marketplace>`.
+    #[serde(deserialize_with = "or_default", skip_serializing_if = "BTreeMap::is_empty")]
+    #[specta(type = BTreeMap<String, AgentPluginEntryPolicy>)]
+    pub entries: BTreeMap<String, AgentPluginEntryPolicy>,
 }
 
 /// When OpenIDEA holds an OS idle-sleep assertion during active automation turns.

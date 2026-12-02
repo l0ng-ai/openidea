@@ -16,6 +16,8 @@ export const GROUP_DRAG = "application/x-openidea-agent-group";
 export const REGISTRY_PAGE = "agents.list";
 /** The Settings folder holding the agent pages. */
 export const AGENTS_GROUP = "Agents";
+/** Settings › Agents › Agent Plugins: composite agent bundles (skills, MCP, rules, hooks). */
+export const AGENT_PLUGINS_PAGE = "agents.plugins";
 /** Settings › Agents › MCP Connections. */
 export const MCP_PAGE = "agents.mcpServers";
 /** Settings › Agents › Skills: every CLI's SKILL.md folders and their modes. */

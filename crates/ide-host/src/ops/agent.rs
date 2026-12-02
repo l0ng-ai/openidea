@@ -6,15 +6,16 @@ use crate::agent_secrets::{AgentSecrets, Kept};
 use ide_agent::registry::{AgentRegistry, RegistryPaths};
 use ide_agent::{
     AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentChange, AgentChanges, AgentChangesView, AgentCliOffer,
-    AgentCliUpdateResult, AgentCommand, AgentContextUsage, AgentEntry, AgentEvent, AgentLoginEvent, AgentMemoryCatalog,
-    AgentMemoryEntryPolicy, AgentMemoryMode, AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog, AgentProbe,
+    AgentCliUpdateResult, AgentCommand, AgentContextUsage, AgentEntry, AgentEvent, AgentLoginEvent,
+    AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryEntryPolicy, AgentMemoryMode, AgentMemoryOverrides,
+    AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe,
     AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued, AgentRecoveryReport, AgentSkillMode,
     AgentSkillPolicy, AgentSkillState, AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage,
     AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus, CreateAgentMemoryInput,
-    CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallRemoteSkillRequest, Isolation, LoginLaunch,
-    McpExternalSource, McpImportSelection, McpProbeResult, McpScope, McpServer, McpServerInput, McpTransport,
-    NewAgentTask, PromoteAgentMemoryInput, RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput,
-    SessionSchedule, SkillsPolicy,
+    CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
+    InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult, McpScope,
+    McpServer, McpServerInput, McpTransport, NewAgentTask, PromoteAgentMemoryInput, RemoteSkillBrowseResult,
+    RemoteSkillPreview, SaveAutomationInput, SessionSchedule, SkillsPolicy,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -1008,7 +1009,20 @@ fn listed(
             }
         }
     }
-    out
+    let plug_policy = host_plugins_policy(host, project.map(|p| p.as_ref()));
+    let home = host.home_dir();
+    let plug_states = ide_agent::plugins::resolve_plugins(
+        ide_agent::plugins::discover_plugins(&plug_policy.workspace_roots, home.as_deref()),
+        &plug_policy,
+        Some(&*host.agent_secrets),
+    );
+    let projected = ide_agent::plugins::projected_mcp_servers(
+        &plug_states,
+        &plug_policy,
+        home.as_deref(),
+        Some(&*host.agent_secrets),
+    );
+    ide_agent::mcp::merge_projected_servers(out, projected)
 }
 
 /// The MCP servers agent sessions of the project at `root` get: the user's, values filled in, and
@@ -1367,27 +1381,43 @@ pub fn agent_set_memory_overrides(
     host.project(window)?.agents.set_memory_overrides(&task, overrides)
 }
 
+fn resolve_skills_with_host_plugins(
+    policy: &SkillsPolicy,
+    plug_policy: &ide_agent::plugins::PluginsPolicy,
+    home: Option<&std::path::Path>,
+    secrets: Option<&dyn ide_agent::EnvSecrets>,
+) -> Vec<AgentSkillState> {
+    let plug_states = ide_agent::plugins::resolve_plugins(
+        ide_agent::plugins::discover_plugins(&policy.workspace_roots, home),
+        plug_policy,
+        secrets,
+    );
+    let projected = ide_agent::plugins::projected_skill_roots(&plug_states, None);
+    ide_agent::skills::resolve(
+        ide_agent::skills::discover_skills_with_agent_plugins(
+            &policy.workspace_roots,
+            home,
+            &policy.plugin_dirs,
+            &projected,
+        ),
+        None,
+        &policy.workspace,
+        &policy.user,
+        policy.workspace_trusted,
+    )
+}
+
 /// Every skill discovered in the project, the user's folders and enabled plugins, with
 /// the mode a session runs it with (without any session's own overrides).
 #[command(trust = always)]
 pub async fn agent_skills_list(host: &Host, window: &str) -> IdeResult<Vec<AgentSkillState>> {
     let project = host.project(window).ok().filter(|p| !p.light);
     let policy = host_skills_policy(host, project.as_deref());
-    let home = dirs::home_dir();
-    blocking(move || {
-        Ok(ide_agent::skills::resolve(
-            ide_agent::skills::discover_skills_with_plugins(
-                &policy.workspace_roots,
-                home.as_deref(),
-                &policy.plugin_dirs,
-            ),
-            None,
-            &policy.workspace,
-            &policy.user,
-            policy.workspace_trusted,
-        ))
-    })
-    .await
+    let plug_policy = host_plugins_policy(host, project.as_deref());
+    let home = host.home_dir();
+    let secrets = host.agent_secrets.clone();
+    blocking(move || Ok(resolve_skills_with_host_plugins(&policy, &plug_policy, home.as_deref(), Some(&*secrets))))
+        .await
 }
 
 /// Sets how `name` may run in `scope`, in the settings file of that scope, and returns the
@@ -1432,14 +1462,9 @@ pub fn agent_skills_set_mode(
         }
     }
     let policy = host_skills_policy(host, project.as_deref());
-    let home = dirs::home_dir();
-    Ok(ide_agent::skills::resolve(
-        ide_agent::skills::discover_skills_with_plugins(&policy.workspace_roots, home.as_deref(), &policy.plugin_dirs),
-        None,
-        &policy.workspace,
-        &policy.user,
-        policy.workspace_trusted,
-    ))
+    let plug_policy = host_plugins_policy(host, project.as_deref());
+    let home = host.home_dir();
+    Ok(resolve_skills_with_host_plugins(&policy, &plug_policy, home.as_deref(), Some(&*host.agent_secrets)))
 }
 
 /// Resolves a GitHub `owner/repo[/path][@ref]` source and lists the `SKILL.md` skills in it.
@@ -1530,20 +1555,10 @@ pub async fn agent_skills_install(
     }
 
     let policy = host_skills_policy(host, project.as_deref());
-    blocking(move || {
-        Ok(ide_agent::skills::resolve(
-            ide_agent::skills::discover_skills_with_plugins(
-                &policy.workspace_roots,
-                home.as_deref(),
-                &policy.plugin_dirs,
-            ),
-            None,
-            &policy.workspace,
-            &policy.user,
-            policy.workspace_trusted,
-        ))
-    })
-    .await
+    let plug_policy = host_plugins_policy(host, project.as_deref());
+    let secrets = host.agent_secrets.clone();
+    blocking(move || Ok(resolve_skills_with_host_plugins(&policy, &plug_policy, home.as_deref(), Some(&*secrets))))
+        .await
 }
 
 /// The user's and the workspace's skill policies (`[agents.skills.<name>]`).
@@ -1702,9 +1717,18 @@ fn persist_memory_settings(
 
 async fn current_memory_catalog(host: &Host, project: Option<&crate::Project>) -> IdeResult<AgentMemoryCatalog> {
     let policy = host_memory_policy(host, project);
+    let plug_policy = host_plugins_policy(host, project);
     let home = host.home_dir();
+    let secrets = host.agent_secrets.clone();
     blocking(move || {
-        let entries = ide_agent::memory::discover_memories(&policy.workspace_roots, home.as_deref());
+        let plug_states = ide_agent::plugins::resolve_plugins(
+            ide_agent::plugins::discover_plugins(&policy.workspace_roots, home.as_deref()),
+            &plug_policy,
+            Some(&*secrets),
+        );
+        let projected = ide_agent::plugins::projected_memory_entries(&plug_states);
+        let entries =
+            ide_agent::memory::discover_memories_with_plugins(&policy.workspace_roots, home.as_deref(), projected);
         Ok(ide_agent::memory::resolve_catalog(entries, None, &policy, home.as_deref()))
     })
     .await
@@ -1902,6 +1926,307 @@ pub async fn agent_memory_reset_provider(host: &Host, window: &str, provider: St
         p.sink.emit(event.clone());
     }
     current_memory_catalog(host, project.as_deref()).await
+}
+
+fn host_plugins_policy(host: &Host, project: Option<&crate::Project>) -> ide_agent::plugins::PluginsPolicy {
+    match project {
+        Some(project) => ide_agent::plugins::PluginsPolicy {
+            user: project.settings.layer(ide_workspace::settings::SettingsScope::Global).agents.plugins.clone(),
+            workspace: project.settings.layer(ide_workspace::settings::SettingsScope::Project).agents.plugins.clone(),
+            workspace_trusted: project.trusted.load(std::sync::atomic::Ordering::Acquire),
+            workspace_roots: workspace_skill_roots(&project.root),
+            approved_capabilities: host.plugin_approvals.snapshot(),
+        },
+        None => ide_agent::plugins::PluginsPolicy {
+            user: host.global_settings.effective().agents.plugins.clone(),
+            workspace: Default::default(),
+            workspace_trusted: true,
+            workspace_roots: Vec::new(),
+            approved_capabilities: host.plugin_approvals.snapshot(),
+        },
+    }
+}
+
+fn plugins_settings_layers(
+    host: &Host,
+    project: Option<&std::sync::Arc<crate::Project>>,
+) -> (AgentPluginSettings, Option<AgentPluginSettings>) {
+    let user = host.global_settings.effective().agents.plugins.clone();
+    let workspace =
+        project.map(|p| p.settings.layer(ide_workspace::settings::SettingsScope::Project).agents.plugins.clone());
+    (user, workspace)
+}
+
+fn is_default_plugin_settings(s: &AgentPluginSettings) -> bool {
+    s.marketplaces.is_empty() && s.entries.is_empty()
+}
+
+fn persist_plugin_settings(
+    host: &Host,
+    project: Option<&std::sync::Arc<crate::Project>>,
+    scope: McpScope,
+    settings: &AgentPluginSettings,
+) -> IdeResult<()> {
+    let value = if is_default_plugin_settings(settings) {
+        serde_json::Value::Null
+    } else {
+        serde_json::to_value(settings).map_err(|e| IdeError::invalid(e.to_string()))?
+    };
+    match scope {
+        McpScope::User => {
+            host.global_settings.set(ide_workspace::settings::SettingsScope::Global, "agents.plugins", value)?;
+            for p in host.projects() {
+                p.settings.reload();
+                p.agents.notify_mcp_servers_changed();
+                emit_plugin_projection_events(&p.sink);
+            }
+        }
+        McpScope::Workspace => {
+            let p = project.ok_or_else(|| IdeError::invalid("Open a project to configure workspace agent plugins"))?;
+            p.settings.set(ide_workspace::settings::SettingsScope::Project, "agents.plugins", value)?;
+            p.agents.notify_mcp_servers_changed();
+            emit_plugin_projection_events(&p.sink);
+        }
+    }
+    Ok(())
+}
+
+fn emit_plugin_projection_events(sink: &SharedSink) {
+    for key in ["agents.plugins", "agents.skills", "agents.mcpServers", "agents.memory"] {
+        sink.emit(IdeEvent::SettingsChanged { key: key.into() });
+    }
+}
+
+async fn current_plugins_catalog(host: &Host, project: Option<&crate::Project>) -> IdeResult<AgentPluginCatalog> {
+    let policy = host_plugins_policy(host, project);
+    let home = host.home_dir();
+    let secrets = host.agent_secrets.clone();
+    blocking(move || {
+        let discovered = ide_agent::plugins::discover_plugins(&policy.workspace_roots, home.as_deref());
+        Ok(ide_agent::plugins::resolve_catalog(discovered, &policy, home.as_deref(), Some(&*secrets)))
+    })
+    .await
+}
+
+/// Lists all discovered agent plugin bundles, registered/discovered marketplaces, and projection counts.
+#[command(trust = always)]
+pub async fn agent_plugins_list(host: &Host, window: &str) -> IdeResult<AgentPluginCatalog> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    current_plugins_catalog(host, project.as_deref()).await
+}
+
+/// Enables or disables an installed plugin in that harness's native configuration.
+#[command(trust = always)]
+pub async fn agent_plugins_set_enabled(
+    host: &Host,
+    window: &str,
+    id: String,
+    scope: McpScope,
+    enabled: bool,
+    approve_capabilities: bool,
+    capability_hash: Option<String>,
+) -> IdeResult<AgentPluginCatalog> {
+    let id = id.trim().to_owned();
+    if id.is_empty() {
+        return Err(IdeError::invalid("Plugin ID is required"));
+    }
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let project_root = project.as_ref().map(|p| p.root.clone());
+    let policy = host_plugins_policy(host, project.as_deref());
+    let home = host.home_dir();
+    let lookup_id = id.clone();
+    let home_for_discovery = home.clone();
+    let found_plugin = blocking(move || {
+        let discovered = ide_agent::plugins::discover_plugins(&policy.workspace_roots, home_for_discovery.as_deref());
+        // Ids are owner-qualified and stable, so only an exact match may be toggled.
+        Ok(discovered.into_iter().find(|p| p.scope == scope && p.id == lookup_id))
+    })
+    .await?;
+
+    let plugin = found_plugin.ok_or_else(|| IdeError::not_found(format!("Plugin `{id}` not found")))?;
+    if plugin.scope == McpScope::Workspace {
+        host.require_trust(window)?;
+    }
+    let approval_key = ide_agent::plugins::capability_approval_key(&plugin);
+    let already_approved = approval_key.as_ref().is_some_and(|key| host.plugin_approvals.snapshot().contains(key));
+    if enabled && plugin.capabilities.requires_consent && !approve_capabilities && !already_approved {
+        return Err(IdeError::invalid("Approve the plugin's executable capabilities before enabling it"));
+    }
+    if approve_capabilities && let Some(key) = approval_key {
+        // Approve only the capabilities the user was shown; re-inspection may have found others.
+        if capability_hash.as_deref() != plugin.capabilities.capability_hash.as_deref() {
+            return Err(IdeError::invalid(
+                "The plugin's executable capabilities changed since they were shown; review them again",
+            ));
+        }
+        host.plugin_approvals.approve(key)?;
+    }
+    let plugin_for_write = plugin.clone();
+    let home_for_write = home.clone();
+    blocking(move || {
+        ide_agent::plugins::set_plugin_enabled(
+            &plugin_for_write,
+            enabled,
+            home_for_write.as_deref(),
+            project_root.as_deref(),
+        )
+    })
+    .await?;
+
+    for p in host.projects() {
+        p.agents.notify_mcp_servers_changed();
+        emit_plugin_projection_events(&p.sink);
+    }
+    current_plugins_catalog(host, project.as_deref()).await
+}
+
+/// Registers a marketplace source (`owner/repo[#ref]`, GitHub URL, or local path) in `scope`.
+#[command(trust = always)]
+pub async fn agent_plugins_add_marketplace(
+    host: &Host,
+    window: &str,
+    scope: McpScope,
+    source: String,
+) -> IdeResult<AgentPluginCatalog> {
+    let clean = source.trim().to_owned();
+    if clean.is_empty() {
+        return Err(IdeError::invalid("Enter a marketplace repository or local path"));
+    }
+    if scope == McpScope::Workspace {
+        host.require_trust(window)?;
+    }
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let (mut user, mut workspace) = plugins_settings_layers(host, project.as_ref());
+    let target = match scope {
+        McpScope::User => &mut user,
+        McpScope::Workspace => {
+            workspace.as_mut().ok_or_else(|| IdeError::invalid("Open a project to configure workspace marketplaces"))?
+        }
+    };
+    if !target.marketplaces.iter().any(|m| m == &clean) {
+        target.marketplaces.push(clean);
+        let to_save = target.clone();
+        persist_plugin_settings(host, project.as_ref(), scope, &to_save)?;
+    }
+    current_plugins_catalog(host, project.as_deref()).await
+}
+
+/// Removes a registered marketplace source from `scope`.
+#[command(trust = always)]
+pub async fn agent_plugins_remove_marketplace(
+    host: &Host,
+    window: &str,
+    scope: McpScope,
+    source: String,
+) -> IdeResult<AgentPluginCatalog> {
+    let clean = source.trim();
+    if scope == McpScope::Workspace {
+        host.require_trust(window)?;
+    }
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let (mut user, mut workspace) = plugins_settings_layers(host, project.as_ref());
+    let target = match scope {
+        McpScope::User => &mut user,
+        McpScope::Workspace => {
+            workspace.as_mut().ok_or_else(|| IdeError::invalid("Open a project to configure workspace marketplaces"))?
+        }
+    };
+    let before = target.marketplaces.len();
+    target.marketplaces.retain(|m| m != clean);
+    if target.marketplaces.len() != before {
+        let to_save = target.clone();
+        persist_plugin_settings(host, project.as_ref(), scope, &to_save)?;
+    }
+    current_plugins_catalog(host, project.as_deref()).await
+}
+
+/// Browses installable plugins inside a marketplace (`owner/repo[#ref]`, GitHub URL, or local directory/manifest).
+#[command(trust = always)]
+pub async fn agent_plugins_browse_marketplace(
+    host: &Host,
+    window: &str,
+    source: String,
+    request: RequestId,
+) -> IdeResult<AgentMarketplaceBrowseResult> {
+    let cancel = host.begin_request(request);
+    let ws_root = host.project(window).ok().filter(|p| !p.light).map(|p| p.root.clone());
+    let home = host.home_dir();
+    let search_path = ide_core::tool_path::search_path();
+    let res = blocking(move || {
+        let fetcher = ide_agent::skill_installer::GitHubHttpFetcher::new(&search_path)?;
+        ide_agent::plugins::browse_marketplace(&fetcher, &source, home.as_deref(), ws_root.as_deref(), &cancel)
+    })
+    .await;
+    host.end_request(request);
+    res
+}
+
+/// Previews an agent plugin bundle from GitHub or a local folder before installation, scanning files and capabilities.
+#[command(trust = always)]
+pub async fn agent_plugins_preview(
+    host: &Host,
+    window: &str,
+    source: String,
+    subpath: Option<String>,
+    marketplace: Option<String>,
+    request: RequestId,
+) -> IdeResult<AgentPluginPreview> {
+    let cancel = host.begin_request(request);
+    let ws_root = host.project(window).ok().filter(|p| !p.light).map(|p| p.root.clone());
+    let home = host.home_dir();
+    let search_path = ide_core::tool_path::search_path();
+    let res = blocking(move || {
+        let fetcher = ide_agent::skill_installer::GitHubHttpFetcher::new(&search_path)?;
+        ide_agent::plugins::preview_plugin(
+            &fetcher,
+            &source,
+            subpath.as_deref(),
+            marketplace.as_deref(),
+            home.as_deref(),
+            ws_root.as_deref(),
+            &cancel,
+        )
+    })
+    .await;
+    host.end_request(request);
+    res
+}
+
+/// Atomically installs a previewed agent plugin into the selected harness's native plugin directory.
+#[command(trust = always)]
+pub async fn agent_plugins_install(
+    host: &Host,
+    window: &str,
+    input: InstallAgentPluginRequest,
+    request: RequestId,
+) -> IdeResult<AgentPluginCatalog> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    if input.scope == McpScope::Workspace || input.source_kind == "local" {
+        host.require_trust(window)?;
+    }
+    let ws_root = project.as_ref().map(|p| p.root.clone());
+    let home = host.home_dir();
+    let cancel = host.begin_request(request);
+    let search_path = ide_core::tool_path::search_path();
+    let req_clone = input.clone();
+    let install_res = blocking(move || {
+        let fetcher = ide_agent::skill_installer::GitHubHttpFetcher::new(&search_path)?;
+        ide_agent::plugins::install_plugin(&fetcher, &req_clone, home.as_deref(), ws_root.as_deref(), &cancel)
+    })
+    .await;
+    host.end_request(request);
+    let (_, approval_key) = install_res?;
+    if input.approve_capabilities
+        && let Some(key) = approval_key
+    {
+        host.plugin_approvals.approve(key)?;
+    }
+    for p in host.projects() {
+        p.agents.notify_mcp_servers_changed();
+        emit_plugin_projection_events(&p.sink);
+    }
+
+    current_plugins_catalog(host, project.as_deref()).await
 }
 
 fn validate_project_root(root: &std::path::Path, requested: Option<&std::path::Path>) -> IdeResult<std::path::PathBuf> {
@@ -2512,6 +2837,13 @@ ide_command::domain!(
     agent_memory_reset_provider,
     agent_memory_set_auto,
     agent_memory_set_mode,
+    agent_plugins_add_marketplace,
+    agent_plugins_browse_marketplace,
+    agent_plugins_install,
+    agent_plugins_list,
+    agent_plugins_preview,
+    agent_plugins_remove_marketplace,
+    agent_plugins_set_enabled,
     agent_poke_network,
     agent_preview_copilot_models,
     agent_probe,

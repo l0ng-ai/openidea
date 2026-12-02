@@ -182,6 +182,7 @@ const UNTRANSLATED = new Set<string>([
   "Flutter",
   "Git",
   "GitHub",
+  "github/awesome-copilot",
   "Go",
   "Godot",
   "Google",

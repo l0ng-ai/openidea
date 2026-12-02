@@ -1,6 +1,7 @@
 import { lazyComponent } from "@/ui";
 import { registerSettingsPages } from "@/workbench/contributions";
 import {
+  AGENT_PLUGINS_PAGE,
   AGENTS_GROUP,
   AUTOMATIONS_PAGE,
   MCP_PAGE,
@@ -20,6 +21,14 @@ export function activateSettingsPages(): () => void {
       order: 450,
       keywords: ["agent", "acp", "registry", "install", "update", "Coding Agents"],
       component: lazyComponent(() => import("./AgentRegistryPage").then((m) => m.AgentRegistryPage)),
+    },
+    {
+      id: AGENT_PLUGINS_PAGE,
+      title: "Plugins",
+      group: AGENTS_GROUP,
+      order: 470,
+      keywords: ["agent plugins", "plugin.json", "marketplace", "bundles", "claude-plugin", "codex-plugin", "gemini"],
+      component: lazyComponent(() => import("./AgentPluginsPage").then((m) => m.AgentPluginsPage)),
     },
     {
       id: MCP_PAGE,

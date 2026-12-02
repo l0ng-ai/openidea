@@ -252,6 +252,38 @@ impl McpServerApprovals {
     }
 }
 
+/// Agent plugin capability approvals ([`ide_agent::plugins::capability_approval_key`]) the user
+/// granted on this machine. Kept out of settings: enablement lives in each harness's own
+/// configuration, and approving what a plugin runs is a per-machine decision.
+pub struct PluginCapabilityApprovals {
+    file: PathBuf,
+    approved: Mutex<std::collections::BTreeSet<String>>,
+}
+
+impl PluginCapabilityApprovals {
+    pub fn load(data: &Path) -> Self {
+        let file = data.join("agent-plugin-approvals.json");
+        let approved = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Self { file, approved: Mutex::new(approved) }
+    }
+
+    pub fn snapshot(&self) -> std::collections::BTreeSet<String> {
+        self.approved.lock().clone()
+    }
+
+    pub fn approve(&self, key: String) -> IdeResult<()> {
+        let mut approved = self.approved.lock();
+        if approved.contains(&key) {
+            return Ok(());
+        }
+        let mut next = approved.clone();
+        next.insert(key);
+        persist(&self.file, &next)?;
+        *approved = next;
+        Ok(())
+    }
+}
+
 impl crate::Host {
     pub async fn set_project_trust(&self, path: &Path, trusted: bool, folder: bool) -> IdeResult<()> {
         self.trust.decide(path, trusted, folder)?;

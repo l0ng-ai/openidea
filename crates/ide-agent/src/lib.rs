@@ -22,6 +22,7 @@ pub mod mcp;
 pub mod memory;
 mod model;
 mod native;
+pub mod plugins;
 mod provider;
 pub mod registry;
 pub mod security;
@@ -257,6 +258,9 @@ pub type SkillsPolicyFn = dyn Fn() -> SkillsPolicy + Send + Sync;
 /// Returns the memory policies for this project.
 pub type MemoryPolicyFn = dyn Fn() -> memory::MemoryPolicy + Send + Sync;
 
+/// Returns the agent plugin policies for this project.
+pub type PluginsPolicyFn = dyn Fn() -> plugins::PluginsPolicy + Send + Sync;
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct CopilotBinaryKey {
     command: String,
@@ -300,6 +304,7 @@ struct Shared {
     mcp_executable_hook: RwLock<Option<Arc<McpExecutableFn>>>,
     skills_policy_hook: RwLock<Option<Arc<SkillsPolicyFn>>>,
     memory_policy_hook: RwLock<Option<Arc<MemoryPolicyFn>>>,
+    plugins_policy_hook: RwLock<Option<Arc<PluginsPolicyFn>>>,
     /// Monotonic id for [`AgentEvent::Attention`] episodes.
     attention_seq: AtomicU64,
     /// Bumped on every [`AgentManager::shutdown`]: in-flight turns, session opens,
@@ -422,15 +427,19 @@ impl Shared {
             let exe = self.mcp_executable_hook.read().as_ref().and_then(|hook| hook());
             stdio_mcp_servers(exe.as_deref(), init.mcp_stdio(), &self.paths.project_root)
         };
-        let configured = self.mcp_servers_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
+        let configured = self.effective_mcp_servers();
         servers.extend(mcp::acp_mcp_servers(&configured, provider, init, overrides));
         let off = Self::mcp_off(&configured, provider, overrides);
         McpForSession { servers, off }
     }
 
     fn mcp_servers_off_for_session(&self, provider: &str, overrides: &BTreeMap<String, bool>) -> Vec<String> {
-        let configured = self.mcp_servers_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
+        let configured = self.effective_mcp_servers();
         Self::mcp_off(&configured, provider, overrides)
+    }
+
+    fn effective_mcp_servers(&self) -> Vec<McpServer> {
+        self.mcp_servers_hook.read().as_ref().map(|hook| hook()).unwrap_or_default()
     }
 
     fn mcp_off(configured: &[McpServer], provider: &str, overrides: &BTreeMap<String, bool>) -> Vec<String> {
@@ -1077,6 +1086,7 @@ impl AgentManager {
             mcp_executable_hook: RwLock::new(None),
             skills_policy_hook: RwLock::new(None),
             memory_policy_hook: RwLock::new(None),
+            plugins_policy_hook: RwLock::new(None),
             attention_seq: AtomicU64::new(0),
             shutdown_epoch: AtomicU64::new(0),
         });
@@ -1351,6 +1361,11 @@ impl AgentManager {
         *self.shared.memory_policy_hook.write() = Some(Arc::from(hook));
     }
 
+    /// Provides the user and workspace agent plugin policies and the workspace's trust.
+    pub fn set_plugins_policy_hook(&self, hook: Box<PluginsPolicyFn>) {
+        *self.shared.plugins_policy_hook.write() = Some(Arc::from(hook));
+    }
+
     /// The slash commands to complete for `provider`, in `task`'s directory or (without one)
     /// in the project: what the agent offered last time there, unadvertised builtins,
     /// for Claude Code the skills and custom commands on disk it has not listed (for
@@ -1417,17 +1432,26 @@ impl AgentManager {
         let states = match holder {
             Some(holder) => holder.skill_states().await,
             None => {
-                let (policy, root) = {
+                let (policy, root, plug_policy) = {
                     let shared = &self.shared;
                     let policy = shared.skills_policy_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
-                    (policy, shared.paths.project_root.clone())
+                    let plug_policy = shared.plugins_policy_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
+                    (policy, shared.paths.project_root.clone(), plug_policy)
                 };
                 let roots = if policy.workspace_roots.is_empty() { vec![root] } else { policy.workspace_roots };
                 let plugin_dirs = policy.plugin_dirs;
                 let home = self.shared.paths.home_dir.clone();
+                let cmd_provider = provider.clone();
                 blocking(move || {
+                    let mut p_pol = plug_policy;
+                    if p_pol.workspace_roots.is_empty() {
+                        p_pol.workspace_roots = roots.clone();
+                    }
+                    let p_states =
+                        plugins::resolve_plugins(plugins::discover_plugins(&roots, home.as_deref()), &p_pol, None);
+                    let projected = plugins::projected_skill_roots(&p_states, Some(&cmd_provider));
                     Ok(skills::resolve(
-                        skills::discover_skills_with_plugins(&roots, home.as_deref(), &plugin_dirs),
+                        skills::discover_skills_with_agent_plugins(&roots, home.as_deref(), &plugin_dirs, &projected),
                         None,
                         &policy.workspace,
                         &policy.user,
@@ -3614,7 +3638,7 @@ impl Task {
         };
         blocking(move || {
             Ok(skills::resolve(
-                skills::discover_skills_with_plugins(&roots, home.as_deref(), &policy.plugin_dirs),
+                skills::discover_skills_with_agent_plugins(&roots, home.as_deref(), &policy.plugin_dirs, &[]),
                 Some(&overrides),
                 &policy.workspace,
                 &policy.user,
