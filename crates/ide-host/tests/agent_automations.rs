@@ -3031,6 +3031,9 @@ async fn oneshot_self_chaining_and_override_preservation_on_edit() {
     let expected_override_ms = after_r1.next_run_override_ms.unwrap();
     assert_eq!(after_r1.next_run_ms, Some(expected_override_ms));
     assert!(host.automations.has_enabled_schedules());
+    // SameTask rolling sessions use the clean automation name (no baked "(#1)" suffix).
+    let rolling_tid = after_r1.last_task_id.as_deref().expect("SameTask should record last_task_id");
+    assert_eq!(host.project("main").unwrap().agents.task_snapshot(rolling_tid).unwrap().title, "Canary Seed");
 
     // Edit non-schedule fields (name + model config) while seed_ms is now in the past -> MUST succeed AND preserve override!
     let edited_oneshot = agent_automation_save(

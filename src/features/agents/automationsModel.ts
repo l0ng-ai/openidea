@@ -766,11 +766,32 @@ export function useAutomationsSync(backend: AutomationsBackend = defaultAutomati
   }, [root, trusted, backend]);
 }
 
-/** Whether an automated `AgentTask` should appear in the interactive Agents sidebar tree. */
+/** Returns the single latest non-archived task id per automation schedule (by runNumber, then updatedMs). */
+export function latestAutomatedTaskIds(tasks: Iterable<AgentTask>): Set<string> {
+  const latest = new Map<string, AgentTask>();
+  for (const task of tasks) {
+    if (!task.automation || task.status === "archived") continue;
+    const key = task.automation.automationId;
+    const prev = latest.get(key);
+    if (!prev) {
+      latest.set(key, task);
+      continue;
+    }
+    const runDiff = task.automation.runNumber - (prev.automation?.runNumber ?? 0);
+    const timeDiff = (task.updatedMs ?? task.createdMs ?? 0) - (prev.updatedMs ?? prev.createdMs ?? 0);
+    if (runDiff > 0 || (runDiff === 0 && timeDiff > 0)) {
+      latest.set(key, task);
+    }
+  }
+  return new Set([...latest.values()].map((t) => t.id));
+}
+
+/** Whether an automated `AgentTask` should appear in the Agents sidebar tree. */
 export function automatedTaskVisible(
   task: AgentTask,
   unreadSet: ReadonlySet<string>,
   filter: AutomatedRunFilter,
+  latestTaskIds?: ReadonlySet<string>,
 ): boolean {
   if (!task.automation) return true;
   if (filter === "all") return true;
@@ -780,7 +801,8 @@ export function automatedTaskVisible(
     isInterrupted(task) ||
     task.status === "failed" ||
     task.status === "limited" ||
-    unreadSet.has(task.id)
+    unreadSet.has(task.id) ||
+    (task.status !== "archived" && Boolean(latestTaskIds?.has(task.id)))
   );
 }
 

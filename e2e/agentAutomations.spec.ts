@@ -312,7 +312,7 @@ async function installAutomationDesktopHarness(page: import("@playwright/test").
             }
           : {
               id: taskId,
-              title: `${found.name} (#${found.runCount})`,
+              title: found.continuity === "sameTask" ? found.name : `${found.name} (#${found.runCount})`,
               provider: found.provider,
               status: needsApproval ? "needsInput" : "ready",
               isolation: found.workspace.kind === "project" ? found.workspace.isolation : "local",
@@ -587,7 +587,7 @@ test("supports SameTask rolling continuity, NeedsInput approval flow, and sideba
   });
 
   const editor = page.getByTestId("automations-editor");
-  // 1) Create a completed clean automation (NewTask) and run it once -> completed & read
+  // 1) Create a completed clean automation (NewTask) and run it TWICE -> #1 and #2 both completed & read
   await editor.getByRole("button", { name: "New Automation" }).click();
   let dialog = page.getByRole("dialog", { name: "New Automation" });
   await dialog.getByLabel("Name").fill("Quiet Clean Sweep");
@@ -595,8 +595,16 @@ test("supports SameTask rolling continuity, NeedsInput approval flow, and sideba
   await dialog.getByRole("button", { name: "Create Automation" }).click();
   await editor.getByRole("button", { name: "Run Now" }).first().click();
 
-  // Return to Automations and mark read so Quiet Clean Sweep (#1) is completed + read
   await page.getByTestId("automation-provenance-banner").getByRole("button", { name: "Open Automation" }).click();
+  await editor.getByRole("tab", { name: /Schedules/ }).click();
+  await editor.getByRole("button", { name: "Run Now" }).first().click();
+
+  // Return to Automations and mark read so Quiet Clean Sweep #1 & #2 are both completed + read
+  await page
+    .getByTestId("automation-provenance-banner")
+    .locator("visible=true")
+    .getByRole("button", { name: "Open Automation" })
+    .click();
   await editor.getByRole("tab", { name: /Run History/ }).click();
   await editor.getByRole("button", { name: "Mark All as Read" }).click();
   await editor.getByRole("tab", { name: /Schedules/ }).click();
@@ -624,30 +632,39 @@ test("supports SameTask rolling continuity, NeedsInput approval flow, and sideba
   await editor.getByRole("button", { name: "Run Now" }).first().click();
   await expect(visibleBanner).toContainText("#2");
 
-  // Check sidebar task tree under default filter ("Active & Needs Input"):
-  // Manual task + NeedsInput automated task are shown; completed read automated task is hidden!
+  // Check sidebar task tree under default filter ("Latest & Active"):
+  // - Escalated automated NeedsInput task (`Rolling PR Labeler #2`) appears in Needs Input with Automated cue
+  // - Manual task stays in Ready to Review
+  // - Dedicated Automations group shows latest completed run (`Quiet Clean Sweep #2`), hiding older `#1`
   const taskTree = page.getByRole("tree", { name: "Agent tasks" });
+  await expect(taskTree).toContainText("Needs Input");
+  await expect(taskTree).toContainText("Ready to Review");
+  await expect(taskTree).toContainText("Automations");
   await expect(taskTree).toContainText("Refactor auth middleware");
-  await expect(taskTree).toContainText("Rolling PR Labeler (#1)");
-  await expect(taskTree).not.toContainText("Quiet Clean Sweep (#1)");
+  await expect(taskTree).toContainText("Rolling PR Labeler");
+  await expect(taskTree.locator('[data-tree-key="g:automated"]')).toBeVisible();
+  await expect(taskTree).toContainText("Quiet Clean Sweep");
+  await expect(taskTree.locator('[role="treeitem"]', { hasText: "Quiet Clean Sweep" })).toHaveCount(1);
+  await expect(taskTree.locator('[role="treeitem"]', { hasText: "Quiet Clean Sweep" }).first()).toContainText("#2");
 
-  // Switch filter to Show All -> Quiet Clean Sweep (#1) appears
+  // Switch filter to Show All -> older Quiet Clean Sweep #1 also appears inside Automations
   await page.evaluate(async () => {
     const actionsModule = "/src/platform/actions.ts";
     const { executeAction } = await import(/* @vite-ignore */ actionsModule);
     await executeAction("agents.automatedRunsAll");
   });
-  await expect(taskTree).toContainText("Quiet Clean Sweep (#1)");
+  await expect(taskTree.locator('[role="treeitem"]', { hasText: "Quiet Clean Sweep" })).toHaveCount(2);
 
-  // Switch filter to Hide All -> both automated tasks hide, manual task stays!
+  // Switch filter to Hide All -> all automated tasks and Automations group hide, manual task stays!
   await page.evaluate(async () => {
     const actionsModule = "/src/platform/actions.ts";
     const { executeAction } = await import(/* @vite-ignore */ actionsModule);
     await executeAction("agents.automatedRunsHidden");
   });
   await expect(taskTree).toContainText("Refactor auth middleware");
-  await expect(taskTree).not.toContainText("Rolling PR Labeler (#1)");
-  await expect(taskTree).not.toContainText("Quiet Clean Sweep (#1)");
+  await expect(taskTree).not.toContainText("Rolling PR Labeler");
+  await expect(taskTree).not.toContainText("Quiet Clean Sweep");
+  await expect(taskTree.locator('[data-tree-key="g:automated"]')).toHaveCount(0);
 });
 
 test("running composer replaces Send with Stop and keeps the Agents header focused", async ({

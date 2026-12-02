@@ -425,7 +425,7 @@ export function activate(): () => void {
       },
       {
         id: "agents.automatedRunsAttention",
-        title: "Show Active & Needs Input Automated Runs",
+        title: "Show Latest & Active Automated Runs",
         category: "Agents",
         hidden: true,
         run: () => setAutomatedRunFilter("attention"),
