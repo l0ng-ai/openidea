@@ -12228,5 +12228,9 @@
   "Select Service Item": "选择服务项",
   "Tomcat did not confirm the deployment change for {name}.": "Tomcat 未确认 {name} 的部署变更。",
   "Next line / next suggestion": "下一行 / 下一个建议",
-  "Previous line / previous suggestion": "上一行 / 上一个建议"
+  "Previous line / previous suggestion": "上一行 / 上一个建议",
+  "Only Trusted Plugins": "仅允许受信任的插件",
+  "Block plugins without a verified marketplace publisher and hide them from Installed.": "阻止没有经过验证的市场发布者的插件，并在“已安装”中隐藏这些插件。",
+  "Could not load plugin trust policy": "无法加载插件信任策略",
+  "Could not update plugin trust policy": "无法更新插件信任策略"
 }

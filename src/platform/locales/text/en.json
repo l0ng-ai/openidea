@@ -5331,5 +5331,9 @@
   "Select Service Item": "Select Service Item",
   "Tomcat did not confirm the deployment change for {name}.": "Tomcat did not confirm the deployment change for {name}.",
   "Next line / next suggestion": "Next line / next suggestion",
-  "Previous line / previous suggestion": "Previous line / previous suggestion"
+  "Previous line / previous suggestion": "Previous line / previous suggestion",
+  "Only Trusted Plugins": "Only Trusted Plugins",
+  "Block plugins without a verified marketplace publisher and hide them from Installed.": "Block plugins without a verified marketplace publisher and hide them from Installed.",
+  "Could not load plugin trust policy": "Could not load plugin trust policy",
+  "Could not update plugin trust policy": "Could not update plugin trust policy"
 }
