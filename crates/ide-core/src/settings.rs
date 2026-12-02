@@ -1456,6 +1456,10 @@ pub struct EditorSettings {
     pub rainbow_bracket_kinds: RainbowBracketKinds,
     /// Colours the rainbow bracket depth cycles through (2–5).
     pub rainbow_bracket_colors: u32,
+    /// Color Scheme › Language Defaults › Rainbow YAML keys: mapping keys coloured by depth.
+    pub rainbow_yaml_keys: bool,
+    /// Colours the YAML key depth cycles through (2–5).
+    pub rainbow_yaml_key_colors: u32,
     pub ligatures: bool,
     /// Editor › Font and Tools › Terminal › Font: the font pickers list only monospaced fonts.
     pub only_monospaced_fonts: bool,
@@ -1504,6 +1508,8 @@ impl Default for EditorSettings {
             rainbow_brackets: false,
             rainbow_bracket_kinds: RainbowBracketKinds::default(),
             rainbow_bracket_colors: 3,
+            rainbow_yaml_keys: false,
+            rainbow_yaml_key_colors: 5,
             ligatures: false,
             only_monospaced_fonts: true,
             fallback_font: String::new(),
@@ -2636,6 +2642,44 @@ mod tests {
         let restored: Settings = serde_json::from_value(json).unwrap();
         assert_eq!(restored.editor.rainbow_bracket_kinds, settings.editor.rainbow_bracket_kinds);
         assert_eq!(restored.editor.rainbow_bracket_colors, 5);
+    }
+
+    #[test]
+    fn rainbow_yaml_key_options_default_and_round_trip() {
+        let old: Settings =
+            serde_json::from_str(r#"{"editor":{"fontSize":15.0,"rainbowBrackets":true,"rainbowBracketColors":4}}"#)
+                .unwrap();
+        assert!(!old.editor.rainbow_yaml_keys);
+        assert_eq!(old.editor.rainbow_yaml_key_colors, 5);
+        assert!(old.editor.rainbow_brackets);
+        assert_eq!(old.editor.rainbow_bracket_colors, 4);
+        assert!((old.editor.font_size - 15.0).abs() < f32::EPSILON);
+
+        let defaults = EditorSettings::default();
+        assert!(!defaults.rainbow_yaml_keys);
+        assert_eq!(defaults.rainbow_yaml_key_colors, 5);
+
+        let mut settings = Settings::default();
+        settings.editor.rainbow_yaml_keys = true;
+        settings.editor.rainbow_yaml_key_colors = 2;
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["editor"]["rainbowYamlKeys"], true);
+        assert_eq!(json["editor"]["rainbowYamlKeyColors"], 2);
+        assert_eq!(json["editor"]["rainbowBrackets"], false);
+        assert_eq!(json["editor"]["fontSize"], 13.0);
+        let restored: Settings = serde_json::from_value(json).unwrap();
+        assert!(restored.editor.rainbow_yaml_keys);
+        assert_eq!(restored.editor.rainbow_yaml_key_colors, 2);
+        assert_eq!(restored.editor.font_size, settings.editor.font_size);
+        assert_eq!(restored.editor.rainbow_brackets, settings.editor.rainbow_brackets);
+
+        settings.editor.rainbow_yaml_keys = false;
+        let off = serde_json::to_value(&settings).unwrap();
+        assert_eq!(off["editor"]["rainbowYamlKeys"], false);
+        assert_eq!(off["editor"]["rainbowYamlKeyColors"], 2);
+        let restored_off: Settings = serde_json::from_value(off).unwrap();
+        assert!(!restored_off.editor.rainbow_yaml_keys);
+        assert_eq!(restored_off.editor.rainbow_yaml_key_colors, 2);
     }
 
     #[test]

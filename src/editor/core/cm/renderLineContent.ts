@@ -49,9 +49,11 @@ export function renderLineContent(
   target: HTMLElement,
   brackets: readonly BracketMark[] = [],
   colors = DEFAULT_BRACKET_COLORS,
+  extraMarks: readonly ClassMark[] = [],
 ) {
   const line = state.doc.line(lineNo);
   const end = Math.min(line.to, line.from + MAX_PREVIEW_LINE_LENGTH);
+  const marks = previewMarks(state, line.from, end);
   renderSyntaxRange(
     state.doc,
     syntaxTree(state),
@@ -60,7 +62,7 @@ export function renderLineContent(
     target,
     brackets,
     colors,
-    previewMarks(state, line.from, end),
+    extraMarks.length ? [...marks, ...extraMarks] : marks,
   );
 }
 

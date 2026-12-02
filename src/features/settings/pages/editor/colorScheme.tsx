@@ -78,7 +78,7 @@ export const COLOR_SCHEME_PAGES: PageSpec[] = [
       id: "editor.colorScheme.language-defaults",
       title: "Language Defaults",
       order: 2,
-      keywords: ["semantic highlighting", "rainbow"],
+      keywords: ["semantic highlighting", "rainbow", "yaml"],
     },
     "Language Defaults",
     [
@@ -108,6 +108,13 @@ export const COLOR_SCHEME_PAGES: PageSpec[] = [
               },
               { t: "number", key: "editor.rainbowBracketColors", label: "Number of colors", min: 2, max: 5 },
             ],
+          },
+          {
+            t: "check",
+            key: "editor.rainbowYamlKeys",
+            label: "Rainbow YAML keys",
+            hint: "Color YAML mapping keys by nesting depth.",
+            children: [{ t: "number", key: "editor.rainbowYamlKeyColors", label: "Number of colors", min: 2, max: 5 }],
           },
         ],
       },

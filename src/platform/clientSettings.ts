@@ -34,6 +34,8 @@ export const CLIENT_SETTINGS_KEYS = [
   "editor.rainbowBrackets",
   "editor.rainbowBracketKinds",
   "editor.rainbowBracketColors",
+  "editor.rainbowYamlKeys",
+  "editor.rainbowYamlKeyColors",
   "editor.softWrap",
   "editor.showWhitespace",
   "editor.inlayHints",

@@ -126,6 +126,10 @@ export const EDITOR_EXTRA_DEFAULTS = {
   rainbowBracketKinds: { round: true, square: true, curly: true, angle: false },
   /** Colours the rainbow bracket depth cycles through (2–5). */
   rainbowBracketColors: 3,
+  /** Color Scheme › Language Defaults › Rainbow YAML keys. */
+  rainbowYamlKeys: false,
+  /** Colours the YAML mapping-key depth cycles through (2–5). */
+  rainbowYamlKeyColors: 5,
   ligatures: false,
   /** Editor › Font / Tools › Terminal › Font: the font pickers list only monospaced fonts. */
   onlyMonospacedFonts: true,
@@ -364,6 +368,7 @@ export function validateEditorExtras(raw: unknown): EditorExtras {
     Object.entries(out.encodings.mappings).filter(([, label]) => typeof label === "string"),
   );
   out.rainbowBracketColors = Math.min(5, Math.max(2, Math.round(out.rainbowBracketColors)));
+  out.rainbowYamlKeyColors = Math.min(5, Math.max(2, Math.round(out.rainbowYamlKeyColors)));
   out.fontWeight = fontWeightOf(out.fontWeight, EDITOR_EXTRA_DEFAULTS.fontWeight);
   out.boldFontWeight = fontWeightOf(out.boldFontWeight, EDITOR_EXTRA_DEFAULTS.boldFontWeight);
   return out;

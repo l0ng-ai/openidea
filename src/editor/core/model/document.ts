@@ -646,6 +646,7 @@ export class DocModel {
           info: this.info,
           readOnly: this.meta.readOnly,
           docLength: this.sync.localText.length,
+          language: this.meta.language,
           appearanceOverride: s.currentState().field(localAppearanceField, false),
           wrapOverride: this.softWrapOverride,
           renderedDocsOverride: this.renderedDocsOverride,
@@ -690,7 +691,7 @@ export class DocModel {
     for (const s of this.slots)
       s.reconfigure([
         compartments.heavy.reconfigure(
-          heavyExtension(len, this.settings(), s.currentState().field(localAppearanceField, false)),
+          heavyExtension(len, this.settings(), s.currentState().field(localAppearanceField, false), this.meta.language),
         ),
       ]);
   }

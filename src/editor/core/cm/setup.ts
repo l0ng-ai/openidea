@@ -39,6 +39,7 @@ import { foldingExtension } from "./folding";
 import { syntaxHighlightField } from "./syntaxHighlight";
 import { indentGuides, rainbowIndentGuides } from "./indentGuides";
 import { rainbowBrackets } from "./rainbowBrackets";
+import { rainbowYamlKeys } from "./rainbowYamlKeys";
 import { scopeContext } from "./scopeContext";
 import { stickyMaxLines, stickyScroll } from "./stickyScroll";
 import { findExtension } from "./find";
@@ -267,6 +268,8 @@ export function heavyExtension(
   docLength: number,
   settings?: EditorSettings,
   appearanceOverride?: LocalAppearanceOverride | null,
+  /** Language id (`yaml`), not a file name or extension. Markdown and Helm stay out. */
+  language?: string,
 ): Extension {
   if (docLength > HEAVY_LIMIT) return [];
   const prefs = prefsOf(settings);
@@ -277,6 +280,7 @@ export function heavyExtension(
     prefs.rainbowBrackets
       ? rainbowBrackets({ ...prefs.rainbowBracketKinds, colors: prefs.rainbowBracketColors, syntax: bracketSyntax() })
       : [],
+    prefs.rainbowYamlKeys && language === "yaml" ? rainbowYamlKeys(prefs.rainbowYamlKeyColors) : [],
     prefs.codeEditing.highlightSelection ? selectionMatches({ minSelectionLength: 2, maxMatches: 500 }) : [],
   ];
 }
@@ -348,13 +352,15 @@ export interface AppearanceOptions {
   appearanceOverride?: LocalAppearanceOverride | null;
   wrapOverride?: boolean | null;
   renderedDocsOverride?: boolean | null;
+  /** Document language id. Rainbow YAML keys install only for `yaml`. */
+  language?: string;
 }
 
 /** The single reconfiguration path for all four active-editor appearance overrides. */
 export function appearanceEffects(o: AppearanceOptions): StateEffect<unknown>[] {
   return [
     compartments.lineNumbers.reconfigure(lineNumbersExtension(o.settings, o.appearanceOverride?.lineNumbers)),
-    compartments.heavy.reconfigure(heavyExtension(o.docLength, o.settings, o.appearanceOverride)),
+    compartments.heavy.reconfigure(heavyExtension(o.docLength, o.settings, o.appearanceOverride, o.language)),
     compartments.prefs.reconfigure(
       prefsFor({
         settings: o.settings,
@@ -487,7 +493,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     compartments.readOnly.of(readOnlyExtension(o.ctx.readOnly)),
     compartments.wrap.of(wrapExtension(o.settings, o.ctx.path, o.wrapOverride)),
     compartments.sticky.of(stickyExtension(o.settings, o.ctx.language)),
-    compartments.heavy.of(heavyExtension(o.docLength, o.settings)),
+    compartments.heavy.of(heavyExtension(o.docLength, o.settings, undefined, o.ctx.language)),
     compartments.prefs.of(
       prefsFor({
         settings: o.settings,

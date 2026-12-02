@@ -186,6 +186,7 @@ export class EditorSlot {
         info: this.model.info,
         readOnly: this.model.getMeta().readOnly,
         docLength: this.model.sync.localText.length,
+        language: this.model.ctx().language,
         appearanceOverride: next,
         wrapOverride: this.model.softWrapOverride,
         renderedDocsOverride: this.model.renderedDocsOverride,

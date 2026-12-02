@@ -8958,6 +8958,10 @@ export type EditorSettings_Deserialize = {
 	rainbowBracketKinds?: RainbowBracketKinds,
 	/**  Colours the rainbow bracket depth cycles through (2–5). */
 	rainbowBracketColors?: number,
+	/**  Color Scheme › Language Defaults › Rainbow YAML keys: mapping keys coloured by depth. */
+	rainbowYamlKeys?: boolean,
+	/**  Colours the YAML key depth cycles through (2–5). */
+	rainbowYamlKeyColors?: number,
 	ligatures?: boolean,
 	/**  Editor › Font and Tools › Terminal › Font: the font pickers list only monospaced fonts. */
 	onlyMonospacedFonts?: boolean,
@@ -9018,6 +9022,10 @@ export type EditorSettings_Serialize = {
 	rainbowBracketKinds: RainbowBracketKinds,
 	/**  Colours the rainbow bracket depth cycles through (2–5). */
 	rainbowBracketColors: number,
+	/**  Color Scheme › Language Defaults › Rainbow YAML keys: mapping keys coloured by depth. */
+	rainbowYamlKeys: boolean,
+	/**  Colours the YAML key depth cycles through (2–5). */
+	rainbowYamlKeyColors: number,
 	ligatures: boolean,
 	/**  Editor › Font and Tools › Terminal › Font: the font pickers list only monospaced fonts. */
 	onlyMonospacedFonts: boolean,
