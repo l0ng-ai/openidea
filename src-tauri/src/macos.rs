@@ -275,6 +275,17 @@ pub fn sync_tab_group(
     on_main(selected, move || {
         let Some(shown) = native(&target) else { return };
         let Some(anchor_window) = native(&anchor) else { return };
+        // A tab joining a full-screen group makes AppKit size every hidden tab to the screen. tao takes
+        // a tab that enters full screen at that size for a zoomed window and zooms it once the group
+        // leaves full screen, so the group came back filling the screen: keep their windowed frames.
+        let fullscreen = |w: &NSWindow| w.styleMask().contains(NSWindowStyleMask::FullScreen);
+        let windowed: Vec<_> = if fullscreen(anchor_window)
+            || anchor_window.tabGroup().and_then(|g| g.selectedWindow()).is_some_and(|w| fullscreen(&w))
+        {
+            members.iter().filter_map(native).filter(|w| !fullscreen(w)).map(|w| (w, w.frame())).collect()
+        } else {
+            Vec::new()
+        };
         // Joining into a new tab's desktop window would take the existing group out of full screen.
         for member in members.iter().filter(|m| m.label() != anchor.label()) {
             if let Some(window) = native(member)
@@ -282,6 +293,9 @@ pub fn sync_tab_group(
             {
                 anchor_window.addTabbedWindow_ordered(window, NSWindowOrderingMode::Above);
             }
+        }
+        for (window, frame) in windowed {
+            window.setFrame_display(frame, false);
         }
         attach(&target);
         if let Some(group) = shown.tabGroup() {
