@@ -911,17 +911,55 @@ impl WorkingCopy {
                 schedule.push(path);
             }
         }
+        // What was scheduled before this commit stays so if it fails: only what it scheduled itself
+        // (new files and the folders `--parents` added for them, deletions) goes back.
+        let before = if schedule.is_empty() { HashSet::new() } else { self.scheduled()? };
         // svn may add some of them before refusing one (a name with a line break): those go back.
-        self.stage(&schedule).inspect_err(|_| {
-            let _ = self.unschedule(&schedule);
-        })?;
+        self.stage(&schedule).inspect_err(|_| self.unschedule_since(&before))?;
         // A commit that fails takes back what it scheduled (not one cancelled or timed out,
         // which may have gone through on the server).
         self.submit_scheduled(message, options, &selection).inspect_err(|e| {
-            if !matches!(e.kind, ErrorKind::Cancelled | ErrorKind::TimedOut) {
-                let _ = self.unschedule(&schedule);
+            if !matches!(e.kind, ErrorKind::Cancelled | ErrorKind::TimedOut) && !schedule.is_empty() {
+                self.unschedule_since(&before);
             }
         })
+    }
+
+    /// The paths scheduled for addition or deletion.
+    fn scheduled(&self) -> IdeResult<HashSet<String>> {
+        Ok(self
+            .entries(&[])?
+            .into_iter()
+            .filter(|e| matches!(e.item.as_str(), "added" | "deleted"))
+            .map(|e| e.path)
+            .collect())
+    }
+
+    /// Takes back the additions and deletions scheduled since `before` was read, each alone: a
+    /// folder added earlier keeps its schedule. A file deleted because it was gone from disk is
+    /// gone again afterwards. Best effort (the commit's own error is what is reported).
+    fn unschedule_since(&self, before: &HashSet<String>) {
+        let Ok(now) = self.entries(&[]) else { return };
+        let fresh: Vec<&StatusEntry> = now
+            .iter()
+            .filter(|e| matches!(e.item.as_str(), "added" | "deleted") && !before.contains(&e.path))
+            .collect();
+        let gone: Vec<PathBuf> = fresh
+            .iter()
+            .filter(|e| e.item == "deleted")
+            .map(|e| PathBuf::from(&e.path))
+            .filter(|p| !p.exists())
+            .collect();
+        let mut targets: Vec<PathBuf> = fresh.iter().map(|e| PathBuf::from(&e.path)).collect();
+        // The deepest first: a folder goes back once what is in it has.
+        targets.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+        for chunk in targets.chunks(BATCH) {
+            let _ =
+                self.run(&[args(["revert", "--depth", "empty"]), chunk.iter().map(|p| target(p)).collect()].concat());
+        }
+        for path in gone {
+            remove(&path);
+        }
     }
 
     /// [`submit`](Self::submit) once svn knows the new files of `selection`.

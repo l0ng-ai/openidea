@@ -2054,3 +2054,22 @@ fn m4_a_refused_add_takes_back_the_files_added_before_it() {
     let status = svn_status(&repo, &wc);
     assert!(status.contains("?       a-fresh.txt"), "{status}");
 }
+
+/// Second review of #7266, item 3: a commit that fails takes back only what it scheduled itself;
+/// a folder added before it (`svn add --depth empty`) stays added. It became unversioned.
+#[cfg(unix)]
+#[test]
+fn m4_a_failed_commit_keeps_what_was_scheduled_before_it() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    std::fs::create_dir(p("dir")).unwrap();
+    repo.svn(wc.root(), &["add", "-q", "--depth", "empty", "dir"]);
+    let fresh = write(&wc, "dir/a-fresh.txt", "f\n");
+    let bad = write(&wc, "dir/z\nbad.txt", "b\n");
+    let options = chosen(&wc, &[fresh, bad]);
+    assert!(wc.commit("both", &options, &|_: &Path| Ok(utf8())).is_err());
+    let status = svn_status(&repo, &wc);
+    assert!(status.contains("A       dir\n"), "{status}");
+    assert!(status.contains("?       dir/a-fresh.txt"), "{status}");
+}
