@@ -154,6 +154,14 @@ const REPLAY_GRACE: Duration = Duration::from_millis(300);
 /// Notifications are delivered on their own thread: the last `session/update`s of a turn
 /// can trail its `session/prompt` response by this much.
 const TURN_GRACE: Duration = Duration::from_millis(100);
+/// A session open can arrive before the agent finishes activating its plugins and MCP
+/// servers (OpenCode: "Location plugins did not finish activating"). That is a transient
+/// startup race: retry within this window instead of failing the task. Covers a cold start.
+const WARMUP_WINDOW: Duration = Duration::from_secs(30);
+/// First wait before retrying a session open the agent answered with "still starting up".
+const WARMUP_DELAY: Duration = Duration::from_millis(500);
+/// Backoff cap between those startup retries.
+const WARMUP_MAX_DELAY: Duration = Duration::from_secs(4);
 const STDERR_LINES: usize = 20;
 /// An agent idle this long after its turn is stopped when it can reload its session
 /// (`session/load`): the next message starts it again where it left off.
@@ -5160,6 +5168,9 @@ impl Task {
     }
 
     /// Runs `method` and, on an auth error, tries the agent's own ACP `authenticate` once before retrying.
+    /// A session open that lands while the agent is still activating its plugins fails with a
+    /// retryable "service unavailable" (see [`acp::service_warming_up`]); waits that out with
+    /// backoff rather than failing the task over a startup race.
     async fn request_with_auth(
         &self,
         peer: &acp::Conn,
@@ -5168,19 +5179,34 @@ impl Task {
         method: &str,
         params: Value,
     ) -> Result<Value, RpcError> {
-        let first = peer.request(method, params.clone(), None).await;
+        let mut result = peer.request(method, params.clone(), None).await;
         if !*tried_auth
-            && let Err(RpcError::Server { code, ref message, .. }) = first
+            && let Err(RpcError::Server { code, ref message, .. }) = result
             && acp::auth_required(code, message)
             && let Some(method_id) = init.agent_auth_method()
         {
             *tried_auth = true;
             match peer.request::<_, Value>("authenticate", json!({ "methodId": method_id }), None).await {
-                Ok(_) => return peer.request(method, params, None).await,
+                Ok(_) => result = peer.request(method, params.clone(), None).await,
                 Err(e) => tracing::debug!(task = %self.id, method_id, error = %e, "agent authenticate failed"),
             }
         }
-        first
+        let deadline = tokio::time::Instant::now() + WARMUP_WINDOW;
+        let mut delay = WARMUP_DELAY;
+        loop {
+            let warming = match &result {
+                Err(RpcError::Server { code, message, data }) => acp::service_warming_up(*code, message, data.as_ref()),
+                _ => false,
+            };
+            if !warming || peer.is_closed() || tokio::time::Instant::now() + delay > deadline {
+                break;
+            }
+            tracing::info!(task = %self.id, method, "agent still starting up; retrying session open in {delay:?}");
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(WARMUP_MAX_DELAY);
+            result = peer.request(method, params.clone(), None).await;
+        }
+        result
     }
 
     async fn ensure_session(self: &Arc<Self>, epoch: u64) -> Result<Live, String> {
@@ -5814,7 +5840,14 @@ impl Task {
                     format!("The agent process exited:\n{}", tail.join("\n"))
                 }
             }
-            RpcError::Server { message, data, .. } => with_details(message, data.as_ref()),
+            RpcError::Server { code, message, data } => {
+                let text = with_details(message, data.as_ref());
+                if acp::service_warming_up(code, &text, data.as_ref()) {
+                    format!("{text}\n\nThe agent hasn't finished starting up. Try again in a moment.")
+                } else {
+                    text
+                }
+            }
             e => e.to_string(),
         }
     }

@@ -69,6 +69,8 @@ struct FakeAgent {
     prompts: Mutex<Vec<Value>>,
     /// Queued errors returned on the next `session/prompt` calls before succeeding.
     prompt_errors: Mutex<VecDeque<(i64, String)>>,
+    /// Queued errors returned on the next session-open calls before succeeding.
+    open_errors: Mutex<VecDeque<(i64, String, Option<Value>)>>,
     /// Recorded `(method, _meta.openidea.memory)` payloads across `session/new`, `session/load`, and `session/fork`.
     memory_calls: Mutex<Vec<(String, Option<Value>)>>,
 }
@@ -149,6 +151,12 @@ impl Handler for FakeAgent {
         if method == "session/prompt" && params.pointer("/prompt/0/text") == Some(&json!("limit")) {
             let data = json!({"openidea": {"usageLimit": {"resetsAtMs": 1234.0}}});
             return Err((codes::INTERNAL_ERROR, "You've hit your usage limit".into(), Some(data)));
+        }
+        if matches!(method, "session/new" | "session/load" | "session/fork")
+            && let Some(err) = self.open_errors.lock().pop_front()
+        {
+            self.calls.lock().push(method.to_owned());
+            return Err(err);
         }
         self.on_request(method, params).map_err(|(code, message)| (code, message, None))
     }
@@ -2223,6 +2231,70 @@ async fn codex_writer_conflict_can_retry_or_fork_on_a_new_connection() {
     mgr.prompt(&copy.id, text("again"), false).await.unwrap();
     wait_for(&mgr, &copy.id, AgentStatus::Ready).await;
     assert_eq!(agent.calls.lock().iter().filter(|c| *c == "session/load").count(), loads);
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn session_open_retries_while_the_agent_finishes_starting_up() {
+    // OpenCode rejects session opens until its plugins/MCP servers finish activating
+    // ("Location plugins did not finish activating"); the task waits that out, not fails.
+    let warming = || {
+        (
+            codes::INTERNAL_ERROR,
+            "Internal error: Internal service failure".to_owned(),
+            Some(json!({"errorName": "ServiceUnavailableError"})),
+        )
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { open_errors: Mutex::new(VecDeque::from([warming()])), ..Default::default() });
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert_eq!(agent.calls.lock().iter().filter(|c| *c == "session/new").count(), 2, "retried the startup race");
+    let saved = mgr.task(&task.id).unwrap().state.lock().session_id.clone().expect("a session");
+    mgr.shutdown();
+
+    // The same race when reopening a saved session.
+    let agent = Arc::new(FakeAgent { open_errors: Mutex::new(VecDeque::from([warming()])), ..Default::default() });
+    let mgr = manager(tmp.path(), agent.clone());
+    mgr.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert_eq!(agent.calls.lock().iter().filter(|c| *c == "session/load").count(), 2, "retried the startup race");
+    assert_eq!(mgr.task(&task.id).unwrap().state.lock().session_id.as_deref(), Some(saved.as_str()));
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn session_open_does_not_retry_unrelated_internal_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent {
+        open_errors: Mutex::new(VecDeque::from([(
+            codes::INTERNAL_ERROR,
+            "Internal error: Internal service failure".into(),
+            Some(json!({"errorName": "SQLiteError"})),
+        )])),
+        ..Default::default()
+    });
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Failed).await;
+    assert_eq!(agent.calls.lock().iter().filter(|c| *c == "session/new").count(), 1, "no retry on a real failure");
     mgr.shutdown();
 }
 
