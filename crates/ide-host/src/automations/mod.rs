@@ -1036,15 +1036,14 @@ impl AutomationService {
     ///
     /// Keeps the user's `trigger` and `prompt` untouched, storing a one-time override
     /// (`next_run_override_ms` + `next_prompt_override`) consumed on the next firing. `done: true`
-    /// clears any pending override and lets the regular `trigger` continue (leaving `Manual` or
-    /// past-`OneShot` automations idle).
-    pub fn schedule_next_run_from_agent(
+    /// clears any pending override and lets the regular `trigger` continue, leaving `Manual`
+    /// automations idle.
+    pub(crate) fn schedule_next_run_from_agent(
         &self,
         host: &Arc<Host>,
         caller: &ide_agent::McpCallerSession,
-        target_run_at_ms: Option<f64>,
+        schedule: Option<SelfScheduleTime>,
         next_prompt: Option<String>,
-        done: bool,
     ) -> IdeResult<AgentAutomation> {
         const MIN_SELF_SCHEDULE_DELAY_MS: f64 = 60_000.0;
 
@@ -1054,10 +1053,10 @@ impl AutomationService {
             ));
         };
 
-        let now = self.now_ms();
         let cleaned_prompt = next_prompt.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
 
         let updated = self.with_mutated_state(|state| {
+            let now = self.now_ms();
             let Some(auto) = state.automations.iter_mut().find(|a| a.id == auto_id) else {
                 return Err(IdeError::not_found(format!("unknown automation '{auto_id}'")));
             };
@@ -1067,32 +1066,22 @@ impl AutomationService {
                     auto.name
                 )));
             }
-
-            if done {
-                auto.next_run_override_ms = None;
-                auto.next_prompt_override = None;
-                let regular_next = auto.trigger.next_run_after(now)?;
-                match &auto.trigger {
-                    AutomationTrigger::OneShot { .. } if regular_next.is_none() => {
-                        auto.enabled = false;
-                        auto.next_run_ms = None;
-                    }
-                    _ if auto.enabled => {
-                        auto.next_run_ms = regular_next;
-                    }
-                    _ => {
-                        auto.next_run_ms = None;
-                    }
-                }
-                auto.updated_ms = now;
-                return Ok((auto.clone(), true));
+            if !auto.enabled {
+                return Err(IdeError::invalid("The automation is disabled; enable it before scheduling another run"));
             }
 
-            let target_ms = target_run_at_ms.ok_or_else(|| {
-                IdeError::invalid(
-                    "specify one of `delayMinutes`, `delaySeconds`, `runAtIso`, or `runAtMs` (or `done: true` to clear override)",
-                )
-            })?;
+            let Some(schedule) = schedule else {
+                auto.next_run_override_ms = None;
+                auto.next_prompt_override = None;
+                auto.next_run_ms = auto.trigger.next_run_after(now)?;
+                auto.updated_ms = now;
+                return Ok((auto.clone(), true));
+            };
+
+            let target_ms = match schedule {
+                SelfScheduleTime::After(delay_ms) => now + delay_ms,
+                SelfScheduleTime::At(run_at_ms) => run_at_ms,
+            };
             if !target_ms.is_finite() || target_ms < now + MIN_SELF_SCHEDULE_DELAY_MS {
                 return Err(IdeError::invalid("next run must be at least 60 seconds in the future"));
             }
@@ -1119,8 +1108,6 @@ impl AutomationService {
             auto.next_run_override_ms = Some(target_ms);
             auto.next_prompt_override = cleaned_prompt;
             auto.next_run_ms = Some(target_ms);
-            auto.enabled = true;
-            auto.paused_reason = None;
             auto.updated_ms = now;
             Ok((auto.clone(), true))
         })?;
@@ -3082,6 +3069,11 @@ pub(crate) fn check_workspace_trust(host: &Host, workspace: &AutomationWorkspace
         ));
     }
     Ok(())
+}
+
+pub(crate) enum SelfScheduleTime {
+    After(f64),
+    At(f64),
 }
 
 fn is_actively_scheduled(a: &AgentAutomation) -> bool {

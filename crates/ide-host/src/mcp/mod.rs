@@ -198,7 +198,11 @@ impl ToolRegistry for Registry {
     }
     fn tools_for_session_nonce(&self, session_nonce: &str) -> Option<Vec<ide_mcp::Tool>> {
         let caller = self.0.automations.resolve_mcp_caller(&self.0, session_nonce)?;
-        caller.active_automation_id.map(|_| automations::standalone_task_tools())
+        Some(if caller.is_automation_session {
+            automations::standalone_task_tools()
+        } else {
+            self.tools_without_project()
+        })
     }
     fn call_for_session_nonce(
         &self,

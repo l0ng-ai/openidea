@@ -165,11 +165,13 @@ impl Session<'_> {
             SERVES_FOLDER => {
                 // A root without tools here (a remote window's) is another server's to serve;
                 // a headless or ChatOnly automation session owned by this server claims its folder.
-                let root = self.project().ok().filter(|root| self.registry.tools(root).is_ok()).or_else(|| {
-                    self.session_nonce
-                        .filter(|n| self.registry.tools_for_session_nonce(n).is_some())
-                        .and_then(|_| self.project.map(PathBuf::from))
-                });
+                let root = match self.session_nonce {
+                    Some(nonce) => self
+                        .project
+                        .filter(|_| self.registry.tools_for_session_nonce(nonce).is_some())
+                        .map(PathBuf::from),
+                    None => self.project().ok().filter(|root| self.registry.tools(root).is_ok()),
+                };
                 Ok(json!({ "root": root.map(|root| root.display().to_string()) }))
             }
             _ => Err(RpcError::new(METHOD_NOT_FOUND, format!("no method {method:?}"))),

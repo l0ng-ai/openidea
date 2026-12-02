@@ -2761,6 +2761,19 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
     );
     // Pause `daily_auto` so step 4 isolates the pure self-chaining headless `Manual` game bot.
     agent_automation_set_enabled(&host, "main", daily_auto.id.clone(), false).await.unwrap();
+    let manual_run = agent_automation_run_now(&host, "main", daily_auto.id.clone()).await.unwrap();
+    wait_until("run now on the paused schedule completed", || {
+        host.automations
+            .runs(Some(&root), Some(&daily_auto.id), None, None)
+            .runs
+            .iter()
+            .any(|r| r.id == manual_run.id && r.status == AutomationRunStatus::Completed)
+    })
+    .await;
+    let paused_daily = host.automations.get(&daily_auto.id).unwrap();
+    assert!(!paused_daily.enabled);
+    assert_eq!(paused_daily.next_run_ms, None);
+    assert_eq!(paused_daily.next_run_override_ms, None);
 
     // 4. Pure self-chaining `ChatOnly` game automation (`trigger: Manual`, `allow_agent_schedule: true`, `max_runs: Some(3)`)
     //    running COMPLETELY HEADLESSLY (0 open project windows, zero human confirmation):

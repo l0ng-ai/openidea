@@ -16,6 +16,7 @@
 //!   respects `maxRuns` and `disableAfterMs` stop limits.
 
 use crate::Host;
+use crate::automations::SelfScheduleTime;
 use crate::mcp::page::{OFFSET, Page};
 use crate::mcp::tool::{Call, Output, Param, ParamType, Tool};
 use ide_agent::{
@@ -885,18 +886,12 @@ pub(super) fn run_schedule_next_run_sync(
         ));
     }
 
-    let now = host.automations.now_ms();
-    let target_ms = if done {
-        None
-    } else if let Some(mins) = delay_minutes {
-        Some(now + mins * 60_000.0)
-    } else if let Some(secs) = delay_seconds {
-        Some(now + secs * 1_000.0)
-    } else {
-        run_at_ms.or(run_at_iso)
-    };
+    let schedule = delay_minutes
+        .map(|mins| SelfScheduleTime::After(mins * 60_000.0))
+        .or_else(|| delay_seconds.map(|secs| SelfScheduleTime::After(secs * 1_000.0)))
+        .or_else(|| run_at_ms.or(run_at_iso).map(SelfScheduleTime::At));
 
-    let updated = host.automations.schedule_next_run_from_agent(host, caller, target_ms, prompt, done)?;
+    let updated = host.automations.schedule_next_run_from_agent(host, caller, schedule, prompt)?;
     let next_iso = updated.next_run_ms.and_then(|ms| format_trigger_timestamp(&updated.trigger, ms));
     Output::json(json!({
         "scheduled": !done,
@@ -959,6 +954,6 @@ Keeps the automation's configured `trigger` and base `prompt` intact, works only
     .param(Param::optional(
         "done",
         ParamType::Boolean,
-        "Set `true` when no further runs are needed so the automation stays paused cleanly",
+        "Set `true` to clear the pending override and resume the configured schedule",
     ))
 }

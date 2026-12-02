@@ -293,7 +293,7 @@ struct Shared {
     externally_live_tasks: Mutex<HashSet<String>>,
     /// Per-session capability nonces (`nonce -> task_id`) minted for built-in MCP stdio entries;
     /// each entry is automatically dropped when its owning [`Live`] session closes.
-    mcp_session_nonces: Arc<Mutex<HashMap<String, String>>>,
+    mcp_session_nonces: Arc<Mutex<HashMap<String, McpNonceOwner>>>,
     recovery_settings: RwLock<Option<RecoverySettingsHook>>,
     network_probe_hook: RwLock<Option<Arc<NetworkProbeFn>>>,
     network_probe_initial_ms: AtomicU64,
@@ -929,7 +929,7 @@ impl Drop for DiscoveringModel<'_> {
 /// Verified caller identity resolved from a live per-session MCP capability nonce.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpCallerSession {
-    pub task_id: String,
+    pub is_automation_session: bool,
     /// `true` while the task is actively executing an unattended scheduled turn
     /// (`AgentAutomation`, `Send Later`, or `/loop`).
     pub in_scheduled_turn: bool,
@@ -938,8 +938,13 @@ pub struct McpCallerSession {
     pub active_automation_id: Option<String>,
 }
 
+struct McpNonceOwner {
+    task_id: String,
+    peer: Peer,
+}
+
 struct McpSessionNonceGuard {
-    nonces: Arc<Mutex<HashMap<String, String>>>,
+    nonces: Arc<Mutex<HashMap<String, McpNonceOwner>>>,
     nonce: String,
 }
 
@@ -963,7 +968,7 @@ struct Live {
     /// `session/load`: the process can be stopped between turns and the session reloaded.
     resumable: bool,
     init: acp::Negotiated,
-    _mcp_nonce: Option<Arc<McpSessionNonceGuard>>,
+    mcp_nonce: Option<Arc<McpSessionNonceGuard>>,
 }
 
 struct Task {
@@ -3053,15 +3058,25 @@ impl AgentManager {
     /// Resolves a live per-session MCP capability nonce in memory without touching disk.
     /// Returns `None` if the nonce is unknown, spoofed, or its owning [`Live`] session has closed.
     pub fn resolve_mcp_session_nonce(&self, nonce: &str) -> Option<McpCallerSession> {
-        let task_id = self.shared.mcp_session_nonces.lock().get(nonce).cloned()?;
+        let task_id = {
+            let nonces = self.shared.mcp_session_nonces.lock();
+            let owner = nonces.get(nonce)?;
+            if owner.peer.is_closed() {
+                return None;
+            }
+            owner.task_id.clone()
+        };
         let task = self.tasks.read().get(&task_id).cloned()?;
-        if !task.live.lock().as_ref().is_some_and(|l| !l.peer.is_closed()) {
-            return None;
-        }
+        let live = task.live.lock();
+        let ready = live
+            .as_ref()
+            .is_some_and(|l| !l.peer.is_closed() && l.mcp_nonce.as_ref().is_some_and(|guard| guard.nonce == nonce));
         let s = task.state.lock();
+        let is_automation_session = s.task.automation.is_some();
         let in_scheduled_turn = s.active_scheduled_turn.is_some();
-        let active_automation_id = s.active_scheduled_turn.as_ref().and_then(|m| m.automation_id.clone());
-        Some(McpCallerSession { task_id, in_scheduled_turn, active_automation_id })
+        let active_automation_id =
+            if ready { s.active_scheduled_turn.as_ref().and_then(|m| m.automation_id.clone()) } else { None };
+        Some(McpCallerSession { is_automation_session, in_scheduled_turn, active_automation_id })
     }
 
     /// Returns `true` if task `id` has an active in-memory turn, live session peer, or pending
@@ -5503,7 +5518,7 @@ impl Task {
             message: "The agent manager shut down.".into(),
             allow_acp_fallback: false,
         })?;
-        let peer = acp::Conn::new(raw_peer, handler);
+        let peer = acp::Conn::new(raw_peer.clone(), handler);
 
         let init = peer.initialize(&client_info()).await.map_err(|e| {
             let is_auth = matches!(&e, RpcError::Server { code, message, .. } if acp::auth_required(*code, message));
@@ -5527,10 +5542,13 @@ impl Task {
         let mcp_nonce = if mcp_overrides.get(mcp::BUILTIN_MCP_NAME) == Some(&false) {
             None
         } else {
-            let nonce = ide_mcp::mint_session_nonce()
-                .unwrap_or_else(|_| format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple()));
-            self.shared.mcp_session_nonces.lock().insert(nonce.clone(), self.id.clone());
-            Some(Arc::new(McpSessionNonceGuard { nonces: self.shared.mcp_session_nonces.clone(), nonce }))
+            ide_mcp::mint_session_nonce().ok().map(|nonce| {
+                self.shared
+                    .mcp_session_nonces
+                    .lock()
+                    .insert(nonce.clone(), McpNonceOwner { task_id: self.id.clone(), peer: raw_peer });
+                Arc::new(McpSessionNonceGuard { nonces: self.shared.mcp_session_nonces.clone(), nonce })
+            })
         };
         let mcp_servers = self.shared.mcp_servers_for_session(
             provider_id,
@@ -5919,7 +5937,7 @@ impl Task {
             embedded,
             resumable: can_load,
             init,
-            _mcp_nonce: mcp_nonce,
+            mcp_nonce,
         })
     }
 
