@@ -422,6 +422,9 @@ export const viewerTheme = EditorView.theme(
       userSelect: "text",
     },
     ".cm-line": { padding: `0 2px 0 ${LINE_INSET}px` },
+    // The overview lane lies over the scrollbar and the right end of the text: the end of the
+    // longest line, or of the unified view's old lines, stays clear of it.
+    ".cm-line, .cm-deletedChunk": { paddingRight: "calc(2px + var(--cm-overview-width, 0px))" },
     ...caretStyles,
     "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, ::selection": {
       backgroundColor: "var(--bg-selected-strong)",

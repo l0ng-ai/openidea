@@ -3008,11 +3008,16 @@ impl PluginHost {
         {
             let mut plugins = self.plugins.write();
             if let Some(existing) = plugins.get(&id) {
-                tracing::warn!(
-                    "plugin {id:?} at {} ignored: already loaded from {}",
-                    dir.display(),
-                    existing.dir().display()
-                );
+                // Every rescan meets the same duplicate again: say it once per directory, not on each scan.
+                static WARNED: std::sync::LazyLock<Mutex<std::collections::HashSet<(String, PathBuf)>>> =
+                    std::sync::LazyLock::new(Default::default);
+                if WARNED.lock().insert((id.clone(), dir.to_path_buf())) {
+                    tracing::warn!(
+                        "plugin {id:?} at {} ignored: already loaded from {}",
+                        dir.display(),
+                        existing.dir().display()
+                    );
+                }
                 return (id, None);
             }
             plugins.insert(id.clone(), plugin.clone());

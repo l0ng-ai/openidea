@@ -508,6 +508,11 @@ fn child_name(configuration: &Value, parent: &str) -> String {
     }
 }
 
+/// LLDB-based adapters, which debug native programs (and Swift on Apple platforms).
+fn is_native(adapter: &str) -> bool {
+    matches!(adapter, "lldb-dap" | "codelldb")
+}
+
 /// `extra_json` key naming the run whose JVM an attach debugs; IDE-side, never sent to the
 /// adapter.
 pub const RUN_LINK: &str = "__openideaRun";
@@ -1638,11 +1643,16 @@ impl DebugManager {
                 let _ = s.conn.request_timeout("terminate", json!({ "restart": false }), SHUTDOWN_TIMEOUT).await;
             }
             if !graceful && (!own_terminate || killed) {
+                // A native attach to a program a run started for the debugger (an Xcode app launched
+                // with `simctl launch --wait-for-debugger`) ends it too: detached, the app can be
+                // left stopped with the SIGTERM the run's Stop sent while it was traced, and the
+                // simulator then holds its launch (and the next one) forever.
+                let ends_debuggee = s.request == "launch" || (terminate && s.run.is_some() && is_native(&s.adapter));
                 let _ = s
                     .conn
                     .request_timeout(
                         "disconnect",
-                        json!({ "restart": false, "terminateDebuggee": s.request == "launch" }),
+                        json!({ "restart": false, "terminateDebuggee": ends_debuggee }),
                         SHUTDOWN_TIMEOUT,
                     )
                     .await;
@@ -1786,7 +1796,8 @@ impl DebugManager {
         let mut states = self.states.lock();
         let Some(slot) = states.get_mut(path).and_then(|v| v.get_mut(index)) else { return false };
         let next = session::state_from(bp, slot.line);
-        let next = BreakpointState { message: next.message.or_else(|| slot.message.clone()), ..next };
+        let kept = slot.message.clone().filter(|m| !(next.verified && m == session::UNBOUND_NATIVE));
+        let next = BreakpointState { message: next.message.or(kept), ..next };
         let changed = *slot != next;
         *slot = next;
         changed

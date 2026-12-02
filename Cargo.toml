@@ -24,6 +24,7 @@ ide-jsonrpc = { path = "crates/ide-jsonrpc" }
 ide-lsp = { path = "crates/ide-lsp" }
 ide-dap = { path = "crates/ide-dap" }
 ide-vcs = { path = "crates/ide-vcs" }
+ide-svn = { path = "crates/ide-svn" }
 ide-github = { path = "crates/ide-github" }
 ide-terminal = { path = "crates/ide-terminal" }
 ide-run = { path = "crates/ide-run" }
@@ -91,6 +92,7 @@ trash = "5"
 blake3 = "1"
 dunce = "1"
 dirs = "6"
+jiff = "0.2"
 memmap2 = "0.9"
 zip = { version = "9.2.3", default-features = false, features = ["deflate"] }
 flate2 = "1"

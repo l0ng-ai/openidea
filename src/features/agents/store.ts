@@ -1729,6 +1729,21 @@ export function trackNetworkOnline(): () => void {
   return () => window.removeEventListener("online", onOnline);
 }
 
+// A failed session open happens after submission; keep file paths for an explicit recovery.
+const submittedDrafts = new Map<string, { draft: ComposerDraft; prompt: AgentPrompt }>();
+
+/** Returns the latest submitted draft while this window is alive, including file paths. */
+export function submittedDraft(task: string, text: string): ComposerDraft | undefined {
+  const submitted = submittedDrafts.get(task);
+  return submitted?.prompt.text === text ? submitted.draft : undefined;
+}
+
+/** Retries the original prompt without consuming a newer composer draft. */
+export async function retrySubmittedDraft(task: string, draft: ComposerDraft): Promise<void> {
+  const submitted = submittedDrafts.get(task);
+  await call(commands.agentPrompt(task, submitted?.draft === draft ? submitted.prompt : promptOf(task, draft), false));
+}
+
 /** Sends the session composer's message: queued while the agent works, or with `now` interrupting it. */
 export async function sendMessage(task: string, now: boolean): Promise<void> {
   const composer = composerDraft(task);
@@ -1736,7 +1751,9 @@ export async function sendMessage(task: string, now: boolean): Promise<void> {
   const command = shellCommand(composer);
   if (command !== null) return runShell(task, composer, command);
   const started = generation;
-  await call(commands.agentPrompt(task, promptOf(task, composer), now));
+  const prompt = promptOf(task, composer);
+  await call(commands.agentPrompt(task, prompt, now));
+  submittedDrafts.set(task, { draft: composer, prompt });
   clearSubmittedComposer(task, composer, started);
 }
 
@@ -1752,7 +1769,7 @@ export function quoteInComposer(task: string, text: string) {
 }
 
 /** Copies the task's conversation into a new task (up to its first `turns` turns) and opens it. */
-export async function forkTask(task: string, turns: number | null): Promise<void> {
+export async function forkTask(task: string, turns: number | null): Promise<string | undefined> {
   const started = generation;
   try {
     const copy = await call(commands.agentFork(task, turns));
@@ -1761,6 +1778,7 @@ export async function forkTask(task: string, turns: number | null): Promise<void
       tasks: s.tasks.has(copy.id) ? s.tasks : new Map(s.tasks).set(copy.id, copy),
     }));
     openTask(copy.id);
+    return copy.id;
   } catch (e) {
     if (generation === started) throw e;
   }

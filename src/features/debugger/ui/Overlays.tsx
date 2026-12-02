@@ -823,7 +823,7 @@ function BreakpointDetail({
           <T>Remove</T>
         </Button>
       </div>
-      {st && <div className={styles.statusLine}>{st.verified ? tx("Verified") : (st.message ?? "Not verified")}</div>}
+      {st && <div className={styles.statusLine}>{st.verified ? tx("Verified") : tx(st.message ?? "Not verified")}</div>}
       <BreakpointFields path={path} bp={bp} commitRef={commitRef} showRemoveOnceHit />
     </div>
   );
@@ -873,7 +873,7 @@ function SpecialDetail({
           <T>Remove</T>
         </Button>
       </div>
-      {st && <div className={styles.statusLine}>{st.verified ? tx("Verified") : (st.message ?? "Not verified")}</div>}
+      {st && <div className={styles.statusLine}>{st.verified ? tx("Verified") : tx(st.message ?? "Not verified")}</div>}
       <Checkbox checked={bp.enabled} onChange={(enabled) => updateSpecial(bp.id, { enabled })} label="Enabled" />
       {bp.kind === "method" ? (
         <label className={styles.field}>

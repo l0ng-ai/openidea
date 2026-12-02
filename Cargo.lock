@@ -4237,6 +4237,7 @@ dependencies = [
  "gix-ignore",
  "gix-index",
  "gix-lock",
+ "gix-mailmap",
  "gix-note",
  "gix-object",
  "gix-odb",
@@ -4601,6 +4602,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "gix-mailmap"
+version = "0.36.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a30866257cc7f0af5b85f98a9e87dc73e46de8cb1838ee18c9dbe08a2461717e"
+dependencies = [
+ "bstr",
+ "gix-actor",
+ "gix-date",
+ "gix-error",
 ]
 
 [[package]]
@@ -5831,6 +5844,7 @@ dependencies = [
  "ide-tools",
  "ide-vcs",
  "ide-vfs",
+ "jiff",
  "parking_lot 0.12.5",
  "rustix",
  "semver",
@@ -5842,9 +5856,9 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
+ "toml_edit 0.25.17+spec-1.1.0",
  "tracing",
  "uuid",
- "which",
 ]
 
 [[package]]
@@ -6191,6 +6205,7 @@ dependencies = [
  "ide-spell",
  "ide-ssh",
  "ide-streams",
+ "ide-svn",
  "ide-syntax",
  "ide-terminal",
  "ide-text",
@@ -6647,6 +6662,21 @@ dependencies = [
  "serde_json",
  "specta",
  "tree-sitter",
+]
+
+[[package]]
+name = "ide-svn"
+version = "0.1.56"
+dependencies = [
+ "dunce",
+ "encoding_rs",
+ "ide-core",
+ "ide-vcs",
+ "parking_lot 0.12.5",
+ "quick-xml 0.42.0",
+ "tempfile",
+ "which",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

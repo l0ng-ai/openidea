@@ -10,7 +10,7 @@
  */
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { create } from "zustand";
-import type { Branch, BranchInfo, FileStatus, Stash, TrackedTip, UnfetchedBranch } from "@/bindings";
+import type { Branch, BranchInfo, FileStatus, Stash, TrackedTip, UnfetchedBranch, VcsKind } from "@/bindings";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
@@ -44,6 +44,8 @@ export interface VcsState {
   operations: Record<string, string>;
   /** Root → its current branch (`head` null when detached) and HEAD commit. */
   heads: Record<string, RepoHead>;
+  /** Root → the version control system holding it (Git unless a non-Git backend found it). */
+  kinds: Record<string, VcsKind>;
   /** The selected repository's root (branch widget, log, push…). */
   repo: string | null;
   status: FileStatus[];
@@ -78,6 +80,7 @@ const initial: VcsState = {
   branchRoots: {},
   operations: {},
   heads: {},
+  kinds: {},
   repo: null,
   status: [],
   resolvedConflicts: new Set(),
@@ -100,6 +103,45 @@ export const useVcs = create<VcsState>(() => ({ ...initial }));
 /** Root of the selected repository; `null` = the project's primary one. */
 export function currentRepo(): string | null {
   return useVcs.getState().repo;
+}
+
+/**
+ * Hook: the version control system of `root`, or of the selected repository (the `vcsKind`
+ * context key). Actions of the selected repository go by it; actions over every repository
+ * (Stash, Worktrees) by the `vcsAnyGit` key.
+ */
+export function useVcsKind(root?: string | null): VcsKind {
+  return useVcs((s) => kindOf(s, root ?? s.repo ?? s.roots[0]));
+}
+
+/** Hook: the project has a Git repository (or no repository yet): Stash and Worktrees apply. */
+export function useAnyGit(): boolean {
+  return useVcs((s) => !s.roots.length || s.roots.some((root) => kindOf(s, root) === "git"));
+}
+
+/** The version control system of `root`, or of the selected repository. */
+export function vcsKindOf(root?: string | null): VcsKind {
+  const s = useVcs.getState();
+  return kindOf(s, root ?? s.repo ?? s.roots[0]);
+}
+
+/**
+ * `repo` when it is a root of `kind`, else the project's first root of that kind (else `repo`):
+ * Git's dialogs start on a Git repository and Subversion's on a working copy, whichever root
+ * is selected, as their repository pickers list only roots of their own system.
+ */
+export function rootOfKind(repo: string | null, kind: VcsKind = "git"): string | null {
+  if (vcsKindOf(repo) === kind) return repo;
+  return useVcs.getState().roots.find((root) => vcsKindOf(root) === kind) ?? repo;
+}
+
+/** The Annotate item for `path`: blame is Git's word, other systems annotate. */
+export function annotateLabel(path: string | null | undefined): string {
+  return vcsKindOf(path ? repoOf(path) : null) === "git" ? "Annotate with Git Blame" : "Annotate";
+}
+
+function kindOf(s: Pick<VcsState, "kinds">, root: string | null | undefined): VcsKind {
+  return (root && s.kinds[root]) || "git";
 }
 
 /** Root of the selected repository, which its log's and diffs' repository-relative paths are relative to. */
@@ -175,6 +217,7 @@ export function localChangesMayBeAside(): boolean {
 export function selectRepo(root: string): Promise<void> {
   if (useVcs.getState().repo === root) return Promise.resolve();
   useVcs.setState({ repo: root, branches: [], branchesLoaded: false, stashes: [], stashesLoaded: false });
+  setContext("vcsKind", kindOf(useVcs.getState(), root));
   return refreshNow();
 }
 
@@ -268,9 +311,13 @@ export function refreshNow(): Promise<void> {
     useVcs.setState({ loading: true });
     try {
       const s = useVcs.getState();
+      // Git's branches are local refs. Another system's lines are on its server: they are read
+      // when the branches popup opens (`loadBranches`), never in a background refresh, so an
+      // offline server or a login prompt cannot hold up the Changes view.
+      const remoteLines = kindOf(s, s.repo ?? s.roots[0]) !== "git";
       const scoped = Promise.all([
         call(commands.vcsBranchInfo(s.repo)),
-        s.branchesLoaded ? call(commands.vcsBranches(s.repo)) : Promise.resolve(s.branches),
+        s.branchesLoaded && !remoteLines ? call(commands.vcsBranches(s.repo)) : Promise.resolve(s.branches),
         s.stashesLoaded ? call(commands.vcsStashes(s.repo)) : Promise.resolve(s.stashes),
       ]).then(
         (values) => ({ values }),
@@ -288,6 +335,8 @@ export function refreshNow(): Promise<void> {
       if (!vcsRoots.length) {
         useVcs.setState({ ...initial, root: s.root, version: s.version });
         setContext("vcsAvailable", false);
+        setContext("vcsKind", "git");
+        setContext("vcsAnyGit", true);
         setContext("vcsShallowRepositories", "");
         setContext("vcsLfsRepositories", false);
         setContext("vcsUninitializedSubmodules", false);
@@ -367,14 +416,22 @@ export function refreshNow(): Promise<void> {
       const resolvedConflicts = new Set(activeRoots.flatMap((r) => r.resolvedConflicts ?? []));
       const branchRoots = Object.fromEntries(activeRoots.map((r) => [r.root, r.branchRoot]));
       const sameBranchRoots = sameRoots && roots.every((root) => branchRoots[root] === s.branchRoots[root]);
+      const kinds = Object.fromEntries(vcsRoots.map((r) => [r.root, r.kind]));
       useVcs.setState({
         unavailableRoots: nextUnavailable,
         operations,
         heads,
+        kinds,
         resolvedConflicts,
         branchRoots: sameBranchRoots ? s.branchRoots : branchRoots,
       });
       if (repo !== s.repo || !sameRoots) useVcs.setState({ roots: sameRoots ? s.roots : roots, repo });
+      // The root selected now: another may have been selected while this refresh ran.
+      setContext("vcsKind", kindOf({ kinds }, useVcs.getState().repo ?? repo));
+      setContext(
+        "vcsAnyGit",
+        vcsRoots.some((r) => r.kind === "git"),
+      );
       setContext(
         "vcsLfsRepositories",
         activeRoots.some((r) => r.lfs),
@@ -587,6 +644,8 @@ export function installVcsStore(): () => void {
     pendingPaths.clear();
     useVcs.setState({ ...initial, available, root, version: useVcs.getState().version + 1 });
     setContext("vcsAvailable", available);
+    setContext("vcsKind", "git");
+    setContext("vcsAnyGit", true);
     setContext("vcsShallowRepositories", "");
     setContext("vcsLfsRepositories", false);
     setContext("vcsUninitializedSubmodules", false);

@@ -172,6 +172,15 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentMemorySettings)]
     pub memory: AgentMemorySettings,
+    /// Agent plugin bundle policies (`[agents.plugins]`): registered marketplaces and non-sensitive
+    /// config. Enablement lives in each harness's native config; capability consent is stored per machine.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentPluginSettings)]
+    pub plugins: AgentPluginSettings,
+    /// Scheduled agent automations and headless scheduler host policies (`[agents.automations]`).
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentAutomationSettings)]
+    pub automations: AgentAutomationSettings,
 }
 
 impl Default for AgentSettings {
@@ -204,6 +213,8 @@ impl Default for AgentSettings {
             mcp_servers: BTreeMap::new(),
             skills: BTreeMap::new(),
             memory: AgentMemorySettings::default(),
+            plugins: AgentPluginSettings::default(),
+            automations: AgentAutomationSettings::default(),
         }
     }
 }
@@ -358,6 +369,96 @@ pub struct AgentMemorySettings {
     #[serde(deserialize_with = "or_default", skip_serializing_if = "BTreeMap::is_empty")]
     #[specta(type = BTreeMap<String, AgentMemoryEntryPolicy>)]
     pub entries: BTreeMap<String, AgentMemoryEntryPolicy>,
+}
+
+/// One agent plugin bundle's policy in Settings › Agents › Plugins
+/// (`[agents.plugins.entries."<harness>:<plugin>@<marketplace>"]`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentPluginEntryPolicy {
+    /// Non-sensitive `userConfig` / `variables` key-value pairs; sensitive values live in OS Keychain.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub config: BTreeMap<String, String>,
+}
+
+/// Agent plugin bundle settings (`[agents.plugins]`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentPluginSettings {
+    /// Registered plugin marketplaces (`owner/repo[#ref]`, GitHub URL, or local directory/manifest path).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marketplaces: Vec<String>,
+    /// Per-plugin non-sensitive native option hints, keyed by `<harness>:<plugin>@<marketplace>`.
+    #[serde(deserialize_with = "or_default", skip_serializing_if = "BTreeMap::is_empty")]
+    #[specta(type = BTreeMap<String, AgentPluginEntryPolicy>)]
+    pub entries: BTreeMap<String, AgentPluginEntryPolicy>,
+}
+
+/// When OpenIDEA holds an OS idle-sleep assertion during active automation turns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AutomationPreventSleep {
+    /// Prevent idle sleep while plugged into AC power.
+    #[default]
+    Ac,
+    /// Prevent idle sleep whenever an automated turn is running.
+    Always,
+    /// Never hold an idle-sleep assertion.
+    Never,
+}
+
+/// What the scheduler does when one or more scheduled occurrences fell due while asleep or offline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AutomationMisfirePolicy {
+    /// Coalesce all missed occurrences into at most one catch-up run once awake and online.
+    #[default]
+    RunOnce,
+    /// Skip missed occurrences and advance to the next future slot.
+    Skip,
+}
+
+/// Agent automation and headless scheduler settings (`[agents.automations]`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentAutomationSettings {
+    /// Automatically register the headless login/boot scheduler service while at least one
+    /// automation is enabled, and unregister it when none remain enabled.
+    pub auto_start_service: bool,
+    /// Keep the local OpenIDEA host alive in the background when windows close while local
+    /// automations are enabled.
+    pub keep_alive_in_background: bool,
+    /// Prevent system idle sleep while an automated turn is running.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AutomationPreventSleep)]
+    pub prevent_sleep: AutomationPreventSleep,
+    /// Default policy for scheduled occurrences missed during sleep, offline downtime, or reboot.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AutomationMisfirePolicy)]
+    pub misfire_policy: AutomationMisfirePolicy,
+    /// Keep `openidea-server --daemon` alive across disconnects while the remote host has
+    /// enabled scheduled automations.
+    pub keep_remote_daemon_alive: bool,
+    /// Automatically remove temporary automation worktrees when a run finishes with zero diff
+    /// and zero commits.
+    pub auto_clean_worktrees: bool,
+    /// Maximum retained non-clean automation worktrees per automation before pruning oldest
+    /// finished ones.
+    pub max_dirty_worktrees: u32,
+}
+
+impl Default for AgentAutomationSettings {
+    fn default() -> Self {
+        Self {
+            auto_start_service: false,
+            keep_alive_in_background: true,
+            prevent_sleep: AutomationPreventSleep::Ac,
+            misfire_policy: AutomationMisfirePolicy::RunOnce,
+            keep_remote_daemon_alive: true,
+            auto_clean_worktrees: true,
+            max_dirty_worktrees: 5,
+        }
+    }
 }
 
 /// A hand-edited value these settings don't know reads as the default, rather than
@@ -1512,6 +1613,9 @@ pub struct MarkdownSettings {
     pub preview_layout: MarkdownPreviewLayout,
     /// Preview (and notebook Markdown cell) font size in px; unset follows the editor font size.
     pub preview_font_size: Option<u32>,
+    /// Whether `.mdx` previews ask before running JSX components/imports, run automatically in
+    /// trusted projects, or stay in static safe mode.
+    pub mdx_execution: MdxExecutionPolicy,
     /// "Detect commands that can be run right from Markdown files": gutter run icons on
     /// shell code blocks and on command lines in code blocks.
     pub run_commands: bool,
@@ -1524,10 +1628,20 @@ impl Default for MarkdownSettings {
         Self {
             preview_layout: MarkdownPreviewLayout::default(),
             preview_font_size: None,
+            mdx_execution: MdxExecutionPolicy::default(),
             run_commands: true,
             command_directory: None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MdxExecutionPolicy {
+    #[default]
+    Ask,
+    Trusted,
+    Off,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]

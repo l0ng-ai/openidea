@@ -4,6 +4,7 @@
 //! runs one on a remote machine and serves it over JSON-RPC ([`rpc`]).
 
 pub mod agent_secrets;
+pub mod automations;
 pub mod catalogue;
 #[cfg(unix)]
 pub mod daemon;
@@ -27,6 +28,7 @@ pub mod relay;
 mod requests;
 pub mod rpc;
 pub mod shell_env;
+pub mod svn;
 mod swiftlint;
 pub mod trust;
 mod ts_code_style;
@@ -90,6 +92,10 @@ impl HostConfig {
 
 pub struct Host {
     local_database_tunnels: bool,
+    /// Finders of non-Git working copies ([`Host::with_vcs_provider`]); Git is built in.
+    pub(crate) vcs_providers: Vec<Arc<dyn ide_vcs::BackendProvider>>,
+    /// Subversion is on ([`Host::with_subversion`]); `Some(true)` shows svn's prompts in dialogs.
+    pub(crate) subversion: Option<bool>,
     pub(crate) mcp_executable: Arc<RwLock<Option<PathBuf>>>,
     pub mcp: mcp::McpService,
     plugin_host: RwLock<std::sync::Weak<plugins::PluginHost>>,
@@ -102,9 +108,12 @@ pub struct Host {
     pub mcp_agent_runs: mcp::AgentRuns,
     /// Projects the MCP server serves without a window.
     pub mcp_background: mcp::BackgroundProjects,
+    /// Host-owned scheduled agent automations and in-session follow-up timers.
+    pub automations: Arc<automations::AutomationService>,
     pub(crate) agent_catalogs: Arc<ide_agent::AgentCatalogs>,
     pub trust: std::sync::Arc<trust::TrustStore>,
     pub(crate) mcp_approvals: Arc<trust::McpServerApprovals>,
+    pub(crate) plugin_approvals: Arc<trust::PluginCapabilityApprovals>,
     pub config_dir: PathBuf,
     /// Persistent user state, including credentials and recovery history.
     pub data_dir: PathBuf,
@@ -209,6 +218,21 @@ impl Host {
         self
     }
 
+    /// Adds a version control system besides Git: projects opened afterwards look for its
+    /// working copies (when trusted) and route the Changes view, status and log to them.
+    pub fn with_vcs_provider(mut self, provider: Arc<dyn ide_vcs::BackendProvider>) -> Self {
+        self.vcs_providers.push(provider);
+        self
+    }
+
+    /// Adds Subversion: every project gets its own svn settings ([`svn`]) and finds its
+    /// working copies. `prompts` routes svn's login and certificate prompts to the project's
+    /// window (the desktop app, which answers them with `ssh_askpass_answer`).
+    pub fn with_subversion(mut self, prompts: bool) -> Self {
+        self.subversion = Some(prompts);
+        self
+    }
+
     /// User home directory used by agent memory discovery.
     pub fn home_dir(&self) -> Option<PathBuf> {
         self.home_dir.clone()
@@ -234,9 +258,13 @@ impl Host {
         let migration = ssh.clone();
         runtime.spawn_blocking(move || migration.start_password_migration());
         ssh.set_configs(global_settings.effective().ssh.configs);
+        let boot_override = if cfg!(test) { Some(data_dir.join("boot-services-test")) } else { None };
+        let automations = automations::AutomationService::new(&data_dir, boot_override);
         let host = Self {
             plugin_host: RwLock::default(),
             local_database_tunnels: false,
+            vcs_providers: Vec::new(),
+            subversion: None,
             mcp_executable: Arc::default(),
             mcp: Default::default(),
             diagnostics,
@@ -244,9 +272,11 @@ impl Host {
             mcp_requests: Default::default(),
             mcp_agent_runs: Default::default(),
             mcp_background: Default::default(),
+            automations,
             agent_catalogs: Arc::default(),
             trust: std::sync::Arc::new(trust::TrustStore::load(&config_dir, &data_dir)),
             mcp_approvals: Arc::new(trust::McpServerApprovals::load(&data_dir)),
+            plugin_approvals: Arc::new(trust::PluginCapabilityApprovals::load(&data_dir)),
             proxy_password: ide_ssh::secrets::SecretFile::new(data_dir.join("proxy-password.json")),
             jupyter_tokens: ide_ssh::secrets::SecretFile::new(data_dir.join("jupyter-tokens.json")),
             proxy_session_password: Mutex::default(),
@@ -482,13 +512,20 @@ impl Host {
         let processes = self.processes.detach_project_kills(&project.root);
         let terminals = self.terminals.detach_key(self.owner_window(window));
         let root = (!project.light).then(|| project.root.clone());
+        let shutdown_agents = if !project.light
+            && self.automations.retain_on_window_close(self, &project.root, &project.agents, agent_reason)
+        {
+            Vec::new()
+        } else {
+            vec![project.agents.clone()]
+        };
         let handle = self.spawn_project_shutdown(ShutdownWork {
             notebooks: vec![project.notebooks.clone()],
             bridges: project.kotlin_bridge.iter().cloned().collect(),
             lsp: Some(project.lsp.clone()),
             // Debug sessions under the root belong to windows: a project served without one starts none.
             debug: Some((self.debugger.clone(), window.to_owned(), (!background).then(|| project.root.clone()))),
-            agents: vec![project.agents.clone()],
+            agents: shutdown_agents,
             agent_reason,
             terminals: Some(terminals),
             processes: Some(processes),
@@ -617,6 +654,7 @@ impl Host {
     }
 
     pub fn shutdown_notebooks_on_exit_with(&self, agent_reason: ide_agent::AgentShutdownReason) {
+        self.automations.stop();
         let projects = self.projects();
         let mut pending: Vec<_> = self.closing.lock().drain(..).map(|entry| entry.handle).collect();
         if !projects.is_empty() {

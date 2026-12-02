@@ -601,8 +601,11 @@ impl Shared {
                 d.remove(path);
             }
         }
+        let index_changed = !stale.is_empty() || !todo.is_empty();
         let stale: Vec<String> = stale.iter().filter_map(|p| filter.store_key(p)).collect();
-        self.persist(&[], &stale, false);
+        if !stale.is_empty() {
+            self.persist(&[], &stale, false);
+        }
 
         let total = todo.len();
         if task.is_none() && total >= QUIET_SCAN_FILES {
@@ -674,25 +677,31 @@ impl Shared {
             return None;
         }
         let durable_started = Instant::now();
-        self.persist(&[], &[], true);
+        if index_changed {
+            self.persist(&[], &[], true);
+        }
         let durable = durable_started.elapsed();
         let update_elapsed = update_started.elapsed();
         let snapshot_started = Instant::now();
         if let Some(store) = &self.store {
             let recent: Vec<String> = self.recent.lock().iter().filter_map(|p| filter.recent_key(p)).collect();
-            let d = self.data.read();
-            let snapshot_started = Instant::now();
-            if let Err(e) = store.save_snapshot(&d, &filter, guard) {
-                tracing::warn!("index snapshot: {e}");
+            // process() may already have applied the change and deleted the snapshot;
+            // a follow-up reconcile scan can have scheduled=0 and still need to write it.
+            if index_changed || !store.snapshot_exists() {
+                let d = self.data.read();
+                let snapshot_started = Instant::now();
+                if let Err(e) = store.save_snapshot(&d, &filter, guard) {
+                    tracing::warn!("index snapshot: {e}");
+                }
+                tracing::info!("index snapshot: written in {:?}", snapshot_started.elapsed());
+                *self.snapshot_saved.lock() = Some(Instant::now());
             }
-            tracing::info!("index snapshot: written in {:?}", snapshot_started.elapsed());
             if let Err(e) = store.save_recent_file(&recent) {
                 tracing::warn!("index recent snapshot: {e}");
             }
         }
         let snapshot_elapsed = snapshot_started.elapsed();
         *self.snapshot_due.lock() = None;
-        *self.snapshot_saved.lock() = Some(Instant::now());
         if let Some(task) = task {
             self.indexing.store(false, Ordering::SeqCst);
             self.sink.emit(IdeEvent::Task {
@@ -1441,6 +1450,40 @@ mod metric_tests {
         assert_eq!((touched.discovered, touched.metadata_reused, touched.scheduled), (1, 0, 1));
         assert_eq!(touched.outcomes, ExtractionCounts { hash_reused: 1, ..Default::default() });
         assert_eq!(shared.data.read().symbol_count, 1);
+    }
+
+    #[test]
+    fn no_change_scan_skips_snapshot_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
+        let cache = dir.path().join("cache");
+        let mut index = shared(&root);
+        index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
+        // A guard after every write, so save_snapshot does not discard the file
+        // when a directory mtime lands on the same instant as the scan start.
+        let guard = || SystemTime::now() + std::time::Duration::from_secs(2);
+        let cold = index.scan(None, &[], None, guard()).unwrap();
+        assert_eq!(cold.scheduled, 1);
+        let snapshot = cache.join("index.snapshot");
+        assert!(snapshot.exists());
+        let before = std::fs::metadata(&snapshot).unwrap();
+        // A rewrite would bump mtime; give the filesystem a distinct timestamp.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let hot = index.scan(None, &[], None, guard()).unwrap();
+        assert_eq!((hot.discovered, hot.metadata_reused, hot.scheduled), (1, 1, 0));
+        let after = std::fs::metadata(&snapshot).unwrap();
+        assert_eq!(after.len(), before.len(), "a no-change scan must not rewrite the snapshot");
+        assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+
+        std::fs::write(root.join("main.rs"), "fn renamed() {}\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let changed = index.scan(None, &[], None, guard()).unwrap();
+        assert_eq!(changed.scheduled, 1);
+        let rewritten = std::fs::metadata(&snapshot).unwrap();
+        assert!(rewritten.modified().unwrap() > after.modified().unwrap(), "a changed scan must refresh the snapshot");
     }
 
     #[test]

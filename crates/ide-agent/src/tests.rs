@@ -2191,6 +2191,41 @@ async fn a_session_that_fails_to_load_is_reported_and_replaced_only_when_sent_ag
     assert_eq!(calls(&agent), ["session/load", "session/new", "session/prompt"]);
 }
 
+/// A locked Codex recording can be forked without resuming it or moving its writer between tasks.
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_writer_conflict_can_retry_or_fork_on_a_new_connection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let task = {
+        let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+        let task = mgr
+            .create(NewAgentTask { prompt: text("again"), provider: "codex".into(), ..Default::default() })
+            .await
+            .unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        mgr.shutdown();
+        task
+    };
+    let agent = Arc::new(FakeAgent {
+        load_error: Some((codes::INVALID_PARAMS, "thread s1 already has an active writer".into())),
+        ..Default::default()
+    });
+    let mgr = manager(tmp.path(), agent.clone());
+    for _ in 0..2 {
+        mgr.prompt(&task.id, text("again"), false).await.unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Failed).await;
+    }
+    assert!(!agent.calls.lock().iter().any(|c| c == "session/new"));
+    let copy = mgr.fork(&task.id, None).await.unwrap();
+    assert_eq!(agent.forks.lock().last().unwrap()["sessionId"], "s1");
+    let copy_handle = mgr.task(&copy.id).unwrap();
+    assert_eq!(copy_handle.live.lock().as_ref().unwrap().session, "s2");
+    let loads = agent.calls.lock().iter().filter(|c| *c == "session/load").count();
+    mgr.prompt(&copy.id, text("again"), false).await.unwrap();
+    wait_for(&mgr, &copy.id, AgentStatus::Ready).await;
+    assert_eq!(agent.calls.lock().iter().filter(|c| *c == "session/load").count(), loads);
+    mgr.shutdown();
+}
+
 fn text(t: &str) -> AgentPrompt {
     AgentPrompt { text: t.into(), ..AgentPrompt::default() }
 }
@@ -6021,6 +6056,8 @@ async fn per_session_mcp_overrides_filter_session_and_reload_when_idle() {
                 headers: Vec::new(),
                 agents: Vec::new(),
                 unapproved: false,
+                plugin_id: None,
+                plugin_name: None,
             },
             McpServer {
                 id: "user::slack".into(),
@@ -6035,6 +6072,8 @@ async fn per_session_mcp_overrides_filter_session_and_reload_when_idle() {
                 headers: Vec::new(),
                 agents: Vec::new(),
                 unapproved: false,
+                plugin_id: None,
+                plugin_name: None,
             },
         ]
     }));

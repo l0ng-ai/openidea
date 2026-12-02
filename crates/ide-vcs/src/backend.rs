@@ -16,13 +16,43 @@
 //! Mode. A caller that needs them downcasts through [`Backend::as_git`]; a
 //! caller that must work for every backend uses only the trait. As Perforce
 //! support lands, methods that turn out to be needed generically move here.
+//!
+//! Git repositories stay where they are (`ide-host`'s `Repos`). Every other
+//! backend comes from a [`BackendProvider`] registered with the host, which
+//! finds its working copies in a trusted project; the host then routes the
+//! Changes view, status, log and the IDE's file operations to them. A
+//! backend's own commands (changelists, locks…) reach its concrete type by
+//! upcasting to `&dyn Any` and downcasting.
 
 use crate::{
-    BlameLine, BlockHistory, ChangedFile, Commit, CommitOptions, FileStatus, LineHunk, LogQuery, PendingChange, Repo,
-    RevisionChange, TextEncoding,
+    BackendChangelist, BlameLine, BlockHistory, Branch, ChangedFile, Commit, CommitOptions, ConflictDetail,
+    ConflictSide, FileStatus, LineHunk, LogDetails, LogQuery, MergeVersions, PendingChange, Repo, RevisionChange,
+    TextEncoding, VcsKind,
 };
-use ide_core::{CancellationToken, IdeResult};
+use ide_core::{CancellationToken, IdeError, IdeResult};
+use std::any::Any;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Finds the working copies of one non-Git version control system. Registered
+/// once at host startup; the host asks it about the project root and each
+/// content root of a trusted project only, because answering may run the
+/// system's client (a `P4CONFIG` can name a program as its server).
+pub trait BackendProvider: Send + Sync {
+    /// The working copy holding `folder` (at it or above it), `None` when
+    /// there is none. An unreachable server or a missing client is `Ok(None)`
+    /// or an error the host logs; either way the folder gets no backend.
+    fn discover(&self, folder: &Path) -> IdeResult<Option<Arc<dyn Backend>>>;
+
+    /// A file or folder a working copy's root holds (Subversion's `.svn`, also in each
+    /// directory external). The host looks for it below the project root and content roots,
+    /// as it looks for nested `.git`, asks [`discover`](Self::discover) about each folder
+    /// holding it, and rescans when one appears. `None` (Perforce, which has no marker): only
+    /// the project root and content roots are asked.
+    fn marker(&self) -> Option<&str> {
+        None
+    }
+}
 
 /// The version-control surface the Changes view, diff viewer, annotate and log
 /// need from a repository. Implemented by every supported backend; today that
@@ -32,9 +62,19 @@ use std::path::{Path, PathBuf};
 /// `:0` for the index, ids, `<id>^`…) for the Git backend; a Perforce backend
 /// takes `#have`, `@label` or a change number, and its "index" side is the
 /// opened-file state.
-pub trait Backend: Send + Sync {
+pub trait Backend: Send + Sync + Any {
     /// The repository's working root.
     fn root(&self) -> &Path;
+
+    /// The version control system this is.
+    fn kind(&self) -> VcsKind;
+
+    /// What the branch widget shows where Git shows the current branch: a
+    /// Perforce stream or client, Subversion's `trunk` or `branches/x`.
+    /// `None` shows nothing; Git's own branch comes from `Repo::branch_info`.
+    fn head_label(&self) -> Option<String> {
+        None
+    }
 
     /// Working-area changes, in the same shape `git status` gives: staged and
     /// unstaged kinds per path. A backend without an index reports everything
@@ -48,6 +88,10 @@ pub trait Backend: Send + Sync {
         let _ = paths;
         self.status()
     }
+
+    /// Raw bytes of `path` at `rev` (the encoding detection of a file that
+    /// is not on disk reads them); `None` when absent there.
+    fn file_bytes_at(&self, path: &Path, rev: Option<&str>) -> IdeResult<Option<Vec<u8>>>;
 
     /// Text of `path` at `rev`; `None` when absent there.
     fn file_at(&self, path: &Path, rev: Option<&str>, encoding: TextEncoding) -> IdeResult<Option<String>>;
@@ -107,8 +151,18 @@ pub trait Backend: Send + Sync {
     /// The change log, newest first.
     fn log(&self, query: &LogQuery, cancel: &CancellationToken) -> IdeResult<Vec<Commit>>;
 
+    /// The full description of a change in the log (its message, and for Git
+    /// the containing branches and signature).
+    fn log_details(&self, revision: &str) -> IdeResult<LogDetails>;
+
     /// Files `commit` changed.
     fn commit_files(&self, commit: &str) -> IdeResult<Vec<ChangedFile>>;
+
+    /// What `commit` did to the one file `path`; `None` when it left the file as it was. Backends
+    /// that can read one file's change without listing the whole commit override this.
+    fn commit_file_change(&self, commit: &str, path: &str) -> IdeResult<Option<ChangedFile>> {
+        Ok(self.commit_files(commit)?.into_iter().find(|f| f.path == path))
+    }
 
     /// The per-file changes a set of commits made, for a combined diff.
     fn commits_changes(&self, commits: &[String]) -> IdeResult<Vec<RevisionChange>>;
@@ -154,7 +208,95 @@ pub trait Backend: Send + Sync {
         encoding: &dyn Fn(&Path) -> IdeResult<TextEncoding>,
     ) -> IdeResult<Vec<PendingChange>>;
 
+    // ---- shared actions a backend may support ----
+
+    /// Update Project (`vcs.update`): brings the working copy up to date with the
+    /// server (`svn update`, `p4 sync`), sending output lines to `output`. Git's
+    /// pull stays on [`Repo`].
+    fn update(&self, _cancel: &CancellationToken, _output: &dyn Fn(String)) -> IdeResult<()> {
+        Err(IdeError::unavailable("this version control system cannot update the working copy"))
+    }
+
+    /// The branch widget's list: what the working copy can switch to
+    /// (Subversion's `trunk`, `branches/*`, `tags/*`; Perforce streams), the
+    /// current one marked. Empty when there is nothing to switch to.
+    fn branches(&self) -> IdeResult<Vec<Branch>> {
+        Ok(Vec::new())
+    }
+
+    /// Switches the working copy to one of [`branches`](Self::branches)
+    /// (`svn switch`, `p4 switch`).
+    fn switch_to(&self, _branch: &str) -> IdeResult<()> {
+        Err(IdeError::unavailable("this version control system cannot switch branches"))
+    }
+
+    // ---- conflicts ----
+
+    /// The merge editor's versions of conflicted `path`: base, yours and theirs.
+    fn conflict_versions(&self, _path: &Path, _encoding: TextEncoding) -> IdeResult<MergeVersions> {
+        Err(IdeError::unavailable("this version control system has no conflict versions"))
+    }
+
+    /// Resolves the conflicts of `paths` by taking one side whole (Accept Yours / Theirs).
+    fn accept_conflict_side(&self, _paths: &[PathBuf], _side: ConflictSide) -> IdeResult<()> {
+        Err(IdeError::unavailable("this version control system cannot accept a conflict side"))
+    }
+
+    /// Marks the conflicts of `paths` resolved with the files as they are on disk: after the
+    /// merge editor saved (`git add`, `svn resolve --accept working`).
+    fn mark_resolved(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        self.stage(paths)
+    }
+
+    /// What is in conflict at `path`, where a backend has more than text conflicts
+    /// (Subversion's property and tree conflicts). Empty for Git: a conflicted file is a
+    /// text conflict.
+    fn conflict_details(&self, _path: &Path) -> IdeResult<Vec<ConflictDetail>> {
+        Ok(Vec::new())
+    }
+
+    // ---- changelists the system keeps itself ----
+
+    /// The working copy's own changelists (`svn changelist`, Perforce pending
+    /// changes), which the Commit window shows for this root instead of the
+    /// IDE's lists. `None` (Git) leaves the grouping to the IDE
+    /// (`.openidea/changelists.json`).
+    fn changelists(&self) -> IdeResult<Option<Vec<BackendChangelist>>> {
+        Ok(None)
+    }
+
+    /// Creates an empty changelist and returns its id (`p4 change`; a
+    /// Subversion list is its name, and exists once a file is moved to it).
+    fn create_changelist(&self, _name: &str, _comment: &str) -> IdeResult<String> {
+        Err(no_changelists())
+    }
+
+    /// Renames or re-describes changelist `id`.
+    fn edit_changelist(&self, _id: &str, _name: &str, _comment: &str) -> IdeResult<()> {
+        Err(no_changelists())
+    }
+
+    /// Deletes changelist `id`; its files go to the default list.
+    fn delete_changelist(&self, _id: &str) -> IdeResult<()> {
+        Err(no_changelists())
+    }
+
+    /// Moves `paths` to changelist `id` ([`crate::changelists::DEFAULT_ID`] is
+    /// the default list): `svn changelist` / `--remove`, `p4 reopen -c`.
+    fn move_to_changelist(&self, _paths: &[PathBuf], _id: &str) -> IdeResult<()> {
+        Err(no_changelists())
+    }
+
     // ---- IDE file operations ----
+
+    /// The editor is about to make read-only `paths` writable (Make File
+    /// Writable, or typing into a read-only file). A checkout backend opens
+    /// them for edit (`p4 edit`, `svn lock` for `svn:needs-lock`) first.
+    /// Returns whether that changed what [`status`](Self::status) reports.
+    /// Git keeps files writable, so this is a no-op.
+    fn open_for_edit(&self, _paths: &[PathBuf]) -> IdeResult<bool> {
+        Ok(false)
+    }
 
     /// Files or folders the IDE created (project tree New File, refactorings).
     /// A checkout backend opens them for add (`p4 add`); Git tracks new files
@@ -188,9 +330,33 @@ pub trait Backend: Send + Sync {
     }
 }
 
+fn no_changelists() -> IdeError {
+    IdeError::unavailable("this version control system keeps no changelists; the IDE does")
+}
+
 impl Backend for Repo {
     fn root(&self) -> &Path {
         Repo::root(self)
+    }
+
+    fn kind(&self) -> VcsKind {
+        VcsKind::Git
+    }
+
+    fn file_bytes_at(&self, path: &Path, rev: Option<&str>) -> IdeResult<Option<Vec<u8>>> {
+        Repo::file_bytes_at(self, path, rev)
+    }
+
+    fn log_details(&self, revision: &str) -> IdeResult<LogDetails> {
+        Repo::log_details(self, revision)
+    }
+
+    fn conflict_versions(&self, path: &Path, encoding: TextEncoding) -> IdeResult<MergeVersions> {
+        Repo::merge_versions(self, path, encoding)
+    }
+
+    fn accept_conflict_side(&self, paths: &[PathBuf], side: ConflictSide) -> IdeResult<()> {
+        Repo::accept_conflict_side(self, paths, side)
     }
 
     fn status(&self) -> IdeResult<Vec<FileStatus>> {
@@ -260,6 +426,10 @@ impl Backend for Repo {
 
     fn commit_files(&self, commit: &str) -> IdeResult<Vec<ChangedFile>> {
         Repo::commit_files(self, commit)
+    }
+
+    fn commit_file_change(&self, commit: &str, path: &str) -> IdeResult<Option<ChangedFile>> {
+        Repo::commit_file_change(self, commit, path)
     }
 
     fn commits_changes(&self, commits: &[String]) -> IdeResult<Vec<RevisionChange>> {

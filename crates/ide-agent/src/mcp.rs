@@ -68,7 +68,23 @@ fn to_mcp_server(scope: McpScope, name: &str, cfg: &AgentMcpServer) -> McpServer
         headers: cfg.headers.iter().map(|(k, v)| McpKeyValue { name: k.clone(), value: v.clone() }).collect(),
         agents: cfg.agents.clone(),
         unapproved: false,
+        plugin_id: None,
+        plugin_name: None,
     }
+}
+
+/// Merges `projected` MCP servers from enabled agent plugins behind `configured` User and
+/// Workspace servers so standalone settings entries always take precedence on name clashes.
+pub fn merge_projected_servers(mut configured: Vec<McpServer>, projected: Vec<McpServer>) -> Vec<McpServer> {
+    let existing: HashSet<String> = configured.iter().map(|s| s.name.clone()).collect();
+    // Same-named servers from different bundles are distinct rows (ids are `plugin:<bundle>:<server>`).
+    let mut seen_projected: HashSet<String> = HashSet::new();
+    for srv in projected {
+        if !existing.contains(&srv.name) && seen_projected.insert(srv.id.clone()) {
+            configured.push(srv);
+        }
+    }
+    configured
 }
 
 fn normalize_provider(id: &str) -> &str {
@@ -399,13 +415,8 @@ pub fn apply_save_json(
     Ok(saved_names)
 }
 
-const COPILOT_PLUGIN_MANIFESTS: &[&str] = &[
-    ".github/plugin/plugin.json",
-    ".plugin/plugin.json",
-    ".claude-plugin/plugin.json",
-    ".cursor-plugin/plugin.json",
-    "plugin.json",
-];
+const COPILOT_PLUGIN_MANIFESTS: &[&str] =
+    &[".github/plugin/plugin.json", ".plugin/plugin.json", ".claude-plugin/plugin.json", "plugin.json"];
 
 #[derive(Clone, PartialEq, Eq)]
 enum SourceFormat {
@@ -1051,6 +1062,14 @@ fn extract_servers_from_root(root: &Value, fallback_name: Option<&str>) -> BTree
     out
 }
 
+pub(crate) fn read_external_mcp_file(path: &Path) -> BTreeMap<String, AgentMcpServer> {
+    read_external_file(path)
+}
+
+pub(crate) fn parse_mcp_value(root: &Value) -> Result<BTreeMap<String, AgentMcpServer>, String> {
+    Ok(extract_servers_from_root(root, None))
+}
+
 fn read_external_file(path: &Path) -> BTreeMap<String, AgentMcpServer> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return BTreeMap::new();
@@ -1088,15 +1107,7 @@ pub async fn probe_stdio_server(server: &AgentMcpServer, cwd: &Path) -> McpProbe
             env.push((k.clone(), v.clone()));
         }
     }
-    let search_path = env
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-        .map(|(_, v)| std::ffi::OsString::from(v))
-        .or_else(|| ide_core::process::host_var_os("PATH"))
-        .unwrap_or_default();
-    let program = ide_core::process::find_executable(raw_cmd, &search_path)
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| raw_cmd.to_owned());
+    let program = ide_jsonrpc::resolve_spawn_program(raw_cmd, &env).to_string_lossy().into_owned();
 
     let stderr_lines = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
     let stderr_capture = stderr_lines.clone();
@@ -1259,6 +1270,8 @@ mod tests {
             headers: Vec::new(),
             agents: Vec::new(),
             unapproved: false,
+            plugin_id: None,
+            plugin_name: None,
         }
     }
 

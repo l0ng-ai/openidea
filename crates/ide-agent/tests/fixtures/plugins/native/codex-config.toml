@@ -1,0 +1,6 @@
+[marketplaces.evidence-mkt]
+source_type = "local"
+source = "$HOME/.codex/.tmp/marketplaces/evidence-mkt"
+
+[plugins."evidence-plugin@evidence-mkt"]
+enabled = false

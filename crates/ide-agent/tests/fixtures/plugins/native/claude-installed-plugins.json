@@ -1,0 +1,24 @@
+{
+  "version": 2,
+  "plugins": {
+    "evidence-plugin@evidence-mkt": [
+      {
+        "scope": "user",
+        "installPath": "$HOME/.claude/plugins/cache/evidence-mkt/evidence-plugin/1.2.3",
+        "version": "1.2.3",
+        "installedAt": "2026-11-30T21:50:25.665Z",
+        "lastUpdated": "2026-11-30T21:50:25.665Z",
+        "gitCommitSha": "1111111111111111111111111111111111111111"
+      },
+      {
+        "scope": "project",
+        "projectPath": "$WORKSPACE",
+        "installPath": "$HOME/.claude/plugins/cache/evidence-mkt/evidence-plugin/1.2.3",
+        "version": "1.2.3",
+        "installedAt": "2026-11-30T21:50:25.665Z",
+        "lastUpdated": "2026-11-30T21:50:25.665Z",
+        "gitCommitSha": "1111111111111111111111111111111111111111"
+      }
+    ]
+  }
+}

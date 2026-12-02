@@ -48,7 +48,18 @@ import {
   type RepoEntry,
   type RepoRow,
 } from "./repoBranches";
-import { currentRepo, currentRepoRoot, focusRepo, loadBranches, repoName, unfetchedBranch, useVcs } from "./store";
+import {
+  currentRepo,
+  currentRepoRoot,
+  focusRepo,
+  loadBranches,
+  repoName,
+  unfetchedBranch,
+  useVcs,
+  useVcsKind,
+  vcsKindOf,
+} from "./store";
+import { vcsIcon } from "./vcsKind";
 import { useBranchWorktrees } from "./worktrees";
 import { BranchSync } from "./BranchSync";
 import { summarizeBranchSync, type BranchSyncSummary } from "./branchSyncState";
@@ -100,10 +111,12 @@ export function BranchWidget({ place = "toolbar" }: { place?: BranchWidgetPlace 
   const roots = useBranchRepositories(current);
   const count = roots.length;
   const branch = useWidgetBranch(current);
+  const kind = useVcsKind(current);
   const heads = useVcs((s) => s.heads);
   const branchRoot = useVcs((s) => (current ? (s.branchRoots[current] ?? current) : null));
   const selected = useVcs((s) => s.repo ?? s.roots[0] ?? null);
-  // Several repositories on different branches: the widget names the current one.
+  // Several repositories on different branches: the tooltip names the current one (the button,
+  // like IDEA's widget, shows only the branch).
   const diverged = widgetShowsRepo(roots.map((r) => ({ head: heads[r]?.head ?? null })));
   const pending = useVcs((s) => unfetchedBranch(s.unfetched, current, branch?.head, branch?.trackedTip));
   const open = useBranchesPopup((s) => s.open && (s.from ?? "toolbar") === place);
@@ -127,7 +140,7 @@ export function BranchWidget({ place = "toolbar" }: { place?: BranchWidgetPlace 
   const tooltip = [
     presented?.tooltip ?? "",
     repo ? tx`Repository: ${repo}` : "",
-    tx`Git branch: ${head}`,
+    kind === "subversion" ? tx`Subversion: ${head}` : tx`Git branch: ${head}`,
     branch.upstream ? tx`Tracking ${branch.upstream}` : "",
     destination && destination !== branch.upstream ? tx`Push destination: ${destination}` : "",
     count > 1 && !repo ? tx`In all ${count} repositories` : "",
@@ -153,12 +166,11 @@ export function BranchWidget({ place = "toolbar" }: { place?: BranchWidgetPlace 
         aria-expanded={open}
         onClick={() => useBranchesPopup.setState({ open: !open, from: place })}
       >
-        <Icon name={presented?.icon ?? (branch.head ? "branch" : "commit")} size={16} className={styles.icon} />
-        {diverged && repo && (
-          <span className={styles.repo} data-toolbar-label={toolbar ? "" : undefined}>
-            {repo}
-          </span>
-        )}
+        <Icon
+          name={presented?.icon ?? vcsIcon(kind) ?? (branch.head ? "branch" : "commit")}
+          size={16}
+          className={styles.icon}
+        />
         <span className={styles.name} data-toolbar-label={toolbar ? "" : undefined}>
           {inProgress(branch.operation)
             ? operationTitle(inProgress(branch.operation)!, branch.head)
@@ -1083,6 +1095,9 @@ function RepoRowView({
             style={{ background: `var(--project-color-${row.color})` }}
             aria-hidden="true"
           />
+          {vcsIcon(vcsKindOf(row.repo.root)) && (
+            <Icon name="subversion" size={14} className={styles.rowIcon} label={tx("Subversion")} />
+          )}
           <HighlightedText className={styles.label} text={row.repo.name} indices={row.matches} tone="accent" />
           {operation && <span className={styles.operation}>{operation}</span>}
           <span className={styles.repoHead}>{repoHeadLabel(row.repo)}</span>

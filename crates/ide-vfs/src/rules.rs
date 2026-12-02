@@ -215,20 +215,20 @@ impl GitignoreStack {
         {
             let mut nested = self.nested.lock();
             let target = if dir.file_name().is_some_and(|n| n == ".git") { dir.parent().unwrap_or(dir) } else { dir };
-            if nested.by_dir.contains_key(target) || nested.by_root.contains_key(target) {
-                nested.by_dir.retain(|k, _| !k.starts_with(target));
-                nested.by_root.retain(|k, _| !k.starts_with(target));
-            }
+            // Always drop descendant keys. Requiring `target` itself to be a key
+            // misses a repository created after the watch started: lookups then
+            // stop at the new `.git`, so the filesystem root is never recorded,
+            // and `reload_ignore_rules` from that root would leave a stale
+            // "no rules" cache behind.
+            nested.by_dir.retain(|k, _| !k.starts_with(target));
+            nested.by_root.retain(|k, _| !k.starts_with(target));
             for stack in nested.by_root.values() {
                 stack.invalidate_tree(dir);
             }
         }
         let mut cache = self.cache.lock();
         self.generation.fetch_add(1, Ordering::Relaxed);
-        // Lookups always populate every ancestor, so no key below `dir` exists without `dir`.
-        if cache.contains_key(dir) {
-            cache.retain(|k, _| !k.starts_with(dir));
-        }
+        cache.retain(|k, _| !k.starts_with(dir));
     }
 
     pub fn repo_root(&self) -> Option<&Path> {
@@ -544,5 +544,29 @@ mod tests {
         std::fs::remove_dir(workspace.join("sub/.git")).unwrap();
         stack.invalidate_tree(&workspace.join("sub/.git"));
         assert!(stack.is_ignored(&workspace.join("sub/deep/a.tmp"), false));
+    }
+
+    #[test]
+    fn git_init_after_the_first_listing_is_picked_up_from_the_filesystem_root() {
+        // The project was opened before `git init`. A listing after the repository
+        // appears, but before any ignore file is written, caches a nested stack whose
+        // keys stop at the new `.git` and never include the filesystem root. Reloading
+        // from that root must still drop those stale "no rules" entries.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::write(root.join("shared.ignore-me"), "x").unwrap();
+        std::fs::write(root.join("private.ignore-me"), "x").unwrap();
+        let stack = GitignoreStack::new(&root);
+        assert_eq!(stack.repo_root(), None);
+        std::fs::create_dir_all(root.join(".git/info")).unwrap();
+        assert!(!stack.is_ignored(&root.join("shared.ignore-me"), false));
+        assert!(!stack.is_ignored(&root.join("private.ignore-me"), false));
+        std::fs::write(root.join(".gitignore"), "/shared.ignore-me\n").unwrap();
+        std::fs::write(root.join(".git/info/exclude"), "/private.ignore-me\n").unwrap();
+        stack.reload_repo_level();
+        let top = root.ancestors().last().unwrap();
+        stack.invalidate_tree(top);
+        assert!(stack.is_ignored(&root.join("shared.ignore-me"), false));
+        assert!(stack.is_ignored(&root.join("private.ignore-me"), false));
     }
 }

@@ -15,8 +15,15 @@ vi.mock("@/platform/ipc", async (orig) => {
   return { ...actual, isTauri: () => true, commands: { ...actual.commands, lspSignatureHelp } };
 });
 
-const { signatureExtension, acceptsParameter, argumentSpans, argumentStop, parameterTabKeys, triggerSignatureHelp } =
-  await import("./signature");
+const {
+  signatureExtension,
+  acceptsParameter,
+  argumentSpans,
+  argumentStop,
+  parameterInfoOrLeave,
+  parameterTabKeys,
+  triggerSignatureHelp,
+} = await import("./signature");
 const { lspDoc } = await import("./lsp");
 
 const views: EditorView[] = [];
@@ -57,6 +64,162 @@ describe("parameter info auto-popup", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("parameter info replies", () => {
+  const named = (name: string) => ({
+    status: "ok" as const,
+    data: {
+      signatures: [{ label: `${name}(arg)`, documentation: null, parameters: [[2, 5]] }],
+      activeSignature: 0,
+      activeParameter: 0,
+    },
+  });
+  function pending() {
+    let resolve!: (v: ReturnType<typeof named>) => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<ReturnType<typeof named>>((res, rej) => ((resolve = res), (reject = rej)));
+    return { promise, resolve, reject };
+  }
+  function editor(doc = "f(x); g(y)", anchor = 2) {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor },
+        extensions: [
+          lspDoc.of({ doc: 1, path: "/a.ts", language: "typescript", uiMode: null, readOnly: false }),
+          signatureExtension(),
+        ],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    return view;
+  }
+  const shown = (view: EditorView) => view.dom.querySelector(".cm-lsp-signature")?.textContent ?? null;
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  it("keeps a newer reply when the older one arrives after it", async () => {
+    const first = pending();
+    lspSignatureHelp.mockReturnValueOnce(first.promise as never).mockResolvedValueOnce(named("g") as never);
+    const view = editor();
+    triggerSignatureHelp(view, true);
+    view.dispatch({ selection: { anchor: 8 } });
+    triggerSignatureHelp(view, true);
+    await vi.waitFor(() => expect(shown(view)).toBe("g(arg)"));
+    first.resolve(named("f"));
+    await settle();
+    expect(shown(view)).toBe("g(arg)");
+  });
+
+  it("keeps a newer reply when the older request fails after it", async () => {
+    const first = pending();
+    lspSignatureHelp.mockReturnValueOnce(first.promise as never).mockResolvedValueOnce(named("g") as never);
+    const view = editor();
+    triggerSignatureHelp(view, true);
+    view.dispatch({ selection: { anchor: 8 } });
+    triggerSignatureHelp(view, true);
+    await vi.waitFor(() => expect(shown(view)).toBe("g(arg)"));
+    first.reject(new Error("server gone"));
+    await settle();
+    expect(shown(view)).toBe("g(arg)");
+  });
+
+  it("still shows an older explicit reply when the newer one was dropped for an edit", async () => {
+    const first = pending();
+    const second = pending();
+    lspSignatureHelp.mockReturnValueOnce(first.promise as never).mockReturnValueOnce(second.promise as never);
+    const view = editor();
+    triggerSignatureHelp(view, true);
+    triggerSignatureHelp(view, false);
+    view.dispatch({ changes: { from: 3, insert: " " } });
+    second.resolve(named("g"));
+    await settle();
+    expect(shown(view)).toBeNull();
+    first.resolve(named("f"));
+    await vi.waitFor(() => expect(shown(view)).toBe("f(arg)"));
+  });
+
+  it.each([
+    ["a signature", () => Promise.resolve(named("g"))],
+    ["no signature", () => Promise.resolve({ status: "ok" as const, data: null })],
+    ["an error", () => Promise.reject(new Error("server gone"))],
+  ])("shows an older reply for the caret when the newer one answered %s for another place", async (_, newer) => {
+    const first = pending();
+    lspSignatureHelp.mockReturnValueOnce(first.promise as never).mockReturnValueOnce(newer() as never);
+    const view = editor();
+    triggerSignatureHelp(view, true);
+    view.dispatch({ selection: { anchor: 8 } });
+    triggerSignatureHelp(view, false);
+    view.dispatch({ selection: { anchor: 2 } });
+    await settle();
+    first.resolve(named("f"));
+    await vi.waitFor(() => expect(shown(view)).toBe("f(arg)"));
+  });
+
+  it.each([
+    ["no signature", (p: ReturnType<typeof pending>) => p.resolve({ status: "ok", data: null } as never)],
+    ["an error", (p: ReturnType<typeof pending>) => p.reject(new Error("server gone"))],
+  ])("leaves a newer reply alone, without a hint, when an older one brings %s", async (_, settleOlder) => {
+    const first = pending();
+    lspSignatureHelp.mockReturnValueOnce(first.promise as never).mockResolvedValueOnce(named("g") as never);
+    const view = editor();
+    triggerSignatureHelp(view, true);
+    view.dispatch({ selection: { anchor: 8 } });
+    triggerSignatureHelp(view, true);
+    await vi.waitFor(() => expect(shown(view)).toBe("g(arg)"));
+    settleOlder(first);
+    await settle();
+    expect(shown(view)).toBe("g(arg)");
+    expect(view.dom.textContent).not.toContain("No parameters");
+    expect(view.dom.textContent).not.toContain("server gone");
+  });
+
+  it("lets a reply through once another source replaced the newer reply's tooltip", async () => {
+    const inside = pending();
+    const a = pending();
+    lspSignatureHelp
+      .mockReturnValueOnce(inside.promise as never)
+      .mockReturnValueOnce(a.promise as never)
+      .mockResolvedValueOnce(named("g") as never);
+    const view = editor();
+    const left = parameterInfoOrLeave(view, 2);
+    view.dispatch({ selection: { anchor: 8 } });
+    triggerSignatureHelp(view, true);
+    triggerSignatureHelp(view, true);
+    await vi.waitFor(() => expect(shown(view)).toBe("g(arg)"));
+    view.dispatch({ selection: { anchor: 2 } });
+    inside.resolve(named("f"));
+    await left;
+    await vi.waitFor(() => expect(shown(view)).toBe("f(arg)"));
+    view.dispatch({ selection: { anchor: 8 } });
+    a.resolve(named("g2"));
+    await vi.waitFor(() => expect(shown(view)).toBe("g2(arg)"));
+  });
+
+  it("shows an older reply asked at the same caret after a newer one", async () => {
+    const first = pending();
+    lspSignatureHelp.mockReturnValueOnce(first.promise as never).mockResolvedValueOnce(named("f") as never);
+    const view = editor();
+    triggerSignatureHelp(view, true);
+    triggerSignatureHelp(view, true);
+    await vi.waitFor(() => expect(shown(view)).toBe("f(arg)"));
+    first.resolve(named("f2"));
+    await vi.waitFor(() => expect(shown(view)).toBe("f2(arg)"));
+  });
+
+  it("orders replies per editor, so a split's reply doesn't hide another's", async () => {
+    const left = pending();
+    lspSignatureHelp.mockReturnValueOnce(left.promise as never).mockResolvedValueOnce(named("g") as never);
+    const a = editor();
+    const b = editor("f(x); g(y)", 8);
+    triggerSignatureHelp(a, true);
+    triggerSignatureHelp(b, true);
+    await vi.waitFor(() => expect(shown(b)).toBe("g(arg)"));
+    left.resolve(named("f"));
+    await vi.waitFor(() => expect(shown(a)).toBe("f(arg)"));
+    expect(shown(b)).toBe("g(arg)");
   });
 });
 

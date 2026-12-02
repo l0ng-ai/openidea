@@ -816,6 +816,23 @@ it("links an attach to the run it debugs, so the run's thread dumps go through t
   expect(extra(1)).toEqual(linked);
 });
 
+it("passes an attachable's extra arguments, such as Xcode's source map, to the adapter", async () => {
+  useProject.setState({ project: { root: "/private/tmp/app" } as never });
+  ipc.debugStart.mockClear();
+  const attachable = {
+    pid: 42,
+    name: "App",
+    commandLine: "",
+    kind: "native",
+    adapter: "lldb-dap",
+    host: null,
+    port: null,
+  };
+  const sourceMap = [["/tmp", "/private/tmp"]];
+  await executeAction("debug.attach", { attachable, process: 5, extra: { sourceMap } });
+  expect(JSON.parse(ipc.debugStart.mock.calls[0]![0].extraJson!)).toEqual({ pid: 42, sourceMap, __openideaRun: 5 });
+});
+
 it("stops the waiting Python container if attaching fails", async () => {
   useProject.setState({ project: { root: "/p" } as never });
   ipc.debugStart.mockResolvedValueOnce({

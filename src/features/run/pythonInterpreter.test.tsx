@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const ipc = vi.hoisted(() => ({
   detect: vi.fn(),
@@ -40,7 +40,7 @@ afterEach(() => {
   ipc.probe.mockReset();
 });
 
-describe("Python run configuration interpreter", () => {
+describe("Python run configuration", () => {
   it("opens configurations made before the dropdown with the choice their command means", () => {
     expect(interpreterChoice({ command: "python3" })).toBe("");
     expect(interpreterChoice({ command: "python.exe" })).toBe("");
@@ -82,6 +82,43 @@ describe("Python run configuration interpreter", () => {
       const params = formParams(config, python)!;
       expect(python.commandLine(params)).toEqual({ command, args: ["main.py"] });
     }
+  });
+
+  it("expands each Python argument onto its own line and saves a single command line", () => {
+    ipc.detect.mockReturnValue([]);
+    const base = newConfigOfType(pythonType, []);
+    const config = withParams(base, { ...base.params, script: "main.py", args: "-d OLD" });
+    const onChange = vi.fn<(config: RunConfig) => void>();
+    const form = (value: RunConfig) => (
+      <ConfigForm config={value} all={[value]} type={pythonType} errors={{}} onChange={onChange} modifyRequest={0} />
+    );
+    const { rerender } = render(form(config));
+    const inline = () => screen.getByRole("textbox", { name: "Arguments" });
+    const expandButton = () => screen.getByRole("button", { name: "Expand (⇧⏎)" });
+    const expand = () => fireEvent.click(expandButton());
+    const dialog = () => within(screen.getByRole("dialog", { name: "Arguments" }));
+    const editor = () => dialog().getByRole("textbox", { name: "Arguments" });
+
+    expand();
+    expect(editor()).toHaveValue("-d\nOLD");
+    const args = '-c "my  config.conf" -d demo';
+    fireEvent.change(editor(), { target: { value: '\n  -c "my  config.conf"\n\n  -d   demo\t\n' } });
+    fireEvent.click(dialog().getByRole("button", { name: "OK" }));
+    const saved = onChange.mock.lastCall![0];
+    expect(saved.args).toEqual(["main.py", "-c", "my  config.conf", "-d", "demo"]);
+    expect(saved.params?.args).toBe(args);
+    rerender(form(saved));
+    expect(inline()).toHaveValue(args);
+
+    fireEvent.change(inline(), { target: { value: `${args} --port 8000 empty\\ value ''` } });
+    const appended = onChange.mock.lastCall![0];
+    expect(appended.args).toEqual([...saved.args, "--port", "8000", "empty value", ""]);
+    rerender(form(appended));
+    expand();
+    expect(editor()).toHaveValue(`-c\n"my  config.conf"\n-d\ndemo\n--port\n8000\nempty\\ value\n''`);
+    fireEvent.change(editor(), { target: { value: "-d discarded" } });
+    fireEvent.click(dialog().getByRole("button", { name: "Cancel" }));
+    expect(onChange).toHaveBeenCalledTimes(2);
   });
 
   it("lists detected interpreters, minus removed ones, and marks a chosen one that is gone", async () => {

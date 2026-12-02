@@ -4,6 +4,10 @@
  * merge and Local History editors, remote operations.
  */
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
+import { installBackendChangelists } from "./backendChangelists";
+import { gateByVcsKind } from "./vcsKind";
+import { registerVcsToolWindow } from "./vcsToolWindow";
+import { installVcsArgContext } from "./vcsArgContext";
 import { installGitEnabledContext, whileGitEnabled } from "@/platform/gitEnabled";
 import { useTodoSettings } from "@/platform/todo";
 import { editorsFor, registerEditorContribution } from "@/editor/api";
@@ -71,6 +75,7 @@ import { installIncomingCheck } from "./incoming";
 import { closeLogTab, installGitLog, selectGitTab, useGitLog } from "./logStore";
 import {
   currentRepoRoot,
+  annotateLabel,
   existsOnDisk,
   installVcsStore,
   onConflictsChanged,
@@ -199,7 +204,7 @@ function conflictsBody(names: string[]): string {
 function registerGitContributions(): () => void {
   const disposers = [
     installIncomingCheck(),
-    registerActions(openOnRemoteActions),
+    registerActions(gateByVcsKind(openOnRemoteActions)),
     registerOpenOnRemote(),
     registerActions(copyRepositoryPathActions),
     registerActions(copyBranchNameActions),
@@ -214,15 +219,8 @@ function registerGitContributions(): () => void {
     registerOverlay({ id: "vcs.syncCommits", component: SyncCommitsPopupHost }),
     activateConflictBanner(),
     trackCommitWindow(),
-    registerToolWindow({
-      id: "git",
-      title: "Git",
-      icon: "toolwindow-git",
-      anchor: "bottom",
-      order: 5,
-      component: lazyComponent(() => import("./GitLog").then((m) => m.GitToolWindow), { prefetch: true }),
-      headerContent: lazyComponent(() => import("./GitLog").then((m) => m.GitTabs)),
-    }),
+    registerVcsToolWindow(),
+    installVcsArgContext(),
     registerEditorContribution({
       id: "vcs.changeMarkers",
       order: 60,
@@ -237,7 +235,7 @@ function registerGitContributions(): () => void {
         const shown = editorsFor(path).some((h) => annotationsShown(h.view));
         return [
           {
-            label: shown ? "Close Annotations" : "Annotate with Git Blame",
+            label: shown ? "Close Annotations" : annotateLabel(path),
             run: () => void executeAction("vcs.annotate", path),
           },
         ];
@@ -436,6 +434,7 @@ export function activate(): () => void {
     activateSettingsPages(),
     registerLocalHistoryActions(),
     installChangelists(),
+    installBackendChangelists(),
     trackOperationContext(),
     registerCompareActions(),
     registerMergeActions(),

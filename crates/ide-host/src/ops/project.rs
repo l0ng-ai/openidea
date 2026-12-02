@@ -116,6 +116,13 @@ pub fn apply_setting(host: &Arc<Host>, window: &str, key: &str) {
     if key == "mcpServer" || key.starts_with("mcpServer.") {
         host.mcp.apply(host);
     }
+    if key == "agents" || key == "agents.automations" || key.starts_with("agents.automations.") {
+        let h = host.clone();
+        host.runtime.spawn_blocking(move || {
+            h.automations.sync_boot_service(&h);
+            h.automations.broadcast_changed(&h);
+        });
+    }
     if key == "terminal" || key.starts_with("terminal.") {
         super::term::apply_output_rate(host, window);
     }
@@ -489,12 +496,14 @@ pub fn set_settings(
             project.agents.notify_mcp_servers_changed();
         }
     }
-    // A skill or memory policy change re-resolves the modes; an idle session restarts to pick them up.
+    // A skill, memory, or agent-plugin policy change re-resolves the modes; an idle session restarts to pick them up.
     if key == "agents"
         || key == "agents.skills"
         || key.starts_with("agents.skills.")
         || key == "agents.memory"
         || key.starts_with("agents.memory.")
+        || key == "agents.plugins"
+        || key.starts_with("agents.plugins.")
     {
         for project in affected() {
             project.agents.notify_mcp_servers_changed();

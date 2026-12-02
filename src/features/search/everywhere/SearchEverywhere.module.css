@@ -147,10 +147,25 @@
   /* `auto`, not `1`: without the preview `.content` has no definite height, and a 0% basis there
      collapses the list in the system WebKit of macOS 15 instead of using its inline height. */
   flex: 1 1 auto;
+  height: var(--se-list-height, auto);
   min-height: 0;
   display: flex;
   flex-direction: column;
   padding: 0 0 8px;
+}
+.dialog[data-resized] {
+  max-height: calc(100vh - 24px);
+}
+.dialog[data-resized] .content {
+  flex: 1 1 0%;
+  min-height: 0;
+}
+.dialog[data-resized] .withPreview {
+  height: auto;
+}
+.dialog[data-resized] .results {
+  flex: 1 1 0%;
+  height: auto;
 }
 .list {
   flex: 1;
@@ -296,7 +311,7 @@
   align-items: center;
   gap: 14px;
   height: 30px;
-  padding: 0 12px;
+  padding: 0 20px 0 12px;
   background: var(--se-bg-header);
   border-top: 1px solid var(--border-popup);
   color: var(--fg-subtle);

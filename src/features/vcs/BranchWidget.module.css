@@ -27,20 +27,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* A long repository name gives way before the branch name does. */
-.repo {
-  flex: 0 100 auto;
-  min-width: 3ch;
-  --toolbar-label-max: 120px;
-  max-width: 120px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--fg-muted);
-}
-.repo::after {
-  content: " /";
-  color: var(--fg-subtle);
-}
 .operation {
   color: var(--warning);
   font-size: var(--fs-tiny);

@@ -125,9 +125,14 @@ function isRunConfig(arg: unknown): arg is RunConfig {
 }
 
 /** `debug.attach`'s argument for a process listed by Attach to Process (a plugin run's child). */
-function isAttachableTarget(
-  arg: unknown,
-): arg is { attachable: AttachableProcess; process?: RunId | null; runConfig?: RunConfig; show?: boolean } {
+function isAttachableTarget(arg: unknown): arg is {
+  attachable: AttachableProcess;
+  process?: RunId | null;
+  runConfig?: RunConfig;
+  show?: boolean;
+  /** Merged into the attach request's arguments (Xcode's `sourceMap`). */
+  extra?: Record<string, unknown>;
+} {
   const a = (arg && typeof arg === "object" ? arg : {}) as { attachable?: Partial<AttachableProcess> };
   return typeof a.attachable?.pid === "number" && typeof a.attachable.kind === "string";
 }
@@ -137,8 +142,14 @@ function isAttachableTarget(
  * Threads then goes through the session, which knows whether the JVM is stopped.
  */
 function linkedToRun(launch: LaunchConfig, run: RunId): LaunchConfig {
+  return withExtra(launch, { __openideaRun: run });
+}
+
+/** `launch` with `more` added to its request arguments. */
+function withExtra(launch: LaunchConfig, more: Record<string, unknown> | undefined): LaunchConfig {
+  if (!more) return launch;
   const extra = launch.extraJson ? (JSON.parse(launch.extraJson) as Record<string, unknown>) : {};
-  return { ...launch, extraJson: JSON.stringify({ ...extra, __openideaRun: run }) };
+  return { ...launch, extraJson: JSON.stringify({ ...extra, ...more }) };
 }
 
 function errorText(e: unknown) {
@@ -736,7 +747,7 @@ export function registerDebugActions(): () => void {
             const root = useProject.getState().project?.root;
             if (!root) return;
             let launch: LaunchConfig;
-            if (isAttachableTarget(arg)) launch = await attachConfig(arg.attachable, root);
+            if (isAttachableTarget(arg)) launch = withExtra(await attachConfig(arg.attachable, root), arg.extra);
             else if (isTargetAttach(arg)) launch = targetAttachConfig(arg, root);
             else if (isJavaAttachTarget(arg)) launch = await javaAttachConfig(arg, root);
             else return;
