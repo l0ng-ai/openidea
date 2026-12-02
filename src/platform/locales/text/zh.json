@@ -9023,6 +9023,8 @@
   "One KEY=VALUE entry per line.": "每行一个 KEY=VALUE 条目。",
   "One Header=Value entry per line.": "每行一个 Header=Value 条目。",
   "Maven project could not be configured": "无法配置 Maven 项目",
+  "Agent Settings": "智能体设置",
+  "Message Actions": "消息操作",
   "MCP Connections…": "MCP 连接…",
   "Configure the MCP servers that agents can use.": "配置智能体可以使用的 MCP 服务器。",
   "Type:": "类型：",

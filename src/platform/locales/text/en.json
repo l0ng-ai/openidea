@@ -2189,6 +2189,8 @@
   "sse (Server-Sent Events)": "sse (Server-Sent Events)",
   "One KEY=VALUE entry per line.": "One KEY=VALUE entry per line.",
   "One Header=Value entry per line.": "One Header=Value entry per line.",
+  "Agent Settings": "Agent Settings",
+  "Message Actions": "Message Actions",
   "MCP Connections…": "MCP Connections…",
   "Configure the MCP servers that agents can use.": "Configure the MCP servers that agents can use.",
   "No matching remote branches": "No matching remote branches",
