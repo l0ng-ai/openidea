@@ -13,3 +13,19 @@ export function startedPort(line: string): number | null {
   const port = Number(m[1]);
   return port > 0 && port < 65536 ? port : null;
 }
+
+/** The context path in the same startup line, e.g. "/api" in "… with context path '/api'". */
+const CONTEXT_PATH = /\bwith context path\s+'([^']*)'/i;
+
+/**
+ * The servlet context path the embedded web server started under, without a
+ * trailing slash. `null` when the line carries none or the app is served from
+ * the root ("/" or "").
+ */
+export function startedContextPath(line: string): string | null {
+  if (!line.includes("with context path")) return null;
+  const m = CONTEXT_PATH.exec(line);
+  if (!m) return null;
+  const path = m[1]!.trim().replace(/\/+$/, "");
+  return path === "" ? null : path.startsWith("/") ? path : `/${path}`;
+}

@@ -26,7 +26,7 @@ import {
   sessionStatus,
 } from "./services";
 import { KIND_OPTIONS, categoryOf } from "./configs";
-import { startedPort } from "@/platform/serverPort";
+import { startedContextPath, startedPort } from "@/platform/serverPort";
 import {
   registerRunConfigType,
   registerRunExecutor,
@@ -330,6 +330,15 @@ describe("embedded web server port", () => {
     expect(startedPort("Tomcat initialized with port 8080 (http)")).toBeNull();
     expect(startedPort("Started DemoApplication in 1.2 seconds")).toBeNull();
     expect(startedPort("Tomcat started on port 99999")).toBeNull();
+  });
+
+  it("reads the context path from the started line", () => {
+    expect(startedContextPath("Tomcat started on port 8080 (http) with context path '/api'")).toBe("/api");
+    expect(startedContextPath("Tomcat started on port 8080 (http) with context path '/api/'")).toBe("/api");
+    expect(startedContextPath("Tomcat started on port 8080 (http) with context path 'api'")).toBe("/api");
+    expect(startedContextPath("Tomcat started on port 8080 (http) with context path '/'")).toBeNull();
+    expect(startedContextPath("Tomcat started on port 8080 (http) with context path ''")).toBeNull();
+    expect(startedContextPath("Netty started on port 9090")).toBeNull();
   });
 });
 
@@ -733,6 +742,16 @@ describe("group batch actions", () => {
     ]);
     choices[1].run();
     expect(openUrl).toHaveBeenCalledWith("http://localhost:8456");
+  });
+
+  it("keeps the servlet context path in the browser URL", async () => {
+    const a = config("a", "spring-boot");
+    useRun.setState({
+      configs: [a],
+      sessions: [session("s1", a, "running", 1, { httpPort: 8123, httpContextPath: "/api" })],
+    });
+    await action("open-browser").run();
+    expect(openUrl).toHaveBeenCalledWith("http://localhost:8123/api");
   });
 });
 

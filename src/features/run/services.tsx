@@ -563,7 +563,9 @@ function browserActions(sessions: readonly ServiceSession[]): ServiceItemAction[
   for (const s of sessions) {
     if (!liveServiceSession(s)) continue;
     const port = (s.run && isLive(s.run) ? s.run.httpPort : undefined) ?? serviceDebugger(s)?.httpPort;
-    if (port && Number.isInteger(port) && port > 0 && port < 65536) urls.set(`http://localhost:${port}`, s.config.name);
+    const contextPath = s.run?.httpContextPath ?? "";
+    if (port && Number.isInteger(port) && port > 0 && port < 65536)
+      urls.set(`http://localhost:${port}${contextPath}`, s.config.name);
   }
   return [
     {

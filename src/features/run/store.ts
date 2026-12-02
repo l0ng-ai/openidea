@@ -77,7 +77,7 @@ import { TerminalOutput } from "./terminalOutput";
 import { typeFor } from "./types";
 import { agentName } from "./agentConfig";
 import { loadRunTemplates } from "./runTemplates";
-import { startedPort } from "@/platform/serverPort";
+import { startedContextPath, startedPort } from "@/platform/serverPort";
 import { tomcatBrowserUrl } from "./tomcat";
 import { gradleBootLaunch, gradleDelegation, gradleTestLaunch } from "./gradleRun";
 import { openUrl } from "./navigate";
@@ -112,6 +112,8 @@ export interface RunSession {
   terminal?: boolean;
   /** The HTTP port the application's embedded web server reported it started on. */
   httpPort?: number;
+  /** The servlet context path that port serves, when it isn't the root. */
+  httpContextPath?: string;
   /** Pinned tab: once finished, a later run opens a new tab instead of taking its place. */
   pinned?: boolean;
   /** Commit checks own these tabs so their output stays available for review. */
@@ -337,12 +339,15 @@ async function reattachRemoteRuns(root: string, knownConfigs: readonly RunConfig
       if (attached.info.pty) rt.terminal = new TerminalOutput();
       rt.lineListeners.push((line) => {
         const port = startedPort(line);
+        const contextPath = startedContextPath(line);
         if (
           port !== null &&
           runtimes.get(sessionId)?.generation === generation &&
           getSession(sessionId)?.httpPort !== port
         )
           patchSession(sessionId, { httpPort: port });
+        if (contextPath !== null && getSession(sessionId)?.httpContextPath !== contextPath)
+          patchSession(sessionId, { httpContextPath: contextPath });
       });
       runtimes.set(sessionId, rt);
       const session: RunSession = {
@@ -1124,6 +1129,9 @@ async function startRunIn(
     const port = startedPort(line);
     if (port !== null && runtimes.get(sessionId)?.generation === generation && getSession(sessionId)?.httpPort !== port)
       patchSession(sessionId, { httpPort: port });
+    const contextPath = startedContextPath(line);
+    if (contextPath !== null && getSession(sessionId)?.httpContextPath !== contextPath)
+      patchSession(sessionId, { httpContextPath: contextPath });
   });
   rt.onExit = options.onExit;
   rt.beforeStop = options.beforeStop;
