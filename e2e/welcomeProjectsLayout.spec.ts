@@ -42,3 +42,34 @@ test("Welcome keeps project search and actions on one row at a narrow width", as
   await expect(more).toBeFocused();
   await expect(search).toHaveValue("tokio");
 });
+
+test("Welcome lists local and remote projects at the same level", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const projectPath = "/src/platform/project.ts";
+    const { useProject } = await import(/* @vite-ignore */ projectPath);
+    useProject.setState({ project: null, lightEdit: false });
+  });
+  const list = page.getByRole("listbox", { name: "Recent projects" });
+  const rows = list.getByRole("option");
+  await expect(rows).toHaveCount(4);
+  await page.evaluate(async () => {
+    const recentPath = "/src/features/welcome/recent.ts";
+    const { useRecent } = await import(/* @vite-ignore */ recentPath);
+    useRecent.setState({
+      groups: [],
+      projects: [
+        { name: "tty7", path: "ssh://macmini/Users/thomas/repo/tty7", branch: null, openedAtMs: 100 },
+        { name: "OpenIDEA", path: "/Users/dev/dev/openidea", branch: null, openedAtMs: 90 },
+        { name: "tty7", path: "/Users/dev/dev/tty7", branch: null, openedAtMs: 80 },
+      ],
+    });
+  });
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(0)).toContainText("macmini:/Users/thomas/repo/tty7");
+  await expect(rows.nth(1)).toContainText("OpenIDEA");
+  await expect(rows.nth(2)).toContainText("~/dev/tty7");
+  await expect(list.locator("[aria-expanded]")).toHaveCount(0);
+  await expect(list.locator("[data-remote-badge]")).toHaveCount(1);
+  const avatars = await rows.evaluateAll((els) => els.map((el) => el.firstElementChild!.getBoundingClientRect().x));
+  expect(avatars).toEqual([avatars[0], avatars[0], avatars[0]]);
+});

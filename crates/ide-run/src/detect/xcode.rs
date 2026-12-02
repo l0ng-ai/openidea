@@ -20,7 +20,7 @@ pub(super) fn is_project(dir: &Path) -> bool {
         })
 }
 
-pub(super) fn detect(dir: &Path, out: &mut Vec<RunConfig>) {
+pub(crate) fn detect(dir: &Path, out: &mut Vec<RunConfig>) {
     let found = schemes(dir);
     let workspace = found
         .iter()
@@ -57,6 +57,17 @@ fn scheme_config(scheme: &XcodeScheme, container: &str) -> RunConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_background_build_builds_what_run_builds_first() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/xcode");
+        let params = crate::xcode::first_run_params(&root).unwrap();
+        assert_eq!(
+            crate::xcode::build_args(&params, None).unwrap(),
+            ["-workspace", "App.xcworkspace", "-scheme", "App", "-configuration", "Staging"]
+        );
+        assert_eq!(crate::xcode::first_run_params(&root.join("App.xcodeproj")), None);
+    }
 
     #[test]
     fn one_configuration_per_scheme_built_through_the_workspace() {

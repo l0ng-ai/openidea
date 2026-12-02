@@ -255,7 +255,7 @@
   "menu.completion": "程式碼自動完成",
   "menu.folding": "摺疊",
   "menu.code.foldSelection": "摺疊所選內容/移除區域",
-  "menu.git": "Git",
+  "menu.git": "{vcs, select, svn {SVN} vcs {VCS} other {Git}}",
   "menu.help": "幫助",
   "menu.mainMenu": "主選單",
   "window.caption.minimize": "最小化",

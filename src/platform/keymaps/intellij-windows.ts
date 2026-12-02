@@ -465,6 +465,8 @@ export const intellijWindows: Record<string, string[]> = {
   "code.expressionTypeInfo": ["Ctrl+Shift+P"],
   "code.implementMethods": ["Ctrl+I"],
   "code.overrideMethods": ["Ctrl+O"],
+  "markdown.preview.increaseFontSize": ["Ctrl+="],
+  "markdown.preview.decreaseFontSize": ["Ctrl+-"],
   "image.zoomIn": ["Ctrl+="],
   "image.zoomOut": ["Ctrl+-"],
   "image.actualSize": ["Ctrl+/"],

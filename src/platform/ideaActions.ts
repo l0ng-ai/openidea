@@ -148,6 +148,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   EditorRightWithSelection: "editor.rightWithSelection",
   EditorLineStartWithSelection: "editor.lineStartWithSelection",
   EditorLineEndWithSelection: "editor.lineEndWithSelection",
+  EditorDeleteLine: "code.deleteLine",
   EditorScrollUp: "editor.scrollUp",
   EditorScrollDown: "editor.scrollDown",
   EditorScrollLeft: "editor.scrollLeft",

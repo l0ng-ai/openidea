@@ -467,6 +467,8 @@ export const intellijMacos: Record<string, string[]> = {
   "code.expressionTypeInfo": ["Ctrl+Shift+P"],
   "code.implementMethods": ["Ctrl+I"],
   "code.overrideMethods": ["Ctrl+O"],
+  "markdown.preview.increaseFontSize": ["Meta+="],
+  "markdown.preview.decreaseFontSize": ["Meta+-"],
   "image.zoomIn": ["Meta+="],
   "image.zoomOut": ["Meta+-"],
   "image.actualSize": ["Meta+/"],

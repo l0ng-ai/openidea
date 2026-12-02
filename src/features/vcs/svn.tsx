@@ -112,8 +112,11 @@ function PropertiesDialog({ path, onClose }: { path: string; onClose: () => void
     setRows((current) => current?.map((row, i) => (i === index ? { ...row, ...change } : row)) ?? null);
   const names = (rows ?? []).map((row) => row.name.trim());
   const invalid = names.some((name, i) => !name || /\s/.test(name) || names.indexOf(name) !== i);
+  // A second Save while the first runs would set every property again.
+  const [saving, setSaving] = useState(false);
   const save = async () => {
-    if (!rows) return;
+    if (!rows || saving) return;
+    setSaving(true);
     const changes = svnPropertyChanges(original, rows);
     const done = await runOp(
       tx("Set Subversion properties"),
@@ -128,6 +131,7 @@ function PropertiesDialog({ path, onClose }: { path: string; onClose: () => void
       { success: changes.length ? tx("Properties saved") : undefined },
     );
     if (done) onClose();
+    else setSaving(false);
   };
   return (
     <Dialog
@@ -136,7 +140,7 @@ function PropertiesDialog({ path, onClose }: { path: string; onClose: () => void
       onClose={onClose}
       width={560}
       buttons={[
-        { label: "Save", role: "default", disabled: !rows || invalid, onClick: () => void save() },
+        { label: "Save", role: "default", disabled: !rows || invalid || saving, onClick: () => void save() },
         { label: "Cancel", role: "cancel" },
       ]}
     >

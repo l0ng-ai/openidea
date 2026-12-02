@@ -17,10 +17,12 @@ import { executeAction, executeActionFrom, getAction, isActionEnabled, isActionK
 import { evaluateWhen, getContext, type ContextKeys } from "./context";
 import { intellijMacos } from "./keymaps/intellij-macos";
 import { intellijWindows } from "./keymaps/intellij-windows";
-import { eclipseMacos } from "./keymaps/eclipse-macos";
-import { eclipseWindows } from "./keymaps/eclipse-windows";
 import { vscodeMacos } from "./keymaps/vscode-macos";
 import { vscodeWindows } from "./keymaps/vscode-windows";
+import { eclipseMacos } from "./keymaps/eclipse-macos";
+import { eclipseWindows } from "./keymaps/eclipse-windows";
+import { netbeansMacos } from "./keymaps/netbeans-macos";
+import { netbeansWindows } from "./keymaps/netbeans-windows";
 import { usePlatform } from "./platformInfo";
 import { tx } from "./i18n";
 import { isImeKey } from "./ime";
@@ -43,6 +45,8 @@ export const PRESETS: Record<string, Keymap> = {
   "vscode-windows": vscodeWindows,
   "eclipse-macos": eclipseMacos,
   "eclipse-windows": eclipseWindows,
+  "netbeans-macos": netbeansMacos,
+  "netbeans-windows": netbeansWindows,
 };
 
 /** Display names of the presets, in menu order. */
@@ -53,6 +57,8 @@ export const PRESET_TITLES: Record<string, string> = {
   "vscode-windows": "VS Code (Windows)",
   "eclipse-macos": "Eclipse (macOS)",
   "eclipse-windows": "Eclipse",
+  "netbeans-macos": "NetBeans (macOS)",
+  "netbeans-windows": "NetBeans",
 };
 
 /** ⌘ held on macOS, Ctrl elsewhere: the modifier of ⌘/Ctrl-click and copy/paste. */

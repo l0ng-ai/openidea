@@ -4,13 +4,20 @@
 //! server: when a trusted project has none, it runs the one on `PATH` (xcode-build-server,
 //! sourcekit-xcode-bsp) to write the config, keeps the config out of Git through
 //! `.git/info/exclude`, then restarts sourcekit-lsp.
+//!
+//! xcode-build-server reads compiler arguments from the latest build log in DerivedData, so
+//! until the project's first build it has none to give. [`xcode_index_build`] runs that build in
+//! the background, the way Run would, so cross-file code insight works without pressing Run.
 use crate::Host;
 use ide_command::command;
-use ide_core::{IdeError, IdeResult};
+use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult, TaskId};
+use ide_run::xcode_index::{self, XcodeIndexBuild};
 use serde::Serialize;
 use specta::Type;
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{LazyLock, Mutex};
 
 /// The generators, in order of preference, and their arguments for `container`.
 const TOOLS: [&str; 2] = ["xcode-build-server", "sourcekit-xcode-bsp"];
@@ -27,23 +34,6 @@ fn tool_args(tool: &str, container: &str, build_root: Option<&Path>) -> Vec<Stri
         args.extend(["--build_root".into(), dir.to_string_lossy().into_owned()]);
     }
     args
-}
-
-/// The DerivedData folder Xcode (and a run) builds `container` in, read from the build settings of
-/// the first scheme in `root`'s projects. Without it xcode-build-server reads the build settings of
-/// the workspace's first scheme, which may be a package's with none (an `IndexError` on a Tuist
-/// workspace whose first scheme is a Swift package). `None` leaves it to xcode-build-server.
-fn build_root(root: &Path, container: &str) -> Option<std::path::PathBuf> {
-    let scheme = ide_run::xcode::schemes(root).into_iter().next()?.name;
-    let flag = if container.ends_with(".xcworkspace") { "-workspace" } else { "-project" };
-    let mut cmd = Command::new("xcodebuild");
-    ide_core::process::prepare(&mut cmd)
-        .args([flag, container, "-scheme", &scheme, "-showBuildSettings", "-json"])
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    let out = cmd.output().ok().filter(|o| o.status.success())?;
-    ide_run::xcode_clean::derived_data_of(&String::from_utf8_lossy(&out.stdout))
 }
 
 /// The config `tool` writes at the project root.
@@ -143,7 +133,11 @@ pub async fn xcode_bsp_generate(host: &Host, window: &str, tool: String, contain
         let mut cmd = Command::new(exe);
         ide_core::process::prepare(&mut cmd)
             // An absolute path: with `--build_root` it is written to the config as given.
-            .args(tool_args(&tool, &root.join(&container).to_string_lossy(), build_root(&root, &container).as_deref()))
+            .args(tool_args(
+                &tool,
+                &root.join(&container).to_string_lossy(),
+                xcode_index::first_scheme_build_root(&root, &container).as_deref(),
+            ))
             .current_dir(&root)
             .env("PATH", &search)
             .stdin(Stdio::null());
@@ -167,7 +161,111 @@ pub async fn xcode_bsp_generate(host: &Host, window: &str, tool: String, contain
     Ok(())
 }
 
-ide_command::domain!(xcode_bsp: xcode_bsp_setup, xcode_bsp_generate);
+#[derive(Clone)]
+struct IndexBuild {
+    cancel: CancellationToken,
+    finished: CancellationToken,
+}
+
+static RUNNING: LazyLock<Mutex<HashMap<PathBuf, IndexBuild>>> = LazyLock::new(Default::default);
+
+/// Lives in the blocking worker until its Xcode processes have exited and been reaped.
+struct RunningIndexBuild {
+    root: PathBuf,
+    build: IndexBuild,
+}
+
+impl RunningIndexBuild {
+    fn start(root: PathBuf, cancel: CancellationToken) -> Option<Self> {
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        if running.contains_key(&root) {
+            return None;
+        }
+        let build = IndexBuild { cancel, finished: CancellationToken::new() };
+        running.insert(root.clone(), build.clone());
+        Some(Self { root, build })
+    }
+}
+
+impl Drop for RunningIndexBuild {
+    fn drop(&mut self) {
+        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.root);
+        self.build.finished.cancel();
+    }
+}
+
+/// Stops the project's background build and waits for its processes before Run, Test or Clean.
+pub(crate) async fn stop_index_build(root: &Path) {
+    let build = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).get(root).cloned();
+    if let Some(build) = build {
+        build.cancel.cancel();
+        build.finished.cancelled().await;
+    }
+}
+
+/// Builds what Run builds (its first configuration, for its destination) at low priority
+/// (`taskpolicy -c utility`), when the project's xcode-build-server config has no build log to
+/// read yet: until then sourcekit-lsp has no compiler arguments, so types from other targets and
+/// packages don't resolve. A cancellable background task; it backs off while Xcode uses the build
+/// folder. Run later builds incrementally on top of it.
+#[command(trust = trusted)]
+pub async fn xcode_index_build(host: &Host, window: &str) -> IdeResult<XcodeIndexBuild> {
+    let project = host.project(window)?;
+    let root = project.root.clone();
+    let Some(build_root) = xcode_index::pending_build_root(&root) else { return Ok(XcodeIndexBuild::NotNeeded) };
+    if !cfg!(target_os = "macos") {
+        return Ok(XcodeIndexBuild::NotNeeded);
+    }
+    let Some(running) = RunningIndexBuild::start(root, project.closed.child_token()) else {
+        return Ok(XcodeIndexBuild::NotNeeded);
+    };
+    let sink = project.sink.clone();
+    let result = super::blocking(move || {
+        let result = index_build(&running.root, &build_root, &sink, &running.build.cancel);
+        drop(running);
+        result
+    })
+    .await?;
+    if matches!(result, XcodeIndexBuild::Built | XcodeIndexBuild::Failed { .. }) {
+        for server in project.lsp.servers().into_iter().filter(|s| s.name == "sourcekit-lsp") {
+            project.lsp.restart(server.id).await?;
+        }
+    }
+    Ok(result)
+}
+
+fn index_build(
+    root: &Path,
+    build_root: &Path,
+    sink: &ide_core::SharedSink,
+    cancel: &CancellationToken,
+) -> IdeResult<XcodeIndexBuild> {
+    let params = ide_run::xcode::first_run_params(root)
+        .ok_or_else(|| IdeError::unavailable("The Xcode project has no scheme to build"))?;
+    let scheme = params.get("scheme").cloned().unwrap_or_default();
+    let task = TaskId::next();
+    let _cancel_handle = ide_core::task::on_cancel(task, {
+        let cancel = cancel.clone();
+        move || cancel.cancel()
+    });
+    let progress = |message: Option<String>, done: bool| {
+        sink.emit(IdeEvent::Task {
+            id: task,
+            title: format!("Building {scheme} for code insight"),
+            message,
+            fraction: None,
+            done,
+            cancellable: !done,
+        });
+    };
+    progress(Some("Reading build settings…".into()), false);
+    let result =
+        xcode_index::build(root, build_root, &params, &|target| progress(Some(target.to_owned()), false), cancel);
+    progress(None, true);
+    result
+}
+
+ide_command::domain!(xcode_bsp: xcode_bsp_setup, xcode_bsp_generate, xcode_index_build);
 
 #[cfg(test)]
 mod tests {
@@ -280,6 +378,19 @@ mod tests {
                 .code()
                 == Some(1)
         );
+    }
+
+    #[tokio::test]
+    async fn a_foreground_run_waits_for_only_its_background_build() {
+        let (a, b) = (PathBuf::from("/a11-test/App"), PathBuf::from("/a11-test/Other"));
+        let mine = RunningIndexBuild::start(a.clone(), CancellationToken::new()).unwrap();
+        let other = RunningIndexBuild::start(b, CancellationToken::new()).unwrap();
+        let stop = tokio::spawn(async move { stop_index_build(&a).await });
+        mine.build.cancel.cancelled().await;
+        assert!(!stop.is_finished(), "foreground waits for the worker to exit");
+        assert!(!other.build.cancel.is_cancelled());
+        drop(mine);
+        stop.await.unwrap();
     }
 
     #[test]

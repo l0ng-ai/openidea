@@ -326,13 +326,11 @@ pub async fn run_start(
     let on_output: Emit<OutputChunk> = Arc::new(move |chunk| {
         let _ = on_output.send(chunk);
     });
-    let cancel = request.map(|id| host.begin_request(id)).unwrap_or_default();
     let operation = config.extras.params.get("plugin.operation").cloned();
     let mut config = config;
-    let agent = match host.project(window) {
-        Ok(project) => host.mcp_agent_runs.launch(&project.root, window, &mut config),
-        Err(_) => None,
-    };
+    let project = host.project(window)?;
+    let agent = host.mcp_agent_runs.launch(&project.root, window, &mut config)?;
+    let cancel = request.map(|id| host.begin_request(id)).unwrap_or_default();
     let on_output = match &agent {
         Some(agent) => agent.wrap_output(on_output),
         None => on_output,
@@ -550,6 +548,9 @@ async fn start_inner(
         })
         .await
         .map_err(|e| IdeError::internal(e.to_string()))??;
+    }
+    if matches!(config.kind.as_str(), "xcode" | "xcode-test" | ide_run::xcode_clean::KIND) {
+        super::xcode_bsp::stop_index_build(&project.root).await;
     }
     let xcode_container = matches!(config.kind.as_str(), "xcode" | "xcode-test")
         .then(|| xcode_container(&config).map(|c| run_dir.join(c)))

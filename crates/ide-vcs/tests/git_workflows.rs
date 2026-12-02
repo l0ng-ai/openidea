@@ -3710,11 +3710,18 @@ fn blocked_restore_keeps_the_deletion_record_for_the_next_attempt() {
     assert!(!fx.exists(".git/openidea-saved-deletions"));
 }
 
+/// A folder and file name whose 700 paths overflow one command line (32,000 chars on Windows,
+/// 120,000 elsewhere), while each absolute path stays within Windows' 260-char `MAX_PATH`,
+/// which Git for Windows enforces without `core.longpaths`.
+fn overlong_names() -> (String, String) {
+    if cfg!(windows) { ("f".repeat(40), "n".repeat(60)) } else { ("f".repeat(100), "n".repeat(110)) }
+}
+
 #[test]
 fn pull_keeps_more_deleted_new_files_than_one_command_line_holds_deleted() {
     let (fx, bare) = Fixture::with_origin();
-    let folder = "f".repeat(100);
-    let paths: Vec<String> = (0..700).map(|i| format!("{folder}/{i:04}-{}.txt", "n".repeat(110))).collect();
+    let (folder, name) = overlong_names();
+    let paths: Vec<String> = (0..700).map(|i| format!("{folder}/{i:04}-{name}.txt")).collect();
     for path in &paths {
         fx.write(path, "new\n");
     }
@@ -3763,8 +3770,8 @@ fn deleting_more_added_files_than_one_command_line_holds_drops_them_all() {
     let fx = Fixture::new();
     fx.write("base.txt", "base\n");
     fx.commit_all("base");
-    let folder = "f".repeat(100);
-    let paths: Vec<PathBuf> = (0..700).map(|i| fx.path(&format!("{folder}/{i:04}-{}.txt", "n".repeat(110)))).collect();
+    let (folder, name) = overlong_names();
+    let paths: Vec<PathBuf> = (0..700).map(|i| fx.path(&format!("{folder}/{i:04}-{name}.txt"))).collect();
     for path in &paths {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "new\n").unwrap();

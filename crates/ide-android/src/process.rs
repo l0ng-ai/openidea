@@ -63,7 +63,7 @@ pub(crate) fn stream_batched<T>(
         }
     }
     flush(&mut batch, on_batch);
-    Ok((lines.finish(cancel)?, stderr_tail))
+    Ok((lines.finish(cancel)?.success(), stderr_tail))
 }
 
 #[cfg(all(test, unix))]

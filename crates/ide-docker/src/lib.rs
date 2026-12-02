@@ -193,6 +193,25 @@ pub fn snapshot(ep: &DockerEndpoint) -> DockerSnapshot {
     snap
 }
 
+/// The containers (running or not) that carry every label in `labels`, each `key=value` (or
+/// just `key`): `docker ps --all --filter label=…`.
+pub fn containers(ep: &DockerEndpoint, labels: &[String]) -> IdeResult<Vec<DockerContainer>> {
+    if docker_executable().is_none()
+        && let Some(listed) = engine::containers(ep, QUICK)
+    {
+        let has = |c: &DockerContainer, label: &String| match label.split_once('=') {
+            Some((key, value)) => c.labels.get(key).is_some_and(|v| v == value),
+            None => c.labels.contains_key(label),
+        };
+        return listed.map(|all| all.into_iter().filter(|c| labels.iter().all(|l| has(c, l))).collect());
+    }
+    let filters: Vec<String> = labels.iter().flat_map(|l| ["--filter".to_owned(), format!("label={l}")]).collect();
+    let mut args: Vec<&str> = vec!["ps", "--all", "--no-trunc"];
+    args.extend(filters.iter().map(String::as_str));
+    args.extend(["--format", PS_FORMAT]);
+    run(ep, &args, QUICK).map(|text| parse_containers(&text))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ContainerOp {

@@ -72,11 +72,15 @@ describe("standalone .NET tool window removal", () => {
       "dotnet.restore /repo/src/App/App.csproj",
       "dotnet.clean /repo/src/App/App.csproj",
       "separator",
+      "dotnet.project.addReference [object Object]",
+      "separator",
     ]);
     expect(actions("/repo/Demo.sln")).toEqual([
       "dotnet.build /repo/Demo.sln",
       "dotnet.restore /repo/Demo.sln",
       "dotnet.clean /repo/Demo.sln",
+      "separator",
+      "dotnet.solution.addProject [object Object]",
       "separator",
     ]);
     expect(actions("/repo/src/App/Program.cs")).toEqual([]);

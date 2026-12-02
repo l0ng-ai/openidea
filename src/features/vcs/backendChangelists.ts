@@ -155,6 +155,7 @@ export function installBackendChangelists(): () => void {
     // One after another: each move takes its working copy's lock. A move that fails leaves its
     // files as the working copy has them, to try again; the others still go.
     const failures: string[] = [];
+    const moved = new Set<(typeof jobs)[number]>();
     await jobs.reduce(async (done, job) => {
       await done;
       try {
@@ -164,6 +165,7 @@ export function installBackendChangelists(): () => void {
             : (ids.get(job.root)?.get(job.name) ??
               (await call(commands.vcsBackendChangelistCreate(job.root, job.name, ""))));
         await call(commands.vcsBackendChangelistMove(job.paths, id));
+        moved.add(job);
         for (const rel of job.rels) {
           if (job.name === null) next.delete(rel);
           else next.set(rel, job.name);
@@ -186,8 +188,9 @@ export function installBackendChangelists(): () => void {
         () => false,
       );
       for (const job of jobs) {
-        // Not read again: nothing is known to be refused.
-        if (!read || !into.has(job.root) || job.name === null) continue;
+        // Not read again: nothing is known to be refused. A move that failed is tried again,
+        // not taken as refused because another move in its working copy went through.
+        if (!read || !into.has(job.root) || job.name === null || !moved.has(job)) continue;
         for (const rel of job.rels) {
           if (after.get(rel) === job.name) continue;
           refused.add(rel);

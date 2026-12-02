@@ -470,6 +470,8 @@ export const vscodeMacos: Record<string, string[]> = {
   "code.expressionTypeInfo": [],
   "code.implementMethods": [],
   "code.overrideMethods": [],
+  "markdown.preview.increaseFontSize": [],
+  "markdown.preview.decreaseFontSize": [],
   "image.zoomIn": [],
   "image.zoomOut": [],
   "image.actualSize": [],
