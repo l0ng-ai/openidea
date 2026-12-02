@@ -15,6 +15,7 @@ import { useProject } from "@/platform/project";
 import { EDIT_SCOPES_ACTION } from "@/platform/search";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import {
+  maybeEditorService,
   onSearchCategoriesChanged,
   provideFindResults,
   registerMenuGroup,
@@ -533,6 +534,11 @@ export function activate(): void | (() => void) {
             updateBookmarks((list) => toggleBookmark(list, path, line, lineText(path, line)));
             return;
           }
+          if (focusedCellEditor()) {
+            const path = maybeEditorService()?.activePath();
+            if (path && !isVirtualUri(path)) updateBookmarkData((d) => togglePathBookmarks(d, [{ path, dir: false }]));
+            return;
+          }
           const at = caretLine();
           if (!at) return;
           const description = selectionDescription();
@@ -547,10 +553,13 @@ export function activate(): void | (() => void) {
         when: "projectOpen",
         run: ({ arg }) => {
           const given = (arg as { targets?: unknown } | undefined)?.targets;
+          const activePath = focusedCellEditor()
+            ? maybeEditorService()?.activePath()
+            : (activeEditor()?.ctx.path ?? maybeEditorService()?.activePath());
           const targets = Array.isArray(given)
             ? given.filter((t): t is { path: string; dir: boolean } => typeof t?.path === "string")
-            : activeEditor()
-              ? [{ path: activeEditor()!.ctx.path, dir: false }]
+            : activePath && !isVirtualUri(activePath)
+              ? [{ path: activePath, dir: false }]
               : [];
           updateBookmarkData((d) =>
             togglePathBookmarks(

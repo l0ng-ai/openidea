@@ -695,8 +695,33 @@ function pathWithLines(state: EditorState, path: string, kind: "relative" | "abs
 }
 
 function copyPathReferencePopup(view: EditorView, slot: EditorSlot | null) {
-  // The popup's items resolve against the open document; a notebook cell has none.
-  if (!slot) return;
+  if (!slot) {
+    // A notebook cell has no text EditorSlot: offer the active tab's file path flavours
+    // without line numbers or symbol references (cell lines are not lines of the .ipynb file).
+    const path = editorController().activeInput()?.path;
+    if (!path) return;
+    const flavours = [
+      { id: "project.copyAbsolutePath", label: "Absolute Path", value: pathToCopy("absolute", path) },
+      { id: "project.copyFileName", label: "File Name", value: pathToCopy("name", path) },
+      { id: "project.copyRelativePath", label: "Path From Content Root", value: pathToCopy("relative", path) },
+      { id: "project.copySourceRootPath", label: "Path From Source Root", value: pathToCopy("source", path) },
+    ];
+    openPopup(
+      copyPathPopup(
+        caretAnchor(view, view.state.selection.main.head),
+        flavours.map((f) => ({
+          id: f.id,
+          label: f.label,
+          preview: f.value,
+          run: () => {
+            void executeAction(f.id, path);
+          },
+        })),
+        { paths: [path] },
+      ),
+    );
+    return;
+  }
   const path = slot.model.path;
   const flavours = [
     { id: "project.copyAbsolutePath", label: "Absolute Path", value: pathToCopy("absolute", path) },
