@@ -699,10 +699,11 @@
   gap: var(--space-2);
 }
 .configFields {
+  --run-config-columns: 150px minmax(0, 1fr);
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+  grid-template-columns: var(--run-config-columns);
   grid-template-rows: [notice] auto [header] auto [options] minmax(0, 1fr);
   column-gap: var(--space-3);
   min-width: 0;
@@ -727,7 +728,9 @@
 .formSettings {
   display: grid;
   grid-row: options;
-  grid-template-columns: subgrid;
+  /* WebKit can shift subgrid tracks when this grid has a vertical scrollbar. */
+  grid-template-columns: var(--run-config-columns);
+  column-gap: var(--space-3);
   row-gap: var(--space-2);
   align-content: start;
   overflow: auto;
@@ -1174,7 +1177,9 @@
 }
 
 @container run-config-content (max-width: 360px) {
-  .configFields,
+  .configFields {
+    --run-config-columns: minmax(0, 1fr);
+  }
   .editForm > .field {
     grid-template-columns: minmax(0, 1fr);
   }

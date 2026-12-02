@@ -285,16 +285,47 @@ test("run configuration sidebar resizes with mouse and keyboard and remembers th
   await expect.poll(async () => (await sidebar.boundingBox())!.width).toBeLessThan(resized);
 });
 
-test("run configuration fields share a control column including the name", async ({ workbench: page }) => {
-  await openConfigurations(page);
+test("Python configuration fields stay aligned with long arguments when resizing", async ({ workbench: page }) => {
+  const args = '-c "conf/development settings.conf" -d DEMO_DEVELOPMENT -u demo_module --log-level debug';
+  await page.evaluate(async (args) => {
+    const store = "/src/features/run/store.ts";
+    const types = "/src/features/run/types.ts";
+    const { useRun } = await import(/* @vite-ignore */ store);
+    const { newConfigOfType, typeFor, withParams } = await import(/* @vite-ignore */ types);
+    const type = typeFor("python")!;
+    const base = newConfigOfType(type, []);
+    const config = withParams(
+      { ...base, name: "Python demo", target: "development", env: { APP_ENV: "development" } },
+      { ...base.params, script: "src/main.py", args },
+      type,
+    );
+    useRun.setState({ configs: [config], selectedId: config.id, loaded: true, editorOpen: true });
+  }, args);
+
   const dialog = page.getByRole("dialog", { name: "Run/Debug Configurations", exact: true });
-  const fields = ["Name", "Command", "Working directory"].map((name) =>
+  const content = dialog.locator("#run-config-content");
+  const argumentField = dialog.getByRole("textbox", { name: "Arguments", exact: true });
+  const fields = ["Name", "Arguments", "Working directory", "Environment variables"].map((name) =>
     dialog.getByRole("textbox", { name, exact: true }),
   );
   for (const field of fields) await expect(field).toBeVisible();
+  await expect(argumentField).toHaveValue(args);
+  const initial = (await content.boundingBox())!;
+  const argumentsBeforeResize = (await argumentField.boundingBox())!;
+  const offset = argumentsBeforeResize.x - initial.x;
+
+  const grip = (await dialog.getByRole("separator", { name: "Resize", exact: true }).boundingBox())!;
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(grip.x - 160, grip.y - 180, { steps: 5 });
+  await page.mouse.up();
+
+  const resized = (await content.boundingBox())!;
+  expect(resized.width).toBeLessThan(initial.width);
+  expect((await argumentField.boundingBox())!.width).toBeLessThan(argumentsBeforeResize.width);
   const boxes = await Promise.all(fields.map((field) => field.boundingBox()));
-  for (const box of boxes) expect(box!.x).toBeCloseTo(boxes[0]!.x, 0);
-  expect(boxes[0]!.width).toBeGreaterThan(80);
+  for (const box of boxes) expect(box!.x - resized.x).toBeCloseTo(offset, 0);
+  await expect(argumentField).toHaveValue(args);
 });
 
 test("resizing the configuration dialog grows its panes and keeps the footer visible", async ({ workbench: page }) => {
