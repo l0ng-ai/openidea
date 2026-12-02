@@ -841,7 +841,7 @@ function menu(item: ServiceTreeItem): MenuItem[] {
         },
       },
     );
-    if (currentEffectiveTypes().includes(kind))
+    if (currentTypes().includes(kind))
       items.push({ label: "Remove from Services", icon: "close", run: () => removeType(kind) });
   }
   if (r.config) {
