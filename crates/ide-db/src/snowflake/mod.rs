@@ -695,14 +695,15 @@ impl SnowflakePool {
         let switch = use_kind(sql);
         // A `USE` needs no schema to run in, and may be what makes the schema reachable. Ending a
         // transaction needs none either, and must not fail because the schema is gone meanwhile.
-        let context = match first_word(sql).as_str() {
+        let first = first_word(sql);
+        let context = match first.as_str() {
             "USE" => {
                 // The role being left may use this schema and the next one may not: the session
                 // goes there first, and stays there, as a session of its own would. Refused: the
                 // new role may be the one that can.
                 if switch == Some(Use::Role)
                     && let Err(error) = self.enter(schema, cancel).await
-                    && error.kind == ErrorKind::Cancelled
+                    && error.kind != ErrorKind::InvalidInput
                 {
                     return Err(error);
                 }
@@ -717,7 +718,7 @@ impl SnowflakePool {
         // These can move the session to another database or schema. A role or a warehouse does
         // not: the schema is not asked for again, which the new role may not be allowed to use
         // while its statements name what they read in full.
-        let moves = switch == Some(Use::Place) || matches!(first_word(sql).as_str(), "CALL" | "EXECUTE");
+        let moves = switch == Some(Use::Place) || matches!(first.as_str(), "CALL" | "EXECUTE");
         let result = self.statement(sql, skip, max_rows, Lost::Enter(context.as_deref()), cancel).await;
         if moves {
             *self.lane().context.lock() = None;
@@ -748,23 +749,22 @@ impl SnowflakePool {
         if let Some(wanted) = self.context(schema)
             && self.lane().context.lock().as_deref() != Some(wanted.as_str())
         {
-            let was = self.lane().context.lock().take();
             // Refused (the session's role may not use this database or schema): the statement
             // does not run, since the session is still wherever it was, which may be another
             // target's database. Tried again with the next statement.
             if let Err(error) = self.statement(&wanted, 0, 0, Lost::Enter(None), cancel).await {
                 // Snowflake's own refusal leaves the session where it was known to be; after
                 // anything else (cancelled, the session lost) it may be anywhere.
-                if error.kind == ErrorKind::InvalidInput {
-                    *self.lane().context.lock() = was;
+                if error.kind != ErrorKind::InvalidInput {
+                    *self.lane().context.lock() = None;
                 }
+                let hint = if error.kind == ErrorKind::InvalidInput {
+                    "\nChoose a schema the current role can use, or switch roles."
+                } else {
+                    ""
+                };
                 return Err(IdeError {
-                    message: format!(
-                        "{wanted} failed, so the statement was not run: {}\nThe session is in another \
-                         database or schema, and its role may not use this one: choose one it may use \
-                         in the console, or switch the role.",
-                        error.message
-                    ),
+                    message: format!("{wanted} failed, so the statement was not run: {}{hint}", error.message),
                     ..error
                 });
             }

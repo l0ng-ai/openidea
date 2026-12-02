@@ -260,12 +260,16 @@ pub(crate) async fn session(pool: &SnowflakePool) -> IdeResult<crate::SessionCon
     // The consoles' session: `USE WAREHOUSE` / `USE ROLE` there is what the pickers show.
     let sql = "SELECT CURRENT_WAREHOUSE(), CURRENT_ROLE(), CURRENT_AVAILABLE_ROLES()";
     // It names no table: the role just switched to may not use this target's schema.
-    let current = pool.execute_here(sql, 1, &CancellationToken::new()).await?.rows;
+    let cancel = CancellationToken::new();
+    let current = pool.execute_here(sql, 1, &cancel).await?.rows;
     let cell = |i: usize| current.first().and_then(|r| r.get(i).cloned().flatten()).unwrap_or_default();
     let mut roles: Vec<String> = serde_json::from_str(&cell(2)).unwrap_or_default();
     roles.sort();
-    let warehouses = match show(pool, "SHOW WAREHOUSES").await {
-        Ok(shown) => shown.values("name").flatten().map(str::to_owned).collect(),
+    let warehouses = match pool.execute_here("SHOW WAREHOUSES", MAX_ROWS, &cancel).await {
+        Ok(result) => {
+            let shown = Shown { columns: result.columns.into_iter().map(|c| c.name).collect(), rows: result.rows };
+            shown.values("name").flatten().map(str::to_owned).collect()
+        }
         Err(_) => Vec::new(),
     };
     Ok(crate::SessionContext { warehouse: cell(0), role: cell(1), warehouses, roles })
