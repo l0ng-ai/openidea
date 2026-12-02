@@ -817,6 +817,12 @@ export const commands = {
 	 *  the next request.
 	 */
 	flutterWidgetPreviewUrl: () => typedError<string, IdeError>(__TAURI_INVOKE("flutter_widget_preview_url")),
+	/**
+	 *  Resolves symlinks for a path inside the window's project roots and returns its canonical path.
+	 *  Rejects relative paths, `..` parent traversal, and paths outside those roots before touching
+	 *  the filesystem, and rejects symlink targets that canonicalize outside those roots.
+	 */
+	fsCanonicalize: (path: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("fs_canonicalize", { path })),
 	fsCompareDirectories: (left: string, right: string, mode: DirectoryCompareMode, request: RequestId, onProgress: Channel<DirectoryCompareProgress>) => typedError<DirectoryCompareEntry[], IdeError>(__TAURI_INVOKE("fs_compare_directories", { left, right, mode, request, onProgress })),
 	fsCopy: (from: string, to: string) => typedError<null, IdeError>(__TAURI_INVOKE("fs_copy", { from, to })),
 	fsCopyMerge: (sourceRoot: string, destinationRoot: string, path: string, overwrite: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("fs_copy_merge", { sourceRoot, destinationRoot, path, overwrite })),
@@ -11283,6 +11289,11 @@ export type MarkdownSettings = {
 	/**  Preview (and notebook Markdown cell) font size in px; unset follows the editor font size. */
 	previewFontSize?: number | null,
 	/**
+	 *  Whether `.mdx` previews ask before running JSX components/imports, run automatically in
+	 *  trusted projects, or stay in static safe mode.
+	 */
+	mdxExecution?: MdxExecutionPolicy,
+	/**
 	 *  "Detect commands that can be run right from Markdown files": gutter run icons on
 	 *  shell code blocks and on command lines in code blocks.
 	 */
@@ -11778,6 +11789,8 @@ background?: boolean } | { type: "openFile"; path: IpcPath; line: number | null;
 { type: "removeBreakpoints"; path: string | null; line: number | null } | 
 /**  Flushes the editor's pending breakpoint syncs before an agent reads the backend list. */
 { type: "flushBreakpoints" };
+
+export type MdxExecutionPolicy = "ask" | "trusted" | "off";
 
 /**  Answer of `readMemory`: `data` starts at `address`; the `unreadable_bytes` after it could not be read. */
 export type MemoryBlock = {
