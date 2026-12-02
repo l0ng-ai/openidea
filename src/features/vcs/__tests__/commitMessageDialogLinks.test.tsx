@@ -80,6 +80,7 @@ describe("commit hash links (#7554)", () => {
     screen.getByLabelText("Editor").focus();
     await act(async () => resolve(true));
     expect(screen.getByLabelText("Editor")).toHaveFocus();
+    expect(mocks.notify).not.toHaveBeenCalled();
   });
 
   it("reports a hash that is not in the log", async () => {

@@ -170,9 +170,10 @@ function CommitMessageDialog({ commits, onClose }: { commits: readonly Commit[];
   const goToLink = (rev: string, repo: string | null) => {
     onClose();
     void goToRef(rev, repo).then((found) => {
-      if (found && (!document.activeElement || document.activeElement === document.body))
+      if (!found)
+        notifications().notify({ group: "vcs", level: "warning", title: `'${rev}' was not found in the log` });
+      else if (!document.activeElement || document.activeElement === document.body)
         document.querySelector<HTMLElement>("[data-vcs-log-commits][data-active]")?.focus({ preventScroll: true });
-      else notifications().notify({ group: "vcs", level: "warning", title: `'${rev}' was not found in the log` });
     });
   };
   return (
