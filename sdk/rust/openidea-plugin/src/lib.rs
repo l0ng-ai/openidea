@@ -55,6 +55,7 @@ pub mod search;
 pub mod semantic_tokens;
 pub mod sse;
 pub mod syntax;
+pub mod syntax_decorations;
 pub mod text;
 mod types;
 pub mod views;
@@ -250,6 +251,17 @@ pub mod inlay_bindings {
 
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
+pub mod syntax_decoration_bindings {
+    wit_bindgen::generate!({
+        world: "syntax-decorations", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_syntax_decorations_world",
+        default_bindings_module: "openidea_plugin::syntax_decoration_bindings",
+        with: { "openidea:plugin/types@1.20.0": crate::bindings::openidea::plugin::types },
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
 pub mod file_actions_bindings {
     wit_bindgen::generate!({
         world: "file-actions-provider", path: "wit", pub_export_macro: true,
@@ -386,6 +398,9 @@ macro_rules! __optional_exports {
     };
     (inlay_hints, $plugin:ty, $component:ident) => {
         $crate::__inlay_hints_exports!($plugin, $component);
+    };
+    (syntax_decorations, $plugin:ty, $component:ident) => {
+        $crate::__syntax_decorations_exports!($plugin, $component);
     };
     (syntax, $plugin:ty, $component:ident) => {
         impl $crate::syntax_bindings::exports::openidea::plugin::syntax_provider::Guest for $component {
@@ -750,6 +765,30 @@ macro_rules! __inlay_hints_exports {
     };
 }
 
+/// `register_plugin!(T, syntax_decorations)`: `T` also exports
+/// [`SyntaxDecorations`](crate::syntax_decorations::SyntaxDecorations).
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __syntax_decorations_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::syntax_decoration_bindings::exports::openidea::plugin::syntax_decorations_provider::Guest
+            for $component
+        {
+            fn syntax_decorations(
+                request: $crate::syntax_decoration_bindings::exports::openidea::plugin::syntax_decorations_provider::DecorationRequest,
+            ) -> ::std::vec::Vec<
+                $crate::syntax_decoration_bindings::exports::openidea::plugin::syntax_decorations_provider::SyntaxMark,
+            > {
+                $crate::__rt::syntax_decorations::<$plugin>(request)
+            }
+        }
+        $crate::syntax_decoration_bindings::__export_syntax_decorations_world!(
+            $component with_types_in $crate::syntax_decoration_bindings
+        );
+    };
+}
+
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __plugin_exports {
@@ -1042,6 +1081,38 @@ pub mod __rt {
         let doc = crate::providers::Document { path: d.path, language: d.language, version: d.version, text: d.text };
         with::<T, _>(|p| p.hover(&doc, at(pos)))
             .map(|h| w::HoverContent { markdown: h.markdown, range: h.range.map(crate::host::__range_to) })
+    }
+
+    pub fn syntax_decorations<T: Plugin + crate::syntax_decorations::SyntaxDecorations + Default>(
+        request: crate::syntax_decoration_bindings::exports::openidea::plugin::syntax_decorations_provider::DecorationRequest,
+    ) -> Vec<crate::syntax_decoration_bindings::exports::openidea::plugin::syntax_decorations_provider::SyntaxMark>
+    {
+        use crate::syntax_decoration_bindings::exports::openidea::plugin::syntax_decorations_provider as w;
+        let request = crate::syntax_decorations::SyntaxDecorationRequest {
+            document: crate::syntax_decorations::SyntaxDocument {
+                path: request.document.path,
+                language: request.document.language,
+                version: request.document.version,
+            },
+            ranges: request.ranges.into_iter().map(crate::host::__range_from).collect(),
+            nodes: request
+                .nodes
+                .into_iter()
+                .map(|n| crate::syntax_decorations::SyntaxNode {
+                    name: n.name,
+                    range: crate::host::__range_from(n.range),
+                    parent: n.parent,
+                })
+                .collect(),
+        };
+        with::<T, _>(|p| p.syntax_decorations(&request))
+            .into_iter()
+            .map(|m| w::SyntaxMark {
+                range: crate::host::__range_to(m.range),
+                token: m.token,
+                foreground: m.foreground.map(|f| w::SyntaxForeground { dark: f.dark, light: f.light }),
+            })
+            .collect()
     }
 
     pub fn inlay_hints<T: Plugin + crate::inlay_hints::InlayHints + Default>(
