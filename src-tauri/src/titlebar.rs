@@ -491,12 +491,16 @@ pub fn set_height(window: &tauri::WebviewWindow, height: f64) -> tauri::Result<(
     })
 }
 
-/// Whether any of `windows` is in native full screen or still entering or leaving it.
-pub fn any_in_fullscreen(windows: &[tauri::WebviewWindow]) -> tauri::Result<bool> {
-    let Some(first) = windows.first() else { return Ok(false) };
+/// For each of `windows`: whether it is in native full screen or on its way in or out, and whether
+/// it is leaving (from `willExit` to `didExit`).
+pub fn fullscreen_states(windows: &[tauri::WebviewWindow]) -> tauri::Result<Vec<(bool, bool)>> {
+    let Some(first) = windows.first() else { return Ok(Vec::new()) };
     let labels: Vec<String> = windows.iter().map(|w| w.label().to_owned()).collect();
     let check = move || {
-        WINDOWS.with_borrow(|tracked| labels.iter().any(|l| tracked.get(l).is_some_and(|t| t.state.entered.get())))
+        WINDOWS.with_borrow(|tracked| {
+            let state = |l: &String| tracked.get(l).map(|t| (t.state.entered.get(), t.state.leaving.get()));
+            labels.iter().map(|l| state(l).unwrap_or_default()).collect()
+        })
     };
     if MainThreadMarker::new().is_some() {
         return Ok(check());

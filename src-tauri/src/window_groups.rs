@@ -147,12 +147,19 @@ pub async fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
     if members.len() < 2 || !members.iter().any(|label| label == caller) {
         return Err(IdeError::invalid("Open at least two project windows to create a window group"));
     }
+    // Windows in full screen, or already leaving it (another Merge All, the user): an `entered`
+    // left over from a failed entry is neither, so it cannot hold Merge All up.
     #[cfg(target_os = "macos")]
-    let leaving: Vec<_> = members
-        .iter()
-        .filter_map(|label| app.get_webview_window(label))
-        .filter(|w| w.is_fullscreen().unwrap_or(false))
-        .collect();
+    let leaving: Vec<_> = {
+        let windows: Vec<_> = members.iter().filter_map(|label| app.get_webview_window(label)).collect();
+        let states = crate::titlebar::fullscreen_states(&windows).map_err(|e| IdeError::internal(e.to_string()))?;
+        windows
+            .into_iter()
+            .zip(states)
+            .filter(|(w, (_, leaving))| *leaving || w.is_fullscreen().unwrap_or(false))
+            .map(|(w, _)| w)
+            .collect()
+    };
     // Native fullscreen puts each window in a separate Space; leave it before grouping.
     for label in &members {
         if let Some(window) = app.get_webview_window(label) {
@@ -164,7 +171,11 @@ pub async fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
     #[cfg(target_os = "macos")]
     if !leaving.is_empty() {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while crate::titlebar::any_in_fullscreen(&leaving).map_err(|e| IdeError::internal(e.to_string()))? {
+        while crate::titlebar::fullscreen_states(&leaving)
+            .map_err(|e| IdeError::internal(e.to_string()))?
+            .iter()
+            .any(|(entered, _)| *entered)
+        {
             if std::time::Instant::now() >= deadline {
                 return Err(IdeError::invalid("Project windows are still leaving full screen"));
             }
