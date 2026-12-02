@@ -8,6 +8,9 @@ import { checkUpdates, refreshCentral, resetCentral, useCentral } from "./centra
 import { type Sandbox, cliSdks, sandbox } from "./cliTestkit";
 import { changePackage, resetDotnet, useDotnet } from "./store";
 
+// Each test packs or restores with the real CLI, slower on a loaded machine.
+vi.setConfig({ testTimeout: 240_000 });
+
 const sdks = cliSdks();
 it.runIf(sdks.length === 0)("has no SDK 10 or 11 here (CI fails on this)", () => {
   expect(process.env.CI).toBeFalsy();
