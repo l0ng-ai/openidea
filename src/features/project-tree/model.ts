@@ -388,32 +388,7 @@ export function withExtraRoots(
   };
   const add = (extra: ExtraRoot, parentKey: string | null, readOnly: boolean): ProjectNode | null => {
     const ro = readOnly || !!extra.readOnly;
-    if (extra.file && extra.path !== undefined && extra.children) {
-      // A file that also expands (a project with its Dependencies): keyed like a file leaf, a folder to the tree.
-      const ns = parentKey ? parentKey.slice(GROUP_PREFIX.length) : (extra.id ?? extra.label);
-      const key = libKey(ns, extra.path);
-      if (out.byKey.has(key)) return null;
-      const node: ProjectNode = {
-        key,
-        path: extra.path,
-        chain: [],
-        label: extra.label,
-        dir: true,
-        root: !parentKey,
-        entry: null,
-        ignored: false,
-        excluded: false,
-        symlink: false,
-        icon: extra.icon,
-        detail: extra.detail,
-      };
-      if (ro) node.readOnly = true;
-      out.byKey.set(key, node);
-      const built = extra.children.map((c) => add(c, key, ro)).filter((n): n is ProjectNode => !!n);
-      out.children.set(key, built);
-      return node;
-    }
-    if (extra.file && extra.path !== undefined && !extra.children) {
+    if (extra.file && extra.path !== undefined) {
       // A file leaf is keyed in its group's namespace (like a library folder): the
       // same file also shows in its own folder below the project, and `pathOfKey`
       // still resolves the leaf to the real path for selection and context menus.
@@ -436,6 +411,10 @@ export function withExtraRoots(
       };
       if (ro) node.readOnly = true;
       out.byKey.set(key, node);
+      if (extra.children) {
+        const built = extra.children.map((child) => add(child, key, ro)).filter((node): node is ProjectNode => !!node);
+        out.children.set(key, built);
+      }
       return node;
     }
     if (extra.path !== undefined && !extra.children) {
@@ -650,10 +629,10 @@ export function visibleInfo(model: TreeModel, expanded: ReadonlySet<string>): Vi
   const walk = (nodes: readonly ProjectNode[]) => {
     for (const n of nodes) {
       visible.add(n.key);
-      if (!n.dir || !expanded.has(n.key)) continue;
+      if (!expanded.has(n.key)) continue;
       const kids = model.children.get(n.key);
       if (kids) walk(kids);
-      else pending.push(n.path);
+      else if (n.dir) pending.push(n.path);
     }
   };
   walk(model.roots);

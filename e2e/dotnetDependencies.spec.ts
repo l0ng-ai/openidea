@@ -31,11 +31,12 @@ test("a project lists its packages, projects, frameworks and analyzers under Dep
         projects: [
           project("/dev/acme-api/App/App.csproj", "App", {
             packages: [{ id: "Newtonsoft.Json", version: "13.0.3" }],
-            references: ["/dev/acme-api/Core/Core.csproj"],
+            references: ["/dev/acme-api/Core/Core.csproj", "/dev/acme-api/Shared/Core.csproj"],
             frameworkReferences: ["Microsoft.AspNetCore.App"],
             analyzers: ["Microsoft.AspNetCore.Analyzers.dll"],
           }),
           project("/dev/acme-api/Core/Core.csproj", "Core"),
+          project("/dev/acme-api/Shared/Core.csproj", "Core"),
         ],
         solutions: [
           {
@@ -58,13 +59,16 @@ test("a project lists its packages, projects, frameworks and analyzers under Dep
     await tree.getByRole("treeitem", { name: group, exact: true }).click();
     await page.keyboard.press("ArrowRight");
   }
+  // The solution's Core plus each distinct reference with that same display name.
+  await expect(tree.getByRole("treeitem", { name: "Core", exact: true })).toHaveCount(3);
   await expect(tree.getByRole("treeitem", { name: /Newtonsoft\.Json/ })).toContainText("13.0.3");
   await expect(tree.getByRole("treeitem", { name: "Microsoft.AspNetCore.App", exact: true })).toBeVisible();
   await expect(tree.getByRole("treeitem", { name: "Microsoft.AspNetCore.Analyzers.dll", exact: true })).toBeVisible();
   // Core has no dependencies: no node.
   await expect(tree.getByRole("treeitem", { name: "Dependencies" })).toHaveCount(1);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/b2-dependencies.png`, animations: "disabled" });
-  // A package row is not a file: activating it opens no editor tab.
+  const editorTabs = page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab");
+  await expect(editorTabs).toHaveText(["App.csproj"]);
   await tree.getByRole("treeitem", { name: /Newtonsoft\.Json/ }).dblclick();
-  await expect(page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab")).toHaveCount(0);
+  await expect(editorTabs).toHaveText(["App.csproj"]);
 });

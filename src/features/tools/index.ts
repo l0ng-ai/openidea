@@ -19,7 +19,23 @@ import { installCssModulesHint } from "./cssModules";
 import { installXcodeBspHint } from "./xcodeBsp";
 import { installStyledTemplatesHint } from "./styledTemplates";
 import { activateSettingsPages } from "./settingsPages";
-import { installTool, refreshTools, SETTINGS_PAGE_ID, toolByName, useTools } from "./store";
+import {
+  installTool,
+  loadToolUpdates,
+  publishToolUpdates,
+  refreshTools,
+  SETTINGS_PAGE_ID,
+  toolByName,
+  useTools,
+} from "./store";
+
+/** After startup has settled: a lookup goes to every tool's registry. */
+const UPDATES_DELAY_MS = 60_000;
+
+function lookForToolUpdatesLater(): () => void {
+  const timer = setTimeout(() => void loadToolUpdates(), UPDATES_DELAY_MS);
+  return () => clearTimeout(timer);
+}
 
 export function activate(): () => void {
   const disposers = [
@@ -80,6 +96,8 @@ export function activate(): () => void {
         },
       },
     ]),
+    publishToolUpdates(),
+    lookForToolUpdatesLater(),
     installMissingServerPrompts(),
     installServerReadyExpiry(),
     installServerWarningPrompts(),

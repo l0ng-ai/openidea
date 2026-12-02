@@ -442,15 +442,13 @@ test("creates, validates cron, runs, inspects provenance, exports/imports .autom
   await page.setViewportSize({ width: 1320, height: 860 });
   await installAutomationDesktopHarness(page);
 
-  // Open Agents tool window and click the pinned Automations hub row
+  // Open Agents tool window and click the Automations header button
   await page.evaluate(async () => {
     const actionsModule = "/src/platform/actions.ts";
     const { executeAction } = await import(/* @vite-ignore */ actionsModule);
     await executeAction("agents.showToolWindow");
   });
-  const hub = page.getByTestId("agents-automations-hub");
-  await expect(hub).toBeVisible();
-  await hub.getByRole("button", { name: /Automations/ }).click();
+  await page.getByRole("button", { name: "Agent Automations" }).click();
 
   const editor = page.getByTestId("automations-editor");
   await expect(editor).toBeVisible();
@@ -477,6 +475,7 @@ test("creates, validates cron, runs, inspects provenance, exports/imports .autom
   await expect(dialog.getByTestId("automation-schedule-preview")).toContainText("Upcoming runs:");
   await expect(dialog.getByRole("button", { name: "Create Automation" })).toBeEnabled();
 
+  await dialog.getByRole("button", { name: /Advanced/ }).click();
   await dialog.getByLabel("Stop After Runs (optional)").fill("25");
   await dialog.getByRole("button", { name: "Create Automation" }).click();
   await expect(dialog).toHaveCount(0);
@@ -516,7 +515,8 @@ test("creates, validates cron, runs, inspects provenance, exports/imports .autom
   const exportedMd = await exportDialog.getByLabel("Exported Automation Markdown").inputValue();
   await exportDialog.getByRole("button", { name: "Close" }).click();
 
-  await editor.getByRole("button", { name: "Import .automation.md" }).click();
+  await editor.getByRole("button", { name: "Options" }).click();
+  await page.getByRole("menuitem", { name: "Import .automation.md" }).click();
   const importDialog = page.getByRole("dialog", { name: "Import .automation.md" });
   await importDialog
     .getByLabel("Automation Markdown")
@@ -570,6 +570,7 @@ test("supports SameTask rolling continuity, NeedsInput approval flow, and sideba
   dialog = page.getByRole("dialog", { name: "New Automation" });
   await dialog.getByLabel("Name").fill("Rolling PR Labeler");
   await dialog.getByLabel("Prompt Instructions").fill("NEEDS_APPROVAL label triaged PRs");
+  await dialog.getByRole("button", { name: /Advanced/ }).click();
   await dialog.getByRole("button", { name: "Session Continuity" }).click();
   await page.getByRole("option", { name: "Reuse rolling session" }).click();
   await dialog.getByRole("button", { name: "Create Automation" }).click();
@@ -776,8 +777,9 @@ test("supports Weekly day picker, Local Autonomous warning, ChatOnly workspace, 
 
   await dialog.getByRole("button", { name: "Checkout Isolation" }).click();
   await page.getByRole("option", { name: "Local checkout" }).click();
+  await dialog.getByRole("button", { name: /Advanced/ }).click();
   await dialog.getByRole("button", { name: "Unattended Permissions" }).click();
-  await page.getByRole("option", { name: "Allow all (capped by your interactive approval setting)" }).click();
+  await page.getByRole("option", { name: /Allow all/ }).click();
   await expect(dialog).toContainText(
     "Warning: Autonomous mode on a local checkout can modify your working files directly.",
   );

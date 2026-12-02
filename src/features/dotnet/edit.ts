@@ -5,10 +5,11 @@
  * afterwards the workspace reloads so the tree shows the new state, and a CLI failure
  * surfaces as a notification.
  */
-import { dotnet } from "@/platform/dotnet";
+import { dotnet, dotnetAbsolutePath } from "@/platform/dotnet";
+import { IpcError } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { choosePaths } from "@/platform/choosePath";
-import { basename, dirname } from "@/platform/project";
+import { basename, dirname, useProject } from "@/platform/project";
 import type { MenuItem } from "@/ui/Menu";
 import { notifications } from "@/workbench/contributions";
 import { reloadDotnet, useDotnet } from "./store";
@@ -34,16 +35,6 @@ export const referenceArgs = (op: "add" | "remove", project: string, references:
   ...references,
 ];
 
-/** `rel` (as `dotnet sln list` prints it, `\` or `/`) resolved against `dir`. */
-function resolveIn(dir: string, rel: string): string {
-  const parts = dir.split("/");
-  for (const part of rel.replace(/\\/g, "/").split("/")) {
-    if (part === "..") parts.pop();
-    else if (part && part !== ".") parts.push(part);
-  }
-  return parts.join("/");
-}
-
 /**
  * `dotnet sln add` exits 0 without adding a project whose file name another project of the
  * solution already has ("already contains project"); the projects missing from `dotnet sln list`
@@ -59,8 +50,8 @@ async function warnIfNotAdded(solution: string, projects: string[], signal: Abor
   const listed = output
     .split(/\r?\n/)
     .filter((line) => /\.(?:cs|fs|vb)proj$/i.test(line.trim()))
-    .map((line) => resolveIn(dirname(solution), line.trim()));
-  const missing = projects.filter((p) => !listed.includes(p));
+    .map((line) => dotnetAbsolutePath(dirname(solution), line.trim()));
+  const missing = projects.filter((path) => !listed.includes(dotnetAbsolutePath(dirname(solution), path)));
   const names = missing.map(basename).join(", ");
   if (missing.length)
     notifications().notify({
@@ -78,21 +69,36 @@ function run(
   cwd: string,
   check?: (signal: AbortSignal) => Promise<void>,
 ): Promise<void> {
+  const root = useProject.getState().project?.root;
+  const stillInProject = () => useProject.getState().project?.root === root;
   const abort = new AbortController();
-  pending.add(abort);
-  const next = queue.then(async () => {
-    try {
-      await dotnet(args, cwd, abort.signal);
-      await check?.(abort.signal);
-    } catch (e) {
-      if (!abort.signal.aborted)
-        notifications().notify({ level: "error", title, body: String(e).trim(), group: "tools" });
-      return;
-    } finally {
-      pending.delete(abort);
-    }
-    await reloadDotnet();
+  const unsubscribe = useProject.subscribe(() => {
+    if (!stillInProject()) abort.abort();
   });
+  pending.add(abort);
+  const next = queue
+    .catch(() => {})
+    .then(async () => {
+      try {
+        if (abort.signal.aborted) return;
+        let refresh = false;
+        try {
+          await dotnet(args, cwd, abort.signal);
+          refresh = true;
+          await check?.(abort.signal);
+        } catch (e) {
+          // A CLI process can have written part of a multi-entry edit before failing.
+          // An IPC rejection means the process could not be started.
+          refresh ||= !(e instanceof IpcError);
+          if (!abort.signal.aborted)
+            notifications().notify({ level: "error", title, body: String(e).trim(), group: "tools" });
+        }
+        if (refresh && stillInProject()) await reloadDotnet();
+      } finally {
+        unsubscribe();
+        pending.delete(abort);
+      }
+    });
   queue = next;
   return next;
 }
@@ -100,6 +106,7 @@ function run(
 const PROJECT_FILTER = [{ name: ".NET project", extensions: ["csproj", "fsproj", "vbproj"] }];
 
 export async function addProjectsToSolution(solution: string, projects?: string[]) {
+  const root = useProject.getState().project?.root;
   const picked =
     projects ??
     (await choosePaths({
@@ -108,7 +115,7 @@ export async function addProjectsToSolution(solution: string, projects?: string[
       defaultPath: dirname(solution),
       filters: PROJECT_FILTER,
     }));
-  if (!picked.length) return;
+  if (!picked.length || useProject.getState().project?.root !== root) return;
   return run(
     tx("Could not add the project to the solution"),
     slnArgs("add", solution, picked),
@@ -126,6 +133,7 @@ export function removeProjectFromSolution(solution: string, project: string) {
 }
 
 export async function addProjectReference(project: string, reference?: string) {
+  const root = useProject.getState().project?.root;
   const picked =
     reference ??
     (await choosePaths({
@@ -135,7 +143,7 @@ export async function addProjectReference(project: string, reference?: string) {
       filters: PROJECT_FILTER,
     }));
   const list = typeof picked === "string" ? [picked] : picked;
-  if (!list.length) return;
+  if (!list.length || useProject.getState().project?.root !== root) return;
   return run(tx("Could not add the project reference"), referenceArgs("add", project, list), dirname(project));
 }
 
