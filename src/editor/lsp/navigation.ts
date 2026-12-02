@@ -110,6 +110,11 @@ import {
 
 const highlightsBackoff = featureBackoff();
 
+/** How long ⌘-hover waits for a navigation probe before allowing a retry. */
+const NAVIGATION_PROBE_TIMEOUT_MS = 3000;
+/** A revision pane's first answer derives and type-checks HEAD in the server. */
+const REVISION_NAVIGATION_PROBE_TIMEOUT_MS = 10000;
+
 export async function navigateTo(loc: Location) {
   await openCodeLocation(loc.path, { line: loc.range.start.line, col: loc.range.start.col });
 }
@@ -1254,12 +1259,17 @@ const linkPlugin = ViewPlugin.fromClass(
       const version = ++this.probeVersion;
       clearTimeout(this.probeTimer);
       // A timed-out probe must be retryable, rather than cached as "no target".
+      // A revision pane's first answer derives and type-checks HEAD in the
+      // server: give it the time to arrive instead of discarding the link.
+      const probeTimeout = doc?.path.startsWith("git-revision:")
+        ? REVISION_NAVIGATION_PROBE_TIMEOUT_MS
+        : NAVIGATION_PROBE_TIMEOUT_MS;
       this.probeTimer = setTimeout(() => {
         if (this.probeVersion === version) {
           this.probeVersion++;
           this.probing = null;
         }
-      }, 3000);
+      }, probeTimeout);
       const docAt = view.state.doc;
       const epochAt = navigationEpoch();
       const revision = this.revision;

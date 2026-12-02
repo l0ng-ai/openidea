@@ -30,21 +30,15 @@ fn external_log_of(host: &Host, window: &str, path: &Path) -> Option<std::sync::
     })
 }
 
-/// Immutable Git objects exposed through the editor's ordinary read-only VFS.
-/// `encoding` re-decodes the blob with it ("Reload with Encoding") instead of
-/// the project's detection.
-pub async fn revision_virtual_document(
-    host: &Host,
-    window: &str,
-    uri: &str,
-    encoding: Option<&str>,
-) -> IdeResult<ide_lsp::types::VirtualDocument> {
-    #[derive(Deserialize)]
-    struct Target {
-        repo: PathBuf,
-        revision: String,
-        path: PathBuf,
-    }
+#[derive(Deserialize)]
+struct RevisionTarget {
+    repo: PathBuf,
+    revision: String,
+    path: PathBuf,
+}
+
+/// Decodes the `{repo, revision, path}` a `git-revision:` URI carries.
+fn revision_target(uri: &str) -> IdeResult<RevisionTarget> {
     let encoded = uri
         .strip_prefix("git-revision:")
         .and_then(|s| s.split('/').next())
@@ -59,22 +53,55 @@ pub async fn revision_virtual_document(
                 .map_err(|_| ide_core::IdeError::invalid("invalid Git revision URI"))
         })
         .collect::<IdeResult<Vec<_>>>()?;
-    let target: Target = serde_json::from_slice(&bytes).map_err(|e| ide_core::IdeError::invalid(e.to_string()))?;
+    serde_json::from_slice(&bytes).map_err(|e| ide_core::IdeError::invalid(e.to_string()))
+}
+
+/// The file's own path for a `git-revision:` URI: the path the revision blob
+/// stands in for, which is also the path the language server knows.
+pub fn revision_blob_path(uri: &str) -> IdeResult<PathBuf> {
+    let target = revision_target(uri)?;
+    Ok(target.repo.join(&target.path))
+}
+
+/// Immutable Git objects exposed through the editor's ordinary read-only VFS.
+/// `encoding` re-decodes the blob with it ("Reload with Encoding") instead of
+/// the project's detection.
+pub async fn revision_virtual_document(
+    host: &Host,
+    window: &str,
+    uri: &str,
+    encoding: Option<&str>,
+) -> IdeResult<ide_lsp::types::VirtualDocument> {
+    Ok(revision_virtual_document_and_path(host, window, uri, encoding).await?.0)
+}
+
+/// As [`revision_virtual_document`], but also returns the blob's working-copy
+/// path: callers that need it must not decode the URI a second time.
+pub async fn revision_virtual_document_and_path(
+    host: &Host,
+    window: &str,
+    uri: &str,
+    encoding: Option<&str>,
+) -> IdeResult<(ide_lsp::types::VirtualDocument, PathBuf)> {
+    let target = revision_target(uri)?;
     let path = target.repo.join(&target.path);
     let (text, charset, has_bom) = revision_text(host, window, &path, &target.revision, encoding)
         .await?
         .ok_or_else(|| ide_core::IdeError::not_found("file is absent at this revision"))?;
-    Ok(ide_lsp::types::VirtualDocument {
-        uri: uri.into(),
-        language_id: host.languages.detect(&target.path, text.lines().next()),
-        text,
-        title: target.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-        description: Some(format!("{} · {}", target.repo.display(), target.revision)),
-        decompiled: false,
-        encoding: charset.name().to_ascii_lowercase(),
-        has_bom,
-        can_reload_encoding: true,
-    })
+    Ok((
+        ide_lsp::types::VirtualDocument {
+            uri: uri.into(),
+            language_id: host.languages.detect(&target.path, text.lines().next()),
+            text,
+            title: target.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            description: Some(format!("{} · {}", target.repo.display(), target.revision)),
+            decompiled: false,
+            encoding: charset.name().to_ascii_lowercase(),
+            has_bom,
+            can_reload_encoding: true,
+        },
+        path,
+    ))
 }
 
 /// Revision text with the charset it was decoded with and whether a matching
