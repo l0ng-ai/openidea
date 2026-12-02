@@ -90,14 +90,18 @@ pub fn focused(app: &AppHandle, label: &str) {
     if state.quitting() {
         return;
     }
-    let Some(members) = state.groups.lock().group(label).map(|g| g.members.clone()) else { return };
+    // Held from reading the members to the update, so a merge cannot change the group in between.
+    let mut groups = state.groups.lock();
+    let Some(members) = groups.group(label).map(|g| g.members.clone()) else { return };
     let members: Vec<_> = members.iter().filter_map(|m| app.get_webview_window(m)).collect();
     // A late focus of a tab `select` has already left is not the shown one; during a merge or
     // join the native group does not hold every member yet, and `select` still has to anchor it.
     if !app.get_webview_window(label).is_some_and(|w| crate::macos::shown_tab(&w, &members)) {
         return;
     }
-    if state.groups.lock().shown(label) {
+    let shown = groups.shown(label);
+    drop(groups);
+    if shown {
         changed(app);
         app.state::<AppState>().sink.emit(IdeEvent::WindowFullscreenChanged);
         let app = app.clone();
