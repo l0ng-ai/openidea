@@ -236,9 +236,6 @@ describe("inspection options and focus (issue #42)", () => {
       focus: "lsp:ruff:F401",
     });
     expect(splitPageTarget("editor.general")).toEqual({ pageId: "editor.general", focus: null });
-    // Renamed and merged pages keep resolving.
-    expect(splitPageTarget("python.ruff")).toEqual({ pageId: "python.formatting", focus: null });
-    expect(splitPageTarget("python.black#focus")).toEqual({ pageId: "python.formatting", focus: "focus" });
     const tree = buildInspectionTree([], []);
     const path = pathToInspection(tree, "builtin:spelling");
     expect(path).toEqual(["group:Proofreading", "Proofreading/builtin:spelling"]);

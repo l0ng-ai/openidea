@@ -85,6 +85,27 @@ async function openDialog(page?: string) {
 }
 
 describe("Settings dialog", () => {
+  it("applies a whole-number code insight file size limit from Editor General", async () => {
+    const dialog = await openDialog("editor.general");
+    const limit = within(dialog).getByLabelText("Maximum file size for code insight");
+    const apply = within(dialog).getByRole("button", { name: "Apply" });
+    expect(limit).toHaveValue("5");
+    expect(within(dialog).getByText("Reopen files to apply the new limit.")).toBeInTheDocument();
+
+    for (const invalid of ["0", "51", "2.5"]) {
+      fireEvent.change(limit, { target: { value: invalid } });
+      expect(limit).toHaveAttribute("aria-invalid", "true");
+      fireEvent.blur(limit);
+      expect(limit).toHaveValue("5");
+      expect(apply).toBeDisabled();
+    }
+    fireEvent.change(limit, { target: { value: "10" } });
+    expect(settingsSet).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(apply));
+    expect(settingsSet).toHaveBeenCalledWith("global", "editor.maxCodeInsightFileSizeMb", "10");
+    expect(validateSettings(useProject.getState().settings).editor.maxCodeInsightFileSizeMb).toBe(10);
+  });
+
   it("copies the current Settings page path through the IDEA action", async () => {
     expect(getAction("settings.copyPath")).toMatchObject({
       title: "Copy Settings Path",
@@ -154,7 +175,7 @@ describe("Settings dialog", () => {
     fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Release" } });
     fireEvent.change(within(dialog).getByLabelText("Build type"), { target: { value: "Release" } });
     fireEvent.change(within(dialog).getByLabelText("Generator"), { target: { value: "Ninja" } });
-    fireEvent.change(within(dialog).getByLabelText("Build arguments"), { target: { value: "-j 8" } });
+    fireEvent.change(within(dialog).getByLabelText("Build options"), { target: { value: "-j 8" } });
     expect(settingsSet).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
     const write = settingsSet.mock.calls.find((c) => c[1] === "cmake.profiles")!;
@@ -213,7 +234,8 @@ describe("Settings dialog", () => {
   it("finds the Maven toolchains setting", async () => {
     useProject.setState({ project: { root: "/project" } as never });
     const dialog = await openDialog("build.maven");
-    fireEvent.change(within(dialog).getByLabelText("Search settings"), { target: { value: "Toolchains" } });
+    // "Toolchains" alone names the Build › Toolchains page.
+    fireEvent.change(within(dialog).getByLabelText("Search settings"), { target: { value: "Toolchains file" } });
     expect(within(dialog).getByLabelText("Toolchains file")).toBeInTheDocument();
   });
 
@@ -270,8 +292,7 @@ describe("Settings dialog", () => {
 
   it("keeps Ruff safe fixes on save separate from formatting", async () => {
     useProject.setState({ project: { root: "/project" } as never });
-    const dialog = await openDialog("python.formatting");
-    fireEvent.click(within(dialog).getByRole("tab", { name: "Ruff" }));
+    const dialog = await openDialog("python.ruff");
     const format = within(dialog).getByRole("checkbox", { name: "Format on save" });
     const fix = within(dialog).getByRole("checkbox", { name: "Fix safe lint issues on save" });
     expect(format).not.toBeChecked();
@@ -281,15 +302,6 @@ describe("Settings dialog", () => {
     expect(format).not.toBeChecked();
     await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
     expect(settingsSet).toHaveBeenCalledExactlyOnceWith("project", "languages.ruff.fixOnSave", "true");
-  });
-
-  it("stages the formatting provider on the General tab onto both prefer keys", async () => {
-    useProject.setState({ project: { root: "/project" } as never });
-    const dialog = await openDialog("python.formatting");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Formatting provider" }));
-    fireEvent.click(screen.getByRole("option", { name: "Ruff" }));
-    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
-    expect(settingsSet).toHaveBeenCalledWith("project", "languages.ruff.prefer", "true");
   });
 
   it("offers Ruff safe fixes as a distinct before-commit modification", async () => {

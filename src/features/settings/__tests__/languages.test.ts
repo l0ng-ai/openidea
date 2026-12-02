@@ -64,12 +64,21 @@ describe("languages settings", () => {
       threads: "2C",
       activeProfiles: "",
       delegateBuild: false,
+      ignoredCompileGoals: [],
       downloadSources: false,
       updateSnapshots: false,
       runTestsUsing: "ide",
     });
     expect(validateSettings({}).languages).toEqual(DEFAULT_LANGUAGES);
     expect(validateLanguages({ java: { maven: { threads: 4 } } }).java.maven.threads).toBe("");
+  });
+
+  it("preserves explicit Maven compile-goal overrides without enabling delegation", () => {
+    const goal = "org.apache.maven.plugins:maven-jar-plugin:jar";
+    const settings = validateSettings({ languages: { java: { maven: { ignoredCompileGoals: [goal] } } } });
+    expect(settings.languages.java.maven).toMatchObject({ ignoredCompileGoals: [goal], delegateBuild: false });
+    expect(validateSettings(settings).languages.java.maven.ignoredCompileGoals).toEqual([goal]);
+    expect(validateSettings({}).languages.java.maven.ignoredCompileGoals).toEqual([]);
   });
 
   it("defaults the Maven runner JRE to the project JDK and preserves a chosen JDK", () => {
@@ -427,7 +436,8 @@ describe("language pages", () => {
       "Docstrings",
       "Testing",
       "Profiler",
-      "Formatting",
+      "Ruff",
+      "Black formatter",
     ]);
     expect(python.children.map((n) => n.key)).toEqual([
       "python.interpreters",
@@ -435,7 +445,8 @@ describe("language pages", () => {
       "python.docstrings",
       "python.testing",
       "python.profiler",
-      "python.formatting",
+      "python.ruff",
+      "python.black",
     ]);
     // The folder itself has no page body: it links to the pages below it.
     expect(python.page?.component).toBeUndefined();

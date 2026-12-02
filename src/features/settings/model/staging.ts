@@ -122,19 +122,10 @@ export const useSettingsDialog = create<SettingsDialogState>(() => ({
 
 const stageKey = (scope: Scope, key: string) => `${scope}|${key}`;
 
-/** Pages renamed or merged keep resolving: old deep links and the last-page memory follow. */
-const PAGE_ALIASES: Record<string, string> = {
-  // Ruff and Black merged into Python › Formatting.
-  "python.ruff": "python.formatting",
-  "python.black": "python.formatting",
-};
-
 /** `page#focus` → the page and what to select on it. */
 export function splitPageTarget(target: string): { pageId: string; focus: string | null } {
   const i = target.indexOf("#");
-  const raw = i < 0 ? target : target.slice(0, i);
-  const pageId = PAGE_ALIASES[raw] ?? raw;
-  return { pageId, focus: i < 0 ? null : target.slice(i + 1) || null };
+  return i < 0 ? { pageId: target, focus: null } : { pageId: target.slice(0, i), focus: target.slice(i + 1) || null };
 }
 
 export function openSettings(pageId?: string, opts: { newProjects?: boolean; globalBase?: ValidSettings } = {}) {
