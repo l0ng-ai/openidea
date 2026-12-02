@@ -11941,5 +11941,16 @@
   "Product Name:": "产品名称:",
   "Use letters, digits, spaces, hyphens and underscores, starting with a letter, digit or underscore": "只能使用字母、数字、空格、连字符和下划线，并以字母、数字或下划线开头",
   "iOS": "iOS",
-  "macOS": "macOS"
+  "macOS": "macOS",
+  "Package sources": "包源",
+  "Write changes to": "修改写入到",
+  "NuGet.Config file": "NuGet.Config 文件",
+  "User-wide: {path}": "用户级：{path}",
+  "This file applies to every project of this user.": "此文件对该用户的所有项目生效。",
+  "Source name": "源名称",
+  "Source URL or folder": "源地址或文件夹",
+  "Add source": "添加源",
+  "Credentials are handled by dotnet and its credential providers; the IDE does not store them.": "凭据由 dotnet 及其凭据提供程序处理，IDE 不保存。",
+  "Refresh NuGet Package Sources": "刷新 NuGet 包源",
+  "Change NuGet Package Source": "修改 NuGet 包源"
 }

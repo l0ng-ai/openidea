@@ -15,6 +15,7 @@ import {
   searchPackages,
   selectDotnet,
 } from "./store";
+import { cancelSources, changeSource, loadSources, resetSources, type SourceOperation } from "./sources";
 import { isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 import { activateTree } from "./tree";
 
@@ -40,7 +41,15 @@ export function activate() {
         when: "projectOpen",
         run: () => reloadDotnet(),
       },
-      { id: "dotnet.cancel", title: "Cancel .NET Operation", category: "Build", run: () => cancelDotnet() },
+      {
+        id: "dotnet.cancel",
+        title: "Cancel .NET Operation",
+        category: "Build",
+        run: () => {
+          cancelDotnet();
+          cancelSources();
+        },
+      },
       {
         id: "dotnet.select",
         title: "Select .NET Project",
@@ -89,6 +98,23 @@ export function activate() {
         },
       },
       {
+        id: "dotnet.sources",
+        title: "Refresh NuGet Package Sources",
+        category: "Build",
+        hidden: true,
+        run: () => loadSources(),
+      },
+      {
+        id: "dotnet.sourceChange",
+        title: "Change NuGet Package Source",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { op: SourceOperation; name: string; url?: string };
+          return changeSource(a.op, a.name, a.url);
+        },
+      },
+      {
         id: "dotnet.discover",
         title: "Discover .NET Tests",
         category: "Run",
@@ -113,7 +139,10 @@ export function activate() {
       },
     ]),
     useProject.subscribe((s, old) => {
-      if (s.project?.root !== old.project?.root) resetDotnet();
+      if (s.project?.root !== old.project?.root) {
+        resetDotnet();
+        resetSources();
+      }
     }),
     // #5635: build / restore / clean act on the right-clicked solution or project.
     registerMenuGroup({
@@ -135,6 +164,7 @@ export function activate() {
   ];
   return () => {
     resetDotnet();
+    resetSources();
     disposers.reverse().forEach((d) => d());
   };
 }
