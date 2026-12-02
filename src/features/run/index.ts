@@ -43,20 +43,25 @@ import {
 import { runWithExecutor } from "./executors";
 import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
 import { debugWithAgent, jdwpLaunch } from "./javaDebug";
+import { debugXcodeApp } from "./xcodeDebug";
 import { attachesToChild, debugAttachingToChild } from "./pluginAttach";
 import { RunDialogsOverlay } from "./dialogs";
 import { registerExternalTools } from "./externalTools";
 import { openImport } from "./importConfigs";
 import { registerComposerInstall } from "./composerInstall";
 import { registerNpmInstall } from "./npmInstall";
+import { registerXcodeFiles } from "./xcodeFiles";
 import { registerPubspecCommands } from "./pubspec";
 import { registerGoActions } from "./goActions";
+import { registerSwiftPackageActions } from "./swiftpmActions";
+import { registerCocoaPodsActions } from "./cocoapodsActions";
 import { registerRunTabActions } from "./runTabs";
 import { invalidateGoModules } from "./goModules";
 import { invalidatePythonPackages } from "./pythonPackages";
 import { RunWidget } from "./RunWidget";
 import { packageBinsRunAnything, watchPackageBinsChanges } from "./packageBins";
 import { runConfigsRunAnything } from "./runAnything";
+import { commandLinesRunAnything } from "./commandLines";
 import { runDirectory } from "./navigate";
 import {
   cleanupRemovedProject,
@@ -70,8 +75,8 @@ import { selectedBuildTarget } from "./buildTarget";
 import { configurationChecks } from "./configurationChecks";
 import { runBeforeLaunch } from "./beforeLaunch";
 import { compoundChildren, createdConfigs } from "./configs";
-import { containerDebuggable, remoteDebugBlocked } from "./remote";
-import { debugInContainer } from "./containerDebug";
+import { targetDebuggable, remoteDebugBlocked } from "./remote";
+import { debugOnTarget } from "./targetDebug";
 import { isDebugOnly, registerBuiltinTypes } from "./types";
 import { isZigBuildStep, zigDebugTarget } from "./zigDebug";
 import { junitType } from "./junitType";
@@ -83,6 +88,9 @@ import {
 } from "./applicationUpdate";
 import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
 import { registerFlutterBuildActions } from "./flutterBuild";
+import { selectCMakeProfile, toggleCMakeProfiles } from "./CMakeProfileChooser";
+import { reloadCMakeProjects } from "./cmake";
+import { registerXcodeCleanActions } from "./xcodeClean";
 import { npmGutter } from "./npmGutter";
 import { launchSettingsGutter } from "./launchSettingsGutter";
 import { runGutter } from "./runGutter";
@@ -207,14 +215,19 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
   }
   if (!(await prepareLaunch(config, chain, show))) return;
   if (config.kind === UNITY_CONFIG_KIND) return showUnityAttach(config);
-  // Python on a Docker / Compose target: debugpy in the container, the debugger attaches.
-  if (containerDebuggable(config) && getAction("debug.attach")) {
-    await debugInContainer(config);
+  // Python on an SSH / Docker / Compose target: debugpy there, the debugger attaches.
+  if (targetDebuggable(config) && getAction("debug.attach")) {
+    await debugOnTarget(config);
     return;
   }
   // A plugin configuration whose debugger attaches to a process the run starts.
   if (attachesToChild(config) && getAction("debug.attach")) {
     await debugAttachingToChild(config, { show, prepared: true });
+    return;
+  }
+  // An Xcode scheme: the app is launched suspended on the simulator and lldb-dap attaches to it.
+  if (config.kind === "xcode" && getAction("debug.attach")) {
+    await debugXcodeApp(config, show);
     return;
   }
   // Remote JVM Debug, Go Remote…: the debugger attaches, nothing is launched here.
@@ -384,6 +397,10 @@ function stopAction(arg?: unknown) {
       run: () => void stopSession(s.id),
     })),
     ...menuGroupItems("stopProcess", { paths: [] }),
+    // The build running in the Build window (Build Project, a CMake build configuration).
+    ...(ctx["build.running"] && getAction("build.stop")
+      ? [{ label: "Build", icon: "build-project", run: () => void executeAction("build.stop") }]
+      : []),
   ].filter((i): i is MenuItem & { run: () => void } => "run" in i && !!i.run);
   // A Debug launch has no Run process: with nothing else to stop, the title-bar Stop reaches
   // the debug session itself (the Debug window need not be focused).
@@ -469,14 +486,19 @@ export function activate(): () => void {
     registerTitleItem({ id: "run.widget", title: "Run Widget", align: "right", priority: 0, component: RunWidget }),
     registerRunAnythingProvider(runConfigsRunAnything),
     registerRunAnythingProvider(packageBinsRunAnything),
+    registerRunAnythingProvider(commandLinesRunAnything),
     watchPackageBinsChanges(),
     registerBuiltinTypes(),
     registerRunConfigType(junitType),
     registerGoActions(),
+    registerSwiftPackageActions(),
     registerFlutterBuildActions(),
+    registerXcodeCleanActions(),
+    registerCocoaPodsActions(),
     registerRunTabActions(),
     registerComposerInstall(),
     registerNpmInstall(),
+    registerXcodeFiles(),
     registerPubspecCommands(),
     registerOverlay({ id: "run.chooser", component: ConfigChooserOverlay }),
     registerOverlay({
@@ -625,6 +647,33 @@ export function activate(): () => void {
         icon: "rerun",
         when: "projectOpen && activeToolWindow == 'run'",
         run: () => rerunActive(),
+      },
+      {
+        id: "run.cmakeChooseProfile",
+        title: "Select CMake Profile…",
+        category: "Run",
+        keywords: ["cmake", "profile", "preset", "build type"],
+        run: () => void toggleCMakeProfiles(),
+      },
+      {
+        id: "run.cmakeSelectProfile",
+        title: "Use CMake Profile",
+        category: "Run",
+        hidden: true,
+        run: async ({ arg }) => {
+          if (typeof arg !== "string" || !arg) return;
+          try {
+            await selectCMakeProfile(arg);
+          } catch (e) {
+            notifications().notify({ level: "error", title: "Cannot select the CMake profile", body: String(e) });
+          }
+        },
+      },
+      {
+        id: "run.cmakeSettings",
+        title: "CMake Settings…",
+        category: "Run",
+        run: () => void executeAction("file.settings", "build.cmake"),
       },
       {
         id: "run.flutterChooseDevice",
@@ -1064,6 +1113,13 @@ export function activate(): () => void {
     useContextKeys.subscribe((s, prev) => {
       if (prev["build.running"] && !s["build.running"]) scheduleReload();
     }),
+    // CMake build directories never described by CMake are configured once, so their targets show up.
+    useRun.subscribe((s, prev) => {
+      const root = useProject.getState().project?.root;
+      if (root && s.configs !== prev.configs) {
+        reloadCMakeProjects(root, s.configs, (config) => startRun(config, undefined, undefined, { show: false }));
+      }
+    }),
     onIdeEvent("runExited", (e) => {
       if (useRun.getState().sessions.some((s) => s.runId === e.run && s.config.kind === "cmake")) scheduleReload();
     }),
@@ -1074,7 +1130,9 @@ export function activate(): () => void {
         e.key === "languages" ||
         e.key.startsWith("languages.") ||
         e.key === "cmake" ||
-        e.key.startsWith("cmake.")
+        e.key.startsWith("cmake.") ||
+        e.key === "toolchains" ||
+        e.key.startsWith("toolchains.")
       )
         scheduleReload();
     }),

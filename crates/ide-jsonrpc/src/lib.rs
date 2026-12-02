@@ -369,14 +369,20 @@ pub fn resolve_spawn_program(command: &str, env: &[(String, String)]) -> std::pa
     if path.components().count() > 1 || path.is_absolute() {
         return path.to_path_buf();
     }
-    let search = env
+    if let Some(found) = env
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-        .map(|(_, v)| std::ffi::OsString::from(v))
-        .or_else(|| ide_core::process::shell_env().find(|(k, _)| k == "PATH").map(|(_, v)| v))
-        .or_else(|| ide_core::process::host_var_os("PATH"))
-        .unwrap_or_default();
-    ide_core::process::find_executable(command, &search).unwrap_or_else(|| path.to_path_buf())
+        .and_then(|(_, v)| ide_core::process::find_executable(command, std::ffi::OsStr::new(v)))
+    {
+        return found;
+    }
+    if let Some(shell_path) = ide_core::process::shell_env().find(|(k, _)| k == "PATH").map(|(_, v)| v)
+        && let Some(found) = ide_core::process::find_executable(command, &shell_path)
+    {
+        return found;
+    }
+    ide_core::process::find_executable(command, &ide_core::tool_path::search_path())
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 impl Peer {

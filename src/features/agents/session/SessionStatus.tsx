@@ -39,6 +39,7 @@ export function SessionStatus({
   commits,
   effortAnnouncement,
   onOpenChanges,
+  onOpenMemory,
 }: {
   task: AgentTask;
   head: string | null;
@@ -46,6 +47,7 @@ export function SessionStatus({
   commits: readonly AgentCommit[];
   effortAnnouncement: string | null;
   onOpenChanges: () => void;
+  onOpenMemory?: () => void;
 }) {
   const tx = useTx();
   const project = useProject((s) => s.project);
@@ -142,7 +144,7 @@ export function SessionStatus({
           </span>
         )}
         <span className={styles.statusMeters}>
-          <Meters task={task} />
+          <Meters task={task} onOpenMemory={onOpenMemory} />
           {hasTaskTerminal(task, projectRoot) && <StatusActions task={task} />}
         </span>
       </span>
@@ -154,7 +156,7 @@ export function SessionStatus({
  * Compact context-window meter in the status bar; clicking it opens the unified
  * Session Info popover with cost, context breakdown, last-turn tokens and usage limits.
  */
-function Meters({ task }: { task: AgentTask }) {
+function Meters({ task, onOpenMemory }: { task: AgentTask; onOpenMemory?: () => void }) {
   const show = useProject((s) => s.settings?.agents);
   const busy = isBusy(task.status);
   const now = useNow(60_000);
@@ -176,6 +178,7 @@ function Meters({ task }: { task: AgentTask }) {
         cost={cost}
         turnTokens={turnTokens}
         now={now}
+        onOpenMemory={onOpenMemory}
       />
     </span>
   );

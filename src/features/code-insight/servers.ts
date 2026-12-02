@@ -124,6 +124,34 @@ export async function restartServer(id: ServerId) {
   }
 }
 
+/** Stops a server until it is needed again: opening a file it serves starts it. */
+export async function stopServer(id: ServerId) {
+  const entry = useServers.getState().servers.get(id);
+  const name = entry ? serverLabel(entry) : String(id);
+  try {
+    await call(commands.lspStop(id));
+  } catch (e) {
+    notifications().notify({
+      group: "lsp",
+      level: "error",
+      title: "Failed to stop language server",
+      body: e instanceof Error ? e.message : String(e),
+    });
+    return;
+  }
+  notifications().notify({
+    group: "lsp",
+    level: "info",
+    title: tx`${name} server stopped`,
+    body: tx("The server will restart automatically when needed"),
+  });
+}
+
+/** A server that is up (or coming up) and can be stopped. */
+export function canStop(status: ServerStatus): boolean {
+  return status === "ready" || status === "busy" || status === "starting";
+}
+
 export function installServerEvents(): () => void {
   const off = onIdeEvent("languageServer", (e) => {
     const known = useServers.getState().servers.has(e.server);

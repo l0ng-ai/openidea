@@ -503,7 +503,10 @@ export class UnalignedPanes implements DiffPanes {
       this.interruptScroll();
       this.leadWheel("b");
       this.passOn("b", e);
-      mv.b.scrollDOM.scrollBy(e.deltaX, e.deltaY);
+      // Offsets rather than scrollBy, which can leave WebKit's compositor at a stale, unpainted offset.
+      const scroller = mv.b.scrollDOM;
+      scroller.scrollLeft += e.deltaX;
+      scroller.scrollTop += e.deltaY;
     };
     this.divider.addEventListener("wheel", onWheel, { passive: false });
     this.cleanup.push(() => this.divider.removeEventListener("wheel", onWheel));
@@ -616,7 +619,7 @@ export class UnalignedPanes implements DiffPanes {
     const room = dy > 0 ? el.scrollHeight - el.clientHeight - el.scrollTop : el.scrollTop;
     const scroll = (by: number, dir: number) => {
       const before = other.scrollTop;
-      other.scrollBy(0, by);
+      other.scrollTop += by;
       if (other.scrollTop !== before) this.passed[to] = { top: other.scrollTop, dir };
     };
     const passed = this.passed[to];

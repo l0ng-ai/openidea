@@ -547,6 +547,119 @@ int main() { return 0; }
 }
 
 #[test]
+fn outline_objc() {
+    let src = r#"#import <Foundation/Foundation.h>
+#define MAX 10
+@protocol Greeting <NSObject>
+- (NSString *)greet;
+@optional
+@property (nonatomic) int level;
+@end
+
+@interface Person : NSObject <Greeting> {
+    int _age;
+}
+@property (nonatomic, copy) NSString *name;
++ (instancetype)personWithName:(NSString *)name age:(int)age;
+- (void)run;
+@end
+
+@interface Person (Extra)
+- (void)extra;
+@end
+
+@implementation Person
+#pragma mark - Lifecycle
++ (instancetype)personWithName:(NSString *)name age:(int)age {
+    return nil;
+}
+- (void)run {
+}
+@end
+
+static int helper(int x) { return x; }
+"#;
+    check_outline(
+        "objective-c",
+        src,
+        "
+        Macro MAX
+        Interface Greeting
+          Method greet
+          Property level
+        Class Person
+          Field _age
+          Property name
+          Method personWithName:age:
+          Method run
+        Namespace Person
+          Method extra
+        Class Person
+          Key Lifecycle
+          Method personWithName:age:
+          Method run
+        Function helper
+        ",
+    );
+    let t = tags("objective-c", src);
+    assert!(has_tag(&t, "greet", SymbolKind::Method, Some("Greeting")));
+    assert!(has_tag(&t, "personWithName:age:", SymbolKind::Method, Some("Person")));
+    assert!(has_tag(&t, "extra", SymbolKind::Method, Some("Person")));
+    assert!(has_tag(&t, "name", SymbolKind::Property, Some("Person")));
+    assert!(!t.iter().any(|(n, _, _)| n == "Lifecycle"));
+    let t = tags("objective-c", "@interface A\n@property (copy) void (^onTap)(int i);\n@end\n");
+    assert!(has_tag(&t, "onTap", SymbolKind::Property, Some("A")), "{t:?}");
+    // `@interface` / `@protocol` / `@implementation` ... `@end` fold like a braced body.
+    let f = folds("objective-c", src);
+    for range in [(2, 6), (8, 14), (16, 18), (20, 27), (22, 24)] {
+        assert!(f.contains(&(range.0, range.1, FoldKind::Region)), "{range:?} not in {f:?}");
+    }
+}
+
+#[test]
+fn outline_objective_cpp_keeps_the_objc_structure() {
+    // C++ declarations outside the ObjC blocks are lost to error recovery; the ObjC
+    // classes and methods, which are why a file is `.mm`, stay.
+    check_outline(
+        "objective-cpp",
+        r#"#import "Bridge.h"
+#include <vector>
+#include <string>
+
+namespace engine {
+class Renderer {
+public:
+    void draw(const std::vector<int> &xs);
+};
+}
+
+@implementation Bridge {
+    std::unique_ptr<engine::Renderer> _renderer;
+}
+- (instancetype)init {
+    self = [super init];
+    _renderer = std::make_unique<engine::Renderer>();
+    return self;
+}
+- (void)drawValues:(NSArray<NSNumber *> *)values {
+    std::vector<int> xs;
+    for (NSNumber *n in values) { xs.push_back(n.intValue); }
+    _renderer->draw(xs);
+}
+@end
+
+static std::string helper() { return "x"; }
+"#,
+        "
+        Class Bridge
+          Method init
+          Method drawValues:
+        Function helper
+        ",
+    );
+}
+
+#[test]
 fn outline_csharp() {
     check_outline(
         "csharp",
@@ -1996,4 +2109,55 @@ fn outline_restructuredtext_unicode_crlf_and_cached_edits() {
     assert_eq!(updated, syntax().outline(&language, &edited));
     assert_eq!(updated[0].children[0].selection_range.end, Pos::new(4, 5));
     assert_ne!(items, updated);
+}
+
+fn rust_impl_traits(src: &str) -> Vec<(String, Option<Range>)> {
+    syntax().outline(&lang("rust"), src).into_iter().map(|i| (i.name, i.implements)).collect()
+}
+
+#[test]
+fn outline_rust_impl_names_the_trait_in_the_header() {
+    let at = |l, a, b| Some(Range::new(Pos::new(l, a), Pos::new(l, b)));
+    assert_eq!(rust_impl_traits("impl<T> fmt::Display for Foo<T> {}\n")[0].1, at(0, 13, 20));
+    assert_eq!(rust_impl_traits("impl<T: Clone> Shape<T> for\n    Holder<T>\nwhere T: Copy\n{}\n")[0].1, at(0, 15, 20));
+    assert_eq!(rust_impl_traits("impl Trait<{ N }> for Arr {}\n")[0].1, at(0, 5, 10));
+    assert_eq!(rust_impl_traits("impl Foo {}\n")[0].1, None);
+}
+
+#[test]
+fn outline_rust_impl_names_the_self_type_in_the_header() {
+    let text_of = |src: &str| {
+        let item = syntax().outline(&lang("rust"), src).remove(0);
+        let at = |r: Option<Range>| {
+            r.map(|r| {
+                src.lines().nth(r.start.line as usize).unwrap()[r.start.col as usize..r.end.col as usize].to_owned()
+            })
+        };
+        (at(item.implements), at(item.self_type))
+    };
+    let some = |a: &str, b: &str| (Some(a.to_owned()), Some(b.to_owned()));
+    assert_eq!(text_of("impl Trait<{ 2 > 1 }> for Holder {}\n"), some("Trait", "Holder"));
+    let bounds = (0..12).map(|i| format!("    T: B{i},\n")).collect::<String>();
+    assert_eq!(text_of(&format!("impl<T> Shape<T> for Holder<T>\nwhere\n{bounds}{{}}\n")), some("Shape", "Holder"));
+    assert_eq!(text_of("impl<'a> Tr for &'a mut Foo<u8> {}\n"), some("Tr", "Foo"));
+    assert_eq!(text_of("impl a::Foo<u8> {}\n"), (None, Some("Foo".to_owned())));
+}
+
+#[test]
+fn merge_impl_traits_marks_server_impls_by_their_self_type() {
+    let src = "trait Shape {}\nimpl<T> Shape for\n    Holder<T> {\n    fn area(&self) {}\n}\n";
+    let ts = syntax().outline(&lang("rust"), src);
+    let ts_impl = ts.iter().find(|i| i.implements.is_some()).unwrap();
+    let mut server = ts_impl.clone();
+    server.name = "impl Shape for Holder<T>".into();
+    server.kind = SymbolKind::Variable;
+    server.implements = None;
+    server.self_type = None;
+    server.selection_range = Range::new(Pos::new(2, 4), Pos::new(2, 13));
+    let mut lsp = vec![server];
+    crate::merge_impl_traits(&mut lsp, &ts);
+    assert_eq!(lsp[0].implements, ts_impl.implements);
+    assert_eq!(lsp[0].implements.unwrap().start, Pos::new(1, 8));
+    assert_eq!(lsp[0].self_type, ts_impl.self_type);
+    assert_eq!(lsp[0].self_type.unwrap().start, Pos::new(2, 4));
 }

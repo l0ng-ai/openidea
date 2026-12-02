@@ -25,8 +25,12 @@ import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
 import { selectionMarks } from "@/editor/core/cm/selectionMarks";
 import { seamlessSelection } from "@/editor/core/cm/selectionLayer";
 import { multiCaretMouse } from "@/editor/core/cm/multiCaret";
-import { findLanguageDescription, loadSupport } from "@/editor/core/cm/languages";
-import { tooltipBounds } from "@/editor/core/cm/setup";
+import { findLanguageDescription, languageInfo, loadSupport } from "@/editor/core/cm/languages";
+import { effectiveIndent, indentExtension, tooltipBounds } from "@/editor/core/cm/setup";
+import { lineCommentStyle } from "@/editor/core/cm/comments";
+import { editorPrefs, lineCommentStyleFor } from "@/platform/editorSettings";
+import { useProject } from "@/platform/project";
+import type { EditorSettings } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { setContext } from "@/platform/context";
 import type { CellReveal, NotebookSession } from "./session";
@@ -38,6 +42,11 @@ const external = Annotation.define<boolean>();
 function languageServices(type: string, doc: NotebookCellDoc | undefined) {
   if (type !== "code" || !doc) return [];
   return cellEditorExtensions({ doc: doc.doc, path: doc.uri, language: "python", uiMode: "Python", readOnly: false });
+}
+
+/** A cell's indentation: the Python (code) or Markdown Code Style, else the editor's tab size. */
+function cellIndent(settings: EditorSettings | undefined, type: string) {
+  return indentExtension(effectiveIndent(settings, languageInfo(type === "code" ? "python" : "markdown")));
 }
 
 /** Created once: every `EditorView.theme` call mounts new CSS rules into the document. */
@@ -67,6 +76,9 @@ export function CellEditor({
 }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
+  const editorSettings = useProject((s) => s.settings?.editor);
+  const comments = useRef(new Compartment());
+  const indent = useRef(new Compartment());
   const readonly = useRef(new Compartment());
   const services = useRef(new Compartment());
   const initialSource = useRef(source);
@@ -88,6 +100,7 @@ export function CellEditor({
       highlightSpecialChars(),
       bracketMatching(),
       indentOnInput(),
+      indent.current.of(cellIndent(useProject.getState().settings?.editor, type)),
       Prec.highest(
         keymap.of([
           {
@@ -119,6 +132,14 @@ export function CellEditor({
         redo: () => void session.redo().catch((e) => session.report(e)),
       }),
       embeddedEditorExtensions(session.path),
+      comments.current.of(
+        lineCommentStyle.of(
+          lineCommentStyleFor(
+            editorPrefs({ editor: useProject.getState().settings?.editor }),
+            type === "code" ? "python" : undefined,
+          ),
+        ),
+      ),
       language.of([]),
       services.current.of(languageServices(type, initialDoc.current)),
       readonly.current.of(EditorState.readOnly.of(session.getState().frozen)),
@@ -174,6 +195,9 @@ export function CellEditor({
     };
   }, [session, id, type]);
   useLayoutEffect(() => {
+    view.current?.dispatch({ effects: indent.current.reconfigure(cellIndent(editorSettings, type)) });
+  }, [editorSettings, type]);
+  useLayoutEffect(() => {
     const editor = view.current;
     if (!editor) return;
     if (editor.state.doc.toString() !== source)
@@ -204,6 +228,15 @@ export function CellEditor({
     }
     editor.focus();
   }, [reveal, id, session]);
+  useLayoutEffect(() => {
+    view.current?.dispatch({
+      effects: comments.current.reconfigure(
+        lineCommentStyle.of(
+          lineCommentStyleFor(editorPrefs({ editor: editorSettings }), type === "code" ? "python" : undefined),
+        ),
+      ),
+    });
+  }, [editorSettings, type]);
   return <div ref={host} className={styles.cellEditor} />;
 }
 

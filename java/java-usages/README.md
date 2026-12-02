@@ -6,6 +6,10 @@ The app-owned OSGi command `openidea.java.usages` returns `{location, kind, acce
 `kind` retains field/getter/setter/unknown identity for compatibility. Optional
 `access` is read/write/readWrite/unknown. Missing access metadata is unknown;
 old servers and ordinary LSP locations remain visible under either filter.
+`openidea.java.methodReferenceDefinition(uri, line, column)` resolves the method name
+of a `Type::method` or `expr::method` reference through its AST binding and returns the
+declaring method's location. This keeps inherited methods on their parent declaration
+where JDT's selection-based definition may return the functional interface method.
 An absent or failing extension command uses standard LSP references, without access
 classification or toolbar controls. This includes errors during scope widening.
 The Rust bridge logs the failure once per project session. Cancelled requests and
@@ -88,7 +92,7 @@ is not a claim of full IntelliJ feature parity.
 ## Rebuild and delivery
 
 The checked-in jar is embedded by ide-sdk `include_bytes!`, installed as
-`java-usages-1.18.0.jar`, and added alongside existing initialization bundles.
+`java-usages-1.20.1.jar`, and added alongside existing initialization bundles.
 Users need no compiler, Maven or Python. Manifest/install version must change
 when replacing the bundle because OSGi caches bundles.
 
@@ -142,6 +146,10 @@ protobuf and gRPC stubs on the project classpath; its reproducible SHA-256 is
 Version 1.17.0 adds `openidea.java.exceptionType`, the exception class at a caret for the exception
 breakpoint intention; its reproducible SHA-256 is
 `d1c596b37dcb6bd402ad48b214fd2a7651dbd4472eeea49e2ce992ea2f1363e9`.
+Version 1.20.1 adds `openidea.java.methodReferenceDefinition`, which resolves inherited Java method
+references from their AST binding instead of JDT's selection result. Lombok-generated accessors
+without a source range fall back to their field or declaring type; its reproducible SHA-256 is
+`a111a9359b8f13dcd06e14e72fa287943cfe953325bff6f940912cae199caec7`.
 
 ```sh
 export PATH=/path/to/jdk25/bin:$PATH
@@ -173,6 +181,7 @@ OPENIDEA_USAGES_INDEX_STRESS=1 python3 java/java-usages/tests/read-write.py /pat
 python3 java/java-usages/tests/hierarchy.py /path/to/jdtls
 python3 java/java-usages/tests/implementations.py /path/to/jdtls
 python3 java/java-usages/tests/exception-type.py /path/to/jdtls
+python3 java/java-usages/tests/method-reference.py /path/to/jdtls
 ```
 
 The harnesses select the JDT LS configuration for the current platform. The first

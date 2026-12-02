@@ -119,7 +119,7 @@ export function TestStatusBar({
 }) {
   const counts = useMemo(() => results.counts(), [results, version]); // eslint-disable-line react-hooks/exhaustive-deps
   const outcome = counts.failed ? "failed" : counts.passed ? "passed" : counts.skipped ? "skipped" : null;
-  const duration = results.summary.durationMs;
+  const duration = useMemo(() => results.totalDurationMs(), [results, version]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div

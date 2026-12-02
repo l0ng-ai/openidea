@@ -6,7 +6,8 @@
 //! ```toml
 //! [[contributes.menus]]
 //! menu = "editor.context"          # projectView.context, editorTab.context, tools, viewItem.context, commit.message,
-//!                                  # services.context / services.toolbar (API 1.18: the Services tree's own nodes)
+//!                                  # services.context / services.toolbar (API 1.18: the Services tree's own nodes),
+//!                                  # openIn (API 1.19: the Open In › submenu of the editor, its tab and the project view)
 //! command = "check"
 //! when = "editorLang == java"
 //! # view = "<view id>"             # required for (only allowed on) viewItem.context
@@ -116,7 +117,11 @@ const COMMIT_MESSAGE_MENU: &str = "commit.message";
 /// The Services tool window's context menu and toolbar for the IDE's own nodes (run
 /// configurations, Docker containers…): the command gets the selected services.
 const SERVICES_MENUS: [&str; 2] = ["services.context", "services.toolbar"];
-const MENU_IDS: [&str; 12] = [
+/// The Open In › submenu of the editor, editor tab and project view menus: the command gets the file.
+const OPEN_IN_MENU: &str = "openIn";
+/// Context menu of tables/views in the Database tool window (API 1.20).
+const DATABASE_TABLE_MENU: &str = "database.table.context";
+const MENU_IDS: [&str; 14] = [
     "editor.context",
     "projectView.context",
     "editorTab.context",
@@ -129,6 +134,8 @@ const MENU_IDS: [&str; 12] = [
     "searchResults.context",
     SERVICES_MENUS[0],
     SERVICES_MENUS[1],
+    OPEN_IN_MENU,
+    DATABASE_TABLE_MENU,
 ];
 const MAX_TITLE: usize = 256;
 const MAX_SETTINGS: usize = 200;
@@ -195,6 +202,12 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     }
     if SERVICES_MENUS.contains(&d.menu.as_str()) {
         pkg.manifest.needs_api(&format!("contributes.menus: {}", d.menu), 18)?;
+    }
+    if d.menu == DATABASE_TABLE_MENU {
+        pkg.manifest.needs_api(&format!("contributes.menus: {DATABASE_TABLE_MENU}"), 20)?;
+    }
+    if d.menu == OPEN_IN_MENU {
+        pkg.manifest.needs_api(&format!("contributes.menus: {OPEN_IN_MENU}"), 19)?;
     }
     if let Some(w) = &d.when {
         validate_when(w).map_err(|e| format!("contributes.menus: {e}"))?;
@@ -1365,6 +1378,20 @@ pub(super) fn locales(pkg: &Package, _decl: toml::Value) -> Result<UiDecl, Strin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn database_table_menu_requires_api20_and_a_declared_command() {
+        use ide_extension::{Manifest, Package};
+        for (api, valid) in [("^1.19", false), ("^1.20", true)] {
+            let source = format!(
+                "id='schema'\nname='Schema'\nversion='1.0.0'\nengines.openidea='{api}'\n[[contributes.commands]]\nid='generate'\ntitle='Generate Mapper'"
+            );
+            let pkg = Package::new(Manifest::parse(&source).unwrap(), std::path::PathBuf::from("/unused"));
+            let decl=toml::from_str("menu='database.table.context'\ncommand='generate'\nsubmenu='Generate'\nwhen='databaseObjectKind == table'").unwrap();
+            assert_eq!(super::menu(&pkg, decl).is_ok(), valid);
+            let undeclared = toml::from_str("menu='database.table.context'\ncommand='unknown'").unwrap();
+            assert!(super::menu(&pkg, undeclared).is_err());
+        }
+    }
     use super::*;
 
     #[test]
@@ -1400,6 +1427,22 @@ mod tests {
         assert!(menu(&pkg, grouped).is_ok());
         let toolbar = toml::from_str("menu='services.toolbar'\ncommand='reload'\nsubmenu='Hot Reload'").unwrap();
         assert!(menu(&pkg, toolbar).unwrap_err().contains("only for context menus"));
+    }
+
+    #[test]
+    fn open_in_menu_requires_api_1_19_and_takes_no_submenu() {
+        let pkg = |api: &str| {
+            let manifest = ide_extension::Manifest::parse(&format!(
+                "id='test'\nname='Test'\nversion='1.0.0'\nengines.openidea='{api}'\n[[contributes.commands]]\nid='show'\ntitle='Show'"
+            ))
+            .unwrap();
+            Package::new(manifest, std::path::PathBuf::from("/unused"))
+        };
+        let decl = || toml::from_str("menu='openIn'\ncommand='show'\nwhen='editorLang == xml'").unwrap();
+        assert!(menu(&pkg("^1.18"), decl()).unwrap_err().contains("1.19"));
+        assert!(menu(&pkg("^1.19"), decl()).is_ok());
+        let grouped = toml::from_str("menu='openIn'\ncommand='show'\nsubmenu='BPMN'").unwrap();
+        assert!(menu(&pkg("^1.19"), grouped).unwrap_err().contains("only for context menus"));
     }
 
     #[test]
@@ -1521,12 +1564,16 @@ mod tests {
     #[test]
     fn settings_pages_validate_manifest_files_commands_and_api() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/settings-pages");
-        let source = std::fs::read_to_string(root.join("plugin.toml")).unwrap();
+        let full = std::fs::read_to_string(root.join("plugin.toml")).unwrap();
         let check = |source: &str| {
             let manifest = ide_extension::Manifest::parse(source)?;
             let decl = manifest.declarations(SETTINGS).into_iter().next().unwrap();
             settings(&Package::new(manifest, root.clone()), decl)
         };
+        check(&full).unwrap();
+        // Pages need API 1.3: without the fixture's 1.19 `[capabilities]`, that is the gate.
+        let (start, end) = (full.find("[capabilities]").unwrap(), full.find("[[contributes.commands]]").unwrap());
+        let source = format!("{}{}", &full[..start], &full[end..]).replace("^1.19", "^1.3");
         let valid = check(&source).unwrap();
         assert_eq!(valid.json["pages"].as_array().unwrap().len(), 2);
         assert_eq!(valid.json["properties"].as_array().unwrap().len(), 3);

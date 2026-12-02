@@ -390,6 +390,10 @@ impl Store {
         })
     }
 
+    pub(crate) fn snapshot_exists(&self) -> bool {
+        self.snapshot.is_file()
+    }
+
     fn open_db(&self) -> Result<Database> {
         let file = self.snapshot.with_file_name("index.redb");
         let db = match Database::builder().set_cache_size(DB_CACHE_BYTES).create(&file) {

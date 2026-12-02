@@ -120,7 +120,13 @@
   font: inherit;
 }
 .match {
-  background: var(--bg-search-match);
+  /* Fill the whole row like the selection: the mark grows to the row and the fill is centred
+     in it capped at 1lh, so a font taller than the line height never bleeds (see editor/core/cm/inlineBg). */
+  background: linear-gradient(var(--bg-search-match), var(--bg-search-match)) center no-repeat;
+  background-size: 100% 1lh;
+  padding-block: calc((1lh - 1em) / 2);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
   color: var(--fg-search-match, inherit);
   border-radius: 2px;
 }

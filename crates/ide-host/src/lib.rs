@@ -4,10 +4,12 @@
 //! runs one on a remote machine and serves it over JSON-RPC ([`rpc`]).
 
 pub mod agent_secrets;
+pub mod automations;
 pub mod catalogue;
 #[cfg(unix)]
 pub mod daemon;
 pub mod data_dirs;
+pub mod devcontainer;
 pub mod diagnostics_store;
 mod direnv;
 pub mod environment;
@@ -27,10 +29,13 @@ pub mod relay;
 mod requests;
 pub mod rpc;
 pub mod shell_env;
+pub mod svn;
+mod swiftlint;
 pub mod trust;
 mod ts_code_style;
 mod tsc_watch;
 pub mod web_server;
+mod xcode_env;
 
 pub use project::{Project, history_retention};
 
@@ -87,7 +92,12 @@ impl HostConfig {
 }
 
 pub struct Host {
+    pub(crate) local_desktop: bool,
     local_database_tunnels: bool,
+    /// Finders of non-Git working copies ([`Host::with_vcs_provider`]); Git is built in.
+    pub(crate) vcs_providers: Vec<Arc<dyn ide_vcs::BackendProvider>>,
+    /// Subversion is on ([`Host::with_subversion`]); `Some(true)` shows svn's prompts in dialogs.
+    pub(crate) subversion: Option<bool>,
     pub(crate) mcp_executable: Arc<RwLock<Option<PathBuf>>>,
     pub mcp: mcp::McpService,
     plugin_host: RwLock<std::sync::Weak<plugins::PluginHost>>,
@@ -98,16 +108,22 @@ pub struct Host {
     pub mcp_requests: mcp::Requests,
     /// Commands agents run in the Run tool window (`run_command`).
     pub mcp_agent_runs: mcp::AgentRuns,
+    /// Dev containers a window is attached to; the MCP tools leave them alone.
+    pub dev_containers_attached: Arc<devcontainer::AttachedContainers>,
     /// Projects the MCP server serves without a window.
     pub mcp_background: mcp::BackgroundProjects,
+    /// Host-owned scheduled agent automations and in-session follow-up timers.
+    pub automations: Arc<automations::AutomationService>,
     pub(crate) agent_catalogs: Arc<ide_agent::AgentCatalogs>,
     pub trust: std::sync::Arc<trust::TrustStore>,
     pub(crate) mcp_approvals: Arc<trust::McpServerApprovals>,
+    pub(crate) plugin_approvals: Arc<trust::PluginCapabilityApprovals>,
     pub config_dir: PathBuf,
     /// Persistent user state, including credentials and recovery history.
     pub data_dir: PathBuf,
     /// Machine-local tools and rebuildable caches.
     pub local_data_dir: PathBuf,
+    home_dir: Option<PathBuf>,
     pub languages: Arc<LanguageRegistry>,
     syntax: Arc<OnceLock<Arc<Syntax>>>,
     pub global_settings: SettingsStore,
@@ -139,6 +155,8 @@ pub struct Host {
     pub web: ide_web::WebServer,
     /// The HTTP proxy's saved password (see `proxy.rs`).
     proxy_password: ide_ssh::secrets::SecretFile,
+    /// Tokens of the Jupyter servers notebooks run on, by server base URL.
+    jupyter_tokens: ide_ssh::secrets::SecretFile,
     /// The proxy password when it could not be saved (no credential store).
     proxy_session_password: Mutex<Option<String>>,
     /// Values of agents' and MCP servers' environment variables and headers (see `agent_secrets.rs`).
@@ -153,6 +171,8 @@ pub struct Host {
     project_requests: RwLock<HashMap<String, Vec<RequestId>>>,
     /// Shutdowns of projects closed with [`Host::close_project_detached`].
     closing: parking_lot::Mutex<Vec<DetachedClose>>,
+    /// Why this host's agents are shutting down when [`Host::shutdown`] runs.
+    agent_shutdown_reason: parking_lot::Mutex<ide_agent::AgentShutdownReason>,
     /// One open at a time per window (see [`Host::opening`]).
     open_locks: parking_lot::Mutex<HashMap<String, Arc<parking_lot::Mutex<()>>>>,
 }
@@ -168,6 +188,7 @@ struct ShutdownWork {
     lsp: Option<Arc<ide_lsp::LspManager>>,
     debug: Option<(Arc<ide_dap::DebugManager>, String, Option<std::path::PathBuf>)>,
     agents: Vec<Arc<ide_agent::AgentManager>>,
+    agent_reason: ide_agent::AgentShutdownReason,
     terminals: Option<ide_terminal::DetachedTerminals>,
     processes: Option<ide_run::DetachedProcessKills>,
     retired: Option<Arc<Project>>,
@@ -195,10 +216,36 @@ impl Host {
         windows
     }
 
+    /// Enables tools that control services on the local desktop.
+    pub fn with_local_desktop(mut self) -> Self {
+        self.local_desktop = true;
+        self
+    }
+
     /// Enables user-approved database helper processes on the local desktop.
     pub fn with_local_database_tunnels(mut self) -> Self {
         self.local_database_tunnels = true;
         self
+    }
+
+    /// Adds a version control system besides Git: projects opened afterwards look for its
+    /// working copies (when trusted) and route the Changes view, status and log to them.
+    pub fn with_vcs_provider(mut self, provider: Arc<dyn ide_vcs::BackendProvider>) -> Self {
+        self.vcs_providers.push(provider);
+        self
+    }
+
+    /// Adds Subversion: every project gets its own svn settings ([`svn`]) and finds its
+    /// working copies. `prompts` routes svn's login and certificate prompts to the project's
+    /// window (the desktop app, which answers them with `ssh_askpass_answer`).
+    pub fn with_subversion(mut self, prompts: bool) -> Self {
+        self.subversion = Some(prompts);
+        self
+    }
+
+    /// User home directory used by agent memory discovery.
+    pub fn home_dir(&self) -> Option<PathBuf> {
+        self.home_dir.clone()
     }
 
     pub fn new(config: HostConfig) -> Self {
@@ -221,20 +268,29 @@ impl Host {
         let migration = ssh.clone();
         runtime.spawn_blocking(move || migration.start_password_migration());
         ssh.set_configs(global_settings.effective().ssh.configs);
+        let boot_override = if cfg!(test) { Some(data_dir.join("boot-services-test")) } else { None };
+        let automations = automations::AutomationService::new(&data_dir, boot_override);
         let host = Self {
             plugin_host: RwLock::default(),
+            local_desktop: false,
             local_database_tunnels: false,
+            vcs_providers: Vec::new(),
+            subversion: None,
             mcp_executable: Arc::default(),
             mcp: Default::default(),
             diagnostics,
             mcp_reports: Default::default(),
             mcp_requests: Default::default(),
             mcp_agent_runs: Default::default(),
+            dev_containers_attached: Default::default(),
             mcp_background: Default::default(),
+            automations,
             agent_catalogs: Arc::default(),
             trust: std::sync::Arc::new(trust::TrustStore::load(&config_dir, &data_dir)),
             mcp_approvals: Arc::new(trust::McpServerApprovals::load(&data_dir)),
+            plugin_approvals: Arc::new(trust::PluginCapabilityApprovals::load(&data_dir)),
             proxy_password: ide_ssh::secrets::SecretFile::new(data_dir.join("proxy-password.json")),
+            jupyter_tokens: ide_ssh::secrets::SecretFile::new(data_dir.join("jupyter-tokens.json")),
             proxy_session_password: Mutex::default(),
             agent_secrets: Arc::new(agent_secrets::AgentSecrets::new(&data_dir)),
             remote: Arc::new(ide_remote::RemoteService::new(ssh.clone(), data_dir.join("remote"))),
@@ -262,6 +318,7 @@ impl Host {
             config_dir,
             data_dir,
             local_data_dir,
+            home_dir: dirs::home_dir(),
             sink_for,
             owner,
             runtime,
@@ -270,6 +327,7 @@ impl Host {
             requests: Default::default(),
             project_requests: RwLock::default(),
             closing: Default::default(),
+            agent_shutdown_reason: parking_lot::Mutex::new(ide_agent::AgentShutdownReason::Quit),
             open_locks: Default::default(),
         };
         host.apply_proxy();
@@ -356,13 +414,18 @@ impl Host {
         }
     }
 
+    /// Records the shutdown reason reported on interrupted agent turns when [`Self::shutdown`] runs.
+    pub fn set_agent_shutdown_reason(&self, reason: ide_agent::AgentShutdownReason) {
+        *self.agent_shutdown_reason.lock() = reason;
+    }
+
     /// Closes `window`'s project and waits until its language servers, kernels and
     /// debug sessions have shut down. Never call this on the UI event-loop thread:
     /// the shutdown runs on the async runtime, whose workers may themselves be
     /// waiting for the event loop (IPC responses, window queries). Use
     /// [`Self::close_project_detached`] there.
     pub fn close_project(&self, window: &str) {
-        if let Some(shutdown) = self.begin_close(window) {
+        if let Some(shutdown) = self.begin_close(window, ide_agent::AgentShutdownReason::WindowClose) {
             self.wait_blocking(shutdown.handle);
         }
     }
@@ -371,7 +434,12 @@ impl Host {
     /// the window; its workers finish shutting down in the background, and
     /// [`Self::shutdown_notebooks_on_exit`] waits for them before the process exits.
     pub fn close_project_detached(&self, window: &str) {
-        if let Some(shutdown) = self.begin_close(window) {
+        self.close_project_detached_with(window, ide_agent::AgentShutdownReason::WindowClose);
+    }
+
+    /// Like [`Self::close_project_detached`], recording `reason` on any interrupted agent turn.
+    pub fn close_project_detached_with(&self, window: &str, reason: ide_agent::AgentShutdownReason) {
+        if let Some(shutdown) = self.begin_close(window, reason) {
             let mut closing = self.closing.lock();
             closing.retain(|entry| !entry.handle.is_finished());
             closing.push(shutdown);
@@ -381,18 +449,25 @@ impl Host {
     /// Detaches the project from `window` synchronously so the caller (including the UI
     /// event-loop thread) never blocks on disk I/O or process shutdown, and returns the
     /// background handle that stops its workers, agents, terminals and processes.
-    fn begin_close(&self, window: &str) -> Option<DetachedClose> {
+    fn begin_close(&self, window: &str, agent_reason: ide_agent::AgentShutdownReason) -> Option<DetachedClose> {
         self.mcp_reports.forget_window(window);
         self.mcp_requests.forget_window(window);
         self.mcp_agent_runs.forget_window(window);
         self.debugger.forget_breakpoints(self.owner_window(window));
         self.external_logs.write().remove(self.owner_window(window));
-        for request in self.project_requests.write().remove(self.owner_window(window)).unwrap_or_default() {
+        let owner = self.owner_window(window);
+        let (project, requests) = {
+            // A request registering after the drain must not resolve the old project.
+            let mut project_requests = self.project_requests.write();
+            let mut projects = self.projects.write();
+            (projects.remove(window), project_requests.remove(owner).unwrap_or_default())
+        };
+        for request in requests {
             self.cancel_request(request);
         }
         // After the cancels: a capture or open still running then discards what it registers.
         ops::heap::close_window_snapshots(self, window);
-        let project = self.projects.write().remove(window)?;
+        let project = project?;
         project.closed.cancel();
         if let Some(plugins) = self.plugin_host() {
             if self.windows_for_root(&project.root).is_empty() {
@@ -432,6 +507,9 @@ impl Host {
         if let Some(phpstan) = &project.phpstan {
             phpstan.stop();
         }
+        if let Some(swiftlint) = &project.swiftlint {
+            swiftlint.stop();
+        }
         if let Some(watch) = &project.tsc_watch {
             watch.stop();
         }
@@ -446,13 +524,21 @@ impl Host {
         let processes = self.processes.detach_project_kills(&project.root);
         let terminals = self.terminals.detach_key(self.owner_window(window));
         let root = (!project.light).then(|| project.root.clone());
+        let shutdown_agents = if !project.light
+            && self.automations.retain_on_window_close(self, &project.root, &project.agents, agent_reason)
+        {
+            Vec::new()
+        } else {
+            vec![project.agents.clone()]
+        };
         let handle = self.spawn_project_shutdown(ShutdownWork {
             notebooks: vec![project.notebooks.clone()],
             bridges: project.kotlin_bridge.iter().cloned().collect(),
             lsp: Some(project.lsp.clone()),
             // Debug sessions under the root belong to windows: a project served without one starts none.
             debug: Some((self.debugger.clone(), window.to_owned(), (!background).then(|| project.root.clone()))),
-            agents: vec![project.agents.clone()],
+            agents: shutdown_agents,
+            agent_reason,
             terminals: Some(terminals),
             processes: Some(processes),
             retired: Some(project),
@@ -480,9 +566,10 @@ impl Host {
             }
             let agents = (!work.agents.is_empty()).then(|| {
                 let agents = work.agents;
+                let reason = work.agent_reason;
                 std::thread::spawn(move || {
                     for manager in agents {
-                        manager.shutdown();
+                        manager.shutdown_with(reason);
                     }
                 })
             });
@@ -513,6 +600,8 @@ impl Host {
             if let Some(retired) = retired {
                 let _ = retired.join();
             }
+            // The project's buffers, index and caches are dropped: hand their pages back.
+            ide_core::memory::release_free_pages_soon();
         })
     }
 
@@ -573,6 +662,11 @@ impl Host {
     /// kernels and agents, but no longer than [`EXIT_SHUTDOWN_WAIT`], so a runtime worker
     /// stuck on the event loop cannot keep the process from exiting.
     pub fn shutdown_notebooks_on_exit(&self) {
+        self.shutdown_notebooks_on_exit_with(ide_agent::AgentShutdownReason::Quit);
+    }
+
+    pub fn shutdown_notebooks_on_exit_with(&self, agent_reason: ide_agent::AgentShutdownReason) {
+        self.automations.stop();
         let projects = self.projects();
         let mut pending: Vec<_> = self.closing.lock().drain(..).map(|entry| entry.handle).collect();
         if !projects.is_empty() {
@@ -582,6 +676,7 @@ impl Host {
                 lsp: None,
                 debug: None,
                 agents: projects.iter().map(|project| project.agents.clone()).collect(),
+                agent_reason,
                 terminals: None,
                 processes: None,
                 retired: None,
@@ -665,12 +760,16 @@ impl Host {
             if let Some(phpstan) = &project.phpstan {
                 phpstan.stop();
             }
+            if let Some(swiftlint) = &project.swiftlint {
+                swiftlint.stop();
+            }
             if let Some(watch) = &project.tsc_watch {
                 watch.stop();
             }
             project.documents.clear_workspace_edit_history();
             project.notebooks.stop_admission();
-            project.agents.shutdown();
+            let reason = *self.agent_shutdown_reason.lock();
+            project.agents.shutdown_with(reason);
         }
         let stop_processes = async {
             for project in &projects {
@@ -765,6 +864,25 @@ impl Host {
     pub fn apply_git_executable(&self) {
         let exe = self.global_settings.read_effective(|s| s.vcs.git.executable.trim().to_owned());
         ide_vcs::set_default_git_executable((!exe.is_empty()).then(|| Path::new(&exe)));
+    }
+
+    /// Settings › Version Control › Git › Enable Git integration, as it applies to `window`
+    /// (its project's effective value, the global one without a project).
+    pub fn git_enabled(&self, window: &str) -> bool {
+        match self.project(window) {
+            Ok(project) => project.git_enabled(),
+            Err(_) => self.global_settings.read_effective(|s| s.vcs.git.enabled),
+        }
+    }
+
+    /// Fails while Git integration is switched off for `window`: commands that start git
+    /// outside the project's repositories (clone, init, an external log) check it first.
+    pub fn ensure_git_enabled(&self, window: &str) -> IdeResult<()> {
+        if self.git_enabled(window) {
+            Ok(())
+        } else {
+            Err(ide_core::IdeError::unavailable("Git integration is disabled in Settings › Version Control › Git"))
+        }
     }
 }
 

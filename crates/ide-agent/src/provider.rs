@@ -114,7 +114,7 @@ impl ProviderSpec {
         if !program.is_absolute() {
             return self.login_hint.clone();
         }
-        let search = ide_core::process::host_var_os("PATH").unwrap_or_default();
+        let search = ide_core::tool_path::search_path();
         let builtin = builtin_spec(&self.id);
         let on_path = builtin.as_ref().and_then(|b| ide_core::process::find_executable(&b.command, &search));
         render_login_hint(self, program, on_path.as_deref(), cfg!(windows))
@@ -623,7 +623,7 @@ pub(crate) fn describe(spec: &ProviderSpec) -> AgentProvider {
         command_overridden: builtin.as_ref().is_some_and(|b| b.command != spec.command),
         command_editable: reason.is_none(),
         command_read_only_reason: reason,
-        installed: installed(&spec.command),
+        installed: installed_with_env(&spec.command, &spec.env),
         can_sign_in: spec.can_sign_in(Path::new("."), None),
         can_check_cli_update: spec.source == AgentSource::Builtin && crate::cli_update::package(&spec.id).is_some(),
         env: spec.env.iter().cloned().collect(),
@@ -1057,19 +1057,23 @@ pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) 
     specs
 }
 
-/// Whether `command` resolves to an executable (a path, or a name on `PATH`).
+/// Whether `command` resolves to an executable (a path, or a name on [`ide_core::tool_path::search_path`]).
+#[cfg(test)]
 pub(crate) fn installed(command: &str) -> bool {
+    installed_with_env(command, &[])
+}
+
+pub(crate) fn installed_with_env(command: &str, env: &[(String, String)]) -> bool {
     let p = Path::new(command);
-    if p.components().count() > 1 {
+    if p.components().count() > 1 || p.is_absolute() {
         return is_executable(p);
     }
-    let exts: &[&str] = if cfg!(windows) { &["exe", "cmd", "bat"] } else { &[] };
-    std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|dir| {
-            let c = dir.join(command);
-            is_executable(&c) || exts.iter().any(|e| is_executable(&c.with_extension(e)))
-        })
-    })
+    if let Some((_, path)) = env.iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+        && ide_core::process::find_executable(command, std::ffi::OsStr::new(path)).is_some()
+    {
+        return true;
+    }
+    ide_core::process::find_executable(command, &ide_core::tool_path::search_path()).is_some()
 }
 
 fn is_executable(p: &Path) -> bool {
@@ -1324,6 +1328,22 @@ mod tests {
         assert_eq!(specs.iter().filter(|s| s.id == "claude").count(), 1);
         assert!(!installed("/definitely/not/here"));
         assert!(installed("sh"));
+    }
+
+    #[test]
+    fn installed_with_env_resolves_executables_on_provider_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = if cfg!(windows) { "fake-agent.cmd" } else { "fake-agent" };
+        let exe = dir.path().join(name);
+        std::fs::write(&exe, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(!installed("fake-agent"));
+        let env = vec![("PATH".to_owned(), dir.path().to_string_lossy().into_owned())];
+        assert!(installed_with_env("fake-agent", &env));
     }
 
     #[test]

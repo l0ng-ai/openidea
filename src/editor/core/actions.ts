@@ -2,7 +2,21 @@
 import { writeClipboardText } from "@/platform/clipboard";
 import { EditorSelection, type EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { indentSelection, moveLineDown, moveLineUp } from "@codemirror/commands";
+import {
+  cursorCharLeft,
+  cursorCharRight,
+  cursorLineBoundaryBackward,
+  cursorLineBoundaryForward,
+  cursorLineStart,
+  indentSelection,
+  moveLineDown,
+  moveLineUp,
+  selectCharLeft,
+  selectCharRight,
+  selectLineBoundaryBackward,
+  selectLineBoundaryForward,
+  selectLineStart,
+} from "@codemirror/commands";
 import { foldEffect, syntaxTree, toggleFold } from "@codemirror/language";
 import { acceptCompletion, completionStatus } from "@codemirror/autocomplete";
 import { executeAction, registerActions, type Action } from "@/platform/actions";
@@ -35,6 +49,7 @@ import {
   unselectOccurrence,
 } from "./cm/editing";
 import {
+  cutLineBackward,
   cutToLineEnd,
   deleteToLogicalLineEnd,
   deleteToLogicalLineStart,
@@ -111,10 +126,14 @@ import { isColumnMode, toggleColumnMode } from "./cm/columnMode";
 import {
   cloneCaretAbove,
   cloneCaretBelow,
+  cursorLineDown,
+  cursorLineUp,
   moveDownAndScroll,
   moveDownAndScrollWithSelection,
   moveUpAndScroll,
   moveUpAndScrollWithSelection,
+  selectLineDown,
+  selectLineUp,
 } from "./cm/verticalMotion";
 import { pasteAsPlainText, pasteFromHistory, unwrapAtCaret } from "./extras";
 import { cyclicExpandWord } from "./wordCompletion";
@@ -136,9 +155,10 @@ import { editorPrefs } from "@/platform/editorSettings";
 import { notifications } from "@/workbench/contributions";
 import { togglePinSelectedContent } from "@/workbench/toolwindows/content";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
-import { toggleReadOnly } from "./fileAttributes";
+import { setLineSeparators, toggleReadOnly } from "./fileAttributes";
 import { codeVisionShown, toggleCodeVision } from "./codeVision";
-import { appearanceSwitches, toggleAppearance, type AppearanceSwitch } from "./gutterMenu";
+import { breadcrumbsShown, toggleBreadcrumbs } from "./breadcrumbs";
+import { appearanceSwitches, localAppearanceSwitches, toggleAppearance, type AppearanceSwitch } from "./gutterMenu";
 import { openNavBarPopup } from "./view/NavBarPopup";
 import {
   cachedStructureQueries,
@@ -536,6 +556,13 @@ const FOLD_LEVELS: Array<[number, string, string]> = [
   [5, "Expand to Level 5", "Expand All to Level 5"],
 ];
 
+/** File › File Properties › Line Separators (IDEA's ConvertTo…LineSeparators). */
+const LINE_SEPARATORS = [
+  ["file.lineSeparators.crLf", "CRLF - Windows (\\r\\n)", "crLf"],
+  ["file.lineSeparators.lf", "LF - Unix and macOS (\\n)", "lf"],
+  ["file.lineSeparators.cr", "CR - Classic Mac OS (\\r)", "cr"],
+] as const;
+
 function foldLevel(view: EditorView, level: number, all: boolean) {
   const effects = expandToLevelEffects(view.state, level, all);
   if (!effects.length) return;
@@ -778,6 +805,42 @@ export async function toggleSchemeSwitch(key: SchemeSwitch, on = !editorPrefs()[
   }
 }
 
+function activeBreadcrumbsShown(): boolean {
+  const slot = activeSlot();
+  return !!slot && breadcrumbsShown(slot.tabId, editorPrefs().breadcrumbs, slot.model.info?.id);
+}
+
+/** IDEA's StickyLinesDisableForLangAction: the active document's known base language, if enabled. */
+function activeStickyLinesLanguage(): string | null {
+  // A notebook cell has no base document: never change the last text tab's language setting.
+  if (!appearanceSwitches.stickyLines.on() || focusedCellEditor()) return null;
+  return activeSlot()?.model.info?.id || null;
+}
+
+async function disableStickyLinesForLanguage(): Promise<void> {
+  const language = activeStickyLinesLanguage();
+  if (!language) return;
+  const disabled = editorPrefs().codeEditing.stickyLinesDisabledLanguages;
+  if (disabled.includes(language)) return;
+  try {
+    useProject.setState({
+      settings: await call(
+        commands.settingsSet(
+          "global",
+          "editor.codeEditing.stickyLinesDisabledLanguages",
+          JSON.stringify([...disabled, language]),
+        ),
+      ),
+    });
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot change the setting",
+      body: e instanceof Error ? e.message : String(e),
+    });
+  }
+}
+
 const appearanceSwitch = (id: string, s: AppearanceSwitch, keywords: string[]): Action => ({
   id,
   title: s.title,
@@ -786,6 +849,23 @@ const appearanceSwitch = (id: string, s: AppearanceSwitch, keywords: string[]): 
   toggled: s.on,
   run: () => toggleAppearance(s),
 });
+
+const localAppearanceSwitch = (id: string, key: keyof typeof localAppearanceSwitches): Action => {
+  const s = localAppearanceSwitches[key];
+  return {
+    id,
+    title: s.title,
+    description: "Toggle this appearance setting for the active editor without changing the global setting.",
+    category: "View",
+    keywords: s.keywords,
+    when: "textEditorActive",
+    enabled: () => !focusedCellEditor() && !!activeSlot(),
+    toggled: () => !focusedCellEditor() && (activeSlot()?.appearanceOn(key) ?? false),
+    run: () => {
+      if (!focusedCellEditor()) activeSlot()?.toggleLocalAppearance(key);
+    },
+  };
+};
 
 const schemeSwitch = (id: string, title: string, key: SchemeSwitch, keywords: string[]): Action => ({
   id,
@@ -823,6 +903,10 @@ export function registerEditorActions(): () => void {
     });
   const edit = diffText(true);
   const caret = diffText(false);
+  const lineStart = (view: EditorView, select: boolean) => {
+    if (!editorPrefs().smartKeys.smartHome) return (select ? selectLineStart : cursorLineStart)(view);
+    return (select ? selectLineBoundaryBackward : cursorLineBoundaryBackward)(view);
+  };
   const activePaneTab = () => {
     const s = useTabs.getState();
     const pane = s.panes[s.activePane];
@@ -896,11 +980,39 @@ export function registerEditorActions(): () => void {
     appearanceSwitch("editor.toggleLineNumbers", appearanceSwitches.lineNumbers, ["gutter", "hide line numbers"]),
     appearanceSwitch("editor.toggleIndentGuides", appearanceSwitches.indentGuides, ["indent lines", "indentation"]),
     appearanceSwitch("editor.toggleStickyLines", appearanceSwitches.stickyLines, ["sticky scroll"]),
+    {
+      id: "editor.disableStickyLinesForLanguage",
+      title: "Disable Sticky Lines for Language",
+      description: "Disable sticky lines for the current document's language without changing the global setting.",
+      category: "View",
+      keywords: ["sticky scroll", "language"],
+      when: "textEditorActive",
+      enabled: () => activeStickyLinesLanguage() !== null,
+      run: disableStickyLinesForLanguage,
+    },
     appearanceSwitch("editor.toggleWhitespaces", appearanceSwitches.whitespaces, [
       "render whitespace",
       "spaces",
       "tabs",
     ]),
+    localAppearanceSwitch("editor.toggleLocalLineNumbers", "lineNumbers"),
+    localAppearanceSwitch("editor.toggleLocalWhitespaces", "whitespaces"),
+    localAppearanceSwitch("editor.toggleLocalGutterIcons", "gutterIcons"),
+    localAppearanceSwitch("editor.toggleLocalIndentGuides", "indentGuides"),
+    {
+      id: "editor.toggleBreadcrumbs",
+      title: "Show Breadcrumbs",
+      description: "Toggle display of the Breadcrumbs bar in the current editor.",
+      category: "View",
+      keywords: ["breadcrumbs", "navigation bar", "hide breadcrumbs"],
+      when: "textEditorActive",
+      enabled: () => !focusedCellEditor() && !!activeSlot(),
+      toggled: activeBreadcrumbsShown,
+      run: () => {
+        const slot = activeSlot();
+        if (slot) toggleBreadcrumbs(slot.tabId, editorPrefs().breadcrumbs, slot.model.info?.id);
+      },
+    },
     {
       id: "editor.toggleCodeVision",
       title: "Code Vision",
@@ -924,6 +1036,10 @@ export function registerEditorActions(): () => void {
       keyWhen: "editorTextFocus || diffEditorFocus",
     }),
     edit("code.cutLineEnd", "Cut up to Line End", (v) => cutToLineEnd(v), {
+      category: "Editor Actions",
+      keyWhen: "editorTextFocus || diffEditorFocus",
+    }),
+    edit("code.cutLineBackward", "Cut Line Backward", (v) => cutLineBackward(v), {
       category: "Editor Actions",
       keyWhen: "editorTextFocus || diffEditorFocus",
     }),
@@ -1011,12 +1127,12 @@ export function registerEditorActions(): () => void {
       icon: "paste",
     }),
     // Copy once in the format Settings › Editor › General › Rich-Text Copy doesn't give.
-    text("code.copyAsPlainText", "Copy as Plain Text", (v) => copyAs(v, "plain"), {
+    caret("code.copyAsPlainText", "Copy as Plain Text", (v) => copyAs(v, "plain"), {
       category: "Edit",
       icon: "copy",
       keywords: ["without formatting", "rich text"],
     }),
-    text("code.copyAsRichText", "Copy as Rich Text", (v) => copyAs(v, "rich"), {
+    caret("code.copyAsRichText", "Copy as Rich Text", (v) => copyAs(v, "rich"), {
       category: "Edit",
       icon: "copy",
       keywords: ["html", "syntax colors", "formatting"],
@@ -1053,6 +1169,30 @@ export function registerEditorActions(): () => void {
         activeSlot()?.model.toggleRenderedDocs();
       },
     },
+    {
+      id: "editor.toggleRenderedDocsForAll",
+      title: "Render All Doc Comments",
+      category: "View",
+      keywords: ["render documentation comments", "javadoc", "rendered doc", "comments", "all editors"],
+      toggled: () => editorPrefs().appearance.renderDocComments,
+      run: async () => {
+        const on = !editorPrefs().appearance.renderDocComments;
+        try {
+          useProject.setState({
+            settings: await call(
+              commands.settingsSet("global", "editor.appearance.renderDocComments", JSON.stringify(on)),
+            ),
+          });
+          editorController().manager.resetRenderedDocs();
+        } catch (e) {
+          notifications().notify({
+            level: "error",
+            title: "Cannot change the setting",
+            body: e instanceof Error ? e.message : String(e),
+          });
+        }
+      },
+    },
     text("editor.toggleRenderedView", "Toggle Rendered View", (v) => toggleRenderedViewAtCaret(v), {
       category: "View",
       keywords: ["reader mode", "render documentation comment", "javadoc", "edit comment"],
@@ -1085,6 +1225,64 @@ export function registerEditorActions(): () => void {
     edit("code.startNewLine", "Start New Line", (v) => startNewLine(v)),
     edit("code.startNewLineBefore", "Start New Line Before Current", (v) => startNewLineBefore(v)),
     edit("code.splitLine", "Split Line", (v) => splitLine(v)),
+    caret("editor.up", "Move Caret Up", (v) => (isStickySelection(v.state) ? selectLineUp : cursorLineUp)(v), {
+      category: "Editor Actions",
+      keywords: ["up", "cursorUp"],
+    }),
+    caret("editor.down", "Move Caret Down", (v) => (isStickySelection(v.state) ? selectLineDown : cursorLineDown)(v), {
+      category: "Editor Actions",
+      keywords: ["down", "cursorDown"],
+    }),
+    caret("editor.left", "Move Caret Left", (v) => (isStickySelection(v.state) ? selectCharLeft : cursorCharLeft)(v), {
+      category: "Editor Actions",
+      keywords: ["left", "cursorLeft"],
+    }),
+    caret(
+      "editor.right",
+      "Move Caret Right",
+      (v) => (isStickySelection(v.state) ? selectCharRight : cursorCharRight)(v),
+      {
+        category: "Editor Actions",
+        keywords: ["right", "cursorRight"],
+      },
+    ),
+    caret("editor.lineStart", "Move Caret to Line Start", (v) => lineStart(v, isStickySelection(v.state)), {
+      category: "Editor Actions",
+      keywords: ["line start", "home", "cursorHome"],
+    }),
+    caret(
+      "editor.lineEnd",
+      "Move Caret to Line End",
+      (v) => (isStickySelection(v.state) ? selectLineBoundaryForward : cursorLineBoundaryForward)(v),
+      {
+        category: "Editor Actions",
+        keywords: ["line end", "end", "cursorEnd"],
+      },
+    ),
+    caret("editor.upWithSelection", "Move Caret Up with Selection", (v) => selectLineUp(v), {
+      category: "Editor Actions",
+      keywords: ["up with selection", "cursorUpSelect"],
+    }),
+    caret("editor.downWithSelection", "Move Caret Down with Selection", (v) => selectLineDown(v), {
+      category: "Editor Actions",
+      keywords: ["down with selection", "cursorDownSelect"],
+    }),
+    caret("editor.leftWithSelection", "Move Caret Left with Selection", (v) => selectCharLeft(v), {
+      category: "Editor Actions",
+      keywords: ["left with selection", "cursorLeftSelect"],
+    }),
+    caret("editor.rightWithSelection", "Move Caret Right with Selection", (v) => selectCharRight(v), {
+      category: "Editor Actions",
+      keywords: ["right with selection", "cursorRightSelect"],
+    }),
+    caret("editor.lineStartWithSelection", "Move Caret to Line Start with Selection", (v) => lineStart(v, true), {
+      category: "Editor Actions",
+      keywords: ["line start with selection", "home", "cursorHomeSelect"],
+    }),
+    caret("editor.lineEndWithSelection", "Move Caret to Line End with Selection", (v) => selectLineBoundaryForward(v), {
+      category: "Editor Actions",
+      keywords: ["line end with selection", "end", "cursorEndSelect"],
+    }),
     caret("editor.scrollToCenter", "Scroll to Center", (v) => scrollToCenter(v), { category: "Editor Actions" }),
     caret("editor.scrollUp", "Scroll Up", (v) => scrollUp(v), { category: "Editor Actions" }),
     caret("editor.scrollDown", "Scroll Down", (v) => scrollDown(v), { category: "Editor Actions" }),
@@ -1261,7 +1459,7 @@ export function registerEditorActions(): () => void {
     edit("code.joinLines", "Join Lines", (v) => joinLines(v)),
     edit("code.toggleCase", "Toggle Case", (v) => toggleCase(v), { keywords: ["upper", "lower"] }),
     edit("code.transpose", "Transpose", (v) => transpose(v), { category: "Editor Actions" }),
-    edit("code.cycleCase", "Cycle Identifier Case", (v) => cycleCase(v), {
+    edit("code.cycleCase", "Cycle Identifier Case", (v) => cycleCase(v, editorPrefs().smartKeys.cycleCase), {
       keywords: ["camel", "snake", "kebab", "pascal", "screaming"],
     }),
     caret("code.addCaretsToLineEnds", "Add Carets to Ends of Selected Lines", (v) => addCaretsToLineEnds(v), {
@@ -1416,6 +1614,22 @@ export function registerEditorActions(): () => void {
         if (slot && !focusedCellEditor()) toggleReadOnly(slot.model);
       },
     },
+    ...LINE_SEPARATORS.map(([id, title, lineEnding]) => ({
+      id,
+      title,
+      category: "File",
+      keywords: ["line separators", "line endings", "eol"],
+      when: "textEditorActive",
+      // Like the status bar widget: not for a read-only file, nor for a notebook cell.
+      enabled: () => {
+        const meta = focusedCellEditor() ? null : activeSlot()?.model.getMeta();
+        return !!meta && !meta.readOnly;
+      },
+      run: () => {
+        const slot = activeSlot();
+        if (slot && !focusedCellEditor()) void setLineSeparators(slot.model, lineEnding);
+      },
+    })),
     {
       id: "find.openInWindow",
       title: "Open Results in Find Window",
@@ -1672,6 +1886,14 @@ export function registerEditorActions(): () => void {
       category: "Window",
       when: "editorSplit",
       run: () => ctrl.changeSplitOrientation(useTabs.getState().activePane),
+    },
+    {
+      id: "editor.maximizeInSplit",
+      title: "Maximize Editor / Normalize Splits",
+      category: "Window",
+      keywords: ["split", "editor group", "pane"],
+      when: "editorSplit",
+      run: () => ctrl.maximizeInSplit(useTabs.getState().activePane),
     },
     {
       id: "editor.openInOppositeGroup",

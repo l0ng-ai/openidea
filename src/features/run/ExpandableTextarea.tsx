@@ -1,12 +1,13 @@
-import { useRef, useState, type RefObject } from "react";
+import { useRef, useState, type ChangeEvent, type KeyboardEvent, type RefObject } from "react";
 import clsx from "clsx";
+import { splitArgsText } from "@/platform/commandLine";
 import { useTx } from "@/platform/i18n";
 import { isImeKey } from "@/platform/ime";
-import { Button, IconButton, Popup } from "@/ui";
+import { Button, IconButton, Input, Popup } from "@/ui";
 import styles from "./Run.module.css";
 
 /**
- * A run configuration's multi-line field (VM options, say) with an Expand button (⇧⏎) that
+ * A run configuration's text field with an Expand button (⇧⏎) that
  * edits it in a larger editor where each line stays on one visual line and scrolls sideways,
  * so one long argument isn't mistaken for several.
  */
@@ -14,8 +15,9 @@ export function ExpandableTextarea({
   label,
   value,
   placeholder,
-  rows,
+  rows = 4,
   invalid,
+  commandLine = false,
   onChange,
 }: {
   label: string;
@@ -23,30 +25,47 @@ export function ExpandableTextarea({
   placeholder?: string;
   rows?: number;
   invalid?: boolean;
+  /** Show a command line inline and one argument per line in the expanded editor. */
+  commandLine?: boolean;
   onChange: (value: string) => void;
 }) {
   const tx = useTx();
   const fieldRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(false);
+  // Configurations can already contain multiline arguments. Keep the compact
+  // view on one line without stripping spaces as the user types.
+  const inlineValue = commandLine && /[\r\n]/.test(value) ? splitArgsText(value).join(" ") : value;
+  const fieldProps = {
+    value: inlineValue,
+    onChange: (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => onChange(e.target.value),
+    onKeyDown: (e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      if (e.key === "Enter" && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !isImeKey(e.nativeEvent)) {
+        e.preventDefault();
+        setExpanded(true);
+      }
+    },
+  };
   return (
-    <div ref={fieldRef} className={styles.textareaWithButton}>
-      <textarea
-        className={clsx(styles.textarea, invalid && styles.textareaInvalid)}
-        aria-label={tx(label)}
-        spellCheck={false}
-        value={value}
-        placeholder={tx(placeholder)}
-        rows={rows ?? 4}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
-            e.preventDefault();
-            setExpanded(true);
-          }
-        }}
-      />
+    <div
+      ref={fieldRef}
+      className={commandLine ? clsx(styles.inputWithButton, styles.compactTextarea) : styles.textareaWithButton}
+    >
+      {commandLine && !/[\r\n]/.test(inlineValue) ? (
+        <Input mono aria-label={label} placeholder={placeholder} invalid={invalid} {...fieldProps} />
+      ) : (
+        <textarea
+          className={clsx(styles.textarea, invalid && styles.textareaInvalid)}
+          aria-label={tx(label)}
+          aria-invalid={invalid || undefined}
+          spellCheck={false}
+          placeholder={tx(placeholder)}
+          rows={commandLine ? 1 : rows}
+          wrap={commandLine ? "off" : undefined}
+          {...fieldProps}
+        />
+      )}
       <IconButton
-        icon="expand-all"
+        icon={commandLine ? "list" : "expand-all"}
         size="small"
         iconSize={14}
         title="Expand (⇧⏎)"
@@ -59,6 +78,7 @@ export function ExpandableTextarea({
           anchor={fieldRef}
           label={tx(label)}
           value={value}
+          commandLine={commandLine}
           onOk={onChange}
           onClose={() => setExpanded(false)}
         />
@@ -71,18 +91,21 @@ function ExpandedTextPopup({
   anchor,
   label,
   value,
+  commandLine,
   onOk,
   onClose,
 }: {
   anchor: RefObject<HTMLDivElement | null>;
   label: string;
   value: string;
+  commandLine: boolean;
   onOk: (value: string) => void;
   onClose: () => void;
 }) {
-  const [text, setText] = useState(value);
+  const [text, setText] = useState(() => (commandLine ? splitArgsText(value).join("\n") : value));
   const apply = () => {
-    if (text !== value) onOk(text);
+    const next = commandLine ? splitArgsText(text).join(" ") : text;
+    if (next !== value) onOk(next);
     onClose();
   };
   return (

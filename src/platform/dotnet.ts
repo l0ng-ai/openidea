@@ -8,8 +8,13 @@ export interface DotnetProject {
   path: string;
   name: string;
   frameworks: string[];
+  evaluatedFramework?: string;
   configurations: string[];
   references: string[];
+  /** `<FrameworkReference Include>` names (Microsoft.AspNetCore.App, …). */
+  frameworkReferences?: string[];
+  /** Paths of the `Analyzer` items (SDK analyzers; package analyzers appear once restored). */
+  analyzers?: string[];
   packages: Array<{ id: string; version: string }>;
   test: boolean;
   runner: DotnetRunner;
@@ -17,9 +22,17 @@ export interface DotnetProject {
   trx: boolean;
   platformVersion?: string;
 }
+/** A solution folder (virtual folder): its path of folder names, its solution items and its projects. */
+export interface SolutionFolder {
+  path: string[];
+  files: string[];
+  projects: string[];
+}
 export interface DotnetSolution {
   path: string;
   projects: string[];
+  /** Solution folders, parents before children; absent for a solution without any. */
+  folders?: SolutionFolder[];
 }
 export interface DotnetWorkspace {
   projects: DotnetProject[];
@@ -92,7 +105,7 @@ export function jsonOutput<T = Record<string, unknown>>(text: string): T {
   return JSON.parse(text.slice(start, end + 1));
 }
 
-function absolute(base: string, relative: string): string {
+export function dotnetAbsolutePath(base: string, relative: string): string {
   const path = relative.replace(/\\/g, "/");
   if (/^(?:[A-Za-z]:\/|\/)/.test(path)) return path;
   const parts = base.replace(/\\/g, "/").split("/");
@@ -109,7 +122,92 @@ export function solutionPaths(text: string, xml: boolean, dir: string): string[]
         (p) => p.getAttribute("Path") || "",
       )
     : Array.from(text.matchAll(/^Project\([^\r\n]+?=\s*"[^"]*",\s*"([^"]+)"/gm), (m) => m[1]!);
-  return [...new Set(names.filter((p) => /\.(?:cs|fs|vb)proj$/i.test(p)).map((p) => absolute(dir, p)))];
+  return [...new Set(names.filter((p) => /\.(?:cs|fs|vb)proj$/i.test(p)).map((p) => dotnetAbsolutePath(dir, p)))];
+}
+
+const SOLUTION_FOLDER_TYPE = "2150E333-8FDC-42A3-9474-1A3956D46DE8";
+
+/**
+ * The solution folders of a `.sln` (folder-type projects, their `NestedProjects` parents and
+ * `SolutionItems` files) or `.slnx` (`<Folder Name="/a/b/">`), with absolute paths of the files
+ * and projects in each.
+ */
+export function solutionFolders(text: string, xml: boolean, dir: string): SolutionFolder[] {
+  const isProject = (p: string) => /\.(?:cs|fs|vb)proj$/i.test(p);
+  if (xml) {
+    const out: SolutionFolder[] = [];
+    for (const folder of new DOMParser().parseFromString(text, "application/xml").getElementsByTagName("Folder")) {
+      const path = (folder.getAttribute("Name") ?? "").split("/").filter(Boolean);
+      if (!path.length) continue;
+      const own = (tag: string) =>
+        Array.from(folder.children)
+          .filter((c) => c.tagName === tag)
+          .map((c) => c.getAttribute("Path") ?? "")
+          .filter(Boolean);
+      out.push({
+        path,
+        files: own("File").map((f) => dotnetAbsolutePath(dir, f)),
+        projects: own("Project")
+          .filter(isProject)
+          .map((p) => dotnetAbsolutePath(dir, p)),
+      });
+    }
+    return out;
+  }
+  interface Entry {
+    type: string;
+    name: string;
+    path: string;
+    items: string[];
+  }
+  const entries = new Map<string, Entry>();
+  const head = /^Project\("\{([^}]+)\}"\)\s*=\s*"([^"]*)",\s*"([^"]*)",\s*"\{([^}]+)\}"/;
+  let current: Entry | undefined;
+  let items = false;
+  const parent = new Map<string, string>();
+  let nested = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    const m = head.exec(line);
+    if (m) {
+      current = { type: m[1]!.toUpperCase(), name: m[2]!, path: m[3]!, items: [] };
+      entries.set(m[4]!.toUpperCase(), current);
+    } else if (line === "EndProject") current = undefined;
+    else if (/^ProjectSection\(SolutionItems\)/.test(line)) items = true;
+    else if (line === "EndProjectSection") items = false;
+    else if (/^GlobalSection\(NestedProjects\)/.test(line)) nested = true;
+    else if (line === "EndGlobalSection") nested = false;
+    else if (items && current && line.includes("=")) current.items.push(line.split("=")[0]!.trim());
+    else if (nested) {
+      const n = /^\{([^}]+)\}\s*=\s*\{([^}]+)\}/.exec(line);
+      if (n) parent.set(n[1]!.toUpperCase(), n[2]!.toUpperCase());
+    }
+  }
+  const pathOf = (guid: string): string[] | null => {
+    const names: string[] = [];
+    for (let at: string | undefined = guid, hops = 0; at; at = parent.get(at), hops++) {
+      const e = entries.get(at);
+      if (!e || e.type !== SOLUTION_FOLDER_TYPE || hops > 64) return null;
+      names.unshift(e.name);
+    }
+    return names;
+  };
+  const folders = new Map<string, SolutionFolder>();
+  for (const [guid, e] of entries) {
+    if (e.type !== SOLUTION_FOLDER_TYPE) continue;
+    const path = pathOf(guid);
+    if (!path) continue;
+    const key = JSON.stringify(path);
+    const folder = folders.get(key) ?? { path, files: [], projects: [] };
+    folder.files.push(...e.items.map((f) => dotnetAbsolutePath(dir, f)));
+    folders.set(key, folder);
+  }
+  for (const [guid, e] of entries) {
+    const up = parent.get(guid);
+    const path = e.type !== SOLUTION_FOLDER_TYPE && isProject(e.path) && up ? pathOf(up) : null;
+    if (path) folders.get(JSON.stringify(path))?.projects.push(dotnetAbsolutePath(dir, e.path));
+  }
+  return [...folders.values()].sort((a, b) => a.path.length - b.path.length);
 }
 
 export function globalRunner(text: string): DotnetRunner {
@@ -151,7 +249,7 @@ export async function evaluateProject(
         `-p:Configuration=${configuration}`,
         ...(framework ? [`-p:TargetFramework=${framework}`] : []),
         "-getProperty:MSBuildProjectName,TargetFramework,TargetFrameworks,Configurations,IsTestProject,IsTestingPlatformApplication,TestingPlatformDotnetTestSupport,EnableMSTestRunner,ProjectAssetsFile",
-        "-getItem:ProjectReference,PackageReference",
+        "-getItem:ProjectReference,PackageReference,FrameworkReference,Analyzer",
       ],
       dirname(path),
       signal,
@@ -183,9 +281,12 @@ export async function evaluateProject(
   return {
     path,
     name: p.MSBuildProjectName || path.split("/").at(-1) || path,
+    evaluatedFramework: p.TargetFramework || framework || undefined,
     frameworks: (p.TargetFrameworks || p.TargetFramework || "").split(";").filter(Boolean),
     configurations: (p.Configurations || "Debug;Release").split(";"),
-    references: (data.Items?.ProjectReference ?? []).map((x) => absolute(dirname(path), x.Identity!)),
+    references: (data.Items?.ProjectReference ?? []).map((x) => dotnetAbsolutePath(dirname(path), x.Identity!)),
+    frameworkReferences: (data.Items?.FrameworkReference ?? []).map((x) => String(x.Identity)),
+    analyzers: [...new Set((data.Items?.Analyzer ?? []).map((x) => dotnetAbsolutePath(dirname(path), x.Identity!)))],
     packages,
     test:
       p.IsTestProject === "true" ||
@@ -220,13 +321,12 @@ export async function dotnetWorkspace(root: string, signal?: AbortSignal): Promi
         queue.push(entry.path);
       else if (/\.(?:cs|fs|vb)proj$/i.test(entry.name)) paths.add(entry.path);
       else if (/\.slnx?$/i.test(entry.name)) {
-        const projects = solutionPaths(
-          // oxlint-disable-next-line no-await-in-loop -- solution projects feed the shared `paths` set in traversal order
-          await call(commands.fsReadText(entry.path)),
-          entry.name.endsWith(".slnx"),
-          dirname(entry.path),
-        );
-        solutions.push({ path: entry.path, projects });
+        // oxlint-disable-next-line no-await-in-loop -- solution projects feed the shared `paths` set in traversal order
+        const text = await call(commands.fsReadText(entry.path));
+        const xml = /\.slnx$/i.test(entry.name);
+        const projects = solutionPaths(text, xml, dirname(entry.path));
+        const folders = solutionFolders(text, xml, dirname(entry.path));
+        solutions.push({ path: entry.path, projects, ...(folders.length && { folders }) });
         projects.forEach((p) => paths.add(p));
       }
     }
@@ -274,7 +374,7 @@ export async function prepareDotnetTest(config: RunConfig): Promise<RunConfig> {
   const root = useProject.getState().project?.root;
   if (!root || !config.params?.project) return config;
   let project = await evaluateProject(
-    absolute(root, config.params.project),
+    dotnetAbsolutePath(root, config.params.project),
     config.params.configuration,
     config.params.framework,
   );

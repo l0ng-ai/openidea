@@ -93,8 +93,8 @@ function DeadlockBanner({ dump, onSelect }: { dump: ThreadDump; onSelect: (name:
   );
   return (
     <div role="alert" className={styles.banner}>
-      {dump.deadlocks.map((cycle, i) => (
-        <div key={i} className={styles.cycle}>
+      {dump.deadlocks.map((cycle) => (
+        <div key={cycle.map((link) => link.thread).join("\u0000")} className={styles.cycle}>
           <span className={styles.cycleLabel}>
             <T>Deadlock:</T>
           </span>

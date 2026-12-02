@@ -1,4 +1,4 @@
-//! Database and MCP calls through a real sandboxed API 1.4 component.
+//! Database and MCP calls through a real sandboxed component.
 mod common;
 
 use ide_core::{CancellationToken, IdeEvent, event::McpUiRequest};
@@ -69,6 +69,20 @@ impl Harness {
     }
     fn run(&self, id: &str, arg: Option<&str>) -> ide_core::IdeResult<Option<String>> {
         self.plugins.run_command(ID, id, arg, self.invocation())
+    }
+    /// The folder `inventory` next to the project, listed to be served without a window.
+    fn serve_inventory(&self) -> PathBuf {
+        let inventory = self.root.parent().unwrap().join("inventory");
+        std::fs::create_dir(&inventory).unwrap();
+        for (key, value) in [
+            ("enabled", serde_json::json!(true)),
+            ("backgroundProjects", serde_json::json!("listed")),
+            ("backgroundProjectPaths", serde_json::json!([inventory])),
+        ] {
+            let key = format!("mcpServer.{key}");
+            self.host.global_settings.set(ide_workspace::SettingsScope::Global, &key, value).unwrap();
+        }
+        inventory
     }
     fn source(&self) -> String {
         serde_json::json!({"id":"local","name":"Example","driver":"sqlite","database":self.root.join("db.sqlite").to_string_lossy(),"options":[]}).to_string()
@@ -190,20 +204,65 @@ async fn mcp_listing_dispatch_confirmation_and_lifecycle_use_plugin_authority() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_destructive_plugin_tool_of_a_background_project_asks_in_a_project_window() {
+    let f = Harness::with_timeout(Duration::from_secs(10));
+    f.host.set_project_trust(&f.root, true, false).await.unwrap();
+    let inventory = f.serve_inventory();
+    f.host.trust.decide(&inventory, true, false).unwrap();
+    f.host.mcp_requests.set_ready("main", true);
+    let (registry, root) = (Registry::new(f.host.clone()), inventory.clone());
+    let call = tokio::task::spawn_blocking(move || {
+        registry.call(&root, "test_data_tools__erase", "{}", CancellationToken::new())
+    });
+    let (window, id, background) = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(found) = f.events.lock().unwrap().iter().find_map(|(w, e)| match e {
+                IdeEvent::McpRequest { id, request: McpUiRequest::Confirm { background, .. } } => {
+                    Some((w.clone(), *id, *background))
+                }
+                _ => None,
+            }) {
+                break found;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!((window.as_str(), background), ("main", true));
+    f.host.mcp_requests.answer("main", id, false, None).unwrap();
+    let denied = call.await.unwrap().unwrap_err();
+    assert!(format!("{denied:?}").contains("denied by the user"), "{denied:?}");
+    f.host.close_project(&ide_host::mcp::BackgroundProjects::key(&inventory));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_tools_take_the_project_path_and_refuse_an_untrusted_project_before_it_loads() {
+    let f = Harness::with_timeout(Duration::from_secs(10));
+    f.host.set_project_trust(&f.root, true, false).await.unwrap();
+    let inventory = f.serve_inventory();
+    let registry = Registry::new(f.host.clone());
+    // A connection without a project of its own lists the tool with `projectPath`, which its
+    // calls have to pass, and the plugin's strict schema still takes the call.
+    let listed = registry.tools_without_project();
+    let echo = listed.iter().find(|t| t.name == "test_data_tools__echo").unwrap();
+    assert!(echo.input_schema["properties"]["projectPath"].is_object(), "{}", echo.input_schema);
+    let arguments = serde_json::json!({ "text": "hello", "projectPath": f.root }).to_string();
+    let result = registry.call(&f.root, "test_data_tools__echo", &arguments, CancellationToken::new()).unwrap();
+    assert!(result.contains("hello"), "{result}");
+    // A tool that writes refuses the untrusted folder, and nothing loads.
+    let refused = registry.call(&inventory, "test_data_tools__write", "{}", CancellationToken::new()).unwrap_err();
+    let restricted = "Project is in Restricted Mode. Trust the project to enable execution.";
+    assert_eq!(refused, ToolCallError::Failed(restricted.into()));
+    assert!(f.host.mcp_background.snapshot(&f.host, std::time::Instant::now()).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_plugin_tool_call_holds_its_background_project_until_it_ends() {
     use ide_host::mcp::{BackgroundProjects, McpBackgroundHold};
     // The fixture's `spin` runs until it is cancelled or its budget ends.
     let f = Harness::with_timeout(Duration::from_secs(10));
-    let inventory = f.root.parent().unwrap().join("inventory");
-    std::fs::create_dir(&inventory).unwrap();
-    for (key, value) in [
-        ("enabled", serde_json::json!(true)),
-        ("backgroundProjects", serde_json::json!("listed")),
-        ("backgroundProjectPaths", serde_json::json!([inventory])),
-    ] {
-        let key = format!("mcpServer.{key}");
-        f.host.global_settings.set(ide_workspace::SettingsScope::Global, &key, value).unwrap();
-    }
+    let inventory = f.serve_inventory();
     let held_by = || {
         let loaded = f.host.mcp_background.snapshot(&f.host, std::time::Instant::now());
         loaded.into_iter().next().map(|project| project.kept_open_by)
@@ -295,4 +354,71 @@ fn eventually(mut ready: impl FnMut() -> bool) -> bool {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     false
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn schema_reads_user_tables_without_rows_or_credentials_and_enforces_grants() {
+    let f = Harness::with_timeout(Duration::from_secs(10));
+    let table =
+        serde_json::json!({"sourceId":"user-source","catalog":null,"schema":"main","table":"users"}).to_string();
+    assert!(f.run("table-schema", Some(&table)).is_err(), "untrusted projects are refused");
+    f.host.set_project_trust(&f.root, true, false).await.unwrap();
+    let db = f.host.project("main").unwrap().db.clone();
+    db.save_sources(vec![ide_db::DataSource {
+        id: "user-source".into(),
+        name: "User-owned SQLite".into(),
+        driver: ide_db::DbDriver::Sqlite,
+        file: Some(f.root.join("db.sqlite").into()),
+        ..Default::default()
+    }])
+    .await
+    .unwrap();
+    assert!(f.run("table-schema", Some(&table)).is_err(), "inspection never connects implicitly");
+    assert!(!db.is_connected("user-source"));
+    let cancel = CancellationToken::new();
+    for sql in [
+        "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT 'guest', manager_id INTEGER REFERENCES users(id))",
+        "CREATE INDEX users_name ON users(name)",
+        "INSERT INTO users(name) VALUES ('private-row-value')",
+    ] {
+        db.execute("user-source", sql, 100, &cancel).await.unwrap();
+    }
+    assert!(!f.host.project("second").unwrap().db.is_connected("user-source"));
+    assert!(
+        f.plugins
+            .run_command(
+                ID,
+                "table-schema",
+                Some(&table),
+                Invocation { client: Some("second".into()), ..f.invocation() }
+            )
+            .is_err(),
+        "a disconnected window cannot borrow another window's connection"
+    );
+    let response = f.run("table-schema", Some(&table)).unwrap().unwrap();
+    let schema: serde_json::Value = serde_json::from_str(&response).unwrap();
+    assert_eq!(schema["columns"][0]["name"], "id");
+    assert_eq!(schema["columns"][0]["primaryKey"], true);
+    assert_eq!(schema["columns"][1]["nullable"], false);
+    assert_eq!(schema["columns"][1]["defaultValue"], "'guest'");
+    assert!(schema["indexes"].as_array().unwrap().iter().any(|i| i["name"] == "users_name"));
+    assert!(schema["foreignKeys"].as_array().unwrap().iter().any(|k| k["referencedTable"] == "users"));
+    let menu_argument = serde_json::json!({ "tables": [{
+        "sourceId": "user-source", "catalog": null, "schema": "main", "table": "users",
+        "kind": "table", "driver": "sqlite",
+    }] })
+    .to_string();
+    assert_eq!(f.run("table-schema", Some(&menu_argument)).unwrap().unwrap(), response);
+    assert!(!response.contains("private-row-value"));
+    assert!(schema.get("password").is_none() && schema.get("url").is_none() && schema.get("host").is_none());
+    f.plugins.set_capability(ID, "database.schema", false).unwrap();
+    let denied = f.run("table-schema", Some(&table)).unwrap_err();
+    assert!(denied.message.contains("database.schema"));
+    assert!(db.is_connected("user-source"), "revoking inspection leaves user connections alone");
+    f.plugins.set_capability(ID, "database.schema", true).unwrap();
+    f.host.set_project_trust(&f.root, false, false).await.unwrap();
+    assert!(f.run("table-schema", Some(&table)).is_err());
+    db.disconnect("user-source").await;
+    assert!(db.connected_table_details("user-source", None, "main", "users").await.is_err());
+    assert!(!db.is_connected("user-source"), "schema reads cannot reconnect a disconnected source");
 }

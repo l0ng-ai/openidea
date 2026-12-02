@@ -9,16 +9,16 @@ import { clearTemporaryHighlight, highlightRanges } from "@/editor/lsp/tempHighl
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { clipboardHistory, isLinewiseClipboardText, recordClipboard } from "./clipboardHistory";
-import { openPasteHistory } from "./view/PasteHistoryDialog";
+import { openPasteHistory, type PasteMode } from "./view/PasteHistoryDialog";
 import { dispatchPaste } from "./cm/clipboard";
 import { unwrapOptions, type ChainNode, type UnwrapOption } from "./cm/unwrap";
 import type { EditorSlot } from "./model/slot";
 
 const hint = (text: string) => void executeAction("editor.showHint", { text });
 
-export function pasteText(view: EditorView, text: string) {
+export function pasteText(view: EditorView, text: string, mode: PasteMode = "normal") {
   if (view.state.readOnly) return;
-  dispatchPaste(view, text);
+  dispatchPaste(view, text, mode === "plain" ? "input.pastePlain" : "input.paste");
   view.focus();
 }
 
@@ -29,10 +29,10 @@ export function pasteFromHistory(view: EditorView) {
     hint("Nothing to paste: the clipboard history is empty");
     return;
   }
-  openPasteHistory(view, (text, linewise) => {
+  openPasteHistory(view, (text, linewise, mode) => {
     recordClipboard(text, linewise);
     void writeClipboardText(text).catch(() => {});
-    pasteText(view, text);
+    pasteText(view, text, mode);
   });
 }
 

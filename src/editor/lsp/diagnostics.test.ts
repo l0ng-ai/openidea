@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { viewShown, type EditorDocContext } from "@/editor/api";
+import { setLibraryRoots, viewShown, type EditorDocContext } from "@/editor/api";
 import { lspDoc } from "./lsp";
 import type { Diagnostic } from "@/bindings";
 import {
@@ -59,6 +59,20 @@ describe("editor diagnostics store", () => {
     setFileDiagnostics("/p/x.rs", "unknown", []);
     expect(calls).toBe(3);
     off();
+  });
+  it("keeps no diagnostics for library sources", () => {
+    const dispose = setLibraryRoots("test", ["/sdk"]);
+    const stop = installDiagnosticsEvents();
+    emitLocalIdeEvent({
+      type: "diagnostics",
+      path: "/sdk/Swift.String.swiftinterface",
+      source: "sk",
+      items: [d(0, 0, 1)],
+    });
+    setFileDiagnostics("/sdk/Swift.String.swiftinterface", "local", [d(1, 0, 1)]);
+    expect(diagnosticsFor("/sdk/Swift.String.swiftinterface")).toEqual([]);
+    stop();
+    dispose();
   });
 });
 
@@ -150,5 +164,24 @@ describe("editor diagnostics in a view", () => {
     view.destroy();
     setFileDiagnostics(path, "phpstan", []);
     setFileDiagnostics(path, "intelephense", []);
+  });
+
+  it("fills a warning's background mark to the full row height", async () => {
+    const path = "/p/warn.ts";
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "const x = 1;",
+        extensions: [lspDoc.of({ doc: 1, path } as EditorDocContext), diagnosticsExtension()],
+      }),
+      parent: document.body,
+    });
+    setFileDiagnostics(path, "eslint", [d(0, 6, 7, "warning")]);
+    await Promise.resolve();
+    const warning = view.contentDOM.querySelector(".cm-lintRange-warning");
+    expect(warning).not.toBeNull();
+    // The fill needs a paint box as tall as the row: jsdom re-serializes the calc, same value.
+    expect(getComputedStyle(warning as Element).paddingBlock).toBe("calc(0.5 * (1lh - 1em))");
+    view.destroy();
+    setFileDiagnostics(path, "eslint", []);
   });
 });

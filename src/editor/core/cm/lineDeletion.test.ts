@@ -4,6 +4,7 @@ import { EditorView } from "@codemirror/view";
 import { writeClipboardText } from "@/platform/clipboard";
 import { clearClipboardHistory, clipboardHistory, recordClipboard } from "../clipboardHistory";
 import {
+  cutLineBackward,
   cutToLineEnd,
   deleteToLogicalLineEnd,
   deleteToLogicalLineStart,
@@ -175,6 +176,80 @@ describe("Cut up to Line End", () => {
     const v = make("a|b", true);
     expect(cutToLineEnd(v)).toBe(false);
     expect(show(v)).toBe("a|b");
+    expect(writeClipboardText).not.toHaveBeenCalled();
+    expect(clipboardHistory()).toEqual([]);
+  });
+});
+
+describe("Cut Line Backward", () => {
+  it.each([
+    ["from offset zero on the first line", "ab|cd\nef", "|cd\nef", "ab"],
+    ["from the previous document line's start", "xy\nab|cd", "|cd", "xy\nab"],
+    ["including the line break at a line start", "xy\n|cd", "|cd", "xy\n"],
+    ["from a blank previous line", "xy\n\n|cd", "xy\n|cd", "\n"],
+  ])("cuts %s into the clipboard and history", (_, text, after, cut) => {
+    expect(run(cutLineBackward, text)).toBe(after);
+    expect(writeClipboardText).toHaveBeenLastCalledWith(cut);
+    expect(clipboardHistory().map((e) => e.text)).toEqual([cut]);
+  });
+
+  it("cuts from the primary caret, not its selection", () => {
+    expect(run(cutLineBackward, "x[ab]cd\nef")).toBe("|cd\nef");
+    expect(writeClipboardText).toHaveBeenLastCalledWith("xab");
+  });
+
+  it("ignores additional carets", () => {
+    const v = make("a|bc\nde|fg");
+    cutLineBackward(v);
+    expect(show(v)).toBe("|bc\ndefg");
+    expect(writeClipboardText).toHaveBeenLastCalledWith("a");
+  });
+
+  it("prepends repeated backward cuts at the resulting caret to the existing entry", () => {
+    const v = make("first\nsecond\nthird| tail\nlast");
+    cutLineBackward(v);
+    expect(show(v)).toBe("first\n| tail\nlast");
+    expect(writeClipboardText).toHaveBeenLastCalledWith("second\nthird");
+    cutLineBackward(v);
+    expect(show(v)).toBe("| tail\nlast");
+    expect(writeClipboardText).toHaveBeenLastCalledWith("first\nsecond\nthird");
+    expect(clipboardHistory().map((e) => e.text)).toEqual(["first\nsecond\nthird"]);
+  });
+
+  it("starts a new entry after an edit, a caret move or another copy", () => {
+    const edited = make("a|b\nc");
+    cutLineBackward(edited);
+    edited.dispatch(edited.state.replaceSelection("x"));
+    cutLineBackward(edited);
+    expect(clipboardHistory().map((e) => e.text)).toEqual(["x", "a"]);
+
+    clearClipboardHistory();
+    const moved = make("a|b\ncd");
+    cutLineBackward(moved);
+    moved.dispatch({ selection: { anchor: 3 } });
+    cutLineBackward(moved);
+    expect(clipboardHistory().map((e) => e.text)).toEqual(["b\nc", "a"]);
+
+    clearClipboardHistory();
+    const copied = make("top\nfirst\nab|cd");
+    cutLineBackward(copied);
+    recordClipboard("other");
+    cutLineBackward(copied);
+    expect(clipboardHistory().map((e) => e.text)).toEqual(["top\n", "other", "first\nab"]);
+  });
+
+  it("leaves the document and clipboard alone at offset zero", () => {
+    const v = make("|ab");
+    expect(cutLineBackward(v)).toBe(true);
+    expect(show(v)).toBe("|ab");
+    expect(writeClipboardText).not.toHaveBeenCalled();
+    expect(clipboardHistory()).toEqual([]);
+  });
+
+  it("does nothing in a read-only editor", () => {
+    const v = make("ab|cd", true);
+    expect(cutLineBackward(v)).toBe(false);
+    expect(show(v)).toBe("ab|cd");
     expect(writeClipboardText).not.toHaveBeenCalled();
     expect(clipboardHistory()).toEqual([]);
   });

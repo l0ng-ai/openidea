@@ -234,6 +234,34 @@ test("manages multi-level MCP servers in Settings and per-session overrides via 
       handlers.agent_mcp_list = () => servers;
       handlers.agent_mcp_discover_sources = () => discoveredSources;
       handlers.agent_mcp_test = () => probeResult;
+      handlers.mcp_server_tools = () => ({
+        ok: true,
+        serverName: "OpenIDEA",
+        serverVersion: "0.1.55",
+        protocolVersion: "2025-06-18",
+        durationMs: 1,
+        error: null,
+        tools: [
+          { name: "check_files", description: "Checks files with the language servers and returns their problems" },
+          { name: "search_text", description: "Searches for a text substring within project files" },
+        ],
+      });
+      handlers.mcp_server_status = () => ({
+        running: true,
+        error: null,
+        address: "127.0.0.1",
+        port: 26371,
+        portUnavailable: null,
+        project: "/dev/acme-api",
+        url: "http://127.0.0.1:26371/mcp?project=%2Fdev%2Facme-api",
+        token: "test-token",
+        stdioCommand: [
+          "/Applications/OpenIDEA.app/Contents/MacOS/openidea",
+          "--mcp-stdio",
+          "--project",
+          "/dev/acme-api",
+        ],
+      });
       handlers.agent_mcp_set_enabled = ({ id, enabled }) => {
         servers = servers.map((s) => (s.id === id ? { ...s, enabled: Boolean(enabled) } : s));
         return servers;
@@ -316,6 +344,13 @@ test("manages multi-level MCP servers in Settings and per-session overrides via 
     "aria-selected",
     "true",
   );
+
+  // Expand the built-in `openidea` MCP card and verify its tools are shown coherently.
+  await expect(settingsDialog.getByText("2 MCP tools")).toBeVisible();
+  await settingsDialog.getByRole("button", { name: "Test openidea" }).click();
+  await expect(settingsDialog.getByText("Tools (2)")).toBeVisible();
+  await expect(settingsDialog.getByText("check_files")).toBeVisible();
+  await expect(settingsDialog.getByText("Running on port 26371")).toBeVisible();
 
   // Probe `github-mcp-server` and inspect discovered tools inside the expandable card.
   await settingsDialog.getByRole("button", { name: "Test github-mcp-server" }).click();

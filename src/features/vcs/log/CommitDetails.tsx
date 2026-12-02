@@ -40,6 +40,8 @@ import { buildFileTree, dirKeys, type FileTreeNode } from "../fileTree";
 import styles from "../GitLog.module.css";
 import {
   canApplySelectedChanges,
+  canCreatePatchFromLogChanges,
+  canOpenRepositoryVersion,
   absolutePath,
   changesArg,
   changesDiffData,
@@ -412,6 +414,22 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
               disabled={!chosenChanges.length}
             />
             <IconButton
+              icon="patch"
+              size="small"
+              title="Create Patch…"
+              action="vcs.log.changes.createPatch"
+              actionArg={chosenChanges}
+              disabled={!canCreatePatchFromLogChanges(chosenChanges)}
+            />
+            <IconButton
+              icon="copy"
+              size="small"
+              title="Copy as Patch to Clipboard"
+              action="vcs.log.changes.copyPatch"
+              actionArg={chosenChanges}
+              disabled={!canCreatePatchFromLogChanges(chosenChanges)}
+            />
+            <IconButton
               icon="revert"
               size="small"
               title="Revert Selected Changes"
@@ -447,6 +465,14 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
             </span>
             {lineTotals && <LineStats added={lineTotals.added} removed={lineTotals.removed} />}
             <span className={styles.grow} />
+            <IconButton
+              icon="maximize"
+              title="Maximize Commit Message"
+              size="small"
+              action="vcs.log.maximizeCommitMessage"
+              actionArg={chosen}
+              disabled={!chosen.length}
+            />
             <IconButton
               icon="expand-all"
               title="Expand All"
@@ -573,6 +599,25 @@ export function changesMenu(changes: LogChange[], source?: { commit: Commit; tot
       action: "vcs.log.changes.jumpToSource",
       arg: changes,
       disabled: !changes.some((c) => c.after && !c.readOnly),
+    },
+    {
+      kind: "action",
+      action: "vcs.log.changes.openRepositoryVersion",
+      arg: changes,
+      disabled: !canOpenRepositoryVersion(changes),
+    },
+    { kind: "separator" },
+    {
+      kind: "action",
+      action: "vcs.log.changes.createPatch",
+      arg: changes,
+      disabled: !canCreatePatchFromLogChanges(changes),
+    },
+    {
+      kind: "action",
+      action: "vcs.log.changes.copyPatch",
+      arg: changes,
+      disabled: !canCreatePatchFromLogChanges(changes),
     },
     { kind: "separator" },
     {

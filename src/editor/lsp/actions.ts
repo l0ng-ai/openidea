@@ -1,13 +1,16 @@
 /** Actions of the LSP editor layer (ids from keymaps/intellij-macos.ts). */
+import { gotoSourceDefinition, openProjectConfig, openTsServerLog, TYPESCRIPT_WHEN } from "./typescriptCommands";
 import { generateActionIcon, isGenerateAction } from "./generate";
 import type { EditorView } from "@codemirror/view";
 import { executeAction, registerActions, type Action } from "@/platform/actions";
 import {
   activeEditor,
+  attachDocument,
   editorsFor,
   focusedCellEditor,
   registerSaveParticipant,
   whenSynced,
+  type DocumentAttachment,
   type TextEditorHandle,
 } from "@/editor/api";
 import { call, commands } from "@/platform/ipc";
@@ -28,7 +31,7 @@ import { languageSemantics } from "./semantic";
 import { caretAnchor, openPopup } from "./popupStore";
 import { workflowSettings, type ActionsOnSaveValid } from "@/platform/workflowSettings";
 import { startRename } from "./rename";
-import { fixRuffDocument, formatDocument, reformatDialog, type FormatResult } from "./format";
+import { fixRuffDocument, formatAttachedDocument, formatDocument, reformatDialog, type FormatResult } from "./format";
 import { showHint } from "./hint";
 import {
   refactorThis,
@@ -138,10 +141,10 @@ const fixStylelintProblems = (v: EditorView) =>
 const REMOVE_UNUSED_IMPORTS_FIRST = new Set(["javascript", "javascriptreact", "typescript", "typescriptreact"]);
 
 /** Removes unused imports where the server keeps that apart from organizing them; true when it did. */
-export async function removeUnusedImports(view: EditorView): Promise<boolean> {
-  const language = docOf(view)?.language;
+export async function removeUnusedImports(target: EditorView | DocumentAttachment): Promise<boolean> {
+  const language = ("context" in target ? target.context() : docOf(target))?.language;
   if (!language || !REMOVE_UNUSED_IMPORTS_FIRST.has(language)) return false;
-  return applyKindSilently(view, "source.removeUnusedImports");
+  return applyKindSilently(target, "source.removeUnusedImports");
 }
 
 const optimizeImports = async (v: EditorView) => {
@@ -190,43 +193,50 @@ export interface CleanupOptions {
 }
 
 /** The lines changed since the last commit, as document ranges; none outside version control. */
-async function vcsChangedRanges(view: EditorView): Promise<Array<{ from: number; to: number }>> {
-  const path = docOf(view)?.path;
+async function vcsChangedRanges(target: EditorView | DocumentAttachment): Promise<Array<{ from: number; to: number }>> {
+  const path = "context" in target ? target.path : docOf(target)?.path;
   if (!path) return [];
   // The hunks are computed against the backend's copy of the text.
-  await whenSynced(view);
+  if ("context" in target) await target.synced();
+  else await whenSynced(target);
   let hunks;
   try {
     hunks = await call(commands.vcsLineHunks(path));
   } catch {
     return [];
   }
-  const doc = view.state.doc;
+  const doc = "context" in target ? target.contents() : target.state.doc;
   return hunks
     .filter((h) => h.lines > 0 && h.start < doc.lines)
     .map((h) => ({ from: doc.line(h.start + 1).from, to: doc.line(Math.min(h.start + h.lines, doc.lines)).to }));
 }
 
 /** Code Cleanup of one document: the server's fix-all, organize imports, then reformat (whose result it returns). */
-async function cleanup(view: EditorView, o: CleanupOptions): Promise<FormatResult | null> {
-  if (o.fixAll !== false) await applyKindSilently(view, "source.fixAll");
+async function cleanup(target: EditorView | DocumentAttachment, o: CleanupOptions): Promise<FormatResult | null> {
+  if (o.fixAll !== false) await applyKindSilently(target, "source.fixAll");
   if (o.optimizeImports !== false) {
-    await removeUnusedImports(view);
-    await applyKindSilently(view, "source.organizeImports");
+    await removeUnusedImports(target);
+    await applyKindSilently(target, "source.organizeImports");
   }
   if (o.reformat === false) return null;
-  const ranges = o.changedTextOnly ? await vcsChangedRanges(view) : undefined;
-  return formatDocument(view, { explicit: false, selectionOnly: false, ranges });
+  const ranges = o.changedTextOnly ? await vcsChangedRanges(target) : undefined;
+  return "context" in target
+    ? formatAttachedDocument(target, ranges)
+    : formatDocument(target, { explicit: false, selectionOnly: false, ranges });
 }
 
-/**
- * Code Cleanup of the file at `path`, opened in the editor first: the batch step of
- * Code Cleanup and of Reformat Code on a directory. The reformat's result, or `null`
- * when the file has no text editor or reformatting was not asked for.
- */
+/** Clean up and save one file of a background batch through its shared document. */
 export async function cleanupFile(path: string, o: CleanupOptions): Promise<FormatResult | null> {
-  const ed = await editorAt(path);
-  return ed && ed.ctx.path === path ? cleanup(ed.view, o) : null;
+  const doc = await attachDocument(path, { preserveTabHistory: true }).catch(() => null);
+  if (!doc) return null;
+  try {
+    const result = await cleanup(doc, o);
+    // Save actions could reformat the entire file after a changed-text-only reformat.
+    await doc.save({ exact: true });
+    return result;
+  } finally {
+    doc.release();
+  }
 }
 
 /** Code action titles of Implement Methods (⌃I) and Override Methods (⌃O). */
@@ -435,6 +445,18 @@ export function registerLspActions(): () => void {
     editorAction("navigate.typeDeclaration", "Go to Type Declaration", "Navigate", (v) =>
       gotoTargets(v, "typeDefinition"),
     ),
+    editorAction("navigate.sourceDefinition", "Go to Source Definition", "Navigate", gotoSourceDefinition, {
+      when: `${EDITOR_WHEN} && (${TYPESCRIPT_WHEN})`,
+      keywords: ["implementation", "javascript", "node_modules", "d.ts"],
+    }),
+    editorAction("typescript.goToProjectConfig", "Go to Project Configuration", "TypeScript", openProjectConfig, {
+      when: `${EDITOR_WHEN} && (${TYPESCRIPT_WHEN})`,
+      keywords: ["tsconfig", "jsconfig"],
+    }),
+    editorAction("typescript.openTsServerLog", "Open TS Server Log", "TypeScript", openTsServerLog, {
+      when: `${EDITOR_WHEN} && (${TYPESCRIPT_WHEN})`,
+      keywords: ["tsserver", "vtsls", "log"],
+    }),
     editorAction("navigate.nextError", "Next Highlighted Error", "Navigate", (v) => gotoDiagnostic(v, 1)),
     editorAction("navigate.prevError", "Previous Highlighted Error", "Navigate", (v) => gotoDiagnostic(v, -1)),
     editorAction("code.showErrorDescription", "Error Description", "View", showErrorDescription, {

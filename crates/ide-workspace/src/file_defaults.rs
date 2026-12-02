@@ -9,6 +9,8 @@ use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileDefaults {
+    /// Upper bound on the source byte count for document analysis.
+    pub max_code_insight_bytes: u64,
     /// Encoding of new files (WHATWG label).
     pub encoding: String,
     /// Write a BOM into new UTF-8 files.
@@ -71,6 +73,7 @@ impl FileDefaults {
         };
         let utf8_bom = enc.utf8_bom == "always" || (cfg!(windows) && enc.utf8_bom == "windows");
         Self {
+            max_code_insight_bytes: u64::from(s.editor.max_code_insight_file_size_mb) * 1024 * 1024,
             encoding: normalize(&enc.project),
             utf8_bom,
             line_ending,

@@ -22,6 +22,25 @@ pub async fn run_dotnet_resolve(host: &Host, window: &str, config: RunConfig, de
     Ok(config)
 }
 
+/// The tests of an `xcodebuild test` result bundle, as `xcresulttool` reports them (JSON).
+#[command(trust = trusted)]
+pub async fn run_xcode_test_results(host: &Host, window: &str, bundle: std::path::PathBuf) -> IdeResult<String> {
+    host.require_trust(window)?;
+    if bundle.extension().is_none_or(|e| e != "xcresult") {
+        return Err(IdeError::invalid("Not an Xcode result bundle"));
+    }
+    let mut cmd = tokio::process::Command::new("xcrun");
+    // The project's Xcode reads the bundle its `xcodebuild` wrote.
+    cmd.current_dir(&host.project(window)?.root);
+    cmd.args(["xcresulttool", "get", "test-results", "tests", "--compact", "--path"]).arg(&bundle);
+    ide_core::process::prepare(cmd.as_std_mut());
+    let out = cmd.output().await?;
+    if !out.status.success() {
+        return Err(IdeError::internal(String::from_utf8_lossy(&out.stderr).trim().to_owned()));
+    }
+    String::from_utf8(out.stdout).map_err(|e| IdeError::internal(e.to_string()))
+}
+
 fn application_cache(project: &crate::project::Project, id: &str) -> std::path::PathBuf {
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -234,8 +253,10 @@ fn project_web_artifacts(ps: &ide_core::settings::ProjectStructureSettings) -> V
         .collect()
 }
 
-/// Compiles the project and packs the Project Structure artifact `name` as the WAR Tomcat
-/// deploys, recorded in `base` like a build tool's archive.
+/// Compiles the project and builds the Project Structure artifact `name` for Tomcat to
+/// deploy, recording its output path in `base` like a build tool's archive.
+/// The artifact lives outside `base` (at `artifact_file`), so `tomcat::prepare` recreating
+/// the runtime directory does not delete what was just built.
 fn build_project_war(
     root: &std::path::Path,
     settings: &ide_core::settings::Settings,
@@ -251,10 +272,7 @@ fn build_project_war(
         .iter()
         .find(|a| a.name == name)
         .ok_or_else(|| IdeError::invalid(format!("No artifact named {name} in Project Structure › Artifacts")))?;
-    let war = base.join("artifact").join(format!(
-        "{}.war",
-        name.split(':').next().unwrap_or(name).replace(|c: char| !c.is_alphanumeric() && c != '-', "_")
-    ));
+    let target = compile::artifact_file(root, artifact);
     let plan = compile::structure_war_plan(
         root,
         &ps,
@@ -262,7 +280,7 @@ fn build_project_war(
         jdk.as_ref(),
         &settings.languages.java.language_level,
         artifact,
-        &war,
+        None,
         cache,
     )?;
     let result = compile::run(root, &plan, &ide_core::CancellationToken::new(), &|_| {})?;
@@ -281,7 +299,7 @@ fn build_project_war(
     }
     std::fs::create_dir_all(base)?;
     std::fs::write(base.join("artifact-id.txt"), format!("{PROJECT_ARTIFACT}{name}"))?;
-    std::fs::write(base.join("artifact-path.txt"), war.to_string_lossy().as_bytes())?;
+    std::fs::write(base.join("artifact-path.txt"), target.to_string_lossy().as_bytes())?;
     Ok(())
 }
 
@@ -313,8 +331,14 @@ pub async fn run_tomcat_build(host: &Host, window: &str, config: RunConfig) -> I
     }
     let project = host.project(window)?;
     tokio::task::spawn_blocking(move || {
-        let model = crate::ops::build::load(&project.root, &project.build_cache_dir(), &project.settings.effective());
-        let artifacts = ide_build::web::artifacts(&project.root, &model);
+        let settings = project.settings.effective();
+        let model = crate::ops::build::load(&project.root, &project.build_cache_dir(), &settings);
+        let mut artifacts = ide_build::web::artifacts(&project.root, &model);
+        if model.maven.is_none() && model.gradle.is_empty() {
+            let detected = project.detected_roots.read().clone();
+            let (ps, _, _) = crate::ops::build::structure_inputs(&project.root, &settings, &detected);
+            artifacts.extend(project_web_artifacts(&ps));
+        }
         let id = config
             .extras
             .params
@@ -326,7 +350,6 @@ pub async fn run_tomcat_build(host: &Host, window: &str, config: RunConfig) -> I
         let base = ide_run::tomcat::effective_base_dir(&project.root, &project.cache_dir, &config)?;
         let base = ide_run::tomcat::state_dir(&base, &config);
         if let Some(name) = id.strip_prefix(PROJECT_ARTIFACT) {
-            let settings = project.settings.effective();
             let detected = project.detected_roots.read().clone();
             build_project_war(&project.root, &settings, &detected, name, &base, &project.build_cache_dir())?;
             return Ok(None);
@@ -431,6 +454,7 @@ ide_command::domain!(
     run_application_build,
     run_application_publish,
     run_dotnet_resolve,
+    run_xcode_test_results,
     run_env_files,
     run_gradle_init_script,
     run_gradle_jvm_args_script,
@@ -447,3 +471,100 @@ ide_command::domain!(
     run_tomcat_sync,
     run_tomcat_update,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ide_core::settings::{ArtifactConfig, ArtifactKind, FacetConfig, Settings};
+    use std::io::Write;
+
+    fn fake_tomcat(home: &std::path::Path) {
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::create_dir_all(home.join("conf")).unwrap();
+        std::fs::create_dir_all(home.join("lib")).unwrap();
+        std::fs::write(home.join("bin/catalina.sh"), "").unwrap();
+        std::fs::write(home.join("bin/catalina.bat"), "").unwrap();
+        let server = "<Server port='8005'><Service><Connector port='8080'/><Engine name='Catalina'><Host name='localhost'/></Engine></Service></Server>";
+        std::fs::write(home.join("conf/server.xml"), server).unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(home.join("lib/catalina.jar")).unwrap());
+        zip.start_file("org/apache/catalina/util/ServerInfo.properties", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"server.info=Apache Tomcat/10.1").unwrap();
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn project_structure_war_and_exploded_artifacts_survive_tomcat_prepare() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap().join("EJSH");
+        let cache = root.parent().unwrap().join("cache");
+        let tomcat_home = root.parent().unwrap().join("tomcat-home");
+        fake_tomcat(&tomcat_home);
+
+        std::fs::create_dir_all(root.join("WebRoot/WEB-INF")).unwrap();
+        std::fs::write(root.join("WebRoot/WEB-INF/web.xml"), "<web-app/>").unwrap();
+        std::fs::write(root.join("WebRoot/index.jsp"), "<h1>ok</h1>").unwrap();
+
+        let mut settings = Settings::default();
+        settings.project_structure.facets.push(FacetConfig {
+            kind: "web".into(),
+            module: ".".into(),
+            descriptor: "WebRoot/WEB-INF/web.xml".into(),
+            web_root: "WebRoot".into(),
+        });
+        settings.project_structure.artifacts.push(ArtifactConfig {
+            name: "EJSH:war exploded".into(),
+            kind: ArtifactKind::WarExploded,
+            module: ".".into(),
+            output_directory: "out/artifacts/EJSH_war_exploded".into(),
+            ..Default::default()
+        });
+        settings.project_structure.artifacts.push(ArtifactConfig {
+            name: "EJSH:war".into(),
+            kind: ArtifactKind::War,
+            module: ".".into(),
+            output_directory: "out/artifacts/EJSH_war".into(),
+            ..Default::default()
+        });
+
+        for (artifact_name, expect_exploded_dir) in [("EJSH:war exploded", true), ("EJSH:war", false)] {
+            let mut config = RunConfig {
+                id: format!("tomcat-{artifact_name}"),
+                name: "Tomcat".into(),
+                kind: "tomcat".into(),
+                command: "catalina".into(),
+                args: vec![],
+                cwd: None,
+                env: Default::default(),
+                detected: false,
+                is_test: false,
+                debug_adapter: None,
+                allow_parallel: false,
+                extras: Default::default(),
+            };
+            config.extras.params.insert("tomcatHome".into(), tomcat_home.to_string_lossy().into_owned());
+            config.extras.params.insert("deployment".into(), "artifact".into());
+            config.extras.params.insert("artifact".into(), format!("{PROJECT_ARTIFACT}{artifact_name}"));
+            config.extras.params.insert("artifactName".into(), "EJSH".into());
+            config.extras.params.insert("httpPort".into(), "8080".into());
+
+            let base = ide_run::tomcat::effective_base_dir(&root, &cache, &config).unwrap();
+            let state = ide_run::tomcat::state_dir(&base, &config);
+            build_project_war(&root, &settings, &[], artifact_name, &state, &cache.join("build")).unwrap();
+
+            // `prepare` deletes and recreates `base`; the built artifact must remain intact.
+            ide_run::tomcat::prepare(&root, &cache, &mut config).unwrap();
+            let catalina_base = std::path::PathBuf::from(&config.env["CATALINA_BASE"]);
+            let ctx = std::fs::read_to_string(catalina_base.join("conf/Catalina/localhost/EJSH.xml")).unwrap();
+            if expect_exploded_dir {
+                let expected = root.join("out/artifacts/EJSH_war_exploded");
+                assert!(expected.join("WEB-INF/web.xml").is_file());
+                assert!(ctx.contains(expected.to_string_lossy().as_ref()), "{ctx}");
+            } else {
+                assert!(root.join("out/artifacts/EJSH_war/EJSH.war").is_file());
+                assert!(catalina_base.join("deployment/WEB-INF/web.xml").is_file());
+                assert!(ctx.contains("deployment"), "{ctx}");
+            }
+        }
+    }
+}

@@ -1,6 +1,6 @@
 /**
- * Build, Execution, Deployment › Run Targets: SSH hosts and Docker / Compose
- * containers run configurations can run on (`RunConfig.target`). Consumed by
+ * Build, Execution, Deployment › Run Targets: SSH hosts, Docker / Compose
+ * containers and WSL distributions run configurations can run on (`RunConfig.target`). Consumed by
  * `ide-run`, `ide-remote` and the run feature.
  */
 import { usePluginRunTargets } from "@/platform/pluginRunTargets";
@@ -263,7 +263,8 @@ function ListField({
   hint?: string;
 }) {
   const id = useId();
-  // Edited as text; the list is stored once the field loses focus.
+  // Edited as text, which stays as typed while the field has focus; the list is stored on every change, so OK
+  // (Enter included) applies an edit that hasn't left the field.
   const [draft, setDraft] = useState<string | null>(null);
   return (
     <Row label={label} htmlFor={id} className={styles.alignedRow} hint={hint}>
@@ -273,11 +274,11 @@ function ListField({
         className={styles.wide}
         value={draft ?? value.join(" ")}
         placeholder={placeholder}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={() => {
-          if (draft !== null) onChange(splitList(draft));
-          setDraft(null);
+        onChange={(e) => {
+          setDraft(e.target.value);
+          onChange(splitList(e.target.value));
         }}
+        onBlur={() => setDraft(null)}
       />
     </Row>
   );
@@ -316,12 +317,72 @@ const KIND_OPTIONS: SelectOption[] = [
   { value: "docker", label: "Docker" },
   { value: "compose", label: "Docker Compose" },
 ];
+const WSL_OPTION: SelectOption = { value: "wsl", label: "WSL" };
 
-/** Image or service of a container target, for the list. */
+/** Installed WSL distributions; empty off Windows or without WSL, which hides the WSL type. */
+function useWslDistros(): string[] {
+  const [distros, setDistros] = useState<string[]>([]);
+  useEffect(() => {
+    if (!isTauri()) return;
+    let live = true;
+    void call(commands.wslDistros())
+      .then((found) => live && setDistros(found))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+  return distros;
+}
+
+/** Image, service or distribution of a target that isn't SSH, for the list. */
 function containerSummary(t: RunTargetValid): string {
   if (t.kind === "docker") return t.image;
   if (t.kind === "compose") return t.service ? `compose:${t.service}` : "compose";
+  if (t.kind === "wsl") return t.distro ? `wsl:${t.distro}` : "wsl";
   return "";
+}
+
+function WslFields({
+  target,
+  distros,
+  update,
+}: {
+  target: RunTargetValid;
+  distros: string[];
+  update: (p: Partial<RunTargetValid>) => void;
+}) {
+  const id = useId();
+  const options: SelectOption[] = distros.map((d) => ({ value: d, label: d, verbatim: true }));
+  if (target.distro && !distros.includes(target.distro))
+    options.push({ value: target.distro, label: tx`${target.distro} (missing)` });
+  return (
+    <>
+      <Row label="WSL distribution" className={styles.alignedRow}>
+        <Select
+          value={target.distro}
+          options={options}
+          onChange={(distro) => update({ distro })}
+          aria-label="WSL distribution"
+        />
+      </Row>
+      <Row
+        label="Project folder in WSL"
+        htmlFor={id}
+        className={styles.alignedRow}
+        hint="Empty: the project's path under /mnt, such as /mnt/c/work/app."
+      >
+        <Input
+          id={id}
+          mono
+          className={styles.wide}
+          value={target.projectRoot}
+          placeholder="/mnt/c/…"
+          onChange={(e) => update({ projectRoot: e.target.value })}
+        />
+      </Row>
+    </>
+  );
 }
 
 function ContainerFields({ target, update }: { target: RunTargetValid; update: (p: Partial<RunTargetValid>) => void }) {
@@ -410,6 +471,7 @@ export function RunTargetsEditor() {
   if (defaultTarget && !allTargets.some((t) => t.id === defaultTarget))
     defaultOptions.push({ value: defaultTarget, label: tx`${defaultTarget} (missing)` });
   const sshConfigs = useSshConfigs();
+  const distros = useWslDistros();
   const [selected, setSelected] = useState<string | null>(targets[0]?.id ?? null);
   const current = targets.find((t) => t.id === selected) ?? null;
   const index = current ? targets.indexOf(current) : -1;
@@ -523,8 +585,14 @@ export function RunTargetsEditor() {
           <Row label="Type" className={styles.alignedRow}>
             <Select
               value={current.kind}
-              options={KIND_OPTIONS}
-              onChange={(kind) => update({ kind: kind as RunTargetKindValid })}
+              options={distros.length || current.kind === "wsl" ? [...KIND_OPTIONS, WSL_OPTION] : KIND_OPTIONS}
+              onChange={(kind) =>
+                update(
+                  kind === "wsl" && !current.distro
+                    ? { kind, distro: distros[0] ?? "" }
+                    : { kind: kind as RunTargetKindValid },
+                )
+              }
               aria-label="Type"
             />
           </Row>
@@ -540,6 +608,8 @@ export function RunTargetsEditor() {
                 label="Upload changed project files before each run"
               />
             </>
+          ) : current.kind === "wsl" ? (
+            <WslFields target={current} distros={distros} update={update} />
           ) : (
             <ContainerFields target={current} update={update} />
           )}
@@ -571,9 +641,19 @@ export function RunTargetsEditor() {
         </T>{" "}
         <T>
           {
-            "Docker connections come from the Services tool window. Each run gets a new container, removed when it ends. Python configurations can be debugged there; coverage and profiling stay on this machine."
+            "Docker connections come from the Services tool window. Each run gets a new container, removed when it ends. Python and Node.js configurations can be debugged there; coverage and profiling stay on this machine."
           }
         </T>
+        {distros.length > 0 && (
+          <>
+            {" "}
+            <T>
+              {
+                "WSL targets run in the chosen distribution through wsl.exe, with the project read through /mnt. Debugging, coverage and profiling stay on this machine."
+              }
+            </T>
+          </>
+        )}
       </div>
     </div>
   );

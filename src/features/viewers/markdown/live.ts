@@ -7,11 +7,13 @@ import { StateEffect, Text, type EditorState } from "@codemirror/state";
 import { Decoration, Direction, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { SearchCursor, getSearchQuery } from "@codemirror/search";
 import { create } from "zustand";
-import { registerEditorContribution, useEditorRegistry } from "@/editor/api";
+import { onEditorEvent, registerEditorContribution, useEditorRegistry } from "@/editor/api";
 import { MAX_COUNT, findExcluded, findOpen, findScope } from "@/editor/core/cm/find";
 import { fontZoom, resetConfiguredEditorsFontZoom, stepConfiguredEditorsFontZoom } from "@/editor/core/cm/prefs";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
+import { isMarkdownRevision } from "../fileKinds";
+import type { MarkdownEdit } from "./previewEdits";
 
 export interface LiveMarkdownFind {
   search: string;
@@ -26,6 +28,7 @@ export interface LiveMarkdownFind {
 
 export interface LiveMarkdown {
   text: Text;
+  edit?: MarkdownEdit | null;
   /** 0-based source line at the top of the editor, including progress through the line. */
   topLine: number;
   /** Whether the scrolling editor has reached its bottom. */
@@ -230,7 +233,9 @@ export function installMarkdownSourceScroll(root: HTMLElement): () => void {
 
     // A native jump can expose a virtual gap before CodeMirror redraws. Move and measure together.
     event.preventDefault();
-    scroller.scrollBy(event.deltaX, target - current);
+    // Offsets rather than scrollBy, which can leave WebKit's compositor at a stale offset.
+    scroller.scrollLeft += event.deltaX;
+    scroller.scrollTop = target;
     view.requestMeasure();
     view.lineBlockAtHeight(nextTop);
   };
@@ -248,6 +253,7 @@ function livePlugin(path: string) {
     class {
       decorations: DecorationSet = Decoration.none;
       private timer: ReturnType<typeof setTimeout> | undefined;
+      private pendingEdit: MarkdownEdit | null = null;
       private scrolled = false;
       private destroyed = false;
       private previewSel = "";
@@ -275,6 +281,7 @@ function livePlugin(path: string) {
         this.decorations = previewSelectionDecorations(view, this.previewSel);
         publish(path, {
           text: view.state.doc,
+          edit: null,
           fontZoom: view.state.field(fontZoom, false) ?? 0,
           find: findStateOf(view.state),
           editorSelection: editorSelectionOf(view.state),
@@ -285,7 +292,8 @@ function livePlugin(path: string) {
           if (next === this.previewSel) return;
           this.previewSel = next;
           queueMicrotask(() => {
-            if (this.previewSel === next) this.view.dispatch({ effects: setPreviewSelectionEffect.of(next) });
+            if (!this.destroyed && this.previewSel === next)
+              this.view.dispatch({ effects: setPreviewSelectionEffect.of(next) });
           });
         });
       }
@@ -335,8 +343,21 @@ function livePlugin(path: string) {
           if (u.selectionSet) this.publishCaret();
           return;
         }
+        const pending = this.pendingEdit;
+        this.pendingEdit = {
+          before: pending?.before ?? u.startState.doc,
+          after: u.state.doc,
+          changes: pending ? pending.changes.compose(u.changes) : u.changes,
+        };
         clearTimeout(this.timer);
-        this.timer = setTimeout(() => publish(path, { text: this.view.state.doc }), TEXT_DELAY);
+        this.timer = setTimeout(() => this.publishText(), TEXT_DELAY);
+      }
+
+      private publishText() {
+        const text = this.view.state.doc;
+        const edit = this.pendingEdit;
+        this.pendingEdit = null;
+        publish(path, { text, edit: edit?.after === text ? edit : null });
       }
 
       destroy() {
@@ -345,7 +366,7 @@ function livePlugin(path: string) {
         this.unsubscribe();
         this.view.scrollDOM.removeEventListener("scroll", this.onScroll);
         // Flush the latest edit for a preview that outlives this view.
-        publish(path, { text: this.view.state.doc });
+        this.publishText();
       }
     },
     { decorations: (v) => v.decorations },
@@ -353,10 +374,26 @@ function livePlugin(path: string) {
 }
 
 export function registerMarkdownLiveSource(): () => void {
-  return registerEditorContribution({
+  const unregister = registerEditorContribution({
     id: "viewers.markdownLive",
     // The document's language: contributions are rebuilt when File Types change it.
     extensions: (ctx) =>
-      !ctx.virtual && (ctx.language === "markdown" || ctx.language === "mdx") ? [livePlugin(ctx.path)] : [],
+      (ctx.virtual ? isMarkdownRevision(ctx.path) : ctx.language === "markdown" || ctx.language === "mdx")
+        ? [livePlugin(ctx.path)]
+        : [],
   });
+  const unsubscribe = onEditorEvent((event) => {
+    if (event.type !== "docClosed") return;
+    const { path } = event;
+    useLiveMarkdown.setState((state) => {
+      if (!state[path]) return state;
+      const next = { ...state };
+      delete next[path];
+      return next;
+    }, true);
+  });
+  return () => {
+    unsubscribe();
+    unregister();
+  };
 }

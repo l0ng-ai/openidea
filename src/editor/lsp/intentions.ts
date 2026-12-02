@@ -20,6 +20,8 @@ import {
   quickFixProviders,
   intentionsChanged,
   whenSynced,
+  type ContributedIntention,
+  type DocumentAttachment,
 } from "@/editor/api";
 import { shortcutLabel } from "@/platform/keymap";
 import { debounce, docOf, isUnavailable, lspRequest, reportLspError } from "./lsp";
@@ -361,18 +363,23 @@ export function changedLines(before: Text, after: Text): Array<{ from: number; t
 }
 
 /**
- * Applies the first enabled whole-file action of `kind` without UI (Actions on
- * Save). Waits until the backend edit reached this editor; false when none.
- */
-/**
  * Applies the server's `kind` action to the whole document without UI (Actions on Save,
  * Code Cleanup). Fix-all runs once per server that offers it, one after another, each
  * asked again for the document as the previous one left it (VS Code's codeActionsOnSave):
  * vtsls and ESLint both answer `source.fixAll` for a TypeScript file.
  */
-export async function applyKindSilently(view: EditorView, kind: string): Promise<boolean> {
-  const doc = docOf(view);
+export async function applyKindSilently(target: EditorView | DocumentAttachment, kind: string): Promise<boolean> {
+  const doc = "context" in target ? target.context() : docOf(target);
   if (!doc || doc.readOnly) return false;
+  const text = () => ("context" in target ? target.contents() : target.state.doc);
+  const fetch = async () => {
+    if (!("context" in target)) return fetchActions(target, [kind], true);
+    if (target.readOnly) return [];
+    await target.synced();
+    const content = target.contents();
+    const range = offsetsToRange(content, 0, content.length);
+    return lspRequest(() => commands.lspCodeActions(doc.doc, range, [kind]));
+  };
   const matching = (actions: CodeAction[], server?: CodeAction["server"]) =>
     actions.filter(
       (a) =>
@@ -384,7 +391,7 @@ export async function applyKindSilently(view: EditorView, kind: string): Promise
   const pick = (actions: CodeAction[]) => actions.find((a) => a.isPreferred) ?? actions[0];
   let actions: CodeAction[];
   try {
-    actions = matching(await fetchActions(view, [kind], true));
+    actions = matching(await fetch());
   } catch (e) {
     console.warn(`[lsp] ${kind} on ${doc.path} failed`, e);
     return false;
@@ -401,15 +408,18 @@ export async function applyKindSilently(view: EditorView, kind: string): Promise
       // The previous server's edit changed the document: this one's answer must be fresh.
       try {
         // oxlint-disable-next-line no-await-in-loop -- the previous server's edit changed the document; this answer must be fresh
-        action = pick(matching(await fetchActions(view, [kind], true), server));
+        action = pick(matching(await fetch(), server));
       } catch (e) {
         console.warn(`[lsp] ${kind} on ${doc.path} failed`, e);
         continue;
       }
       if (!action) continue;
     }
-    const before = view.state.doc;
-    const chosen = action;
+    const before = text();
+    // A resolved plugin action (server 0) can carry a file to show in its data.
+    // Apply its edit in the background while leaving navigation where it is.
+    const chosen =
+      "context" in target && action.server === 0 && action.edit && !action.command ? { ...action, data: null } : action;
     try {
       // oxlint-disable-next-line no-await-in-loop -- each server's edit is applied before the next server is queried
       await lspRequest(() => commands.lspApplyCodeAction(doc.doc, chosen));
@@ -418,7 +428,7 @@ export async function applyKindSilently(view: EditorView, kind: string): Promise
       continue;
     }
     applied = true;
-    for (let i = 0; i < 25 && view.state.doc === before; i++) {
+    for (let i = 0; i < 25 && text() === before; i++) {
       // oxlint-disable-next-line no-await-in-loop -- polls for this server's edit before moving to the next server
       await new Promise((r) => setTimeout(r, 20));
     }
@@ -541,6 +551,14 @@ export function withInspectionControls(view: EditorView, items: ListPopupItem[])
   ];
 }
 
+/** `intentions` without the fallbacks the server's `actions` make redundant. */
+export function withoutSuperseded(
+  intentions: readonly ContributedIntention[],
+  actions: readonly CodeAction[],
+): ContributedIntention[] {
+  return intentions.filter((i) => !i.supersededBy || !actions.some((a) => !a.disabledReason && i.supersededBy!(a)));
+}
+
 /**
  * How long ⌥↵ waits for the server's actions before showing the popup with a
  * progress row: the answer that arrives sooner appears at once (no flash), a
@@ -615,7 +633,7 @@ export async function showIntentions(view: EditorView) {
       }),
       contributedIntentionsAsync(view, asked.signal),
     ]);
-    local.push(...found);
+    local.push(...withoutSuperseded(found, actions ?? []));
     clearTimeout(timer);
     const items = actions ? itemsFor(actions) : withInspectionControls(view, listedIntentions(view, local));
     if (!items.length) {

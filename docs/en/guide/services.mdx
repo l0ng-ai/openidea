@@ -82,7 +82,7 @@ OpenIDEA recognizes `Dockerfile`, `Containerfile`, `Dockerfile.<name>`, `*.docke
 
 The gutter shows run icons:
 
-- On a Dockerfile `FROM` line: **Run '…'** (build, then run) and **Build Image '…'** for the final stage, or **Build Stage '…'** for a named intermediate stage.
+- On a Dockerfile `FROM` line: **Run '…'** (build the image, start the container in the background and open it in **Services** with its log) and **Build Image '…'** for the final stage, or **Build Stage '…'** for a named intermediate stage.
 - In a Compose file: **Compose Up (All Services)** on `services:`, and **Compose Up '…'** on each service.
 - **Modify Run Configuration…** opens the generated configuration so you can save and change it.
 
@@ -94,20 +94,22 @@ The image tag is derived from the folder name (`My App` becomes `my-app:latest`)
 
 <AccordionGroup>
   <Accordion title="Dockerfile">
-    Builds an image and, with **Run built image** checked, runs a container from it.
+    Builds an image and, with **Run built image** checked, runs a container from it. The container runs in the background by default (**Run in the background (-d)** is checked): building and starting are two separate steps, the Run window keeps the build output, and once the command line returns the container lives in the Docker daemon while the **Services** tool window opens on it with its **Log**. Closing the window or the IDE leaves it running. Uncheck the option to run attached, where **Stop** runs `docker stop`; background containers are stopped from the **Services** tool window.
+
+    **Server** picks the Docker daemon for both the build and the run (the `docker` CLI gets that connection's `DOCKER_HOST`): with a remote connection the image is built on the remote daemon, so no local daemon is needed — only the `docker` CLI.
 
     **Dockerfile** (relative to the project root), **Context folder**, **Image tag**, **Build stage**, **Build args** (`KEY=value; OTHER=value`), **Build options** (for example `--no-cache --platform linux/amd64`), **Run built image**, **Command**, plus the container fields below.
 
   </Accordion>
   <Accordion title="Docker Image">
-    Runs a container from an image: **Image ID or name**, **Pull the image before running**, **Command**, plus the container fields below.
+    Runs a container from an image, also in the background by default and opened in **Services**: **Image ID or name**, **Pull the image before running**, **Command**, plus the container fields below.
   </Accordion>
   <Accordion title="Docker Compose">
     Starts Compose services: **Compose files** (separated by `;`), **Services** (empty for all), **Project name**, **Run in the background (-d)**, **Build images before starting (--build)**, **Up options**. Stopping an attached run runs `docker compose down`.
   </Accordion>
 </AccordionGroup>
 
-Container fields: **Container name**, **Bind ports** (`8080:80, 5005:5005`), **Bind mounts** (`./data:/data; cache:/root/.cache`), **Container environment**, **Run options** (for example `--rm --network host`). Before each run, a previous container with the same name is removed; **Stop** runs `docker stop`.
+Container fields: **Container name**, **Bind ports** (`8080:80, 5005:5005`), **Bind mounts** (`./data:/data; cache:/root/.cache`), **Container environment**, **Run options** (for example `--rm --network host`). Before each run, a previous container with the same name is removed; **Stop** of an attached run runs `docker stop`, background containers are stopped from **Services**.
 
 ## Deployment (SFTP)
 

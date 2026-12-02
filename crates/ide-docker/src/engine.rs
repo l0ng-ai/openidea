@@ -403,6 +403,11 @@ pub(crate) fn snapshot(ep: &DockerEndpoint, timeout: Duration) -> Option<DockerS
     Some(snap)
 }
 
+/// Every container (`docker ps --all`).
+pub(crate) fn containers(ep: &DockerEndpoint, timeout: Duration) -> Option<IdeResult<Vec<DockerContainer>>> {
+    Some(list_containers(&address(ep)?, timeout))
+}
+
 fn list_containers(addr: &Address, timeout: Duration) -> IdeResult<Vec<DockerContainer>> {
     let body = check(request(addr, "GET", "/containers/json?all=1", timeout)?)?;
     Ok(map_containers(&body))

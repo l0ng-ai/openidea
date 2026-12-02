@@ -14,6 +14,16 @@ impl Plugin for DataTools {
                 p.upsert_data_source(&source)?;
             }
             "remove" => p.remove_data_source(arg.unwrap_or("local"))?,
+            "table-schema" => {
+                let value: serde_json::Value = serde_json::from_str(arg.ok_or("table reference required")?)
+                    .map_err(|e| Error::Invalid(e.to_string()))?;
+                // Accept both the table-menu selection and a direct reference for callers/tests.
+                let table =
+                    serde_json::from_value(value.get("tables").and_then(|v| v.get(0)).unwrap_or(&value).clone())
+                        .map_err(|e| Error::Invalid(e.to_string()))?;
+                let schema = p.database_table_schema(&table)?;
+                return Ok(Some(serde_json::to_string(&schema).unwrap()));
+            }
             "sources" => return Ok(Some(serde_json::to_string(&p.data_sources()?).unwrap())),
             "credential" => p.set_data_source_credential("local", arg.unwrap_or("secret"))?,
             "connect" => p.connect_data_source(arg.unwrap_or("local"))?,

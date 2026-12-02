@@ -107,13 +107,14 @@ pub async fn plugin_set_ui_locale(plugins: &Arc<PluginHost>, tag: String) -> Ide
 
 /// Workbench events from this window (only the kinds of `plugin_event_kinds`).
 #[command(trust = trusted)]
-pub fn plugin_post_events(
+pub async fn plugin_post_events(
     plugins: &Arc<PluginHost>,
     window: &str,
     events: Vec<WorkbenchEvent>,
     editor: Option<PluginEditor>,
 ) {
-    plugins.post_window_events(window, events, editor);
+    let (plugins, window) = (plugins.clone(), window.to_owned());
+    let _ = tokio::task::spawn_blocking(move || plugins.post_window_events(&window, events, editor)).await;
 }
 
 /// Kinds of workbench events plugins want (re-fetch on `subscriptionsChanged`).
@@ -157,13 +158,14 @@ pub fn plugin_answer_commit(plugins: &Arc<PluginHost>, request_id: String, answe
 /// The UI reports the focused editor's file (`editor-focused` events), with its
 /// caret so plugins can scope line labels without re-reading the document.
 #[command(trust = always)]
-pub fn plugin_set_active_file(
+pub async fn plugin_set_active_file(
     plugins: &Arc<PluginHost>,
     window: &str,
     path: Option<String>,
     #[default] editor: Option<PluginEditor>,
 ) {
-    plugins.set_active_file(window, path, editor);
+    let (plugins, window) = (plugins.clone(), window.to_owned());
+    let _ = tokio::task::spawn_blocking(move || plugins.set_active_file(&window, path, editor)).await;
 }
 
 /// The invoking window's reply to a plugin command request.

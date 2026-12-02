@@ -63,14 +63,13 @@ test("Shelf keeps patch and file selection available in a narrow dock", async ({
   const location = panel.getByText(directory, { exact: true });
   await expect.poll(() => location.evaluate((el) => el.clientWidth)).toBeGreaterThan(100);
 
-  const divider = panel.getByRole("separator", { name: "Resize shelf panes" });
-  await expect(divider).toHaveAttribute("aria-orientation", "horizontal");
-  const files = panel.getByRole("tree", { name: "Shelved files" });
-  await expect(files.getByRole("treeitem")).toHaveCount(2);
-  const pathBox = (await location.boundingBox())!;
-  const filesBox = (await files.boundingBox())!;
-  expect(pathBox.x).toBeLessThan(filesBox.x + filesBox.width - 50);
+  const files = patches;
+  await expect(patches.getByRole("treeitem").filter({ hasText: filename })).toHaveCount(1);
   const row = files.getByRole("treeitem").filter({ hasText: filename });
+  const nameBox = (await row.getByText(filename, { exact: true }).boundingBox())!;
+  const pathBox = (await location.boundingBox())!;
+  expect(pathBox.x).toBeGreaterThan(nameBox.x + nameBox.width);
+  expect(Math.abs(pathBox.y + pathBox.height - nameBox.y - nameBox.height)).toBeLessThan(3);
   await row.click({ position: { x: 90, y: 12 } });
   await expect(row).toHaveAttribute("aria-selected", "true");
   await panel.getByRole("button", { name: "Unshelve…", exact: true }).click();
@@ -81,13 +80,9 @@ test("Shelf keeps patch and file selection available in a narrow dock", async ({
   await expect(dialog.getByText("README.md", { exact: true })).toHaveCount(0);
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
 
-  await page.evaluate(async () => {
-    const dock = "/src/workbench/toolwindows/store.ts";
-    (await import(/* @vite-ignore */ dock)).setToolWindowSize("left", 640);
-  });
-  await expect(divider).toHaveAttribute("aria-orientation", "vertical");
   await expect(row).toHaveAttribute("aria-selected", "true");
-  await patches.getByRole("treeitem").filter({ hasText: "Update release notes" }).click();
-  await expect(files.getByRole("treeitem")).toHaveCount(1);
+  const other = patches.getByRole("treeitem").filter({ hasText: "Update release notes" });
+  await other.click();
+  if ((await other.getAttribute("aria-expanded")) === "false") await page.keyboard.press("ArrowRight");
   await expect(files.getByText("CHANGELOG.md", { exact: true })).toBeVisible();
 });

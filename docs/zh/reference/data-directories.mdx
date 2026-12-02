@@ -83,6 +83,20 @@ setx OPENIDEA_LOCAL_DATA_DIR "E:\OpenIDEA"
 - 如果配置或用户数据的路径是相对路径或不可用，OpenIDEA 会显示错误并退出，而不会退回默认位置；日志路径有误只会不写日志文件。
 - 已有文件不会自动迁移。想保留设置、插件和历史记录，先退出 OpenIDEA，把原文件夹里的内容复制到新位置。
 
+## 便携安装
+
+不想设置环境变量时，可以在 OpenIDEA 可执行文件旁边放一个 `openidea.properties` 文件（Linux 上放在 AppImage 文件旁边；macOS 上放在 `OpenIDEA.app` 所在的文件夹）。每行设置上面四个变量中的一个；`#` 开头是注释，相对路径按该文件所在的文件夹计算。例如把所有数据放在 U 盘上可执行文件旁的 `data` 文件夹里：
+
+```properties
+OPENIDEA_CONFIG_DIR=data
+OPENIDEA_DATA_DIR=data
+OPENIDEA_LOCAL_DATA_DIR=data
+```
+
+- 环境变量里已设置的变量优先于文件。
+- 文件只在启动时读取一次；IDE 会把这些位置传给它启动的进程（如终端）。
+- 其他行会被忽略。
+
 ## 日志
 
 OpenIDEA 每天写一个日志文件 `openidea.<日期>.log`，保留最近 7 个。程序崩溃（panic）的信息也会写入当前日志。

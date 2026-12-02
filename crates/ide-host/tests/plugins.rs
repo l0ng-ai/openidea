@@ -1590,6 +1590,28 @@ fn misbehave_with_language(dir: &Path) -> PathBuf {
     pkg
 }
 
+/// A language activation fired before the plugin was there (a remote server gets the desktop's
+/// packages after the window opened its files; a plugin installed with such a file open)
+/// activates it once it loads; one that never fired doesn't.
+#[test]
+fn plugins_loaded_after_their_activation_event_fired_activate() {
+    use ide_extension::ActivationEvent;
+    let tmp = tempfile::tempdir().unwrap();
+    let host = Arc::new(
+        PluginHost::new(tmp.path().join("plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap(),
+    );
+    host.load_all();
+    host.startup_finished();
+    host.activation_event(&ActivationEvent::Language("other".into()), None);
+    host.install_from_dir(&misbehave_with_language(tmp.path()), &Consent::all()).unwrap();
+    assert_eq!(host.info_of("misbehave").unwrap().status, PluginStatus::Inactive);
+    host.uninstall("misbehave").unwrap();
+
+    host.activation_event(&ActivationEvent::Language("mis".into()), None);
+    host.install_from_dir(&misbehave_with_language(tmp.path()), &Consent::all()).unwrap();
+    assert!(eventually(|| host.info_of("misbehave").is_ok_and(|i| i.status == PluginStatus::Active)));
+}
+
 /// Edit-path calls stop waiting at the soft deadline (the result is
 /// dropped, the instance kept) and are interrupted at the hard one.
 #[test]
@@ -3027,6 +3049,38 @@ fn official_ai_completion_cancels_superseded_requests() {
     assert!(times[9] < Duration::from_millis(500), "{times:?}");
 }
 
+/// Installed with the optional network permission refused (it is not ticked by
+/// default), a suggestion request says so in the window instead of failing silently.
+#[test]
+fn official_ai_completion_explains_a_refused_network_permission() {
+    let f = fixture(Limits::default());
+    f.host.install_from_dir(&official("ai-completion"), &Consent::default()).unwrap();
+    let (port, seen) = http_server(r#"{"choices":[{"text":"a + b\n"}]}"#, |_| Duration::ZERO);
+    f.run("openidea.ai-completion", "set-endpoint", Some(&format!("http://localhost:{port}"))).unwrap();
+    f.take_events();
+    let doc = ide_plugin::ProviderDocument {
+        path: f.project.join("src/a.rs"),
+        language: "rust".into(),
+        version: 1,
+        text: "let x = ".into(),
+    };
+    for _ in 0..2 {
+        assert!(f.host.provide_inline_completion(&doc, ide_core::Pos::new(0, 8), &Default::default()).is_none());
+    }
+    assert!(seen.lock().is_empty(), "denied before connecting");
+    let notices: Vec<String> = f
+        .take_events()
+        .into_iter()
+        .filter_map(|(_, e)| match e {
+            PluginEvent::Notification { level: NotificationLevel::Warning, body, .. } => Some(body),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices.len(), 1, "once: {notices:?}");
+    assert!(notices[0].contains("Settings › Plugins › AI Completion"), "{notices:?}");
+    assert_eq!(f.status("openidea.ai-completion"), PluginStatus::Active, "not a crash");
+}
+
 /// Checkstyle: a save runs the approved `checkstyle` and publishes
 /// diagnostics; quick fixes come through the code-action provider; saving
 /// again cancels the check still running.
@@ -3553,6 +3607,43 @@ fn settings_actions_choose_their_layer_without_losing_the_project() {
         assert_eq!(result["profiles"][0]["name"], name);
         assert_eq!(result["hasProject"], true);
     }
+}
+
+/// API 1.19: a plugin opens Settings at its own node, one of its declared pages or its
+/// permissions, in the invoking window; it can't name a page it doesn't declare. Its
+/// `[capabilities.reasons]` come with the permissions, translated.
+#[test]
+fn plugins_open_their_own_settings_and_explain_their_permissions() {
+    let f = fixture(Limits::default());
+    let info = f.install(&sample("settings-pages"));
+    let net = info.capabilities.iter().find(|c| c.id == "net:api.example.com").unwrap();
+    assert_eq!(net.reason.as_deref(), Some("Tests a model profile against the provider's API."));
+    assert_eq!(net.reason_locales.get("zh-CN").map(String::as_str), Some("用服务商的 API 测试模型配置。"));
+    assert!(net.description.contains("api.example.com"), "the host's description stays: {}", net.description);
+
+    let opened = |f: &Fixture| {
+        f.take_events().into_iter().find_map(|(client, e)| match e {
+            PluginEvent::OpenSettings { plugin_id, page, permissions } => Some((client, plugin_id, page, permissions)),
+            _ => None,
+        })
+    };
+    f.take_events();
+    let main = Some("main".to_owned());
+    let id = "settings-pages".to_owned();
+    f.run("settings-pages", "open-settings", None).unwrap();
+    assert_eq!(opened(&f), Some((main.clone(), id.clone(), None, false)));
+    f.run("settings-pages", "open-settings", Some("llm")).unwrap();
+    assert_eq!(opened(&f), Some((main.clone(), id.clone(), Some("llm".into()), false)));
+    f.run("settings-pages", "open-permissions", None).unwrap();
+    assert_eq!(opened(&f), Some((main, id, None, true)));
+
+    let err = f.run("settings-pages", "open-settings", Some("Plugins")).unwrap_err();
+    assert!(err.contains("declares no settings page"), "{err}");
+    assert_eq!(opened(&f), None);
+    // Without a window there is nowhere to open it.
+    let no_window = Invocation { client: None, ..f.inv() };
+    assert!(f.host.run_command("settings-pages", "open-permissions", None, no_window).is_err());
+    assert_eq!(opened(&f), None);
 }
 
 /// A tree filled from a pinned program's output, and a terminal for the
@@ -6508,6 +6599,58 @@ fn api14_denies_new_privileges_and_requires_an_invoking_window() {
     assert_eq!(f.host.declared_secret("api14", "token"), None);
 }
 
+/// `net.fetch-stream`: the body is read as it arrives, so a plugin gets the
+/// first server-sent event while the server is still sending (here it never
+/// finishes), and a short body ends with `done`. The same grants as `fetch`.
+#[test]
+fn fetch_stream_reads_events_before_the_body_ends() {
+    use std::io::{BufRead, BufReader, Write};
+    let f = fixture(Limits::default());
+    f.host.install_from_dir(&sample("api14"), &Consent::default()).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for (n, stream) in listener.incoming().flatten().enumerate() {
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                    line.clear();
+                }
+                let mut stream = stream;
+                let chunk = |stream: &mut std::net::TcpStream, s: &str| {
+                    write!(stream, "{:x}\r\n{s}\r\n", s.len()).and_then(|()| stream.flush())
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
+                );
+                let _ = chunk(&mut stream, "data: one\n\nevent: delta\ndata: t");
+                if n == 0 {
+                    // Never ends: only streaming lets the plugin see "one" in time.
+                    std::thread::sleep(Duration::from_secs(30));
+                    return;
+                }
+                let _ = chunk(&mut stream, "wo\n\n");
+                let _ = write!(stream, "0\r\n\r\n");
+            });
+        }
+    });
+    let url = format!("http://localhost:{port}/events");
+
+    let err = f.run("api14", "fetch-stream", Some(&format!("1 {url}"))).unwrap_err();
+    assert!(err.contains("net:localhost") && err.contains("not granted"), "{err}");
+    f.host.set_capability("api14", "net:localhost", true).unwrap();
+
+    let started = std::time::Instant::now();
+    let out = f.run("api14", "fetch-stream", Some(&format!("1 {url}"))).unwrap();
+    assert_eq!(out.as_deref(), Some("200|message:one"));
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+
+    let out = f.run("api14", "fetch-stream", Some(&format!("3 {url}"))).unwrap();
+    assert_eq!(out.as_deref(), Some("200|message:one|delta:two|done"));
+}
+
 /// `net:ask`: a first request to a host outside the manifest asks the user
 /// from an invoking window ("once" allows this request, "always" remembers
 /// the host, refusal and dismissal deny). Background calls are denied without
@@ -8026,4 +8169,21 @@ fn contributes_skills_needs_api_1_15_and_warns_without_failing_plugin_on_bad_ent
     let dirs = f.host.skill_dirs(Some(&f.project), true);
     assert_eq!(dirs.len(), 1);
     assert!(dirs[0].ends_with("skills/good-skill"), "{dirs:?}");
+}
+
+#[test]
+fn restricting_a_project_without_its_plugins_announces_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let events: Events = Arc::default();
+    let sink = {
+        let events = events.clone();
+        move |client: Option<&str>, e: PluginEvent| events.lock().push((client.map(str::to_owned), e))
+    };
+    let host = PluginHost::new(tmp.path().join("plugins"), Arc::new(sink), Limits::default()).unwrap();
+    host.load_all();
+    events.lock().clear();
+    // A restricted window lists the plugins, which restricts its project again each time.
+    host.restrict_project(tmp.path());
+    host.restrict_project(tmp.path());
+    assert!(!events.lock().iter().any(|(_, e)| matches!(e, PluginEvent::CommandsChanged)));
 }

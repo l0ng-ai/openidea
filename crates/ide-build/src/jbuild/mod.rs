@@ -22,7 +22,7 @@ mod incremental;
 mod javac;
 mod model;
 
-pub use classfile::ClassFile;
+pub use classfile::{ClassFile, class_file_name};
 pub use javac::{JavacPool, Reply, ServerKey};
 
 use incremental::{ClassRecord, SetStamp, SetState};
@@ -79,6 +79,8 @@ pub struct JavaBuild<'a> {
     /// Changes when the jar does, so models recorded by an older extension are prepared again.
     pub jar_version: &'a str,
     pub local_repo: Option<PathBuf>,
+    /// Explicit Maven goals the project's settings allow the IDE to skip in compile phases.
+    pub ignored_maven_compile_goals: &'a [String],
     pub service: &'a JavaBuildService,
     /// The JDK home that compiles for a release, when Maven's environment names none.
     pub jdk: &'a (dyn Fn(Option<u32>) -> Option<PathBuf> + Sync),
@@ -558,7 +560,7 @@ impl JavaBuild<'_> {
                 }
             };
             for (project, test) in &projects {
-                if let Some(reason) = project.unsupported(*test) {
+                if let Some(reason) = project.unsupported(*test, self.ignored_maven_compile_goals) {
                     return Ok(Built::Unsupported(reason));
                 }
                 // A launch of a Java module runs it from the module path, which the language server reports.
@@ -702,7 +704,11 @@ impl JavaBuild<'_> {
         let step = match top {
             Reactor::Maven(top) => {
                 let selection = maven_project_selection(changed.iter().map(|(p, _, _)| *p));
-                let mut extra = vec!["-q".to_owned(), "-pl".to_owned(), selection];
+                // The resources plugin copies a file only when it is newer than the copy; content
+                // replaced without moving the mtime (a sync tool, PowerShell `Copy-Item`) would stay
+                // stale while its stamp is recorded as processed.
+                let mut extra =
+                    vec!["-q".to_owned(), "-pl".to_owned(), selection, "-Dmaven.resources.overwrite=true".to_owned()];
                 extra.push("resources:resources".into());
                 if changed.iter().any(|(_, test, _)| *test) {
                     extra.push("resources:testResources".into());

@@ -523,7 +523,7 @@ mod tests {
         t.apply(&update);
         t.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "preview", "status": "completed"}));
         let AgentEntry::Tool { images, output, status, .. } = &t.entries[0] else { panic!() };
-        assert_eq!(images, &vec![AgentImage { mime_type: "image/png".into(), data, name: None }]);
+        assert_eq!(images, &vec![AgentImage { mime_type: "image/png".into(), data, name: None, inline_number: None }]);
         assert!(output.as_ref().unwrap().len() < MAX_OUTPUT + 100);
         assert_eq!(*status, AgentToolStatus::Completed);
         let saved = serde_json::to_string(&t.entries[0]).unwrap();
@@ -645,6 +645,8 @@ mod tests {
             sent_ms: Some(sent),
             done_ms: None,
             steered: false,
+            recovery: None,
+            retry_attempt: None,
         };
         let mut t = Timeline::default();
         t.push(user(1.0));
@@ -666,6 +668,8 @@ mod tests {
             sent_ms: Some(sent),
             done_ms: None,
             steered,
+            recovery: None,
+            retry_attempt: None,
         };
         let mut t = Timeline::default();
         t.push(user(1.0, false));

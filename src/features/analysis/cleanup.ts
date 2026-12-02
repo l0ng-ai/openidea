@@ -1,14 +1,13 @@
 /**
  * Code › Code Cleanup… and Reformat Code on directories or several files (project
  * view): the language servers' fix-all, organize imports and reformat, one file
- * after another (opened, cleaned, saved; tabs opened only for the run are closed
- * again). Cancellable from the Background Tasks popup.
+ * after another through the shared documents. Cancellable from the Background
+ * Tasks popup.
  */
-import { attachDocument } from "@/editor/api";
 import { cleanupFile, type CleanupOptions as FileCleanupOptions } from "@/editor/lsp/actions";
 import { call, commands, isTauri, type FileEntry } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { maybeEditorService, notifications } from "@/workbench/contributions";
+import { notifications } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { removeTask, upsertTask } from "@/workbench/tasks";
 import { changedFiles, currentFile, type ScopeChoice } from "./scope";
@@ -92,20 +91,6 @@ export async function cleanupFiles(choice: ScopeChoice): Promise<string[] | stri
 
 let running: { cancelled: boolean } | null = null;
 
-/**
- * Saves the file just cleaned up, as it is: save actions (format on save) would redo the
- * whole file after a reformat of only its changed text. Other unsaved files are left alone.
- */
-async function saveCleaned(path: string): Promise<void> {
-  const document = await attachDocument(path).catch(() => null);
-  if (!document) return;
-  try {
-    await document.save({ exact: true });
-  } finally {
-    document.release();
-  }
-}
-
 interface RunSummary {
   /** Files processed before the end or a cancel. */
   done: number;
@@ -128,8 +113,7 @@ async function runOverFiles(
   if (running) return null;
   if (files.length > CONFIRM_ABOVE && !(await confirm({ title: task.title, message: task.confirm, ok: task.ok })))
     return null;
-  const editors = maybeEditorService();
-  const wasOpen = new Set(editors?.openPaths?.() ?? []);
+  if (running) return null;
   const run: { cancelled: boolean } = { cancelled: false };
   running = run;
   const summary: RunSummary = { done: 0, formatted: 0, noFormatter: [], cancelled: false };
@@ -144,17 +128,10 @@ async function runOverFiles(
         done: false,
         cancel: () => (run.cancelled = true),
       });
-      // oxlint-disable-next-line no-await-in-loop -- cleanup runs one file at a time so cancel, progress and open/close state stay ordered
+      // oxlint-disable-next-line no-await-in-loop -- clean and save each file before updating progress
       const result = await cleanupFile(path, options);
       if (result?.applied) summary.formatted++;
       if (result?.noFormatter) summary.noFormatter.push(path);
-      // oxlint-disable-next-line no-await-in-loop -- save the file just cleaned before its tab is closed
-      await saveCleaned(path);
-      // oxlint-disable-next-line no-await-in-loop -- a refused close cancels the run; editors must settle before the next file
-      if (!wasOpen.has(path) && (await editors?.closePath?.(path)) === false) {
-        run.cancelled = true;
-        break;
-      }
       summary.done++;
     }
   } finally {

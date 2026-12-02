@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@ViewData["Title"] · Corner Stage</title>
+    <link rel="stylesheet" href="~/css/site.css" asp-append-version="true" />
+    <link rel="stylesheet" href="~/Ticketing.styles.css" />
+</head>
+<body>
+    <header>
+        <nav>
+            <a asp-area="" asp-controller="Home" asp-action="Index" class="brand">Corner Stage</a>
+            <a asp-area="" asp-controller="Shows" asp-action="Index">Shows</a>
+            <a asp-area="" asp-page="/About">About</a>
+            <a asp-area="Admin" asp-controller="Dashboard" asp-action="Index">Admin</a>
+        </nav>
+    </header>
+
+    <main>
+        @RenderBody()
+    </main>
+
+    <footer>&copy; @DateTime.Now.Year Corner Stage</footer>
+
+    @await RenderSectionAsync("Scripts", required: false)
+</body>
+</html>

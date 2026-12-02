@@ -1,6 +1,6 @@
 /**
  * Run configurations in the Services tool window (IDEA's Run Dashboard): the
- * configuration types added there ("Add Service › Run Configuration Type"), one
+ * configuration types shown there, one
  * group each, with run / debug / stop / rerun per configuration. Nothing else is
  * listed, and what is removed leaves at once; a run it started keeps its console
  * in the Run tool window. A configuration that ran shows its console in the
@@ -97,16 +97,20 @@ const DOCKER_PROVIDER_KINDS: ReadonlySet<string> = new Set(["docker-compose", "d
 
 export const useAddedTypes = create<{ root: string | null; types: string[] }>(() => ({ root: null, types: [] }));
 
-/** The project's types; empty until the user adds one with "Add Service". */
-export function readTypes(root: string): string[] {
+/** Stored preferences stay authoritative, including an explicitly empty dashboard. */
+function storedTypes(root: string): string[] | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY + root);
-    if (raw === null) return [];
+    if (raw === null) return null;
     const v: unknown = JSON.parse(raw);
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : null;
   } catch {
-    return [];
+    return null;
   }
+}
+
+export function readTypes(root: string): string[] {
+  return storedTypes(root) ?? ["spring-boot"];
 }
 
 function addedTypes(root: string | null): string[] {
@@ -163,6 +167,7 @@ function insideRoot(path: string, root: string): boolean {
  * the added types that would otherwise render empty groups.
  */
 export async function cleanupRemovedProject(removedRoot: string): Promise<void> {
+  const root = useProject.getState().project?.root;
   const { configs, sessions, temporary } = useRun.getState();
   const ofRemoved = (c: RunConfig) => !!c.cwd && insideRoot(c.cwd, removedRoot);
   const removedIds = new Set(configs.filter(ofRemoved).map((c) => c.id));
@@ -188,6 +193,7 @@ export async function cleanupRemovedProject(removedRoot: string): Promise<void> 
   const kinds = new Set(configs.filter(ofRemoved).map((c) => c.kind));
   await loadConfigs();
 
+  if (!root || root !== useProject.getState().project?.root || storedTypes(root) === null) return;
   const { configs: fresh, sessions: liveSessions } = useRun.getState();
   const liveKinds = new Set([...fresh.map((c) => c.kind), ...liveSessions.map((s) => s.config.kind)]);
   for (const kind of kinds) if (!liveKinds.has(kind)) removeType(kind);
@@ -314,9 +320,13 @@ export function sessionStatus(s: RunSession | undefined): string | undefined {
   return "Finished";
 }
 
-/** A node's grey text: the HTTP port of a running web application, else the state. */
+function portDetail(config: RunConfig, port: number, path?: string): string {
+  return config.kind === "spring-boot" ? `:${port}${path?.replace(/\/+$/, "") ?? ""}/` : `:${port}`;
+}
+
+/** A node's grey text: the HTTP address of a running web application, else the state. */
 export function sessionDetail(s: RunSession | undefined): string | undefined {
-  return s && busy(s) && s.httpPort ? `:${s.httpPort}` : sessionStatus(s);
+  return s && busy(s) && s.httpPort ? portDetail(s.config, s.httpPort, s.httpPath) : sessionStatus(s);
 }
 
 function executionDetail(s: ServiceSession | undefined): string | undefined {
@@ -327,8 +337,8 @@ function executionDetail(s: ServiceSession | undefined): string | undefined {
     // The app's HTTP port: a Run owns the console for an attached debugger, a direct
     // debug launch announces it on the debug session's own console (#1718).
     const run = s.run && busy(s.run) ? s.run : undefined;
-    const port = run?.httpPort ?? debug.httpPort;
-    if (port) return `:${port}`;
+    const web = run?.httpPort ? run : debug;
+    if (web.httpPort) return portDetail(s.config, web.httpPort, web.httpPath);
     return debug.status === "starting" ? "Starting" : "Debugging";
   }
   return s.run ? sessionDetail(s.run) : "Finished";
@@ -423,19 +433,19 @@ function useRoots(): ServiceTreeItem[] {
     if (typesRoot !== root) useAddedTypes.setState({ root, types: root ? readTypes(root) : [] });
     if (hiddenLocation !== location) useHiddenConfigs.setState({ location, hidden: readHidden(location) });
   }, [root, typesRoot, hiddenLocation, location]);
-  return useMemo(
-    () =>
-      runServiceItems(
-        configs,
-        sessions,
-        typesRoot === root ? types : [],
-        order,
-        debug,
-        configRemoved,
-        hiddenLocation === location ? hidden : {},
-      ),
-    [configs, sessions, types, typesRoot, root, order, debug, hidden, hiddenLocation, location],
-  );
+  return useMemo(() => {
+    const implicit = root !== null && storedTypes(root) === null;
+    const groups = runServiceItems(
+      configs,
+      sessions,
+      typesRoot === root ? types : [],
+      order,
+      debug,
+      configRemoved,
+      hiddenLocation === location ? hidden : {},
+    );
+    return implicit ? groups.filter((group) => group.children?.length) : groups;
+  }, [configs, sessions, types, typesRoot, root, order, debug, hidden, hiddenLocation, location]);
 }
 
 interface Resolved {
@@ -563,7 +573,10 @@ function browserActions(sessions: readonly ServiceSession[]): ServiceItemAction[
   for (const s of sessions) {
     if (!liveServiceSession(s)) continue;
     const port = (s.run && isLive(s.run) ? s.run.httpPort : undefined) ?? serviceDebugger(s)?.httpPort;
-    if (port && Number.isInteger(port) && port > 0 && port < 65536) urls.set(`http://localhost:${port}`, s.config.name);
+    if (!port || !Number.isInteger(port) || port <= 0 || port >= 65536) continue;
+    // The context path the embedded server announced: "/api" → http://localhost:8080/api/.
+    const path = (s.run && isLive(s.run) ? s.run.httpPath : undefined) ?? serviceDebugger(s)?.httpPath ?? "";
+    urls.set(`http://localhost:${port}${path ? `${path}/` : ""}`, s.config.name);
   }
   return [
     {

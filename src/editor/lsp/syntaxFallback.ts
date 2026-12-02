@@ -154,6 +154,20 @@ export async function indexDefinitions(path: string, name: string): Promise<Decl
   );
 }
 
+/** Exact-name declarations from the whole project index, filtered by use and language family. */
+export async function projectIndexDefinitions(
+  path: string,
+  name: string,
+  role: UsageRole,
+): Promise<DeclarationTarget[]> {
+  const matches = await call(commands.findSymbols(name, "all", SYMBOL_LIMIT));
+  const symbols = filterSymbols(matches, name, role).filter((s) => compatibleFiles(path, s.path));
+  return rankTargets(
+    symbols.map((s) => ({ path: s.path, range: s.range, name: s.name, kind: s.kind, container: s.container })),
+    path,
+  );
+}
+
 /**
  * Go to Declaration without a language server: a certain local definition,
  * otherwise project index symbols with exactly that name (filtered by the
@@ -164,32 +178,43 @@ export async function declarationFallback(
   text: Text,
   pos: Pos,
   signal?: AbortSignal,
+  allowMember = true,
 ): Promise<DeclarationFallback> {
   const support = await structure.support(doc.language);
   if (!support.tree) return { kind: "unsupported" };
   let locals: Locals | null = null;
   if (support.locals) locals = await structure.locals(doc.doc, pos, { signal });
-  if (locals?.status === "noIdentifier") return { kind: "targets", targets: [], ambiguous: false };
   if (locals?.status === "local") return { kind: "targets", ...localTargets(doc.path, locals.symbol) };
+  if (!allowMember && locals?.status === "notLocal" && locals.reason === "member")
+    return { kind: "targets", targets: [], ambiguous: false };
 
   const at = await structure.nodeAt(doc.doc, { start: pos, end: pos }, { signal });
-  const name = locals?.status === "notLocal" ? locals.name : identifierText(text, at);
+  if (locals?.status === "noIdentifier" && at?.node.kind !== "preproc_arg")
+    return { kind: "targets", targets: [], ambiguous: false };
+  if (!allowMember && at?.node.kind === "field_identifier") return { kind: "targets", targets: [], ambiguous: false };
+  const name = locals?.status === "notLocal" ? locals.name : identifierText(text, at, pos);
   if (!name) return { kind: "targets", targets: [], ambiguous: false };
   // A member (`obj.name`) can be any member of that name; only a plain name has a syntactic role.
   const role = locals?.status === "notLocal" && locals.reason === "member" ? "other" : usageRole(at);
-  const matches = await call(commands.findSymbols(name, "all", SYMBOL_LIMIT));
-  const symbols = filterSymbols(matches, name, role).filter((s) => compatibleFiles(doc.path, s.path));
-  const targets = rankTargets(
-    symbols.map((s) => ({ path: s.path, range: s.range, name: s.name, kind: s.kind, container: s.container })),
-    doc.path,
-  );
+  const targets = await projectIndexDefinitions(doc.path, name, role);
   return { kind: "targets", targets, ambiguous: targets.length > 1 };
 }
 
 const IDENT = /^[\p{L}_$][\p{L}\p{N}_$]*$/u;
+const IDENT_PART = /[\p{L}\p{N}_$]/u;
 
-/** Name of a leaf identifier node (languages without `locals.scm`). */
-function identifierText(text: Text, at: NodeAt | null): string | null {
+/** Name of a leaf identifier node, or the identifier at `pos` in a macro replacement body. */
+function identifierText(text: Text, at: NodeAt | null, pos: Pos): string | null {
+  if (at?.node.kind === "preproc_arg") {
+    if (pos.line >= text.lines) return null;
+    const line = text.line(pos.line + 1).text;
+    let from = Math.min(pos.col, line.length);
+    let to = from;
+    while (from > 0 && IDENT_PART.test(line[from - 1]!)) from--;
+    while (to < line.length && IDENT_PART.test(line[to]!)) to++;
+    const name = line.slice(from, to);
+    return IDENT.test(name) ? name : null;
+  }
   if (!at || !/identifier|^name$|^constant$|^word$/.test(at.node.kind)) return null;
   const { from, to } = rangeToOffsets(text, at.node.range);
   const name = text.sliceString(from, to);

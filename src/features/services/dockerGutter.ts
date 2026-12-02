@@ -6,8 +6,8 @@
 import { RangeSet, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { iconAreaSource, mapLineStart, type EditorDocContext } from "@/editor/api";
+import { gutterIconsOn } from "@/editor/core/cm/localAppearance";
 import { executeAction } from "@/platform/actions";
-import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
 import { gutterIconMarkup, showContextMenu, type MenuItem } from "@/ui";
 import {
@@ -103,9 +103,8 @@ class Marker extends GutterMarker {
 }
 
 /** Settings › Editor › General › Gutter Icons › Run icons (on with the gutter icons). */
-function runIconsShown(): boolean {
-  const prefs = editorPrefs();
-  return prefs.showGutterIcons && !prefs.gutterIconsDisabled.includes("run");
+function runIconsShown(state: EditorState): boolean {
+  return gutterIconsOn(state, "run");
 }
 
 export function dockerGutter(ctx: EditorDocContext): Extension {
@@ -143,13 +142,13 @@ export function dockerGutter(ctx: EditorDocContext): Extension {
     iconAreaSource.of({
       order: 10,
       markers: (view) =>
-        runIconsShown()
+        runIconsShown(view.state)
           ? RangeSet.of(
               view.state.field(targetsField).map((p) => new Marker(p.target, path).range(p.pos)),
               true,
             )
           : RangeSet.empty,
-      reserve: (state) => runIconsShown() && state.field(targetsField).length > 0,
+      reserve: (state) => runIconsShown(state) && state.field(targetsField).length > 0,
     }),
   ];
 }

@@ -56,7 +56,7 @@ test("expands VM options beside the field and returns edited text to the configu
     await expect(field).toHaveValue(original);
   }
 
-  const expand = config.getByRole("button", { name: "Expand (⇧⏎)", exact: true });
+  const expand = field.locator("xpath=..").getByRole("button", { name: "Expand (⇧⏎)", exact: true });
   await expand.click();
   await expect(editor).toBeFocused();
   await editor.fill(original + "\n-Ddemo.mode=local");
@@ -140,6 +140,80 @@ test("before-launch tasks wrap as ordered tags and keep their edit controls", as
   await expect(tasks.getByRole("button", { name: "3. Build Project", exact: true })).toBeVisible();
 });
 
+test("Tomcat can add and edit a Gradle task ahead of the default artifact build", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const runPath = "/src/features/run/store.ts";
+    const projectPath = "/src/platform/project.ts";
+    const buildPath = "/src/platform/buildModel.ts";
+    const [{ useRun }, { useProject }, { useBuildModel }] = await Promise.all([
+      import(/* @vite-ignore */ runPath),
+      import(/* @vite-ignore */ projectPath),
+      import(/* @vite-ignore */ buildPath),
+    ]);
+    useBuildModel.setState({
+      root: useProject.getState().project.root,
+      model: {
+        maven: null,
+        gradle: [
+          {
+            dir: "",
+            projects: [
+              { path: ":", name: "demo", dir: "", buildFile: "build.gradle", tasks: [] },
+              { path: ":web", name: "web", dir: "web", buildFile: "web/build.gradle", tasks: [] },
+            ],
+            javaVersion: null,
+            command: "gradle",
+            syncedAt: null,
+            stale: false,
+            syncError: null,
+          },
+        ],
+      },
+    });
+    useRun.setState({
+      configs: [
+        {
+          id: "layout:tomcat",
+          name: "Local Tomcat",
+          kind: "tomcat",
+          command: "catalina",
+          args: ["run"],
+          cwd: null,
+          env: {},
+          detected: false,
+          isTest: false,
+          debugAdapter: "java-debug",
+          params: { tomcatHome: "/tomcat", deployment: "artifact", buildArtifact: "true" },
+        },
+      ],
+      editTarget: "layout:tomcat",
+      loaded: true,
+      editorOpen: true,
+    });
+  });
+  const dialog = page.getByRole("dialog", { name: "Run/Debug Configurations", exact: true });
+  const tasks = dialog.getByRole("list", { name: "Before launch tasks", exact: true });
+  await expect(tasks.getByRole("button", { name: "1. Build", exact: true })).toBeVisible();
+  await tasks.getByRole("button", { name: "Add task" }).click();
+  await expect(page.getByRole("menuitem", { name: "Run Maven Goal" })).toHaveCount(0);
+  await page.getByRole("menuitem", { name: "Run Gradle Task" }).click();
+  const taskDialog = page.getByRole("dialog", { name: "Run Gradle Task", exact: true });
+  const line = taskDialog.getByRole("textbox", { name: "Command line" });
+  await expect(taskDialog.getByRole("button", { name: "OK", exact: true })).toBeDisabled();
+  await taskDialog.getByRole("button", { name: "Gradle project" }).click();
+  await page.getByRole("option", { name: "web (web)", exact: true }).click();
+  await line.fill("classes");
+  await taskDialog.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(tasks.getByRole("button", { name: "2. Build", exact: true })).toBeVisible();
+  await tasks.getByRole("button", { name: "1. Run Gradle Task: classes" }).click();
+  await page.getByRole("menuitem", { name: "Edit Task" }).click();
+  await expect(taskDialog.getByRole("button", { name: "Gradle project" })).toContainText("web (web)");
+  await expect(line).toHaveValue("classes");
+  await line.fill("test --info");
+  await taskDialog.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(tasks.getByRole("button", { name: "1. Run Gradle Task: test --info" })).toBeVisible();
+});
+
 test("long run target names leave room for configuration names in the sidebar", async ({ workbench: page }) => {
   const target = "payments-development-shared-staging-runner-west";
   await openConfigurations(page, target);
@@ -221,6 +295,53 @@ test("run configuration fields share a control column including the name", async
   const boxes = await Promise.all(fields.map((field) => field.boundingBox()));
   for (const box of boxes) expect(box!.x).toBeCloseTo(boxes[0]!.x, 0);
   expect(boxes[0]!.width).toBeGreaterThan(80);
+});
+
+test("on Linux, Python configuration fields stay aligned with long arguments when resizing", async ({
+  workbench: page,
+}) => {
+  const args = '-c "conf/development settings.conf" -d DEMO_DEVELOPMENT -u demo_module --log-level debug';
+  await page.evaluate(async (args) => {
+    // WebKitGTK's subgrid tracks shift with a scrollbar (#7469): Linux has its own fixed label column.
+    document.documentElement.dataset.os = "linux";
+    const store = "/src/features/run/store.ts";
+    const types = "/src/features/run/types.ts";
+    const { useRun } = await import(/* @vite-ignore */ store);
+    const { newConfigOfType, typeFor, withParams } = await import(/* @vite-ignore */ types);
+    const type = typeFor("python")!;
+    const base = newConfigOfType(type, []);
+    const config = withParams(
+      { ...base, name: "Python demo", target: "development", env: { APP_ENV: "development" } },
+      { ...base.params, script: "src/main.py", args },
+      type,
+    );
+    useRun.setState({ configs: [config], selectedId: config.id, loaded: true, editorOpen: true });
+  }, args);
+
+  const dialog = page.getByRole("dialog", { name: "Run/Debug Configurations", exact: true });
+  const content = dialog.locator("#run-config-content");
+  const argumentField = dialog.getByRole("textbox", { name: "Arguments", exact: true });
+  const fields = ["Name", "Arguments", "Working directory", "Environment variables"].map((name) =>
+    dialog.getByRole("textbox", { name, exact: true }),
+  );
+  for (const field of fields) await expect(field).toBeVisible();
+  await expect(argumentField).toHaveValue(args);
+  const initial = (await content.boundingBox())!;
+  const argumentsBeforeResize = (await argumentField.boundingBox())!;
+  const offset = argumentsBeforeResize.x - initial.x;
+
+  const grip = (await dialog.getByRole("separator", { name: "Resize", exact: true }).boundingBox())!;
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(grip.x - 160, grip.y - 180, { steps: 5 });
+  await page.mouse.up();
+
+  const resized = (await content.boundingBox())!;
+  expect(resized.width).toBeLessThan(initial.width);
+  expect((await argumentField.boundingBox())!.width).toBeLessThan(argumentsBeforeResize.width);
+  const boxes = await Promise.all(fields.map((field) => field.boundingBox()));
+  for (const box of boxes) expect(box!.x - resized.x).toBeCloseTo(offset, 0);
+  await expect(argumentField).toHaveValue(args);
 });
 
 test("resizing the configuration dialog grows its panes and keeps the footer visible", async ({ workbench: page }) => {

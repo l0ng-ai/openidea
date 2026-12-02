@@ -2,7 +2,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { history, insertNewlineAndIndent, redo, selectCharLeft, undo } from "@codemirror/commands";
-import { indentOnInput, indentService, indentUnit, ensureSyntaxTree } from "@codemirror/language";
+import {
+  codeFolding,
+  foldEffect,
+  indentOnInput,
+  indentService,
+  indentUnit,
+  ensureSyntaxTree,
+} from "@codemirror/language";
 import {
   addCaretsToLineEnds,
   commentLine,
@@ -397,42 +404,62 @@ describe("select line at caret", () => {
     expect(selectLineAtCaret(v)).toBe(true);
     expect(show(v)).toBe("[ab\n]cd");
     expect(v.state.selection.main).toMatchObject({ anchor: 0, head: 3 });
+  });
+
+  it("extends an existing selection through the next line on each call", () => {
+    const v = make("x\na[b\nc]d\ne\nf");
     selectLineAtCaret(v);
-    expect(show(v)).toBe("[ab\n]cd");
+    expect(show(v)).toBe("x\n[ab\ncd\n]e\nf");
+    expect(v.state.selection.main).toMatchObject({ anchor: 2, head: 8 });
+
+    selectLineAtCaret(v);
+    expect(show(v)).toBe("x\n[ab\ncd\ne\n]f");
+    expect(v.state.selection.main).toMatchObject({ anchor: 2, head: 10 });
+
+    selectLineAtCaret(v);
+    expect(show(v)).toBe("x\n[ab\ncd\ne\nf]");
+    expect(v.state.selection.main).toMatchObject({ anchor: 2, head: 11 });
   });
 
   it("selects up to the end of the document on the last line", () => {
     const v = make("ab\nc|d");
     selectLineAtCaret(v);
     expect(show(v)).toBe("ab\n[cd]");
+    expect(v.state.selection.main).toMatchObject({ anchor: 3, head: 5 });
   });
 
-  it("grows a selection to the whole lines it touches, keeping its direction", () => {
-    const v = make("x\na[b\nc]d\ne");
+  it("normalizes a backward selection to a forward range", () => {
+    const v = make("x\nab\ncd\ne");
+    v.dispatch({ selection: { anchor: 6, head: 3 } });
     selectLineAtCaret(v);
     expect(show(v)).toBe("x\n[ab\ncd\n]e");
     expect(v.state.selection.main).toMatchObject({ anchor: 2, head: 8 });
-
-    const back = make("x\nab\ncd\ne");
-    back.dispatch({ selection: { anchor: 6, head: 3 } });
-    selectLineAtCaret(back);
-    expect(back.state.selection.main).toMatchObject({ anchor: 8, head: 2 });
   });
 
-  it("leaves out the line where a selection ends at its start", () => {
+  it("includes the line where a selection ends at its start", () => {
     const v = make("[ab\n]cd\nef");
     selectLineAtCaret(v);
-    expect(show(v)).toBe("[ab\n]cd\nef");
-    const partial = make("a[b\n]cd");
-    selectLineAtCaret(partial);
-    expect(show(partial)).toBe("[ab\n]cd");
+    expect(show(v)).toBe("[ab\ncd\n]ef");
+    expect(v.state.selection.main).toMatchObject({ anchor: 0, head: 6 });
+  });
+
+  it("includes a folded region with its visible line", () => {
+    const v = make("a|b\nfolded\nlines\ncd", [codeFolding()]);
+    const { doc } = v.state;
+    v.dispatch({ effects: foldEffect.of({ from: doc.line(1).to, to: doc.line(3).to }) });
+    selectLineAtCaret(v);
+    expect(show(v)).toBe("[ab\nfolded\nlines\n]cd");
+    expect(v.state.selection.main).toMatchObject({ anchor: 0, head: 16 });
   });
 
   it("selects each caret's line, once per line", () => {
     const v = make("a|b\ncd\ne|f");
     selectLineAtCaret(v);
     expect(show(v)).toBe("[ab\n]cd\n[ef]");
-    expect(v.state.selection.ranges).toHaveLength(2);
+    expect(v.state.selection.ranges.map((r) => [r.anchor, r.head])).toEqual([
+      [0, 3],
+      [6, 8],
+    ]);
 
     const one = make("a|b|c\nd");
     selectLineAtCaret(one);
@@ -447,6 +474,7 @@ describe("select line at caret", () => {
     const empty = make("|");
     expect(selectLineAtCaret(empty)).toBe(true);
     expect(show(empty)).toBe("|");
+    expect(empty.state.selection.main).toMatchObject({ anchor: 0, head: 0 });
   });
 });
 

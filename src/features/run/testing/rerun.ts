@@ -14,6 +14,7 @@ import { goTestParts, withoutGoSelection } from "../goArguments";
 import { withMavenTests } from "../mavenTests";
 import { frameworkFor } from "./index";
 import { dotnetFilter } from "./dotnet";
+import { xcodeOnlyTesting } from "./xcode";
 import { pytestNodeId } from "./pytest";
 import { cypressSelection } from "./cypress";
 import { playwrightProject, playwrightTitles } from "./playwright";
@@ -152,9 +153,8 @@ function goArgs(base: string[], paths: string[][], file?: string): string[] | nu
 }
 
 function jvmArgs(config: RunConfig, paths: string[][]): string[] | null {
-  const tests = paths
-    .filter((p) => p.length >= 2)
-    .map((p) => ({ cls: p[0]!, method: p[p.length - 1]!.replace(/\(\)$/, "") }));
+  // `[class, method]`, or `[class, method, invocation]`: an invocation reruns its method.
+  const tests = paths.filter((p) => p.length >= 2).map((p) => ({ cls: p[0]!, method: p[1]!.replace(/\(.*\)$/, "") }));
   const classes = unique(paths.filter((p) => p.length === 1).map((p) => p[0]!));
   if (!tests.length && !classes.length) return null;
   if (isJunitRunner(config)) {
@@ -347,8 +347,20 @@ function builtinTestsConfig(config: RunConfig, paths: string[][], name: string):
       args = ["test", file, ...rest, ...names.flatMap((n) => ["--test-filter", n])];
       break;
     }
+    case "swift": {
+      // `--filter` per test: a regular expression over `Module.Type/test()` (XCTest on Linux names
+      // no module), so the path's parts may be joined by either separator.
+      const filters = unique(
+        paths.map((p) => String.raw`\b${p.map((n) => escapeRegExp(n.replace(/\(.*\)$/, ""))).join("[./]")}\b`),
+      );
+      args = [...dropFlag(config.args, ["--filter"]), ...filters.flatMap((f) => ["--filter", f])];
+      break;
+    }
     case "jvm":
       args = jvmArgs(config, paths);
+      break;
+    case "xcode":
+      args = [...config.args.filter((a) => !a.startsWith("-only-testing:")), ...xcodeOnlyTesting(paths)];
       break;
     default:
       args = null;

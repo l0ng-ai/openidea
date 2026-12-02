@@ -5,6 +5,7 @@
  */
 import { create } from "zustand";
 import type { Diagnostic, Severity } from "@/bindings";
+import { isLibraryPath } from "@/editor/api";
 import { onIdeEvent } from "@/platform/ipc";
 import { onLocalDiagnostics } from "@/platform/localDiagnostics";
 import {
@@ -256,6 +257,8 @@ function applyTo(snapshot: ProblemsSnapshot, path: string, source: string, items
 }
 
 export function applyDiagnosticsEvent(path: string, source: string, items: readonly Diagnostic[]) {
+  // Library sources (an SDK interface, a dependency's code) are not the project's problems.
+  if (isLibraryPath(path)) items = [];
   useProblems.setState((s) => {
     // The file's sources map is replaced, not changed, so this is the list before the event.
     const before = mergedSources(s.map.get(path));

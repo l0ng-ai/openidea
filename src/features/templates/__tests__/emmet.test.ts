@@ -25,10 +25,27 @@ describe("emmet context", () => {
     expect(syntaxAt("django-html", "{% if user")).toBeNull();
     expect(syntaxAt("django-html", "{{ value|date")).toBeNull();
     expect(syntaxAt("django-html", "{# note")).toBeNull();
+    expect(syntaxAt("jinja-html", "{% block content %}\n  ul>li")).toEqual({ type: "markup", syntax: "html" });
+    expect(syntaxAt("jinja-html", "{{ value|upper")).toBeNull();
+    // Not in a config file or source: `listen` + Tab in an nginx.conf.j2 stays text.
+    expect(syntaxAt("jinja", "server {\n    listen")).toBeNull();
     expect(syntaxAt("django-html", '<a href="{% url "home" %}">x</a>\nnav')).toEqual({
       type: "markup",
       syntax: "html",
     });
+  });
+
+  it("expands markup in Razor views, not in their C# or Razor comments", () => {
+    expect(syntaxAt("razor", "@model HomeModel\n<div>\n  ul>li")).toEqual({ type: "markup", syntax: "html" });
+    expect(syntaxAt("razor", "@foreach (var x in xs) {\n    <li>\n      span.name")).toEqual({
+      type: "markup",
+      syntax: "html",
+    });
+    expect(syntaxAt("razor", "@section Scripts {\n  script:src")).toEqual({ type: "markup", syntax: "html" });
+    expect(syntaxAt("razor", "@{\n    var items = list")).toBeNull();
+    expect(syntaxAt("razor", "@{\n    <p></p>\n    foo")).toBeNull();
+    expect(syntaxAt("razor", "<p>@Model.Na")).toBeNull();
+    expect(syntaxAt("razor", "@* todo: nav")).toBeNull();
   });
 
   it("uses stylesheet syntax inside rules and <style>", () => {
