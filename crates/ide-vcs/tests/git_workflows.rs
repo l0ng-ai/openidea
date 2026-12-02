@@ -1058,6 +1058,20 @@ fn pull_from_without_a_mode_uses_the_repositorys_pull_config() {
 }
 
 #[test]
+fn pull_keeps_an_added_file_deleted_from_the_working_tree() {
+    let (fx, bare) = Fixture::with_origin();
+    fx.write("new.txt", "hi\n");
+    fx.git(&["add", "new.txt"]);
+    std::fs::remove_file(fx.dir.join("new.txt")).unwrap();
+    assert_eq!(fx.git(&["status", "--porcelain"]), "AD new.txt");
+    fx.push_from_other(&bare, "remote.txt", "remote work");
+    let (cancel, out) = quiet();
+    fx.repo().pull_from("origin", &["main".into()], None, &MergeOptions::default(), &cancel, &out).unwrap();
+    assert!(!fx.dir.join("new.txt").exists(), "the deleted file comes back after the pull");
+    assert_eq!(fx.git(&["status", "--porcelain"]), "AD new.txt", "it stays added and deleted");
+}
+
+#[test]
 fn rebase_a_named_branch_from_root_updates_refs_and_preserves_changes() {
     let (fx, _) = Fixture::with_origin();
     let main = fx.head();

@@ -16,6 +16,10 @@ use std::path::PathBuf;
 /// `.git/<MARKER>` holds the saved entry to restore. Older versions stored only a stash commit id.
 const MARKER: &str = "openidea-saved-changes";
 
+/// `.git/<DELETED>` lists paths that were added to the index and deleted from the working tree
+/// (`AD`). `git stash apply --index` writes them back, so they are deleted again after a restore.
+const DELETED: &str = "openidea-saved-deletions";
+
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum Saved {
@@ -42,7 +46,9 @@ fn save_locked(r: &Repo, message: &str) -> IdeResult<Option<Saved>> {
     if run(r.root(), &["status", "--porcelain", "--untracked-files=no"], None)?.stdout_str().trim().is_empty() {
         return Ok(None);
     }
+    let deleted = added_deleted_paths(r)?;
     let Some(stash) = stash_local_changes(r, message)? else { return Ok(None) };
+    remember_deleted(r, &deleted)?;
     let saved = Saved::Stash(stash);
     write_marker(r, &saved)?;
     let options = r.automatic_shelf.read().unwrap_or_else(|poison| poison.into_inner()).clone();
@@ -136,6 +142,57 @@ fn stash_local_changes(r: &Repo, message: &str) -> IdeResult<Option<Stash>> {
     Ok(Some(stash))
 }
 
+/// Working-tree paths staged as added and then deleted from disk (`AD`).
+fn added_deleted_paths(r: &Repo) -> IdeResult<Vec<String>> {
+    let args = ["status", "--porcelain", "-z", "--untracked-files=no"];
+    let out = cli::run_raw(r.root(), &args, None)?;
+    if out.code != Some(0) {
+        return Err(cli::failure(&args, &out.stderr, &out.stdout, out.code));
+    }
+    Ok(out
+        .stdout_str()
+        .split('\0')
+        .filter_map(|entry| match entry.get(..2) {
+            Some("AD") => entry.get(3..).map(str::to_owned),
+            _ => None,
+        })
+        .filter(|path| !path.is_empty())
+        .collect())
+}
+
+fn remember_deleted(r: &Repo, paths: &[String]) -> IdeResult<()> {
+    let file = r.git_dir.join(DELETED);
+    if paths.is_empty() {
+        match std::fs::remove_file(file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        return Ok(());
+    }
+    std::fs::write(file, paths.join("\n"))?;
+    Ok(())
+}
+
+/// Deletes the remembered `AD` paths again and keeps their index entries, so they stay deleted.
+fn forget_deleted(r: &Repo) -> IdeResult<()> {
+    let file = r.git_dir.join(DELETED);
+    let paths = match std::fs::read_to_string(&file) {
+        Ok(paths) => paths,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    for path in paths.lines().filter(|line| !line.is_empty()) {
+        match std::fs::remove_file(r.root().join(path)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    std::fs::remove_file(file)?;
+    Ok(())
+}
+
 fn apply_snapshot(r: &Repo, snapshot: &str, allow_unstaged: bool) -> IdeResult<Vec<String>> {
     let with_index = ["stash", "apply", "-q", "--index", snapshot];
     let mut out = cli::run_raw(r.root(), &with_index, None)?;
@@ -188,6 +245,14 @@ fn merge_saved_index(r: &Repo, snapshot: &str) -> IdeResult<Option<(String, Stri
 }
 
 fn restore_entry(r: &Repo, saved: Saved, allow_unstaged: bool) -> IdeResult<Vec<String>> {
+    let restored = apply_saved(r, saved, allow_unstaged);
+    if restored.as_ref().is_ok_and(Vec::is_empty) {
+        forget_deleted(r)?;
+    }
+    restored
+}
+
+fn apply_saved(r: &Repo, saved: Saved, allow_unstaged: bool) -> IdeResult<Vec<String>> {
     std::fs::remove_file(r.git_dir.join(MARKER))?;
     match saved {
         Saved::Stash(stash) => {
@@ -398,6 +463,7 @@ fn restore_saved(r: &Repo, batch: Option<&str>) -> IdeResult<()> {
     };
     let Some(saved) = saved else {
         std::fs::remove_file(marker)?;
+        forget_deleted(r)?;
         return Ok(());
     };
     let message = match &saved {
