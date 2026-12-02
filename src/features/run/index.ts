@@ -77,7 +77,7 @@ import { runBeforeLaunch } from "./beforeLaunch";
 import { compoundChildren, createdConfigs } from "./configs";
 import { targetDebuggable, remoteDebugBlocked } from "./remote";
 import { debugOnTarget } from "./targetDebug";
-import { isDebugOnly, registerBuiltinTypes } from "./types";
+import { isDebugOnly, registerBuiltinTypes, typeForConfig } from "./types";
 import { isZigBuildStep, zigDebugTarget } from "./zigDebug";
 import { junitType } from "./junitType";
 import {
@@ -214,6 +214,22 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
     return notifyCwdError(config, e);
   }
   if (!(await prepareLaunch(config, chain, show))) return;
+  const typePrepare = typeForConfig(config)?.prepareLaunch;
+  let typePrepared = false;
+  if (typePrepare && (config.kind.startsWith("plugin:") || typeForConfig(config)?.matches)) {
+    try {
+      config = await typePrepare(config);
+      typePrepared = true;
+    } catch (error) {
+      notifications().notify({
+        group: "run",
+        level: "error",
+        title: `Cannot run '${config.name}'`,
+        body: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+  }
   if (config.kind === UNITY_CONFIG_KIND) return showUnityAttach(config);
   // Python on an SSH / Docker / Compose target: debugpy there, the debugger attaches.
   if (targetDebuggable(config) && getAction("debug.attach")) {
@@ -289,7 +305,7 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
     body: tx`Running '${config.name}' without the debugger.`,
     key: "run-no-debugger",
   });
-  await startRun(config, undefined, undefined, { prepared: true, show });
+  await startRun(config, undefined, undefined, { prepared: true, typePrepared, show });
 }
 
 async function debugSelected() {
