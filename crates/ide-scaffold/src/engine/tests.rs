@@ -35,11 +35,13 @@ fn source_def(id: &str) -> Def {
     parse(id, crate::catalog::SOURCES.iter().find(|(i, _)| *i == id).unwrap().1).unwrap()
 }
 
-/// Creates a template project, without the optional `after` steps (a Gradle wrapper).
+/// Creates a template project, without the optional `after` steps (a Gradle wrapper) and the
+/// tools it requires (Xcode for the Apple templates): the tests check what the template writes.
 fn create_template(generator: &str, name: &str, values: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
     let mut def = source_def(generator);
     def.after.clear();
+    def.requires.clear();
     let req = request(generator, tmp.path(), name, values);
     let path = create_with(&def, &req, &CancellationToken::new(), &|_| {}).unwrap();
     (tmp, path)
