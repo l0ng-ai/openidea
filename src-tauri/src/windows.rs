@@ -1121,6 +1121,7 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
     #[cfg(target_os = "macos")]
     {
         suppress_window_writing_tools_affordance(&window);
+        crate::macos::install_webview_key_handlers(&window);
         crate::page_swipe::install(&window);
     }
     apply_zoom(app, &window);
@@ -1985,6 +1986,7 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     #[cfg(target_os = "macos")]
     {
         suppress_window_writing_tools_affordance(&window);
+        crate::macos::install_webview_key_handlers(&window);
         crate::page_swipe::install(&window);
     }
     apply_zoom(app, &window);
