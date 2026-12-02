@@ -401,6 +401,8 @@ impl Default for CodeEditingSettings {
 #[serde(default, rename_all = "camelCase")]
 pub struct InlayHintsSettings {
     pub types: bool,
+    /// Inferred variable and field types from the JavaScript and TypeScript servers (on, as in WebStorm).
+    pub js_ts_types: bool,
     pub parameters: bool,
     /// Hints of other kinds (chaining, closing labels…).
     pub other: bool,
@@ -436,6 +438,7 @@ impl Default for InlayHintsSettings {
     fn default() -> Self {
         Self {
             types: true,
+            js_ts_types: true,
             parameters: true,
             other: true,
             closing_labels: true,
@@ -707,6 +710,19 @@ mod folding_tests {
             let settings: FoldingSettings = serde_json::from_value(json).unwrap();
             assert_eq!(serde_json::to_value(settings).unwrap()["outlineVisibility"], mode);
         }
+    }
+}
+
+#[cfg(test)]
+mod inlay_hints_tests {
+    use super::InlayHintsSettings;
+
+    #[test]
+    fn existing_settings_enable_js_ts_type_hints_by_default() {
+        let settings: InlayHintsSettings = serde_json::from_str(r#"{"parameters":false}"#).unwrap();
+        assert!(settings.types);
+        assert!(settings.js_ts_types);
+        assert!(!settings.parameters);
     }
 }
 

@@ -115,6 +115,23 @@ pub struct Project {
     pub light: bool,
 }
 
+/// Selects the same managed Vue executable for Volar and the vtsls companion plugin.
+fn configure_vue_release(settings: &mut ide_core::settings::Settings, project_root: &Path, app_data: &Path) {
+    let name = ide_tools::vue::SERVER;
+    if settings.tool_path(name).is_some()
+        || settings.language_servers.get(name).is_some_and(|entry| !entry.command.trim().is_empty())
+    {
+        return;
+    }
+    let release = ide_tools::vue::release(Some(project_root), &settings.tool_downloads.vue_language_server_version);
+    if release != "latest" {
+        let path = ide_tools::vue::managed_command(app_data, release);
+        settings
+            .tools
+            .insert(name.into(), ide_core::settings::ToolSettings { path: path.to_string_lossy().into_owned() });
+    }
+}
+
 impl Host {
     pub fn open_project(&self, window: &str, root: &Path) -> IdeResult<Arc<Project>> {
         let started = std::time::Instant::now();
@@ -241,16 +258,20 @@ impl Host {
                 let member = ide_workspace::workspace::Workspace::load(&root).ok().flatten().and_then(|w| {
                     w.projects.into_iter().filter(|p| server_root.starts_with(p)).max_by_key(|p| p.components().count())
                 });
-                let effective = member
+                let mut effective = member
                     .as_ref()
                     .map(|p| SettingsStore::load(&config_dir, Some(p)).effective())
                     .unwrap_or_else(|| settings.effective());
                 let window_root = &root;
                 let root = member.as_ref().unwrap_or(window_root);
+                if matches!(cfg.name.as_str(), "vue-language-server" | "vtsls" | "typescript-language-server") {
+                    configure_vue_release(&mut effective, root, &data_dir);
+                }
                 ide_sdk::apply::server_launch_overrides(cfg, &effective);
                 ide_sdk::apply::configure_server(cfg, root, server_root, &effective);
                 ide_sdk::json_schemas::configure(cfg, root, &effective.json_schemas);
                 crate::ts_code_style::configure(cfg, server_root, &effective);
+                crate::ts_code_style::configure_inlay_hints(cfg, &effective);
                 ide_sdk::apply::configure_vue_module_resolution(cfg, &data_dir);
                 ide_sdk::apply::configure_path_aliases(cfg, server_root, &data_dir);
                 let css_modules = ide_tools::managed_npm_plugin(&data_dir, "css-modules-kit");
@@ -1496,7 +1517,18 @@ impl BackendScan<'_> {
             for folder in &folders {
                 // The folder itself (its working copy may start above it): every provider.
                 if !found.iter().any(|b| folder.starts_with(b.root())) {
+                    let before = found.len();
                     ask_providers(folder, self.providers, &mut found);
+                    // Found above the folder: the folder is not versioned in that checkout. A Git
+                    // project there is the Git repository's alone, not the whole checkout's (whose
+                    // other files would show as this project's changes).
+                    let above = found.get(before).is_some_and(|b| b.root() != folder && folder.starts_with(b.root()));
+                    if above
+                        && (folder.join(".git").exists()
+                            || !ide_vcs::marked_folders(folder, &[".git"], &skip).is_empty())
+                    {
+                        found.truncate(before);
+                    }
                 }
                 // Working copies nested below it, like nested Git repositories: a separate
                 // checkout or a directory external inside a working copy, or one inside a Git
@@ -1511,6 +1543,17 @@ impl BackendScan<'_> {
                     let marked = self.providers.iter().filter(|p| p.marker().is_some_and(|m| nested.join(m).exists()));
                     ask_providers(&nested, marked, &mut found);
                 }
+            }
+            // Working copies the backends know of inside them (externals in `vendor/`, deeper
+            // than the search goes), and those inside these in turn.
+            let mut i = 0;
+            while i < found.len() {
+                for nested in found[i].nested_roots() {
+                    if nested.starts_with(root) && !found.iter().any(|b| b.root() == nested) {
+                        ask_providers(&nested, self.providers, &mut found);
+                    }
+                }
+                i += 1;
             }
         }
         let roots =
@@ -2809,6 +2852,38 @@ fn notify_transfer(sink: &SharedSink, what: &str, path: &Path, result: IdeResult
         title: format!("{what} failed: {name}"),
         body: Some(body),
     });
+}
+
+#[cfg(test)]
+mod vue_release_tests {
+    use super::*;
+
+    #[test]
+    fn vue_release_configures_the_managed_command_and_respects_explicit_settings() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        std::fs::write(root.join("package.json"), r#"{"dependencies":{"vue":"^2.7.16"}}"#).unwrap();
+        let app_data = root.join("data");
+        let mut settings = ide_core::settings::Settings::default();
+        configure_vue_release(&mut settings, root, &app_data);
+        let name = ide_tools::vue::SERVER;
+        assert_eq!(
+            ide_sdk::apply::tool_command(root, &settings, name),
+            Some(ide_tools::vue::managed_command(&app_data, "3.0.x")),
+        );
+
+        let mut settings = ide_core::settings::Settings::default();
+        settings.tool_downloads.vue_language_server_version = "3.1.2".into();
+        configure_vue_release(&mut settings, root, &app_data);
+        assert_eq!(
+            ide_sdk::apply::tool_command(root, &settings, name),
+            Some(ide_tools::vue::managed_command(&app_data, "3.1.2")),
+        );
+
+        settings.tools.get_mut(name).unwrap().path = "custom-vue".into();
+        configure_vue_release(&mut settings, root, &app_data);
+        assert_eq!(ide_sdk::apply::tool_command(root, &settings, name), Some(root.join("custom-vue")));
+    }
 }
 
 #[cfg(test)]

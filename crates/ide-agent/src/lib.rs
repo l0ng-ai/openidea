@@ -154,6 +154,17 @@ const REPLAY_GRACE: Duration = Duration::from_millis(300);
 /// Notifications are delivered on their own thread: the last `session/update`s of a turn
 /// can trail its `session/prompt` response by this much.
 const TURN_GRACE: Duration = Duration::from_millis(100);
+
+const CURSOR_CAPACITY_MESSAGE: &str = "Error: RetriableError: [resource_exhausted] Error";
+const CURSOR_RETRY_DELAYS: [Duration; 3] = [Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(30)];
+/// A session open can arrive before the agent finishes activating its plugins and MCP
+/// servers (OpenCode: "Location plugins did not finish activating"). That is a transient
+/// startup race. The window bounds the session-open requests and the waits between them.
+const WARMUP_WINDOW: Duration = Duration::from_secs(30);
+/// First wait before retrying a session open the agent answered with "still starting up".
+const WARMUP_DELAY: Duration = Duration::from_millis(500);
+/// Backoff cap between those startup retries.
+const WARMUP_MAX_DELAY: Duration = Duration::from_secs(4);
 const STDERR_LINES: usize = 20;
 /// An agent idle this long after its turn is stopped when it can reload its session
 /// (`session/load`): the next message starts it again where it left off.
@@ -2807,6 +2818,7 @@ impl AgentManager {
             let approval_drifted = intr.approval_mode != current_fp;
             let eligible = first_reconcile
                 && policy_allows
+                && intr.reason != InterruptionReason::CursorCapacity
                 && safe_session
                 && !intr.was_waiting_for_input
                 && !approval_drifted
@@ -3611,6 +3623,7 @@ impl AgentManager {
         };
         self.detach_sinks();
         for task in tasks {
+            task.network_poke.notify_waiters();
             let was_live = task.kill().is_some();
             task.finish_shutdown(was_live, reason);
         }
@@ -4196,6 +4209,7 @@ impl Task {
                         done_ms: None,
                         steered: false,
                         recovery: None,
+                        retry_attempt: None,
                     });
                 }
                 if in_flight {
@@ -4435,12 +4449,13 @@ impl Task {
         self.explicit_stop.store(false, Ordering::Release);
         self.force_resume_now.store(false, Ordering::Release);
         let mut network_resumes_this_turn: u32 = 0;
+        let mut capacity_retries = 0;
         loop {
             if self.shared.shut_down_since(epoch) {
                 return;
             }
             self.state.lock().active_scheduled_turn = scheduled.clone();
-            if recovery.is_none() {
+            if recovery.is_none() || recovery == Some(InterruptionReason::CursorCapacity) {
                 if let Err(err) = self.verify_worktree_cwd_confined() {
                     self.state.lock().active_scheduled_turn = None;
                     return self.fail(Failure::from(err.to_string()), epoch);
@@ -4461,7 +4476,9 @@ impl Task {
                 }
             }
             // The message shows before the checkout is recorded, which can take a while in a large repository.
-            if !self.show_prompt(&prompt, recovery.take(), epoch) {
+            let retry_attempt = (recovery == Some(InterruptionReason::CursorCapacity) && capacity_retries > 0)
+                .then_some(capacity_retries as u32);
+            if !self.show_prompt(&prompt, recovery.take(), retry_attempt, epoch) {
                 self.state.lock().active_scheduled_turn = None;
                 return;
             }
@@ -4473,11 +4490,6 @@ impl Task {
             if self.shared.shut_down_since(epoch) {
                 return;
             }
-            let explicit_stop = self.explicit_stop.swap(false, Ordering::AcqRel);
-            if explicit_stop && result.is_err() {
-                result = Ok("cancelled".into());
-            }
-            self.cancel_pending.store(false, Ordering::Release);
             tokio::time::sleep(TURN_GRACE).await;
             if self.shared.shut_down_since(epoch) {
                 return;
@@ -4486,13 +4498,41 @@ impl Task {
             if self.shared.shut_down_since(epoch) {
                 return;
             }
+            // Cursor ACP ends the turn successfully even when its final response is a
+            // capacity error. Check after TURN_GRACE so trailing chunks have arrived.
+            if self.cursor_at_capacity(&result) {
+                if self.cancel_pending.load(Ordering::Acquire) || self.send_now.load(Ordering::Acquire) {
+                    result = Ok("cancelled".into());
+                } else if let Some(&delay) = CURSOR_RETRY_DELAYS.get(capacity_retries) {
+                    capacity_retries += 1;
+                    if self.wait_for_cursor_retry(capacity_retries, delay, epoch).await {
+                        let changed = self.state.lock().history.conversation.end_turn(Some(now_ms()));
+                        self.mark_dirty(changed);
+                        recovery = Some(InterruptionReason::CursorCapacity);
+                        prompt = continuation_prompt_for(InterruptionReason::CursorCapacity);
+                        continue;
+                    }
+                    if self.shared.shut_down_since(epoch) {
+                        return;
+                    }
+                    result = Ok("cancelled".into());
+                } else {
+                    self.settle_interrupted(InterruptionReason::CursorCapacity, epoch);
+                    return;
+                }
+            }
+            let explicit_stop = self.explicit_stop.swap(false, Ordering::AcqRel);
+            if explicit_stop && result.is_err() {
+                result = Ok("cancelled".into());
+            }
+            self.cancel_pending.store(false, Ordering::Release);
             if let Err(ref failure) = result
                 && failure.network
                 && !explicit_stop
             {
                 let window_mins = self.effective_recovery_window_mins();
                 if window_mins == 0 {
-                    self.settle_network_timeout(epoch);
+                    self.settle_interrupted(InterruptionReason::NetworkTimeout, epoch);
                     return;
                 }
                 if network_resumes_this_turn < MAX_NETWORK_RESUMES_PER_TURN {
@@ -4506,7 +4546,7 @@ impl Task {
                             result = Ok("cancelled".into());
                         }
                         NetworkWaitOutcome::Expired => {
-                            self.settle_network_timeout(epoch);
+                            self.settle_interrupted(InterruptionReason::NetworkTimeout, epoch);
                             return;
                         }
                         NetworkWaitOutcome::Recovered { forced } => {
@@ -4518,7 +4558,7 @@ impl Task {
                                 recovery = Some(InterruptionReason::NetworkTimeout);
                                 continue;
                             } else {
-                                self.settle_network_timeout(epoch);
+                                self.settle_interrupted(InterruptionReason::NetworkTimeout, epoch);
                                 return;
                             }
                         }
@@ -4565,6 +4605,7 @@ impl Task {
                     }
                     self.emit_task();
                     network_resumes_this_turn = 0;
+                    capacity_retries = 0;
                     prompt = queued.prompt;
                     scheduled = queued.scheduled;
                     recovery = None;
@@ -4691,9 +4732,53 @@ impl Task {
         }
     }
 
-    fn settle_network_timeout(self: &Arc<Self>, epoch: u64) {
+    fn cursor_at_capacity(&self, result: &Result<String, Failure>) -> bool {
+        let s = self.state.lock();
+        if s.task.provider != "cursor" {
+            return false;
+        }
+        matches!(result, Ok(stop) if stop == "end_turn")
+            && matches!(
+                s.history.conversation.main.entries.last(),
+                Some(AgentEntry::Agent { text }) if text.trim() == CURSOR_CAPACITY_MESSAGE
+            )
+    }
+
+    async fn wait_for_cursor_retry(&self, attempt: usize, delay: Duration, epoch: u64) -> bool {
+        #[cfg(test)]
+        let delay = delay.min(Duration::from_millis(150));
+        let until = tokio::time::Instant::now() + delay;
+        self.set_retry(Some(AgentRetry {
+            attempt: attempt as u32,
+            max_retries: Some(CURSOR_RETRY_DELAYS.len() as u32),
+            retry_at_ms: now_ms() + delay.as_secs_f64() * 1000.0,
+            error: Some(CURSOR_CAPACITY_MESSAGE.into()),
+            deadline_ms: None,
+        }));
+        loop {
+            let notified = self.network_poke.notified();
+            if self.shared.shut_down_since(epoch)
+                || self.cancel_pending.load(Ordering::Acquire)
+                || self.explicit_stop.load(Ordering::Acquire)
+                || self.send_now.load(Ordering::Acquire)
+            {
+                return false;
+            }
+            if tokio::time::Instant::now() >= until {
+                return true;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep_until(until) => {}
+                _ = notified => {}
+            }
+        }
+    }
+
+    fn settle_interrupted(self: &Arc<Self>, reason: InterruptionReason, epoch: u64) {
         self.cancel_permissions();
-        if let Some(live) = self.live.lock().take() {
+        if reason == InterruptionReason::NetworkTimeout
+            && let Some(live) = self.live.lock().take()
+        {
             live.peer.kill();
         }
         let mut file = self.file.lock();
@@ -4706,12 +4791,15 @@ impl Task {
             let dirty = s.history.conversation.settle(now);
             let approval_mode = config::approval_fingerprint(&s.task.config);
             s.busy = false;
-            s.task.background.clear();
-            s.background_tasks.clear();
+            s.active_scheduled_turn = None;
+            if reason == InterruptionReason::NetworkTimeout {
+                s.task.background.clear();
+                s.background_tasks.clear();
+            }
             s.change_status(AgentStatus::Ready, None);
             s.task.unread = true;
             s.task.interrupted = Some(Box::new(AgentInterrupted {
-                reason: InterruptionReason::NetworkTimeout,
+                reason,
                 at_ms: now,
                 was_waiting_for_input: false,
                 approval_mode,
@@ -4725,6 +4813,9 @@ impl Task {
         self.mark_dirty(dirty);
         self.emit_task();
         self.emit_attention(AgentAttentionReason::Failed);
+        if reason == InterruptionReason::CursorCapacity {
+            self.release_when_idle();
+        }
     }
 
     /// Drops an idle resumable live session so the next turn reloads it.
@@ -4968,7 +5059,9 @@ impl Task {
         let live = self.live.lock().clone().filter(|l| l.capabilities.steer && !l.peer.is_closed());
         let running = {
             let s = self.state.lock();
-            s.busy && s.task.status == AgentStatus::Running
+            // During Cursor backoff the ACP turn has already ended. Send Now must
+            // cancel the wait and dispatch the new prompt as a turn of its own.
+            s.busy && s.task.status == AgentStatus::Running && !(s.task.provider == "cursor" && s.task.retry.is_some())
         };
         let Some((live, method)) = live
             .filter(|l| running && (prompt.images.is_empty() || l.capabilities.images))
@@ -5007,12 +5100,19 @@ impl Task {
             done_ms: None,
             steered: true,
             recovery: None,
+            retry_attempt: None,
         });
         Ok(())
     }
 
     /// Adds the user's message to the conversation and shows the task starting.
-    fn show_prompt(self: &Arc<Self>, prompt: &AgentPrompt, recovery: Option<InterruptionReason>, epoch: u64) -> bool {
+    fn show_prompt(
+        self: &Arc<Self>,
+        prompt: &AgentPrompt,
+        recovery: Option<InterruptionReason>,
+        retry_attempt: Option<u32>,
+        epoch: u64,
+    ) -> bool {
         let attachments = prompt
             .files
             .iter()
@@ -5036,6 +5136,7 @@ impl Task {
                 done_ms: None,
                 steered: false,
                 recovery,
+                retry_attempt,
             });
             s.change_status(if starting { AgentStatus::Starting } else { AgentStatus::Running }, None);
             i
@@ -5160,6 +5261,9 @@ impl Task {
     }
 
     /// Runs `method` and, on an auth error, tries the agent's own ACP `authenticate` once before retrying.
+    /// A session open that lands while the agent is still activating its plugins fails with a
+    /// retryable "service unavailable" (see [`acp::service_warming_up`]); waits that out with
+    /// backoff rather than failing the task over a startup race.
     async fn request_with_auth(
         &self,
         peer: &acp::Conn,
@@ -5168,19 +5272,39 @@ impl Task {
         method: &str,
         params: Value,
     ) -> Result<Value, RpcError> {
-        let first = peer.request(method, params.clone(), None).await;
-        if !*tried_auth
-            && let Err(RpcError::Server { code, ref message, .. }) = first
-            && acp::auth_required(code, message)
-            && let Some(method_id) = init.agent_auth_method()
-        {
-            *tried_auth = true;
-            match peer.request::<_, Value>("authenticate", json!({ "methodId": method_id }), None).await {
-                Ok(_) => return peer.request(method, params, None).await,
-                Err(e) => tracing::debug!(task = %self.id, method_id, error = %e, "agent authenticate failed"),
+        let mut deadline = tokio::time::Instant::now() + WARMUP_WINDOW;
+        let mut delay = WARMUP_DELAY;
+        loop {
+            let result = tokio::time::timeout_at(deadline, peer.request(method, &params, None))
+                .await
+                .unwrap_or(Err(RpcError::Timeout));
+            let Err(error) = &result else {
+                return result;
+            };
+            if !*tried_auth
+                && let RpcError::Server { code, message, .. } = error
+                && acp::auth_required(*code, message)
+                && let Some(method_id) = init.agent_auth_method()
+            {
+                *tried_auth = true;
+                let auth = peer.request::<_, Value>("authenticate", json!({ "methodId": method_id }), None);
+                match tokio::time::timeout(WARMUP_WINDOW, auth).await.unwrap_or(Err(RpcError::Timeout)) {
+                    Ok(_) => {
+                        deadline = tokio::time::Instant::now() + WARMUP_WINDOW;
+                        delay = WARMUP_DELAY;
+                        continue;
+                    }
+                    Err(e) => tracing::debug!(task = %self.id, method_id, error = %e, "agent authenticate failed"),
+                }
+                return result;
             }
+            if !acp::service_warming_up(error) || peer.is_closed() || tokio::time::Instant::now() + delay >= deadline {
+                return result;
+            }
+            tracing::info!(task = %self.id, method, "agent still starting up; retrying session open in {delay:?}");
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(WARMUP_MAX_DELAY);
         }
-        first
     }
 
     async fn ensure_session(self: &Arc<Self>, epoch: u64) -> Result<Live, String> {
@@ -5440,20 +5564,14 @@ impl Task {
                         if let Some(message) = self.sign_in_error(&e, Some(&sign_in_message)) {
                             return Err(SessionOpenError { message, allow_acp_fallback: false });
                         }
-                        // A writer conflict is temporary: retrying must retain the original session ID.
-                        if spec.driver == provider::Driver::Codex
-                            && matches!(&e, RpcError::Server { message, .. } if message.contains("already has an active writer"))
+                        // Warm-up, timeouts and writer conflicts can clear before the next attempt.
+                        let writer_conflict = spec.driver == provider::Driver::Codex
+                            && matches!(&e, RpcError::Server { message, .. } if message.contains("already has an active writer"));
+                        if acp::service_warming_up(&e)
+                            || matches!(e, RpcError::Timeout)
+                            || writer_conflict
+                            || pending_model.is_some()
                         {
-                            return Err(SessionOpenError {
-                                message: format!(
-                                    "Couldn't reopen this conversation's {} session: {}",
-                                    spec.name,
-                                    self.describe(e)
-                                ),
-                                allow_acp_fallback: false,
-                            });
-                        }
-                        if pending_model.is_some() {
                             return Err(SessionOpenError {
                                 message: format!(
                                     "Couldn't reopen this conversation's {} session: {}",
@@ -5805,6 +5923,7 @@ impl Task {
 
     /// A user-facing message for a failed request, with the agent's last stderr lines when it died.
     fn describe(&self, e: RpcError) -> String {
+        let warming = acp::service_warming_up(&e);
         match e {
             RpcError::Closed => {
                 let tail: Vec<String> = self.stderr.lock().iter().cloned().collect();
@@ -5814,7 +5933,15 @@ impl Task {
                     format!("The agent process exited:\n{}", tail.join("\n"))
                 }
             }
-            RpcError::Server { message, data, .. } => with_details(message, data.as_ref()),
+            RpcError::Server { message, data, .. } => {
+                let text = with_details(message, data.as_ref());
+                if warming {
+                    format!("{text}\n\nThe agent hasn't finished starting up. Try again in a moment.")
+                } else {
+                    text
+                }
+            }
+            RpcError::Timeout => "The agent timed out. Try again in a moment.".into(),
             e => e.to_string(),
         }
     }
@@ -6004,6 +6131,7 @@ impl Task {
                     done_ms: None,
                     steered: false,
                     recovery: None,
+                    retry_attempt: None,
                 })
             }
         };
@@ -6496,12 +6624,35 @@ fn asked_questions(params: &Value) -> (Vec<AgentQuestion>, bool) {
     (Vec::new(), false)
 }
 
-/// ACP content blocks: the text, each file (embedded when its text is in `contents`, else
-/// a `resource_link`), then the images.
+/// ACP content blocks, with text and inline images in prompt order. File references and
+/// attachments without an inline label follow the prompt.
 fn blocks(prompt: &AgentPrompt, contents: &[Option<String>]) -> Vec<Value> {
     let mut out = Vec::new();
-    if !prompt.text.is_empty() {
-        out.push(json!({ "type": "text", "text": prompt.text }));
+    let mut inline: HashMap<_, _> =
+        prompt.images.iter().filter_map(|image| Some((image.inline_number?, image))).collect();
+    let mut start = 0;
+    const LABEL: &str = "[Image #";
+    if !inline.is_empty() {
+        for (at, _) in prompt.text.match_indices(LABEL) {
+            let digits_start = at + LABEL.len();
+            let tail = &prompt.text[digits_start..];
+            let count = tail.bytes().take(10).take_while(u8::is_ascii_digit).count();
+            if tail.starts_with('0') || tail.as_bytes().get(count) != Some(&b']') {
+                continue;
+            }
+            let Ok(number) = tail[..count].parse::<u32>() else { continue };
+            let Some(image) = inline.remove(&number) else { continue };
+            if at > start {
+                out.push(json!({ "type": "text", "text": &prompt.text[start..at] }));
+            }
+            let mut block = images::content(image);
+            block["_meta"] = json!({ "openideaImageNumber": number });
+            out.push(block);
+            start = digits_start + count + 1;
+        }
+    }
+    if start < prompt.text.len() {
+        out.push(json!({ "type": "text", "text": &prompt.text[start..] }));
     }
     for (i, f) in prompt.files.iter().enumerate() {
         let uri = file_uri(&f.0);
@@ -6510,9 +6661,7 @@ fn blocks(prompt: &AgentPrompt, contents: &[Option<String>]) -> Vec<Value> {
             None => json!({ "type": "resource_link", "uri": uri, "name": file_name(&f.0) }),
         });
     }
-    for i in &prompt.images {
-        out.push(json!({ "type": "image", "mimeType": i.media_type(), "data": i.data }));
-    }
+    out.extend(prompt.images.iter().filter(|i| i.inline_number.is_none()).map(images::content));
     out
 }
 
@@ -6678,6 +6827,7 @@ fn continuation_prompt_for(reason: InterruptionReason) -> AgentPrompt {
         InterruptionReason::BackendStop => "the OpenIDEA backend stopped",
         InterruptionReason::UnexpectedExit => "OpenIDEA exited unexpectedly",
         InterruptionReason::NetworkTimeout => "the network connection dropped",
+        InterruptionReason::CursorCapacity => "Cursor reported a capacity limit",
     };
     AgentPrompt {
         text: format!(

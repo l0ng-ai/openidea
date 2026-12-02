@@ -192,7 +192,7 @@ impl LspManager {
             .servers
             .iter()
             .zip(ready)
-            .filter_map(|(s, run)| Some(Target { server: s.clone(), run: run? }))
+            .filter_map(|(s, run)| Some(Target::new(s.clone(), run?)))
             .filter(|t| t.caps().restriction.diagnostics())
             .collect();
         if targets.is_empty() {
@@ -234,11 +234,12 @@ impl LspManager {
         text: &str,
         cancel: &CancellationToken,
     ) -> IdeResult<Vec<Diagnostic>> {
+        let snapshot = scope::snapshot_path(path, "diagnostics")?;
+        let diagnoses = |c: &crate::caps::ServerCaps| c.restriction.diagnostics();
         let targets = tokio::select! {
-            r = self.snapshot_targets(path, language, "snapshot diagnostics", |c| c.restriction.diagnostics()) => r?,
+            r = self.snapshot_targets(path, &snapshot, language, "snapshot diagnostics", diagnoses) => r?,
             () = cancel.cancelled() => return Err(IdeError::cancelled()),
         };
-        let snapshot = scope::snapshot_path(path, "diagnostics")?;
         let doc = Arc::new(DocText::new(text));
         let mut result = Outcome::<Vec<_>>::new();
         let opts = InspectOptions { timeout: Duration::from_secs(2), ..Default::default() };
@@ -304,7 +305,7 @@ impl LspManager {
                 error: None,
             };
             let Some(run) = run else { return Some((report, Vec::new())) };
-            let t = Target { server: server.clone(), run };
+            let t = Target::new(server.clone(), run);
             if !t.caps().restriction.diagnostics() {
                 return None;
             }

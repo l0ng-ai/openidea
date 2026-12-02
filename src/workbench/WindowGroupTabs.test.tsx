@@ -38,6 +38,20 @@ it("switches and closes the intended project with mouse and keyboard", () => {
   expect(executeAction).toHaveBeenLastCalledWith("window.selectTab", "main");
 });
 
+it("blurs a tab after mouse click so the outgoing window does not keep hover/focus controls visible", () => {
+  render(<WindowGroupTabs />);
+  const backend = screen.getByRole("tab", { name: "Backend" });
+  backend.focus();
+  expect(document.activeElement).toBe(backend);
+  fireEvent.click(backend, { detail: 1 });
+  expect(document.activeElement).not.toBe(backend);
+  expect(executeAction).toHaveBeenLastCalledWith("window.selectTab", "project-1");
+
+  backend.focus();
+  fireEvent.click(backend, { detail: 0 });
+  expect(document.activeElement).toBe(backend);
+});
+
 it("removes the tab row when the group dissolves", () => {
   useWindowGroup.setState({ tabs: [] });
   render(<WindowGroupTabs />);

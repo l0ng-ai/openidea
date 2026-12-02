@@ -1,0 +1,7 @@
+@model Show
+
+<article class="card @(Model.Genre == Genre.Comedy ? "card-comedy" : null)">
+    <h3><a asp-area="" asp-controller="Shows" asp-action="Details" asp-route-id="@Model.Slug">@Model.Title</a></h3>
+    <p>@Model.Date.ToString("d MMM") at @Model.Venue</p>
+    <vc:seats-left show="Model" />
+</article>

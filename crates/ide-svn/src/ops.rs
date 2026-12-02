@@ -4,9 +4,10 @@
 //! Commands that may meet a conflict pass `--accept postpone`: in interactive
 //! mode svn would otherwise ask how to resolve it on the terminal it does not have.
 
-use crate::cli::{REMOTE, Svn, SvnContext, args, target, url_target};
+use crate::cli::{REMOTE, Svn, SvnContext, args, is_absent, is_login_required, target, url_target};
 use crate::workspace::{BATCH, Layout, WorkingCopy};
 use crate::xml;
+use ide_core::error::ErrorKind;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use std::ffi::OsString;
 use std::io::Write;
@@ -295,7 +296,8 @@ impl WorkingCopy {
     pub fn lines(&self, cancel: &CancellationToken) -> IdeResult<Vec<ide_vcs::Branch>> {
         let repository = self.current_repository();
         let Some(layout) = Layout::of(&repository.path) else { return Ok(Vec::new()) };
-        let base = format!("{}{}", repository.root_url, layout.base);
+        // The layout's folder as svn printed it: unescaped (a project in `my project/`).
+        let base = format!("{}{}", repository.root_url, escape_path(&layout.base));
         // Listed again at most once a minute (the current one is marked afresh each time).
         if let Some((at, url, lines)) = self.lines_cache.lock().as_ref()
             && *url == base
@@ -306,8 +308,20 @@ impl WorkingCopy {
         let mut lines = Vec::new();
         let list =
             |url: &str| self.remote(&[args(["list", "--xml", "--"]), vec![url_target(url)]].concat(), Some(cancel));
-        let top = xml::lists(&list(&base)?)?;
-        let folders: Vec<xml::ListEntry> = top.into_iter().flat_map(|(_, e)| e).filter(|e| e.kind == "dir").collect();
+        let folders: Vec<xml::ListEntry> = match list(&base) {
+            Ok(out) => xml::lists(&out)?.into_iter().flat_map(|(_, e)| e).filter(|e| e.kind == "dir").collect(),
+            // A server that authorizes by path may refuse the project folder (or, at the
+            // repository root, the root) while `trunk`, `branches` and `tags` are readable: each
+            // is asked on its own. svnserve refuses a path as it asks for a login (E170001).
+            Err(e) if e.kind == ErrorKind::PermissionDenied || is_login_required(&e) => {
+                let found = self.readable_lines(&base, cancel);
+                if found.is_empty() {
+                    return Err(e);
+                }
+                found
+            }
+            Err(e) => return Err(e),
+        };
         let line = |name: String, entry: &xml::ListEntry| ide_vcs::Branch {
             current: name == layout.line,
             name,
@@ -338,6 +352,26 @@ impl WorkingCopy {
         Ok(lines)
     }
 
+    /// `trunk`, `branches` and `tags` of `base` that can be read, as `svn list` of `base` would
+    /// list them.
+    fn readable_lines(&self, base: &str, cancel: &CancellationToken) -> Vec<xml::ListEntry> {
+        ["trunk", "branches", "tags"]
+            .into_iter()
+            .filter_map(|name| {
+                let url = format!("{base}/{name}");
+                let out = self.remote(&[args(["info", "--xml", "--"]), vec![url_target(&url)]].concat(), Some(cancel));
+                let info = xml::info(&out.ok()?).ok()?.into_iter().next()?;
+                (info.kind == "dir").then(|| xml::ListEntry {
+                    name: name.to_owned(),
+                    kind: info.kind,
+                    size: None,
+                    revision: info.last_changed_revision,
+                    time_ms: info.last_changed_ms,
+                })
+            })
+            .collect()
+    }
+
     /// The URL of line `line` (`trunk`, `branches/x`) for this working copy:
     /// the same subfolder when it is one.
     fn line_url(&self, line: &str) -> IdeResult<String> {
@@ -366,8 +400,18 @@ impl WorkingCopy {
             .ok_or_else(|| IdeError::invalid("the working copy is not in a trunk / branches / tags layout"))?;
         let source = format!("{}{}", repository.root_url, escape_path(&format!("{}/{}", layout.base, layout.line)));
         let to = format!("{}{}", repository.root_url, escape_path(&format!("{}/{line}", layout.base)));
-        if line == layout.line || !(line.starts_with("branches/") || line.starts_with("tags/")) {
+        // `branches/` would copy into `branches` itself (as `branches/trunk`); `.` and `..`
+        // would name another folder.
+        let name = line.strip_prefix("branches/").or_else(|| line.strip_prefix("tags/"));
+        if line == layout.line || name.is_none_or(|n| n.split('/').any(|s| matches!(s, "" | "." | ".."))) {
             return Err(IdeError::invalid(format!("{line} is not a new branch or tag")));
+        }
+        // `svn copy` into a folder that exists copies into it (`branches/x/trunk`) and succeeds.
+        let exists = self.remote(&[args(["info", "--xml", "--"]), vec![url_target(&to)]].concat(), Some(cancel));
+        match exists {
+            Ok(_) => return Err(IdeError::invalid(format!("{line} already exists"))),
+            Err(e) if is_absent(&e) => {}
+            Err(e) => return Err(e),
         }
         let mut text = tempfile::NamedTempFile::new()?;
         text.write_all(message.as_bytes())?;
@@ -546,6 +590,8 @@ impl WorkingCopy {
         cancel: &CancellationToken,
         on_line: &dyn Fn(String),
     ) -> IdeResult<WorkingCopy> {
+        // svn runs in the parent: a relative `dest` would be taken from there a second time.
+        let dest = &std::path::absolute(dest)?;
         let parent = dest.parent().filter(|p| p.is_dir()).unwrap_or(Path::new("."));
         let svn = Svn::new(ctx.clone(), parent)?;
         let argv = [

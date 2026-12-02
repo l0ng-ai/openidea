@@ -10,6 +10,7 @@ import { angular } from "./angular";
 import { astro } from "./astro";
 import { django } from "./django";
 import { jsp } from "./jsp";
+import { razor } from "./razor";
 import { vueLanguage } from "./vue";
 import { validateEditorExtras } from "@/platform/editorSettings";
 
@@ -300,6 +301,7 @@ describe("linked html tags", () => {
       ["Angular Template", () => angular()],
       ["JSP", () => jsp()],
       ["Django Template", () => django()],
+      ["Razor", () => razor()],
       ["Astro", () => astro()],
     ];
 

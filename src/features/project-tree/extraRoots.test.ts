@@ -53,6 +53,45 @@ describe("withExtraRoots", () => {
     expect(base.roots).toHaveLength(1);
   });
 
+  it("shows a file node that expands, with virtual leaves that are never files", () => {
+    const base = buildModel({ path: "/p", name: "proj" }, new Map(), DEFAULT_TREE_OPTIONS);
+    const m = withExtraRoots(
+      base,
+      [
+        {
+          id: "sln",
+          label: "Solution",
+          icon: "x",
+          children: [
+            {
+              label: "App",
+              icon: "x",
+              path: "/s/App/App.csproj",
+              file: true,
+              children: [
+                {
+                  id: "deps",
+                  label: "Dependencies",
+                  icon: "x",
+                  children: [{ label: "Pkg", detail: "1.0", icon: "x", leaf: true }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      new Map(),
+      DEFAULT_TREE_OPTIONS,
+    );
+    const app = m.children.get("\0group:sln")![0]!;
+    expect([app.label, app.dir, app.path]).toEqual(["App", false, "/s/App/App.csproj"]);
+    expect(menuGroupContext([app])).toEqual({ paths: ["/s/App/App.csproj"], dirs: [false] });
+    const deps = m.children.get(app.key)![0]!;
+    expect(deps.group).toBe(true);
+    const pkg = m.children.get(deps.key)![0]!;
+    expect([pkg.label, pkg.detail, pkg.dir, pkg.group]).toEqual(["Pkg", "1.0", false, true]);
+  });
+
   it("returns the model itself without extra roots", () => {
     const base = buildModel({ path: "/p", name: "proj" }, new Map(), DEFAULT_TREE_OPTIONS);
     expect(withExtraRoots(base, [], new Map(), DEFAULT_TREE_OPTIONS)).toBe(base);

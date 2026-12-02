@@ -38,6 +38,8 @@ mod theme_frame;
 #[cfg(target_os = "macos")]
 mod titlebar;
 mod updates;
+#[cfg(any(windows, test))]
+mod window_display;
 mod window_groups;
 #[cfg(any(windows, test))]
 mod window_work_area;
@@ -49,6 +51,7 @@ mod windows_error_mode;
 mod windows_webview_keys;
 #[cfg(windows)]
 mod windows_webview_recovery;
+mod xcode_icon;
 
 use parking_lot::Mutex;
 use state::AppState;
@@ -294,6 +297,8 @@ pub fn run() {
         }
         tauri::WindowEvent::Focused(true) => {
             application_focus::changed(window.app_handle(), true);
+            #[cfg(windows)]
+            window_display::remember(window);
             if let Some(w) = window.try_state::<WindowsState>() {
                 w.focused(window.label());
             }
@@ -301,6 +306,10 @@ pub fn run() {
         tauri::WindowEvent::Focused(false) => application_focus::changed(window.app_handle(), false),
         tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
             window_groups::frame_changed(window.app_handle(), window.label());
+            #[cfg(windows)]
+            if matches!(event, tauri::WindowEvent::Moved(_)) {
+                window_display::remember(window);
+            }
         }
         tauri::WindowEvent::Destroyed => {
             // Also release a view that failed during startup, before the parent could watch it.

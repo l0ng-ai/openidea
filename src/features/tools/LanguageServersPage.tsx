@@ -656,7 +656,8 @@ export function LanguageServersPage() {
     if (!useTools.getState().updatesChecked) void checkToolUpdates();
     // Applied paths and servers change what is found and listed.
     return onIdeEvent("settingsChanged", (e) => {
-      if (!e.key || /^(tools|languageServers)(\.|$)/.test(e.key)) void refreshTools();
+      if (!e.key || /^(tools|languageServers|toolDownloads\.vueLanguageServerVersion)(\.|$)/.test(e.key))
+        void refreshTools();
     });
   }, []);
 

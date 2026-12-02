@@ -242,6 +242,12 @@ export interface EditorDocumentLifecycle {
 /** Bumped by `notifyTabTitlesChanged`; tab labels whose `title(input)` changed re-render. */
 export const useEditorTabTitles = create<{ revision: number }>(() => ({ revision: 0 }));
 
+/**
+ * The newer version of each installed language server or debugger that has one, by tool name:
+ * published by features/tools, shown where servers are listed (the status bar's Language Servers).
+ */
+export const useToolUpdates = create<{ latest: Readonly<Record<string, string>> }>(() => ({ latest: {} }));
+
 /** An editor kind's tab title may have changed outside the tab state (e.g. a renamed agent task). */
 export function notifyTabTitlesChanged() {
   useEditorTabTitles.setState((s) => ({ revision: s.revision + 1 }));
@@ -1152,6 +1158,31 @@ export interface CommitCheckProvider {
 
 export const useCommitCheckProviders = create<{ providers: CommitCheckProvider[] }>(() => ({ providers: [] }));
 
+/** The non-secret identity of a table or view selected in the Database tool window. */
+export interface DatabaseTableContext {
+  sourceId: string;
+  catalog: string | null;
+  schema: string;
+  table: string;
+  kind: string;
+  driver: string;
+}
+
+/** Contributed entries of a table's context menu in the Database tool window (plugins'). */
+export type DatabaseTableMenuProvider = (tables: readonly DatabaseTableContext[]) => MenuItem[];
+
+const databaseTableMenuProviders = new Set<DatabaseTableMenuProvider>();
+
+export function registerDatabaseTableMenuProvider(provider: DatabaseTableMenuProvider): () => void {
+  databaseTableMenuProviders.add(provider);
+  return () => void databaseTableMenuProviders.delete(provider);
+}
+
+/** The contributed entries for the selected `tables`, in registration order. */
+export function databaseTableMenuItems(tables: readonly DatabaseTableContext[]): MenuItem[] {
+  return [...databaseTableMenuProviders].flatMap((provider) => provider(tables));
+}
+
 export function registerCommitCheckProvider(p: CommitCheckProvider): () => void {
   useCommitCheckProviders.setState((s) => ({ providers: [...s.providers, p] }));
   return () => useCommitCheckProviders.setState((s) => ({ providers: s.providers.filter((x) => x !== p) }));
@@ -1494,6 +1525,8 @@ export function searchableSettings(): Promise<SettingsSearchEntry[]> {
 // Project view roots shown below the project ("External Libraries", "Scratches").
 
 export interface ProjectViewRootEntry {
+  /** Key of a child entry whose label is not unique among its siblings. */
+  id?: string;
   label: string;
   /** Icon name from `ui/icons`. */
   icon: string;
@@ -1505,6 +1538,12 @@ export interface ProjectViewRootEntry {
   children?: readonly ProjectViewRootEntry[];
   /** Grey text after the label ("library root"). */
   detail?: string;
+  /** Untranslated text after `detail` (the parent folder of a same-named library root). */
+  note?: string;
+  /** A virtual row with no file or folder behind it (a package of a project's Dependencies). */
+  leaf?: boolean;
+  /** A group node: the file whose Project view context-menu groups the node shows (a solution's `.sln`). */
+  menuPath?: string;
   /** Library sources: shown read-only (no new / rename / move / delete). */
   readOnly?: boolean;
 }
@@ -1743,8 +1782,8 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
           act("svn.lock", "Lock…"),
           act("svn.unlock", "Unlock"),
           act("svn.properties", "Properties…"),
-          action("svn.cleanup", "Cleanup"),
-          action("svn.relocate", "Relocate…"),
+          act("svn.cleanup", "Cleanup"),
+          act("svn.relocate", "Relocate…"),
           { kind: "separator" } as MenuItem,
         ]
       : []),
@@ -2334,6 +2373,8 @@ export interface DebugServiceSession {
   processId: number | null;
   /** The debuggee's HTTP port announced on its console (not the JDWP attach port), if known. */
   httpPort?: number;
+  /** Its servlet context path on that port, when the console reported one. */
+  httpPath?: string;
   rerun: (() => void) | null;
   /** Rerun without opening the Debug tool window (the Services panel debugs in place). */
   rerunInPlace?: (() => void) | null;

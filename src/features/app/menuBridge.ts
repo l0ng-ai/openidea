@@ -21,6 +21,7 @@ import {
 } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import { hiddenMenuEntries, onWorkflowSettingsChange } from "@/platform/workflowSettings";
+import { useOtherVcsRoots } from "@/platform/gitEnabled";
 import { syncRemoteRecentMenu } from "@/platform/remote";
 import { useContributions, useMenuSlotItems, useStandaloneEditor } from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
@@ -127,7 +128,7 @@ export function buildMenuConfig(os: HostOs): MenuConfig {
     accelerators,
     dynamic: dynamicMenuItems(),
     checked: toggledActions(),
-    hidden: hiddenMenuEntries(),
+    hidden: hiddenMenuEntries(undefined, useOtherVcsRoots.getState().present),
   };
 }
 
@@ -308,6 +309,8 @@ export function installMenuBridge(): () => void {
     }),
     // Settings › Git › Enable Git integration shows or hides the Git menu.
     onWorkflowSettingsChange((w) => w.vcs.git.enabled, push),
+    // A working copy of another system keeps it while Git integration is off.
+    useOtherVcsRoots.subscribe(push),
   ];
   return () => {
     disposed = true;

@@ -935,6 +935,49 @@ mod imp {
         }
     }
 
+    pub fn database_table_schema(project: &ProjectRes, table: &DatabaseTableRef) -> Result<DatabaseTableSchema, Error> {
+        use wit::database as db;
+        let s = wit::database::describe_table(
+            project,
+            &db::TableRef {
+                source_id: table.source_id.clone(),
+                catalog: table.catalog.clone(),
+                schema: table.schema.clone(),
+                table: table.table.clone(),
+            },
+        )
+        .map_err(error)?;
+        Ok(DatabaseTableSchema {
+            comment: s.comment,
+            columns: s
+                .columns
+                .into_iter()
+                .map(|c| DatabaseColumn {
+                    name: c.name,
+                    data_type: c.data_type,
+                    nullable: c.nullable,
+                    default_value: c.default_value,
+                    primary_key: c.primary_key,
+                    comment: c.comment,
+                })
+                .collect(),
+            indexes: s
+                .indexes
+                .into_iter()
+                .map(|i| DatabaseIndex { name: i.name, unique: i.unique, columns: i.columns })
+                .collect(),
+            foreign_keys: s
+                .foreign_keys
+                .into_iter()
+                .map(|f| DatabaseForeignKey {
+                    columns: f.columns,
+                    referenced_schema: f.referenced_schema,
+                    referenced_table: f.referenced_table,
+                    referenced_columns: f.referenced_columns,
+                })
+                .collect(),
+        })
+    }
     pub fn database_upsert(project: &ProjectRes, source: &PluginDataSource) -> Result<(), Error> {
         wit::database::upsert_source(
             project,
@@ -1286,6 +1329,11 @@ impl Project {
     /// Removes an owned source and its credentials; other ids are not-found.
     pub fn remove_data_source(&self, id: &str) -> Result<(), Error> {
         imp::database_remove(&self.inner, id)
+    }
+    /// Read the schema of an already connected project table, including user sources (API 1.20).
+    /// Requires database.schema and project trust; never returns rows or credentials.
+    pub fn database_table_schema(&self, table: &DatabaseTableRef) -> Result<DatabaseTableSchema, Error> {
+        imp::database_table_schema(&self.inner, table)
     }
     /// Lists only this plugin's private source ids.
     pub fn data_sources(&self) -> Result<Vec<String>, Error> {

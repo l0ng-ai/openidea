@@ -11,6 +11,14 @@ use specta::Type;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// The execution target recorded with an MCP agent run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum McpAgentRunTarget {
+    Host,
+    Container { id: String },
+}
+
 /// What a built-in MCP tool asks the project window for. `AgentRun` runs `command` (a shell
 /// line) in the Run tool window's agent tab `name`, on pipes, answered once the process
 /// started or failed to. `RunConfiguration` starts a run configuration (a serialized
@@ -42,6 +50,7 @@ pub enum McpUiRequest {
         command: String,
         cwd: crate::IpcPath,
         env: BTreeMap<String, String>,
+        target: McpAgentRunTarget,
     },
     RunConfiguration {
         #[specta(type = specta_typescript::Unknown)]

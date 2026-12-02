@@ -2,7 +2,21 @@
 import { writeClipboardText } from "@/platform/clipboard";
 import { EditorSelection, type EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { indentSelection, moveLineDown, moveLineUp } from "@codemirror/commands";
+import {
+  cursorCharLeft,
+  cursorCharRight,
+  cursorLineBoundaryBackward,
+  cursorLineBoundaryForward,
+  cursorLineStart,
+  indentSelection,
+  moveLineDown,
+  moveLineUp,
+  selectCharLeft,
+  selectCharRight,
+  selectLineBoundaryBackward,
+  selectLineBoundaryForward,
+  selectLineStart,
+} from "@codemirror/commands";
 import { foldEffect, syntaxTree, toggleFold } from "@codemirror/language";
 import { acceptCompletion, completionStatus } from "@codemirror/autocomplete";
 import { executeAction, registerActions, type Action } from "@/platform/actions";
@@ -112,10 +126,14 @@ import { isColumnMode, toggleColumnMode } from "./cm/columnMode";
 import {
   cloneCaretAbove,
   cloneCaretBelow,
+  cursorLineDown,
+  cursorLineUp,
   moveDownAndScroll,
   moveDownAndScrollWithSelection,
   moveUpAndScroll,
   moveUpAndScrollWithSelection,
+  selectLineDown,
+  selectLineUp,
 } from "./cm/verticalMotion";
 import { pasteAsPlainText, pasteFromHistory, unwrapAtCaret } from "./extras";
 import { cyclicExpandWord } from "./wordCompletion";
@@ -885,6 +903,10 @@ export function registerEditorActions(): () => void {
     });
   const edit = diffText(true);
   const caret = diffText(false);
+  const lineStart = (view: EditorView, select: boolean) => {
+    if (!editorPrefs().smartKeys.smartHome) return (select ? selectLineStart : cursorLineStart)(view);
+    return (select ? selectLineBoundaryBackward : cursorLineBoundaryBackward)(view);
+  };
   const activePaneTab = () => {
     const s = useTabs.getState();
     const pane = s.panes[s.activePane];
@@ -1203,6 +1225,64 @@ export function registerEditorActions(): () => void {
     edit("code.startNewLine", "Start New Line", (v) => startNewLine(v)),
     edit("code.startNewLineBefore", "Start New Line Before Current", (v) => startNewLineBefore(v)),
     edit("code.splitLine", "Split Line", (v) => splitLine(v)),
+    caret("editor.up", "Move Caret Up", (v) => (isStickySelection(v.state) ? selectLineUp : cursorLineUp)(v), {
+      category: "Editor Actions",
+      keywords: ["up", "cursorUp"],
+    }),
+    caret("editor.down", "Move Caret Down", (v) => (isStickySelection(v.state) ? selectLineDown : cursorLineDown)(v), {
+      category: "Editor Actions",
+      keywords: ["down", "cursorDown"],
+    }),
+    caret("editor.left", "Move Caret Left", (v) => (isStickySelection(v.state) ? selectCharLeft : cursorCharLeft)(v), {
+      category: "Editor Actions",
+      keywords: ["left", "cursorLeft"],
+    }),
+    caret(
+      "editor.right",
+      "Move Caret Right",
+      (v) => (isStickySelection(v.state) ? selectCharRight : cursorCharRight)(v),
+      {
+        category: "Editor Actions",
+        keywords: ["right", "cursorRight"],
+      },
+    ),
+    caret("editor.lineStart", "Move Caret to Line Start", (v) => lineStart(v, isStickySelection(v.state)), {
+      category: "Editor Actions",
+      keywords: ["line start", "home", "cursorHome"],
+    }),
+    caret(
+      "editor.lineEnd",
+      "Move Caret to Line End",
+      (v) => (isStickySelection(v.state) ? selectLineBoundaryForward : cursorLineBoundaryForward)(v),
+      {
+        category: "Editor Actions",
+        keywords: ["line end", "end", "cursorEnd"],
+      },
+    ),
+    caret("editor.upWithSelection", "Move Caret Up with Selection", (v) => selectLineUp(v), {
+      category: "Editor Actions",
+      keywords: ["up with selection", "cursorUpSelect"],
+    }),
+    caret("editor.downWithSelection", "Move Caret Down with Selection", (v) => selectLineDown(v), {
+      category: "Editor Actions",
+      keywords: ["down with selection", "cursorDownSelect"],
+    }),
+    caret("editor.leftWithSelection", "Move Caret Left with Selection", (v) => selectCharLeft(v), {
+      category: "Editor Actions",
+      keywords: ["left with selection", "cursorLeftSelect"],
+    }),
+    caret("editor.rightWithSelection", "Move Caret Right with Selection", (v) => selectCharRight(v), {
+      category: "Editor Actions",
+      keywords: ["right with selection", "cursorRightSelect"],
+    }),
+    caret("editor.lineStartWithSelection", "Move Caret to Line Start with Selection", (v) => lineStart(v, true), {
+      category: "Editor Actions",
+      keywords: ["line start with selection", "home", "cursorHomeSelect"],
+    }),
+    caret("editor.lineEndWithSelection", "Move Caret to Line End with Selection", (v) => selectLineBoundaryForward(v), {
+      category: "Editor Actions",
+      keywords: ["line end with selection", "end", "cursorEndSelect"],
+    }),
     caret("editor.scrollToCenter", "Scroll to Center", (v) => scrollToCenter(v), { category: "Editor Actions" }),
     caret("editor.scrollUp", "Scroll Up", (v) => scrollUp(v), { category: "Editor Actions" }),
     caret("editor.scrollDown", "Scroll Down", (v) => scrollDown(v), { category: "Editor Actions" }),

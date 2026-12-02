@@ -1355,6 +1355,25 @@ impl DbManager {
         Self::table_details_on(&pool, Some(catalog), schema, table).await
     }
 
+    /// Read metadata using an existing connection only. A concurrent disconnect must not
+    /// cause a read-only extension request to reopen a source or prompt for credentials.
+    pub async fn connected_table_details(
+        &self,
+        id: &str,
+        catalog: Option<&str>,
+        schema: &str,
+        table: &str,
+    ) -> IdeResult<TableDetails> {
+        if catalog.is_some() {
+            let source = self.source(id)?;
+            if id != source.id || source.driver != DbDriver::Jdbc || source.vendor != "duckdb" {
+                return Err(IdeError::invalid("Catalog browsing requires a DuckDB data source"));
+            }
+        }
+        let pool = self.connected_pool(id)?;
+        Self::table_details_on(&pool, catalog, schema, table).await
+    }
+
     pub async fn table_details(&self, id: &str, schema: &str, table: &str) -> IdeResult<TableDetails> {
         let pool = self.pool(id).await?;
         Self::table_details_on(&pool, None, schema, table).await

@@ -1,0 +1,7 @@
+<!-- OpenIDEA: an app (Xcode Project chooser). -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<rect x="1.5" y="1.5" width="13" height="13" rx="3.5" fill="#E7EFFD" stroke="#3574F0"/>
+<rect x="4" y="4" width="8" height="2" rx="1" fill="#3574F0"/>
+<circle cx="5.5" cy="10" r="1.5" fill="#3574F0"/>
+<rect x="8.5" y="8.5" width="3" height="3" rx="0.75" fill="#3574F0"/>
+</svg>

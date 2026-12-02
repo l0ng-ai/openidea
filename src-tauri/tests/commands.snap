@@ -140,6 +140,8 @@ clipboard_text                               always             desktop      bin
 clipboard_write_image                        always             desktop      bindings async
 clipboard_write_text                         always             desktop      bindings async
 close_project                                always             project_host bindings spawn
+cmake_cache                                  always             project_host bindings async
+cmake_profiles                               always             project_host bindings async
 coverage_collect                             trusted            project_host bindings async
 coverage_import                              always             project_host bindings async
 coverage_prepare                             trusted            project_host bindings async
@@ -800,6 +802,8 @@ term_resize                                  always             project_host bin
 term_spawn                                   always             project_host bindings async
 term_store_image                             always             project_host bindings async
 term_write                                   always             project_host bindings sync
+toolchain_check                              always             project_host bindings async
+toolchains_detect                            always             project_host bindings async
 tools_install                                outside_restricted project_host bindings async
 tools_list                                   outside_restricted project_host bindings async
 tools_uninstall                              outside_restricted project_host bindings async
@@ -1011,8 +1015,10 @@ workspace_discover_projects                  always             desktop      bin
 workspace_update                             always             desktop      bindings async
 wsl_distros                                  always             desktop      bindings async
 wsl_resolve                                  always             desktop      bindings sync
+xcode_app_icon                               always             desktop      bindings async
 xcode_bsp_generate                           trusted            project_host bindings async
 xcode_bsp_setup                              trusted            project_host bindings sync
 xcode_delete_derived_data                    trusted            project_host bindings async
 xcode_derived_data                           trusted            project_host bindings async
 xcode_file_sync                              trusted            project_host bindings async
+xcode_index_build                            trusted            project_host bindings async
