@@ -311,6 +311,11 @@ pub struct SaveAutomationInput {
     pub trigger: AutomationTrigger,
     #[serde(default)]
     pub allow_agent_schedule: bool,
+    /// When `true` on an update, explicitly discards any pending agent-scheduled
+    /// `next_run_override_ms` / `next_prompt_override` and reverts to the regular `trigger`.
+    #[serde(default)]
+    #[specta(optional)]
+    pub clear_override: bool,
     #[serde(default)]
     #[specta(optional)]
     pub misfire_policy: Option<AutomationMisfirePolicy>,

@@ -10,7 +10,13 @@ import { useShallow } from "zustand/react/shallow";
 import styles from "./Session.module.css";
 import autoStyles from "./Automations.module.css";
 import { useAgentSettings } from "./agentSettings";
-import { defaultAutomationsBackend, openAutomations, refreshAutomations, useAutomations } from "./automationsModel";
+import {
+  defaultAutomationsBackend,
+  formatShortTimestamp,
+  openAutomations,
+  refreshAutomations,
+  useAutomations,
+} from "./automationsModel";
 import { useAgentFontZoomSurface } from "./fontZoom";
 import {
   entriesKey,
@@ -235,6 +241,15 @@ function AutomationProvenanceBanner({ task }: { task: AgentTask }) {
           <T>Automated by</T> <strong>{meta.automationName}</strong>
         </span>
         <span className={autoStyles.mono}>#{meta.runNumber}</span>
+        {parent?.enabled && parent.nextRunMs ? (
+          <span className={autoStyles.provenanceNext} data-testid="automation-provenance-next">
+            <span>·</span>
+            <span>
+              {parent.nextRunOverrideMs != null ? <T>Next (by agent):</T> : <T>Next:</T>}{" "}
+              {formatShortTimestamp(parent.nextRunMs)}
+            </span>
+          </span>
+        ) : null}
         {task.status === "needsInput" && (
           <span className={clsx(autoStyles.tag, autoStyles.tagWarn)}>
             <Icon name="warning" size={11} />

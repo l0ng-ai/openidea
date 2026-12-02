@@ -16073,6 +16073,11 @@ export type SaveAutomationInput_Deserialize = {
 	memoryOverrides?: AgentMemoryOverrides_Deserialize | null,
 	trigger: AutomationTrigger,
 	allowAgentSchedule?: boolean,
+	/**
+	 *  When `true` on an update, explicitly discards any pending agent-scheduled
+	 *  `next_run_override_ms` / `next_prompt_override` and reverts to the regular `trigger`.
+	 */
+	clearOverride?: boolean,
 	misfirePolicy?: AutomationMisfirePolicy | null,
 	disableAfterMs?: number | null,
 	maxRuns?: number | null,
@@ -16094,6 +16099,11 @@ export type SaveAutomationInput_Serialize = {
 	memoryOverrides?: AgentMemoryOverrides_Serialize | null,
 	trigger: AutomationTrigger,
 	allowAgentSchedule: boolean,
+	/**
+	 *  When `true` on an update, explicitly discards any pending agent-scheduled
+	 *  `next_run_override_ms` / `next_prompt_override` and reverts to the regular `trigger`.
+	 */
+	clearOverride?: boolean,
 	misfirePolicy?: AutomationMisfirePolicy | null,
 	disableAfterMs?: number | null,
 	maxRuns?: number | null,
