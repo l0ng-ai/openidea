@@ -87,7 +87,7 @@ describe("parsing dotnet list package", () => {
           { id: "Fine", resolvedVersion: "1" },
         ]),
       ),
-    ).toEqual({ old: { version: "1", reasons: ["Legacy"], alternative: "New" } });
+    ).toEqual({ old: { id: "Old", version: "1", reasons: ["Legacy"], alternative: "New" } });
   });
   it("returns nothing for an empty project", () => {
     expect(parseVulnerable({ projects: [{}] })).toEqual({});
@@ -107,6 +107,7 @@ describe("Problems for an audit", () => {
   const audit: Audit = {
     vulnerable: {
       "demo.pkg": {
+        id: "Demo.Pkg",
         version: "1.0.0",
         transitive: false,
         advisories: [
@@ -114,9 +115,14 @@ describe("Problems for an audit", () => {
           { severity: "High", url: "u2" },
         ],
       },
-      "deep.pkg": { version: "3.0.0", transitive: true, advisories: [{ severity: "Moderate", url: "u3" }] },
+      "deep.pkg": {
+        id: "Deep.Pkg",
+        version: "3.0.0",
+        transitive: true,
+        advisories: [{ severity: "Moderate", url: "u3" }],
+      },
     },
-    deprecated: { "other.pkg": { version: "1.0.0", reasons: ["Legacy"], alternative: "New.Pkg" } },
+    deprecated: { "other.pkg": { id: "Other.Pkg", version: "1.0.0", reasons: ["Legacy"], alternative: "New.Pkg" } },
   };
   const base = { project: "/r/App.csproj", text: csproj, central: {}, texts: {} };
   it("reports at the PackageReference line with the severity of the worst advisory", () => {
@@ -132,7 +138,7 @@ describe("Problems for an audit", () => {
   });
   it("puts a transitive package on the project's first reference unless it is pinned", () => {
     const out = auditDiagnostics(audit, base).get("/r/App.csproj")!;
-    const deep = out.find((d) => d.message.includes("deep.pkg"))!;
+    const deep = out.find((d) => d.message.includes("Deep.Pkg"))!;
     expect(deep.range.start.line).toBe(2);
     expect(deep.severity).toBe("warning");
     expect(deep.message).toMatch(/^Transitive/);
@@ -161,7 +167,9 @@ describe("Problems for an audit", () => {
     const one = (severity: string) =>
       auditDiagnostics(
         {
-          vulnerable: { "demo.pkg": { version: "1", transitive: false, advisories: [{ severity, url: "u" }] } },
+          vulnerable: {
+            "demo.pkg": { id: "Demo.Pkg", version: "1", transitive: false, advisories: [{ severity, url: "u" }] },
+          },
           deprecated: {},
         },
         base,

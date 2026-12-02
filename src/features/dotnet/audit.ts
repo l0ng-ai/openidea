@@ -18,8 +18,8 @@ export interface Advisory {
 }
 export interface Audit {
   /** Lowercase package id → advisories of the resolved version. */
-  vulnerable: Record<string, { version: string; transitive: boolean; advisories: Advisory[] }>;
-  deprecated: Record<string, { version: string; reasons: string[]; alternative?: string }>;
+  vulnerable: Record<string, { id: string; version: string; transitive: boolean; advisories: Advisory[] }>;
+  deprecated: Record<string, { id: string; version: string; reasons: string[]; alternative?: string }>;
 }
 interface State {
   /** Per project path: the last audit. Dropped when the workspace changes. */
@@ -76,6 +76,7 @@ export function parseVulnerable(data: ListJson): Audit["vulnerable"] {
     if (!p.vulnerabilities?.length) continue;
     const key = p.id.toLowerCase();
     const entry = (result[key] ??= {
+      id: p.id,
       version: p.resolvedVersion ?? p.requestedVersion ?? "",
       transitive: p.transitive,
       advisories: [],
@@ -95,6 +96,7 @@ export function parseDeprecated(data: ListJson): Audit["deprecated"] {
   for (const p of packages(data))
     if (p.deprecationReasons?.length)
       result[p.id.toLowerCase()] = {
+        id: p.id,
         version: p.resolvedVersion ?? p.requestedVersion ?? "",
         reasons: p.deprecationReasons,
         alternative: p.alternativePackage?.id,
@@ -153,7 +155,7 @@ export function auditDiagnostics(
     return [files.project, firstReference];
   };
   for (const [key, v] of Object.entries(audit.vulnerable)) {
-    const id = originalId(key, files);
+    const id = v.id;
     const top = [...v.advisories].sort(
       (a, b) => RANK.indexOf(b.severity.toLowerCase()) - RANK.indexOf(a.severity.toLowerCase()),
     )[0]!;
@@ -167,7 +169,7 @@ export function auditDiagnostics(
     add(file, range, { severity: SEVERITY[severity.toLowerCase()] ?? "warning", message }, "NuGetAudit");
   }
   for (const [key, d] of Object.entries(audit.deprecated)) {
-    const id = originalId(key, files);
+    const id = d.id;
     const [file, range] = place(key, id, false);
     const version = d.version;
     const reasons = d.reasons.join(", ");
@@ -179,17 +181,6 @@ export function auditDiagnostics(
   }
   return out;
 }
-/** The id as written in the project: the audit keys are lowercase. */
-function originalId(key: string, files: { text: string; texts: Record<string, string> }): string {
-  for (const text of [files.text, ...Object.values(files.texts)]) {
-    const m = new RegExp(`(?:Include|Update)\\s*=\\s*"(${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})"`, "i").exec(
-      text,
-    );
-    if (m) return m[1]!;
-  }
-  return key;
-}
-
 async function readText(path: string): Promise<string> {
   return call(commands.fsReadText(path)).catch(() => "");
 }
