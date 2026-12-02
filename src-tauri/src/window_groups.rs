@@ -87,8 +87,14 @@ fn changed(app: &AppHandle) {
 #[cfg(target_os = "macos")]
 pub fn focused(app: &AppHandle, label: &str) {
     let state = app.state::<WindowsState>();
-    // A late focus of a tab `select` has already left is not the shown one.
-    if state.quitting() || !app.get_webview_window(label).is_some_and(|w| crate::macos::shown_tab(&w)) {
+    if state.quitting() {
+        return;
+    }
+    let Some(members) = state.groups.lock().group(label).map(|g| g.members.clone()) else { return };
+    let members: Vec<_> = members.iter().filter_map(|m| app.get_webview_window(m)).collect();
+    // A late focus of a tab `select` has already left is not the shown one; during a merge or
+    // join the native group does not hold every member yet, and `select` still has to anchor it.
+    if !app.get_webview_window(label).is_some_and(|w| crate::macos::shown_tab(&w, &members)) {
         return;
     }
     if state.groups.lock().shown(label) {
