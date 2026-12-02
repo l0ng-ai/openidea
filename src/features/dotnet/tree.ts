@@ -104,6 +104,7 @@ export function treeRoots(
       id: solutionId(solution.path),
       label: tx`Solution '${solutionName(solution.path)}'`,
       icon: ICON,
+      menuPath: solution.path,
       beforeProject: true,
       children: solution.projects.map(leaf),
     });

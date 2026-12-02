@@ -92,7 +92,7 @@ export function jsonOutput<T = Record<string, unknown>>(text: string): T {
   return JSON.parse(text.slice(start, end + 1));
 }
 
-function absolute(base: string, relative: string): string {
+export function dotnetAbsolutePath(base: string, relative: string): string {
   const path = relative.replace(/\\/g, "/");
   if (/^(?:[A-Za-z]:\/|\/)/.test(path)) return path;
   const parts = base.replace(/\\/g, "/").split("/");
@@ -109,7 +109,7 @@ export function solutionPaths(text: string, xml: boolean, dir: string): string[]
         (p) => p.getAttribute("Path") || "",
       )
     : Array.from(text.matchAll(/^Project\([^\r\n]+?=\s*"[^"]*",\s*"([^"]+)"/gm), (m) => m[1]!);
-  return [...new Set(names.filter((p) => /\.(?:cs|fs|vb)proj$/i.test(p)).map((p) => absolute(dir, p)))];
+  return [...new Set(names.filter((p) => /\.(?:cs|fs|vb)proj$/i.test(p)).map((p) => dotnetAbsolutePath(dir, p)))];
 }
 
 export function globalRunner(text: string): DotnetRunner {
@@ -185,7 +185,7 @@ export async function evaluateProject(
     name: p.MSBuildProjectName || path.split("/").at(-1) || path,
     frameworks: (p.TargetFrameworks || p.TargetFramework || "").split(";").filter(Boolean),
     configurations: (p.Configurations || "Debug;Release").split(";"),
-    references: (data.Items?.ProjectReference ?? []).map((x) => absolute(dirname(path), x.Identity!)),
+    references: (data.Items?.ProjectReference ?? []).map((x) => dotnetAbsolutePath(dirname(path), x.Identity!)),
     packages,
     test:
       p.IsTestProject === "true" ||
@@ -274,7 +274,7 @@ export async function prepareDotnetTest(config: RunConfig): Promise<RunConfig> {
   const root = useProject.getState().project?.root;
   if (!root || !config.params?.project) return config;
   let project = await evaluateProject(
-    absolute(root, config.params.project),
+    dotnetAbsolutePath(root, config.params.project),
     config.params.configuration,
     config.params.framework,
   );
