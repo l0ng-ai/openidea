@@ -77,7 +77,13 @@ vi.mock("../dialogs", async (importOriginal) => {
 
 import { CloneDialog } from "../clone";
 import { VcsDialogHost } from "../dialogs";
-import { SvnExportDialog, SvnRepositoryBrowserDialog, pickSvnRemoteUrl, validateSvnRevision } from "../svnBrowser";
+import {
+  SvnExportDialog,
+  SvnRepositoryBrowserDialog,
+  joinSvnUrl,
+  pickSvnRemoteUrl,
+  validateSvnRevision,
+} from "../svnBrowser";
 
 const ROOT_URL = "https://svn.example.com/repos/app";
 
@@ -140,12 +146,49 @@ afterEach(() => {
 });
 
 describe("Subversion Repository Browser, Export, and Checkout options", () => {
-  it("validates optional Subversion revisions", () => {
+  it("validates optional Subversion revisions and encodes path segments per segment", () => {
     expect(validateSvnRevision("")).toBeNull();
     expect(validateSvnRevision("HEAD")).toBeNull();
     expect(validateSvnRevision("42")).toBeNull();
     expect(validateSvnRevision("{2026-01-15}")).toBeNull();
     expect(validateSvnRevision("invalid-rev")).not.toBeNull();
+
+    expect(joinSvnUrl(ROOT_URL, "note%20copy.txt")).toBe(`${ROOT_URL}/note%2520copy.txt`);
+    expect(joinSvnUrl(ROOT_URL, "note copy.txt")).toBe(`${ROOT_URL}/note%20copy.txt`);
+  });
+
+  it("re-fetches expanded directories on revision change, ignores stale responses, and disables mutations in history", async () => {
+    let resolveSlowHeadTrunk!: (value: { status: "ok"; data: SvnRemoteEntry[] }) => void;
+    mocks.svnListUrl.mockImplementation(async (_req: number, url: string, rev: string | null) => {
+      if (url.endsWith("/trunk") && rev === null) {
+        return new Promise((resolve) => {
+          resolveSlowHeadTrunk = resolve;
+        });
+      }
+      if (url.endsWith("/trunk") && rev === "5") {
+        return {
+          status: "ok",
+          data: [{ name: "old.rs", kind: "file", size: 64, revision: 5, author: "bob", timeMs: 1_700_000_000_000 }],
+        };
+      }
+      return { status: "ok", data: ROOT_ENTRIES };
+    });
+
+    render(<SvnRepositoryBrowserDialog initialUrl={ROOT_URL} onClose={() => {}} />);
+    expect(await screen.findByText("trunk")).toBeTruthy();
+
+    // Expand `trunk` while HEAD request stays slow in-flight, then switch revision to 5.
+    fireEvent.doubleClick(screen.getByText("trunk"));
+    fireEvent.change(screen.getByLabelText("Revision"), { target: { value: "5" } });
+    expect(await screen.findByText("old.rs")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "New Folder…" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Resolve the stale HEAD response afterwards; it must NOT overwrite revision 5's `old.rs`.
+    await act(async () => {
+      resolveSlowHeadTrunk({ status: "ok", data: TRUNK_ENTRIES });
+    });
+    expect(screen.getByText("old.rs")).toBeTruthy();
+    expect(screen.queryByText("main.rs")).toBeNull();
   });
 
   it("loads root, expands directory, shows history and file preview, and creates remote folder", async () => {
@@ -180,6 +223,7 @@ describe("Subversion Repository Browser, Export, and Checkout options", () => {
     fireEvent.change(screen.getByLabelText("To directory"), { target: { value: "/tmp/exported-app" } });
     fireEvent.change(screen.getByLabelText("Revision"), { target: { value: "12" } });
     fireEvent.click(screen.getByLabelText("Ignore externals"));
+    fireEvent.click(screen.getByLabelText("Overwrite existing files"));
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Export" }));
@@ -192,6 +236,7 @@ describe("Subversion Repository Browser, Export, and Checkout options", () => {
       "/tmp/exported-app",
       "12",
       "infinity",
+      true,
       true,
       expect.anything(),
     ]);
@@ -206,15 +251,18 @@ describe("Subversion Repository Browser, Export, and Checkout options", () => {
       </>,
     );
 
-    // Pick the `trunk` subdirectory via the Repository Browser picker.
+    // Pick the `trunk` subdirectory and revision `7` via the Repository Browser picker.
     const [pickButton] = screen.getAllByRole("button", { name: "Browse…" });
     fireEvent.click(pickButton!);
+    expect(await screen.findByText("trunk")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Revision"), { target: { value: "7" } });
     expect(await screen.findByText("trunk")).toBeTruthy();
     fireEvent.click(screen.getByText("trunk"));
     fireEvent.click(screen.getByRole("button", { name: "Select" }));
 
     await waitFor(() => {
       expect((screen.getByLabelText("URL:") as HTMLInputElement).value).toBe(`${ROOT_URL}/trunk`);
+      expect((screen.getByLabelText("Revision:") as HTMLInputElement).value).toBe("7");
     });
 
     fireEvent.change(screen.getByLabelText("Revision:"), { target: { value: "9" } });

@@ -907,7 +907,7 @@ impl WorkingCopy {
             argv.push("--ignore-externals".into());
         }
         argv.push("--".into());
-        argv.push(url_target(url));
+        argv.push(url_at_revision(url, rev));
         argv.push(dest.as_os_str().to_owned());
         svn.run_streaming(&argv, REMOTE, Some(cancel), Some(on_line))?;
         WorkingCopy::discover(dest, ctx)?
@@ -965,6 +965,18 @@ fn write_message_file(message: &str, fallback: &str) -> IdeResult<tempfile::Name
     Ok(file)
 }
 
+fn resolve_export_dest(dest: &Path) -> IdeResult<PathBuf> {
+    Ok(if dest.is_absolute() { dest.to_path_buf() } else { std::env::current_dir()?.join(dest) })
+}
+
+fn url_at_revision(url: &str, rev: &str) -> OsString {
+    if rev.eq_ignore_ascii_case("HEAD") {
+        url_target(url)
+    } else {
+        OsString::from(format!("{}@{rev}", url.trim_end_matches('@')))
+    }
+}
+
 fn truncate_summary(summary: &str, max_bytes: usize) -> String {
     if summary.len() <= max_bytes {
         return summary.to_owned();
@@ -988,7 +1000,7 @@ pub fn list_url(
         argv.extend(args(["-r", rev]));
     }
     argv.push("--".into());
-    argv.push(url_target(url));
+    argv.push(url_at_revision(url, rev));
     let out = svn.run(&argv, REMOTE, Some(cancel))?;
     let mut entries: Vec<RemoteEntry> = xml::lists(&out)?
         .into_iter()
@@ -1027,7 +1039,7 @@ pub fn remote_log(
         argv.extend(args(["-r", &range]));
     }
     argv.push("--".into());
-    argv.push(url_target(url));
+    argv.push(url_at_revision(url, rev));
     let out = svn.run(&argv, REMOTE, Some(cancel))?;
     let log = xml::log(&out)?;
     Ok(log
@@ -1052,12 +1064,26 @@ pub fn cat_url(
     let url = validate_url(url)?;
     let rev = validate_revision(revision)?;
     let svn = Svn::new(ctx, &std::env::temp_dir())?;
+    let target_arg = url_at_revision(url, rev);
+    let mut list_argv = args(["list", "--xml"]);
+    if rev != "HEAD" {
+        list_argv.extend(args(["-r", rev]));
+    }
+    list_argv.push("--".into());
+    list_argv.push(target_arg.clone());
+    if let Ok(list_out) = svn.run(&list_argv, REMOTE, Some(cancel))
+        && let Ok(lists) = xml::lists(&list_out)
+        && let Some(size) = lists.into_iter().flat_map(|(_, items)| items).find_map(|entry| entry.size)
+        && size > MAX_REMOTE_PREVIEW_BYTES as u64
+    {
+        return Err(IdeError::invalid("Remote file exceeds 4 MiB preview limit"));
+    }
     let mut argv = args(["cat"]);
     if rev != "HEAD" {
         argv.extend(args(["-r", rev]));
     }
     argv.push("--".into());
-    argv.push(url_target(url));
+    argv.push(target_arg);
     let bytes = svn.run(&argv, REMOTE, Some(cancel))?;
     if bytes.len() > MAX_REMOTE_PREVIEW_BYTES {
         return Err(IdeError::invalid("Remote file exceeds 4 MiB preview limit"));
@@ -1076,6 +1102,7 @@ pub fn export_url(
     revision: Option<&str>,
     depth: Depth,
     ignore_externals: bool,
+    overwrite: bool,
     ctx: Arc<SvnContext>,
     cancel: &CancellationToken,
     on_line: &dyn Fn(String),
@@ -1085,10 +1112,18 @@ pub fn export_url(
         return Err(IdeError::invalid("Enter a Subversion URL or working copy path to export"));
     }
     let rev = validate_revision(revision)?;
-    let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let abs_dest = resolve_export_dest(dest)?;
+    let parent = abs_dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| IdeError::invalid("Select a valid export destination path"))?;
     std::fs::create_dir_all(parent)?;
     let svn = Svn::new(ctx, parent)?;
-    let mut argv = args(["export", "--force", "--depth", depth.arg()]);
+    let mut argv = args(["export"]);
+    if overwrite {
+        argv.push("--force".into());
+    }
+    argv.extend(args(["--depth", depth.arg()]));
     if ignore_externals {
         argv.push("--ignore-externals".into());
     }
@@ -1096,8 +1131,8 @@ pub fn export_url(
         argv.extend(args(["-r", rev]));
     }
     argv.push("--".into());
-    argv.push(if trimmed.contains("://") { url_target(trimmed) } else { target(Path::new(trimmed)) });
-    argv.push(dest.as_os_str().to_owned());
+    argv.push(if trimmed.contains("://") { url_at_revision(trimmed, rev) } else { target(Path::new(trimmed)) });
+    argv.push(abs_dest.as_os_str().to_owned());
     svn.run_streaming(&argv, REMOTE, Some(cancel), Some(on_line))?;
     Ok(())
 }
@@ -1141,7 +1176,7 @@ pub fn remote_copy(
     argv.push("-F".into());
     argv.push(msg_file.path().into());
     argv.push("--".into());
-    argv.push(url_target(source_url));
+    argv.push(url_at_revision(source_url, rev));
     argv.push(dest_url.into());
     let out = svn.run(&argv, REMOTE, Some(cancel))?;
     Ok(committed_revision(&String::from_utf8_lossy(&out)))
@@ -1321,5 +1356,13 @@ mod tests {
         assert_eq!(merge_revision_args("r105, -c 108").unwrap(), vec!["-c", "105", "-c", "108"]);
         assert!(merge_revision_args("abc").is_err());
         assert!(merge_revision_args(" , ").is_err());
+    }
+
+    #[test]
+    fn resolves_relative_export_destination_before_parent() {
+        let cwd = std::env::current_dir().unwrap();
+        let resolved = resolve_export_dest(Path::new("nested/export-dir")).unwrap();
+        assert_eq!(resolved, cwd.join("nested/export-dir"));
+        assert_eq!(resolved.parent(), Some(cwd.join("nested").as_path()));
     }
 }

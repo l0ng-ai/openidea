@@ -5528,5 +5528,6 @@
   "Exporting…": "Exporting…",
   "Export": "Export",
   "From URL / Path": "From URL / Path",
-  "To directory": "To directory"
+  "To directory": "To directory",
+  "Overwrite existing files": "Overwrite existing files"
 }

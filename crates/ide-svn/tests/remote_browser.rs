@@ -52,7 +52,7 @@ fn remote_browser_list_log_cat_export_and_mutations() {
     // 4. export_url from URL and from WC produces clean unversioned directories (no .svn).
     let exported_url = repo.base.join("export-from-url");
     let lines = std::sync::Mutex::new(Vec::new());
-    export_url(&trunk_url, &exported_url, Some(&rev_v1), Depth::Infinity, false, ctx(), &cancel, &|l| {
+    export_url(&trunk_url, &exported_url, Some(&rev_v1), Depth::Infinity, false, false, ctx(), &cancel, &|l| {
         lines.lock().unwrap().push(l);
     })
     .unwrap();
@@ -61,9 +61,51 @@ fn remote_browser_list_log_cat_export_and_mutations() {
     assert!(exported_url.join("sub/nested.txt").exists());
     assert!(!lines.lock().unwrap().is_empty());
 
+    // Without overwrite, exporting onto an existing target errors instead of replacing it.
+    std::fs::write(exported_url.join("hello.txt"), "local-keep\n").unwrap();
+    assert!(
+        export_url(
+            &hello_url,
+            &exported_url.join("hello.txt"),
+            None,
+            Depth::Infinity,
+            false,
+            false,
+            ctx(),
+            &cancel,
+            &|_| {}
+        )
+        .is_err()
+    );
+    assert_eq!(std::fs::read_to_string(exported_url.join("hello.txt")).unwrap(), "local-keep\n");
+    // With overwrite = true, existing file is replaced.
+    export_url(
+        &hello_url,
+        &exported_url.join("hello.txt"),
+        None,
+        Depth::Infinity,
+        false,
+        true,
+        ctx(),
+        &cancel,
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(exported_url.join("hello.txt")).unwrap(), "v2\n");
+
     let exported_wc_shallow = repo.base.join("export-from-wc-files");
-    export_url(wc.root().to_str().unwrap(), &exported_wc_shallow, None, Depth::Files, false, ctx(), &cancel, &|_| {})
-        .unwrap();
+    export_url(
+        wc.root().to_str().unwrap(),
+        &exported_wc_shallow,
+        None,
+        Depth::Files,
+        false,
+        false,
+        ctx(),
+        &cancel,
+        &|_| {},
+    )
+    .unwrap();
     assert!(exported_wc_shallow.join("hello.txt").exists());
     assert!(!exported_wc_shallow.join("sub").exists());
 
@@ -136,4 +178,39 @@ fn checkout_with_options_respects_revision_depth_and_ignore_externals() {
     .unwrap();
     assert_eq!(std::fs::read_to_string(co_files.join("a.txt")).unwrap(), "second\n");
     assert!(!co_files.join("dir").exists());
+}
+
+#[test]
+fn historical_deleted_paths_and_large_preview_limit() {
+    let Some(repo) = repo() else { return };
+    let cancel = CancellationToken::new();
+    let wc = repo.checkout("wc");
+
+    // Create `gone/secret.txt` and `huge.txt` (> 4 MiB) in r1, then delete `gone` in r2.
+    let secret = write(&wc, "gone/secret.txt", "historical line\n");
+    let huge = wc.root().join("huge.txt");
+    std::fs::write(&huge, vec![b'x'; 4 * 1024 * 1024 + 128]).unwrap();
+    wc.files_added(&[wc.root().join("gone"), secret, huge]).unwrap();
+    let rev1 = commit(&wc, &[], "add gone and huge");
+
+    let gone_dir_url = format!("{}/trunk/gone", repo.url);
+    let gone_file_url = format!("{gone_dir_url}/secret.txt");
+    let huge_url = format!("{}/trunk/huge.txt", repo.url);
+    remote_delete(&gone_dir_url, "remove gone", ctx(), &cancel).unwrap();
+
+    // Deleted at HEAD, but list_url / cat_url / remote_log / export_url work at rev1 via peg revision.
+    let hist_entries = list_url(&gone_dir_url, Some(&rev1), ctx(), &cancel).unwrap();
+    assert_eq!(hist_entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec!["secret.txt"]);
+    assert_eq!(cat_url(&gone_file_url, Some(&rev1), ctx(), &cancel).unwrap(), "historical line\n");
+    let hist_log = remote_log(&gone_file_url, Some(&rev1), 5, ctx(), &cancel).unwrap();
+    assert!(!hist_log.is_empty());
+
+    let hist_export = repo.base.join("hist-export");
+    export_url(&gone_dir_url, &hist_export, Some(&rev1), Depth::Infinity, false, false, ctx(), &cancel, &|_| {})
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(hist_export.join("secret.txt")).unwrap(), "historical line\n");
+
+    // Large file > 4 MiB is rejected by size check.
+    let err = cat_url(&huge_url, None, ctx(), &cancel).unwrap_err();
+    assert!(err.message.contains("4 MiB"), "unexpected error: {}", err.message);
 }

@@ -29,7 +29,7 @@ import { windowBackgroundHex } from "@/workbench/theme";
 import { WindowDialogFrame } from "@/workbench/WindowDialogFrame";
 import { openDialog } from "./dialogs";
 import { progressFraction } from "./model";
-import { SVN_DEPTH_OPTIONS, pickSvnRemoteUrl, validateSvnRevision } from "./svnBrowser";
+import { SVN_DEPTH_OPTIONS, pickSvnRemoteTarget, validateSvnRevision } from "./svnBrowser";
 import logo from "@/assets/openidea-logo.png";
 import styles from "./clone.module.css";
 
@@ -141,13 +141,20 @@ async function defaultParent(): Promise<string> {
 /** Sent by the Get from VCS window to its project window with the cloned folder. */
 export const CLONED = "openidea://clone/cloned";
 
-export function showCloneDialog(initialUrl = "", initialSystem?: "git" | "subversion") {
+export function showCloneDialog(initialUrl = "", initialSystem?: "git" | "subversion", initialRevision = "") {
   if (!isTauri()) {
     notifications().notify({ group: "vcs", level: "warning", title: "Cloning requires the desktop app" });
     return;
   }
   const inPage = () =>
-    openDialog((close) => <CloneDialog onClose={close} initialUrl={initialUrl} initialSystem={initialSystem} />);
+    openDialog((close) => (
+      <CloneDialog
+        onClose={close}
+        initialUrl={initialUrl}
+        initialSystem={initialSystem}
+        initialRevision={initialRevision}
+      />
+    ));
   if (isRemoteWindow() || initialSystem === "subversion") {
     inPage();
     return;
@@ -246,12 +253,14 @@ export function CloneDialog({
   onClose,
   initialUrl,
   initialSystem,
+  initialRevision = "",
   standalone = false,
   onCloned,
 }: {
   onClose: () => void;
   initialUrl: string;
   initialSystem?: "git" | "subversion";
+  initialRevision?: string;
   standalone?: boolean;
   onCloned?: (dir: string) => Promise<void>;
 }) {
@@ -271,7 +280,7 @@ export function CloneDialog({
   const svn = system === "subversion" && sourceId === "url";
   const [shallow, setShallow] = useState(false);
   const [depthInput, setDepthInput] = useState("1");
-  const [svnRevision, setSvnRevision] = useState("");
+  const [svnRevision, setSvnRevision] = useState(initialRevision);
   const [svnDepth, setSvnDepth] = useState<"infinity" | "immediates" | "files" | "empty">("infinity");
   const [svnIgnoreExternals, setSvnIgnoreExternals] = useState(false);
   const [progress, setProgress] = useState<{ line: string; fraction: number | null }>({ line: "", fraction: null });
@@ -488,8 +497,10 @@ export function CloneDialog({
                   className={styles.fieldButtonWide}
                   disabled={busy}
                   onClick={() => {
-                    void pickSvnRemoteUrl(url || undefined).then((picked) => {
-                      if (picked) setUrl(picked);
+                    void pickSvnRemoteTarget(url || undefined, svnRevision.trim() || undefined).then((picked) => {
+                      if (!picked) return;
+                      setUrl(picked.url);
+                      if (picked.revision) setSvnRevision(picked.revision);
                     });
                   }}
                 >

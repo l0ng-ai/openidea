@@ -475,6 +475,7 @@ pub async fn svn_export(
     revision: Option<String>,
     depth: Option<SvnDepth>,
     ignore_externals: Option<bool>,
+    overwrite: Option<bool>,
     on_output: crate::ops::Channel<String>,
 ) -> IdeResult<()> {
     let ctx = svn_context_for_window(host, window);
@@ -489,6 +490,7 @@ pub async fn svn_export(
             revision.as_deref(),
             depth.map(Into::into).unwrap_or_default(),
             ignore_externals.unwrap_or(false),
+            overwrite.unwrap_or(false),
             ctx,
             &cancel,
             &report,

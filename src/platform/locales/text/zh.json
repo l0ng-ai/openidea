@@ -12433,5 +12433,6 @@
   "Exporting…": "正在导出…",
   "Export": "导出",
   "From URL / Path": "源 URL / 路径",
-  "To directory": "目标目录"
+  "To directory": "目标目录",
+  "Overwrite existing files": "覆盖现有文件"
 }

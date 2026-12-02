@@ -1,5 +1,5 @@
 /** Subversion Repository Browser (IDEA's SVN Repositories tool window) & Export dialog. */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import type { Commit, SvnDepth, SvnRemoteEntry } from "@/bindings";
 import { writeClipboardText } from "@/platform/clipboard";
@@ -58,9 +58,18 @@ export function normalizeSvnUrl(url: string): string {
 
 export function joinSvnUrl(base: string, child: string): string {
   const cleanBase = normalizeSvnUrl(base);
-  const cleanChild = child.trim().replace(/^\/+/, "");
-  if (!cleanChild) return cleanBase;
-  return cleanBase.endsWith("/") ? `${cleanBase}${cleanChild}` : `${cleanBase}/${cleanChild}`;
+  const segments = child
+    .trim()
+    .split("/")
+    .filter(Boolean)
+    .map((segment) => encodeURIComponent(segment));
+  if (!segments.length) return cleanBase;
+  const encoded = segments.join("/");
+  return cleanBase.endsWith("/") ? `${cleanBase}${encoded}` : `${cleanBase}/${encoded}`;
+}
+
+function treeCacheKey(url: string, rev: string | null): string {
+  return `${normalizeSvnUrl(url)}@@${rev ?? "HEAD"}`;
 }
 
 function parentUrl(url: string): string {
@@ -123,14 +132,21 @@ export function removeSavedSvnRepoUrl(url: string): string[] {
   return next;
 }
 
-export function openSvnRepositoryBrowser(initialUrl?: string) {
-  openDialog((close) => <SvnRepositoryBrowserDialog initialUrl={initialUrl} onClose={close} />);
+export function openSvnRepositoryBrowser(initialUrl?: string, initialRevision?: string) {
+  openDialog((close) => (
+    <SvnRepositoryBrowserDialog initialUrl={initialUrl} initialRevision={initialRevision} onClose={close} />
+  ));
 }
 
-export function pickSvnRemoteUrl(initialUrl?: string): Promise<string | null> {
+export interface PickedSvnTarget {
+  url: string;
+  revision: string | null;
+}
+
+export function pickSvnRemoteTarget(initialUrl?: string, initialRevision?: string): Promise<PickedSvnTarget | null> {
   return new Promise((resolve) => {
     let settled = false;
-    const finish = (value: string | null, close: () => void) => {
+    const finish = (value: PickedSvnTarget | null, close: () => void) => {
       if (settled) return;
       settled = true;
       close();
@@ -139,15 +155,22 @@ export function pickSvnRemoteUrl(initialUrl?: string): Promise<string | null> {
     openDialog((close) => (
       <SvnRepositoryBrowserDialog
         initialUrl={initialUrl}
-        onPick={(url) => finish(url, close)}
+        initialRevision={initialRevision}
+        onPick={(url, revision) => finish({ url, revision }, close)}
         onClose={() => finish(null, close)}
       />
     ));
   });
 }
 
-export function openSvnExportDialog(initialSource?: string) {
-  openDialog((close) => <SvnExportDialog initialSource={initialSource} onClose={close} />);
+export async function pickSvnRemoteUrl(initialUrl?: string): Promise<string | null> {
+  return (await pickSvnRemoteTarget(initialUrl))?.url ?? null;
+}
+
+export function openSvnExportDialog(initialSource?: string, initialRevision?: string) {
+  openDialog((close) => (
+    <SvnExportDialog initialSource={initialSource} initialRevision={initialRevision} onClose={close} />
+  ));
 }
 
 interface RemoteSelection {
@@ -160,11 +183,13 @@ type DetailTab = "history" | "preview";
 
 export function SvnRepositoryBrowserDialog({
   initialUrl,
+  initialRevision = "",
   onPick,
   onClose,
 }: {
   initialUrl?: string;
-  onPick?: (url: string) => void;
+  initialRevision?: string;
+  onPick?: (url: string, revision: string | null) => void;
   onClose: () => void;
 }) {
   const [roots, setRoots] = useState<string[]>(() => {
@@ -181,11 +206,17 @@ export function SvnRepositoryBrowserDialog({
     if (trimmed) addSavedSvnRepoUrl(trimmed);
   }, [initialUrl]);
 
-  const [revision, setRevision] = useState("");
+  const [revision, setRevision] = useState(initialRevision);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const expandedRef = useRef(expanded);
+  useEffect(() => {
+    expandedRef.current = expanded;
+  }, [expanded]);
   const [childrenByUrl, setChildrenByUrl] = useState<Record<string, SvnRemoteEntry[]>>({});
   const [loadingUrls, setLoadingUrls] = useState<Set<string>>(() => new Set());
   const [treeErrors, setTreeErrors] = useState<Record<string, string>>({});
+  const reqSeqRef = useRef(new Map<string, number>());
+  const nextSeqRef = useRef(0);
   const [selected, setSelected] = useState<RemoteSelection | null>(() =>
     activeRoot ? { url: activeRoot, kind: "dir", name: activeRoot } : null,
   );
@@ -209,33 +240,43 @@ export function SvnRepositoryBrowserDialog({
 
   const revInvalid = validateSvnRevision(revision);
   const effectiveRev = !revInvalid && revision.trim() ? revision.trim() : null;
+  const isHistorical = Boolean(effectiveRev && effectiveRev.toUpperCase() !== "HEAD");
   const activeClean = normalizeSvnUrl(activeRoot);
+  const activeRootKey = activeClean ? treeCacheKey(activeClean, effectiveRev) : "";
   const rootLoadKey = activeClean && !revInvalid ? `${activeClean}::${effectiveRev ?? "HEAD"}::${reloadTick}` : "";
 
   const fetchDir = useCallback(
     (url: string) => {
       const clean = normalizeSvnUrl(url);
       if (!clean || revInvalid) return;
-      setLoadingUrls((prev) => new Set(prev).add(clean));
+      const rev = effectiveRev;
+      const cacheKey = treeCacheKey(clean, rev);
+      const seq = (nextSeqRef.current += 1);
+      reqSeqRef.current.set(cacheKey, seq);
+
+      setLoadingUrls((prev) => new Set(prev).add(cacheKey));
       setTreeErrors((prev) => {
-        if (!(clean in prev)) return prev;
+        if (!(cacheKey in prev)) return prev;
         const copy = { ...prev };
-        delete copy[clean];
+        delete copy[cacheKey];
         return copy;
       });
-      logConsole("cmd", `svn list --xml ${effectiveRev ? `-r ${effectiveRev} ` : ""}${clean}`);
-      void call(commands.svnListUrl(nextRequestId(), clean, effectiveRev))
+      logConsole("cmd", `svn list --xml ${rev ? `-r ${rev} ` : ""}${clean}`);
+      void call(commands.svnListUrl(nextRequestId(), clean, rev))
         .then((entries) => {
-          setChildrenByUrl((prev) => ({ ...prev, [clean]: entries }));
+          if (reqSeqRef.current.get(cacheKey) !== seq) return;
+          setChildrenByUrl((prev) => ({ ...prev, [cacheKey]: entries }));
         })
         .catch((e) => {
-          setTreeErrors((prev) => ({ ...prev, [clean]: errorMessage(e) }));
+          if (reqSeqRef.current.get(cacheKey) !== seq) return;
+          setTreeErrors((prev) => ({ ...prev, [cacheKey]: errorMessage(e) }));
         })
         .finally(() => {
+          if (reqSeqRef.current.get(cacheKey) !== seq) return;
           setLoadingUrls((prev) => {
-            if (!prev.has(clean)) return prev;
+            if (!prev.has(cacheKey)) return prev;
             const next = new Set(prev);
-            next.delete(clean);
+            next.delete(cacheKey);
             return next;
           });
         });
@@ -243,35 +284,47 @@ export function SvnRepositoryBrowserDialog({
     [effectiveRev, revInvalid],
   );
 
-  // Load the active repository root whenever activeRoot, revision, or reloadTick changes.
+  // Load the active repository root (and any expanded subdirectories) whenever activeRoot, revision, or reloadTick changes.
   useEffect(() => {
     if (!rootLoadKey || !activeClean) return;
     let alive = true;
+    const rev = effectiveRev;
+    const cacheKey = treeCacheKey(activeClean, rev);
+    const seq = (nextSeqRef.current += 1);
+    reqSeqRef.current.set(cacheKey, seq);
     const req = nextRequestId();
-    logConsole("cmd", `svn list --xml ${effectiveRev ? `-r ${effectiveRev} ` : ""}${activeClean}`);
-    void call(commands.svnListUrl(req, activeClean, effectiveRev))
+    logConsole("cmd", `svn list --xml ${rev ? `-r ${rev} ` : ""}${activeClean}`);
+    void call(commands.svnListUrl(req, activeClean, rev))
       .then((entries) => {
-        if (!alive) return;
+        if (!alive || reqSeqRef.current.get(cacheKey) !== seq) return;
         setExpanded((prev) => new Set(prev).add(activeClean));
-        setChildrenByUrl((prev) => ({ ...prev, [activeClean]: entries }));
+        setChildrenByUrl((prev) => ({ ...prev, [cacheKey]: entries }));
         setTreeErrors((prev) => {
-          if (!(activeClean in prev)) return prev;
+          if (!(cacheKey in prev)) return prev;
           const next = { ...prev };
-          delete next[activeClean];
+          delete next[cacheKey];
           return next;
         });
         setRootStatus({ key: rootLoadKey, error: null });
       })
       .catch((e) => {
-        if (!alive) return;
+        if (!alive || reqSeqRef.current.get(cacheKey) !== seq) return;
         const msg = errorMessage(e);
-        setTreeErrors((prev) => ({ ...prev, [activeClean]: msg }));
+        setTreeErrors((prev) => ({ ...prev, [cacheKey]: msg }));
         setRootStatus({ key: rootLoadKey, error: msg });
       });
+
+    for (const expandedUrl of expandedRef.current) {
+      const cleanExpanded = normalizeSvnUrl(expandedUrl);
+      if (cleanExpanded && cleanExpanded !== activeClean) {
+        fetchDir(cleanExpanded);
+      }
+    }
+
     return () => {
       alive = false;
     };
-  }, [activeClean, effectiveRev, rootLoadKey]);
+  }, [activeClean, effectiveRev, rootLoadKey, fetchDir]);
 
   const previewKey =
     detailTab === "preview" && selected?.kind === "file" && !revInvalid
@@ -327,7 +380,7 @@ export function SvnRepositoryBrowserDialog({
         next.delete(clean);
       } else {
         next.add(clean);
-        if (!childrenByUrl[clean]) fetchDir(clean);
+        if (!childrenByUrl[treeCacheKey(clean, effectiveRev)]) fetchDir(clean);
       }
       return next;
     });
@@ -362,7 +415,7 @@ export function SvnRepositoryBrowserDialog({
   const currentUrl = selected?.url || activeRoot;
 
   const checkoutTarget = (targetUrl: string) => {
-    void import("./clone").then((m) => m.showCloneDialog(targetUrl, "subversion"));
+    void import("./clone").then((m) => m.showCloneDialog(targetUrl, "subversion", effectiveRev ?? ""));
   };
 
   const createRemoteFolder = async (baseUrl: string) => {
@@ -445,11 +498,11 @@ export function SvnRepositoryBrowserDialog({
     const dirTarget = entry.kind === "dir" ? entry.url : parentUrl(entry.url);
     showContextMenu({ x: e.clientX, y: e.clientY }, [
       { label: "Checkout…", run: () => checkoutTarget(entry.url) },
-      { label: "Export…", run: () => openSvnExportDialog(entry.url) },
+      { label: "Export…", run: () => openSvnExportDialog(entry.url, effectiveRev ?? undefined) },
       { kind: "separator" },
-      { label: "Branch or Tag…", run: () => void copyRemoteItem(entry.url) },
-      { label: "New Folder…", run: () => void createRemoteFolder(dirTarget) },
-      { label: "Delete…", run: () => void deleteRemoteItem(entry.url) },
+      { label: "Branch or Tag…", disabled: isHistorical, run: () => void copyRemoteItem(entry.url) },
+      { label: "New Folder…", disabled: isHistorical, run: () => void createRemoteFolder(dirTarget) },
+      { label: "Delete…", disabled: isHistorical, run: () => void deleteRemoteItem(entry.url) },
       { kind: "separator" },
       {
         label: "Copy URL",
@@ -467,7 +520,7 @@ export function SvnRepositoryBrowserDialog({
     if (!activeClean) return rows;
     const walk = (url: string, depth: number) => {
       if (!expanded.has(url)) return;
-      const children = childrenByUrl[url] ?? [];
+      const children = childrenByUrl[treeCacheKey(url, effectiveRev)] ?? [];
       for (const child of children) {
         const clean = joinSvnUrl(url, child.name);
         const revLabel = child.revision !== null ? `r${child.revision}` : "";
@@ -488,9 +541,9 @@ export function SvnRepositoryBrowserDialog({
     });
     walk(activeClean, 1);
     return rows;
-  }, [activeClean, expanded, childrenByUrl]);
+  }, [activeClean, expanded, childrenByUrl, effectiveRev]);
 
-  const rootLoading = !!rootLoadKey && rootStatus.key !== rootLoadKey && !childrenByUrl[activeClean];
+  const rootLoading = !!rootLoadKey && rootStatus.key !== rootLoadKey && !childrenByUrl[activeRootKey];
   const previewLoading = !!previewKey && previewState.key !== previewKey;
   const historyLoading = !!historyKey && historyState.key !== historyKey;
 
@@ -502,7 +555,7 @@ export function SvnRepositoryBrowserDialog({
           role: "default",
           disabled: !currentUrl,
           onClick: () => {
-            if (currentUrl) onPick(currentUrl);
+            if (currentUrl) onPick(currentUrl, effectiveRev);
           },
         },
       ]
@@ -568,10 +621,10 @@ export function SvnRepositoryBrowserDialog({
               <Button onClick={() => checkoutTarget(currentUrl)}>
                 <T>Checkout…</T>
               </Button>
-              <Button onClick={() => openSvnExportDialog(currentUrl)}>
+              <Button onClick={() => openSvnExportDialog(currentUrl, effectiveRev ?? undefined)}>
                 <T>Export…</T>
               </Button>
-              <Button onClick={() => void createRemoteFolder(selectedDirTarget)}>
+              <Button disabled={isHistorical} onClick={() => void createRemoteFolder(selectedDirTarget)}>
                 <T>New Folder…</T>
               </Button>
             </>
@@ -599,9 +652,10 @@ export function SvnRepositoryBrowserDialog({
                 ) : (
                   treeRows.map(({ entry, depth, meta }) => {
                     const isExpanded = expanded.has(entry.url);
-                    const isLoading = loadingUrls.has(entry.url);
+                    const entryKey = treeCacheKey(entry.url, effectiveRev);
+                    const isLoading = loadingUrls.has(entryKey);
                     const isSelected = selected?.url === entry.url;
-                    const err = treeErrors[entry.url];
+                    const err = treeErrors[entryKey];
                     return (
                       <div key={entry.url}>
                         <div
@@ -727,19 +781,30 @@ export function SvnRepositoryBrowserDialog({
   );
 }
 
-export function SvnExportDialog({ initialSource = "", onClose }: { initialSource?: string; onClose: () => void }) {
+export function SvnExportDialog({
+  initialSource = "",
+  initialRevision = "",
+  onClose,
+}: {
+  initialSource?: string;
+  initialRevision?: string;
+  onClose: () => void;
+}) {
   const [source, setSource] = useState(initialSource);
   const [dest, setDest] = useState("");
-  const [revision, setRevision] = useState("");
+  const [revision, setRevision] = useState(initialRevision);
   const [depth, setDepth] = useState<SvnDepth>("infinity");
   const [ignoreExternals, setIgnoreExternals] = useState(false);
+  const [overwrite, setOverwrite] = useState(false);
   const [log, setLog] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const browseRemote = async () => {
-    const picked = await pickSvnRemoteUrl(source || undefined);
-    if (picked) setSource(picked);
+    const picked = await pickSvnRemoteTarget(source || undefined, revision.trim() || undefined);
+    if (!picked) return;
+    setSource(picked.url);
+    if (picked.revision) setRevision(picked.revision);
   };
 
   const browseDest = async () => {
@@ -783,7 +848,7 @@ export function SvnExportDialog({ initialSource = "", onClose }: { initialSource
       if (trimmed) setLog((prev) => [...prev, trimmed]);
     };
     try {
-      await call(commands.svnExport(req, src, dst, rev, depth, ignoreExternals, channel));
+      await call(commands.svnExport(req, src, dst, rev, depth, ignoreExternals, overwrite, channel));
       notifications().notify({
         group: "vcs",
         level: "info",
@@ -872,6 +937,7 @@ export function SvnExportDialog({ initialSource = "", onClose }: { initialSource
           />
         </div>
         <Checkbox checked={ignoreExternals} disabled={busy} onChange={setIgnoreExternals} label="Ignore externals" />
+        <Checkbox checked={overwrite} disabled={busy} onChange={setOverwrite} label="Overwrite existing files" />
         {log.length > 0 && <div className={styles.logBox}>{log.join("\n")}</div>}
         {error && <div className={commonStyles.error}>{error}</div>}
       </div>

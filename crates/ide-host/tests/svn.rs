@@ -1253,6 +1253,7 @@ async fn remote_browser_export_checkout_options_and_restricted_mode() {
         Some("2".into()),
         Some(svn::SvnDepth::Files),
         Some(true),
+        Some(false),
         ide_host::ops::Channel::new(move |line: String| seen.lock().push(line)),
     )
     .await
