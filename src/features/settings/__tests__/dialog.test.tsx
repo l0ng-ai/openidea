@@ -85,6 +85,27 @@ async function openDialog(page?: string) {
 }
 
 describe("Settings dialog", () => {
+  it("applies a whole-number code insight file size limit from Editor General", async () => {
+    const dialog = await openDialog("editor.general");
+    const limit = within(dialog).getByLabelText("Maximum file size for code insight");
+    const apply = within(dialog).getByRole("button", { name: "Apply" });
+    expect(limit).toHaveValue("5");
+    expect(within(dialog).getByText("Reopen files to apply the new limit.")).toBeInTheDocument();
+
+    for (const invalid of ["0", "51", "2.5"]) {
+      fireEvent.change(limit, { target: { value: invalid } });
+      expect(limit).toHaveAttribute("aria-invalid", "true");
+      fireEvent.blur(limit);
+      expect(limit).toHaveValue("5");
+      expect(apply).toBeDisabled();
+    }
+    fireEvent.change(limit, { target: { value: "10" } });
+    expect(settingsSet).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(apply));
+    expect(settingsSet).toHaveBeenCalledWith("global", "editor.maxCodeInsightFileSizeMb", "10");
+    expect(validateSettings(useProject.getState().settings).editor.maxCodeInsightFileSizeMb).toBe(10);
+  });
+
   it("copies the current Settings page path through the IDEA action", async () => {
     expect(getAction("settings.copyPath")).toMatchObject({
       title: "Copy Settings Path",

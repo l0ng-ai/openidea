@@ -949,6 +949,36 @@ mod tests {
     }
 
     #[test]
+    fn maven_compile_goal_overrides_are_loaded_per_project_and_can_be_cleared() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let project = tmp.path().join("project");
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::write(
+            project.join(".openidea/settings.toml"),
+            "[languages.java.maven]\nignoredCompileGoals = [\"org.apache.maven.plugins:maven-jar-plugin:jar\"]\n",
+        )
+        .unwrap();
+        let store = SettingsStore::load(&cfg, Some(&project));
+        assert_eq!(
+            store.effective().languages.java.maven.ignored_compile_goals,
+            ["org.apache.maven.plugins:maven-jar-plugin:jar"]
+        );
+        assert!(!store.effective().languages.java.maven.delegate_build);
+        assert!(
+            SettingsStore::load(&cfg, Some(&other)).effective().languages.java.maven.ignored_compile_goals.is_empty()
+        );
+        store
+            .set(SettingsScope::Global, "languages.java.maven.ignoredCompileGoals", json!(["org.example:checks:check"]))
+            .unwrap();
+        store.set(SettingsScope::Project, "languages.java.maven.ignoredCompileGoals", json!([])).unwrap();
+        assert!(
+            SettingsStore::load(&cfg, Some(&project)).effective().languages.java.maven.ignored_compile_goals.is_empty()
+        );
+    }
+
+    #[test]
     fn the_interpreter_list_and_its_view_options_are_user_settings() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = tmp.path().join("cfg");
@@ -1174,6 +1204,25 @@ mod tests {
 
         let reloaded = SettingsStore::load(&cfg, Some(&proj)).effective();
         assert_eq!(reloaded, store.effective());
+    }
+
+    #[test]
+    fn code_insight_limit_validates_both_layers_and_survives_reload() {
+        let cfg = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(cfg.path(), Some(project.path()));
+        let key = "editor.maxCodeInsightFileSizeMb";
+        let limit = |s: Settings| serde_json::to_value(s).unwrap()["editor"]["maxCodeInsightFileSizeMb"].clone();
+        assert_eq!(limit(store.effective()), json!(5));
+        assert_eq!(limit(store.set(SettingsScope::Global, key, json!(1)).unwrap()), json!(1));
+        assert_eq!(limit(store.set(SettingsScope::Project, key, json!(50)).unwrap()), json!(50));
+        store.set(SettingsScope::Project, "editor.tabSize", json!(8)).unwrap();
+        for bad in [json!(0), json!(51), json!(1.5), json!("10")] {
+            let settings = store.set(SettingsScope::Project, key, bad).unwrap();
+            assert_eq!(settings.editor.tab_size, 8);
+            assert_eq!(limit(settings), json!(5));
+        }
+        assert_eq!(limit(SettingsStore::load(cfg.path(), Some(project.path())).effective()), json!(5));
     }
 
     #[test]
