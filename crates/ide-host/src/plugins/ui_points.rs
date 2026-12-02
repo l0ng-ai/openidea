@@ -1117,10 +1117,18 @@ pub(super) fn run_config_type(pkg: &Package, decl: toml::Value) -> Result<UiDecl
     {
         return Err(format!("{what}: `height` is {}–{} pixels", RUN_CONFIG_HEIGHT.start(), RUN_CONFIG_HEIGHT.end()));
     }
-    if let Some(cmd) = &d.command
-        && (cmd.trim().is_empty() || cmd.len() > 256 || cmd.contains(['\0', '\r', '\n']))
-    {
-        return Err(format!("{what}: `command` is 1–256 bytes without controls"));
+    if let Some(cmd) = &d.command {
+        let trimmed = cmd.trim();
+        if trimmed != cmd
+            || trimmed.is_empty()
+            || trimmed.len() > 256
+            || trimmed.chars().any(|c| c.is_whitespace() || c.is_control() || "|&;<>$`()".contains(c))
+            || (trimmed.contains(['/', '\\']) && !Path::new(trimmed).is_absolute())
+        {
+            return Err(format!(
+                "{what}: `command` must be a 1–256 byte program name or absolute path without whitespace or shell syntax"
+            ));
+        }
     }
     if !d.args.is_empty() && d.command.is_none() {
         return Err(format!("{what}: `args` requires `command`"));
@@ -2070,6 +2078,8 @@ title = \"Prepare\"\n"
             (format!("{minimal}height = 119\n"), "120–1200"),
             (format!("{minimal}height = 1201\n"), "120–1200"),
             (format!("{minimal}args = [\"--port\"]\n"), "requires `command`"),
+            (format!("{minimal}command = \"java -jar\"\n"), "`command`"),
+            (format!("{minimal}command = \"./bin/tool\"\n"), "`command`"),
             (format!("{minimal}prepareCommand = \"missing\"\n"), "not declared"),
             (format!("{minimal}icon = \"terminal\"\niconDark = \"icons/tomcat_dark.svg\"\n"), "`iconDark`"),
             (format!("{minimal}defaults = {{ \"\" = \"1\" }}\n"), "`defaults`"),

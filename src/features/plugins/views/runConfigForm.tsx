@@ -131,7 +131,7 @@ export function applyRunConfigPatch(config: RunConfig, rawPatch: unknown, templa
   if ("env" in rawPatch) {
     if (!isPlainObject(rawPatch.env)) throw new Error("env must be an object");
     const entries = Object.entries(rawPatch.env);
-    if (entries.length > 256) throw new Error("env may contain at most 256 variables");
+    if (entries.length > 64) throw new Error("env may contain at most 64 variables");
     const env: Record<string, string> = {};
     for (const [k, v] of entries) {
       if (!k || k.length > 256 || /[=\s\0]/.test(k)) throw new Error(`invalid env variable name: ${k}`);

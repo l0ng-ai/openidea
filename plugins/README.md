@@ -2654,6 +2654,22 @@ the staged `RunConfig` draft (including `params`, `command`, `args`, `cwd`, `env
 `debugAdapter`, and `name`), surface validation errors that block OK/Apply/Run,
 and resize embedded forms.
 
+**Process grants and host launch checks.** Every launch (Run, Debug, and any
+`stopCommand`) goes through host-owned plugin authorization:
+
+- Declare and obtain `process:<program>` for both the executable launched on
+  Run/Debug (`command`, whether set in the manifest, form `patch()`, or
+  `prepareCommand`) and any program named by `stopCommand`. The host resolves
+  the exact pinned binary via the grant ledger before starting or debugging.
+- `stopCommand` is parsed as `<program> [args...]` without a shell, invokes the
+  approved binary directly, and re-verifies its `process:` grant and file pin
+  at Stop time (rejected if revoked or changed, though process termination still
+  proceeds).
+- `env` may only add non-inherited variables (replacing inherited variables such
+  as `PATH` or loader variables such as `LD_PRELOAD` / `DYLD_INSERT_LIBRARIES`
+  is refused, capped at 64 entries), and `cwd` must stay inside the trusted
+  project root.
+
 ### Web frame PTYs (API 1.3)
 
 Packages requiring `engines.openidea = "^1.3"` can exchange JSON strings through

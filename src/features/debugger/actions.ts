@@ -490,7 +490,10 @@ async function startConfig(arg: unknown) {
     await startJavaConfig(config, root, origin ?? config, show);
     return;
   }
-  if (config.kind === "plugin") config = await call(commands.pluginPrepareDebugRun(config));
+  const sessionOrigin = origin ?? config;
+  if (config.kind === "plugin" || config.kind.startsWith("plugin:") || config.id.startsWith("plugin:")) {
+    config = await call(commands.pluginPrepareDebugRun(config));
+  }
   const dotnet = config.kind === "dotnet" && config.debugAdapter === "netcoredbg";
   const prepared = dotnet ? await call(commands.runDotnetResolve(config, true)) : config;
   // php-debug starts the PHP chosen in Settings unless the command names one.
@@ -512,7 +515,7 @@ async function startConfig(arg: unknown) {
   await maybeEditorService()
     ?.saveAll()
     .catch(() => undefined);
-  await startSession(launch, { runConfig: origin ?? config, show });
+  await startSession(launch, { runConfig: sessionOrigin, show });
   await xdebugCheck;
 }
 
