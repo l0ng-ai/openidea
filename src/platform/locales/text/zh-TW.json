@@ -665,7 +665,6 @@
   "Trusted locations": "受信任的位置",
   "Revoke Trust": "撤銷信任",
   "Project Trust": "專案信任",
-  "Security": "安全",
   "Remove Trusted Location": "移除受信任的位置",
   "Cannot determine the module for main class '{value}'": "無法確定主類別 '{value}' 所屬的模組",
   "Java module '{value}' is not imported. Wait for Java project import to finish. If it still fails, check the run configuration's module and whether it is included in the parent Maven or Gradle build, or open its folder as a project.": "Java 模組 '{value}' 尚未匯入。請等待 Java 專案匯入完成。如果仍然失敗，請檢查執行組態選擇的模組，以及該模組是否已包含在父級 Maven 或 Gradle 建置中，或將其資料夾作為專案開啟。",

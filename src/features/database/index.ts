@@ -222,7 +222,7 @@ export function activate(): () => void {
         unregisterConsolesRoot = registerProjectViewRoot({
           id: "db-consoles",
           label: tx("Database Consoles"),
-          icon: "db-folder",
+          icon: "database",
           path,
           order: 20,
           scope: "scratches",
