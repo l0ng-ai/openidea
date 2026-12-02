@@ -53,3 +53,6 @@
   flex-direction: row;
   align-items: center;
 }
+.advisory {
+  color: var(--danger);
+}

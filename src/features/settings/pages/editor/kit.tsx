@@ -10,7 +10,7 @@ import clsx from "clsx";
 import { Checkbox, Input, T, type SelectOption } from "@/ui";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
-import { NumberInput, Row, SearchLabel, Section, Select } from "../../components/Form";
+import { FormGroup, NumberInput, Row, SearchLabel, Section, Select } from "../../components/Form";
 import { useLabelMatch, usePageContext, useSetting } from "../../components/context";
 import type { PageSpec } from "../spec";
 import styles from "./Editor.module.css";
@@ -67,6 +67,7 @@ export interface EditorPageDef {
   keywords?: string[];
   projectScope?: boolean;
   sections: EditorSection[];
+  alignFields?: boolean;
   /** Rendered below the sections (previews, tables). */
   footer?: ComponentType;
 }
@@ -324,18 +325,15 @@ export function ItemView({ item }: { item: Item }) {
   }
 }
 
-export function EditorSections({ sections }: { sections: EditorSection[] }) {
-  return (
-    <>
-      {sections.map((s, i) => (
-        <Section key={s.title ?? i} title={s.title}>
-          {s.items.map((item, j) => (
-            <ItemView key={itemKey(item, j)} item={item} />
-          ))}
-        </Section>
+export function EditorSections({ sections, alignFields }: Pick<EditorPageDef, "sections" | "alignFields">) {
+  const body = sections.map((s, i) => (
+    <Section key={s.title ?? i} title={s.title} stackFields={alignFields}>
+      {s.items.map((item, j) => (
+        <ItemView key={itemKey(item, j)} item={item} />
       ))}
-    </>
-  );
+    </Section>
+  ));
+  return alignFields ? <FormGroup className={styles.alignedFields}>{body}</FormGroup> : <>{body}</>;
 }
 
 /** Search texts of an item tree (labels, option labels, custom keywords). */
@@ -365,7 +363,7 @@ export function editorPage(def: EditorPageDef): PageSpec {
   const Footer = def.footer;
   const Page = () => (
     <div className={styles.page}>
-      <EditorSections sections={def.sections} />
+      <EditorSections sections={def.sections} alignFields={def.alignFields} />
       {Footer && <Footer />}
     </div>
   );

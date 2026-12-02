@@ -2,12 +2,14 @@
  * A remote window whose connection ends on its own (network loss, sleep, the host or its server
  * went away): marks it lost, reconnects a few times in the background, then offers Reconnect.
  */
+import { executeAction } from "@/platform/actions";
 import { onIdeEvent } from "@/platform/ipc";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { reconnectRemote, useRemote } from "@/platform/remote";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
+import { openDevContainerConfig } from "@/workbench/devcontainerResources";
 
 /** Waits before each automatic attempt, as VS Code Remote and Gateway retry with back-off. */
 export const RETRY_DELAYS_MS = [2_000, 5_000, 15_000];
@@ -33,6 +35,28 @@ function notifyLost(host: string, error?: unknown, takenOver = false) {
           ? tx`Your project is still running on ${host}. This window will not reconnect automatically.`
           : undefined,
     actions: [{ label: tx("Reconnect"), run: () => void reconnectNow() }],
+  });
+}
+
+function notifyOomKilled(message: string, configPath: string | null | undefined, localFolder: string | null) {
+  const actions: Array<{ label: string; run: () => void }> = [];
+  if (configPath) {
+    actions.push({
+      label: tx("Open Configuration"),
+      run: () => void openDevContainerConfig(configPath, localFolder),
+    });
+  }
+  actions.push(
+    { label: tx("Open Services"), run: () => void executeAction("services.show") },
+    { label: tx("Reconnect"), run: () => void reconnectNow() },
+  );
+  notifications().notify({
+    key: KEY,
+    group: "remote",
+    level: "error",
+    title: tx("Dev container ran out of memory"),
+    body: message,
+    actions,
   });
 }
 
@@ -109,6 +133,12 @@ export function installReconnect(
     const takenOver = e.takenOver === true;
     const run = ++generation;
     useRemote.setState({ lost: e.host, takenOver });
+    if (!takenOver && e.oomMessage) {
+      clearPassive();
+      const localFolder = state.session.target.kind === "devContainer" ? state.session.target.folder : null;
+      notifyOomKilled(e.oomMessage, e.oomConfigPath, localFolder);
+      return;
+    }
     if (!takenOver) {
       void retry(e.host, run, wait).then(() => {
         if (run === generation && useRemote.getState().lost === e.host && !useRemote.getState().takenOver) {

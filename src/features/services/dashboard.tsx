@@ -53,6 +53,12 @@ import {
 } from "./ops";
 import { openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToContainerComposeSource, openComposeFile } from "./composeSource";
+import {
+  ContainerOomBanner,
+  ContainerResourcesSection,
+  isContainerOomKilled,
+  useDevContainerResourceStatus,
+} from "./containerResources";
 import { containerOp, endpointOf, errorMessage, useServices } from "./store";
 import { useServicesTree } from "./tree";
 import styles from "./Services.module.css";
@@ -335,6 +341,10 @@ export interface ParsedContainerInspect {
   privileged: boolean;
   pid: number | null;
   exitCode: number | null;
+  oomKilled: boolean;
+  cpuLimit: number | null;
+  memoryLimitBytes: number | null;
+  memorySwapBytes: number | null;
   startedAt: string;
   finishedAt: string;
   healthStatus: string | null;
@@ -416,6 +426,15 @@ export function parseContainerInspect(raw: string | null, fallbackPorts = ""): P
       (hostConfig.PortBindings as Record<string, unknown> | undefined) ??
       null;
 
+    const nanoCpus = typeof hostConfig.NanoCpus === "number" ? hostConfig.NanoCpus : 0;
+    const cpuQuota = typeof hostConfig.CpuQuota === "number" ? hostConfig.CpuQuota : 0;
+    const cpuPeriod =
+      typeof hostConfig.CpuPeriod === "number" && hostConfig.CpuPeriod > 0 ? hostConfig.CpuPeriod : 100_000;
+    const cpuLimit = nanoCpus > 0 ? nanoCpus / 1_000_000_000 : cpuQuota > 0 ? cpuQuota / cpuPeriod : null;
+    const memoryLimitBytes = typeof hostConfig.Memory === "number" && hostConfig.Memory > 0 ? hostConfig.Memory : null;
+    const memorySwapBytes =
+      typeof hostConfig.MemorySwap === "number" && hostConfig.MemorySwap > 0 ? hostConfig.MemorySwap : null;
+
     return {
       created: typeof obj.Created === "string" ? obj.Created : "",
       imageId: typeof obj.Image === "string" ? obj.Image : "",
@@ -424,6 +443,10 @@ export function parseContainerInspect(raw: string | null, fallbackPorts = ""): P
       privileged: hostConfig.Privileged === true,
       pid: typeof state.Pid === "number" && state.Pid > 0 ? state.Pid : null,
       exitCode: typeof state.ExitCode === "number" ? state.ExitCode : null,
+      oomKilled: state.OOMKilled === true,
+      cpuLimit,
+      memoryLimitBytes,
+      memorySwapBytes,
       startedAt: typeof state.StartedAt === "string" ? state.StartedAt : "",
       finishedAt: typeof state.FinishedAt === "string" ? state.FinishedAt : "",
       healthStatus: typeof health.Status === "string" ? health.Status : null,
@@ -1080,6 +1103,8 @@ export function ContainerDashboard({
 
   const { byId: statsById, loading: statsLoading } = useLiveContainerStats(conn, running ? container.id : "");
   const stats = running ? (statsById[container.id] ?? null) : null;
+  const devStatus = useDevContainerResourceStatus(conn, container);
+  const oomKilled = isContainerOomKilled(running, inspect, devStatus);
 
   const mountedVolumesKey = useMemo(() => {
     const names = inspect?.mounts.length
@@ -1144,6 +1169,8 @@ export function ContainerDashboard({
         </OpButton>
       </div>
 
+      <ContainerOomBanner container={container} running={running} inspect={inspect} devStatus={devStatus} />
+
       <SectionBanner>
         <T>Container Overview</T>
       </SectionBanner>
@@ -1162,6 +1189,7 @@ export function ContainerDashboard({
         <PropRow label={<T>Status</T>}>
           <span className={styles.inlineRow}>
             <StatusBadge state={container.state} text={container.status || container.state} />
+            {oomKilled && <StatusBadge state="dead" text="OOM killed" />}
             {inspect?.healthStatus && <StatusBadge state={inspect.healthStatus} text={inspect.healthStatus} />}
             {inspect?.exitCode !== null && inspect?.exitCode !== undefined && !running && (
               <span className={styles.mutedMeta}>Exit code {inspect.exitCode}</span>
@@ -1245,50 +1273,17 @@ export function ContainerDashboard({
         </PropRow>
       </div>
 
-      {running && (
-        <>
-          <SectionBanner>
-            <T>Resource Usage</T>
-          </SectionBanner>
-          {stats ? (
-            <div className={styles.propList}>
-              <PropRow label={<T>CPU</T>}>
-                <div className={styles.metricBlock}>
-                  <span className={styles.mono}>{stats.cpuPerc}</span>
-                  <LineProgress percent={cpuPct} />
-                </div>
-              </PropRow>
-              <PropRow label={<T>Memory</T>}>
-                <div className={styles.metricBlock}>
-                  <span className={styles.mono}>
-                    {stats.memUsage} ({stats.memPerc})
-                  </span>
-                  <LineProgress percent={memPair?.percent ?? parsePercent(stats.memPerc)} />
-                </div>
-              </PropRow>
-              <PropRow label={<T>Network I/O</T>} hidden={!stats.netIo}>
-                <span className={styles.mono}>{stats.netIo}</span>
-              </PropRow>
-              <PropRow label={<T>Block I/O</T>} hidden={!stats.blockIo}>
-                <span className={styles.mono}>{stats.blockIo}</span>
-              </PropRow>
-              <PropRow label={<T>PIDs</T>} hidden={!stats.pids}>
-                <span className={styles.mono}>{stats.pids}</span>
-              </PropRow>
-            </div>
-          ) : (
-            <div className={styles.emptySection}>
-              {statsLoading ? (
-                <>
-                  <Spinner size={12} /> <T>Loading…</T>
-                </>
-              ) : (
-                <T>Metrics unavailable</T>
-              )}
-            </div>
-          )}
-        </>
-      )}
+      <ContainerResourcesSection
+        container={container}
+        running={running}
+        stats={stats}
+        statsLoading={statsLoading}
+        inspect={inspect}
+        devStatus={devStatus}
+        cpuPercent={cpuPct}
+        memoryPercent={memPair?.percent ?? (stats ? parsePercent(stats.memPerc) : 0)}
+        renderProgress={(pct) => <LineProgress percent={pct} />}
+      />
 
       <SectionBanner>
         <T>Port Bindings</T>

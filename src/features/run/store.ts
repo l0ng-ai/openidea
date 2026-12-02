@@ -78,7 +78,7 @@ import { typeFor } from "./types";
 import { agentName } from "./agentConfig";
 import { loadRunTemplates } from "./runTemplates";
 import { startedServer } from "@/platform/serverPort";
-import { tomcatBrowserUrl } from "./tomcat";
+import { isTomcatStartupLine, tomcatBrowserUrl } from "./tomcat";
 import { gradleBootLaunch, gradleDelegation, gradleTestLaunch } from "./gradleRun";
 import { openUrl } from "./navigate";
 import { tx, txPart } from "@/platform/i18n";
@@ -1118,7 +1118,7 @@ async function startRunIn(
   if (options.onSystemLine) rt.systemListeners.push(options.onSystemLine);
   let browserOpened = false;
   rt.lineListeners.push((line) => {
-    if (config.kind === "tomcat" && /Server startup in/.test(line)) {
+    if (config.kind === "tomcat" && isTomcatStartupLine(line)) {
       patchSession(sessionId, { httpPort: Number(config.params?.httpPort || "8080") });
       if (!check && !browserOpened && config.params?.openBrowser === "true") {
         browserOpened = true;
@@ -1194,7 +1194,12 @@ async function startRunIn(
       typeFor(launch.kind)?.prepareLaunch ??
       (frameworkFor(launch) === "cypress" ? typeFor("cypress")?.prepareLaunch : undefined);
     if (prepare) {
-      launch = await prepare(launch);
+      launch = await prepare(launch, {
+        report: (text, kind = "system") => {
+          enqueue(sessionId, { kind, text });
+          flush(sessionId);
+        },
+      });
       if (!check && launch.kind === "tomcat") useRun.setState({ activeSession: sessionId });
       if (runtimes.get(sessionId)?.generation !== generation) return getSession(sessionId) ?? null;
     }
