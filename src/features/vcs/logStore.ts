@@ -19,7 +19,7 @@ import {
   type LogOptions,
 } from "./logOptions";
 import { clearConsole, errorMessage } from "./ops";
-import { currentRepo, currentRepoRoot, repoName, repoOf, useVcs } from "./store";
+import { currentRepo, currentRepoRoot, repoName, repoOf, useVcs, vcsKindOf } from "./store";
 import { chooseLogCommit } from "./CommitChooser";
 import { presentLogGraph } from "./logPresentation";
 import { toggleBookmark, updateBookmarks, useBookmarks } from "@/features/search/bookmarks/store";
@@ -1383,10 +1383,14 @@ export async function revealCommit(id: string, repo = currentRepo(), tab = "log"
       state.selected === selected
     );
   };
+  const allowPrefix = vcsKindOf(repo) !== "subversion";
   const find = () =>
     useGitLog
       .getState()
-      .commits.find((c) => (!repo || !commitRepo(c) || commitRepo(c) === repo) && (c.id === id || c.id.startsWith(id)));
+      .commits.find(
+        (c) =>
+          (!repo || !commitRepo(c) || commitRepo(c) === repo) && (c.id === id || (allowPrefix && c.id.startsWith(id))),
+      );
   const waitReload = async () => {
     await reloadLog();
     // The log's first mount may replace this request with its own initial load.

@@ -761,8 +761,8 @@ export const commands = {
 	/**  Python class facts for the inheritance inspections: tree-sitter, no language server. */
 	docPythonFacts: (doc: DocId) => typedError<PythonFacts, IdeError>(__TAURI_INVOKE("doc_python_facts", { doc })),
 	/**
-	 *  Rearrange Code: the edits that put the document's class members in arrangement order (Python
-	 *  for now); none when they already are or the language has no arrangement.
+	 *  Rearrange Code: the edits that put the document's class members in arrangement order (Python,
+	 *  TypeScript and JavaScript); none when they already are or the language has no arrangement.
 	 */
 	docRearrange: (doc: DocId) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("doc_rearrange", { doc })),
 	/**  Load Changes from Disk: discards the buffer's unsaved changes and reads its file again. */
@@ -2386,6 +2386,8 @@ export const commands = {
 	svnProperties: (path: string) => typedError<SvnProperty[], IdeError>(__TAURI_INVOKE("svn_properties", { path })),
 	/**  VCS › Subversion › Relocate: the same repository at a new URL (another host or scheme). */
 	svnRelocate: (repo: string | null, url: string) => typedError<null, IdeError>(__TAURI_INVOKE("svn_relocate", { repo, url })),
+	/**  Reads a changed path at a fixed revision without requiring a checkout of that path. */
+	svnRepositoryFileAt: (repo: string, path: string, revision: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("svn_repository_file_at", { repo, path, revision })),
 	svnRepositoryInfo: (repo: string | null) => typedError<SvnRepositoryInfo, IdeError>(__TAURI_INVOKE("svn_repository_info", { repo })),
 	/**  Subversion Log › Reverse Merge Revision (`svn merge -c -REV`). */
 	svnRevertRevision: (repo: string | null, request: RequestId, revision: number, onOutput: Channel<string>) => typedError<SvnMergeResult, IdeError>(__TAURI_INVOKE("svn_revert_revision", { repo, request, revision, onOutput })),
@@ -16073,6 +16075,11 @@ export type SaveAutomationInput_Deserialize = {
 	memoryOverrides?: AgentMemoryOverrides_Deserialize | null,
 	trigger: AutomationTrigger,
 	allowAgentSchedule?: boolean,
+	/**
+	 *  When `true` on an update, explicitly discards any pending agent-scheduled
+	 *  `next_run_override_ms` / `next_prompt_override` and reverts to the regular `trigger`.
+	 */
+	clearOverride?: boolean,
 	misfirePolicy?: AutomationMisfirePolicy | null,
 	disableAfterMs?: number | null,
 	maxRuns?: number | null,
@@ -16094,6 +16101,11 @@ export type SaveAutomationInput_Serialize = {
 	memoryOverrides?: AgentMemoryOverrides_Serialize | null,
 	trigger: AutomationTrigger,
 	allowAgentSchedule: boolean,
+	/**
+	 *  When `true` on an update, explicitly discards any pending agent-scheduled
+	 *  `next_run_override_ms` / `next_prompt_override` and reverts to the regular `trigger`.
+	 */
+	clearOverride?: boolean,
 	misfirePolicy?: AutomationMisfirePolicy | null,
 	disableAfterMs?: number | null,
 	maxRuns?: number | null,

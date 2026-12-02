@@ -1,10 +1,18 @@
-//! Rearrange Code: class members in arrangement order. Python only for now: within each class,
-//! `__new__` / `__init__` / `__post_init__`, other dunder methods, public, `_protected`, then
-//! `__private` methods, each group in its original order. The docstring and class attributes
-//! before the first method stay put; a method moves with its decorators and the comment lines
-//! directly above it; definitions sharing a name (property accessors, `@overload` stubs) move
-//! together. A class is left alone when moving could change it: other statements or standalone
-//! comments among its methods, or a decorator, default or annotation naming another method.
+//! Rearrange Code: class members in arrangement order, each group in its original order.
+//!
+//! Python: within each class, `__new__` / `__init__` / `__post_init__`, other dunder methods,
+//! public, `_protected`, then `__private` methods. The docstring and class attributes before the
+//! first method stay put; a method moves with its decorators and the comment lines directly above
+//! it; definitions sharing a name (property accessors, `@overload` stubs) move together. A class is
+//! left alone when moving could change it: other statements or standalone comments among its
+//! methods, or a decorator, default or annotation naming another method.
+//!
+//! TypeScript and JavaScript: the constructor, then static methods, then instance methods, each
+//! public, protected, then private (`private` or `#name`). Fields and static blocks before the
+//! first method stay put, since their initializers run in order. A method moves with its
+//! decorators and the comments directly above it; overload signatures and a getter/setter pair
+//! move together. A class is left alone when a field, static block or index signature sits among
+//! its methods, a method name is computed (evaluated in order), or a decorator names another method.
 
 use crate::{LanguageId, Syntax};
 use std::ops::Range;
@@ -14,8 +22,10 @@ impl Syntax {
     /// `text` with its class members rearranged; `None` when nothing moves, the text has syntax
     /// errors, or the language has no arrangement.
     pub fn rearranged(&self, lang: &LanguageId, text: &str) -> Option<String> {
-        self.analyze(lang, text, |g, tree, text| {
-            (g.spec.name == "python").then(|| python_rearranged(tree.root_node(), text)).flatten()
+        self.analyze(lang, text, |g, tree, text| match g.spec.name {
+            "python" => rearranged_classes(tree.root_node(), text, Arrangement::Python),
+            "typescript" | "tsx" | "javascript" => rearranged_classes(tree.root_node(), text, Arrangement::Script),
+            _ => None,
         })
     }
 }
@@ -29,9 +39,16 @@ struct Change {
     order: Vec<usize>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Arrangement {
+    Python,
+    /// TypeScript, TSX and JavaScript.
+    Script,
+}
+
 /// Every class of the parsed `text` rearranged in one pass: a moved method carries the classes
 /// rearranged inside it.
-fn python_rearranged(root: Node, text: &str) -> Option<String> {
+fn rearranged_classes(root: Node, text: &str, arrangement: Arrangement) -> Option<String> {
     if root.has_error() {
         return None;
     }
@@ -40,14 +57,15 @@ fn python_rearranged(root: Node, text: &str) -> Option<String> {
     'walk: loop {
         let node = cursor.node();
         // An empty block (`if x:` with nothing under it) is an error the parser lets through.
-        if node.kind() == "block" && node.named_child_count() == 0 {
+        if arrangement == Arrangement::Python && node.kind() == "block" && node.named_child_count() == 0 {
             return None;
         }
-        if node.kind() == "class_definition"
-            && let Some(change) = class_change(node, text)
-        {
-            changes.push(change);
-        }
+        let change = match (arrangement, node.kind()) {
+            (Arrangement::Python, "class_definition") => class_change(node, text),
+            (Arrangement::Script, "class_body") => script_class_change(node, text),
+            _ => None,
+        };
+        changes.extend(change);
         if cursor.goto_first_child() {
             continue;
         }
@@ -147,10 +165,12 @@ fn directly_above(above: &[Node], node: Node, text: &str) -> bool {
     })
 }
 
-/// A comment that marks a position rather than describing a method (`# region`, `# fmt: off`).
+/// A comment that marks a position rather than describing a method (`# region`, `//#region`,
+/// `# fmt: off`, `// prettier-ignore`).
 fn is_marker(comment: Node, text: &str) -> bool {
-    let body = text[comment.byte_range()].trim_start_matches('#').trim_start();
-    ["region", "endregion", "fmt:", "yapf:", "isort:", "<editor-fold", "</editor-fold"]
+    let body = text[comment.byte_range()].trim_start_matches(['#', '/', '*']).trim_start();
+    let body = body.strip_prefix('#').unwrap_or(body);
+    ["region", "endregion", "fmt:", "yapf:", "isort:", "<editor-fold", "</editor-fold", "prettier-ignore"]
         .iter()
         .any(|m| body.starts_with(m))
 }
@@ -270,6 +290,153 @@ fn class_change(class: Node, text: &str) -> Option<Change> {
         gaps.push(pair[0].end..pair[1].start);
     }
     Some(Change { region: methods[0].start..methods.last()?.end, methods, gaps, order })
+}
+
+/// A TypeScript / JavaScript class member that moves: a method, an overload signature or an
+/// abstract method.
+fn is_script_method(member: Node) -> bool {
+    matches!(member.kind(), "method_definition" | "method_signature" | "abstract_method_signature")
+}
+
+/// Arrangement group of a TypeScript / JavaScript method, and its name; `None` for a computed name.
+fn script_group<'a>(member: Node, text: &'a str) -> Option<(u8, bool, &'a str)> {
+    let name = member.child_by_field_name("name")?;
+    if !matches!(name.kind(), "property_identifier" | "private_property_identifier" | "string" | "number") {
+        return None;
+    }
+    let name = &text[name.byte_range()];
+    let mut cursor = member.walk();
+    let mut is_static = false;
+    let mut visibility = 0;
+    for child in member.children(&mut cursor) {
+        match child.kind() {
+            "static" => is_static = true,
+            "accessibility_modifier" => {
+                visibility = match &text[child.byte_range()] {
+                    "protected" => 1,
+                    "private" => 2,
+                    _ => 0,
+                }
+            }
+            _ => {}
+        }
+    }
+    if name.starts_with('#') {
+        visibility = 2;
+    }
+    let group = match (name, is_static) {
+        ("constructor", false) => 0,
+        (_, true) => 1 + visibility,
+        (_, false) => 4 + visibility,
+    };
+    Some((group, is_static, name))
+}
+
+/// Whether the comments and decorators `attached` lead into `member`: each on the line right above
+/// the next (a decorator may share its line), the first one starting its line.
+fn leads_into(attached: &[Node], member: Node, text: &str) -> bool {
+    let mut next = member;
+    for prev in attached.iter().rev() {
+        let same_line = prev.kind() == "decorator" && prev.end_position().row == next.start_position().row;
+        if !same_line && prev.end_position().row + 1 != next.start_position().row {
+            return false;
+        }
+        next = *prev;
+    }
+    starts_line(next, text)
+}
+
+/// The methods of a TypeScript / JavaScript class body in arrangement order; `None` when they
+/// already are or moving them could change the class.
+fn script_class_change(body: Node, text: &str) -> Option<Change> {
+    let mut cursor = body.walk();
+    let members: Vec<Node> = body.named_children(&mut cursor).collect();
+    let first = members.iter().position(|m| is_script_method(*m))?;
+    if members.iter().any(|m| m.kind() == "comment" && is_marker(*m, text)) {
+        return None;
+    }
+    let attachable = |m: &Node| matches!(m.kind(), "comment" | "decorator");
+    let mut lead = first;
+    while lead > 0 && attachable(&members[lead - 1]) && leads_into(&members[lead - 1..first], members[first], text) {
+        lead -= 1;
+    }
+    // (member, group, static, name, first line, decorators)
+    let column = members[lead].start_position().column;
+    let mut methods = Vec::new();
+    let mut attached: Vec<Node> = members[lead..first].to_vec();
+    let mut previous_row = None;
+    for member in &members[first..] {
+        // A comment after a member on its last line is part of that member's lines.
+        if member.kind() == "comment" && previous_row == Some(member.start_position().row) {
+            continue;
+        }
+        if attachable(member) {
+            attached.push(*member);
+            continue;
+        }
+        previous_row = Some(member.end_position().row);
+        // A field, static block or index signature among the methods stays where it is: leave the class.
+        if !is_script_method(*member) {
+            return None;
+        }
+        let (group, is_static, name) = script_group(*member, text)?;
+        let head = attached.first().copied().unwrap_or(*member);
+        if head.start_position().column != column || !leads_into(&attached, *member, text) {
+            return None;
+        }
+        let mut cursor = member.walk();
+        let mut decorators: Vec<Node> = attached.iter().copied().filter(|n| n.kind() == "decorator").collect();
+        decorators.extend(member.children(&mut cursor).filter(|c| c.kind() == "decorator"));
+        methods.push((*member, group, is_static, name, head, decorators));
+        attached.clear();
+    }
+    if !attached.is_empty() {
+        return None;
+    }
+    // Decorators run while the class is defined: one naming another method stays below it.
+    for (_, _, _, name, _, decorators) in &methods {
+        let others: Vec<&str> = methods.iter().map(|m| m.3).filter(|n| n != name).collect();
+        let names_other = decorators.iter().any(|d| {
+            any_in(*d, |n| {
+                matches!(n.kind(), "identifier" | "property_identifier") && others.contains(&&text[n.byte_range()])
+            })
+        });
+        if names_other {
+            return None;
+        }
+    }
+    // Adjacent overloads and accessor pairs are one block, spacing inside it kept.
+    let mut blocks: Vec<(u8, bool, &str, Range<usize>)> = Vec::new();
+    for (member, group, is_static, name, head, _) in &methods {
+        let range = line_start(text, head.start_byte())..line_end(text, member.end_byte());
+        match blocks.last_mut() {
+            Some(last) if last.1 == *is_static && last.2 == *name => last.3.end = range.end,
+            _ => blocks.push((*group, *is_static, name, range)),
+        }
+    }
+    // Same-named blocks elsewhere join the first one.
+    let mut units: Vec<(u8, bool, &str, Vec<usize>)> = Vec::new();
+    for (i, (group, is_static, name, _)) in blocks.iter().enumerate() {
+        match units.iter_mut().find(|u| u.1 == *is_static && u.2 == *name) {
+            Some(unit) => unit.3.push(i),
+            None => units.push((*group, *is_static, name, vec![i])),
+        }
+    }
+    units.sort_by_key(|u| u.0);
+    let order: Vec<usize> = units.into_iter().flat_map(|u| u.3).collect();
+    if order.iter().enumerate().all(|(i, &m)| i == m) {
+        return None;
+    }
+    let ranges: Vec<Range<usize>> = blocks.into_iter().map(|b| b.3).collect();
+    let mut gaps = Vec::new();
+    for pair in ranges.windows(2) {
+        // Only blank lines between methods; anything else stays with the class.
+        if pair[0].end > pair[1].start || !text[pair[0].end..pair[1].start].trim().is_empty() {
+            return None;
+        }
+        gaps.push(pair[0].end..pair[1].start);
+    }
+    Some(Change { region: ranges[0].start..ranges.last()?.end, methods: ranges, gaps, order })
 }
 
 #[cfg(test)]
@@ -396,5 +563,111 @@ mod tests {
         assert_eq!(rearranged(&class.repeat(3000)), Some(sorted.repeat(3000)));
         // Linear: well under a second in release builds; a reparse per class took minutes.
         assert!(started.elapsed().as_secs() < 30);
+    }
+
+    fn script(lang: &str, text: &str) -> Option<String> {
+        Syntax::default().rearranged(&LanguageId::new(lang), text)
+    }
+
+    #[test]
+    fn typescript_methods_follow_constructor_static_then_instance_by_visibility() {
+        let text = r#"class Store {
+  private items: string[] = [];
+  static count = 0;
+
+  @log()
+  private load(): void {}
+
+  // Adds one.
+  add(item: string): void;
+  add(items: string[]): void;
+  add(x: string | string[]) {}
+
+  protected get size() { return 1; }
+  protected set size(v: number) {}
+
+  static create(): Store { return new Store(); }
+
+  #secret() {}
+
+  constructor(readonly name: string) {}
+
+  private static reset() {}
+}
+"#;
+        let expected = r#"class Store {
+  private items: string[] = [];
+  static count = 0;
+
+  constructor(readonly name: string) {}
+
+  static create(): Store { return new Store(); }
+
+  private static reset() {}
+
+  // Adds one.
+  add(item: string): void;
+  add(items: string[]): void;
+  add(x: string | string[]) {}
+
+  protected get size() { return 1; }
+  protected set size(v: number) {}
+
+  @log()
+  private load(): void {}
+
+  #secret() {}
+}
+"#;
+        assert_eq!(script("typescript", text).as_deref(), Some(expected));
+        assert_eq!(script("typescript", expected), None);
+    }
+
+    #[test]
+    fn javascript_and_jsx_classes_are_rearranged_too() {
+        let text = "class A {\n  #p() {}\n  render() { return <div />; }\n  static of() {}\n  constructor() {}\n}\n";
+        let expected =
+            "class A {\n  constructor() {}\n  static of() {}\n  render() { return <div />; }\n  #p() {}\n}\n";
+        assert_eq!(script("javascript", text).as_deref(), Some(expected));
+        assert_eq!(script("javascriptreact", text).as_deref(), Some(expected));
+        let tsx = "const A = class {\n  b() { return <B />; }\n  constructor() {}\n};\n";
+        let tsx_expected = "const A = class {\n  constructor() {}\n  b() { return <B />; }\n};\n";
+        assert_eq!(script("typescriptreact", tsx).as_deref(), Some(tsx_expected));
+    }
+
+    #[test]
+    fn script_classes_that_could_change_are_left_alone() {
+        for text in [
+            // A field among the methods: its initializer runs in order.
+            "class A {\n  b() {}\n  x = 1;\n  constructor() {}\n}\n",
+            // A static block among the methods.
+            "class A {\n  b() {}\n  static {}\n  constructor() {}\n}\n",
+            // A computed name is evaluated in order.
+            "class A {\n  [key]() {}\n  constructor() {}\n}\n",
+            // A decorator naming another method.
+            "class A {\n  @bind(A.prototype.b) a() {}\n  constructor() {}\n  b() {}\n}\n",
+            // A region marker.
+            "class A {\n  // #region helpers\n  b() {}\n  // #endregion\n  constructor() {}\n}\n",
+            // Two members on one line.
+            "class A {\n  b() {} constructor() {}\n}\n",
+            // A syntax error anywhere in the file.
+            "class A {\n  b() {}\n  constructor() {}\n}\nlet = ;\n",
+        ] {
+            assert_eq!(script("typescript", text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn decorators_on_the_method_line_and_trailing_comments_move_with_their_method() {
+        let text = "class A {\n  @log b() {} // second\n  constructor() {}\n}\n";
+        let expected = "class A {\n  constructor() {}\n  @log b() {} // second\n}\n";
+        assert_eq!(script("typescript", text).as_deref(), Some(expected));
+        assert_eq!(script("javascript", text).as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn static_and_instance_methods_with_one_name_stay_separate() {
+        let text = "class A {\n  of() {}\n  static of() {}\n}\n";
+        assert_eq!(script("typescript", text).as_deref(), Some("class A {\n  static of() {}\n  of() {}\n}\n"));
     }
 }

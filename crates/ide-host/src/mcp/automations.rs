@@ -528,6 +528,7 @@ Never modifies OS login-service settings (`autoStartService`) or global approval
                 .or_else(|| existing.as_ref().map(|e| e.allow_agent_schedule))
                 .unwrap_or(false);
             let allow_agent_schedule = call.flag("allowAgentSchedule", default_allow_self_schedule)?;
+            let clear_override = call.flag("clearOverride", false)?;
 
             let workspace = AutomationWorkspace::Project {
                 root: IpcPath(root),
@@ -541,7 +542,15 @@ Never modifies OS login-service settings (`autoStartService`) or global approval
             crate::automations::check_workspace_trust(&host, &workspace).map_err(IdeError::invalid)?;
             let now = host.automations.now_ms();
             let next_ms = trigger.next_run_after(now)?;
-            if enabled && matches!(trigger, AutomationTrigger::OneShot { .. }) && next_ms.is_none() {
+            let preserves_future_override = existing.as_ref().is_some_and(|e| {
+                enabled
+                    && allow_agent_schedule
+                    && !clear_override
+                    && e.trigger == trigger
+                    && max_runs.is_none_or(|max| e.run_count < max)
+                    && e.next_run_override_ms.is_some_and(|ms| ms > now && disable_after_ms.is_none_or(|exp| ms < exp))
+            });
+            if enabled && matches!(trigger, AutomationTrigger::OneShot { .. }) && next_ms.is_none() && !preserves_future_override {
                 return Err(IdeError::invalid("one-shot timestamp must be in the future when enabled"));
             }
 
@@ -595,6 +604,7 @@ Never modifies OS login-service settings (`autoStartService`) or global approval
                 memory_overrides: existing.as_ref().and_then(|e| e.memory_overrides.clone()),
                 trigger,
                 allow_agent_schedule,
+                clear_override,
                 misfire_policy,
                 disable_after_ms,
                 max_runs,
@@ -633,6 +643,11 @@ Never modifies OS login-service settings (`autoStartService`) or global approval
         "allowAgentSchedule",
         ParamType::Boolean,
         "Allow runs of this automation to call `schedule_next_run` to set their own next firing time and prompt without interactive confirmation (default false)",
+    ))
+    .param(Param::optional(
+        "clearOverride",
+        ParamType::Boolean,
+        "On updates, explicitly clear any pending agent-scheduled `nextRunOverrideMs` and `nextPromptOverride` (default false; non-schedule edits otherwise preserve a valid future override)",
     ))
     .schema_param(
         "isolation",
@@ -744,8 +759,13 @@ Always asks for confirmation in an open project window first (even in MCP brave 
                             .map_err(IdeError::invalid)?;
                     }
                     if action == "enable" {
-                        let next = auto.trigger.next_run_after(host.automations.now_ms())?;
-                        if matches!(auto.trigger, AutomationTrigger::OneShot { .. }) && next.is_none() {
+                        let now = host.automations.now_ms();
+                        let next = auto.trigger.next_run_after(now)?;
+                        let has_future_override = auto.next_run_override_ms.is_some_and(|ms| ms > now);
+                        if matches!(auto.trigger, AutomationTrigger::OneShot { .. })
+                            && next.is_none()
+                            && !has_future_override
+                        {
                             return Err(IdeError::invalid(
                                 "one-shot timestamp is in the past; update its schedule before enabling",
                             ));
@@ -906,8 +926,8 @@ pub(super) fn run_schedule_next_run_sync(
 fn schedule_next_run() -> Tool {
     Tool::new(
         "schedule_next_run",
-        "Schedules a one-time next-run override (`nextRunOverrideMs` and optional `nextPromptOverride`) for the currently executing Agent Automation without human confirmation, or clears any pending override (`done: true`) so the regular schedule continues (leaving `manual` automations idle).
-Keeps the automation's configured `trigger` and base `prompt` intact, works only during an active scheduled run of an automation with `allowAgentSchedule` enabled, enforces a 60-second minimum delay, and respects `maxRuns` and `disableAfterMs` limits.",
+        "Schedules a one-time next-run override (`nextRunOverrideMs` and optional `nextPromptOverride`) for the currently executing Agent Automation without human confirmation, or clears any pending override (`done: true`) so the regular schedule continues (leaving `manual` automations idle and disabling elapsed `oneShot` automations).
+Keeps the automation's configured `trigger` and base `prompt` intact, works only during an active scheduled run of an automation with `allowAgentSchedule` enabled (including `oneShot` seed runs, which auto-disable once a run completes without scheduling a follow-up), enforces a 60-second minimum delay, and respects `maxRuns` and `disableAfterMs` limits.",
         |call| async move {
             let host = call.host();
             let h = host.clone();

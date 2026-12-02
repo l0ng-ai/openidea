@@ -1255,9 +1255,10 @@ mod tests {
     #[test]
     fn plugin_stop_command_parser_rejects_shell_syntax() {
         assert_eq!(parse_plugin_stop_command("catalina stop").unwrap(), ("catalina".into(), vec!["stop".into()]));
+        let program = if cfg!(windows) { r"C:\tomcat\bin\catalina.bat" } else { "/opt/tomcat/bin/catalina" };
         assert_eq!(
-            parse_plugin_stop_command(r#""/opt/tomcat/bin/catalina" stop --force 'now'"#).unwrap(),
-            ("/opt/tomcat/bin/catalina".into(), vec!["stop".into(), "--force".into(), "now".into()])
+            parse_plugin_stop_command(&format!(r#""{program}" stop --force 'now'"#)).unwrap(),
+            (program.into(), vec!["stop".into(), "--force".into(), "now".into()])
         );
         for bad in [
             "",

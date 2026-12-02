@@ -162,7 +162,7 @@ const optimizeImports = async (v: EditorView) => {
   });
 };
 
-/** Rearrange Code: class members in arrangement order (Python), as one undo step. */
+/** Rearrange Code: class members in arrangement order (Python, TypeScript, JavaScript), as one undo step. */
 async function rearrange(view: EditorView) {
   const doc = docOf(view);
   if (!doc || doc.readOnly) return;
@@ -404,7 +404,7 @@ export function registerLspActions(): () => void {
       keywords: ["stylelint", "lint", "css", "fix all"],
     }),
     editorAction("code.rearrange", "Rearrange Code", "Code", rearrange, {
-      when: `${EDITOR_WHEN} && editorLangId == python`,
+      when: `${EDITOR_WHEN} && (editorLangId == python || editorLangId == typescript || editorLangId == typescriptreact || editorLangId == javascript || editorLangId == javascriptreact)`,
       keywords: ["arrange", "sort", "members", "methods", "order"],
     }),
     editorAction("code.optimizeImports", "Optimize Imports", "Code", optimizeImports, {

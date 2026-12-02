@@ -58,7 +58,7 @@ import { logOptions, useLogOptions } from "../logOptions";
 import { openLogTab, updateLogOptions, useGitLog } from "../logStore";
 import { KIND_COLOR, dirName, fileCount, renameFrom, type EffectiveKind } from "../model";
 import { commitKey, commitRepo } from "../multiRoot";
-import { currentRepo, repoName } from "../store";
+import { currentRepo, repoName, useVcsKind } from "../store";
 import { CommitMessage } from "./CommitMessage";
 import { useDropdownMenu, useReadOnlyLog } from "./logHooks";
 import { PANE_STYLE, toggle } from "./shared";
@@ -107,6 +107,7 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
   const many = chosen.length > 1;
   const idsKey = chosen.map(commitKey).join(" ");
   const commitRoot = commit ? commitRepo(commit) : null;
+  const kind = useVcsKind(commitRoot);
   const [result, setResult] = useState<{
     key: string;
     files: LogChange[] | null;
@@ -124,7 +125,7 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
   const diffLocation = modal && savedLocation === "editor" ? "right" : savedLocation;
   const showLineStats = useLogOptions((s) => s.showLineStats);
   const filters = useGitLog((s) => s.filters);
-  const filesKey = JSON.stringify([idsKey, fromParents, parentIndex, commitRoot, showLineStats]);
+  const filesKey = JSON.stringify([idsKey, fromParents, parentIndex, commitRoot, kind, showLineStats]);
   const files = result?.key === filesKey ? result.files : null;
   const error = result?.key === filesKey ? result.error : null;
 
@@ -132,7 +133,7 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
     if (!idsKey) return;
     let alive = true;
     const load = (async () => {
-      if (many) {
+      if (many || kind === "subversion") {
         const roots = [...new Set(chosen.map(commitRepo))];
         return (
           await Promise.all(
@@ -185,7 +186,7 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [idsKey, fromParents, parentIndex, commitRoot, filesKey, many, readOnly, showLineStats]);
+  }, [idsKey, fromParents, parentIndex, commitRoot, filesKey, kind, many, readOnly, showLineStats]);
 
   const groupByDirectory = useLogOptions((s) => s.groupByDirectory);
   const [selectedKeys, setSelectedKeys] = useState<ReadonlySet<string>>(() => new Set());

@@ -123,7 +123,7 @@ async function installAutomationDesktopHarness(page: import("@playwright/test").
         for (const a of automations) {
           a.unreadRuns = runs.filter((r) => r.automationId === a.id && r.unread).length;
         }
-        const activeSchedules = automations.filter((a) => a.enabled && a.trigger.kind !== "manual").length;
+        const activeSchedules = automations.filter((a) => autoMod.isAutomationActivelyScheduled(a)).length;
         const unreadRuns = runs.filter((r) => r.unread).length;
         const needsInputRuns = runs.filter((r) => r.status === "needsInput").length;
         const runningRuns = runs.filter((r) => r.status === "running").length;
@@ -173,10 +173,28 @@ async function installAutomationDesktopHarness(page: import("@playwright/test").
       };
       handlers.agent_automation_save = ({ input }) => {
         const req = input as SaveAutomationInput_Deserialize;
-        const nextList = autoMod.previewTriggerBrowser(req.trigger, Date.now(), 1);
         const now = Date.now();
+        const regularNext = autoMod.previewTriggerBrowser(req.trigger, now, 1)[0] ?? null;
         const idx = req.id ? automations.findIndex((a) => a.id === req.id) : -1;
         const prev = idx >= 0 ? automations[idx] : undefined;
+        const allowSelf = req.allowAgentSchedule ?? false;
+        const triggerUnchanged = Boolean(prev && autoMod.triggersEqual(prev.trigger, req.trigger));
+        const maxRunsReached = req.maxRuns != null && (prev?.runCount ?? 0) >= req.maxRuns;
+        const preservedOverride =
+          prev &&
+          req.enabled &&
+          allowSelf &&
+          !req.clearOverride &&
+          triggerUnchanged &&
+          !maxRunsReached &&
+          prev.nextRunOverrideMs != null &&
+          prev.nextRunOverrideMs > now &&
+          (req.disableAfterMs == null || prev.nextRunOverrideMs < req.disableAfterMs)
+            ? prev.nextRunOverrideMs
+            : null;
+        if (req.enabled && preservedOverride == null && req.trigger.kind === "oneShot" && regularNext == null) {
+          throw { kind: "invalid", message: "one-shot timestamp must be in the future when enabled", detail: null };
+        }
         const saved: AgentAutomation_Serialize = {
           id: prev?.id ?? `auto-${seq++}`,
           name: req.name,
@@ -201,11 +219,13 @@ async function installAutomationDesktopHarness(page: import("@playwright/test").
           skillOverrides: req.skillOverrides ?? {},
           memoryOverrides: req.memoryOverrides ?? null,
           trigger: req.trigger,
-          allowAgentSchedule: req.allowAgentSchedule ?? false,
+          allowAgentSchedule: allowSelf,
           misfirePolicy: req.misfirePolicy ?? null,
           disableAfterMs: req.disableAfterMs ?? null,
           maxRuns: req.maxRuns ?? null,
-          nextRunMs: req.enabled ? (nextList[0] ?? null) : null,
+          nextRunOverrideMs: preservedOverride,
+          nextPromptOverride: preservedOverride != null ? (prev?.nextPromptOverride ?? null) : null,
+          nextRunMs: req.enabled ? (preservedOverride ?? regularNext) : null,
           runCount: prev?.runCount ?? 0,
           unreadRuns: prev?.unreadRuns ?? 0,
           createdMs: prev?.createdMs ?? now,
@@ -229,6 +249,17 @@ async function installAutomationDesktopHarness(page: import("@playwright/test").
         automations = automations.filter((a) => a.id !== id);
         runs = runs.filter((r) => r.automationId !== id);
         window.__ipc.emit({ type: "automationsChanged" });
+        return null;
+      };
+      handlers.__test_set_override = ({ id, nextRunOverrideMs, nextPromptOverride, trigger }) => {
+        const found = automations.find((a) => a.id === id);
+        if (found) {
+          if (trigger) found.trigger = trigger as AutomationTrigger;
+          found.nextRunOverrideMs = (nextRunOverrideMs as number | null) ?? null;
+          found.nextPromptOverride = (nextPromptOverride as string | null) ?? null;
+          if (found.nextRunOverrideMs != null) found.nextRunMs = found.nextRunOverrideMs;
+          window.__ipc.emit({ type: "automationsChanged" });
+        }
         return null;
       };
       handlers.agent_automation_pause_all = () => {
@@ -281,7 +312,7 @@ async function installAutomationDesktopHarness(page: import("@playwright/test").
             }
           : {
               id: taskId,
-              title: `${found.name} (#${found.runCount})`,
+              title: found.continuity === "sameTask" ? found.name : `${found.name} (#${found.runCount})`,
               provider: found.provider,
               status: needsApproval ? "needsInput" : "ready",
               isolation: found.workspace.kind === "project" ? found.workspace.isolation : "local",
@@ -556,7 +587,7 @@ test("supports SameTask rolling continuity, NeedsInput approval flow, and sideba
   });
 
   const editor = page.getByTestId("automations-editor");
-  // 1) Create a completed clean automation (NewTask) and run it once -> completed & read
+  // 1) Create a completed clean automation (NewTask) and run it TWICE -> #1 and #2 both completed & read
   await editor.getByRole("button", { name: "New Automation" }).click();
   let dialog = page.getByRole("dialog", { name: "New Automation" });
   await dialog.getByLabel("Name").fill("Quiet Clean Sweep");
@@ -564,8 +595,16 @@ test("supports SameTask rolling continuity, NeedsInput approval flow, and sideba
   await dialog.getByRole("button", { name: "Create Automation" }).click();
   await editor.getByRole("button", { name: "Run Now" }).first().click();
 
-  // Return to Automations and mark read so Quiet Clean Sweep (#1) is completed + read
   await page.getByTestId("automation-provenance-banner").getByRole("button", { name: "Open Automation" }).click();
+  await editor.getByRole("tab", { name: /Schedules/ }).click();
+  await editor.getByRole("button", { name: "Run Now" }).first().click();
+
+  // Return to Automations and mark read so Quiet Clean Sweep #1 & #2 are both completed + read
+  await page
+    .getByTestId("automation-provenance-banner")
+    .locator("visible=true")
+    .getByRole("button", { name: "Open Automation" })
+    .click();
   await editor.getByRole("tab", { name: /Run History/ }).click();
   await editor.getByRole("button", { name: "Mark All as Read" }).click();
   await editor.getByRole("tab", { name: /Schedules/ }).click();
@@ -593,30 +632,39 @@ test("supports SameTask rolling continuity, NeedsInput approval flow, and sideba
   await editor.getByRole("button", { name: "Run Now" }).first().click();
   await expect(visibleBanner).toContainText("#2");
 
-  // Check sidebar task tree under default filter ("Active & Needs Input"):
-  // Manual task + NeedsInput automated task are shown; completed read automated task is hidden!
+  // Check sidebar task tree under default filter ("Latest & Active"):
+  // - Escalated automated NeedsInput task (`Rolling PR Labeler #2`) appears in Needs Input with Automated cue
+  // - Manual task stays in Ready to Review
+  // - Dedicated Automations group shows latest completed run (`Quiet Clean Sweep #2`), hiding older `#1`
   const taskTree = page.getByRole("tree", { name: "Agent tasks" });
+  await expect(taskTree).toContainText("Needs Input");
+  await expect(taskTree).toContainText("Ready to Review");
+  await expect(taskTree).toContainText("Automations");
   await expect(taskTree).toContainText("Refactor auth middleware");
-  await expect(taskTree).toContainText("Rolling PR Labeler (#1)");
-  await expect(taskTree).not.toContainText("Quiet Clean Sweep (#1)");
+  await expect(taskTree).toContainText("Rolling PR Labeler");
+  await expect(taskTree.locator('[data-tree-key="g:automated"]')).toBeVisible();
+  await expect(taskTree).toContainText("Quiet Clean Sweep");
+  await expect(taskTree.locator('[role="treeitem"]', { hasText: "Quiet Clean Sweep" })).toHaveCount(1);
+  await expect(taskTree.locator('[role="treeitem"]', { hasText: "Quiet Clean Sweep" }).first()).toContainText("#2");
 
-  // Switch filter to Show All -> Quiet Clean Sweep (#1) appears
+  // Switch filter to Show All -> older Quiet Clean Sweep #1 also appears inside Automations
   await page.evaluate(async () => {
     const actionsModule = "/src/platform/actions.ts";
     const { executeAction } = await import(/* @vite-ignore */ actionsModule);
     await executeAction("agents.automatedRunsAll");
   });
-  await expect(taskTree).toContainText("Quiet Clean Sweep (#1)");
+  await expect(taskTree.locator('[role="treeitem"]', { hasText: "Quiet Clean Sweep" })).toHaveCount(2);
 
-  // Switch filter to Hide All -> both automated tasks hide, manual task stays!
+  // Switch filter to Hide All -> all automated tasks and Automations group hide, manual task stays!
   await page.evaluate(async () => {
     const actionsModule = "/src/platform/actions.ts";
     const { executeAction } = await import(/* @vite-ignore */ actionsModule);
     await executeAction("agents.automatedRunsHidden");
   });
   await expect(taskTree).toContainText("Refactor auth middleware");
-  await expect(taskTree).not.toContainText("Rolling PR Labeler (#1)");
-  await expect(taskTree).not.toContainText("Quiet Clean Sweep (#1)");
+  await expect(taskTree).not.toContainText("Rolling PR Labeler");
+  await expect(taskTree).not.toContainText("Quiet Clean Sweep");
+  await expect(taskTree.locator('[data-tree-key="g:automated"]')).toHaveCount(0);
 });
 
 test("running composer replaces Send with Stop and keeps the Agents header focused", async ({
@@ -1383,4 +1431,152 @@ test("requires McpConfirmHost confirmation even when MCP brave mode is enabled a
       animations: "disabled",
     });
   }
+});
+
+test("displays, preserves, and clears agent schedule overrides in Edit dialog, elapsed One-shot, and provenance banner", async ({
+  workbench: page,
+}) => {
+  await page.setViewportSize({ width: 1320, height: 860 });
+  await installAutomationDesktopHarness(page);
+
+  await page.evaluate(async () => {
+    const autoMod = "/src/features/agents/automationsModel.ts";
+    const { openAutomations, refreshAutomations } = await import(/* @vite-ignore */ autoMod);
+    const now = Date.now();
+    const dailyOverrideMs = now + 45 * 60_000;
+    const oneshotSeedPastMs = now - 15 * 60_000;
+    const oneshotOverrideMs = now + 60 * 60_000;
+
+    // Create Daily + One-shot automations via stubbed IPC, then attach active agent overrides.
+    const daily = (await window.__ipc.handlers.agent_automation_save!({
+      input: {
+        name: "Daily Harvest Watch",
+        enabled: true,
+        prompt: { text: "Check crops and schedule next run.", files: [], images: [] },
+        workspace: { kind: "project", root: "/dev/acme-api", isolation: "local", autoCleanWorktree: false },
+        continuity: "sameTask",
+        provider: "claude",
+        config: [],
+        permissions: "allowAll",
+        trigger: { kind: "daily", hour: 8, minute: 30, timeZone: "America/Los_Angeles" },
+        allowAgentSchedule: true,
+      },
+    })) as AgentAutomation_Serialize;
+
+    const oneshot = (await window.__ipc.handlers.agent_automation_save!({
+      input: {
+        name: "Canary Rollout Seed",
+        enabled: true,
+        prompt: { text: "Watch canary until healthy.", files: [], images: [] },
+        workspace: { kind: "project", root: "/dev/acme-api", isolation: "worktree", autoCleanWorktree: true },
+        continuity: "sameTask",
+        provider: "claude",
+        config: [],
+        permissions: "assisted",
+        trigger: { kind: "oneShot", runAtMs: now + 3_600_000 },
+        allowAgentSchedule: true,
+      },
+    })) as AgentAutomation_Serialize;
+
+    // Seed live agent overrides directly in the harness state (and move the One-shot seed into the past).
+    window.__ipc.handlers.__test_set_override!({
+      id: daily.id,
+      nextRunOverrideMs: dailyOverrideMs,
+      nextPromptOverride: "Harvest plots 1 & 2 and collect kitchen order.",
+    });
+    window.__ipc.handlers.__test_set_override!({
+      id: oneshot.id,
+      trigger: { kind: "oneShot", runAtMs: oneshotSeedPastMs },
+      nextRunOverrideMs: oneshotOverrideMs,
+      nextPromptOverride: "Re-check error budget at 50% traffic.",
+    });
+
+    await refreshAutomations();
+    await openAutomations();
+  });
+
+  const editor = page.getByTestId("automations-editor");
+  await expect(editor).toBeVisible();
+
+  // 1. Edit Daily automation -> override card + Fallback schedule shown; rename & Save preserves override!
+  const dailyRow = editor.locator('[data-testid^="automation-row-"]', { hasText: "Daily Harvest Watch" });
+  await expect(dailyRow).toContainText("Next (by agent):");
+  await dailyRow.getByRole("button", { name: "Edit Automation" }).click();
+
+  const dialog = page.getByRole("dialog", { name: "Edit Automation" });
+  await expect(dialog.getByTestId("automation-dialog-override")).toContainText("Next run (scheduled by agent):");
+  await expect(dialog.getByTestId("automation-dialog-override")).toContainText("Harvest plots 1 & 2");
+  await expect(dialog.getByTestId("automation-schedule-preview")).toContainText("Fallback schedule:");
+
+  await dialog.getByLabel("Name").fill("Daily Harvest Watch (Opus)");
+  await dialog.getByRole("button", { name: "Save Changes" }).click();
+  await expect(dialog).toHaveCount(0);
+
+  const renamedDaily = editor.locator('[data-testid^="automation-row-"]', { hasText: "Daily Harvest Watch (Opus)" });
+  await expect(renamedDaily).toContainText("Next run override:");
+  await expect(renamedDaily).toContainText("Next (by agent):");
+
+  // 2. Re-open Edit -> click Clear override -> Save clears override cleanly
+  await renamedDaily.getByRole("button", { name: "Edit Automation" }).click();
+  await dialog.getByRole("button", { name: "Clear override" }).click();
+  await expect(dialog.getByTestId("automation-dialog-override")).toContainText("Will be cleared when you save.");
+  await dialog.getByRole("button", { name: "Save Changes" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(renamedDaily).not.toContainText("Next run override:");
+
+  // 3. Edit elapsed One-shot with active override -> shows seed-completed message & saves without error!
+  const oneshotRow = editor.locator('[data-testid^="automation-row-"]', { hasText: "Canary Rollout Seed" });
+  await oneshotRow.getByRole("button", { name: "Edit Automation" }).click();
+  await expect(dialog.getByTestId("automation-dialog-override")).toContainText("Re-check error budget at 50% traffic.");
+  await expect(dialog.getByTestId("automation-schedule-preview")).toContainText(
+    "Seed run already completed; next run is scheduled by the agent above.",
+  );
+  await dialog.getByLabel("Name").fill("Canary Rollout Seed (v2)");
+  await dialog.getByRole("button", { name: "Save Changes" }).click();
+  await expect(dialog).toHaveCount(0);
+
+  // 4. Open rolling session for the One-shot automation -> provenance banner shows Next (by agent)
+  await page.evaluate(async () => {
+    const autoMod = "/src/features/agents/automationsModel.ts";
+    const storeMod = "/src/features/agents/store.ts";
+    const { useAutomations } = await import(/* @vite-ignore */ autoMod);
+    const { useAgents, openTask } = await import(/* @vite-ignore */ storeMod);
+    const auto = useAutomations
+      .getState()
+      .snapshot.automations.find((a: AgentAutomation_Serialize) => a.name === "Canary Rollout Seed (v2)")!;
+    const task: AgentTask = {
+      id: "canary-session-1",
+      title: `${auto.name} (#1)`,
+      provider: "claude",
+      status: "ready",
+      isolation: "worktree",
+      model: "claude-sonnet-4.6",
+      cwd: "/dev/acme-api",
+      branch: "agent/auto-1",
+      base: "main",
+      baseCommit: null,
+      error: null,
+      createdMs: Date.now() - 10_000,
+      updatedMs: Date.now() - 1_000,
+      config: [],
+      commands: [],
+      usage: null,
+      queue: [],
+      mcpOverrides: {},
+      skillOverrides: {},
+      automation: {
+        automationId: auto.id,
+        automationName: auto.name,
+        runId: "run-canary-1",
+        runNumber: 1,
+        triggerSummary: "One-shot",
+      },
+    };
+    useAgents.setState((s: { tasks: Map<string, AgentTask> }) => ({
+      tasks: new Map(s.tasks).set(task.id, task),
+    }));
+    await openTask(task.id);
+  });
+
+  await expect(page.getByTestId("automation-provenance-next")).toContainText("Next (by agent):");
 });

@@ -14,6 +14,7 @@ import { closeBlamePopup, scheduleCloseBlamePopup, scheduleOpenBlamePopup } from
 import { formatPrettyDay } from "@/platform/dateFormat";
 import { saveVcsSetting } from "./settingsUi";
 import { repoOf, useVcs, vcsKindOf } from "./store";
+import { showCommitInLogLabel } from "./vcsKind";
 
 const ZERO = /^0+$/;
 
@@ -658,13 +659,14 @@ function blameExtension(lines: BlameLine[], source: BlameSource): Extension {
           click(view, block) {
             closeBlamePopup(view);
             const l = lineAt(view, block.from);
-            if (l && !isUncommitted(l)) void executeAction("vcs.showCommit", l.commit);
+            if (l && !isUncommitted(l)) void executeAction("vcs.showCommit", { id: l.commit, path });
             return true;
           },
           contextmenu(view, block, event) {
             closeBlamePopup(view);
             const l = lineAt(view, block.from);
             const origin = l?.originPath ?? path;
+            const kind = vcsKindOf(repoOf(path));
             event.preventDefault();
             showContextMenu(event as MouseEvent, [
               { label: "Close Annotations", run: () => setAnnotations(view, null, source) },
@@ -705,12 +707,12 @@ function blameExtension(lines: BlameLine[], source: BlameSource): Extension {
                         void import("./annotateRevision").then((m) => m.annotatePreviousRevision(origin, l.commit)),
                     },
                     {
-                      label: "Show Commit in Git Log",
+                      label: showCommitInLogLabel(kind),
                       icon: "commit",
-                      run: () => void executeAction("vcs.showCommit", l.commit),
+                      run: () => void executeAction("vcs.showCommit", { id: l.commit, path }),
                     },
                     // Git's blame.ignoreRevsFile: svn has no list of revisions to skip.
-                    ...(vcsKindOf(repoOf(path)) === "git"
+                    ...(kind === "git"
                       ? [
                           {
                             label: "Ignore This Commit",

@@ -30,6 +30,7 @@ import {
   isWaitingForNetwork,
   providerIcon,
   sessionKey,
+  taskDisplayTitle,
   taskGroupStatus,
   type TaskGroup,
 } from "./model";
@@ -58,12 +59,19 @@ import {
   showImportSessions,
   useAgents,
 } from "./store";
-import { canArchive, groupMenu, taskMenu } from "./taskActions";
+import { automationsGroupMenu, canArchive, groupMenu, taskMenu } from "./taskActions";
 import { setFocusedTaskList } from "./taskListFocus";
 import { matchTask } from "./taskSearch";
 import { SessionEditor } from "./SessionEditor";
 import { HomeEditor } from "./HomeEditor";
-import { automatedTaskVisible, useAutomations, useAutomationsSync } from "./automationsModel";
+import {
+  automatedTaskVisible,
+  formatShortTimestamp,
+  latestAutomatedTaskIds,
+  openAutomations,
+  useAutomations,
+  useAutomationsSync,
+} from "./automationsModel";
 import styles from "./Agents.module.css";
 import { basename, useProject } from "@/platform/project";
 import { useTx } from "@/platform/i18n";
@@ -113,11 +121,23 @@ const sameIndicator = (a: DropIndicator | null, b: DropIndicator | null) =>
     (a.kind !== "row" || b.kind !== "row" || a.position === b.position));
 
 /** A group header row inside the task tree. */
-function GroupRow({ label, count }: { label: ReactNode; count: number }) {
+function GroupRow({
+  icon,
+  label,
+  count,
+  actions,
+}: {
+  icon?: string;
+  label: ReactNode;
+  count: number;
+  actions?: ReactNode;
+}) {
   return (
     <span className={styles.row}>
+      {icon && <Icon name={icon} size={14} className={styles.groupIcon} />}
       <span className={styles.groupLabel}>{label}</span>
       <span className={styles.count}>{count}</span>
+      {actions && <span className={styles.rowActions}>{actions}</span>}
     </span>
   );
 }
@@ -173,6 +193,9 @@ export function AgentsView() {
   const docked = useAgents((s) => s.docked);
   const homeOpen = useAgents((s) => s.homeOpen);
   const automatedRunFilter = useAutomations((s) => s.automatedRunFilter);
+  const automationsLoaded = useAutomations((s) => s.loaded);
+  const automationsList = useAutomations((s) => s.snapshot.automations);
+  const automationsById = useMemo(() => new Map(automationsList.map((a) => [a.id, a])), [automationsList]);
   const inline = docked !== null || homeOpen;
   const historyRef = useRef<HTMLButtonElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -221,9 +244,10 @@ export function AgentsView() {
     }
     return found;
   }, [tasks, query]);
+  const latestAutomated = useMemo(() => latestAutomatedTaskIds(tasks.values()), [tasks]);
   const roots = useMemo<Node[]>(() => {
     const all = [...tasks.values()].filter((t) =>
-      matches ? matches.has(t.id) : automatedTaskVisible(t, unread, automatedRunFilter),
+      matches ? matches.has(t.id) : automatedTaskVisible(t, unread, automatedRunFilter, latestAutomated),
     );
     const pinned = pinnedMembers(all, organize);
     return [
@@ -234,7 +258,7 @@ export function AgentsView() {
       }),
       ...statusGroups(all, organize).map((group): Node => ({ kind: "group", group })),
     ];
-  }, [tasks, organize, matches, unread, automatedRunFilter]);
+  }, [tasks, organize, matches, unread, automatedRunFilter, latestAutomated]);
   const expanded = useMemo(
     () => new Set(roots.map(nodeKey).filter((k) => matches || !collapsed.has(k))),
     [roots, collapsed, matches],
@@ -464,7 +488,7 @@ export function AgentsView() {
     }
     return [];
   };
-  const rowButton = (label: string, icon: "pin" | "archive" | "agent-resume", run: () => void) => (
+  const rowButton = (label: string, icon: "pin" | "archive" | "agent-resume" | "external-link", run: () => void) => (
     <button
       type="button"
       className={styles.rowAction}
@@ -560,7 +584,7 @@ export function AgentsView() {
         getKey={nodeKey}
         getLabel={(n) =>
           n.kind === "task"
-            ? n.task.title
+            ? taskDisplayTitle(n.task)
             : n.kind === "pinned"
               ? "Pinned"
               : n.kind === "custom"
@@ -603,6 +627,10 @@ export function AgentsView() {
             showContextMenu(e, groupMenu(n.group));
             return;
           }
+          if (n.kind === "group" && n.group.status === "automated") {
+            showContextMenu(e, automationsGroupMenu());
+            return;
+          }
           if (n.kind !== "task") return;
           const selection = [...sel].flatMap((id) => {
             const task = tasks.get(id);
@@ -622,22 +650,67 @@ export function AgentsView() {
             case "custom":
               return <GroupRow label={n.group.name} count={n.tasks.length} />;
             case "group":
-              return <GroupRow label={<T>{n.group.label}</T>} count={n.group.tasks.length} />;
+              return (
+                <GroupRow
+                  icon={n.group.status === "automated" ? "clock" : undefined}
+                  label={<T>{n.group.label}</T>}
+                  count={n.group.tasks.length}
+                  actions={
+                    n.group.status === "automated"
+                      ? rowButton("Open Automations", "external-link", () => openAutomations())
+                      : undefined
+                  }
+                />
+              );
             case "task": {
               const interrupted = isInterrupted(n.task);
-              const tooltip = interrupted
-                ? tx(interruptionBannerText(n.task.interrupted!.reason, n.task.interrupted!.wasWaitingForInput))
-                : (n.task.error ?? n.task.title);
+              const autoMeta = n.task.automation;
+              const parentAuto = autoMeta ? automationsById.get(autoMeta.automationId) : undefined;
+              const detached = Boolean(autoMeta && automationsLoaded && !parentAuto);
+              const inAutomatedGroup = sectionOfTask(n.task, organize) === statusSection("automated");
+              const displayTitle = taskDisplayTitle(n.task);
+              const tooltipParts: string[] = [];
+              if (interrupted) {
+                tooltipParts.push(
+                  tx(interruptionBannerText(n.task.interrupted!.reason, n.task.interrupted!.wasWaitingForInput)),
+                );
+              } else if (n.task.error) {
+                tooltipParts.push(n.task.error);
+              } else {
+                tooltipParts.push(autoMeta ? `${displayTitle} #${autoMeta.runNumber}` : displayTitle);
+              }
+              if (autoMeta) {
+                if (detached) {
+                  tooltipParts.push(tx("Parent automation was deleted"));
+                } else if (parentAuto) {
+                  if (parentAuto.enabled && parentAuto.nextRunMs) {
+                    const nextLabel = parentAuto.nextRunOverrideMs != null ? tx("Next (by agent):") : tx("Next:");
+                    tooltipParts.push(`${nextLabel} ${formatShortTimestamp(parentAuto.nextRunMs)}`);
+                  } else if (!parentAuto.enabled) {
+                    tooltipParts.push(tx("Schedule paused"));
+                  }
+                }
+              }
+              const tooltip = tooltipParts.join(" · ");
               return (
                 <span className={styles.row} title={tooltip}>
                   <Icon name={providerIcon(n.task.provider)} size={16} label={providerName(n.task.provider)} />
                   <span className={styles.title} data-unread={unread.has(n.task.id) || undefined}>
                     {matches?.get(n.task.id)?.length ? (
-                      <HighlightedText text={n.task.title} indices={matches.get(n.task.id)!} />
+                      <HighlightedText text={displayTitle} indices={matches.get(n.task.id)!} />
                     ) : (
-                      n.task.title
+                      displayTitle
                     )}
                   </span>
+                  {autoMeta && <span className={styles.runNumber}>#{autoMeta.runNumber}</span>}
+                  {autoMeta && !inAutomatedGroup && (
+                    <Icon name="clock" size={12} className={styles.autoCue} label={tx("Automated")} />
+                  )}
+                  {detached && (
+                    <span className={styles.autoTag}>
+                      <T>Detached</T>
+                    </span>
+                  )}
                   {unread.has(n.task.id) && (
                     <span className={styles.unreadDot} role="img" aria-label={tx("Unread")} title={tx("Unread")} />
                   )}
