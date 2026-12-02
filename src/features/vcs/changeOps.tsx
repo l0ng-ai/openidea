@@ -35,7 +35,8 @@ import { commitTestSelection } from "./commitTests";
 import { commitTodoRules } from "./commitTodo";
 import { controlLabel, controlOperation } from "./operations";
 import { FileChecklist } from "./shelf";
-import { currentRepo, loadStashes, refreshNow, repoName, repoOf, useVcs } from "./store";
+import { reloadLog } from "./logStore";
+import { currentRepo, loadStashes, refreshNow, repoName, repoOf, rootOfKind, useVcs, vcsKindOf } from "./store";
 import styles from "./common.module.css";
 import rollbackStyles from "./RollbackDialog.module.css";
 import unstashStyles from "./UnstashDialog.module.css";
@@ -368,13 +369,9 @@ async function prepareAndCommit(
     if (onlyChecks || review.problems.length) useCommit.setState({ checkResult: review });
   }
   if (onlyChecks || !current()) return;
-  if (
-    !(await ensureCommitIdentity(
-      selection.repositories.map((r) => r.root || null),
-      amend,
-    ))
-  )
-    return undefined;
+  // The commit identity is Git's (user.name / user.email); other systems have their own login.
+  const gitRoots = selection.repositories.map((r) => r.root || null).filter((root) => vcsKindOf(root) === "git");
+  if (gitRoots.length && !(await ensureCommitIdentity(gitRoots, amend))) return undefined;
   if (!current()) return;
   const testTargets: { repo: string; id: string; replaced: string | null }[] = [];
   const committed = await runOp(
@@ -432,7 +429,8 @@ async function prepareAndCommit(
         const n = plan.included.length;
         const summary = firstLine(message);
         const several = selection.repositories.length;
-        const done = amend
+        // Amended only where Git amended (a working copy's files are committed anew).
+        const done = selection.repositories.some((r) => r.options.amend)
           ? several > 1
             ? n === 1
               ? tx`1 file amended in ${several} repositories`
@@ -453,6 +451,9 @@ async function prepareAndCommit(
   );
   if (testSelection?.enabled && testTargets.length && projectIsOpen()) startPostCommitTests(testTargets, testSelection);
   if (committed !== undefined) finishCommitDraft(messageDraft, plan.included, clearMessage);
+  // A Git commit moves HEAD, which reloads the Log; another system's working copy has no HEAD to watch.
+  if (committed?.some(({ repo }) => vcsKindOf(repo ?? useVcs.getState().root) !== "git"))
+    void reloadLog({ preserve: true });
   return committed;
 }
 
@@ -538,7 +539,9 @@ export function rollbackPlan(
     const from = f.staged === "renamed" ? renamedFromPath(f) : null;
     if (f.staged) unstage.push(path, ...(from ? [from] : []));
     if (from) discard.push(path, from);
-    else if (f.staged !== "added" || deleteAdded) discard.push(path);
+    else if (effectiveKind(f) !== "added" || deleteAdded) discard.push(path);
+    // Added with no index to take it out of (a Subversion working copy's file): unscheduled, kept.
+    else if (!f.staged) unstage.push(path);
   }
   return { unstage, discard };
 }
@@ -827,7 +830,12 @@ export async function stashSilently() {
  * Stash Changes dialog: message, Keep index (staged changes stay), include untracked files.
  * `repo`: the repository it starts on; selected `paths` stash in the repositories holding them.
  */
-export function stashChanges(paths: readonly string[] = [], repo = currentRepo()): Promise<void> {
+/** The repository a stash starts in: the selected one when it is Git's, else the first Git one. */
+function stashRepo(): string | null {
+  return rootOfKind(currentRepo());
+}
+
+export function stashChanges(paths: readonly string[] = [], repo = stashRepo()): Promise<void> {
   return new Promise((resolve) => {
     const close = openDialog(() => (
       <StashDialog
@@ -974,7 +982,7 @@ export function applyStash(stash: Stash, pop: boolean, repo = currentRepo()) {
 }
 
 /** Unstash Changes dialog: pick a stash; Pop, Reinstate index, or As new branch; view or drop it. */
-export function showUnstashDialog(index = 0, repo = currentRepo()) {
+export function showUnstashDialog(index = 0, repo = rootOfKind(currentRepo())) {
   openDialog((close) => <UnstashDialog initial={index} repo={repo} onClose={close} />);
 }
 

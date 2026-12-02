@@ -26,7 +26,7 @@ const mocks = vi.hoisted(() => ({
   log: vi.fn(),
   action: vi.fn(),
   notify: vi.fn(),
-  commitFiles: vi.fn(),
+  commitFileChange: vi.fn(),
   openDiff: vi.fn(),
   menu: vi.fn(),
   settingsSet: vi.fn(),
@@ -47,7 +47,7 @@ vi.mock("@/platform/ipc", async (original) => {
       ...actual.commands,
       vcsBlame: mocks.blame,
       vcsLog: mocks.log,
-      vcsCommitFiles: mocks.commitFiles,
+      vcsCommitFileChange: mocks.commitFileChange,
       settingsSet: mocks.settingsSet,
     },
   };
@@ -165,9 +165,9 @@ describe("git blame gutter and commit popup", () => {
       status: "ok",
       data: lines.map((line) => ({ ...line, originPath })),
     });
-    mocks.commitFiles.mockResolvedValue({
+    mocks.commitFileChange.mockResolvedValue({
       status: "ok",
-      data: [{ path: origin.slice("/repo/".length), kind: "added", oldPath: null }],
+      data: { path: origin.slice("/repo/".length), kind: "added", oldPath: null },
     });
     view = new EditorView({
       parent: document.body,
@@ -194,7 +194,7 @@ describe("git blame gutter and commit popup", () => {
 
     items[1]!.run!();
     await vi.waitFor(() => expect(mocks.openDiff).toHaveBeenCalled());
-    expect(mocks.commitFiles).toHaveBeenCalledWith("/repo", sha);
+    expect(mocks.commitFileChange).toHaveBeenCalledWith("/repo", sha, origin.slice("/repo/".length));
     expect(mocks.openDiff).toHaveBeenCalledWith(
       expect.objectContaining({
         path: origin,
@@ -282,6 +282,26 @@ describe("git blame gutter and commit popup", () => {
       expect(current(historical)).toEqual([otherSha]);
     } finally {
       historical.destroy();
+    }
+  });
+
+  it("offers no Ignore This Commit in a Subversion working copy, which has no list of revisions to skip (Review #2)", async () => {
+    useVcs.setState({ kinds: { "/repo": "subversion" } });
+    try {
+      view = new EditorView({
+        parent: document.body,
+        state: EditorState.create({ doc: "first\nsecond\nthird", extensions: [blameSlot()] }),
+      });
+      await toggleAnnotations(view, "/repo/src/main.py");
+      const firstLine = [...view.dom.querySelectorAll<HTMLElement>(".cm-vcs-blame .cm-gutterElement")].find((el) =>
+        el.querySelector(`[data-commit="${sha}"]`),
+      )!;
+      fireEvent.contextMenu(firstLine);
+      const labels = (mocks.menu.mock.calls[0]![1] as { label?: string }[]).map((i) => i.label);
+      expect(labels).toContain("Annotate Revision");
+      expect(labels).not.toContain("Ignore This Commit");
+    } finally {
+      useVcs.setState({ kinds: {} });
     }
   });
 

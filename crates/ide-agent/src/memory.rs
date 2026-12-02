@@ -453,6 +453,26 @@ pub fn discover_memories(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Age
     out
 }
 
+/// Discovers all standalone memory entries across `workspaces` and `home`, then appends
+/// projected rule/context entries from enabled agent plugins (deduplicated by canonical path).
+pub fn discover_memories_with_plugins(
+    workspaces: &[PathBuf],
+    home: Option<&Path>,
+    projected: Vec<AgentMemoryEntry>,
+) -> Vec<AgentMemoryEntry> {
+    let mut out = discover_memories(workspaces, home);
+    let mut seen: HashSet<PathBuf> =
+        out.iter().map(|e| dunce::canonicalize(&e.path.0).unwrap_or_else(|_| e.path.0.clone())).collect();
+    for mut entry in projected {
+        let canon = dunce::canonicalize(&entry.path.0).unwrap_or_else(|_| entry.path.0.clone());
+        entry.path = canon.clone().into();
+        if seen.insert(canon) {
+            out.push(entry);
+        }
+    }
+    out
+}
+
 /// Resolves the full [`AgentMemoryCatalog`] (entries + per-provider auto-memory statuses)
 /// against `policy` and optional per-session `session_overrides`.
 pub fn resolve_catalog(
@@ -1412,6 +1432,8 @@ fn parse_cursor_mdc(path: &Path, rel: &str) -> Option<AgentMemoryEntry> {
         writable: false,
         valid: true,
         warnings,
+        plugin_id: None,
+        plugin_name: None,
     })
 }
 
@@ -1482,6 +1504,8 @@ fn parse_entry(
         writable,
         valid: true,
         warnings,
+        plugin_id: None,
+        plugin_name: None,
     })
 }
 

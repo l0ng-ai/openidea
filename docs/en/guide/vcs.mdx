@@ -1,9 +1,9 @@
 ---
 title: "Version control"
-description: "Commit, branch, merge, rebase, stash and review history with the built-in Git integration."
+description: "Commit, branch, merge, rebase, stash and review history with the built-in Git integration, and work in Subversion working copies."
 ---
 
-OpenIDEA has built-in Git support. Git is the only version control system it supports.
+OpenIDEA has built-in Git support, and works in [Subversion](#subversion) working copies with the same windows and shortcuts. The rest of this page describes Git unless it says otherwise.
 
 It reads repository state (status, diffs, blame, log) in-process, and runs the `git` executable for everything that changes the repository, so hooks, credentials, signing and your Git config behave as on the command line. You need Git installed. OpenIDEA finds it through `OPENIDEA_GIT`, then `PATH`, then the usual install locations; set an explicit path in **Settings › Version Control › Git › Path to Git executable** and click **Test** to check it.
 
@@ -278,14 +278,48 @@ Retention is set in the **Local History** section of **Settings › Appearance &
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Commit**             | Non-modal commit interface, clearing the message after commit, message inspections (blank line after subject, subject and body length, right margin), default commit checks.                                                                      |
 | **Confirmation**       | What to do when files are created or deleted, **Show options before Update**, confirm before dropping commits, highlight modified folders in the Project view, history row limit.                                                                 |
-| **Directory Mappings** | Add and remove Git repository mappings and exclude auto-detected repositories from Git integration.                                                                                                                                               |
+| **Directory Mappings** | Add and remove Git repository mappings and exclude auto-detected repositories from Git integration. Unreachable mapped repositories are marked unavailable while other repositories keep working.                                                 |
 | **Issue Navigation**   | Regex patterns that turn issue IDs in commit messages into links (presets for JIRA, YouTrack and GitHub).                                                                                                                                         |
 | **Log**                | Reference and time display, visible columns.                                                                                                                                                                                                      |
 | **Shelf**              | Remove applied files from the shelf.                                                                                                                                                                                                              |
 | **Git**                | Git executable, inline blame, commit warnings, sign-off default, push options and protected branches, update method (merge or rebase), incoming-commit checks, saved passwords, combining stash and shelf, branch operations on all repositories. |
 | **GitHub**             | See [GitHub](/en/guide/github).                                                                                                                                                                                                                   |
+| **Subversion**         | svn executable, interactive mode, custom configuration directory. See [Subversion](#subversion).                                                                                                                                                  |
+
+## Subversion
+
+A project inside a Subversion working copy uses the same Commit tool window, log, annotate, diff viewer, branch widget and shortcuts as a Git project. What only Git has (push, pull, fetch, stash, rebase, cherry-pick, tags, worktrees, remotes, submodules, amend) is hidden for it.
+
+OpenIDEA runs your installed `svn` (1.8 or later), so its configuration and saved logins are the ones the command line uses. Working copies are found in trusted projects only. Opening a folder inside a checkout works on that folder, not the whole checkout.
+
+| Git                         | In a Subversion working copy                                                                                                           |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Commit (`⌘K` / `Ctrl+K`)    | Commits the checked files to the server. There is no staging area and no **Commit and Push**. Unversioned files you check are added.   |
+| Update Project (`⌘T`)       | `svn update`. Conflicts open the conflicts dialog.                                                                                     |
+| Branch widget               | Shows `trunk`, `branches/x` or `tags/x`. The popup lists them; clicking one switches the working copy (`svn switch`).                  |
+| **New Branch…**             | **Create Branch or Tag**: copies the current line on the server to `branches/<name>` (or `tags/<name>` as typed), then switches to it. |
+| Log, annotate, file history | The same views, read with `svn log` and `svn blame`. Revisions are numbers.                                                            |
+| Rollback, **Add to VCS**    | `svn revert`, `svn add`. Files you create, delete, move or rename in the IDE are added, deleted and moved in Subversion too.           |
+| Changelists                 | The Commit window's lists are `svn changelist`s: lists made on the command line show up, and moving files in the IDE moves them there. |
+| Shelf                       | Not available: shelves are Git patches. In a project with Git repositories too, files of Git repositories can still be shelved.        |
+
+**Conflicts** use the same conflicts dialog and three-way merge editor. Applying a merge result marks the file resolved (`svn resolve --accept working`); **Accept Yours** and **Accept Theirs** take one side whole. Property conflicts show both values, and tree conflicts show what happened (for example "local file edit, incoming file delete upon update") with **Mark Resolved**, **Accept Deletion** and **Show Incoming Change**.
+
+The **Subversion** submenu (in the **Git** main menu and the file context menus) has what only Subversion has: **Cleanup**, **Lock…** and **Unlock**, **Relocate…** and **Properties…**. A file with `svn:needs-lock` is locked when you start editing it.
+
+To get a project, choose **Subversion** under **Version control** in **File › Project from Version Control…** and enter the URL to check out.
+
+**Settings › Version Control › Subversion** has:
+
+- **Path to Subversion executable**: found on `PATH` or in the usual install locations when empty. **Test** shows its version.
+- **Enable interactive mode** (on by default; not available on Windows, where svn asks on a console the IDE cannot show, so svn there always runs non-interactive): svn runs as in a terminal, and its questions (user name, password, the passphrase of a client certificate, whether to trust a server certificate) open dialogs. With it off, svn never asks; when a login is rejected, OpenIDEA asks for a user name and password once and retries. `svn+ssh://` passphrases use the same prompt as Git over SSH.
+- **Use custom configuration directory**: passes `--config-dir` to every svn command instead of `~/.subversion`.
+
+Directory externals and checkouts nested in the project are working copies of their own, listed with their changes like nested Git repositories. In a project with Git repositories and Subversion working copies, a file's or a commit's menu offers the actions of its own system, and the Commit window shows Git's options (Amend, Commit and Push, author, sign-off, hooks) for checked Git files. With the staging area on, Git files are staged as usual and a working copy's files keep their checkboxes under Changes: neither changes how the other commits.
+
+Not available for Subversion yet: History for Selection, committing only part of a file's changes, merging branches from the IDE, and the shelf.
 
 ## Not supported
 
-- Mercurial, Subversion, Perforce and other systems.
+- Mercurial, Perforce and other systems.
 - Git LFS beyond the large-file warning.

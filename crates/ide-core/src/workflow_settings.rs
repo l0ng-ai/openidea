@@ -27,6 +27,35 @@ pub struct VcsSettings {
     pub mappings: VcsMappings,
     /// Settings › Version Control › GitHub: per-project GitHub CLI account selection.
     pub github: GithubSettings,
+    /// Settings › Version Control › Subversion.
+    pub svn: SvnSettings,
+}
+
+/// Settings › Version Control › Subversion (`vcs.svn`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SvnSettings {
+    /// Path to the svn executable; empty = auto-detect.
+    pub executable: String,
+    /// Run svn as if in a terminal: its password, passphrase and certificate prompts open
+    /// dialogs. Off, svn runs with `--non-interactive` and a rejected login asks once.
+    pub interactive: bool,
+    /// Pass `--config-dir config_dir` to every svn command.
+    pub use_custom_config_dir: bool,
+    pub config_dir: String,
+}
+
+impl Default for SvnSettings {
+    /// Interactive except on Windows: svn there asks on the console, which an IDE's child
+    /// process has hidden, so a prompt could not be answered (not verified on Windows yet).
+    fn default() -> Self {
+        Self {
+            executable: String::new(),
+            interactive: !cfg!(windows),
+            use_custom_config_dir: false,
+            config_dir: String::new(),
+        }
+    }
 }
 
 /// Settings › Version Control › GitHub (`vcs.github`).
@@ -80,6 +109,7 @@ impl Default for VcsSettings {
             issue_navigation: Vec::new(),
             mappings: VcsMappings::default(),
             github: GithubSettings::default(),
+            svn: SvnSettings::default(),
         }
     }
 }
@@ -447,12 +477,15 @@ pub struct BuildSettings {
     pub open_tool_window: String,
     /// When to focus the Build tool window: `always` | `onError` | `never`.
     pub focus_tool_window: String,
+    /// Build an Xcode project in the background when xcode-build-server has no build log to read
+    /// yet, so cross-file code insight works before the first Run.
+    pub xcode_index_build: bool,
 }
 
 impl Default for BuildSettings {
     fn default() -> Self {
         // Builds open the tool window without taking focus.
-        Self { open_tool_window: "always".into(), focus_tool_window: "never".into() }
+        Self { open_tool_window: "always".into(), focus_tool_window: "never".into(), xcode_index_build: true }
     }
 }
 
@@ -530,6 +563,7 @@ pub struct DebuggerSettings {
     /// Java: whether to reload changed classes into running debug sessions after compilation.
     pub hot_swap_after_compile: HotSwapPolicy,
     pub python: PythonDebuggerSettings,
+    pub cpp: CppDebuggerSettings,
 }
 
 impl Default for DebuggerSettings {
@@ -552,6 +586,7 @@ impl Default for DebuggerSettings {
             flutter_hot_reload_on_save: true,
             hot_swap_after_compile: HotSwapPolicy::Ask,
             python: PythonDebuggerSettings::default(),
+            cpp: CppDebuggerSettings::default(),
         }
     }
 }
@@ -568,6 +603,14 @@ impl Default for PythonDebuggerSettings {
     fn default() -> Self {
         Self { attach_subprocess: true, gevent: false }
     }
+}
+
+/// C/C++ debugger executables. Empty paths use automatic discovery.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CppDebuggerSettings {
+    pub gdb_executable: String,
+    pub lldb_dap_executable: String,
 }
 
 /// Run/Debug configuration behaviour.
@@ -616,13 +659,14 @@ pub struct TerminalSettings {
     pub close_on_exit: bool,
     pub mouse_reporting: bool,
     pub copy_on_selection: bool,
+    /// Programs may set the clipboard with OSC 52 (tmux, Neovim, TUIs over SSH); never read it.
+    pub osc52_clipboard: bool,
     pub paste_on_middle_click: bool,
     /// Right-click pastes instead of opening the context menu (Ctrl or Shift + right-click still opens it).
     pub right_click_paste: bool,
     pub override_ide_shortcuts: bool,
     pub shell_integration: bool,
     pub highlight_hyperlinks: bool,
-    pub highlight_selection: bool,
     /// Highlights typed commands the IDE recognises; Run Highlighted Command runs them with it.
     pub run_commands_using_ide: bool,
     pub option_as_meta: bool,
@@ -656,12 +700,12 @@ impl Default for TerminalSettings {
             close_on_exit: true,
             mouse_reporting: true,
             copy_on_selection: false,
+            osc52_clipboard: true,
             paste_on_middle_click: true,
             right_click_paste: false,
             override_ide_shortcuts: true,
             shell_integration: true,
             highlight_hyperlinks: true,
-            highlight_selection: true,
             run_commands_using_ide: true,
             option_as_meta: false,
             escape_to_editor: false,
@@ -799,5 +843,18 @@ mod tests {
             let serialized = serde_json::to_value(&parsed).unwrap();
             assert_eq!(serialized["hotSwapAfterCompile"], raw);
         }
+    }
+
+    #[test]
+    fn cpp_debugger_paths_default_to_empty_and_roundtrip() {
+        let missing: DebuggerSettings = serde_json::from_str("{}").unwrap();
+        assert!(missing.cpp.gdb_executable.is_empty());
+        assert!(missing.cpp.lldb_dap_executable.is_empty());
+
+        let cpp = serde_json::json!({"gdbExecutable": "tools/gdb-16", "lldbDapExecutable": "/opt/llvm/bin/lldb-dap"});
+        let settings: DebuggerSettings = serde_json::from_value(serde_json::json!({"cpp": cpp})).unwrap();
+        assert_eq!(settings.cpp.gdb_executable, "tools/gdb-16");
+        assert_eq!(settings.cpp.lldb_dap_executable, "/opt/llvm/bin/lldb-dap");
+        assert_eq!(serde_json::to_value(&settings).unwrap()["cpp"], cpp);
     }
 }

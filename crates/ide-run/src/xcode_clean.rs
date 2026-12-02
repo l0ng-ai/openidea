@@ -8,29 +8,26 @@ use std::path::{Path, PathBuf};
 /// The configuration kind of a Clean Build Folder run; its params are an `xcode` configuration's.
 pub const KIND: &str = "xcode-clean";
 
-/// Where the IDE's runs of a project build: `xcodebuild -derivedDataPath`, under the project's cache.
+/// Where the IDE's runs of a project built before they built in Xcode's DerivedData location
+/// (`xcodebuild -derivedDataPath`, under the project's cache): still deleted with the rest.
 pub fn ide_derived_data(cache_dir: &Path) -> PathBuf {
     cache_dir.join("xcode/DerivedData")
 }
 
 /// Turns a [`KIND`] configuration into `xcodebuild clean` of the build its `xcode` configuration
 /// runs: the same container, scheme, configuration, destination (the simulator, or the Mac for a
-/// macOS app) and DerivedData. `dir` is the configuration's working directory.
-pub fn prepare(dir: &Path, cache_dir: &Path, config: &mut crate::RunConfig) -> IdeResult<()> {
+/// macOS app), and the same environment. `dir` is the configuration's working directory.
+pub fn prepare(dir: &Path, config: &mut crate::RunConfig) -> IdeResult<()> {
     let params = &config.extras.params;
-    let derived_data = ide_derived_data(cache_dir);
-    let destination = destination(dir, params, &derived_data)?;
-    config.args = clean_args(params, &destination, &derived_data).map_err(IdeError::invalid)?;
+    let destination = destination(dir, params)?;
+    config.args = clean_args(params, &destination).map_err(IdeError::invalid)?;
     config.command = "xcodebuild".into();
+    crate::xcode::set_xcodebuild_env(&mut config.env);
     Ok(())
 }
 
-fn clean_args(
-    params: &BTreeMap<String, String>,
-    destination: &str,
-    derived_data: &Path,
-) -> Result<Vec<String>, String> {
-    let mut args = build_args(params, Some(destination), derived_data)?;
+fn clean_args(params: &BTreeMap<String, String>, destination: &str) -> Result<Vec<String>, String> {
+    let mut args = build_args(params, Some(destination))?;
     args.push("clean".into());
     Ok(args)
 }
@@ -66,7 +63,8 @@ pub fn derived_data_of(settings: &str) -> Option<PathBuf> {
 }
 
 /// The existing DerivedData folders of an `xcode` configuration's project: Xcode's
-/// `<Name>-<hash>` one (Xcode's own builds and the scheme's tests) and the IDE's runs' one.
+/// `<Name>-<hash>` one (Xcode's builds, and the IDE's runs and tests) and the one older IDE
+/// runs left in the project's cache.
 /// `dir` is the configuration's working directory.
 pub fn derived_data_dirs(dir: &Path, cache_dir: &Path, params: &BTreeMap<String, String>) -> IdeResult<Vec<PathBuf>> {
     let args = settings_args(params).map_err(IdeError::invalid)?;
@@ -95,7 +93,7 @@ mod tests {
     fn clean_cleans_the_build_a_run_makes() {
         let p = params(&[("container", "App.xcworkspace"), ("scheme", "App"), ("configuration", "Debug")]);
         assert_eq!(
-            clean_args(&p, "id=UDID", Path::new("/cache/xcode/DerivedData")).unwrap(),
+            clean_args(&p, "id=UDID").unwrap(),
             [
                 "-workspace",
                 "App.xcworkspace",
@@ -105,8 +103,6 @@ mod tests {
                 "Debug",
                 "-destination",
                 "id=UDID",
-                "-derivedDataPath",
-                "/cache/xcode/DerivedData",
                 "clean"
             ]
         );

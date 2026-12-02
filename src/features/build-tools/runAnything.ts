@@ -4,6 +4,7 @@
  * and task completion in the selected project).
  */
 import type { BuildTool } from "@/platform/ipc";
+import { buildToolProjectDirectory } from "@/platform/buildModel";
 import { useProject } from "@/platform/project";
 import type { RunAnythingItem, RunAnythingProvider } from "@/workbench/contributions";
 import {
@@ -68,21 +69,40 @@ export function projectKeyAt(tool: BuildTool, cwd: string): string | null {
   return (best as { key: string } | null)?.key ?? null;
 }
 
-/** Runs goals / tasks typed for `tool` in a project; false when there is nothing to run. */
-export function executeBuildLine(tool: BuildTool, text: string, projectKey?: string | null): boolean {
-  const { model, settings } = useBuild.getState();
+function buildLineConfig(tool: BuildTool, text: string, selection: { key?: string | null; directory?: string }) {
+  const { model, root, settings } = useBuild.getState();
+  const directory = selection.directory;
+  if (directory !== undefined && (!root || root !== useProject.getState().project?.root)) return null;
+  const matches = (dir: string) => buildToolProjectDirectory(root ?? "", dir) === directory;
   if (tool === "maven") {
     const maven = model?.maven;
-    const project = mavenProjectFor(projectKey);
+    const project =
+      directory === undefined ? mavenProjectFor(selection.key) : maven?.projects.find((p) => matches(p.dir));
     const goals = parseGoalLine(text);
-    if (!maven || !project || !("pom" in project) || !goals.length) return false;
-    runConfig(mavenGoalConfig(project, goals, maven, settings.maven), "run");
-  } else {
-    const selected = gradleProjectFor(projectKey);
-    const tasks = parseTaskLine(text);
-    if (!selected || !tasks.length) return false;
-    runConfig(gradleTaskConfig(selected.build, selected.project, tasks, settings.gradle), "run");
+    return maven && project && goals.length ? mavenGoalConfig(project, goals, maven, settings.maven) : null;
   }
+  const tasks = parseTaskLine(text);
+  if (!tasks.length) return null;
+  if (directory === undefined) {
+    const selected = gradleProjectFor(selection.key);
+    return selected ? gradleTaskConfig(selected.build, selected.project, tasks, settings.gradle) : null;
+  }
+  for (const build of model?.gradle ?? []) {
+    const project = build.projects.find((p) => matches(p.dir));
+    if (project) return gradleTaskConfig(build, project, tasks, settings.gradle);
+  }
+  return null;
+}
+
+export function beforeLaunchBuildConfig(tool: BuildTool, text: string, directory: string) {
+  return buildLineConfig(tool, text, { directory });
+}
+
+/** Runs goals / tasks typed for `tool` in a project; false when there is nothing to run. */
+export function executeBuildLine(tool: BuildTool, text: string, projectKey?: string | null): boolean {
+  const config = buildLineConfig(tool, text, { key: projectKey });
+  if (!config) return false;
+  runConfig(config, "run");
   pushHistory(tool, text.replace(COMMANDS[tool], "").trim());
   return true;
 }

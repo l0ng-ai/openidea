@@ -40,8 +40,10 @@ import {
   type GotoKind,
   type Highlight,
   type Location,
+  type OutlineItem,
   type Pos,
   type RequestId,
+  type SymbolKind,
   type WebReferenceKind,
 } from "@/platform/ipc";
 import {
@@ -94,7 +96,12 @@ import { editorPrefs } from "@/platform/editorSettings";
 import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
 import { isAddCaretGesture, isRectangularSelectionGesture } from "@/editor/core/cm/multiCaret";
 import { dispatchMouseShortcut, shortcutLabel } from "@/platform/keymap";
-import { isNavigationGesture, onNavigationModifier, navigationModifierHeld } from "@/platform/navigationModifier";
+import {
+  isNavigationGesture,
+  isNavigationHoverGesture,
+  onNavigationModifier,
+  navigationModifierHeld,
+} from "@/platform/navigationModifier";
 import { create } from "zustand";
 import { tx } from "@/platform/i18n";
 import { cssVariableAt, STYLESHEETS } from "./cssVariables";
@@ -211,31 +218,91 @@ async function indexContainers(
 
 const SYMBOL_LIMIT = 500;
 
-/** Popup items for locations: icon + name, the container, and `path:line` (IDEA's chooser rows). */
-export async function locationItems(locs: readonly DeclarationTarget[]): Promise<ListPopupItem[]> {
+const INTERFACE_KINDS = new Set<SymbolKind>(["interface", "trait"]);
+/** Most target files whose outline is read for the interface markers. */
+const MAX_OUTLINE_FILES = 8;
+
+/**
+ * Which targets are an interface / trait or a method declared in one. LSP implementation
+ * answers carry no symbol kind, so the target document's outline supplies it: the symbol
+ * itself for types, its parent for methods. Unresolvable targets (outline missing, a server
+ * without document symbols, a file outside the project) simply get no marker.
+ */
+async function interfaceFlags(locs: readonly DeclarationTarget[]): Promise<boolean[]> {
+  const outlines = new Map<string, OutlineItem[]>();
+  const paths = [...new Set(locs.map((l) => l.path))];
+  // Reading an outline opens the file in the language server: past a few files the chooser
+  // would wait for the server to analyse each one, so it opens with the kinds already known.
+  if (paths.length > MAX_OUTLINE_FILES) return locs.map((l) => !!l.kind && INTERFACE_KINDS.has(l.kind));
+  await Promise.all(
+    paths.map(async (path) => {
+      try {
+        outlines.set(path, await withDocument(path, (doc) => lspRequest(() => commands.docOutline(doc))));
+      } catch {
+        outlines.set(path, []);
+      }
+    }),
+  );
+  return locs.map((l) => {
+    if (l.kind && INTERFACE_KINDS.has(l.kind)) return true;
+    const line = l.range.start.line;
+    const col = l.range.start.col;
+    let found = false;
+    const walk = (items: readonly OutlineItem[], parent: SymbolKind | null) => {
+      for (const it of items) {
+        const s = it.selection_range.start;
+        const r = it.range.start;
+        if (s.line === line && (s.col === col || (r.line === line && col >= r.col && col <= it.range.end.col))) {
+          found = INTERFACE_KINDS.has(it.kind) || (parent !== null && INTERFACE_KINDS.has(parent));
+          return;
+        }
+        walk(it.children, it.kind);
+      }
+    };
+    walk(outlines.get(l.path) ?? [], null);
+    return found;
+  });
+}
+
+/**
+ * Popup items for locations: icon + name, the container, and `path:line` (IDEA's chooser rows).
+ * `markInterfaces` shows the editor's interface / trait badge in place of the file icon for a
+ * target that is one, so it is told apart from the implementations beside it.
+ */
+export async function locationItems(
+  locs: readonly DeclarationTarget[],
+  markInterfaces = false,
+): Promise<ListPopupItem[]> {
   const files = await readManyFileLines(locs.map((l) => l.path));
   const root = useProject.getState().project?.root ?? "";
   const names = locs.map((l) => targetLabel(files.get(l.path)?.[l.range.start.line] ?? "", l.range.start.col));
-  const indexed = await indexContainers(locs, names);
+  const [indexed, interfaces] = await Promise.all([
+    indexContainers(locs, names),
+    markInterfaces ? interfaceFlags(locs) : Promise.resolve([] as boolean[]),
+  ]);
   const rows = locs.map((l, i) => {
     const where = chooserWhere(root, l.path, l.range.start.line + 1);
     // Index symbols carry their container; server targets take the index's answer or the enclosing type.
     const indexSymbol = !!(l.kind && l.name);
     const label = indexSymbol ? l.name! : (l.name ?? names[i] ?? basename(l.path));
     const container = indexSymbol ? l.container : (indexed.get(i) ?? enclosingType(files.get(l.path), l));
-    return { l, where, label, container: container || null, indexSymbol };
+    return { l, where, label, container: container || null, indexSymbol, isInterface: interfaces[i] ?? false };
   });
   // Targets that all share one name (the implementations of a method) are told apart, and
   // speed-searched, by their containers, which become the rows' text.
   const byContainer = rows.length > 1 && rows.every((r) => r.container && r.label === rows[0]!.label);
-  return rows.map(({ l, where, label, container, indexSymbol }, i) => ({
-    id: `${i}`,
-    label: byContainer ? container! : label,
-    target: { container: byContainer ? null : container, path: where },
-    ...(indexSymbol ? { symbol: l.kind! } : { icon: fileIconName(basename(l.path), l.path) }),
-    location: { path: l.path, line: l.range.start.line },
-    run: () => navigateTo(l),
-  }));
+  return rows.map(({ l, where, label, container, indexSymbol, isInterface }, i) => {
+    // The outline is what knows an implementation answer points at an interface.
+    const symbol = isInterface ? "interface" : indexSymbol ? l.kind! : undefined;
+    return {
+      id: `${i}`,
+      label: byContainer ? container! : label,
+      target: { container: byContainer ? null : container, path: where },
+      ...(symbol ? { symbol } : { icon: fileIconName(basename(l.path), l.path) }),
+      location: { path: l.path, line: l.range.start.line },
+      run: () => navigateTo(l),
+    };
+  });
 }
 
 /** "Choose Implementation of foo (3 found)". */
@@ -279,7 +346,7 @@ function streamedImplementations(view: EditorView, offset: number, onOpen: () =>
         if (finished || opened || current !== request || !locs.length || superseded()) return;
         opened = true;
         first = dedupeLocations(locs);
-        showing = locationItems(first).then((items) => {
+        showing = locationItems(first, true).then((items) => {
           // All of them arrived meanwhile: shown as usual.
           if (finished || superseded()) {
             opened = false;
@@ -313,7 +380,7 @@ function streamedImplementations(view: EditorView, offset: number, onOpen: () =>
     async complete(locs: readonly DeclarationTarget[]) {
       if (closed || superseded()) return;
       const all = dedupeLocations([...first, ...locs]);
-      const items = await locationItems(all);
+      const items = await locationItems(all, true);
       if (closed || superseded()) return;
       updatePopup("list", {
         title: chooserTitle("implementation", name, all.length),
@@ -385,6 +452,12 @@ export async function gotoTargets(view: EditorView, kind: GotoKind, at?: number)
     done();
     if (pendingGestureHints.get(view) === done) pendingGestureHints.delete(view);
   }
+}
+
+/** Hands a gesture on a declaration to Show Usages, whose own hint and popup report its search. */
+function showUsagesInstead(done: () => void) {
+  done();
+  return executeAction("find.showUsages");
 }
 
 /** Whether the caret is on the name of a declaration, by the syntax tree (no language server wait). */
@@ -677,7 +750,7 @@ async function gotoResolved(
     // there instead of answering the declaration itself (kotlin-language-server).
     if (kind === "definition" && !fromSyntax && (await onDeclarationName(view, offset))) {
       if (superseded()) return;
-      if (!(await executeAction("find.showUsages"))) showHint(view, "No usages found");
+      if (!(await showUsagesInstead(done))) showHint(view, "No usages found");
       return;
     }
     // The server only resolves what it sees: answer from the project index, which also
@@ -692,7 +765,7 @@ async function gotoResolved(
       const targets = name ? await indexDefinitions(doc.path, name).catch(() => []) : [];
       if (targets.length) {
         if (isSelfTarget(targets, doc.path, pos)) {
-          if (!(await executeAction("find.showUsages"))) showHint(view, "No usages found");
+          if (!(await showUsagesInstead(done))) showHint(view, "No usages found");
           return;
         }
         if (targets.length === 1) {
@@ -763,7 +836,7 @@ async function gotoResolved(
       });
       return;
     }
-    if (!(await executeAction("find.showUsages")) && !superseded()) showHint(view, "No usages found");
+    if (!(await showUsagesInstead(done)) && !superseded()) showHint(view, "No usages found");
     return;
   }
   if (locs.length === 1) {
@@ -778,7 +851,7 @@ async function gotoResolved(
     return;
   }
   const name = nameAt(view, offset);
-  const items = await locationItems(locs);
+  const items = await locationItems(locs, kind === "implementation");
   if (superseded()) return;
   openPopup({
     kind: "list",
@@ -1309,7 +1382,7 @@ const linkPlugin = ViewPlugin.fromClass(
         // Not through a popup or an inlay hint (which navigates on its own ⌘-click) to the text under it.
         const over = e.target instanceof Element ? e.target : null;
         this.last = over?.closest(".cm-tooltip, .cm-lsp-inlay") ? null : { x: e.clientX, y: e.clientY };
-        this.show(isNavigationGesture(e));
+        this.show(isNavigationHoverGesture(e));
       },
       mouseleave() {
         this.last = null;

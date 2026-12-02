@@ -125,9 +125,14 @@ function isRunConfig(arg: unknown): arg is RunConfig {
 }
 
 /** `debug.attach`'s argument for a process listed by Attach to Process (a plugin run's child). */
-function isAttachableTarget(
-  arg: unknown,
-): arg is { attachable: AttachableProcess; process?: RunId | null; runConfig?: RunConfig; show?: boolean } {
+function isAttachableTarget(arg: unknown): arg is {
+  attachable: AttachableProcess;
+  process?: RunId | null;
+  runConfig?: RunConfig;
+  show?: boolean;
+  /** Merged into the attach request's arguments (Xcode's `sourceMap`). */
+  extra?: Record<string, unknown>;
+} {
   const a = (arg && typeof arg === "object" ? arg : {}) as { attachable?: Partial<AttachableProcess> };
   return typeof a.attachable?.pid === "number" && typeof a.attachable.kind === "string";
 }
@@ -137,8 +142,18 @@ function isAttachableTarget(
  * Threads then goes through the session, which knows whether the JVM is stopped.
  */
 function linkedToRun(launch: LaunchConfig, run: RunId): LaunchConfig {
+  return withExtra(launch, { __openideaRun: run });
+}
+
+/** `launch` with `more` added to its request arguments. */
+function withExtra(launch: LaunchConfig, more: Record<string, unknown> | undefined): LaunchConfig {
+  if (!more) return launch;
   const extra = launch.extraJson ? (JSON.parse(launch.extraJson) as Record<string, unknown>) : {};
-  return { ...launch, extraJson: JSON.stringify({ ...extra, __openideaRun: run }) };
+  return { ...launch, extraJson: JSON.stringify({ ...extra, ...more }) };
+}
+
+function withPluginRun(launch: LaunchConfig, config: RunConfig, program: string): LaunchConfig {
+  return withExtra(launch, { __openideaPluginRun: { config, program } });
 }
 
 function errorText(e: unknown) {
@@ -467,19 +482,26 @@ async function startConfig(arg: unknown) {
       return;
     }
   }
-  if (isRemoteConfig(config)) {
+  const pluginConfig =
+    config.kind === "plugin" || config.kind.startsWith("plugin:") || /^(?:workspace:[^:]+:)?plugin:/.test(config.id)
+      ? config
+      : null;
+  if (!pluginConfig && isRemoteConfig(config)) {
     await startRemote(config, root, show);
     return;
   }
-  if (isBrowserConfig(config)) {
+  if (!pluginConfig && isBrowserConfig(config)) {
     await startBrowser(config, root, show);
     return;
   }
-  if (isJavaDebuggable(config)) {
+  if (!pluginConfig && isJavaDebuggable(config)) {
     await startJavaConfig(config, root, origin ?? config, show);
     return;
   }
-  if (config.kind === "plugin") config = await call(commands.pluginPrepareDebugRun(config));
+  const sessionOrigin = origin ?? config;
+  if (pluginConfig) {
+    config = await call(commands.pluginPrepareDebugRun(pluginConfig));
+  }
   const dotnet = config.kind === "dotnet" && config.debugAdapter === "netcoredbg";
   const prepared = dotnet ? await call(commands.runDotnetResolve(config, true)) : config;
   // php-debug starts the PHP chosen in Settings unless the command names one.
@@ -501,7 +523,10 @@ async function startConfig(arg: unknown) {
   await maybeEditorService()
     ?.saveAll()
     .catch(() => undefined);
-  await startSession(launch, { runConfig: origin ?? config, show });
+  await startSession(pluginConfig ? withPluginRun(launch, pluginConfig, config.command) : launch, {
+    runConfig: sessionOrigin,
+    show,
+  });
   await xdebugCheck;
 }
 
@@ -602,7 +627,7 @@ export function registerDebugActions(): () => void {
         const off = useDebug.subscribe(observe);
         try {
           await maybeEditorService()?.saveAll();
-          id = await startSession(launch, { runConfig: config });
+          id = await startSession(withPluginRun(launch, a.config, config.command), { runConfig: a.config });
           if (id === null) {
             off();
             throw new Error("Debug session did not start");
@@ -736,7 +761,7 @@ export function registerDebugActions(): () => void {
             const root = useProject.getState().project?.root;
             if (!root) return;
             let launch: LaunchConfig;
-            if (isAttachableTarget(arg)) launch = await attachConfig(arg.attachable, root);
+            if (isAttachableTarget(arg)) launch = withExtra(await attachConfig(arg.attachable, root), arg.extra);
             else if (isTargetAttach(arg)) launch = targetAttachConfig(arg, root);
             else if (isJavaAttachTarget(arg)) launch = await javaAttachConfig(arg, root);
             else return;

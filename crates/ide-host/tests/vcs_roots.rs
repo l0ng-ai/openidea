@@ -572,3 +572,60 @@ async fn a_repository_created_in_the_project_is_known_when_init_returns() {
     let roots: Vec<_> = project.repos().all().iter().map(|r| r.root().to_path_buf()).collect();
     assert_eq!(roots, [project_root]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vcs_roots_reports_unavailable_root_until_it_returns() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let project_root = base.join("project");
+    let external_main = base.join("external-main");
+    let wt = project_root.join("wt");
+    let healthy = project_root.join("healthy");
+    for root in [&external_main, &healthy] {
+        std::fs::create_dir_all(root).unwrap();
+        git(root, &["init", "-b", "main"]);
+        git(root, &["config", "user.name", "Test"]);
+        git(root, &["config", "user.email", "test@example.com"]);
+        std::fs::write(root.join("file.txt"), "hello\n").unwrap();
+        git(root, &["add", "."]);
+        git(root, &["commit", "-m", "initial"]);
+    }
+    git(&external_main, &["worktree", "add", "-b", "wt-branch", wt.to_str().unwrap()]);
+
+    let host = Host::new(common::host_config(&base));
+    host.trust.decide(&project_root, true, false).unwrap();
+    let project = host.open_project("main", &project_root).unwrap();
+    for _ in 0..500 {
+        if project.repos().all().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(project.repos().all().len(), 2);
+
+    // Move the linked worktree's metadata dir (outside project_root) aside so the project FileWatcher never races.
+    let wt_git_dir = external_main.join(".git/worktrees/wt");
+    let parked_git_dir = base.join("parked-wt-git");
+    std::fs::rename(&wt_git_dir, &parked_git_dir).unwrap();
+
+    let roots = vcs::vcs_roots(&host, "main").await.unwrap();
+    let wt_root = roots.iter().find(|r| r.root.0 == wt).unwrap();
+    let healthy_root = roots.iter().find(|r| r.root.0 == healthy).unwrap();
+    assert!(wt_root.unavailable);
+    assert!(wt_root.head.is_none());
+    assert!(wt_root.head_commit.is_none());
+    assert!(wt_root.operation.is_none());
+    assert!(wt_root.has_remotes.is_none());
+    assert_eq!(wt_root.branch_root.0, wt);
+    assert!(!healthy_root.unavailable);
+    assert_eq!(healthy_root.head.as_deref(), Some("main"));
+
+    std::fs::rename(&parked_git_dir, &wt_git_dir).unwrap();
+    let restored = vcs::vcs_roots(&host, "main").await.unwrap();
+    let wt_restored = restored.iter().find(|r| r.root.0 == wt).unwrap();
+    let healthy_restored = restored.iter().find(|r| r.root.0 == healthy).unwrap();
+    assert!(!wt_restored.unavailable);
+    assert_eq!(wt_restored.head.as_deref(), Some("wt-branch"));
+    assert!(!healthy_restored.unavailable);
+    host.close_project("main");
+}

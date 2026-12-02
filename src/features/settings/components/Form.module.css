@@ -38,8 +38,16 @@
   min-width: 0;
 }
 .formGroup > .row,
-.formGroup > .formGroup {
+.formGroup > .formGroup,
+.formGroup > .section,
+.formGroup > .section > .sectionBody {
   grid-template-columns: subgrid;
+}
+.formGroup > .section {
+  display: grid;
+}
+.formGroup > .section > * {
+  grid-column: 1 / -1;
 }
 .formGroup > .stacked,
 .formGroup > .toggleRow {

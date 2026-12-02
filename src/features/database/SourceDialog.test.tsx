@@ -47,6 +47,24 @@ beforeEach(() => {
 });
 
 describe("new data source", () => {
+  it("starts PostgreSQL with the postgres database", () => {
+    render(<SourceDialog initial={null} />);
+    expect(screen.getByLabelText("Database:")).toHaveValue("postgres");
+  });
+
+  it("drops the PostgreSQL default when another type is chosen", () => {
+    render(<SourceDialog initial={null} />);
+    select("Data source type", "MySQL");
+    expect(screen.getByLabelText("Database:")).toHaveValue("");
+  });
+
+  it("uses ClickHouse's own defaults after starting from PostgreSQL", () => {
+    render(<SourceDialog initial={null} />);
+    select("Data source type", "ClickHouse");
+    expect(screen.getByLabelText("Database:")).toHaveValue("default");
+    expect(screen.getByLabelText("User:")).toHaveValue("default");
+  });
+
   it("does not save the database password unless asked to", () => {
     render(<SourceDialog initial={null} />);
     expect(savePassword().checked).toBe(false);

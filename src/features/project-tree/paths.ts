@@ -190,6 +190,14 @@ const JAVA_KEYWORDS = new Set(
     "true try void volatile while"
   ).split(" "),
 );
+
+const JAVA_IDENTIFIER = /^[\p{L}_$][\p{L}\p{N}_$]*$/u;
+
+/** A name a Java type can take (what IDEA shows as a class node instead of `Name.java`). */
+export function isJavaIdentifier(name: string): boolean {
+  return name !== "_" && !JAVA_KEYWORDS.has(name) && JAVA_IDENTIFIER.test(name);
+}
+
 const PY_KEYWORDS = new Set(
   (
     "False None True and as assert async await break class continue def del elif else except finally for from " +

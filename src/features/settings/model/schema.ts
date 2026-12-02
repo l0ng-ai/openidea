@@ -6,7 +6,7 @@
  */
 import { DEFAULT_FILE_COLORS, validateFileColors, type FileColorSettings } from "@/platform/fileColors";
 import { validateScopes, type NamedScope } from "@/platform/scopes";
-import { validateCMake } from "@/platform/cmakeSettings";
+import { validateCMake, validateToolchains, type ToolchainValid } from "@/platform/cmakeSettings";
 import { SUPPORTED_LOCALES, type Locale } from "@/platform/i18n";
 import { DEFAULT_IGNORED_NAMES } from "@/platform/ignoredNames";
 import { validateFileTypeOverrides, validateFileTypes, type FileTypeAssociations } from "@/platform/fileTypes";
@@ -145,11 +145,13 @@ export interface ValidSettings extends WorkflowSettings {
   proxy: ProxySettingsValid;
   remoteDevelopment: { idleTimeoutMinutes: number };
   /** Tools › Download sources: a mirror prefix for the installer's release downloads. */
-  toolDownloads: { githubMirror: string; configuredRegistriesOnly: boolean };
+  toolDownloads: { githubMirror: string; configuredRegistriesOnly: boolean; vueLanguageServerVersion: string };
   /** Settings Sync (global): the repository and the categories that sync. */
   settingsSync: SettingsSyncValid;
   languages: LanguagesValid;
   cmake: ReturnType<typeof validateCMake>;
+  /** Build, Execution, Deployment › Toolchains (global); the first is the default. */
+  toolchains: ToolchainValid[];
   projectStructure: ProjectStructureValid;
   inspections: InspectionSettingsValid;
   /** Editor › Natural Languages › Spelling. */
@@ -271,10 +273,11 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   notifications: DEFAULT_NOTIFICATIONS,
   proxy: DEFAULT_PROXY,
   remoteDevelopment: { idleTimeoutMinutes: DEFAULT_REMOTE_IDLE_MINUTES },
-  toolDownloads: { githubMirror: "", configuredRegistriesOnly: false },
+  toolDownloads: { githubMirror: "", configuredRegistriesOnly: false, vueLanguageServerVersion: "" },
   settingsSync: DEFAULT_SETTINGS_SYNC,
   languages: DEFAULT_LANGUAGES,
   cmake: {},
+  toolchains: [],
   projectStructure: DEFAULT_PROJECT_STRUCTURE,
   inspections: DEFAULT_INSPECTIONS,
   spelling: { ideWords: [], projectWords: [], customDictionaries: [], defaultDictionary: "" },
@@ -311,6 +314,19 @@ export const DEFAULT_SETTINGS: ValidSettings = {
       autoMemory: "inherit",
       providers: {},
       entries: {},
+    },
+    plugins: {
+      marketplaces: [],
+      entries: {},
+    },
+    automations: {
+      autoStartService: false,
+      keepAliveInBackground: true,
+      keepRemoteDaemonAlive: true,
+      preventSleep: "ac",
+      misfirePolicy: "runOnce",
+      autoCleanWorktrees: true,
+      maxDirtyWorktrees: 5,
     },
   },
   mcpServer: {
@@ -413,6 +429,38 @@ function agentMemorySettings(v: unknown): Required<AgentSettings>["memory"] {
     autoMemory: oneOf(m.autoMemory, autoModes, "inherit"),
     providers,
     entries,
+  };
+}
+
+function agentPluginSettings(v: unknown): Required<AgentSettings>["plugins"] {
+  const p = obj(v);
+  const marketplaces = stringList(p.marketplaces);
+  const entries: NonNullable<Required<AgentSettings>["plugins"]["entries"]> = {};
+  for (const [id, raw] of Object.entries(obj(p.entries))) {
+    if (!id.trim()) continue;
+    const r = obj(raw);
+    const config = stringMap(r.config);
+    entries[id] = {
+      ...(Object.keys(config).length ? { config } : {}),
+    };
+  }
+  return {
+    marketplaces,
+    entries,
+  };
+}
+
+function agentAutomationSettings(v: unknown): Required<Required<AgentSettings>["automations"]> {
+  const a = obj(v);
+  const d = DEFAULT_SETTINGS.agents.automations;
+  return {
+    autoStartService: bool(a.autoStartService, d.autoStartService ?? false),
+    keepAliveInBackground: bool(a.keepAliveInBackground, d.keepAliveInBackground ?? true),
+    keepRemoteDaemonAlive: bool(a.keepRemoteDaemonAlive, d.keepRemoteDaemonAlive ?? true),
+    preventSleep: oneOf(a.preventSleep, ["ac", "always", "never"] as const, d.preventSleep ?? "ac"),
+    misfirePolicy: oneOf(a.misfirePolicy, ["runOnce", "skip"] as const, d.misfirePolicy ?? "runOnce"),
+    autoCleanWorktrees: bool(a.autoCleanWorktrees, d.autoCleanWorktrees ?? true),
+    maxDirtyWorktrees: num(a.maxDirtyWorktrees, d.maxDirtyWorktrees ?? 5, { min: 1, max: 50 }, true),
   };
 }
 
@@ -526,6 +574,10 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
           ? String(obj(root.toolDownloads).githubMirror).trim()
           : "",
       configuredRegistriesOnly: obj(root.toolDownloads).configuredRegistriesOnly === true,
+      vueLanguageServerVersion:
+        typeof obj(root.toolDownloads).vueLanguageServerVersion === "string"
+          ? String(obj(root.toolDownloads).vueLanguageServerVersion).trim()
+          : "",
     },
     settingsSync: Object.fromEntries(
       Object.entries(DEFAULT_SETTINGS_SYNC).map(([key, fallback]) => {
@@ -535,6 +587,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
     ) as SettingsSyncValid,
     languages: validateLanguages(root.languages),
     cmake: validateCMake(root.cmake),
+    toolchains: validateToolchains(root.toolchains),
     projectStructure: validateProjectStructure(root.projectStructure),
     inspections: validateInspections(root.inspections),
     spelling: validateSpelling(root.spelling),
@@ -583,6 +636,8 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       mcpServers: agentMcpServers(agents.mcpServers),
       skills: agentSkillPolicies(agents.skills),
       memory: agentMemorySettings(agents.memory),
+      plugins: agentPluginSettings(agents.plugins),
+      automations: agentAutomationSettings(agents.automations),
     },
     mcpServer: {
       enabled: bool(obj(root.mcpServer).enabled, d.mcpServer.enabled),

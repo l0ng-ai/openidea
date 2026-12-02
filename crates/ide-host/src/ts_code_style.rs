@@ -2,6 +2,7 @@
 //! servers' `typescript.format.*` / `typescript.preferences.*` settings (`javascript.*` for
 //! JavaScript and JSX). tsserver applies them to Reformat Code and to the code it writes:
 //! quick fixes, auto-imports, refactorings and organize imports.
+//! Editor › Inlay Hints › JavaScript and TypeScript types as their variable and field type hint preferences.
 
 use ide_core::editor_settings::LanguageCodeStyle;
 use ide_core::settings::Settings;
@@ -51,6 +52,27 @@ pub fn configure(cfg: &mut LanguageServerConfig, server_root: &Path, settings: &
         layer.insert(language.into(), Value::Object(section));
     }
     let mut merged = Value::Object(layer);
+    if let Some(own) = cfg.settings.take() {
+        ide_sdk::apply::merge(&mut merged, own);
+    }
+    cfg.settings = Some(merged);
+}
+
+/// The servers' inferred variable and field type hints, on while Editor › Inlay Hints shows types
+/// and JavaScript and TypeScript types (both on by default, as in WebStorm). Sent either way, so a
+/// change reaches a running server; the server's own settings win.
+pub fn configure_inlay_hints(cfg: &mut LanguageServerConfig, settings: &Settings) {
+    let inlay = &settings.editor.inlay;
+    let on = inlay.types && inlay.js_ts_types;
+    // vtsls reads VS Code's names, typescript-language-server tsserver's.
+    let hints = match cfg.name.as_str() {
+        "vtsls" => json!({ "variableTypes": { "enabled": on }, "propertyDeclarationTypes": { "enabled": on } }),
+        "typescript-language-server" => {
+            json!({ "includeInlayVariableTypeHints": on, "includeInlayPropertyDeclarationTypeHints": on })
+        }
+        _ => return,
+    };
+    let mut merged = json!({ "typescript": { "inlayHints": hints }, "javascript": { "inlayHints": hints } });
     if let Some(own) = cfg.settings.take() {
         ide_sdk::apply::merge(&mut merged, own);
     }
@@ -213,6 +235,81 @@ mod tests {
                 } },
             })
         );
+    }
+
+    #[test]
+    fn variable_type_hints_follow_the_inlay_settings() {
+        let hints = |name: &str, types: bool, js_ts_types: bool, own: Option<Value>| {
+            let mut settings = Settings::default();
+            settings.editor.inlay.types = types;
+            settings.editor.inlay.js_ts_types = js_ts_types;
+            let mut cfg = server(name);
+            cfg.settings = own;
+            configure_inlay_hints(&mut cfg, &settings);
+            cfg.settings
+        };
+        let vtsls =
+            |on: bool| json!({ "variableTypes": { "enabled": on }, "propertyDeclarationTypes": { "enabled": on } });
+        // On by default, as in WebStorm.
+        assert!(Settings::default().editor.inlay.js_ts_types);
+        assert_eq!(
+            hints("vtsls", true, true, None),
+            Some(json!({ "typescript": { "inlayHints": vtsls(true) }, "javascript": { "inlayHints": vtsls(true) } }))
+        );
+        // Sent when off too, so that a running server turns them off.
+        assert_eq!(
+            hints("vtsls", true, false, None),
+            Some(json!({ "typescript": { "inlayHints": vtsls(false) }, "javascript": { "inlayHints": vtsls(false) } }))
+        );
+        // Type hints off as a whole: none asked for.
+        assert_eq!(hints("vtsls", false, true, None).unwrap()["typescript"]["inlayHints"], vtsls(false));
+        let tls = hints("typescript-language-server", true, true, None).unwrap();
+        assert_eq!(
+            tls["javascript"]["inlayHints"],
+            json!({ "includeInlayVariableTypeHints": true, "includeInlayPropertyDeclarationTypeHints": true })
+        );
+        // The server's own settings win, and keep their other keys.
+        let own = json!({ "typescript": { "inlayHints": { "variableTypes": { "enabled": true }, "x": 1 } } });
+        let s = hints("vtsls", true, false, Some(own)).unwrap();
+        assert_eq!(
+            s["typescript"]["inlayHints"],
+            json!({ "variableTypes": { "enabled": true }, "propertyDeclarationTypes": { "enabled": false }, "x": 1 })
+        );
+        assert_eq!(s["javascript"]["inlayHints"], vtsls(false));
+        // Other servers (Rust, Kotlin, ESLint…) keep their own defaults.
+        assert_eq!(hints("rust-analyzer", true, false, None), None);
+        assert_eq!(hints("eslint", true, false, None), None);
+    }
+
+    /// The bundled language definitions leave the switch's keys to it: a value there would win.
+    #[test]
+    fn bundled_settings_leave_type_hints_to_the_switch() {
+        let reg = ide_language::LanguageRegistry::load(None).unwrap();
+        for language in ["typescript", "javascript", "typescriptreact", "javascriptreact", "vue"] {
+            let lang = reg.get(&ide_core::LanguageId::new(language)).unwrap();
+            let vtsls = lang.language_servers.iter().find(|s| s.name == "vtsls").unwrap();
+            let options = serde_json::to_value(&vtsls.initialization_options).unwrap();
+            for section in ["typescript", "javascript"] {
+                assert_eq!(options[section]["inlayHints"]["enumMemberValues"]["enabled"], true, "{language}");
+            }
+            if language == "vue" {
+                continue;
+            }
+            let fallback = lang.language_servers.iter().find(|s| s.name == "typescript-language-server").unwrap();
+            for enabled in [true, false] {
+                let mut settings = Settings::default();
+                settings.editor.inlay.js_ts_types = enabled;
+                let mut cfg = fallback.clone();
+                configure_inlay_hints(&mut cfg, &settings);
+                let s = cfg.settings.unwrap();
+                for section in ["typescript", "javascript"] {
+                    let hints = &s[section]["inlayHints"];
+                    assert_eq!(hints["includeInlayVariableTypeHints"], enabled, "{language} / {section}");
+                    assert_eq!(hints["includeInlayPropertyDeclarationTypeHints"], enabled, "{language} / {section}");
+                    assert_eq!(hints["includeInlayEnumMemberValueHints"], true, "{language} / {section}");
+                }
+            }
+        }
     }
 
     #[test]

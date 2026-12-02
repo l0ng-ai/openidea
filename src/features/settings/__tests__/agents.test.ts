@@ -35,6 +35,19 @@ describe("agent chat settings", () => {
         providers: {},
         entries: {},
       },
+      plugins: {
+        marketplaces: [],
+        entries: {},
+      },
+      automations: {
+        autoStartService: false,
+        keepAliveInBackground: true,
+        keepRemoteDaemonAlive: true,
+        preventSleep: "ac",
+        misfirePolicy: "runOnce",
+        autoCleanWorktrees: true,
+        maxDirtyWorktrees: 5,
+      },
     });
     const stored = validateSettings({
       agents: { showUsageLimits: false, showCost: true, showWorkTime: "no", fitWindowWidth: true },
@@ -80,5 +93,25 @@ describe("agent chat settings", () => {
     expect(validateSettings({ agents: { newTaskApprovals: "never" } }).agents.newTaskApprovals).toBe("bypass");
     expect(validateSettings({ agents: { networkRetryWindow: "99h" } }).agents.networkRetryWindow).toBe("1h");
     expect(validateSettings({ agents: { resumeInterrupted: "always" } }).agents.resumeInterrupted).toBe("ask");
+    expect(
+      validateSettings({
+        agents: {
+          automations: {
+            autoStartService: true,
+            preventSleep: "always",
+            misfirePolicy: "skip",
+            maxDirtyWorktrees: 120,
+          },
+        },
+      }).agents.automations,
+    ).toEqual({
+      autoStartService: true,
+      keepAliveInBackground: true,
+      keepRemoteDaemonAlive: true,
+      preventSleep: "always",
+      misfirePolicy: "skip",
+      autoCleanWorktrees: true,
+      maxDirtyWorktrees: 50,
+    });
   });
 });

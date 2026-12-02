@@ -220,6 +220,15 @@ describe("McpServersPage", () => {
     expect(within(workspace).getByText(/stay off until turned on here/)).toBeInTheDocument();
   });
 
+  it("labels MCP servers contributed by a plugin", async () => {
+    const backend = new FakeMcpBackend();
+    backend.servers = [server({ id: "plugin:slack", name: "slack", scope: "user", pluginId: "slack" })];
+    render(<McpServersPage backend={backend} />);
+
+    await waitFor(() => expect(screen.getByText("slack")).toBeInTheDocument());
+    expect(screen.getByText("from plugin slack")).toBeInTheDocument();
+  });
+
   it("filters servers across sections by search query", async () => {
     const backend = new FakeMcpBackend();
     render(<McpServersPage backend={backend} />);

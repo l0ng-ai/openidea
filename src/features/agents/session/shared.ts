@@ -19,8 +19,31 @@ export function useNow(interval: number): number {
 
 export type UserEntry = Extract<AgentEntry, { type: "user" }>;
 
+/** A Windows path (`C:\\…`, `\\\\server\\…`): separators and letter case don't tell paths apart. */
+const windowsPath = (path: string) => /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
+
+/** Matches `dir` followed by a separator; on Windows either separator and any letter case. */
+function folderPrefix(dir: string): RegExp | null {
+  const trimmed = dir.replace(/[\\/]+$/, "");
+  if (!trimmed) return null;
+  if (!windowsPath(trimmed)) return new RegExp(`${escape(trimmed)}/`, "g");
+  const parts = trimmed.split(/[\\/]+/).map((part) => escape(part));
+  return new RegExp(`${parts.join("[\\\\/]+")}[\\\\/]`, "gi");
+}
+
+/** Whether `a` and `b` name the same folder (Windows: either separator, any letter case). */
+function sameFolder(a: string, b: string): boolean {
+  const norm = (p: string) => (windowsPath(p) ? p.replace(/[\\/]+/g, "/").toLowerCase() : p).replace(/\/+$/, "");
+  return norm(a) === norm(b);
+}
+
 /** Agent-written titles with the task's own folder dropped from paths. */
-export const shortTitle = (task: AgentTask, title: string) => title.replaceAll(`${task.cwd}/`, "");
+export function shortTitle(task: AgentTask, title: string): string {
+  const prefix = task.cwd ? folderPrefix(task.cwd) : null;
+  return prefix ? title.replace(prefix, "") : title;
+}
 
 /**
  * A command's title without the `cd <dir> &&` agents put before every call, and the folder it
@@ -28,7 +51,10 @@ export const shortTitle = (task: AgentTask, title: string) => title.replaceAll(`
  */
 export function commandTitle(task: AgentTask, title: string): { title: string; dir: string | null } {
   const { command, dir } = splitLeadingCd(title);
-  return { title: shortTitle(task, command), dir: dir === task.cwd || dir === "." ? null : dir };
+  return {
+    title: shortTitle(task, command),
+    dir: dir === "." || (dir !== null && sameFolder(dir, task.cwd)) ? null : dir,
+  };
 }
 
 /**

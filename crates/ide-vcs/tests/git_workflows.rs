@@ -42,6 +42,9 @@ fn configure(dir: &Path) {
     ] {
         git_in(dir, &["config", k, v]);
     }
+    if cfg!(windows) {
+        git_in(dir, &["config", "core.longpaths", "true"]);
+    }
 }
 
 impl Fixture {
@@ -67,13 +70,22 @@ impl Fixture {
     }
     /// Another clone of `bare` that commits `rel` and pushes main.
     fn push_from_other(&self, bare: &Path, rel: &str, content: &str) {
-        let other = self.tmp.path().join(format!("other-{}", rel.replace('/', "_")));
+        // Named by a hash of `rel`: a long `rel` repeated in the folder name would push the clone's
+        // paths past Windows' 260-char `MAX_PATH`, which Git for Windows enforces.
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            rel.hash(&mut h);
+            h.finish()
+        };
+        let other = self.tmp.path().join(format!("other-{key:016x}"));
         if !other.exists() {
             let (bare, other_dir) = (bare.to_str().unwrap(), other.to_str().unwrap());
             git_in(self.tmp.path(), &["clone", "-q", "-c", "core.autocrlf=false", bare, other_dir]);
             configure(&other);
         }
         git_in(&other, &["pull", "-q", "--rebase"]);
+        std::fs::create_dir_all(other.join(rel).parent().unwrap()).unwrap();
         std::fs::write(other.join(rel), content).unwrap();
         git_in(&other, &["add", "-A"]);
         git_in(&other, &["commit", "-q", "-m", &format!("remote {rel}")]);
@@ -3569,4 +3581,266 @@ fn local_changes_come_back_after_a_conflicting_merge_is_committed() {
     assert_eq!(fx.read("f1.txt"), "staged\n");
     assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "f1.txt");
     assert!(fx.git(&["stash", "list"]).is_empty());
+}
+
+// #7333: a file added to the index and then deleted (`AD`) stays deleted around operations
+// that put local changes aside.
+
+/// `with_origin` plus local changes: `rel` added then deleted, a staged and an unstaged edit.
+fn added_then_deleted(fx: &Fixture, rel: &str) {
+    fx.write("staged.txt", "base\n");
+    fx.write("unstaged.txt", "base\n");
+    fx.commit_all("more");
+    fx.git(&["push", "-q", "origin", "main"]);
+    fx.write(rel, "new\n");
+    fx.git(&["add", "--", rel]);
+    std::fs::remove_file(fx.path(rel)).unwrap();
+    fx.write("staged.txt", "staged\n");
+    fx.git(&["add", "staged.txt"]);
+    fx.write("unstaged.txt", "unstaged\n");
+}
+
+fn porcelain(fx: &Fixture) -> String {
+    fx.git(&["status", "--porcelain", "--untracked-files=no"])
+}
+
+fn assert_ad_kept(fx: &Fixture, rel: &str, before: &str) {
+    assert!(!fx.exists(rel), "{rel} came back");
+    assert_eq!(porcelain(fx), before);
+    assert_eq!(fx.git(&["show", &format!(":{rel}")]), "new");
+    assert!(fx.repo().stashes().unwrap().is_empty());
+}
+
+#[test]
+fn pull_keeps_an_added_then_deleted_file_deleted() {
+    for automatic_shelf in [false, true] {
+        let (fx, bare) = Fixture::with_origin();
+        added_then_deleted(&fx, "new.txt");
+        let before = porcelain(&fx);
+        assert!(before.contains("AD new.txt"), "{before}");
+        fx.push_from_other(&bare, "remote.txt", "remote\n");
+        let repo = fx.repo();
+        if automatic_shelf {
+            repo.set_automatic_shelf(Some(fx.tmp.path().join("shelf")), None);
+        }
+        let (cancel, out) = quiet();
+        repo.pull(false, &cancel, &out).unwrap();
+        assert_eq!(fx.read("remote.txt"), "remote\n");
+        assert_ad_kept(&fx, "new.txt", &before);
+    }
+}
+
+#[test]
+fn pull_keeps_a_deleted_new_file_in_nested_unicode_folders_deleted() {
+    let (fx, bare) = Fixture::with_origin();
+    let rel = "dir one/子目录/新 file.txt";
+    added_then_deleted(&fx, rel);
+    std::fs::remove_dir_all(fx.path("dir one")).unwrap();
+    let before = porcelain(&fx);
+    fx.push_from_other(&bare, "remote.txt", "remote\n");
+    let (cancel, out) = quiet();
+    fx.repo().pull(true, &cancel, &out).unwrap();
+    assert_ad_kept(&fx, rel, &before);
+    assert!(!fx.exists("dir one"), "the folder came back empty");
+}
+
+#[test]
+fn pull_keeps_a_renamed_then_deleted_file_deleted() {
+    let (fx, bare) = Fixture::with_origin();
+    fx.git(&["mv", "a.txt", "renamed.txt"]);
+    std::fs::remove_file(fx.path("renamed.txt")).unwrap();
+    let before = porcelain(&fx);
+    assert!(before.contains("RD a.txt -> renamed.txt"), "{before}");
+    fx.push_from_other(&bare, "remote.txt", "remote\n");
+    let (cancel, out) = quiet();
+    fx.repo().pull(false, &cancel, &out).unwrap();
+    assert!(!fx.exists("renamed.txt"));
+    assert_eq!(porcelain(&fx), before);
+}
+
+#[test]
+fn pull_keeps_the_file_a_pulled_commit_adds_at_the_same_path() {
+    let (fx, bare) = Fixture::with_origin();
+    added_then_deleted(&fx, "new.txt");
+    fx.push_from_other(&bare, "new.txt", "new\n");
+    let (cancel, out) = quiet();
+    fx.repo().pull(false, &cancel, &out).unwrap();
+    // Now tracked by the pulled commit: never deleted from under it.
+    assert_eq!(fx.read("new.txt"), "new\n");
+    assert_eq!(fx.git(&["show", "HEAD:new.txt"]), "new");
+    assert!(fx.repo().stashes().unwrap().is_empty());
+}
+
+#[test]
+fn a_conflicting_restore_leaves_the_added_then_deleted_file_alone() {
+    let (fx, bare) = Fixture::with_origin();
+    added_then_deleted(&fx, "new.txt");
+    fx.push_from_other(&bare, "staged.txt", "remote\n");
+    let (cancel, out) = quiet();
+    assert!(fx.repo().pull(false, &cancel, &out).is_err());
+    assert!(!fx.git(&["diff", "--name-only", "--diff-filter=U"]).is_empty());
+    // The rest of the restore ran: the deleted file stays deleted, the stash keeps a copy.
+    assert_eq!(fx.repo().stashes().unwrap().len(), 1);
+    assert!(!fx.exists("new.txt"), "new.txt came back");
+    assert!(!fx.exists(".git/openidea-saved-deletions"));
+    fx.write("staged.txt", "resolved\n");
+    fx.git(&["add", "staged.txt"]);
+    assert!(!fx.exists("new.txt"));
+    assert!(fx.git(&["status", "--porcelain", "--", "new.txt"]).starts_with("AD"));
+}
+
+#[test]
+fn blocked_restore_keeps_the_deletion_record_for_the_next_attempt() {
+    let (fx, _) = Fixture::with_origin();
+    fx.git(&["switch", "-qc", "side"]);
+    fx.write("a.txt", "side\n");
+    fx.commit_all("side");
+    fx.git(&["switch", "-q", "main"]);
+    fx.write("a.txt", "main\n");
+    fx.commit_all("main");
+    added_then_deleted(&fx, "new.txt");
+    let before = porcelain(&fx);
+
+    let repo = fx.repo();
+    assert!(repo.merge("side").is_err());
+    assert_eq!(repo.branch_info().unwrap().operation.as_deref(), Some("merge"));
+    fx.write("a.txt", "resolved\n");
+    fx.git(&["add", "a.txt"]);
+    fx.write("new.txt", "untracked blocker\n");
+    let (cancel, out) = quiet();
+    assert!(repo.continue_operation(&cancel, &out).is_err());
+    assert_eq!(repo.branch_info().unwrap().operation, None);
+    assert_eq!(fx.read("new.txt"), "untracked blocker\n");
+    assert!(fx.exists(".git/openidea-saved-changes"));
+    assert!(fx.exists(".git/openidea-saved-deletions"));
+
+    std::fs::remove_file(fx.path("new.txt")).unwrap();
+    repo.merge("side").unwrap();
+    assert_ad_kept(&fx, "new.txt", &before);
+    assert!(!fx.exists(".git/openidea-saved-changes"));
+    assert!(!fx.exists(".git/openidea-saved-deletions"));
+}
+
+/// A folder and file name whose 700 paths overflow one command line (32,000 chars on Windows,
+/// 120,000 elsewhere).
+fn overlong_names() -> (String, String) {
+    if cfg!(windows) { ("f".repeat(40), "n".repeat(60)) } else { ("f".repeat(100), "n".repeat(110)) }
+}
+
+#[test]
+fn pull_keeps_more_deleted_new_files_than_one_command_line_holds_deleted() {
+    let (fx, bare) = Fixture::with_origin();
+    let (folder, name) = overlong_names();
+    let paths: Vec<String> = (0..700).map(|i| format!("{folder}/{i:04}-{name}.txt")).collect();
+    for path in &paths {
+        fx.write(path, "new\n");
+    }
+    fx.git(&["add", "-A"]);
+    std::fs::remove_dir_all(fx.path(&folder)).unwrap();
+    assert_eq!(porcelain(&fx).lines().count(), 700);
+    // The pulled commit adds the first path, which lands in the first batch of path arguments.
+    fx.push_from_other(&bare, &paths[0], "new\n");
+    let (cancel, out) = quiet();
+    fx.repo().pull(false, &cancel, &out).unwrap();
+    assert_eq!(fx.read(&paths[0]), "new\n", "a file the pulled commit tracks was deleted");
+    assert!(paths[1..].iter().all(|path| !fx.exists(path)), "deleted files came back");
+    assert_eq!(porcelain(&fx).lines().count(), 699);
+}
+
+#[test]
+fn pull_keeps_a_folder_that_existed_empty_before_saving() {
+    let (fx, bare) = Fixture::with_origin();
+    added_then_deleted(&fx, "dir/new.txt");
+    assert!(fx.path("dir").is_dir());
+    fx.push_from_other(&bare, "remote.txt", "remote\n");
+    let (cancel, out) = quiet();
+    fx.repo().pull(false, &cancel, &out).unwrap();
+    assert!(!fx.exists("dir/new.txt"));
+    assert!(fx.path("dir").is_dir(), "the empty folder was removed");
+}
+
+#[test]
+fn pull_recreates_an_existing_empty_folder_removed_by_stash_apply() {
+    let (fx, bare) = Fixture::with_origin();
+    let folder = "dir/empty";
+    let file = "dir/empty/tracked.txt";
+    fx.write(file, "tracked\n");
+    fx.commit_all("track nested file");
+    fx.git(&["push", "-q", "origin", "main"]);
+    std::fs::remove_file(fx.path(file)).unwrap();
+    fx.push_from_other(&bare, "remote.txt", "remote\n");
+    let (cancel, out) = quiet();
+    fx.repo().pull(false, &cancel, &out).unwrap();
+    assert_eq!(porcelain(&fx), "D dir/empty/tracked.txt");
+    assert!(fx.path(folder).is_dir(), "stash apply removed the existing empty folder");
+}
+
+#[test]
+fn deleting_more_added_files_than_one_command_line_holds_drops_them_all() {
+    let fx = Fixture::new();
+    fx.write("base.txt", "base\n");
+    fx.commit_all("base");
+    let (folder, name) = overlong_names();
+    let paths: Vec<PathBuf> = (0..700).map(|i| fx.path(&format!("{folder}/{i:04}-{name}.txt"))).collect();
+    for path in &paths {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "new\n").unwrap();
+    }
+    fx.git(&["add", "-A"]);
+    std::fs::remove_dir_all(fx.path(&folder)).unwrap();
+    Backend::files_deleted(&fx.repo(), &paths).unwrap();
+    assert_eq!(porcelain(&fx), "");
+}
+
+#[test]
+fn checkout_merge_and_rebase_keep_an_added_then_deleted_file_deleted() {
+    for op in ["checkout", "merge", "rebase"] {
+        let (fx, _bare) = Fixture::with_origin();
+        fx.write("staged.txt", "base\n");
+        fx.write("unstaged.txt", "base\n");
+        fx.commit_all("more");
+        fx.git(&["switch", "-qc", "other"]);
+        fx.write("other.txt", "other\n");
+        fx.commit_all("other");
+        fx.git(&["switch", "-q", "main"]);
+        if op == "rebase" {
+            fx.write("main.txt", "main\n");
+            fx.commit_all("main");
+        }
+        fx.write("new.txt", "new\n");
+        fx.git(&["add", "new.txt"]);
+        std::fs::remove_file(fx.path("new.txt")).unwrap();
+        fx.write("staged.txt", "staged\n");
+        fx.git(&["add", "staged.txt"]);
+        fx.write("unstaged.txt", "unstaged\n");
+        let before = porcelain(&fx);
+        let repo = fx.repo();
+        match op {
+            "checkout" => repo.checkout("other", false).unwrap(),
+            "merge" => repo.merge("other").unwrap(),
+            _ => repo.rebase("other").unwrap(),
+        }
+        assert!(fx.exists("other.txt"), "{op}");
+        assert_ad_kept(&fx, "new.txt", &before);
+    }
+}
+
+#[test]
+fn deleting_an_added_file_drops_it_from_the_index() {
+    let fx = Fixture::new();
+    fx.write("tracked.txt", "base\n");
+    fx.write("staged.txt", "base\n");
+    fx.commit_all("base");
+    fx.write("dir/new one.txt", "new\n");
+    fx.write("dir/kept.txt", "kept\n");
+    fx.write("staged.txt", "staged\n");
+    fx.git(&["add", "-A"]);
+    for rel in ["dir/new one.txt", "tracked.txt", "staged.txt"] {
+        std::fs::remove_file(fx.path(rel)).unwrap();
+    }
+    let repo = fx.repo();
+    let paths = ["dir/new one.txt", "tracked.txt", "staged.txt", "dir/kept.txt"].map(|rel| fx.path(rel));
+    Backend::files_deleted(&repo, &paths).unwrap();
+    // Only the added file that is gone leaves the index; committed files stay deletions.
+    assert_eq!(porcelain(&fx), "A  dir/kept.txt\nMD staged.txt\n D tracked.txt");
 }

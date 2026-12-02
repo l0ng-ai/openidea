@@ -362,6 +362,52 @@ test("long Git Log filter values shorten inside their buttons", async ({ workben
   await expect(clear).toBeHidden();
 });
 
+test("a click in the User filter shows only that user's commits, without check marks", async ({ workbench: page }) => {
+  const alice = "Alice <alice@example.com>";
+  const bob = "Bob <bob@example.com>";
+  await page.evaluate(
+    async ([alice, bob]) => {
+      const optionsModule = "/src/features/vcs/logOptions.ts";
+      const { setLogOptions } = await import(/* @vite-ignore */ optionsModule);
+      // Room for the User filter on the bar.
+      setLogOptions({ showBranches: false, showDetails: false });
+      const h = window.__ipc.handlers;
+      h.vcs_log_users = () => [alice, "Author <author@example.com>", bob];
+      const log = h.vcs_log!;
+      h.vcs_log = (args) => {
+        (window as { logAuthors?: unknown }).logAuthors = (args.query as { authors: string[] }).authors;
+        return log(args);
+      };
+    },
+    [alice, bob],
+  );
+  const toolbar = page.getByRole("toolbar", { name: "Log filters" });
+  const user = toolbar.getByRole("button", { name: /^User/ });
+  const item = (name: string) => page.getByRole("menuitem", { name, exact: true });
+  const logAuthors = () => page.evaluate(() => (window as { logAuthors?: unknown }).logAuthors);
+
+  // The menu opens with the users known so far and fetches the list in the background.
+  await user.click();
+  await page.keyboard.press("Escape");
+  await expect(async () => {
+    await user.click();
+    try {
+      await expect(item(alice)).toBeVisible({ timeout: 1000 });
+    } catch (e) {
+      await page.keyboard.press("Escape");
+      throw e;
+    }
+  }).toPass();
+  await item(alice).click();
+  await expect(user).toHaveText(`User: ${alice}`);
+  await expect.poll(logAuthors).toEqual([alice]);
+  await user.click();
+  await expect(page.getByRole("menuitemcheckbox", { name: alice, exact: true })).toHaveCount(0);
+  await item(bob).click();
+  await expect(user).toHaveText(`User: ${bob}`);
+  await expect.poll(logAuthors).toEqual([bob]);
+});
+
 test("Git Log puts affected changes on the changed-files toolbar and groups preview options", async ({
   workbench: page,
 }) => {
@@ -475,6 +521,34 @@ test("Git Log file selection stays in place and opens a diff on activation", asy
   await expect(secondDiff).toHaveAttribute("aria-selected", "true");
   await tree.press("Enter");
   await expect(firstDiff).toHaveAttribute("aria-selected", "true");
+});
+
+test("a Git Log file's diff window under the modal commit interface takes focus: F7 works at once", async ({
+  workbench: page,
+}) => {
+  await page.evaluate(async () => {
+    const h = window.__ipc.handlers;
+    h.vcs_commit_files = () => [{ path: "src/orders.ts", kind: "modified", oldPath: null }];
+    // Two differences far apart, so F7 has somewhere to go.
+    h.vcs_file_at = ({ rev }) => {
+      const lines = Array.from({ length: 80 }, (_, i) => `const step${i} = ${i};`);
+      if (rev === "0".repeat(40)) for (const i of [5, 60]) lines[i] = `const step${i} = ${i} * 2;`;
+      return `${lines.join("\n")}\n`;
+    };
+    const projectModule = "/src/platform/project.ts";
+    const { useProject } = await import(/* @vite-ignore */ projectModule);
+    const settings = structuredClone(useProject.getState().settings ?? {}) as Record<string, Record<string, unknown>>;
+    settings.vcs = { ...settings.vcs, commit: { ...(settings.vcs?.commit as object), nonModal: false } };
+    useProject.setState({ settings: settings as never });
+  });
+  await page.getByRole("listbox", { name: "Commits" }).getByRole("option").first().click();
+  await page.getByRole("tree", { name: "Changed files" }).getByRole("treeitem", { name: "orders.ts" }).dblclick();
+  const dialog = page.getByRole("dialog", { name: /^orders\.ts/ });
+  await expect(dialog.getByText("1 of 2 differences", { exact: true })).toBeVisible();
+  // The diff's text has focus, not the toolbar's first button.
+  await expect(dialog.locator(".cm-editor.cm-focused")).toHaveCount(1);
+  await page.keyboard.press("F7");
+  await expect(dialog.getByText("2 of 2 differences", { exact: true })).toBeVisible();
 });
 
 test("Not Cherry-Picked Commits dims other rows while keeping unpicked commits readable", async ({

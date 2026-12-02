@@ -9,6 +9,7 @@ import { gutterIconMarkup, showContextMenu } from "@/ui";
 import { notifications, onEndpointsChanged, searchEndpoints, type EndpointEntry } from "@/workbench/contributions";
 import { appendGeneratedRequests } from "./generatedRequests";
 import { headerCompletion } from "./headers";
+import { phpEndpointsOf } from "./php/routeIndex";
 import { pythonEndpointsOf } from "./python/routeIndex";
 import { sourceReader } from "./spring/editor";
 import { findHost } from "./spring/request";
@@ -23,8 +24,13 @@ export function renderEndpoint(e: EndpointEntry, host = "http://localhost:8080")
   return `### ${e.handler ?? `${e.method} ${e.url}`}\n${e.method === "*" ? "GET" : e.method} ${host}${endpointUrl(e.url)}\n`;
 }
 
-/** The development servers' default addresses (`flask run`, `uvicorn`). */
-const DEFAULT_HOSTS: Record<string, string> = { Flask: "http://127.0.0.1:5000", FastAPI: "http://127.0.0.1:8000" };
+/** The development servers' default addresses (`flask run`, `uvicorn`, `artisan serve`, the Symfony server). */
+const DEFAULT_HOSTS: Record<string, string> = {
+  Flask: "http://127.0.0.1:5000",
+  FastAPI: "http://127.0.0.1:8000",
+  Laravel: "http://127.0.0.1:8000",
+  Symfony: "http://127.0.0.1:8000",
+};
 
 export async function openEndpoint(endpoint: EndpointEntry): Promise<void> {
   try {
@@ -138,13 +144,18 @@ export function endpointEditorExtension(ctx: EditorDocContext): Extension {
           clearTimeout(this.timer);
           const seq = ++this.seq;
           const root = useProject.getState().project?.root ?? null;
-          // Plugin endpoints, and in a Python file its Flask / FastAPI routes as typed (not as last saved).
-          // Spring draws its own icons, with request bodies.
-          const python =
-            root && ctx.language === "python"
-              ? pythonEndpointsOf(root, ctx.path, this.view.state.doc.toString()).catch(() => [])
-              : Promise.resolve([]);
-          void Promise.all([searchEndpoints(root, isPluginProvider), python]).then(([plugins, routes]) => {
+          // Plugin endpoints, and the file's own routes as typed (not as last saved): Flask / FastAPI
+          // in a Python file, Laravel / Symfony in a PHP file or a routes YAML. Spring draws its own
+          // icons, with request bodies.
+          const text = () => this.view.state.doc.toString();
+          const own: Promise<EndpointEntry[]> = !root
+            ? Promise.resolve([])
+            : ctx.language === "python"
+              ? pythonEndpointsOf(root, ctx.path, text()).catch(() => [])
+              : ctx.language === "php" || ctx.language === "yaml"
+                ? Promise.resolve(phpEndpointsOf(root, ctx.path, text()))
+                : Promise.resolve([]);
+          void Promise.all([searchEndpoints(root, isPluginProvider), own]).then(([plugins, routes]) => {
             const entries = [...plugins.filter((e) => e.pluginId), ...routes];
             if (this.destroyed || seq !== this.seq) return;
             const byLine = new Map<number, EndpointEntry[]>();

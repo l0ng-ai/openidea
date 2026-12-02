@@ -62,6 +62,11 @@
 //! width = 900                      # pixels, 320–1600
 //! height = 600                     # pixels, 200–1200
 //!
+//! [[contributes.runConfigTypes]]
+//! id = "tomcat"
+//! label = "SmartTomcat"            # shown in Add New Configuration and Edit Configurations
+//! web = "web/run-config.html"      # custom Run/Debug Configurations form (API 1.20)
+//!
 //! [[contributes.fileIcons]]
 //! id = "drawing"
 //! patterns = ["*.excalidraw"]
@@ -102,9 +107,10 @@ pub const CUSTOM_EDITORS: &str = "customEditors";
 pub const EDITOR_PANELS: &str = "editorPanels";
 pub const OVERLAYS: &str = "overlays";
 pub const DIALOGS: &str = "dialogs";
+pub const RUN_CONFIG_TYPES: &str = "runConfigTypes";
 pub const RUN_ANYTHING: &str = "runAnything";
 /// The points whose declarations can name a `web` page (served, messaged, sent view events).
-pub const WEB_POINTS: [&str; 5] = [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS];
+pub const WEB_POINTS: [&str; 6] = [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS, RUN_CONFIG_TYPES];
 pub const FILE_ICONS: &str = "fileIcons";
 pub const MARKER_ICONS: &str = "markerIcons";
 pub const FILE_TEMPLATES: &str = "fileTemplates";
@@ -119,7 +125,9 @@ const COMMIT_MESSAGE_MENU: &str = "commit.message";
 const SERVICES_MENUS: [&str; 2] = ["services.context", "services.toolbar"];
 /// The Open In › submenu of the editor, editor tab and project view menus: the command gets the file.
 const OPEN_IN_MENU: &str = "openIn";
-const MENU_IDS: [&str; 13] = [
+/// Context menu of tables/views in the Database tool window (API 1.20).
+const DATABASE_TABLE_MENU: &str = "database.table.context";
+const MENU_IDS: [&str; 14] = [
     "editor.context",
     "projectView.context",
     "editorTab.context",
@@ -133,6 +141,7 @@ const MENU_IDS: [&str; 13] = [
     SERVICES_MENUS[0],
     SERVICES_MENUS[1],
     OPEN_IN_MENU,
+    DATABASE_TABLE_MENU,
 ];
 const MAX_TITLE: usize = 256;
 const MAX_SETTINGS: usize = 200;
@@ -199,6 +208,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     }
     if SERVICES_MENUS.contains(&d.menu.as_str()) {
         pkg.manifest.needs_api(&format!("contributes.menus: {}", d.menu), 18)?;
+    }
+    if d.menu == DATABASE_TABLE_MENU {
+        pkg.manifest.needs_api(&format!("contributes.menus: {DATABASE_TABLE_MENU}"), 20)?;
     }
     if d.menu == OPEN_IN_MENU {
         pkg.manifest.needs_api(&format!("contributes.menus: {OPEN_IN_MENU}"), 19)?;
@@ -1025,6 +1037,154 @@ pub(super) fn dialog(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String>
     Ok(out)
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RunConfigTypeDecl {
+    id: String,
+    label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icon_dark: Option<String>,
+    web: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    command: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    debug_adapter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    terminal: Option<bool>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    owns_working_directory: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    owns_environment: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prepare_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    match_config_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    defaults: BTreeMap<String, String>,
+}
+
+const RUN_CONFIG_HEIGHT: std::ops::RangeInclusive<u32> = 120..=1200;
+
+/// `[[contributes.runConfigTypes]]` (API 1.20): a custom Run/Debug Configurations
+/// form rendered by a package web page (`openidea.runConfig`).
+pub(super) fn run_config_type(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    let d: RunConfigTypeDecl = decode(RUN_CONFIG_TYPES, decl)?;
+    pkg.manifest.needs_api(&format!("contributes.{RUN_CONFIG_TYPES}"), 20)?;
+    validate_item_id(&d.id, "run config type id")?;
+    let what = format!("run config type {:?}", d.id);
+    for point in [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS] {
+        if pkg.manifest.declarations(point).iter().any(|v| v.get("id").and_then(|i| i.as_str()) == Some(&d.id)) {
+            return Err(format!("{what}: {point} already declares the same id"));
+        }
+    }
+    if d.label.trim().is_empty() || d.label.len() > MAX_TITLE {
+        return Err(format!("{what}: `label` is 1–{MAX_TITLE} bytes"));
+    }
+    if let Some(desc) = &d.description
+        && (desc.trim().is_empty() || desc.len() > MAX_TITLE)
+    {
+        return Err(format!("{what}: `description` is 1–{MAX_TITLE} bytes"));
+    }
+    if let Some(group) = &d.group
+        && (group.trim().is_empty() || group.len() > 128)
+    {
+        return Err(format!("{what}: `group` is 1–128 bytes"));
+    }
+    if let Some(layout) = &d.layout
+        && layout != "embedded"
+        && layout != "full"
+    {
+        return Err(format!("{what}: `layout` is embedded or full"));
+    }
+    if let Some(height) = d.height
+        && !RUN_CONFIG_HEIGHT.contains(&height)
+    {
+        return Err(format!("{what}: `height` is {}–{} pixels", RUN_CONFIG_HEIGHT.start(), RUN_CONFIG_HEIGHT.end()));
+    }
+    if let Some(cmd) = &d.command {
+        let trimmed = cmd.trim();
+        if trimmed != cmd
+            || trimmed.is_empty()
+            || trimmed.len() > 256
+            || trimmed.chars().any(|c| c.is_whitespace() || c.is_control() || "|&;<>$`()".contains(c))
+            || (trimmed.contains(['/', '\\']) && !Path::new(trimmed).is_absolute())
+        {
+            return Err(format!(
+                "{what}: `command` must be a 1–256 byte program name or absolute path without whitespace or shell syntax"
+            ));
+        }
+    }
+    if !d.args.is_empty() && d.command.is_none() {
+        return Err(format!("{what}: `args` requires `command`"));
+    }
+    if d.args.len() > 64 || d.args.iter().any(|a| a.len() > 4096 || a.contains('\0')) {
+        return Err(format!("{what}: at most 64 arguments of up to 4096 bytes without NUL"));
+    }
+    if let Some(adapter) = &d.debug_adapter
+        && (adapter.is_empty() || adapter.len() > 128 || adapter.chars().any(|c| c.is_whitespace() || c == '\0'))
+    {
+        return Err(format!("{what}: `debugAdapter` is 1–128 bytes without whitespace"));
+    }
+    if let Some(cmd) = &d.prepare_command {
+        declared_command(pkg, RUN_CONFIG_TYPES, cmd)?;
+    }
+    if let Some(prefix) = &d.match_config_prefix
+        && (prefix.len() > 128 || prefix.contains('\0'))
+    {
+        return Err(format!("{what}: `matchConfigPrefix` is up to 128 bytes without NUL"));
+    }
+    if d.defaults.len() > 64
+        || d.defaults
+            .iter()
+            .any(|(k, v)| k.is_empty() || k.len() > 128 || k.contains('\0') || v.len() > 16384 || v.contains('\0'))
+    {
+        return Err(format!("{what}: `defaults` allows at most 64 entries"));
+    }
+
+    let mut files = super::web::web_files(pkg, &d.web, &what)?;
+    let mut assets = Vec::new();
+    if let Some(icon) = &d.icon {
+        if icon.ends_with(".svg") {
+            let path = PathBuf::from(icon);
+            let svg = super::icons::read_icon(pkg, &path, super::icons::MAX_SVG)?;
+            files.push(path);
+            assets.push((format!("runConfigIcon/{}", d.id), svg));
+        } else if icon.trim().is_empty() || icon.len() > 128 || icon.chars().any(char::is_control) {
+            return Err(format!("{what}: `icon` is 1–128 bytes without controls"));
+        }
+    }
+    if let Some(dark) = &d.icon_dark {
+        if !d.icon.as_deref().is_some_and(|i| i.ends_with(".svg")) || !dark.ends_with(".svg") {
+            return Err(format!("{what}: `iconDark` requires an .svg `icon` and an .svg path"));
+        }
+        let path = PathBuf::from(dark);
+        let svg = super::icons::read_icon(pkg, &path, super::icons::MAX_SVG)?;
+        files.push(path);
+        assets.push((format!("runConfigIconDark/{}", d.id), svg));
+    }
+
+    let mut out = UiDecl::new(d.id.clone(), d.label.clone(), json(&d)?);
+    out.files = files;
+    out.assets = assets;
+    Ok(out)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct FileIconDecl {
@@ -1372,6 +1532,20 @@ pub(super) fn locales(pkg: &Package, _decl: toml::Value) -> Result<UiDecl, Strin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn database_table_menu_requires_api20_and_a_declared_command() {
+        use ide_extension::{Manifest, Package};
+        for (api, valid) in [("^1.19", false), ("^1.20", true)] {
+            let source = format!(
+                "id='schema'\nname='Schema'\nversion='1.0.0'\nengines.openidea='{api}'\n[[contributes.commands]]\nid='generate'\ntitle='Generate Mapper'"
+            );
+            let pkg = Package::new(Manifest::parse(&source).unwrap(), std::path::PathBuf::from("/unused"));
+            let decl=toml::from_str("menu='database.table.context'\ncommand='generate'\nsubmenu='Generate'\nwhen='databaseObjectKind == table'").unwrap();
+            assert_eq!(super::menu(&pkg, decl).is_ok(), valid);
+            let undeclared = toml::from_str("menu='database.table.context'\ncommand='unknown'").unwrap();
+            assert!(super::menu(&pkg, undeclared).is_err());
+        }
+    }
     use super::*;
 
     #[test]
@@ -1827,6 +2001,96 @@ modal = false",
             (source.replace("web/preview.html", "web/missing.html"), "no such file"),
             (source.replace(r#"id = "preview""#, r#"id = "Pre View""#), "id"),
             (format!("{source}\n[[contributes.views]]\nid = \"preview\"\ntitle = \"P\"\n"), "same id"),
+        ] {
+            let err = check(&bad).unwrap_err();
+            assert!(err.contains(error), "{bad}\n→ {err}");
+        }
+    }
+
+    #[test]
+    fn run_config_types_validate_api_fields_icons_and_collisions() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("web")).unwrap();
+        std::fs::create_dir_all(dir.path().join("icons")).unwrap();
+        std::fs::write(dir.path().join("web/form.html"), "<form></form>").unwrap();
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M0 0h16v16H0z"/></svg>"#;
+        std::fs::write(dir.path().join("icons/tomcat.svg"), svg).unwrap();
+        std::fs::write(dir.path().join("icons/tomcat_dark.svg"), svg).unwrap();
+
+        let minimal = r#"id = "acme.tomcat"
+name = "Tomcat"
+version = "0.1.0"
+engines.openidea = "^1.20"
+
+[[contributes.runConfigTypes]]
+id = "smart-tomcat"
+label = "SmartTomcat"
+web = "web/form.html"
+"#;
+        let check = |source: &str| {
+            let manifest = ide_extension::Manifest::parse(source)?;
+            let decl = manifest.declarations(RUN_CONFIG_TYPES).into_iter().next().unwrap();
+            run_config_type(&Package::new(manifest, dir.path().to_path_buf()), decl)
+        };
+
+        let valid = check(minimal).unwrap();
+        assert_eq!((valid.key.as_str(), valid.label.as_str()), ("smart-tomcat", "SmartTomcat"));
+        assert_eq!(valid.files, [PathBuf::from("web/form.html")]);
+        assert!(valid.assets.is_empty());
+
+        let full = format!(
+            "{minimal}\
+description = \"Local Tomcat runner\"\n\
+group = \"Servers\"\n\
+icon = \"icons/tomcat.svg\"\n\
+iconDark = \"icons/tomcat_dark.svg\"\n\
+layout = \"full\"\n\
+height = 420\n\
+command = \"java\"\n\
+args = [\"-jar\", \"bootstrap.jar\"]\n\
+debugAdapter = \"java-debug\"\n\
+terminal = false\n\
+ownsWorkingDirectory = true\n\
+ownsEnvironment = true\n\
+prepareCommand = \"prepare\"\n\
+matchConfigPrefix = \"smart-tomcat:\"\n\
+defaults = {{ httpPort = \"8080\" }}\n\
+\n\
+[[contributes.commands]]\n\
+id = \"prepare\"\n\
+title = \"Prepare\"\n"
+        );
+        let valid_full = check(&full).unwrap();
+        assert_eq!(valid_full.json["layout"], "full");
+        assert_eq!(valid_full.json["height"], 420);
+        assert_eq!(valid_full.json["ownsWorkingDirectory"], true);
+        assert_eq!(valid_full.json["ownsEnvironment"], true);
+        assert_eq!(valid_full.json["defaults"]["httpPort"], "8080");
+        assert_eq!(
+            valid_full.assets.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+            ["runConfigIcon/smart-tomcat", "runConfigIconDark/smart-tomcat"]
+        );
+
+        for (bad, error) in [
+            (minimal.replace("^1.20", "^1.19"), "1.20"),
+            (minimal.replace(r#"label = "SmartTomcat""#, r#"label = " ""#), "`label`"),
+            (format!("{minimal}layout = \"modal\"\n"), "`layout`"),
+            (format!("{minimal}height = 119\n"), "120–1200"),
+            (format!("{minimal}height = 1201\n"), "120–1200"),
+            (format!("{minimal}args = [\"--port\"]\n"), "requires `command`"),
+            (format!("{minimal}command = \"java -jar\"\n"), "`command`"),
+            (format!("{minimal}command = \"./bin/tool\"\n"), "`command`"),
+            (format!("{minimal}prepareCommand = \"missing\"\n"), "not declared"),
+            (format!("{minimal}icon = \"terminal\"\niconDark = \"icons/tomcat_dark.svg\"\n"), "`iconDark`"),
+            (format!("{minimal}defaults = {{ \"\" = \"1\" }}\n"), "`defaults`"),
+            (minimal.replace("web/form.html", "web/missing.html"), "no such file"),
+            (format!("{minimal}\n[[contributes.views]]\nid = \"smart-tomcat\"\ntitle = \"V\"\n"), "already declares"),
+            (
+                format!(
+                    "{minimal}\n[[contributes.dialogs]]\nid = \"smart-tomcat\"\ntitle = \"D\"\nweb = \"web/form.html\"\nwidth = 400\nheight = 300\n"
+                ),
+                "already declares",
+            ),
         ] {
             let err = check(&bad).unwrap_err();
             assert!(err.contains(error), "{bad}\n→ {err}");

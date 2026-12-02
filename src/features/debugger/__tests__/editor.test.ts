@@ -67,6 +67,28 @@ describe("breakpoint gutter", () => {
   });
 });
 
+describe("unbound breakpoint hint", () => {
+  it("shows why the debugger couldn't bind a breakpoint on hover", async () => {
+    localStorage.clear();
+    loadBreakpoints("/proj");
+    const view = makeView("a\nb");
+    toggleBreakpoint(ctx.path, 0);
+    const id = breakpointsOf(ctx.path)[0]!.id;
+    useBreakpoints.setState({ status: { [id]: { verified: false, message: "No loaded code", line: 0 } } });
+    useDebug.setState({ sessions: { 9: { id: 9, status: "running" } as DebugSession } });
+    await flush();
+    const cell = view.dom.querySelector<HTMLElement>(`.cm-lineNumbers .${styles.bp}`)!;
+    const hover = () => cell.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    hover();
+    expect(cell.title).toBe("No loaded code");
+
+    useBreakpoints.setState({ status: { [id]: { verified: true, message: "No loaded code", line: 0 } } });
+    hover();
+    expect(cell.title).toBe("");
+    useDebug.setState({ sessions: {} });
+  });
+});
+
 describe("breakpoint gutter redraws", () => {
   it("follows a session starting and ending, not every update of a running one", async () => {
     localStorage.clear();

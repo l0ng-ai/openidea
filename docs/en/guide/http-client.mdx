@@ -140,6 +140,18 @@ Flask and FastAPI routes are indexed too, from the Python files that import eith
 - Path parameters are written `{name}` (Flask's `<int:id>` becomes `{id}`). The routes show in the **Endpoints** tab of Search Everywhere, complete in `.http` files, and a request URL navigates to its view function.
 - Each route gets an **Open in HTTP Client** gutter icon, which follows the file as you type; the request goes to `http://127.0.0.1:5000` (Flask) or `http://127.0.0.1:8000` (FastAPI).
 
+### Laravel and Symfony
+
+Laravel and Symfony routes are indexed too, from the PHP and YAML files that declare them (`vendor`, `node_modules`, Symfony's `var`, Laravel's `storage` and excluded folders are skipped):
+
+- Laravel: `Route::get` / `post` / `put` / `patch` / `delete` / `options` / `any` / `match` / `view`, and `Route::resource` / `apiResource` with their `only` and `except`, in the files of a `routes` folder and in any file that imports the `Route` facade. The prefixes and controllers of the groups around a route are added (`Route::prefix('admin')->group(…)`, `Route::group(['prefix' => …], …)`, `Route::controller(…)`), and the routes of `routes/api.php` go under `/api`.
+- Symfony: `#[Route]` attributes and `@Route` annotations on a controller's methods, with the path and methods of the one on the class; an invokable controller's own route; and the routes of `config/routes.yaml` and `config/routes/*.yaml` that have a `path` and a `controller`.
+- A route whose path is only known at runtime (a variable, a concatenation) is left out rather than shown under a wrong URL. A prefix that another file adds is not known: a `Route::prefix()` in a service provider, or a YAML `resource:` import with a `prefix`.
+- Path parameters are written `{name}` (Laravel's `{user?}` and `{post:slug}` become `{user}` and `{post}`). The routes show in the **Endpoints** tab of Search Everywhere and complete in `.http` files.
+- Each route gets an **Open in HTTP Client** gutter icon, which follows the file as you type; the request goes to `http://127.0.0.1:8000`, where `artisan serve` and the **Symfony server** configuration listen.
+
+This works with any PHP language server.
+
 Plugins can contribute endpoints of other frameworks; they get an **Open in HTTP Client** gutter icon.
 
 ### Feign navigation

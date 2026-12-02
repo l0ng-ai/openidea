@@ -1576,6 +1576,35 @@ describe("CMake file context", () => {
       produceContextChoices({ ...input, configs: [configure, native, second] }, OPTIMISTIC).map((p) => p.config?.id),
     ).toEqual([native.id, second.id]);
   });
+  it("puts gutter tests on a test executable's sources and runs one test with its filter", () => {
+    const tests = cfg({
+      ...native,
+      id: "cmake:profile:target:unit",
+      name: "unit",
+      isTest: true,
+      testRunner: "gtest",
+      params: { cmakeSources: "test/math_test.cpp" },
+    });
+    const content = "#include <gtest/gtest.h>\n\nTEST(Math, Adds) {\n  EXPECT_EQ(2, 1 + 1);\n}\n";
+    const testInput = { ...input, path: "/p/test/math_test.cpp", configs: [configure, native, tests], content };
+    expect(fileTargets(testInput, content)).toEqual([
+      { line: 2, kind: "test", name: "Math.Adds", path: ["Math", "Adds"] },
+    ]);
+    // Not built into a test executable: no test icons.
+    expect(fileTargets({ ...testInput, configs: [configure, native] }, content)).toEqual([]);
+    const p = produceContext({ ...testInput, line: 3 }, OPTIMISTIC);
+    expect(p?.scope).toBe("element");
+    expect(p?.config).toMatchObject({
+      id: "context:target:cmake:profile:target:unit:test/math_test.cpp:Math/Adds",
+      name: "Math.Adds",
+      command: "/p/build/app",
+      args: ["--gtest_filter=Math.Adds"],
+      testRunner: "gtest",
+      isTest: true,
+    });
+    // The whole file: the executable with every test.
+    expect(produceFile({ ...testInput, line: undefined }, OPTIMISTIC)?.config).toEqual(tests);
+  });
   it("never compiles a CMake source as a standalone file when the target is unknown", () => {
     const p = produceContext({ ...input, configs: [configure] }, OPTIMISTIC);
     expect(p?.config).toBeUndefined();

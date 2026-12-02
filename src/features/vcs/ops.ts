@@ -25,7 +25,7 @@ import { pushHistoryRepo, rememberPushTarget } from "./pushHistory";
 import { describePush, formatPushOutcomes, partialPushReport, pushedCommits, type RepoPushOutcome } from "./pushReport";
 import { cancelIncomingCheck } from "./incomingRequest";
 import { githubHttpsFailureHelp } from "./githubHttpsFailure";
-import { beginGitWork, conflictedFiles, currentRepo, refreshNow, repoName, repoOf, useVcs } from "./store";
+import { beginGitWork, conflictedFiles, currentRepo, refreshNow, repoName, repoOf, useVcs, vcsKindOf } from "./store";
 
 // ---------------------------------------------------------------------------
 // Console (Git tool window → Console tab)
@@ -139,8 +139,7 @@ export async function saveAll() {
   try {
     await saveDiffWindows();
   } catch (error) {
-    notifications().notify({
-      group: "vcs",
+    notify({
       level: "error",
       title: tx("Could not save diff"),
       body: errorMessage(error),
@@ -155,7 +154,9 @@ export async function saveAll() {
   await flushChangelists();
 }
 
-export function startShelfBatch(roots: readonly (string | null)[], enabled = true) {
+export function startShelfBatch(targets: readonly (string | null)[], enabled = true) {
+  // Shelving around an update is Git's: a Subversion working copy's update keeps its changes.
+  const roots = targets.filter((root) => root === null || vcsKindOf(root) === "git");
   const id = enabled && roots.length > 1 ? crypto.randomUUID() : null;
   const project = useProject.getState().project;
   let finished: Promise<string | null> | undefined;
@@ -223,6 +224,11 @@ export function cancelRemote() {
 export function allRepos(): Array<string | null> {
   const roots = useVcs.getState().roots;
   return roots.length ? roots : [null];
+}
+
+/** [`allRepos`] that are Git repositories: fetch, push and stash are Git's (a working copy has none). */
+export function gitRepos(): Array<string | null> {
+  return allRepos().filter((repo) => vcsKindOf(repo) === "git");
 }
 
 /**
@@ -584,8 +590,19 @@ export async function runRemoteRound<Op extends RemoteOp>(
     }
     lastRemoteError = null;
     if (detached === targets.length) notify({ level: "info", key: "vcs.remote", title: "Nothing to update" });
-    else if (isUpdate(first)) await notifyUpdated(updated);
-    else if (pushed.length) {
+    else if (isUpdate(first)) {
+      await notifyUpdated(updated);
+      // An update that leaves conflicts and still succeeds (`svn update --accept postpone`; a
+      // conflicted Git pull fails instead, above) opens the conflicts as a pull does.
+      if (targets.some(({ repo }) => vcsKindOf(repo ?? primary) !== "git")) await refreshNow();
+      const roots = new Set(targets.map(({ repo }) => repo ?? primary));
+      const conflicted = new Set(
+        conflictedFiles()
+          .map((f) => repoOf(f.path))
+          .filter((root): root is string => !!root && roots.has(root) && vcsKindOf(root) !== "git"),
+      );
+      if (conflicted.size) void executeAction("vcs.resolveConflicts", { repositories: [...conflicted] });
+    } else if (pushed.length) {
       if (options.onPushResult) notifications().expire?.("vcs.remote");
       else notifyPushResults(pushed, targets.length > 1);
     } else {

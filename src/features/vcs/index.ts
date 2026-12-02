@@ -4,7 +4,11 @@
  * merge and Local History editors, remote operations.
  */
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
-import { installGitEnabledContext, whileGitEnabled } from "@/platform/gitEnabled";
+import { installBackendChangelists } from "./backendChangelists";
+import { gateByVcsKind } from "./vcsKind";
+import { registerVcsToolWindow } from "./vcsToolWindow";
+import { installVcsArgContext } from "./vcsArgContext";
+import { installGitEnabledContext, whileVcsEnabled } from "@/platform/gitEnabled";
 import { useTodoSettings } from "@/platform/todo";
 import { editorsFor, registerEditorContribution } from "@/editor/api";
 import {
@@ -71,10 +75,13 @@ import { installIncomingCheck } from "./incoming";
 import { closeLogTab, installGitLog, selectGitTab, useGitLog } from "./logStore";
 import {
   currentRepoRoot,
+  annotateLabel,
   existsOnDisk,
   installVcsStore,
+  trackOtherVcsRoots,
   onConflictsChanged,
   onConflictsCleared,
+  refreshNow,
   repoName,
   repoOf,
   selectRepo,
@@ -198,7 +205,7 @@ function conflictsBody(names: string[]): string {
 function registerGitContributions(): () => void {
   const disposers = [
     installIncomingCheck(),
-    registerActions(openOnRemoteActions),
+    registerActions(gateByVcsKind(openOnRemoteActions)),
     registerOpenOnRemote(),
     registerActions(copyRepositoryPathActions),
     registerActions(copyBranchNameActions),
@@ -213,15 +220,8 @@ function registerGitContributions(): () => void {
     registerOverlay({ id: "vcs.syncCommits", component: SyncCommitsPopupHost }),
     activateConflictBanner(),
     trackCommitWindow(),
-    registerToolWindow({
-      id: "git",
-      title: "Git",
-      icon: "toolwindow-git",
-      anchor: "bottom",
-      order: 5,
-      component: lazyComponent(() => import("./GitLog").then((m) => m.GitToolWindow), { prefetch: true }),
-      headerContent: lazyComponent(() => import("./GitLog").then((m) => m.GitTabs)),
-    }),
+    registerVcsToolWindow(),
+    installVcsArgContext(),
     registerEditorContribution({
       id: "vcs.changeMarkers",
       order: 60,
@@ -236,7 +236,7 @@ function registerGitContributions(): () => void {
         const shown = editorsFor(path).some((h) => annotationsShown(h.view));
         return [
           {
-            label: shown ? "Close Annotations" : "Annotate with Git Blame",
+            label: shown ? "Close Annotations" : annotateLabel(path),
             run: () => void executeAction("vcs.annotate", path),
           },
         ];
@@ -304,6 +304,51 @@ function installSubmoduleNotice(): () => void {
   });
 }
 
+/** Shows a sticky warning notification while any mapped repository is unreachable and expires it on recovery. */
+export function installUnavailableReposNotice(): () => void {
+  const notified = new Set<string>();
+  const sync = (unavailableRoots: readonly string[]) => {
+    const current = new Set(unavailableRoots);
+    for (const root of [...notified]) {
+      if (current.has(root)) continue;
+      notifications().expire?.(`vcs.unavailable:${root}`);
+      notified.delete(root);
+    }
+    for (const root of unavailableRoots) {
+      if (notified.has(root)) continue;
+      notified.add(root);
+      const name = repoName(root);
+      notifications().notify({
+        group: "vcs",
+        level: "warning",
+        key: `vcs.unavailable:${root}`,
+        title: tx`Repository ${name} is unavailable`,
+        body: tx`The directory ${root} cannot be reached. Make sure it is accessible or update Directory Mappings.`,
+        sticky: true,
+        actions: [
+          {
+            label: tx("Retry"),
+            run: () => {
+              void refreshNow();
+              void executeAction("project.refresh");
+            },
+          },
+          { label: tx("Directory Mappings…"), run: () => void executeAction("file.settings", "vcs.mappings") },
+        ],
+      });
+    }
+  };
+  sync(useVcs.getState().unavailableRoots);
+  const unsub = useVcs.subscribe((s, prev) => {
+    if (s.unavailableRoots !== prev.unavailableRoots) sync(s.unavailableRoots);
+  });
+  return () => {
+    unsub();
+    for (const root of notified) notifications().expire?.(`vcs.unavailable:${root}`);
+    notified.clear();
+  };
+}
+
 export function activate(): () => void {
   let resolvedNoticeRepo: string | null = null;
   onConflictsChanged((files) => {
@@ -348,8 +393,10 @@ export function activate(): () => void {
   const disposers = [
     installGitEnabledContext(),
     installVcsStore(),
+    trackOtherVcsRoots(),
     installLfsNotice(),
     installSubmoduleNotice(),
+    installUnavailableReposNotice(),
     clearUnstashConflictNotices,
     installOperationNoticeExpiry(() => resolvedNoticeRepo),
     installRootSync(),
@@ -389,6 +436,7 @@ export function activate(): () => void {
     activateSettingsPages(),
     registerLocalHistoryActions(),
     installChangelists(),
+    installBackendChangelists(),
     trackOperationContext(),
     registerCompareActions(),
     registerMergeActions(),
@@ -463,8 +511,9 @@ export function activate(): () => void {
       },
       icon: () => "history",
     }),
-    // Everything that shows or runs Git: registered only while Settings › Git › Enable Git integration is on.
-    whileGitEnabled(registerGitContributions),
+    // Everything that shows or runs Git: registered only while Settings › Git › Enable Git integration
+    // is on, or while the project has a working copy of another system (Git's own parts hidden by `vcsKind`).
+    whileVcsEnabled(registerGitContributions),
   ];
   return () => {
     onConflictsChanged(() => undefined);

@@ -13,8 +13,8 @@ import {
 } from "react";
 import clsx from "clsx";
 import { create } from "zustand";
-import { getAction, isActionEnabled, executeActionFrom, actionToggled } from "@/platform/actions";
-import { useContextKeys } from "@/platform/context";
+import { getAction, isActionEnabled, isActionVisible, executeActionFrom, actionToggled } from "@/platform/actions";
+import { getContext, useContextKeys, type ContextKeys } from "@/platform/context";
 import { hasPrimaryModifier, shortcutLabel } from "@/platform/keymap";
 import { Icon, type IconName } from "./icons";
 import { Popup, type PopupAnchor } from "./Popup";
@@ -38,6 +38,10 @@ export type MenuItem =
       /** Overrides the action's icon; `null` shows the row without one. */
       icon?: IconName | (string & {}) | null;
       disabled?: boolean;
+      /** Context keys the row is shown and enabled in, laid over the current ones. */
+      context?: Partial<ContextKeys>;
+      /** Runs before the action (e.g. selects the repository the row is for). */
+      before?: () => void | Promise<void>;
     }
   | {
       kind?: "item";
@@ -53,7 +57,8 @@ export type MenuItem =
       checked?: boolean;
       current?: boolean;
       danger?: boolean;
-      run?: () => void;
+      /** `row`: the menu row that ran it, for a popup that opens next to it. */
+      run?: (row?: HTMLElement) => void;
       /** Run instead of `run` on ⌘-click (macOS) / Ctrl-click, e.g. "only this one" in a multi-choice filter. */
       runWithModifier?: () => void;
       /** Tooltip of the whole row (the label's own tooltip shows a truncated label). */
@@ -78,7 +83,7 @@ interface Resolved {
   checked?: boolean;
   current?: boolean;
   danger?: boolean;
-  run?: () => void;
+  run?: (row?: HTMLElement) => void;
   runWithModifier?: () => void;
   hint?: string;
   onActive?: () => void;
@@ -104,16 +109,24 @@ export function resolveMenuItems(items: MenuItem[]): Resolved[] {
     }
     if (item.kind === "action") {
       const a = getAction(item.action);
-      if (!a) return;
+      const ctx = item.context && { ...getContext(), ...item.context };
+      if (!a || !isActionVisible(a, ctx, item.arg)) return;
       out.push({
         kind: "item",
         key: typeof item.arg === "string" ? `${item.action}|${item.arg}` : item.action,
         label: (item.verbatim ? item.label : tx(item.label)) ?? a.title,
         icon: item.icon === null ? undefined : (item.icon ?? a.icon),
         shortcut: shortcutLabel(item.action),
-        disabled: !!item.disabled || !isActionEnabled(a, undefined, item.arg),
+        disabled: !!item.disabled || !isActionEnabled(a, ctx, item.arg),
         checked: item.checked ?? actionToggled(a),
-        run: () => void executeActionFrom("menu", item.action, item.arg),
+        // A failed `before` (selecting a repository whose server is down) still runs the action.
+        run: item.before
+          ? () =>
+              void Promise.resolve()
+                .then(item.before)
+                .catch(() => undefined)
+                .then(() => executeActionFrom("menu", item.action, item.arg))
+          : () => void executeActionFrom("menu", item.action, item.arg),
       });
       return;
     }
@@ -179,7 +192,8 @@ export function MenuList({
   useContextKeys();
   const resolved = resolveMenuItems(items);
   const title = resolved.find((item) => item.kind === "title")?.label;
-  const hasSubmenus = resolved.some((item) => item.submenu);
+  // Shortcuts sit flush right; only when a submenu row also has one do the others leave room for its chevron.
+  const shortcutBesideArrow = resolved.some((item) => item.submenu && item.shortcut);
   // IDEA numeric mnemonics: the first nine selectable rows, in display order.
   const numbersOf: Array<number | undefined> = [];
   if (numbers) {
@@ -244,9 +258,10 @@ export function MenuList({
       setOpenSub(i);
       return;
     }
+    const row = itemRefs.current[i] ?? undefined;
     onDone();
     if (item!.runWithModifier && modifiers && hasPrimaryModifier(modifiers)) item!.runWithModifier();
-    else item!.run?.();
+    else item!.run?.(row);
   };
 
   const cancelHover = () => {
@@ -462,7 +477,7 @@ export function MenuList({
                   {r.shortcut}
                 </span>
               )}
-              {hasSubmenus && (
+              {(hasSub || (shortcutBesideArrow && r.shortcut)) && (
                 <span className={styles.subArrow} aria-hidden="true" data-menu-submenu-arrow={hasSub || undefined}>
                   {hasSub && <Icon name="chevron-right" size={14} />}
                 </span>

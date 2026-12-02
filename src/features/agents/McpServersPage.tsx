@@ -50,7 +50,7 @@ import {
   useMcpCatalog,
   type McpBackend,
 } from "./mcpModel";
-import { providerIcon } from "./model";
+import { AGENT_PLUGINS_PAGE, providerIcon } from "./model";
 import { useAgents } from "./store";
 import page from "./SettingsPage.module.css";
 import styles from "./McpServers.module.css";
@@ -983,6 +983,13 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
                                       <T>Needs Approval</T>
                                     </span>
                                   )}
+                                  {server.pluginId && (
+                                    <span className={page.tag}>
+                                      {formatMessage(tx("from plugin {id}"), {
+                                        id: server.pluginName ?? server.pluginId,
+                                      })}
+                                    </span>
+                                  )}
                                   {(server.agents ?? []).length === 0 ? (
                                     <span className={page.tag}>
                                       <T>All agents</T>
@@ -1020,12 +1027,14 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
                                   onClick={() => void probeServer(server)}
                                 />
                               )}
-                              <Toggle
-                                checked={server.enabled}
-                                aria-label={tx`Enable ${server.name}`}
-                                disabled={busyId === server.id}
-                                onChange={(on) => void toggleServer(server, on)}
-                              />
+                              {!server.pluginId && (
+                                <Toggle
+                                  checked={server.enabled}
+                                  aria-label={tx`Enable ${server.name}`}
+                                  disabled={busyId === server.id}
+                                  onChange={(on) => void toggleServer(server, on)}
+                                />
+                              )}
                               <span
                                 className={clsx(
                                   page.statusDot,
@@ -1045,13 +1054,22 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
                                         : tx("Disabled")
                                 }
                               />
-                              <IconButton
-                                icon="more"
-                                size="small"
-                                title={tx`More actions for ${server.name}`}
-                                aria-label={tx`More actions for ${server.name}`}
-                                onClick={(e) => setMenuAnchor({ server, el: e.currentTarget })}
-                              />
+                              {server.pluginId ? (
+                                <Button
+                                  size="small"
+                                  onClick={() => void executeAction("file.settings", AGENT_PLUGINS_PAGE)}
+                                >
+                                  <T>Agent Plugins…</T>
+                                </Button>
+                              ) : (
+                                <IconButton
+                                  icon="more"
+                                  size="small"
+                                  title={tx`More actions for ${server.name}`}
+                                  aria-label={tx`More actions for ${server.name}`}
+                                  onClick={(e) => setMenuAnchor({ server, el: e.currentTarget })}
+                                />
+                              )}
                             </div>
                           </div>
 
@@ -1101,19 +1119,21 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
 
                               <div className={page.drawerFooter}>
                                 <div className={page.drawerButtons}>
-                                  <Button
-                                    size="small"
-                                    onClick={() =>
-                                      setEditing({
-                                        mode: "edit",
-                                        editorTab: "form",
-                                        scope: server.scope,
-                                        server,
-                                      })
-                                    }
-                                  >
-                                    <T>Configure…</T>
-                                  </Button>
+                                  {!server.pluginId && (
+                                    <Button
+                                      size="small"
+                                      onClick={() =>
+                                        setEditing({
+                                          mode: "edit",
+                                          editorTab: "form",
+                                          scope: server.scope,
+                                          server,
+                                        })
+                                      }
+                                    >
+                                      <T>Configure…</T>
+                                    </Button>
+                                  )}
                                   {backend.testServer && (
                                     <Button
                                       size="small"
@@ -1124,9 +1144,11 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
                                     </Button>
                                   )}
                                 </div>
-                                <Button size="small" variant="ghost" onClick={() => void removeServer(server)}>
-                                  <T>Delete Server</T>
-                                </Button>
+                                {!server.pluginId && (
+                                  <Button size="small" variant="ghost" onClick={() => void removeServer(server)}>
+                                    <T>Delete Server</T>
+                                  </Button>
+                                )}
                               </div>
                             </div>
                           )}

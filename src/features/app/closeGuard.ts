@@ -13,8 +13,18 @@
  * `general.closeTabsWithWindow` is on, that close drops the saved editor tabs.
  */
 import { createElement } from "react";
-import { call, IpcError, commands, isCancelled, isTauri, onIdeEvent, type Settings } from "@/platform/ipc";
+import {
+  call,
+  IpcError,
+  commands,
+  isCancelled,
+  isTauri,
+  onIdeEvent,
+  type ProjectInfo,
+  type Settings,
+} from "@/platform/ipc";
 import { t, tx } from "@/platform/i18n";
+import { suspendKeyboardDispatch } from "@/platform/keymap";
 import { closeProject, provideLeaveProjectGuard, useProject } from "@/platform/project";
 import { isRemoteWindow, shutdownRemoteBackend, useRemote } from "@/platform/remote";
 import { workflowSettings } from "@/platform/workflowSettings";
@@ -53,6 +63,11 @@ export function confirmTerminateAgentsEnabled(settings: Settings | null | undefi
 /** Last window closes instead of showing Welcome. Only an explicit choice does. */
 export function closeWithoutWelcomeEnabled(settings: Settings | null | undefined): boolean {
   return settings?.general?.closeWithoutWelcome === true;
+}
+
+/** The confirmation guards an open project; a window without one (Welcome) exits without asking. */
+export function hasSession(state: { project: ProjectInfo | null; lightEdit: boolean }): boolean {
+  return !!(state.project || state.lightEdit);
 }
 
 /** A closed window does not restore its editor tabs next time. Only an explicit choice does. */
@@ -299,6 +314,22 @@ function forgetTabs(): boolean {
   return true;
 }
 
+/**
+ * Takes the page out of keyboard and pointer input; the result puts it back and refocuses what had
+ * focus. `inert` alone leaves the focused editor typing, so focus moves off it first.
+ */
+function freezeInput(): () => void {
+  const focused = document.activeElement;
+  if (focused instanceof HTMLElement) focused.blur();
+  document.body.toggleAttribute("inert", true);
+  const resumeKeys = suspendKeyboardDispatch();
+  return () => {
+    resumeKeys();
+    document.body.toggleAttribute("inert", false);
+    if (focused instanceof HTMLElement && focused.isConnected) focused.focus();
+  };
+}
+
 async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
   if (closing) return false;
   closing = true;
@@ -306,6 +337,14 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
   let quitting = false;
   let promptHeld = false;
   let batchAborted = false;
+  let frozen: (() => void) | undefined;
+  const acquirePromptTurn = async () => {
+    if (!promptHeld) {
+      promptHeld = await commands.windowBeginPrompt();
+      batchAborted = !promptHeld;
+    }
+    return promptHeld;
+  };
   const cancel = async () => {
     if (!batchAborted) {
       await (quitting ? commands.appCancelQuit() : commands.windowGroupCancelClose());
@@ -327,14 +366,7 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
       deps = {
         ...deps,
         ask: async (request) => {
-          if (!promptHeld) {
-            const proceed = await commands.windowBeginPrompt();
-            if (!proceed) {
-              batchAborted = true;
-              return { button: "cancel", checked: false };
-            }
-            promptHeld = true;
-          }
+          if (!(await acquirePromptTurn())) return { button: "cancel", checked: false };
           await raiseWindowForPrompts();
           return baseAsk(request);
         },
@@ -342,7 +374,7 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
     }
     if (ctx.hasDocumentWindows !== false && !(await closeDocumentWindows())) return await cancel();
     const s = useProject.getState();
-    const welcome = returnsToWelcome(quitting, ctx.windows, !!(s.project || s.lightEdit), s.settings);
+    const welcome = returnsToWelcome(quitting, ctx.windows, hasSession(s), s.settings);
     const remote = useRemote.getState();
     let stop = false;
     if (remote.session && !remote.lost) {
@@ -363,7 +395,7 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
       {
         quitting,
         windows: ctx.windows,
-        confirmExit: !welcome && confirmExitEnabled(s.settings),
+        confirmExit: !welcome && hasSession(s) && confirmExitEnabled(s.settings),
         confirmTerminate,
         processes: confirmTerminate ? await processNames(deps) : [],
         confirmTerminateAgents,
@@ -390,6 +422,12 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
         return await cancel();
       }
     }
+    // Returning to Welcome detaches and focuses this window. Wait for any peer's dialog
+    // before doing that, and hold the turn until the native transition is complete.
+    if (welcome && ctx.batch && !(await acquirePromptTurn())) {
+      maybeEditorService()?.cancelClose?.();
+      return false;
+    }
     forgot = forgetTabs();
     if (!forgot && (!welcome || remote.session)) maybeEditorService()?.flushSession?.();
     if (welcome) {
@@ -397,13 +435,16 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
       forgot = false;
       return await cancel();
     }
-    if (!(await commands.windowReadyToClose())) {
-      batchAborted = true;
-      undoForget();
-      maybeEditorService()?.cancelClose?.();
-      return false;
+    // Every unsaved change was settled above; an edit made while peers still ask would close unasked.
+    frozen = freezeInput();
+    if (await commands.windowReadyToClose()) {
+      frozen = undefined;
+      return true;
     }
-    return true;
+    batchAborted = true;
+    undoForget();
+    maybeEditorService()?.cancelClose?.();
+    return false;
   } catch (e) {
     undoForget();
     maybeEditorService()?.cancelClose?.();
@@ -411,6 +452,7 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
     deps.onSaveFailed(e);
     return false;
   } finally {
+    frozen?.();
     if (promptHeld) {
       promptHeld = false;
       void commands.windowEndPrompt().catch(() => {});
@@ -473,10 +515,21 @@ export async function confirmLeave(
   );
 }
 
+/**
+ * Whether quitting loses a session: this window has a project or LightEdit, or another window is
+ * open. Only a lone Welcome window quits without the prompt (IDEA asks only with open projects).
+ */
+async function guardsSession(): Promise<boolean> {
+  if (hasSession(useProject.getState())) return true;
+  const ctx = await commands.windowCloseContext().catch(() => null);
+  return !ctx || ctx.windows > 1;
+}
+
 /** Quit: confirm once (if enabled), then let the backend close every window. */
 export async function quitApp(deps: CloseDeps = defaultDeps): Promise<void> {
   if (!isTauri()) return;
-  if (confirmExitEnabled(useProject.getState().settings)) {
+  // The prompt guards losing a project or LightEdit session; on the Welcome screen there is none.
+  if (confirmExitEnabled(useProject.getState().settings) && (await guardsSession())) {
     // Each window asks about its own processes as the backend closes it.
     const ok = await decideClose(
       {

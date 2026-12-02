@@ -1102,9 +1102,9 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
     #[cfg(target_os = "linux")]
     let show_after_build = crate::linux_window_state::prepare(app, &mut config);
     // Windows opens a project window at the configured size (window-state restores only the
-    // maximized flag there), which Restore Down returns to.
+    // maximized flag there), which Restore Down returns to, on the display last worked on.
     #[cfg(windows)]
-    if let Ok(Some(monitor)) = app.primary_monitor() {
+    if let Some(monitor) = crate::window_display::place(app, &mut config) {
         let area = monitor.work_area().size.to_logical::<f64>(monitor.scale_factor());
         let min = (config.min_width.unwrap_or(0.0), config.min_height.unwrap_or(0.0));
         let (size, min) = fit_new_window((config.width, config.height), min, (area.width, area.height));
@@ -1121,6 +1121,7 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
     #[cfg(target_os = "macos")]
     {
         suppress_window_writing_tools_affordance(&window);
+        crate::macos::install_webview_key_handlers(&window);
         crate::page_swipe::install(&window);
     }
     apply_zoom(app, &window);
@@ -1985,6 +1986,7 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     #[cfg(target_os = "macos")]
     {
         suppress_window_writing_tools_affordance(&window);
+        crate::macos::install_webview_key_handlers(&window);
         crate::page_swipe::install(&window);
     }
     apply_zoom(app, &window);

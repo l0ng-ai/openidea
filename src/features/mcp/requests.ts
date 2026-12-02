@@ -105,8 +105,8 @@ export async function handleMcpRequest(
   if (request.type === "agentRun") {
     // The Run tool window starts it in the agent tab; the answer says whether it started.
     try {
-      const { name, command, cwd, env } = request;
-      await executeActionOrThrow("run.agentStart", { name, command, cwd, env });
+      const { name, command, cwd, env, target } = request;
+      await executeActionOrThrow("run.agentStart", { name, command, cwd, env, target });
       await send(id, true);
     } catch (error) {
       await send(id, false, error instanceof Error ? error.message : String(error)).catch(() => {});

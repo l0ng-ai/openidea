@@ -1,8 +1,32 @@
 import { describe, expect, it } from "vitest";
 import { splitCommandLine } from "./commandLine";
-import { DEFAULT_WORKFLOW, validateWorkflow } from "./workflowSettings";
+import { usePlatform } from "./platformInfo";
+import { DEFAULT_WORKFLOW, validateVcs, validateWorkflow } from "./workflowSettings";
 
 describe("validateWorkflow", () => {
+  it("keeps Subversion's interactive mode on unless switched off", () => {
+    expect(validateVcs({}).svn).toEqual({
+      executable: "",
+      interactive: true,
+      useCustomConfigDir: false,
+      configDir: "",
+    });
+    const svn = { executable: "/opt/svn", interactive: false, useCustomConfigDir: true, configDir: "/tmp/svn" };
+    expect(validateVcs({ svn }).svn).toEqual(svn);
+    expect(validateVcs({ svn: { interactive: "no" } }).svn.interactive).toBe(true);
+  });
+
+  it("starts Subversion non-interactive on Windows, where svn would ask on a hidden console", () => {
+    const os = usePlatform.getState().os;
+    try {
+      usePlatform.setState({ os: "windows" });
+      expect(validateVcs({}).svn.interactive).toBe(false);
+      expect(validateVcs({ svn: { interactive: true } }).svn.interactive).toBe(true);
+    } finally {
+      usePlatform.setState({ os });
+    }
+  });
+
   it("keeps Git enabled unless switched off", () => {
     const enabled = (value: unknown) => validateWorkflow({ vcs: { git: { enabled: value } } }).vcs.git.enabled;
     expect(enabled(undefined)).toBe(true);
@@ -111,14 +135,22 @@ describe("validateWorkflow", () => {
   });
 
   it("defaults Build tool window open/focus and rejects unknown values", () => {
-    expect(DEFAULT_WORKFLOW.build).toEqual({ openToolWindow: "always", focusToolWindow: "never" });
-    expect(validateWorkflow({ build: { openToolWindow: "onError", focusToolWindow: "always" } }).build).toEqual({
+    expect(DEFAULT_WORKFLOW.build).toEqual({
+      openToolWindow: "always",
+      focusToolWindow: "never",
+      xcodeIndexBuild: true,
+    });
+    expect(
+      validateWorkflow({ build: { openToolWindow: "onError", focusToolWindow: "always", xcodeIndexBuild: false } })
+        .build,
+    ).toEqual({
       openToolWindow: "onError",
       focusToolWindow: "always",
+      xcodeIndexBuild: false,
     });
-    expect(validateWorkflow({ build: { openToolWindow: "sometimes", focusToolWindow: 1 } }).build).toEqual(
-      DEFAULT_WORKFLOW.build,
-    );
+    expect(
+      validateWorkflow({ build: { openToolWindow: "sometimes", focusToolWindow: 1, xcodeIndexBuild: "no" } }).build,
+    ).toEqual(DEFAULT_WORKFLOW.build);
   });
 
   it("defaults debugger hotSwapAfterCompile to ask and validates enum options", () => {
@@ -128,6 +160,16 @@ describe("validateWorkflow", () => {
     );
     expect(validateWorkflow({ debugger: { hotSwapAfterCompile: "never" } }).debugger.hotSwapAfterCompile).toBe("never");
     expect(validateWorkflow({ debugger: { hotSwapAfterCompile: "invalid" } }).debugger.hotSwapAfterCompile).toBe("ask");
+  });
+
+  it("defaults C/C++ debugger paths to empty and accepts absolute and relative paths", () => {
+    const defaults = { gdbExecutable: "", lldbDapExecutable: "" };
+    expect(validateWorkflow({}).debugger.cpp).toEqual(defaults);
+    expect(
+      validateWorkflow({ debugger: { cpp: { gdbExecutable: 14, lldbDapExecutable: null } } }).debugger.cpp,
+    ).toEqual(defaults);
+    const cpp = { gdbExecutable: "tools/gdb-16", lldbDapExecutable: "/opt/LLVM Tools/lldb-dap" };
+    expect(validateWorkflow({ debugger: { cpp } }).debugger.cpp).toEqual(cpp);
   });
 
   it("falls back to defaults for missing or malformed values", () => {

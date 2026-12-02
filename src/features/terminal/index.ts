@@ -293,14 +293,16 @@ export function activate(): () => void {
       {
         id: "terminal.runCommand",
         title: "Run Command in Terminal",
-        description: "Opens a terminal tab running `{ program, args, name?, cwd? }` instead of the shell.",
+        description:
+          "Opens a terminal tab running `{ program, args, name?, cwd?, keepOpen? }` instead of the shell. " +
+          "`keepOpen`: the tab stays when the program ends.",
         category: "Terminal",
         icon: "terminal",
         when: "projectOpen",
         hidden: true,
         run: async ({ arg }) => {
           const a = arg as
-            | { program?: unknown; args?: unknown; name?: unknown; cwd?: unknown; spawn?: unknown }
+            | { program?: unknown; args?: unknown; name?: unknown; cwd?: unknown; spawn?: unknown; keepOpen?: unknown }
             | undefined;
           const spawn =
             typeof a?.spawn === "function" ? (a.spawn as NonNullable<SessionOptions["command"]>["spawn"]) : undefined;
@@ -310,7 +312,12 @@ export function activate(): () => void {
           if (!cwd) return;
           const rt = await loadTerminalRuntime();
           const program = typeof a.program === "string" ? a.program : "";
-          rt.newTab(cwd, typeof a.name === "string" && a.name ? a.name : undefined, { program, args, spawn });
+          rt.newTab(cwd, typeof a.name === "string" && a.name ? a.name : undefined, {
+            program,
+            args,
+            spawn,
+            keepOpen: a.keepOpen === true,
+          });
           toolWindowService().show(WINDOW, true);
           focusActiveSoon();
         },

@@ -3,7 +3,7 @@ import { create } from "zustand";
 import type { RequestId, ToolInfo, ToolUpdate } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { isCancelled, nextRequestId } from "@/platform/ipc";
-import { notifications } from "@/workbench/contributions";
+import { notifications, useToolUpdates } from "@/workbench/contributions";
 import { cancelTask, queueTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { toolsBackend } from "./backend";
 import { tx } from "@/platform/i18n";
@@ -69,13 +69,67 @@ export function refreshTools(): Promise<void> {
 
 let checkingUpdates: Promise<void> | null = null;
 
+/** The last lookup's result, shared by the windows: `{ at, updates }`. */
+const UPDATES_KEY = "openidea.tools.updates.v1";
+/** How long a lookup stands before the next window start looks again (#7365). */
+export const UPDATES_EVERY_MS = 24 * 60 * 60 * 1000;
+
+interface CachedUpdates {
+  at: number;
+  updates: ToolUpdate[];
+}
+
+function cachedUpdates(): CachedUpdates | null {
+  try {
+    const cached = JSON.parse(localStorage.getItem(UPDATES_KEY) ?? "null") as CachedUpdates | null;
+    return cached && typeof cached.at === "number" && Array.isArray(cached.updates) ? cached : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveUpdates(at: number, updates: Readonly<Record<string, ToolUpdate>>) {
+  try {
+    localStorage.setItem(UPDATES_KEY, JSON.stringify({ at, updates: Object.values(updates) }));
+  } catch {
+    // Storage full or unavailable: the next start looks again.
+  }
+}
+
+/**
+ * Shows the updates the last lookup found, and looks again when it is older than a day: the
+ * status bar's Language Servers says which servers have one without opening Settings.
+ */
+export function loadToolUpdates(now = Date.now()): Promise<void> {
+  const cached = cachedUpdates();
+  if (cached) useTools.setState({ updates: Object.fromEntries(cached.updates.map((u) => [u.name, u])) });
+  return cached && now - cached.at < UPDATES_EVERY_MS ? Promise.resolve() : checkToolUpdates();
+}
+
+/** Publishes the found updates to the workbench, and keeps the shared copy without installed ones. */
+export function publishToolUpdates(): () => void {
+  const publish = (updates: Readonly<Record<string, ToolUpdate>>) =>
+    useToolUpdates.setState({
+      latest: Object.fromEntries(Object.values(updates).map((u) => [u.name, u.latest])),
+    });
+  publish(useTools.getState().updates);
+  return useTools.subscribe((s, prev) => {
+    if (s.updates === prev.updates) return;
+    publish(s.updates);
+    const cached = cachedUpdates();
+    if (cached) saveUpdates(cached.at, s.updates);
+  });
+}
+
 /** Looks for newer versions of the tools the IDE installed; offline, none are shown. */
 export function checkToolUpdates(): Promise<void> {
   checkingUpdates ??= (async () => {
     useTools.setState({ checkingUpdates: true });
     try {
       const found = await toolsBackend().updates(nextRequestId());
-      useTools.setState({ updates: Object.fromEntries(found.map((u) => [u.name, u])) });
+      const updates = Object.fromEntries(found.map((u) => [u.name, u]));
+      saveUpdates(Date.now(), updates);
+      useTools.setState({ updates });
     } catch {
       // A failed lookup leaves the last result.
     } finally {

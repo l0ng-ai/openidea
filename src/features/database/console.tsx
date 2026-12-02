@@ -86,6 +86,7 @@ import {
   tablesKey,
   setConsoleSchema,
   setManualCommit,
+  reloadDdl,
   sourceById,
   useDatabase,
 } from "./store";
@@ -421,6 +422,8 @@ function ConsoleBar({ path, view }: { path: string; view: EditorView }) {
   const bound = useDatabase(() => consoleSource(path));
   const running = useDatabase((s) => !!s.running[path]);
   const maxRows = useDatabase((s) => s.maxRows);
+  // A file this feature generated (Go to DDL): its text is a snapshot, so it gets a Reload.
+  const ddlTable = useDatabase((s) => s.ddlFiles[path]);
   const manual = useDatabase((s) => !!bound && consoleUsesManualCommit(s, bound, path));
   const pending = useDatabase((s) => !!bound && consoleHasPending(s, bound, path));
   const inEditor = useProject((s) => inEditorResults(s.settings));
@@ -557,6 +560,7 @@ function ConsoleBar({ path, view }: { path: string; view: EditorView }) {
         options={ROW_LIMITS.map((v) => ({ value: v, label: tx`${Number(v).toLocaleString("en")} rows` }))}
         onChange={(v) => useDatabase.setState({ maxRows: Number(v) })}
       />
+      {ddlTable && <IconButton icon="refresh" title="Reload the DDL" onClick={() => void reloadDdl(path)} />}
       <span className={styles.spacer} />
       {bound && driver === "snowflake" && <SnowflakeSession target={bound} idle={!running} />}
       <Select

@@ -29,10 +29,15 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   return { ...real, call: vi.fn() };
 });
 
+const preview = vi.hoisted(() => ({
+  props: null as null | { input: { data: DiffDataT }; onNeighbour?: (next: DiffDataT) => void },
+}));
+type DiffDataT = import("../diffInput").DiffData;
 vi.mock("../DiffEditor", () => ({
-  DiffEditor: ({ input }: { input: { data: { path: string } } }) => (
-    <div data-testid="diff-preview" data-path={input.data.path} />
-  ),
+  DiffEditor: (props: { input: { data: DiffDataT }; onNeighbour?: (next: DiffDataT) => void }) => {
+    preview.props = props;
+    return <div data-testid="diff-preview" data-path={props.input.data.path} />;
+  },
 }));
 
 const openDiff = vi.hoisted(() => vi.fn());
@@ -41,9 +46,9 @@ vi.mock("../diffInput", async (original) => ({
   openDiff,
 }));
 
-import { CommitToolWindow } from "../CommitView";
+import { CommitToolWindow, LocalChangesView } from "../CommitView";
 import { setCommitDiffPreview, useCommit } from "../commitStore";
-import { diffInput, workingDiffData } from "../diffInput";
+import { chainNeighbour, diffInput, workingDiffData } from "../diffInput";
 import { useVcs } from "../store";
 
 /** The splitter between the changes and the preview: the only vertical one in the layout. */
@@ -299,5 +304,57 @@ describe("the active diff follows the selected file (#2492)", () => {
     render(<CommitToolWindow />);
     selectFirstFile();
     expect(openDiff).not.toHaveBeenCalled();
+  });
+});
+
+describe("moving past the preview's first or last difference (#7149)", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    openDiff.mockClear();
+    preview.props = null;
+    useCommit.setState({ commitDiffPreview: true, diffPreview: true, selection: [], groupByDir: false });
+    useVcs.setState({
+      available: true,
+      root: "/p",
+      repo: "/p",
+      roots: ["/p"],
+      status: ["a.ts", "b.ts", "c.ts"].map((name) => modified(`/p/${name}`)),
+    });
+  });
+
+  /** F7 past the last difference: what DiffEditor does with the chain it was given. */
+  const move = (dir: 1 | -1) => {
+    const { input, onNeighbour } = preview.props!;
+    const next = chainNeighbour(input.data, dir);
+    expect(next).not.toBeNull();
+    expect(onNeighbour).toBeDefined();
+    act(() => onNeighbour!(next!));
+  };
+
+  it.each([
+    ["Commit tool window", () => <CommitToolWindow />],
+    ["Local Changes", () => <LocalChangesView />],
+  ])("%s preview goes on to the tree's next and previous files and selects them", (_name, view) => {
+    render(view());
+    selectFirstFile();
+    expect(preview.props!.input.data.chain?.map((d) => d.path)).toEqual(["/p/a.ts", "/p/b.ts", "/p/c.ts"]);
+    move(1);
+    expect(screen.getByTestId("diff-preview")).toHaveAttribute("data-path", "/p/b.ts");
+    expect(preview.props!.input.data.reveal).toBe("first");
+    expect(useCommit.getState().selection).toEqual(["/p/b.ts"]);
+    expect(screen.getByRole("treeitem", { name: /b.ts/ })).toHaveAttribute("aria-selected", "true");
+    move(-1);
+    expect(screen.getByTestId("diff-preview")).toHaveAttribute("data-path", "/p/a.ts");
+    expect(preview.props!.input.data.reveal).toBe("last");
+    expect(useCommit.getState().selection).toEqual(["/p/a.ts"]);
+    // The preview swaps its own content instead of opening an editor tab.
+    expect(openDiff).not.toHaveBeenCalled();
+  });
+
+  it("has no next file when the tree has only one", () => {
+    useVcs.setState({ status: [modified("/p/a.ts")] });
+    render(<LocalChangesView />);
+    selectFirstFile();
+    expect(preview.props!.input.data.chain).toBeUndefined();
   });
 });

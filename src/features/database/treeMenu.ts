@@ -2,9 +2,10 @@
 import { choosePath } from "@/platform/choosePath";
 import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
-import { notifications } from "@/workbench/contributions";
+import { databaseTableMenuItems, notifications } from "@/workbench/contributions";
 import { fileSourceName, parseSourceUrl } from "./model";
-import { VENDORS, vendorById, vendorPreset } from "./vendors";
+import { VENDORS, vendorById, vendorOf, vendorPreset, type DbVendor } from "./vendors";
+import { MAX_RECENT_VENDORS, readRecentVendors } from "./recentVendors";
 import { nodeTarget, objectOf, tableOf, type DbNode } from "./nodes";
 import { SCRIPT_LABELS, canDrop, canModifyTable, canRename, type ScriptKind } from "./objects";
 import {
@@ -41,17 +42,38 @@ async function sourceFromFile() {
   openSourceDialog(null, { ...preset, file, name: fileSourceName(file) });
 }
 
-/** New ▸ Data Source ▸ — built-in and JDBC presets, A–Z. */
+const vendorItem = (v: (typeof VENDORS)[number]): MenuItem => ({
+  label: v.label,
+  icon: v.icon,
+  run: () => openSourceDialog(null, vendorPreset(v)),
+});
+
+/** Explicit history first; existing sources seed it after an upgrade or on first use. */
+function recentVendors(): DbVendor[] {
+  const seen = new Set<string>();
+  const recent: DbVendor[] = [];
+  const add = (vendor: DbVendor) => {
+    if (seen.has(vendor.id) || recent.length >= MAX_RECENT_VENDORS) return;
+    seen.add(vendor.id);
+    recent.push(vendor);
+  };
+  for (const vendor of readRecentVendors()) add(vendor);
+  for (const source of [...useDatabase.getState().sources].reverse()) add(vendorOf(source));
+  return recent;
+}
+
+/** New ▸ Data Source ▸ — recently added types first, then built-in and JDBC presets, A–Z. */
 function dataSourceItems(): MenuItem[] {
+  const recent = recentVendors();
+  const recentIds = new Set(recent.map((v) => v.id));
   return [
     {
       label: "Data Source",
       icon: "database",
-      submenu: VENDORS.map((v) => ({
-        label: v.label,
-        icon: v.icon,
-        run: () => openSourceDialog(null, vendorPreset(v)),
-      })),
+      submenu: [
+        ...(recent.length ? [{ kind: "header" as const, label: "Recent" }, ...recent.map(vendorItem), sep] : []),
+        ...VENDORS.filter((v) => !recentIds.has(v.id)).map(vendorItem),
+      ],
     },
     { label: "Data Source from File…", icon: "folder", run: () => void sourceFromFile() },
     { label: "Data Source from URL…", icon: "external-link", run: () => openDialog({ kind: "sourceUrl" }) },
@@ -172,6 +194,24 @@ function batchSourceMenu(sources: Extract<DbNode, { kind: "source" }>[]): MenuIt
 
 /** Context menu of a tree node (`null`: the empty area). */
 export function nodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): MenuItem[] {
+  const builtin = builtinNodeMenu(n, selection);
+  if (n?.kind !== "table") return builtin;
+  const selected = selection.some((node) => node.key === n.key) ? selection : [n];
+  // Mixed selections cannot be represented as a table command; do not silently drop nodes.
+  if (!selected.every((node) => node.kind === "table")) return builtin;
+  const tables = selected.map((node) => ({
+    sourceId: node.id,
+    catalog: node.catalog ?? null,
+    schema: node.schema,
+    table: node.table.name,
+    kind: node.table.kind,
+    driver: sourceById(node.id)?.driver ?? "",
+  }));
+  const plugins = databaseTableMenuItems(tables);
+  return plugins.length ? [...builtin, sep, ...plugins] : builtin;
+}
+
+function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): MenuItem[] {
   if (!n) return [{ label: "New", icon: "plus", submenu: newMenu() }];
   if (n.kind === "workspace")
     return [

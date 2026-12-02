@@ -1,6 +1,6 @@
 use super::*;
 use crate::catalog::{defs, parse};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 fn request(generator: &str, location: &Path, name: &str, values: &[(&str, &str)]) -> CreateRequest {
@@ -35,11 +35,13 @@ fn source_def(id: &str) -> Def {
     parse(id, crate::catalog::SOURCES.iter().find(|(i, _)| *i == id).unwrap().1).unwrap()
 }
 
-/// Creates a template project, without the optional `after` steps (a Gradle wrapper).
+/// Creates a template project, without the optional `after` steps (a Gradle wrapper) and the
+/// tools it requires (Xcode for the Apple templates): the tests check what the template writes.
 fn create_template(generator: &str, name: &str, values: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
     let mut def = source_def(generator);
     def.after.clear();
+    def.requires.clear();
     let req = request(generator, tmp.path(), name, values);
     let path = create_with(&def, &req, &CancellationToken::new(), &|_| {}).unwrap();
     (tmp, path)
@@ -361,4 +363,254 @@ fn taken_targets_and_free_names() {
     std::fs::write(at("untitled1"), "").unwrap();
     assert!(target_taken(&at("untitled1")), "a file is in the way");
     assert_eq!(free_name(tmp.path(), "untitled"), "untitled2");
+}
+
+const APPLE_PLATFORMS: [&str; 3] = ["multiplatform", "ios", "macos"];
+const TESTING_SYSTEMS: [&str; 3] = ["swift-testing", "xctest", "none"];
+
+/// The 24-digit object ids `pbxproj` defines (`ID /* … */ = {` / `ID = {`) and refers to.
+fn pbxproj_ids(pbxproj: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut defined = BTreeSet::new();
+    let mut used = BTreeSet::new();
+    for line in pbxproj.lines() {
+        let words: Vec<&str> = line
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| w.len() == 24 && w.chars().all(|c| c.is_ascii_hexdigit()))
+            .collect();
+        for w in &words {
+            used.insert(w.to_string());
+        }
+        let t = line.trim_start();
+        if let Some(first) = words.first()
+            && t.starts_with(first)
+            && (t.contains(" = {") || t.contains("= {isa"))
+            && !t.starts_with(&format!("{first} = {first}"))
+        {
+            defined.insert(first.to_string());
+        }
+    }
+    (defined, used)
+}
+
+fn balanced(text: &str) -> bool {
+    let mut stack = Vec::new();
+    for c in text.chars() {
+        match c {
+            '{' | '(' => stack.push(c),
+            '}' if stack.pop() != Some('{') => return false,
+            ')' if stack.pop() != Some('(') => return false,
+            _ => {}
+        }
+    }
+    stack.is_empty()
+}
+
+#[test]
+fn cpp_projects_are_executables_or_libraries() {
+    let read = |dir: &Path, file: &str| std::fs::read_to_string(dir.join(file)).unwrap().replace("\r\n", "\n");
+
+    let (_tmp, dir) = create_template("cpp", "My Lib", &[("lang", "cpp"), ("kind", "executable")]);
+    assert_eq!(tree(&dir), [".gitignore", "CMakeLists.txt", "src/main.cpp"]);
+    let cmake = read(&dir, "CMakeLists.txt");
+    assert!(cmake.contains("project(my_lib LANGUAGES CXX)\n\nset(CMAKE_CXX_STANDARD 20)\n"), "{cmake}");
+    assert!(cmake.contains("set(CMAKE_CXX_STANDARD_REQUIRED ON)\nset(CMAKE_EXPORT_COMPILE_COMMANDS ON)\n"), "{cmake}");
+    assert!(cmake.ends_with("\nadd_executable(my_lib src/main.cpp)\n"), "{cmake}");
+
+    let (_tmp, dir) = create_template("cpp", "My Lib", &[("lang", "cpp"), ("kind", "library"), ("libtype", "static")]);
+    assert_eq!(tree(&dir), [".gitignore", "CMakeLists.txt", "include/my_lib.h", "src/my_lib.cpp"]);
+    let cmake = read(&dir, "CMakeLists.txt");
+    assert!(
+        cmake.ends_with(
+            "\nadd_library(my_lib STATIC src/my_lib.cpp)\ntarget_include_directories(my_lib PUBLIC include)\n"
+        ),
+        "{cmake}"
+    );
+    assert!(!cmake.contains("WINDOWS_EXPORT_ALL_SYMBOLS"), "{cmake}");
+    assert!(read(&dir, "include/my_lib.h").contains("namespace my_lib {\n\nvoid hello();"));
+    assert!(read(&dir, "src/my_lib.cpp").starts_with("#include \"my_lib.h\"\n"));
+
+    let (_tmp, dir) = create_template("cpp", "My Lib", &[("lang", "c"), ("kind", "library"), ("libtype", "shared")]);
+    assert_eq!(tree(&dir), [".gitignore", "CMakeLists.txt", "include/my_lib.h", "src/my_lib.c"]);
+    let cmake = read(&dir, "CMakeLists.txt");
+    assert!(cmake.contains("project(my_lib LANGUAGES C)\n\nset(CMAKE_C_STANDARD 17)\n"), "{cmake}");
+    assert!(!cmake.contains("CXX"), "{cmake}");
+    assert!(
+        cmake.contains("set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)\n\nadd_library(my_lib SHARED src/my_lib.c)\n"),
+        "{cmake}"
+    );
+    assert_eq!(read(&dir, "include/my_lib.h"), "#pragma once\n\nvoid my_lib_hello(void);\n");
+
+    let (_tmp, dir) = create_template("cpp", "My Lib", &[("lang", "c"), ("kind", "executable")]);
+    assert_eq!(tree(&dir), [".gitignore", "CMakeLists.txt", "src/main.c"]);
+    assert!(read(&dir, "CMakeLists.txt").ends_with("\nadd_executable(my_lib src/main.c)\n"));
+}
+
+fn apple_project(generator: &str, platform: &str, testing: &str) -> (tempfile::TempDir, PathBuf) {
+    create_template(generator, "My App", &[("platform", platform), ("testing", testing), ("org", "com.acme")])
+}
+
+#[test]
+fn apple_app_trees() {
+    let (_tmp, dir) = apple_project("apple-app", "ios", "swift-testing");
+    assert_eq!(
+        tree(&dir),
+        [
+            ".gitignore",
+            "My App.xcodeproj/project.pbxproj",
+            "My App.xcodeproj/project.xcworkspace/contents.xcworkspacedata",
+            "My App.xcodeproj/xcshareddata/xcschemes/My App.xcscheme",
+            "My App/Assets.xcassets/AccentColor.colorset/Contents.json",
+            "My App/Assets.xcassets/AppIcon.appiconset/Contents.json",
+            "My App/Assets.xcassets/Contents.json",
+            "My App/ContentView.swift",
+            "My App/My_AppApp.swift",
+            "My AppTests/My AppTests.swift",
+            "My AppUITests/My AppUITests.swift",
+        ]
+    );
+    let app = std::fs::read_to_string(dir.join("My App/My_AppApp.swift")).unwrap();
+    assert!(app.contains("struct My_AppApp: App"), "{app}");
+    // A Windows checkout gives the generator's templates CRLF line endings.
+    let test = std::fs::read_to_string(dir.join("My AppTests/My AppTests.swift")).unwrap().replace("\r\n", "\n");
+    assert!(test.starts_with("import Testing\n@testable import My_App\n"), "{test}");
+    let pbxproj = std::fs::read_to_string(dir.join("My App.xcodeproj/project.pbxproj")).unwrap();
+    assert!(pbxproj.contains("PRODUCT_BUNDLE_IDENTIFIER = \"com.acme.My-App\";"), "{pbxproj}");
+    assert!(pbxproj.contains("SDKROOT = iphoneos;"));
+    assert!(!pbxproj.contains("macosx"));
+
+    let (_tmp, dir) = apple_project("apple-app", "macos", "none");
+    let files = tree(&dir);
+    assert!(files.contains(&"My App/My App.entitlements".to_owned()));
+    assert!(!files.iter().any(|f| f.contains("Tests")), "{files:?}");
+    let pbxproj = std::fs::read_to_string(dir.join("My App.xcodeproj/project.pbxproj")).unwrap();
+    assert!(!pbxproj.contains("Tests"));
+    assert!(pbxproj.contains("SDKROOT = macosx;"));
+    let scheme = std::fs::read_to_string(dir.join("My App.xcodeproj/xcshareddata/xcschemes/My App.xcscheme")).unwrap();
+    assert!(!scheme.contains("Testables"));
+}
+
+#[test]
+fn apple_framework_tree() {
+    let (_tmp, dir) = apple_project("apple-framework", "ios", "xctest");
+    assert_eq!(
+        tree(&dir),
+        [
+            ".gitignore",
+            "My App.xcodeproj/project.pbxproj",
+            "My App.xcodeproj/project.xcworkspace/contents.xcworkspacedata",
+            "My App.xcodeproj/xcshareddata/xcschemes/My App.xcscheme",
+            "My App/My_App.swift",
+            "My AppTests/My AppTests.swift",
+        ]
+    );
+    let pbxproj = std::fs::read_to_string(dir.join("My App.xcodeproj/project.pbxproj")).unwrap();
+    assert!(pbxproj.contains("path = \"My_App.framework\""));
+    assert!(pbxproj.contains("com.apple.product-type.framework"));
+}
+
+/// Every platform and testing system renders a well-formed project: no template text left,
+/// balanced brackets, every object id it refers to defined, valid JSON asset catalogs.
+#[test]
+fn apple_projects_are_well_formed() {
+    for generator in ["apple-app", "apple-framework"] {
+        for platform in APPLE_PLATFORMS {
+            for testing in TESTING_SYSTEMS {
+                let case = format!("{generator} {platform} {testing}");
+                let (_tmp, dir) = apple_project(generator, platform, testing);
+                for file in tree(&dir) {
+                    let text = std::fs::read_to_string(dir.join(&file)).unwrap();
+                    assert!(!text.contains("{{"), "{case}: {file} has template text");
+                    if file.ends_with(".json") {
+                        serde_json::from_str::<serde_json::Value>(&text)
+                            .unwrap_or_else(|e| panic!("{case}: {file}: {e}\n{text}"));
+                    }
+                }
+                let pbxproj = std::fs::read_to_string(dir.join("My App.xcodeproj/project.pbxproj")).unwrap();
+                assert!(balanced(&pbxproj), "{case}: unbalanced\n{pbxproj}");
+                let (defined, used) = pbxproj_ids(&pbxproj);
+                let undefined: Vec<_> = used.difference(&defined).collect();
+                assert!(undefined.is_empty(), "{case}: undefined ids {undefined:?}");
+                let scheme =
+                    std::fs::read_to_string(dir.join("My App.xcodeproj/xcshareddata/xcschemes/My App.xcscheme"))
+                        .unwrap();
+                for id in scheme.split('"').filter(|w| w.len() == 24 && w.chars().all(|c| c.is_ascii_hexdigit())) {
+                    assert!(defined.contains(id), "{case}: the scheme's {id} is not a target");
+                }
+                assert_eq!(scheme.contains("Testables"), testing != "none", "{case}");
+            }
+        }
+    }
+}
+
+fn xcodebuild_available() -> bool {
+    Command::new("xcodebuild").arg("-version").output().is_ok_and(|o| o.status.success())
+}
+
+/// Xcode reads each generated project: `plutil` parses the pbxproj, and `xcodebuild -list`
+/// lists its targets and the shared scheme. Skipped where Xcode is not installed.
+#[test]
+fn xcode_lists_apple_projects() {
+    if !xcodebuild_available() {
+        eprintln!("xcodebuild is not available; skipped");
+        return;
+    }
+    for generator in ["apple-app", "apple-framework"] {
+        for platform in APPLE_PLATFORMS {
+            for testing in ["swift-testing", "none"] {
+                let case = format!("{generator} {platform} {testing}");
+                let (tmp, dir) = apple_project(generator, platform, testing);
+                let lint =
+                    Command::new("plutil").arg("-lint").arg(dir.join("My App.xcodeproj/project.pbxproj")).output();
+                let lint = lint.unwrap();
+                assert!(lint.status.success(), "{case}: {}", String::from_utf8_lossy(&lint.stdout));
+                let out = Command::new("xcodebuild")
+                    // `-derivedDataPath` (it needs `-scheme`) keeps xcodebuild from leaving a
+                    // folder per run in ~/Library/Developer/Xcode/DerivedData.
+                    .args(["-list", "-project", "My App.xcodeproj", "-scheme", "My App", "-derivedDataPath"])
+                    .arg(tmp.path().join("DerivedData"))
+                    .current_dir(&dir)
+                    .output()
+                    .unwrap();
+                let text = String::from_utf8_lossy(&out.stdout);
+                assert!(out.status.success(), "{case}: {text}{}", String::from_utf8_lossy(&out.stderr));
+                let schemes = text.split("Schemes:").nth(1).unwrap_or_default();
+                assert!(schemes.lines().any(|l| l.trim() == "My App"), "{case}: {text}");
+                assert_eq!(text.contains("My AppTests"), testing != "none", "{case}: {text}");
+            }
+        }
+    }
+}
+
+/// Builds and tests every Apple project on this Mac (`--ignored`; minutes): iOS ones on a
+/// simulator named by `OPENIDEA_TEST_SIMULATOR` (a UDID), macOS ones here.
+#[test]
+#[ignore = "builds with Xcode; run with --ignored"]
+fn xcode_builds_and_tests_apple_projects() {
+    let simulator = std::env::var("OPENIDEA_TEST_SIMULATOR").expect("OPENIDEA_TEST_SIMULATOR: a simulator UDID");
+    for generator in ["apple-app", "apple-framework"] {
+        for platform in APPLE_PLATFORMS {
+            for testing in TESTING_SYSTEMS {
+                let case = format!("{generator} {platform} {testing}");
+                let (tmp, dir) = apple_project(generator, platform, testing);
+                let destination =
+                    if platform == "macos" { "platform=macOS".to_owned() } else { format!("id={simulator}") };
+                let action = if testing == "none" { "build" } else { "test" };
+                let out = Command::new("xcodebuild")
+                    .args(["-project", "My App.xcodeproj", "-scheme", "My App", "-destination", &destination])
+                    .arg("-derivedDataPath")
+                    .arg(tmp.path().join("DerivedData"))
+                    // One simulator, no clones: parallel testing boots a copy per test bundle.
+                    .args(["-parallel-testing-enabled", "NO", "-maximum-concurrent-test-simulator-destinations", "1"])
+                    .arg(action)
+                    .current_dir(&dir)
+                    .output()
+                    .unwrap();
+                let log = String::from_utf8_lossy(&out.stdout);
+                let tail: String =
+                    log.lines().rev().take(40).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+                assert!(out.status.success(), "{case}:\n{tail}\n{}", String::from_utf8_lossy(&out.stderr));
+                eprintln!("{case}: {action} ok");
+            }
+        }
+    }
 }

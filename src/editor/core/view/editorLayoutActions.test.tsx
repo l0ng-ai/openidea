@@ -13,7 +13,12 @@ import { EditorAreaView } from "./EditorArea";
 
 vi.mock("../controller", async (original) => ({
   ...(await original<object>()),
-  editorController: () => ({ publishContext: vi.fn(), tabMenu: () => [], slotFor: () => null }),
+  editorController: () => ({
+    publishContext: vi.fn(),
+    tabMenu: () => [],
+    slotFor: () => null,
+    ensureSlot: async () => null,
+  }),
 }));
 vi.mock("./TextEditorHost", () => ({ TextEditorHost: () => <input aria-label="Source" /> }));
 vi.mock("./FindBar", () => ({ FindBar: () => null }));

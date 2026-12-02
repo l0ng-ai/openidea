@@ -38,6 +38,7 @@ import { isWindows } from "./jvmTypes";
 import { inheritedRunTargets } from "./inheritedMain";
 import { withMavenTests } from "./mavenTests";
 import { escapeRegExp } from "./testing/rerun";
+import { CPP_FRAMEWORKS, cppTestDeclarations, cppTestFilter, type CppFramework } from "./testing/cpp";
 import {
   detectRunTargets,
   goFuzzConfig,
@@ -1192,7 +1193,14 @@ export function fileTargets(
   input = scopedInput(input);
   const s = { inProject: isProjectPath(input), rel: relTo(input.path, input.root) };
   const rust = /\.rs$/.test(input.path);
-  if (/\.(c|cpp|cc|cxx)$/.test(input.path)) return standaloneTargets(content, input.path);
+  if (/\.(c|cpp|cc|cxx)$/.test(input.path)) {
+    // Tests of a CMake test executable built from this file (GoogleTest, Catch2, doctest).
+    const tests = s.inProject && cppTestExecutable(input) ? cppTestDeclarations(content) : [];
+    return [
+      ...standaloneTargets(content, input.path),
+      ...tests.map((t): RunTarget => ({ line: t.line, kind: "test", name: t.path.join("."), path: t.path })),
+    ];
+  }
   if (/\.zig$/.test(input.path)) return zigTargets(content);
   if (/\.swift$/.test(input.path)) return s.inProject && swiftPackageDir(s.rel) !== null ? swiftTargets(content) : [];
   const cargo =
@@ -1247,6 +1255,7 @@ function elementProduction(input: ContextInput, env: ToolEnv, target: RunTarget)
     return compiled(input, env, s, "rust", { name, filter });
   }
   if (!s.inProject) return null;
+  if (/\.(c|cpp|cc|cxx)$/.test(input.path)) return cppTestProduction(input, rel, target);
   const found = targetConfig(target, rel, [...input.configs], input.content);
   const config = found && goTestNamed(found, input, target.name);
   return config ? { name: config.name, scope: "element", config } : null;
@@ -1312,6 +1321,37 @@ export function produceContextChoices(input: ContextInput, env: ToolEnv): Produc
     out.push({ name: config.name, scope: produced.scope, config, detail: base.name });
   }
   return out.length > 1 ? out : [produced];
+}
+
+/** The CMake test executable (GoogleTest, Catch2, doctest) built from the file of `input`. */
+function cppTestExecutable(input: Pick<ContextInput, "path" | "root" | "configs" | "contentRoots">): RunConfig | null {
+  if (!isProjectPath(input)) return null;
+  const rel = relTo(input.path, input.root);
+  return (
+    input.configs.find(
+      (c) =>
+        c.testRunner &&
+        c.testRunner !== "ctest" &&
+        CPP_FRAMEWORKS.has(c.testRunner) &&
+        c.params?.cmakeSources?.split("\n").some((p) => p === rel || p === input.path),
+    ) ?? null
+  );
+}
+
+/** One test (gutter, ⌃⇧R) of a C / C++ test executable: the executable with its framework's filter. */
+function cppTestProduction(input: ContextInput, rel: string, target: RunTarget): Produced | null {
+  const exe = cppTestExecutable(input);
+  const test = exe && cppTestDeclarations(input.content ?? "").find((t) => t.line === target.line);
+  if (!exe || !test) return null;
+  const config: RunConfig = {
+    ...exe,
+    id: `context:target:${exe.id}:${rel}:${test.path.join("/")}`,
+    name: target.name,
+    args: [...exe.args, ...cppTestFilter(exe.testRunner as CppFramework, test)],
+    env: { ...exe.env },
+    detected: true,
+  };
+  return { name: config.name, scope: "element", config };
 }
 
 function cmakeTargets(input: ContextInput): RunConfig[] {
