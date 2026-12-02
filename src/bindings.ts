@@ -16003,6 +16003,7 @@ export type RunTarget = {
 	python?: string,
 	node?: string,
 	java?: string,
+	php?: string,
 	/**
 	 *  Id of a Docker connection of the Services tool window (Docker, Compose);
 	 *  empty = the CLI's own daemon.

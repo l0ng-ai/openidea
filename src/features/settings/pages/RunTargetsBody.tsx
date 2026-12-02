@@ -631,6 +631,12 @@ export function RunTargetsEditor() {
             onChange={(java) => update({ java })}
             placeholder="java"
           />
+          <TextField
+            label="PHP interpreter"
+            value={current.php}
+            onChange={(php) => update({ php })}
+            placeholder="php"
+          />
         </Section>
       )}
       <div className={styles.note}>

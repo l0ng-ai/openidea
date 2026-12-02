@@ -73,6 +73,7 @@ export interface RunTargetValid {
   python: string;
   node: string;
   java: string;
+  php: string;
   /** Services tool window Docker connection id; empty = the CLI's daemon. */
   dockerConnection: string;
   image: string;
@@ -135,6 +136,7 @@ export const DEFAULT_RUN_TARGET: RunTargetValid = {
   python: "",
   node: "",
   java: "",
+  php: "",
   dockerConnection: "",
   image: "",
   composeFiles: [],
@@ -247,6 +249,7 @@ export function validateRunTargets(raw: unknown): RunTargetValid[] {
     python: text(o.python, ""),
     node: text(o.node, ""),
     java: text(o.java, ""),
+    php: text(o.php, ""),
     dockerConnection: text(o.dockerConnection, ""),
     image: text(o.image, ""),
     composeFiles: strings(o.composeFiles, []),
