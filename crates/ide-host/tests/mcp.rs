@@ -2517,14 +2517,8 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
     assert!(stale.message.contains("changed since they were shown"), "{stale:?}");
 }
 
-const DEV_CONTAINER_TOOLS: [&str; 6] = [
-    "devcontainer_status",
-    "devcontainer_logs",
-    "devcontainer_up",
-    "devcontainer_rebuild",
-    "devcontainer_exec",
-    "devcontainer_stop",
-];
+const DEV_CONTAINER_TOOLS: [&str; 5] =
+    ["devcontainer_status", "devcontainer_logs", "devcontainer_up", "devcontainer_exec", "devcontainer_stop"];
 
 fn dev_container_tools(tools: Vec<ide_mcp::Tool>) -> Vec<String> {
     let mut names: Vec<String> = tools.into_iter().map(|t| t.name).filter(|n| n.starts_with("devcontainer_")).collect();
@@ -2539,7 +2533,7 @@ async fn an_untrusted_project_lists_only_the_read_only_dev_container_tools() {
     assert!(!h.host.project("main").unwrap().is_trusted());
     assert_eq!(dev_container_tools(registry.tools(&h.root).unwrap()), ["devcontainer_logs", "devcontainer_status"]);
     // A write tool called all the same is refused before it asks or runs anything.
-    for tool in ["devcontainer_up", "devcontainer_rebuild", "devcontainer_exec", "devcontainer_stop"] {
+    for tool in ["devcontainer_up", "devcontainer_exec", "devcontainer_stop"] {
         let refused = h.error(tool, json!({"name": "x", "command": "true"})).await;
         assert_eq!(refused, "Project is in Restricted Mode. Trust the project to enable execution.", "{tool}");
     }
@@ -2578,12 +2572,15 @@ async fn dev_container_arguments_are_checked_before_docker_is_asked() {
     assert!(e.contains("does not exist") || e.contains("no existing parent"), "{e}");
     let e = error("devcontainer_up", json!({"config": "../devcontainer.json"})).await;
     assert!(e.contains("outside the project"), "{e}");
-    for tool in ["devcontainer_up", "devcontainer_rebuild"] {
-        for timeout in [0, -1] {
-            let e = error(tool, json!({"timeout": timeout})).await;
-            assert_eq!(e, "timeout must be positive", "{tool} {timeout}");
-        }
+    for timeout in [0, -1] {
+        let e = error("devcontainer_up", json!({"timeout": timeout})).await;
+        assert_eq!(e, "timeout must be positive", "{timeout}");
     }
+    // `noCache` belongs to a rebuild; refused before anything is asked.
+    let e = error("devcontainer_up", json!({"noCache": true})).await;
+    assert_eq!(e, "noCache needs rebuild: true");
+    let e = error("devcontainer_up", json!({"rebuild": true, "timeout": 0})).await;
+    assert_eq!(e, "timeout must be positive");
     // `exec` arguments.
     let e = error("devcontainer_exec", json!({"name": "t", "command": "  "})).await;
     assert_eq!(e, "command must not be empty");
@@ -2610,11 +2607,8 @@ async fn a_project_with_only_named_configurations_says_to_pass_one() {
     h.set("runWithoutConfirmation", json!(true));
     std::fs::create_dir_all(h.root.join(".devcontainer/py")).unwrap();
     std::fs::write(h.root.join(".devcontainer/py/devcontainer.json"), "{}").unwrap();
-    for (tool, args) in [
-        ("devcontainer_up", json!({})),
-        ("devcontainer_rebuild", json!({})),
-        ("devcontainer_exec", json!({"name": "t", "command": "true"})),
-    ] {
+    for (tool, args) in [("devcontainer_up", json!({})), ("devcontainer_exec", json!({"name": "t", "command": "true"}))]
+    {
         let e = h.error(tool, args).await;
         assert!(e.contains("pass `config` with one of .devcontainer/py/devcontainer.json"), "{tool}: {e}");
     }
@@ -2707,11 +2701,9 @@ async fn dev_container_tools_work_on_the_containers_of_the_project_only() {
 
     // Without the CLI the tools that need it say so, wherever the container is.
     if status["cliInstalled"] == false {
-        for (tool, args) in [
-            ("devcontainer_up", json!({})),
-            ("devcontainer_rebuild", json!({})),
-            ("devcontainer_exec", json!({"name": "t", "command": "true"})),
-        ] {
+        for (tool, args) in
+            [("devcontainer_up", json!({})), ("devcontainer_exec", json!({"name": "t", "command": "true"}))]
+        {
             let e = h.error(tool, args).await;
             assert!(e.starts_with("The Dev Containers CLI is not installed"), "{tool}: {e}");
         }

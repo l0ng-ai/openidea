@@ -1,7 +1,7 @@
 //! `devcontainer_*`: the project's dev container for agents. Which container is the project's
 //! is decided by the labels the Dev Containers CLI puts on it (folder and configuration file);
 //! nothing else is ever touched. Starting and running go through the CLI, listing, logs and
-//! stopping through `ide-docker`.
+//! stopping through `ops::docker`.
 
 use super::run::agent::tab_name;
 use super::run::agent_tools::{
@@ -9,8 +9,10 @@ use super::run::agent_tools::{
 };
 use super::run::timeout;
 use super::tool::{Call, Output, Param, ParamType, Tool};
+use crate::Host;
+use crate::ops::docker as ops;
 use ide_core::{IdeError, IdeResult};
-use ide_docker::{ContainerOp, DockerAvailability, DockerContainer, DockerEndpoint};
+use ide_docker::{DockerAvailability, DockerContainer, DockerEndpoint};
 use ide_remote::devcontainer::{CONFIG_LABEL, FOLDER_LABEL, Target, UP_TIMEOUT, label_value};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -29,7 +31,7 @@ configuration file (its `devcontainer.local_folder` and `devcontainer.config_fil
 of its Docker Compose project; no other container is ever touched. Needs Docker on this machine.";
 
 pub fn tools() -> Vec<Tool> {
-    vec![status(), logs(), up(), rebuild(), exec(), stop()]
+    vec![status(), logs(), up(), exec(), stop()]
 }
 
 // ---- which container is the project's ----
@@ -99,15 +101,16 @@ impl Found {
     }
 }
 
-fn find(target: &Target) -> IdeResult<Found> {
-    let ep = DockerEndpoint::Default;
-    let folder = ide_docker::containers(&ep, &[format!("{FOLDER_LABEL}={}", target.folder_label())])?;
+async fn find(host: &Host, target: &Target) -> IdeResult<Found> {
+    let ep = || DockerEndpoint::Default;
+    let folder =
+        ops::containers_with_labels(host, ep(), vec![format!("{FOLDER_LABEL}={}", target.folder_label())]).await?;
     let mut matching = project_containers(folder, target).into_iter();
     let primary = matching.next();
     let stale: Vec<DockerContainer> = matching.collect();
     let mut siblings = Vec::new();
     if let Some(project) = primary.as_ref().and_then(|p| p.compose_project.clone()) {
-        let members = ide_docker::containers(&ep, &[format!("{COMPOSE_PROJECT}={project}")])?;
+        let members = ops::containers_with_labels(host, ep(), vec![format!("{COMPOSE_PROJECT}={project}")]).await?;
         siblings = siblings_of(primary.as_ref().unwrap(), members, &stale);
     }
     Ok(Found { primary, stale, siblings })
@@ -161,6 +164,10 @@ fn daemon() -> IdeResult<()> {
             "The Docker daemon of the current context is not on this machine; dev containers need a local one.",
         ))
     }
+}
+
+async fn docker_ready(host: &Host) -> IdeResult<()> {
+    host.blocking(daemon).await
 }
 
 fn is_config_file(path: &Path) -> bool {
@@ -303,26 +310,22 @@ or null), `configFiles` (every configuration the project has, including `.devcon
         |call| async move {
             let target = target(&call)?;
             let data_dir = call.host.local_data_dir.clone();
-            let probe_target = target.clone();
-            let (docker, local, cli, found) = call
-                .host
-                .blocking(move || {
-                    let cli = crate::devcontainer::cli(&data_dir).is_ok();
-                    let none = || Found { primary: None, stale: Vec::new(), siblings: Vec::new() };
-                    let docker = match daemon() {
-                        Ok(()) => {
-                            return Ok(match find(&probe_target) {
-                                Ok(found) => ("ready".to_owned(), true, cli, found),
-                                Err(e) => (format!("cannot list the containers: {}", e.message), true, cli, none()),
-                            });
-                        }
-                        Err(e) => e,
-                    };
-                    // Not usable: say why, and whether the fault is only that it is not local.
-                    let local = ide_docker::endpoint_is_local(&DockerEndpoint::Default).unwrap_or(false);
-                    Ok((docker.message, local, cli, none()))
-                })
-                .await?;
+            let cli = call.host.blocking(move || Ok(crate::devcontainer::cli(&data_dir).is_ok())).await?;
+            let none = || Found { primary: None, stale: Vec::new(), siblings: Vec::new() };
+            let (docker, local, found) = match docker_ready(&call.host).await {
+                Ok(()) => match find(&call.host, &target).await {
+                    Ok(found) => ("ready".to_owned(), true, found),
+                    Err(e) => (format!("cannot list the containers: {}", e.message), true, none()),
+                },
+                // Not usable: say why, and whether the fault is only that it is not local.
+                Err(e) => {
+                    let local = call
+                        .host
+                        .blocking(|| Ok(ide_docker::endpoint_is_local(&DockerEndpoint::Default).unwrap_or(false)))
+                        .await?;
+                    (e.message, local, none())
+                }
+            };
             let root = call.root();
             let primary = found.primary.as_ref().map(|p| p.id.clone());
             let containers: Vec<Value> = found
@@ -380,20 +383,12 @@ stopped container. {WHICH}"
             let timestamps = call.flag("timestamps", false)?;
             let wanted = call.opt_str("containerId")?;
             let target = target(&call)?;
-            let cancel = call.cancel.clone();
-            let (id, lines) = call
-                .host
-                .blocking(move || {
-                    daemon()?;
-                    let found = find(&target)?;
-                    let id = choose(&found, wanted.as_deref())?.id.clone();
-                    let lines = std::sync::Mutex::new(Vec::new());
-                    ide_docker::logs(&DockerEndpoint::Default, &id, tail, false, timestamps, &cancel, &|batch| {
-                        lines.lock().unwrap_or_else(|e| e.into_inner()).extend(batch)
-                    })?;
-                    Ok((id, lines.into_inner().unwrap_or_else(|e| e.into_inner())))
-                })
-                .await?;
+            docker_ready(&call.host).await?;
+            let found = find(&call.host, &target).await?;
+            let id = choose(&found, wanted.as_deref())?.id.clone();
+            let lines =
+                ops::log_tail(&call.host, DockerEndpoint::Default, id.clone(), tail, timestamps, call.cancel.clone())
+                    .await?;
             let truncated = lines.len() >= tail as usize;
             let lines: Vec<Value> = lines.iter().map(|l| json!({ "text": l.text, "stderr": l.stderr })).collect();
             Output::json(json!({ "containerId": id, "lines": lines, "truncated": truncated }))
@@ -410,25 +405,28 @@ primary one",
     .param(Param::optional("timestamps", ParamType::Boolean, "Prefix every line with its time (default false)"))
 }
 
-/// `devcontainer_up` and `devcontainer_rebuild`.
-async fn start(call: Call, rebuild: bool) -> IdeResult<Output> {
+async fn start(call: Call) -> IdeResult<Output> {
+    let rebuild = call.flag("rebuild", false)?;
     let target = target(&call)?;
     if target.config().is_none() {
         return Err(no_config(&call));
     }
     let limit = start_timeout(&call)?;
-    let no_cache = rebuild && call.flag("noCache", false)?;
+    let no_cache = call.flag("noCache", false)?;
+    if no_cache && !rebuild {
+        return Err(IdeError::invalid("noCache needs rebuild: true"));
+    }
     let data_dir = call.host.local_data_dir.clone();
-    let probe_target = target.clone();
-    let (cli, docker, found) = call
+    let (cli, docker) = call
         .host
         .blocking(move || {
             daemon()?;
             let docker =
                 ide_docker::docker_executable().ok_or_else(|| IdeError::unavailable("Docker is not installed"))?;
-            Ok((crate::devcontainer::cli(&data_dir)?, docker, find(&probe_target)?))
+            Ok((crate::devcontainer::cli(&data_dir)?, docker))
         })
         .await?;
+    let found = find(&call.host, &target).await?;
     // Held until the start ends; a second one for the folder is refused, not queued.
     let _busy = ide_remote::devcontainer::Busy::take(target.folder())?;
     let mut extra: Vec<&str> = Vec::new();
@@ -485,33 +483,28 @@ fn up() -> Tool {
             "Starts the project's dev container with the Dev Containers CLI (`devcontainer up`): builds the image \
 when needed, creates or starts the container and runs the lifecycle commands of its configuration, which run the \
 project's code on this machine and in the container; the user is asked first (unless the IDE runs tools without \
-confirmation). Waits for it to finish, up to `timeout` milliseconds (default 30 minutes; the CLI is stopped when it \
-passes), and returns `containerId`, `remoteUser`, `remoteWorkspaceFolder` and `outcome`. An error carries the end of the CLI's log. One start per \
-project folder runs at a time. {WHICH}"
+confirmation). With `rebuild` it removes the project's container first (`--remove-existing-container`) and builds \
+and starts it again, to pick up a changed `devcontainer.json`, Dockerfile or features; files in the container that \
+are not in the project folder or a volume are lost, and a container a window is open in is refused (use Rebuild \
+Container in that window). Waits for it to finish, up to `timeout` milliseconds (default 30 minutes; the CLI is \
+stopped when it passes), and returns `containerId`, `remoteUser`, `remoteWorkspaceFolder` and `outcome`, and with \
+`rebuild` `removed`, the id of the container it replaced (null when there was none). An error carries the end of \
+the CLI's log. One start per project folder runs at a time. {WHICH}"
         ),
-        |call| start(call, false),
+        start,
     )
     .write()
     .param(Param::optional("config", ParamType::String, CONFIG))
-    .param(Param::optional("timeout", ParamType::Integer, "Milliseconds to wait at most, more than 0 (default 1800000); the CLI is stopped when it passes"))
-}
-
-fn rebuild() -> Tool {
-    Tool::new(
-        "devcontainer_rebuild",
-        &format!(
-            "Removes the project's dev container and builds and starts it again (`devcontainer up \
---remove-existing-container`), to pick up a changed `devcontainer.json`, Dockerfile or features. Files in the \
-container that are not in the project folder or a volume are lost. Refused for a container a window is open in; \
-use Rebuild Container in that window. The user is asked first (unless the IDE runs tools without confirmation). \
-Returns what `devcontainer_up` does, and `removed`, the id of the container it replaced (null when there was \
-none). {WHICH}"
-        ),
-        |call| start(call, true),
-    )
-    .write()
-    .param(Param::optional("config", ParamType::String, CONFIG))
-    .param(Param::optional("noCache", ParamType::Boolean, "Build the image without Docker's cache (default false)"))
+    .param(Param::optional(
+        "rebuild",
+        ParamType::Boolean,
+        "Remove the existing container and build it again (default false)",
+    ))
+    .param(Param::optional(
+        "noCache",
+        ParamType::Boolean,
+        "With `rebuild`: build the image without Docker's cache (default false); refused without `rebuild`",
+    ))
     .param(Param::optional(
         "timeout",
         ParamType::Integer,
@@ -549,16 +542,16 @@ started in the container may keep running there. The container must be running (
                 return Err(busy(&run));
             }
             let data_dir = call.host.local_data_dir.clone();
-            let probe_target = target.clone();
-            let (cli, docker, found) = call
+            let (cli, docker) = call
                 .host
                 .blocking(move || {
                     daemon()?;
                     let docker = ide_docker::docker_executable()
                         .ok_or_else(|| IdeError::unavailable("Docker is not installed"))?;
-                    Ok((crate::devcontainer::cli(&data_dir)?, docker, find(&probe_target)?))
+                    Ok((crate::devcontainer::cli(&data_dir)?, docker))
                 })
                 .await?;
+            let found = find(&call.host, &target).await?;
             let container = found.primary.filter(DockerContainer::running).ok_or_else(|| {
                 IdeError::unavailable("the dev container is not running; start it with devcontainer_up")
             })?;
@@ -625,13 +618,8 @@ the ids of the containers that were running (none when nothing was). {WHICH}"
         ),
         |call| async move {
             let target = target(&call)?;
-            let found = call
-                .host
-                .blocking(move || {
-                    daemon()?;
-                    find(&target)
-                })
-                .await?;
+            docker_ready(&call.host).await?;
+            let found = find(&call.host, &target).await?;
             let running = found.running_group();
             if running.is_empty() {
                 return Output::json(json!({ "stopped": [] }));
@@ -646,10 +634,7 @@ the ids of the containers that were running (none when nothing was). {WHICH}"
                 Some(format!("{}\n\nContainers: {}", shown(&command), names.join(", "))),
             )
             .await?;
-            let stopping = ids.clone();
-            call.host
-                .blocking(move || ide_docker::container_op(&DockerEndpoint::Default, &stopping, ContainerOp::Stop))
-                .await?;
+            ops::stop_containers(&call.host, DockerEndpoint::Default, ids.clone()).await?;
             Output::json(json!({ "stopped": ids }))
         },
     )

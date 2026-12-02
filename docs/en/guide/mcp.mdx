@@ -137,11 +137,11 @@ Plugins can add more tools; they appear in the same list. A plugin tool marked a
 
 ## Dev containers
 
-Six tools work on the project's [dev container](/en/guide/remote/containers) from the desktop. `devcontainer_status` and `devcontainer_logs` only read Docker's state and are available in every project. `devcontainer_up`, `devcontainer_rebuild`, `devcontainer_exec` and `devcontainer_stop` need a trusted project and ask first, unless brave mode is on.
+Five tools work on the project's [dev container](/en/guide/remote/containers) from the desktop. `devcontainer_status` and `devcontainer_logs` only read Docker's state and are available in every project. `devcontainer_up`, `devcontainer_exec` and `devcontainer_stop` need a trusted project and ask first, unless brave mode is on.
 
 - `devcontainer_status` lists the project's `devcontainer.json` files and its containers with their state, image and ports, and says whether Docker and the Dev Containers CLI are ready.
 - `devcontainer_logs` returns the last lines of a container's log (200 by default, at most 5000).
-- `devcontainer_up` starts the container, building it if needed. `devcontainer_rebuild` removes it and builds it again; `noCache` skips the build cache. Both wait up to `timeout` milliseconds (30 minutes by default, and more than 0); the Dev Containers CLI is stopped when it passes.
+- `devcontainer_up` starts the container, building it if needed. With `rebuild: true` it removes the container and builds it again; `noCache` (only with `rebuild`) skips the build cache. It waits up to `timeout` milliseconds (30 minutes by default, and more than 0); the Dev Containers CLI is stopped when it passes.
 - `devcontainer_exec` runs a command in the container, with the user and environment a terminal in the container has. It runs in a tab of the Run tool window like `run_command`, takes the same `name`, `timeout`, `pattern`, `maxLinesCount` and `truncateMode` arguments, plus `envs` and `config`, and is followed up with `wait_for_run`, `read_run_output` and `stop_run`. It needs a window.
 - `devcontainer_stop` stops the container and the other containers of its Compose project. Nothing is removed.
 
@@ -149,7 +149,7 @@ Six tools work on the project's [dev container](/en/guide/remote/containers) fro
 
 **Requirements.** The tools need Docker with a daemon on this computer and the Dev Containers CLI, which you install in **Settings › Languages & Frameworks › Language Servers**. Without them, `devcontainer_status` still answers and says what is missing; the other tools fail with that reason.
 
-- `devcontainer_rebuild` and `devcontainer_stop` refuse a container that a window is opened in.
+- `devcontainer_up` with `rebuild` and `devcontainer_stop` refuse a container that a window is opened in.
 - Stopping the `devcontainer_exec` tab ends the CLI. A process it started in the container may keep running there, because Docker does not stop it when the client goes away.
 - Background projects can use every dev container tool except `devcontainer_exec`.
 
@@ -196,7 +196,7 @@ A background project has no window, so some tools differ:
 ## Safety
 
 - **Untrusted projects** expose only the read-only tools. Tools that write files, rename, reformat, build or run need a project you have trusted. A client started outside every project sees every tool, and so does one that names no project while no window or several windows are open. A tool that writes or runs still refuses a project you have not trusted.
-- **Running and building ask first.** `execute_run_configuration`, `build_project`, `run_command`, `http_run_request`, `devcontainer_up`, `devcontainer_rebuild`, `devcontainer_exec` and `devcontainer_stop` show a dialog in OpenIDEA naming the client, the project, the tool and what will run. Choose **Allow** or **Deny**; several requests queue up. In a background project, all of them but `run_command` and `devcontainer_exec` ask in the project window you used last, and the dialog names the project.
+- **Running and building ask first.** `execute_run_configuration`, `build_project`, `run_command`, `http_run_request`, `devcontainer_up`, `devcontainer_exec` and `devcontainer_stop` show a dialog in OpenIDEA naming the client, the project, the tool and what will run. Choose **Allow** or **Deny**; several requests queue up. In a background project, all of them but `run_command` and `devcontainer_exec` ask in the project window you used last, and the dialog names the project.
 - Tools that write refuse paths outside the project.
 - **Background projects.** Anyone with the token can make the IDE load a project that **Serve without a window** serves, so the setting and the token decide who can open folders on this computer. Listed folders you have not trusted open in Restricted Mode and get only the read-only tools. Keep the list to folders you want agents to reach.
 

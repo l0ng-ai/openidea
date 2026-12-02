@@ -321,9 +321,9 @@ mod tests {
         let tools = super::devcontainer::tools();
         let read_only = |name: &str| tools.iter().find(|t| t.metadata.name == name).unwrap().metadata.read_only;
         assert!(read_only("devcontainer_status") && read_only("devcontainer_logs"));
-        for name in ["devcontainer_up", "devcontainer_rebuild", "devcontainer_exec", "devcontainer_stop"] {
+        for name in ["devcontainer_up", "devcontainer_exec", "devcontainer_stop"] {
             assert!(!read_only(name), "{name}");
         }
-        assert_eq!(tools.len(), 6);
+        assert_eq!(tools.len(), 5);
     }
 }
