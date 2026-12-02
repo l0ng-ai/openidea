@@ -97,6 +97,17 @@ describe("Git's index and remote operations in a project with a Subversion worki
     expect(planCommit(status, off, false).included.map((f) => f.path)).toEqual([gitFile]);
   });
 
+  it("leaves unstaged Git edits out when an unversioned working-copy file is checked (PR review)", () => {
+    const fresh = "/p/wc/new.txt";
+    const status = [file(gitFile), file(fresh, { staged: null, unstaged: "untracked" })];
+    const lists = { active: "default", lists: [{ id: "default", name: "Changes" }], files: {} };
+    const checked = new Map<string, "all" | "none">([[fresh, "all"]]);
+    const inclusion = inclusionChecks(status, "/p", lists as never, checked, true, true, true);
+    const plan = planCommit(status, inclusion, true);
+    expect(plan.included.map((f) => f.path)).toEqual([fresh]);
+    expect(commitsAll(status, "/p", lists as never, checked, true)).toBe(false);
+  });
+
   it("stashes Git repositories only (P1 8)", () => {
     expect(stashableRoots([file(gitFile), file(svnFile)], useVcs.getState().roots)).toEqual(["/p/app"]);
   });

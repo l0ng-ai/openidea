@@ -211,7 +211,9 @@ export function inclusionChecks(
   // Commit All is Git's when nothing is chosen: a working-copy file the commit takes (checked, or
   // included by default without a checkbox override) is a choice, so the Git repositories then
   // commit what is staged in them, nothing else.
-  const ownChosen = others.some((f) => groupOf(f) === "changes" && checkOf(f, own, includeByDefault) !== "none");
+  // An unversioned file checked counts too (the Changes group holds it when unversioned files are
+  // not shown apart).
+  const ownChosen = others.some((f) => groupOf(f) !== null && checkOf(f, own, includeByDefault) !== "none");
   return new Map([...stagingChecks(indexed, allowCommitAll && !ownChosen), ...own]);
 }
 
