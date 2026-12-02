@@ -8,11 +8,12 @@ export interface DotnetProject {
   path: string;
   name: string;
   frameworks: string[];
+  evaluatedFramework?: string;
   configurations: string[];
   references: string[];
   /** `<FrameworkReference Include>` names (Microsoft.AspNetCore.App, …). */
   frameworkReferences?: string[];
-  /** File names of the `Analyzer` items (SDK analyzers; package analyzers appear once restored). */
+  /** Paths of the `Analyzer` items (SDK analyzers; package analyzers appear once restored). */
   analyzers?: string[];
   packages: Array<{ id: string; version: string }>;
   test: boolean;
@@ -187,11 +188,12 @@ export async function evaluateProject(
   return {
     path,
     name: p.MSBuildProjectName || path.split("/").at(-1) || path,
+    evaluatedFramework: p.TargetFramework || framework || undefined,
     frameworks: (p.TargetFrameworks || p.TargetFramework || "").split(";").filter(Boolean),
     configurations: (p.Configurations || "Debug;Release").split(";"),
     references: (data.Items?.ProjectReference ?? []).map((x) => absolute(dirname(path), x.Identity!)),
     frameworkReferences: (data.Items?.FrameworkReference ?? []).map((x) => String(x.Identity)),
-    analyzers: [...new Set((data.Items?.Analyzer ?? []).map((x) => String(x.Identity).split(/[\\/]/).at(-1)!))],
+    analyzers: [...new Set((data.Items?.Analyzer ?? []).map((x) => absolute(dirname(path), x.Identity!)))],
     packages,
     test:
       p.IsTestProject === "true" ||

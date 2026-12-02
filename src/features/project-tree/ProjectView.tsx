@@ -687,8 +687,10 @@ export function ProjectView() {
         : n.member
           ? n.member.children.length > 0
           : // A file whose outline came back empty (unsupported or no members) has nothing to show.
-            showMembers && !n.placeholder && (outlines.get(n.path)?.length ?? 1) > 0,
-    [showMembers, outlines],
+            !n.placeholder &&
+            !n.group &&
+            (model.children.has(n.key) || (showMembers && (outlines.get(n.path)?.length ?? 1) > 0)),
+    [model.children, showMembers, outlines],
   );
 
   const loadChildren = useCallback(
@@ -699,8 +701,8 @@ export function ProjectView() {
   const getChildren = useCallback(
     (n: ProjectNode) => {
       if (n.member) return memberNodes(n.path, n.member.children);
-      if (!n.dir) return outlineRows.get(n.path);
       const children = model.children.get(n.key);
+      if (!n.dir && !children) return n.group ? undefined : outlineRows.get(n.path);
       if (
         !children ||
         !decorationProviders.size ||
@@ -727,7 +729,16 @@ export function ProjectView() {
   const onSelectionChange = useCallback((next: Set<string>, lead: ProjectNode | null) => {
     setSelection(next, lead?.key ?? null);
     const { options: o } = useProjectTree.getState();
-    if (revealing.current || !o.autoscrollToSource || !lead || lead.dir || lead.placeholder || next.size !== 1) return;
+    if (
+      revealing.current ||
+      !o.autoscrollToSource ||
+      !lead ||
+      lead.dir ||
+      lead.group ||
+      lead.placeholder ||
+      next.size !== 1
+    )
+      return;
     const opts = { preview: previewTabEnabled(), focus: false, external: false };
     if (lead.member) {
       void revealRange(lead.path, { start: lead.member.selection_range.start }, opts);
@@ -1148,6 +1159,7 @@ export function ProjectView() {
         getDirectory={(node) => (node.group || node.placeholder ? null : targetFolder(node))}
         getChildren={getChildren}
         isExpandable={isExpandable}
+        activateExpandable={(node) => !node.dir && model.children.has(node.key)}
         loadChildren={loadChildren}
         renderNode={renderNode}
         rowTint={(n) =>

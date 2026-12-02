@@ -84,7 +84,8 @@ describe("withExtraRoots", () => {
       DEFAULT_TREE_OPTIONS,
     );
     const app = m.children.get("\0group:sln")![0]!;
-    expect([app.label, app.dir, app.path]).toEqual(["App", true, "/s/App/App.csproj"]);
+    expect([app.label, app.dir, app.path]).toEqual(["App", false, "/s/App/App.csproj"]);
+    expect(menuGroupContext([app])).toEqual({ paths: ["/s/App/App.csproj"], dirs: [false] });
     const deps = m.children.get(app.key)![0]!;
     expect(deps.group).toBe(true);
     const pkg = m.children.get(deps.key)![0]!;

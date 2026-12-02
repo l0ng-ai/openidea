@@ -78,8 +78,10 @@ export function dependencies(
   nameOf: (path: string) => string,
 ): ProjectViewRootEntry[] {
   if (!project) return [];
-  const rows = (items: readonly { label: string; detail?: string }[], icon: string): ProjectViewRootEntry[] =>
-    items.map((i) => ({ ...i, icon, leaf: true }));
+  const rows = (
+    items: readonly { id?: string; label: string; detail?: string }[],
+    icon: string,
+  ): ProjectViewRootEntry[] => items.map((i) => ({ ...i, icon, leaf: true }));
   const groups: ProjectViewRootEntry[] = [
     {
       id: "packages",
@@ -95,7 +97,7 @@ export function dependencies(
       label: tx`Projects`,
       icon: ICON,
       children: rows(
-        project.references.map((r) => ({ label: nameOf(r) })),
+        project.references.map((reference) => ({ id: encodeURIComponent(reference), label: nameOf(reference) })),
         ICON,
       ),
     },
@@ -113,12 +115,22 @@ export function dependencies(
       label: tx`Analyzers`,
       icon: "library",
       children: rows(
-        (project.analyzers ?? []).map((a) => ({ label: a })),
+        (project.analyzers ?? []).map((analyzer) => ({ id: encodeURIComponent(analyzer), label: basename(analyzer) })),
         "library",
       ),
     },
   ].filter((g) => g.children.length);
-  return groups.length ? [{ id: "dependencies", label: tx`Dependencies`, icon: "library", children: groups }] : [];
+  return groups.length
+    ? [
+        {
+          id: "dependencies",
+          label: tx`Dependencies`,
+          detail: project.frameworks.length > 1 ? (project.evaluatedFramework ?? project.frameworks[0]) : undefined,
+          icon: "library",
+          children: groups,
+        },
+      ]
+    : [];
 }
 
 /**
