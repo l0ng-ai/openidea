@@ -317,6 +317,8 @@ function PopupInner({
     const releaseCursor = lockDragCursor(EDGE_CURSOR[edge]);
     const start = { x: e.clientX, y: e.clientY };
     const rect = el.getBoundingClientRect();
+    // Keep the visible top-left fixed when resizing a popup that opened centered on its anchor.
+    if (draggable && !moved) setPosition({ x: rect.left, y: rect.top });
     let last: { w: number; h: number } | null = null;
     const move = (ev: PointerEvent) => {
       if (!(ev.buttons & 1)) return up();
