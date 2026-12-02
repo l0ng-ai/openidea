@@ -310,6 +310,40 @@ export function tomcatDeploymentUrl(config: RunConfig, deploymentConfig: RunConf
   return `http://localhost:${port}${context === "/" ? "/" : `${context}/`}`;
 }
 
+/**
+ * Localized `org.apache.catalina.startup.Catalina.start` completion lines across Tomcat 7–11
+ * (`LocalStrings_*.properties`), plus a locale-agnostic fallback for `OneLineFormatter`.
+ */
+const TOMCAT_STARTUP_PATTERNS = [
+  /Server startup in/i,
+  /服务器在\s*\[?\d[\d,.\s]*\]?\s*(?:毫秒|ms)/,
+  /服务在\s*\[?\d[\d,.\s]*\]?\s*(?:毫秒|ms)/,
+  /伺服器在\s*\[?\d[\d,.\s]*\]?\s*(?:毫秒|ms)/,
+  /サーバーは\s*\[?\d[\d,.\s]*\]?\s*ミリ秒で起動しました/,
+  /サーバーの起動が完了しました/,
+  /서버가\s*\[?\d[\d,.\s]*\]?\s*(?:밀리초|ms)/,
+  /Le démarrage du serveur a pris\s*\[?\d/i,
+  /Démarrage du serveur en\s*\[?\d/i,
+  /Arranque del servidor en\s*\[?\d/i,
+  /Serverstart in\s*\[?\d/i,
+  /Inicialização do servidor em\s*\[?\d/i,
+  /Запуск сервера за\s*\[?\d/i,
+  /Start serveru za\s*\[?\d/i,
+];
+
+const TOMCAT_SEVERE_LEVEL = /\b(?:SEVERE|FATAL|ERROR)\b|严重|嚴重|致命|重大|GRAVE|SCHWERWIEGEND|심각/i;
+const TOMCAT_CATALINA_START = /\borg\.apache\.catalina\.startup\.Catalina\.start\b/;
+const TOMCAT_DURATION = /\[\d[\d,.\s]*\]|\b\d[\d,.\s]*\s*(?:ms|millisecond|Millisekund|milisegundo|мс)/i;
+
+/** Whether `line` announces that Tomcat finished starting up (any JVM locale). */
+export function isTomcatStartupLine(line: string): boolean {
+  if (TOMCAT_SEVERE_LEVEL.test(line)) return false;
+  return (
+    TOMCAT_STARTUP_PATTERNS.some((re) => re.test(line)) ||
+    (TOMCAT_CATALINA_START.test(line) && TOMCAT_DURATION.test(line))
+  );
+}
+
 export function tomcatBrowserUrl(config: RunConfig): string {
   return tomcatDeploymentUrl(config, config, 0);
 }

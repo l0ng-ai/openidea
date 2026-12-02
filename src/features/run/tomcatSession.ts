@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri, type RunConfig } from "@/platform/ipc";
 import { ConsoleModel } from "./console";
-import { buildTomcatDeployment, tomcatDeploymentConfigs, tomcatDeploymentUrl } from "./tomcat";
+import { buildTomcatDeployment, isTomcatStartupLine, tomcatDeploymentConfigs, tomcatDeploymentUrl } from "./tomcat";
 
 export type TomcatTabId = "server" | "deployment" | "localhost" | "catalina";
 export type TomcatLogKind = "catalina" | "localhost";
@@ -276,16 +276,17 @@ export function onTomcatOutputLine(sessionId: string, config: RunConfig, rawLine
   }
 
   const startup = /Server startup in \[?([0-9,]+)\]? (?:ms|milliseconds)\b/i.exec(line);
-  if (startup) {
-    const startupMs = parseMs(startup[1]!) ?? 0;
+  if (isTomcatStartupLine(line)) {
+    const startupMs = startup ? parseMs(startup[1]!) : undefined;
     updateSession(sessionId, (cur) => ({
       ...cur,
       serverReady: true,
       startupMs,
-      deployments: cur.deployments.map((d) =>
-        d.status === "pending" || d.status === "deploying" ? { ...d, status: "deployed" } : d,
+      log: appendLog(
+        cur.log,
+        "success",
+        startupMs == null ? tx("Connected to server") : tx`Connected to server (${startupMs} ms)`,
       ),
-      log: appendLog(cur.log, "success", tx`Connected to server (${startupMs} ms)`),
     }));
   }
 }
@@ -312,35 +313,40 @@ export function onTomcatSessionExit(sessionId: string, exitCode: number | null, 
 
 export async function refreshTomcatDeployments(sessionId: string, config: RunConfig): Promise<void> {
   if (!isTauri()) return;
+  const generation = useTomcatSessions.getState().sessions[sessionId]?.generation;
   try {
     const states = await call(commands.runTomcatDeployments(config));
     const depConfigs = tomcatDeploymentConfigs(config);
-    updateSession(sessionId, (cur) => ({
-      ...cur,
-      deployments: states.map((st) => {
-        const prev = cur.deployments.find((d) => d.index === st.index);
-        if (prev?.busy) return prev;
-        const depConfig = depConfigs[st.index] ?? config;
-        const status: TomcatDeploymentStatus = st.deployed
-          ? "deployed"
-          : prev?.status === "pending" && !cur.serverReady
-            ? "pending"
-            : prev?.status === "failed"
-              ? "failed"
-              : "undeployed";
-        return {
-          index: st.index,
-          name: st.name,
-          deployment: st.deployment,
-          contextPath: st.contextPath,
-          descriptorName: st.descriptorName,
-          url: tomcatDeploymentUrl(config, depConfig, st.index),
-          status,
-          durationMs: st.deployed ? prev?.durationMs : undefined,
-          error: st.deployed ? undefined : prev?.error,
-        };
-      }),
-    }));
+    updateSession(sessionId, (cur) =>
+      cur.generation !== generation
+        ? cur
+        : {
+            ...cur,
+            deployments: states.map((st) => {
+              const prev = cur.deployments.find((d) => d.index === st.index);
+              if (prev?.busy || (prev?.status === "failed" && st.deployed)) return prev;
+              const depConfig = depConfigs[st.index] ?? config;
+              const status: TomcatDeploymentStatus = st.deployed
+                ? "deployed"
+                : prev?.status === "pending" && !cur.serverReady
+                  ? "pending"
+                  : prev?.status === "failed"
+                    ? "failed"
+                    : "undeployed";
+              return {
+                index: st.index,
+                name: st.name,
+                deployment: st.deployment,
+                contextPath: st.contextPath,
+                descriptorName: st.descriptorName,
+                url: tomcatDeploymentUrl(config, depConfig, st.index),
+                status,
+                durationMs: st.deployed ? prev?.durationMs : undefined,
+                error: st.deployed ? undefined : prev?.error,
+              };
+            }),
+          },
+    );
   } catch {
     /* server base directory may not be prepared yet */
   }

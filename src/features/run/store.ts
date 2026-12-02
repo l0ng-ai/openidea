@@ -78,7 +78,7 @@ import { typeFor } from "./types";
 import { agentName } from "./agentConfig";
 import { loadRunTemplates } from "./runTemplates";
 import { startedServer } from "@/platform/serverPort";
-import { tomcatBrowserUrl } from "./tomcat";
+import { isTomcatStartupLine, tomcatBrowserUrl } from "./tomcat";
 import {
   disposeTomcatSession,
   initTomcatSession,
@@ -1135,7 +1135,7 @@ async function startRunIn(
   rt.lineListeners.push((line) => {
     if (config.kind === "tomcat") {
       onTomcatOutputLine(sessionId, config, line);
-      if (/Server startup in/.test(line)) {
+      if (isTomcatStartupLine(line)) {
         patchSession(sessionId, { httpPort: Number(config.params?.httpPort || "8080") });
         if (!check && !browserOpened && config.params?.openBrowser === "true") {
           browserOpened = true;
