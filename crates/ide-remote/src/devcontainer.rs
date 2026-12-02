@@ -30,7 +30,8 @@ pub struct Target {
 impl Target {
     /// `config` is the configuration file itself; `None` leaves it to the CLI (the default one).
     pub fn new(folder: impl Into<PathBuf>, config: Option<PathBuf>) -> Self {
-        Self { folder: folder.into(), config }
+        // Native separators throughout, as the CLI's `path.resolve` writes the label on Windows.
+        Self { folder: folder.into(), config: config.map(|c| c.components().collect()) }
     }
 
     /// `config` relative to `folder`; blank means the default one.
@@ -273,15 +274,22 @@ mod tests {
     #[test]
     fn the_folder_and_configuration_name_the_cli_arguments_and_the_labels() {
         let target = Target::relative(Path::new("/work/my app"), " .devcontainer/py/devcontainer.json ");
-        assert_eq!(
-            target.args(),
-            ["--workspace-folder", "/work/my app", "--config", "/work/my app/.devcontainer/py/devcontainer.json"]
-        );
+        let config: PathBuf = Path::new("/work/my app/.devcontainer/py/devcontainer.json").components().collect();
+        let expected: Vec<OsString> =
+            vec!["--workspace-folder".into(), "/work/my app".into(), "--config".into(), config.clone().into()];
+        assert_eq!(target.args(), expected);
         assert_eq!(target.folder_label(), "/work/my app");
-        assert_eq!(target.config_label().unwrap(), "/work/my app/.devcontainer/py/devcontainer.json");
+        assert_eq!(target.config_label().unwrap(), config.to_string_lossy());
         let default = Target::relative(Path::new("/work/app"), "");
         assert_eq!(default.args(), ["--workspace-folder", "/work/app"]);
         assert_eq!(default.config_label(), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_configuration_label_has_native_separators() {
+        let target = Target::relative(Path::new(r"C:\work\app"), ".devcontainer/py/devcontainer.json");
+        assert_eq!(target.config_label().unwrap(), r"c:\work\app\.devcontainer\py\devcontainer.json");
     }
 
     #[test]
