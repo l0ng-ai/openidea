@@ -152,6 +152,12 @@ function lineText(path: string, line: number): string {
   return doc && line < doc.lines ? doc.line(line + 1).text : "";
 }
 
+function activeFileBookmarkTargets(): { path: string; dir: boolean }[] {
+  const service = maybeEditorService();
+  const path = service ? service.activePath() : focusedCellEditor() ? null : activeEditor()?.ctx.path;
+  return path && !isVirtualUri(path) ? [{ path, dir: false }] : [];
+}
+
 function jumpBookmark(dir: 1 | -1) {
   const handle = activeEditor();
   const items = useBookmarks.getState().items;
@@ -535,8 +541,8 @@ export function activate(): void | (() => void) {
             return;
           }
           if (focusedCellEditor()) {
-            const path = maybeEditorService()?.activePath();
-            if (path && !isVirtualUri(path)) updateBookmarkData((d) => togglePathBookmarks(d, [{ path, dir: false }]));
+            const targets = activeFileBookmarkTargets();
+            updateBookmarkData((d) => togglePathBookmarks(d, targets));
             return;
           }
           const at = caretLine();
@@ -553,14 +559,9 @@ export function activate(): void | (() => void) {
         when: "projectOpen",
         run: ({ arg }) => {
           const given = (arg as { targets?: unknown } | undefined)?.targets;
-          const activePath = focusedCellEditor()
-            ? maybeEditorService()?.activePath()
-            : (activeEditor()?.ctx.path ?? maybeEditorService()?.activePath());
           const targets = Array.isArray(given)
             ? given.filter((t): t is { path: string; dir: boolean } => typeof t?.path === "string")
-            : activePath && !isVirtualUri(activePath)
-              ? [{ path: activePath, dir: false }]
-              : [];
+            : activeFileBookmarkTargets();
           updateBookmarkData((d) =>
             togglePathBookmarks(
               d,

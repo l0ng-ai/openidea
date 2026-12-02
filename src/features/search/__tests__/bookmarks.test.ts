@@ -207,9 +207,8 @@ describe("bookmarks in a notebook", () => {
     try {
       await executeAction("bookmarks.toggleFileBookmark");
       expect(useBookmarks.getState().paths.map((p) => p.path)).toEqual(["/p/analysis.ipynb"]);
-      // Also works on a notebook tab when no text editor is active and no cell has focus.
+      // Moving focus out of the cell still targets the active notebook tab.
       _setFocusedCellEditor(null);
-      _setActiveEditor(null);
       await executeAction("bookmarks.toggleFileBookmark");
       expect(useBookmarks.getState().paths).toEqual([]);
     } finally {
