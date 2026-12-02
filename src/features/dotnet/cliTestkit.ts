@@ -36,7 +36,7 @@ export interface Sandbox {
   /** Like `run` but throws on a non-zero exit, as the IDE's `dotnet()` does. */
   ok(args: string[], cwd?: string): string;
   /** Packs `id` at each version into `feed` (a local folder feed). */
-  pack(feed: string, id: string, versions: string[], extra?: string): void;
+  pack(feed: string, id: string, versions: string[], deps?: Array<[id: string, version: string]>): void;
   dispose(): void;
 }
 
@@ -77,7 +77,7 @@ export function sandbox(sdk: string): Sandbox {
     major,
     run,
     ok,
-    pack(feed, id, versions, extra = "") {
+    pack(feed, id, versions, deps = []) {
       const dir = join(base, `pack-${id}`);
       mkdirSync(dir, { recursive: true });
       mkdirSync(feed, { recursive: true });
@@ -85,12 +85,14 @@ export function sandbox(sdk: string): Sandbox {
         join(dir, `${id}.csproj`),
         `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net${major}.0</TargetFramework>` +
           `<IncludeBuildOutput>false</IncludeBuildOutput><DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences><EnableDefaultItems>false</EnableDefaultItems><GenerateAssemblyInfo>false</GenerateAssemblyInfo><GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute><NoWarn>NU5128;NU5127</NoWarn>` +
-          `${extra}</PropertyGroup><ItemGroup><None Include="content.txt" Pack="true" PackagePath="content/" /></ItemGroup></Project>`,
+          `</PropertyGroup><ItemGroup><None Include="content.txt" Pack="true" PackagePath="content/" />` +
+          deps.map(([d, v]) => `<PackageReference Include="${d}" Version="${v}" />`).join("") +
+          `</ItemGroup></Project>`,
       );
-      // Nothing to restore: an empty source list keeps the user's and the test's sources out of packing.
+      // Only the feed itself (for dependencies): the user's and the test's sources stay out of packing.
       writeFileSync(
         join(dir, "NuGet.Config"),
-        "<configuration><packageSources><clear /></packageSources></configuration>",
+        `<configuration><packageSources><clear /><add key="feed" value="${feed}" /></packageSources></configuration>`,
       );
       writeFileSync(join(dir, "content.txt"), id);
       for (const v of versions) ok(["pack", dir, "-p:PackageVersion=" + v, "-o", feed, "--nologo"], dir);

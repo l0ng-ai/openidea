@@ -3,6 +3,7 @@ import { useProject } from "@/platform/project";
 import { lazyComponent } from "@/ui";
 import { registerMenuGroup, registerToolWindow, toolWindowService } from "@/workbench/contributions";
 import {
+  useDotnet,
   buildDotnet,
   cancelDotnet,
   changePackage,
@@ -10,11 +11,13 @@ import {
   installTrx,
   listPackages,
   reloadDotnet,
+  ensureDotnetModel,
   resetDotnet,
   runTests,
   searchPackages,
   selectDotnet,
 } from "./store";
+import { cancelCentral, checkUpdates, refreshCentral, resetCentral, useCentral } from "./central";
 import { cancelSources, changeSource, loadSources, resetSources, type SourceOperation } from "./sources";
 import {
   addProjectReference,
@@ -56,6 +59,7 @@ export function activate() {
         run: () => {
           cancelDotnet();
           cancelSources();
+          cancelCentral();
           cancelDotnetEdit();
         },
       },
@@ -144,7 +148,48 @@ export function activate() {
         hidden: true,
         run: ({ arg }) => {
           const a = arg as { id: string; version: string | null };
-          return changePackage(a.id, a.version);
+          // A change can write Directory.Packages.props or the project: re-read where versions live.
+          const project = useDotnet.getState().selected;
+          const checked = useCentral.getState().project === project && useCentral.getState().checked;
+          return Promise.resolve(changePackage(a.id, a.version))
+            .then(() => (useDotnet.getState().selected === project ? refreshCentral() : undefined))
+            .then(() => (checked && useDotnet.getState().selected === project ? checkUpdates() : undefined));
+        },
+      },
+      {
+        id: "dotnet.centralRefresh",
+        title: "Refresh Central Package Management",
+        category: "Build",
+        hidden: true,
+        run: () => refreshCentral(),
+      },
+      {
+        id: "dotnet.checkUpdates",
+        title: "Check NuGet Package Updates",
+        category: "Build",
+        when: "projectOpen",
+        run: async () => {
+          toolWindowService().show(NUGET, true);
+          const root = useProject.getState().project?.root;
+          await ensureDotnetModel();
+          if (useProject.getState().project?.root === root) return checkUpdates();
+        },
+      },
+      {
+        id: "dotnet.sources",
+        title: "Refresh NuGet Package Sources",
+        category: "Build",
+        hidden: true,
+        run: () => loadSources(),
+      },
+      {
+        id: "dotnet.sourceChange",
+        title: "Change NuGet Package Source",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { op: SourceOperation; name: string; url?: string };
+          return changeSource(a.op, a.name, a.url);
         },
       },
       {
@@ -192,6 +237,7 @@ export function activate() {
       if (s.project?.root !== old.project?.root) {
         resetDotnet();
         resetSources();
+        resetCentral();
       }
     }),
     // #5635: build / restore / clean act on the right-clicked solution or project.
@@ -216,6 +262,7 @@ export function activate() {
   return () => {
     resetDotnet();
     resetSources();
+    resetCentral();
     disposers.reverse().forEach((d) => d());
   };
 }
