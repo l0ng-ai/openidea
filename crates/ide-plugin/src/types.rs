@@ -834,6 +834,16 @@ pub struct SyntaxDecoration {
     pub plugin: String,
     pub range: ide_core::Range,
     pub token: String,
+    /// Checked colours, `#rrggbb` / `#rrggbbaa` in lower case; painted instead of `token`.
+    pub foreground: Option<SyntaxForeground>,
+}
+
+/// A mark's own foreground for dark and for light themes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyntaxForeground {
+    pub dark: String,
+    pub light: String,
 }
 
 /// A mark before the host has attached the plugin that produced it.
@@ -841,6 +851,7 @@ pub struct SyntaxDecoration {
 pub struct PluginSyntaxMark {
     pub range: ide_core::Range,
     pub token: String,
+    pub foreground: Option<SyntaxForeground>,
 }
 
 /// Answer of `plugin_syntax_decorations`. `stale` means the document changed

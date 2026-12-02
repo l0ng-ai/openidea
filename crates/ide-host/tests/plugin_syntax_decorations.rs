@@ -55,6 +55,24 @@ fn a_parented_node_is_marked_with_the_theme_token() {
 }
 
 #[test]
+fn colour_marks_are_normalised_and_invalid_ones_dropped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = host(tmp.path());
+    host.install_from_dir(&fixture_dir(), &Consent::all()).unwrap();
+    let marks = host.provide_syntax_decorations(
+        &doc(tmp.path(), "javascript", 7),
+        &[asked()],
+        &pair(),
+        &CancellationToken::new(),
+    );
+    assert_eq!(marks.len(), 1, "{marks:?}");
+    assert_eq!(
+        marks[0].foreground,
+        Some(ide_plugin::SyntaxForeground { dark: "#80cbc4".into(), light: "#23766f".into() })
+    );
+}
+
+#[test]
 fn a_zero_version_and_another_language_produce_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let host = host(tmp.path());

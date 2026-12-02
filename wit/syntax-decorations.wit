@@ -10,11 +10,10 @@ package openidea:plugin@1.20.0;
 /// vocabulary across languages or parser implementations. Ranges use the
 /// shared UTF-16 `types.range` (0-based line, UTF-16 column).
 ///
-/// The host keeps `rainbow-1` … `rainbow-5`, which it maps onto the theme's
-/// existing `--syn-rainbow-1` … `--syn-rainbow-5` colours. It also keeps a
-/// foreground pair `fg:RRGGBB/RRGGBB` (dark, then light, six hex digits, no
-/// `#`). Anything else is dropped, including CSS, HTML, script, a class name
-/// or a theme variable. The pair changes the foreground only.
+/// A mark paints its `foreground` colours when it has them, otherwise its
+/// `token`: `rainbow-1` … `rainbow-5`, which the host maps onto the theme's
+/// existing `--syn-rainbow-1` … `--syn-rainbow-5` colours. A mark with an
+/// invalid colour or an unknown token is dropped. Only the foreground changes.
 /// API 1.20.
 interface syntax-decorations-provider {
     use types.{range};
@@ -50,11 +49,19 @@ interface syntax-decorations-provider {
         nodes: list<syntax-node>,
     }
 
-    /// A foreground mark. `token` is `rainbow-1` … `rainbow-5` or
-    /// `fg:RRGGBB/RRGGBB`.
+    /// Foreground colours of a mark: `#rrggbb`, or `#rrggbbaa` with an alpha
+    /// (`ff` fully opaque), one for dark themes and one for light themes.
+    record syntax-foreground {
+        dark: string,
+        light: string,
+    }
+
+    /// A foreground mark. `token` is `rainbow-1` … `rainbow-5`, and may be
+    /// empty when `foreground` is set.
     record syntax-mark {
         range: range,
         token: string,
+        foreground: option<syntax-foreground>,
     }
 
     /// Marks for `request`, under the edit-path budget. At most 10,000 are kept.

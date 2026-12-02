@@ -17367,6 +17367,8 @@ export type SyntaxDecoration = {
 	plugin: string,
 	range: Range,
 	token: string,
+	/**  Checked colours, `#rrggbb` / `#rrggbbaa` in lower case; painted instead of `token`. */
+	foreground: SyntaxForeground | null,
 };
 
 /**
@@ -17400,6 +17402,12 @@ export type SyntaxErrors = {
 	errors: SyntaxError[],
 	/**  More errors exist than were returned (see `MAX_SYNTAX_ERRORS`). */
 	truncated: boolean,
+};
+
+/**  A mark's own foreground for dark and for light themes. */
+export type SyntaxForeground = {
+	dark: string,
+	light: string,
 };
 
 /**  Highlight classes sent to the UI, which maps each onto a Lezer tag. */

@@ -1107,7 +1107,11 @@ pub mod __rt {
         };
         with::<T, _>(|p| p.syntax_decorations(&request))
             .into_iter()
-            .map(|m| w::SyntaxMark { range: crate::host::__range_to(m.range), token: m.token })
+            .map(|m| w::SyntaxMark {
+                range: crate::host::__range_to(m.range),
+                token: m.token,
+                foreground: m.foreground.map(|f| w::SyntaxForeground { dark: f.dark, light: f.light }),
+            })
             .collect()
     }
 

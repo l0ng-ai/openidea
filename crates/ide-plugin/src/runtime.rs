@@ -1918,9 +1918,15 @@ impl Runtime {
         })?;
         Ok(marks
             .into_iter()
-            .filter(|m| crate::syntax_token_allowed(&m.token))
+            .filter_map(|m| {
+                let foreground = match &m.foreground {
+                    Some(f) => Some(crate::syntax_foreground(&f.dark, &f.light)?),
+                    None if crate::syntax_token_allowed(&m.token) => None,
+                    None => return None,
+                };
+                Some(crate::PluginSyntaxMark { range: range_from_wit(m.range), token: m.token, foreground })
+            })
             .take(MAX_PROVIDER_ITEMS)
-            .map(|m| crate::PluginSyntaxMark { range: range_from_wit(m.range), token: m.token })
             .collect())
     }
 

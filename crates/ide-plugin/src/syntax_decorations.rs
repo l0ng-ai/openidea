@@ -2,7 +2,7 @@
 //! from the syntax tree it already has; this module only checks that the
 //! snapshot and the marks stay inside the document.
 
-use crate::{PluginSyntaxMark, SyntaxNodeSnapshot};
+use crate::{PluginSyntaxMark, SyntaxForeground, SyntaxNodeSnapshot};
 use ide_core::{Pos, Range};
 
 /// Nodes included in one request, including ancestors of the requested ranges.
@@ -16,16 +16,16 @@ pub const MAX_SYNTAX_MARKS: usize = 10_000;
 /// Theme tokens the host maps onto `--syn-rainbow-1` … `--syn-rainbow-5`.
 pub const SYNTAX_TOKENS: [&str; 5] = ["rainbow-1", "rainbow-2", "rainbow-3", "rainbow-4", "rainbow-5"];
 
-/// `fg:RRGGBB/RRGGBB` is a dark/light pair. The token itself is the only
-/// colour channel: no CSS, class name, or extra property is accepted.
-fn foreground_pair(token: &str) -> bool {
-    let Some(rest) = token.strip_prefix("fg:") else { return false };
-    let Some((dark, light)) = rest.split_once('/') else { return false };
-    hex6(dark) && hex6(light)
+/// A mark colour as the editor renders it: `#rrggbb` or `#rrggbbaa`, lower case.
+fn mark_color(color: &str) -> Option<String> {
+    let hex = color.strip_prefix('#')?;
+    ((hex.len() == 6 || hex.len() == 8) && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| format!("#{}", hex.to_ascii_lowercase()))
 }
 
-fn hex6(value: &str) -> bool {
-    value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+/// The foreground a plugin gave, normalised; `None` when either colour is invalid.
+pub fn syntax_foreground(dark: &str, light: &str) -> Option<SyntaxForeground> {
+    Some(SyntaxForeground { dark: mark_color(dark)?, light: mark_color(light)? })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,17 +116,17 @@ pub fn validate_syntax_snapshot(
 }
 
 pub fn syntax_token_allowed(token: &str) -> bool {
-    SYNTAX_TOKENS.contains(&token) || foreground_pair(token)
+    SYNTAX_TOKENS.contains(&token)
 }
 
-/// Keep marks the plugin may paint: an allowlisted token, a range inside the
+/// Keep marks the plugin may paint: checked colours or an allowlisted token, a range inside the
 /// document, and an overlap with a range the host asked about.
 pub fn filter_syntax_marks(text: &str, ranges: &[Range], marks: Vec<PluginSyntaxMark>) -> Vec<PluginSyntaxMark> {
     let lines = Lines::new(text);
     marks
         .into_iter()
         .filter(|m| {
-            syntax_token_allowed(&m.token)
+            (m.foreground.is_some() || syntax_token_allowed(&m.token))
                 && m.range.start < m.range.end
                 && lines.contains(m.range)
                 && ranges.iter().any(|r| overlaps(m.range, *r))
@@ -188,34 +188,41 @@ mod tests {
     fn marks_outside_the_request_or_the_token_list_are_dropped() {
         let asked = range(0, 0, 2);
         let marks = vec![
-            PluginSyntaxMark { range: asked, token: "rainbow-2".into() },
-            PluginSyntaxMark { range: asked, token: "red".into() },
-            PluginSyntaxMark { range: range(0, 4, 5), token: "rainbow-1".into() },
-            PluginSyntaxMark { range: Range::new(Pos::new(0, 8), Pos::new(0, 1)), token: "rainbow-1".into() },
-            PluginSyntaxMark { range: Range::new(Pos::new(9, 0), Pos::new(9, 1)), token: "rainbow-1".into() },
+            PluginSyntaxMark { range: asked, token: "rainbow-2".into(), foreground: None },
+            PluginSyntaxMark { range: asked, token: "red".into(), foreground: None },
+            PluginSyntaxMark { range: range(0, 4, 5), token: "rainbow-1".into(), foreground: None },
+            PluginSyntaxMark {
+                range: Range::new(Pos::new(0, 8), Pos::new(0, 1)),
+                token: "rainbow-1".into(),
+                foreground: None,
+            },
+            PluginSyntaxMark {
+                range: Range::new(Pos::new(9, 0), Pos::new(9, 1)),
+                token: "rainbow-1".into(),
+                foreground: None,
+            },
         ];
         let kept = filter_syntax_marks("hello", &[asked], marks);
-        assert_eq!(kept, vec![PluginSyntaxMark { range: asked, token: "rainbow-2".into() }]);
+        assert_eq!(kept, vec![PluginSyntaxMark { range: asked, token: "rainbow-2".into(), foreground: None }]);
     }
 
     #[test]
-    fn a_foreground_pair_is_kept_and_css_is_rejected() {
+    fn foreground_colours_are_normalised_and_css_is_rejected() {
+        assert_eq!(
+            syntax_foreground("#80CBC4", "#23766fcc"),
+            Some(SyntaxForeground { dark: "#80cbc4".into(), light: "#23766fcc".into() })
+        );
+        for bad in ["80CBC4", "#80CBC", "#80CBC4;color:red", "url(x)", "var(--syn-rainbow-1)", "red", ""] {
+            assert_eq!(syntax_foreground(bad, "#23766f"), None, "{bad}");
+            assert_eq!(syntax_foreground("#23766f", bad), None, "{bad}");
+        }
         let asked = range(0, 0, 2);
-        let good = "fg:80CBC4/23766F";
+        let colored = syntax_foreground("#80cbc4", "#23766f");
         let marks = vec![
-            PluginSyntaxMark { range: asked, token: good.into() },
-            PluginSyntaxMark { range: asked, token: "fg:80cbc4/23766f".into() },
-            PluginSyntaxMark { range: asked, token: "fg:#80CBC4/#23766F".into() },
-            PluginSyntaxMark { range: asked, token: "fg:80CBC4/23766F;color:red".into() },
-            PluginSyntaxMark { range: asked, token: "fg:80CBC4/url(http://evil)".into() },
-            PluginSyntaxMark { range: asked, token: "red; color: expression(1)".into() },
-            PluginSyntaxMark { range: asked, token: "rainbow-6".into() },
-            PluginSyntaxMark { range: asked, token: "rainbow-1".into() },
+            PluginSyntaxMark { range: asked, token: String::new(), foreground: colored.clone() },
+            PluginSyntaxMark { range: asked, token: String::new(), foreground: None },
         ];
         let kept = filter_syntax_marks("hello", &[asked], marks);
-        assert_eq!(
-            kept.iter().map(|mark| mark.token.as_str()).collect::<Vec<_>>(),
-            vec![good, "fg:80cbc4/23766f", "rainbow-1"]
-        );
+        assert_eq!(kept, vec![PluginSyntaxMark { range: asked, token: String::new(), foreground: colored }]);
     }
 }

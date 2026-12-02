@@ -727,7 +727,12 @@ impl PluginHost {
         .flat_map(|(plugin, marks)| {
             let id = plugin.id().to_owned();
             ide_plugin::filter_syntax_marks(&doc.text, ranges, marks).into_iter().map(move |mark| {
-                ide_plugin::SyntaxDecoration { plugin: id.clone(), range: mark.range, token: mark.token }
+                ide_plugin::SyntaxDecoration {
+                    plugin: id.clone(),
+                    range: mark.range,
+                    token: mark.token,
+                    foreground: mark.foreground,
+                }
             })
         })
         .take(ide_plugin::MAX_SYNTAX_MARKS)

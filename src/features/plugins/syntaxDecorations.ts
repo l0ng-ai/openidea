@@ -2,9 +2,9 @@
  * Theme-token foreground marks from plugins that implement
  * `syntax-decorations`. The editor builds one syntax snapshot per refresh and
  * the host asks every matching plugin. Rainbow tokens use the theme's
- * `--syn-rainbow-*` variables. A validated `fg:RRGGBB/RRGGBB` token carries a
- * dark and a light foreground, and the host stylesheet switches between them,
- * so a theme change does not ask the plugin again.
+ * `--syn-rainbow-*` variables. A mark's own `foreground` carries a dark and a
+ * light colour, and the host stylesheet switches between them, so a theme
+ * change does not ask the plugin again.
  */
 import { syntaxTree } from "@codemirror/language";
 import {
@@ -42,13 +42,12 @@ export const SYNTAX_TOKEN_CLASS: Record<string, string> = {
 /** Host-owned class. A plugin cannot choose this name or any other class. */
 export const PLUGIN_FOREGROUND_CLASS = "cm-plugin-fg";
 
-const FOREGROUND_TOKEN = /^fg:([0-9A-Fa-f]{6})\/([0-9A-Fa-f]{6})$/;
+const COLOR = /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/;
 
-/** Colour variables only. `null` rejects every other token, including CSS. */
-export function foregroundStyle(token: string): string | null {
-  const match = FOREGROUND_TOKEN.exec(token);
-  if (!match) return null;
-  return `--plugin-fg-dark:#${match[1]!.toUpperCase()};--plugin-fg-light:#${match[2]!.toUpperCase()}`;
+/** Colour variables for a mark's own foreground; `null` without one or with anything but checked colours. */
+export function foregroundStyle(foreground: SyntaxDecoration["foreground"]): string | null {
+  if (!foreground || !COLOR.test(foreground.dark) || !COLOR.test(foreground.light)) return null;
+  return `--plugin-fg-dark:${foreground.dark};--plugin-fg-light:${foreground.light}`;
 }
 
 export function syntaxTokenTheme(): Record<string, { color: string }> {
@@ -79,9 +78,12 @@ export function syntaxDecorationSet(doc: EditorState["doc"], marks: readonly Syn
   const built: CmRange<Decoration>[] = [];
   const seen = new Set<string>();
   for (const mark of marks) {
-    const foreground = foregroundStyle(mark.token);
-    if (!foreground && !Object.hasOwn(SYNTAX_TOKEN_CLASS, mark.token)) continue;
-    const cls = SYNTAX_TOKEN_CLASS[mark.token];
+    const foreground = mark.foreground ? foregroundStyle(mark.foreground) : null;
+    const cls = mark.foreground
+      ? undefined
+      : Object.hasOwn(SYNTAX_TOKEN_CLASS, mark.token)
+        ? SYNTAX_TOKEN_CLASS[mark.token]
+        : undefined;
     if ((!cls && !foreground) || mark.plugin.length === 0 || mark.plugin.length > 200) continue;
     let from: number;
     let to: number;
@@ -91,7 +93,7 @@ export function syntaxDecorationSet(doc: EditorState["doc"], marks: readonly Syn
       continue;
     }
     if (from >= to || to > doc.length) continue;
-    const key = `${mark.plugin}\0${from}\0${to}\0${mark.token}`;
+    const key = `${mark.plugin}\0${from}\0${to}\0${foreground ?? mark.token}`;
     if (seen.has(key)) continue;
     seen.add(key);
     if (foreground) {

@@ -15,6 +15,14 @@ impl SyntaxDecorations for Fixture {
         if request.document.version == 0 {
             return Vec::new();
         }
+        // Version 7 asks for colour marks: one valid, one the host must drop.
+        if request.document.version == 7 {
+            let Some(node) = request.nodes.iter().find(|node| node.parent.is_some()) else { return Vec::new() };
+            return vec![
+                SyntaxMark::colored(node.range, "#80CBC4", "#23766f"),
+                SyntaxMark::colored(node.range, "#80CBC4;color:red", "#23766f"),
+            ];
+        }
         request
             .nodes
             .iter()
