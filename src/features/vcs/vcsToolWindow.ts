@@ -37,7 +37,8 @@ function register(kind: ReturnType<typeof vcsKindOf>) {
     title: vcsToolWindowTitle(kind),
     icon: vcsToolWindowIcon(kind),
     anchor: "bottom",
-    order: 5,
+    // Last of the bottom group, below Terminal and Problems, as in IDEA's stripe.
+    order: 50,
     component,
     headerContent,
   });

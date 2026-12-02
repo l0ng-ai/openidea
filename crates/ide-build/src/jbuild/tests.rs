@@ -258,6 +258,8 @@ fn builds_maven_modules_with_javac_and_only_what_changed() {
     let steps = f.steps_of_launch();
     assert_eq!(steps.len(), 1, "{steps:?}");
     assert!(steps[0].contains("resources:resources") && steps[0].contains("-pl t:app"), "{steps:?}");
+    // #7340: content replaced without a newer mtime is copied too.
+    assert!(steps[0].contains("-Dmaven.resources.overwrite=true"), "{steps:?}");
     assert_eq!(fs::read_to_string(f.out("t.app/classes/app.properties")).unwrap(), "version=1\nmore=1\n");
 
     // A deleted source leaves no class behind.

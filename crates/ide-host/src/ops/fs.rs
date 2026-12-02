@@ -355,11 +355,14 @@ pub async fn fs_undo_delete(host: &Host, window: &str, undo: DeletionUndo) -> Id
         let wanted = undo.paths();
         let skipped = project.history.restore_deletion_undo(undo);
         // The Delete scheduled the files for deletion in a working copy (`files_deleted`): Undo
-        // takes that back, keeping the restored content. Git records deletions at commit time.
+        // takes that back, keeping the restored content. Git records deletions at commit time
+        // (a file it dropped from the index because it was only added comes back unversioned).
         // One call per working copy: its first folder takes the tree below with it anyway.
         let mut by_backend: Vec<(std::sync::Arc<dyn ide_vcs::Backend>, Vec<PathBuf>)> = Vec::new();
         for path in wanted.iter().filter(|p| !skipped.iter().any(|s| s.0 == **p)) {
-            let Some(backend) = project.backend_of(path) else { continue };
+            let Some(backend) = project.backend_of(path).filter(|b| b.kind() != ide_vcs::VcsKind::Git) else {
+                continue;
+            };
             match by_backend.iter_mut().find(|(b, _)| b.root() == backend.root()) {
                 Some((_, paths)) => paths.push(path.clone()),
                 None => by_backend.push((backend, vec![path.clone()])),
@@ -367,7 +370,17 @@ pub async fn fs_undo_delete(host: &Host, window: &str, undo: DeletionUndo) -> Id
         }
         for (backend, paths) in by_backend {
             // The files are back either way; still scheduled for deletion, they would go at commit.
-            if let Err(e) = backend.unstage(&paths) {
+            // Only the rows the Delete made deleted: an added or moved file it left as it was
+            // keeps its schedule (unstaging it would make it unversioned).
+            let deleted = backend.status_paths(&paths).map(|rows| {
+                rows.into_iter()
+                    .filter(|f| f.unstaged == Some(ide_vcs::ChangeKind::Deleted) && f.path.0.exists())
+                    .map(|f| f.path.0)
+                    .collect::<Vec<_>>()
+            });
+            if let Err(e) =
+                deleted.and_then(|deleted| if deleted.is_empty() { Ok(()) } else { backend.unstage(&deleted) })
+            {
                 tracing::warn!("undo of delete in {}: {e}", backend.root().display());
                 project.sink.emit(ide_core::IdeEvent::Notify {
                     level: ide_core::event::NotifyLevel::Warning,

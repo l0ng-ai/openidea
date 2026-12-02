@@ -19,9 +19,10 @@ impl LspManager {
         pos: Pos,
         cancel: &CancellationToken,
     ) -> IdeResult<Vec<CompletionItem>> {
-        let targets =
-            self.snapshot_targets(path, language, "snapshot completion", |c| c.has("completionProvider")).await?;
         let snapshot = scope::snapshot_path(path, "completion")?;
+        let targets = self
+            .snapshot_targets(path, &snapshot, language, "snapshot completion", |c| c.has("completionProvider"))
+            .await?;
         let doc = Arc::new(DocText::new(text));
         let requests = targets.iter().map(|t| {
             let (snapshot, doc) = (&snapshot, &doc);
@@ -64,9 +65,11 @@ impl LspManager {
         if !kind.starts_with("source.") {
             return Err(IdeError::invalid("a text snapshot requires a source action"));
         }
-        let targets =
-            self.snapshot_targets(path, language, "snapshot source actions", |c| c.has("codeActionProvider")).await?;
-        let path = scope::snapshot_path(path, "source")?;
+        let snapshot = scope::snapshot_path(path, "source")?;
+        let targets = self
+            .snapshot_targets(path, &snapshot, language, "snapshot source actions", |c| c.has("codeActionProvider"))
+            .await?;
+        let path = snapshot;
         let mut out = Outcome::new();
         for target in &targets {
             match self.snapshot_action(target, &path, language, text, kind, cancel).await {

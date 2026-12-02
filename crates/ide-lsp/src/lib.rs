@@ -34,6 +34,7 @@ mod notebook;
 mod phoxite;
 mod plugin_requests;
 mod pull;
+mod razor;
 mod scope;
 mod server;
 mod source_actions;
@@ -41,6 +42,7 @@ mod switch_source_header;
 mod tcp;
 mod text;
 mod ts_file_moves;
+mod ts_parameter_hints;
 mod tsserver_bridge;
 pub mod types;
 mod uri;
@@ -190,14 +192,40 @@ impl DocState {
 struct Target {
     server: Arc<Server>,
     run: Running,
+    /// The capabilities for the document asked about, when registrations scoped to some
+    /// documents select it (Roslyn's Razor features); the instance's otherwise.
+    doc_caps: Option<Arc<ServerCaps>>,
+}
+
+/// A target's capabilities: its document's, or the instance's (read-locked).
+enum CapsRef<'a> {
+    Instance(parking_lot::RwLockReadGuard<'a, ServerCaps>),
+    Document(&'a ServerCaps),
+}
+
+impl std::ops::Deref for CapsRef<'_> {
+    type Target = ServerCaps;
+    fn deref(&self) -> &ServerCaps {
+        match self {
+            Self::Instance(caps) => caps,
+            Self::Document(caps) => caps,
+        }
+    }
 }
 
 impl Target {
+    /// A target not tied to one document.
+    fn new(server: Arc<Server>, run: Running) -> Self {
+        Self { server, run, doc_caps: None }
+    }
     fn enc(&self) -> Encoding {
         self.run.caps.read().encoding
     }
-    fn caps(&self) -> parking_lot::RwLockReadGuard<'_, ServerCaps> {
-        self.run.caps.read()
+    fn caps(&self) -> CapsRef<'_> {
+        match &self.doc_caps {
+            Some(caps) => CapsRef::Document(caps),
+            None => CapsRef::Instance(self.run.caps.read()),
+        }
     }
 }
 
@@ -296,6 +324,8 @@ pub struct LspManager {
     injections: injections::State,
     /// Open notebooks by path. Locked before `docs` when both are.
     notebooks: Mutex<HashMap<PathBuf, notebook::NotebookState>>,
+    /// The HTML of open Razor documents, for Roslyn's HTML requests.
+    razor: razor::State,
 }
 
 /// Fetched virtual documents kept before the cache is reset.
@@ -602,6 +632,7 @@ impl LspManager {
             virtual_stamps: Mutex::new(HashMap::new()),
             injections: injections::State::default(),
             notebooks: Mutex::new(HashMap::new()),
+            razor: razor::State::default(),
         })
     }
 
@@ -1224,6 +1255,9 @@ impl LspManager {
         if server.name == "csharp-ls" {
             params["capabilities"]["experimental"]["csharp"]["metadataUris"] = json!(true);
         }
+        if server.name == razor::ROSLYN {
+            razor::configure_client_capabilities(&mut params["capabilities"]);
+        }
         if !init_options.is_null() {
             params["initializationOptions"] = init_options;
         }
@@ -1288,7 +1322,12 @@ impl LspManager {
             self.close_document(doc);
         }
         let servers = self.servers_for(language, path);
-        self.attach(doc, path.to_owned(), uri::path_to_uri(path), language, version, text, servers);
+        let uri = uri::path_to_uri(path);
+        if language.as_str() == "razor" {
+            // Before Roslyn sees the document, which it answers with the document's HTML.
+            self.open_razor_document(uri.as_str(), true);
+        }
+        self.attach(doc, path.to_owned(), uri, language, version, text, servers);
         self.schedule_injections(doc);
     }
 
@@ -1525,6 +1564,10 @@ impl LspManager {
         if compose_removed && let Some(me) = self.me.upgrade() {
             me.reconfigure_soon();
         }
+        if d.language.as_str() == "razor" {
+            let servers: Vec<Arc<Server>> = d.servers.iter().map(|a| a.server.clone()).collect();
+            self.close_razor_document(d.uri.as_str(), &servers);
+        }
         for a in &d.servers {
             self.forget_pulled(&a.server, &d.path, a.server.running().as_ref());
             let Some(run) = a.server.running() else { continue };
@@ -1564,14 +1607,40 @@ impl LspManager {
     }
 
     async fn ready_targets(&self, servers: &[Arc<Server>], pred: impl Fn(&ServerCaps) -> bool) -> Vec<Target> {
+        self.targets_for(servers, None, pred).await
+    }
+
+    /// [`Self::ready_targets`] for a request about `snap`'s document, with the capabilities
+    /// registered for that document ([`ServerCaps::for_document`]).
+    async fn doc_ready_targets(
+        &self,
+        snap: &DocSnap,
+        servers: &[Arc<Server>],
+        pred: impl Fn(&ServerCaps) -> bool,
+    ) -> Vec<Target> {
+        self.targets_for(servers, Some((&snap.language, snap.path.as_path())), pred).await
+    }
+
+    async fn targets_for(
+        &self,
+        servers: &[Arc<Server>],
+        doc: Option<(&LanguageId, &Path)>,
+        pred: impl Fn(&ServerCaps) -> bool,
+    ) -> Vec<Target> {
         let ready = join_all(servers.iter().map(|s| s.wait_ready(START_WAIT))).await;
         servers
             .iter()
             .zip(ready)
             .filter_map(|(s, run)| {
                 let run = run?;
-                let ok = pred(&run.caps.read());
-                ok.then(|| Target { server: s.clone(), run })
+                let doc_caps = doc
+                    .and_then(|(language, path)| run.caps.read().for_document(language.as_str(), path))
+                    .map(Arc::new);
+                let ok = match &doc_caps {
+                    Some(caps) => pred(caps),
+                    None => pred(&run.caps.read()),
+                };
+                ok.then(|| Target { server: s.clone(), run, doc_caps })
             })
             .collect()
     }
@@ -1583,7 +1652,7 @@ impl LspManager {
         pred: impl Fn(&ServerCaps) -> bool,
     ) -> IdeResult<(DocSnap, Vec<Target>)> {
         let snap = self.snapshot(doc)?;
-        let targets = self.ready_targets(&snap.servers, pred).await;
+        let targets = self.doc_ready_targets(&snap, &snap.servers, pred).await;
         if targets.is_empty() {
             return Err(unsupported(&snap.servers, feature));
         }
@@ -1731,7 +1800,9 @@ impl LspManager {
         let snap = self.snapshot(doc)?;
         let Some(server) = snap.servers.iter().find(|s| s.id == item.server) else { return Ok(original) };
         let Some(t) = self
-            .ready_targets(std::slice::from_ref(server), |c| c.has_sub("completionProvider", "resolveProvider"))
+            .doc_ready_targets(&snap, std::slice::from_ref(server), |c| {
+                c.has_sub("completionProvider", "resolveProvider")
+            })
             .await
             .pop()
         else {
@@ -2441,7 +2512,7 @@ impl LspManager {
             if !targets.iter().any(listed) {
                 return Vec::new();
             }
-            let defining = self.ready_targets(&snap.servers, |c| c.has("definitionProvider")).await;
+            let defining = self.doc_ready_targets(&snap, &snap.servers, |c| c.has("definitionProvider")).await;
             self.goto_in(&snap, &defining, "textDocument/definition", pos, Some(&cancel), None)
                 .await
                 .unwrap_or_default()
@@ -2528,7 +2599,7 @@ impl LspManager {
 
     pub async fn document_symbols(&self, doc: DocId) -> IdeResult<Option<Vec<OutlineItem>>> {
         let snap = self.snapshot(doc)?;
-        let targets = self.ready_targets(&snap.servers, |c| c.has("documentSymbolProvider")).await;
+        let targets = self.doc_ready_targets(&snap, &snap.servers, |c| c.has("documentSymbolProvider")).await;
         let mut out = Outcome::new();
         for t in &targets {
             let params = json!({ "textDocument": snap.ident() });
@@ -2780,7 +2851,8 @@ impl LspManager {
             Some(s) => vec![s.clone()],
             None => self.servers.lock().iter().filter(|s| s.id == action.server).cloned().collect(),
         };
-        let Some(t) = self.ready_targets(&servers, |c| c.has_sub("codeActionProvider", "resolveProvider")).await.pop()
+        let Some(t) =
+            self.doc_ready_targets(&snap, &servers, |c| c.has_sub("codeActionProvider", "resolveProvider")).await.pop()
         else {
             return Ok(original);
         };
@@ -3281,7 +3353,7 @@ impl LspManager {
         }
         let ready = join_all(servers.iter().map(|s| s.wait_ready(FILE_OP_START_WAIT))).await;
         let targets: Vec<Target> =
-            servers.iter().zip(ready).filter_map(|(s, run)| Some(Target { server: s.clone(), run: run? })).collect();
+            servers.iter().zip(ready).filter_map(|(s, run)| Some(Target::new(s.clone(), run?))).collect();
         let mut out = FileRenameEdits::default();
         for t in targets {
             let Some(params) = Self::file_op_params(&t, "willRename", &moves) else {
@@ -3333,7 +3405,7 @@ impl LspManager {
         let servers: Vec<Arc<Server>> = self.servers.lock().clone();
         for s in servers {
             let Some(run) = s.running() else { continue };
-            let t = Target { server: s.clone(), run };
+            let t = Target::new(s.clone(), run);
             let Some(params) = Self::file_op_params(&t, "didRename", &moves) else { continue };
             if let Err(e) = t.run.peer.notify("workspace/didRenameFiles", params) {
                 tracing::debug!("{}: didRenameFiles: {e}", s.name);
@@ -3469,12 +3541,14 @@ impl LspManager {
     /// Checks initialized capabilities, including dynamic registrations, before choosing a formatter.
     pub async fn can_format(&self, doc: DocId) -> IdeResult<bool> {
         let snap = self.snapshot(doc)?;
-        Ok(!self.ready_targets(&snap.servers, |c| c.has("documentFormattingProvider")).await.is_empty())
+        Ok(!self.doc_ready_targets(&snap, &snap.servers, |c| c.has("documentFormattingProvider")).await.is_empty())
     }
 
+    /// Servers for a snapshot of `path` at `snapshot`, which the request is about.
     async fn snapshot_targets(
         &self,
         path: &Path,
+        snapshot: &Path,
         language: &LanguageId,
         feature: &str,
         supports: impl Fn(&ServerCaps) -> bool,
@@ -3484,7 +3558,10 @@ impl LspManager {
         for server in &servers {
             self.ensure_started(server);
         }
-        let mut targets = self.ready_targets(&servers, supports).await;
+        // With the capabilities registered for the snapshot: selectors match the document the
+        // server is sent, not the file it is a snapshot of.
+        let doc = Some((language, snapshot));
+        let mut targets = self.targets_for(&servers, doc, supports).await;
         if targets.is_empty() {
             // A primary server can become unavailable while it initializes.
             let candidates = self.servers_for(language, path);
@@ -3492,7 +3569,7 @@ impl LspManager {
                 for server in &candidates {
                     self.ensure_started(server);
                 }
-                targets = self.ready_targets(&candidates, supports).await;
+                targets = self.targets_for(&candidates, doc, supports).await;
             }
         }
         if targets.is_empty() {
@@ -3501,12 +3578,14 @@ impl LspManager {
         Ok(targets)
     }
 
-    async fn text_format_targets(&self, path: &Path, language: &LanguageId) -> IdeResult<Vec<Target>> {
-        self.snapshot_targets(path, language, "snapshot formatting", |c| c.has("documentFormattingProvider")).await
+    async fn text_format_targets(&self, path: &Path, snapshot: &Path, language: &LanguageId) -> IdeResult<Vec<Target>> {
+        self.snapshot_targets(path, snapshot, language, "snapshot formatting", |c| c.has("documentFormattingProvider"))
+            .await
     }
 
     pub async fn can_format_text(&self, path: &Path, language: &LanguageId) -> bool {
-        self.text_format_targets(path, language).await.is_ok()
+        let Ok(snapshot) = scope::snapshot_path(path, "format") else { return false };
+        self.text_format_targets(path, &snapshot, language).await.is_ok()
     }
 
     /// Use a transient URI so requests in the editor still see the working buffer.
@@ -3518,7 +3597,7 @@ impl LspManager {
         options: FormatOptions,
     ) -> IdeResult<Vec<TextEdit>> {
         let path_to_snapshot = scope::snapshot_path(path, "format")?;
-        let targets = self.text_format_targets(path, language).await?;
+        let targets = self.text_format_targets(path, &path_to_snapshot, language).await?;
         let target = &targets[0];
         let mut opened = scope::TransientFiles::empty(self, target);
         opened.hold(&path_to_snapshot, language, text);
@@ -3574,9 +3653,20 @@ impl LspManager {
             match r {
                 Ok(hints) => {
                     let conv = self.conv(t.enc());
+                    let tsserver = t.server.config.tsserver_project;
+                    let text = snap.text.as_str();
                     let acc = out.value.get_or_insert_with(Vec::new);
                     acc.extend(
-                        hints.unwrap_or_default().into_iter().map(|h| convert::inlay_hint(&conv, &snap.path, h)),
+                        hints
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|h| convert::inlay_hint(&conv, &snap.path, h))
+                            // The TypeScript servers send all parameter names: keep WebStorm's.
+                            .filter(|h| {
+                                !tsserver
+                                    || h.kind != InlayKind::Parameter
+                                    || ts_parameter_hints::shown_at(&text[snap.text.byte_offset(h.position)..])
+                            }),
                     );
                 }
                 Err(e) => out.fail(e),
@@ -3590,8 +3680,9 @@ impl LspManager {
 
     pub async fn semantic_tokens(&self, doc: DocId) -> IdeResult<Option<SemanticTokens>> {
         let snap = self.snapshot(doc)?;
-        let targets =
-            self.ready_targets(&snap.servers, |c| c.semantic_tokens_full() && c.semantic_legend.is_some()).await;
+        let targets = self
+            .doc_ready_targets(&snap, &snap.servers, |c| c.semantic_tokens_full() && c.semantic_legend.is_some())
+            .await;
         let Some(t) = targets.first() else { return Ok(None) };
         let params = json!({ "textDocument": snap.ident() });
         let r: Option<Value> =
@@ -3739,7 +3830,9 @@ impl LspManager {
     pub async fn color_presentations(&self, doc: DocId, color: DocumentColor) -> IdeResult<Vec<ColorPresentation>> {
         let snap = self.snapshot(doc)?;
         let Some(server) = snap.servers.iter().find(|s| s.id == color.server) else { return Ok(Vec::new()) };
-        let Some(t) = self.ready_targets(std::slice::from_ref(server), |c| c.has("colorProvider")).await.pop() else {
+        let Some(t) =
+            self.doc_ready_targets(&snap, std::slice::from_ref(server), |c| c.has("colorProvider")).await.pop()
+        else {
             return Ok(Vec::new());
         };
         let params = json!({
