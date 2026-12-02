@@ -9677,6 +9677,7 @@
   "Add Existing Project to Solution": "將現有專案加入方案",
   "Remove Project from Solution": "從方案中移除專案",
   "Remove from Solution '{name}'": "從方案 '{name}' 中移除",
+  "Analyzers": "分析器",
   "The project was not added to the solution": "專案未加入方案",
   "The solution already contains a project with the same name as {names}.": "方案中已有與 {names} 同名的專案。"
 }
