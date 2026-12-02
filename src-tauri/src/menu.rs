@@ -1403,6 +1403,7 @@ mod tests {
                     DYNAMIC_STATUS_BAR_WIDGETS,
                     DYNAMIC_FLUTTER_BUILD,
                     DYNAMIC_XCODE_BUILD,
+                    DYNAMIC_CMAKE_BUILD,
                     DYNAMIC_PLUGIN_TOOLS,
                     DYNAMIC_LAYOUTS
                 ],

@@ -385,47 +385,44 @@ function SvnExecutableRow() {
     }
   };
   return (
-    <div className={gitStyles.executable}>
-      <Row
-        label="Path to Subversion executable"
-        htmlFor={id}
-        hint={
-          result ? (
-            <span className={clsx(gitStyles.testResult, result.ok ? styles.ok : styles.error)} role="status">
-              {result.text}
-            </span>
-          ) : undefined
-        }
-      >
-        <div className={gitStyles.executableControls}>
-          <Input
-            id={id}
-            mono
-            value={path}
-            placeholder={detected ? tx`Auto-detected: ${detected}` : "Auto-detected"}
-            onChange={(e) => {
-              setPath(e.target.value);
-              setResult(null);
-            }}
-          />
-          <IconButton
-            icon="folder-open"
-            size="small"
-            title="Browse…"
-            onClick={async () => {
-              const chosen = await choosePath({ directory: false, defaultPath: path || detected || undefined });
-              if (chosen) {
-                setPath(chosen);
-                setResult(null);
-              }
-            }}
-          />
-          <Button disabled={testing || !isTauri()} onClick={() => void test()}>
-            <T>Test</T>
-          </Button>
-        </div>
-      </Row>
-    </div>
+    <Row
+      className={gitStyles.svnPath}
+      label="Path to Subversion executable"
+      htmlFor={id}
+      hint={
+        result ? (
+          <span className={clsx(gitStyles.testResult, result.ok ? styles.ok : styles.error)} role="status">
+            {result.text}
+          </span>
+        ) : undefined
+      }
+    >
+      <Input
+        id={id}
+        mono
+        value={path}
+        placeholder={detected ? tx`Auto-detected: ${detected}` : "Auto-detected"}
+        onChange={(e) => {
+          setPath(e.target.value);
+          setResult(null);
+        }}
+      />
+      <IconButton
+        icon="folder-open"
+        size="small"
+        title="Browse…"
+        onClick={async () => {
+          const chosen = await choosePath({ directory: false, defaultPath: path || detected || undefined });
+          if (chosen) {
+            setPath(chosen);
+            setResult(null);
+          }
+        }}
+      />
+      <Button disabled={testing || !isTauri()} onClick={() => void test()}>
+        <T>Test</T>
+      </Button>
+    </Row>
   );
 }
 
@@ -436,30 +433,26 @@ function SvnConfigDirRow() {
   return (
     <>
       <BoundToggle k="vcs.svn.useCustomConfigDir" label="Use custom configuration directory" />
-      <Indented>
-        <Row label="Configuration directory" htmlFor={id}>
-          <div className={gitStyles.executableControls}>
-            <Input
-              id={id}
-              mono
-              disabled={!custom}
-              value={dir}
-              placeholder="~/.subversion"
-              onChange={(e) => setDir(e.target.value)}
-            />
-            <IconButton
-              icon="folder-open"
-              size="small"
-              title="Browse…"
-              disabled={!custom}
-              onClick={async () => {
-                const chosen = await choosePath({ directory: true, defaultPath: dir || undefined });
-                if (chosen) setDir(chosen);
-              }}
-            />
-          </div>
-        </Row>
-      </Indented>
+      <Row label="Configuration directory" htmlFor={id} className={clsx(gitStyles.svnPath, gitStyles.svnConfig)}>
+        <Input
+          id={id}
+          mono
+          disabled={!custom}
+          value={dir}
+          placeholder="~/.subversion"
+          onChange={(e) => setDir(e.target.value)}
+        />
+        <IconButton
+          icon="folder-open"
+          size="small"
+          title="Browse…"
+          disabled={!custom}
+          onClick={async () => {
+            const chosen = await choosePath({ directory: true, defaultPath: dir || undefined });
+            if (chosen) setDir(chosen);
+          }}
+        />
+      </Row>
     </>
   );
 }

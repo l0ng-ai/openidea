@@ -645,8 +645,6 @@ type EntryEvent = Extract<AgentEvent, { type: "entry" | "append" | "toolOutput" 
 
 /** Entry events that arrived while their conversation loaded, applied on top of the copy it loads. */
 const arrivedWhileLoading = new Map<string, EntryEvent[]>();
-/** Whether the message each task streams now is the agent's reply, known without its conversation. */
-const streamingReply = new Map<string, { index: number; reply: boolean }>();
 
 /** `entries` with the event applied; `null` when the copy can't take it. */
 function applyEntryEvent(entries: AgentEntry[], e: EntryEvent): AgentEntry[] | null {
@@ -691,7 +689,7 @@ function forgetClosed(taskId: string) {
   if (idx >= 0) closedTaskMru.splice(idx, 1);
 }
 
-function clearTaskMaps(taskId: string, clearStreaming = false) {
+function clearTaskMaps(taskId: string) {
   forgetClosed(taskId);
   for (const key of [...arrivedWhileLoading.keys()]) {
     if (isTaskKey(key, taskId)) arrivedWhileLoading.delete(key);
@@ -701,7 +699,6 @@ function clearTaskMaps(taskId: string, clearStreaming = false) {
   for (const key of [...positions.keys()]) {
     if (isTaskKey(key, taskId)) positions.delete(key);
   }
-  if (clearStreaming) streamingReply.delete(taskId);
   cancelScheduledChanges(taskId);
   const last = changeRefreshes.get(taskId);
   if (last) last.cache.dropped = true;
@@ -793,7 +790,6 @@ export function releaseClosedTaskCache(taskId: string) {
 export function disconnect() {
   generation++;
   arrivedWhileLoading.clear();
-  streamingReply.clear();
   modelFlights.clear();
   closedTaskMru.length = 0;
   clearChangeRefreshes();
@@ -864,7 +860,7 @@ function onEvent(e: AgentEvent) {
       break;
     }
     case "removed": {
-      clearTaskMaps(e.id, true);
+      clearTaskMaps(e.id);
       const tasks = new Map(s.tasks);
       tasks.delete(e.id);
       const composers = new Map(s.composers);
@@ -914,30 +910,13 @@ function onEvent(e: AgentEvent) {
       break;
     }
     case "entry": {
-      if (
-        !e.subagent &&
-        ((e.entry.type === "agent" && e.entry.text.trim()) ||
-          e.entry.type === "error" ||
-          (e.entry.type === "permission" && e.entry.chosen === null))
-      ) {
-        markUnread(e.task);
-      }
-      if (!e.subagent) streamingReply.set(e.task, { index: e.index, reply: e.entry.type === "agent" });
       onEntryEvent(s, e);
       if (e.entry.type === "tool" && e.entry.status === "completed" && e.entry.diffs.length) {
         scheduleChanges(e.task);
       }
       break;
     }
-    case "append": {
-      if (!e.subagent && e.text.trim()) {
-        const shown = s.entries.get(entriesKey(e.task, null))?.[e.index];
-        const streaming = streamingReply.get(e.task);
-        if (shown ? shown.type === "agent" : streaming?.index === e.index && streaming.reply) markUnread(e.task);
-      }
-      onEntryEvent(s, e);
-      break;
-    }
+    case "append":
     case "toolOutput": {
       onEntryEvent(s, e);
       break;
