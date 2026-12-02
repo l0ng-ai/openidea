@@ -439,6 +439,29 @@ pub async fn fs_read_text(host: &Host, window: &str, path: PathBuf) -> IdeResult
     .await
 }
 
+/// Reads many text files in one call, as `fs_read_text` does each (usage lists show a line from
+/// each of hundreds of files): `None` for one that can't be read.
+#[command(trust = always)]
+pub async fn fs_read_texts(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<Vec<Option<String>>> {
+    let project = host.project(window).ok();
+    host.blocking(move || {
+        let read = |path: &PathBuf| match &project {
+            Some(p) => p.text_of(path).ok(),
+            None => ide_vfs::load_text(path).ok().map(|t| t.text),
+        };
+        let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+        let chunk = paths.len().div_ceil(workers).max(1);
+        Ok(std::thread::scope(|scope| {
+            let parts: Vec<_> = paths
+                .chunks(chunk)
+                .map(|part| (part.len(), scope.spawn(move || part.iter().map(read).collect::<Vec<_>>())))
+                .collect();
+            parts.into_iter().flat_map(|(len, h)| h.join().unwrap_or_else(|_| vec![None; len])).collect()
+        }))
+    })
+    .await
+}
+
 /// The file `window` may hand to the OS's default application: `path` itself, resolved, when it is a
 /// file inside the window's project (its folder or a content root). The window must be trusted and
 /// open locally; a remote window's files live on its own machine and are not launched here.
@@ -550,6 +573,7 @@ ide_command::domain!(
     fs_entry_kind,
     fs_read_dir,
     fs_read_text,
+    fs_read_texts,
     fs_rename,
     fs_scratches_dir,
     fs_set_writable,
