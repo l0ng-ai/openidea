@@ -35,6 +35,7 @@ on:
       - "src/editor/core/cm/cornerInset.ts"
       - "src/editor/core/cm/iconArea.ts"
       - "src/editor/core/cm/inlineBg.ts"
+      - "src/editor/core/cm/lineNumberOptions.ts"
       - "src/editor/core/cm/localAppearance.ts"
       - "src/editor/lsp/availability.ts"
       - "src/editor/lsp/diagnostics.ts"
