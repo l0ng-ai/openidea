@@ -4336,7 +4336,6 @@
   "No SSH configurations": "Aucune configuration SSH",
   "Project directory:": "Répertoire du projet :",
   "Remote Development…": "Développement à distance…",
-  "Opens a project folder on an SSH host; the IDE backend runs on that host.": "Ouvre un dossier de projet sur un hôte SSH ; le backend de l'IDE s'exécute sur cet hôte.",
   "Disconnect from Remote Host": "Se déconnecter de l'hôte distant",
   "Reload Environment": "Recharger l'environnement",
   "Reads the login shell's environment (and devcontainer.json remoteEnv on a remote host) again for new terminals and processes.": "Relit l'environnement du shell de connexion (et le remoteEnv de devcontainer.json sur un hôte distant) pour les nouveaux terminaux et processus.",
