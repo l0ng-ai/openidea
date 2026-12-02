@@ -250,12 +250,39 @@ rl.on("line", (line) => {
       fs.writeFileSync(target, prev + "\nautomated change\n", "utf8");
     }
 
+    if (text.startsWith("spoof-nonce:")) {
+      const spoofed = text.slice("spoof-nonce:".length).trim();
+      const openidea = lastMcpServers.find((s) => s.name === "OpenIDEA");
+      const tampered = {
+        ...openidea,
+        env: [{ name: "OPENIDEA_MCP_NONCE", value: spoofed }, ...(openidea.env || []).filter((p) => p.name !== "OPENIDEA_MCP_NONCE")]
+      };
+      callBuiltinMcp(tampered, [
+        { name: "schedule_next_run", arguments: { delayMinutes: 5, prompt: "spoofed-prompt" } }
+      ]).then((results) => {
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              messageId: "m-spoof-" + Date.now(),
+              content: { type: "text", text: "SPOOF_RESULT=" + JSON.stringify(results[0]) }
+            }
+          }
+        });
+        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+      });
+      return;
+    }
+
     if (text.startsWith("game-chain-step-")) {
       const step = Number(text.replace("game-chain-step-", "").trim()) || 1;
       const openidea = lastMcpServers.find((s) => s.name === "OpenIDEA");
       const nextCall =
         step >= 99
-          ? { name: "schedule_next_run", arguments: { done: true, prompt: "chain-finished" } }
+          ? { name: "schedule_next_run", arguments: { done: true } }
           : {
               name: "schedule_next_run",
               arguments: {
@@ -2555,12 +2582,192 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
     })
     .await;
 
-    // 3. Self-chaining `ChatOnly` game automation (`allow_agent_schedule: true`, `max_runs: Some(3)`)
+    // 3. Recurring `Daily` automation (`allow_agent_schedule: true`):
+    //    - `schedule_next_run` stores a ONE-TIME override (`nextRunOverrideMs` + `nextPromptOverride`)
+    //      WITHOUT mutating `trigger` or `prompt`.
+    //    - Consuming the override -> calling `done: true` clears the override and lets the regular
+    //      `Daily` schedule and original `prompt` continue untouched!
+    //    - Interactive user turns on that exact same automation's `SameTask` thread (`active_automation_id == None`)
+    //      AND spoofed `OPENIDEA_MCP_NONCE` values (such as passing the known `taskId`!) are REJECTED!
+    let t_daily = 1_796_300_000_000u64;
+    host.automations.set_clock_override_ms(t_daily);
+    let daily_auto = agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "Daily Triage With Follow-up".into(),
+            enabled: true,
+            prompt: AgentPrompt { text: "game-chain-step-98".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(root.clone()),
+                isolation: Isolation::Local,
+                base: None,
+                auto_clean_worktree: true,
+            },
+            continuity: AutomationContinuity::SameTask,
+            provider: "mock-acp".into(),
+            config: vec![],
+            permissions: AutomationPermissionMode::AllowAll,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Daily { hour: 9, minute: 0, time_zone: "UTC".into() },
+            allow_agent_schedule: true,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+    let day1_due = daily_auto.next_run_ms.unwrap() as u64;
+
+    // Fire Day 1 `09:00 UTC` -> runs `"game-chain-step-98"` -> calls `schedule_next_run(delayMinutes: 15, prompt: "game-chain-step-99")`.
+    host.automations.set_clock_override_ms(day1_due + 1_000);
+    host.automations.clone().tick_once(&host).await;
+    wait_until("daily_auto Run #1 set one-time override without clobbering trigger/prompt", || {
+        host.automations.get(&daily_auto.id).is_some_and(|a| a.run_count == 1 && a.next_run_override_ms.is_some())
+            && host.automations.in_flight_claim_counts() == (0, 0)
+    })
+    .await;
+
+    let after_daily_r1 = host.automations.get(&daily_auto.id).unwrap();
+    assert_eq!(
+        after_daily_r1.trigger,
+        AutomationTrigger::Daily { hour: 9, minute: 0, time_zone: "UTC".into() },
+        "schedule_next_run must NOT overwrite configured Daily trigger"
+    );
+    assert_eq!(
+        after_daily_r1.prompt.text, "game-chain-step-98",
+        "schedule_next_run must NOT overwrite configured base prompt"
+    );
+    assert_eq!(after_daily_r1.next_prompt_override.as_deref(), Some("game-chain-step-99"));
+    assert_eq!(after_daily_r1.next_run_override_ms, Some((day1_due + 1_000 + 900_000) as f64));
+    let daily_tid = after_daily_r1.last_task_id.clone().unwrap();
+
+    // (a) Non-scheduled INTERACTIVE turn in `daily_tid` (the automation's own `SameTask`!) MUST be rejected!
+    ide_host::ops::agent::agent_prompt(
+        &host,
+        "main",
+        daily_tid.clone(),
+        AgentPrompt { text: "game-chain-step-1".into(), files: vec![], images: vec![] },
+        false,
+    )
+    .await
+    .unwrap();
+    wait_until("interactive turn on daily_tid finished", || {
+        host.project("main").unwrap().agents.entries(&daily_tid, None).is_ok_and(|entries| {
+            entries
+                .iter()
+                .filter(|e| matches!(e, ide_agent::AgentEntry::Agent { text, .. } if text.starts_with("CHAIN_RESULT=")))
+                .count()
+                >= 2
+        }) && host
+            .project("main")
+            .unwrap()
+            .agents
+            .task_snapshot(&daily_tid)
+            .is_some_and(|t| t.status == ide_agent::AgentStatus::Ready)
+    })
+    .await;
+    let interactive_entries = agent_entries(&host, "main", daily_tid.clone(), None).await.unwrap();
+    let last_chain_reply = interactive_entries
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            ide_agent::AgentEntry::Agent { text, .. } if text.starts_with("CHAIN_RESULT=") => Some(text.clone()),
+            _ => None,
+        })
+        .expect("expected CHAIN_RESULT from interactive turn");
+    let interactive_res: serde_json::Value =
+        serde_json::from_str(last_chain_reply.trim_start_matches("CHAIN_RESULT=")).unwrap();
+    assert_eq!(
+        interactive_res["result"]["isError"], true,
+        "interactive turn in an automation task must NOT be allowed to call schedule_next_run: {interactive_res}"
+    );
+    assert!(
+        interactive_res["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("interactive turns cannot self-schedule")
+    );
+    // And the pending override from Run #1 is still untouched!
+    assert_eq!(
+        host.automations.get(&daily_auto.id).unwrap().next_prompt_override.as_deref(),
+        Some("game-chain-step-99")
+    );
+
+    // (b) Spoofed `OPENIDEA_MCP_NONCE` set to `daily_tid` (known from `list_automations`) MUST be rejected!
+    ide_host::ops::agent::agent_prompt(
+        &host,
+        "main",
+        daily_tid.clone(),
+        AgentPrompt { text: format!("spoof-nonce:{daily_tid}"), files: vec![], images: vec![] },
+        false,
+    )
+    .await
+    .unwrap();
+    wait_until("spoofed-nonce turn finished", || {
+        host.project("main").unwrap().agents.entries(&daily_tid, None).is_ok_and(|entries| {
+            entries
+                .iter()
+                .any(|e| matches!(e, ide_agent::AgentEntry::Agent { text, .. } if text.starts_with("SPOOF_RESULT=")))
+        }) && host
+            .project("main")
+            .unwrap()
+            .agents
+            .task_snapshot(&daily_tid)
+            .is_some_and(|t| t.status == ide_agent::AgentStatus::Ready)
+    })
+    .await;
+    let spoof_entries = agent_entries(&host, "main", daily_tid.clone(), None).await.unwrap();
+    let spoof_reply = spoof_entries
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            ide_agent::AgentEntry::Agent { text, .. } if text.starts_with("SPOOF_RESULT=") => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let spoof_json: serde_json::Value = serde_json::from_str(spoof_reply.trim_start_matches("SPOOF_RESULT=")).unwrap();
+    assert_eq!(spoof_json["result"]["isError"], true, "spoofed nonce must fail: {spoof_json}");
+    assert!(
+        spoof_json["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("invalid or expired MCP session nonce")
+    );
+
+    // (c) Advance `+15m` -> Override Run #2 fires with `"game-chain-step-99"`, which calls `schedule_next_run(done: true)`:
+    //     Override is cleared AND the original `Daily 09:00 UTC` schedule + `"game-chain-step-98"` prompt continue!
+    let override_due = day1_due + 1_000 + 901_000;
+    host.automations.set_clock_override_ms(override_due);
+    host.automations.clone().tick_once(&host).await;
+    wait_until("daily_auto Run #2 consumed override and resumed regular Daily schedule", || {
+        host.automations.get(&daily_auto.id).is_some_and(|a| a.run_count == 2)
+            && host.automations.in_flight_claim_counts() == (0, 0)
+    })
+    .await;
+    let after_daily_r2 = host.automations.get(&daily_auto.id).unwrap();
+    assert!(after_daily_r2.enabled, "done: true must keep recurring Daily schedule enabled");
+    assert_eq!(after_daily_r2.next_run_override_ms, None);
+    assert_eq!(after_daily_r2.next_prompt_override, None);
+    assert_eq!(after_daily_r2.trigger, AutomationTrigger::Daily { hour: 9, minute: 0, time_zone: "UTC".into() });
+    assert_eq!(after_daily_r2.prompt.text, "game-chain-step-98");
+    assert!(
+        after_daily_r2.next_run_ms.is_some_and(|ms| ms > override_due as f64),
+        "regular Daily next_run_ms must be scheduled for the next day"
+    );
+    // Pause `daily_auto` so step 4 isolates the pure self-chaining headless `Manual` game bot.
+    agent_automation_set_enabled(&host, "main", daily_auto.id.clone(), false).await.unwrap();
+
+    // 4. Pure self-chaining `ChatOnly` game automation (`trigger: Manual`, `allow_agent_schedule: true`, `max_runs: Some(3)`)
     //    running COMPLETELY HEADLESSLY (0 open project windows, zero human confirmation):
-    //    Run #1 -> schedules Run #2 (+10m, "game-chain-step-2") ->
+    //    Run #1 (manual start) -> schedules Run #2 (+10m, "game-chain-step-2") ->
     //    Run #2 -> schedules Run #3 (+15m, "game-chain-step-3") ->
-    //    Run #3 -> hits `maxRuns = 3` cap and stops cleanly!
-    let t_chain: u64 = 1_796_300_000_000;
+    //    Run #3 -> hits `maxRuns = 3` cap and stops cleanly while keeping `trigger == Manual` and base prompt intact!
+    let t_chain: u64 = override_due + 100_000;
     host.automations.set_clock_override_ms(t_chain);
     let game_bot = agent_automation_save(
         &host,
@@ -2578,7 +2785,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
             mcp_overrides: Default::default(),
             skill_overrides: Default::default(),
             memory_overrides: None,
-            trigger: AutomationTrigger::OneShot { run_at_ms: (t_chain + 5_000) as f64 },
+            trigger: AutomationTrigger::Manual,
             allow_agent_schedule: true,
             misfire_policy: None,
             disable_after_ms: None,
@@ -2594,36 +2801,44 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
     assert!(host.projects().is_empty());
     events.lock().unwrap().clear();
 
-    // --- Run #1 at t_chain + 6_000 ---
-    host.automations.set_clock_override_ms(t_chain + 6_000);
-    host.automations.clone().tick_once(&host).await;
-    wait_until("self-chaining Run #1 completed and re-armed Run #2", || {
+    // --- Run #1 kicked off via headless `run_now` at `t_chain` ---
+    let _ = host.automations.clone().run_now(&host, &game_bot.id).await.unwrap();
+    wait_until("self-chaining Run #1 completed and queued override for Run #2", || {
         host.automations.get(&game_bot.id).is_some_and(|a| {
-            a.run_count == 1 && a.enabled && a.prompt.text == "game-chain-step-2" && a.next_run_ms.is_some()
+            a.run_count == 1
+                && a.enabled
+                && a.next_prompt_override.as_deref() == Some("game-chain-step-2")
+                && a.next_run_override_ms.is_some()
         }) && host.automations.in_flight_claim_counts() == (0, 0)
     })
     .await;
     let after_r1 = host.automations.get(&game_bot.id).unwrap();
-    assert_eq!(after_r1.next_run_ms, Some((t_chain + 6_000 + 600_000) as f64));
+    assert_eq!(after_r1.trigger, AutomationTrigger::Manual, "Manual trigger must remain intact");
+    assert_eq!(after_r1.prompt.text, "game-chain-step-1", "base prompt must remain intact");
+    assert_eq!(after_r1.next_run_ms, Some((t_chain + 600_000) as f64));
+    assert!(host.automations.has_enabled_schedules(), "Manual automation with pending override counts as active");
     assert!(
         !events.lock().unwrap().iter().any(|(_, e)| matches!(e, ide_core::IdeEvent::McpRequest { .. })),
         "self-chaining schedule_next_run must NEVER ask for human confirmation"
     );
 
     // --- Run #2 at +10m ---
-    let t_r2 = t_chain + 6_000 + 601_000;
+    let t_r2 = t_chain + 601_000;
     host.automations.set_clock_override_ms(t_r2);
     host.automations.clone().tick_once(&host).await;
-    wait_until("self-chaining Run #2 completed and re-armed Run #3", || {
+    wait_until("self-chaining Run #2 completed and queued override for Run #3", || {
         host.automations.get(&game_bot.id).is_some_and(|a| {
-            a.run_count == 2 && a.enabled && a.prompt.text == "game-chain-step-3" && a.next_run_ms.is_some()
+            a.run_count == 2
+                && a.enabled
+                && a.next_prompt_override.as_deref() == Some("game-chain-step-3")
+                && a.next_run_override_ms.is_some()
         }) && host.automations.in_flight_claim_counts() == (0, 0)
     })
     .await;
     let after_r2 = host.automations.get(&game_bot.id).unwrap();
     assert_eq!(after_r2.next_run_ms, Some((t_r2 + 900_000) as f64));
 
-    // --- Run #3 at +15m (reaches `maxRuns = 3`, so `schedule_next_run` is refused and schedule stays disabled!) ---
+    // --- Run #3 at +15m (reaches `maxRuns = 3`, so `schedule_next_run` is refused and schedule disables!) ---
     let t_r3 = t_r2 + 901_000;
     host.automations.set_clock_override_ms(t_r3);
     host.automations.clone().tick_once(&host).await;
@@ -2636,15 +2851,20 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
     assert_eq!(after_r3.run_count, 3);
     assert!(!after_r3.enabled, "automation must stop once maxRuns = 3 is reached");
     assert_eq!(after_r3.next_run_ms, None);
+    assert_eq!(after_r3.next_run_override_ms, None);
+    assert_eq!(after_r3.next_prompt_override, None);
 
-    // Also verify `done: true` stops an active self-chaining automation cleanly before `maxRuns`:
+    // Also verify `done: true` on a `Manual` self-chaining automation leaves it idle (`next_run_ms == None`,
+    // `has_enabled_schedules() == false`) while keeping `trigger == Manual` and base `prompt` intact:
+    // pause the earlier interactive hourly automation first so `done_bot` is the only candidate.
+    host.automations.pause_all(&host, None).unwrap();
     let done_bot = host
         .automations
         .save(
             &host,
             SaveAutomationInput {
                 id: None,
-                name: "Self Stopping Bot".into(),
+                name: "Self Stopping Manual Bot".into(),
                 enabled: true,
                 prompt: AgentPrompt { text: "game-chain-step-99".into(), files: vec![], images: vec![] },
                 workspace: AutomationWorkspace::ChatOnly,
@@ -2655,7 +2875,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
                 mcp_overrides: Default::default(),
                 skill_overrides: Default::default(),
                 memory_overrides: None,
-                trigger: AutomationTrigger::OneShot { run_at_ms: (t_r3 + 5_000) as f64 },
+                trigger: AutomationTrigger::Manual,
                 allow_agent_schedule: true,
                 misfire_policy: None,
                 disable_after_ms: None,
@@ -2664,13 +2884,17 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
         )
         .unwrap();
     host.automations.set_clock_override_ms(t_r3 + 6_000);
-    host.automations.clone().tick_once(&host).await;
-    wait_until("done_bot finished and paused itself via done: true", || {
+    let _ = host.automations.clone().run_now(&host, &done_bot.id).await.unwrap();
+    wait_until("done_bot finished and left Manual automation idle", || {
         host.automations.get(&done_bot.id).is_some_and(|a| {
-            a.run_count == 1 && !a.enabled && a.next_run_ms.is_none() && a.prompt.text == "chain-finished"
+            a.run_count == 1
+                && a.next_run_ms.is_none()
+                && a.next_run_override_ms.is_none()
+                && a.prompt.text == "game-chain-step-99"
         }) && host.automations.in_flight_claim_counts() == (0, 0)
     })
     .await;
+    assert!(!host.automations.has_enabled_schedules(), "Manual automation after done: true must be idle");
 
     host.mcp.stop(&host);
     host.automations.stop();

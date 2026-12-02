@@ -4914,12 +4914,12 @@ fn mcp_servers_follow_server_state_and_agent_capabilities() {
         vec![json!({"name":"OpenIDEA","command":"/app/openidea",
         "args":["--mcp-stdio","--project","/project"],"env":[]})]
     );
-    let task_servers = super::stdio_mcp_servers(Some(exe), true, root, Some("task-42"));
+    let nonce_servers = super::stdio_mcp_servers(Some(exe), true, root, Some("nonce_secret_abc"));
     assert_eq!(
-        task_servers,
+        nonce_servers,
         vec![json!({"name":"OpenIDEA","command":"/app/openidea",
         "args":["--mcp-stdio","--project","/project"],
-        "env":[{"name": ide_mcp::TASK_ENV, "value":"task-42"}]})]
+        "env":[{"name": ide_mcp::SESSION_NONCE_ENV, "value":"nonce_secret_abc"}]})]
     );
 }
 

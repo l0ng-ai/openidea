@@ -3233,6 +3233,16 @@ export type AgentAutomation_Deserialize = {
 	disableAfterMs?: number | null,
 	maxRuns?: number | null,
 	nextRunMs?: number | null,
+	/**
+	 *  Pending one-time firing timestamp scheduled by the agent via `schedule_next_run`.
+	 *  Consumed on the next firing without altering [`Self::trigger`].
+	 */
+	nextRunOverrideMs?: number | null,
+	/**
+	 *  Pending one-time prompt instructions scheduled by the agent via `schedule_next_run`.
+	 *  Consumed on the next firing without altering [`Self::prompt`].
+	 */
+	nextPromptOverride?: string | null,
 	pausedReason?: string | null,
 	runCount?: number,
 	unreadRuns?: number,
@@ -3265,6 +3275,16 @@ export type AgentAutomation_Serialize = {
 	disableAfterMs?: number | null,
 	maxRuns?: number | null,
 	nextRunMs?: number | null,
+	/**
+	 *  Pending one-time firing timestamp scheduled by the agent via `schedule_next_run`.
+	 *  Consumed on the next firing without altering [`Self::trigger`].
+	 */
+	nextRunOverrideMs?: number | null,
+	/**
+	 *  Pending one-time prompt instructions scheduled by the agent via `schedule_next_run`.
+	 *  Consumed on the next firing without altering [`Self::prompt`].
+	 */
+	nextPromptOverride?: string | null,
 	pausedReason?: string | null,
 	runCount: number,
 	unreadRuns: number,

@@ -262,6 +262,16 @@ pub struct AgentAutomation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub next_run_ms: Option<f64>,
+    /// Pending one-time firing timestamp scheduled by the agent via `schedule_next_run`.
+    /// Consumed on the next firing without altering [`Self::trigger`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub next_run_override_ms: Option<f64>,
+    /// Pending one-time prompt instructions scheduled by the agent via `schedule_next_run`.
+    /// Consumed on the next firing without altering [`Self::prompt`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub next_prompt_override: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub paused_reason: Option<String>,
@@ -1232,6 +1242,8 @@ mod tests {
             disable_after_ms: Some(ts_ms("2027-03-01T00:00:00Z")),
             max_runs: Some(25),
             next_run_ms: None,
+            next_run_override_ms: None,
+            next_prompt_override: None,
             paused_reason: None,
             run_count: 0,
             unread_runs: 0,

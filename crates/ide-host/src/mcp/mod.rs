@@ -196,17 +196,21 @@ impl ToolRegistry for Registry {
     fn tools_without_project(&self) -> Vec<ide_mcp::Tool> {
         tools_for(&self.0, Path::new(""), true)
     }
-    fn tools_for_caller_task(&self, caller_task: &str) -> Option<Vec<ide_mcp::Tool>> {
-        self.0.automations.automation_id_for_task(&self.0, caller_task).map(|_| automations::standalone_task_tools())
+    fn tools_for_session_nonce(&self, session_nonce: &str) -> Option<Vec<ide_mcp::Tool>> {
+        let caller = self.0.automations.resolve_mcp_caller(&self.0, session_nonce)?;
+        caller.active_automation_id.map(|_| automations::standalone_task_tools())
     }
-    fn call_for_caller_task(
+    fn call_for_session_nonce(
         &self,
-        caller_task: &str,
+        session_nonce: &str,
         name: &str,
         arguments: &str,
         cancel: CancellationToken,
         _client: &str,
     ) -> Option<Result<String, ToolCallError>> {
+        let Some(caller) = self.0.automations.resolve_mcp_caller(&self.0, session_nonce) else {
+            return Some(Err(ToolCallError::Failed("invalid or expired MCP session nonce".into())));
+        };
         match name {
             "schedule_next_run" => {
                 if cancel.is_cancelled() {
@@ -217,14 +221,12 @@ impl ToolRegistry for Registry {
                     Err(e) => return Some(Err(ToolCallError::Failed(e.to_string()))),
                 };
                 Some(
-                    automations::run_schedule_next_run_sync(&self.0, Some(caller_task), &args)
+                    automations::run_schedule_next_run_sync(&self.0, Some(&caller), &args)
                         .map(|o| o.0)
                         .map_err(|e| ToolCallError::Failed(e.message)),
                 )
             }
-            "preview_automation_schedule"
-                if self.0.automations.automation_id_for_task(&self.0, caller_task).is_some() =>
-            {
+            "preview_automation_schedule" if caller.active_automation_id.is_some() => {
                 if cancel.is_cancelled() {
                     return Some(Err(ToolCallError::Failed(IdeError::cancelled().message)));
                 }
@@ -238,9 +240,7 @@ impl ToolRegistry for Registry {
                         .map_err(|e| ToolCallError::Failed(e.message)),
                 )
             }
-            "save_automation" | "control_automation"
-                if self.0.automations.is_task_in_scheduled_execution(&self.0, caller_task) =>
-            {
+            "save_automation" | "control_automation" if caller.in_scheduled_turn => {
                 Some(Err(ToolCallError::Failed(
                     "Unattended scheduled runs cannot create, modify, enable, delete, or trigger automations; use schedule_next_run if self-scheduling is enabled on this automation"
                         .into(),
@@ -275,8 +275,17 @@ impl ToolRegistry for Registry {
         arguments: &str,
         cancel: CancellationToken,
         client: &str,
-        caller_task: Option<&str>,
+        session_nonce: Option<&str>,
     ) -> Result<String, ToolCallError> {
+        let caller_session = match session_nonce {
+            Some(nonce) => Some(
+                self.0
+                    .automations
+                    .resolve_mcp_caller(&self.0, nonce)
+                    .ok_or_else(|| ToolCallError::Failed("invalid or expired MCP session nonce".into()))?,
+            ),
+            None => None,
+        };
         let unknown = || ToolCallError::UnknownTool(format!("unknown tool: {name}"));
         // Before the project loads, so the refusal neither loads a background project nor
         // unloads an idle one at the limit to make room.
@@ -306,7 +315,7 @@ impl ToolRegistry for Registry {
             args,
             cancel: cancel.clone(),
             client: client.to_owned(),
-            caller_task: caller_task.map(str::to_owned),
+            caller_session,
             tool: name.to_owned(),
         };
         if cancel.is_cancelled() {
@@ -352,7 +361,7 @@ impl Registry {
                 args,
                 cancel: cancel.clone(),
                 client: client.into(),
-                caller_task: None,
+                caller_session: None,
                 tool: metadata.name,
             };
             if cancel.is_cancelled() {

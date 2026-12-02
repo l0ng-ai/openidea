@@ -365,11 +365,11 @@ async fn post_one(
         .header("mcp-session-id", scope)
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::ACCEPT, "application/json, text/event-stream");
-    if let Ok(task_id) = std::env::var(crate::TASK_ENV)
-        && !task_id.trim().is_empty()
-        && let Ok(val) = header::HeaderValue::from_str(task_id.trim())
+    if let Ok(nonce) = std::env::var(crate::SESSION_NONCE_ENV)
+        && !nonce.trim().is_empty()
+        && let Ok(val) = header::HeaderValue::from_str(nonce.trim())
     {
-        builder = builder.header(crate::TASK_HEADER, val);
+        builder = builder.header(crate::SESSION_NONCE_HEADER, val);
     }
     let request = builder.body(Full::new(Bytes::from(message.to_string()))).map_err(|e| e.to_string())?;
     let response = sender.send_request(request).await.map_err(|e| format!("cannot reach OpenIDEA: {e}"))?;

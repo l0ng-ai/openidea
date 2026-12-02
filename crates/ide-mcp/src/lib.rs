@@ -39,12 +39,17 @@ use std::path::{Path, PathBuf};
 
 /// The header naming the project a request is about (an absolute path).
 pub const PROJECT_HEADER: &str = "x-openidea-project";
-/// Optional header naming the `AgentTask` ID inside OpenIDEA that initiated the request.
-pub const TASK_HEADER: &str = "x-openidea-task";
-/// Environment variable passed to `--mcp-stdio` for sessions spawned by OpenIDEA's `AgentManager`.
-pub const TASK_ENV: &str = "OPENIDEA_MCP_TASK";
+/// Header carrying the unguessable per-session capability nonce for sessions spawned by OpenIDEA.
+pub const SESSION_NONCE_HEADER: &str = "x-openidea-mcp-nonce";
+/// Environment variable passed to `--mcp-stdio` holding the per-session capability nonce.
+pub const SESSION_NONCE_ENV: &str = "OPENIDEA_MCP_NONCE";
 /// The command-line flag that runs the executable as the stdio bridge.
 pub const STDIO_FLAG: &str = "--mcp-stdio";
+
+/// Mints a fresh 256-bit OS CSPRNG hex capability nonce for a single live agent session.
+pub fn mint_session_nonce() -> std::io::Result<String> {
+    server::new_token()
+}
 
 /// A tool as `tools/list` shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -90,17 +95,17 @@ pub trait ToolRegistry: Send + Sync + 'static {
     fn tools_without_project(&self) -> Vec<Tool> {
         Vec::new()
     }
-    /// Standalone tools exposed to an internal OpenIDEA `caller_task` even when its working
-    /// folder is not an open window or background project (e.g. a headless `--scheduler` run
-    /// or `ChatOnly` automation calling `schedule_next_run`).
-    fn tools_for_caller_task(&self, _caller_task: &str) -> Option<Vec<Tool>> {
+    /// Standalone tools exposed to an internal OpenIDEA session identified by `session_nonce`
+    /// even when its working folder is not an open window or background project (e.g. a headless
+    /// `--scheduler` run or `ChatOnly` automation calling `schedule_next_run`).
+    fn tools_for_session_nonce(&self, _session_nonce: &str) -> Option<Vec<Tool>> {
         None
     }
-    /// Handles a standalone tool call for `caller_task` before project resolution when the tool
+    /// Handles a standalone tool call for `session_nonce` before project resolution when the tool
     /// does not require an open project window (`None` falls back to normal project routing).
-    fn call_for_caller_task(
+    fn call_for_session_nonce(
         &self,
-        _caller_task: &str,
+        _session_nonce: &str,
         _name: &str,
         _arguments: &str,
         _cancel: CancellationToken,
@@ -126,7 +131,7 @@ pub trait ToolRegistry: Send + Sync + 'static {
         arguments: &str,
         cancel: CancellationToken,
         client: &str,
-        _caller_task: Option<&str>,
+        _session_nonce: Option<&str>,
     ) -> Result<String, ToolCallError> {
         self.call_with_client(project, name, arguments, cancel, client)
     }

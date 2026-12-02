@@ -15,7 +15,7 @@ pub(crate) fn project_path() -> Value {
 
 pub struct Call {
     pub client: String,
-    pub caller_task: Option<String>,
+    pub caller_session: Option<ide_agent::McpCallerSession>,
     pub tool: String,
     pub host: Arc<Host>,
     pub project: Arc<Project>,

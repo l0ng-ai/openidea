@@ -253,9 +253,9 @@ async fn respond(req: Request<Incoming>, shared: &Arc<Shared>, scope: String) ->
         return plain(StatusCode::BAD_REQUEST, "unsupported MCP-Protocol-Version");
     }
     let scope = req.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()).unwrap_or(&scope).to_owned();
-    let caller_task = req
+    let session_nonce = req
         .headers()
-        .get(crate::TASK_HEADER)
+        .get(crate::SESSION_NONCE_HEADER)
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -281,7 +281,7 @@ async fn respond(req: Request<Incoming>, shared: &Arc<Shared>, scope: String) ->
         protocol::handle_body(
             registry.as_ref(),
             project.as_deref(),
-            caller_task.as_deref(),
+            session_nonce.as_deref(),
             &body,
             &shared.requests,
             &scope,

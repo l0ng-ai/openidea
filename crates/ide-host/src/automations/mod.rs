@@ -301,11 +301,12 @@ impl AutomationService {
         (self.now_ms() as u64) >= ready_at
     }
 
-    /// Whether any scheduled (non-manual) automation or unpaused session schedule is enabled.
+    /// Whether any scheduled automation (including a `Manual` automation with a pending agent
+    /// override) or unpaused session schedule is enabled.
     pub fn has_enabled_schedules(&self) -> bool {
         self.reload_from_disk();
         let state = self.state.lock();
-        let has_auto = state.automations.iter().any(|a| a.enabled && !matches!(a.trigger, AutomationTrigger::Manual));
+        let has_auto = state.automations.iter().any(is_actively_scheduled);
         let has_sess = state.session_schedules.iter().any(|s| !s.paused);
         has_auto || has_sess
     }
@@ -466,8 +467,7 @@ impl AutomationService {
             // Strict lock order: `self.state` -> `self.in_flight`.
             let state = self.state.lock();
             let in_flight = self.in_flight.lock();
-            let has_enabled =
-                state.automations.iter().any(|a| a.enabled && !matches!(a.trigger, AutomationTrigger::Manual));
+            let has_enabled = state.automations.iter().any(is_actively_scheduled);
             let live_runs = state
                 .runs
                 .iter()
@@ -503,9 +503,7 @@ impl AutomationService {
         self.reload_from_disk();
         let boot_state = self.boot.status(host.home_dir().as_deref(), remote);
         let state = self.state.lock();
-        let active_schedules =
-            state.automations.iter().filter(|a| a.enabled && !matches!(a.trigger, AutomationTrigger::Manual)).count()
-                as u32;
+        let active_schedules = state.automations.iter().filter(|a| is_actively_scheduled(a)).count() as u32;
         let running_runs = state.runs.iter().filter(|r| r.status == AutomationRunStatus::Running).count() as u32;
         let needs_input_runs = state.runs.iter().filter(|r| r.status == AutomationRunStatus::NeedsInput).count() as u32;
         let unread_runs = state.runs.iter().filter(|r| r.unread).count() as u32;
@@ -694,6 +692,8 @@ impl AutomationService {
                 existing.misfire_policy = input.misfire_policy;
                 existing.disable_after_ms = input.disable_after_ms;
                 existing.max_runs = input.max_runs;
+                existing.next_run_override_ms = None;
+                existing.next_prompt_override = None;
                 existing.next_run_ms = computed_next;
                 existing.updated_ms = now;
                 Ok((existing.clone(), true))
@@ -719,6 +719,8 @@ impl AutomationService {
                     disable_after_ms: input.disable_after_ms,
                     max_runs: input.max_runs,
                     next_run_ms: computed_next,
+                    next_run_override_ms: None,
+                    next_prompt_override: None,
                     paused_reason: None,
                     run_count: 0,
                     unread_runs: 0,
@@ -746,14 +748,23 @@ impl AutomationService {
                 check_workspace_trust(host, &auto.workspace).map_err(IdeError::invalid)?;
             }
             let next = if enabled {
-                let computed = auto.trigger.next_run_after(now)?;
-                if matches!(auto.trigger, AutomationTrigger::OneShot { .. }) && computed.is_none() {
-                    return Err(IdeError::invalid(
-                        "one-shot timestamp is in the past; update its schedule before enabling",
-                    ));
+                let valid_override = auto.next_run_override_ms.filter(|&ms| ms > now);
+                if let Some(ov) = valid_override {
+                    Some(ov)
+                } else {
+                    auto.next_run_override_ms = None;
+                    auto.next_prompt_override = None;
+                    let computed = auto.trigger.next_run_after(now)?;
+                    if matches!(auto.trigger, AutomationTrigger::OneShot { .. }) && computed.is_none() {
+                        return Err(IdeError::invalid(
+                            "one-shot timestamp is in the past; update its schedule before enabling",
+                        ));
+                    }
+                    computed
                 }
-                computed
             } else {
+                auto.next_run_override_ms = None;
+                auto.next_prompt_override = None;
                 None
             };
             auto.enabled = enabled;
@@ -796,6 +807,8 @@ impl AutomationService {
                     auto.enabled = false;
                     auto.paused_reason = None;
                     auto.next_run_ms = None;
+                    auto.next_run_override_ms = None;
+                    auto.next_prompt_override = None;
                     auto.updated_ms = now;
                     n += 1;
                 }
@@ -981,70 +994,63 @@ impl AutomationService {
     }
 
     pub fn preview_schedule(&self, trigger: &AutomationTrigger, count: Option<u32>) -> IdeResult<Vec<f64>> {
-        let n = count.unwrap_or(3).clamp(1, 20) as usize;
+        let n = count.unwrap_or(3).clamp(1, 10) as usize;
         preview_trigger_runs(trigger, self.now_ms(), n)
     }
 
-    /// Returns `true` when `task_id` is currently executing an unattended scheduled turn (in this
-    /// host's managers or in another worker process recorded in `state.json`).
-    pub fn is_task_in_scheduled_execution(&self, host: &Host, task_id: &str) -> bool {
-        for p in host.projects() {
-            if p.agents.has_active_scheduled_turn(task_id) {
-                return true;
-            }
-        }
-        if self.headless_agents.lock().values().any(|mgr| mgr.has_active_scheduled_turn(task_id)) {
-            return true;
-        }
-        if self.chat_agents.lock().as_ref().is_some_and(|mgr| mgr.has_active_scheduled_turn(task_id)) {
-            return true;
-        }
-        self.reconcile_abandoned_claims(None);
-        self.reload_from_disk();
-        let state = self.state.lock();
-        state.runs.iter().any(|r| {
-            r.task_id.as_deref() == Some(task_id)
-                && matches!(r.status, AutomationRunStatus::Running | AutomationRunStatus::NeedsInput)
-        }) || state.session_schedules.iter().any(|s| s.task_id == task_id && s.claimed_occurrence_id.is_some())
+    /// Previews up to `max_count` upcoming firing timestamps for MCP callers without altering the
+    /// IPC command's `1..=10` clamp.
+    pub fn preview_schedule_capped(
+        &self,
+        trigger: &AutomationTrigger,
+        count: u32,
+        max_count: u32,
+    ) -> IdeResult<Vec<f64>> {
+        let n = count.clamp(1, max_count) as usize;
+        preview_trigger_runs(trigger, self.now_ms(), n)
     }
 
-    /// Resolves the owning `automation_id` for `task_id` across open project managers, headless
-    /// managers, `ChatOnly` managers, and persisted `state.json` run records.
-    pub fn automation_id_for_task(&self, host: &Host, task_id: &str) -> Option<String> {
+    /// Resolves a live per-session MCP capability nonce across all in-memory [`AgentManager`]s of
+    /// `host` without touching disk or running claim reconciliation.
+    pub fn resolve_mcp_caller(&self, host: &Host, session_nonce: &str) -> Option<ide_agent::McpCallerSession> {
         for p in host.projects() {
-            if let Some(id) = p.agents.task_automation_id(task_id) {
-                return Some(id);
+            if let Some(caller) = p.agents.resolve_mcp_session_nonce(session_nonce) {
+                return Some(caller);
             }
         }
-        if let Some(id) = self.headless_agents.lock().values().find_map(|mgr| mgr.task_automation_id(task_id)) {
-            return Some(id);
+        if let Some(caller) =
+            self.headless_agents.lock().values().find_map(|mgr| mgr.resolve_mcp_session_nonce(session_nonce))
+        {
+            return Some(caller);
         }
-        if let Some(id) = self.chat_agents.lock().as_ref().and_then(|mgr| mgr.task_automation_id(task_id)) {
-            return Some(id);
+        if let Some(caller) =
+            self.chat_agents.lock().as_ref().and_then(|mgr| mgr.resolve_mcp_session_nonce(session_nonce))
+        {
+            return Some(caller);
         }
-        self.reload_from_disk();
-        let state = self.state.lock();
-        state.runs.iter().find(|r| r.task_id.as_deref() == Some(task_id)).map(|r| r.automation_id.clone()).or_else(
-            || state.automations.iter().find(|a| a.last_task_id.as_deref() == Some(task_id)).map(|a| a.id.clone()),
-        )
+        None
     }
 
-    /// Unattended self-rescheduling invoked by `schedule_next_run` from a session belonging to an
-    /// automation with `allow_agent_schedule = true`. Never creates additional automations and
-    /// never modifies workspace, isolation, provider, or permission boundaries.
+    /// Unattended self-rescheduling invoked by `schedule_next_run` ONLY while `caller` is actively
+    /// executing a scheduled turn of an [`AgentAutomation`] whose `allow_agent_schedule` is `true`.
+    ///
+    /// Keeps the user's `trigger` and `prompt` untouched, storing a one-time override
+    /// (`next_run_override_ms` + `next_prompt_override`) consumed on the next firing. `done: true`
+    /// clears any pending override and lets the regular `trigger` continue (leaving `Manual` or
+    /// past-`OneShot` automations idle).
     pub fn schedule_next_run_from_agent(
         &self,
         host: &Arc<Host>,
-        caller_task: &str,
+        caller: &ide_agent::McpCallerSession,
         target_run_at_ms: Option<f64>,
         next_prompt: Option<String>,
         done: bool,
     ) -> IdeResult<AgentAutomation> {
         const MIN_SELF_SCHEDULE_DELAY_MS: f64 = 60_000.0;
 
-        let Some(auto_id) = self.automation_id_for_task(host, caller_task) else {
+        let Some(auto_id) = caller.active_automation_id.as_deref() else {
             return Err(IdeError::invalid(
-                "schedule_next_run can only be called from an Agent Automation session; use save_automation to create a new automation",
+                "schedule_next_run can only be called while an Agent Automation's scheduled run is actively executing; interactive turns cannot self-schedule",
             ));
         };
 
@@ -1063,11 +1069,20 @@ impl AutomationService {
             }
 
             if done {
-                auto.enabled = false;
-                auto.next_run_ms = None;
-                auto.paused_reason = None;
-                if let Some(prompt_text) = cleaned_prompt {
-                    auto.prompt.text = prompt_text;
+                auto.next_run_override_ms = None;
+                auto.next_prompt_override = None;
+                let regular_next = auto.trigger.next_run_after(now)?;
+                match &auto.trigger {
+                    AutomationTrigger::OneShot { .. } if regular_next.is_none() => {
+                        auto.enabled = false;
+                        auto.next_run_ms = None;
+                    }
+                    _ if auto.enabled => {
+                        auto.next_run_ms = regular_next;
+                    }
+                    _ => {
+                        auto.next_run_ms = None;
+                    }
                 }
                 auto.updated_ms = now;
                 return Ok((auto.clone(), true));
@@ -1075,7 +1090,7 @@ impl AutomationService {
 
             let target_ms = target_run_at_ms.ok_or_else(|| {
                 IdeError::invalid(
-                    "specify one of `delayMinutes`, `delaySeconds`, `runAtIso`, or `runAtMs` (or `done: true` to stop)",
+                    "specify one of `delayMinutes`, `delaySeconds`, `runAtIso`, or `runAtMs` (or `done: true` to clear override)",
                 )
             })?;
             if !target_ms.is_finite() || target_ms < now + MIN_SELF_SCHEDULE_DELAY_MS {
@@ -1101,13 +1116,11 @@ impl AutomationService {
                 )));
             }
 
-            auto.trigger = AutomationTrigger::OneShot { run_at_ms: target_ms };
+            auto.next_run_override_ms = Some(target_ms);
+            auto.next_prompt_override = cleaned_prompt;
             auto.next_run_ms = Some(target_ms);
             auto.enabled = true;
             auto.paused_reason = None;
-            if let Some(prompt_text) = cleaned_prompt {
-                auto.prompt.text = prompt_text;
-            }
             auto.updated_ms = now;
             Ok((auto.clone(), true))
         })?;
@@ -1299,6 +1312,8 @@ impl AutomationService {
                 if expired_date || expired_runs {
                     state.automations[idx].enabled = false;
                     state.automations[idx].next_run_ms = None;
+                    state.automations[idx].next_run_override_ms = None;
+                    state.automations[idx].next_prompt_override = None;
                     state.automations[idx].updated_ms = now;
                     mutated = true;
                     disabled_any = true;
@@ -1315,12 +1330,24 @@ impl AutomationService {
                 let is_misfire = late_ms >= misfire_threshold;
                 let policy = state.automations[idx].misfire_policy.unwrap_or(default_misfire);
 
-                // Advance schedule past `now` inside the same `state.lock` transaction as the claim.
+                // Consume any one-time agent override and advance the underlying regular schedule
+                // past `now` inside the same `state.lock` transaction as the claim.
+                let had_override = state.automations[idx].next_run_override_ms.take().is_some();
+                let override_prompt = state.automations[idx].next_prompt_override.take();
                 match &state.automations[idx].trigger {
+                    AutomationTrigger::OneShot { run_at_ms } if *run_at_ms > now => {
+                        state.automations[idx].next_run_ms = Some(*run_at_ms);
+                    }
                     AutomationTrigger::OneShot { .. } => {
                         state.automations[idx].enabled = false;
                         state.automations[idx].next_run_ms = None;
                         disabled_any = true;
+                    }
+                    AutomationTrigger::Manual => {
+                        state.automations[idx].next_run_ms = None;
+                        if had_override {
+                            disabled_any = true;
+                        }
                     }
                     trigger => {
                         state.automations[idx].next_run_ms = trigger.next_run_after(now).ok().flatten();
@@ -1348,6 +1375,7 @@ impl AutomationService {
                     idx,
                     AutomationRunOrigin::Scheduled { scheduled_for_ms: scheduled_for, catch_up: is_misfire },
                     occurrence_id,
+                    override_prompt,
                     &self.owner.instance_id,
                     now,
                     &mut disabled_any,
@@ -1614,6 +1642,8 @@ impl AutomationService {
                 {
                     auto.enabled = false;
                     auto.next_run_ms = None;
+                    auto.next_run_override_ms = None;
+                    auto.next_prompt_override = None;
                     auto.paused_reason = Some(reason.to_owned());
                     auto.updated_ms = now;
                     mutated = true;
@@ -1634,8 +1664,7 @@ impl AutomationService {
             let (has_enabled, has_live_claims) = {
                 let state = self.state.lock();
                 let in_flight = self.in_flight.lock();
-                let has_enabled =
-                    state.automations.iter().any(|a| a.enabled && !matches!(a.trigger, AutomationTrigger::Manual));
+                let has_enabled = state.automations.iter().any(is_actively_scheduled);
                 let live_runs = state
                     .runs
                     .iter()
@@ -1688,12 +1717,27 @@ impl AutomationService {
             }
 
             let occ_id = format!("manual:{automation_id}:{}", uuid::Uuid::new_v4().simple());
+            let had_override = state.automations[auto_idx].next_run_override_ms.take().is_some();
+            let override_prompt = state.automations[auto_idx].next_prompt_override.take();
+            if had_override && state.automations[auto_idx].enabled {
+                let regular_next = state.automations[auto_idx].trigger.next_run_after(now).ok().flatten();
+                match &state.automations[auto_idx].trigger {
+                    AutomationTrigger::OneShot { .. } if regular_next.is_none() => {
+                        state.automations[auto_idx].enabled = false;
+                        state.automations[auto_idx].next_run_ms = None;
+                    }
+                    _ => {
+                        state.automations[auto_idx].next_run_ms = regular_next;
+                    }
+                }
+            }
             let mut disabled_max = false;
             let work = allocate_claimed_run_locked(
                 state,
                 auto_idx,
                 AutomationRunOrigin::Manual,
                 occ_id,
+                override_prompt,
                 &self.owner.instance_id,
                 now,
                 &mut disabled_max,
@@ -1736,6 +1780,8 @@ impl AutomationService {
                 {
                     stored.enabled = false;
                     stored.next_run_ms = None;
+                    stored.next_run_override_ms = None;
+                    stored.next_prompt_override = None;
                     stored.paused_reason = Some(reason.clone());
                     stored.updated_ms = now;
                     return Ok(((), true));
@@ -3038,11 +3084,17 @@ pub(crate) fn check_workspace_trust(host: &Host, workspace: &AutomationWorkspace
     Ok(())
 }
 
+fn is_actively_scheduled(a: &AgentAutomation) -> bool {
+    a.enabled && (!matches!(a.trigger, AutomationTrigger::Manual) || a.next_run_override_ms.is_some())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn allocate_claimed_run_locked(
     state: &mut StoredState,
     auto_idx: usize,
     origin: AutomationRunOrigin,
     occurrence_id: String,
+    override_prompt: Option<String>,
     owner_instance_id: &str,
     now: f64,
     disabled_any: &mut bool,
@@ -3053,10 +3105,15 @@ fn allocate_claimed_run_locked(
     if auto.max_runs.is_some_and(|max| run_number >= max) {
         auto.enabled = false;
         auto.next_run_ms = None;
+        auto.next_run_override_ms = None;
+        auto.next_prompt_override = None;
         *disabled_any = true;
     }
     auto.updated_ms = now;
-    let cloned_auto = auto.clone();
+    let mut cloned_auto = auto.clone();
+    if let Some(prompt_text) = override_prompt {
+        cloned_auto.prompt.text = prompt_text;
+    }
 
     let project_root = match &cloned_auto.workspace {
         AutomationWorkspace::Project { root, .. } => Some(root.clone()),

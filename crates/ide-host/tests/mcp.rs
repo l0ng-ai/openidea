@@ -2838,7 +2838,56 @@ async fn automation_tools_enforce_trust_mandatory_confirm_even_in_brave_mode_and
 
     // Calling `schedule_next_run` from a non-automation MCP client is rejected immediately without any UI dialog!
     let external_self_sched = h.error("schedule_next_run", json!({ "delayMinutes": 15, "prompt": "next turn" })).await;
-    assert!(external_self_sched.contains("Agent Automation session"), "{external_self_sched}");
+    assert!(external_self_sched.contains("active Agent Automation run"), "{external_self_sched}");
+
+    // IPC `preview_schedule` keeps its 1..=10 clamp, while MCP `preview_automation_schedule` allows up to 20!
+    let ipc_preview = h
+        .host
+        .automations
+        .preview_schedule(
+            &ide_agent::AutomationTrigger::Daily { hour: 9, minute: 0, time_zone: "UTC".into() },
+            Some(25),
+        )
+        .unwrap();
+    assert_eq!(ipc_preview.len(), 10);
+    let mcp_preview = h
+        .json(
+            "preview_automation_schedule",
+            json!({ "trigger": { "kind": "daily", "hour": 9, "minute": 0, "timeZone": "UTC" }, "count": 20 }),
+        )
+        .await;
+    assert_eq!(mcp_preview["nextRunsMs"].as_array().unwrap().len(), 20);
+
+    // Any spoofed or unknown `X-OpenIDEA-Mcp-Nonce` header (with or without `projectPath`) is rejected!
+    {
+        let registry = Registry::new(h.host.clone());
+        let spoofed_standalone = registry
+            .call_for_session_nonce(
+                "spoofed_task_id_or_nonce",
+                "schedule_next_run",
+                &json!({ "delayMinutes": 5 }).to_string(),
+                CancellationToken::new(),
+                "attacker",
+            )
+            .expect("handled standalone");
+        assert!(
+            matches!(spoofed_standalone, Err(ide_mcp::ToolCallError::Failed(ref msg)) if msg.contains("invalid or expired MCP session nonce")),
+            "{spoofed_standalone:?}"
+        );
+
+        let spoofed_project_call = registry.call_from(
+            &h.root,
+            "list_automations",
+            "{}",
+            CancellationToken::new(),
+            "attacker",
+            Some("spoofed_task_id_or_nonce"),
+        );
+        assert!(
+            matches!(spoofed_project_call, Err(ide_mcp::ToolCallError::Failed(ref msg)) if msg.contains("invalid or expired MCP session nonce")),
+            "{spoofed_project_call:?}"
+        );
+    }
 
     // Unknown provider IDs are rejected before opening any UI confirmation dialog!
     let bad_provider = h

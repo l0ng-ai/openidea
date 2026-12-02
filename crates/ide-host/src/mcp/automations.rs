@@ -106,9 +106,7 @@ fn parse_trigger_value(raw: &Value) -> IdeResult<AutomationTrigger> {
 }
 
 fn ensure_not_scheduled_caller(call: &Call) -> IdeResult<()> {
-    if let Some(task_id) = call.caller_task.as_deref()
-        && call.host.automations.is_task_in_scheduled_execution(&call.host, task_id)
-    {
+    if call.caller_session.as_ref().is_some_and(|c| c.in_scheduled_turn) {
         return Err(IdeError::invalid(
             "Unattended scheduled runs cannot create, modify, enable, delete, or trigger automations; use schedule_next_run if self-scheduling is enabled on this automation",
         ));
@@ -143,6 +141,11 @@ fn format_automation_json(auto: &AgentAutomation, include_markdown: bool) -> Ide
             && let Some(iso) = format_trigger_timestamp(&auto.trigger, next_ms)
         {
             obj.insert("nextRunIso".into(), Value::String(iso));
+        }
+        if let Some(ov_ms) = auto.next_run_override_ms
+            && let Some(iso) = format_trigger_timestamp(&auto.trigger, ov_ms)
+        {
+            obj.insert("nextRunOverrideIso".into(), Value::String(iso));
         }
         if include_markdown {
             obj.insert("markdown".into(), Value::String(export_markdown(auto)?));
@@ -294,7 +297,7 @@ pub(super) fn run_preview_schedule_sync(host: &Host, args: &Value) -> IdeResult<
             n as u32
         }
     };
-    let next_runs_ms = host.automations.preview_schedule(&trigger, Some(count))?;
+    let next_runs_ms = host.automations.preview_schedule_capped(&trigger, count, 20)?;
     let next_runs_iso: Vec<String> =
         next_runs_ms.iter().filter_map(|&ms| format_trigger_timestamp(&trigger, ms)).collect();
     let mut out = json!({
@@ -823,12 +826,12 @@ Always asks for confirmation in an open project window first (even in MCP brave 
 
 pub(super) fn run_schedule_next_run_sync(
     host: &Arc<Host>,
-    caller_task: Option<&str>,
+    caller_session: Option<&ide_agent::McpCallerSession>,
     args: &Value,
 ) -> IdeResult<Output> {
-    let Some(task_id) = caller_task.filter(|s| !s.trim().is_empty()) else {
+    let Some(caller) = caller_session else {
         return Err(IdeError::invalid(
-            "schedule_next_run can only be called from an Agent Automation session inside OpenIDEA; use save_automation to create a new automation",
+            "schedule_next_run can only be called from an active Agent Automation run inside OpenIDEA; use save_automation to create a new automation",
         ));
     };
 
@@ -871,14 +874,14 @@ pub(super) fn run_schedule_next_run_sync(
         .filter(|&b| b)
         .count();
 
-    if done && provided_timing > 0 {
+    if done && (provided_timing > 0 || prompt.is_some()) {
         return Err(IdeError::invalid(
-            "cannot combine `done: true` with `delayMinutes`, `delaySeconds`, `runAtIso`, or `runAtMs`",
+            "cannot combine `done: true` with `prompt`, `delayMinutes`, `delaySeconds`, `runAtIso`, or `runAtMs`",
         ));
     }
     if !done && provided_timing != 1 {
         return Err(IdeError::invalid(
-            "specify exactly one of `delayMinutes`, `delaySeconds`, `runAtIso`, or `runAtMs` (or `done: true` to stop)",
+            "specify exactly one of `delayMinutes`, `delaySeconds`, `runAtIso`, or `runAtMs` (or `done: true` to clear override)",
         ));
     }
 
@@ -893,12 +896,14 @@ pub(super) fn run_schedule_next_run_sync(
         run_at_ms.or(run_at_iso)
     };
 
-    let updated = host.automations.schedule_next_run_from_agent(host, task_id, target_ms, prompt, done)?;
+    let updated = host.automations.schedule_next_run_from_agent(host, caller, target_ms, prompt, done)?;
     let next_iso = updated.next_run_ms.and_then(|ms| format_trigger_timestamp(&updated.trigger, ms));
     Output::json(json!({
         "scheduled": !done,
         "nextRunMs": updated.next_run_ms,
         "nextRunIso": next_iso,
+        "nextRunOverrideMs": updated.next_run_override_ms,
+        "nextPromptOverride": updated.next_prompt_override,
         "automation": format_automation_json(&updated, false)?,
     }))
 }
@@ -906,15 +911,14 @@ pub(super) fn run_schedule_next_run_sync(
 fn schedule_next_run() -> Tool {
     Tool::new(
         "schedule_next_run",
-        "Schedules or updates the next firing time (and optional next prompt) of the currently running Agent Automation without human confirmation, or stops the self-chaining sequence (`done: true`).
-Works only inside an Agent Automation session whose \"Allow agent to schedule its next run\" (`allowAgentSchedule`) option is enabled.
-Never creates extra automations or widens workspace/permission settings, enforces a 60-second minimum delay, and respects `maxRuns` and `disableAfterMs` stop limits.",
+        "Schedules a one-time next-run override (`nextRunOverrideMs` and optional `nextPromptOverride`) for the currently executing Agent Automation without human confirmation, or clears any pending override (`done: true`) so the regular schedule continues (leaving `manual` automations idle).
+Keeps the automation's configured `trigger` and base `prompt` intact, works only during an active scheduled run of an automation with `allowAgentSchedule` enabled, enforces a 60-second minimum delay, and respects `maxRuns` and `disableAfterMs` limits.",
         |call| async move {
             let host = call.host();
             let h = host.clone();
-            let caller_task = call.caller_task.clone();
+            let caller_session = call.caller_session.clone();
             let args = call.args.clone();
-            host.blocking(move || run_schedule_next_run_sync(&h, caller_task.as_deref(), &args)).await
+            host.blocking(move || run_schedule_next_run_sync(&h, caller_session.as_ref(), &args)).await
         },
     )
     .write()

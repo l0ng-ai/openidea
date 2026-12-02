@@ -1183,10 +1183,11 @@ test("requires McpConfirmHost confirmation even when MCP brave mode is enabled a
     .fill("Harvest mature plots, read Daily Gazette buffs, replant, and call schedule_next_run for the next harvest.");
   await newDialog.getByRole("button", { name: "Workspace Target" }).click();
   await page.getByRole("option", { name: "No workspace (chat only)" }).click();
-  await newDialog.getByRole("button", { name: "Session Continuity" }).click();
-  await page.getByRole("option", { name: "Reuse rolling session" }).click();
   await newDialog.getByRole("button", { name: "Schedule", exact: true }).click();
   await page.getByRole("option", { name: "One-shot" }).click();
+  await newDialog.getByRole("button", { name: /Advanced/ }).click();
+  await newDialog.getByRole("button", { name: "Session Continuity" }).click();
+  await page.getByRole("option", { name: "Reuse rolling session" }).click();
 
   const selfSchedCheckbox = newDialog.getByRole("checkbox", {
     name: "Allow agent to schedule its next run (unattended)",
@@ -1194,15 +1195,53 @@ test("requires McpConfirmHost confirmation even when MCP brave mode is enabled a
   await selfSchedCheckbox.click();
   await expect(selfSchedCheckbox).toBeChecked();
   await expect(newDialog).toContainText(
-    "Runs of this automation can call schedule_next_run over MCP to set their own next firing time and prompt without confirmation",
+    "Active runs of this automation can call schedule_next_run over MCP to set a one-time next-run override",
   );
   await newDialog.getByLabel("Stop After Runs (optional)").fill("50");
   await newDialog.getByRole("button", { name: "Create Automation" }).click();
   await expect(newDialog).toHaveCount(0);
 
-  // Verify the dashboard row shows the `Self-scheduling` badge, capture dashboard + Edit Automation screenshots!
+  // Simulate an active one-time override scheduled by the agent so the dashboard row displays both
+  // the `Self-scheduling` badge AND the pending `Next run override:` notice!
+  await page.evaluate(async () => {
+    type AutoRecord = { name?: string; [key: string]: unknown };
+    type SnapRecord = { automations: AutoRecord[]; [key: string]: unknown };
+    const autoMod = "/src/features/agents/automationsModel.ts";
+    const { useAutomations } = (await import(/* @vite-ignore */ autoMod)) as {
+      useAutomations: {
+        getState: () => { snapshot: SnapRecord };
+        setState: (partial: { snapshot: SnapRecord }) => void;
+      };
+    };
+    const overrideMs = Date.now() + 137 * 60_000;
+    const withOverride = (snap: SnapRecord): SnapRecord => ({
+      ...snap,
+      automations: snap.automations.map((a: AutoRecord) =>
+        a.name === "Online Farm Game Bot"
+          ? {
+              ...a,
+              nextRunMs: overrideMs,
+              nextRunOverrideMs: overrideMs,
+              nextPromptOverride:
+                "Harvest Starfruit on plots 1–6, fulfill batch order #4, and schedule the next cycle.",
+            }
+          : a,
+      ),
+    });
+    const cur = useAutomations.getState().snapshot;
+    const origSnap = window.__ipc.handlers.agent_automation_snapshot;
+    if (origSnap) {
+      window.__ipc.handlers.agent_automation_snapshot = (args) => withOverride(origSnap(args) as SnapRecord);
+    }
+    useAutomations.setState({ snapshot: withOverride(cur) });
+  });
+
   const gameRow = editor.locator('[data-testid^="automation-row-"]', { hasText: "Online Farm Game Bot" });
   await expect(gameRow).toContainText("Self-scheduling");
+  await expect(gameRow).toContainText("Next run override:");
+  await expect(gameRow).toContainText(
+    "Harvest Starfruit on plots 1–6, fulfill batch order #4, and schedule the next cycle.",
+  );
   if (captureDir) {
     await page.screenshot({
       path: `${captureDir}/mcp-automation-self-scheduling-dashboard.png`,
@@ -1297,6 +1336,7 @@ test("requires McpConfirmHost confirmation even when MCP brave mode is enabled a
           {
             scheduled: true,
             nextRunIso,
+            nextPromptOverride: "Harvest Starfruit on plots 1–6, fulfill batch order #4, and schedule the next cycle.",
             automation: {
               id: "auto_farm_bot",
               name: "Online Farm Game Bot",
@@ -1304,7 +1344,8 @@ test("requires McpConfirmHost confirmation even when MCP brave mode is enabled a
               allowAgentSchedule: true,
               runCount: 2,
               maxRuns: 50,
-              prompt: "Harvest Starfruit on plots 1–6, fulfill batch order #4, and schedule the next cycle.",
+              prompt:
+                "Harvest mature plots, read Daily Gazette buffs, replant, and call schedule_next_run for the next harvest.",
             },
           },
           null,

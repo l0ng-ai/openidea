@@ -578,6 +578,15 @@ export function AutomationsEditor({
                           )}
                         </div>
                         <div className={styles.rowPrompt}>{auto.prompt.text}</div>
+                        {auto.nextRunOverrideMs != null && (
+                          <div className={styles.fieldHint} data-testid={`automation-override-${auto.id}`}>
+                            <strong>
+                              <T>Next run override:</T>
+                            </strong>{" "}
+                            {formatShortTimestamp(auto.nextRunOverrideMs)}
+                            {auto.nextPromptOverride ? ` — “${auto.nextPromptOverride}”` : ""}
+                          </div>
+                        )}
                         {auto.pausedReason && (
                           <div className={styles.fieldHint} style={{ color: "var(--warning)" }}>
                             {auto.pausedReason}

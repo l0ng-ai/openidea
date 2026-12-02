@@ -291,6 +291,9 @@ struct Shared {
     dispatch_trust: RwLock<Option<DispatchTrustHook>>,
     scheduled_blocked: RwLock<Option<ScheduledBlockedHook>>,
     externally_live_tasks: Mutex<HashSet<String>>,
+    /// Per-session capability nonces (`nonce -> task_id`) minted for built-in MCP stdio entries;
+    /// each entry is automatically dropped when its owning [`Live`] session closes.
+    mcp_session_nonces: Arc<Mutex<HashMap<String, String>>>,
     recovery_settings: RwLock<Option<RecoverySettingsHook>>,
     network_probe_hook: RwLock<Option<Arc<NetworkProbeFn>>>,
     network_probe_initial_ms: AtomicU64,
@@ -430,14 +433,14 @@ impl Shared {
         provider: &str,
         init: &acp::Negotiated,
         overrides: &BTreeMap<String, bool>,
-        task_id: Option<&str>,
+        session_nonce: Option<&str>,
     ) -> McpForSession {
         let builtin_off = overrides.get(mcp::BUILTIN_MCP_NAME) == Some(&false);
         let mut servers = if builtin_off {
             Vec::new()
         } else {
             let exe = self.mcp_executable_hook.read().as_ref().and_then(|hook| hook());
-            stdio_mcp_servers(exe.as_deref(), init.mcp_stdio(), &self.paths.project_root, task_id)
+            stdio_mcp_servers(exe.as_deref(), init.mcp_stdio(), &self.paths.project_root, session_nonce)
         };
         let configured = self.effective_mcp_servers();
         servers.extend(mcp::acp_mcp_servers(&configured, provider, init, overrides));
@@ -923,6 +926,29 @@ impl Drop for DiscoveringModel<'_> {
     }
 }
 
+/// Verified caller identity resolved from a live per-session MCP capability nonce.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpCallerSession {
+    pub task_id: String,
+    /// `true` while the task is actively executing an unattended scheduled turn
+    /// (`AgentAutomation`, `Send Later`, or `/loop`).
+    pub in_scheduled_turn: bool,
+    /// Set ONLY while the task is actively executing a scheduled turn of an [`AgentAutomation`].
+    /// `None` during interactive user turns, idle sessions, forks, or `Send Later` / `/loop` turns.
+    pub active_automation_id: Option<String>,
+}
+
+struct McpSessionNonceGuard {
+    nonces: Arc<Mutex<HashMap<String, String>>>,
+    nonce: String,
+}
+
+impl Drop for McpSessionNonceGuard {
+    fn drop(&mut self) {
+        self.nonces.lock().remove(&self.nonce);
+    }
+}
+
 /// A running agent and its session.
 #[derive(Clone)]
 struct Live {
@@ -937,6 +963,7 @@ struct Live {
     /// `session/load`: the process can be stopped between turns and the session reloaded.
     resumable: bool,
     init: acp::Negotiated,
+    _mcp_nonce: Option<Arc<McpSessionNonceGuard>>,
 }
 
 struct Task {
@@ -1078,6 +1105,7 @@ impl AgentManager {
             dispatch_trust: RwLock::new(None),
             scheduled_blocked: RwLock::new(None),
             externally_live_tasks: Mutex::new(externally_live.clone()),
+            mcp_session_nonces: Arc::new(Mutex::new(HashMap::new())),
             recovery_settings: RwLock::new(None),
             network_probe_hook: RwLock::new(None),
             network_probe_initial_ms: AtomicU64::new(NETWORK_PROBE_INITIAL_MS),
@@ -2320,6 +2348,7 @@ impl AgentManager {
                 stats: Box::default(),
                 interrupted: None,
                 unread: false,
+                automation: None,
                 ..s.task.clone()
             };
             TaskFile {
@@ -3021,21 +3050,18 @@ impl AgentManager {
         self.shared.providers.read().iter().any(|p| p.id == id)
     }
 
-    /// Returns `true` while task `id` is executing an unattended scheduled turn (automation run,
-    /// `Send Later`, or `/loop`).
-    pub fn has_active_scheduled_turn(&self, id: &str) -> bool {
-        self.tasks.read().get(id).is_some_and(|task| task.state.lock().active_scheduled_turn.is_some())
-    }
-
-    /// Returns the owning `automation_id` of task `id` if it was created or continued by an
-    /// [`AgentAutomation`].
-    pub fn task_automation_id(&self, id: &str) -> Option<String> {
-        let task = self.tasks.read().get(id).cloned()?;
+    /// Resolves a live per-session MCP capability nonce in memory without touching disk.
+    /// Returns `None` if the nonce is unknown, spoofed, or its owning [`Live`] session has closed.
+    pub fn resolve_mcp_session_nonce(&self, nonce: &str) -> Option<McpCallerSession> {
+        let task_id = self.shared.mcp_session_nonces.lock().get(nonce).cloned()?;
+        let task = self.tasks.read().get(&task_id).cloned()?;
+        if !task.live.lock().as_ref().is_some_and(|l| !l.peer.is_closed()) {
+            return None;
+        }
         let s = task.state.lock();
-        s.active_scheduled_turn
-            .as_ref()
-            .and_then(|m| m.automation_id.clone())
-            .or_else(|| s.task.automation.as_ref().map(|a| a.automation_id.clone()))
+        let in_scheduled_turn = s.active_scheduled_turn.is_some();
+        let active_automation_id = s.active_scheduled_turn.as_ref().and_then(|m| m.automation_id.clone());
+        Some(McpCallerSession { task_id, in_scheduled_turn, active_automation_id })
     }
 
     /// Returns `true` if task `id` has an active in-memory turn, live session peer, or pending
@@ -3654,6 +3680,7 @@ impl AgentManager {
             self.shared.shutdown_epoch.fetch_add(1, Ordering::AcqRel);
             tasks.values().cloned().collect()
         };
+        self.shared.mcp_session_nonces.lock().clear();
         self.detach_sinks();
         for task in tasks {
             task.network_poke.notify_waiters();
@@ -5069,6 +5096,7 @@ impl Task {
             dirty.push((None, i));
             s.task.background.clear();
             s.busy = false;
+            s.active_scheduled_turn = None;
             match failure.limit {
                 Some(resets) => {
                     s.task.resets_ms = resets;
@@ -5496,7 +5524,20 @@ impl Task {
             let s = self.state.lock();
             (s.task.mcp_overrides.clone(), s.task.project_root.clone().map(|p| p.0))
         };
-        let mcp_servers = self.shared.mcp_servers_for_session(provider_id, &init, &mcp_overrides, Some(&self.id));
+        let mcp_nonce = if mcp_overrides.get(mcp::BUILTIN_MCP_NAME) == Some(&false) {
+            None
+        } else {
+            let nonce = ide_mcp::mint_session_nonce()
+                .unwrap_or_else(|_| format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple()));
+            self.shared.mcp_session_nonces.lock().insert(nonce.clone(), self.id.clone());
+            Some(Arc::new(McpSessionNonceGuard { nonces: self.shared.mcp_session_nonces.clone(), nonce }))
+        };
+        let mcp_servers = self.shared.mcp_servers_for_session(
+            provider_id,
+            &init,
+            &mcp_overrides,
+            mcp_nonce.as_ref().map(|g| g.nonce.as_str()),
+        );
         let roots = self.shared.additional_directories(&init, cwd, project_root.as_deref());
         let skills_delivery = self.stage_skills(stage_key(spec.driver), cwd).await;
         // Agents that compare canonical paths fail in a symlinked directory (macOS `/tmp`).
@@ -5878,6 +5919,7 @@ impl Task {
             embedded,
             resumable: can_load,
             init,
+            _mcp_nonce: mcp_nonce,
         })
     }
 
@@ -7209,7 +7251,7 @@ fn stdio_mcp_servers(
     executable: Option<&std::path::Path>,
     supported: bool,
     root: &std::path::Path,
-    task_id: Option<&str>,
+    session_nonce: Option<&str>,
 ) -> Vec<Value> {
     let Some(executable) = executable.filter(|_| supported) else { return Vec::new() };
     let command = ide_mcp::stdio_command(executable, root);
@@ -7217,8 +7259,8 @@ fn stdio_mcp_servers(
         .into_iter()
         .filter_map(|name| std::env::var(name).ok().map(|value| json!({ "name": name, "value": value })))
         .collect();
-    if let Some(id) = task_id.filter(|s| !s.is_empty()) {
-        env.push(json!({ "name": ide_mcp::TASK_ENV, "value": id }));
+    if let Some(nonce) = session_nonce.filter(|s| !s.is_empty()) {
+        env.push(json!({ "name": ide_mcp::SESSION_NONCE_ENV, "value": nonce }));
     }
     vec![json!({ "name": BUILTIN_SERVER, "command": command[0], "args": command[1..], "env": env })]
 }
