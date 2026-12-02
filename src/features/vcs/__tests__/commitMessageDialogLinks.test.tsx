@@ -1,8 +1,12 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Commit } from "@/bindings";
 
-const mocks = vi.hoisted(() => ({ goToRef: vi.fn() }));
+const mocks = vi.hoisted(() => ({ goToRef: vi.fn(), notify: vi.fn() }));
+vi.mock("@/workbench/contributions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/workbench/contributions")>()),
+  notifications: () => ({ notify: mocks.notify }),
+}));
 vi.mock("../logStore", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../logStore")>()),
   goToRef: mocks.goToRef,
@@ -27,6 +31,7 @@ const commit: Commit = {
 
 beforeEach(() => {
   mocks.goToRef.mockReset().mockResolvedValue(true);
+  mocks.notify.mockReset();
 });
 
 describe("commit hash links (#7554)", () => {
@@ -45,6 +50,32 @@ describe("commit hash links (#7554)", () => {
     fireEvent.click(screen.getByRole("button", { name: "eeeeeeee" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(mocks.goToRef).toHaveBeenCalledWith(commit.parents[0], null);
+  });
+
+  it("focuses the log list once the commit is selected", async () => {
+    render(
+      <>
+        <div data-vcs-log-commits data-active="" tabIndex={0} aria-label="Commits" />
+        <VcsDialogHost />
+      </>,
+    );
+    act(() => openCommitMessages([commit]));
+    fireEvent.click(screen.getByRole("button", { name: TARGET }));
+    await waitFor(() => expect(screen.getByLabelText("Commits")).toHaveFocus());
+    expect(mocks.notify).not.toHaveBeenCalled();
+  });
+
+  it("reports a hash that is not in the log", async () => {
+    mocks.goToRef.mockResolvedValue(false);
+    render(<VcsDialogHost />);
+    act(() => openCommitMessages([commit]));
+    fireEvent.click(screen.getByRole("button", { name: TARGET }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(mocks.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ level: "warning", title: `'${TARGET}' was not found in the log` }),
+      ),
+    );
   });
 
   it("keeps the details pane's hash links as they are", () => {

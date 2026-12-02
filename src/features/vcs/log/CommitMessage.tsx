@@ -2,6 +2,7 @@ import type { Commit, LogDetails } from "@/bindings";
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
 import { Dialog, Icon, selectableText } from "@/ui";
+import { notifications } from "@/workbench/contributions";
 import clsx from "clsx";
 import { CommitMessageContent } from "../CommitMessageContent";
 import styles from "../GitLog.module.css";
@@ -66,26 +67,25 @@ function CommitReferences({ refs }: { refs: string[] }) {
   );
 }
 
+const goToLinked = (rev: string, repo: string | null) => void goToRef(rev, repo);
+
 /**
  * A commit's message and metadata; `compact` (one of several selected): without the body.
- * `onNavigate` runs before a hash or branch link goes to its commit (the dialog closes, like IDEA's popup).
+ * `goToLink` follows its hash and branch links.
  */
 export function CommitMessage({
   commit,
   compact = false,
-  onNavigate,
+  goToLink = goToLinked,
 }: {
   commit: Commit;
   compact?: boolean;
-  onNavigate?: () => void;
+  goToLink?: (rev: string, repo: string | null) => void;
 }) {
   const { details, error } = useCommitDetails(commit, !compact);
   const repo = commitRepo(commit) ?? currentRepo();
   const git = useVcsKind(repo) === "git";
-  const goTo = (rev: string) => {
-    onNavigate?.();
-    void goToRef(rev, repo);
-  };
+  const goTo = (rev: string) => goToLink(rev, repo);
   return (
     <div className={clsx(compact && styles.commitEntry)}>
       <CommitMessageContent
@@ -165,6 +165,15 @@ export function openCommitMessages(commits: readonly Commit[]) {
 }
 
 function CommitMessageDialog({ commits, onClose }: { commits: readonly Commit[]; onClose: () => void }) {
+  // Like IDEA's popup: close first, then go to the commit; focus the log it selected.
+  const goToLink = (rev: string, repo: string | null) => {
+    onClose();
+    void goToRef(rev, repo).then((found) => {
+      if (found)
+        document.querySelector<HTMLElement>("[data-vcs-log-commits][data-active]")?.focus({ preventScroll: true });
+      else notifications().notify({ group: "vcs", level: "warning", title: `'${rev}' was not found in the log` });
+    });
+  };
   return (
     <Dialog
       open
@@ -178,7 +187,7 @@ function CommitMessageDialog({ commits, onClose }: { commits: readonly Commit[];
       <div className={clsx(styles.messageDialog, selectableText)}>
         {commits.map((commit) => (
           <div key={`${commitRepo(commit) ?? ""}:${commit.id}`} className={styles.messageDialogEntry}>
-            <CommitMessage commit={commit} onNavigate={onClose} />
+            <CommitMessage commit={commit} goToLink={goToLink} />
           </div>
         ))}
       </div>
