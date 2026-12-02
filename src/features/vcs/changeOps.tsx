@@ -429,7 +429,8 @@ async function prepareAndCommit(
         const n = plan.included.length;
         const summary = firstLine(message);
         const several = selection.repositories.length;
-        const done = amend
+        // Amended only where Git amended (a working copy's files are committed anew).
+        const done = selection.repositories.some((r) => r.options.amend)
           ? several > 1
             ? n === 1
               ? tx`1 file amended in ${several} repositories`
@@ -538,7 +539,9 @@ export function rollbackPlan(
     const from = f.staged === "renamed" ? renamedFromPath(f) : null;
     if (f.staged) unstage.push(path, ...(from ? [from] : []));
     if (from) discard.push(path, from);
-    else if (f.staged !== "added" || deleteAdded) discard.push(path);
+    else if (effectiveKind(f) !== "added" || deleteAdded) discard.push(path);
+    // Added with no index to take it out of (a Subversion working copy's file): unscheduled, kept.
+    else if (!f.staged) unstage.push(path);
   }
   return { unstage, discard };
 }

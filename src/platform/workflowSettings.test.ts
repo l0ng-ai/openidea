@@ -135,14 +135,22 @@ describe("validateWorkflow", () => {
   });
 
   it("defaults Build tool window open/focus and rejects unknown values", () => {
-    expect(DEFAULT_WORKFLOW.build).toEqual({ openToolWindow: "always", focusToolWindow: "never" });
-    expect(validateWorkflow({ build: { openToolWindow: "onError", focusToolWindow: "always" } }).build).toEqual({
+    expect(DEFAULT_WORKFLOW.build).toEqual({
+      openToolWindow: "always",
+      focusToolWindow: "never",
+      xcodeIndexBuild: true,
+    });
+    expect(
+      validateWorkflow({ build: { openToolWindow: "onError", focusToolWindow: "always", xcodeIndexBuild: false } })
+        .build,
+    ).toEqual({
       openToolWindow: "onError",
       focusToolWindow: "always",
+      xcodeIndexBuild: false,
     });
-    expect(validateWorkflow({ build: { openToolWindow: "sometimes", focusToolWindow: 1 } }).build).toEqual(
-      DEFAULT_WORKFLOW.build,
-    );
+    expect(
+      validateWorkflow({ build: { openToolWindow: "sometimes", focusToolWindow: 1, xcodeIndexBuild: "no" } }).build,
+    ).toEqual(DEFAULT_WORKFLOW.build);
   });
 
   it("defaults debugger hotSwapAfterCompile to ask and validates enum options", () => {

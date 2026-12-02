@@ -4,19 +4,21 @@ use crate::windows::{Launch, WindowsState};
 use ide_core::{IdeError, IdeResult};
 use ide_workspace::window_groups::{TabbingPreference, should_group_new_project};
 use objc2::{
-    MainThreadMarker,
+    MainThreadMarker, msg_send,
     rc::Retained,
     runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel},
+    sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSView, NSWindow, NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask,
-    NSWindowUserTabbingPreference,
+    NSAnimationContext, NSApplication, NSView, NSWindow, NSWindowOcclusionState, NSWindowOrderingMode,
+    NSWindowStyleMask, NSWindowUserTabbingPreference,
 };
-use objc2_foundation::{NSNotificationCenter, NSObjectProtocol, NSOperationQueue};
+use objc2_foundation::{NSNotificationCenter, NSObjectProtocol, NSOperationQueue, NSRect};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     ffi::c_void,
+    sync::mpsc::SyncSender,
     time::Duration,
 };
 use tauri::{AppHandle, Manager, WebviewWindow};
@@ -273,17 +275,99 @@ pub fn forget_background(label: &str) {
     BACKGROUND.with_borrow_mut(|tabs| tabs.cancel(label));
 }
 
-/// Adds `members` to the existing anchor's native tab group and shows `selected`.
-pub fn sync_tab_group(
-    members: Vec<WebviewWindow>,
-    anchor: &WebviewWindow,
-    selected: &WebviewWindow,
-) -> tauri::Result<()> {
-    let anchor = anchor.clone();
-    let target = selected.clone();
-    on_main(selected, move || {
-        let Some(shown) = native(&target) else { return };
-        let Some(anchor_window) = native(&anchor) else { return };
+/// Upper bound on waiting for an occluded or freshly re-attached WKWebView to commit a GPU frame
+/// before swapping tabs, so a busy WebContent process never makes tab switching feel stuck.
+const TAB_PREWARM_TIMEOUT: Duration = Duration::from_millis(80);
+
+struct PendingTabSwitch<W = Retained<NSView>> {
+    generation: u64,
+    webview: W,
+    done: Option<SyncSender<()>>,
+}
+
+impl<W> PendingTabSwitch<W> {
+    fn take_matching(slot: &mut Option<Self>, generation: u64) -> Option<Self> {
+        if slot.as_ref().is_some_and(|p| p.generation == generation) { slot.take() } else { None }
+    }
+
+    fn finish(mut self, restore: impl FnOnce(&W)) {
+        restore(&self.webview);
+        if let Some(done) = self.done.take() {
+            let _ = done.send(());
+        }
+    }
+}
+
+enum PrewarmOutcome {
+    Switched,
+    Waiting { generation: u64, rx: std::sync::mpsc::Receiver<()> },
+}
+
+thread_local! {
+    static NEXT_SWITCH_GENERATION: Cell<u64> = const { Cell::new(0) };
+    static PENDING_TAB_SWITCH: RefCell<Option<PendingTabSwitch>> = const { RefCell::new(None) };
+}
+
+fn next_switch_generation() -> u64 {
+    NEXT_SWITCH_GENERATION.with(|slot| {
+        let next = slot.get().wrapping_add(1);
+        slot.set(next);
+        next
+    })
+}
+
+fn without_animation<R>(f: impl FnOnce() -> R) -> R {
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            NSAnimationContext::endGrouping();
+        }
+    }
+    NSAnimationContext::beginGrouping();
+    let _guard = Guard;
+    let ctx = NSAnimationContext::currentContext();
+    ctx.setDuration(0.0);
+    ctx.setAllowsImplicitAnimation(false);
+    f()
+}
+
+fn frames_differ(a: NSRect, b: NSRect) -> bool {
+    a.origin.x != b.origin.x
+        || a.origin.y != b.origin.y
+        || a.size.width != b.size.width
+        || a.size.height != b.size.height
+}
+
+fn webview_supports_prewarm(webview: &NSView) -> bool {
+    unsafe {
+        let has_setter: bool = msg_send![webview, respondsToSelector: sel!(_setWindowOcclusionDetectionEnabled:)];
+        let has_getter: bool = msg_send![webview, respondsToSelector: sel!(_windowOcclusionDetectionEnabled)];
+        let has_update: bool = msg_send![webview, respondsToSelector: sel!(_doAfterNextPresentationUpdate:)];
+        if !(has_setter && has_getter && has_update) {
+            return false;
+        }
+        msg_send![webview, _windowOcclusionDetectionEnabled]
+    }
+}
+
+fn set_window_occlusion_detection_enabled(webview: &NSView, enabled: bool) {
+    unsafe {
+        let _: () = msg_send![webview, _setWindowOcclusionDetectionEnabled: enabled];
+    }
+}
+
+/// Restores occlusion detection on any superseded pre-warm and unblocks its caller.
+fn cancel_pending_tab_switch() {
+    let pending = PENDING_TAB_SWITCH.with(|slot| slot.borrow_mut().take());
+    if let Some(pending) = pending {
+        pending.finish(|webview| set_window_occlusion_detection_enabled(webview, true));
+    }
+}
+
+fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, target: &WebviewWindow) {
+    let Some(shown) = native(target) else { return };
+    let Some(anchor_window) = native(anchor) else { return };
+    without_animation(|| {
         // Joining into a new tab's desktop window would take the existing group out of full screen.
         for member in members.iter().filter(|m| m.label() != anchor.label()) {
             if let Some(window) = native(member)
@@ -292,12 +376,20 @@ pub fn sync_tab_group(
                 anchor_window.addTabbedWindow_ordered(window, NSWindowOrderingMode::Above);
             }
         }
-        attach(&target);
-        if let Some(group) = shown.tabGroup() {
+        attach(target);
+        if let Some(group) = shown.tabGroup()
+            && group
+                .selectedWindow()
+                .is_none_or(|current| !std::ptr::eq(Retained::as_ptr(&current), std::ptr::from_ref(shown)))
+        {
             group.setSelectedWindow(Some(shown));
         }
-        shown.makeKeyAndOrderFront(None);
-        for member in &members {
+        // Hide AppKit's tab bar before ordering front so it cannot flash over our tab strip.
+        hide_tab_bar(shown);
+        if !shown.isKeyWindow() {
+            shown.makeKeyAndOrderFront(None);
+        }
+        for member in members {
             if member.label() != target.label() {
                 schedule_detach(member);
             }
@@ -305,7 +397,101 @@ pub fn sync_tab_group(
                 hide_tab_bar(window);
             }
         }
-    })
+    });
+}
+
+fn complete_pending_tab_switch(
+    generation: u64,
+    members: &[WebviewWindow],
+    anchor: &WebviewWindow,
+    target: &WebviewWindow,
+) {
+    let pending = PENDING_TAB_SWITCH.with(|slot| PendingTabSwitch::take_matching(&mut slot.borrow_mut(), generation));
+    let Some(pending) = pending else { return };
+    switch_tab_group_now(members, anchor, target);
+    // Restore occlusion detection only after `target` is visible on screen so WebKit does not
+    // bounce `ActivityState::IsVisible` through `false` -> `true`.
+    pending.finish(|webview| set_window_occlusion_detection_enabled(webview, true));
+}
+
+/// Adds `members` to the existing anchor's native tab group and shows `selected`.
+///
+/// Inactive macOS tabs are occluded (and detached after `DETACH_BACKGROUND_TAB_AFTER`), so WebKit
+/// suspends compositing and frees or marks their GPU backing stores volatile. When switching to an
+/// occluded tab from off the main thread, re-attach and temporarily wake its WKWebView, waiting for
+/// one presentation commit (bounded by `TAB_PREWARM_TIMEOUT`) before swapping windows so the
+/// incoming tab paints complete on the first visible frame.
+pub fn sync_tab_group(
+    members: Vec<WebviewWindow>,
+    anchor: &WebviewWindow,
+    selected: &WebviewWindow,
+) -> tauri::Result<()> {
+    let anchor = anchor.clone();
+    let target = selected.clone();
+    if MainThreadMarker::new().is_some() {
+        cancel_pending_tab_switch();
+        switch_tab_group_now(&members, &anchor, &target);
+        return Ok(());
+    }
+
+    let members_for_setup = members.clone();
+    let anchor_for_setup = anchor.clone();
+    let target_for_setup = target.clone();
+    let outcome = on_main(selected, move || {
+        cancel_pending_tab_switch();
+        let Some(shown) = native(&target_for_setup) else { return PrewarmOutcome::Switched };
+        let Some(anchor_window) = native(&anchor_for_setup) else { return PrewarmOutcome::Switched };
+        let all_grouped = members_for_setup.iter().all(|m| native(m).is_some_and(|w| same_group(anchor_window, w)));
+        let occluded = !shown.occlusionState().contains(NSWindowOcclusionState::Visible);
+        if anchor_for_setup.label() != target_for_setup.label() && all_grouped && occluded {
+            // Match the currently visible tab's frame first (outside native fullscreen) so both
+            // re-attached views and WebKit's pre-warm render at the exact post-swap size.
+            let reference = shown.tabGroup().and_then(|group| group.selectedWindow());
+            let reference_window: &NSWindow = reference.as_deref().unwrap_or(anchor_window);
+            let in_fullscreen = reference_window.styleMask().contains(NSWindowStyleMask::FullScreen)
+                || shown.styleMask().contains(NSWindowStyleMask::FullScreen);
+            let reference_frame = reference_window.frame();
+            if !in_fullscreen && frames_differ(shown.frame(), reference_frame) {
+                shown.setFrame_display(reference_frame, false);
+            }
+
+            attach(&target_for_setup);
+            if let Some(webview) = background_tab::web_view(shown)
+                && webview_supports_prewarm(&webview)
+            {
+                let generation = next_switch_generation();
+                let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
+                set_window_occlusion_detection_enabled(&webview, false);
+                PENDING_TAB_SWITCH.with(|slot| {
+                    *slot.borrow_mut() =
+                        Some(PendingTabSwitch { generation, webview: webview.clone(), done: Some(done_tx) });
+                });
+
+                let cb_members = members_for_setup.clone();
+                let cb_anchor = anchor_for_setup.clone();
+                let cb_target = target_for_setup.clone();
+                let block = block2::RcBlock::new(move || {
+                    complete_pending_tab_switch(generation, &cb_members, &cb_anchor, &cb_target);
+                });
+                unsafe {
+                    let _: () = msg_send![&*webview, _doAfterNextPresentationUpdate: &*block];
+                }
+                return PrewarmOutcome::Waiting { generation, rx: done_rx };
+            }
+        }
+
+        switch_tab_group_now(&members_for_setup, &anchor_for_setup, &target_for_setup);
+        PrewarmOutcome::Switched
+    })?;
+
+    if let PrewarmOutcome::Waiting { generation, rx } = outcome
+        && rx.recv_timeout(TAB_PREWARM_TIMEOUT).is_err()
+    {
+        on_main(selected, move || {
+            complete_pending_tab_switch(generation, &members, &anchor, &target);
+        })?;
+    }
+    Ok(())
 }
 
 pub fn fullscreen_in_background(window: &WebviewWindow) -> bool {
@@ -322,6 +508,7 @@ pub fn fullscreen_in_background(window: &WebviewWindow) -> bool {
 pub fn move_tab_to_new_window(window: &WebviewWindow) -> tauri::Result<()> {
     let target = window.clone();
     on_main(window, move || {
+        cancel_pending_tab_switch();
         let Some(native) = native(&target) else { return };
         attach(&target);
         if native.tabbedWindows().is_some_and(|tabs| tabs.count() > 1) {
@@ -340,6 +527,7 @@ pub fn hide_windows(windows: Vec<WebviewWindow>) {
     }
     let first = windows[0].clone();
     let _ = on_main(&first, move || {
+        cancel_pending_tab_switch();
         for window in &windows {
             if window.is_fullscreen().unwrap_or(false) {
                 continue;
@@ -359,11 +547,20 @@ fn has_tab_bar(view: &objc2_app_kit::NSView) -> bool {
 /// Hides AppKit's tab bar, which a window shows while its group has more than one tab. It moves to
 /// whichever tab is shown and comes back when the group changes, so this runs after each change.
 pub fn hide_tab_bar(window: &NSWindow) {
-    for accessory in window.titlebarAccessoryViewControllers().iter() {
-        if !accessory.isHidden() && has_tab_bar(&accessory.view()) {
-            accessory.setHidden(true);
-        }
+    let needs_hide = window
+        .titlebarAccessoryViewControllers()
+        .iter()
+        .any(|accessory| !accessory.isHidden() && has_tab_bar(&accessory.view()));
+    if !needs_hide {
+        return;
     }
+    without_animation(|| {
+        for accessory in window.titlebarAccessoryViewControllers().iter() {
+            if !accessory.isHidden() && has_tab_bar(&accessory.view()) {
+                accessory.setHidden(true);
+            }
+        }
+    });
 }
 
 type ShouldTerminate = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> usize;
@@ -424,7 +621,62 @@ pub fn native_modal_open() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::BackgroundTabs;
+    use super::{BackgroundTabs, PendingTabSwitch, frames_differ};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+    #[test]
+    fn frames_differ_detects_origin_and_size_changes() {
+        let base = NSRect::new(NSPoint::new(10.0, 20.0), NSSize::new(1200.0, 800.0));
+        assert!(!frames_differ(base, base));
+        assert!(frames_differ(base, NSRect::new(NSPoint::new(11.0, 20.0), NSSize::new(1200.0, 800.0))));
+        assert!(frames_differ(base, NSRect::new(NSPoint::new(10.0, 20.0), NSSize::new(1400.0, 800.0))));
+        assert!(frames_differ(base, NSRect::new(NSPoint::new(10.0, 20.0), NSSize::new(1200.0, 900.0))));
+    }
+
+    #[test]
+    fn pending_tab_switch_completes_once_and_ignores_stale_generations() {
+        let (tx1, rx1) = std::sync::mpsc::sync_channel(1);
+        let mut slot = Some(PendingTabSwitch { generation: 1, webview: "tab-a", done: Some(tx1) });
+
+        // Wrong generation leaves the active switch intact.
+        assert!(PendingTabSwitch::take_matching(&mut slot, 2).is_none());
+        assert!(slot.is_some());
+
+        // Matching generation takes it once, restores occlusion detection, and signals the waiter.
+        let mut restored = Vec::new();
+        let taken = PendingTabSwitch::take_matching(&mut slot, 1).expect("matching generation");
+        taken.finish(|w| restored.push(*w));
+        assert_eq!(restored, vec!["tab-a"]);
+        assert!(rx1.try_recv().is_ok());
+
+        // A late timeout or duplicate callback for the same generation is a no-op.
+        assert!(PendingTabSwitch::take_matching(&mut slot, 1).is_none());
+    }
+
+    #[test]
+    fn superseding_pending_tab_switch_restores_previous_webview_and_unblocks_waiter() {
+        let (tx1, rx1) = std::sync::mpsc::sync_channel(1);
+        let (tx2, rx2) = std::sync::mpsc::sync_channel(1);
+        let mut slot = Some(PendingTabSwitch { generation: 1, webview: "tab-b", done: Some(tx1) });
+
+        // Rapid second switch cancels tab-b before registering tab-c.
+        let mut restored = Vec::new();
+        if let Some(prev) = slot.take() {
+            prev.finish(|w| restored.push(*w));
+        }
+        slot = Some(PendingTabSwitch { generation: 2, webview: "tab-c", done: Some(tx2) });
+
+        assert_eq!(restored, vec!["tab-b"]);
+        assert!(rx1.try_recv().is_ok());
+        // Late presentation callback for tab-b must not touch tab-c.
+        assert!(PendingTabSwitch::take_matching(&mut slot, 1).is_none());
+        assert!(rx2.try_recv().is_err());
+
+        // tab-c completes normally.
+        PendingTabSwitch::take_matching(&mut slot, 2).unwrap().finish(|w| restored.push(*w));
+        assert_eq!(restored, vec!["tab-b", "tab-c"]);
+        assert!(rx2.try_recv().is_ok());
+    }
 
     #[test]
     fn repeated_schedule_keeps_the_first_generation() {

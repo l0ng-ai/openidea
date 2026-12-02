@@ -10,7 +10,7 @@ import { basename, isTypeKind, relDir, symbolDisplayName } from "../common/open"
 import { byScore, matchText } from "../common/rank";
 import { wordMatch } from "@/ui";
 
-export type SeTab = "all" | "classes" | "files" | "symbols" | "actions" | "text" | SearchCategoryId;
+export type SeTab = "all" | "classes" | "files" | "symbols" | "endpoints" | "actions" | "text" | SearchCategoryId;
 export const isCustomTab = (tab: string): tab is SearchCategoryId => tab.startsWith("plugin:");
 export function searchTabs(): ReadonlyArray<{ id: SeTab; label: string }> {
   return [...TABS, ...searchCategories().map((c) => ({ id: c.id, label: c.title }))];
@@ -34,6 +34,7 @@ export const TABS: ReadonlyArray<{ id: SeTab; label: string }> = [
   { id: "classes", label: "Classes" },
   { id: "files", label: "Files" },
   { id: "symbols", label: "Symbols" },
+  { id: "endpoints", label: "Endpoints" },
   { id: "actions", label: "Actions" },
   { id: "text", label: "Text" },
 ];

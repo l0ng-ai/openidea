@@ -135,6 +135,8 @@ export interface LogLevelColorsValid {
 export interface BuildSettingsValid {
   openToolWindow: BuildToolWindowWhen;
   focusToolWindow: BuildToolWindowWhen;
+  /** Build an Xcode project in the background until it has a build log for code insight. */
+  xcodeIndexBuild: boolean;
 }
 
 export interface ConsoleSettingsValid {
@@ -390,6 +392,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
   build: {
     openToolWindow: "always",
     focusToolWindow: "never",
+    xcodeIndexBuild: true,
   },
   console: {
     softWrap: false,
@@ -608,6 +611,7 @@ export function validateBuild(raw: unknown): BuildSettingsValid {
   return {
     openToolWindow: oneOf(v.openToolWindow, when, d.openToolWindow),
     focusToolWindow: oneOf(v.focusToolWindow, when, d.focusToolWindow),
+    xcodeIndexBuild: bool(v.xcodeIndexBuild, d.xcodeIndexBuild),
   };
 }
 
@@ -837,9 +841,13 @@ export function useWorkflowSettings<T>(select: (s: WorkflowSettings) => T): T {
   });
 }
 
-/** Main menu entries (submenu and action ids) left out while Settings › Git › Enable Git integration is off. */
-export function hiddenMenuEntries(settings: WorkflowSettings = workflowSettings()): string[] {
-  return settings.vcs.git.enabled ? [] : ["git", "vcs.cloneProject"];
+/**
+ * Main menu entries (submenu and action ids) left out while Settings › Git › Enable Git integration
+ * is off. A project with a working copy of another system (`otherVcs`) keeps the version control menu.
+ */
+export function hiddenMenuEntries(settings: WorkflowSettings = workflowSettings(), otherVcs = false): string[] {
+  if (settings.vcs.git.enabled) return [];
+  return otherVcs ? ["vcs.cloneProject"] : ["git", "vcs.cloneProject"];
 }
 
 /** Calls `listener` whenever a section changes (deep-compared by JSON), not initially. */

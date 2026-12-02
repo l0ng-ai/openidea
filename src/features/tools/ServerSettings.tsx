@@ -343,6 +343,33 @@ function ExecutableRow({ tool, pending }: { tool: ToolInfo; pending: boolean }) 
   );
 }
 
+function VueVersionRow() {
+  const form = useSettingsForm();
+  const key = "toolDownloads.vueLanguageServerVersion";
+  const version = form.useValue(key) as string | undefined;
+  return (
+    <Field<string>
+      label="Vue Language Server version"
+      value={version}
+      format={(value) => value ?? ""}
+      parse={(text) => {
+        const value = text.trim();
+        if (!value) return null;
+        if (
+          value === "latest" ||
+          value === "3.0.x" ||
+          /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(value)
+        )
+          return value;
+        throw new Error(tx("Enter latest, 3.0.x, or an exact Vue Language Server version."));
+      }}
+      onChange={(value) => form.set(key, value)}
+      placeholder={tx("Auto-detect")}
+      hint={<T>Auto uses 3.0.x for Vue 2 projects and the latest release for Vue 3.</T>}
+    />
+  );
+}
+
 /** Debug adapters: only where the executable is. */
 export function ToolSettings({ tool }: { tool: ToolInfo }) {
   return (
@@ -383,6 +410,7 @@ export function ServerSettings({ tool, pending }: { tool: ToolInfo; pending: boo
     <div className={styles.form}>
       <Section title="Executable">
         <ExecutableRow tool={tool} pending={pending} />
+        {tool.name === "vue-language-server" && <VueVersionRow />}
         {custom && (
           <>
             <Row label="Languages" htmlFor={languagesId}>

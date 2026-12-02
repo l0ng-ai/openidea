@@ -35,6 +35,19 @@ describe("emmet context", () => {
     });
   });
 
+  it("expands markup in Razor views, not in their C# or Razor comments", () => {
+    expect(syntaxAt("razor", "@model HomeModel\n<div>\n  ul>li")).toEqual({ type: "markup", syntax: "html" });
+    expect(syntaxAt("razor", "@foreach (var x in xs) {\n    <li>\n      span.name")).toEqual({
+      type: "markup",
+      syntax: "html",
+    });
+    expect(syntaxAt("razor", "@section Scripts {\n  script:src")).toEqual({ type: "markup", syntax: "html" });
+    expect(syntaxAt("razor", "@{\n    var items = list")).toBeNull();
+    expect(syntaxAt("razor", "@{\n    <p></p>\n    foo")).toBeNull();
+    expect(syntaxAt("razor", "<p>@Model.Na")).toBeNull();
+    expect(syntaxAt("razor", "@* todo: nav")).toBeNull();
+  });
+
   it("uses stylesheet syntax inside rules and <style>", () => {
     expect(syntaxAt("css", ".a {\n  m10")).toEqual({ type: "stylesheet", syntax: "css" });
     expect(syntaxAt("css", "m10")).toBeNull();

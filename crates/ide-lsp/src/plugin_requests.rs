@@ -48,7 +48,7 @@ impl LspManager {
             .lock()
             .iter()
             .filter(|s| s.name == server)
-            .filter_map(|s| s.running().map(|run| Target { server: s.clone(), run }))
+            .filter_map(|s| s.running().map(|run| Target::new(s.clone(), run)))
             .collect();
         let at = running.iter().position(|t| t.server.root == root).unwrap_or(0);
         if running.is_empty() {
