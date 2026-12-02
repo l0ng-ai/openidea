@@ -173,12 +173,36 @@ function groupedEntries(catalog: readonly GeneratorInfo[], query: string) {
       entry =
         xcodeListed || !(xcodeMatches || matches(g))
           ? null
-          : { ...g, id: XCODE_ENTRY, name: "Xcode Project", icon: "project-apple-app" };
+          : { ...g, id: XCODE_ENTRY, name: "Xcode Project", icon: "project-xcode" };
       xcodeListed ||= entry !== null;
     } else if (!matches(g)) entry = null;
     if (entry) groups.set(g.group, [...(groups.get(g.group) ?? []), entry]);
   }
   return [...groups];
+}
+
+let xcodeIcon: Promise<string | null> | null = null;
+
+/**
+ * The installed Xcode's own app icon, read at runtime (no Apple artwork ships), or the Simple
+ * Icons glyph without Xcode or off macOS.
+ */
+function XcodeIcon() {
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isTauri()) return;
+    let live = true;
+    xcodeIcon ??= commands.xcodeAppIcon().catch(() => null);
+    void xcodeIcon.then((icon) => live && setSrc(icon));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return src ? (
+    <img src={src} width={16} height={16} alt="" className={styles.appIcon} />
+  ) : (
+    <Icon name="project-xcode" />
+  );
 }
 
 const REMEMBERED_KEY = "openidea.newProject.remembered";
@@ -578,7 +602,7 @@ export function NewProjectDialog({
                     : setSelected(g.id)
                 }
               >
-                <Icon name={hasIcon(g.icon) ? g.icon : "folder"} />
+                {g.id === XCODE_ENTRY ? <XcodeIcon /> : <Icon name={hasIcon(g.icon) ? g.icon : "folder"} />}
                 <span>{tx(g.name)}</span>
               </button>
             ))}

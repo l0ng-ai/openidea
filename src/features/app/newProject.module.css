@@ -45,6 +45,9 @@
   font: inherit;
   text-align: left;
 }
+.appIcon {
+  flex: none;
+}
 .entry > span {
   min-width: 0;
   overflow: hidden;

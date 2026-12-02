@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   open: vi.fn(),
   detect: vi.fn(),
+  tauri: false,
+  xcodeIcon: vi.fn(),
 }));
 const empty: GeneratorInfo = {
   id: "empty",
@@ -86,6 +88,7 @@ vi.mock("@/platform/ipc", async (original) => {
   const actual = await original<typeof import("@/platform/ipc")>();
   return {
     ...actual,
+    isTauri: () => mocks.tauri,
     commands: {
       ...actual.commands,
       scaffoldCatalog: () => Promise.resolve([empty, dotnet, appleApp, appleFramework]),
@@ -94,6 +97,7 @@ vi.mock("@/platform/ipc", async (original) => {
       scaffoldFreeName: mocks.freeName,
       scaffoldTargetTaken: mocks.taken,
       scaffoldCreate: mocks.create,
+      xcodeAppIcon: mocks.xcodeIcon,
     },
   };
 });
@@ -259,6 +263,28 @@ describe("File › New Project… Xcode Project", () => {
     expect(screen.getByRole("option", { name: "Framework" })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Filter templates"), { target: { value: "zzz" } });
     expect(screen.getByText("No templates match the filter")).toBeInTheDocument();
+  });
+
+  it("shows the installed Xcode's icon on the entry, else the Xcode glyph", async () => {
+    render(<NewProjectOverlay />);
+    act(() => showNewProject());
+    const entry = await screen.findByRole("option", { name: "Xcode Project" });
+    // Outside the desktop app (and when Xcode is missing) the bundled glyph is drawn.
+    expect(entry.querySelector("img")).toBeNull();
+    expect(entry.querySelector("svg, [data-icon]")).not.toBeNull();
+    expect(mocks.xcodeIcon).not.toHaveBeenCalled();
+  });
+
+  it("asks the desktop app for the installed Xcode's icon", async () => {
+    mocks.tauri = true;
+    mocks.xcodeIcon.mockResolvedValue("data:image/png;base64,AAAA");
+    try {
+      render(<NewProjectDialog onClose={() => {}} />);
+      const entry = await screen.findByRole("option", { name: "Xcode Project" });
+      await waitFor(() => expect(entry.querySelector("img")).toHaveAttribute("src", "data:image/png;base64,AAAA"));
+    } finally {
+      mocks.tauri = false;
+    }
   });
 
   it("finds the Xcode Project entry by platform, framework and template words", async () => {

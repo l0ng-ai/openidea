@@ -2938,6 +2938,11 @@ export const commands = {
 	path: string,
 } | null>("wsl_resolve", { path }),
 	/**
+	 *  The active Xcode's app icon as a PNG `data:` URL (macOS), for the New Project wizard's Xcode
+	 *  Project entry; `None` without Xcode or elsewhere, and the wizard draws its own glyph.
+	 */
+	xcodeAppIcon: () => __TAURI_INVOKE<string | null>("xcode_app_icon"),
+	/**
 	 *  Writes the BSP config at the project root with `tool`, adds it to `.git/info/exclude`
 	 *  ([`exclude_from_git`]), then restarts the project's sourcekit-lsp so it reads it.
 	 */

@@ -73,6 +73,7 @@ const ICONS = {
   "project-apple-framework": "openidea/projects/appleFramework",
   "project-symfony": "brands/symfony",
   "project-vue": "brands/vue",
+  "project-xcode": "brands/xcode",
   "project-zig": "brands/zig",
   // Files & folders
   folder: "nodes/folder",
