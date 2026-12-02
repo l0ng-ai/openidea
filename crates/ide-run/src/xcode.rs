@@ -350,7 +350,8 @@ fn sh_quote(s: &str) -> String {
 /// app stays suspended until a debugger attaches; the script prints `<bundle id>: <pid>` for it
 /// (simctl prints that line too, but holds it back until it exits when its output is a pipe).
 /// `simctl` exits 0 however the app ended, so the run's exit status comes from the simulator's
-/// log ([`watch_exits`], [`report_exit`]).
+/// log, watched from the start so that it is connected by the launch ([`watch_exits`],
+/// [`report_exit`]).
 pub fn launch_script(
     build_args: &[String],
     udid: &str,
@@ -361,13 +362,17 @@ pub fn launch_script(
     let build: Vec<String> = build_args.iter().map(|a| sh_quote(a)).collect();
     let (udid, app, bundle_id) = (sh_quote(udid), sh_quote(&app.to_string_lossy()), sh_quote(bundle_id));
     format!(
-        "set -e\n\
+        "{watch}\
+         set -e\n\
          xcodebuild {} build\n\
          xcrun simctl bootstatus {udid} -b >/dev/null\n\
          open -a Simulator 2>/dev/null || open -a DeviceHub 2>/dev/null || true\n\
          xcrun simctl install {udid} {app}\n\
          set +e\n\
-         {watch}\
+         kill -0 $watcher 2>/dev/null || watch\n\
+         tries=0\n\
+         while [ ! -s \"$exits\" ] && [ $tries -lt 10 ]; do sleep 0.2; tries=$((tries + 1)); done\n\
+         touch \"$launched\"; tracked=$(grep -cF \"Now tracking process: [app<\"{bundle_id}\"(\" \"$exits\")\n\
          xcrun simctl launch --console-pty --terminate-running-process{wait} {udid} {bundle_id} \"$@\" &\n\
          launch=$!\n\
          trap 'stopped=1; kill -TERM $launch 2>/dev/null' INT TERM\n\
@@ -385,50 +390,53 @@ pub fn launch_script(
          {report}\
          exit $status\n",
         build.join(" "),
-        watch = watch_exits(&udid, &bundle_id),
+        watch = watch_exits(&udid),
         report = report_exit(&bundle_id),
         wait = if wait_for_debugger { " --wait-for-debugger" } else { "" },
         announce = if wait_for_debugger { announce_suspended(&udid, &bundle_id) } else { String::new() },
     )
 }
 
-/// Script lines that start recording how apps on the simulator end, before the launch: `simctl
-/// launch` exits 0 however the app ended, but the simulator's `runningboardd` logs each app's
-/// wait status (`[app<bundle id(…)>:pid] termination reported by launchd (domain, code, status)`).
-/// The launch waits until the log stream is connected (it printed its header), at most 2 s, and
-/// notes how many ends of the app it logged by then: those were earlier copies of the app.
-fn watch_exits(udid: &str, bundle_id: &str) -> String {
+/// Script lines that start, before the build, a `log stream` of the simulator's `runningboardd`
+/// (`udid` already quoted for `sh`): it logs each app it starts tracking (`Now tracking process:
+/// [app<bundle id(…)>:pid]`) and each app's wait status when it ends (`[app<bundle id(…)>:pid]
+/// termination reported by launchd (domain, code, status)`). `watch` starts it again before the
+/// launch when it ended (the simulator was not booted yet); the launch waits at most 2 s for it
+/// to connect (print its header). It is killed however the script ends, a Stop's SIGINT during
+/// the build included (a background job ignores SIGINT).
+fn watch_exits(udid: &str) -> String {
     format!(
         "exits=$(mktemp); launched=$(mktemp)\n\
-         xcrun simctl spawn {udid} log stream --style compact --predicate 'process == \"runningboardd\" AND eventMessage CONTAINS \"termination reported by launchd\"' >\"$exits\" 2>/dev/null &\n\
-         watcher=$!\n\
-         tries=0\n\
-         while [ ! -s \"$exits\" ] && [ $tries -lt 10 ]; do sleep 0.2; tries=$((tries + 1)); done\n\
-         before=$(grep -cF \"app<\"{bundle_id}\"(\" \"$exits\")\n"
+         watch() {{ xcrun simctl spawn {udid} log stream --style compact --predicate 'process == \"runningboardd\" AND (eventMessage CONTAINS \"termination reported by launchd\" OR eventMessage BEGINSWITH \"Now tracking process\")' >\"$exits\" 2>/dev/null & watcher=$!; }}\n\
+         watch\n\
+         trap 'kill $watcher 2>/dev/null; rm -f \"$exits\" \"$launched\"' EXIT\n\
+         trap 'trap - INT; kill -INT $$' INT\n\
+         trap 'trap - TERM; kill -TERM $$' TERM\n"
     )
 }
 
-/// Script lines that run after `simctl launch` ended without a Stop: they wait up to 5 s for
-/// the app's wait status (the first end of the app [`watch_exits`] logged after the launch) and
-/// make it the run's exit status. A signal ends
-/// the run with `128 + signal` and says so on stderr: `App terminated (SIGKILL)` for a kill
-/// (from the app switcher, say), else `App crashed (SIGTRAP)` followed, once the simulator wrote
-/// it (at most 10 s), by a link to the crash report for that pid.
+/// Script lines that run after `simctl launch` ended without a Stop: the app is the first copy
+/// of `bundle_id` (quoted for `sh`) the simulator started tracking after the launch began
+/// (`$tracked` copies before it); they wait up to 5 s each for it and for its wait status and make it the run's exit status. A signal ends the run with `128 + signal` and
+/// says so on stderr: `App terminated (SIGKILL)` for a kill (from the app switcher, say), else
+/// `App crashed (SIGTRAP)` followed, once the simulator wrote it (at most 10 s), by a link to
+/// the crash report for that pid.
 fn report_exit(bundle_id: &str) -> String {
     format!(
         "if [ -z \"$stopped\" ]; then\n\
          tries=0\n\
-         while [ \"$(grep -cF \"app<\"{bundle_id}\"(\" \"$exits\")\" -le \"$before\" ] && [ $tries -lt 25 ] && [ -z \"$stopped\" ]; do sleep 0.2; tries=$((tries + 1)); done\n\
-         line=$(grep -F \"app<\"{bundle_id}\"(\" \"$exits\" | sed -n \"$((before + 1))p\")\n\
-         pid=$(echo \"$line\" | sed -n 's/.*>:\\([0-9][0-9]*\\)].*/\\1/p')\n\
-         w=$(echo \"$line\" | sed -n 's/.*, \\([0-9][0-9]*\\))$/\\1/p')\n\
+         while [ \"$(grep -cF \"Now tracking process: [app<\"{bundle_id}\"(\" \"$exits\")\" -le \"$tracked\" ] && [ $tries -lt 25 ] && [ -z \"$stopped\" ]; do sleep 0.2; tries=$((tries + 1)); done\n\
+         pid=$(grep -F \"Now tracking process: [app<\"{bundle_id}\"(\" \"$exits\" | sed -n \"$((tracked + 1))p\" | sed -n 's/.*>:\\([0-9][0-9]*\\)].*/\\1/p')\n\
+         while [ -n \"$pid\" ] && ! grep -qF \">:$pid] termination reported by launchd\" \"$exits\" && [ $tries -lt 25 ] && [ -z \"$stopped\" ]; do sleep 0.2; tries=$((tries + 1)); done\n\
+         w=\n\
+         [ -z \"$pid\" ] || w=$(grep -F \">:$pid] termination reported by launchd\" \"$exits\" | tail -n 1 | sed -n 's/.*, \\([0-9][0-9]*\\))$/\\1/p')\n\
          if [ -n \"$w\" ] && [ $((w & 127)) -ne 0 ]; then\n\
          sig=$((w & 127)); status=$((128 + sig))\n\
          case $sig in\n\
          1|2|9|15) echo \"App terminated (SIG$(kill -l $sig))\" >&2 ;;\n\
          *) echo \"App crashed (SIG$(kill -l $sig))\" >&2\n\
          tries=0; report=\n\
-         while [ -z \"$report\" ] && [ -n \"$pid\" ] && [ $tries -lt 50 ] && [ -z \"$stopped\" ]; do\n\
+         while [ -z \"$report\" ] && [ $tries -lt 50 ] && [ -z \"$stopped\" ]; do\n\
          report=$(find \"$HOME/Library/Logs/DiagnosticReports\" -name '*.ips' -newer \"$launched\" -exec grep -lE \"\\\"pid\\\" *: *$pid[^0-9]\" {{}} + 2>/dev/null | head -n 1)\n\
          [ -n \"$report\" ] || {{ sleep 0.2; tries=$((tries + 1)); }}\n\
          done\n\
@@ -437,8 +445,7 @@ fn report_exit(bundle_id: &str) -> String {
          esac\n\
          elif [ -n \"$w\" ]; then status=$((w >> 8 & 255))\n\
          fi\n\
-         fi\n\
-         kill $watcher 2>/dev/null; rm -f \"$exits\" \"$launched\"\n"
+         fi\n"
     )
 }
 
@@ -1475,6 +1482,15 @@ mod tests {
             "xcrun",
             "[ \"$2\" = launch ] || exit 0\ntrap 'echo terminated >> \"$LOG\"; exit 0' TERM\nwhile :; do sleep 0.05; done\n",
         );
+        // The log stream runs alongside the other calls: it logs its arguments to its own file.
+        let xcrun = dir.path().join("xcrun");
+        let body = fs::read_to_string(&xcrun).unwrap().replacen(
+            "#!/bin/sh\n",
+            "#!/bin/sh\n[ \"$2\" != spawn ] || { printf ' [%s]' \"$@\" > \"$LOG.spawn\"; echo 'Filtering the log data'; \
+             while :; do sleep 0.05; done; }\n",
+            1,
+        );
+        fs::write(&xcrun, body).unwrap();
         let build = ["-project".to_owned(), "My App.xcodeproj".to_owned(), "-scheme".to_owned(), "It's".to_owned()];
         let script = launch_script(&build, "U1", Path::new("/dd/My App.app"), "dev.example.App", false);
         let mut child = std::process::Command::new("/bin/sh")
@@ -1497,10 +1513,14 @@ mod tests {
              xcrun [simctl] [bootstatus] [U1] [-b]\n\
              open [-a] [Simulator]\n\
              xcrun [simctl] [install] [U1] [/dd/My App.app]\n\
-             xcrun [simctl] [spawn] [U1] [log] [stream] [--style] [compact] [--predicate] \
-             [process == \"runningboardd\" AND eventMessage CONTAINS \"termination reported by launchd\"]\n\
              xcrun [simctl] [launch] [--console-pty] [--terminate-running-process] [U1] [dev.example.App] [--greeting] [hi there]\n\
              terminated\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("log.spawn")).unwrap(),
+            " [simctl] [spawn] [U1] [log] [stream] [--style] [compact] [--predicate] \
+             [process == \"runningboardd\" AND (eventMessage CONTAINS \"termination reported by launchd\" \
+             OR eventMessage BEGINSWITH \"Now tracking process\")]"
         );
     }
 
@@ -1692,14 +1712,18 @@ mod tests {
         };
         stub("xcodebuild", "");
         stub("open", "");
-        // `log stream` prints its header with the end of a copy of the app logged before the
-        // launch, then, once the app was launched, `$EXIT_LINE`; the crashed app's report (and
-        // one of another pid) show up in the reports folder.
+        // `log stream` prints its header and an earlier copy of the app (pid 40); once the app
+        // was launched, its start (pid 42), the end of the earlier copy (the install closed it)
+        // and `$EXIT_LINE`. The crashed app's report (and one of another pid) show up in the
+        // reports folder.
         stub(
             "xcrun",
             "case \"$2\" in\n\
-             spawn) printf 'Filtering the log data\\n[app<dev.example.App((null))>:40] termination reported by launchd (2, 9, 9)\\n'\n\
+             spawn) echo $$ > \"$HOME/watcher\"\n\
+             printf 'Filtering the log data\\nNow tracking process: [app<dev.example.App((null))>:40]\\n'\n\
              while [ ! -f \"$HOME/launched\" ]; do sleep 0.05; done\n\
+             printf 'Now tracking process: [app<dev.example.App((null))>:42]\\n'\n\
+             printf '[app<dev.example.App((null))>:40] termination reported by launchd (2, 9, 9)\\n'\n\
              [ -z \"$EXIT_LINE\" ] || echo \"$EXIT_LINE\"\n\
              while :; do sleep 0.05; done ;;\n\
              launch) touch \"$HOME/launched\"; echo 'Fatal error: Index out of range' >&2\n\
@@ -1723,6 +1747,7 @@ mod tests {
                 .env("REPORT", report)
                 .output()
                 .unwrap();
+            assert_ended(&dir.path().join("watcher"));
             (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
         };
         let ended =
@@ -1748,5 +1773,62 @@ mod tests {
         assert_eq!(run(&ended(3 << 8), ""), (Some(3), "Fatal error: Index out of range\n".to_owned()));
         assert_eq!(run(&ended(0), ""), (Some(0), "Fatal error: Index out of range\n".to_owned()));
         assert_eq!(run("", ""), (Some(0), "Fatal error: Index out of range\n".to_owned()));
+    }
+
+    /// Waits up to 2 s for the process whose pid `file` holds to be gone.
+    #[cfg(unix)]
+    fn assert_ended(file: &Path) {
+        let pid: i32 = fs::read_to_string(file).unwrap().trim().parse().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(std::time::Instant::now() < deadline, "the log stream {pid} outlived the run");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// The log stream starts before the build and ends with the run however it ends: a failed
+    /// build, or a Stop (SIGINT to the run's process group, which a background job ignores)
+    /// during the build. The run still ends as the build did.
+    #[cfg(unix)]
+    #[test]
+    fn the_log_stream_ends_with_a_failed_or_stopped_build() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let dir = tempfile::tempdir().unwrap();
+        let stub = |tool: &str, body: &str| {
+            let path = dir.path().join(tool);
+            fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        stub("xcrun", "[ \"$2\" = spawn ] || exit 0\necho $$ > \"$HOME/watcher\"\nwhile :; do sleep 0.05; done\n");
+        stub(
+            "xcodebuild",
+            "while [ ! -f \"$HOME/watcher\" ]; do sleep 0.02; done\ntouch \"$HOME/building\"\n[ -z \"$FAIL\" ] || exit 65\nwhile :; do sleep 0.05; done\n",
+        );
+        let script = launch_script(&[], "U1", Path::new("/dd/A.app"), "dev.example.App", false);
+        let run = |fail: &str| {
+            let _ = fs::remove_file(dir.path().join("building"));
+            let _ = fs::remove_file(dir.path().join("watcher"));
+            std::process::Command::new("/bin/sh")
+                .args(["-c", &script, "xcode-run"])
+                .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+                .env("HOME", dir.path())
+                .env("FAIL", fail)
+                .process_group(0)
+                .spawn()
+                .unwrap()
+        };
+
+        assert_eq!(run("1").wait().unwrap().code(), Some(65));
+        assert_ended(&dir.path().join("watcher"));
+
+        let mut child = run("");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !dir.path().join("building").exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGINT) };
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGINT));
+        assert_ended(&dir.path().join("watcher"));
     }
 }
