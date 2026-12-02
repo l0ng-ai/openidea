@@ -1430,6 +1430,10 @@ pub struct CustomColorScheme {
 pub struct EditorSettings {
     pub font_family: String,
     pub font_size: f32,
+    /// Largest document (in MiB) eligible for syntax analysis and language-server features.
+    #[serde(deserialize_with = "code_insight_limit_mb")]
+    #[specta(type = u8)]
+    pub max_code_insight_file_size_mb: u8,
     pub line_height: f32,
     pub tab_size: u32,
     pub insert_spaces: bool,
@@ -1483,11 +1487,23 @@ pub struct EditorSettings {
     pub encodings: EncodingSettings,
 }
 
+pub const DEFAULT_CODE_INSIGHT_LIMIT_MB: u8 = 5;
+pub const MAX_CODE_INSIGHT_LIMIT_MB: u8 = 50;
+
+fn code_insight_limit_mb<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?
+        .as_u64()
+        .and_then(|n| u8::try_from(n).ok())
+        .filter(|n| (1..=MAX_CODE_INSIGHT_LIMIT_MB).contains(n))
+        .unwrap_or(DEFAULT_CODE_INSIGHT_LIMIT_MB))
+}
+
 impl Default for EditorSettings {
     fn default() -> Self {
         Self {
             font_family: "JetBrains Mono".into(),
             font_size: 13.0,
+            max_code_insight_file_size_mb: DEFAULT_CODE_INSIGHT_LIMIT_MB,
             line_height: 22.0,
             tab_size: 4,
             insert_spaces: true,

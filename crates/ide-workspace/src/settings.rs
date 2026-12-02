@@ -1207,6 +1207,25 @@ mod tests {
     }
 
     #[test]
+    fn code_insight_limit_validates_both_layers_and_survives_reload() {
+        let cfg = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(cfg.path(), Some(project.path()));
+        let key = "editor.maxCodeInsightFileSizeMb";
+        let limit = |s: Settings| serde_json::to_value(s).unwrap()["editor"]["maxCodeInsightFileSizeMb"].clone();
+        assert_eq!(limit(store.effective()), json!(5));
+        assert_eq!(limit(store.set(SettingsScope::Global, key, json!(1)).unwrap()), json!(1));
+        assert_eq!(limit(store.set(SettingsScope::Project, key, json!(50)).unwrap()), json!(50));
+        store.set(SettingsScope::Project, "editor.tabSize", json!(8)).unwrap();
+        for bad in [json!(0), json!(51), json!(1.5), json!("10")] {
+            let settings = store.set(SettingsScope::Project, key, bad).unwrap();
+            assert_eq!(settings.editor.tab_size, 8);
+            assert_eq!(limit(settings), json!(5));
+        }
+        assert_eq!(limit(SettingsStore::load(cfg.path(), Some(project.path())).effective()), json!(5));
+    }
+
+    #[test]
     fn unset_settings_keep_their_defaults_json_shape() {
         // `SettingsStore::set` validates a key path against this JSON: a new field that
         // serializes away when unset (`skip_serializing_if`) cannot be written.
