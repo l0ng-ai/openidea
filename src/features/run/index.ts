@@ -20,6 +20,7 @@ import {
   provideRunConfigurationLookup,
   provideRunOutput,
   registerMenuGroup,
+  registerMenuSlotItem,
   registerOverlay,
   registerRunAnythingProvider,
   registerRunConfigType,
@@ -89,7 +90,7 @@ import {
 import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
 import { registerFlutterBuildActions } from "./flutterBuild";
 import { selectCMakeProfile, toggleCMakeProfiles } from "./CMakeProfileChooser";
-import { reloadCMakeProjects } from "./cmake";
+import { cmakeConfigureConfigs, reloadCMakeProject, reloadCMakeProjects } from "./cmake";
 import { registerXcodeCleanActions } from "./xcodeClean";
 import { npmGutter } from "./npmGutter";
 import { launchSettingsGutter } from "./launchSettingsGutter";
@@ -329,6 +330,66 @@ async function flutterAttachSelected() {
   await executeAction("debug.startConfig", { ...config, params: { ...config.params, request: "attach" } });
 }
 
+/** The native Build menu's CMake submenu (`ide_host::menu::DYNAMIC_CMAKE_BUILD`). */
+const CMAKE_BUILD_SLOT = "cmakeBuild";
+
+/**
+ * Lists Reload CMake Project, Reset Cache and Reload and CMake Settings in Build › CMake while the
+ * project has CMake configure configurations: the title-bar switcher only shows with a profile.
+ */
+function syncCMakeBuildMenu(): () => void {
+  let inMenu: (() => void)[] = [];
+  const sync = () => {
+    const cmake = cmakeConfigureConfigs(useRun.getState().configs).length > 0;
+    if (cmake === inMenu.length > 0) return;
+    inMenu.forEach((d) => d());
+    inMenu = cmake
+      ? [
+          registerMenuSlotItem(CMAKE_BUILD_SLOT, { action: "run.cmakeReload", label: "Reload CMake Project" }),
+          registerMenuSlotItem(CMAKE_BUILD_SLOT, {
+            action: "run.cmakeResetCache",
+            label: "Reset Cache and Reload CMake Project",
+          }),
+          registerMenuSlotItem(CMAKE_BUILD_SLOT, { action: "run.cmakeSettings", label: "CMake Settings…" }),
+        ]
+      : [];
+  };
+  sync();
+  const off = useRun.subscribe((s, old) => {
+    if (s.configs !== old.configs) sync();
+  });
+  return () => {
+    off();
+    inMenu.forEach((d) => d());
+  };
+}
+
+/** Reload CMake Project / Reset Cache and Reload: configure the active profile again, in the Run window. */
+async function reloadCMake(resetCache: boolean) {
+  const root = useProject.getState().project?.root;
+  if (!root) return;
+  await ensureConfigs();
+  try {
+    const count = await reloadCMakeProject(
+      root,
+      useRun.getState().configs,
+      (config) => startRun(config),
+      (buildDir) => call(commands.cmakeResetCache(buildDir)),
+      resetCache,
+    );
+    if (!count)
+      notifications().notify({
+        group: "run",
+        level: "info",
+        title: "No CMake project",
+        body: "This project has no CMakeLists.txt to configure, or its CMake profiles are all disabled.",
+        key: "cmake-reload",
+      });
+  } catch (e) {
+    notifications().notify({ level: "error", title: "Cannot reload the CMake project", body: String(e) });
+  }
+}
+
 function nothingToRun() {
   notifications().notify({
     group: "run",
@@ -494,6 +555,7 @@ export function activate(): () => void {
     registerSwiftPackageActions(),
     registerFlutterBuildActions(),
     registerXcodeCleanActions(),
+    syncCMakeBuildMenu(),
     registerCocoaPodsActions(),
     registerRunTabActions(),
     registerComposerInstall(),
@@ -674,6 +736,21 @@ export function activate(): () => void {
         title: "CMake Settings…",
         category: "Run",
         run: () => void executeAction("file.settings", "build.cmake"),
+      },
+      {
+        id: "run.cmakeReload",
+        title: "Reload CMake Project",
+        category: "Build",
+        icon: "refresh",
+        keywords: ["cmake", "configure", "reload", "compile_commands"],
+        run: () => void reloadCMake(false),
+      },
+      {
+        id: "run.cmakeResetCache",
+        title: "Reset Cache and Reload CMake Project",
+        category: "Build",
+        keywords: ["cmake", "cache", "CMakeCache.txt", "clean", "reconfigure"],
+        run: () => void reloadCMake(true),
       },
       {
         id: "run.flutterChooseDevice",

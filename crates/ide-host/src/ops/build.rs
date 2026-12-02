@@ -238,6 +238,32 @@ pub async fn cmake_cache(
     .await
 }
 
+/// Build › CMake › Reset Cache and Reload: deletes `CMakeCache.txt` and `CMakeFiles` of `build_dir`
+/// (relative to the project, or absolute) for good — they are build output, so neither the Trash
+/// nor Local History keeps them — and returns the build type the cache held (empty when none), for
+/// the configure that follows to keep it. Nothing else in the directory is touched.
+#[command(trust = trusted)]
+pub async fn cmake_reset_cache(host: &Host, window: &str, build_dir: String) -> IdeResult<String> {
+    let root = host.project(window)?.root.clone();
+    blocking(move || reset_cmake_cache(&root.join(build_dir.trim()))).await
+}
+
+fn reset_cmake_cache(build: &std::path::Path) -> IdeResult<String> {
+    let cache = build.join("CMakeCache.txt");
+    let build_type = std::fs::read_to_string(&cache)
+        .ok()
+        .and_then(|text| ide_run::cmake_cache::parse(&text).into_iter().find(|e| e.name == "CMAKE_BUILD_TYPE"))
+        .map(|e| e.value)
+        .unwrap_or_default();
+    let gone = |r: std::io::Result<()>| match r {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(ide_core::IdeError::from(e)),
+        _ => Ok(()),
+    };
+    gone(std::fs::remove_file(&cache))?;
+    gone(std::fs::remove_dir_all(build.join("CMakeFiles")))?;
+    Ok(build_type)
+}
+
 /// One tool of a toolchain as Settings › Toolchains shows it: the executable used (chosen, from the
 /// MinGW directory, else found on `PATH`) and its version, or why it cannot be used.
 #[derive(Clone, Debug, Default, serde::Serialize, specta::Type)]
@@ -1871,6 +1897,7 @@ ide_command::domain!(
     build_sync,
     cmake_cache,
     cmake_profiles,
+    cmake_reset_cache,
     gradle_dependencies,
     gradle_link_projects,
     gradle_published_catalog,
@@ -1883,3 +1910,25 @@ ide_command::domain!(
     toolchain_check,
     toolchains_detect,
 );
+
+#[cfg(test)]
+mod cmake_reset_tests {
+    use super::reset_cmake_cache;
+
+    #[test]
+    fn resetting_deletes_the_cache_and_returns_its_build_type() {
+        let dir = tempfile::tempdir().unwrap();
+        let build = dir.path();
+        std::fs::write(build.join("CMakeCache.txt"), "CMAKE_BUILD_TYPE:STRING=Release\nFOO:BOOL=ON\n").unwrap();
+        std::fs::create_dir_all(build.join("CMakeFiles/app.dir")).unwrap();
+        std::fs::write(build.join("CMakeFiles/app.dir/main.o"), b"o").unwrap();
+        std::fs::write(build.join("app"), b"bin").unwrap();
+        assert_eq!(reset_cmake_cache(build).unwrap(), "Release");
+        assert!(!build.join("CMakeCache.txt").exists());
+        assert!(!build.join("CMakeFiles").exists());
+        assert!(build.join("app").exists(), "other build output stays");
+        // Nothing left to delete: not an error, and no build type.
+        assert_eq!(reset_cmake_cache(build).unwrap(), "");
+        assert_eq!(reset_cmake_cache(&build.join("never-configured")).unwrap(), "");
+    }
+}
