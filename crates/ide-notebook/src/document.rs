@@ -147,7 +147,11 @@ impl NotebookDocument {
 
     pub fn from_text(path: PathBuf, text: String) -> IdeResult<Self> {
         let text: Arc<str> = text.into();
-        let (root, prefix, suffix) = Node::parse(text.clone())?;
+        // An empty file (New File named `x.ipynb`, `touch`) opens as an empty notebook, as in
+        // PyCharm; it is written as one once edited and saved.
+        let parsed =
+            if text.trim_start_matches('\u{feff}').trim().is_empty() { EMPTY_NOTEBOOK.into() } else { text.clone() };
+        let (root, prefix, suffix) = Node::parse(parsed)?;
         validate_notebook(&root)?;
         let nodes = root.get("cells").and_then(Node::array).expect("validated cells");
         let mut persisted = HashMap::<String, usize>::new();
@@ -364,6 +368,9 @@ fn source(node: &Node) -> IdeResult<String> {
         None => Err(IdeError::invalid("Notebook cell source is missing")),
     }
 }
+
+/// What an empty `.ipynb` file reads as, formatted as Jupyter writes it.
+const EMPTY_NOTEBOOK: &str = "{\n \"cells\": [],\n \"metadata\": {},\n \"nbformat\": 4,\n \"nbformat_minor\": 5\n}\n";
 
 fn validate_notebook(root: &Node) -> IdeResult<()> {
     if root.members().is_none()

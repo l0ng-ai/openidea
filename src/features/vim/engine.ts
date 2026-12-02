@@ -25,7 +25,9 @@ import {
 import { useVimMode, type VimModeState } from "./mode";
 import { resolveActionId, type RcCommand, type SetOp } from "./rc";
 import { useVimSettings } from "./settings";
-import { mapFunctionTextObjects } from "./textObjects";
+import { defineFunctionTextObjects } from "./textObjects";
+import { resetLineNumberOptions } from "./lineNumbers";
+export { setLineNumberOptionsActive } from "./lineNumbers";
 
 /** Insert/Replace state as seen by transactions (mode changes are queued). */
 // Vim's `u` / `Ctrl-R` call CodeMirror's history; an editor that keeps its history elsewhere
@@ -521,7 +523,7 @@ export function defineExCommands() {
   Vim.defineEx("wq", "wq", saveThenClose);
   Vim.defineEx("xit", "x", saveThenClose);
   Vim.defineEx("action", "action", (_cm, params) => void runIdeAction(params.args?.[0]));
-  mapFunctionTextObjects();
+  defineFunctionTextObjects();
 }
 
 /**
@@ -604,9 +606,8 @@ function adjustedOption(name: string, op: SetOp, value: string): string | number
 export function applyRcCommands(commands: readonly RcCommand[]): string[] {
   defineExCommands();
   Vim.mapclear();
+  resetLineNumberOptions();
   shadowLeaderBuiltins(commands);
-  // `mapclear` drops them with the user mappings; before those, which may remap them.
-  mapFunctionTextObjects();
   const problems: string[] = [];
   for (const c of commands) {
     try {
