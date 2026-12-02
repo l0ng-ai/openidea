@@ -5161,5 +5161,14 @@
   "Background build for code insight failed": "Background build for code insight failed",
   "Code insight reads what it built. Run shows the whole build log.": "Code insight reads what it built. Run shows the whole build log.",
   "Increase Preview Font Size": "Increase Preview Font Size",
-  "Decrease Preview Font Size": "Decrease Preview Font Size"
+  "Decrease Preview Font Size": "Decrease Preview Font Size",
+  "{reasons}, use {alternative}": "{reasons}, use {alternative}",
+  "Deprecated: {deprecation}": "Deprecated: {deprecation}",
+  "Audit packages": "Audit packages",
+  "Vulnerable ({severity})": "Vulnerable ({severity})",
+  "Transitive package {id} {version} has a known {severity} severity vulnerability: {url}": "Transitive package {id} {version} has a known {severity} severity vulnerability: {url}",
+  "Package {id} {version} has a known {severity} severity vulnerability: {url}": "Package {id} {version} has a known {severity} severity vulnerability: {url}",
+  "Package {id} {version} is deprecated ({reasons}); use {alternative} instead": "Package {id} {version} is deprecated ({reasons}); use {alternative} instead",
+  "Package {id} {version} is deprecated ({reasons})": "Package {id} {version} is deprecated ({reasons})",
+  "Audit NuGet Packages": "Audit NuGet Packages"
 }
