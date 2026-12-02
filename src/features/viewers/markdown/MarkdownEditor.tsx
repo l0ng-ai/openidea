@@ -112,6 +112,7 @@ import { reportPreview, requestPreviewImage, supportsIsolatedMarkdownPreview } f
 import { analyzeAndPreprocessMdx } from "./mdxStatic";
 import { isolatedMdx } from "./isolatedMdx";
 import { PreviewFind } from "./PreviewFind";
+import { previewFontZoomStep } from "./previewFontActions";
 
 const LazyMdxLivePreview = lazyComponent(() => import("./MdxLivePreview").then((m) => m.MdxLivePreview));
 
@@ -1564,6 +1565,17 @@ export function MarkdownPreview({
   useEffect(() => {
     const root = ref.current;
     if (!root) return;
+    const zoomPreview = (delta: number) => {
+      if (onSettled) reportPreview({ type: "zoom", delta }).catch(() => {});
+      else stepMarkdownPreviewFontZoom(path, root, delta);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      const delta = previewFontZoomStep(event);
+      if (!delta) return;
+      event.preventDefault();
+      event.stopPropagation();
+      zoomPreview(delta);
+    };
     const onWheel = (e: WheelEvent) => {
       if (!editorPrefs().general.wheelZoom) return;
       const zoom = wheelZoomStep(e);
@@ -1572,10 +1584,7 @@ export function MarkdownPreview({
       if ((e.target as Element | null)?.closest?.('[data-zoomed="true"]')) return;
       e.preventDefault();
       e.stopPropagation();
-      if (zoom) {
-        if (onSettled) reportPreview({ type: "zoom", delta: zoom }).catch(() => {});
-        else stepMarkdownPreviewFontZoom(path, root, zoom);
-      }
+      if (zoom) zoomPreview(zoom);
     };
     const onPreviewWheel = (e: WheelEvent) => {
       if (
@@ -1614,10 +1623,12 @@ export function MarkdownPreview({
     };
     root.addEventListener("wheel", onPreviewWheel, { passive: false });
     root.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    if (onSettled) root.addEventListener("keydown", onKeyDown);
     const release = registerFontZoomSurface(root, (delta) => stepMarkdownPreviewFontZoom(path, root, delta));
     return () => {
       root.removeEventListener("wheel", onWheel, { capture: true });
       root.removeEventListener("wheel", onPreviewWheel);
+      if (onSettled) root.removeEventListener("keydown", onKeyDown);
       release();
       const focused = document.activeElement;
       if (!focused || focused === document.body || root.contains(focused)) setContext("markdownPreviewFocus", false);
