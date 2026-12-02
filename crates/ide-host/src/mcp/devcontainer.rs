@@ -712,8 +712,12 @@ the ids of the containers that were running (none when nothing was). {WHICH}"
 mod tests {
     use super::*;
 
-    const ROOT: &str = "/work/app";
-    const CONFIG_FILE: &str = "/work/app/.devcontainer/devcontainer.json";
+    const ROOT: &str = if cfg!(windows) { r"C:\work\app" } else { "/work/app" };
+    const CONFIG_FILE: &str = if cfg!(windows) {
+        r"C:\work\app\.devcontainer\devcontainer.json"
+    } else {
+        "/work/app/.devcontainer/devcontainer.json"
+    };
 
     fn container(id: &str, labels: &[(&str, &str)]) -> DockerContainer {
         DockerContainer {

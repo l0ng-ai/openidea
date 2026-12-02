@@ -211,6 +211,11 @@ pub struct RunExtras {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub executor: Option<String>,
+    /// The command line the console shows instead of the one actually run, set while preparing
+    /// a launch whose real command is a generated script (an Xcode run); never saved.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub display: Option<String>,
 }
 
 impl Default for RunExtras {
@@ -237,6 +242,7 @@ impl Default for RunExtras {
             test_runner: None,
             watch: false,
             executor: None,
+            display: None,
         }
     }
 }
