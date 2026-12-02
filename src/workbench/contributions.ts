@@ -2334,6 +2334,8 @@ export interface DebugServiceSession {
   processId: number | null;
   /** The debuggee's HTTP port announced on its console (not the JDWP attach port), if known. */
   httpPort?: number;
+  /** Its servlet context path on that port, when the console reported one. */
+  httpPath?: string;
   rerun: (() => void) | null;
   /** Rerun without opening the Debug tool window (the Services panel debugs in place). */
   rerunInPlace?: (() => void) | null;
