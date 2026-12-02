@@ -14,6 +14,7 @@ import type {
   AgentUsage,
 } from "@/bindings";
 import { tx, txPart } from "@/platform/i18n";
+import { imagesInPromptOrder } from "./composerImages";
 
 export interface FileRef {
   /** Absolute path (in the task's directory). */
@@ -28,6 +29,8 @@ export interface ComposerDraft {
   text: string;
   files: FileRef[];
   images: AgentImage[];
+  /** The highest label allocated in this draft, including images removed since. */
+  imageSequence?: number;
 }
 
 export const emptyDraft = (): ComposerDraft => ({
@@ -552,7 +555,7 @@ export function toPrompt(draft: ComposerDraft): AgentPrompt {
   return {
     text: draft.text.trim(),
     files: files.map((f) => f.path),
-    images: draft.images,
+    images: imagesInPromptOrder(draft.text, draft.images),
   };
 }
 

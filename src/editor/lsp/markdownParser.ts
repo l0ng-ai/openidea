@@ -7,7 +7,8 @@ import { renderMath } from "./renderMarkdownMath";
 /** DOMPurify's default link schemes plus `file:` and jdtls' `jdt:` (library classes). */
 const ALLOWED_URI = /^(?:(?:(?:f|ht)tps?|mailto|tel|file|jdt):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i;
 
-const marked = new Marked({ gfm: true, breaks: false }).use(mathExtension());
+// Servers escape literal brackets in hover signatures (`\[`), see `isPaddedBracketMath`.
+const marked = new Marked({ gfm: true, breaks: false }).use(mathExtension({ strictBrackets: true }));
 
 export function markdownToSafeHtml(markdown: string): string {
   const html = marked.parse(markdown, { async: false }) as string;

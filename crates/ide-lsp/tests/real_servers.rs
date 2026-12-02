@@ -972,6 +972,48 @@ async fn bundler_path_aliases_resolve_below_tsconfig_paths() {
     tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
 }
 
+/// JavaScript and TypeScript inlay hints with the bundled vtsls settings (#7326), as in WebStorm:
+/// parameter names at literal and function arguments only, and inferred variable types. Set
+/// `OPENIDEA_TEST_NPM_TOOLS` to a dir with `npm i @vtsls/language-server@0.3.0 typescript@6`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires @vtsls/language-server and typescript@6 (OPENIDEA_TEST_NPM_TOOLS)"]
+async fn vtsls_parameter_hints_follow_webstorm() {
+    let tools = std::path::PathBuf::from(std::env::var("OPENIDEA_TEST_NPM_TOOLS").expect("OPENIDEA_TEST_NPM_TOOLS"));
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    std::fs::write(root.join("package.json"), "{\"name\":\"app\",\"private\":true}").unwrap();
+    let text = "function run(task: () => void, count: number, label?: string) {}\n\
+                const n = 2;\n\
+                run(function () {}, 2);\n\
+                run(() => {}, n, 'x');\n\
+                const total = n * 2;\n";
+    std::fs::write(root.join("main.ts"), text).unwrap();
+    let bundled = LanguageRegistry::load(None).unwrap();
+    let bundled = bundled.get(&LanguageId::new("typescript")).unwrap().language_servers;
+    let bundled = bundled.iter().find(|s| s.name == "vtsls").unwrap();
+    let mut server = npm_server(&tools, "vtsls", "vtsls", None);
+    server.initialization_options = bundled.initialization_options.clone();
+    server.tsserver_project = true;
+    let (mgr, _events) = manager(&root, LanguageRegistry::from_configs(vec![lang("typescript", "ts", server)]));
+    let doc = DocId::next();
+    mgr.did_open(doc, &root.join("main.ts"), &LanguageId::new("typescript"), 1, text);
+    let range = Range::new(Pos::new(0, 0), Pos::new(5, 0));
+    let hints = retry("inlay hints", Duration::from_secs(90), || {
+        let mgr = mgr.clone();
+        async move { mgr.inlay_hints(doc, range).await.ok().filter(|h| !h.is_empty()) }
+    })
+    .await;
+    let mut labels: Vec<_> = hints.iter().map(|h| (h.position.line, h.label.trim().to_owned())).collect();
+    labels.sort();
+    // `run(function () {}, 2)`: both; `run(() => {}, n, 'x')`: not `count:` before the variable.
+    assert_eq!(
+        labels,
+        [(2, "count:".into()), (2, "task:".into()), (3, "label:".into()), (3, "task:".into()), (4, ": number".into()),],
+        "{hints:?}"
+    );
+    tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
+}
+
 /// vtsls' own commands (#6922): Go to Source Definition opens a library's JavaScript instead
 /// of its `.d.ts`, Go to Project Configuration and Open TS Server Log answer with
 /// `window/showDocument`, JSDoc `{@link}` in hovers is a `file://…#L1,1` link, and Move to File
