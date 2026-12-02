@@ -14,6 +14,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("astro", include_str!("../../../languages/astro.toml")),
     ("axaml", include_str!("../../../languages/axaml.toml")),
     ("bat", include_str!("../../../languages/bat.toml")),
+    ("blade", include_str!("../../../languages/blade.toml")),
     ("c", include_str!("../../../languages/c.toml")),
     ("clojure", include_str!("../../../languages/clojure.toml")),
     ("cmake", include_str!("../../../languages/cmake.toml")),
@@ -96,6 +97,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("terraform", include_str!("../../../languages/terraform.toml")),
     ("terraform-vars", include_str!("../../../languages/terraform-vars.toml")),
     ("toml", include_str!("../../../languages/toml.toml")),
+    ("twig", include_str!("../../../languages/twig.toml")),
     ("typescript", include_str!("../../../languages/typescript.toml")),
     ("typescriptreact", include_str!("../../../languages/typescriptreact.toml")),
     ("typst", include_str!("../../../languages/typst.toml")),
@@ -371,6 +373,19 @@ impl LanguageRegistry {
 
     pub fn get(&self, id: &LanguageId) -> Option<LanguageConfig> {
         self.state().languages.iter().find(|l| &l.id == id).cloned()
+    }
+
+    /// The `languageId` the server named `server` is told for a `language`
+    /// document: its `language-id` there, else the language's own id.
+    pub fn server_language_id(&self, language: &LanguageId, server: &str) -> String {
+        let state = self.state();
+        state
+            .languages
+            .iter()
+            .find(|l| &l.id == language)
+            .and_then(|l| l.language_servers.iter().find(|s| s.name == server))
+            .and_then(|s| s.language_id.clone())
+            .unwrap_or_else(|| language.as_str().to_owned())
     }
 
     /// The `framework-ui-modes` mode of a `language` file at `path`: the first
@@ -673,6 +688,8 @@ mod tests {
         "Angular TypeScript",
         "Thymeleaf",
         "ERB",
+        "Blade",
+        "Twig",
         "JSP",
         "Razor",
         "FreeMarker",
@@ -1043,6 +1060,60 @@ mod tests {
     }
 
     #[test]
+    fn a_blade_view_is_served_by_the_php_servers_which_know_it_as_php() {
+        let reg = reg();
+        let (php, blade) = (LanguageId::new("php"), LanguageId::new("blade"));
+        let detect = |path: &str| reg.detect(Path::new(path), None);
+        assert_eq!(detect("resources/views/orders/show.blade.php"), blade);
+        assert_eq!(detect("resources/views/orders/SHOW.BLADE.PHP"), blade);
+        assert_eq!(detect("app/Models/Blade.php"), php);
+        // The same servers, defined the same way, so each runs once for both languages.
+        let strip = |language: &LanguageId| -> Vec<crate::LanguageServerConfig> {
+            let mut servers = reg.get(language).unwrap().language_servers;
+            for server in &mut servers {
+                server.language_id = None;
+                server.install_hint = None;
+            }
+            servers
+        };
+        assert_eq!(strip(&blade), strip(&php));
+        for server in reg.get(&blade).unwrap().language_servers {
+            // Phoxite has Blade support of its own; the others read the view as PHP, as before.
+            let told = if server.name == "phoxite" { "blade" } else { "php" };
+            assert_eq!(reg.server_language_id(&blade, &server.name), told, "{}", server.name);
+            assert_eq!(reg.server_language_id(&php, &server.name), "php", "{}", server.name);
+        }
+        assert_eq!(reg.server_language_id(&blade, "a-server-of-the-user"), "blade");
+    }
+
+    #[test]
+    fn phoxite_reads_templates_env_and_translation_files_where_it_serves_php() {
+        let reg = reg();
+        let php = reg.get(&LanguageId::new("php")).unwrap();
+        let of_php = php.language_servers.iter().find(|s| s.name == "phoxite").unwrap();
+        for (language, files) in [("twig", &[][..]), ("dotenv", &[][..]), ("json", &["**/lang/**/*.json"][..])] {
+            let cfg = reg.get(&LanguageId::new(language)).unwrap();
+            let phoxite = cfg.language_servers.iter().find(|s| s.name == "phoxite").unwrap();
+            assert_eq!(phoxite.joins.as_deref(), Some("php"), "{language}");
+            assert_eq!(phoxite.files, files, "{language}");
+            // The same program and roots as PHP's, so one process serves them all.
+            assert_eq!(
+                (&phoxite.command, &phoxite.args, &phoxite.root_markers),
+                (&of_php.command, &of_php.args, &of_php.root_markers),
+                "{language}"
+            );
+            assert_eq!(reg.server_language_id(&cfg.id, "phoxite"), language);
+        }
+        // No other language starts a PHP server.
+        for lang in reg.all() {
+            for server in lang.language_servers.iter().filter(|s| s.joins.is_some()) {
+                assert_eq!((server.name.as_str(), server.joins.as_deref()), ("phoxite", Some("php")), "{}", lang.id);
+            }
+        }
+        assert!(php.language_servers.iter().all(|s| s.joins.is_none() && s.files.is_empty()));
+    }
+
+    #[test]
     fn pylsp_adds_only_rope_refactorings_to_python() {
         let reg = reg();
         let cfg = reg.get(&LanguageId::new("python")).unwrap();
@@ -1399,6 +1470,8 @@ mod tests {
             ("index.ftl", "freemarker"),
             ("page.ftlh", "freemarker"),
             ("index.php", "php"),
+            ("resources/views/welcome.blade.php", "blade"),
+            ("templates/base.html.twig", "twig"),
             ("init.lua", "lua"),
             ("main.dart", "dart"),
             ("build.zig", "zig"),
