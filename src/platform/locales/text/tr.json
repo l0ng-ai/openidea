@@ -1472,7 +1472,6 @@
   "Open in Git Log": "Git Günlüğünde Aç",
   "Could not show diff": "Fark gösterilemedi",
   "This branch has no upstream. Push it to compare with a remote branch.": "Bu dalın yukarı akış dalı yok. Uzak dalla karşılaştırmak için push edin.",
-  "Highlight occurrences of selected text": "Seçili metnin geçtiği yerleri vurgula",
   "Show What's New after an update": "Güncellemeden sonra Yenilikler sayfasını göster",
   "Opens a page with the release notes when a new version starts. Help › What's New opens it any time.": "Yeni sürüm başlatıldığında sürüm notlarını içeren sayfayı açar. Yardım › Yenilikler üzerinden her zaman açılabilir.",
   "An Angular app from the Angular CLI.": "Angular CLI ile oluşturulmuş bir Angular uygulaması.",

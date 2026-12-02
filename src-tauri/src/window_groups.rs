@@ -365,13 +365,6 @@ pub fn cancel_close(app: &AppHandle, caller: &str) {
         return;
     }
     state.close_settled(caller);
-    // For a red-button group close where this tab stayed open (e.g. returned to Welcome),
-    // select it so closing siblings disappear behind it without flashing.
-    if state.groups.lock().group(caller).is_some()
-        && let Some(window) = app.get_webview_window(caller)
-    {
-        windows::focus(&window);
-    }
     if !state.has_other_pending_closes(caller) && !state.quitting() {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
