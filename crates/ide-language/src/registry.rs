@@ -730,6 +730,37 @@ mod tests {
     }
 
     #[test]
+    fn detects_cpp_header_signatures_outside_toolchain_trees() {
+        let reg = reg();
+        for line in [
+            "// <vector> -*- C++ -*-",
+            "// The -*- C++ -*- standard stream header.",
+            "/* -*- mode: c++; tab-width: 4 -*- */",
+            "// vector standard header",
+            "// cstdint standard header (core)",
+        ] {
+            assert_eq!(reg.detect(Path::new("/copied/headers/vector"), Some(line)).as_str(), "cpp", "{line}");
+        }
+
+        for line in [
+            "// -*- C -*-",
+            "// -*- Objective-C++ -*-",
+            "Emacs uses -*- C++ -*- mode markers.",
+            "// vector internal header",
+            "1.2.3",
+        ] {
+            assert_eq!(reg.detect(Path::new("/project/include/vector"), Some(line)).as_str(), "plaintext", "{line}");
+        }
+
+        assert_eq!(reg.detect(Path::new("/usr/include/c++/13/vector"), Some("/* Copyright */")).as_str(), "cpp");
+        assert_eq!(
+            reg.detect(Path::new("/usr/include/c++/13/vector"), Some("#!/usr/bin/env python3")).as_str(),
+            "python"
+        );
+        assert_eq!(reg.detect(Path::new("compat.h"), Some("// -*- C++ -*-")).as_str(), "c");
+    }
+
+    #[test]
     fn razor_shares_the_csharp_roslyn_server() {
         let reg = reg();
         let razor = reg.get(&LanguageId::new("razor")).unwrap();
