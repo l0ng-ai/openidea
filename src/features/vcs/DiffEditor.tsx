@@ -1286,9 +1286,10 @@ function TwoPaneDiff({
       const request = {};
       navigation.current = request;
       try {
+        // The chain contains the original requests, even when the viewer reverses the sides.
         const neighbour = skipUnchangedFiles
-          ? await changedChainNeighbour(data, dir, opts.ignore)
-          : chainNeighbour(data, dir);
+          ? await changedChainNeighbour(input_, dir, opts.ignore)
+          : chainNeighbour(input_, dir);
         if (navigation.current !== request || !neighbour) return;
         try {
           await indexDoc?.save();
@@ -1302,7 +1303,7 @@ function TwoPaneDiff({
         if (navigation.current === request) navigation.current = null;
       }
     },
-    [data, opts.ignore, onNeighbour, indexDoc, skipUnchangedFiles],
+    [input_, opts.ignore, onNeighbour, indexDoc, skipUnchangedFiles],
   );
   useEffect(() => {
     if (!navHint) return;
@@ -1322,7 +1323,7 @@ function TwoPaneDiff({
       const start = (c: Chunk) => (onA ? c.fromA : c.fromB);
       const more = dir === 1 ? chunks.some((c) => start(c) > head) : chunks.some((c) => start(c) < head);
       if (!more) {
-        const neighbour = chainNeighbour(data, dir);
+        const neighbour = chainNeighbour(input_, dir);
         if (!neighbour) return;
         if (pendingFile.current === dir) {
           pendingFile.current = 0;
@@ -1377,7 +1378,7 @@ function TwoPaneDiff({
       }
       updateChunkInfo();
     },
-    [updateChunkInfo, data, openNeighbour],
+    [updateChunkInfo, input_, openNeighbour],
   );
 
   // A file-backed side is the source; for a diff of revisions (Git Log, Compare) the
@@ -1907,14 +1908,14 @@ function TwoPaneDiff({
           size="small"
           onClick={() => step(1)}
         />
-        {data.chain && (
+        {input_.chain && (
           <>
             <IconButton
               icon="arrow-left"
               title="Compare Previous File"
               shortcut={shortcutLabel("diff.prevFile")}
               size="small"
-              disabled={!chainNeighbour(data, -1)}
+              disabled={!chainNeighbour(input_, -1)}
               onClick={() => file(-1)}
             />
             <IconButton
@@ -1922,7 +1923,7 @@ function TwoPaneDiff({
               title="Compare Next File"
               shortcut={shortcutLabel("diff.nextFile")}
               size="small"
-              disabled={!chainNeighbour(data, 1)}
+              disabled={!chainNeighbour(input_, 1)}
               onClick={() => file(1)}
             />
           </>

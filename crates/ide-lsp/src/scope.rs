@@ -460,8 +460,9 @@ impl LspManager {
                 guard.razor.push(uri.clone());
             }
             if t.server.hold_transient(&path, t.run.generation) {
+                let language = self.languages.server_language_id(&language, &t.server.name);
                 let params = json!({
-                    "textDocument": { "uri": uri, "languageId": language.as_str(), "version": 0, "text": text }
+                    "textDocument": { "uri": uri, "languageId": language, "version": 0, "text": text }
                 });
                 if let Err(e) = t.run.peer.notify("textDocument/didOpen", params) {
                     tracing::debug!("{}: didOpen: {e}", t.server.name);
@@ -534,8 +535,8 @@ impl TransientFiles<'_> {
         let open = self.server.hold_transient(path, self.run.generation);
         let receiver = diagnostics.then(|| self.server.watch_transient_diagnostics(path));
         if open {
-            let params =
-                json!({ "textDocument": { "uri": uri, "languageId": language.as_str(), "version": 0, "text": text } });
+            let language = self.mgr.languages.server_language_id(language, &self.server.name);
+            let params = json!({ "textDocument": { "uri": uri, "languageId": language, "version": 0, "text": text } });
             if let Err(e) = self.run.peer.notify("textDocument/didOpen", params) {
                 tracing::debug!("{}: didOpen: {e}", self.server.name);
             }

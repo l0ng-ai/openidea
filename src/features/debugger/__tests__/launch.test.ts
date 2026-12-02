@@ -158,6 +158,26 @@ describe("run config → launch config", () => {
       runtimeArgs: [...xdebug, "-dmemory_limit=1G"],
       runtimeExecutable: "/usr/bin/php8.4",
     });
+    // PHP's own web server (Symfony): an option's value is not the script, and there is none.
+    const server = launchConfigFor(
+      rc({ kind: "php", command: "php", args: ["-S", "127.0.0.1:8000", "-t", "public"], debugAdapter: "php-debug" }),
+      "/app",
+      "/opt/php@8.3/bin/php",
+    )!;
+    expect(server).toMatchObject({ adapter: "php-debug", program: "", args: [], cwd: "/app" });
+    expect(extra(server).runtimeArgs).toEqual([...xdebug, "-S", "127.0.0.1:8000", "-t", "public"]);
+    // … and with a router script, that is the program.
+    const router = launchConfigFor(
+      rc({
+        kind: "php",
+        command: "php",
+        args: ["-S", "127.0.0.1:8000", "public/router.php"],
+        debugAdapter: "php-debug",
+      }),
+      "/app",
+    )!;
+    expect(router).toMatchObject({ program: "/app/public/router.php", args: [] });
+    expect(extra(router).runtimeArgs).toEqual([...xdebug, "-S", "127.0.0.1:8000"]);
     // PHPUnit runs its script directly; without a PHP in Settings, php-debug uses the `php` on PATH.
     const unit = launchConfigFor(
       rc({ kind: "phpunit", command: "vendor/bin/phpunit", args: ["--filter", "testA"], debugAdapter: "php-debug" }),

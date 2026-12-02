@@ -421,6 +421,10 @@ async fn missing_binary_is_reported_with_install_hint() {
         connect: None,
         fallback: false,
         replaces: Vec::new(),
+        dynamic_documents: false,
+        language_id: None,
+        joins: None,
+        files: Vec::new(),
         features: Vec::new(),
         code_action_kinds: Vec::new(),
         max_java: None,
@@ -715,6 +719,10 @@ async fn typescript_language_server_end_to_end() {
         connect: None,
         fallback: false,
         replaces: Vec::new(),
+        dynamic_documents: false,
+        language_id: None,
+        joins: None,
+        files: Vec::new(),
         features: Vec::new(),
         code_action_kinds: Vec::new(),
         max_java: None,
@@ -770,6 +778,10 @@ fn npm_server(tools: &Path, name: &str, bin: &str, init: Option<serde_json::Valu
         connect: None,
         fallback: false,
         replaces: Vec::new(),
+        dynamic_documents: false,
+        language_id: None,
+        joins: None,
+        files: Vec::new(),
         features: Vec::new(),
         code_action_kinds: Vec::new(),
         max_java: None,
@@ -1822,6 +1834,140 @@ async fn phoxite_pulls_a_member_up_end_to_end() {
     let refused = refused.unwrap_err();
     assert_eq!(refused.kind, ide_core::error::ErrorKind::InvalidInput, "{refused:?}");
     assert!(!refused.message.is_empty() && !refused.message.starts_with("phoxite:"), "{refused:?}");
+    mgr.shutdown_all().await;
+}
+
+/// In a Drupal project Phoxite registers for the YAML files of its modules: it is sent a
+/// `*.services.yml`, and answers there, though no YAML server is asked to.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires phoxite-lsp (OPENIDEA_TEST_PHOXITE_LSP) and its fixtures (OPENIDEA_TEST_PHOXITE_FIXTURES)"]
+async fn phoxite_reads_the_yaml_of_a_drupal_project_it_registers_for() {
+    let fixtures = std::env::var("OPENIDEA_TEST_PHOXITE_FIXTURES").expect("OPENIDEA_TEST_PHOXITE_FIXTURES");
+    let root = Path::new(&fixtures).join("drupal-app").canonicalize().unwrap();
+    let root = dunce::simplified(&root).to_path_buf();
+    let registry = LanguageRegistry::load(None).unwrap();
+    let mut php = registry.get(&LanguageId::new("php")).unwrap();
+    php.language_servers.retain(|s| s.name == "phoxite");
+    assert!(php.language_servers[0].dynamic_documents);
+    if let Ok(bin) = std::env::var("OPENIDEA_TEST_PHOXITE_LSP") {
+        php.language_servers[0].command = bin;
+    }
+    let mut yaml = registry.get(&LanguageId::new("yaml")).unwrap();
+    yaml.language_servers.clear();
+    let (mgr, events) = manager(&root, LanguageRegistry::from_configs(vec![php, yaml]));
+    let open = |relative: &str, language: &str| {
+        let path = root.join(relative);
+        let doc = DocId::next();
+        mgr.did_open(doc, &path, &LanguageId::new(language), 1, &std::fs::read_to_string(&path).unwrap());
+        doc
+    };
+    let services = open("modules/shop/shop.services.yml", "yaml");
+    open("modules/shop/src/Catalog.php", "php");
+    retry("phoxite ready", Duration::from_secs(30), || {
+        let status = last_status(&events, "phoxite");
+        if let Some((ServerStatus::Crashed | ServerStatus::Missing | ServerStatus::Misconfigured, msg)) = &status {
+            panic!("phoxite failed: {msg:?}");
+        }
+        async move { matches!(status, Some((ServerStatus::Ready | ServerStatus::Busy, _))).then_some(()) }
+    })
+    .await;
+    // On `Prices` in `class: Drupal\shop\Prices`, once the project is indexed and found to be Drupal's.
+    let defs = retry("the service's class", Duration::from_secs(90), || {
+        let mgr = mgr.clone();
+        async move { mgr.goto(services, Pos::new(5, 26), GotoKind::Definition).await.ok().filter(|d| !d.is_empty()) }
+    })
+    .await;
+    assert_eq!(Path::new(&*defs[0].path).file_name().unwrap(), "Prices.php", "{defs:?}");
+    mgr.shutdown_all().await;
+}
+
+/// Phoxite as the project's PHP server also reads its Twig templates: a template opened
+/// before any PHP file starts it, as a `twig` document, and it answers there.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires phoxite-lsp on PATH (or OPENIDEA_TEST_PHOXITE_LSP)"]
+async fn phoxite_serves_the_twig_templates_of_the_project_it_serves_php_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("templates/blog")).unwrap();
+    std::fs::write(root.join("composer.json"), r#"{"require":{"symfony/framework-bundle":"^7.0"}}"#).unwrap();
+    let base = root.join("templates").join("base.html.twig");
+    std::fs::write(&base, "<main>{% block body %}{% endblock %}</main>\n").unwrap();
+    let path = root.join("templates").join("blog").join("show.html.twig");
+    let source = "{% extends 'base.html.twig' %}\n{% block body %}<h1>{{ title }}</h1>{% endblock %}\n";
+    std::fs::write(&path, source).unwrap();
+    let registry = LanguageRegistry::load(None).unwrap();
+    let twig = registry.detect(&path, None);
+    assert_eq!(twig.as_str(), "twig");
+    // Phoxite alone, as when the other PHP servers are not installed.
+    let languages = ["php", "twig"].map(|id| {
+        let mut language = registry.get(&LanguageId::new(id)).unwrap();
+        language.language_servers.retain(|s| s.name == "phoxite");
+        assert_eq!(language.language_servers.len(), 1, "{id}");
+        if let Ok(bin) = std::env::var("OPENIDEA_TEST_PHOXITE_LSP") {
+            language.language_servers[0].command = bin;
+        }
+        language
+    });
+    let (mgr, events) = manager(&root, LanguageRegistry::from_configs(languages.to_vec()));
+    let doc = DocId::next();
+    mgr.did_open(doc, &path, &twig, 1, source);
+    retry("phoxite ready", Duration::from_secs(30), || {
+        let status = last_status(&events, "phoxite");
+        if let Some((ServerStatus::Crashed | ServerStatus::Missing | ServerStatus::Misconfigured, msg)) = &status {
+            panic!("phoxite failed: {msg:?}");
+        }
+        async move { matches!(status, Some((ServerStatus::Ready | ServerStatus::Busy, _))).then_some(()) }
+    })
+    .await;
+    // On `base.html.twig` in `extends`.
+    let defs = retry("the extended template", Duration::from_secs(60), || {
+        let mgr = mgr.clone();
+        async move { mgr.goto(doc, Pos::new(0, 15), GotoKind::Definition).await.ok().filter(|d| !d.is_empty()) }
+    })
+    .await;
+    assert_eq!(Path::new(&*defs[0].path).file_name(), base.file_name(), "{defs:?}");
+    mgr.shutdown_all().await;
+}
+
+/// Intelephense serves a Blade view as the PHP document it knows: it starts for one opened
+/// before any PHP file, and answers there.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires intelephense on PATH"]
+async fn intelephense_reads_a_blade_view_as_php() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let root = dunce::simplified(&root).to_path_buf();
+    std::fs::create_dir_all(root.join("resources/views")).unwrap();
+    std::fs::write(root.join("composer.json"), "{}").unwrap();
+    let path = root.join("resources").join("views").join("home.blade.php");
+    let source = "<?php function greet(string $name): string { return $name; } ?>
+<p><?= greet('a') ?></p>
+";
+    std::fs::write(&path, source).unwrap();
+    let registry = LanguageRegistry::load(None).unwrap();
+    let blade = registry.detect(&path, None);
+    assert_eq!(blade.as_str(), "blade");
+    let mut language = registry.get(&blade).unwrap();
+    language.language_servers.retain(|s| s.name == "intelephense");
+    assert_eq!(language.language_servers[0].language_id.as_deref(), Some("php"));
+    let (mgr, events) = manager(&root, LanguageRegistry::from_configs(vec![language]));
+    let doc = DocId::next();
+    mgr.did_open(doc, &path, &blade, 1, source);
+    retry("intelephense ready", Duration::from_secs(30), || {
+        let status = last_status(&events, "intelephense");
+        if let Some((ServerStatus::Crashed | ServerStatus::Missing | ServerStatus::Misconfigured, msg)) = &status {
+            panic!("intelephense failed: {msg:?}");
+        }
+        async move { matches!(status, Some((ServerStatus::Ready | ServerStatus::Busy, _))).then_some(()) }
+    })
+    .await;
+    // On the `greet` call in the PHP echo tag: Blade's own `{{ }}` is markup to it.
+    let defs = retry("the function", Duration::from_secs(60), || {
+        let mgr = mgr.clone();
+        async move { mgr.goto(doc, Pos::new(1, 8), GotoKind::Definition).await.ok().filter(|d| !d.is_empty()) }
+    })
+    .await;
+    assert_eq!(defs[0].range.start.line, 0, "{defs:?}");
     mgr.shutdown_all().await;
 }
 

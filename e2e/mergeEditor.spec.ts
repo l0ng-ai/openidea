@@ -103,6 +103,29 @@ test("merge controls and pane titles fit while resizing the result", async ({ pa
   await expect.poll(() => text(result(page))).toContain("\nmine\n");
 });
 
+test("both merge dividers scroll all three panes and redraw their ribbons", async ({ page }) => {
+  await page.setViewportSize({ width: 980, height: 660 });
+  const base = lines(...Array.from({ length: 200 }, (_, i) => `line ${i}`));
+  await mountMerge(page, [base, base.replace("line 20\n", "ours\n"), base.replace("line 20\n", "theirs\n")]);
+  const host = page.locator("#merge-host");
+  const scrollers = host.locator(".cm-scroller");
+  const positions = () => scrollers.evaluateAll((panes) => panes.map((pane) => pane.scrollTop));
+  const left = host.getByRole("separator", { name: "Resize left merge pane" });
+  const right = host.getByRole("separator", { name: "Resize right merge pane" });
+  const ribbons = host.locator(".cm-mergeBand");
+  await expect(ribbons).toHaveCount(2);
+  const paths = () => ribbons.evaluateAll((bands) => bands.map((band) => band.getAttribute("d")));
+
+  for (const divider of [left, right]) {
+    const beforeScroll = await positions();
+    const beforeRibbons = await paths();
+    await divider.hover();
+    await page.mouse.wheel(0, 100);
+    await expect.poll(positions).toEqual(beforeScroll.map((top) => top + 100));
+    await expect.poll(async () => (await paths()).filter((path, i) => path !== beforeRibbons[i])).toHaveLength(2);
+  }
+});
+
 /**
  * Capture the Git boundary, keeping real editor state, dialogs and Apply behavior. Apply writes
  * the file through its document, which the page keeps in memory.
