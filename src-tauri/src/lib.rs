@@ -458,10 +458,14 @@ fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
 fn on_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
     let id = event.id().as_ref();
     menu::restore_check(app, &app.state::<menu::MenuState>(), id);
-    // A keymap accelerator only draws the shortcut: its key reached the menu because the keymap declined it.
+    // The preview has a local Find keymap. Its unhandled menu shortcuts belong to the workbench.
     #[cfg(target_os = "macos")]
     if !menu::fires_natively(&menu::spec(menu::Os::Mac), id)
-        && (macos::handling_key_press() || macos::native_modal_open())
+        && (macos::native_modal_open()
+            || (macos::handling_key_press()
+                && !windows::target_window(app).is_some_and(|window| {
+                    commands::markdown_preview::is_preview(window.label()) && window.is_focused().unwrap_or(false)
+                })))
     {
         return;
     }
@@ -482,6 +486,12 @@ pub(crate) fn dispatch_menu_action(app: &tauri::AppHandle, id: &str) {
             let mut return_to = None;
             let label = match windows::menu_destination(w.label(), &route.action) {
                 windows::MenuDestination::Own => w.label(),
+                windows::MenuDestination::PreviewFind => {
+                    if let Err(error) = w.eval("globalThis.openideaReceiveMarkdownPreview?.({type:'find'})") {
+                        tracing::warn!("failed to open Find in Markdown preview: {error}");
+                    }
+                    return;
+                }
                 windows::MenuDestination::Parent { label, raise } => {
                     if raise && let Some(parent) = app.get_webview_window(label) {
                         windows::focus(&parent);

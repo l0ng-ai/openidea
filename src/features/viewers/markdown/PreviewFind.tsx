@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { useTabs } from "@/editor/core/controller";
 import { useContextKeys } from "@/platform/context";
-import { bindingsFor, keyboardDispatchSuspended, registerKeyClaim, strokeOf } from "@/platform/keymap";
+import {
+  bindingsFor,
+  keyboardDispatchSuspended,
+  normalizeBinding,
+  registerKeyClaim,
+  strokeOf,
+} from "@/platform/keymap";
 import { tx } from "@/platform/i18n";
 import { IconButton, SearchField } from "@/ui";
 import {
@@ -52,13 +58,15 @@ export function PreviewFind({
     setCount({ total: ranges.current.length, current: current ? index.current + 1 : 0 });
   }, []);
 
-  function step(delta: number) {
-    const pane = root.current;
-    const total = ranges.current.length;
-    if (!pane || !total) return;
-    index.current = (index.current + delta + total) % total;
-    highlight(pane, true);
-  }
+  const step = useCallback(
+    (pane: HTMLElement | null, delta: number) => {
+      const total = ranges.current.length;
+      if (!pane || !total) return;
+      index.current = (index.current + delta + total) % total;
+      highlight(pane, true);
+    },
+    [highlight],
+  );
 
   const close = useCallback((pane: HTMLElement | null) => {
     setOpen(false);
@@ -89,9 +97,13 @@ export function PreviewFind({
       const target = event.target;
       if (!(target instanceof Node)) return;
       const inPreview = pane.contains(target) || bar.current?.contains(target);
-      if (open && stroke === "Escape" && (native || inPreview)) return "close";
+      if (open && (native || inPreview)) {
+        if (stroke === "Escape") return "close";
+        if (matchesFindBinding("find.next", stroke)) return "next";
+        if (matchesFindBinding("find.previous", stroke)) return "previous";
+      }
       if (
-        bindingsFor("find.inFile").includes(stroke) &&
+        matchesFindBinding("find.inFile", stroke) &&
         (native || inPreview || (previewOnly && ownsPreviewPane(pane, target)))
       )
         return "open";
@@ -105,18 +117,20 @@ export function PreviewFind({
       event.stopPropagation();
       if (action === "close") {
         close(pane);
-        return;
+      } else if (action === "open") {
+        setOpen(true);
+        field.current?.focus();
+        field.current?.select();
+      } else {
+        step(pane, action === "next" ? 1 : -1);
       }
-      setOpen(true);
-      field.current?.focus();
-      field.current?.select();
     };
     document.addEventListener("keydown", keydown, true);
     return () => {
       off?.();
       document.removeEventListener("keydown", keydown, true);
     };
-  }, [close, native, open, previewOnly, root, shown]);
+  }, [close, native, open, previewOnly, root, shown, step]);
 
   useEffect(() => {
     const pane = root.current;
@@ -159,13 +173,23 @@ export function PreviewFind({
           if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
           event.preventDefault();
           event.stopPropagation();
-          step(event.shiftKey ? -1 : 1);
+          step(root.current, event.shiftKey ? -1 : 1);
         }}
         toggles={[{ id: "case", icon: "case", title: tx("Match Case"), pressed: matchCase, onToggle: setMatchCase }]}
       />
       <span role="status">{search ? `${count.current}/${count.total}` : ""}</span>
-      <IconButton icon="chevron-up" title="Previous Occurrence" disabled={!count.total} onClick={() => step(-1)} />
-      <IconButton icon="chevron-down" title="Next Occurrence" disabled={!count.total} onClick={() => step(1)} />
+      <IconButton
+        icon="chevron-up"
+        title="Previous Occurrence"
+        disabled={!count.total}
+        onClick={() => step(root.current, -1)}
+      />
+      <IconButton
+        icon="chevron-down"
+        title="Next Occurrence"
+        disabled={!count.total}
+        onClick={() => step(root.current, 1)}
+      />
       <IconButton icon="close" title="Close" onClick={() => close(root.current)} />
     </div>
   );
@@ -178,4 +202,8 @@ export function ownsPreviewPane(host: HTMLElement, target: Node) {
     pane.getAttribute("data-pane-id") === useTabs.getState().activePane &&
     (target === document.body || pane.contains(target))
   );
+}
+
+export function matchesFindBinding(action: "find.inFile" | "find.next" | "find.previous", stroke: string) {
+  return bindingsFor(action).some((binding) => normalizeBinding(binding) === stroke);
 }

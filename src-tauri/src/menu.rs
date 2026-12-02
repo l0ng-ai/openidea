@@ -11,9 +11,11 @@
 //! the menu, and the menu performs a key equivalent only when the page did not
 //! handle the key. IDE items therefore carry the native accelerator of their first
 //! keymap binding ([`MenuConfig::accelerators`]) so the menu draws the shortcut in
-//! its own column, and a menu event that such a key equivalent fires is dropped
-//! ([`fires_natively`]): the keymap has already declined that key. Bindings with no
-//! native form (chords, double modifiers) show no shortcut, as in IDEA. Items with
+//! its own column. A menu event fired by a keymap accelerator is dropped in
+//! workbench windows, where the dispatcher has already declined that key.
+//! A Markdown preview handles Find locally and leaves other menu shortcuts to
+//! its owning workbench window. Bindings with no native form (chords, double
+//! modifiers) show no shortcut, as in IDEA. Items with
 //! a spec accelerator fire natively for keys the keymap never binds: Quit and
 //! window cycling, next to the macOS clipboard/undo roles that text inputs need.
 
@@ -81,8 +83,6 @@ pub fn store_config(state: &MenuState, next: MenuConfig) -> bool {
 }
 
 /// Whether the item `id` performs its own key equivalent: only items with a spec accelerator.
-/// A keymap accelerator is drawn for display, and its key reached the menu because the
-/// keymap declined it, so an event it fires is dropped.
 #[cfg(any(target_os = "macos", test))]
 pub fn fires_natively(spec: &[Entry], id: &str) -> bool {
     spec.iter().any(|entry| match entry {

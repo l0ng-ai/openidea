@@ -4,7 +4,7 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { useContextKeys } from "@/platform/context";
 import { onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
-import { bindingsFor, registerKeyClaim } from "@/platform/keymap";
+import { registerKeyClaim } from "@/platform/keymap";
 import { dirname, useProject } from "@/platform/project";
 import { isSameOrInside } from "@/platform/paths";
 import { imageUrl } from "../previewImages";
@@ -14,7 +14,7 @@ import { setShownLine } from "@/editor/api";
 import { useEditorDropHighlight } from "@/workbench/contributions";
 import { Spinner } from "@/ui";
 import { navigatePreviewLink } from "./MarkdownEditor";
-import { ownsPreviewPane } from "./PreviewFind";
+import { matchesFindBinding, ownsPreviewPane } from "./PreviewFind";
 import { answerIsolatedMdx } from "./isolatedMdx";
 import { publishPreviewTop, stepMarkdownPreviewFontZoom, useLiveMarkdown } from "./live";
 import {
@@ -369,7 +369,7 @@ export function IsolatedMarkdownPreview({
         useContextKeys.getState().popupOpen
       )
         return false;
-      if (!bindingsFor("find.inFile").includes(stroke)) return false;
+      if (!matchesFindBinding("find.inFile", stroke)) return false;
       if (!(event.target instanceof Node) || !ownsPreviewPane(element, event.target)) return false;
       event.preventDefault();
       post({ type: "find" });

@@ -146,6 +146,11 @@ test("finds rendered text in Markdown Preview Only", async ({ workbench: page })
   await expect(second).toBeInViewport();
   await field.press("Shift+Enter");
   await expect(count).toHaveText("1/2");
+  await field.press("Meta+g");
+  await expect(count).toHaveText("2/2");
+  await preview.focus();
+  await page.keyboard.press("Meta+Shift+g");
+  await expect(count).toHaveText("1/2");
   await find.getByRole("button", { name: "Match Case", exact: true }).click();
   await expect(count).toHaveText("1/1");
   await field.fill("hidden-target");
