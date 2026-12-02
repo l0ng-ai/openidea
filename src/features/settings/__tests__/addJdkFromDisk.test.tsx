@@ -86,6 +86,19 @@ describe("SDKs › Add JDK from Disk…", () => {
     expect(added() ?? []).toEqual([]);
   });
 
+  it("shows why the check failed instead of calling the folder invalid (#7361)", async () => {
+    const { commands } = await import("@/platform/ipc");
+    vi.mocked(commands.sdkJdkAt).mockResolvedValueOnce({
+      status: "error",
+      error: { kind: "untrusted", message: "This project is not trusted" },
+    } as never);
+    open.mockResolvedValue("/opt/jdks/acme-17");
+    await act(async () => addMenuItem("Add JDK from Disk…"));
+    expect(screen.getByRole("alert")).toHaveTextContent("This project is not trusted");
+    expect(screen.getByRole("alert")).not.toHaveTextContent("not a valid home");
+    expect(added() ?? []).toEqual([]);
+  });
+
   it("keeps detected SDKs from being removed", async () => {
     await act(async () => useSdks.setState({ byKind: { jdk: [JDK] } }));
     fireEvent.click(screen.getByRole("option", { name: /Acme 17\.0\.9/ }));

@@ -1,7 +1,10 @@
 //! ACP elicitation in form mode: the agent's restricted JSON Schema as form fields, and the
 //! user's answer as the `elicitation/create` response.
 
-use crate::model::{AgentForm, AgentFormField, AgentFormFieldKind, AgentFormOption, AgentPermissionOption};
+use crate::model::{
+    AgentForm, AgentFormField, AgentFormFieldKind, AgentFormOption, AgentPermissionOption, AgentQuestion,
+    AgentQuestionOption,
+};
 use serde::Deserialize;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::{Map, Value, json};
@@ -9,6 +12,9 @@ use serde_json::{Map, Value, json};
 /// The reply that declines the form; a JSON object of field name to values accepts it, and
 /// anything else cancels it.
 const DECLINE: &str = "decline";
+
+/// What the question card sends for Skip.
+const SKIP: &str = "reject";
 
 /// The form `elicitation/create` asks for; `Err` when it asks for something else.
 pub(crate) fn form_of(params: &Value) -> Result<AgentForm, String> {
@@ -146,6 +152,97 @@ fn scalar(value: &Value) -> Option<String> {
         Value::Bool(flag) => Some(flag.to_string()),
         _ => None,
     }
+}
+
+/// The questions a form asks when it is an agent's question tool in form shape: every field
+/// a choice, each followed by its own text field for a typed answer, named after it
+/// (`question_0` + `question_0_custom` from claude-agent-acp's `AskUserQuestion`, `q0` +
+/// `q0__other` from OMP's `ask`). They are shown and answered as the agent's questions, one
+/// at a time like a native `AskUserQuestion` (#7359); [`answer_questions`] turns the answers
+/// back into the form's values. `None` for any other form.
+pub(crate) fn questions_of(form: &AgentForm, params: &Value, message: &str) -> Option<Vec<AgentQuestion>> {
+    let choices = form.fields.len() / 2;
+    if choices == 0 || form.fields.len() % 2 == 1 {
+        return None;
+    }
+    let properties = params.pointer("/requestedSchema/properties");
+    form.fields
+        .chunks(2)
+        .map(|pair| {
+            let [choice, text] = pair else { return None };
+            let asks = matches!(choice.kind, AgentFormFieldKind::Choice | AgentFormFieldKind::Choices)
+                && !choice.options.is_empty()
+                && text.kind == AgentFormFieldKind::Text
+                && text.name.len() > choice.name.len()
+                && text.name.starts_with(&choice.name);
+            if !asks {
+                return None;
+            }
+            let (title, description) = (choice.title.trim(), choice.description.trim());
+            let (header, question) = if choices == 1 && !message.is_empty() {
+                (if title == message || title == choice.name { "" } else { title }, message)
+            } else if description.is_empty() {
+                ("", title)
+            } else {
+                (if title == choice.name { "" } else { title }, description)
+            };
+            let schema = properties.and_then(|p| p.get(&choice.name));
+            let options = choice
+                .options
+                .iter()
+                .map(|option| AgentQuestionOption {
+                    label: option.label.clone(),
+                    description: option.description.clone(),
+                    preview: schema.and_then(|s| option_preview(s, &option.value)),
+                })
+                .collect();
+            Some(AgentQuestion {
+                answer_key: Some(choice.name.clone()),
+                header: header.to_owned(),
+                question: question.to_owned(),
+                multi_select: choice.kind == AgentFormFieldKind::Choices,
+                options,
+            })
+        })
+        .collect()
+}
+
+/// The preview claude-agent-acp forwards beside an option (`_meta["_claude/askUserQuestionOption"]`).
+fn option_preview(schema: &Value, value: &str) -> Option<String> {
+    let listed = schema.get("oneOf").or_else(|| schema.get("anyOf")).or_else(|| schema.pointer("/items/anyOf"));
+    listed?
+        .as_array()?
+        .iter()
+        .find(|o| o.get("const").and_then(Value::as_str) == Some(value))?
+        .pointer("/_meta/_claude~1askUserQuestionOption/preview")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// The form reply to the answers of [`questions_of`]'s questions (question key to the picked
+/// labels and the typed text): picked options as the choice's values, the text in the field
+/// beside it. The question card's Skip declines the form; nothing passes through.
+pub(crate) fn answer_questions(form: &AgentForm, reply: Option<&str>) -> Option<String> {
+    let reply = reply?;
+    if reply == SKIP {
+        return Some(DECLINE.to_owned());
+    }
+    let Ok(answers) = serde_json::from_str::<Map<String, Value>>(reply) else { return Some(reply.to_owned()) };
+    let mut values = Map::new();
+    for pair in form.fields.chunks(2) {
+        let [choice, text] = pair else { continue };
+        let items = answers.get(&choice.name).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+        let (mut picked, mut typed) = (Vec::new(), Vec::new());
+        for item in items {
+            match choice.options.iter().find(|o| o.label == item) {
+                Some(option) => picked.push(json!(option.value)),
+                None => typed.push(item),
+            }
+        }
+        values.insert(choice.name.clone(), Value::Array(picked));
+        values.insert(text.name.clone(), json!([typed.join("\n")]));
+    }
+    Some(Value::Object(values).to_string())
 }
 
 /// A form is submitted from its own card; this option only names a declined form.
@@ -293,6 +390,90 @@ mod tests {
             json!({ "action": "accept", "content": { "count": 3, "ok": false, "size": "s", "tags": ["a", "b"] } })
         );
         assert_eq!(chosen, "count: 3; ok: no; size: Small; tags: a, b");
+    }
+
+    /// What claude-agent-acp sends for `AskUserQuestion` with two questions.
+    fn claude_questions() -> Value {
+        json!({
+            "sessionId": "s", "mode": "form", "message": "Please answer the following questions.",
+            "requestedSchema": { "type": "object", "properties": {
+                "question_0": { "type": "string", "title": "Delivery", "description": "How should it ship?",
+                                "oneOf": [{ "const": "Util + table (Recommended)", "title": "Util + table (Recommended)",
+                                            "description": "Tracks tasks",
+                                            "_meta": { "_claude/askUserQuestionOption": { "preview": "```\nUtil\n```" } } },
+                                          { "const": "Util only", "title": "Util only" }] },
+                "question_0_custom": { "type": "string", "title": "Other" },
+                "question_1": { "type": "array", "title": "Targets", "description": "Who receives it?",
+                                "items": { "anyOf": [{ "const": "Members", "title": "Members" },
+                                                     { "const": "Tags", "title": "Tags" }] } },
+                "question_1_custom": { "type": "string", "title": "Other" }
+            } }
+        })
+    }
+
+    fn in_order(params: &Value, names: &[&str]) -> AgentForm {
+        let mut form = form_of(params).unwrap();
+        form.fields.sort_by_key(|f| names.iter().position(|n| *n == f.name));
+        form
+    }
+
+    #[test]
+    fn a_question_tool_form_is_asked_as_questions() {
+        let params = claude_questions();
+        let form = in_order(&params, &["question_0", "question_0_custom", "question_1", "question_1_custom"]);
+        let questions = questions_of(&form, &params, "Please answer the following questions.").unwrap();
+        let [delivery, targets] = questions.as_slice() else { panic!("{questions:?}") };
+        assert_eq!(
+            (
+                delivery.answer_key.as_deref(),
+                delivery.header.as_str(),
+                delivery.question.as_str(),
+                delivery.multi_select
+            ),
+            (Some("question_0"), "Delivery", "How should it ship?", false)
+        );
+        assert_eq!(delivery.options[0].description, "Tracks tasks");
+        assert_eq!(delivery.options[0].preview.as_deref(), Some("```\nUtil\n```"));
+        assert_eq!(delivery.options[1].preview, None);
+        assert_eq!((targets.question.as_str(), targets.multi_select), ("Who receives it?", true));
+
+        let reply = json!({ "question_0": ["Util only", "keep it small"], "question_1": ["Members", "Tags"] });
+        let reply = answer_questions(&form, Some(&reply.to_string()));
+        let (response, chosen) = answer(&form, reply.as_deref());
+        assert_eq!(
+            response,
+            json!({ "action": "accept", "content": {
+                "question_0": "Util only", "question_0_custom": "keep it small", "question_1": ["Members", "Tags"]
+            } })
+        );
+        assert_eq!(chosen, "Delivery: Util only; Other: keep it small; Targets: Members, Tags");
+        assert_eq!(answer_questions(&form, Some(SKIP)).as_deref(), Some(DECLINE));
+        assert_eq!(answer_questions(&form, None), None);
+    }
+
+    #[test]
+    fn a_single_question_reads_from_the_message() {
+        let params = ask();
+        let form = in_order(&params, &["q0", "q0__other"]);
+        let questions = questions_of(&form, &params, "Which database?").unwrap();
+        assert_eq!((questions[0].header.as_str(), questions[0].question.as_str()), ("", "Which database?"));
+        assert_eq!(questions[0].options[0].label, "Postgres");
+        let reply = answer_questions(&form, Some(&json!({ "q0": ["SQLite"] }).to_string()));
+        assert_eq!(answer(&form, reply.as_deref()).0, json!({ "action": "accept", "content": { "q0": "sqlite" } }));
+    }
+
+    #[test]
+    fn other_forms_stay_forms() {
+        let only_choices = form_of(&json!({ "mode": "form", "requestedSchema": { "type": "object", "properties": {
+            "size": { "type": "string", "enum": ["s", "l"] }, "env": { "type": "string", "enum": ["dev"] }
+        } } }))
+        .unwrap();
+        assert_eq!(questions_of(&only_choices, &json!({}), "Pick"), None);
+        let unrelated_text = form_of(&json!({ "mode": "form", "requestedSchema": { "type": "object", "properties": {
+            "size": { "type": "string", "enum": ["s", "l"] }, "note": { "type": "string" }
+        } } }))
+        .unwrap();
+        assert_eq!(questions_of(&unrelated_text, &json!({}), "Pick"), None);
     }
 
     #[test]

@@ -47,6 +47,8 @@ Supported lines:
 
 `set clipboard+=unnamedplus` (or `unnamed`) also copies yanks, deletes and changes without a register to the system clipboard. The `"+` register always reads and writes the system clipboard.
 
+`set number` (`nu`) and `set relativenumber` (`rnu`) switch the line numbers of every editor, as in IdeaVim: both together show hybrid numbers, `relativenumber` alone shows 0 on the caret line, and `nonumber norelativenumber` hides them. An option the file does not set follows **Settings › Editor › General › Appearance › Show line numbers**, and nothing is written to Settings.
+
 `<C-g>u` on the right-hand side of an Insert-mode mapping breaks the undo sequence, as in Vim.
 
 Anything else (functions, `if`, `autocmd`, plugin commands) is reported as ignored and never executed.
