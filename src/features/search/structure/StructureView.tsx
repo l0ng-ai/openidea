@@ -479,19 +479,10 @@ function FileStructureDialog() {
         break;
       }
       case "ArrowRight":
-        if (!node || !node.children.length) return;
-        if (!expanded.has(node.key)) setExpanded(node.key, true);
-        else tree.current?.reveal(node.children[0]!.key);
-        break;
-      case "ArrowLeft": {
-        if (!node) return;
-        if (node.children.length && expanded.has(node.key)) setExpanded(node.key, false);
-        else {
-          const parent = parents.get(node.key);
-          if (parent) tree.current?.reveal(parent);
-        }
-        break;
-      }
+      case "ArrowLeft":
+        // Inside the filter field the arrows move its caret, so the query can be edited;
+        // expanding and collapsing belong to the tree, which handles them when it has focus.
+        return;
       default:
         return;
     }
