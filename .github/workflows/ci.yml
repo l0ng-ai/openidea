@@ -217,6 +217,7 @@ jobs:
         if: runner.os == 'Linux' && runner.environment != 'self-hosted'
         run: |
           docker pull busybox:latest
+          # --workspace, not -p ide-host: -p would rebuild instead of reusing the test build above.
           cargo nextest run --workspace --run-ignored only \
             -E 'package(=ide-host) & binary(=remote_daemon) & test(=compose_service_survives_disconnect_and_is_removed_on_stop)'
       # nextest skips doctests; ide-command's are its compile-fail tests.
