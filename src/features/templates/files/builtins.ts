@@ -399,6 +399,42 @@ export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
     ],
   },
   {
+    // ASP.NET Core: MVC views and layouts, Razor Pages, Razor components (`.razor`).
+    id: "razor",
+    name: "Razor File",
+    icon: "file-razor",
+    extension: "cshtml",
+    nameStyle: "asis",
+    kinds: [
+      {
+        id: "view",
+        label: "View",
+        body: '@{\n    ViewData["Title"] = "$NAME$";\n}\n\n<h1>@ViewData["Title"]</h1>\n$END$\n',
+      },
+      { id: "partial", label: "Partial View", body: "$END$\n" },
+      {
+        id: "layout",
+        label: "Layout",
+        body:
+          '<!DOCTYPE html>\n<html lang="en">\n<head>\n    <meta charset="utf-8" />\n' +
+          '    <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n' +
+          '    <title>@ViewData["Title"]</title>\n</head>\n<body>\n    @RenderBody()\n    $END$\n' +
+          '    @await RenderSectionAsync("Scripts", required: false)\n</body>\n</html>\n',
+      },
+      {
+        id: "page",
+        label: "Razor Page",
+        body: '@page\n@{\n    ViewData["Title"] = "$NAME$";\n}\n\n<h1>@ViewData["Title"]</h1>\n$END$\n',
+      },
+      {
+        id: "component",
+        label: "Razor Component",
+        extension: "razor",
+        body: "<h3>$NAME$</h3>\n\n@code {\n    $END$\n}\n",
+      },
+    ],
+  },
+  {
     id: "markdown",
     name: "Markdown File",
     icon: "file-md",
