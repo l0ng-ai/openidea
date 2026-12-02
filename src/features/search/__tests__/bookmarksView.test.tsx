@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import * as actions from "@/platform/actions";
 import * as open from "../common/open";
 import * as messages from "@/workbench/messages";
 import { BookmarkPopupsOverlay } from "../bookmarks/BookmarkPopups";
 import { BookmarksActions, BookmarksView } from "../bookmarks/BookmarksView";
-import { useBookmarkPopups, useBookmarks } from "../bookmarks/store";
+import { updateBookmarkData, useBookmarkPopups, useBookmarks } from "../bookmarks/store";
 
 vi.mock("../find/parts", () => ({
   CodePreview: ({ path, line }: { path: string | null; line: number }) => (
@@ -63,6 +63,20 @@ describe("Bookmarks tool window actions", () => {
     fireEvent.click(previewButton);
     expect(localStorage.getItem("openidea.bookmarks.previewEnabled.v1")).toBe("false");
     expect(screen.queryByTestId("bookmark-preview")).not.toBeInTheDocument();
+  });
+
+  it("reveals a newly added bookmark in a collapsed tree", () => {
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse All" }));
+    expect(screen.queryByRole("treeitem", { name: /hello/ })).not.toBeInTheDocument();
+    act(() =>
+      updateBookmarkData((d) => ({
+        ...d,
+        items: [...d.items, { path: "/p/src/b.ts", line: 4, text: "added", list: "default", created: 9 }],
+      })),
+    );
+    expect(screen.getByRole("treeitem", { name: /added/ })).toBeInTheDocument();
+    expect(screen.queryByRole("treeitem", { name: /hello/ })).not.toBeInTheDocument();
   });
 
   it("expands and collapses the bookmark tree from the header", () => {
