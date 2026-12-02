@@ -398,7 +398,7 @@ impl LanguageRegistry {
 
     /// Detects by Override File Type, exact file name, then file-name pattern
     /// (`Dockerfile.*`), then extension (longest compound first, e.g. `d.ts`),
-    /// then hashbang / first line; falls back to plaintext. The user's patterns
+    /// then hashbang / first line and toolchain headers; falls back to plaintext. The user's patterns
     /// win over the definitions'.
     pub fn detect(&self, path: &Path, first_line: Option<&str>) -> LanguageId {
         let state = self.state();
@@ -441,8 +441,27 @@ impl LanguageRegistry {
                 return languages[*i].id.clone();
             }
         }
+        if is_cpp_toolchain_header(path, file_name)
+            && let Some(cpp) = languages.iter().find(|l| l.id.as_str() == "cpp")
+        {
+            return cpp.id.clone();
+        }
         LanguageId::plain_text()
     }
+}
+
+fn is_cpp_toolchain_header(path: &Path, name: &str) -> bool {
+    if name.is_empty() || !name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_') {
+        return false;
+    }
+    let named = |dir: &Path, expected: &str| {
+        dir.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.eq_ignore_ascii_case(expected))
+    };
+    path.ancestors().skip(1).any(|dir| {
+        // libstdc++ and libc++ use include/c++; MSVC uses MSVC/<version>/include.
+        (named(dir, "c++") && dir.parent().is_some_and(|parent| named(parent, "include")))
+            || (named(dir, "include") && dir.parent().and_then(Path::parent).is_some_and(|p| named(p, "MSVC")))
+    })
 }
 
 /// `path` has a listed extension and lies under a matching folder with a root marker.
@@ -692,6 +711,22 @@ mod tests {
         assert_eq!(reg.get(&LanguageId::new("bat")).unwrap().line_comment.as_deref(), Some("@REM"));
         let rust = reg.get(&LanguageId::new("rust")).unwrap();
         assert_eq!(rust.language_servers[0].name, "rust-analyzer");
+    }
+
+    #[test]
+    fn detects_extensionless_cpp_toolchain_headers() {
+        let reg = reg();
+        for path in [
+            "/usr/include/c++/13/vector",
+            "/sdk/usr/include/c++/v1/__algorithm/copy",
+            "C:/Program Files/LLVM/include/c++/v1/iostream",
+            "C:/Program Files/Microsoft Visual Studio/VC/Tools/MSVC/14.40.33807/include/vector",
+        ] {
+            assert_eq!(detect(&reg, path), "cpp", "{path}");
+        }
+        assert_eq!(detect(&reg, "/project/vector"), "plaintext");
+        assert_eq!(detect(&reg, "/project/include/vector"), "plaintext");
+        assert_eq!(detect(&reg, "/usr/include/c++/13/README"), "plaintext");
     }
 
     #[test]

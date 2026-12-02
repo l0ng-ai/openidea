@@ -103,6 +103,10 @@ const task = (id: string, status: AgentTask["status"] = "running"): AgentTask =>
 const emit = (event: AgentEvent) => act(() => backend.channel!.onmessage(event));
 const reply = (id = "one", text = "New reply") =>
   emit({ type: "entry", task: id, subagent: null, index: 0, entry: { type: "agent", text } });
+const finished = (id = "one") => {
+  emit({ type: "task", task: { ...task(id, "ready"), unread: true } });
+  emit({ type: "attention", task: id, eventId: `${id}:finished:1`, reason: "finished" });
+};
 const visible: Array<() => void> = [];
 const show = (id = "one") => {
   let hide!: () => void;
@@ -194,22 +198,18 @@ describe("in-flight change reads", () => {
 });
 
 describe("agent unread activity", () => {
-  it("does not mark historical tasks unread, but tracks replies even without loaded entries", () => {
+  it.each([false, true])("waits for completion before marking a streaming reply unread (cached: %s)", (cached) => {
+    if (cached) useAgents.setState({ entries: new Map([["one", []]]) });
+    reply("one", "Working");
+    emit({ type: "append", task: "one", subagent: null, index: 0, from: 7, text: " on it" });
+    if (cached) expect(useAgents.getState().entries.get("one")).toEqual([{ type: "agent", text: "Working on it" }]);
+    else expect(useAgents.getState().entries.has("one")).toBe(false);
     expect(useAgents.getState().unread.size).toBe(0);
-    reply();
-    reply("one", "New reply, streamed further");
-    reply("two");
-    expect([...useAgents.getState().unread]).toEqual(["one", "two"]);
-    expect(useAgents.getState().entries.size).toBe(0);
     expect(backend.notify).not.toHaveBeenCalled();
-  });
 
-  it("tracks a reply that streams on as appends, but not a thought", () => {
-    reply("one", "");
-    emit({ type: "append", task: "one", subagent: null, index: 0, from: 0, text: "Done" });
-    emit({ type: "entry", task: "two", subagent: null, index: 0, entry: { type: "thought", text: "" } });
-    emit({ type: "append", task: "two", subagent: null, index: 0, from: 0, text: "Hmm" });
+    finished();
     expect([...useAgents.getState().unread]).toEqual(["one"]);
+    expect(backend.notify).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -244,11 +244,13 @@ describe("agent unread activity", () => {
     expect(useAgents.getState().unread.size).toBe(0);
   });
 
-  it("ignores user messages, thoughts, empty replies and subagent streaming", () => {
+  it("keeps transcript entries and subagent activity from raising unread on their own", () => {
     const entries: AgentEntry[] = [
       { type: "user", text: "Do this", attachments: [] },
       { type: "thought", text: "Thinking" },
       { type: "agent", text: " " },
+      { type: "permission", id: 1, title: "Run command", options: [], chosen: null },
+      { type: "error", message: "Retrying" },
     ];
     for (const entry of entries) emit({ type: "entry", task: "one", subagent: null, index: 0, entry });
     emit({ type: "entry", task: "one", subagent: "child", index: 0, entry: { type: "agent", text: "Working" } });
@@ -257,47 +259,46 @@ describe("agent unread activity", () => {
   });
 
   it("clears only the viewed task and keeps reading while either split shows it", () => {
-    reply();
-    reply("two");
+    finished();
+    finished("two");
     const hide = show();
     show();
     hide();
-    reply();
-    emit({ type: "task", task: task("one", "ready") });
+    finished();
     expect([...useAgents.getState().unread]).toEqual(["two"]);
-    expect(backend.notify).not.toHaveBeenCalled();
+    expect(backend.notify).toHaveBeenCalledTimes(2);
   });
 
   it("keeps a visible session unread while the window is unfocused, then clears on focus", () => {
     vi.mocked(document.hasFocus).mockReturnValue(false);
-    reply();
+    finished();
     show();
     expect(useAgents.getState().unread.has("one")).toBe(true);
     vi.mocked(document.hasFocus).mockReturnValue(true);
     fireEvent(window, new Event("focus"));
     expect(useAgents.getState().unread.size).toBe(0);
-    reply();
+    finished();
     expect(useAgents.getState().unread.size).toBe(0);
   });
 
   it("does not read hidden windows and removes focus listeners when the session closes", () => {
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     const hide = show();
-    reply();
+    finished();
     fireEvent(window, new Event("focus"));
     expect(useAgents.getState().unread.has("one")).toBe(true);
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     fireEvent(document, new Event("visibilitychange"));
     expect(useAgents.getState().unread.size).toBe(0);
     hide();
-    reply();
+    finished();
     fireEvent(window, new Event("focus"));
     expect(useAgents.getState().unread.has("one")).toBe(true);
   });
 
   it("cleans up archived and deleted tasks, ignores late replies, and resets on project switch", async () => {
-    reply();
-    reply("two");
+    finished();
+    finished("two");
     emit({ type: "task", task: task("one", "archived") });
     reply();
     expect([...useAgents.getState().unread]).toEqual(["two"]);
@@ -305,7 +306,7 @@ describe("agent unread activity", () => {
     reply("two");
     expect(useAgents.getState().unread.size).toBe(0);
     emit({ type: "task", task: task("one") });
-    reply();
+    finished();
     const oldChannel = backend.channel!;
     disconnect();
     backend.tasks = [task("other")];

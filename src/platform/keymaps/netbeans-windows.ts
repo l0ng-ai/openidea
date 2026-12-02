@@ -22,6 +22,8 @@ export const netbeansWindows: Record<string, string[]> = {
   "code.shrinkSelection": ["Alt+Shift+,"],
   "code.smartTypeCompletion": ["Ctrl+Shift+Space", "Ctrl+Shift+\\"],
   "db.deleteRows": ["Alt+Delete"],
+  "db.nextResultTab": ["Ctrl+PageDown"],
+  "db.previousResultTab": ["Ctrl+PageUp"],
   "editor.closeAllTabs": ["Ctrl+Shift+W", "Ctrl+Shift+F4"],
   "editor.closeTab": ["Ctrl+F4", "Ctrl+W"],
   "editor.moveToPageBottom": ["Alt+Shift+End"],

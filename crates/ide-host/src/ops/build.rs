@@ -238,6 +238,32 @@ pub async fn cmake_cache(
     .await
 }
 
+/// Build › CMake › Reset Cache and Reload: deletes `CMakeCache.txt` and `CMakeFiles` of `build_dir`
+/// (relative to the project, or absolute) for good — they are build output, so neither the Trash
+/// nor Local History keeps them — and returns the build type the cache held (empty when none), for
+/// the configure that follows to keep it. Nothing else in the directory is touched.
+#[command(trust = trusted)]
+pub async fn cmake_reset_cache(host: &Host, window: &str, build_dir: String) -> IdeResult<String> {
+    let root = host.project(window)?.root.clone();
+    blocking(move || reset_cmake_cache(&root.join(build_dir.trim()))).await
+}
+
+fn reset_cmake_cache(build: &std::path::Path) -> IdeResult<String> {
+    let cache = build.join("CMakeCache.txt");
+    let build_type = std::fs::read_to_string(&cache)
+        .ok()
+        .and_then(|text| ide_run::cmake_cache::parse(&text).into_iter().find(|e| e.name == "CMAKE_BUILD_TYPE"))
+        .map(|e| e.value)
+        .unwrap_or_default();
+    let gone = |r: std::io::Result<()>| match r {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(ide_core::IdeError::from(e)),
+        _ => Ok(()),
+    };
+    gone(std::fs::remove_file(&cache))?;
+    gone(std::fs::remove_dir_all(build.join("CMakeFiles")))?;
+    Ok(build_type)
+}
+
 /// One tool of a toolchain as Settings › Toolchains shows it: the executable used (chosen, from the
 /// MinGW directory, else found on `PATH`) and its version, or why it cannot be used.
 #[derive(Clone, Debug, Default, serde::Serialize, specta::Type)]
@@ -1002,19 +1028,6 @@ pub async fn maven_exclude_dependency(
     .await
 }
 
-/// Build / Rebuild / Build Artifacts of a Java project without a build tool, from its
-/// Project Structure; `None` when it has no Java sources under its source roots.
-fn structure_plan(
-    root: &Path,
-    settings: &Settings,
-    detected: &[ide_workspace::roots::SourceFolder],
-    kind: BuildKind,
-    cache: &Path,
-) -> IdeResult<Option<compile::BuildPlan>> {
-    let (ps, roots, jdk) = structure_inputs(root, settings, detected);
-    compile::structure_plan(root, &ps, &roots, jdk.as_ref(), &settings.languages.java.language_level, kind, cache)
-}
-
 /// The Project Structure, roots and JDK a build of a project without a build tool uses.
 /// An Eclipse project's `.classpath` libraries and its web content folder count as if they
 /// were configured, and a web project with no artifacts gets IDEA's `<name>:war exploded`.
@@ -1238,7 +1251,65 @@ pub async fn build_run(
                 Ok(plan) => prepare_plan(plan, &root, &settings),
                 // No build tool: a Java project builds from its Project Structure.
                 Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => {
-                    structure_plan(&root, &settings, &detected, kind, &cache)?.ok_or(e)?
+                    let (ps, roots, jdk) = structure_inputs(&root, &settings, &detected);
+                    if let (Some(jdk), Some(jar)) = (jdk.as_ref(), ide_sdk::java::java_build_jar(&data_dir)) {
+                        let ctx = compile::StructureBuildContext {
+                            root: &root,
+                            ps: &ps,
+                            roots: &roots,
+                            jdk,
+                            language_level: &settings.languages.java.language_level,
+                            cache: &cache,
+                            jar: &jar,
+                            service: &service,
+                        };
+                        match compile::structure_build(&ctx, kind, &token, &|ev| {
+                            let _ = on_event.send(ev);
+                        }) {
+                            Ok(Some(res)) => {
+                                if kind == BuildKind::Rebuild {
+                                    for cache in launch_caches {
+                                        launch_project
+                                            .java_launches
+                                            .for_cache(&cache)
+                                            .snapshots
+                                            .lock()
+                                            .forget_reusable_snapshots();
+                                    }
+                                }
+                                for (path, items) in compile::diagnostics(&res.messages) {
+                                    sink.emit(IdeEvent::Diagnostics {
+                                        path: path.into(),
+                                        source: compile::DIAGNOSTICS_SOURCE.into(),
+                                        items,
+                                    });
+                                }
+                                return Ok(res);
+                            }
+                            Ok(None) => return Err(e),
+                            Err(err) if err.kind == ide_core::error::ErrorKind::Cancelled => return Err(err),
+                            Err(err) => {
+                                tracing::warn!(
+                                    "Incremental Project Structure build failed, falling back to javac: {}",
+                                    err.message
+                                );
+                                let _ = on_event.send(BuildEvent::Output {
+                                    text: format!("Incremental build failed, falling back to javac: {}\n", err.message),
+                                    stderr: true,
+                                });
+                            }
+                        }
+                    }
+                    compile::structure_plan(
+                        &root,
+                        &ps,
+                        &roots,
+                        jdk.as_ref(),
+                        &settings.languages.java.language_level,
+                        kind,
+                        &cache,
+                    )?
+                    .ok_or(e)?
                 }
                 Err(e) => return Err(e),
             }
@@ -1826,6 +1897,7 @@ ide_command::domain!(
     build_sync,
     cmake_cache,
     cmake_profiles,
+    cmake_reset_cache,
     gradle_dependencies,
     gradle_link_projects,
     gradle_published_catalog,
@@ -1838,3 +1910,25 @@ ide_command::domain!(
     toolchain_check,
     toolchains_detect,
 );
+
+#[cfg(test)]
+mod cmake_reset_tests {
+    use super::reset_cmake_cache;
+
+    #[test]
+    fn resetting_deletes_the_cache_and_returns_its_build_type() {
+        let dir = tempfile::tempdir().unwrap();
+        let build = dir.path();
+        std::fs::write(build.join("CMakeCache.txt"), "CMAKE_BUILD_TYPE:STRING=Release\nFOO:BOOL=ON\n").unwrap();
+        std::fs::create_dir_all(build.join("CMakeFiles/app.dir")).unwrap();
+        std::fs::write(build.join("CMakeFiles/app.dir/main.o"), b"o").unwrap();
+        std::fs::write(build.join("app"), b"bin").unwrap();
+        assert_eq!(reset_cmake_cache(build).unwrap(), "Release");
+        assert!(!build.join("CMakeCache.txt").exists());
+        assert!(!build.join("CMakeFiles").exists());
+        assert!(build.join("app").exists(), "other build output stays");
+        // Nothing left to delete: not an error, and no build type.
+        assert_eq!(reset_cmake_cache(build).unwrap(), "");
+        assert_eq!(reset_cmake_cache(&build.join("never-configured")).unwrap(), "");
+    }
+}

@@ -165,6 +165,16 @@ describe("expansion", () => {
     for (const a of ["todo", "fixme"]) expect(has("go", a)).toBe(true);
     for (const a of ["fore", "forek", "pubf", "prisf", "thr", "eco", "rqro"]) expect(has("php", a)).toBe(true);
     expect(has("java", "fore")).toBe(false);
+    for (const a of ["main", "fori", "incg", "inc", "st", "sw"]) expect(has("c", a)).toBe(true);
+    for (const a of ["fori", "iter", "itit", "cl", "nsp", "cout", "lam", "test"]) expect(has("cpp", a)).toBe(true);
+    for (const a of ["iter", "cout", "cl"]) expect(has("c", a)).toBe(false);
+  });
+
+  it("names a C / C++ include guard after the file", () => {
+    const incg = BUILTIN_TEMPLATES.find((t) => t.id === "c.incg")!;
+    const fns = { fileName: () => "my_widget.hpp" };
+    const r = apply("", expandTemplate(incg, { fns }).snippet, 0);
+    expect(r.text).toBe("#ifndef MY_WIDGET_HPP\n#define MY_WIDGET_HPP\n\n\n\n#endif // MY_WIDGET_HPP");
   });
 
   it("offers React component templates only in JSX / TSX, named after the file", () => {

@@ -584,23 +584,6 @@
   font-size: var(--fs-small);
 }
 
-/* Sidebar tool window header badge dot for unread/attention runs. */
-.headerBadgeWrap {
-  position: relative;
-  display: inline-flex;
-}
-
-.headerBadgeDot {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  pointer-events: none;
-}
-
 /* Session provenance banner & schedule strip */
 .provenanceBanner {
   display: flex;

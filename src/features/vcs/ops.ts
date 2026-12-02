@@ -139,8 +139,7 @@ export async function saveAll() {
   try {
     await saveDiffWindows();
   } catch (error) {
-    notifications().notify({
-      group: "vcs",
+    notify({
       level: "error",
       title: tx("Could not save diff"),
       body: errorMessage(error),

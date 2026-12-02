@@ -20,6 +20,7 @@
     "pnpm-lock.yaml",
     "**/*.toml",
     "fixtures",
+    "vendor",
     "plugins/*/web",
     "plugins/official/*/web",
     "crates/**/tests/fixtures"
