@@ -221,4 +221,21 @@ describe("TomcatSessionPanel", () => {
     await waitFor(() => expect(ipcMocks.runTomcatLog).toHaveBeenCalledWith(cfg, "localhost", null, 0));
     expect(await screen.findByText("localhost.2026-12-02.log")).toBeTruthy();
   });
+
+  it("detects Tomcat 9/10+ 'milliseconds' startup line", async () => {
+    const cfg = tomcatConfig();
+    const session = (await startRun(cfg))!;
+
+    act(() => {
+      onTomcatOutputLine(
+        session.id,
+        cfg,
+        "02-Dec-2026 17:42:11.384 INFO [main] org.apache.catalina.startup.Catalina.start Server startup in [412] milliseconds",
+      );
+    });
+
+    const state = useTomcatSessions.getState().sessions[session.id]!;
+    expect(state.serverReady).toBe(true);
+    expect(state.startupMs).toBe(412);
+  });
 });

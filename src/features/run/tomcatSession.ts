@@ -275,7 +275,7 @@ export function onTomcatOutputLine(sessionId: string, config: RunConfig, rawLine
     return;
   }
 
-  const startup = /Server startup in \[?([0-9,]+)\]? ms/.exec(line);
+  const startup = /Server startup in \[?([0-9,]+)\]? (?:ms|milliseconds)\b/i.exec(line);
   if (startup) {
     const startupMs = parseMs(startup[1]!) ?? 0;
     updateSession(sessionId, (cur) => ({
