@@ -201,6 +201,14 @@ fn prepare_login_launch_env(
     }
 }
 
+/// `codex login` waits for the browser redirect on a loopback port of this host, which a browser on
+/// the user's machine can't reach, and ignores the remote markers above.
+fn use_device_auth(is_remote: bool, id: &str, args: &mut Vec<String>) {
+    if is_remote && matches!(id, "codex" | "codex-acp") && *args == ["login"] {
+        args.push("--device-auth".into());
+    }
+}
+
 fn apply_remote_login_env(host: &Host, cwd: &std::path::Path, target_is_gh: bool, launch: &mut LoginLaunch) {
     let cwd = if cwd.is_dir() { cwd.to_path_buf() } else { dirs::home_dir().unwrap_or_else(std::env::temp_dir) };
     prepare_login_launch_env(host.environment.is_remote(), target_is_gh, &mut launch.env, |key| {
@@ -253,11 +261,12 @@ pub async fn agent_login_spawn(
     on_event: Channel<AgentLoginEvent>,
 ) -> IdeResult<ide_terminal::TerminalInfo> {
     host.require_trust_if_project(window)?;
+    let agent = id.clone();
     let (cwd, mut launch) = match host.project(window) {
         Ok(project) => {
             let root = project.root.clone();
             let agents = project.agents.clone();
-            let launch = host.blocking(move || agents.login_launch(&id)).await?;
+            let launch = host.blocking(move || agents.login_launch(&agent)).await?;
             (root, launch)
         }
         Err(_) => {
@@ -266,13 +275,14 @@ pub async fn agent_login_spawn(
             let cwd_for_lookup = cwd.clone();
             let launch = host
                 .blocking(move || {
-                    ide_agent::login_launch_without_project(Some(&custom_dir), None, &cwd_for_lookup, &id)
+                    ide_agent::login_launch_without_project(Some(&custom_dir), None, &cwd_for_lookup, &agent)
                 })
                 .await?;
             (cwd, launch)
         }
     };
     apply_remote_login_env(host, &cwd, false, &mut launch);
+    use_device_auth(host.environment.is_remote(), &id, &mut launch.args);
     spawn_login_pty(host, window, cwd, launch, cols, rows, on_event)
 }
 
@@ -2754,6 +2764,19 @@ mod tests {
         let reloaded = crate::trust::McpServerApprovals::load(&tmp.path().join("data"));
         assert!(reloaded.approved(&root, "extra", &extra));
         assert!(!reloaded.approved(&tmp.path().join("other"), "extra", &extra));
+    }
+
+    #[test]
+    fn codex_signs_in_with_a_device_code_only_on_a_remote_host() {
+        let args = |is_remote, id, args: &[&str]| {
+            let mut args = args.iter().map(|a| (*a).to_owned()).collect();
+            use_device_auth(is_remote, id, &mut args);
+            args
+        };
+        assert_eq!(args(true, "codex", &["login"]), ["login", "--device-auth"]);
+        assert_eq!(args(true, "codex-acp", &["login"]), ["login", "--device-auth"]);
+        assert_eq!(args(false, "codex", &["login"]), ["login"]);
+        assert_eq!(args(true, "copilot", &["login"]), ["login"]);
     }
 
     #[test]
