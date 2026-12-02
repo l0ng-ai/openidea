@@ -691,3 +691,41 @@ async fn serves_builtin_mcp_over_remote_dispatch_and_routes_ui_requests() {
     invoke(&peer, "close_project", json!({})).await.unwrap();
     peer.kill();
 }
+
+/// A remote window adds, imports and removes custom agents on the host that runs them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn custom_agents_are_saved_on_the_project_host() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("demo");
+    std::fs::create_dir_all(&project).unwrap();
+    let slot = Arc::new(OnceLock::new());
+    let sink_slot = slot.clone();
+    let config = HostConfig {
+        sink_for: Box::new(move |w| rpc::event_sink(sink_slot.clone(), Some(w.to_owned()))),
+        ..common::host_config(tmp.path())
+    };
+    let agents_dir = config.config_dir.join("agents");
+    let (client_io, server_io) = tokio::io::duplex(1 << 20);
+    let (sr, sw) = tokio::io::split(server_io);
+    tokio::spawn(rpc::serve(Arc::new(Host::new(config)), Dispatcher::standard(), slot, sr, sw));
+    let (cr, cw) = tokio::io::split(client_io);
+    let peer = Peer::connect(cr, cw, Arc::new(Client::default()));
+    invoke(&peer, "open_project", json!({ "path": project })).await.unwrap();
+
+    let save = json!({ "input": { "id": "mine", "name": "Mine", "command": "/opt/mine" } });
+    let error = invoke(&peer, "agent_custom_save", save.clone()).await.unwrap_err();
+    assert!(error.message.contains("Restricted Mode"), "{error:?}");
+
+    invoke(&peer, "project_trust_set", json!({ "path": project, "trusted": true, "folder": false })).await.unwrap();
+    invoke(&peer, "agent_custom_save", save).await.unwrap();
+    let text = json!({ "agent_servers": { "Other": { "command": "/opt/other" } } }).to_string();
+    invoke(&peer, "agent_custom_import", json!({ "text": text })).await.unwrap();
+    let providers = invoke(&peer, "agent_providers", json!({})).await.unwrap();
+    for command in ["/opt/mine", "/opt/other"] {
+        assert!(providers.as_array().unwrap().iter().any(|p| p["program"] == command), "{command}: {providers}");
+    }
+
+    assert!(agents_dir.join("mine.toml").is_file());
+    invoke(&peer, "agent_custom_remove", json!({ "id": "mine" })).await.unwrap();
+    assert!(!agents_dir.join("mine.toml").exists());
+}

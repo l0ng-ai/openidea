@@ -74,7 +74,7 @@ export const commands = {
 	agentCreate: (request: NewAgentTask_Deserialize) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_create", { request })),
 	/**  Imports a JetBrains `acp.json` file's `agent_servers` entries as custom agents. */
 	agentCustomImport: (text: string) => typedError<AcpImportOutcome[], IdeError>(__TAURI_INVOKE("agent_custom_import", { text })),
-	/**  Removes a custom agent's file (registry installs go through `agent_registry_remove`). */
+	/**  Removes a custom agent's file (registry installs go through `registry_remove`). */
 	agentCustomRemove: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_custom_remove", { id })),
 	/**
 	 *  Saves a new custom ACP agent through its agent file; refuses built-in and
