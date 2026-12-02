@@ -36,6 +36,15 @@ fn with_working_copy<T>(
     }
 }
 
+/// Subversion branch/line URL resolved for a working copy (preserving any subtree subpath).
+#[derive(Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnMergeSource {
+    pub name: String,
+    pub url: String,
+    pub current: bool,
+}
+
 /// An eligible source revision returned to the Merge From… dialog.
 #[derive(Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +53,36 @@ pub struct SvnEligibleRevision {
     pub author: String,
     pub time_ms: f64,
     pub message: String,
+}
+
+/// Paginated response from `svn_eligible_revisions`.
+#[derive(Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnEligibleRevisionsPage {
+    pub items: Vec<SvnEligibleRevision>,
+    pub has_more: bool,
+    pub total: u32,
+}
+
+/// Checkout / merge depth for Subversion commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SvnDepth {
+    Empty,
+    Files,
+    Immediates,
+    Infinity,
+}
+
+impl From<SvnDepth> for ide_svn::Depth {
+    fn from(depth: SvnDepth) -> Self {
+        match depth {
+            SvnDepth::Empty => Self::Empty,
+            SvnDepth::Files => Self::Files,
+            SvnDepth::Immediates => Self::Immediates,
+            SvnDepth::Infinity => Self::Infinity,
+        }
+    }
 }
 
 /// Options sent from the Subversion Merge From… dialog.
@@ -64,6 +103,8 @@ pub struct SvnMergeOptions {
     pub force: bool,
     #[serde(default)]
     pub ignore_whitespace: Option<String>,
+    #[serde(default)]
+    pub depth: Option<SvnDepth>,
 }
 
 /// Result counts and output lines from `svn_merge` / `svn_revert_revision`.
@@ -305,6 +346,27 @@ pub async fn svn_checkout(
     result
 }
 
+/// VCS › Subversion › Merge From…: candidate branch URLs preserving any subtree subpath.
+#[command(trust = trusted)]
+pub async fn svn_merge_sources(host: &Host, window: &str, repo: Option<PathBuf>) -> IdeResult<Vec<SvnMergeSource>> {
+    let project = host.project(window)?;
+    blocking(move || {
+        with_working_copy(&project, repo.as_deref(), |wc| {
+            let mut out = Vec::new();
+            for branch in wc.branches()? {
+                if branch.remote {
+                    continue;
+                }
+                if let Ok(url) = wc.line_url(&branch.name) {
+                    out.push(SvnMergeSource { name: branch.name, url, current: branch.current });
+                }
+            }
+            Ok(out)
+        })
+    })
+    .await
+}
+
 /// VCS › Subversion › Merge From… (Select Revisions): unmerged revisions on `source_url`.
 #[command(trust = trusted)]
 pub async fn svn_eligible_revisions(
@@ -312,22 +374,30 @@ pub async fn svn_eligible_revisions(
     window: &str,
     repo: Option<PathBuf>,
     source_url: String,
+    limit: Option<u32>,
+    before_revision: Option<u64>,
     request: ide_core::RequestId,
-) -> IdeResult<Vec<SvnEligibleRevision>> {
+) -> IdeResult<SvnEligibleRevisionsPage> {
     let project = host.project(window)?;
     let cancel = host.begin_request(request);
+    let page_limit = usize::try_from(limit.unwrap_or(200)).unwrap_or(200);
     let result = blocking(move || {
         with_working_copy(&project, repo.as_deref(), |wc| {
-            Ok(wc
-                .eligible_revisions(&source_url, &cancel)?
-                .into_iter()
-                .map(|r| SvnEligibleRevision {
-                    revision: r.revision,
-                    author: r.author,
-                    time_ms: r.time_ms,
-                    message: r.message,
-                })
-                .collect())
+            let page = wc.eligible_revisions(&source_url, page_limit, before_revision, &cancel)?;
+            Ok(SvnEligibleRevisionsPage {
+                items: page
+                    .items
+                    .into_iter()
+                    .map(|r| SvnEligibleRevision {
+                        revision: r.revision,
+                        author: r.author,
+                        time_ms: r.time_ms,
+                        message: r.message,
+                    })
+                    .collect(),
+                has_more: page.has_more,
+                total: page.total,
+            })
         })
     })
     .await;
@@ -361,6 +431,7 @@ pub async fn svn_merge(
             ignore_ancestry: options.ignore_ancestry,
             force: options.force,
             ignore_whitespace: options.ignore_whitespace,
+            depth: options.depth.map(Into::into),
         };
         let res = with_working_copy(&project, repo.as_deref(), |wc| wc.merge_with_options(&opts, &cancel, &report))?;
         if !dry_run {
@@ -406,6 +477,7 @@ ide_command::domain!(
     svn_eligible_revisions,
     svn_lock,
     svn_merge,
+    svn_merge_sources,
     svn_properties,
     svn_relocate,
     svn_repository_info,

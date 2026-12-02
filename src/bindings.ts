@@ -2328,11 +2328,13 @@ export const commands = {
 	 */
 	svnCleanup: (repo: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("svn_cleanup", { repo })),
 	/**  VCS › Subversion › Merge From… (Select Revisions): unmerged revisions on `source_url`. */
-	svnEligibleRevisions: (repo: string | null, sourceUrl: string, request: RequestId) => typedError<SvnEligibleRevision[], IdeError>(__TAURI_INVOKE("svn_eligible_revisions", { repo, sourceUrl, request })),
+	svnEligibleRevisions: (repo: string | null, sourceUrl: string, limit: number | null, beforeRevision: number | null, request: RequestId) => typedError<SvnEligibleRevisionsPage, IdeError>(__TAURI_INVOKE("svn_eligible_revisions", { repo, sourceUrl, limit, beforeRevision, request })),
 	/**  VCS › Subversion › Lock: `svn lock` with a comment; `steal` takes a lock someone else holds. */
 	svnLock: (paths: string[], comment: string, steal: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("svn_lock", { paths, comment, steal })),
 	/**  VCS › Subversion › Merge From…: runs `svn merge` with streaming output. */
 	svnMerge: (repo: string | null, request: RequestId, options: SvnMergeOptions, onOutput: Channel<string>) => typedError<SvnMergeResult, IdeError>(__TAURI_INVOKE("svn_merge", { repo, request, options, onOutput })),
+	/**  VCS › Subversion › Merge From…: candidate branch URLs preserving any subtree subpath. */
+	svnMergeSources: (repo: string | null) => typedError<SvnMergeSource[], IdeError>(__TAURI_INVOKE("svn_merge_sources", { repo })),
 	/**  VCS › Subversion › Properties: the properties of a file or folder. */
 	svnProperties: (path: string) => typedError<SvnProperty[], IdeError>(__TAURI_INVOKE("svn_properties", { path })),
 	/**  VCS › Subversion › Relocate: the same repository at a new URL (another host or scheme). */
@@ -16854,12 +16856,22 @@ export type StubLink = {
 
 export type SubmoduleRollbackSource = "head" | "index";
 
+/**  Checkout / merge depth for Subversion commands. */
+export type SvnDepth = "empty" | "files" | "immediates" | "infinity";
+
 /**  An eligible source revision returned to the Merge From… dialog. */
 export type SvnEligibleRevision = {
 	revision: number,
 	author: string,
 	timeMs: number | null,
 	message: string,
+};
+
+/**  Paginated response from `svn_eligible_revisions`. */
+export type SvnEligibleRevisionsPage = {
+	items: SvnEligibleRevision[],
+	hasMore: boolean,
+	total: number,
 };
 
 /**  Options sent from the Subversion Merge From… dialog. */
@@ -16872,6 +16884,7 @@ export type SvnMergeOptions = {
 	ignoreAncestry?: boolean,
 	force?: boolean,
 	ignoreWhitespace?: string | null,
+	depth?: SvnDepth | null,
 };
 
 /**  Result counts and output lines from `svn_merge` / `svn_revert_revision`. */
@@ -16881,6 +16894,13 @@ export type SvnMergeResult = {
 	deleted: number,
 	conflicted: number,
 	output: string[],
+};
+
+/**  Subversion branch/line URL resolved for a working copy (preserving any subtree subpath). */
+export type SvnMergeSource = {
+	name: string,
+	url: string,
+	current: boolean,
 };
 
 /**  One versioned property (`svn:ignore`, `svn:needs-lock`, or the user's own). */

@@ -778,6 +778,7 @@ svn_cleanup                                  trusted            project_host bin
 svn_eligible_revisions                       trusted            project_host bindings async
 svn_lock                                     trusted            project_host bindings async
 svn_merge                                    trusted            project_host bindings async
+svn_merge_sources                            trusted            project_host bindings async
 svn_properties                               trusted            project_host bindings async
 svn_relocate                                 trusted            project_host bindings async
 svn_repository_info                          trusted            project_host bindings async

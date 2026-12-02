@@ -1,16 +1,18 @@
 /** Subversion Merge From… dialog and Log Reverse Merge helper. */
 import { Channel } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useState } from "react";
-import type { SvnEligibleRevision, SvnMergeResult } from "@/bindings";
+import type { SvnDepth, SvnEligibleRevision, SvnMergeResult } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, commands, nextRequestId } from "@/platform/ipc";
 import { Button, Checkbox, Dialog, Input, Select, Spinner, T } from "@/ui";
 import { notifications } from "@/workbench/contributions";
+import { groupOf } from "./changes";
 import commonStyles from "./common.module.css";
 import { openDialog } from "./dialogs";
-import { errorMessage, logConsole } from "./ops";
-import { refreshNow } from "./store";
+import { rootOf } from "./model";
+import { errorMessage, logConsole, saveAll } from "./ops";
+import { refreshNow, useVcs } from "./store";
 import styles from "./svn.module.css";
 
 type MergeMode = "all" | "select" | "reintegrate";
@@ -25,11 +27,32 @@ const MERGE_WHITESPACE_OPTIONS: { value: WhitespaceIgnoreMode; label: string }[]
   { value: "eol", label: "Ignore end-of-line differences" },
 ];
 
-/** Derives standard `trunk` / `branches/<x>` / `tags/<x>` base URL from a working-copy URL. */
-function branchBaseUrl(wcUrl: string): string | null {
-  const clean = wcUrl.replace(/\/+$/, "");
-  const match = /^(.*?)\/(?:trunk|branches\/[^/]+|tags\/[^/]+)(?:\/.*)?$/.exec(clean);
-  return match ? match[1]! : null;
+const MERGE_DEPTH_OPTIONS: { value: SvnDepth | ""; label: string }[] = [
+  { value: "", label: "Working copy depth (keep current)" },
+  { value: "infinity", label: "Infinity (full recursion)" },
+  { value: "immediates", label: "Immediates (direct children)" },
+  { value: "files", label: "Files (direct file children)" },
+  { value: "empty", label: "Empty (target only)" },
+];
+
+const ELIGIBLE_PAGE_SIZE = 200;
+
+async function confirmLocalChangesBeforeSvnMerge(repo: string | null): Promise<boolean> {
+  await saveAll();
+  await refreshNow();
+  const { status, roots, repo: activeRepo } = useVcs.getState();
+  const targetRepo = repo ?? activeRepo ?? roots[0] ?? null;
+  const dirtyPaths = status
+    .filter((file) => {
+      if (groupOf(file) !== "changes") return false;
+      if (!targetRepo) return true;
+      return rootOf(file.path, roots) === targetRepo;
+    })
+    .map((file) => file.relPath);
+  if (dirtyPaths.length === 0) return true;
+  const { reviewLocalChanges } = await import("./LocalChangesReviewDialog");
+  const decision = await reviewLocalChanges("svnMerge", [[targetRepo, dirtyPaths]], false);
+  return decision !== null;
 }
 
 /** Formats Subversion merge revision specs (`100:120` -> `-r 100:120`, `105, 108` -> `-c 105,108`). */
@@ -76,6 +99,7 @@ export async function svnRevertRevision(repo: string | null, revisionRaw: string
     notifications().notify({ group: "vcs", level: "error", title: tx`Invalid Subversion revision: ${revisionRaw}` });
     return;
   }
+  if (!(await confirmLocalChangesBeforeSvnMerge(repo))) return;
   const req = nextRequestId();
   const channel = new Channel<string>();
   logConsole("cmd", `svn merge -c -${rev}`);
@@ -130,8 +154,11 @@ export function SvnMergeDialog({
   const [eligibleState, setEligibleState] = useState<{
     key: string;
     items: SvnEligibleRevision[];
+    hasMore: boolean;
+    total: number;
+    loadingMore: boolean;
     error: string | null;
-  }>({ key: "", items: [], error: null });
+  }>({ key: "", items: [], hasMore: false, total: 0, loadingMore: false, error: null });
   const [eligibleTick, setEligibleTick] = useState(0);
 
   const [dryRun, setDryRun] = useState(false);
@@ -139,6 +166,7 @@ export function SvnMergeDialog({
   const [ignoreAncestry, setIgnoreAncestry] = useState(false);
   const [force, setForce] = useState(false);
   const [ignoreWhitespace, setIgnoreWhitespace] = useState<WhitespaceIgnoreMode>("");
+  const [depth, setDepth] = useState<SvnDepth | "">("");
 
   const [branchUrls, setBranchUrls] = useState<{ value: string; label: string }[]>([]);
   const [result, setResult] = useState<SvnMergeResult | null>(null);
@@ -147,24 +175,21 @@ export function SvnMergeDialog({
 
   useEffect(() => {
     let alive = true;
-    void Promise.allSettled([call(commands.svnRepositoryInfo(repo)), call(commands.vcsBranches(repo))]).then(
-      ([infoRes, branchesRes]) => {
+    void call(commands.svnMergeSources(repo)).then(
+      (sources) => {
         if (!alive) return;
-        const wcUrl = infoRes.status === "fulfilled" ? infoRes.value.url : "";
-        const base = wcUrl ? branchBaseUrl(wcUrl) : null;
-        const branches = branchesRes.status === "fulfilled" ? branchesRes.value : [];
-        if (base) {
-          const opts = branches
-            .filter((b) => !b.remote)
-            .map((b) => ({
-              value: `${base}/${b.name}`,
-              label: b.current ? tx`${b.name} (current)` : b.name,
-            }));
-          setBranchUrls(opts);
-          if (!initialSourceUrl && branches.some((b) => b.name === "trunk")) {
-            setSourceUrl(`${base}/trunk`);
-          }
+        const opts = sources.map((s) => ({
+          value: s.url,
+          label: s.current ? tx`${s.name} (current)` : s.name,
+        }));
+        setBranchUrls(opts);
+        const trunk = sources.find((s) => s.name === "trunk");
+        if (!initialSourceUrl && trunk) {
+          setSourceUrl(trunk.url);
         }
+      },
+      () => {
+        if (alive) setBranchUrls([]);
       },
     );
     return () => {
@@ -180,12 +205,30 @@ export function SvnMergeDialog({
     if (!eligibleKey) return;
     let alive = true;
     const req = nextRequestId();
-    void call(commands.svnEligibleRevisions(repo, trimmedSource, req)).then(
-      (items) => {
-        if (alive) setEligibleState({ key: eligibleKey, items, error: null });
+    void call(commands.svnEligibleRevisions(repo, trimmedSource, ELIGIBLE_PAGE_SIZE, null, req)).then(
+      (page) => {
+        if (alive) {
+          setEligibleState({
+            key: eligibleKey,
+            items: page.items,
+            hasMore: page.hasMore,
+            total: page.total,
+            loadingMore: false,
+            error: null,
+          });
+        }
       },
       (e) => {
-        if (alive) setEligibleState({ key: eligibleKey, items: [], error: errorMessage(e) });
+        if (alive) {
+          setEligibleState({
+            key: eligibleKey,
+            items: [],
+            hasMore: false,
+            total: 0,
+            loadingMore: false,
+            error: errorMessage(e),
+          });
+        }
       },
     );
     return () => {
@@ -194,6 +237,34 @@ export function SvnMergeDialog({
   }, [eligibleKey, repo, trimmedSource]);
 
   const eligibleLoading = !!eligibleKey && eligibleState.key !== eligibleKey;
+
+  const loadMoreEligible = async () => {
+    if (!eligibleKey || eligibleState.loadingMore || !eligibleState.hasMore || !eligibleState.items.length) return;
+    const oldest = eligibleState.items[eligibleState.items.length - 1]!.revision;
+    const activeKey = eligibleKey;
+    setEligibleState((prev) => (prev.key === activeKey ? { ...prev, loadingMore: true } : prev));
+    try {
+      const page = await call(
+        commands.svnEligibleRevisions(repo, trimmedSource, ELIGIBLE_PAGE_SIZE, oldest, nextRequestId()),
+      );
+      setEligibleState((prev) => {
+        if (prev.key !== activeKey) return prev;
+        const seen = new Set(prev.items.map((item) => item.revision));
+        const appended = page.items.filter((item) => !seen.has(item.revision));
+        return {
+          ...prev,
+          items: [...prev.items, ...appended],
+          hasMore: page.hasMore,
+          total: page.total,
+          loadingMore: false,
+        };
+      });
+    } catch (e) {
+      setEligibleState((prev) =>
+        prev.key === activeKey ? { ...prev, loadingMore: false, error: errorMessage(e) } : prev,
+      );
+    }
+  };
 
   const filteredEligible = useMemo(() => {
     const q = revFilter.trim().toLowerCase();
@@ -233,6 +304,10 @@ export function SvnMergeDialog({
 
     setBusy(true);
     setError(null);
+    if (!dryRun && !(await confirmLocalChangesBeforeSvnMerge(repo))) {
+      setBusy(false);
+      return;
+    }
     const req = nextRequestId();
     const channel = new Channel<string>();
     logConsole(
@@ -257,6 +332,7 @@ export function SvnMergeDialog({
             ignoreAncestry,
             force,
             ignoreWhitespace: ignoreWhitespace || null,
+            depth: depth || null,
           },
           channel,
         ),
@@ -369,16 +445,25 @@ export function SvnMergeDialog({
                   <T>No eligible revisions reported for this source URL</T>
                 </div>
               ) : (
-                filteredEligible.map((item) => (
-                  <label key={item.revision} className={styles.eligibleRow}>
-                    <Checkbox checked={selectedRevs.has(item.revision)} onChange={() => toggleRev(item.revision)} />
-                    <span className={styles.badge}>r{item.revision}</span>
-                    <span className={styles.metaCell}>{item.author}</span>
-                    <span className={styles.path} title={item.message}>
-                      {item.message || tx("(no comment)")}
-                    </span>
-                  </label>
-                ))
+                <>
+                  {filteredEligible.map((item) => (
+                    <label key={item.revision} className={styles.eligibleRow}>
+                      <Checkbox checked={selectedRevs.has(item.revision)} onChange={() => toggleRev(item.revision)} />
+                      <span className={styles.badge}>r{item.revision}</span>
+                      <span className={styles.metaCell}>{item.author}</span>
+                      <span className={styles.path} title={item.message}>
+                        {item.message || tx("(no comment)")}
+                      </span>
+                    </label>
+                  ))}
+                  {eligibleState.hasMore && (
+                    <div className={styles.inlineRow}>
+                      <Button onClick={() => void loadMoreEligible()} disabled={eligibleState.loadingMore}>
+                        {eligibleState.loadingMore ? tx("Loading…") : tx("Load older revisions…")}
+                      </Button>
+                    </div>
+                  )}
+                </>
               )}
             </div>
             <div className={commonStyles.inlinePrompt}>
@@ -410,6 +495,17 @@ export function SvnMergeDialog({
             value={ignoreWhitespace}
             onChange={(v) => setIgnoreWhitespace(v as WhitespaceIgnoreMode)}
             options={MERGE_WHITESPACE_OPTIONS}
+          />
+        </div>
+        <div className={commonStyles.inlinePrompt}>
+          <span className={commonStyles.fieldLabel}>
+            <T>Depth</T>
+          </span>
+          <Select
+            aria-label={tx("Depth")}
+            value={depth}
+            onChange={(v) => setDepth(v as SvnDepth | "")}
+            options={MERGE_DEPTH_OPTIONS}
           />
         </div>
         <Checkbox checked={dryRun} onChange={setDryRun} label="Dry run (test merge without modifying files)" />

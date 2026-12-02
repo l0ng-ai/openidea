@@ -262,12 +262,18 @@ async fn svn_merge_eligible_revisions_and_revert_revision() {
     let root = fx.checkout("wc");
     let (host, _project) = open(&fx.base, &root).await;
 
-    let eligible = svn::svn_eligible_revisions(&host, "main", None, branch_url.clone(), ide_core::RequestId::next())
-        .await
-        .unwrap();
-    assert_eq!(eligible.len(), 1);
-    assert_eq!(eligible[0].message, "feat commit");
-    let rev = eligible[0].revision;
+    let sources = svn::svn_merge_sources(&host, "main", None).await.unwrap();
+    assert!(sources.iter().any(|s| s.name == "branches/feat" && s.url == branch_url));
+
+    let eligible =
+        svn::svn_eligible_revisions(&host, "main", None, branch_url.clone(), None, None, ide_core::RequestId::next())
+            .await
+            .unwrap();
+    assert_eq!(eligible.items.len(), 1);
+    assert!(!eligible.has_more);
+    assert_eq!(eligible.total, 1);
+    assert_eq!(eligible.items[0].message, "feat commit");
+    let rev = eligible.items[0].revision;
 
     let channel = ide_host::ops::Channel::new(|_: String| {});
     let merged = svn::svn_merge(
@@ -284,6 +290,7 @@ async fn svn_merge_eligible_revisions_and_revert_revision() {
             ignore_ancestry: false,
             force: false,
             ignore_whitespace: Some("all".into()),
+            depth: None,
         },
         channel,
     )

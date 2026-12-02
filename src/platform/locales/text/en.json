@@ -5156,5 +5156,15 @@
   "Force merge": "Force merge",
   "Whitespace handling": "Whitespace handling",
   "Dry run (test merge without modifying files)": "Dry run (test merge without modifying files)",
-  "Updated: {updated}, Added: {added}, Deleted: {deleted}, Conflicted: {conflicted}": "Updated: {updated}, Added: {added}, Deleted: {deleted}, Conflicted: {conflicted}"
+  "Updated: {updated}, Added: {added}, Deleted: {deleted}, Conflicted: {conflicted}": "Updated: {updated}, Added: {added}, Deleted: {deleted}, Conflicted: {conflicted}",
+  "Subversion Local Changes": "Subversion Local Changes",
+  "There are uncommitted local changes in this working copy. Review or roll them back before merging, or continue anyway.": "There are uncommitted local changes in this working copy. Review or roll them back before merging, or continue anyway.",
+  "The listed local changes are gone. You can retry merging.": "The listed local changes are gone. You can retry merging.",
+  "Working copy depth (keep current)": "Working copy depth (keep current)",
+  "Infinity (full recursion)": "Infinity (full recursion)",
+  "Immediates (direct children)": "Immediates (direct children)",
+  "Files (direct file children)": "Files (direct file children)",
+  "Empty (target only)": "Empty (target only)",
+  "Load older revisions…": "Load older revisions…",
+  "Depth": "Depth"
 }

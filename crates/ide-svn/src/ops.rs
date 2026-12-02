@@ -53,6 +53,14 @@ pub struct EligibleRevision {
     pub message: String,
 }
 
+/// Paginated response from [`WorkingCopy::eligible_revisions`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct EligibleRevisionsPage {
+    pub items: Vec<EligibleRevision>,
+    pub has_more: bool,
+    pub total: u32,
+}
+
 /// Options for Subversion Merge (`svn merge`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MergeOptions {
@@ -65,6 +73,8 @@ pub struct MergeOptions {
     pub force: bool,
     /// `None` (default), `"change"` (`-x -b`), `"all"` (`-x -w`), or `"eol"` (`-x --ignore-eol-style`).
     pub ignore_whitespace: Option<String>,
+    /// Explicit merge depth (`--depth`), or `None` for SVN's default working copy depth.
+    pub depth: Option<Depth>,
 }
 
 /// Summary counts and streamed output from `svn merge`.
@@ -103,10 +113,8 @@ fn merge_revision_args(raw: &str) -> IdeResult<Vec<String>> {
                 .trim_start_matches(['r', 'R'])
                 .parse()
                 .map_err(|_| IdeError::invalid(format!("invalid revision: {part}")))?;
-            let (lo, hi) =
-                if a_num <= b_num { (a_num.saturating_sub(1), b_num) } else { (a_num, b_num.saturating_sub(1)) };
             out.push("-r".to_owned());
-            out.push(format!("{lo}:{hi}"));
+            out.push(format!("{a_num}:{b_num}"));
         } else {
             let n: u64 = normalized
                 .trim_start_matches(['r', 'R'])
@@ -389,34 +397,48 @@ impl WorkingCopy {
     }
 
     /// Eligible unmerged revisions from `source_url` (`svn mergeinfo --show-revs eligible`),
-    /// newest first, capped at 200 entries.
-    pub fn eligible_revisions(&self, source_url: &str, cancel: &CancellationToken) -> IdeResult<Vec<EligibleRevision>> {
+    /// newest first, paginated in chunks of up to 200 entries.
+    pub fn eligible_revisions(
+        &self,
+        source_url: &str,
+        limit: usize,
+        before_revision: Option<u64>,
+        cancel: &CancellationToken,
+    ) -> IdeResult<EligibleRevisionsPage> {
         let source_url = validate_merge_source(source_url)?;
         let mut argv = args(["mergeinfo", "--show-revs", "eligible"]);
         argv.push("--".into());
         argv.push(url_target(source_url));
         argv.push(self.root().into());
         let out = self.remote(&argv, Some(cancel))?;
-        let revs: Vec<u64> = String::from_utf8_lossy(&out)
+        let mut revs: Vec<u64> = String::from_utf8_lossy(&out)
             .lines()
             .filter_map(|line| line.trim().trim_start_matches(['r', 'R']).parse::<u64>().ok())
             .filter(|&r| r > 0)
             .collect();
-        if revs.is_empty() {
-            return Ok(Vec::new());
+        revs.sort_unstable_by(|a, b| b.cmp(a));
+        revs.dedup();
+        let total = u32::try_from(revs.len()).unwrap_or(u32::MAX);
+        let filtered: Vec<u64> = match before_revision {
+            Some(before) => revs.into_iter().filter(|&r| r < before).collect(),
+            None => revs,
+        };
+        if filtered.is_empty() {
+            return Ok(EligibleRevisionsPage { items: Vec::new(), has_more: false, total });
         }
-        let wanted: std::collections::HashSet<u64> = revs.iter().rev().take(200).copied().collect();
-        let min_rev = *wanted.iter().min().unwrap();
-        let max_rev = *wanted.iter().max().unwrap();
+        let take_n = limit.clamp(1, 200);
+        let has_more = filtered.len() > take_n;
+        let page_revs: Vec<u64> = filtered.into_iter().take(take_n).collect();
+        let wanted: std::collections::HashSet<u64> = page_revs.iter().copied().collect();
+        let min_rev = *page_revs.last().unwrap();
+        let max_rev = *page_revs.first().unwrap();
         let range = format!("{max_rev}:{min_rev}");
         let mut log_argv = args(["log", "--xml", "-r", &range, "--"]);
         log_argv.push(url_target(source_url));
         let log_out = self.remote(&log_argv, Some(cancel))?;
         let mut by_rev: std::collections::HashMap<u64, xml::LogEntry> =
             xml::log(&log_out)?.into_iter().filter(|e| wanted.contains(&e.revision)).map(|e| (e.revision, e)).collect();
-        let mut sorted: Vec<u64> = wanted.into_iter().collect();
-        sorted.sort_unstable_by(|a, b| b.cmp(a));
-        Ok(sorted
+        let items = page_revs
             .into_iter()
             .map(|rev| match by_rev.remove(&rev) {
                 Some(entry) => EligibleRevision {
@@ -427,7 +449,8 @@ impl WorkingCopy {
                 },
                 None => EligibleRevision { revision: rev, author: String::new(), time_ms: 0.0, message: String::new() },
             })
-            .collect())
+            .collect();
+        Ok(EligibleRevisionsPage { items, has_more, total })
     }
 
     /// Merges `opts.source_url` into the working copy with full IDEA Merge dialog options.
@@ -439,6 +462,9 @@ impl WorkingCopy {
     ) -> IdeResult<MergeResult> {
         let source_url = validate_merge_source(&opts.source_url)?;
         let mut argv = args(["merge", "--accept", "postpone"]);
+        if let Some(depth) = opts.depth {
+            argv.extend(args(["--depth", depth.arg()]));
+        }
         if opts.dry_run {
             argv.push("--dry-run".into());
         }
@@ -607,7 +633,7 @@ impl WorkingCopy {
 
     /// The URL of line `line` (`trunk`, `branches/x`) for this working copy:
     /// the same subfolder when it is one.
-    fn line_url(&self, line: &str) -> IdeResult<String> {
+    pub fn line_url(&self, line: &str) -> IdeResult<String> {
         let repository = self.current_repository();
         let layout = Layout::of(&repository.path)
             .ok_or_else(|| IdeError::invalid("the working copy is not in a trunk / branches / tags layout"))?;
@@ -981,7 +1007,8 @@ mod tests {
         ]);
         assert_eq!((res.updated, res.added, res.deleted, res.conflicted), (2, 1, 0, 1));
 
-        assert_eq!(merge_revision_args("100:120").unwrap(), vec!["-r", "99:120"]);
+        assert_eq!(merge_revision_args("100:120").unwrap(), vec!["-r", "100:120"]);
+        assert_eq!(merge_revision_args("120:100").unwrap(), vec!["-r", "120:100"]);
         assert_eq!(merge_revision_args("r105, -c 108").unwrap(), vec!["-c", "105", "-c", "108"]);
         assert!(merge_revision_args("abc").is_err());
         assert!(merge_revision_args(" , ").is_err());
