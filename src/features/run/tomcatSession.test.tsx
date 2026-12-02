@@ -22,11 +22,10 @@ const ipcMocks = vi.hoisted(() => ({
         deployment: "artifact",
         contextPath: "/demo",
         descriptorName: "demo",
-        deployed: true,
       },
     ],
   })),
-  runTomcatDeploymentAction: vi.fn(async (_config: RunConfig, index: number, action: string) => ({
+  runTomcatDeploymentAction: vi.fn(async (_config: RunConfig, index: number, _action: string) => ({
     status: "ok" as const,
     data: {
       index,
@@ -34,7 +33,6 @@ const ipcMocks = vi.hoisted(() => ({
       deployment: "artifact",
       contextPath: "/demo",
       descriptorName: "demo",
-      deployed: action !== "undeploy",
     },
   })),
   runTomcatLog: vi.fn(async (_config: RunConfig, logKind: string, _file: string | null, offset: number) => ({
@@ -198,15 +196,34 @@ describe("TomcatSessionPanel", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Deployment" }));
     await waitFor(() => expect(ipcMocks.runTomcatDeployments).toHaveBeenCalled());
     expect(screen.getByText("demo-app")).toBeTruthy();
-    expect(screen.getByText("Deployed")).toBeTruthy();
+    expect(screen.getByText("Pending")).toBeTruthy();
+    act(() => {
+      onTomcatOutputLine(
+        session.id,
+        cfg,
+        "INFO Deployment of deployment descriptor [/tmp/base/demo.xml] has finished in [10] ms",
+      );
+      onTomcatOutputLine(session.id, cfg, "INFO Server startup in [20] milliseconds");
+    });
+    expect(screen.getByText("Deployed (10 ms)")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Undeploy" }));
     await waitFor(() => expect(ipcMocks.runTomcatDeploymentAction).toHaveBeenCalledWith(cfg, 0, "undeploy"));
+    expect(await screen.findByText("Undeploying…")).toBeTruthy();
+    act(() => onTomcatOutputLine(session.id, cfg, "INFO Undeploying context [/demo]"));
     expect(await screen.findByText("Undeployed")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Deploy" }));
     await waitFor(() => expect(ipcMocks.runTomcatDeploymentAction).toHaveBeenCalledWith(cfg, 0, "deploy"));
-    expect(await screen.findByText("Deployed")).toBeTruthy();
+    expect(await screen.findByText("Deploying…")).toBeTruthy();
+    act(() =>
+      onTomcatOutputLine(
+        session.id,
+        cfg,
+        "INFO Deployment of deployment descriptor [/tmp/base/demo.xml] has finished in [10] ms",
+      ),
+    );
+    expect(await screen.findByText("Deployed (10 ms)")).toBeTruthy();
 
     const browserButtons = screen.getAllByRole("button", { name: "Open in Browser" });
     fireEvent.click(browserButtons[0]!);
@@ -245,7 +262,12 @@ describe("TomcatSessionPanel", () => {
     onTomcatOutputLine(
       session.id,
       cfg,
-      "SEVERE Error deploying deployment descriptor [/tmp/base/conf/Catalina/localhost/demo.xml]",
+      "SEVERE org.apache.catalina.core.StandardContext.startInternal Context [/demo] startup failed due to previous errors",
+    );
+    onTomcatOutputLine(
+      session.id,
+      cfg,
+      "INFO Deployment of deployment descriptor [/tmp/base/demo.xml] has finished in [10] ms",
     );
     onTomcatOutputLine(
       session.id,

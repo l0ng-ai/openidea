@@ -9,7 +9,7 @@
  * `exec:java`) get the agent through `MAVEN_OPTS`; any other configuration set to the Java
  * debugger (a script such as `catalina.sh run`) through `JAVA_TOOL_OPTIONS`, which every JVM reads.
  */
-import { executeAction, getAction } from "@/platform/actions";
+import { executeAction } from "@/platform/actions";
 import { call, commands, type RunConfig } from "@/platform/ipc";
 import {
   ATTACH_LISTENER,
@@ -19,7 +19,6 @@ import {
   optsOutOfAttach,
 } from "@/platform/javaLaunch";
 import { applyBuildPolicyToCommand } from "./buildCommand";
-import { revealConfigInServices, shouldRouteToServices } from "./services";
 import { startRun, useRun } from "./store";
 import { isJunitRunner } from "./application";
 import { DELEGATED_ATTACH_LISTENER, DELEGATED_DEBUG, DELEGATED_MAIN } from "./gradleRun";
@@ -180,9 +179,6 @@ export async function debugWithAgent(config: RunConfig, show?: boolean): Promise
   if (!agent) return false;
   if (!(await attachDebuggerReady(config, show))) return true;
   const launch = await withGradleAttachListener(agent);
-  const routeToServices = show !== false && shouldRouteToServices(config) && !!getAction("services.selectItem");
-  if (routeToServices) revealConfigInServices(config, !!config.focusToolWindow);
-  const effectiveShow = routeToServices ? false : show;
   let sessionId: string | null = null;
   const waiting: number[] = [];
   const attached = new Set<number>();
@@ -198,12 +194,12 @@ export async function debugWithAgent(config: RunConfig, show?: boolean): Promise
       port,
       process: runId,
       runConfig: config,
-      show: effectiveShow,
+      show,
     });
   };
   const session = await startRun(config, undefined, undefined, {
     launch,
-    show: effectiveShow,
+    show,
     onLine: (line) => {
       // The pinned port is attached when the fork starts: java-debug retries the connect for
       // 30 s, which compiling and resolving dependencies before the tests can use up.

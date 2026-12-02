@@ -347,7 +347,12 @@ export function isTomcatStartupLine(line: string): boolean {
   );
 }
 
-export function tomcatDeploymentUrl(config: RunConfig, deploymentConfig: RunConfig = config, index = 0): string {
+export function tomcatDeploymentUrl(
+  config: RunConfig,
+  deploymentConfig: RunConfig = config,
+  index = 0,
+  contextPath?: string,
+): string {
   const p = deploymentConfig.params ?? {};
   const port = config.params?.httpPort || "8080";
   const name =
@@ -360,7 +365,7 @@ export function tomcatDeploymentUrl(config: RunConfig, deploymentConfig: RunConf
     "";
   const explicit = index === 0 ? config.params?.browserUrl?.trim() : undefined;
   if (explicit) return explicit;
-  const context = p.contextPath?.trim() || (name && name !== "ROOT" ? `/${name}` : "/");
+  const context = contextPath || p.contextPath?.trim() || (name && name !== "ROOT" ? `/${name}` : "/");
   return `http://localhost:${port}${context === "/" ? "/" : `/${context.replace(/^\/+|\/+$/g, "")}/`}`;
 }
 

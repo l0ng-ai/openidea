@@ -95,13 +95,6 @@ import { UNITY_CONFIG_KIND } from "./unity";
 /** The permanent "Current File" pseudo-configuration of the chooser (runs the active file's context). */
 export const CURRENT_FILE = "current-file";
 
-type ServiceRouter = (config: RunConfig, focus: boolean) => boolean;
-let serviceRouter: ServiceRouter | null = null;
-
-export function registerServiceRouter(router: ServiceRouter | null) {
-  serviceRouter = router;
-}
-
 export type SessionStatus = "starting" | "running" | "stopping" | "finished" | "failed";
 
 /** Whether the process is alive: starting, running, or shutting down after Stop. */
@@ -1149,9 +1142,9 @@ async function startRunIn(
   rt.beforeStop = options.beforeStop;
   try {
     if (options.show !== false && config.focusToolWindow) {
-      if (!serviceRouter?.(config, true)) toolWindowService().show("run", true);
+      toolWindowService().show("run", true);
     } else if (options.show ?? config.openToolWindow ?? workflowSettings().run.showOnStart) {
-      if (!serviceRouter?.(config, false)) toolWindowService().show("run");
+      toolWindowService().show("run");
     }
   } catch {
     /* no workbench (tests) */
@@ -1308,9 +1301,7 @@ async function startRunIn(
 /** "Show console when a message is printed to stdout / stderr". */
 function revealSession(sessionId: string) {
   try {
-    const session = getSession(sessionId);
     if (useRun.getState().activeSession !== sessionId) useRun.setState({ activeSession: sessionId });
-    if (session && serviceRouter?.(session.config, false)) return;
     if (!toolWindowService().isVisible("run")) toolWindowService().show("run");
   } catch {
     /* no workbench (tests) */
@@ -1554,7 +1545,7 @@ function notifyExit(sessionId: string, code: number | null) {
         label: "Show",
         run: () => {
           useRun.setState({ activeSession: sessionId });
-          if (!serviceRouter?.(session.config, true)) toolWindowService().show("run", true);
+          toolWindowService().show("run", true);
         },
       },
       { label: "Rerun", run: () => void startRun(rerunConfig(session), sessionId, session.baseConfig) },

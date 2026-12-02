@@ -67,9 +67,7 @@ import { runDirectory } from "./navigate";
 import {
   cleanupRemovedProject,
   registerRunServiceActions,
-  revealConfigInServices,
   runServiceProvider,
-  shouldRouteToServices,
   watchServiceRunningCount,
 } from "./services";
 import { tomcatDebugExtension } from "./TomcatSessionPanel";
@@ -109,7 +107,6 @@ import {
   CURRENT_FILE,
   currentFileSelected,
   prepareLaunch,
-  registerServiceRouter,
   rescheduleConsoleFlushes,
   setBeforeLaunchRunner,
   loadConfigs,
@@ -515,10 +512,6 @@ export function activate(): () => void {
     registerOverlay({ id: "run.serviceImport", component: ServiceImportHost }),
     registerServiceProvider(runServiceProvider),
     registerDebugSessionExtension("tomcat", tomcatDebugExtension),
-    (() => {
-      registerServiceRouter((config, focus) => shouldRouteToServices(config) && revealConfigInServices(config, focus));
-      return () => registerServiceRouter(null);
-    })(),
     registerRunServiceActions(),
     watchServiceRunningCount(),
     registerRunningProcessesProvider({

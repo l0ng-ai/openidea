@@ -12136,7 +12136,6 @@
   "Server exited with code {exitCode}": "服务器已退出，退出代码为 {exitCode}",
   "Undeploying {name} ({contextPath})…": "正在取消部署 {name} ({contextPath})…",
   "Redeploying {name} ({contextPath})…": "正在重新部署 {name} ({contextPath})…",
-  "Redeployed {name} ({contextPath})": "已重新部署 {name} ({contextPath})",
-  "Deployed {name} ({contextPath})": "已部署 {name} ({contextPath})",
-  "Select Service Item": "选择服务项"
+  "Select Service Item": "选择服务项",
+  "Tomcat did not confirm the deployment change for {name}.": "Tomcat 未确认 {name} 的部署变更。"
 }

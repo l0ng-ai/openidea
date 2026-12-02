@@ -5235,7 +5235,6 @@
   "Server exited with code {exitCode}": "Server exited with code {exitCode}",
   "Undeploying {name} ({contextPath})…": "Undeploying {name} ({contextPath})…",
   "Redeploying {name} ({contextPath})…": "Redeploying {name} ({contextPath})…",
-  "Redeployed {name} ({contextPath})": "Redeployed {name} ({contextPath})",
-  "Deployed {name} ({contextPath})": "Deployed {name} ({contextPath})",
-  "Select Service Item": "Select Service Item"
+  "Select Service Item": "Select Service Item",
+  "Tomcat did not confirm the deployment change for {name}.": "Tomcat did not confirm the deployment change for {name}."
 }

@@ -25,7 +25,6 @@ import {
   runningServiceCount,
   sessionDetail,
   sessionStatus,
-  shouldRouteToServices,
 } from "./services";
 import { KIND_OPTIONS, categoryOf } from "./configs";
 import { startedServer } from "@/platform/serverPort";
@@ -896,7 +895,7 @@ describe("service selection", () => {
   });
 });
 
-describe("default Tomcat Services routing", () => {
+describe("default Tomcat Services placement", () => {
   beforeEach(() => {
     localStorage.clear();
     useProject.setState({ project: { root: "/tomcat-proj" } as never });
@@ -907,14 +906,13 @@ describe("default Tomcat Services routing", () => {
     useRun.setState({ configs: [], sessions: [] });
   });
 
-  it("routes Tomcat configs to Services by default and honors Remove from Services opt-out", async () => {
+  it("lists Tomcat in Services by default and honors type removal", async () => {
     const tc: RunConfig = {
       ...config("tc1", "tomcat"),
       params: { httpPort: "8080", contextPath: "/app" },
     };
     useRun.setState({ configs: [tc], sessions: [session("s1", tc, "running", 1, { httpPort: 8080 })] });
 
-    expect(shouldRouteToServices(tc)).toBe(true);
     expect(runningServiceCount()).toBe(1);
 
     await runServiceProvider.actions!({ key: "run:config:tc1", label: "tc1", icon: "" })
@@ -924,11 +922,9 @@ describe("default Tomcat Services routing", () => {
 
     removeType("tomcat");
     expect(readTypes("/tomcat-proj")).toEqual(["spring-boot"]);
-    expect(shouldRouteToServices(tc)).toBe(false);
     expect(runningServiceCount()).toBeNull();
 
     addType("tomcat");
     expect(readTypes("/tomcat-proj")).toEqual(["spring-boot", "tomcat"]);
-    expect(shouldRouteToServices(tc)).toBe(true);
   });
 });

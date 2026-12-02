@@ -53,13 +53,12 @@ pub struct TomcatLogChunk {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct TomcatDeploymentState {
+pub struct TomcatDeploymentInfo {
     pub index: u32,
     pub name: String,
     pub deployment: String,
     pub context_path: String,
     pub descriptor_name: String,
-    pub deployed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1451,7 +1450,7 @@ pub fn read_log(
     Ok(TomcatLogChunk { file: Some(file_str), text: String::from_utf8_lossy(&buf).into_owned(), next_offset, reset })
 }
 
-fn resolve_deployment_info(root: &Path, base: &Path, d: &RunConfig, index: usize) -> IdeResult<TomcatDeploymentState> {
+fn resolve_deployment_info(root: &Path, base: &Path, d: &RunConfig, index: usize) -> IdeResult<TomcatDeploymentInfo> {
     let p = &d.extras.params;
     let deployment_kind = p.get("deployment").map(String::as_str).unwrap_or("artifact").to_owned();
     let state = state_dir(base, d);
@@ -1482,18 +1481,17 @@ fn resolve_deployment_info(root: &Path, base: &Path, d: &RunConfig, index: usize
         context_path = "/".into();
     }
     let descriptor_name = context_name(&context_path)?;
-    let deployed = base.join("conf/Catalina/localhost").join(format!("{descriptor_name}.xml")).is_file();
-    Ok(TomcatDeploymentState {
+    Ok(TomcatDeploymentInfo {
         index: u32::try_from(index).unwrap_or(u32::MAX),
         name,
         deployment: deployment_kind,
         context_path,
         descriptor_name,
-        deployed,
     })
 }
 
-pub fn deployment_states(root: &Path, cache: &Path, config: &RunConfig) -> IdeResult<Vec<TomcatDeploymentState>> {
+/// Describes configured deployments. Runtime state comes from the server process.
+pub fn deployment_info(root: &Path, cache: &Path, config: &RunConfig) -> IdeResult<Vec<TomcatDeploymentInfo>> {
     let base = effective_base_dir(root, cache, config)?;
     deployment_configs(config)?.iter().enumerate().map(|(i, d)| resolve_deployment_info(root, &base, d, i)).collect()
 }
@@ -1504,7 +1502,7 @@ pub fn deployment_action(
     config: &RunConfig,
     deployment_index: u32,
     action: &str,
-) -> IdeResult<TomcatDeploymentState> {
+) -> IdeResult<TomcatDeploymentInfo> {
     if !matches!(action, "deploy" | "redeploy" | "undeploy") {
         return Err(invalid("Unknown Tomcat deployment operation"));
     }
@@ -1514,12 +1512,13 @@ pub fn deployment_action(
     let d = deployments.get(idx).ok_or_else(|| invalid("Unknown Tomcat deployment index"))?;
     let contexts = base.join("conf/Catalina/localhost");
     if action == "undeploy" {
-        let mut info = resolve_deployment_info(root, &base, d, idx)?;
+        let info = resolve_deployment_info(root, &base, d, idx)?;
         let file = contexts.join(format!("{}.xml", info.descriptor_name));
-        if file.is_file() {
-            fs::remove_file(file)?;
+        if let Err(error) = fs::remove_file(file)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error.into());
         }
-        info.deployed = false;
         return Ok(info);
     }
     let doc = deployment(root, &state_dir(&base, d), d, false)?;
@@ -2708,22 +2707,20 @@ mod tests {
         let cache = root.join("cache");
         prepare(root, &cache, &mut c).unwrap();
 
-        let states = deployment_states(root, &cache, &c).unwrap();
-        assert_eq!(states.len(), 2);
-        assert_eq!(states[0].descriptor_name, "ROOT");
-        assert!(states[0].deployed);
-        assert_eq!(states[1].descriptor_name, "admin");
-        assert!(states[1].deployed);
+        let contexts = effective_base_dir(root, &cache, &c).unwrap().join("conf/Catalina/localhost");
+        let infos = deployment_info(root, &cache, &c).unwrap();
+        assert_eq!(infos.len(), 2);
+        assert_eq!(infos[0].descriptor_name, "ROOT");
+        assert_eq!(infos[1].descriptor_name, "admin");
 
-        let undeployed = deployment_action(root, &cache, &c, 1, "undeploy").unwrap();
-        assert!(!undeployed.deployed);
-        let states = deployment_states(root, &cache, &c).unwrap();
-        assert!(states[0].deployed);
-        assert!(!states[1].deployed);
+        assert_eq!(deployment_action(root, &cache, &c, 1, "undeploy").unwrap(), infos[1]);
+        assert!(contexts.join("ROOT.xml").is_file());
+        assert!(!contexts.join("admin.xml").exists());
+        assert_eq!(deployment_info(root, &cache, &c).unwrap(), infos);
 
-        let redeployed = deployment_action(root, &cache, &c, 1, "deploy").unwrap();
-        assert!(redeployed.deployed);
-        let touched = deployment_action(root, &cache, &c, 0, "redeploy").unwrap();
-        assert!(touched.deployed);
+        assert_eq!(deployment_action(root, &cache, &c, 1, "deploy").unwrap(), infos[1]);
+        assert!(contexts.join("admin.xml").is_file());
+        assert_eq!(deployment_action(root, &cache, &c, 0, "redeploy").unwrap(), infos[0]);
+        assert!(contexts.join("ROOT.xml").is_file());
     }
 }

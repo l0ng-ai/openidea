@@ -8,7 +8,7 @@
  */
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
-import { executeAction, getAction, registerActions, type Action } from "@/platform/actions";
+import { executeAction, registerActions, type Action } from "@/platform/actions";
 import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { projectLocation, useRemote } from "@/platform/remote";
@@ -94,9 +94,6 @@ const STORAGE_KEY = "openidea.services.runTypes:";
 const DOCKER_PROVIDER_KINDS: ReadonlySet<string> = new Set(["docker-compose", "docker-dockerfile", "docker-image"]);
 /** Run configuration kinds shown in Services by default when no saved Services type list exists yet. */
 const DEFAULT_SERVICE_TYPES: readonly string[] = ["spring-boot", "tomcat"];
-/** Run configuration kinds whose Run/Debug launches default into the Services tool window when present there. */
-const AUTO_ROUTE_SERVICE_KINDS: ReadonlySet<string> = new Set(["tomcat"]);
-
 // ---------------------------------------------------------------------------
 // Types added to Services, per project
 
@@ -155,23 +152,6 @@ export function addType(kind: string) {
 
 export function removeType(kind: string) {
   setAddedTypes(currentTypes().filter((t) => t !== kind));
-}
-
-export function isConfigInServices(config: RunConfig): boolean {
-  const kinds = currentTypes();
-  if (!kinds.includes(config.kind)) return false;
-  return !(currentHidden()[config.kind] ?? []).includes(config.id);
-}
-
-export function shouldRouteToServices(config: RunConfig): boolean {
-  return AUTO_ROUTE_SERVICE_KINDS.has(config.kind) && isConfigInServices(config);
-}
-
-export function revealConfigInServices(config: RunConfig, focus = false): boolean {
-  if (!getAction("services.selectItem")) return false;
-  const expandKeys = [TYPE_PREFIX + config.kind, ...(config.folder ? [folderKey(config.kind, config.folder)] : [])];
-  void executeAction("services.selectItem", { key: CONFIG_PREFIX + config.id, expandKeys, focus });
-  return true;
 }
 
 // ---------------------------------------------------------------------------

@@ -559,10 +559,10 @@ pub async fn run_tomcat_deployments(
     host: &Host,
     window: &str,
     config: RunConfig,
-) -> IdeResult<Vec<ide_run::tomcat::TomcatDeploymentState>> {
+) -> IdeResult<Vec<ide_run::tomcat::TomcatDeploymentInfo>> {
     host.require_trust(window)?;
     let project = host.project(window)?;
-    tokio::task::spawn_blocking(move || ide_run::tomcat::deployment_states(&project.root, &project.cache_dir, &config))
+    tokio::task::spawn_blocking(move || ide_run::tomcat::deployment_info(&project.root, &project.cache_dir, &config))
         .await
         .map_err(|e| IdeError::internal(e.to_string()))?
 }
@@ -574,7 +574,7 @@ pub async fn run_tomcat_deployment_action(
     config: RunConfig,
     deployment_index: u32,
     action: String,
-) -> IdeResult<ide_run::tomcat::TomcatDeploymentState> {
+) -> IdeResult<ide_run::tomcat::TomcatDeploymentInfo> {
     host.require_trust(window)?;
     let project = host.project(window)?;
     if !host.processes.list().iter().any(|r| r.running && r.config_id == config.id) {

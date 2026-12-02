@@ -19,6 +19,7 @@ export interface TomcatDeploymentItem {
   durationMs?: number;
   error?: string;
   busy?: boolean;
+  awaiting?: "deploy" | "redeploy" | "undeploy";
 }
 
 export interface TomcatDeploymentLogEntry {
@@ -56,6 +57,9 @@ export const useTomcatLogVersions = create<{ versions: Record<string, number> }>
 
 const logBuffers = new Map<string, TomcatLogBuffer>();
 let logEntrySeq = 0;
+const DEPLOYMENT_TIMEOUT_MS = 45_000;
+const operationTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const earlyDeploymentLines = new Map<string, string[]>();
 
 // eslint-disable-next-line no-control-regex
 const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]/g;
@@ -166,6 +170,8 @@ function ensureSession(sessionId: string, config: RunConfig): TomcatSessionState
 
 export function initTomcatSession(sessionId: string, config: RunConfig, generation: number): void {
   clearSessionLogBuffers(sessionId);
+  clearOperationTimers(sessionId);
+  earlyDeploymentLines.delete(sessionId);
   const prevTab = useTomcatSessions.getState().sessions[sessionId]?.activeTab ?? "server";
   const initial: TomcatSessionState = {
     generation,
@@ -199,21 +205,30 @@ function parseMs(raw: string): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
-export function onTomcatOutputLine(sessionId: string, config: RunConfig, rawLine: string): void {
-  ensureSession(sessionId, config);
+export function onTomcatOutputLine(sessionId: string, config: RunConfig, rawLine: string, replay = false): void {
+  const session = ensureSession(sessionId, config);
   const line = rawLine.replace(ANSI_RE, "").trim();
   if (!line) return;
 
+  // An artifact's actual context can become known only once the backend has prepared its WAR.
+  const rememberEarlyLine = (descriptor: string) => {
+    if (replay || session.deployments.some((d) => d.descriptorName === descriptor)) return;
+    const lines = earlyDeploymentLines.get(sessionId) ?? [];
+    if (lines.length === 100) lines.shift();
+    lines.push(line);
+    earlyDeploymentLines.set(sessionId, lines);
+  };
   const deploying = /Deploying deployment descriptor \[.*?[/\\]([^/\\]+)\.xml\]/.exec(line);
   if (deploying) {
     const descriptor = deploying[1]!;
+    rememberEarlyLine(descriptor);
     updateSession(sessionId, (cur) => {
       const target = cur.deployments.find((d) => d.descriptorName === descriptor);
       if (!target) return cur;
       return {
         ...cur,
         deployments: cur.deployments.map((d) =>
-          d.descriptorName === descriptor ? { ...d, status: "deploying", error: undefined } : d,
+          d.descriptorName === descriptor ? { ...d, status: "deploying", error: undefined, durationMs: undefined } : d,
         ),
         log: appendLog(cur.log, "info", tx`Deploying ${target.name} (${target.contextPath})…`),
       };
@@ -225,15 +240,18 @@ export function onTomcatOutputLine(sessionId: string, config: RunConfig, rawLine
     /Deployment of deployment descriptor \[.*?[/\\]([^/\\]+)\.xml\] has finished in \[([0-9,]+)\] ms/.exec(line);
   if (finished) {
     const descriptor = finished[1]!;
+    rememberEarlyLine(descriptor);
     const durationMs = parseMs(finished[2]!);
     updateSession(sessionId, (cur) => {
       const target = cur.deployments.find((d) => d.descriptorName === descriptor);
-      if (!target) return cur;
+      if (!target || target.status === "failed") return cur;
       const ms = durationMs ?? 0;
       return {
         ...cur,
         deployments: cur.deployments.map((d) =>
-          d.descriptorName === descriptor ? { ...d, status: "deployed", durationMs, error: undefined } : d,
+          d.descriptorName === descriptor
+            ? { ...d, status: "deployed", durationMs, error: undefined, busy: false, awaiting: undefined }
+            : d,
         ),
         log: appendLog(cur.log, "success", tx`Deployed ${target.name} in ${ms} ms`),
       };
@@ -242,15 +260,17 @@ export function onTomcatOutputLine(sessionId: string, config: RunConfig, rawLine
   }
 
   const failed = /Error deploying deployment descriptor \[.*?[/\\]([^/\\]+)\.xml\]/.exec(line);
-  if (failed) {
-    const descriptor = failed[1]!;
+  const failedContext = /Context \[([^\]]*)\] startup failed due to previous errors/.exec(line);
+  if (failed || failedContext) {
+    const descriptor = failed?.[1] ?? descriptorForContext(failedContext?.[1] || "/");
+    rememberEarlyLine(descriptor);
     updateSession(sessionId, (cur) => {
       const target = cur.deployments.find((d) => d.descriptorName === descriptor);
       if (!target) return cur;
       return {
         ...cur,
         deployments: cur.deployments.map((d) =>
-          d.descriptorName === descriptor ? { ...d, status: "failed", error: line } : d,
+          d === target ? { ...d, status: "failed", error: line, busy: false, awaiting: undefined } : d,
         ),
         log: appendLog(cur.log, "error", tx`Failed to deploy ${target.name}`),
       };
@@ -261,13 +281,23 @@ export function onTomcatOutputLine(sessionId: string, config: RunConfig, rawLine
   const undeploying = /Undeploying context \[([^\]]*)\]/.exec(line);
   if (undeploying) {
     const ctx = undeploying[1] || "/";
+    rememberEarlyLine(descriptorForContext(ctx));
     updateSession(sessionId, (cur) => {
       const target = cur.deployments.find((d) => d.contextPath === ctx);
       if (!target) return cur;
       return {
         ...cur,
         deployments: cur.deployments.map((d) =>
-          d.contextPath === ctx ? { ...d, status: "undeployed", durationMs: undefined } : d,
+          d === target
+            ? {
+                ...d,
+                status: d.awaiting === "redeploy" ? "deploying" : "undeployed",
+                durationMs: undefined,
+                error: undefined,
+                busy: d.awaiting === "redeploy",
+                awaiting: d.awaiting === "redeploy" ? "redeploy" : undefined,
+              }
+            : d,
         ),
         log: appendLog(cur.log, "info", tx`Undeployed ${target.name} (${target.contextPath})`),
       };
@@ -288,10 +318,13 @@ export function onTomcatOutputLine(sessionId: string, config: RunConfig, rawLine
         startupMs == null ? tx("Connected to server") : tx`Connected to server (${startupMs} ms)`,
       ),
     }));
+    if (earlyDeploymentLines.has(sessionId)) void refreshTomcatDeployments(sessionId, config);
   }
 }
 
 export function onTomcatSessionExit(sessionId: string, exitCode: number | null, stopped: boolean): void {
+  clearOperationTimers(sessionId);
+  earlyDeploymentLines.delete(sessionId);
   updateSession(sessionId, (cur) => {
     const text = stopped
       ? tx`Server stopped`
@@ -301,11 +334,14 @@ export function onTomcatSessionExit(sessionId: string, exitCode: number | null, 
     const level: TomcatDeploymentLogEntry["level"] = stopped || exitCode === 0 || exitCode === null ? "info" : "error";
     return {
       ...cur,
-      deployments: cur.deployments.map((d) => {
-        if (d.status === "deploying") return { ...d, status: stopped ? "undeployed" : "failed", busy: false };
-        if (d.status === "undeploying") return { ...d, status: "undeployed", busy: false };
-        return d.busy ? { ...d, busy: false } : d;
-      }),
+      serverReady: false,
+      deployments: cur.deployments.map((d) => ({
+        ...d,
+        status: d.status === "failed" || (d.status === "deploying" && !stopped) ? "failed" : "undeployed",
+        busy: false,
+        awaiting: undefined,
+        durationMs: undefined,
+      })),
       log: appendLog(cur.log, level, text),
     };
   });
@@ -322,33 +358,33 @@ export async function refreshTomcatDeployments(sessionId: string, config: RunCon
         ? cur
         : {
             ...cur,
-            deployments: states.map((st) => {
-              const prev = cur.deployments.find((d) => d.index === st.index);
-              if (prev?.busy || (prev?.status === "failed" && st.deployed)) return prev;
-              const depConfig = depConfigs[st.index] ?? config;
-              const status: TomcatDeploymentStatus = st.deployed
-                ? "deployed"
-                : prev?.status === "pending" && !cur.serverReady
-                  ? "pending"
-                  : prev?.status === "failed"
-                    ? "failed"
-                    : "undeployed";
+            deployments: cur.deployments.map((item) => {
+              const info = states.find((state) => state.index === item.index);
+              if (!info || item.busy) return item;
               return {
-                index: st.index,
-                name: st.name,
-                deployment: st.deployment,
-                contextPath: st.contextPath,
-                descriptorName: st.descriptorName,
-                url: tomcatDeploymentUrl(config, depConfig, st.index),
-                status,
-                durationMs: st.deployed ? prev?.durationMs : undefined,
-                error: st.deployed ? undefined : prev?.error,
+                ...item,
+                ...info,
+                url: tomcatDeploymentUrl(config, depConfigs[item.index] ?? config, item.index, info.contextPath),
               };
             }),
           },
     );
+    const latest = useTomcatSessions.getState().sessions[sessionId];
+    if (latest?.generation === generation && latest?.serverReady) {
+      const early = earlyDeploymentLines.get(sessionId) ?? [];
+      earlyDeploymentLines.delete(sessionId);
+      for (const line of early) onTomcatOutputLine(sessionId, config, line, true);
+    }
   } catch {
     /* server base directory may not be prepared yet */
+  }
+}
+
+function clearOperationTimers(sessionId: string) {
+  for (const [key, timer] of operationTimers) {
+    if (!key.startsWith(`${sessionId}:`)) continue;
+    clearTimeout(timer);
+    operationTimers.delete(key);
   }
 }
 
@@ -360,8 +396,8 @@ export async function runTomcatDeploymentOp(
 ): Promise<void> {
   const cur = ensureSession(sessionId, config);
   const item = cur.deployments.find((d) => d.index === index);
-  if (!item || item.busy) return;
-  const transitional: TomcatDeploymentStatus = action === "undeploy" ? "undeploying" : "deploying";
+  if (!cur.serverReady || !item || item.busy) return;
+  const key = `${sessionId}:${index}`;
   const pendingText =
     action === "undeploy"
       ? tx`Undeploying ${item.name} (${item.contextPath})…`
@@ -369,60 +405,76 @@ export async function runTomcatDeploymentOp(
         ? tx`Redeploying ${item.name} (${item.contextPath})…`
         : tx`Deploying ${item.name} (${item.contextPath})…`;
 
+  clearTimeout(operationTimers.get(key));
+  operationTimers.delete(key);
   updateSession(sessionId, (s) => ({
     ...s,
     deployments: s.deployments.map((d) =>
-      d.index === index ? { ...d, busy: true, status: transitional, error: undefined } : d,
+      d.index === index ? { ...d, busy: true, awaiting: action, error: undefined } : d,
     ),
     log: appendLog(s.log, "info", pendingText),
   }));
 
+  const stillPending = (s: TomcatSessionState) =>
+    s.generation === cur.generation &&
+    s.serverReady &&
+    s.deployments.some((d) => d.index === index && d.awaiting === action);
   try {
-    const depConfig = tomcatDeploymentConfigs(config)[index];
-    if (action !== "undeploy" && (depConfig?.params?.deployment ?? "artifact") === "artifact") {
+    if (action !== "undeploy")
       await buildTomcatArtifact(config, { deploymentIndex: index, fullWar: action === "redeploy" });
-    }
+    const state = useTomcatSessions.getState().sessions[sessionId];
+    if (!state || !stillPending(state)) return;
     const res = await call(commands.runTomcatDeploymentAction(config, index, action));
-    const doneText =
-      action === "undeploy"
-        ? tx`Undeployed ${res.name} (${res.contextPath})`
-        : action === "redeploy"
-          ? tx`Redeployed ${res.name} (${res.contextPath})`
-          : tx`Deployed ${res.name} (${res.contextPath})`;
-    updateSession(sessionId, (s) => ({
-      ...s,
-      deployments: s.deployments.map((d) =>
-        d.index === index
-          ? {
-              ...d,
-              name: res.name,
-              deployment: res.deployment,
-              contextPath: res.contextPath,
-              descriptorName: res.descriptorName,
-              status: res.deployed ? "deployed" : "undeployed",
-              busy: false,
-              error: undefined,
-            }
-          : d,
-      ),
-      log: appendLog(s.log, "success", doneText),
-    }));
+    updateSession(sessionId, (s) => {
+      if (!stillPending(s)) return s;
+      return {
+        ...s,
+        deployments: s.deployments.map((d) =>
+          d.index === index
+            ? {
+                ...d,
+                name: res.name,
+                deployment: res.deployment,
+                contextPath: res.contextPath,
+                descriptorName: res.descriptorName,
+                status: action === "undeploy" ? "undeploying" : "deploying",
+                durationMs: undefined,
+              }
+            : d,
+        ),
+      };
+    });
+    const after = useTomcatSessions.getState().sessions[sessionId];
+    if (!after || !stillPending(after)) return;
+    operationTimers.set(
+      key,
+      setTimeout(() => {
+        operationTimers.delete(key);
+        updateSession(sessionId, (s) => {
+          if (!stillPending(s)) return s;
+          const error = tx`Tomcat did not confirm the deployment change for ${item.name}.`;
+          return {
+            ...s,
+            deployments: s.deployments.map((d) =>
+              d.index === index ? { ...d, status: "pending", busy: false, awaiting: undefined, error } : d,
+            ),
+            log: appendLog(s.log, "error", error),
+          };
+        });
+      }, DEPLOYMENT_TIMEOUT_MS),
+    );
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
-    updateSession(sessionId, (s) => ({
-      ...s,
-      deployments: s.deployments.map((d) =>
-        d.index === index
-          ? {
-              ...d,
-              busy: false,
-              status: action === "undeploy" ? "deployed" : "failed",
-              error: message,
-            }
-          : d,
-      ),
-      log: appendLog(s.log, "error", message),
-    }));
+    updateSession(sessionId, (s) => {
+      if (!stillPending(s)) return s;
+      return {
+        ...s,
+        deployments: s.deployments.map((d) =>
+          d.index === index ? { ...d, busy: false, awaiting: undefined, error: message } : d,
+        ),
+        log: appendLog(s.log, "error", message),
+      };
+    });
   }
 }
 
@@ -499,6 +551,8 @@ export async function pollTomcatLog(
 
 export function disposeTomcatSession(sessionId: string): void {
   clearSessionLogBuffers(sessionId);
+  clearOperationTimers(sessionId);
+  earlyDeploymentLines.delete(sessionId);
   useTomcatSessions.setState((s) => {
     if (!(sessionId in s.sessions)) return s;
     const sessions = { ...s.sessions };
@@ -508,6 +562,9 @@ export function disposeTomcatSession(sessionId: string): void {
 }
 
 export function resetTomcatSessions(): void {
+  for (const timer of operationTimers.values()) clearTimeout(timer);
+  operationTimers.clear();
+  earlyDeploymentLines.clear();
   logBuffers.clear();
   useTomcatLogVersions.setState({ versions: {} });
   useTomcatSessions.setState({ sessions: {} });

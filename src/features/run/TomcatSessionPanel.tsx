@@ -244,6 +244,7 @@ export function TomcatDeploymentTab({ session }: { session: RunSession }) {
   const serverReady = tomcatState?.serverReady ?? false;
   const [selectedIndex, setSelectedIndex] = useState(0);
   const live = isLive(session);
+  const canChangeDeployment = live && serverReady;
 
   useEffect(() => {
     if (!isTauri() || (!live && !serverReady)) return;
@@ -252,8 +253,8 @@ export function TomcatDeploymentTab({ session }: { session: RunSession }) {
 
   const selected = deployments.find((d) => d.index === selectedIndex) ?? deployments[0] ?? null;
   const anyBusy = deployments.some((d) => d.busy);
-  const canDeployAll = live && !anyBusy && deployments.some((d) => d.status !== "deployed");
-  const canUndeployAll = live && !anyBusy && deployments.some((d) => d.status === "deployed");
+  const canDeployAll = canChangeDeployment && !anyBusy && deployments.some((d) => d.status !== "deployed");
+  const canUndeployAll = canChangeDeployment && !anyBusy && deployments.some((d) => d.status === "deployed");
 
   const runAll = (action: "deploy" | "undeploy") => {
     const targets = deployments.filter((d) =>
@@ -276,13 +277,13 @@ export function TomcatDeploymentTab({ session }: { session: RunSession }) {
           <IconButton
             icon="run"
             title="Deploy"
-            disabled={!live || !selected || !!selected.busy || selected.status === "deployed"}
+            disabled={!canChangeDeployment || !selected || !!selected.busy || selected.status === "deployed"}
             onClick={() => selected && void runTomcatDeploymentOp(session.id, session.config, selected.index, "deploy")}
           />
           <IconButton
             icon="rerun"
             title="Redeploy"
-            disabled={!live || !selected || !!selected.busy}
+            disabled={!canChangeDeployment || !selected || !!selected.busy}
             onClick={() =>
               selected && void runTomcatDeploymentOp(session.id, session.config, selected.index, "redeploy")
             }
@@ -291,7 +292,7 @@ export function TomcatDeploymentTab({ session }: { session: RunSession }) {
             icon="stop"
             title="Undeploy"
             tone="danger"
-            disabled={!live || !selected || !!selected.busy || selected.status === "undeployed"}
+            disabled={!canChangeDeployment || !selected || !!selected.busy || selected.status === "undeployed"}
             onClick={() =>
               selected && void runTomcatDeploymentOp(session.id, session.config, selected.index, "undeploy")
             }
@@ -301,7 +302,7 @@ export function TomcatDeploymentTab({ session }: { session: RunSession }) {
           <IconButton
             icon="web"
             title="Open in Browser"
-            disabled={!live || !selected}
+            disabled={!canChangeDeployment || !selected}
             onClick={() => selected && void openUrl(selected.url)}
           />
           <IconButton
@@ -373,7 +374,7 @@ export function TomcatDeploymentTab({ session }: { session: RunSession }) {
                           icon="rerun"
                           size="small"
                           title="Redeploy"
-                          disabled={!live || !!item.busy}
+                          disabled={!canChangeDeployment || !!item.busy}
                           onClick={() => void runTomcatDeploymentOp(session.id, session.config, item.index, "redeploy")}
                         />
                         <IconButton
