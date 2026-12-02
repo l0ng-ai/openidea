@@ -205,7 +205,11 @@ jobs:
         run: |
           py=$(command -v python || command -v python3)
           "$py" -m venv "$RUNNER_TEMP/yappi-venv"
-          venv_py=$(ls "$RUNNER_TEMP"/yappi-venv/bin/python "$RUNNER_TEMP"/yappi-venv/Scripts/python.exe 2>/dev/null | head -1)
+          if [ -x "$RUNNER_TEMP/yappi-venv/Scripts/python.exe" ]; then
+            venv_py="$RUNNER_TEMP/yappi-venv/Scripts/python.exe"
+          else
+            venv_py="$RUNNER_TEMP/yappi-venv/bin/python"
+          fi
           "$venv_py" -m pip install yappi
           echo "YAPPI_PYTHON=$venv_py" >> "$GITHUB_ENV"
       - run: cargo nextest run --workspace --no-fail-fast
