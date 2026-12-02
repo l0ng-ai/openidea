@@ -10,7 +10,7 @@ use crate::xml;
 use ide_core::error::ErrorKind;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -942,13 +942,16 @@ impl WorkingCopy {
             .into_iter()
             .next()
             .ok_or_else(|| IdeError::internal("missing `svn info` entry for working copy"))?;
-        let format = info.wc_format.or_else(|| {
-            let out = self
-                .run(&[args(["info", "--show-item", "wc-format", "--"]), vec![target(self.root())]].concat())
-                .ok()?;
-            let s = String::from_utf8_lossy(&out).trim().to_owned();
-            (!s.is_empty()).then_some(s)
-        });
+        let format = info
+            .wc_format
+            .or_else(|| {
+                let out = self
+                    .run(&[args(["info", "--show-item", "wc-format", "--"]), vec![target(self.root())]].concat())
+                    .ok()?;
+                let s = String::from_utf8_lossy(&out).trim().to_owned();
+                (!s.is_empty()).then_some(s)
+            })
+            .or_else(|| read_wc_format(self.wc_root()));
         let is_switched = self.wc_root() != self.root()
             && self
                 .run(&[args(["status", "--depth", "empty", "--xml", "--"]), vec![target(self.root())]].concat())
@@ -1235,6 +1238,22 @@ pub(crate) fn escape_path(path: &str) -> String {
     out
 }
 
+fn read_wc_format(wc_root: &Path) -> Option<String> {
+    let svn_dir = wc_root.join(".svn");
+    if let Ok(mut file) = std::fs::File::open(svn_dir.join("wc.db")) {
+        let mut header = [0u8; 64];
+        if file.read_exact(&mut header).is_ok() && &header[..16] == b"SQLite format 3\0" {
+            let version = u32::from_be_bytes([header[60], header[61], header[62], header[63]]);
+            if version > 0 {
+                return Some(version.to_string());
+            }
+        }
+    }
+    let raw = std::fs::read_to_string(svn_dir.join("format")).ok()?;
+    let line = raw.lines().next()?.trim();
+    (!line.is_empty()).then(|| line.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1333,5 +1352,25 @@ mod tests {
         assert_eq!(merge_revision_args("r105, -c 108").unwrap(), vec!["-c", "105", "-c", "108"]);
         assert!(merge_revision_args("abc").is_err());
         assert!(merge_revision_args(" , ").is_err());
+    }
+
+    #[test]
+    fn reads_wc_format_from_sqlite_header_and_legacy_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let svn = dir.path().join(".svn");
+        std::fs::create_dir_all(&svn).unwrap();
+        assert_eq!(read_wc_format(dir.path()), None);
+
+        std::fs::write(svn.join("format"), "10\n").unwrap();
+        assert_eq!(read_wc_format(dir.path()).as_deref(), Some("10"));
+
+        let mut header = [0u8; 64];
+        header[..16].copy_from_slice(b"SQLite format 3\0");
+        header[60..64].copy_from_slice(&31u32.to_be_bytes());
+        std::fs::write(svn.join("wc.db"), header).unwrap();
+        assert_eq!(read_wc_format(dir.path()).as_deref(), Some("31"));
+
+        std::fs::write(svn.join("wc.db"), b"not sqlite").unwrap();
+        assert_eq!(read_wc_format(dir.path()).as_deref(), Some("10"));
     }
 }
