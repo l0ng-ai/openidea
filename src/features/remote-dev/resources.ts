@@ -7,9 +7,24 @@
  * to attribute OpenIDEA's remote processes and top external host processes.
  */
 import { create } from "zustand";
-import { call, commands, isTauri, type HostMetrics, type RemoteSession } from "@/platform/ipc";
+import {
+  call,
+  commands,
+  isTauri,
+  type DevContainerResourceStatus,
+  type HostMetrics,
+  type RemoteSession,
+} from "@/platform/ipc";
 import { useRemote } from "@/platform/remote";
 import { formatBytes, formatMs, formatPercent, formatSize } from "@/features/perf/format";
+import {
+  formatCompactCpuLimit,
+  formatCompactMemoryLimit,
+  formatCpuLimit,
+  formatMemoryLimit,
+  limitSourceLabel,
+  resolveDevContainerLimits,
+} from "./devcontainerResources";
 
 export const REMOTE_METRICS_POLL_MS = 3000;
 export const REMOTE_DASHBOARD_POLL_MS = 2000;
@@ -56,6 +71,7 @@ export interface ResourcePressure {
 
 export interface RemoteResourcesState {
   metrics: HostMetrics | null;
+  devContainerResources: DevContainerResourceStatus | null;
   rttMs: number | null;
   history: ResourceSample[];
   popupOpen: boolean;
@@ -64,6 +80,7 @@ export interface RemoteResourcesState {
 
 const INITIAL_STATE: RemoteResourcesState = {
   metrics: null,
+  devContainerResources: null,
   rttMs: null,
   history: [],
   popupOpen: false,
@@ -72,8 +89,8 @@ const INITIAL_STATE: RemoteResourcesState = {
 
 export const useRemoteResources = create<RemoteResourcesState>(() => ({ ...INITIAL_STATE }));
 
-export function canMonitorRemoteHost(session: Pick<RemoteSession, "commands"> | null | undefined): boolean {
-  return Boolean(session?.commands.includes("host_metrics"));
+export function canMonitorRemoteHost(session: Pick<RemoteSession, "commands" | "target"> | null | undefined): boolean {
+  return Boolean(session && (session.commands.includes("host_metrics") || session.target.kind === "devContainer"));
 }
 
 function sessionIdentity(session: RemoteSession | null): string | null {
@@ -178,33 +195,76 @@ export function summarizePressure(m: HostMetrics | null, rttMs: number | null): 
   };
 }
 
-/** Compact status bar text beside the 2-bar micro-meter: `24% · 6.2G`. */
-export function compactResourceText(m: HostMetrics | null): string {
-  const cpu = m?.cpuPercent == null ? "–" : formatPercent(m.cpuPercent);
-  const mem = m?.memoryUsedBytes == null ? "–" : formatBytes(m.memoryUsedBytes);
-  return `${cpu} · ${mem}`;
+/** Compact status bar text beside the 2-bar micro-meter: `24% · 6.2G`, or with dev container limits `24% / 2 CPU · 1.2G / 4G`. */
+export function compactResourceText(m: HostMetrics | null, devContainer?: DevContainerResourceStatus | null): string {
+  const cpuUsage =
+    m?.cpuPercent != null
+      ? formatPercent(m.cpuPercent)
+      : devContainer?.usage?.cpuPerc
+        ? devContainer.usage.cpuPerc.trim()
+        : "–";
+  const memUsed =
+    m?.memoryUsedBytes != null
+      ? formatBytes(m.memoryUsedBytes)
+      : devContainer?.usage?.memUsage
+        ? devContainer.usage.memUsage.split("/")[0]?.trim() || "–"
+        : "–";
+
+  if (!devContainer) {
+    return `${cpuUsage} · ${memUsed}`;
+  }
+  const limits = resolveDevContainerLimits(devContainer);
+  const cpuCap = formatCompactCpuLimit(limits?.cpus);
+  const memCapBytes = limits?.memoryBytes ?? limits?.dockerVmMemoryBytes ?? m?.memoryTotalBytes ?? null;
+  const memCap = formatCompactMemoryLimit(memCapBytes);
+  const cpuPart = cpuCap ? `${cpuUsage} / ${cpuCap}` : cpuUsage;
+  const memPart = memCap ? `${memUsed} / ${memCap}` : memUsed;
+  return `${cpuPart} · ${memPart}`;
 }
 
-/** Status bar tooltip summarizing all four subsystems and RTT. */
-export function resourceTooltip(m: HostMetrics | null, rttMs: number | null): string {
-  if (!m) return "Remote host resources";
-  const parts = [
-    `CPU ${formatPercent(m.cpuPercent)}`,
-    m.memoryTotalBytes != null
-      ? `Memory ${formatSize(m.memoryUsedBytes)} / ${formatSize(m.memoryTotalBytes)}`
-      : `Memory ${formatSize(m.memoryUsedBytes)}`,
-  ];
-  const netTotal = sumRates(m.netRxBytesPerSec, m.netTxBytesPerSec);
-  if (netTotal != null) {
-    parts.push(`Net ↓ ${formatRate(m.netRxBytesPerSec)} ↑ ${formatRate(m.netTxBytesPerSec)}`);
-  }
-  const diskUsed = diskUsedBytes(m);
-  if (diskUsed != null && m.diskTotalBytes != null) {
-    parts.push(
-      `Disk ${formatSize(diskUsed)} / ${formatSize(m.diskTotalBytes)} (${formatSize(m.diskAvailableBytes)} free)`,
-    );
-  } else if (m.diskAvailableBytes != null) {
-    parts.push(`Disk ${formatSize(m.diskAvailableBytes)} free`);
+/** Status bar tooltip summarizing all four subsystems, dev container limits and RTT. */
+export function resourceTooltip(
+  m: HostMetrics | null,
+  rttMs: number | null,
+  devContainer?: DevContainerResourceStatus | null,
+): string {
+  if (!m && !devContainer) return "Remote host resources";
+  const limits = resolveDevContainerLimits(devContainer);
+  const cpuCapText = formatCpuLimit(limits?.cpus);
+  const vmCpuText = formatCpuLimit(limits?.dockerVmCpus);
+  const cpuVal = m?.cpuPercent != null ? formatPercent(m.cpuPercent) : devContainer?.usage?.cpuPerc?.trim() || "–";
+  const cpuPart = cpuCapText
+    ? `CPU ${cpuVal} (limit ${cpuCapText})`
+    : vmCpuText && devContainer
+      ? `CPU ${cpuVal} (Docker VM: ${vmCpuText})`
+      : `CPU ${cpuVal}`;
+
+  const memCapBytes = limits?.memoryBytes ?? m?.memoryTotalBytes ?? limits?.dockerVmMemoryBytes ?? null;
+  const memLimitText = formatMemoryLimit(memCapBytes);
+  const sourceLabel = limits ? limitSourceLabel(limits.source, limits.configPath) : null;
+  const memPart =
+    m?.memoryUsedBytes != null && m.memoryTotalBytes != null
+      ? `Memory ${formatSize(m.memoryUsedBytes)} / ${formatSize(m.memoryTotalBytes)}${devContainer && sourceLabel ? ` (${sourceLabel})` : ""}`
+      : devContainer?.usage?.memUsage
+        ? `Memory ${devContainer.usage.memUsage}${sourceLabel ? ` (${sourceLabel})` : ""}`
+        : memLimitText
+          ? `Memory limit ${memLimitText}${sourceLabel ? ` (${sourceLabel})` : ""}`
+          : `Memory ${formatSize(m?.memoryUsedBytes)}`;
+
+  const parts = [cpuPart, memPart];
+  if (m) {
+    const netTotal = sumRates(m.netRxBytesPerSec, m.netTxBytesPerSec);
+    if (netTotal != null) {
+      parts.push(`Net ↓ ${formatRate(m.netRxBytesPerSec)} ↑ ${formatRate(m.netTxBytesPerSec)}`);
+    }
+    const diskUsed = diskUsedBytes(m);
+    if (diskUsed != null && m.diskTotalBytes != null) {
+      parts.push(
+        `Disk ${formatSize(diskUsed)} / ${formatSize(m.diskTotalBytes)} (${formatSize(m.diskAvailableBytes)} free)`,
+      );
+    } else if (m.diskAvailableBytes != null) {
+      parts.push(`Disk ${formatSize(m.diskAvailableBytes)} free`);
+    }
   }
   if (rttMs != null) {
     parts.push(`RTT ${formatMs(rttMs)}`);
@@ -270,13 +330,25 @@ export async function refreshRemoteResources(includeProcesses: boolean): Promise
   if (includeProcesses) inFlightDetailed = true;
   else inFlightLight = true;
 
+  const hasHostMetrics = session.commands.includes("host_metrics");
+  const isDevContainer =
+    session.target.kind === "devContainer" && typeof commands.remoteDevcontainerResources === "function";
   const t0 = performance.now();
   try {
-    const fresh = await call(commands.hostMetrics(includeProcesses));
-    const rttMs = performance.now() - t0;
+    const [fresh, devContainerResources] = await Promise.all([
+      hasHostMetrics ? call(commands.hostMetrics(includeProcesses)) : Promise.resolve(null),
+      isDevContainer ? call(commands.remoteDevcontainerResources()).catch(() => null) : Promise.resolve(null),
+    ]);
+    const rttMs = hasHostMetrics ? performance.now() - t0 : null;
     if (epoch !== sessionEpoch || useRemote.getState().lost !== null) return;
 
     useRemoteResources.setState((prev) => {
+      if (!fresh) {
+        return {
+          devContainerResources: devContainerResources ?? prev.devContainerResources,
+          error: null,
+        };
+      }
       // Preserve previously fetched process breakdown across light background ticks so
       // reopening the dashboard renders without an empty-list flash.
       const merged: HostMetrics = includeProcesses
@@ -294,7 +366,13 @@ export async function refreshRemoteResources(includeProcesses: boolean): Promise
         rttMs,
       };
       const history = [...prev.history.slice(-(MAX_RESOURCE_SAMPLES - 1)), sample];
-      return { metrics: merged, rttMs, history, error: null };
+      return {
+        metrics: merged,
+        devContainerResources: isDevContainer ? (devContainerResources ?? prev.devContainerResources) : null,
+        rttMs,
+        history,
+        error: null,
+      };
     });
   } catch (e) {
     if (epoch !== sessionEpoch) return;

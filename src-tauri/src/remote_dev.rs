@@ -880,9 +880,19 @@ pub async fn remote_connect(
             auth_plugins.forget_remote_loopbacks(&auth_window);
             if !connection.stopping.load(Ordering::Acquire) || taken_over.load(Ordering::Acquire) {
                 let taken_over = taken_over.load(Ordering::Acquire);
-                tracing::info!(host = connection.host, taken_over, "remote backend disconnected");
-                TauriSink { app, window: Some(auth_window) }
-                    .emit(ide_core::IdeEvent::RemoteConnectionLost { host: connection.host.clone(), taken_over });
+                let oom = if !taken_over { inspect_devcontainer_oom(&connection).await } else { None };
+                tracing::info!(
+                    host = connection.host,
+                    taken_over,
+                    oom_killed = oom.is_some(),
+                    "remote backend disconnected"
+                );
+                TauriSink { app, window: Some(auth_window) }.emit(ide_core::IdeEvent::RemoteConnectionLost {
+                    host: connection.host.clone(),
+                    taken_over,
+                    oom_message: oom.as_ref().map(|o| o.message.clone()),
+                    oom_config_path: oom.and_then(|o| o.config_path),
+                });
             }
         }
     });
@@ -996,6 +1006,92 @@ pub struct RemoteSession {
 pub fn remote_current(window: Window, state: State<'_, AppState>) -> Option<RemoteSession> {
     let c = state.remote_dev.get(AppState::owner_window(window.label()))?;
     Some(c.snapshot())
+}
+
+/// Compares `hostRequirements` (`cpus`, `memory`, `storage`) in a local folder's `devcontainer.json`
+/// with this machine and the local Docker VM before building or starting the container.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_devcontainer_check_requirements(
+    folder: String,
+    config: String,
+) -> IdeResult<ide_host::ops::devcontainer::HostRequirementsCheck> {
+    tokio::task::spawn_blocking(move || {
+        ide_host::ops::devcontainer::check_requirements(
+            std::path::Path::new(&folder),
+            &config,
+            &ide_docker::DockerEndpoint::Default,
+        )
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
+/// Live limits, `docker stats` usage, configured limits and OOM state for a dev container window.
+/// Runs on the desktop where the local Docker daemon lives; returns `None` for SSH / WSL windows.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_devcontainer_resources(
+    window: Window,
+    state: State<'_, AppState>,
+) -> IdeResult<Option<ide_host::ops::devcontainer::DevContainerResourceStatus>> {
+    let Some(c) = state.remote_dev.get(AppState::owner_window(window.label())) else {
+        return Ok(None);
+    };
+    let RemoteTarget::DevContainer { folder, config } = c.target.clone() else {
+        return Ok(None);
+    };
+    let container_id = c.exec.as_ref().map(|e| e.container_id().to_owned());
+    let status = tokio::task::spawn_blocking(move || {
+        ide_host::ops::devcontainer::inspect_status(
+            &ide_docker::DockerEndpoint::Default,
+            std::path::Path::new(&folder),
+            &config,
+            container_id.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))??;
+    Ok(Some(status))
+}
+
+/// Checks if a dev container window's unexpected disconnect was caused by the OOM killer
+/// (`OOMKilled` or exit 137). Retries once briefly if the container state has not settled yet.
+async fn inspect_devcontainer_oom(c: &Connection) -> Option<ide_host::ops::devcontainer::DevContainerOomReport> {
+    let RemoteTarget::DevContainer { folder, config } = &c.target else { return None };
+    let container_id = c.exec.as_ref()?.container_id().to_owned();
+    let folder = std::path::PathBuf::from(folder);
+    let config = config.clone();
+    for attempt in 0..2 {
+        if attempt == 1 {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        let f = folder.clone();
+        let cfg = config.clone();
+        let cid = container_id.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            let inspected = ide_docker::container_resource_inspect(&ide_docker::DockerEndpoint::Default, &cid).ok();
+            let running = inspected.as_ref().is_some_and(|i| i.oom.running);
+            let report = ide_host::ops::devcontainer::inspect_container_oom(
+                &ide_docker::DockerEndpoint::Default,
+                &f,
+                &cfg,
+                &cid,
+            );
+            (running, report)
+        })
+        .await
+        .ok()?;
+        if let Some(report) = outcome.1 {
+            return Some(report);
+        }
+        if !outcome.0 {
+            return None;
+        }
+    }
+    None
 }
 
 /// This machine's trust decision for the window's remote project (see [`Connection::authorize`]).
@@ -1699,6 +1795,8 @@ ide_command::desktop_domain!(
     remote_bootstrap_list,
     remote_connect,
     remote_current,
+    remote_devcontainer_check_requirements,
+    remote_devcontainer_resources,
     remote_disconnect,
     remote_download_local,
     remote_forward_port,

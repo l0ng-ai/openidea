@@ -20,6 +20,14 @@ impl Exec {
         Self { docker, up, bin }
     }
 
+    pub fn docker(&self) -> &std::path::Path {
+        &self.docker
+    }
+
+    pub fn container_id(&self) -> &str {
+        &self.up.container
+    }
+
     /// The arguments of `docker` for one connection from the container to `<host>:<port>`.
     fn connect_args(&self, host: &str, port: u16) -> Vec<String> {
         let port = port.to_string();

@@ -2516,3 +2516,44 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
     .unwrap_err();
     assert!(stale.message.contains("changed since they were shown"), "{stale:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn devcontainer_mcp_tools_report_limits_and_warn_on_host_requirements_before_start() {
+    let h = Harness::new();
+    let dc_dir = h.root.join(".devcontainer");
+    std::fs::create_dir_all(&dc_dir).unwrap();
+    let dc_path = dc_dir.join("devcontainer.json");
+    let raw = r#"{
+        "image": "debian:bookworm-slim",
+        "runArgs": ["--cpus=2", "--memory=4g"],
+        "hostRequirements": { "cpus": 999999, "memory": "999999gb", "storage": "999999gb" }
+    }"#;
+    std::fs::write(&dc_path, raw).unwrap();
+
+    // `devcontainer_status` is read-only (available before trust); `devcontainer_up` requires trust.
+    let restricted = Registry::new(h.host.clone()).tools(&h.root).unwrap();
+    assert!(restricted.iter().any(|t| t.name == "devcontainer_status" && t.read_only));
+    assert!(restricted.iter().all(|t| t.name != "devcontainer_up"));
+
+    let status = h.json("devcontainer_status", json!({})).await;
+    assert_eq!(status["configuredLimits"]["cpus"], 2.0, "{status}");
+    assert_eq!(status["configuredLimits"]["memoryBytes"], 4u64 * 1024 * 1024 * 1024, "{status}");
+    assert_eq!(status["configuredLimits"]["source"], "devcontainerRunArgs", "{status}");
+    assert_eq!(status["hostRequirements"]["met"], false, "{status}");
+    let shortfalls = status["hostRequirements"]["shortfalls"].as_array().unwrap();
+    assert!(shortfalls.iter().any(|s| s["resource"] == "cpus"), "{status}");
+    assert!(shortfalls.iter().any(|s| s["resource"] == "memory"), "{status}");
+
+    // Trusting exposes `devcontainer_up`, which warns before building when `hostRequirements` fall short.
+    h.trust().await;
+    let trusted = Registry::new(h.host.clone()).tools(&h.root).unwrap();
+    assert!(trusted.iter().any(|t| t.name == "devcontainer_up" && !t.read_only));
+
+    let up = h.json("devcontainer_up", json!({})).await;
+    assert_eq!(up["started"], false, "{up}");
+    assert!(!up["warnings"].as_array().unwrap().is_empty(), "{up}");
+    assert_eq!(up["hostRequirements"]["met"], false, "{up}");
+
+    // Read-only guarantee: devcontainer.json was never rewritten.
+    assert_eq!(std::fs::read_to_string(&dc_path).unwrap(), raw);
+}

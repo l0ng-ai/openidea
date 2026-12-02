@@ -97,6 +97,7 @@ stdio 配置大致如下（路径以你机器上的为准）：
 | 命令状态    | `get_run_status`、`read_run_output`、`list_runs`                                                                                                                                                                                                                                                                                                    |
 | Git         | `get_repositories`、`git_status`、`git_diff`                                                                                                                                                                                                                                                                                                        |
 | HTTP 客户端 | `http_list_requests`、`http_run_request`                                                                                                                                                                                                                                                                                                            |
+| 开发容器    | `devcontainer_status`、`devcontainer_up`                                                                                                                                                                                                                                                                                                            |
 
 几点说明：
 
@@ -115,6 +116,7 @@ stdio 配置大致如下（路径以你机器上的为准）：
 - `apply_patch` 接受 Codex 的 `apply_patch` 格式和 unified diff，路径必须在项目内。
 - `git_diff` 比较的是磁盘上的文件，不包含编辑器中尚未保存的内容。
 - `http_list_requests` 列出项目中 `.http` / `.rest` 文件里的请求；`http_run_request` 按索引发送其中一个（可选 `env`，来自 `http-client.env.json`），会先询问，并返回状态和截断后的响应体——不含请求头或请求体。
+- `devcontainer_status` 为只读工具，返回开发容器的 CPU/内存限制、来自 `devcontainer.json` 或 Compose 的配置限制、实时 `docker stats` 用量、OOM 退出状态以及 `hostRequirements` 与本机和 Docker 虚拟机的对比。`devcontainer_up` 在构建前检查 `hostRequirements`，不满足时先给出警告（除非传入 `ignoreHostRequirements: true`），询问后再运行 `devcontainer up`。
 - `xdebug_*` 工具把 IDE 的调试器开放给智能体（对应 JetBrains 的 Debugger MCP 工具集）。`xdebug_get_debugger_status` 列出当前会话；把返回的 `id`（会话名，重名时为 `名称#编号`）作为其他工具的 `sessionId`。`xdebug_start_debugger_session` 与 `execute_run_configuration` 使用相同的运行配置和代码运行点，询问后由 IDE 自己的 Debug 操作构建启动配置并在调试工具窗口中打开会话；程序输出在那里，而不在工具结果中。此工具需要项目窗口。
 - `xdebug_set_breakpoint` 设置的是编辑器的断点：它们显示在边栏和“查看断点”中，随项目一起持久化，并同步到后端供调试会话使用。`xdebug_list_breakpoints` 读取同一份列表，返回可用于更新和删除的规范 `id`。为兼容而接受 `temporary`、`isLogStack` 和 `suspendPolicy`，但未实现。`RESUME` 之后调用 `xdebug_control_session(action=WAIT_FOR_PAUSE)`，再用 `xdebug_get_stack` / `xdebug_get_frame_values`；上一次暂停得到的帧索引和值路径不能复用。
 

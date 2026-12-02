@@ -2,6 +2,7 @@
 mod background;
 mod check;
 mod debug;
+mod devcontainer;
 mod edit;
 mod editors;
 mod requests;
@@ -53,6 +54,7 @@ fn tools() -> Vec<tool::Tool> {
     tools.extend(run::tools());
     tools.extend(vcs::tools());
     tools.extend(http::tools());
+    tools.extend(devcontainer::tools());
     tools
 }
 
