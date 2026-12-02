@@ -403,15 +403,17 @@ pub fn launch_script(
 /// termination reported by launchd (domain, code, status)`). `watch` starts it again before the
 /// launch when it ended (the simulator was not booted yet); the launch waits at most 2 s for it
 /// to connect (print its header). It is killed however the script ends, a Stop's SIGINT during
-/// the build included (a background job ignores SIGINT).
+/// the build included (a background job ignores SIGINT, and dash runs no `EXIT` trap when a
+/// signal ends it).
 fn watch_exits(udid: &str) -> String {
     format!(
         "exits=$(mktemp); launched=$(mktemp)\n\
          watch() {{ xcrun simctl spawn {udid} log stream --style compact --predicate 'process == \"runningboardd\" AND (eventMessage CONTAINS \"termination reported by launchd\" OR eventMessage BEGINSWITH \"Now tracking process\")' >\"$exits\" 2>/dev/null & watcher=$!; }}\n\
          watch\n\
-         trap 'kill $watcher 2>/dev/null; rm -f \"$exits\" \"$launched\"' EXIT\n\
-         trap 'trap - INT; kill -INT $$' INT\n\
-         trap 'trap - TERM; kill -TERM $$' TERM\n"
+         unwatch() {{ kill $watcher 2>/dev/null; rm -f \"$exits\" \"$launched\"; }}\n\
+         trap unwatch EXIT\n\
+         trap 'unwatch; trap - INT; kill -INT $$' INT\n\
+         trap 'unwatch; trap - TERM; kill -TERM $$' TERM\n"
     )
 }
 
