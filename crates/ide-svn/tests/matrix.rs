@@ -1981,15 +1981,20 @@ fn m4_rollback_in_a_moved_folder_restores_links_and_executables() {
     write(&wc, "dir1/run.sh", "#!/bin/sh\n");
     std::fs::set_permissions(p("dir1/run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
     write(&wc, "dir1/target.txt", "t\n");
+    write(&wc, "dir1/locked.txt", "l\n");
     std::os::unix::fs::symlink("target.txt", p("dir1/link")).unwrap();
     repo.svn(wc.root(), &["add", "-q", "dir1"]);
+    repo.svn(wc.root(), &["propset", "-q", "svn:needs-lock", "*", "dir1/locked.txt"]);
     repo.svn(wc.root(), &["commit", "-q", "-m", "base"]);
     repo.svn(wc.root(), &["move", "-q", "dir1", "dir2"]);
     std::fs::remove_file(p("dir2/run.sh")).unwrap();
     std::fs::remove_file(p("dir2/link")).unwrap();
-    wc.discard(&[p("dir2/run.sh"), p("dir2/link")]).unwrap();
+    std::fs::remove_file(p("dir2/locked.txt")).unwrap();
+    wc.discard(&[p("dir2/run.sh"), p("dir2/link"), p("dir2/locked.txt")]).unwrap();
     let mode = std::fs::metadata(p("dir2/run.sh")).unwrap().permissions().mode();
     assert_eq!(mode & 0o111, 0o111, "{mode:o}");
+    // A `svn:needs-lock` file comes back read-only (an edit locks it first); it came back writable.
+    assert!(std::fs::metadata(p("dir2/locked.txt")).unwrap().permissions().readonly());
     assert_eq!(std::fs::read_link(p("dir2/link")).unwrap(), Path::new("target.txt"));
     let status = svn_status(&repo, &wc);
     assert!(!status.contains("dir2/link") && !status.contains("dir2/run.sh"), "{status}");
@@ -2033,4 +2038,19 @@ fn m4_a_rejected_commit_takes_back_what_it_scheduled() {
     let err = wc.commit("fresh", &chosen(&wc, std::slice::from_ref(&fresh)), &|_: &Path| Ok(utf8())).unwrap_err();
     assert!(err.message.contains("not today"), "{err:?}");
     assert_eq!(rows(&wc), ["fresh.txt:Untracked"]);
+}
+
+/// Review of #7266, point 3: a commit whose new files svn refuses to add part-way (a name with a
+/// line break) takes back the ones it did add.
+#[cfg(unix)]
+#[test]
+fn m4_a_refused_add_takes_back_the_files_added_before_it() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let fresh = write(&wc, "a-fresh.txt", "f\n");
+    let bad = write(&wc, "z\nbad.txt", "b\n");
+    let options = chosen(&wc, &[fresh.clone(), bad]);
+    assert!(wc.commit("both", &options, &|_: &Path| Ok(utf8())).is_err());
+    let status = svn_status(&repo, &wc);
+    assert!(status.contains("?       a-fresh.txt"), "{status}");
 }

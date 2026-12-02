@@ -1113,3 +1113,29 @@ fn file_sizes_without_reading_the_files() {
     assert_eq!(wc.file_size_at(&a, Some(&rev)).unwrap(), Some(5));
     assert_eq!(wc.file_size_at(&wc.root().join("none.bin"), Some("HEAD")).unwrap(), None);
 }
+
+/// Review of #7266, point 5: without pristine copies (svn 1.15's `--store-pristine=no`) the size
+/// at BASE still comes before reading the file (from the server); it was unknown, and a large
+/// image was read whole before being refused.
+#[test]
+fn a_base_size_without_pristine_copies() {
+    let Some(repo) = repo() else { return };
+    let version = std::process::Command::new("svn").args(["--version", "--quiet"]).output().unwrap();
+    let version = String::from_utf8_lossy(&version.stdout).trim().to_owned();
+    let minor: u32 = version.split('.').nth(1).and_then(|m| m.parse().ok()).unwrap_or(0);
+    if minor < 15 {
+        return; // `--store-pristine` is svn 1.15's.
+    }
+    let wc = repo.checkout("wc");
+    let a = write(&wc, "a.bin", "1234567");
+    commit(&wc, std::slice::from_ref(&a), "seven");
+    let bare = repo.base.join("bare");
+    repo.svn(
+        &repo.base,
+        &["checkout", "-q", "--store-pristine=no", &format!("{}/trunk", repo.url), bare.to_str().unwrap()],
+    );
+    let bare = WorkingCopy::discover(&bare, ctx()).unwrap().unwrap();
+    let a = bare.root().join("a.bin");
+    std::fs::write(&a, "12").unwrap();
+    assert_eq!(bare.file_size_at(&a, Some("HEAD")).unwrap(), Some(7));
+}

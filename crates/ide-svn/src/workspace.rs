@@ -503,10 +503,22 @@ impl WorkingCopy {
                     Err(e) if is_absent(&e) => return Ok(None),
                     Err(e) => return Err(e),
                 };
-                let Some(sum) = xml::info(&out)?.into_iter().next().and_then(|i| i.checksum) else { return Ok(None) };
-                let pristine =
-                    self.wc_root.join(".svn/pristine").join(&sum[..2.min(sum.len())]).join(format!("{sum}.svn-base"));
-                Ok(std::fs::metadata(pristine).ok().map(|m| m.len()))
+                let Some(info) = xml::info(&out)?.into_iter().next() else { return Ok(None) };
+                let pristine = info.checksum.as_deref().map(|sum| {
+                    self.wc_root.join(".svn/pristine").join(&sum[..2.min(sum.len())]).join(format!("{sum}.svn-base"))
+                });
+                if let Some(meta) = pristine.and_then(|p| std::fs::metadata(p).ok()) {
+                    return Ok(Some(meta.len()));
+                }
+                // No pristine copy (svn 1.15's `--store-pristine=no`): the server's size of the
+                // file at its base revision.
+                let Some(rev) = info.revision else { return Ok(None) };
+                let at = format!("{}@{rev}", info.url);
+                match self.remote(&[args(["list", "--xml", "--"]), vec![at.into()]].concat(), None) {
+                    Ok(out) => Ok(xml::lists(&out)?.into_iter().flat_map(|(_, e)| e).find_map(|e| e.size)),
+                    Err(e) if is_absent(&e) => Ok(None),
+                    Err(e) => Err(e),
+                }
             }
             Rev::Other(rev) => match self.pegged_at(&["list", "--xml"], path, rev, None) {
                 Ok(out) => Ok(xml::lists(&out)?.into_iter().flat_map(|(_, e)| e).find_map(|e| e.size)),

@@ -816,6 +816,13 @@ impl WorkingCopy {
                     permissions.set_mode(permissions.mode() | 0o111);
                     std::fs::set_permissions(&path, permissions)?;
                 }
+                // `svn:needs-lock` without a lock held here: read-only, so an edit locks it first.
+                let needs_lock = self.properties(&path).is_ok_and(|p| p.iter().any(|(n, _)| n == "svn:needs-lock"));
+                if needs_lock && e.lock.is_none() && mode.as_deref() != Some("120000") {
+                    let mut permissions = std::fs::metadata(&path)?.permissions();
+                    permissions.set_readonly(true);
+                    std::fs::set_permissions(&path, permissions)?;
+                }
                 restored.push(path);
             }
             whole.retain(|t| !restored.contains(t));
@@ -904,7 +911,10 @@ impl WorkingCopy {
                 schedule.push(path);
             }
         }
-        self.stage(&schedule)?;
+        // svn may add some of them before refusing one (a name with a line break): those go back.
+        self.stage(&schedule).inspect_err(|_| {
+            let _ = self.unschedule(&schedule);
+        })?;
         // A commit that fails takes back what it scheduled (not one cancelled or timed out,
         // which may have gone through on the server).
         self.submit_scheduled(message, options, &selection).inspect_err(|e| {
@@ -1208,8 +1218,8 @@ impl Backend for WorkingCopy {
     }
 
     fn branches(&self) -> IdeResult<Vec<Branch>> {
-        // The branch widget's list: read on refreshes, not asked for by the user.
-        crate::cli::in_background(|| self.lines(&CancellationToken::new()))
+        // Read when the user opens a branch list (refreshes never read a working copy's lines).
+        self.lines(&CancellationToken::new())
     }
 
     fn switch_to(&self, branch: &str) -> IdeResult<()> {
