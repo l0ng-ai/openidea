@@ -992,6 +992,42 @@ impl Host {
                 trust.window_trusted(repo_root).unwrap_or(false)
             }));
         }
+        if project_key != "__chat_automations__" {
+            let trust = self.trust.clone();
+            agents.set_dispatch_trust_hook(Arc::new(move |proj_root, isolation| {
+                let _ = trust.reload();
+                if !trust.window_trusted(proj_root).unwrap_or(false) {
+                    return Err(format!("Paused: project {} is not trusted (Restricted Mode).", proj_root.display()));
+                }
+                if isolation == ide_agent::Isolation::Worktree
+                    && let Ok(Some(canon_repo)) = ide_agent::canonical_repo_root(proj_root)
+                    && !trust.window_trusted(&canon_repo).unwrap_or(false)
+                {
+                    return Err(format!(
+                        "Paused: Git repository {} is not trusted (trust the repository root before running worktree automations).",
+                        canon_repo.display()
+                    ));
+                }
+                Ok(())
+            }));
+        }
+        {
+            let automations = self.automations.clone();
+            let config_dir = self.config_dir.clone();
+            let data_dir = self.data_dir.clone();
+            let home_dir = self.home_dir();
+            let sink_c = sink.clone();
+            agents.set_scheduled_blocked_hook(Arc::new(move |meta, reason| {
+                automations.pause_blocked_scheduled_turn_raw(
+                    &config_dir,
+                    &data_dir,
+                    home_dir.as_deref(),
+                    Some(&sink_c),
+                    meta,
+                    reason,
+                );
+            }));
+        }
         {
             let settings = settings.clone();
             agents.set_recovery_settings_hook(Arc::new(move || {

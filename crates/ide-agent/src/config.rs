@@ -142,7 +142,7 @@ fn upsert_choice(wanted: &mut Vec<crate::model::AgentConfigChoice>, id: &str, va
     }
 }
 
-fn is_approval_option(opt: &AgentConfigOption) -> bool {
+pub(crate) fn is_approval_option(opt: &AgentConfigOption) -> bool {
     opt.id == CURSOR_APPROVAL || matches!(opt.category.as_deref(), Some("mode" | "permissions" | "approval"))
 }
 
@@ -306,6 +306,88 @@ pub(crate) fn clamp_automation_permissions(
             upsert_choice(wanted, &opt.id, cur);
         }
     }
+}
+
+/// Verifies that the session's reported `config` options do not exceed the required automation
+/// permission ceiling (`min(mode, interactive)`). Returns `Err(reason)` if the provider remained
+/// in a more permissive mode than allowed.
+pub(crate) fn verify_automation_ceiling(
+    provider: &str,
+    mode: Option<crate::automation::AutomationPermissionMode>,
+    interactive: ide_core::settings::NewTaskApprovals,
+    config: &[AgentConfigOption],
+) -> Result<(), String> {
+    use crate::automation::AutomationPermissionMode;
+    use ide_core::settings::NewTaskApprovals;
+
+    if mode.is_none() && interactive == NewTaskApprovals::Bypass {
+        return Ok(());
+    }
+
+    let allow_bypass = interactive == NewTaskApprovals::Bypass && mode == Some(AutomationPermissionMode::AllowAll);
+    if !allow_bypass && bypass_approvals(config) {
+        return Err("Agent did not confirm the required approval ceiling (session remained in bypass mode).".into());
+    }
+
+    let cur_of = |id: &str| config.iter().find(|o| o.id == id).and_then(|o| o.current.as_deref());
+    let mode_cur = config
+        .iter()
+        .find(|o| o.id == "mode" || o.category.as_deref() == Some("mode"))
+        .and_then(|o| o.current.as_deref());
+
+    if !allow_bypass {
+        match provider {
+            "claude" | "claude-acp" => {
+                if let Some(cur) = mode_cur {
+                    let allowed = if interactive == NewTaskApprovals::Bypass
+                        && mode == Some(AutomationPermissionMode::Assisted)
+                    {
+                        matches!(cur, "default" | "plan" | "acceptEdits")
+                    } else {
+                        matches!(cur, "default" | "plan")
+                    };
+                    if !allowed {
+                        return Err(format!(
+                            "Claude session remained in mode '{cur}', exceeding the required approval ceiling."
+                        ));
+                    }
+                }
+            }
+            "codex" | "codex-acp" => {
+                if let Some(cur) = mode_cur {
+                    let allowed = if mode == Some(AutomationPermissionMode::Default) {
+                        cur == "read-only"
+                    } else if mode.is_some() {
+                        matches!(cur, "read-only" | "ask")
+                    } else {
+                        matches!(cur, "read-only" | "ask" | "auto")
+                    };
+                    if !allowed {
+                        return Err(format!(
+                            "Codex session remained in mode '{cur}', exceeding the required approval ceiling."
+                        ));
+                    }
+                }
+            }
+            "copilot" => {
+                if let Some(cur) = cur_of("allow_all")
+                    && matches!(cur.to_ascii_lowercase().as_str(), "on" | "true")
+                {
+                    return Err("Copilot session kept allow_all enabled above the approval ceiling.".into());
+                }
+                if let Some(cur) = mode_cur
+                    && cur.eq_ignore_ascii_case("autopilot")
+                {
+                    return Err("Copilot session remained in autopilot mode above the approval ceiling.".into());
+                }
+            }
+            "cursor" if cur_of(CURSOR_APPROVAL).is_some_and(|cur| cur.eq_ignore_ascii_case("bypass")) => {
+                return Err("Cursor session remained in bypass mode above the approval ceiling.".into());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// The settings in a `session/new` or `session/load` result: its select `configOptions`,

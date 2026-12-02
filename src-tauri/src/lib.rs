@@ -506,6 +506,7 @@ fn run_headless_scheduler(identifier: &str) -> i32 {
             project_environment: false,
         }));
         host.mcp.apply(&host);
+        host.automations.set_headless_worker_mode(true);
         host.automations.start(&host);
         let mut idle_ticks = 0u32;
         let mut check = tokio::time::interval(std::time::Duration::from_secs(5));

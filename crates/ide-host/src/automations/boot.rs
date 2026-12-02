@@ -60,6 +60,24 @@ pub struct BootServiceState {
     pub linux_linger_enabled: Option<bool>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OsServicePresence {
+    RegisteredAndActive,
+    RegisteredIdle,
+    ActiveUnregistered,
+    Absent,
+}
+
+impl OsServicePresence {
+    fn is_registered(self) -> bool {
+        matches!(self, Self::RegisteredAndActive | Self::RegisteredIdle)
+    }
+
+    fn is_loaded_or_active(self) -> bool {
+        !matches!(self, Self::Absent)
+    }
+}
+
 impl BootServiceManager {
     pub fn with_override_dir(dir: Option<PathBuf>) -> Self {
         Self {
@@ -193,6 +211,70 @@ impl BootServiceManager {
         }
     }
 
+    /// Queries the OS service manager, distinguishing confirmed `Absent` from `Err(...)` (unknown
+    /// status, e.g. D-Bus / launchd unreachable) so `sync(..., false)` never deletes the service
+    /// file when status cannot be determined.
+    fn query_os_presence(&self, platform: ServicePlatform) -> IdeResult<OsServicePresence> {
+        if !self.uses_os_commands() {
+            return Ok(OsServicePresence::Absent);
+        }
+        match platform {
+            ServicePlatform::Macos => {
+                let job = format!("{}/{SERVICE_LABEL}", Self::macos_domain());
+                let (code, stdout, stderr) = self.run_command("launchctl", &["print", &job])?;
+                if code == 0 {
+                    return Ok(OsServicePresence::RegisteredAndActive);
+                }
+                let combined = format!("{stdout}\n{stderr}");
+                if code == 113 || combined.contains("Could not find service") {
+                    return Ok(OsServicePresence::Absent);
+                }
+                let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
+                Err(IdeError::internal(format!("launchctl print {job} returned unknown status {code}: {detail}")))
+            }
+            ServicePlatform::Linux => {
+                let (en_code, en_out, en_err) =
+                    self.run_command("systemctl", &["--user", "is-enabled", SYSTEMD_UNIT_NAME])?;
+                let en_state = en_out.trim();
+                let enabled = if en_code == 0 && matches!(en_state, "enabled" | "enabled-runtime") {
+                    true
+                } else if matches!(
+                    en_state,
+                    "disabled" | "not-found" | "static" | "indirect" | "masked" | "linked" | "generated"
+                ) {
+                    false
+                } else {
+                    let detail = if en_err.trim().is_empty() { en_state } else { en_err.trim() };
+                    return Err(IdeError::internal(format!(
+                        "systemctl --user is-enabled {SYSTEMD_UNIT_NAME} returned unknown status {en_code}: {detail}"
+                    )));
+                };
+
+                let (ac_code, ac_out, ac_err) =
+                    self.run_command("systemctl", &["--user", "is-active", SYSTEMD_UNIT_NAME])?;
+                let ac_state = ac_out.trim();
+                let active = if ac_code == 0 && matches!(ac_state, "active" | "activating" | "reloading") {
+                    true
+                } else if matches!(ac_state, "inactive" | "failed" | "deactivating") {
+                    false
+                } else {
+                    let detail = if ac_err.trim().is_empty() { ac_state } else { ac_err.trim() };
+                    return Err(IdeError::internal(format!(
+                        "systemctl --user is-active {SYSTEMD_UNIT_NAME} returned unknown status {ac_code}: {detail}"
+                    )));
+                };
+
+                Ok(match (enabled, active) {
+                    (true, true) => OsServicePresence::RegisteredAndActive,
+                    (true, false) => OsServicePresence::RegisteredIdle,
+                    (false, true) => OsServicePresence::ActiveUnregistered,
+                    (false, false) => OsServicePresence::Absent,
+                })
+            }
+            ServicePlatform::Windows | ServicePlatform::Other => Ok(OsServicePresence::Absent),
+        }
+    }
+
     fn is_os_registered(&self, platform: ServicePlatform, path: &Path) -> bool {
         if !path.is_file() {
             return false;
@@ -201,37 +283,11 @@ impl BootServiceManager {
             return true;
         }
         match platform {
-            ServicePlatform::Macos => {
-                let job = format!("{}/{SERVICE_LABEL}", Self::macos_domain());
-                self.run_command("launchctl", &["print", &job]).is_ok_and(|(code, _, _)| code == 0)
+            ServicePlatform::Macos | ServicePlatform::Linux => {
+                self.query_os_presence(platform).is_ok_and(OsServicePresence::is_registered)
             }
-            ServicePlatform::Linux => self
-                .run_command("systemctl", &["--user", "is-enabled", SYSTEMD_UNIT_NAME])
-                .is_ok_and(|(code, out, _)| code == 0 && out.trim() == "enabled"),
             ServicePlatform::Windows => std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0),
             ServicePlatform::Other => false,
-        }
-    }
-
-    fn is_os_loaded_or_active(&self, platform: ServicePlatform) -> bool {
-        if !self.uses_os_commands() {
-            return false;
-        }
-        match platform {
-            ServicePlatform::Macos => {
-                let job = format!("{}/{SERVICE_LABEL}", Self::macos_domain());
-                self.run_command("launchctl", &["print", &job]).is_ok_and(|(code, _, _)| code == 0)
-            }
-            ServicePlatform::Linux => {
-                let enabled = self
-                    .run_command("systemctl", &["--user", "is-enabled", SYSTEMD_UNIT_NAME])
-                    .is_ok_and(|(code, out, _)| code == 0 && out.trim() == "enabled");
-                let active = self
-                    .run_command("systemctl", &["--user", "is-active", SYSTEMD_UNIT_NAME])
-                    .is_ok_and(|(code, out, _)| code == 0 && matches!(out.trim(), "active" | "activating"));
-                enabled || active
-            }
-            ServicePlatform::Windows | ServicePlatform::Other => false,
         }
     }
 
@@ -252,7 +308,7 @@ impl BootServiceManager {
     /// Synchronizes the OS user service file and service manager state to match
     /// `(should_register, base_dir)`. Checks command results, retries activation even when the
     /// unit/plist file on disk is unchanged, and stops + unloads the worker BEFORE deleting the
-    /// unit/plist file so failed unregistrations remain retryable.
+    /// unit/plist file (keeping the file when status is unknown) so failed unregistrations retry.
     pub fn sync(&self, home_dir: Option<&Path>, base_dir: &Path, should_register: bool) -> IdeResult<BootServiceState> {
         let _guard = self.sync_lock.lock();
         let result = self.sync_locked(home_dir, base_dir, should_register);
@@ -294,9 +350,12 @@ impl BootServiceManager {
                 }
             }
         } else {
-            let os_loaded = self.is_os_loaded_or_active(platform);
-            if use_os && (os_loaded || target.exists()) {
-                self.deactivate_os_service(platform, &target)?;
+            if use_os {
+                // Propagate unknown status BEFORE touching `target` so the file stays for retry!
+                let presence = self.query_os_presence(platform)?;
+                if presence.is_loaded_or_active() || target.exists() {
+                    self.deactivate_os_service(platform, presence)?;
+                }
             }
             if target.exists() {
                 match std::fs::remove_file(&target) {
@@ -323,7 +382,7 @@ impl BootServiceManager {
             ServicePlatform::Macos => {
                 let domain = Self::macos_domain();
                 let job = format!("{domain}/{SERVICE_LABEL}");
-                if self.is_os_loaded_or_active(platform) {
+                if self.query_os_presence(platform).is_ok_and(OsServicePresence::is_loaded_or_active) {
                     let _ = self.run_command("launchctl", &["bootout", &job]);
                 }
                 self.run_checked("launchctl", &["bootstrap", &domain, path_str])?;
@@ -338,15 +397,15 @@ impl BootServiceManager {
         }
     }
 
-    fn deactivate_os_service(&self, platform: ServicePlatform, path: &Path) -> IdeResult<()> {
-        let _ = path;
+    fn deactivate_os_service(&self, platform: ServicePlatform, presence: OsServicePresence) -> IdeResult<()> {
         match platform {
             ServicePlatform::Macos => {
                 let domain = Self::macos_domain();
                 let job = format!("{domain}/{SERVICE_LABEL}");
-                if self.is_os_loaded_or_active(platform) {
+                if presence.is_loaded_or_active() {
                     let (code, stdout, stderr) = self.run_command("launchctl", &["bootout", &job])?;
-                    if code != 0 && self.is_os_loaded_or_active(platform) {
+                    let after = self.query_os_presence(platform)?;
+                    if code != 0 && after.is_loaded_or_active() {
                         let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
                         return Err(IdeError::internal(format!(
                             "launchctl bootout {job} exited with {code}: {detail}"
@@ -356,16 +415,14 @@ impl BootServiceManager {
                 Ok(())
             }
             ServicePlatform::Linux => {
-                let enabled = self
-                    .run_command("systemctl", &["--user", "is-enabled", SYSTEMD_UNIT_NAME])
-                    .is_ok_and(|(code, out, _)| code == 0 && out.trim() == "enabled");
-                let active = self
-                    .run_command("systemctl", &["--user", "is-active", SYSTEMD_UNIT_NAME])
-                    .is_ok_and(|(code, out, _)| code == 0 && matches!(out.trim(), "active" | "activating"));
-                if enabled {
-                    self.run_checked("systemctl", &["--user", "disable", "--now", SYSTEMD_UNIT_NAME])?;
-                } else if active {
-                    self.run_checked("systemctl", &["--user", "stop", SYSTEMD_UNIT_NAME])?;
+                match presence {
+                    OsServicePresence::RegisteredAndActive | OsServicePresence::RegisteredIdle => {
+                        self.run_checked("systemctl", &["--user", "disable", "--now", SYSTEMD_UNIT_NAME])?;
+                    }
+                    OsServicePresence::ActiveUnregistered => {
+                        self.run_checked("systemctl", &["--user", "stop", SYSTEMD_UNIT_NAME])?;
+                    }
+                    OsServicePresence::Absent => {}
                 }
                 self.run_checked("systemctl", &["--user", "daemon-reload"])?;
                 Ok(())
@@ -448,8 +505,10 @@ pub fn render_macos_plist(exe: &Path, base_dir: &Path) -> IdeResult<String> {
 pub fn render_systemd_unit(exe: &Path, base_dir: &Path) -> IdeResult<String> {
     let exe_raw = validate_roundtrip_path(exe, "scheduler executable")?;
     let home_raw = validate_roundtrip_path(base_dir, "scheduler data")?;
-    let exe_str = systemd_escape_exec_arg(exe_raw);
-    let home_str = systemd_escape_env_value(home_raw);
+    // Both `Environment=` and the executable path (`argv[0]`) of `ExecStart=` are resolved before
+    // `$` variable expansion (`systemd.exec(5)`, `systemd.service(5)`), so `$` stays literal!
+    let exe_str = systemd_escape_literal_quoted(exe_raw);
+    let home_str = systemd_escape_literal_quoted(home_raw);
     Ok(format!(
         "[Unit]\n\
          Description=OpenIDEA Headless Agent Automation Scheduler\n\
@@ -478,17 +537,11 @@ pub fn render_windows_cmd(exe: &Path, base_dir: &Path) -> IdeResult<String> {
     Ok(format!("@echo off\r\nset \"OPENIDEA_SERVER_HOME={home_esc}\"\r\nstart \"\" /B \"{exe_esc}\" --scheduler\r\n"))
 }
 
-/// Escapes a double-quoted `Environment="KEY=VALUE"` assignment in a systemd unit (`systemd.exec(5)`):
-/// specifiers (`%` -> `%%`) and C escapes (`\` -> `\\`, `"` -> `\"`) are interpreted, while `$` is
-/// literal and MUST NOT be doubled.
-fn systemd_escape_env_value(s: &str) -> String {
+/// Escapes a double-quoted systemd value where `$` is literal (`Environment="KEY=VALUE"` and
+/// `ExecStart="EXECUTABLE"` `argv[0]`): specifiers (`%` -> `%%`) and C escapes (`\` -> `\\`,
+/// `"` -> `\"`) are interpreted, while `$` must remain literal.
+fn systemd_escape_literal_quoted(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%")
-}
-
-/// Escapes a double-quoted `ExecStart="..."` argument in a systemd unit (`systemd.service(5)`):
-/// specifiers (`%` -> `%%`), environment expansion (`$` -> `$$`), and C escapes (`\` -> `\\`, `"` -> `\"`).
-fn systemd_escape_exec_arg(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%").replace('$', "$$")
 }
 
 fn cmd_escape(s: &str) -> String {
@@ -543,18 +596,18 @@ mod tests {
         let env_line = unit.lines().find(|l| l.starts_with("Environment=")).unwrap();
         let exec_line = unit.lines().find(|l| l.starts_with("ExecStart=")).unwrap();
 
-        // Environment= keeps `$` single while escaping `\`, `"`, and `%`.
+        // Both Environment= and ExecStart= argv[0] keep `$` literal while escaping `\`, `"`, and `%`.
         assert!(env_line.contains("100%%data$dir"));
         assert!(!env_line.contains("data$$dir"));
         let env_inner =
             env_line.strip_prefix("Environment=\"OPENIDEA_SERVER_HOME=").unwrap().strip_suffix('"').unwrap();
         assert_eq!(unescape_systemd_quoted(env_inner, false), home.to_str().unwrap());
 
-        // ExecStart= doubles `$` to `$$` in addition to `\`, `"`, and `%`.
-        assert!(exec_line.contains("openidea$$bin"));
+        assert!(exec_line.contains("openidea$bin"));
+        assert!(!exec_line.contains("openidea$$bin"));
         assert!(exec_line.contains("open%%idea"));
         let exec_inner = exec_line.strip_prefix("ExecStart=\"").unwrap().strip_suffix("\" --scheduler").unwrap();
-        assert_eq!(unescape_systemd_quoted(exec_inner, true), exe.to_str().unwrap());
+        assert_eq!(unescape_systemd_quoted(exec_inner, false), exe.to_str().unwrap());
 
         // Windows .cmd rejects embedded quotes and round-trips `%` and `$`.
         assert!(render_windows_cmd(exe, home).is_err());
@@ -671,5 +724,52 @@ mod tests {
         assert!(!active.load(Ordering::Acquire), "running worker stopped on disable");
         assert_eq!(disable_now_calls.load(Ordering::Acquire), 2);
         assert!(!mgr.service_file_path(Some(home)).unwrap().exists());
+
+        // 5. Unknown OS query status (e.g. D-Bus unreachable) MUST NOT treat worker as absent or delete unit file!
+        let status_unknown = Arc::new(AtomicBool::new(false));
+        let status_unknown_c = status_unknown.clone();
+        let macos_loaded = Arc::new(AtomicBool::new(false));
+        let macos_loaded_c = macos_loaded.clone();
+        mgr.set_command_runner_for_test(
+            ServicePlatform::Macos,
+            Some(Arc::new(move |prog, args| {
+                assert_eq!(prog, "launchctl");
+                match args {
+                    ["print", _] => {
+                        if status_unknown_c.load(Ordering::Acquire) {
+                            Ok((1, String::new(), "IPC transport error".into()))
+                        } else if macos_loaded_c.load(Ordering::Acquire) {
+                            Ok((0, "state = running\n".into(), String::new()))
+                        } else {
+                            Ok((113, String::new(), "Could not find service\n".into()))
+                        }
+                    }
+                    ["bootstrap", _, _] => {
+                        macos_loaded_c.store(true, Ordering::Release);
+                        Ok((0, String::new(), String::new()))
+                    }
+                    ["bootout", _] => {
+                        macos_loaded_c.store(false, Ordering::Release);
+                        Ok((0, String::new(), String::new()))
+                    }
+                    other => panic!("unexpected launchctl args: {other:?}"),
+                }
+            })),
+        );
+        mgr.sync(Some(home), &data, true).unwrap();
+        let plist_path = mgr.service_file_path(Some(home)).unwrap();
+        assert!(plist_path.is_file());
+
+        // Simulate transient launchd query failure on disable -> keeps plist file on disk for retry!
+        status_unknown.store(true, Ordering::Release);
+        assert!(mgr.sync(Some(home), &data, false).is_err());
+        assert!(plist_path.is_file(), "plist must be preserved when OS status is unknown");
+        assert!(macos_loaded.load(Ordering::Acquire));
+
+        // Restore launchd query -> retry succeeds, unloads worker, and deletes plist!
+        status_unknown.store(false, Ordering::Release);
+        mgr.sync(Some(home), &data, false).unwrap();
+        assert!(!macos_loaded.load(Ordering::Acquire));
+        assert!(!plist_path.exists());
     }
 }

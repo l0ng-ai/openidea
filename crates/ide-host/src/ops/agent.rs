@@ -35,18 +35,18 @@ pub fn agent_subscribe(
     let sink: ide_agent::AgentSink = std::sync::Arc::new(move |e| {
         let _ = on_event.send(e);
     });
+    let scope = crate::automations::AutomationTaskScope::for_window(host, window);
     let mut by_id: std::collections::HashMap<String, AgentTask> = std::collections::HashMap::new();
-    let project_root = match host.project(window) {
+    match host.project(window) {
         Ok(proj) => {
             for t in proj.agents.subscribe_as(&subscriber, sink.clone()) {
                 by_id.insert(t.id.clone(), t);
             }
-            Some(proj.root.clone())
         }
         Err(e) => {
-            // If no project is open (e.g. Welcome / ChatOnly inspection), still allow ChatOnly
-            // subscriptions if any ChatOnly automation runs exist; otherwise propagate the error.
-            let extras = host.automations.subscribe_window_extras(host, None, &subscriber, sink);
+            // Without an open project, `scope.allowed_roots` is empty (no wildcard!) so ONLY
+            // `ChatOnly` tasks may be subscribed if any exist.
+            let extras = host.automations.subscribe_window_extras(host, &scope, &subscriber, sink);
             if extras.is_empty() {
                 return Err(e);
             }
@@ -57,9 +57,8 @@ pub fn agent_subscribe(
             list.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
             return Ok(list);
         }
-    };
-    // Live peer snapshots override stale local copies; ChatOnly tasks merge in alongside.
-    for extra in host.automations.subscribe_window_extras(host, project_root.as_deref(), &subscriber, sink) {
+    }
+    for extra in host.automations.subscribe_window_extras(host, &scope, &subscriber, sink) {
         by_id.insert(extra.id.clone(), extra);
     }
     let mut list: Vec<AgentTask> = by_id.into_values().collect();
@@ -510,9 +509,6 @@ pub async fn agent_create(host: &Host, window: &str, request: NewAgentTask) -> I
 #[command(trust = trusted)]
 pub async fn agent_prompt(host: &Host, window: &str, task: String, prompt: AgentPrompt, now: bool) -> IdeResult<()> {
     host.require_trust_if_project(window)?;
-    if host.project(window).is_err() && host.automations.local_manager_for_task(host, &task).is_none() {
-        host.require_trust(window)?;
-    }
     host.automations.route_prompt(host, window, task, prompt, now).await
 }
 
@@ -544,9 +540,6 @@ pub async fn agent_answer_question(
     answer: Option<String>,
 ) -> IdeResult<()> {
     host.require_trust_if_project(window)?;
-    if host.project(window).is_err() && host.automations.local_manager_for_task(host, &task).is_none() {
-        host.require_trust(window)?;
-    }
     host.automations.route_answer_question(host, window, task, question, answer).await
 }
 
@@ -682,7 +675,7 @@ pub async fn agent_dismiss_interrupted(host: &Host, window: &str, task: String) 
 /// Marks a task as read (`unread = false`) when viewed by the user.
 #[command(trust = always)]
 pub async fn agent_mark_read(host: &Host, window: &str, task: String) -> IdeResult<()> {
-    let agents = match host.automations.local_manager_for_task(host, &task) {
+    let agents = match host.automations.authorized_local_manager(host, window, &task, false)? {
         Some(mgr) => mgr,
         None => host.project(window)?.agents.clone(),
     };
@@ -747,7 +740,7 @@ pub fn agent_respond(
 
 #[command(trust = always)]
 pub fn agent_archive(host: &Host, window: &str, task: String) -> IdeResult<()> {
-    match host.automations.local_manager_for_task(host, &task) {
+    match host.automations.authorized_local_manager(host, window, &task, false)? {
         Some(mgr) => mgr.archive(&task),
         None => host.project(window)?.agents.archive(&task),
     }
@@ -755,7 +748,7 @@ pub fn agent_archive(host: &Host, window: &str, task: String) -> IdeResult<()> {
 
 #[command(trust = always)]
 pub fn agent_unarchive(host: &Host, window: &str, task: String) -> IdeResult<()> {
-    match host.automations.local_manager_for_task(host, &task) {
+    match host.automations.authorized_local_manager(host, window, &task, false)? {
         Some(mgr) => mgr.unarchive(&task),
         None => host.project(window)?.agents.unarchive(&task),
     }
@@ -764,18 +757,24 @@ pub fn agent_unarchive(host: &Host, window: &str, task: String) -> IdeResult<()>
 #[command(trust = trusted)]
 pub fn agent_rename(host: &Host, window: &str, task: String, title: String) -> IdeResult<()> {
     host.require_trust_if_project(window)?;
-    match host.automations.local_manager_for_task(host, &task) {
+    match host.automations.authorized_local_manager(host, window, &task, true)? {
         Some(mgr) => mgr.rename(&task, &title),
-        None => host.project(window)?.agents.rename(&task, &title),
+        None => {
+            host.require_trust(window)?;
+            host.project(window)?.agents.rename(&task, &title)
+        }
     }
 }
 
 #[command(trust = trusted)]
 pub async fn agent_delete(host: &Host, window: &str, task: String, remove_worktree: bool) -> IdeResult<()> {
     host.require_trust_if_project(window)?;
-    match host.automations.local_manager_for_task(host, &task) {
+    match host.automations.authorized_local_manager(host, window, &task, true)? {
         Some(mgr) => mgr.delete(&task, remove_worktree).await,
-        None => host.project(window)?.agents.delete(&task, remove_worktree).await,
+        None => {
+            host.require_trust(window)?;
+            host.project(window)?.agents.delete(&task, remove_worktree).await
+        }
     }
 }
 
@@ -1947,7 +1946,7 @@ fn window_automation_scope(host: &Host, window: &str) -> (Option<Vec<std::path::
         }
         (Some(roots), trusted)
     } else {
-        (None, true)
+        (Some(Vec::new()), true)
     }
 }
 

@@ -268,8 +268,8 @@ pub(crate) fn create_for_task(
         return Err(e);
     }
 
-    let cwd = if rel_subdir.as_os_str().is_empty() { path.clone() } else { path.join(&rel_subdir) };
-    if !cwd.is_dir() {
+    let raw_cwd = if rel_subdir.as_os_str().is_empty() { canon_wt.clone() } else { canon_wt.join(&rel_subdir) };
+    if !raw_cwd.is_dir() {
         let _ = repo.remove_worktree(&path, false);
         return Err(IdeError::invalid(format!(
             "project folder {} does not exist in base revision {}",
@@ -277,7 +277,54 @@ pub(crate) fn create_for_task(
             base
         )));
     }
-    Ok(Created { path, cwd, branch, base, base_commit })
+    let canon_cwd = match verify_confined_worktree_subdir(&canon_wt, &raw_cwd) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = repo.remove_worktree(&path, false);
+            return Err(e);
+        }
+    };
+    Ok(Created { path, cwd: canon_cwd, branch, base, base_commit })
+}
+
+fn verify_confined_worktree_subdir(canon_wt_root: &Path, target_cwd: &Path) -> IdeResult<PathBuf> {
+    let canon_cwd = dunce::canonicalize(target_cwd)?;
+    let real_wt = ide_core::real_path::resolve_real(canon_wt_root);
+    let real_cwd = ide_core::real_path::resolve_real(target_cwd);
+    if !canon_cwd.starts_with(canon_wt_root)
+        || !real_cwd.starts_with(&real_wt)
+        || ide_core::real_path::reaches_git_dir(&real_wt, &real_cwd)
+    {
+        return Err(IdeError::invalid(format!(
+            "worktree working directory {} resolves outside worktree {}",
+            target_cwd.display(),
+            canon_wt_root.display()
+        )));
+    }
+    Ok(canon_cwd)
+}
+
+/// Canonicalizes `cwd` of an existing `Isolation::Worktree` task and verifies that it still
+/// resolves strictly inside its own worktree checkout root under `worktrees_dir` (preventing
+/// symlink escapes on reused sessions/turns).
+pub(crate) fn verify_confined_worktree_cwd(worktrees_dir: &Path, cwd: &Path) -> IdeResult<PathBuf> {
+    let (wt_root, wt_base) = worktree_checkout_root(worktrees_dir, cwd);
+    if !wt_root.starts_with(&wt_base) || wt_root == wt_base {
+        return Err(IdeError::invalid(format!(
+            "worktree working directory {} is outside managed worktrees directory {}",
+            cwd.display(),
+            worktrees_dir.display()
+        )));
+    }
+    let canon_wt_root = dunce::canonicalize(&wt_root)?;
+    let canon_wt_dir = dunce::canonicalize(worktrees_dir)?;
+    if !canon_wt_root.starts_with(&canon_wt_dir)
+        || canon_wt_root == canon_wt_dir
+        || canon_wt_root.parent() != Some(canon_wt_dir.as_path())
+    {
+        return Err(IdeError::invalid("worktree checkout root escaped managed worktrees directory"));
+    }
+    verify_confined_worktree_subdir(&canon_wt_root, cwd)
 }
 
 fn worktree_checkout_root(worktrees_dir: &Path, path: &Path) -> (PathBuf, PathBuf) {
@@ -286,12 +333,18 @@ fn worktree_checkout_root(worktrees_dir: &Path, path: &Path) -> (PathBuf, PathBu
     {
         return (worktrees_dir.join(first), worktrees_dir.to_path_buf());
     }
-    if let Ok(canon_wt_dir) = dunce::canonicalize(worktrees_dir)
-        && let Ok(canon_path) = dunce::canonicalize(path)
-        && let Ok(rel) = canon_path.strip_prefix(&canon_wt_dir)
-        && let Some(first) = rel.components().next()
-    {
-        return (canon_wt_dir.join(first), canon_wt_dir);
+    if let Ok(canon_wt_dir) = dunce::canonicalize(worktrees_dir) {
+        if let Ok(rel) = path.strip_prefix(&canon_wt_dir)
+            && let Some(first) = rel.components().next()
+        {
+            return (canon_wt_dir.join(first), canon_wt_dir);
+        }
+        if let Ok(canon_path) = dunce::canonicalize(path)
+            && let Ok(rel) = canon_path.strip_prefix(&canon_wt_dir)
+            && let Some(first) = rel.components().next()
+        {
+            return (canon_wt_dir.join(first), canon_wt_dir);
+        }
     }
     (path.to_path_buf(), worktrees_dir.to_path_buf())
 }
@@ -2197,5 +2250,68 @@ mod tests {
                 .is_err()
         );
         assert!(manual_wt.exists(), "worktree without OpenIDEA ownership marker must never be deleted");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_subproject_cwd_escaping_worktree_is_rejected_on_create_and_reuse() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "nope\n").unwrap();
+
+        let repo = tmp.path().join("repo");
+        let packages = repo.join("packages");
+        std::fs::create_dir_all(&packages).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+
+        // 1a. Direct symlink pointing outside git is rejected immediately.
+        let escape_link = packages.join("escape");
+        std::os::unix::fs::symlink(&outside, &escape_link).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "symlink escape"]);
+
+        let wt_dir = tmp.path().join("wt");
+        assert!(create_for_task(&escape_link, &wt_dir, "task-escape-direct", "Escape", None).is_err());
+
+        // 1b. Committed symlink in `HEAD` (`packages/tricky -> ../../outside`) while the main
+        //     checkout temporarily has a real directory at `packages/tricky`: `git worktree add`
+        //     checks out `HEAD`'s symlink inside the worktree, and `verify_confined_worktree_subdir`
+        //     must catch the escape and clean up the worktree!
+        let tricky = packages.join("tricky");
+        std::os::unix::fs::symlink(&outside, &tricky).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "committed tricky symlink"]);
+        std::fs::remove_file(&tricky).unwrap();
+        std::fs::create_dir_all(&tricky).unwrap();
+
+        let Err(err) = create_for_task(&tricky, &wt_dir, "task-escape-head", "Tricky", None) else {
+            panic!("expected committed symlink escaping worktree root to be rejected");
+        };
+        assert!(
+            err.to_string().contains("outside worktree") || err.to_string().contains("escapes worktree root"),
+            "unexpected error for committed symlink cwd: {err}"
+        );
+
+        // 2. Normal directory at creation time, later replaced with an escaping symlink before reuse,
+        //    must be rejected by `verify_confined_worktree_cwd`!
+        let legit_sub = packages.join("legit");
+        std::fs::create_dir_all(&legit_sub).unwrap();
+        std::fs::write(legit_sub.join("ok.txt"), "ok\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "legit sub"]);
+
+        let created = create_for_task(&legit_sub, &wt_dir, "task-reuse", "Legit", None).unwrap();
+        let verified = super::verify_confined_worktree_cwd(&wt_dir, &created.cwd).unwrap();
+        assert!(verified.starts_with(dunce::canonicalize(&created.path).unwrap()));
+
+        std::fs::remove_dir_all(&created.cwd).unwrap();
+        std::os::unix::fs::symlink(&outside, &created.cwd).unwrap();
+        let reuse_err = super::verify_confined_worktree_cwd(&wt_dir, &created.cwd).unwrap_err();
+        assert!(
+            reuse_err.to_string().contains("outside worktree") || reuse_err.to_string().contains("escapes"),
+            "symlink swap on worktree reuse must be rejected: {reuse_err}"
+        );
     }
 }

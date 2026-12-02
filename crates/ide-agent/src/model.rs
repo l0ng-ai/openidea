@@ -458,11 +458,29 @@ pub struct AgentPrompt {
     pub images: Vec<AgentImage>,
 }
 
+/// Provenance carried with a scheduled turn (`SameTask`, `Send Later`, or `/loop`), including
+/// while queued behind a busy turn, so trust and approval ceilings are re-checked at dispatch.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledTurnMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<crate::automation::AutomationPermissionMode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_choices: Vec<AgentConfigChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_schedule_id: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentQueued {
     pub id: String,
     pub prompt: AgentPrompt,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(skip)]
+    pub scheduled: Option<ScheduledTurnMeta>,
 }
 
 /// A setting chosen for a new task, by [`AgentConfigOption::id`].

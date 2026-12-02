@@ -287,7 +287,7 @@ export const commands = {
 	agentSubscribe: (onEvent: Channel<AgentEvent_Deserialize>, subscriber: string) => typedError<AgentTask_Serialize[], IdeError>(__TAURI_INVOKE("agent_subscribe", { onEvent, subscriber })),
 	agentUnarchive: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_unarchive", { task })),
 	/**  Drops a queued message and returns it (to edit it). */
-	agentUnqueue: (task: string, queued: string) => typedError<AgentQueued, IdeError>(__TAURI_INVOKE("agent_unqueue", { task, queued })),
+	agentUnqueue: (task: string, queued: string) => typedError<AgentQueued_Serialize, IdeError>(__TAURI_INVOKE("agent_unqueue", { task, queued })),
 	/**  Stops the events of a window that closed. */
 	agentUnsubscribe: (subscriber: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_unsubscribe", { subscriber })),
 	/**  Locate Duplicates over the files of `scope`. */
@@ -3951,7 +3951,14 @@ export type AgentQuestionOption = {
 	preview?: string | null,
 };
 
-export type AgentQueued = {
+export type AgentQueued = AgentQueued_Serialize | AgentQueued_Deserialize;
+
+export type AgentQueued_Deserialize = {
+	id: string,
+	prompt: AgentPrompt,
+};
+
+export type AgentQueued_Serialize = {
 	id: string,
 	prompt: AgentPrompt,
 };
@@ -4402,7 +4409,7 @@ export type AgentTask_Deserialize = {
 	/**  Context window use, when the agent reports it. */
 	usage: AgentUsage | null,
 	/**  Messages waiting for the current turn to end, oldest first. */
-	queue: AgentQueued[],
+	queue: AgentQueued_Deserialize[],
 	capabilities?: AgentCapabilities,
 	/**  When a [`AgentStatus::Limited`] task's limit resets (ms since the epoch), if the agent said. */
 	resetsMs?: number | null,
@@ -4467,7 +4474,7 @@ export type AgentTask_Serialize = {
 	/**  Context window use, when the agent reports it. */
 	usage: AgentUsage | null,
 	/**  Messages waiting for the current turn to end, oldest first. */
-	queue: AgentQueued[],
+	queue: AgentQueued_Serialize[],
 	capabilities: AgentCapabilities,
 	/**  When a [`AgentStatus::Limited`] task's limit resets (ms since the epoch), if the agent said. */
 	resetsMs: number | null,

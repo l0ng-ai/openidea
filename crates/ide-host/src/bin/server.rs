@@ -333,6 +333,7 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
             }));
             start_mcp(&host, &base);
             inherit_trust(&host);
+            host.automations.set_headless_worker_mode(true);
             host.automations.start(&host);
             tracing::info!("openidea-server {} headless scheduler started", env!("CARGO_PKG_VERSION"));
             let mut idle_ticks = 0u32;

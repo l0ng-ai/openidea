@@ -34,7 +34,7 @@ pub struct RoutedAgentEvent {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum PeerRequest {
-    Subscribe { token: String, project_root: Option<PathBuf>, include_chat_only: bool },
+    Subscribe { token: String, allowed_roots: Vec<PathBuf>, include_chat_only: bool },
     Entries { token: String, task: String, subagent: Option<String> },
     Respond { token: String, task: String, permission: u32, option: Option<String> },
     AnswerQuestion { token: String, task: String, question: String, answer: Option<String> },
@@ -45,7 +45,7 @@ enum PeerRequest {
 }
 
 pub type ResolveManagerFn = Arc<dyn Fn(&str) -> Option<Arc<AgentManager>> + Send + Sync>;
-pub type ListLiveTasksFn = Arc<dyn Fn(Option<&Path>, bool) -> Vec<AgentTask> + Send + Sync>;
+pub type ListLiveTasksFn = Arc<dyn Fn(&[PathBuf], bool) -> Vec<AgentTask> + Send + Sync>;
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -308,11 +308,11 @@ async fn handle_peer_conn(
     }
 
     match req {
-        PeerRequest::Subscribe { project_root, include_chat_only, .. } => {
+        PeerRequest::Subscribe { allowed_roots, include_chat_only, .. } => {
             let mut rx = node.events_tx.subscribe();
-            let canon_filter =
-                project_root.as_deref().map(|p| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
-            let initial = list_live_tasks(canon_filter.as_deref(), include_chat_only);
+            let canon_allowed: Vec<PathBuf> =
+                allowed_roots.into_iter().map(|p| dunce::canonicalize(&p).unwrap_or(p)).collect();
+            let initial = list_live_tasks(&canon_allowed, include_chat_only);
             if write_json_line(&mut writer, &PeerStreamItem::Snapshot { tasks: initial }).await.is_err() {
                 return;
             }
@@ -322,12 +322,11 @@ async fn handle_peer_conn(
                     recv = rx.recv() => {
                         match recv {
                             Ok(routed) => {
-                                let matches = match (&canon_filter, &routed.project_root) {
-                                    (None, _) => true,
-                                    (Some(_), None) => include_chat_only,
-                                    (Some(wanted), Some(actual)) => {
+                                let matches = match &routed.project_root {
+                                    None => include_chat_only,
+                                    Some(actual) => {
                                         let cand = dunce::canonicalize(actual).unwrap_or_else(|_| actual.clone());
-                                        &cand == wanted
+                                        canon_allowed.iter().any(|w| w == &cand)
                                     }
                                 };
                                 if matches
@@ -525,7 +524,7 @@ pub fn notify_peers_stop_if_headless(runtime: &tokio::runtime::Handle, endpoints
 pub fn attach_peer_stream(
     runtime: &tokio::runtime::Handle,
     ep: OwnerEndpoint,
-    project_root: Option<PathBuf>,
+    allowed_roots: Vec<PathBuf>,
     include_chat_only: bool,
     cancel: CancellationToken,
     on_event: Arc<dyn Fn(AgentEvent) + Send + Sync>,
@@ -537,7 +536,7 @@ pub fn attach_peer_stream(
             let _ = snap_tx.send(Vec::new());
             return;
         };
-        let req = PeerRequest::Subscribe { token: ep.token.clone(), project_root, include_chat_only };
+        let req = PeerRequest::Subscribe { token: ep.token.clone(), allowed_roots, include_chat_only };
         if write_json_line(&mut stream, &req).await.is_err() {
             let _ = snap_tx.send(Vec::new());
             return;
