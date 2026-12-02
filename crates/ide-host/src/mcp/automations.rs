@@ -160,6 +160,16 @@ fn describe_effective_permissions(host: &Host, requested: AutomationPermissionMo
     }
 }
 
+fn prepend_brave_mode_note(host: &Host, detail: String) -> String {
+    if host.global_settings.effective().mcp_server.run_without_confirmation {
+        format!(
+            "Note: automation schedules always ask first, even with \"Run tools without confirmation\" (brave mode) on.\n\n{detail}"
+        )
+    } else {
+        detail
+    }
+}
+
 fn list_automations() -> Tool {
     Tool::new(
         "list_automations",
@@ -525,6 +535,7 @@ Never modifies OS login-service settings (`autoStartService`) or global approval
             if let Some(existing) = &existing {
                 detail = format!("ID: {}\n{detail}", existing.id);
             }
+            let detail = prepend_brave_mode_note(&host, detail);
             call.confirm_always(&subject, Some(detail)).await?;
 
             let prompt = AgentPrompt {
@@ -668,7 +679,10 @@ Always asks for confirmation in an open project window first (even in MCP brave 
 
             match action.as_str() {
                 "pause_all" => {
-                    let detail = format!("Pause all enabled automations and session schedules in {}", root.display());
+                    let detail = prepend_brave_mode_note(
+                        &host,
+                        format!("Pause all enabled automations and session schedules in {}", root.display()),
+                    );
                     call.confirm_always("pause all project automations", Some(detail)).await?;
                     let h = host.clone();
                     let roots = vec![root];
@@ -703,13 +717,16 @@ Always asks for confirmation in an open project window first (even in MCP brave 
                         _ => unreachable!(),
                     };
                     let subject = format!("{verb} automation `{}`", auto.name);
-                    let detail = format!(
-                        "Action: {action}\nID: {}\nName: {}\nSchedule: {}\nProvider: {}\nPrompt:\n{}",
-                        auto.id,
-                        auto.name,
-                        auto.trigger.summary(),
-                        auto.provider,
-                        truncate_preview(&auto.prompt.text, PROMPT_PREVIEW_CHARS),
+                    let detail = prepend_brave_mode_note(
+                        &host,
+                        format!(
+                            "Action: {action}\nID: {}\nName: {}\nSchedule: {}\nProvider: {}\nPrompt:\n{}",
+                            auto.id,
+                            auto.name,
+                            auto.trigger.summary(),
+                            auto.provider,
+                            truncate_preview(&auto.prompt.text, PROMPT_PREVIEW_CHARS),
+                        ),
                     );
                     call.confirm_always(&subject, Some(detail)).await?;
 

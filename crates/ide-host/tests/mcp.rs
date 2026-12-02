@@ -2881,6 +2881,12 @@ async fn automation_tools_enforce_trust_mandatory_confirm_even_in_brave_mode_and
                 assert!(subject.contains("Weekday PR Triage"), "{subject}");
                 let detail = detail.unwrap_or_default();
                 assert!(detail.contains("capped at runtime to `ask`"), "expected ceiling disclosure: {detail}");
+                assert!(
+                    detail.starts_with(
+                        "Note: automation schedules always ask first, even with \"Run tools without confirmation\" (brave mode) on."
+                    ),
+                    "expected top brave-mode confirmation disclosure: {detail}"
+                );
             }
             other => panic!("expected Confirm request, got {other:?}"),
         }

@@ -854,3 +854,309 @@ test("supports Weekly day picker, Local Autonomous warning, ChatOnly workspace, 
   await expect(settingsPage).toContainText("Remote Daemon Scheduler");
   await expect(settingsPage).toContainText("loginctl enable-linger $USER");
 });
+
+test("requires McpConfirmHost confirmation even when MCP brave mode is enabled and surfaces rejected recursive calls in unattended runs", async ({
+  workbench: page,
+}) => {
+  const captureDir = process.env.OPENIDEA_CAPTURE_MCP_AUTOMATION_SHOTS;
+  await page.setViewportSize({ width: 1320, height: 860 });
+  await installAutomationDesktopHarness(page);
+
+  // Configure MCP Server settings with `enabled = true` and `runWithoutConfirmation = true` (brave mode),
+  // plus stub `mcp_server_status` and `mcp_respond`.
+  await page.evaluate(async () => {
+    const projectMod = "/src/platform/project.ts";
+    const { useProject } = await import(/* @vite-ignore */ projectMod);
+    const handlers = window.__ipc.handlers;
+    handlers.settings_set?.({ key: "mcpServer.enabled", value: "true" });
+    handlers.settings_set?.({ key: "mcpServer.runWithoutConfirmation", value: "true" });
+    handlers.settings_set?.({ key: "agents.newTaskApprovals", value: '"ask"' });
+    handlers.settings_get = () => useProject.getState().settings;
+    handlers.mcp_server_status = () => ({
+      running: true,
+      address: "127.0.0.1",
+      port: 26371,
+      portUnavailable: null,
+      url: "http://127.0.0.1:26371/mcp?project=%2Fdev%2Facme-api",
+      token: "tok_preview_live",
+      stdioCommand: ["/Applications/OpenIDEA.app/Contents/MacOS/openidea", "--mcp-stdio", "--project", "/dev/acme-api"],
+      error: null,
+    });
+    handlers.mcp_respond = () => null;
+  });
+
+  // 1. Verify Settings › Agents › IDE MCP Server reflects brave mode (`Run tools without confirmation`),
+  //    then show the interactive agent session calling `save_automation` and triggering `McpConfirmHost`!
+  await page.evaluate(async () => {
+    const actionsMod = "/src/platform/actions.ts";
+    const { executeAction } = await import(/* @vite-ignore */ actionsMod);
+    await executeAction("agents.showToolWindow");
+    await executeAction("file.settings", "agents.mcpServer");
+  });
+
+  const settingsDialog = page.getByRole("dialog", { name: "Settings" });
+  await expect(settingsDialog).toBeVisible();
+  await expect(settingsDialog.getByRole("checkbox", { name: "Enable MCP server" })).toBeChecked();
+  await expect(settingsDialog.getByRole("checkbox", { name: "Run tools without confirmation" })).toBeChecked();
+  await settingsDialog.getByRole("button", { name: "OK" }).click();
+  await expect(settingsDialog).toHaveCount(0);
+
+  await page.evaluate(async () => {
+    const storeMod = "/src/features/agents/store.ts";
+    const mcpMod = "/src/features/mcp/requests.ts";
+    const { useAgents, openTask } = await import(/* @vite-ignore */ storeMod);
+    const { handleMcpRequest } = await import(/* @vite-ignore */ mcpMod);
+
+    const interactiveSetupTask: AgentTask = {
+      id: "interactive-mcp-setup",
+      title: "Set up weekday PR triage schedule",
+      provider: "claude",
+      status: "running",
+      isolation: "local",
+      model: "claude-sonnet-4.6",
+      cwd: "/dev/acme-api",
+      projectRoot: "/dev/acme-api",
+      branch: "main",
+      base: null,
+      baseCommit: null,
+      error: null,
+      createdMs: Date.now() - 18_000,
+      updatedMs: Date.now() - 1_000,
+      config: [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          description: null,
+          current: "claude-sonnet-4.6",
+          via: "option",
+          values: [{ value: "claude-sonnet-4.6", name: "Claude Sonnet 4.6", description: null }],
+        },
+      ],
+      commands: [],
+      usage: null,
+      queue: [],
+      mcpOverrides: {},
+      skillOverrides: {},
+    };
+
+    const setupEntries: AgentEntry[] = [
+      {
+        type: "user",
+        text: "Set up a weekday 9:00 AM PT automation in an isolated worktree to triage open PRs and failing CI checks.",
+        attachments: [],
+        sentMs: Date.now() - 16_000,
+      },
+      {
+        type: "tool",
+        id: "mcp-preview-1",
+        title: "OpenIDEA · preview_automation_schedule",
+        kind: "read",
+        status: "completed",
+        locations: [],
+        output: "Weekdays 09:00 (America/Los_Angeles)",
+        diffs: [],
+        startedMs: Date.now() - 14_000,
+        endedMs: Date.now() - 13_800,
+      },
+      {
+        type: "tool",
+        id: "mcp-save-live-1",
+        title: "OpenIDEA · save_automation (Weekday PR & CI Triage)",
+        kind: "other",
+        status: "running",
+        locations: [],
+        output: null,
+        diffs: [],
+        startedMs: Date.now() - 12_000,
+      },
+    ];
+
+    const prevEntries = window.__ipc.handlers.agent_entries;
+    window.__ipc.handlers.agent_entries = (args: Record<string, unknown>) =>
+      args.task === "interactive-mcp-setup" ? setupEntries : (prevEntries?.(args) ?? []);
+
+    useAgents.setState((s: { tasks: Map<string, AgentTask> }) => ({
+      tasks: new Map(s.tasks).set(interactiveSetupTask.id, interactiveSetupTask),
+    }));
+    await openTask("interactive-mcp-setup");
+
+    await handleMcpRequest(901, {
+      type: "confirm",
+      client: "claude-code",
+      tool: "save_automation",
+      subject: "create automation `Weekday PR & CI Triage`",
+      project: "/dev/acme-api",
+      background: false,
+      detail: [
+        'Note: automation schedules always ask first, even with "Run tools without confirmation" (brave mode) on.',
+        "",
+        "Name: Weekday PR & CI Triage",
+        "Schedule: Weekdays 09:00 (America/Los_Angeles) (enabled: true)",
+        "Provider: claude",
+        "Isolation: worktree (base: main)",
+        "Continuity: newTask",
+        "Permissions: allowAll — capped at runtime to `ask` by Settings › Agents › New task approvals",
+        "Prompt:",
+        "Review open pull requests and failing CI checks, summarize root causes, and draft review notes.",
+      ].join("\n"),
+    });
+  });
+
+  const confirmDialog = page.getByRole("dialog", {
+    name: "claude-code wants to run create automation `Weekday PR & CI Triage`",
+  });
+  await expect(confirmDialog).toBeVisible();
+  await expect(confirmDialog).toContainText("Tool: save_automation");
+  await expect(confirmDialog).toContainText("capped at runtime to `ask`");
+  await expect(confirmDialog).toContainText(
+    'Note: automation schedules always ask first, even with "Run tools without confirmation" (brave mode) on.',
+  );
+
+  if (captureDir) {
+    await page.screenshot({ path: `${captureDir}/mcp-automation-confirm-brave-mode.png`, animations: "disabled" });
+  }
+
+  await confirmDialog.getByRole("button", { name: "Deny" }).click();
+  await expect(confirmDialog).toHaveCount(0);
+
+  // 2. Unattended scheduled run attempting a recursive `save_automation` call over built-in MCP:
+  //    `list_automations` succeeds (`completed`), `save_automation` fails (`failed`) with the
+  //    explicit recursive-run refusal and NO `McpConfirmHost` modal opens!
+  await page.evaluate(async () => {
+    const storeMod = "/src/features/agents/store.ts";
+    const { useAgents, openTask } = await import(/* @vite-ignore */ storeMod);
+
+    const scheduledTask: AgentTask = {
+      id: "auto-run-4",
+      title: "Morning PR & CI Triage · #4",
+      provider: "claude",
+      status: "ready",
+      isolation: "worktree",
+      model: "claude-sonnet-4.6",
+      cwd: "/dev/acme-api/.openidea-worktrees/auto-run-4",
+      projectRoot: "/dev/acme-api",
+      branch: "agent/morning-pr-ci-triage-4",
+      base: "main",
+      baseCommit: "cb887dad8",
+      error: null,
+      createdMs: Date.now() - 42_000,
+      updatedMs: Date.now() - 5_000,
+      config: [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          description: null,
+          current: "claude-sonnet-4.6",
+          via: "option",
+          values: [{ value: "claude-sonnet-4.6", name: "Claude Sonnet 4.6", description: null }],
+        },
+      ],
+      commands: [],
+      usage: null,
+      queue: [],
+      mcpOverrides: {},
+      skillOverrides: {},
+      automation: {
+        automationId: "auto_triage_1",
+        automationName: "Morning PR & CI Triage",
+        runId: "arun_4",
+        runNumber: 4,
+        triggerSummary: "Weekdays 09:00 (America/Los_Angeles)",
+        permissions: "assisted",
+        scheduledForMs: Date.now() - 45_000,
+        catchUp: false,
+      },
+    };
+
+    const entries: AgentEntry[] = [
+      {
+        type: "user",
+        text: "Inspect open pull requests and recent CI runs, and schedule a follow-up sweep if any check is still pending.",
+        attachments: [],
+        sentMs: Date.now() - 40_000,
+        doneMs: Date.now() - 5_000,
+      },
+      {
+        type: "tool",
+        id: "mcp-list-1",
+        title: "OpenIDEA · list_automations",
+        kind: "read",
+        status: "completed",
+        locations: [],
+        output: JSON.stringify(
+          {
+            total: 1,
+            automations: [
+              {
+                id: "auto_triage_1",
+                name: "Morning PR & CI Triage",
+                enabled: true,
+                triggerSummary: "Weekdays 09:00 (America/Los_Angeles)",
+              },
+            ],
+          },
+          null,
+          2,
+        ),
+        diffs: [],
+        startedMs: Date.now() - 36_000,
+        endedMs: Date.now() - 35_400,
+      },
+      {
+        type: "tool",
+        id: "mcp-save-blocked-1",
+        title: "OpenIDEA · save_automation (Follow-up CI Sweep)",
+        kind: "other",
+        status: "failed",
+        locations: [],
+        output: "Unattended scheduled runs cannot create, modify, enable, delete, or trigger automations",
+        diffs: [],
+        startedMs: Date.now() - 34_000,
+        endedMs: Date.now() - 33_900,
+      },
+      {
+        type: "agent",
+        text: "Triaged **3 open pull requests** (all green except `#7319`, which has 1 macOS check still running).\n\nOpenIDEA rejected the `save_automation` tool call because unattended scheduled runs cannot create, modify, enable, delete, or trigger automations recursively. Ask in an interactive session if you want to add a separate follow-up schedule.",
+      },
+    ];
+
+    const prevHandlers = window.__ipc.handlers.agent_entries;
+    window.__ipc.handlers.agent_entries = (args: Record<string, unknown>) =>
+      args.task === "auto-run-4" ? entries : (prevHandlers?.(args) ?? []);
+
+    useAgents.setState((s: { tasks: Map<string, AgentTask> }) => ({
+      tasks: new Map(s.tasks).set(scheduledTask.id, scheduledTask),
+    }));
+    await openTask("auto-run-4");
+  });
+
+  const provenance = page.getByTestId("automation-provenance-banner");
+  await expect(provenance).toBeVisible();
+  await expect(provenance).toContainText("Morning PR & CI Triage");
+  await expect(provenance).toContainText("#4");
+
+  // Expand the collapsed process group inside the visible scheduled run session, then expand the failed tool entry
+  const processGroup = page.locator("summary", { hasText: /^Read 1 file · 1 other tool call$/ });
+  await expect(processGroup).toBeVisible();
+  await processGroup.click();
+
+  const failedSummary = page.locator("summary", { hasText: "OpenIDEA · save_automation (Follow-up CI Sweep)" });
+  await expect(failedSummary).toBeVisible();
+  await failedSummary.click();
+  await expect(
+    page.locator("pre", {
+      hasText: "Unattended scheduled runs cannot create, modify, enable, delete, or trigger automations",
+    }),
+  ).toBeVisible();
+  // Confirm NO McpConfirmHost dialog is shown for the rejected unattended call
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  if (captureDir) {
+    await page.screenshot({
+      path: `${captureDir}/mcp-automation-rejected-unattended-run.png`,
+      animations: "disabled",
+    });
+  }
+});
