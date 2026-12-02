@@ -15,6 +15,8 @@ use std::path::PathBuf;
 
 /// `.git/<MARKER>` holds the saved entry to restore. Older versions stored only a stash commit id.
 const MARKER: &str = "openidea-saved-changes";
+/// `.git/<DELETED>` lists the [`deleted_files`] of the saved entry, NUL-separated.
+const DELETED: &str = "openidea-saved-deletions";
 
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
@@ -42,7 +44,14 @@ fn save_locked(r: &Repo, message: &str) -> IdeResult<Option<Saved>> {
     if run(r.root(), &["status", "--porcelain", "--untracked-files=no"], None)?.stdout_str().trim().is_empty() {
         return Ok(None);
     }
+    let deleted = deleted_files(r)?;
     let Some(stash) = stash_local_changes(r, message)? else { return Ok(None) };
+    let deleted_list = r.git_dir.join(DELETED);
+    if deleted.is_empty() {
+        remove_if_exists(&deleted_list)?;
+    } else if let Err(error) = std::fs::write(&deleted_list, deleted.join("\0")) {
+        return Err(rolled_back(error.into(), restore_entry(r, Saved::Stash(stash), false)));
+    }
     let saved = Saved::Stash(stash);
     write_marker(r, &saved)?;
     let options = r.automatic_shelf.read().unwrap_or_else(|poison| poison.into_inner()).clone();
@@ -169,6 +178,52 @@ fn apply_snapshot(r: &Repo, snapshot: &str, allow_unstaged: bool) -> IdeResult<V
     Ok(Vec::new())
 }
 
+/// Staged files deleted from the working tree. A stash records no such deletion when HEAD lacks
+/// the path (`AD`, `RD`): its working tree keeps the staged file, which comes back on restore.
+fn deleted_files(r: &Repo) -> IdeResult<Vec<String>> {
+    let out = run(r.root(), &["diff", "--name-only", "--no-renames", "--diff-filter=D", "-z"], None)?;
+    Ok(out.stdout_str().split('\0').filter(|p| !p.is_empty()).map(str::to_owned).collect())
+}
+
+/// The restored [`deleted_files`] that came back on disk are deleted again, unless the operation
+/// changed the path, or the index entry or file differs from the saved index.
+fn delete_again(r: &Repo, snapshot: &str, gone: &[String]) -> IdeResult<()> {
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let base = format!("{snapshot}^1");
+    let saved_index = format!("{snapshot}^2");
+    let names = |args: &[&str], paths: &[String]| -> IdeResult<HashSet<String>> {
+        let mut full = vec!["--literal-pathspecs"];
+        full.extend_from_slice(args);
+        full.extend(["--name-only", "--no-renames", "-z", "--"]);
+        let out = cli::run_paths(r.root(), &full, paths)?;
+        Ok(out.stdout_str().split('\0').filter(|p| !p.is_empty()).map(str::to_owned).collect())
+    };
+    let keep: HashSet<String> = [
+        names(&["diff", "--no-ext-diff", &base, "HEAD"], gone)?,
+        names(&["diff", "--no-ext-diff", "--cached", &saved_index], gone)?,
+        // Also lists a path whose file is missing, which leaves nothing to delete.
+        names(&["diff", "--no-ext-diff", &saved_index], gone)?,
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    for path in gone.iter().filter(|path| !keep.contains(*path)) {
+        let file = r.abs_path(path);
+        std::fs::remove_file(&file)?;
+        // A folder that held only the deleted files does not come back empty.
+        let mut dir = file.parent();
+        while let Some(parent) = dir.filter(|dir| *dir != r.root()) {
+            if std::fs::remove_dir(parent).is_err() {
+                break;
+            }
+            dir = parent.parent();
+        }
+    }
+    Ok(())
+}
+
 /// `stash apply --index` applies a patch without a three-way fallback. The patch
 /// can fail on context even when both the staged and working changes merge cleanly.
 fn merge_saved_index(r: &Repo, snapshot: &str) -> IdeResult<Option<(String, String)>> {
@@ -187,7 +242,34 @@ fn merge_saved_index(r: &Repo, snapshot: &str) -> IdeResult<Option<(String, Stri
     Ok((before != merged).then_some((before, merged)))
 }
 
+fn remove_if_exists(path: &std::path::Path) -> IdeResult<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
+}
+
 fn restore_entry(r: &Repo, saved: Saved, allow_unstaged: bool) -> IdeResult<Vec<String>> {
+    let deleted_list = r.git_dir.join(DELETED);
+    let deleted = std::fs::read(&deleted_list).unwrap_or_default();
+    remove_if_exists(&deleted_list)?;
+    let deleted: Vec<String> =
+        String::from_utf8_lossy(&deleted).split('\0').filter(|p| !p.is_empty()).map(str::to_owned).collect();
+    let snapshot = match &saved {
+        Saved::Stash(stash) => stash.id.clone(),
+        Saved::Shelf { snapshot, .. } => snapshot.clone(),
+        Saved::Shelves(shelves) => shelves.snapshot.clone(),
+    };
+    let restored = restore_entry_files(r, saved, allow_unstaged);
+    if restored.as_ref().is_ok_and(Vec::is_empty)
+        && let Err(error) = delete_again(r, &snapshot, &deleted)
+    {
+        tracing::warn!(%error, "cannot delete again the files deleted before saving");
+    }
+    restored
+}
+
+fn restore_entry_files(r: &Repo, saved: Saved, allow_unstaged: bool) -> IdeResult<Vec<String>> {
     std::fs::remove_file(r.git_dir.join(MARKER))?;
     match saved {
         Saved::Stash(stash) => {
