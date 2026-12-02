@@ -736,7 +736,7 @@ export async function openFileExternally(path: string): Promise<boolean> {
  * view stays alive.
  */
 export interface TextEditorWrapperContribution {
-  keepAlive?: boolean;
+  keepAlive?: boolean | "untilClosed";
   id: string;
   /** Yields to any other wrapper matching the file (a plugin's editor for `*.diagram.svg`). */
   fallback?: boolean;

@@ -62,15 +62,17 @@ export function hideSplash(): void {
           () => {
             if (document.documentElement.dataset.boot === "failed") return;
             el.classList.add("splash-out");
-            setTimeout(() => {
-              if (document.documentElement.dataset.boot === "failed") return;
-              el.remove();
-              window.dispatchEvent(new Event("openidea:boot-ready"));
-            }, 200);
+            setTimeout(finishSplash, 200);
           },
           completeBar(el) ? FILL_MS : 0,
         );
       }),
     );
   });
+}
+
+export function finishSplash(): void {
+  if (document.documentElement.dataset.boot === "failed") return;
+  document.getElementById("splash")?.remove();
+  window.dispatchEvent(new Event("openidea:boot-ready"));
 }

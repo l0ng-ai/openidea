@@ -1339,6 +1339,7 @@ export const commands = {
 	lspVirtualDocument: (uri: string) => typedError<VirtualDocument, IdeError>(__TAURI_INVOKE("lsp_virtual_document", { uri })),
 	lspWorkspaceSymbols: (request: RequestId, query: string) => typedError<WorkspaceSymbol[], IdeError>(__TAURI_INVOKE("lsp_workspace_symbols", { request, query })),
 	markRecent: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("mark_recent", { path })),
+	markdownPreview: (id: string, request: MarkdownPreviewRequest) => typedError<null, IdeError>(__TAURI_INVOKE("markdown_preview", { id, request })),
 	/**
 	 *  Completion of the `<dependency>` coordinate the caret (`offset`, UTF-16) sits
 	 *  in the value of in the POM `doc`, from the local repository and Maven Central.
@@ -12762,6 +12763,8 @@ export type MarkdownCommandDirectory =
 "file";
 
 export type MarkdownPreviewLayout = "sideBySide" | "stacked";
+
+export type MarkdownPreviewRequest = { type: "open" } | { type: "place"; x: number | null; y: number | null; width: number | null; height: number | null } | { type: "hide" } | { type: "update"; payload: string } | { type: "close" } | { type: "report"; payload: string } | { type: "draw"; payload: string } | { type: "drawing"; payload: string };
 
 /**  Languages & Frameworks › Markdown. Like IDEA's, it is application-level only. */
 export type MarkdownSettings = {

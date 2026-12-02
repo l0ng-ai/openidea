@@ -194,6 +194,15 @@ pub fn run() {
     });
     app.invoke_handler(move |request| {
         let webview = request.message.webview_ref();
+        if commands::markdown_preview::is_preview(webview.label()) {
+            if request.message.command() == "markdown_preview" {
+                return invoke(request);
+            }
+            request
+                .resolver
+                .reject(ide_core::IdeError::invalid("this WebView can only report Markdown preview events"));
+            return true;
+        }
         if let Some(state) = webview.try_state::<AppState>() {
             let label = AppState::owner_window(webview.label());
             let command = request.message.command();
@@ -305,6 +314,9 @@ pub fn run() {
             }
         }
         tauri::WindowEvent::Focused(true) => {
+            if commands::markdown_preview::is_preview(window.label()) {
+                return;
+            }
             application_focus::changed(window.app_handle(), true);
             #[cfg(windows)]
             window_display::remember(window);

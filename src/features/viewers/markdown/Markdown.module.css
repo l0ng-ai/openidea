@@ -320,7 +320,7 @@
   outline: 1px dashed var(--border-strong);
 }
 
-/* Mermaid diagrams: the source stays until the diagram is drawn, and next to an error. */
+/* Keep the source next to a rendering error. */
 .preview :global([data-mermaid]) {
   position: relative;
   margin: 0 0 1em;
@@ -333,6 +333,9 @@
 }
 .preview :global([data-mermaid-state="ok"] > pre) {
   display: none;
+}
+.isolatedSurface :global([data-mermaid-state="pending"] > pre) {
+  visibility: hidden;
 }
 .preview :global([align="left" i]) {
   --mermaid-align: left;
@@ -693,4 +696,14 @@
   font-family: var(--font-mono);
   font-size: var(--fs-code);
   overflow-x: auto;
+}
+
+.isolatedSurface {
+  position: fixed;
+  inset: 0;
+  display: flex;
+}
+
+.preview :global([data-equations-pending] [data-math]) {
+  visibility: hidden;
 }

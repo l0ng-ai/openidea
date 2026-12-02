@@ -49,7 +49,37 @@ function previewParser(marker: string): Marked {
         return defaultRenderer.code(token).replace("<pre>", fenceStart);
       },
     },
-  }).use(mathExtension(), footnoteExtension(ANCHOR_PREFIX));
+  }).use(
+    {
+      // Marked passes the whole remaining document to each block tokenizer.
+      tokenizer: {
+        html(src) {
+          return blockStart(src) === "<" ? false : undefined;
+        },
+        hr(src) {
+          const first = blockStart(src);
+          return first === "-" || first === "_" || first === "*" ? false : undefined;
+        },
+        blockquote(src) {
+          return blockStart(src) === ">" ? false : undefined;
+        },
+        table(src) {
+          const newline = src.indexOf("\n");
+          if (newline === -1) return undefined;
+          const first = blockStart(src, newline + 1);
+          return first === "|" || first === ":" || first === "-" ? false : undefined;
+        },
+      },
+    },
+    mathExtension(),
+    footnoteExtension(ANCHOR_PREFIX),
+  );
+}
+
+function blockStart(source: string, from = 0): string | undefined {
+  const end = from + 4;
+  while (from < end && source[from] === " ") from++;
+  return from < end ? source[from] : undefined;
 }
 
 // Own instance: hooks must not leak into the hover / documentation renderer.
