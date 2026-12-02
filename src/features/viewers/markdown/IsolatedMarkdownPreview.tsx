@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { getCurrentWindow, Window } from "@tauri-apps/api/window";
 import { writeClipboardText } from "@/platform/clipboard";
 import { useContextKeys } from "@/platform/context";
 import { onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
+import { bindingsFor, registerKeyClaim } from "@/platform/keymap";
 import { dirname, useProject } from "@/platform/project";
 import { isSameOrInside } from "@/platform/paths";
 import { imageUrl } from "../previewImages";
@@ -12,6 +14,7 @@ import { setShownLine } from "@/editor/api";
 import { useEditorDropHighlight } from "@/workbench/contributions";
 import { Spinner } from "@/ui";
 import { navigatePreviewLink } from "./MarkdownEditor";
+import { ownsPreviewPane } from "./PreviewFind";
 import { answerIsolatedMdx } from "./isolatedMdx";
 import { publishPreviewTop, stepMarkdownPreviewFontZoom, useLiveMarkdown } from "./live";
 import {
@@ -357,6 +360,24 @@ export function IsolatedMarkdownPreview({
     const offContext = useContextKeys.subscribe((next, previous) => {
       if (next.popupOpen !== previous.popupOpen) schedulePlace();
     });
+    const offFind = registerKeyClaim((event, stroke) => {
+      if (
+        syncScroll.current ||
+        liveMode.current ||
+        !visibleTab.current ||
+        !surface.presented ||
+        useContextKeys.getState().popupOpen
+      )
+        return false;
+      if (!bindingsFor("find.inFile").includes(stroke)) return false;
+      if (!(event.target instanceof Node) || !ownsPreviewPane(element, event.target)) return false;
+      event.preventDefault();
+      post({ type: "find" });
+      void Window.getByLabel(`markdown-preview-${getCurrentWindow().label}-${id}`)
+        .then((preview) => preview?.setFocus())
+        .catch(() => {});
+      return true;
+    });
     const offFiles =
       mdxTrusted &&
       onIdeEvent("fsChanged", () => {
@@ -391,6 +412,7 @@ export function IsolatedMarkdownPreview({
       offTheme();
       offSettings();
       offContext();
+      offFind();
       if (offFiles) offFiles();
       if (offDocs) offDocs();
       resize.disconnect();

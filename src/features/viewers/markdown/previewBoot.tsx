@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import editorStyles from "@/editor/core/view/EditorArea.module.css";
 import { useProject } from "@/platform/project";
 import { useMarkdownPreviewFontSize } from "@/platform/languageSettings";
+import { applyKeymapSettings } from "@/platform/keymap";
 import { Button, T } from "@/ui";
 import { finishSplash } from "@/platform/splash";
 import { MarkdownPreview } from "./MarkdownEditor";
@@ -59,6 +60,7 @@ export function bootMarkdownPreview(): void {
   let liveText = Text.empty;
   let mdxRefresh = 0;
   let revision = 0;
+  let findRequest = 0;
   let sync = false;
   let needsContent = true;
   let inlineMedia = false;
@@ -108,6 +110,13 @@ export function bootMarkdownPreview(): void {
   };
 
   globalThis.openideaReceiveMarkdownPreview = (update: PreviewUpdate) => {
+    if (update.type === "find") {
+      if (path && !liveMdx) {
+        findRequest++;
+        renderPreview(path);
+      }
+      return;
+    }
     if (update.type === "mdxResult") {
       receiveIsolatedMdx(update.request, update.reply);
       return;
@@ -144,6 +153,8 @@ export function bootMarkdownPreview(): void {
       Object.assign(html.dataset, update.dataset);
       html.style.cssText = update.style;
       useProject.setState({ settings: update.settings });
+      const settings = update.settings;
+      applyKeymapSettings(settings?.keymap, settings?.keymapOverrides, settings?.customKeymaps);
       return;
     }
     if (update.type === "position") {
@@ -219,6 +230,7 @@ export function bootMarkdownPreview(): void {
                   sync={sync}
                   mdx={staticMdx !== undefined}
                   nativeMdxMedia={mdxTrusted}
+                  findRequest={findRequest}
                   overrideSource={staticMdx}
                   onContentReady={onContentReady}
                   onSettled={onSettled}

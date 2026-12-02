@@ -111,6 +111,7 @@ import { IsolatedMarkdownPreview } from "./IsolatedMarkdownPreview";
 import { reportPreview, requestPreviewImage, supportsIsolatedMarkdownPreview } from "./isolatedPreview";
 import { analyzeAndPreprocessMdx } from "./mdxStatic";
 import { isolatedMdx } from "./isolatedMdx";
+import { PreviewFind } from "./PreviewFind";
 
 const LazyMdxLivePreview = lazyComponent(() => import("./MdxLivePreview").then((m) => m.MdxLivePreview));
 
@@ -772,6 +773,7 @@ export function MarkdownPreview({
   overrideSource,
   mdx = isMdxPath(filePath),
   nativeMdxMedia = false,
+  findRequest,
   onContentReady,
   onSettled,
 }: {
@@ -782,6 +784,7 @@ export function MarkdownPreview({
   overrideSource?: Text;
   mdx?: boolean;
   nativeMdxMedia?: boolean;
+  findRequest?: number;
   onContentReady?: (text: Text) => void;
   onSettled?: (text: Text, preview: HTMLElement) => void;
 }) {
@@ -1699,28 +1702,31 @@ export function MarkdownPreview({
   }, [onContentReady, renderedSource, shown]);
 
   return (
-    <div className={styles.previewPane}>
-      <div
-        ref={ref}
-        className={clsx(styles.preview, hideNativeScrollbar, selectableText)}
-        style={
-          {
-            "--markdown-preview-font-size": `${fontSize}px`,
-            "--markdown-font-zoom": `${fontZoom}px`,
-            "--markdown-zoom-scale": String(zoomScale),
-          } as CSSProperties
-        }
-        tabIndex={-1}
-        role="document"
-        aria-label={tx("Markdown preview")}
-        onFocus={() => setContext("markdownPreviewFocus", true)}
-        onBlur={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("markdownPreviewFocus", false);
-        }}
-        onClick={onClick}
-        onScroll={onScroll}
-      />
-      <Scrollbar target={ref} contentHeight={contentHeight} />
+    <div className={styles.previewStack}>
+      <PreviewFind root={ref} shown={shown} native={!!onSettled} previewOnly={!sync} request={findRequest} />
+      <div className={styles.previewPane}>
+        <div
+          ref={ref}
+          className={clsx(styles.preview, hideNativeScrollbar, selectableText)}
+          style={
+            {
+              "--markdown-preview-font-size": `${fontSize}px`,
+              "--markdown-font-zoom": `${fontZoom}px`,
+              "--markdown-zoom-scale": String(zoomScale),
+            } as CSSProperties
+          }
+          tabIndex={-1}
+          role="document"
+          aria-label={tx("Markdown preview")}
+          onFocus={() => setContext("markdownPreviewFocus", true)}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("markdownPreviewFocus", false);
+          }}
+          onClick={onClick}
+          onScroll={onScroll}
+        />
+        <Scrollbar target={ref} contentHeight={contentHeight} />
+      </div>
     </div>
   );
 }

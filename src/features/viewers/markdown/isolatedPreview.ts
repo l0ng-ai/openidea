@@ -36,6 +36,7 @@ export type PreviewUpdate =
       changes?: ReturnType<ChangeSet["toJSON"]>;
     }
   | { type: "position"; sync: boolean; position: PreviewPosition }
+  | { type: "find" }
   | { type: "dropHighlight"; rect: { top: number; left: number; width: number; height: number } | null }
   | { type: "mdxResult"; request: number; reply: MdxReply }
   | { type: "mdxRefresh" }
