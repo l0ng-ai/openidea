@@ -747,6 +747,20 @@ fn update_builtin(
     agent.write_with(&file, id, secrets)
 }
 
+/// Project backends can share a config directory. Keep the ID check, credential
+/// changes and file write in the same critical section.
+fn lock_custom_agents(custom_dir: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::create_dir_all(custom_dir)?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(custom_dir.join(".custom-agents.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 /// Saves a new custom agent; refuses built-in and ACP Registry ids, taken ids
 /// and an empty command. The id is also the agent file's name, so it must be
 /// a safe file stem.
@@ -762,6 +776,7 @@ pub(crate) fn save_custom(
     if input.command.trim().is_empty() {
         return Err(IdeError::invalid("the agent command must not be empty"));
     }
+    let _lock = lock_custom_agents(custom_dir)?;
     let file = custom_dir.join(format!("{id}.toml"));
     if file.try_exists()? {
         if CustomAgent::read(&file).is_ok_and(|a| a.registry.is_some()) {
@@ -790,6 +805,7 @@ pub(crate) fn remove_custom(custom_dir: &Path, secrets: Option<&dyn EnvSecrets>,
     if builtin_spec(id).is_some() {
         return Err(IdeError::invalid(format!("{id} is a built-in agent and cannot be removed")));
     }
+    let _lock = lock_custom_agents(custom_dir)?;
     let file = custom_dir.join(format!("{id}.toml"));
     let agent =
         CustomAgent::read(&file).map_err(|_| IdeError::not_found(format!("there is no custom agent '{id}'")))?;
@@ -829,6 +845,7 @@ pub(crate) fn import_acp(
     }
     let parsed: AcpJson =
         serde_json::from_str(text).map_err(|e| IdeError::invalid(format!("not an acp.json file: {e}")))?;
+    let _lock = lock_custom_agents(custom_dir)?;
     let mut outcomes = Vec::with_capacity(parsed.agent_servers.len());
     for (name, server) in parsed.agent_servers {
         let id = slugify_id(&name);

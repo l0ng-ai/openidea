@@ -23,9 +23,9 @@ agent_commands                               always             project_host bin
 agent_context_usage                          trusted            project_host bindings async
 agent_copilot_auth_status                    outside_restricted project_host bindings async
 agent_create                                 trusted            project_host bindings async
-agent_custom_import                          trusted            desktop      bindings sync
-agent_custom_remove                          trusted            desktop      bindings sync
-agent_custom_save                            trusted            desktop      bindings sync
+agent_custom_import                          trusted            project_host bindings async
+agent_custom_remove                          trusted            project_host bindings async
+agent_custom_save                            trusted            project_host bindings async
 agent_delete                                 trusted            project_host bindings async
 agent_dismiss_interrupted                    always             project_host bindings async
 agent_entries                                always             project_host bindings async
