@@ -318,6 +318,7 @@ export interface ServiceItemAction {
   id: string;
   title: string;
   icon: string;
+  tone?: "default" | "danger";
   disabled?: boolean;
   run(): void;
 }
@@ -337,6 +338,8 @@ export interface ServiceProviderContribution {
   watch?(): () => void;
   /** Toolbar buttons for a selected node of this provider. */
   actions?(item: ServiceTreeItem): ServiceItemAction[];
+  /** Inline quick-action buttons shown directly on a tree row. */
+  rowActions?(item: ServiceTreeItem): ServiceItemAction[];
   menu?(item: ServiceTreeItem): MenuItem[];
   /** The service a node stands for, as other contributors see it (plugins' Services menus); null for groups. */
   context?(item: ServiceTreeItem): ServiceContext | null;
@@ -2389,6 +2392,43 @@ export const useDebugRunSessions = create<{
   /** The whole debugger of a session (Services shows it in place); `console` replaces its Console tab. */
   View: ComponentType<{ sessionId: number; console?: ReactNode }> | null;
 }>(() => ({ sessions: [], serviceSessions: [], Console: null, View: null }));
+
+export interface DebugExtraTab {
+  id: string;
+  label: string;
+  render: () => ReactNode;
+}
+
+export interface DebugSessionExtension {
+  consoleLabel?: string;
+  consolePane?: (fallback?: ReactNode) => ReactNode;
+  extraTabs: DebugExtraTab[];
+}
+
+export type DebugSessionExtensionProvider = (
+  config: RunConfig,
+  processId: RunId | null,
+) => DebugSessionExtension | null;
+
+export const useDebugSessionExtensions = create<{
+  providers: ReadonlyMap<string, DebugSessionExtensionProvider>;
+}>(() => ({ providers: new Map() }));
+
+export function registerDebugSessionExtension(kind: string, provider: DebugSessionExtensionProvider): () => void {
+  useDebugSessionExtensions.setState((s) => {
+    const providers = new Map(s.providers);
+    providers.set(kind, provider);
+    return { providers };
+  });
+  return () => {
+    useDebugSessionExtensions.setState((s) => {
+      if (s.providers.get(kind) !== provider) return s;
+      const providers = new Map(s.providers);
+      providers.delete(kind);
+      return { providers };
+    });
+  };
+}
 
 /**
  * The Services tool window's badge: how many of its listed services are running.

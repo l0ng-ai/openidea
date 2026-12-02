@@ -238,6 +238,14 @@ export function tomcatDeploymentConfigs(config: RunConfig): RunConfig[] {
   return [config, ...extras];
 }
 
+/** Builds the WAR of one artifact deployment if it is out of date. */
+export async function buildTomcatDeployment(config: RunConfig, index = 0): Promise<void> {
+  const deployment = tomcatDeploymentConfigs(config)[index];
+  if (!deployment || (deployment.params?.deployment ?? "artifact") !== "artifact") return;
+  const build = await call(commands.runTomcatBuild(deployment));
+  if (build) await runUpdateBuild(build);
+}
+
 /** Builds the WAR of every artifact deployment that is out of date. */
 export async function buildTomcatArtifact(config: RunConfig): Promise<void> {
   for (const deployment of tomcatDeploymentConfigs(config)) {
@@ -286,9 +294,9 @@ export async function syncTomcatOutputs(
   return true;
 }
 
-export function tomcatBrowserUrl(config: RunConfig): string {
-  const p = config.params ?? {};
-  const host = "localhost";
+export function tomcatDeploymentUrl(config: RunConfig, deploymentConfig: RunConfig = config, index = 0): string {
+  const p = deploymentConfig.params ?? {};
+  const port = config.params?.httpPort || "8080";
   const name =
     p.artifactName ||
     p.deploymentPath
@@ -298,5 +306,10 @@ export function tomcatBrowserUrl(config: RunConfig): string {
       ?.replace(/\.war$/i, "") ||
     "";
   const context = p.contextPath || (name && name !== "ROOT" ? `/${name}` : "/");
-  return p.browserUrl || `http://${host}:${p.httpPort || "8080"}${context === "/" ? "/" : `${context}/`}`;
+  if (index === 0 && config.params?.browserUrl) return config.params.browserUrl;
+  return `http://localhost:${port}${context === "/" ? "/" : `${context}/`}`;
+}
+
+export function tomcatBrowserUrl(config: RunConfig): string {
+  return tomcatDeploymentUrl(config, config, 0);
 }

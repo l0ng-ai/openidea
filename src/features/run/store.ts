@@ -79,6 +79,13 @@ import { agentName } from "./agentConfig";
 import { loadRunTemplates } from "./runTemplates";
 import { startedServer } from "@/platform/serverPort";
 import { tomcatBrowserUrl } from "./tomcat";
+import {
+  disposeTomcatSession,
+  initTomcatSession,
+  onTomcatOutputLine,
+  onTomcatSessionExit,
+  resetTomcatSessions,
+} from "./tomcatSession";
 import { gradleBootLaunch, gradleDelegation, gradleTestLaunch } from "./gradleRun";
 import { openUrl } from "./navigate";
 import { tx, txPart } from "@/platform/i18n";
@@ -87,6 +94,13 @@ import { UNITY_CONFIG_KIND } from "./unity";
 
 /** The permanent "Current File" pseudo-configuration of the chooser (runs the active file's context). */
 export const CURRENT_FILE = "current-file";
+
+type ServiceRouter = (config: RunConfig, focus: boolean) => boolean;
+let serviceRouter: ServiceRouter | null = null;
+
+export function registerServiceRouter(router: ServiceRouter | null) {
+  serviceRouter = router;
+}
 
 export type SessionStatus = "starting" | "running" | "stopping" | "finished" | "failed";
 
@@ -1112,17 +1126,21 @@ async function startRunIn(
   const sessionId = session.id;
   const rt = runtimes.get(sessionId)!;
   const generation = rt.generation;
+  if (config.kind === "tomcat") initTomcatSession(sessionId, config, generation);
   check?.own(sessionId);
   check?.signal.throwIfAborted();
   if (options.onLine) rt.lineListeners.push(options.onLine);
   if (options.onSystemLine) rt.systemListeners.push(options.onSystemLine);
   let browserOpened = false;
   rt.lineListeners.push((line) => {
-    if (config.kind === "tomcat" && /Server startup in/.test(line)) {
-      patchSession(sessionId, { httpPort: Number(config.params?.httpPort || "8080") });
-      if (!check && !browserOpened && config.params?.openBrowser === "true") {
-        browserOpened = true;
-        void openUrl(tomcatBrowserUrl(config));
+    if (config.kind === "tomcat") {
+      onTomcatOutputLine(sessionId, config, line);
+      if (/Server startup in/.test(line)) {
+        patchSession(sessionId, { httpPort: Number(config.params?.httpPort || "8080") });
+        if (!check && !browserOpened && config.params?.openBrowser === "true") {
+          browserOpened = true;
+          void openUrl(tomcatBrowserUrl(config));
+        }
       }
     }
     noteStartedServer(sessionId, generation, line);
@@ -1130,9 +1148,11 @@ async function startRunIn(
   rt.onExit = options.onExit;
   rt.beforeStop = options.beforeStop;
   try {
-    if (options.show !== false && config.focusToolWindow) toolWindowService().show("run", true);
-    else if (options.show ?? config.openToolWindow ?? workflowSettings().run.showOnStart)
-      toolWindowService().show("run");
+    if (options.show !== false && config.focusToolWindow) {
+      if (!serviceRouter?.(config, true)) toolWindowService().show("run", true);
+    } else if (options.show ?? config.openToolWindow ?? workflowSettings().run.showOnStart) {
+      if (!serviceRouter?.(config, false)) toolWindowService().show("run");
+    }
   } catch {
     /* no workbench (tests) */
   }
@@ -1283,7 +1303,9 @@ async function startRunIn(
 /** "Show console when a message is printed to stdout / stderr". */
 function revealSession(sessionId: string) {
   try {
+    const session = getSession(sessionId);
     if (useRun.getState().activeSession !== sessionId) useRun.setState({ activeSession: sessionId });
+    if (session && serviceRouter?.(session.config, false)) return;
     if (!toolWindowService().isVisible("run")) toolWindowService().show("run");
   } catch {
     /* no workbench (tests) */
@@ -1418,6 +1440,7 @@ function finishSession(sessionId: string, code: number | null) {
         }
       }
       patchSession(sessionId, { status: "finished", exitCode: code, endedAt: Date.now() });
+      if (session.config.kind === "tomcat") onTomcatSessionExit(sessionId, code, !!getSession(sessionId)?.stopped);
       bump(sessionId);
       if (!session.backgroundCheck) notifyExit(sessionId, code);
       try {
@@ -1526,7 +1549,7 @@ function notifyExit(sessionId: string, code: number | null) {
         label: "Show",
         run: () => {
           useRun.setState({ activeSession: sessionId });
-          toolWindowService().show("run", true);
+          if (!serviceRouter?.(session.config, true)) toolWindowService().show("run", true);
         },
       },
       { label: "Rerun", run: () => void startRun(rerunConfig(session), sessionId, session.baseConfig) },
@@ -1993,6 +2016,7 @@ export function closeSession(sessionId: string, options: { agentTabClosed?: bool
   const rt = runtimes.get(sessionId);
   if (rt) cancelFlush(rt);
   runtimes.delete(sessionId);
+  disposeTomcatSession(sessionId);
   useRun.setState((s) => {
     const index = s.sessions.findIndex((x) => x.id === sessionId);
     const sessions = s.sessions.filter((x) => x.id !== sessionId);
@@ -2014,6 +2038,7 @@ export function resetRuns(stopBackend = true) {
   for (const rt of runtimes.values()) cancelFlush(rt);
   runtimes.clear();
   pendingExits.clear();
+  resetTomcatSessions();
   useRun.setState({
     configs: [],
     loaded: false,

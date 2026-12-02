@@ -25,6 +25,7 @@ import {
   runningServiceCount,
   sessionDetail,
   sessionStatus,
+  shouldRouteToServices,
 } from "./services";
 import { KIND_OPTIONS, categoryOf } from "./configs";
 import { startedServer } from "@/platform/serverPort";
@@ -291,13 +292,13 @@ describe("run configurations in Services", () => {
 describe("types added to Services", () => {
   beforeEach(() => localStorage.clear());
 
-  it("includes Spring Boot by default and respects the user's saved list", () => {
-    expect(readTypes("/p")).toEqual(["spring-boot"]);
+  it("includes Spring Boot and Tomcat by default and respects the user's saved list", () => {
+    expect(readTypes("/p")).toEqual(["spring-boot", "tomcat"]);
     localStorage.setItem("openidea.services.runTypes:/p", JSON.stringify(["npm"]));
     expect(readTypes("/p")).toEqual(["npm"]);
     localStorage.setItem("openidea.services.runTypes:/p", "[]");
     expect(readTypes("/p")).toEqual([]);
-    expect(readTypes("/q")).toEqual(["spring-boot"]);
+    expect(readTypes("/q")).toEqual(["spring-boot", "tomcat"]);
   });
 });
 
@@ -813,7 +814,7 @@ describe("removing a workspace member from Services", () => {
     await cleanupRemovedProject("/w/spring");
 
     expect(localStorage.getItem("openidea.services.runTypes:/w/main")).toBeNull();
-    expect(readTypes("/w/main")).toEqual(["spring-boot"]);
+    expect(readTypes("/w/main")).toEqual(["spring-boot", "tomcat"]);
   });
 
   it("keeps a type another project still uses, and a sibling with a shared prefix", async () => {
@@ -891,6 +892,43 @@ describe("service selection", () => {
     await pending;
     await Promise.resolve();
     expect(readHidden("/other-selection")).toEqual({});
-    expect(readTypes("/other-selection")).toEqual(["spring-boot"]);
+    expect(readTypes("/other-selection")).toEqual(["spring-boot", "tomcat"]);
+  });
+});
+
+describe("default Tomcat Services routing", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useProject.setState({ project: { root: "/tomcat-proj" } as never });
+    useRun.setState({ configs: [], sessions: [] });
+  });
+  afterEach(() => {
+    useProject.setState({ project: null });
+    useRun.setState({ configs: [], sessions: [] });
+  });
+
+  it("routes Tomcat configs to Services by default and honors Remove from Services opt-out", async () => {
+    const tc: RunConfig = {
+      ...config("tc1", "tomcat"),
+      params: { httpPort: "8080", contextPath: "/app" },
+    };
+    useRun.setState({ configs: [tc], sessions: [session("s1", tc, "running", 1, { httpPort: 8080 })] });
+
+    expect(shouldRouteToServices(tc)).toBe(true);
+    expect(runningServiceCount()).toBe(1);
+
+    await runServiceProvider.actions!({ key: "run:config:tc1", label: "tc1", icon: "" })
+      .find((a) => a.id === "open-browser")!
+      .run();
+    expect(openUrl).toHaveBeenCalledWith("http://localhost:8080/app/");
+
+    removeType("tomcat");
+    expect(readTypes("/tomcat-proj")).toEqual(["spring-boot"]);
+    expect(shouldRouteToServices(tc)).toBe(false);
+    expect(runningServiceCount()).toBeNull();
+
+    addType("tomcat");
+    expect(readTypes("/tomcat-proj")).toEqual(["spring-boot", "tomcat"]);
+    expect(shouldRouteToServices(tc)).toBe(true);
   });
 });

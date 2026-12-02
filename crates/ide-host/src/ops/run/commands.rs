@@ -449,6 +449,64 @@ pub async fn run_tomcat_sync(
     .map_err(|e| IdeError::internal(e.to_string()))?
 }
 
+#[command(trust = trusted)]
+pub async fn run_tomcat_log(
+    host: &Host,
+    window: &str,
+    config: RunConfig,
+    log_kind: String,
+    current_file: Option<String>,
+    offset: u64,
+) -> IdeResult<ide_run::tomcat::TomcatLogChunk> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    tokio::task::spawn_blocking(move || {
+        ide_run::tomcat::read_log(
+            &project.root,
+            &project.cache_dir,
+            &config,
+            &log_kind,
+            current_file.as_deref(),
+            offset,
+        )
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
+#[command(trust = trusted)]
+pub async fn run_tomcat_deployments(
+    host: &Host,
+    window: &str,
+    config: RunConfig,
+) -> IdeResult<Vec<ide_run::tomcat::TomcatDeploymentState>> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    tokio::task::spawn_blocking(move || ide_run::tomcat::deployment_states(&project.root, &project.cache_dir, &config))
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
+#[command(trust = trusted)]
+pub async fn run_tomcat_deployment_action(
+    host: &Host,
+    window: &str,
+    config: RunConfig,
+    deployment_index: u32,
+    action: String,
+) -> IdeResult<ide_run::tomcat::TomcatDeploymentState> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    if !host.processes.list().iter().any(|r| r.running && r.config_id == config.id) {
+        return Err(IdeError::invalid("Start this Tomcat configuration before updating it"));
+    }
+    tokio::task::spawn_blocking(move || {
+        ide_run::tomcat::deployment_action(&project.root, &project.cache_dir, &config, deployment_index, &action)
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
 ide_command::domain!(
     run_commands:
     run_application_build,
@@ -466,8 +524,11 @@ ide_command::domain!(
     run_test_reports,
     run_tomcat_artifacts,
     run_tomcat_build,
+    run_tomcat_deployment_action,
+    run_tomcat_deployments,
     run_tomcat_home,
     run_tomcat_installations,
+    run_tomcat_log,
     run_tomcat_sync,
     run_tomcat_update,
 );

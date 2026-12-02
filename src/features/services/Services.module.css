@@ -89,6 +89,25 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.rowActions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  opacity: 0;
+  transition: opacity 80ms ease;
+}
+:global([role="treeitem"]):hover .rowActions,
+.row:hover .rowActions,
+.rowSelected .rowActions,
+.row:focus-within .rowActions {
+  opacity: 1;
+}
+.rowActionBtn {
+  width: 20px;
+  height: 20px;
+}
 .hint {
   margin-top: 6px;
   color: var(--fg-subtle);
