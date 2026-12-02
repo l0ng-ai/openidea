@@ -18,6 +18,9 @@ import {
 } from "./sources";
 import { resetDotnet, useDotnet } from "./store";
 
+// Each test packs or restores with the real CLI, slower on a loaded machine.
+vi.setConfig({ testTimeout: 120_000 });
+
 const sdks = cliSdks();
 it.runIf(sdks.length === 0)("has no SDK 10 or 11 here (CI fails on this)", () => {
   expect(process.env.CI).toBeFalsy();
