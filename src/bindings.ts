@@ -3421,7 +3421,9 @@ doneMs?: number | null;
 /**  Sent into a running turn rather than starting one. */
 steered?: boolean; 
 /**  Set when this turn was started automatically or via 1-click Resume to recover an interrupted turn. */
-recovery?: InterruptionReason | null } | { type: "agent"; text: string } | 
+recovery?: InterruptionReason | null; 
+/**  One-based automatic retry number for this continuation. */
+retryAttempt?: number | null } | { type: "agent"; text: string } | 
 /**  A question that can be answered while the agent keeps working, or after the turn ends. */
 { type: "question"; id: string; title: string; questions: AgentQuestion[]; 
 /**  The submitted answers, or `Skipped`; `None` while unanswered. */
@@ -11227,7 +11229,7 @@ export type InterfaceMember = {
 };
 
 /**  Why an in-flight turn stopped before completing. */
-export type InterruptionReason = "windowClose" | "quit" | "restart" | "backendUpgrade" | "backendStop" | "unexpectedExit" | "networkTimeout";
+export type InterruptionReason = "windowClose" | "quit" | "restart" | "backendUpgrade" | "backendStop" | "unexpectedExit" | "networkTimeout" | "cursorCapacity";
 
 /**  Optional parts of the invalidation; the symbol index is always rebuilt. */
 export type InvalidateCachesOptions = {

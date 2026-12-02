@@ -62,13 +62,7 @@ import { setFocusedTaskList } from "./taskListFocus";
 import { matchTask } from "./taskSearch";
 import { SessionEditor } from "./SessionEditor";
 import { HomeEditor } from "./HomeEditor";
-import {
-  automatedTaskVisible,
-  openAutomationDialog,
-  openAutomations,
-  useAutomations,
-  useAutomationsSync,
-} from "./automationsModel";
+import { automatedTaskVisible, useAutomations, useAutomationsSync } from "./automationsModel";
 import styles from "./Agents.module.css";
 import autoStyles from "./Automations.module.css";
 import { basename, useProject } from "@/platform/project";
@@ -76,10 +70,15 @@ import { useTx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
 
 export function AgentsHeaderActions() {
+  const host = useAutomations((s) => s.snapshot.host);
+  const hasAttention = host.unreadRuns > 0 || host.needsInputRuns > 0;
   return (
     <>
       <IconButton icon="plus" action="agents.newTask" />
-      <IconButton icon="clock" action="agents.automations" />
+      <span className={autoStyles.headerBadgeWrap}>
+        <IconButton icon="clock" action="agents.automations" />
+        {hasAttention && <span className={autoStyles.headerBadgeDot} aria-hidden="true" />}
+      </span>
       <IconButton icon="settings" action="agents.mcpServers" />
     </>
   );
@@ -179,8 +178,6 @@ export function AgentsView() {
   const providers = useAgents((s) => s.providers);
   const docked = useAgents((s) => s.docked);
   const homeOpen = useAgents((s) => s.homeOpen);
-  const automationHost = useAutomations((s) => s.snapshot.host);
-  const automationCount = useAutomations((s) => s.snapshot.automations.length);
   const automatedRunFilter = useAutomations((s) => s.automatedRunFilter);
   const inline = docked !== null || homeOpen;
   const historyRef = useRef<HTMLButtonElement>(null);
@@ -535,42 +532,6 @@ export function AgentsView() {
           setFocusedTaskList(null);
       }}
     >
-      <div className={autoStyles.hubBar} data-testid="agents-automations-hub">
-        <button
-          type="button"
-          className={autoStyles.hubBtn}
-          onClick={() => {
-            setHistoryOpen(false);
-            openAutomations();
-          }}
-        >
-          <Icon name="clock" size={14} />
-          <span>
-            <T>Automations</T>
-          </span>
-          <span className={autoStyles.hubMeta}>
-            {automationHost.activeSchedules > 0 ? (
-              <span>
-                {automationHost.activeSchedules === 1 ? tx("1 active") : tx`${automationHost.activeSchedules} active`}
-              </span>
-            ) : automationCount > 0 ? (
-              <span>{automationCount}</span>
-            ) : null}
-            {automationHost.unreadRuns > 0 && (
-              <span className={clsx(autoStyles.tag, autoStyles.tagUnread)}>{automationHost.unreadRuns}</span>
-            )}
-          </span>
-        </button>
-        <IconButton
-          icon="plus"
-          size="small"
-          title="New Automation"
-          onClick={() => {
-            setHistoryOpen(false);
-            openAutomationDialog();
-          }}
-        />
-      </div>
       {tasks.size > 0 && (
         <SearchField
           className={styles.taskSearch}

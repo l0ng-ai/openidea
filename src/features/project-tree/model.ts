@@ -61,6 +61,8 @@ export interface ProjectNode {
   detail?: string;
   /** A node grouping other nodes, without a folder of its own ("External Libraries"). */
   group?: boolean;
+  /** A group node: the file whose context-menu groups its menu shows (a solution's `.sln`). */
+  menuPath?: string;
   /** Library sources: no new / rename / move / delete. */
   readOnly?: boolean;
   /** A declaration of the file itself ("Show Members"); navigating lands on its `selection_range`. */
@@ -293,6 +295,10 @@ export interface ExtraRoot {
   file?: boolean;
   children?: readonly ExtraRoot[];
   detail?: string;
+  /** A virtual row with no file or folder behind it (a package of a project's Dependencies): a childless group node. */
+  leaf?: boolean;
+  /** A group node: the file whose context-menu groups the node shows. */
+  menuPath?: string;
   readOnly?: boolean;
   /** Listed above the project folder (IDEA's module group of the build). */
   beforeProject?: boolean;
@@ -382,7 +388,7 @@ export function withExtraRoots(
   };
   const add = (extra: ExtraRoot, parentKey: string | null, readOnly: boolean): ProjectNode | null => {
     const ro = readOnly || !!extra.readOnly;
-    if (extra.file && extra.path !== undefined && !extra.children) {
+    if (extra.file && extra.path !== undefined) {
       // A file leaf is keyed in its group's namespace (like a library folder): the
       // same file also shows in its own folder below the project, and `pathOfKey`
       // still resolves the leaf to the real path for selection and context menus.
@@ -405,6 +411,10 @@ export function withExtraRoots(
       };
       if (ro) node.readOnly = true;
       out.byKey.set(key, node);
+      if (extra.children) {
+        const built = extra.children.map((child) => add(child, key, ro)).filter((node): node is ProjectNode => !!node);
+        out.children.set(key, built);
+      }
       return node;
     }
     if (extra.path !== undefined && !extra.children) {
@@ -442,6 +452,26 @@ export function withExtraRoots(
     }
     const key = `${parentKey ? `${parentKey}/` : GROUP_PREFIX}${extra.id ?? extra.label}`;
     if (out.byKey.has(key)) return null;
+    if (extra.leaf) {
+      const node: ProjectNode = {
+        key,
+        path: key,
+        chain: [],
+        label: extra.label,
+        dir: false,
+        root: false,
+        entry: null,
+        ignored: false,
+        excluded: false,
+        symlink: false,
+        icon: extra.icon,
+        detail: extra.detail,
+        group: true,
+        readOnly: true,
+      };
+      out.byKey.set(key, node);
+      return node;
+    }
     const node: ProjectNode = {
       key,
       path: key,
@@ -456,6 +486,7 @@ export function withExtraRoots(
       icon: extra.icon,
       detail: extra.detail,
       group: true,
+      menuPath: extra.menuPath,
       readOnly: true,
     };
     out.byKey.set(key, node);
@@ -598,10 +629,10 @@ export function visibleInfo(model: TreeModel, expanded: ReadonlySet<string>): Vi
   const walk = (nodes: readonly ProjectNode[]) => {
     for (const n of nodes) {
       visible.add(n.key);
-      if (!n.dir || !expanded.has(n.key)) continue;
+      if (!expanded.has(n.key)) continue;
       const kids = model.children.get(n.key);
       if (kids) walk(kids);
-      else pending.push(n.path);
+      else if (n.dir) pending.push(n.path);
     }
   };
   walk(model.roots);

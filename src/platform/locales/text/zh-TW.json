@@ -9676,5 +9676,21 @@
   "Refresh NuGet Package Sources": "重新整理 NuGet 套件來源",
   "Change NuGet Package Source": "變更 NuGet 套件來源",
   "Remove credentials from the package source URL before adding it.": "新增前，請先移除套件來源網址中的認證資訊。",
-  "Choose the NuGet.Config file that defines this source to change it.": "若要變更此來源，請選擇定義該來源的 NuGet.Config 檔案。"
+  "Choose the NuGet.Config file that defines this source to change it.": "若要變更此來源，請選擇定義該來源的 NuGet.Config 檔案。",
+  "Add Existing Project": "加入現有專案",
+  "Could not add the project to the solution": "無法將專案加入方案",
+  "Could not remove the project from the solution": "無法從方案中移除專案",
+  "Add Project Reference": "加入專案參考",
+  "Could not add the project reference": "無法加入專案參考",
+  "Could not remove the project reference": "無法移除專案參考",
+  "Add Existing Project…": "加入現有專案…",
+  "Add Project Reference…": "加入專案參考…",
+  "Remove Project Reference": "移除專案參考",
+  "Remove from Solution": "從方案中移除",
+  "Add Existing Project to Solution": "將現有專案加入方案",
+  "Remove Project from Solution": "從方案中移除專案",
+  "Remove from Solution '{name}'": "從方案 '{name}' 中移除",
+  "Analyzers": "分析器",
+  "The project was not added to the solution": "專案未加入方案",
+  "The solution already contains a project with the same name as {names}.": "方案中已有與 {names} 同名的專案。"
 }

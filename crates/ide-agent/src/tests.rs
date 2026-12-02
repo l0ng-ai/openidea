@@ -69,6 +69,8 @@ struct FakeAgent {
     prompts: Mutex<Vec<Value>>,
     /// Queued errors returned on the next `session/prompt` calls before succeeding.
     prompt_errors: Mutex<VecDeque<(i64, String)>>,
+    /// Number of prompts that stream Cursor's capacity diagnostic before returning end_turn.
+    capacity_errors: Mutex<u32>,
     /// Queued errors returned on the next session-open calls before succeeding.
     open_errors: Mutex<VecDeque<(i64, String, Option<Value>)>>,
     /// Recorded `(method, _meta.openidea.memory)` payloads across `session/new`, `session/load`, and `session/fork`.
@@ -297,6 +299,22 @@ impl Handler for FakeAgent {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
+                {
+                    let mut remaining = self.capacity_errors.lock();
+                    if *remaining > 0 {
+                        *remaining -= 1;
+                        if text == "edit once" {
+                            self.update(
+                                &session,
+                                json!({"sessionUpdate": "tool_call", "toolCallId": "edit",
+                                "title": "Edit file", "kind": "edit", "status": "completed"}),
+                            );
+                        }
+                        self.say(&session, "\n\nError: RetriableError: ");
+                        self.say(&session, "[resource_exhausted] Error");
+                        return Ok(json!({"stopReason": "end_turn"}));
+                    }
+                }
                 if text.starts_with("The previous turn was interrupted because ") {
                     self.say(&session, "resumed cleanly");
                     return Ok(json!({"stopReason": "end_turn"}));
@@ -7261,6 +7279,85 @@ async fn transient_network_outage_probes_with_zero_prompts_and_auto_resumes_when
     )));
     assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == "resumed cleanly")));
     mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cursor_capacity_retry_pauses_after_three_continuations_and_resumes_on_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.capacity_errors.lock() = 4;
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    let task = mgr
+        .create(NewAgentTask { provider: "cursor".into(), prompt: text("edit once"), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let handle = mgr.task(&task.id).unwrap();
+    let snap = handle.state.lock().snapshot();
+    assert_eq!(snap.interrupted.unwrap().reason, InterruptionReason::CursorCapacity);
+    assert!(snap.retry.is_none());
+    let entries = mgr.entries(&task.id, None).unwrap();
+    let attempts: Vec<_> = entries
+        .iter()
+        .filter_map(|e| match e {
+            AgentEntry::User { retry_attempt, .. } => *retry_attempt,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(attempts, [1, 2, 3]);
+    assert_eq!(entries.iter().filter(|e| matches!(e, AgentEntry::Tool { .. })).count(), 1);
+    assert_eq!(agent.prompts.lock().len(), 4);
+    mgr.resume(&task.id).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert!(handle.state.lock().task.interrupted.is_none());
+    assert_eq!(agent.prompts.lock().len(), 5);
+    assert!(
+        agent
+            .prompts
+            .lock()
+            .iter()
+            .skip(1)
+            .all(|p| p[0]["text"].as_str().unwrap().contains("Inspect the current workspace"))
+    );
+    assert!(
+        matches!(mgr.entries(&task.id, None).unwrap().last(), Some(AgentEntry::Agent { text }) if text == "resumed cleanly")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cursor_capacity_retry_can_be_stopped_or_replaced_during_backoff() {
+    for send_now in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = Arc::new(FakeAgent::default());
+        *agent.capacity_errors.lock() = 1;
+        let mgr = manager(tmp.path(), agent.clone());
+        let _down = ShutDown(&mgr);
+        let task = mgr
+            .create(NewAgentTask { provider: "cursor".into(), prompt: text("edit once"), ..Default::default() })
+            .await
+            .unwrap();
+        let handle = mgr.task(&task.id).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while handle.state.lock().task.retry.is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let retry = handle.state.lock().task.retry.clone().unwrap();
+        assert_eq!((retry.attempt, retry.max_retries, retry.deadline_ms), (1, Some(3), None));
+        if !send_now {
+            mgr.cancel(&task.id, None).unwrap();
+            wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+            assert_eq!(agent.prompts.lock().len(), 1);
+            assert!(handle.state.lock().task.retry.is_none());
+        }
+        mgr.prompt(&task.id, text("again"), send_now).await.unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        assert_eq!(agent.prompts.lock().len(), 2);
+        assert_eq!(agent.prompts.lock()[1][0]["text"], "again");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

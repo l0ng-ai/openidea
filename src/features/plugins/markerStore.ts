@@ -12,6 +12,8 @@ let running = false;
 let session = 0;
 let again = false;
 let off: (() => void) | undefined;
+/** Paths whose markers are kept, mapped through edits, until their reindex settles. */
+const stale = new Set<string>();
 function schedule() {
   again = true;
   if (!timer && !running)
@@ -34,12 +36,20 @@ async function refresh() {
       if (epoch !== navigationEpoch() || current !== session) return;
       for (const result of results) {
         if (!visible.has(result.path)) continue;
+        stale.delete(result.path);
         const previous = entries.get(result.path);
         entries.set(
           result.path,
           previous ? { ...previous, markers: [...previous.markers, ...result.markers] } : result,
         );
       }
+    }
+    // A changed file has no markers until it is indexed again: keep showing the ones it had,
+    // so the icon area doesn't collapse and shift the code after every edit (#7422).
+    const shown = usePluginMarkers.getState().entries;
+    for (const path of stale) {
+      const kept = shown.get(path);
+      if (kept && visible.has(path) && !entries.has(path)) entries.set(path, kept);
     }
     if (epoch === navigationEpoch() && current === session) usePluginMarkers.setState({ entries });
   } catch {
@@ -69,15 +79,35 @@ export function watchPluginMarkers(path: string): () => void {
       clearTimeout(timer);
       timer = undefined;
       again = false;
+      stale.clear();
       usePluginMarkers.setState({ entries: new Map() });
     }
   };
 }
+/**
+ * Changed `paths` are being indexed again: their markers, and markers targeting them, stay until
+ * the next results replace them or {@link settlePluginMarkers} drops them. No `paths`: the
+ * providers changed, so every marker goes now.
+ */
 export function invalidatePluginMarkers(paths?: readonly string[]) {
-  const entries = new Map(usePluginMarkers.getState().entries);
-  for (const [path, entry] of entries) {
-    if (!paths || paths.includes(path) || entry.markers.some((m) => m.targets.some((t) => paths.includes(t.path))))
-      entries.delete(path);
+  const entries = usePluginMarkers.getState().entries;
+  if (!paths) {
+    stale.clear();
+    if (entries.size) usePluginMarkers.setState({ entries: new Map() });
+    return;
   }
-  usePluginMarkers.setState({ entries });
+  for (const [path, entry] of entries) {
+    if (paths.includes(path) || entry.markers.some((m) => m.targets.some((t) => paths.includes(t.path))))
+      stale.add(path);
+  }
+}
+
+/** The reindex of `paths` finished (or failed): the next results say which of their markers remain. */
+export function settlePluginMarkers(paths: readonly string[]) {
+  const entries = usePluginMarkers.getState().entries;
+  for (const path of [...stale]) {
+    const entry = entries.get(path);
+    if (paths.includes(path) || !entry || entry.markers.some((m) => m.targets.some((t) => paths.includes(t.path))))
+      stale.delete(path);
+  }
 }
