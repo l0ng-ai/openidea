@@ -23,6 +23,7 @@ import { SMART_TYPE_LANGUAGES } from "./smartCompletion";
 import { triggerSignatureHelp } from "./signature";
 import { quickDefinition, quickDocumentation } from "./hover";
 import { expressionTypeInfo } from "./typeInfo";
+import { showMacroExpansion } from "./macroExpansion";
 import { gotoHighlightedUsage, gotoTargets, highlightUsages } from "./navigation";
 import { gotoDiagnostic, showErrorDescription } from "./diagnostics";
 import { applyKindSilently, applyQuickFix, runKindAction, showIntentions } from "./intentions";
@@ -582,6 +583,9 @@ export function registerLspActions(): () => void {
     ),
     editorAction("code.expressionTypeInfo", "Expression Type Info", "View", expressionTypeInfo, {
       keywords: ["type of expression", "show type"],
+    }),
+    editorAction("code.showMacroExpansion", "Show Macro Expansion", "View", showMacroExpansion, {
+      keywords: ["macro", "preprocessor", "#define", "expand"],
     }),
     {
       id: "editor.showHint",

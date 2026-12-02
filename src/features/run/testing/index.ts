@@ -2,6 +2,7 @@
 import type { RunConfig } from "@/platform/ipc";
 import { isJunitRunner } from "../application";
 import { cargoParser } from "./cargo";
+import { CPP_FRAMEWORKS, cppReportingArgs, cppTestParser, type CppFramework } from "./cpp";
 import { cypressParser, cypressSpecs } from "./cypress";
 import { goParser } from "./go";
 import { jsParser } from "./js";
@@ -73,6 +74,8 @@ export type Framework =
   /** `swift test`: XCTest and Swift Testing. */
   | "swift"
   | "xcode"
+  /** C / C++ test executables (CMake), and CTest. */
+  | CppFramework
   | "auto";
 
 type FrameworkConfig = Pick<RunConfig, "kind" | "command" | "args"> &
@@ -88,6 +91,8 @@ export function frameworkFor(config: FrameworkConfig): Framework {
   if (config.testRunner === "mocha" || /(^|[\s/\\])_?mocha(\.cmd|\.js)?(\s|$)/.test(cmd)) return "mocha";
   if (config.testRunner === "jasmine" || /(^|[\s/\\])jasmine(\.cmd|\.js)?(\s|$)/.test(cmd)) return "jasmine";
   if (config.testRunner === "jvm" || isJunitRunner(config)) return "jvm";
+  // Set by CMake detection on test executables and CTest.
+  if (config.testRunner && CPP_FRAMEWORKS.has(config.testRunner)) return config.testRunner as CppFramework;
   switch (config.kind) {
     case "dotnet-test":
       return "dotnet";
@@ -160,7 +165,10 @@ function rubyVerbose<T extends Pick<RunConfig, "kind" | "command" | "args">>(con
  * IDEA's runner) unless the user chose a verbosity already.
  */
 export function withTestReporting<T extends FrameworkConfig>(config: T): T {
-  if (frameworkFor(config) === "node-test") return { ...config, env: withNodeTestReporter(config.env ?? {}) };
+  const framework = frameworkFor(config);
+  if (framework === "catch2" || framework === "doctest")
+    return { ...config, args: cppReportingArgs(framework, config.args) };
+  if (framework === "node-test") return { ...config, env: withNodeTestReporter(config.env ?? {}) };
   if (frameworkFor(config) === "mocha") return { ...config, env: withMochaHook(config.env ?? {}) };
   if (frameworkFor(config) === "jasmine") return { ...config, env: withJasmineHook(config.env ?? {}) };
   if (frameworkFor(config) === "python-unittest") return withUnittestReporter(config);
@@ -240,6 +248,11 @@ export function createTestParser(config: FrameworkConfig): TestOutputParser {
       return zigParser();
     case "swift":
       return swiftParser();
+    case "gtest":
+    case "catch2":
+    case "doctest":
+    case "ctest":
+      return cppTestParser(frameworkFor(config) as CppFramework);
     default:
       return combinedParser([
         cargoParser(),

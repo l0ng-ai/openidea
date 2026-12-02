@@ -454,6 +454,12 @@ export async function gotoTargets(view: EditorView, kind: GotoKind, at?: number)
   }
 }
 
+/** Hands a gesture on a declaration to Show Usages, whose own hint and popup report its search. */
+function showUsagesInstead(done: () => void) {
+  done();
+  return executeAction("find.showUsages");
+}
+
 /** Whether the caret is on the name of a declaration, by the syntax tree (no language server wait). */
 async function onDeclarationName(view: EditorView, offset: number): Promise<boolean> {
   const doc = docOf(view);
@@ -744,7 +750,7 @@ async function gotoResolved(
     // there instead of answering the declaration itself (kotlin-language-server).
     if (kind === "definition" && !fromSyntax && (await onDeclarationName(view, offset))) {
       if (superseded()) return;
-      if (!(await executeAction("find.showUsages"))) showHint(view, "No usages found");
+      if (!(await showUsagesInstead(done))) showHint(view, "No usages found");
       return;
     }
     // The server only resolves what it sees: answer from the project index, which also
@@ -759,7 +765,7 @@ async function gotoResolved(
       const targets = name ? await indexDefinitions(doc.path, name).catch(() => []) : [];
       if (targets.length) {
         if (isSelfTarget(targets, doc.path, pos)) {
-          if (!(await executeAction("find.showUsages"))) showHint(view, "No usages found");
+          if (!(await showUsagesInstead(done))) showHint(view, "No usages found");
           return;
         }
         if (targets.length === 1) {
@@ -830,7 +836,7 @@ async function gotoResolved(
       });
       return;
     }
-    if (!(await executeAction("find.showUsages")) && !superseded()) showHint(view, "No usages found");
+    if (!(await showUsagesInstead(done)) && !superseded()) showHint(view, "No usages found");
     return;
   }
   if (locs.length === 1) {

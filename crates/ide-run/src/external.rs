@@ -11,6 +11,17 @@ use std::sync::Arc;
 /// Id prefix of externally detected configurations (`plugin:<plugin>:<id>`).
 pub const EXTERNAL_PREFIX: &str = "plugin:";
 
+/// True for any configuration owned by a plugin (`kind == "plugin"`,
+/// `kind == "plugin:<plugin>:<type>"`, or a `plugin:` id with optional `workspace:<key>:` prefix).
+pub fn is_plugin_owned(config: &RunConfig) -> bool {
+    let raw_id = config
+        .id
+        .strip_prefix("workspace:")
+        .and_then(|rest| rest.split_once(':'))
+        .map_or(config.id.as_str(), |(_, rest)| rest);
+    config.kind == "plugin" || config.kind.starts_with(EXTERNAL_PREFIX) || raw_id.starts_with(EXTERNAL_PREFIX)
+}
+
 pub trait ExternalDetection: Send + Sync {
     /// Configurations for the project at `root`; ids start with [`EXTERNAL_PREFIX`].
     fn detect(&self, root: &Path) -> Vec<RunConfig>;
@@ -89,5 +100,29 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.kind, ide_core::error::ErrorKind::PermissionDenied);
         assert!(err.message.contains("not allowed"));
+    }
+
+    #[test]
+    fn plugin_custom_type_config_cannot_start_without_host_authorization() {
+        let tmp = tempfile::tempdir().unwrap();
+        let custom = RunConfig {
+            id: "user:1".into(),
+            name: "Custom Plugin Config".into(),
+            kind: "plugin:acme:custom".into(),
+            command: "sh".into(),
+            args: vec!["-c".into(), "true".into()],
+            cwd: None,
+            env: Default::default(),
+            detected: false,
+            is_test: false,
+            debug_adapter: None,
+            allow_parallel: false,
+            extras: Default::default(),
+        };
+        assert!(is_plugin_owned(&custom));
+        let err = ProcessManager::new()
+            .start(tmp.path(), &custom, &StartOptions::default(), Arc::new(ide_core::NullSink), Box::new(|_| {}))
+            .unwrap_err();
+        assert_eq!(err.kind, ide_core::error::ErrorKind::PermissionDenied);
     }
 }

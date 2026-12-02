@@ -29,6 +29,7 @@ import { inlayExtension } from "./inlay";
 import { inlineCompletionExtension, registerInlineCompletionActions } from "./inlineCompletion";
 import { semanticExtension } from "./semantic";
 import { usagesLensExtension } from "./codeLens";
+import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
 import { autoImportExtension } from "./autoImport";
 import { jsxAttrValueExtension } from "./jsxAttrValue";
 import { importsOnPasteExtension, registerImportsOnPasteActions } from "./importsOnPaste";
@@ -54,6 +55,9 @@ import {
   runJavaRefactoringCommand,
 } from "@/editor/refactor";
 
+/** Languages clangd serves: their prototypes without a definition are greyed out. */
+const C_FAMILY = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
+
 export function lspExtensions(ctx: EditorDocContext): Extension[] {
   return [
     lspDoc.of(ctx),
@@ -73,6 +77,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     inlineCompletionExtension(),
     semanticExtension(ctx),
     usagesLensExtension(),
+    ...(C_FAMILY.has(ctx.language ?? "") ? [unimplementedFunctionsExtension()] : []),
     autoImportExtension(),
     jsxAttrValueExtension(ctx.language),
     importsOnPasteExtension(),
