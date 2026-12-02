@@ -230,25 +230,13 @@ pub fn default_simulator(dir: &Path) -> Option<String> {
     pick_simulator(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// The same rule as the toolbar's default (`currentIosSimulator`), over the same ordering.
 fn pick_simulator(json: &str) -> Option<String> {
-    let devices: serde_json::Value = serde_json::from_str(json).ok()?;
-    let mut runtimes: Vec<(Vec<u32>, &Vec<serde_json::Value>)> = devices
-        .get("devices")?
-        .as_object()?
-        .iter()
-        .filter_map(|(runtime, list)| {
-            let version = runtime.strip_prefix("com.apple.CoreSimulator.SimRuntime.iOS-")?;
-            Some((version.split('-').filter_map(|n| n.parse().ok()).collect(), list.as_array()?))
-        })
-        .collect();
-    runtimes.sort_by(|a, b| b.0.cmp(&a.0));
-    let all = || runtimes.iter().flat_map(|(_, list)| list.iter());
-    let field = |d: &serde_json::Value, key: &str| d.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_owned();
-    all()
-        .find(|d| field(d, "state") == "Booted")
-        .or_else(|| all().find(|d| field(d, "name").starts_with("iPhone")))
-        .map(|d| field(d, "udid"))
-        .filter(|udid| !udid.is_empty())
+    let list = crate::simulator::parse_list(json).ok()?;
+    list.iter()
+        .find(|d| d.state == "Booted")
+        .or_else(|| list.iter().find(|d| d.name.starts_with("iPhone")))
+        .map(|d| d.udid.clone())
 }
 
 /// The run configuration parameter that holds the simulator's UDID. Empty means
