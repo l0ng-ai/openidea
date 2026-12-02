@@ -756,6 +756,8 @@ pub fn prepare(dir: &Path, config: &mut crate::RunConfig, progress: Progress) ->
             .into_iter()
             .chain(app_args)
             .collect();
+        let name = executable.file_name().map_or_else(|| executable.to_string_lossy(), |n| n.to_string_lossy());
+        config.extras.display = Some(command_line(&args, "", &format!("launch {name}")));
         // Foundation buffers a GUI app's stdout when it is not a terminal; Xcode sets this too.
         config.env.entry("NSUnbufferedIO".to_owned()).or_insert_with(|| "YES".to_owned());
         return Ok(());
@@ -779,6 +781,8 @@ pub fn prepare(dir: &Path, config: &mut crate::RunConfig, progress: Progress) ->
         .into_iter()
         .chain(app_args)
         .collect();
+        let then = format!("install & launch {bundle_id} on {}", device.name);
+        config.extras.display = Some(command_line(&args, " -allowProvisioningUpdates", &then));
         let env = std::mem::take(&mut config.env);
         config.env = env.into_iter().map(|(k, v)| (format!("DEVICECTL_CHILD_{k}"), v)).collect();
         return Ok(());
@@ -789,7 +793,21 @@ pub fn prepare(dir: &Path, config: &mut crate::RunConfig, progress: Progress) ->
         .chain(app_args)
         .collect();
     config.env = std::mem::take(&mut config.env).into_iter().map(|(k, v)| (format!("SIMCTL_CHILD_{k}"), v)).collect();
+    let simulators = output(dir, "xcrun", &["simctl", "list", "devices", "available", "-j"].map(String::from), None)
+        .and_then(|json| crate::simulator::parse_list(&json))
+        .unwrap_or_default();
+    let name = simulators.into_iter().find(|d| d.udid == udid).map_or(udid, |d| d.name);
+    config.extras.display = Some(command_line(&args, "", &format!("install & launch {bundle_id} on {name}")));
     Ok(())
+}
+
+/// The command line an Xcode run's console shows in place of its generated script: the
+/// `xcodebuild` build it starts with (`flags` after the build arguments), then `then`, what
+/// happens to the built app.
+fn command_line(build_args: &[String], flags: &str, then: &str) -> String {
+    let quote = |a: &String| if a.contains(char::is_whitespace) { sh_quote(a) } else { a.clone() };
+    let build: Vec<String> = build_args.iter().map(quote).collect();
+    format!("xcodebuild {}{flags} build → {then}", build.join(" "))
 }
 
 /// Error lines of a failed build shown on the console; the rest stay in the build log.
@@ -1370,6 +1388,33 @@ mod tests {
     fn a_root_without_xcode_projects_has_no_schemes() {
         assert!(schemes(&fixtures().join("App.xcodeproj")).is_empty());
         assert!(schemes(Path::new("/nonexistent")).is_empty());
+    }
+
+    #[test]
+    fn the_console_shows_the_build_and_what_happens_to_the_app_instead_of_the_script() {
+        let params = BTreeMap::from([
+            ("container".to_owned(), "My App.xcodeproj".to_owned()),
+            ("scheme".to_owned(), "App".to_owned()),
+            ("configuration".to_owned(), "Debug".to_owned()),
+        ]);
+        let simulator = build_args(&params, Some("id=SIM-1")).unwrap();
+        assert_eq!(
+            command_line(&simulator, "", "install & launch com.example.App on iPhone 17"),
+            "xcodebuild -project 'My App.xcodeproj' -scheme App -configuration Debug -destination id=SIM-1 build \
+             → install & launch com.example.App on iPhone 17"
+        );
+        let device = build_args(&params, Some("id=DEV-1")).unwrap();
+        assert_eq!(
+            command_line(&device, " -allowProvisioningUpdates", "install & launch com.example.App on Ann's iPhone"),
+            "xcodebuild -project 'My App.xcodeproj' -scheme App -configuration Debug -destination id=DEV-1 \
+             -allowProvisioningUpdates build → install & launch com.example.App on Ann's iPhone"
+        );
+        let mac = build_args(&params, Some(MAC_DESTINATION)).unwrap();
+        assert_eq!(
+            command_line(&mac, "", "launch App"),
+            "xcodebuild -project 'My App.xcodeproj' -scheme App -configuration Debug -destination platform=macOS build \
+             → launch App"
+        );
     }
 
     #[test]
