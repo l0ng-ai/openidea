@@ -16,6 +16,7 @@
     "src/editor/core/cm/angular/parser*.ts",
     "src/editor/core/cm/astro/parser*.ts",
     "fixtures",
+    "vendor",
     "plugins",
     "test-results",
     "playwright-report",

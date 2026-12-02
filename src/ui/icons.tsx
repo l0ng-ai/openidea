@@ -349,7 +349,7 @@ const ICONS = {
   refresh: "general/refresh",
   quote: "openidea/general/quote",
   settings: "general/settings",
-  "project-structure": "general/projectStructure",
+  "project-structure": "openidea/general/projectStructure",
   help: "openidea/general/help",
   "page-first": "openidea/general/pageFirst",
   "page-last": "openidea/general/pageLast",

@@ -6,6 +6,7 @@ import { ToolWindowShownProvider } from "@/workbench/contributions";
 const backend = vi.hoisted(() => ({
   stats: vi.fn(),
   volumeSizes: vi.fn(),
+  devcontainerStatus: vi.fn(),
 }));
 
 vi.mock("@/platform/ipc", async (original) => {
@@ -17,6 +18,7 @@ vi.mock("@/platform/ipc", async (original) => {
       ...actual.commands,
       dockerContainerStats: backend.stats,
       dockerVolumeSizes: backend.volumeSizes,
+      dockerDevcontainerStatus: backend.devcontainerStatus,
     },
   };
 });
@@ -84,6 +86,7 @@ beforeEach(() => {
   backend.stats.mockReset();
   backend.volumeSizes.mockReset();
   backend.volumeSizes.mockResolvedValue(ok({}));
+  backend.devcontainerStatus.mockReset();
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
 });
 
@@ -392,5 +395,191 @@ describe("live volume disk usage polling", () => {
     });
     expect(backend.volumeSizes).toHaveBeenCalledTimes(2);
     expect(screen.getByText("256.8kB")).toBeInTheDocument();
+  });
+});
+
+describe("dev container resource limits and OOM reporting in Services", () => {
+  const GB = 1024 ** 3;
+  const devContainer: DockerContainer = {
+    id: "dev-123456789abc",
+    name: "app-devcontainer",
+    image: "mcr.microsoft.com/devcontainers/base:ubuntu",
+    command: "sleep infinity",
+    state: "running",
+    status: "Up 10 minutes",
+    ports: "",
+    createdAt: "2026-12-02T09:00:00Z",
+    composeProject: null,
+    composeService: null,
+    composeWorkingDir: null,
+    composeFiles: [],
+    mounts: [],
+    networks: [],
+    labels: {
+      "devcontainer.local_folder": "/Users/me/app",
+      "devcontainer.config_file": "/Users/me/app/.devcontainer/devcontainer.json",
+    },
+  };
+
+  it("shows CPU and memory limits next to live docker stats for a running dev container", async () => {
+    backend.stats.mockResolvedValue(
+      ok({
+        cpuPerc: "40.00%",
+        memUsage: "1.5GiB / 4GiB",
+        memPerc: "37.50%",
+        netIo: "1MB / 500kB",
+        blockIo: "0B / 0B",
+        pids: "24",
+      }),
+    );
+    backend.devcontainerStatus.mockResolvedValue(
+      ok({
+        configPath: "/Users/me/app/.devcontainer/devcontainer.json",
+        container: {
+          id: devContainer.id,
+          name: devContainer.name,
+          state: "running",
+          status: "Up 10 minutes",
+          running: true,
+        },
+        limits: { cpus: 2, memoryBytes: 4 * GB, memorySwapBytes: null },
+        configuredLimits: {
+          cpus: 2,
+          memoryBytes: 4 * GB,
+          source: "devcontainerRunArgs",
+          configPath: "/Users/me/app/.devcontainer/devcontainer.json",
+        },
+        usage: null,
+        oom: null,
+        hostRequirements: {
+          met: true,
+          configPath: "/Users/me/app/.devcontainer/devcontainer.json",
+          requirements: { cpus: 2, memoryBytes: 4 * GB, storageBytes: 32 * GB },
+          environment: {
+            hostCpus: 12,
+            hostMemoryBytes: 32 * GB,
+            hostStorageAvailableBytes: 100 * GB,
+            dockerCpus: 8,
+            dockerMemoryBytes: 8 * GB,
+            dockerOs: "OrbStack",
+          },
+          shortfalls: [],
+        },
+      }),
+    );
+
+    const inspectJson = JSON.stringify([
+      {
+        Created: "2026-12-02T09:00:00Z",
+        State: { Status: "running", Running: true, Pid: 42, OOMKilled: false, ExitCode: 0 },
+        HostConfig: { NanoCpus: 2_000_000_000, Memory: 4 * GB, RestartPolicy: { Name: "no", MaximumRetryCount: 0 } },
+        Config: { Entrypoint: [], Cmd: ["sleep", "infinity"], Env: [], Labels: devContainer.labels },
+        Mounts: [],
+        NetworkSettings: { Ports: {}, Networks: {} },
+      },
+    ]);
+
+    render(
+      <ToolWindowShownProvider value={true}>
+        <ContainerDashboard
+          conn="default"
+          container={devContainer}
+          snapshot={{ ...snapshot, containers: [devContainer] }}
+          inspectText={inspectJson}
+        />
+      </ToolWindowShownProvider>,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText("40.00%")).toBeInTheDocument();
+    expect(screen.getByText("Limit: 2 CPUs")).toBeInTheDocument();
+    expect(screen.getByText("1.5GiB / 4GiB (37.50%)")).toBeInTheDocument();
+    expect(screen.getByText("Limit: 4 GB · devcontainer.json")).toBeInTheDocument();
+    expect(screen.getByText("2 CPUs · 4 GB RAM · 32 GB storage")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open Configuration" })).toBeInTheDocument();
+  });
+
+  it("reports an OOM-killed dev container in plain words with an Open Configuration button", async () => {
+    const oomContainer: DockerContainer = {
+      ...devContainer,
+      state: "exited",
+      status: "Exited (137) 1 minute ago",
+    };
+    backend.devcontainerStatus.mockResolvedValue(
+      ok({
+        configPath: "/Users/me/app/.devcontainer/devcontainer.json",
+        container: {
+          id: oomContainer.id,
+          name: oomContainer.name,
+          state: "exited",
+          status: oomContainer.status,
+          running: false,
+        },
+        limits: { cpus: 2, memoryBytes: 4 * GB, memorySwapBytes: null },
+        configuredLimits: {
+          cpus: 2,
+          memoryBytes: 4 * GB,
+          source: "devcontainerRunArgs",
+          configPath: "/Users/me/app/.devcontainer/devcontainer.json",
+        },
+        usage: null,
+        oom: {
+          oomKilled: true,
+          exitCode: 137,
+          memoryLimitBytes: 4 * GB,
+          message: "The dev container ran out of its 4 GB memory limit.",
+          limitSource: "devcontainerRunArgs",
+          configPath: "/Users/me/app/.devcontainer/devcontainer.json",
+        },
+        hostRequirements: {
+          met: true,
+          configPath: "/Users/me/app/.devcontainer/devcontainer.json",
+          requirements: null,
+          environment: {
+            hostCpus: 12,
+            hostMemoryBytes: 32 * GB,
+            hostStorageAvailableBytes: 100 * GB,
+            dockerCpus: 8,
+            dockerMemoryBytes: 8 * GB,
+            dockerOs: "OrbStack",
+          },
+          shortfalls: [],
+        },
+      }),
+    );
+
+    const inspectJson = JSON.stringify([
+      {
+        Created: "2026-12-02T09:00:00Z",
+        State: { Status: "exited", Running: false, OOMKilled: true, ExitCode: 137 },
+        HostConfig: { NanoCpus: 2_000_000_000, Memory: 4 * GB, RestartPolicy: { Name: "no", MaximumRetryCount: 0 } },
+        Config: { Entrypoint: [], Cmd: ["sleep", "infinity"], Env: [], Labels: devContainer.labels },
+        Mounts: [],
+        NetworkSettings: { Ports: {}, Networks: {} },
+      },
+    ]);
+
+    render(
+      <ToolWindowShownProvider value={true}>
+        <ContainerDashboard
+          conn="default"
+          container={oomContainer}
+          snapshot={{ ...snapshot, containers: [oomContainer] }}
+          inspectText={inspectJson}
+        />
+      </ToolWindowShownProvider>,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("The dev container ran out of its 4 GB memory limit.");
+    expect(screen.getByText("OOM killed")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Open Configuration" }).length).toBeGreaterThanOrEqual(1);
   });
 });

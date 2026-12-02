@@ -70,6 +70,8 @@ function Chooser({ active }: { active: string }) {
     ...(profiles === null ? [{ label: tx("Loading…"), disabled: true }] : []),
     ...(problem ? [{ label: problem, verbatim: true, disabled: true }] : []),
     { kind: "separator" },
+    { kind: "action", action: "run.cmakeReload" },
+    { kind: "action", action: "run.cmakeResetCache" },
     { kind: "action", action: "run.cmakeSettings" },
   ];
   return (

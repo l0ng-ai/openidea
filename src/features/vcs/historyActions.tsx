@@ -689,7 +689,7 @@ export function registerHistoryActions(): () => void {
       title: "Edit Changelist…",
       category: "Git",
       when: VCS,
-      keyWhen: IN_COMMIT,
+      keyWhen: `${IN_COMMIT} && !shelfFocus`,
       run: ({ arg }) => {
         const id = listArg(arg) ?? useChangelists.getState().state.active;
         editChangelist(id);
@@ -800,7 +800,9 @@ export function registerHistoryActions(): () => void {
       title: "Rename Shelved Changes…",
       category: "Git",
       when: VCS,
+      keyWhen: "vcsAvailable && shelfFocus && shelfListSelected",
       hidden: true,
+      keymap: true,
       run: ({ arg }) => {
         const target = shelfTarget(arg);
         if (target && !target.path) void renameShelf(target.entry);

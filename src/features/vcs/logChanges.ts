@@ -358,7 +358,9 @@ export async function compareChangesWithLocal(changes: readonly LogChange[], sid
 /** Jump to Source: the working file. */
 export async function openChangeSource(change: LogChange) {
   if (change.readOnly) return;
-  await editorService().openFile(absolutePath(change.path, change.repo), { focus: true });
+  const path = absolutePath(change.path, change.repo);
+  const kind = await call(commands.fsEntryKind(path)).catch(() => null);
+  if (kind === "file") await editorService().openFile(path, { focus: true });
 }
 
 /**
