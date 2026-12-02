@@ -1,9 +1,8 @@
 /** Menus of the Database tool window, laid out like IDEA's (New ▸, Copy/Paste ▸, SQL Scripts ▸ …). */
 import { choosePath } from "@/platform/choosePath";
-import { pluginDatabaseTableMenuItems } from "@/features/plugins/uiPoints";
 import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
-import { notifications } from "@/workbench/contributions";
+import { databaseTableMenuItems, notifications } from "@/workbench/contributions";
 import { fileSourceName, parseSourceUrl } from "./model";
 import { VENDORS, vendorById, vendorOf, vendorPreset, type DbVendor } from "./vendors";
 import { MAX_RECENT_VENDORS, readRecentVendors } from "./recentVendors";
@@ -208,7 +207,7 @@ export function nodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
     kind: node.table.kind,
     driver: sourceById(node.id)?.driver ?? "",
   }));
-  const plugins = pluginDatabaseTableMenuItems(tables);
+  const plugins = databaseTableMenuItems(tables);
   return plugins.length ? [...builtin, sep, ...plugins] : builtin;
 }
 
