@@ -8,6 +8,10 @@ use ide_core::{IdeError, IdeResult};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
+/// Launch argument naming the debugger to run (a toolchain's gdb or lldb-dap), which replaces
+/// the search: lldb-dap if its name says so, else GDB.
+pub const ADAPTER_COMMAND: &str = "__adapterCommand";
+
 /// Prefix of the error when none of them is there; the UI offers to install CodeLLDB on it.
 pub const NO_NATIVE_DEBUGGER: &str = "No C/C++ debugger found";
 
@@ -20,7 +24,16 @@ pub async fn choose(
     if config.adapter != "lldb-dap" || config.request != "launch" {
         return Ok(config);
     }
+    let chosen = config
+        .extra_json
+        .as_deref()
+        .and_then(|e| serde_json::from_str::<Value>(e).ok())
+        .and_then(|e| e[ADAPTER_COMMAND].as_str().map(PathBuf::from));
     let found = tokio::task::spawn_blocking(move || {
+        if let Some(chosen) = chosen {
+            let name = chosen.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+            return if name.contains("lldb-dap") { Found::LldbDap } else { Found::Gdb(chosen) };
+        }
         if lookup("lldb-dap").is_some() {
             return Found::LldbDap;
         }
@@ -152,6 +165,19 @@ mod tests {
         let config = choose(launch, only(&["codelldb"])).await.unwrap();
         assert_eq!(extra(&config)["sourceLanguages"], json!(["swift"]));
         assert_eq!(extra(&config)["swiftpm"]["product"], "app");
+    }
+
+    #[tokio::test]
+    async fn a_toolchain_debugger_replaces_the_search() {
+        let mut launch = cmake_launch();
+        launch.extra_json = Some(json!({"env": ["A=1"], ADAPTER_COMMAND: "/opt/mingw/bin/gdb.exe"}).to_string());
+        // lldb-dap is there, but the toolchain names its GDB (an unknown version is left to GDB).
+        let config = choose(launch, only(&["lldb-dap"])).await.unwrap();
+        assert_eq!(config.adapter, "gdb");
+        assert_eq!(extra(&config)[ADAPTER_COMMAND], "/opt/mingw/bin/gdb.exe", "kept for the adapter launch");
+        let mut launch = cmake_launch();
+        launch.extra_json = Some(json!({ADAPTER_COMMAND: "/opt/llvm/bin/lldb-dap"}).to_string());
+        assert_eq!(choose(launch, only(&[])).await.unwrap().adapter, "lldb-dap");
     }
 
     #[tokio::test]

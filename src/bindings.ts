@@ -433,6 +433,13 @@ export const commands = {
 	/**  Writes text locally, without WebView user-activation requirements. */
 	clipboardWriteText: (text: string) => typedError<null, IdeError>(__TAURI_INVOKE("clipboard_write_text", { text })),
 	closeProject: () => __TAURI_INVOKE<void>("close_project"),
+	/**
+	 *  Settings › CMake › Cache variables: the `CMakeCache.txt` of `build_dir` (relative to the
+	 *  project, or absolute), empty while that directory is not configured. Reading runs nothing.
+	 */
+	cmakeCache: (buildDir: string) => typedError<CacheEntry[], IdeError>(__TAURI_INVOKE("cmake_cache", { buildDir })),
+	/**  Reading the profiles runs nothing, so an untrusted project lists them too. */
+	cmakeProfiles: () => typedError<CMakeProfileList_Serialize, IdeError>(__TAURI_INVOKE("cmake_profiles")),
 	/**  Reads the report a coverage run left behind. */
 	coverageCollect: (report: CoverageReportSpec) => typedError<CoverageSuite, IdeError>(__TAURI_INVOKE("coverage_collect", { report })),
 	/**
@@ -2406,6 +2413,13 @@ export const commands = {
 	termSpawn: (options: TerminalOptions, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("term_spawn", { options, onOutput })),
 	termStoreImage: (id: TerminalId, data: IpcBytes, mime: string) => typedError<string, IdeError>(__TAURI_INVOKE("term_store_image", { id, data, mime })),
 	termWrite: (id: TerminalId, data: string) => typedError<null, IdeError>(__TAURI_INVOKE("term_write", { id, data })),
+	/**
+	 *  Settings › Toolchains: which executable each tool of `toolchain` resolves to, and its version.
+	 *  Only `--version` runs; the settings are IDE-wide, so no project needs to be trusted.
+	 */
+	toolchainCheck: (toolchain: Toolchain) => typedError<{ [key in string]: ToolCheck }, IdeError>(__TAURI_INVOKE("toolchain_check", { toolchain })),
+	/**  Settings › Toolchains: a toolchain for each MinGW / MSYS2 install found (Windows). */
+	toolchainsDetect: () => typedError<Toolchain[], IdeError>(__TAURI_INVOKE("toolchains_detect")),
 	/**
 	 *  Installs (or reinstalls) a tool into `<app-data>/tools`, streaming output through
 	 *  `on_event`. Cancel with `cancel_request(request)`.
@@ -5887,7 +5901,54 @@ export type ByteRange = {
 	total: number,
 };
 
-export type CMakeProfile = {
+/**  The presets a profile made from `CMakePresets.json` runs with. */
+export type CMakePresetRef = CMakePresetRef_Serialize | CMakePresetRef_Deserialize;
+
+/**  The presets a profile made from `CMakePresets.json` runs with. */
+export type CMakePresetRef_Deserialize = {
+	configure?: string,
+	/**  The first build preset of `configure`, used by `cmake --build --preset`. */
+	build?: string | null,
+	/**  The first test preset of `configure`, used by `ctest --preset`. */
+	test?: string | null,
+};
+
+/**  The presets a profile made from `CMakePresets.json` runs with. */
+export type CMakePresetRef_Serialize = {
+	configure: string,
+	/**  The first build preset of `configure`, used by `cmake --build --preset`. */
+	build?: string | null,
+	/**  The first test preset of `configure`, used by `ctest --preset`. */
+	test?: string | null,
+};
+
+export type CMakeProfile = CMakeProfile_Serialize | CMakeProfile_Deserialize;
+
+/**
+ *  Settings › CMake and the toolbar switcher: every profile, saved ones then presets (with
+ *  whether each is enabled), and why the presets file cannot be read, if it cannot.
+ */
+export type CMakeProfileList = CMakeProfileList_Serialize | CMakeProfileList_Deserialize;
+
+/**
+ *  Settings › CMake and the toolbar switcher: every profile, saved ones then presets (with
+ *  whether each is enabled), and why the presets file cannot be read, if it cannot.
+ */
+export type CMakeProfileList_Deserialize = {
+	profiles: CMakeProfile_Deserialize[],
+	presetsError: string | null,
+};
+
+/**
+ *  Settings › CMake and the toolbar switcher: every profile, saved ones then presets (with
+ *  whether each is enabled), and why the presets file cannot be read, if it cannot.
+ */
+export type CMakeProfileList_Serialize = {
+	profiles: CMakeProfile_Serialize[],
+	presetsError: string | null,
+};
+
+export type CMakeProfile_Deserialize = {
 	name?: string,
 	buildType?: string,
 	generator?: string,
@@ -5896,6 +5957,35 @@ export type CMakeProfile = {
 	buildDir?: string,
 	buildArgs?: string[],
 	env?: { [key in string]: string },
+	/**  `false` keeps the profile listed but unused (CLion's "Enable profile"). */
+	enabled?: boolean,
+	/**  Toolchain name (Settings › Toolchains); empty = the default (first) toolchain. */
+	toolchain?: string,
+	/**
+	 *  Set only on the profiles made from presets: configure with `cmake --preset`, and the
+	 *  generator and cache variables come from the preset.
+	 */
+	preset?: CMakePresetRef_Deserialize | null,
+};
+
+export type CMakeProfile_Serialize = {
+	name: string,
+	buildType: string,
+	generator: string,
+	cmakeArgs: string[],
+	/**  Empty uses cmake-build-<lowercase build type>. */
+	buildDir: string,
+	buildArgs: string[],
+	env: { [key in string]: string },
+	/**  `false` keeps the profile listed but unused (CLion's "Enable profile"). */
+	enabled: boolean,
+	/**  Toolchain name (Settings › Toolchains); empty = the default (first) toolchain. */
+	toolchain: string,
+	/**
+	 *  Set only on the profiles made from presets: configure with `cmake --preset`, and the
+	 *  generator and cache variables come from the preset.
+	 */
+	preset?: CMakePresetRef_Serialize | null,
 };
 
 /**  Absent profiles retain automatic discovery for existing projects. */
@@ -5903,12 +5993,51 @@ export type CMakeSettings = CMakeSettings_Serialize | CMakeSettings_Deserialize;
 
 /**  Absent profiles retain automatic discovery for existing projects. */
 export type CMakeSettings_Deserialize = {
-	profiles?: CMakeProfile[] | null,
+	profiles?: CMakeProfile_Deserialize[] | null,
+	/**
+	 *  `true` ignores `CMakePresets.json` / `CMakeUserPresets.json`; otherwise every visible
+	 *  configure preset whose condition holds is listed after the explicit profiles.
+	 */
+	ignorePresets?: boolean,
+	/**
+	 *  Configure presets (by name) enabled as profiles. As in CLion, a preset is listed but
+	 *  disabled until enabled here.
+	 */
+	enabledPresets?: string[],
+	/**
+	 *  The profile (by name) that build, run and debug use, as CLion's toolbar switcher;
+	 *  empty or unknown = the first enabled one.
+	 */
+	activeProfile?: string,
 };
 
 /**  Absent profiles retain automatic discovery for existing projects. */
 export type CMakeSettings_Serialize = {
-	profiles?: CMakeProfile[] | null,
+	profiles?: CMakeProfile_Serialize[] | null,
+	/**
+	 *  `true` ignores `CMakePresets.json` / `CMakeUserPresets.json`; otherwise every visible
+	 *  configure preset whose condition holds is listed after the explicit profiles.
+	 */
+	ignorePresets: boolean,
+	/**
+	 *  Configure presets (by name) enabled as profiles. As in CLion, a preset is listed but
+	 *  disabled until enabled here.
+	 */
+	enabledPresets: string[],
+	/**
+	 *  The profile (by name) that build, run and debug use, as CLion's toolbar switcher;
+	 *  empty or unknown = the first enabled one.
+	 */
+	activeProfile: string,
+};
+
+export type CacheEntry = {
+	name: string,
+	/**  `BOOL`, `STRING`, `PATH`, `FILEPATH`… */
+	kind: string,
+	value: string,
+	help: string,
+	advanced: boolean,
 };
 
 /**
@@ -16049,6 +16178,8 @@ export type Settings_Deserialize = {
 	/**  Build, Execution, Deployment › Run Targets. */
 	runTargets?: RunTarget[],
 	cmake?: CMakeSettings_Deserialize,
+	/**  Build, Execution, Deployment › Toolchains; the first is the default. */
+	toolchains?: Toolchain[],
 	/**  Settings › Agents. */
 	agents?: AgentSettings_Deserialize,
 	/**  Agents › MCP Server (global only). */
@@ -16130,6 +16261,8 @@ export type Settings_Serialize = {
 	/**  Build, Execution, Deployment › Run Targets. */
 	runTargets: RunTarget[],
 	cmake: CMakeSettings_Serialize,
+	/**  Build, Execution, Deployment › Toolchains; the first is the default. */
+	toolchains: Toolchain[],
 	/**  Settings › Agents. */
 	agents: AgentSettings_Serialize,
 	/**  Agents › MCP Server (global only). */
@@ -17131,6 +17264,16 @@ export type ToolCallDisplay =
 "each";
 
 /**
+ *  One tool of a toolchain as Settings › Toolchains shows it: the executable used (chosen, from the
+ *  MinGW directory, else found on `PATH`) and its version, or why it cannot be used.
+ */
+export type ToolCheck = {
+	path: string | null,
+	version: string | null,
+	problem: string | null,
+};
+
+/**
  *  Tools › Download sources: mirrors the installer tries, in order, when `github.com` is slow
  *  or unreachable.
  * 
@@ -17225,6 +17368,32 @@ export type ToolUpdate = {
 	/**  The version installing the tool again would get. */
 	latest: string,
 };
+
+/**
+ *  Build, Execution, Deployment › Toolchains (IDE-wide, as in CLion). Empty fields are
+ *  detected: from the MinGW directory, else from `PATH`.
+ */
+export type Toolchain = {
+	name?: string,
+	kind?: ToolchainKind,
+	/**  The MinGW directory (the one holding `bin`). */
+	path?: string,
+	cmake?: string,
+	/**  `CMAKE_MAKE_PROGRAM`: make, mingw32-make or ninja. */
+	buildTool?: string,
+	cCompiler?: string,
+	cxxCompiler?: string,
+	debugger?: string,
+};
+
+export type ToolchainKind = 
+/**  Tools from the chosen paths, else from `PATH`. */
+"system" | 
+/**
+ *  A MinGW / MSYS2 directory: its `bin` goes first on `PATH`, with gcc, g++,
+ *  mingw32-make and gdb from there.
+ */
+"mingw";
 
 /**  Something the user must know to read the trace correctly. */
 export type TraceBanner = { kind: "truncated"; dropped: number } | 

@@ -19,6 +19,7 @@ import { ToggleNumber } from "./workflowControls";
 import dataViewStyles from "./DebuggerDataViews.module.css";
 
 const CMakeProfiles = lazyPage("build.cmake", () => import("./cmake").then((m) => m.CMakeProfiles));
+const Toolchains = lazyPage("build.toolchains", () => import("./toolchains").then((m) => m.Toolchains));
 const GradlePage = lazyPage("build.gradle", () => import("../languages/LanguagePages").then((m) => m.GradlePage));
 const MavenPage = lazyPage("build.maven", () => import("../languages/LanguagePages").then((m) => m.MavenPage));
 
@@ -239,10 +240,22 @@ export const EXECUTION_PAGES: PageSpec[] = [
       "Build type",
       "CMake arguments",
       "Build directory",
-      "Build arguments",
-      "Environment variables",
+      "CMake options",
+      "Build options",
+      "Enable profile",
+      "Toolchain",
+      "Presets",
+      "Environment",
     ],
     component: CMakeProfiles,
+  },
+  {
+    id: "build.toolchains",
+    title: "Toolchains",
+    group: BUILD_GROUP,
+    order: 356.5,
+    keywords: ["MinGW", "MSYS2", "compiler", "gcc", "clang", "make", "ninja", "gdb", "debugger", "CMake", "C++"],
+    component: Toolchains,
   },
   {
     id: "build.gradle",

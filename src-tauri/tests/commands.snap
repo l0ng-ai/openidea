@@ -140,6 +140,8 @@ clipboard_text                               always             desktop      bin
 clipboard_write_image                        always             desktop      bindings async
 clipboard_write_text                         always             desktop      bindings async
 close_project                                always             project_host bindings spawn
+cmake_cache                                  always             project_host bindings async
+cmake_profiles                               always             project_host bindings async
 coverage_collect                             trusted            project_host bindings async
 coverage_import                              always             project_host bindings async
 coverage_prepare                             trusted            project_host bindings async
@@ -800,6 +802,8 @@ term_resize                                  always             project_host bin
 term_spawn                                   always             project_host bindings async
 term_store_image                             always             project_host bindings async
 term_write                                   always             project_host bindings sync
+toolchain_check                              always             project_host bindings async
+toolchains_detect                            always             project_host bindings async
 tools_install                                outside_restricted project_host bindings async
 tools_list                                   outside_restricted project_host bindings async
 tools_uninstall                              outside_restricted project_host bindings async
