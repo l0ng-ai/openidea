@@ -25,7 +25,7 @@ import {
 import { useVimMode, type VimModeState } from "./mode";
 import { resolveActionId, type RcCommand, type SetOp } from "./rc";
 import { useVimSettings } from "./settings";
-import { mapFunctionTextObjects } from "./textObjects";
+import { defineFunctionTextObjects } from "./textObjects";
 import { resetLineNumberOptions } from "./lineNumbers";
 export { setLineNumberOptionsActive } from "./lineNumbers";
 
@@ -523,7 +523,7 @@ export function defineExCommands() {
   Vim.defineEx("wq", "wq", saveThenClose);
   Vim.defineEx("xit", "x", saveThenClose);
   Vim.defineEx("action", "action", (_cm, params) => void runIdeAction(params.args?.[0]));
-  mapFunctionTextObjects();
+  defineFunctionTextObjects();
 }
 
 /**
@@ -608,8 +608,6 @@ export function applyRcCommands(commands: readonly RcCommand[]): string[] {
   Vim.mapclear();
   resetLineNumberOptions();
   shadowLeaderBuiltins(commands);
-  // `mapclear` drops them with the user mappings; before those, which may remap them.
-  mapFunctionTextObjects();
   const problems: string[] = [];
   for (const c of commands) {
     try {
