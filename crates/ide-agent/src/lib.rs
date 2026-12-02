@@ -156,7 +156,7 @@ const REPLAY_GRACE: Duration = Duration::from_millis(300);
 const TURN_GRACE: Duration = Duration::from_millis(100);
 /// A session open can arrive before the agent finishes activating its plugins and MCP
 /// servers (OpenCode: "Location plugins did not finish activating"). That is a transient
-/// startup race: retry within this window instead of failing the task. Covers a cold start.
+/// startup race. The window bounds the session-open requests and the waits between them.
 const WARMUP_WINDOW: Duration = Duration::from_secs(30);
 /// First wait before retrying a session open the agent answered with "still starting up".
 const WARMUP_DELAY: Duration = Duration::from_millis(500);
@@ -5179,34 +5179,39 @@ impl Task {
         method: &str,
         params: Value,
     ) -> Result<Value, RpcError> {
-        let mut result = peer.request(method, params.clone(), None).await;
-        if !*tried_auth
-            && let Err(RpcError::Server { code, ref message, .. }) = result
-            && acp::auth_required(code, message)
-            && let Some(method_id) = init.agent_auth_method()
-        {
-            *tried_auth = true;
-            match peer.request::<_, Value>("authenticate", json!({ "methodId": method_id }), None).await {
-                Ok(_) => result = peer.request(method, params.clone(), None).await,
-                Err(e) => tracing::debug!(task = %self.id, method_id, error = %e, "agent authenticate failed"),
-            }
-        }
-        let deadline = tokio::time::Instant::now() + WARMUP_WINDOW;
+        let mut deadline = tokio::time::Instant::now() + WARMUP_WINDOW;
         let mut delay = WARMUP_DELAY;
         loop {
-            let warming = match &result {
-                Err(RpcError::Server { code, message, data }) => acp::service_warming_up(*code, message, data.as_ref()),
-                _ => false,
+            let result = tokio::time::timeout_at(deadline, peer.request(method, &params, None))
+                .await
+                .unwrap_or(Err(RpcError::Timeout));
+            let Err(error) = &result else {
+                return result;
             };
-            if !warming || peer.is_closed() || tokio::time::Instant::now() + delay > deadline {
-                break;
+            if !*tried_auth
+                && let RpcError::Server { code, message, .. } = error
+                && acp::auth_required(*code, message)
+                && let Some(method_id) = init.agent_auth_method()
+            {
+                *tried_auth = true;
+                let auth = peer.request::<_, Value>("authenticate", json!({ "methodId": method_id }), None);
+                match tokio::time::timeout(WARMUP_WINDOW, auth).await.unwrap_or(Err(RpcError::Timeout)) {
+                    Ok(_) => {
+                        deadline = tokio::time::Instant::now() + WARMUP_WINDOW;
+                        delay = WARMUP_DELAY;
+                        continue;
+                    }
+                    Err(e) => tracing::debug!(task = %self.id, method_id, error = %e, "agent authenticate failed"),
+                }
+                return result;
+            }
+            if !acp::service_warming_up(error) || peer.is_closed() || tokio::time::Instant::now() + delay >= deadline {
+                return result;
             }
             tracing::info!(task = %self.id, method, "agent still starting up; retrying session open in {delay:?}");
             tokio::time::sleep(delay).await;
             delay = (delay * 2).min(WARMUP_MAX_DELAY);
-            result = peer.request(method, params.clone(), None).await;
         }
-        result
     }
 
     async fn ensure_session(self: &Arc<Self>, epoch: u64) -> Result<Live, String> {
@@ -5466,20 +5471,14 @@ impl Task {
                         if let Some(message) = self.sign_in_error(&e, Some(&sign_in_message)) {
                             return Err(SessionOpenError { message, allow_acp_fallback: false });
                         }
-                        // A writer conflict is temporary: retrying must retain the original session ID.
-                        if spec.driver == provider::Driver::Codex
-                            && matches!(&e, RpcError::Server { message, .. } if message.contains("already has an active writer"))
+                        // Warm-up, timeouts and writer conflicts can clear before the next attempt.
+                        let writer_conflict = spec.driver == provider::Driver::Codex
+                            && matches!(&e, RpcError::Server { message, .. } if message.contains("already has an active writer"));
+                        if acp::service_warming_up(&e)
+                            || matches!(e, RpcError::Timeout)
+                            || writer_conflict
+                            || pending_model.is_some()
                         {
-                            return Err(SessionOpenError {
-                                message: format!(
-                                    "Couldn't reopen this conversation's {} session: {}",
-                                    spec.name,
-                                    self.describe(e)
-                                ),
-                                allow_acp_fallback: false,
-                            });
-                        }
-                        if pending_model.is_some() {
                             return Err(SessionOpenError {
                                 message: format!(
                                     "Couldn't reopen this conversation's {} session: {}",
@@ -5831,6 +5830,7 @@ impl Task {
 
     /// A user-facing message for a failed request, with the agent's last stderr lines when it died.
     fn describe(&self, e: RpcError) -> String {
+        let warming = acp::service_warming_up(&e);
         match e {
             RpcError::Closed => {
                 let tail: Vec<String> = self.stderr.lock().iter().cloned().collect();
@@ -5840,14 +5840,15 @@ impl Task {
                     format!("The agent process exited:\n{}", tail.join("\n"))
                 }
             }
-            RpcError::Server { code, message, data } => {
+            RpcError::Server { message, data, .. } => {
                 let text = with_details(message, data.as_ref());
-                if acp::service_warming_up(code, &text, data.as_ref()) {
+                if warming {
                     format!("{text}\n\nThe agent hasn't finished starting up. Try again in a moment.")
                 } else {
                     text
                 }
             }
+            RpcError::Timeout => "The agent timed out. Try again in a moment.".into(),
             e => e.to_string(),
         }
     }

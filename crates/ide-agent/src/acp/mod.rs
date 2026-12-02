@@ -58,11 +58,11 @@ pub(crate) fn auth_required(code: i64, message: &str) -> bool {
 /// (`ServiceUnavailableError`, "Location plugins did not finish activating") and reports
 /// an unavailable server as `ServerUnavailable`. Both arrive as internal errors naming
 /// the cause in `data.errorName`; retrying them once activation completes succeeds.
-pub(crate) fn service_warming_up(code: i64, message: &str, data: Option<&Value>) -> bool {
-    if code != codes::INTERNAL_ERROR {
+pub(crate) fn service_warming_up(error: &RpcError) -> bool {
+    let RpcError::Server { code: codes::INTERNAL_ERROR, message, data } = error else {
         return false;
-    }
-    if let Some(name) = data.and_then(|d| d.get("errorName")).and_then(Value::as_str)
+    };
+    if let Some(name) = data.as_ref().and_then(|d| d.get("errorName")).and_then(Value::as_str)
         && matches!(name, "ServiceUnavailableError" | "ServerUnavailable")
     {
         return true;

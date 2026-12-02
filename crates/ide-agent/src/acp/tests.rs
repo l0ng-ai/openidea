@@ -79,7 +79,7 @@ fn service_warming_up_matches_opencode_startup_races_only() {
         (AUTH_REQUIRED, "Authentication required", None, false),
     ] {
         assert_eq!(
-            service_warming_up(code, message, data.as_ref()),
+            service_warming_up(&RpcError::Server { code, message: message.into(), data: data.clone() }),
             expected,
             "code={code}, message={message:?}, data={data:?}"
         );
