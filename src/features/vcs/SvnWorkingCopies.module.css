@@ -22,7 +22,7 @@
 .fields {
   display: grid;
   grid-template-columns: max-content 1fr;
-  gap: 2px 16px;
+  gap: var(--space-0-5) var(--space-4);
   margin: 0 0 6px;
 }
 .field {
@@ -44,5 +44,5 @@
 .actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 16px;
+  gap: var(--space-1) var(--space-4);
 }
