@@ -543,6 +543,7 @@ notebook_undo                                always             project_host bin
 notebook_variables                           trusted            project_host bindings async
 open_project                                 always             project_host bindings async
 path_completions                             always             project_host bindings async
+php_route_sources                            trusted            desktop      bindings async
 plots_delete                                 always             project_host bindings async
 plugin_activation_event                      trusted            desktop      bindings async
 plugin_answer_clipboard                      trusted            project_host bindings sync
@@ -785,10 +786,14 @@ structural_validate                          always             project_host bin
 svn_accept_incoming_delete                   trusted            project_host bindings async
 svn_checkout                                 always             project_host bindings async
 svn_cleanup                                  trusted            project_host bindings async
+svn_eligible_revisions                       trusted            project_host bindings async
 svn_lock                                     trusted            project_host bindings async
+svn_merge                                    trusted            project_host bindings async
+svn_merge_sources                            trusted            project_host bindings async
 svn_properties                               trusted            project_host bindings async
 svn_relocate                                 trusted            project_host bindings async
 svn_repository_info                          trusted            project_host bindings async
+svn_revert_revision                          trusted            project_host bindings async
 svn_set_property                             trusted            project_host bindings async
 svn_unlock                                   trusted            project_host bindings async
 svn_version                                  always             project_host bindings async

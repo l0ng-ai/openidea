@@ -762,6 +762,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 "subversion",
                 "Subversion",
                 vec![
+                    act("svn.merge", "Merge From…"),
                     act("svn.cleanup", "Cleanup"),
                     act("svn.lock", "Lock…"),
                     act("svn.unlock", "Unlock"),
@@ -856,6 +857,8 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 act("deployment.downloadFromDefault", "Download from Default Server"),
                 act("deployment.downloadFrom", "Download from…"),
                 act("deployment.syncWith", "Sync with Deployed…"),
+                act("deployment.compareWithDefault", "Compare with Deployed Version"),
+                act("deployment.compareWith", "Compare with Deployed Version on…"),
                 act("deployment.deleteFromServer", "Delete from Server"),
                 SEP,
                 act("deployment.toggleAutoUpload", "Automatic Upload"),

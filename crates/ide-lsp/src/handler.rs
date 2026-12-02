@@ -618,10 +618,25 @@ impl ClientHandler {
         let list = params.get(key).or_else(|| params.get("unregistrations")).and_then(Value::as_array);
         let mut caps = run.caps.write();
         let mut watchers_changed = false;
+        // Its registrations by document selector name the documents it is sent, and leave
+        // the capabilities it started with alone.
+        let selective = self.server.config.dynamic_documents;
+        let mut documents_changed = false;
         for reg in list.into_iter().flatten() {
             let Some(method) = reg.get("method").and_then(Value::as_str) else { continue };
+            let id = reg.get("id").and_then(Value::as_str).unwrap_or_default();
+            if selective && method.starts_with("textDocument/") {
+                let mut documents = run.documents.write();
+                let kept = match register {
+                    true => documents.register(id, method, reg.get("registerOptions")),
+                    false => documents.unregister(id),
+                };
+                if kept {
+                    documents_changed = true;
+                    continue;
+                }
+            }
             if method == "workspace/didChangeWatchedFiles" {
-                let id = reg.get("id").and_then(Value::as_str).unwrap_or_default();
                 let mut watchers = run.watchers.write();
                 if register {
                     watchers.register(id, reg.get("registerOptions"));
@@ -644,6 +659,9 @@ impl ClientHandler {
         drop(caps);
         if watchers_changed {
             mgr.file_watch_roots_changed();
+        }
+        if documents_changed {
+            mgr.document_selectors_changed();
         }
     }
 }
