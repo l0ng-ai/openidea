@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { registerAction } from "@/platform/actions";
 import { ServerStatus } from "./ServerStatus";
 import { useServers, type ServerEntry } from "./servers";
+import { useToolUpdates } from "@/workbench/contributions";
 
 const ISSUE_49 =
   "jdtls needs JDK 25 or newer to run (found JDK 8, 17, 21). Download JDK 25, or pick an installed one in Settings › Languages & Frameworks › Java › Language Server › JDK (it restarts automatically); the project can still target an older Java version.";
@@ -10,9 +11,35 @@ const ISSUE_49 =
 const server = (status: ServerEntry["status"], message: string | null): ServerEntry =>
   ({ id: 1, name: "jdtls", status, message, languages: ["Java"], root: null }) as unknown as ServerEntry;
 
-afterEach(() => useServers.setState({ servers: new Map() }));
+afterEach(() => {
+  useServers.setState({ servers: new Map() });
+  useToolUpdates.setState({ latest: {} });
+});
 
 describe("Language server status popup", () => {
+  it("marks a server with a newer version and updates it from its row (#7365)", () => {
+    const install = vi.fn();
+    const off = registerAction({ id: "tools.install", title: "Install", run: ({ arg }) => install(arg) });
+    useServers.setState({ servers: new Map([[1 as never, server("ready", null)]]) });
+    useToolUpdates.setState({ latest: { jdtls: "1.64.0" } });
+    render(<ServerStatus />);
+    expect(screen.getByLabelText("Language server updates are available")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Language servers/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Update jdtls" }));
+    expect(install).toHaveBeenCalledWith("jdtls");
+    off();
+  });
+
+  it("shows no update mark without one", () => {
+    const off = registerAction({ id: "tools.install", title: "Install", run: () => {} });
+    useServers.setState({ servers: new Map([[1 as never, server("ready", null)]]) });
+    render(<ServerStatus />);
+    expect(screen.queryByLabelText("Language server updates are available")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Language servers/ }));
+    expect(screen.queryByRole("button", { name: "Update jdtls" })).toBeNull();
+    off();
+  });
+
   it("offers Download JDK N when jdtls can't start for want of a JDK", () => {
     const run = vi.fn();
     const off = registerAction({ id: "java.downloadJdk", title: "Download JDK…", run: ({ arg }) => run(arg) });

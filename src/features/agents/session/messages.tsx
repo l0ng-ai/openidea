@@ -16,6 +16,7 @@ import styles from "../Session.module.css";
 import { SubmitButton } from "../SubmitButton";
 import { useAgentSettings } from "../agentSettings";
 import { messageTokens, parseMention } from "../composerModel";
+import { prependImagePrompt } from "../composerImages";
 import { formatDuration, formatSentAt, userMessageText } from "../conversation";
 import { isSignInErrorMessage, useAgentErrorText } from "../loginHint";
 import { isBusy, recoveryDividerLabel, type ReplyTimes, type ReplyTurn } from "../model";
@@ -284,9 +285,8 @@ function AgentErrorEntry({ task, message }: { task: AgentTask; message: string }
       if (target && original) {
         const draft = composerDraft(task.id);
         updateComposer(target, {
-          text: [original.text, draft.text].filter(Boolean).join("\n"),
+          ...prependImagePrompt(draft, original),
           files: [...original.files, ...draft.files],
-          images: [...original.images, ...draft.images],
         });
       }
     } catch (error) {

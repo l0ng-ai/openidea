@@ -34,6 +34,7 @@ import "./go";
 import "./java";
 import "./javascript";
 import "./cpp";
+import "./razor";
 
 const semanticBackoff = featureBackoff();
 
