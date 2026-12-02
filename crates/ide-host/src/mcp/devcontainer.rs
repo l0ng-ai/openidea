@@ -487,7 +487,7 @@ async fn start(call: Call) -> IdeResult<Output> {
         .blocking(move || crate::ops::devcontainer::check_requirements(&folder, &config_path, &DockerEndpoint::Default))
         .await?;
     for shortfall in requirements.shortfalls {
-        detail.push_str("\n");
+        detail.push('\n');
         detail.push_str(&shortfall.message);
     }
     call.confirm(if rebuild { "Rebuild dev container" } else { "Start dev container" }, Some(detail)).await?;
