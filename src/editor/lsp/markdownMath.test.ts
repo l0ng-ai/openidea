@@ -5,9 +5,11 @@ import { mathExtension } from "./markdownMath";
 import { renderMath } from "./renderMarkdownMath";
 
 const marked = new Marked({ gfm: true, breaks: false }).use(mathExtension());
+/** As LSP hovers parse: see `markdownParser.ts`. */
+const hoverMarked = new Marked({ gfm: true, breaks: false }).use(mathExtension({ strictBrackets: true }));
 
-function parseSafe(md: string): HTMLElement {
-  const html = marked.parse(md, { async: false }) as string;
+function parseSafe(md: string, parser = marked): HTMLElement {
+  const html = parser.parse(md, { async: false }) as string;
   const root = DOMPurify.sanitize(html, {
     USE_PROFILES: { html: true },
     ADD_ATTR: ["data-math"],
@@ -110,9 +112,16 @@ describe("markdown LaTeX math", () => {
   });
 
   describe("escaped brackets from LSP hovers", () => {
+    const parseHover = (md: string) => parseSafe(md, hoverMarked);
+
+    it("keeps unpadded bracket math elsewhere (agents, Markdown files)", () => {
+      expect(parseSafe("\\[x^2\\]").querySelector(".katex-display")).not.toBeNull();
+      expect(parseHover("\\[x^2\\]").querySelector(".katex")).toBeNull();
+    });
+
     it("keeps the basedpyright str signature literal (#7454)", () => {
       const md = "str(bytes\\_or\\_buffer\\[, encoding\\[, errors\\]\\]) -&gt; str";
-      const root = parseSafe(md);
+      const root = parseHover(md);
       expect(root.querySelector(".katex")).toBeNull();
       expect(root.textContent?.trim()).toBe("str(bytes_or_buffer[, encoding[, errors]]) -> str");
     });
@@ -122,20 +131,20 @@ describe("markdown LaTeX math", () => {
       ["nested", "f(a\\[, b\\[, c\\]\\])", "f(a[, b[, c]])"],
       ["single unpadded line", "\\[x\\]", "[x]"],
     ])("stays text: %s", (_n, md, expected) => {
-      const root = parseSafe(md);
+      const root = parseHover(md);
       expect(root.querySelector(".katex")).toBeNull();
       expect(root.textContent?.trim()).toBe(expected);
     });
 
     it("still renders padded inline, multi-line, and neighbouring real math", () => {
-      const root = parseSafe("a \\[ x^2 \\] b $y$ and \\(z\\)\n\n\\[\nq\n\\]\n\nlist\\[int\\]");
+      const root = parseHover("a \\[ x^2 \\] b $y$ and \\(z\\)\n\n\\[\nq\n\\]\n\nlist\\[int\\]");
       expect(root.querySelectorAll(".katex")).toHaveLength(4);
       expect(root.querySelectorAll(".katex-display")).toHaveLength(2);
       expect([...root.querySelectorAll("p")].at(-1)!.textContent).toBe("list[int]");
     });
 
     it("leaves code spans and fences alone", () => {
-      const root = parseSafe("`f(a\\[, b\\])`\n\n```\n\\[ x \\]\n```");
+      const root = parseHover("`f(a\\[, b\\])`\n\n```\n\\[ x \\]\n```");
       expect(root.querySelector(".katex")).toBeNull();
       expect(root.querySelector("p > code")?.textContent).toBe("f(a\\[, b\\])");
       expect(root.querySelector("pre")?.textContent).toBe("\\[ x \\]\n");
