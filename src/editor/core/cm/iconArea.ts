@@ -138,7 +138,28 @@ const areaGutter = gutter({
   },
 });
 
+/**
+ * The size of a gutter icon, as IDEA scales its gutter icons with the editor font: 14px at the
+ * default 13px font, one px larger than the font when zoomed, within 10..32px so icons stay
+ * clickable when zoomed out and don't crowd the code when zoomed in. Whole px, so SVGs stay crisp.
+ */
+export const GUTTER_ICON_SIZE = "clamp(10px, calc(var(--openidea-editor-font-size, var(--fs-code)) + 1px), 32px)";
+const iconSize = "var(--openidea-gutter-icon-size, 14px)";
+const smallIcon = `calc(${iconSize} * 6 / 7)`;
+/** The gutters of icons: this area, and the run columns of `.http`, GraphQL and database consoles. */
+const iconGutters = [
+  ".cm-openidea-iconArea",
+  ".cm-openidea-gutter-http",
+  ".cm-openidea-gutter-graphql",
+  ".cm-openidea-db-gutter",
+];
+
 const areaTheme = EditorView.baseTheme({
+  // On the editor, so every gutter (and the icons' wrappers in feature CSS) reads one size.
+  "&": { "--openidea-gutter-icon-size": GUTTER_ICON_SIZE },
+  // Icon markup carries a fixed 14px (12px for the plain play glyph, see `gutterIconMarkup`).
+  [iconGutters.map((g) => `${g} svg[width="14"]`).join(", ")]: { width: iconSize, height: iconSize },
+  [iconGutters.map((g) => `${g} svg[width="12"]`).join(", ")]: { width: smallIcon, height: smallIcon },
   ".cm-openidea-iconArea .cm-gutterElement": {
     display: "flex",
     alignItems: "center",
@@ -152,7 +173,7 @@ const areaTheme = EditorView.baseTheme({
   },
   // The spacer's icons are laid out as the line's own.
   ".cm-openidea-iconAreaSpacer": { display: "contents" },
-  ".cm-openidea-iconSpacer": { display: "inline-block", width: "14px" },
+  ".cm-openidea-iconSpacer": { display: "inline-block", width: iconSize },
 });
 
 /** Installed in every editor; empty (no width) while no source has markers or reserves room. */

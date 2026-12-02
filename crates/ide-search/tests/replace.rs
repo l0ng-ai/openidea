@@ -51,7 +51,11 @@ impl FakeDocs {
 }
 
 impl ReplaceHost for FakeDocs {
-    fn edit_file(&self, path: &Path, compute: &mut dyn FnMut(&str) -> IdeResult<Vec<TextEdit>>) -> IdeResult<u32> {
+    fn edit_file(
+        &self,
+        path: &Path,
+        compute: &mut dyn FnMut(&str) -> IdeResult<Vec<TextEdit>>,
+    ) -> IdeResult<(u32, bool)> {
         let mut files = self.files.lock().unwrap();
         let text = files.get(path).cloned().ok_or_else(|| IdeError::not_found("no such file"))?;
         let edits = compute(&text)?;
@@ -62,7 +66,7 @@ impl ReplaceHost for FakeDocs {
         if let Some(c) = &self.cancel_after_first {
             c.cancel();
         }
-        Ok(edits.len() as u32)
+        Ok((edits.len() as u32, false))
     }
 }
 
@@ -125,7 +129,10 @@ fn replace_files_one_step_per_file_with_progress() {
     assert_eq!(docs.text("a"), "bar bar");
     assert_eq!(docs.text("c"), "x bar");
     assert_eq!(*docs.steps.lock().unwrap(), vec![(PathBuf::from("a"), 2), (PathBuf::from("c"), 1)]);
-    assert_eq!((summary.files, summary.replacements, summary.failed, summary.cancelled), (2, 3, 1, false));
+    assert_eq!(
+        (summary.files, summary.replacements, summary.failed, summary.unsaved, summary.cancelled),
+        (2, 3, 1, 0, false)
+    );
     let events = events.lock().unwrap();
     assert_eq!(events.len(), 4);
     assert!(matches!(&events[0], ReplaceEvent::File { replacements: 2, done: 1, total: 4, .. }));

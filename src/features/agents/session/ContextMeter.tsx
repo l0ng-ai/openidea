@@ -395,15 +395,15 @@ function BreakdownGroup({
       </div>
       <ul className={styles.contextBreakdownList}>
         {items.map((c) => {
-          const isMemoryLink = c.name === "Memory files" && !!onSelectMemory;
+          const action = c.name === "Memory files" ? onSelectMemory : undefined;
           return (
             <li
               key={c.name}
               className={styles.contextBreakdownRow}
               {...tooltipAttrs(tx("{tokens} tokens").replace("{tokens}", c.tokens.toLocaleString()), undefined, true)}
             >
-              {isMemoryLink ? (
-                <button type="button" className={styles.contextBreakdownLink} onClick={onSelectMemory}>
+              {action ? (
+                <button type="button" className={styles.contextBreakdownLink} onClick={action}>
                   {tx(c.name)}
                 </button>
               ) : (

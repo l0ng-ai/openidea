@@ -4,7 +4,7 @@
 //! Tauri adapters of project-host commands are derived from their `ide-host` declarations. No
 //! domain logic lives here.
 // `commands::catalogue!` recurses once per command, so the limit grows with the command count.
-#![recursion_limit = "512"]
+#![recursion_limit = "1024"]
 
 mod application_focus;
 #[cfg(target_os = "macos")]
@@ -49,6 +49,7 @@ mod windows_error_mode;
 mod windows_webview_keys;
 #[cfg(windows)]
 mod windows_webview_recovery;
+mod xcode_icon;
 
 use parking_lot::Mutex;
 use state::AppState;
@@ -100,6 +101,9 @@ pub fn run() {
     if let Some(project) = ide_mcp::stdio_request(&std::env::args().collect::<Vec<_>>()) {
         let app_data = ide_host::data_dirs::data_dir(&context.config().identifier).unwrap_or_default();
         std::process::exit(ide_mcp::stdio::run(&ide_mcp::discovery_path(&app_data), project));
+    }
+    if std::env::args().skip(1).any(|a| a == "--scheduler") {
+        std::process::exit(run_headless_scheduler(&context.config().identifier));
     }
     // The `openidea` command: answer and exit, no UI.
     if let Some(code) = cli::run(&context.config().identifier) {
@@ -320,7 +324,13 @@ pub fn run() {
                     #[cfg(target_os = "macos")]
                     if let Some(w) = window.try_state::<WindowsState>() {
                         let settings = ide_host::ops::project::settings_get(&state.host, window.label());
-                        w.keep_alive.store(settings.general.close_without_welcome, std::sync::atomic::Ordering::SeqCst);
+                        let keep_for_automations = settings.agents.automations.auto_start_service
+                            && settings.agents.automations.keep_alive_in_background
+                            && state.host.automations.has_enabled_schedules();
+                        w.keep_alive.store(
+                            settings.general.close_without_welcome || keep_for_automations,
+                            std::sync::atomic::Ordering::SeqCst,
+                        );
                     }
                     let reason = match window.try_state::<WindowsState>() {
                         Some(w) if w.restart_requested() => ide_agent::AgentShutdownReason::Restart,
@@ -468,4 +478,77 @@ pub(crate) fn dispatch_menu_action(app: &tauri::AppHandle, id: &str) {
             _ => {}
         },
     }
+}
+
+fn run_headless_scheduler(identifier: &str) -> i32 {
+    logging::init(identifier);
+    let _ = ide_host::shell_env::inherit_login_shell_path(identifier);
+    let Ok(config_dir) = ide_host::data_dirs::config_dir(identifier) else { return 1 };
+    let Ok(data_dir) = ide_host::data_dirs::data_dir(identifier) else { return 1 };
+    let Ok(local_data_dir) = ide_host::data_dirs::startup_local_data_dir(identifier) else { return 1 };
+    let _ = std::fs::create_dir_all(&config_dir);
+    let _ = std::fs::create_dir_all(&data_dir);
+    let _ = std::fs::create_dir_all(&local_data_dir);
+    ide_tools::extend_process_path(&local_data_dir);
+    let Ok(languages) = ide_language::LanguageRegistry::load(Some(&config_dir.join("languages"))) else {
+        return 1;
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
+    runtime.block_on(async move {
+        let host = Arc::new(ide_host::Host::new(ide_host::HostConfig {
+            config_dir,
+            data_dir,
+            local_data_dir,
+            languages: Arc::new(languages),
+            syntax: Arc::default(),
+            sink_for: Box::new(|_| Arc::new(ide_core::NullSink)),
+            owner: |w| w,
+            runtime: tokio::runtime::Handle::current(),
+            project_environment: false,
+        }));
+        host.mcp.apply(&host);
+        host.automations.set_headless_worker_mode(true);
+        host.automations.start(&host);
+        let mut idle_ticks = 0u32;
+        let mut check = tokio::time::interval(std::time::Duration::from_secs(5));
+        #[cfg(unix)]
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM listener");
+        loop {
+            #[cfg(unix)]
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => break,
+                _ = terminate.recv() => break,
+                _ = check.tick() => {}
+            }
+            #[cfg(not(unix))]
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => break,
+                _ = check.tick() => {}
+            }
+            let service_enabled = ide_workspace::SettingsStore::load(&host.config_dir, None)
+                .effective()
+                .agents
+                .automations
+                .auto_start_service;
+            let running = host.automations.has_running_runs();
+            if host.automations.worker_stop_requested() || !service_enabled {
+                if !running {
+                    break;
+                }
+            } else if host.automations.has_enabled_schedules() || running {
+                idle_ticks = 0;
+            } else {
+                idle_ticks += 1;
+                if idle_ticks >= 3 {
+                    break;
+                }
+            }
+        }
+        host.automations.stop();
+        host.shutdown_notebooks_on_exit();
+        host.stop_processes_on_exit();
+        host.mcp.stop(&host);
+        0
+    })
 }

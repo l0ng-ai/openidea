@@ -57,6 +57,9 @@ pub struct ReplaceSummary {
     pub files: u32,
     pub replacements: u32,
     pub failed: u32,
+    /// Files changed in the editor but not saved because the file changed on disk first;
+    /// counted in `files` too.
+    pub unsaved: u32,
     pub cancelled: bool,
     pub elapsed_ms: u32,
 }
@@ -72,9 +75,14 @@ pub struct ReplacePreview {
 
 /// Where replacements are applied. `compute` receives the file's current text
 /// (unsaved editor buffer included) and returns the edits for it; the host
-/// applies them atomically and returns how many it applied.
+/// applies them atomically and returns how many it applied, and whether they were left
+/// unsaved because the file changed on disk.
 pub trait ReplaceHost: Sync {
-    fn edit_file(&self, path: &Path, compute: &mut dyn FnMut(&str) -> IdeResult<Vec<TextEdit>>) -> IdeResult<u32>;
+    fn edit_file(
+        &self,
+        path: &Path,
+        compute: &mut dyn FnMut(&str) -> IdeResult<Vec<TextEdit>>,
+    ) -> IdeResult<(u32, bool)>;
 }
 
 /// IDEA's "Preserve case": `FOO` → upper-cases the replacement, `Foo` →
@@ -275,10 +283,11 @@ pub fn replace_files_in_context(
             edits_except(text, query, replacement, preserve, only, skip, found.as_deref())
         });
         match result {
-            Ok(n) => {
+            Ok((n, disk_conflict)) => {
                 if n > 0 {
                     summary.files += 1;
                     summary.replacements += n;
+                    summary.unsaved += u32::from(disk_conflict);
                 }
                 on_event(ReplaceEvent::File { path: target.path.clone(), replacements: n, done, total });
             }

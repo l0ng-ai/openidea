@@ -52,6 +52,7 @@ import {
   type TextEditorWrapperContribution,
 } from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
+import { useLineNumberOptions } from "./cm/lineNumberOptions";
 import { restoreMaximizedToolWindow } from "@/workbench/toolwindows/store";
 import { ask, confirm } from "@/workbench/messages";
 import { t, tx } from "@/platform/i18n";
@@ -507,6 +508,8 @@ export class EditorController implements SlotHost {
     );
     // Gutter, centred column and sticky lines follow Distraction Free Mode.
     this.disposers.push(useDistractionFree.subscribe(() => this.manager.applySettings()));
+    // Vim's `number` / `relativenumber` change every editor's line numbers.
+    this.disposers.push(useLineNumberOptions.subscribe(() => this.manager.applySettings()));
     this.disposers.push(
       useTextEditorWrappers.subscribe(({ wrappers }) => {
         this.upgradeWrappedImageTabs(wrappers);

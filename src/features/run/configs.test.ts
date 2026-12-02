@@ -108,6 +108,19 @@ describe("config merge / override", () => {
     ];
     expect(defaultSelection(spring)?.id).toBe("application:demo.App");
   });
+
+  it("prefers the root Xcode project's first scheme over scripts in subfolders", () => {
+    const list = [
+      cfg({ id: "npm:Scripts/slack_ios/worker:dev", kind: "npm", cwd: "Scripts/slack_ios/worker" }),
+      cfg({ id: "xcode:run:Tools/Tools.xcodeproj:Tool", kind: "xcode", cwd: "Tools" }),
+      cfg({ id: "xcode:run:wasai.xcworkspace:wasai", name: "wasai", kind: "xcode" }),
+      cfg({ id: "xcode:run:wasai.xcworkspace:WasaiKit", name: "WasaiKit", kind: "xcode" }),
+      cfg({ id: "xcode:test:wasai.xcworkspace:wasai", kind: "xcode-test", isTest: true }),
+    ];
+    expect(defaultSelection(list)?.id).toBe("xcode:run:wasai.xcworkspace:wasai");
+    // An Xcode project in a subfolder leaves the root's own run script first.
+    expect(defaultSelection([cfg({ id: "npm:dev", kind: "npm" }), list[1]!])?.id).toBe("npm:dev");
+  });
 });
 
 describe("validateConfig", () => {

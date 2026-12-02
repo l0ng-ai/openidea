@@ -147,7 +147,7 @@ pub fn project_libraries_stream(
                 // `exclude`) without its own keeps none, as RustRover leaves crates it doesn't attach.
                 let locked = workspace.canonicalize().unwrap_or_else(|_| workspace.clone()) != project
                     && !workspace.join("Cargo.lock").is_file();
-                let batch = rust_groups(&workspace, &settings, locked, cancel);
+                let batch = rust_groups(&workspace, &project, &settings, locked, cancel);
                 if !cancel.is_cancelled() && !batch.is_empty() {
                     on_groups(batch.clone());
                     groups.extend(batch);
@@ -867,7 +867,13 @@ pub(crate) fn package_dependencies(package_json: &str) -> Vec<String> {
 // ------------------------------------------------------------------ rust
 
 /// `locked`: `cargo metadata --locked`, which fails instead of writing a Cargo.lock.
-fn rust_groups(root: &Path, s: &Settings, locked: bool, cancel: &CancellationToken) -> Vec<LibraryGroup> {
+fn rust_groups(
+    root: &Path,
+    project: &Path,
+    s: &Settings,
+    locked: bool,
+    cancel: &CancellationToken,
+) -> Vec<LibraryGroup> {
     let Some(files) = manifests(root, CARGO_MANIFESTS) else { return Vec::new() };
     if !root.join("Cargo.toml").is_file() {
         return Vec::new();
@@ -897,7 +903,7 @@ fn rust_groups(root: &Path, s: &Settings, locked: bool, cancel: &CancellationTok
                 args.push("--locked");
             }
             let json = query_in_cancellable(&cargo, &args, root, &[], GRAPH_TIMEOUT, cancel)?;
-            let roots = parse_cargo_metadata(&json)?;
+            let roots = outside_project(parse_cargo_metadata(&json)?, project);
             Some(group("Cargo dependencies", "cargo", named_roots(roots)).into_iter().collect())
         });
         // An edited manifest that names crates not downloaded yet fails offline until the next
@@ -948,6 +954,13 @@ fn cargo_lock_roots(root: &Path, home: &Path) -> Vec<(String, PathBuf)> {
             Some((format!("{name} {version}"), path))
         })
         .collect()
+}
+
+/// Drops the path dependencies that lie inside the open project: a sibling crate of a separate
+/// workspace (`vpn-core = { path = ".." }`) is the project's own code, not an external library.
+/// A `vendor` copy stays a library, as for Go modules.
+pub(crate) fn outside_project(roots: Vec<(String, PathBuf)>, project: &Path) -> Vec<(String, PathBuf)> {
+    roots.into_iter().filter(|(_, dir)| !is_project_source(project, dir)).collect()
 }
 
 /// `(name version, source dir)` of the non-workspace packages in `cargo metadata` output, by name.
@@ -1331,7 +1344,9 @@ mod go_cache_tests {
         let mut settings = Settings::default();
         settings.languages.rust.toolchain = "tools".into();
         assert!(project_libraries(root, &settings, &[]).is_empty());
-        let source = root.join("local");
+        // Outside the project: a path dependency inside it is the project's own code.
+        let external = tempfile::tempdir().unwrap();
+        let source = external.path().join("local");
         std::fs::create_dir(&source).unwrap();
         let json = serde_json::json!({"packages": [{"id":"dep", "name":"dep", "version":"1.0.0", "source":null,
             "manifest_path":source.join("Cargo.toml")}], "workspace_members":[]});

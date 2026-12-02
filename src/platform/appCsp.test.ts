@@ -18,4 +18,8 @@ describe("app content security policy", () => {
   it("does not let any page embed the app's own pages", () => {
     expect(directives().get("frame-ancestors")).toEqual(["'none'"]);
   });
+
+  it("allows local data and blob media streams without permitting external media hosts", () => {
+    expect(directives().get("media-src")).toEqual(["'self'", "data:", "blob:"]);
+  });
 });

@@ -98,10 +98,28 @@ __openidea_prompt_end() {
     *) PS1="${PS1}\[\e]133;B\a\]" ;;
   esac
 }
-PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND;}__openidea_prompt_end"
+# Drop trailing ";" and spaces first: "a; ;b" is a syntax error in PROMPT_COMMAND.
+__openidea_pc="${PROMPT_COMMAND:-}"
+while :; do
+  case "$__openidea_pc" in
+    *\;|*[[:space:]]) __openidea_pc="${__openidea_pc%?}" ;;
+    *) break ;;
+  esac
+done
+PROMPT_COMMAND="${__openidea_pc:+$__openidea_pc;}__openidea_prompt_end"
+unset __openidea_pc
 # Run Highlighted Command empties the line with this key, in emacs and vi modes alike.
-for __openidea_map in emacs vi-insert vi-command; do bind -m "$__openidea_map" '"\e[9999~": kill-whole-line'; done
-unset __openidea_map
+if [ -n "${BLE_VERSION-}" ]; then
+  # ble.sh decodes CSI sequences itself, so a readline bind of this one never fires
+  # (and vi_nmap has no kill-whole-line). Map it to F20 and bind that in ble.sh's keymaps.
+  ble-bind --csi '9999~' f20
+  ble-bind -m emacs -f f20 kill-line
+  ble-bind -m vi_imap -f f20 kill-line
+  ble-bind -m vi_nmap -f f20 vi_nmap/kill-current-line
+else
+  for __openidea_map in emacs vi-insert vi-command; do bind -m "$__openidea_map" '"\e[9999~": kill-whole-line'; done
+  unset __openidea_map
+fi
 "#;
 
 const FISH_INIT: &str = concat!(

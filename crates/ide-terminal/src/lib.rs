@@ -1471,6 +1471,36 @@ mod tests {
         check_prompt_integration("/bin/bash", "set -o vi");
     }
 
+    /// A user `PROMPT_COMMAND` ending in "; " (`history -a; $PROMPT_COMMAND` with the variable
+    /// empty) used to leave "; ;" once the integration appended to it: a syntax error at every
+    /// prompt, and no OSC 133 B.
+    #[cfg(unix)]
+    #[test]
+    fn bash_integration_survives_a_trailing_semicolon_in_prompt_command() {
+        if !Path::new("/bin/bash").exists() {
+            return;
+        }
+        let home = std::env::temp_dir().join(format!("openidea-prompt-command-test-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        // Login shells read .bash_profile, the others .bashrc.
+        for rc in [".bashrc", ".bash_profile"] {
+            std::fs::write(home.join(rc), "PROMPT_COMMAND=\"history -a; \"\n").unwrap();
+        }
+        let h = harness();
+        let mut opts = sh("");
+        opts.shell = Some("/bin/bash".into());
+        opts.args = Vec::new();
+        opts.shell_integration = true;
+        opts.env.insert("HOME".into(), home.to_string_lossy().into_owned());
+        let (info, rx) = spawn_collect(&h, opts);
+        let mut out = read_until(&rx, "\x1b]133;B\x07");
+        h.manager.write(info.id, "exit\n").unwrap();
+        let _ = wait_exit(&h, info.id);
+        out.extend(rx.try_iter());
+        assert!(!out.contains("syntax error"), "{out:?}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[cfg(unix)]
     #[test]
     fn zsh_integration_marks_the_prompt_and_clears_the_line() {

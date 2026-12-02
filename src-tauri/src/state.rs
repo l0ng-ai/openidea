@@ -118,6 +118,7 @@ impl AppState {
         let announce = global_sink.clone();
         host.set_background_projects_observer(Arc::new(move || announce.emit(IdeEvent::McpBackgroundProjectsChanged)));
         host.start_background_sweeper();
+        host.automations.start(&host);
         Ok(Self {
             recent: RecentProjects::load(&config_dir),
             updates: Default::default(),
