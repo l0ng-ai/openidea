@@ -75,6 +75,9 @@ function matchInlineDollar(src: string, protectedDollar: RegExp): { end: number;
   return null;
 }
 
+/** Real `\[ ... \]` math is padded with whitespace and never nests another `\[`. */
+const isPaddedBracketMath = (text: string) => /^\s/.test(text) && /\s$/.test(text) && !text.includes("\\[");
+
 /** Matches inline `$$...$$`, `$...$`, `\(...\)`, or `\[...\]` starting at index 0 of `src`. */
 function matchInlineMath(
   src: string,
@@ -110,6 +113,8 @@ function matchInlineMath(
     const close = findClosingDelimiter(src, 2, "\\]");
     if (close > 2 && src[close + 2] !== "(") {
       const text = src.slice(2, close);
+      // Servers such as basedpyright escape literal brackets as `\[` and `\]`, so unpadded or nested spans stay text.
+      if (!isPaddedBracketMath(text)) return null;
       if (text.trim()) return { raw: src.slice(0, close + 2), text, display: true };
     }
     return null;
@@ -125,7 +130,8 @@ const BLOCK_BRACKET_SINGLE = /^ {0,3}\\\[((?:\\[\s\S]|[^\\\n]|\\(?!\]))+?)\\\][ 
 function matchBlockMath(src: string): { raw: string; text: string } | null {
   for (const re of [BLOCK_DOLLAR_MULTI, BLOCK_DOLLAR_SINGLE, BLOCK_BRACKET_MULTI, BLOCK_BRACKET_SINGLE]) {
     const m = re.exec(src);
-    if (m && m[1]!.trim()) return { raw: m[0], text: m[1]! };
+    if (m && m[1]!.trim() && (re !== BLOCK_BRACKET_SINGLE || isPaddedBracketMath(m[1]!)))
+      return { raw: m[0], text: m[1]! };
   }
   return null;
 }

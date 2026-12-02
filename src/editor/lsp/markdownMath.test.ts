@@ -107,4 +107,37 @@ describe("markdown LaTeX math", () => {
     expect(root.querySelector("div[style]")).toBeNull();
     expect(root.querySelectorAll(".katex")).toHaveLength(2);
   });
+
+  describe("escaped brackets from LSP hovers", () => {
+    it("keeps the basedpyright str signature literal (#7454)", () => {
+      const md = "str(bytes\\_or\\_buffer\\[, encoding\\[, errors\\]\\]) -&gt; str";
+      const root = parseSafe(md);
+      expect(root.querySelector(".katex")).toBeNull();
+      expect(root.textContent?.trim()).toBe("str(bytes_or_buffer[, encoding[, errors]]) -> str");
+    });
+
+    it.each([
+      ["unpadded", "list\\[int\\] and dict\\[str, int\\]", "list[int] and dict[str, int]"],
+      ["nested", "f(a\\[, b\\[, c\\]\\])", "f(a[, b[, c]])"],
+      ["single unpadded line", "\\[x\\]", "[x]"],
+    ])("stays text: %s", (_n, md, expected) => {
+      const root = parseSafe(md);
+      expect(root.querySelector(".katex")).toBeNull();
+      expect(root.textContent?.trim()).toBe(expected);
+    });
+
+    it("still renders padded inline, multi-line, and neighbouring real math", () => {
+      const root = parseSafe("a \\[ x^2 \\] b $y$ and \\(z\\)\n\n\\[\nq\n\\]\n\nlist\\[int\\]");
+      expect(root.querySelectorAll(".katex")).toHaveLength(4);
+      expect(root.querySelectorAll(".katex-display")).toHaveLength(2);
+      expect([...root.querySelectorAll("p")].at(-1)!.textContent).toBe("list[int]");
+    });
+
+    it("leaves code spans and fences alone", () => {
+      const root = parseSafe("`f(a\\[, b\\])`\n\n```\n\\[ x \\]\n```");
+      expect(root.querySelector(".katex")).toBeNull();
+      expect(root.querySelector("p > code")?.textContent).toBe("f(a\\[, b\\])");
+      expect(root.querySelector("pre")?.textContent).toBe("\\[ x \\]\n");
+    });
+  });
 });
