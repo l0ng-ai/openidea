@@ -1,12 +1,12 @@
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { insertNewlineAndIndent } from "@codemirror/commands";
-import { LanguageDescription, type Language } from "@codemirror/language";
+import { LanguageDescription, indentUnit, type Language } from "@codemirror/language";
 import { describe, expect, it } from "vitest";
 import { getIndentation } from "@codemirror/language";
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import { logWarning } from "./highlight";
-import { fencedCodeMode, findLanguageDescription, loadSupport } from "./languages";
+import { commentTokens, fencedCodeMode, findLanguageDescription, loadSupport } from "./languages";
 
 describe("language modes", () => {
   it("highlights Julia declarations, calls, types, macros and literals without semantic tokens", async () => {
@@ -58,6 +58,28 @@ describe("language modes", () => {
       ["distance", "function-call"],
       ["Point", "function-call"],
       ["# comment", "comment"],
+    ]);
+  });
+
+  it("colours SQL quoted identifiers as names, not strings", async () => {
+    const support = await loadSupport(findLanguageDescription("SQL", "/tmp/data.sql")!);
+    const doc = `INSERT INTO "public"."t" ("name") VALUES ('a''b', E'x\\\\ny')`;
+    const found: string[] = [];
+    highlightTree(
+      support!.language.parser.parse(doc),
+      tagHighlighter([
+        { tag: t.name, class: "name" },
+        { tag: t.string, class: "string" },
+      ]),
+      (from, to, cls) => found.push(`${cls}:${doc.slice(from, to)}`),
+    );
+    expect(found).toEqual([
+      'name:"public"',
+      'name:"t"',
+      'name:"name"',
+      "string:'a'",
+      "string:'b'",
+      "string:E'x\\\\ny'",
     ]);
   });
 
@@ -763,5 +785,45 @@ describe("language modes", () => {
     );
     expect(found.filter((f) => f.endsWith(":emphasis"))).toEqual(["_it_:emphasis"]);
     expect(found).not.toContain("yes:keyword");
+  });
+});
+
+describe("Slint indentation", () => {
+  it("indents element blocks by their braces under the C highlighting mode", async () => {
+    const support = await loadSupport(findLanguageDescription("C", "/p/app.slint")!);
+    const slint = commentTokens({
+      id: "slint",
+      name: "Slint",
+      extensions: ["slint"],
+      uiMode: "C",
+      lineComment: "//",
+      blockComment: ["/*", "*/"],
+      indent: { tabSize: 4, insertSpaces: true },
+    });
+    const enter = (doc: string, at = doc.length) => {
+      const view = new EditorView({
+        state: EditorState.create({
+          doc,
+          selection: EditorSelection.cursor(at),
+          extensions: [support!, slint, indentUnit.of("    ")],
+        }),
+        parent: document.body,
+      });
+      insertNewlineAndIndent(view);
+      const out = view.state.doc.toString();
+      view.destroy();
+      return out;
+    };
+    const app = "export component App inherits Window {";
+    expect(enter(app)).toBe(`${app}\n    `);
+    expect(enter(`${app}}`, app.length)).toBe(`${app}\n    \n}`);
+    expect(enter(`${app}\n    width: 100px;`)).toBe(`${app}\n    width: 100px;\n    `);
+    // After a child element closes, the next line stays at the child's level.
+    expect(enter(`${app}\n    Text {\n        text: "hi";\n    }`)).toBe(
+      `${app}\n    Text {\n        text: "hi";\n    }\n    `,
+    );
+    expect(enter(`${app}\n    Text {\n    }\n    Rectangle {`)).toBe(
+      `${app}\n    Text {\n    }\n    Rectangle {\n        `,
+    );
   });
 });

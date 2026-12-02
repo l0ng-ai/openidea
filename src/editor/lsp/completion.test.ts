@@ -283,6 +283,63 @@ describe("applying completions", () => {
     expect(view.state.selection.main.head).toBe(14);
   });
 
+  it.each([
+    { doc: "    @Over|\n", prefix: "Over", label: "Override", expected: "    @Override|\n" },
+    { doc: '@Supp|("unused")', prefix: "Supp", label: "SuppressWarnings", expected: '@SuppressWarnings|("unused")' },
+    { doc: "@java.lang.Over|", prefix: "Over", label: "Override", expected: "@java.lang.Override|" },
+    {
+      doc: "@Over| public void run() {}",
+      prefix: "Over",
+      label: "Override",
+      expected: "@Override| public void run() {}",
+    },
+    {
+      doc: "@Over|public void run() {}",
+      prefix: "Over",
+      label: "Override",
+      expected: "@Override |public void run() {}",
+    },
+    { doc: "implements Run|\n", prefix: "Run", label: "Runnable", expected: "implements Runnable |\n" },
+  ])("applies a Java interface completion in $doc", ({ doc, prefix, label, expected }) => {
+    const { view, req, pos } = setup(doc);
+    const suggestion = item({ label, kind: "interface", insertText: `${label} `, isSnippet: true });
+    apply(view, makeCompletion(suggestion, { ...req, language: "java" }), pos - prefix.length);
+    expect(view.state.doc.toString()).toBe(expected.replace("|", ""));
+    expect(view.state.selection.main.head).toBe(expected.indexOf("|"));
+  });
+
+  it("replaces a Java annotation name before its existing arguments with Tab", () => {
+    const { view, req, pos } = setup('@Sup|pressWarnings("unused")');
+    const suggestion = item({
+      label: "SuppressWarnings",
+      kind: "interface",
+      insertText: "SuppressWarnings ",
+      isSnippet: true,
+      replaceRange: { start: { line: 0, col: 1 }, end: { line: 0, col: pos } },
+      replaceRangeTab: { start: { line: 0, col: 1 }, end: { line: 0, col: 17 } },
+    });
+    applyLspCompletion(view, makeCompletion(suggestion, { ...req, language: "java" }), 1, pos, "replace");
+    expect(view.state.doc.toString()).toBe('@SuppressWarnings("unused")');
+    expect(view.state.selection.main.head).toBe(17);
+  });
+
+  it("keeps spacing in a Java annotation attribute completion", () => {
+    const { view, req } = setup("@Tag(va|)");
+    const suggestion = item({ label: "value", kind: "field", insertText: "value = ", isSnippet: true });
+    apply(view, makeCompletion(suggestion, { ...req, language: "java" }), 5);
+    expect(view.state.doc.toString()).toBe("@Tag(value = )");
+    expect(view.state.selection.main.head).toBe(13);
+  });
+
+  it("accounts for what follows each Java annotation when completing at several carets", () => {
+    const { view, req } = setup("@Ov|\n@Ovpublic void run() {}", "", [EditorState.allowMultipleSelections.of(true)]);
+    view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(3), EditorSelection.cursor(7)]) });
+    const suggestion = item({ label: "Override", kind: "interface", insertText: "Override ", isSnippet: true });
+    applyLspCompletion(view, makeCompletion(suggestion, { ...req, language: "java" }), 1, 3, "insert");
+    expect(view.state.doc.toString()).toBe("@Override\n@Override public void run() {}");
+    expect(view.state.selection.ranges.map((r) => r.head)).toEqual([9, 20]);
+  });
+
   it("lets Tab step out of the parentheses a completion inserted", () => {
     const { view, req } = setup("service.cr|", "", [tabOut]);
     applyLspCompletion(view, makeCompletion(item(), req), 8, 10, "insert");
@@ -464,6 +521,90 @@ describe("applying completions", () => {
     );
     expect([a!.label, b!.label]).toEqual(["times", "times"]);
     expect(a!.apply).not.toBe(b!.apply);
+  });
+
+  it("keeps same-name imports from different modules apart", () => {
+    const { req } = setup("@RequestBod|");
+    const packages = ["org.springframework.web.bind.annotation", "io.swagger.v3.oas.annotations.parameters"];
+    const [a, b] = packages.map((labelDescription) =>
+      makeCompletion(
+        item({ label: "RequestBody", kind: "interface", insertText: "RequestBody", labelDescription }),
+        req,
+      ),
+    );
+    expect([a!.label, b!.label]).toEqual(["RequestBody", "RequestBody"]);
+    expect(a!.detail).toBeUndefined();
+    expect(b!.detail).toBeUndefined();
+    expect(typeColumnText(a!.lsp)).toBe(packages[0]);
+    expect(typeColumnText(b!.lsp)).toBe(packages[1]);
+    expect(a!.apply).not.toBe(b!.apply);
+  });
+
+  it("completes a keyword rather than a declaration snippet with the same name", async () => {
+    const { view } = setup("public interf| Demo {}");
+    setInvokeRoute((cmd) => {
+      if (cmd === "cancel_request") return Promise.resolve(null);
+      if (cmd === "lsp_completion") {
+        return Promise.resolve({
+          isIncomplete: false,
+          items: [
+            item({ label: "interface", kind: "keyword", insertText: "interface" }),
+            item({
+              label: "interface",
+              kind: "snippet",
+              insertText: "public interface ${1:Demo} {\n\t$0\n}",
+              isSnippet: true,
+            }),
+          ],
+        });
+      }
+      return Promise.resolve(null);
+    });
+    try {
+      view.dispatch({
+        effects: StateEffect.appendConfig.of([
+          lspDoc.of({ doc: 7151, path: "/p/Demo.java", language: "java", uiMode: "Java", readOnly: false }),
+          completionExtension(),
+        ]),
+      });
+      startCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state)).toHaveLength(1));
+      expect((currentCompletions(view.state)[0] as unknown as { lsp: CompletionItem }).lsp.kind).toBe("keyword");
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
+  it("lists same-name Java imports from different packages", async () => {
+    const { view } = setup("@RequestBod|");
+    const packages = ["org.springframework.web.bind.annotation", "io.swagger.v3.oas.annotations.parameters"];
+    setInvokeRoute((cmd) => {
+      if (cmd === "cancel_request") return Promise.resolve(null);
+      if (cmd === "lsp_completion") {
+        return Promise.resolve({
+          isIncomplete: false,
+          items: packages.map((labelDescription) =>
+            item({ label: "RequestBody", kind: "interface", insertText: "RequestBody", labelDescription }),
+          ),
+        });
+      }
+      return Promise.resolve(null);
+    });
+    try {
+      view.dispatch({
+        effects: StateEffect.appendConfig.of([
+          lspDoc.of({ doc: 7144, path: "/p/Demo.java", language: "java", uiMode: "Java", readOnly: false }),
+          completionExtension(),
+        ]),
+      });
+      startCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state)).toHaveLength(2));
+      expect(
+        currentCompletions(view.state).map((c) => typeColumnText((c as unknown as { lsp: CompletionItem }).lsp)),
+      ).toEqual(packages);
+    } finally {
+      setInvokeRoute(null);
+    }
   });
 
   it("replaces the rest of the identifier with ⇥", () => {

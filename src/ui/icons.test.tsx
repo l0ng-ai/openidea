@@ -122,6 +122,32 @@ describe("Icon", () => {
     }
   });
 
+  it("keeps the Skills action monochrome without changing the editor intention bulb", () => {
+    const { container } = render(
+      <>
+        <Icon name="skills" />
+        <Icon name="bulb" />
+      </>,
+    );
+    const [skills, intention] = container.querySelectorAll("svg");
+    expect(skills!.innerHTML).toContain('stroke="currentColor"');
+    expect(skills!.innerHTML).not.toMatch(/#[0-9a-f]{6}/i);
+    expect(intention!.innerHTML).toContain("#FFAF0F");
+  });
+
+  it("uses a theme-coloured agent resume action without changing the debugger resume icon", () => {
+    const { container } = render(
+      <>
+        <Icon name="agent-resume" />
+        <Icon name="resume" />
+      </>,
+    );
+    const [agent, debuggerIcon] = container.querySelectorAll("svg");
+    expect(agent!.innerHTML).toContain('stroke="currentColor"');
+    expect(agent!.innerHTML).not.toMatch(/#[0-9a-f]{6}/i);
+    expect(debuggerIcon!.innerHTML).toContain("#208A3C");
+  });
+
   it("uses the 20px variant for large tool window icons", () => {
     const { container } = render(<Icon name="toolwindow-project" size={20} />);
     expect(container.querySelector("svg")!.getAttribute("viewBox")).toBe("0 0 20 20");
@@ -165,6 +191,11 @@ describe("fileIconName", () => {
     ["api.ts", "file-ts"],
     ["types.d.ts", "file-ts"],
     ["App.TSX", "file-tsx"],
+    // Jinja2 templates: the icon of what they render, HTML when the name doesn't tell.
+    ["base.jinja", "file-html"],
+    ["page.html.j2", "file-html"],
+    ["nginx.conf.j2", "file-config"],
+    ["values.yaml.jinja2", "file-yaml"],
     ["package.json", "file-npm"],
     ["package-lock.json", "file-lock"],
     ["yarn.lock", "file-lock"],
@@ -219,6 +250,11 @@ describe("fileIconName", () => {
     ["build.gradle.kts", "file-gradle-kts"],
     ["pom.xml", "file-maven"],
     ["App.swift", "file-swift"],
+    ["App.entitlements", "file-xml"],
+    ["PrivacyInfo.xcprivacy", "file-xml"],
+    ["Localizable.xcstrings", "file-json"],
+    ["Debug.xcconfig", "file-config"],
+    ["Localizable.strings", "file-properties"],
     ["app.rb", "file-ruby"],
     ["init.lua", "file-lua"],
     ["build.zig", "file-zig"],

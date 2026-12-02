@@ -234,9 +234,7 @@ fn members(r: &mut Bytes, pool: &Pool, refs: &mut BTreeSet<String>) -> Option<Ve
     Some(out)
 }
 
-/// Parses a class file; `None` when it isn't a well-formed one.
-pub fn parse(data: &[u8]) -> Option<ClassFile> {
-    let mut r = Bytes { data, pos: 0 };
+fn read_pool(r: &mut Bytes<'_>) -> Option<Pool> {
     if r.u4()? != 0xCAFE_BABE {
         return None;
     }
@@ -283,11 +281,28 @@ pub fn parse(data: &[u8]) -> Option<ClassFile> {
         entries.push(entry);
         i += 1;
         if wide {
+            if i == count {
+                return None;
+            }
             entries.push(Entry::Empty);
             i += 1;
         }
     }
-    let pool = Pool(entries);
+    Some(Pool(entries))
+}
+
+/// Reads the internal class name (e.g. `com/acme/Order$Line`) from `this_class`.
+pub fn class_file_name(data: &[u8]) -> Option<String> {
+    let mut r = Bytes { data, pos: 0 };
+    let pool = read_pool(&mut r)?;
+    r.u2()?; // access_flags
+    Some(pool.class(r.u2()?)?.to_owned())
+}
+
+/// Parses a class file; `None` when it isn't a well-formed one.
+pub fn parse(data: &[u8]) -> Option<ClassFile> {
+    let mut r = Bytes { data, pos: 0 };
+    let pool = read_pool(&mut r)?;
     let mut refs = BTreeSet::new();
     for entry in &pool.0 {
         match entry {

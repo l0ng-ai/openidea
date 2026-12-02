@@ -9,7 +9,8 @@ use crate::LspManager;
 use crate::server::{Running, Server};
 use ide_core::error::{ErrorData, ErrorKind};
 use ide_core::event::LspRefreshKind;
-use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId};
+use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId, Location, Pos};
+use lsp_types as lsp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use specta::Type;
@@ -20,6 +21,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) const SERVER: &str = "jdtls";
 const GENERATED_SOURCES: &str = "openidea.java.generatedSources";
+const METHOD_REFERENCE_DEFINITION: &str = "openidea.java.methodReferenceDefinition";
 
 pub(crate) mod configuration;
 pub(crate) mod exception_breakpoints;
@@ -120,10 +122,24 @@ pub fn configure_project_structure(
         // JDT resolves relative library globs against its own root, which may be a submodule.
         Some(root.join(trimmed).to_string_lossy().replace('\\', "/"))
     };
+    let normalize_class = |entry: &str| -> Option<String> {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let resolved = root.join(trimmed);
+        let path = resolved.to_string_lossy().replace('\\', "/");
+        // A directory library root (e.g. `WebRoot/WEB-INF/lib`) needs a `**/*.jar` glob so jdtls
+        // indexes the JAR archives inside it rather than ignoring the bare folder path.
+        if resolved.is_dir() && !ide_core::settings::jar_files(&resolved, true).is_empty() {
+            return Some(format!("{}/**/*.jar", path.trim_end_matches('/')));
+        }
+        Some(path)
+    };
     let mut include: Vec<String> = Vec::new();
     let mut sources = serde_json::Map::new();
     for lib in &structure.libraries {
-        let class_entries: Vec<String> = lib.classes.iter().filter_map(|c| normalize(c)).collect();
+        let class_entries: Vec<String> = lib.classes.iter().filter_map(|c| normalize_class(c)).collect();
         let source_entries: Vec<String> = lib.sources.iter().filter_map(|s| normalize(s)).collect();
         for c in &class_entries {
             if !include.contains(c) {
@@ -131,7 +147,9 @@ pub fn configure_project_structure(
             }
         }
         for (class, source) in class_entries.iter().zip(&source_entries) {
-            sources.insert(class.clone(), json!(source));
+            if !class.contains('*') {
+                sources.insert(class.clone(), json!(source));
+            }
         }
     }
     for facet in &structure.facets {
@@ -485,12 +503,30 @@ impl LaunchScope {
     }
 }
 
+/// m2e can run package-phase mojos such as `dependency:copy-dependencies` during
+/// `java/buildWorkspace`. In an incremental IDE build the reactor jars are not
+/// packaged, so the plugin fails with MDEP-187 (copy) or MDEP-98 (unpack). That is
+/// not a Java compile error, and a main-class launch does not need the copied jars.
+/// Debug uses this workspace build (so java-debug can HotSwap the classes jdtls
+/// compiled); Run uses the IDE's Java build and never hits the mojo. Ignoring the
+/// marker keeps the two consistent when the Java sources compiled.
+fn is_reactor_packaging_mojo_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("has not been packaged yet") && lower.contains("executed after packaging")
+}
+
 /// JDTLS reports all imported projects; report errors for the launch and its dependencies.
 fn launch_compile_errors(
     scope: &LaunchScope,
     diagnostics: Vec<(PathBuf, lsp_types::Diagnostic)>,
 ) -> (Vec<JavaCompileError>, u32) {
-    compile_errors(diagnostics.into_iter().filter(|(path, _)| scope.includes(path)).collect(), MAX_LAUNCH_ERRORS)
+    compile_errors(
+        diagnostics
+            .into_iter()
+            .filter(|(path, d)| scope.includes(path) && !is_reactor_packaging_mojo_error(&d.message))
+            .collect(),
+        MAX_LAUNCH_ERRORS,
+    )
 }
 
 /// `java.project.getClasspaths` result.
@@ -769,6 +805,19 @@ impl LspManager {
         {
             tracing::debug!("jdtls: {GENERATED_SOURCES}: {e}");
         }
+    }
+
+    /// The declaration of a Java method named by `Type::method` / `expr::method` at `pos`.
+    /// JDT's selection-based definition can return the functional interface method when the
+    /// referenced method is inherited; the extension resolves the AST binding instead.
+    pub(crate) async fn java_method_reference_definition(&self, path: &Path, pos: Pos) -> IdeResult<Vec<Location>> {
+        let uri = crate::path_to_uri_string(path);
+        let value = self
+            .jdtls_command(path, METHOD_REFERENCE_DEFINITION, vec![json!(uri), json!(pos.line), json!(pos.col)])
+            .await?;
+        let locations: Vec<lsp::Location> = serde_json::from_value(value).unwrap_or_default();
+        let conv = self.conv(crate::text::Encoding::Utf16);
+        Ok(locations.iter().filter_map(|location| conv.location(location)).collect())
     }
 
     /// The jdtls instance serving `path` (a module directory or source file),
@@ -1208,7 +1257,7 @@ impl LspManager {
     /// Archive URIs must come from JDT's Java model: fabricated handles cannot map debug lines.
     /// A class in an output directory opens as itself even when its project source exists:
     /// the user asked for the compiled class, not the file it was built from.
-    pub async fn java_class_file(&self, path: &Path, archive: Option<(PathBuf, String)>) -> IdeResult<String> {
+    pub(crate) async fn jdtls_class_file(&self, path: &Path, archive: Option<(PathBuf, String)>) -> IdeResult<String> {
         if let Some((jar, entry)) = archive {
             return self.archive_class(jar, entry, false).await;
         }
@@ -1729,6 +1778,43 @@ mod tests {
     }
 
     #[test]
+    fn debug_launch_ignores_mdep_reactor_packaging_errors() {
+        let cp = JavaClasspath {
+            class_paths: vec!["/p/app/target/classes".into(), "/p/library/target/classes".into()],
+            ..Default::default()
+        };
+        let scope = LaunchScope::new(Path::new("/p/app"), false, Some(&cp));
+        let diagnostic = |message: &str| lsp_types::Diagnostic {
+            severity: Some(lsp_types::DiagnosticSeverity::ERROR),
+            message: message.into(),
+            range: lsp_types::Range::new(lsp_types::Position::new(299, 21), lsp_types::Position::new(299, 31)),
+            ..Default::default()
+        };
+        // m2e's BuildProblemInfo: the CoreException message, then the execution key,
+        // then the stack whose cause is the plugin's MDEP-187 / MDEP-98 text.
+        let copy = "Failed to execute mojo org.apache.maven.plugins:maven-dependency-plugin:3.6.1:copy-dependencies {execution: copy-dependencies} (org.apache.maven.plugins:maven-dependency-plugin:3.6.1:copy-dependencies:copy-dependencies:package)\n\norg.eclipse.core.runtime.CoreException: Failed to execute mojo org.apache.maven.plugins:maven-dependency-plugin:3.6.1:copy-dependencies {execution: copy-dependencies}\n\t at org.eclipse.m2e.core.project.configurator.MojoExecutionBuildParticipant.build(MojoExecutionBuildParticipant.java:57)\nCaused by: org.apache.maven.plugin.MojoExecutionException:\nArtifact has not been packaged yet. When used on reactor artifact, copy should be executed after packaging: see MDEP-187.";
+        let unpack = "Failed to execute mojo org.apache.maven.plugins:maven-dependency-plugin:3.6.1:unpack-dependencies {execution: unpack-dependencies}\nCaused by: org.apache.maven.plugin.MojoExecutionException: Artifact has not been packaged yet. When used on reactor artifact, unpack should be executed after packaging: see MDEP-98.";
+        let other_mojo = "Failed to execute mojo org.apache.maven.plugins:maven-compiler-plugin:3.13.0:compile {execution: default-compile}";
+        let (errors, count) = launch_compile_errors(
+            &scope,
+            vec![
+                (PathBuf::from("/p/app/pom.xml"), diagnostic(copy)),
+                (PathBuf::from("/p/app/pom.xml"), diagnostic(unpack)),
+                (PathBuf::from("/p/app/src/main/java/App.java"), diagnostic("App cannot be resolved to a type")),
+                (PathBuf::from("/p/app/pom.xml"), diagnostic(other_mojo)),
+            ],
+        );
+        assert_eq!(count, 2);
+        assert_eq!(&*errors[0].path, Path::new("/p/app/pom.xml"));
+        assert_eq!(errors[0].message, other_mojo);
+        assert_eq!(&*errors[1].path, Path::new("/p/app/src/main/java/App.java"));
+        assert_eq!(errors[1].message, "App cannot be resolved to a type");
+        let (_, only_packaging) =
+            launch_compile_errors(&scope, vec![(PathBuf::from("/p/app/pom.xml"), diagnostic(copy))]);
+        assert_eq!(only_packaging, 0);
+    }
+
+    #[test]
     fn unresolved_classpaths_retain_all_errors() {
         for cp in [
             None,
@@ -1937,5 +2023,52 @@ mod tests {
         structure.compiler_output = tmp.path().parent().unwrap().join("elsewhere").to_string_lossy().into_owned();
         configure_project_structure(&mut cfg, tmp.path(), tmp.path(), &structure);
         assert!(cfg.launch_error.as_deref().unwrap().contains("inside its module"));
+    }
+
+    #[test]
+    fn directory_library_root_expands_to_recursive_jar_glob_for_jdtls() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let web_lib = root.join("WebRoot/WEB-INF/lib");
+        std::fs::create_dir_all(&web_lib).unwrap();
+        std::fs::write(web_lib.join("gson.jar"), b"").unwrap();
+
+        let structure = ide_core::settings::ProjectStructureSettings {
+            libraries: vec![ide_core::settings::ProjectLibrary {
+                name: "lib".into(),
+                classes: vec!["WebRoot/WEB-INF/lib".into()],
+                sources: vec![],
+                javadocs: vec![],
+                scope: ide_core::settings::DependencyScope::Runtime,
+            }],
+            ..Default::default()
+        };
+        let mut cfg: ide_language::LanguageServerConfig = toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
+        configure_project_structure(&mut cfg, root, root, &structure);
+
+        let include = cfg
+            .settings
+            .as_ref()
+            .unwrap()
+            .pointer("/java/project/referencedLibraries/include")
+            .and_then(Value::as_array)
+            .unwrap();
+        let expected = format!("{}/**/*.jar", web_lib.to_string_lossy().replace('\\', "/"));
+        assert!(include.contains(&json!(expected)), "include={include:?}");
+        // A class folder without jars stays a plain path.
+        let classes = root.join("classes");
+        std::fs::create_dir_all(&classes).unwrap();
+        let structure = ide_core::settings::ProjectStructureSettings {
+            libraries: vec![ide_core::settings::ProjectLibrary {
+                name: "classes".into(),
+                classes: vec!["classes".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut cfg: ide_language::LanguageServerConfig = toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
+        configure_project_structure(&mut cfg, root, root, &structure);
+        let include = cfg.settings.as_ref().unwrap().pointer("/java/project/referencedLibraries/include").cloned();
+        assert!(!format!("{include:?}").contains("classes/**"), "include={include:?}");
     }
 }

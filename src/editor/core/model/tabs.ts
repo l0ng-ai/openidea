@@ -507,6 +507,22 @@ export function changeSplitOrientation(s: TabsState, paneId: string): TabsState 
   return changed ? { ...s, layout: flipped } : s;
 }
 
+/** A layout node's id: the pane id or the split id (the panel id in the editor area). */
+export const nodeId = (n: LayoutNode): string => (n.kind === "pane" ? n.paneId : n.id);
+
+/** The splits around `paneId`, outermost first, each with its child on the way to the pane. */
+export function splitPath(
+  layout: LayoutNode,
+  paneId: string,
+): { split: Extract<LayoutNode, { kind: "split" }>; child: string }[] | null {
+  if (layout.kind === "pane") return layout.paneId === paneId ? [] : null;
+  for (const c of layout.children) {
+    const rest = splitPath(c, paneId);
+    if (rest) return [{ split: layout, child: nodeId(c) }, ...rest];
+  }
+  return null;
+}
+
 /** Removes every pane except `keepPane`. */
 export function unsplitAll(s: TabsState, keepPane: string): TabsState {
   if (!s.panes[keepPane]) return s;

@@ -42,6 +42,7 @@ import { foldEffect } from "@codemirror/language";
 import { backendFolds, compactFoldFits, setBackendFolds, type BackendFold } from "../cm/folding";
 import { setSyntaxHighlights } from "../cm/syntaxHighlight";
 import {
+  appearanceEffects,
   caretFor,
   compartments,
   detectIndent,
@@ -52,7 +53,6 @@ import {
   hardWrapAt,
   heavyExtension,
   indentExtension,
-  lineNumbersExtension,
   prefsFor,
   prefsOf,
   readOnlyExtension,
@@ -60,7 +60,7 @@ import {
   wrapExtension,
   HEAVY_LIMIT,
 } from "../cm/setup";
-import { setMethodLines, softWrapActive } from "../cm/prefs";
+import { localAppearanceField, setMethodLines, softWrapActive } from "../cm/prefs";
 import type { EditorSlot } from "./slot";
 import { tx } from "@/platform/i18n";
 import { logError } from "@/platform/errorLog";
@@ -628,21 +628,9 @@ export class DocModel {
       compartments.sticky.reconfigure(stickyExtension(editor, this.meta.language)),
       compartments.font.reconfigure(fontExtension(editor)),
       compartments.comments.reconfigure(commentTokens(this.info, this.meta.language)),
-      compartments.lineNumbers.reconfigure(lineNumbersExtension(editor)),
       compartments.folding.reconfigure(foldingFor(editor)),
       compartments.caret.reconfigure(caretFor(editor)),
-      compartments.heavy.reconfigure(heavyExtension(this.sync.localText.length, editor)),
       compartments.distractionFree.reconfigure(distractionFreeExtension(editor)),
-      compartments.prefs.reconfigure(
-        prefsFor({
-          settings: editor,
-          path: this.path,
-          info: this.info,
-          readOnly: this.meta.readOnly,
-          wrapOverride: this.softWrapOverride,
-          renderedDocsOverride: this.renderedDocsOverride,
-        }),
-      ),
     ];
     // LSP contributions read completion / hover timings when they are built.
     const p = prefsOf(editor);
@@ -650,7 +638,19 @@ export class DocModel {
     const rebuild = !!this.contributionPrefs && sig !== this.contributionPrefs;
     this.contributionPrefs = sig;
     for (const s of this.slots) {
-      s.reconfigure(effects);
+      s.reconfigure([
+        ...effects,
+        ...appearanceEffects({
+          settings: editor,
+          path: this.path,
+          info: this.info,
+          readOnly: this.meta.readOnly,
+          docLength: this.sync.localText.length,
+          appearanceOverride: s.currentState().field(localAppearanceField, false),
+          wrapOverride: this.softWrapOverride,
+          renderedDocsOverride: this.renderedDocsOverride,
+        }),
+      ]);
       if (rebuild) s.syncContributions(true);
     }
   }
@@ -677,6 +677,7 @@ export class DocModel {
             readOnly,
             wrapOverride: this.softWrapOverride,
             renderedDocsOverride: this.renderedDocsOverride,
+            appearanceOverride: s.currentState().field(localAppearanceField, false),
           }),
         ),
       ]);
@@ -686,7 +687,12 @@ export class DocModel {
 
   setHeavy() {
     const len = this.sync.localText.length;
-    for (const s of this.slots) s.reconfigure([compartments.heavy.reconfigure(heavyExtension(len, this.settings()))]);
+    for (const s of this.slots)
+      s.reconfigure([
+        compartments.heavy.reconfigure(
+          heavyExtension(len, this.settings(), s.currentState().field(localAppearanceField, false)),
+        ),
+      ]);
   }
 
   // --- background refresh (folding ranges, outline) -------------------------
@@ -914,6 +920,11 @@ export class DocumentManager {
       this.backend.onPatched((e) => this.modelsOf(e.doc).forEach((m) => m.sync.remote(e))),
       this.backend.onLanguage?.((e) => this.modelsOf(e.doc).forEach((m) => m.setLanguage(e.language, e.uiMode))) ??
         (() => {}),
+      this.backend.onEncoding?.((e) =>
+        this.modelsOf(e.doc).forEach((m) =>
+          m.setMeta({ encoding: e.encoding, hasBom: e.hasBom, lineEnding: e.lineEnding }),
+        ),
+      ) ?? (() => {}),
       this.backend.onDirty((e) => this.modelsOf(e.doc).forEach((m) => m.onBackendDirty(e))),
     );
     let prev = useEditorRegistry.getState().contributions;
@@ -1086,6 +1097,13 @@ export class DocumentManager {
 
   applySettings() {
     for (const m of this.byPath.values()) m.applySettings();
+  }
+
+  resetRenderedDocs() {
+    for (const model of this.byPath.values()) {
+      model.renderedDocsOverride = null;
+      model.applySettings();
+    }
   }
 
   /** Saves dirty documents; failures are notified, and an explicit Save All also rejects with them. */

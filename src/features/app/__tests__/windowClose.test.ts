@@ -75,10 +75,10 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-async function close(general: Record<string, boolean>, lightEdit = false) {
+async function close(general: Record<string, boolean>, lightEdit = false, welcome = false) {
   useProject.setState({
-    project: lightEdit ? null : { root: "/project", name: "project" },
-    lightEdit,
+    project: welcome || lightEdit ? null : { root: "/project", name: "project" },
+    lightEdit: !welcome && lightEdit,
     settings: { general },
   } as never);
   uninstall = installCloseGuard(deps);
@@ -120,6 +120,28 @@ describe("native window close", () => {
     expect(prevented).not.toHaveBeenCalled();
     expect(ipc.commands.closeProject).not.toHaveBeenCalled();
     expect(forget).not.toHaveBeenCalled();
+  });
+
+  it("closes the Welcome window without the exit prompt when confirm exit is on", async () => {
+    const prevented = await close({ confirmExit: true }, false, true);
+    expect(prevented).not.toHaveBeenCalled();
+    expect(deps.ask).not.toHaveBeenCalled();
+    expect(ipc.commands.windowReadyToClose).toHaveBeenCalledOnce();
+  });
+
+  it("still asks to confirm the exit when the last project window closes instead of showing Welcome", async () => {
+    deps.ask = vi.fn(async () => ({ button: "cancel", checked: false }));
+    const prevented = await close({ confirmExit: true, closeWithoutWelcome: true });
+    expect(prevented).toHaveBeenCalledOnce();
+    expect(deps.ask).toHaveBeenCalledOnce();
+    expect(ipc.commands.closeProject).not.toHaveBeenCalled();
+  });
+
+  it("still asks to confirm the exit when a LightEdit window closes instead of showing Welcome", async () => {
+    deps.ask = vi.fn(async () => ({ button: "cancel", checked: false }));
+    const prevented = await close({ confirmExit: true, closeWithoutWelcome: true }, true);
+    expect(prevented).toHaveBeenCalledOnce();
+    expect(deps.ask).toHaveBeenCalledOnce();
   });
 
   it.each([false, true])("keeps tabs after cancelling unsaved changes (close window=%s)", async (closeWindow) => {
@@ -248,6 +270,49 @@ describe("quitting from outside the window", () => {
     expect(ipc.commands.appQuit).toHaveBeenCalledOnce();
   });
 
+  it("quits without asking when only the Welcome screen is open", async () => {
+    useProject.setState({
+      project: null,
+      lightEdit: false,
+      settings: { general: { confirmExit: true } },
+    } as never);
+    const { d, asked } = recordingDeps("exit");
+    await quitApp(d);
+    expect(asked).toEqual([]);
+    expect(native.order).toEqual([]);
+    expect(ipc.commands.appQuit).toHaveBeenCalledOnce();
+  });
+
+  it("still asks to confirm the quit from the Welcome screen while project windows are open", async () => {
+    useProject.setState({
+      project: null,
+      lightEdit: false,
+      settings: { general: { confirmExit: true } },
+    } as never);
+    vi.mocked(ipc.commands.windowCloseContext).mockResolvedValueOnce({
+      quitting: false,
+      windows: 2,
+      hasDocumentWindows: false,
+      batch: false,
+    });
+    const { d, asked } = recordingDeps("cancel");
+    await quitApp(d);
+    expect(asked).toHaveLength(1);
+    expect(ipc.commands.appQuit).not.toHaveBeenCalled();
+  });
+
+  it("still asks to confirm the quit from a LightEdit window", async () => {
+    useProject.setState({
+      project: null,
+      lightEdit: true,
+      settings: { general: { confirmExit: true } },
+    } as never);
+    const { d, asked } = recordingDeps("cancel");
+    await quitApp(d);
+    expect(asked).toHaveLength(1);
+    expect(ipc.commands.appQuit).not.toHaveBeenCalled();
+  });
+
   it("leaves a window with nothing to ask where it is while the app quits", async () => {
     vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
       quitting: true,
@@ -332,5 +397,71 @@ describe("quitting from outside the window", () => {
     expect(asked).toEqual([]);
     expect(native.order).toEqual([]);
     expect(ipc.commands.appCancelQuit).not.toHaveBeenCalled();
+  });
+
+  it("prompts for active local agent tasks, supports Close & Auto-Resume, and rolls back if save is cancelled", async () => {
+    const armAutoResume = vi.fn(async () => {});
+    const disableConfirmAgents = vi.fn(async () => {});
+    deps.runningAgentTasks = async () => [{ id: "t1", title: "Refactor auth" }];
+    deps.armAutoResumeAgents = armAutoResume;
+    deps.disableConfirmTerminateAgents = disableConfirmAgents;
+
+    // 1. Choosing Close & Auto-Resume + Don't ask again, then cancelling Unsaved Changes rolls back armAutoResume!
+    const responses = [
+      { button: "resumeOnReopen", checked: true },
+      { button: "cancel", checked: false },
+    ];
+    deps.ask = vi.fn(async () => responses.shift() ?? { button: "cancel", checked: false });
+    deps.prepareClose = async () => ({ dirty: 1, discard: vi.fn(), commit: vi.fn(), cancel: vi.fn() });
+    const prevented1 = await close({ closeWithoutWelcome: true });
+    expect(prevented1).toHaveBeenCalledOnce();
+    expect(disableConfirmAgents).toHaveBeenCalledOnce();
+    expect(armAutoResume).toHaveBeenNthCalledWith(1, ["t1"], true);
+    expect(armAutoResume).toHaveBeenNthCalledWith(2, ["t1"], false);
+
+    // 2. Clean close with Close & Auto-Resume keeps armAutoResume armed.
+    uninstall?.();
+    armAutoResume.mockClear();
+    deps.prepareClose = undefined;
+    deps.ask = vi.fn(async () => ({ button: "resumeOnReopen", checked: false }));
+    const prevented2 = await close({ closeWithoutWelcome: true });
+    expect(prevented2).not.toHaveBeenCalled();
+    expect(armAutoResume).toHaveBeenCalledTimes(1);
+    expect(armAutoResume).toHaveBeenCalledWith(["t1"], true);
+  });
+
+  it("skips the agent pause prompt when keeping a remote backend running, and prompts when stopping it", async () => {
+    enableRemote({
+      target: { kind: "ssh", config: "devbox" },
+      root: "/srv/app",
+      host: "devbox",
+      os: "linux",
+      commands: [],
+    });
+    const runningAgentTasks = vi.fn(async () => [{ id: "r1", title: "Remote build" }]);
+    deps.runningAgentTasks = runningAgentTasks;
+
+    // Keep Backend Running: remote agents continue on the daemon, so no agent pause dialog is shown.
+    deps.ask = vi.fn(async () => ({ button: "keep", checked: false }));
+    await close({ closeWithoutWelcome: true });
+    expect(runningAgentTasks).not.toHaveBeenCalled();
+
+    // Stop Backend: stopping the remote daemon interrupts remote agents, so the agent pause dialog is shown.
+    uninstall?.();
+    const prompts: PromptRequest[] = [];
+    const answers = [
+      { button: "stop", checked: false },
+      { button: "pause", checked: false },
+    ];
+    deps.ask = vi.fn(async (req) => {
+      prompts.push(req);
+      return answers.shift() ?? { button: "cancel", checked: false };
+    });
+    await close({ closeWithoutWelcome: true });
+    expect(runningAgentTasks).toHaveBeenCalledOnce();
+    expect(prompts.map((p) => p.title)).toEqual([
+      "Close Remote Development Window",
+      "Agent Task 'Remote build' Is Running",
+    ]);
   });
 });

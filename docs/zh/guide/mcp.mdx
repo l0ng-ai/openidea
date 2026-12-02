@@ -76,24 +76,27 @@ stdio 配置大致如下（路径以你机器上的为准）：
 
 请以 **复制 Stdio 配置** 得到的可执行文件路径为准，上面的 macOS 路径只是示例。在 Windows 上，它是安装目录（或便携版目录）中的 `openidea.exe`。
 
-工具只在 OpenIDEA 运行，且项目已在窗口中打开或作为[后台项目](#后台项目)提供服务时可用。客户端可以指定这类项目中的任意目录，服务器会选出包含它的那个项目。HTTP 客户端通过 `X-OpenIDEA-Project` 请求头或 `?project=` 查询参数指定项目。
+工具只在 OpenIDEA 运行，且项目已在窗口中打开或作为[后台项目](#后台项目)提供服务时可用。客户端可以指定这类项目中的任意目录，服务器会选出包含它的最内层项目，无论该项目在窗口中打开还是作为后台项目提供服务。位于窗口项目之内的后台项目负责它自己的目录，调用中的相对路径以它的根目录为准。例如在 **受信任的项目** 模式下，受信任位置中的仓库（包括 Git 子模块）在调用指定它的目录时会作为单独的后台项目加载，即使外层项目已在窗口中打开。HTTP 客户端通过 `X-OpenIDEA-Project` 请求头或 `?project=` 查询参数指定项目。
+
+如果客户端在所有项目之外的目录中启动，例如只存放仓库的目录，它仍能拿到工具。此时每次调用都要用 `projectPath` 指定项目，服务器会拒绝没有指定项目的调用。
 
 服务器运行期间，OpenIDEA 会把端口和令牌写入应用数据目录下的 `mcp/server.json`（只有你自己可读），stdio 转发程序从这里读取。
 
 ## 工具
 
-| 类别        | 工具                                                                                                                  |
-| ----------- | --------------------------------------------------------------------------------------------------------------------- |
-| 文件        | `get_workspace_roots`、`read_file`、`list_directory_tree`、`create_new_file`、`apply_patch`                           |
-| 搜索        | `search_text`、`search_regex`、`search_symbol`、`search_file`                                                         |
-| 编辑器      | `get_all_open_file_paths`、`get_current_file`、`open_file_in_editor`                                                  |
-| 代码        | `get_symbol_info`、`find_references`、`get_call_hierarchy`、`rename_refactoring`、`reformat_file`、`optimize_imports` |
-| 问题        | `get_file_problems`、`get_project_problems`、`check_files`                                                            |
-| 运行与构建  | `get_run_configurations`、`execute_run_configuration`、`build_project`                                                |
-| 命令        | `run_command`、`wait_for_run`、`send_run_input`、`stop_run`                                                           |
-| 命令状态    | `get_run_status`、`read_run_output`、`list_runs`                                                                      |
-| Git         | `get_repositories`、`git_status`、`git_diff`                                                                          |
-| HTTP 客户端 | `http_list_requests`、`http_run_request`                                                                              |
+| 类别        | 工具                                                                                                                                                                                                                                                                                                                                                |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 文件        | `get_workspace_roots`、`read_file`、`list_directory_tree`、`create_new_file`、`apply_patch`                                                                                                                                                                                                                                                         |
+| 搜索        | `search_text`、`search_regex`、`search_symbol`、`search_file`                                                                                                                                                                                                                                                                                       |
+| 编辑器      | `get_all_open_file_paths`、`get_current_file`、`open_file_in_editor`                                                                                                                                                                                                                                                                                |
+| 代码        | `get_symbol_info`、`find_references`、`get_call_hierarchy`、`rename_refactoring`、`reformat_file`、`optimize_imports`                                                                                                                                                                                                                               |
+| 问题        | `get_file_problems`、`get_project_problems`、`check_files`                                                                                                                                                                                                                                                                                          |
+| 运行与构建  | `get_run_configurations`、`execute_run_configuration`、`build_project`                                                                                                                                                                                                                                                                              |
+| 调试器      | `xdebug_get_debugger_status`、`xdebug_start_debugger_session`、`xdebug_control_session`、`xdebug_list_breakpoints`、`xdebug_set_breakpoint`、`xdebug_remove_breakpoint`、`xdebug_run_to_line`、`xdebug_get_threads`、`xdebug_get_stack`、`xdebug_get_frame_values`、`xdebug_get_value_by_path`、`xdebug_evaluate_expression`、`xdebug_set_variable` |
+| 命令        | `run_command`、`wait_for_run`、`send_run_input`、`stop_run`                                                                                                                                                                                                                                                                                         |
+| 命令状态    | `get_run_status`、`read_run_output`、`list_runs`                                                                                                                                                                                                                                                                                                    |
+| Git         | `get_repositories`、`git_status`、`git_diff`                                                                                                                                                                                                                                                                                                        |
+| HTTP 客户端 | `http_list_requests`、`http_run_request`                                                                                                                                                                                                                                                                                                            |
 
 几点说明：
 
@@ -112,12 +115,14 @@ stdio 配置大致如下（路径以你机器上的为准）：
 - `apply_patch` 接受 Codex 的 `apply_patch` 格式和 unified diff，路径必须在项目内。
 - `git_diff` 比较的是磁盘上的文件，不包含编辑器中尚未保存的内容。
 - `http_list_requests` 列出项目中 `.http` / `.rest` 文件里的请求；`http_run_request` 按索引发送其中一个（可选 `env`，来自 `http-client.env.json`），会先询问，并返回状态和截断后的响应体——不含请求头或请求体。
+- `xdebug_*` 工具把 IDE 的调试器开放给智能体（对应 JetBrains 的 Debugger MCP 工具集）。`xdebug_get_debugger_status` 列出当前会话；把返回的 `id`（会话名，重名时为 `名称#编号`）作为其他工具的 `sessionId`。`xdebug_start_debugger_session` 与 `execute_run_configuration` 使用相同的运行配置和代码运行点，询问后由 IDE 自己的 Debug 操作构建启动配置并在调试工具窗口中打开会话；程序输出在那里，而不在工具结果中。此工具需要项目窗口。
+- `xdebug_set_breakpoint` 设置的是编辑器的断点：它们显示在边栏和“查看断点”中，随项目一起持久化，并同步到后端供调试会话使用。`xdebug_list_breakpoints` 读取同一份列表，返回可用于更新和删除的规范 `id`。为兼容而接受 `temporary`、`isLogStack` 和 `suspendPolicy`，但未实现。`RESUME` 之后调用 `xdebug_control_session(action=WAIT_FOR_PAUSE)`，再用 `xdebug_get_stack` / `xdebug_get_frame_values`；上一次暂停得到的帧索引和值路径不能复用。
 
 ## 在运行工具窗口中执行命令
 
 `run_command` 在运行工具窗口的一个标签页中，用 **设置 › 工具 › 终端** 中配置的 shell 执行一条命令行。标签名由智能体指定，OpenIDEA 显示为 `_agent_<名称>`。输出实时可见，你也可以像对待其他运行一样向命令输入、重新运行或停止它。
 
-智能体用 `execute_run_configuration` 启动的运行配置同样会在运行工具窗口中打开一个标签页，和你点击运行时一样：控制台显示输出，停止按钮可以结束它。没有窗口的后台项目（勇敢模式）中则不打开标签页。
+智能体用 `execute_run_configuration` 启动的运行配置同样会在运行工具窗口中打开一个标签页，和你点击运行时一样：控制台显示输出，停止按钮可以结束它。没有窗口的后台项目中则不打开标签页，前提是你已在项目窗口中允许它们，或开启了勇敢模式。
 
 和 JetBrains 的 IDE 一样，命令通过管道运行，而不是在终端里运行：程序输出的是普通文本行，不会有进度条和屏幕重绘。智能体拿到的输出会去掉控制字符，并截断到 2000 行（`maxLinesCount`）；超出部分默认保留结尾，也可以用 `truncateMode` 改为保留开头或两头。标签页的原始输出日志保持完整。
 
@@ -164,15 +169,15 @@ stdio 配置大致如下（路径以你机器上的为准）：
 
 后台项目没有窗口，所以有些工具不同：
 
-- `run_command` 和 `open_file_in_editor` 需要窗口。
+- `run_command`、`open_file_in_editor`、`xdebug_start_debugger_session` 和断点工具（`xdebug_set_breakpoint`、`xdebug_remove_breakpoint`、`xdebug_list_breakpoints`）需要窗口，它们会在询问之前直接拒绝。
 - `get_file_problems` 和 `get_project_problems` 报告的是窗口中显示的内容。在后台项目中，它们会返回一个错误，指向 `check_files`。
 - `get_current_file` 和 `get_all_open_file_paths` 描述的同样是窗口。在后台项目中，它们会返回一个错误，说明该项目需要窗口。
-- 打开 **运行工具时不再确认（勇敢模式）** 后，`execute_run_configuration` 和 `build_project` 可以在后台项目中使用。
+- `execute_run_configuration`、`build_project`、`http_run_request` 和带破坏性标记的插件工具会在你最后使用的项目窗口中询问。对话框中有一行 `后台项目 <文件夹名>`，下面是完整路径，请求在这里排队。对话框不会获得键盘焦点：用鼠标点击它，或先点进对话框再用键盘操作。该窗口关闭或失去信任时，请求会转到另一个打开的项目窗口。没有打开任何项目窗口时，调用会失败，返回 `no project window is available`。勇敢模式下，这些工具无需询问即可运行，有没有窗口都一样。
 
 ## 安全
 
-- **未受信任的项目** 只开放只读工具。写文件、重命名、重新格式化、构建或运行的工具都要求项目已被信任。
-- **运行和构建会先询问。** `execute_run_configuration`、`build_project`、`run_command` 和 `http_run_request` 会在 OpenIDEA 中弹出对话框，说明是哪个客户端、哪个项目、哪个工具以及要运行什么，选择 **允许** 或 **拒绝**；多个请求会排队。
+- **未受信任的项目** 只开放只读工具。写文件、重命名、重新格式化、构建或运行的工具都要求项目已被信任。在所有项目之外启动的客户端能看到全部工具；没有打开窗口或打开了多个窗口时，未指定项目的客户端也是如此。会写入或运行的工具仍会拒绝你没有信任的项目。
+- **运行和构建会先询问。** `execute_run_configuration`、`build_project`、`run_command` 和 `http_run_request` 会在 OpenIDEA 中弹出对话框，说明是哪个客户端、哪个项目、哪个工具以及要运行什么，选择 **允许** 或 **拒绝**；多个请求会排队。在后台项目中，除 `run_command` 外，这些工具都会在你最后使用的项目窗口中询问，对话框会写明该项目。
 - 会写入的工具拒绝项目之外的路径。
 - **后台项目。** 任何持有令牌的人都能让 IDE 加载 **无窗口时提供服务** 所提供的项目，所以这项设置和令牌共同决定谁能在这台电脑上打开文件夹。你没有信任的列出文件夹会以受限模式打开，只开放只读工具。列表里只放你愿意让智能体访问的文件夹。
 

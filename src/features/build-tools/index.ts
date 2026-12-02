@@ -7,6 +7,7 @@ import { onEditorEvent, registerEditorContribution } from "@/editor/api";
 import { executeAction, registerActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { isGradleBuildInput } from "@/platform/buildFiles";
+import { registerBuildToolLaunch } from "@/platform/buildModel";
 import { onIdeEvent, type BuildModel, type BuildTool } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import {
@@ -23,7 +24,7 @@ import { SbtView, sbtExpandableKeys, useSbtTree } from "./SbtView";
 import { ExecutePopupHost } from "./ExecutePopup";
 import { pomCompletionExtension } from "./pomCompletion";
 import { pomNavigationExtension } from "./pomNavigation";
-import { buildToolsRunAnything } from "./runAnything";
+import { beforeLaunchBuildConfig, buildToolsRunAnything } from "./runAnything";
 import { versionCatalogExtension } from "./versionCatalog";
 import { registerUnlinkedPom } from "./unlinkedPom";
 import {
@@ -217,6 +218,7 @@ export function activate(): () => void {
     registerEditorContribution({ id: "build-tools.pomNavigation", extensions: pomNavigationExtension }),
     registerEditorContribution({ id: "build-tools.pomCompletion", extensions: pomCompletionExtension }),
     registerRunAnythingProvider(buildToolsRunAnything),
+    registerBuildToolLaunch(beforeLaunchBuildConfig),
     registerUnlinkedPom(),
     registerEditorKind({
       kind: ANALYZER_KIND,
@@ -317,10 +319,10 @@ export function activate(): () => void {
         id: "maven.importExternal",
         title: "Import Module from Existing Sources",
         description:
-          "Choose a module directory. A pom.xml is linked as a Maven project and a Gradle settings or build script as a Gradle build; a folder with neither is attached as another root. The opened folder stays the project root, and no build file is edited.",
+          "Choose a module directory. A pom.xml is linked as a Maven project and a Gradle settings or build script as a Gradle build; a folder with neither is attached as another root. In a window with several projects, the directory is attached as another project. The opened folder stays the project root, and no build file is edited.",
         category: "Maven",
         icon: "plus",
-        when: "projectOpen && !workspaceOpen",
+        when: "projectOpen",
         keywords: ["import", "module", "existing", "sources", "external", "maven", "pom", "gradle"],
         run: () => importModuleFromExistingSources(),
       },

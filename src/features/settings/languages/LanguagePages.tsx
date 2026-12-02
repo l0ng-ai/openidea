@@ -6,7 +6,7 @@
 import { useProject } from "@/platform/project";
 import { useRunTargets } from "@/platform/pluginRunTargets";
 import { tx } from "@/platform/i18n";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { call, commands, type FlutterVersion, type Sdk } from "@/platform/ipc";
 import { IconButton, Input, type SelectOption, T } from "@/ui";
 import { JAVA_LANGUAGE_LEVELS, PHP_LANGUAGE_LEVELS } from "@/platform/languageSettings";
@@ -15,56 +15,9 @@ import { choosePath } from "@/platform/choosePath";
 import { usePageContext, useSetting } from "../components/context";
 import { SdkField, tildify, useDetected, useJdtlsJdk } from "./components";
 import { isMavenThreadCount } from "./mavenThreads";
+import { mavenHomeProblem } from "./mavenHome";
+import { PathField, PathInput } from "./PathInput";
 import styles from "./Sdk.module.css";
-
-interface PathFieldProps {
-  k: string;
-  placeholder: string;
-  title: string;
-  id?: string;
-  "aria-label"?: string;
-  /** Browse for a file instead of a directory. */
-  file?: boolean;
-}
-
-function PathField({ k, placeholder, title, id, file, ...aria }: PathFieldProps) {
-  const [value, set] = useSetting<string>(k);
-  return (
-    <span className={styles.pathRow}>
-      <Input
-        id={id}
-        mono
-        className={styles.pathInput}
-        value={value}
-        placeholder={placeholder}
-        onChange={(e) => set(e.target.value.trim())}
-        aria-label={aria["aria-label"]}
-      />
-      <IconButton
-        icon="folder-open"
-        size="small"
-        title="Browse…"
-        onClick={async () => {
-          const p = await choosePath({ directory: !file, title, defaultPath: value || undefined });
-          if (p) set(p);
-        }}
-      />
-    </span>
-  );
-}
-
-function PathInput({
-  label,
-  hint,
-  ...field
-}: Omit<PathFieldProps, "id" | "aria-label"> & { label: string; hint?: string }) {
-  const id = useId();
-  return (
-    <Row label={label} htmlFor={id} hint={hint}>
-      <PathField {...field} id={id} />
-    </Row>
-  );
-}
 
 function SdkRow({
   k,
@@ -586,6 +539,8 @@ export function MavenPage() {
   const [updateSnapshots, setUpdateSnapshots] = useSetting<boolean>("languages.java.maven.updateSnapshots");
   const [threads, setThreads] = useSetting<string>("languages.java.maven.threads");
   const threadsInvalid = !!threads?.trim() && !isMavenThreadCount(threads);
+  const root = useProject((s) => s.project?.root);
+  const validateMavenHome = useCallback((path: string) => mavenHomeProblem(path, root), [root]);
   const [activeProfiles, setActiveProfiles] = useSetting<string>("languages.java.maven.activeProfiles");
   const id = useId();
   return (
@@ -635,6 +590,7 @@ export function MavenPage() {
           directory
           browseTitle="Select Maven Home Directory"
           aria-label="Maven home path"
+          validate={validateMavenHome}
           hint="Runs sync, builds and Maven run configurations. A chosen home is used instead of the project's mvnw. Bypassed while the Maven daemon is enabled."
         />
         <PathInput
@@ -738,9 +694,18 @@ export function MavenPage() {
 // ---------------------------------------------------------------------------
 // TypeScript
 
+const LOG_LEVELS: SelectOption[] = [
+  { value: "off", label: "Off" },
+  { value: "terse", label: "Terse" },
+  { value: "normal", label: "Normal" },
+  { value: "requestTime", label: "Request time" },
+  { value: "verbose", label: "Verbose" },
+];
+
 export function TypeScriptPage() {
   const [version, setVersion] = useSetting<string>("languages.typescript.version");
   const [memory, setMemory] = useSetting<number>("languages.typescript.tsserverMaxMemory");
+  const [log, setLog] = useSetting<string>("languages.typescript.tsserverLog");
   const { list } = useDetected("typeScript");
   const workspace = list.find((s) => s.source === "workspace");
   const options = useMemo<SelectOption[]>(() => {
@@ -797,6 +762,12 @@ export function TypeScriptPage() {
             onChange={(v) => setMemory(Number(v))}
             aria-label="tsserver memory limit"
           />
+        </Row>
+        <Row
+          label="tsserver log"
+          hint="tsserver's log (typescript.tsserver.log), opened by TypeScript: Open TS Server Log. Changing it restarts vtsls; Off stops writing it."
+        >
+          <Select value={log ?? "off"} options={LOG_LEVELS} onChange={setLog} aria-label="tsserver log" />
         </Row>
       </Section>
     </div>
@@ -888,6 +859,29 @@ export function ZigPage() {
           browseTitle="Select Zig Directory"
           aria-label="Zig toolchain"
           hint="Zig whose standard library and build.zig.zon packages appear under External Libraries. ZLS must match this Zig version. PATH, Homebrew, zvm and mise / asdf installs are detected."
+        />
+      </Section>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Swift
+
+export function SwiftPage() {
+  return (
+    <div className={styles.page}>
+      <Section>
+        <SdkRow
+          k="languages.swift.xcode"
+          label="Xcode"
+          kind="xcode"
+          emptyLabel="Default"
+          emptyDetail="xcode-select"
+          directory
+          browseTitle="Select Xcode"
+          aria-label="Xcode"
+          hint="Xcode whose tools this project uses: sourcekit-lsp, xcodebuild, simctl, lldb-dap and terminals get it as DEVELOPER_DIR. Changing it restarts sourcekit-lsp."
         />
       </Section>
     </div>

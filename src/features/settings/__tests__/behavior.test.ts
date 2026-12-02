@@ -100,6 +100,12 @@ describe("appearance & behavior settings", () => {
     expect(validateAppearanceExtras({ showToolWindowBadges: 1 }).showToolWindowBadges).toBe(true);
   });
 
+  it("defaults Hide open tool windows on shortcut to off and honours the stored value", () => {
+    expect(validateAppearanceExtras({}).toggleToolWindowsOnShortcut).toBe(false);
+    expect(validateAppearanceExtras({ toggleToolWindowsOnShortcut: true }).toggleToolWindowsOnShortcut).toBe(true);
+    expect(validateAppearanceExtras({ toggleToolWindowsOnShortcut: "yes" }).toggleToolWindowsOnShortcut).toBe(false);
+  });
+
   it("defaults the Navigation Bar to the status bar and migrates the legacy boolean", () => {
     expect(validateAppearanceExtras({}).navigationBar).toBe("statusBar");
     expect(validateAppearanceExtras({ navigationBar: "top" }).navigationBar).toBe("top");

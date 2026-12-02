@@ -124,6 +124,16 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 ///
 /// Inside an archive (`<archive>!/<entry>`, or the archive file itself) lists its entries.
 pub fn read_dir(dir: &Path, excludes: &[String]) -> IdeResult<Vec<FileEntry>> {
+    read_dir_with(dir, excludes, None)
+}
+
+/// [`read_dir`] matching `.gitignore` / `.ignore` with `shared` rules (a watcher's, kept current by its
+/// events) instead of rules looked up afresh: on a network share each lookup is several round trips.
+pub(crate) fn read_dir_with(
+    dir: &Path,
+    excludes: &[String],
+    shared: Option<&rules::GitignoreStack>,
+) -> IdeResult<Vec<FileEntry>> {
     if let Some((archive, entry)) = split_archive_path(dir) {
         return read_archive_dir(&archive, &entry);
     }
@@ -133,27 +143,37 @@ pub fn read_dir(dir: &Path, excludes: &[String]) -> IdeResult<Vec<FileEntry>> {
     if !fs::metadata(dir)?.is_dir() {
         return Err(IdeError::invalid(format!("{} is not a directory", dir.display())));
     }
-    let gitignore = rules::GitignoreStack::cached(dir);
+    let fresh;
+    let gitignore = match shared {
+        Some(shared) => shared,
+        None => {
+            fresh = rules::GitignoreStack::cached(dir);
+            &fresh
+        }
+    };
     let base = gitignore.repo_root().unwrap_or(dir).to_path_buf();
     let excludes = ExcludeMatcher::new(excludes);
 
-    let paths: Vec<PathBuf> = fs::read_dir(dir)?
+    let listed: Vec<fs::DirEntry> = fs::read_dir(dir)?
         .filter_map(|entry| match entry {
-            Ok(e) => Some(e.path()),
+            Ok(e) => Some(e),
             Err(e) => {
                 tracing::debug!("read_dir {}: {e}", dir.display());
                 None
             }
         })
         .collect();
-    // One stat per entry dominates a large folder (and every stat is a round trip on a network
-    // share): stat in parallel; small folders stay on this thread.
-    let mut entries: Vec<(bool, FileEntry)> = paths
+    // On Windows `DirEntry::metadata` comes with the listing (FindNextFileW) at no further
+    // cost; a separate stat per entry was one network round trip each on an SMB share.
+    // Elsewhere it is one `lstat` per entry: stat in parallel; small folders stay on this thread.
+    let mut entries: Vec<(bool, FileEntry)> = listed
         .into_par_iter()
         .with_min_len(256)
-        .filter_map(|path| {
+        .filter_map(|entry| {
+            let path = entry.path();
             let name = path.file_name()?.to_string_lossy().into_owned();
-            let lmeta = fs::symlink_metadata(&path).ok()?;
+            // Does not follow symlinks, like `symlink_metadata`.
+            let lmeta = entry.metadata().ok()?;
             let (kind, meta, target_kind) = if lmeta.file_type().is_symlink() {
                 match fs::metadata(&path) {
                     Ok(m) => {

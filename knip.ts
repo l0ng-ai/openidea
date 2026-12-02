@@ -10,6 +10,7 @@ const config: KnipConfig = {
     "!src/editor/core/cm/jsp/parser.terms.ts",
     "!src/editor/core/cm/astro/parser.terms.ts",
     "!src/editor/core/cm/django/parser.terms.ts",
+    "!src/editor/core/cm/freemarker/parser.terms.ts",
     "scripts/**/*.ts",
     "perf/**/*.ts",
     "evals/**/*.ts",
@@ -20,7 +21,7 @@ const config: KnipConfig = {
   ignore: ["plugins/**/web-src/**"],
   ignoreExportsUsedInFile: true,
   // System tools used by formatting and language smoke fixtures.
-  ignoreBinaries: ["rustfmt", "composer", "make"],
+  ignoreBinaries: ["rustfmt", "composer", "make", "svn", "svnadmin"],
   compilers: {
     // Fonts come in through `@import` in global.css.
     css: (text: string) => [...text.matchAll(/(?<=@)import[^;]+/g)].join("\n"),

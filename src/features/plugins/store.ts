@@ -18,6 +18,8 @@ import { editorContext } from "./editorContext";
 import { iconThemeKey, selectedIconTheme, selectIconTheme } from "./iconThemes";
 
 export const SETTINGS_PAGE_ID = "plugins";
+/** `plugins#permissions:<id>`: the Plugins page selects that plugin with its permissions in view. */
+export const PERMISSIONS_FOCUS = "permissions:";
 
 interface PluginsState {
   plugins: PluginInfo[];
@@ -275,6 +277,11 @@ export async function installFromMarket(id: string, options: InstallOptions = {}
   const installed = await installFromDisk(dir, false, options);
   void refreshMarket(false);
   return installed;
+}
+
+/** `plugins.installFromMarket`: the id or ids in `ids`, one install page after another. */
+export async function installAllFromMarket(ids: unknown, install = installFromMarket): Promise<void> {
+  for (const id of Array.isArray(ids) ? ids : [ids]) if (typeof id === "string") await install(id);
 }
 
 /**

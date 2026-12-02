@@ -1,6 +1,7 @@
 /** Editor-side styling for LSP features (CodeMirror theme; tokens only). */
 import { EditorView } from "@codemirror/view";
 import {
+  FULL_ROW_PADDING,
   inlineBackground,
   inlineFramedFallback,
   inlineFramedModern,
@@ -33,7 +34,7 @@ const completionRowMetrics = {
 const markdown = {
   ".cm-lsp-markdown": {
     fontFamily: "var(--font-ui)",
-    fontSize: "var(--fs-ui)",
+    fontSize: "calc(var(--fs-ui) + var(--documentation-font-zoom, 0px))",
     lineHeight: "1.55",
     color: "var(--fg-strong)",
     overflowWrap: "anywhere",
@@ -44,7 +45,7 @@ const markdown = {
   ".cm-lsp-markdown p, .cm-lsp-markdown ul, .cm-lsp-markdown ol": { margin: "6px 0" },
   ".cm-lsp-markdown ul, .cm-lsp-markdown ol": { paddingLeft: "18px" },
   ".cm-lsp-markdown h1, .cm-lsp-markdown h2, .cm-lsp-markdown h3, .cm-lsp-markdown h4": {
-    fontSize: "var(--fs-ui)",
+    fontSize: "calc(var(--fs-ui) + var(--documentation-font-zoom, 0px))",
     fontWeight: "600",
     color: "var(--fg-strong)",
     margin: "8px 0 4px",
@@ -55,13 +56,13 @@ const markdown = {
   ".cm-lsp-markdown code": {
     fontFamily: "var(--openidea-editor-font, var(--font-mono))",
     fontWeight: "var(--fw-code, 400)",
-    fontSize: "var(--fs-small)",
+    fontSize: "calc(var(--fs-small) + var(--documentation-font-zoom, 0px))",
     color: "var(--fg-emphasis)",
   },
   ".cm-lsp-markdown pre, .cm-lsp-code": {
     fontFamily: "var(--openidea-editor-font, var(--font-mono))",
     fontWeight: "var(--fw-code, 400)",
-    fontSize: "var(--fs-ui)",
+    fontSize: "calc(var(--fs-ui) + var(--documentation-font-zoom, 0px))",
     lineHeight: "1.5",
     margin: "6px 0",
     whiteSpace: "pre-wrap",
@@ -428,6 +429,9 @@ export const lspTheme = EditorView.theme({
     WebkitTextFillColor: "currentcolor",
     textDecoration: "underline",
     textUnderlineOffset: "2px",
+    // The pointer cursor only applies over the mark's box: grow the box to the row so the
+    // gap above and below the font hovers (and clicks, via posAtCoords) as the link too.
+    paddingBlock: FULL_ROW_PADDING,
     cursor: "pointer",
   },
   ".cm-lsp-occurrence, .cm-lsp-occurrence-tail": {

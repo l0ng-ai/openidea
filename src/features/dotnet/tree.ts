@@ -2,7 +2,8 @@
  * Discovered .NET solutions and projects (#5635) as Project view nodes: one
  * `Solution '<name>'` group per solution with a leaf per project, standalone
  * projects as roots of their own — above the project folder, like the module
- * groups of a build. The model comes from the one shared workspace scan
+ * groups of a build — for solution and project files directly in a content root
+ * only: a repository holding .NET code in subfolders keeps it in its folders. The model comes from the one shared workspace scan
  * (`ensureDotnetModel`, the scan the NuGet window and context actions share);
  * roots re-register in place on change (as External Libraries does) and nothing
  * registers while the model is empty. The scan starts only when the file index
@@ -13,8 +14,8 @@
  */
 import type { DotnetWorkspace } from "@/platform/dotnet";
 import { tx } from "@/platform/i18n";
-import { call, commands, onIdeEvent } from "@/platform/ipc";
-import { basename, useProject } from "@/platform/project";
+import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
+import { basename, dirname, useProject } from "@/platform/project";
 import { registerProjectViewRoot, type ProjectViewRootContribution } from "@/workbench/contributions";
 import { ensureDotnetModel, useDotnet } from "./store";
 import { isDotnetProjectPath, isDotnetSolutionPath } from "./target";
@@ -73,26 +74,32 @@ const stateRoot = (detail: string): ProjectViewRootContribution => ({
  * retry-on-next-use behaviour: the next scan (a context action, the NuGet
  * window, a reopened project) replaces the placeholder.
  */
-export function treeRoots({
-  model,
-  busy,
-  error,
-}: {
-  model: DotnetWorkspace;
-  busy: boolean;
-  error: string;
-}): ProjectViewRootContribution[] {
+export function treeRoots(
+  {
+    model,
+    busy,
+    error,
+  }: {
+    model: DotnetWorkspace;
+    busy: boolean;
+    error: string;
+  },
+  contentRoots: readonly string[],
+): ProjectViewRootContribution[] {
   if (!model.projects.length && !model.solutions.length) {
     if (busy) return [stateRoot(tx`Scanning…`)];
     if (error) return [stateRoot(tx`Scan failed`)];
     return [];
   }
+  // Only a solution or project file directly in a content root is the project itself and earns a
+  // node above the folder. Nested ones (a .NET part of a larger repository) stay in their folders.
+  const topLevel = (path: string) => contentRoots.includes(dirname(path));
   const projectName = (path: string) => model.projects.find((p) => p.path === path)?.name ?? solutionName(path);
   const leaf = (path: string) => ({ label: projectName(path), icon: ICON, path, file: true });
   const grouped = new Set(model.solutions.flatMap((s) => s.projects));
   const roots: ProjectViewRootContribution[] = [];
   for (const solution of model.solutions) {
-    if (!solution.projects.length) continue;
+    if (!solution.projects.length || !topLevel(solution.path)) continue;
     roots.push({
       id: solutionId(solution.path),
       label: tx`Solution '${solutionName(solution.path)}'`,
@@ -102,7 +109,7 @@ export function treeRoots({
     });
   }
   for (const project of model.projects)
-    if (!grouped.has(project.path))
+    if (!grouped.has(project.path) && topLevel(project.path))
       roots.push({
         id: projectId(project.path),
         label: project.name,
@@ -113,6 +120,10 @@ export function treeRoots({
       });
   return roots.map((root, i) => ({ ...root, order: -200 + i }));
 }
+
+/** The folders the Project view shows as content: a workspace's member projects, else the project root. */
+const contentRoots = (project: ProjectInfo | null): string[] =>
+  project ? (project.workspace?.projects ?? [project.root]) : [];
 
 /** Keeps the Project view roots in step with the discovered workspace model. */
 export function activateTree(): () => void {
@@ -128,7 +139,7 @@ export function activateTree(): () => void {
     prev.reverse().forEach((d) => d());
   };
   const sync = () => {
-    const roots = treeRoots(useDotnet.getState());
+    const roots = treeRoots(useDotnet.getState(), contentRoots(useProject.getState().project));
     const key = JSON.stringify(roots);
     if (key === shown) return;
     shown = key;

@@ -17,8 +17,50 @@
   flex: 1;
   min-width: 0;
 }
+/* Editable ComboBox (Maven home): a text field with the combo's arrow inside its frame. */
+.sdkEditable {
+  display: inline-flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  flex: 1;
+  min-width: 180px;
+  max-width: 560px;
+}
+.sdkEditable > .sdkField {
+  min-width: 0;
+  max-width: none;
+}
+.sdkCombo {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+.sdkComboInput {
+  flex: 1;
+  padding-right: 26px;
+}
+.sdkComboArrow {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  color: var(--fg-muted);
+}
+.sdkComboPopup {
+  padding: 6px 0;
+  overflow: hidden;
+}
+.sdkProblem {
+  color: var(--danger);
+  font-size: var(--fs-small);
+}
 
-.mavenSettings .sdkField {
+.mavenSettings .sdkField,
+.mavenSettings .sdkEditable {
   min-width: 0;
   max-width: none;
 }
@@ -262,6 +304,9 @@
   flex-wrap: wrap;
   gap: var(--space-1-5) var(--space-4);
 }
+.radios[hidden] {
+  display: none;
+}
 .radio {
   display: inline-flex;
   align-items: center;
@@ -429,6 +474,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.roots .rootPath {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .note {
   color: var(--fg-subtle);
@@ -757,6 +806,10 @@
   min-height: 0;
   padding: 8px 0;
   overflow-y: auto;
+}
+.psNavSearch {
+  flex: none;
+  margin: 0 var(--space-2) var(--space-2);
 }
 .psNavGroup {
   display: flex;

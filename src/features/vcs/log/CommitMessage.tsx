@@ -1,7 +1,7 @@
 import type { Commit, LogDetails } from "@/bindings";
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
-import { Icon } from "@/ui";
+import { Dialog, Icon, selectableText } from "@/ui";
 import clsx from "clsx";
 import { CommitMessageContent } from "../CommitMessageContent";
 import styles from "../GitLog.module.css";
@@ -10,7 +10,8 @@ import { useCommitDetails } from "../logDetails";
 import { refLabels, type RefLabel } from "../logOptions";
 import { goToRef } from "../logStore";
 import { commitRepo } from "../multiRoot";
-import { currentRepo } from "../store";
+import { currentRepo, useVcsKind } from "../store";
+import { openDialog } from "../dialogs";
 
 const REF_KIND_CLASS = {
   head: styles.refHead,
@@ -69,6 +70,7 @@ function CommitReferences({ refs }: { refs: string[] }) {
 export function CommitMessage({ commit, compact = false }: { commit: Commit; compact?: boolean }) {
   const { details, error } = useCommitDetails(commit, !compact);
   const repo = commitRepo(commit) ?? currentRepo();
+  const git = useVcsKind(repo) === "git";
   return (
     <div className={clsx(compact && styles.commitEntry)}>
       <CommitMessageContent
@@ -111,7 +113,8 @@ export function CommitMessage({ commit, compact = false }: { commit: Commit; com
         </div>
       )}
       {commit.refs.length > 0 && <CommitReferences refs={commit.refs} />}
-      {details && (
+      {/* Branches containing a commit and its signature are Git's. */}
+      {details && git && (
         <>
           <div className={styles.meta}>
             {tx("Containing branches")}:{" "}
@@ -138,6 +141,33 @@ export function CommitMessage({ commit, compact = false }: { commit: Commit; com
         </div>
       )}
     </div>
+  );
+}
+
+export function openCommitMessages(commits: readonly Commit[]) {
+  if (!commits.length) return;
+  openDialog((close) => <CommitMessageDialog commits={commits} onClose={close} />);
+}
+
+function CommitMessageDialog({ commits, onClose }: { commits: readonly Commit[]; onClose: () => void }) {
+  return (
+    <Dialog
+      open
+      title={tx(commits.length > 1 ? "Commit Messages" : "Commit Message")}
+      onClose={onClose}
+      width={960}
+      maxHeight={720}
+      resizable="both"
+      buttons={[{ label: "Close", role: "cancel" }]}
+    >
+      <div className={clsx(styles.messageDialog, selectableText)}>
+        {commits.map((commit) => (
+          <div key={`${commitRepo(commit) ?? ""}:${commit.id}`} className={styles.messageDialogEntry}>
+            <CommitMessage commit={commit} />
+          </div>
+        ))}
+      </div>
+    </Dialog>
   );
 }
 

@@ -37,6 +37,7 @@ import { firstTopLevelType, scanJvmTargets, simpleClassName } from "./jvmTargets
 import { isWindows } from "./jvmTypes";
 import { inheritedRunTargets } from "./inheritedMain";
 import { withMavenTests } from "./mavenTests";
+import { escapeRegExp } from "./testing/rerun";
 import {
   detectRunTargets,
   goFuzzConfig,
@@ -45,6 +46,8 @@ import {
   hasDoctests,
   specsInSpecDirectory,
   testsInTestDirectory,
+  swiftPackageDir,
+  swiftTargets,
   zigTargets,
   type RunTarget,
 } from "./targets";
@@ -691,6 +694,26 @@ function zigFile(input: ContextInput, env: ToolEnv, s: FileSite, test?: { name: 
   return { name, scope, config, debug: { build: buildConfig, config: binary } };
 }
 
+/**
+ * A SwiftPM test or suite: `swift test --filter` in the package directory. The filter is a regular
+ * expression over `Module.Type/test()` (XCTest: `Module.Class/testX`), anchored at the module's dot.
+ */
+function swiftTest(env: ToolEnv, s: FileSite, target: RunTarget): Produced | null {
+  const dir = swiftPackageDir(s.idPath);
+  if (dir === null) return null;
+  const swift = pick(env, toolsFor("swift"));
+  if (!swift) return { name: target.name, scope: "element", missing: missing("swift", s.file, toolsFor("swift")) };
+  const filter = `\\.${target.path.map(escapeRegExp).join("/")}\\b`;
+  const config: RunConfig = {
+    ...fileConfig(s, "swift", swift.command, ["test", "--filter", filter]),
+    id: `context:file:${s.idPath}#${target.path.join("/")}`,
+    name: target.name,
+    cwd: dir || null,
+    isTest: true,
+  };
+  return { name: target.name, scope: "element", config };
+}
+
 /** The executable of the file's `build.zig` whose root source file it is. */
 function zigExecutable(rel: string, configs: readonly RunConfig[]): RunConfig | undefined {
   return buildOwners(rel, configs, ["zig-application"]).find((c) => c.params?.source === relativeToCwd(rel, c));
@@ -1162,6 +1185,7 @@ export function fileTargets(
   const rust = /\.rs$/.test(input.path);
   if (/\.(c|cpp|cc|cxx)$/.test(input.path)) return standaloneTargets(content, input.path);
   if (/\.zig$/.test(input.path)) return zigTargets(content);
+  if (/\.swift$/.test(input.path)) return s.inProject && swiftPackageDir(s.rel) !== null ? swiftTargets(content) : [];
   const cargo =
     s.inProject && (cargoOwner(s.rel, input.configs).length > 0 || /(^|\/)(src|tests|examples|benches)\//.test(s.rel));
   if (rust && !cargo) return standaloneTargets(content, input.path);
@@ -1201,6 +1225,7 @@ function elementProduction(input: ContextInput, env: ToolEnv, target: RunTarget)
     const file = produceFile(input, env);
     return file ? { ...file, scope: "element" } : null;
   }
+  if (/\.swift$/.test(input.path)) return swiftTest(env, s, target);
   if (/\.zig$/.test(input.path)) {
     // `--test-filter` matches a substring of the test's full name.
     return zigFile(input, env, s, { name: target.name, filter: target.name });

@@ -574,6 +574,15 @@ pub struct HttpResponse {
     pub body: Vec<u8>,
 }
 
+/// A response whose body is still arriving (WIT `net.response-stream`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HttpStreamHead {
+    /// Owned by this plugin instance; read with [`crate::HostApi::http_stream_read`].
+    pub id: u64,
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+}
+
 /// What a one-off process printed (WIT `process.output`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProcessOutput {
@@ -1156,4 +1165,48 @@ pub struct RunConfigCompletion {
     pub insert: String,
     pub replace_start: u32,
     pub replace_end: u32,
+}
+
+/// Identifies a table in an already connected project data source (API 1.20).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginDatabaseTableRef {
+    pub source_id: String,
+    pub catalog: Option<String>,
+    pub schema: String,
+    pub table: String,
+}
+/// Read-only column metadata. No row values or connection settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginDatabaseColumn {
+    pub name: String,
+    pub data_type: String,
+    pub nullable: bool,
+    pub default_value: Option<String>,
+    pub primary_key: bool,
+    pub comment: Option<String>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginDatabaseIndex {
+    pub name: String,
+    pub unique: bool,
+    pub columns: Vec<String>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginDatabaseForeignKey {
+    pub columns: Vec<String>,
+    pub referenced_schema: String,
+    pub referenced_table: String,
+    pub referenced_columns: Vec<String>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginDatabaseTableSchema {
+    pub comment: Option<String>,
+    pub columns: Vec<PluginDatabaseColumn>,
+    pub indexes: Vec<PluginDatabaseIndex>,
+    pub foreign_keys: Vec<PluginDatabaseForeignKey>,
 }

@@ -5,7 +5,8 @@ import { useProject } from "@/platform/project";
 import { usePlugins } from "./store";
 import { useEditorRegistry } from "@/editor/api";
 import { lspDoc } from "@/editor/lsp/lsp";
-import { synchronizeDocumentIndexes } from "@/workbench/contributions";
+import { notifications, provideNotificationService, synchronizeDocumentIndexes } from "@/workbench/contributions";
+import { setLocale, txTemplate, useI18n } from "@/platform/i18n";
 
 const mocks = vi.hoisted(() => ({
   files: vi.fn(),
@@ -214,4 +215,30 @@ it("keeps unrelated language-server queries available when plugin discovery fail
   off = startPluginNavigation();
   await expect(synchronizeDocumentIndexes("/project/notes.txt", "refactor")).resolves.toBe(true);
   expect(mocks.index).not.toHaveBeenCalled();
+});
+
+it("indexes the first files of a large project and says how many it covers, in one sentence", async () => {
+  mocks.files.mockResolvedValue({
+    status: "ok",
+    data: { paths: ["/project/A.java"], indexing: false, extensions: ["java"], total: 28684, truncated: true },
+  });
+  useProject.setState({ project: { root: "/project", name: "big-demo", trusted: true } as never });
+  const notify = vi.fn();
+  const previous = notifications();
+  const locale = useI18n.getState().locale;
+  provideNotificationService({ notify } as never);
+  try {
+    await setLocale("zh");
+    off = startPluginNavigation();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(mocks.index.mock.calls[0]?.[0]).toEqual(["/project/A.java"]);
+    expect(notify).toHaveBeenCalledTimes(1);
+    const body = notify.mock.calls[0]![0].body;
+    expect(body).toBe("插件导航仅覆盖 big-demo 中 28,684 个文件里的 1 个；可排除文件夹以缩小范围");
+    // The balloon and the OS toast look the text up again: it stays whole.
+    expect(txTemplate(body)).toBe(body);
+  } finally {
+    provideNotificationService(previous);
+    await setLocale(locale);
+  }
 });

@@ -479,6 +479,25 @@ fn mentions_version(path: &std::path::Path, version: &str) -> bool {
     std::fs::read(path).is_ok_and(|bytes| bytes.windows(version.len()).any(|w| w == version.as_bytes()))
 }
 
+/// Where release servers download from: the app's update source first (CNB or GitHub), and
+/// the updater key that signs them.
+fn server_release_source(state: &AppState) -> ide_tools::server::ReleaseSource {
+    ide_tools::server::ReleaseSource {
+        prefer_mirror: crate::updates::configured_source(state) == ide_core::updates::UpdateSource::Cnb,
+        updater_pubkey: updater_pubkey(),
+    }
+}
+
+/// `plugins.updater.pubkey` from tauri.conf.json.
+fn updater_pubkey() -> Option<String> {
+    static KEY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).ok()?;
+        config.pointer("/plugins/updater/pubkey")?.as_str().map(str::to_owned).filter(|k| !k.is_empty())
+    })
+    .clone()
+}
+
 /// The release build of the server for `os`/`arch`, downloaded once into the data dir.
 async fn download_server(
     state: &AppState,
@@ -488,11 +507,20 @@ async fn download_server(
     progress: Arc<Progress>,
 ) -> IdeResult<std::path::PathBuf> {
     let (data, version, os, arch) = (state.local_data_dir.clone(), version.to_owned(), os.to_owned(), arch.to_owned());
+    let source = server_release_source(state);
     tokio::task::spawn_blocking(move || {
-        ide_tools::server::fetch(&data, &version, &os, &arch, &ide_core::CancellationToken::new(), &|e| match e {
-            ide_tools::InstallEvent::Line { text } => tracing::info!("openidea-server download: {text}"),
-            ide_tools::InstallEvent::Progress { fraction, .. } => progress(RemoteStage::Downloading, fraction),
-        })
+        ide_tools::server::fetch(
+            &data,
+            &version,
+            &os,
+            &arch,
+            &source,
+            &ide_core::CancellationToken::new(),
+            &|e| match e {
+                ide_tools::InstallEvent::Line { text } => tracing::info!("openidea-server download: {text}"),
+                ide_tools::InstallEvent::Progress { fraction, .. } => progress(RemoteStage::Downloading, fraction),
+            },
+        )
     })
     .await
     .map_err(|e| IdeError::internal(e.to_string()))?
@@ -1442,6 +1470,14 @@ async fn invoke_reply(peer: &Peer, call: Invoke, entries_timeout: std::time::Dur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn servers_verify_against_the_updater_key_from_the_app_config() {
+        use base64::Engine as _;
+        let key = updater_pubkey().expect("tauri.conf.json has plugins.updater.pubkey");
+        let text = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(key).unwrap()).unwrap();
+        assert!(text.starts_with("untrusted comment: minisign public key"), "{text}");
+    }
 
     #[test]
     fn a_hand_placed_server_of_another_version_is_recognised() {

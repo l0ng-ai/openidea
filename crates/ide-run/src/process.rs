@@ -145,6 +145,8 @@ pub struct StartOptions {
     pub plots: Option<crate::plots::Plots>,
     /// Capture the existing JUnit XML before this build-tool test run starts.
     pub capture_junit_reports: bool,
+    /// The conda environment of a Python run's interpreter, activated for the run.
+    pub conda_prefix: Option<PathBuf>,
 }
 
 #[derive(Clone, Default)]
@@ -432,8 +434,12 @@ impl ProcessManager {
             return Err(IdeError::invalid("input cannot be redirected from a file when emulating a terminal"));
         }
         let mut env = launch_env(root, config)?;
-        if matches!(config.kind.as_str(), "python" | "pytest" | "unittest" | "doctest" | "django-test") {
+        if crate::is_python_kind(&config.kind) {
             crate::python_path::extend(&mut env.vars, &options.python_paths, !env.clear)?;
+            if let Some(prefix) = &options.conda_prefix {
+                let user_set = |key: &str| config.env.contains_key(key);
+                crate::python_path::activate_conda(&mut env.vars, prefix, !env.clear, user_set)?;
+            }
             if let Some(plots) = &options.plots {
                 crate::plots::add(&mut env.vars, plots, (!env.clear).then_some(cwd.as_path()))?;
             }
@@ -630,23 +636,24 @@ impl ProcessManager {
         let mut cmd = CommandBuilder::new(&inv.program);
         cmd.args(&inv.args);
         cmd.cwd(cwd);
-        if env.clear {
-            cmd.env_clear();
-        } else {
-            for (k, v) in ide_core::process::host_env_fixes_in(cwd) {
-                match v {
-                    Some(v) => cmd.env(k, v),
-                    None => cmd.env_remove(k),
-                }
+        // See #6806: do not inherit portable-pty's registry-built Windows env block.
+        cmd.env_clear();
+        if !env.clear {
+            for (k, v) in ide_core::process::spawnable_host_vars_in(cwd) {
+                cmd.env(k, v);
             }
             for (k, v) in ide_core::process::shell_env_in(cwd) {
-                cmd.env(k, v);
+                if ide_core::process::is_spawnable_env_pair(&k, &v) {
+                    cmd.env(k, v);
+                }
             }
         }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         for (k, v) in &env.vars {
-            cmd.env(k, v);
+            if ide_core::process::is_spawnable_env_pair(std::ffi::OsStr::new(k), std::ffi::OsStr::new(v)) {
+                cmd.env(k, v);
+            }
         }
         #[cfg(unix)]
         let wait_writable = ide_core::input::nonblocking(
@@ -1118,7 +1125,7 @@ fn launch_env(root: &Path, config: &RunConfig) -> IdeResult<LaunchEnv> {
         let paths: Vec<PathBuf> = extras.env_files.iter().map(|f| resolve_cwd(root, Some(Path::new(f)))).collect();
         crate::envfile::load(&paths, &base).map_err(|e| IdeError::not_found(format!("cannot read .env file: {e}")))?
     };
-    if matches!(config.kind.as_str(), "python" | "pytest" | "unittest" | "doctest" | "django-test")
+    if crate::is_python_kind(&config.kind)
         && !config.env.contains_key("PYTHONUNBUFFERED")
         && !vars.contains_key("PYTHONUNBUFFERED")
     {

@@ -26,6 +26,8 @@ import {
   useProjectViewRoots,
 } from "@/workbench/contributions";
 import { registerProjectActions } from "./actions";
+import { clearLibraryProbeCache } from "./addLibrary";
+import { AddLibraryDialogHost } from "./AddLibraryDialog";
 import { mavenExternalRoots } from "./mavenRoots";
 import { gradleModuleGroups } from "./moduleGroups";
 import { FileRefactorDialogHost } from "./FileRefactorDialogs";
@@ -44,6 +46,7 @@ import {
   reloadAll,
   reloadArchiveDirs,
   reloadLoadedDirs,
+  reloadUnavailableRoots,
   setChangedFiles,
   setOpenFiles,
   setScopeFiles,
@@ -82,6 +85,7 @@ export function activate(): () => void {
     if (s.project?.root !== prev.project?.root) {
       unityGeneration++;
       clearTimeout(unityTimer);
+      clearLibraryProbeCache();
     }
     if (s.project !== prev.project) sync();
   });
@@ -275,7 +279,15 @@ export function activate(): () => void {
     if (s.selected !== prev.selected || s.lead !== prev.lead) publishLead();
   });
 
+  const onWindowFocus = () => {
+    if (useProjectTree.getState().unavailableRoots.size > 0) void reloadUnavailableRoots();
+  };
+  if (typeof window !== "undefined") window.addEventListener("focus", onWindowFocus);
+
   const disposers = [
+    () => {
+      if (typeof window !== "undefined") window.removeEventListener("focus", onWindowFocus);
+    },
     () => {
       clearTimeout(unityTimer);
       unityGeneration++;
@@ -312,6 +324,7 @@ export function activate(): () => void {
       titleMenu: useProjectTitleMenu,
     }),
     registerOverlay({ id: "project.fileRefactor", component: FileRefactorDialogHost }),
+    registerOverlay({ id: "project.addLibrary", component: AddLibraryDialogHost }),
     registerOverlay({ id: "project.refactoringPreview", component: RefactoringPreviewHost }),
     registerOverlay({ id: "project.newPopup", component: NewPopupHost }),
     registerProjectActions(),
@@ -329,7 +342,10 @@ export function activate(): () => void {
         .map((n) => n.path),
     ),
     initProjectTypes(),
-    onIdeEvent("fsChanged", (e) => void applyFsChange(e)),
+    onIdeEvent("fsChanged", (e) => {
+      clearLibraryProbeCache([...e.created, ...e.removed]);
+      void applyFsChange(e);
+    }),
     onIdeEvent("excludedDirsChanged", (e) => void reloadLoadedDirs(e.dirs)),
     onIdeEvent("projectRootsChanged", () => void reloadArchiveDirs()),
   ];

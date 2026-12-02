@@ -1,6 +1,7 @@
 //! Built-in IDE tools. Transport and discovery live in `ide-mcp`.
 mod background;
 mod check;
+mod debug;
 mod edit;
 mod editors;
 mod requests;
@@ -17,7 +18,7 @@ pub mod service;
 mod symbols;
 mod tool;
 
-pub(crate) use tool::trusted_attachments;
+pub(crate) use tool::{PROJECT_PATH, trusted_attachments};
 mod util;
 
 use crate::Host;
@@ -27,6 +28,7 @@ pub use reports::{
     FileProblems, FocusedEditor, Reports, mcp_report_problems, mcp_set_focused_editor, mcp_set_open_editors,
 };
 pub use run::agent::{AGENT_PARAM, AgentRun, AgentRuns, NAME_PREFIX, SHELL_PARAM};
+use serde_json::json;
 pub use service::{McpServerStatus, McpService};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -43,6 +45,7 @@ fn tools() -> Vec<tool::Tool> {
     tools.extend(search::tools());
     tools.extend(editors::tools());
     tools.push(check::check_files());
+    tools.extend(debug::tools());
     tools.push(symbols::get_symbol_info());
     tools.push(symbols::find_references());
     tools.push(symbols::get_call_hierarchy());
@@ -53,9 +56,51 @@ fn tools() -> Vec<tool::Tool> {
     tools
 }
 
-// Checked both when listing and calling, so a later trust change takes effect immediately.
+// What a project lists. A call checks the trust it has then (`call_with_client`), so a later
+// trust change takes effect immediately.
 fn allowed(tool: &ide_mcp::Tool, trusted: bool) -> bool {
     trusted || tool.read_only
+}
+
+fn tools_for(host: &Host, root: &Path, trusted: bool) -> Vec<ide_mcp::Tool> {
+    let mut all: Vec<_> = tools().into_iter().map(|t| t.metadata).collect();
+    if let Some(plugins) = host.plugin_host() {
+        all.extend(plugins.mcp_tools(root).into_iter().map(|(_, _, tool)| with_project_path(tool)));
+    }
+    all.into_iter().filter(|t| allowed(t, trusted)).collect()
+}
+
+/// A plugin's tool as clients see it: it takes `projectPath` like every other tool, which the
+/// plugin gets only if its own schema takes it (`PluginHost::call_mcp_tool`).
+fn with_project_path(mut tool: ide_mcp::Tool) -> ide_mcp::Tool {
+    if let Some(schema) = tool.input_schema.as_object_mut()
+        && let Some(properties) = schema.entry("properties").or_insert_with(|| json!({})).as_object_mut()
+    {
+        properties.entry(tool::PROJECT_PATH).or_insert_with(tool::project_path);
+    }
+    tool
+}
+
+/// The tool a call runs: a plugin's or a built-in one.
+enum Found {
+    Plugin { plugins: Arc<crate::plugins::PluginHost>, plugin: String, tool: String, metadata: ide_mcp::Tool },
+    Builtin(tool::Tool),
+}
+impl Found {
+    fn writes(&self) -> bool {
+        match self {
+            Self::Plugin { metadata, .. } => !metadata.read_only,
+            Self::Builtin(tool) => !tool.metadata.read_only,
+        }
+    }
+}
+
+/// Lists the built-in IDE and plugin-contributed MCP tools visible to `window`.
+pub(crate) fn list_tools_for_window(host: &Host, window: &str) -> Vec<ide_mcp::Tool> {
+    match host.project(window).ok().filter(|p| !p.light) {
+        Some(project) => tools_for(host, &project.root, project.is_trusted()),
+        None => tools_for(host, Path::new(""), true),
+    }
 }
 
 impl Registry {
@@ -92,6 +137,16 @@ impl Registry {
         }
     }
 
+    /// The tool `name` for `root`: a plugin's first. Loads nothing.
+    fn find(&self, root: &Path, name: &str) -> Option<Found> {
+        if let Some(plugins) = self.0.plugin_host()
+            && let Some((plugin, tool, metadata)) = plugins.mcp_tools(root).into_iter().find(|(_, _, t)| t.name == name)
+        {
+            return Some(Found::Plugin { plugins, plugin, tool, metadata });
+        }
+        tools().into_iter().find(|t| t.metadata.name == name).map(Found::Builtin)
+    }
+
     /// Whether the tools listed for `root` include those that write and run. Opens nothing:
     /// a background project that is not loaded is judged as its open will judge it.
     fn lists_as_trusted(&self, root: &Path) -> Result<bool, String> {
@@ -101,7 +156,7 @@ impl Registry {
         if let Some(project) = self.0.mcp_background.project(&self.0, root) {
             return Ok(project.is_trusted());
         }
-        if background::serving_root(&self.0, root).as_deref() == Some(root) {
+        if background::serving_root(&self.0, root, None).as_deref() == Some(root) {
             return Ok(self.0.trust.window_trusted(root).unwrap_or(false));
         }
         Err("project is no longer open".into())
@@ -120,16 +175,20 @@ impl ToolRegistry for Registry {
         let attached: Vec<_> = open.iter().flat_map(|p| tool::attached_projects(&p.root)).collect();
         open.into_iter().map(|p| p.root.clone()).chain(attached).chain(self.0.mcp_reports.remote_roots()).collect()
     }
-    fn resolve(&self, path: &Path) -> Option<PathBuf> {
-        background::serving_root(&self.0, path)
+    fn resolve(&self, path: &Path, within: Option<&Path>) -> Option<PathBuf> {
+        // A remote window's project holds that host's folders, even where this computer has
+        // folders at the same paths.
+        if within.is_some_and(|root| self.0.mcp_reports.remote_roots().iter().any(|remote| remote == root)) {
+            return None;
+        }
+        background::serving_root(&self.0, path, within)
     }
     fn tools(&self, root: &Path) -> Result<Vec<ide_mcp::Tool>, String> {
         let trusted = self.lists_as_trusted(root)?;
-        let mut all: Vec<_> = tools().into_iter().map(|t| t.metadata).collect();
-        if let Some(plugins) = self.0.plugin_host() {
-            all.extend(plugins.mcp_tools(root).into_iter().map(|(_, _, tool)| tool));
-        }
-        Ok(all.into_iter().filter(|t| allowed(t, trusted)).collect())
+        Ok(tools_for(&self.0, root, trusted))
+    }
+    fn tools_without_project(&self) -> Vec<ide_mcp::Tool> {
+        tools_for(&self.0, Path::new(""), true)
     }
     fn call(
         &self,
@@ -148,19 +207,27 @@ impl ToolRegistry for Registry {
         cancel: CancellationToken,
         client: &str,
     ) -> Result<String, ToolCallError> {
+        let unknown = || ToolCallError::UnknownTool(format!("unknown tool: {name}"));
+        // Before the project loads, so the refusal neither loads a background project nor
+        // unloads an idle one at the limit to make room.
+        if self.find(root, name).ok_or_else(unknown)?.writes() && self.lists_as_trusted(root) == Ok(false) {
+            return Err(ToolCallError::Failed(crate::project::RESTRICTED_MODE.into()));
+        }
         // The guard lives until the call ends, whichever way it leaves: neither the idle
         // sweep nor the limit unloads a background project a call runs in.
         let (window, project, _activity) = self.target(root).map_err(ToolCallError::Failed)?;
-        if let Some(plugins) = self.0.plugin_host()
-            && let Some((plugin, tool, metadata)) =
-                plugins.mcp_tools(root).into_iter().find(|(_, _, t)| t.name == name && allowed(t, project.is_trusted()))
-        {
-            return self.call_plugin(window, project, plugins, plugin, tool, metadata, arguments, cancel, client);
+        // Found again: a plugin can change while a background project opens, and the call
+        // runs the tool as it is now.
+        let found = self.find(root, name).ok_or_else(unknown)?;
+        if found.writes() {
+            project.require_trust().map_err(|e| ToolCallError::Failed(e.message))?;
         }
-        let tool = tools()
-            .into_iter()
-            .find(|t| t.metadata.name == name && allowed(&t.metadata, project.is_trusted()))
-            .ok_or_else(|| ToolCallError::UnknownTool(format!("unknown tool: {name}")))?;
+        let tool = match found {
+            Found::Plugin { plugins, plugin, tool, metadata } => {
+                return self.call_plugin(window, project, plugins, plugin, tool, metadata, arguments, cancel, client);
+            }
+            Found::Builtin(tool) => tool,
+        };
         let args = serde_json::from_str(arguments).map_err(|e| ToolCallError::Failed(e.to_string()))?;
         let call = tool::Call {
             host: self.0.clone(),

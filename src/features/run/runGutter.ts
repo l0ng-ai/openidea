@@ -7,7 +7,7 @@
 import { RangeSet, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { iconAreaSource, mapLineStart, type EditorDocContext } from "@/editor/api";
-import { editorPrefs } from "@/platform/editorSettings";
+import { gutterIconsOn } from "@/editor/core/cm/localAppearance";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { shortcutLabel } from "@/platform/keymap";
@@ -32,7 +32,7 @@ import { targetLanguage, type RunTarget } from "./targets";
 import { onTestStatesChanged, testState, testStatesVersion, type StateQuery, type TestState } from "./testing/states";
 
 /** Languages with gutter run targets (C / C++ `main` included). */
-const hasGutterTargets = (path: string) => !!targetLanguage(path) || /\.(c|cpp|cc|cxx|zig)$/.test(path);
+const hasGutterTargets = (path: string) => !!targetLanguage(path) || /\.(c|cpp|cc|cxx|zig|swift)$/.test(path);
 import styles from "./Run.module.css";
 import { tx } from "@/platform/i18n";
 
@@ -200,9 +200,8 @@ class RunMarker extends GutterMarker {
 }
 
 /** Settings › Editor › General › Gutter Icons › Run icons (on with the gutter icons). */
-export function runIconsShown(): boolean {
-  const prefs = editorPrefs();
-  return prefs.showGutterIcons && !prefs.gutterIconsDisabled.includes("run");
+export function runIconsShown(state: EditorState): boolean {
+  return gutterIconsOn(state, "run");
 }
 
 /** The gutter asks for markers on every update: rebuild only when targets or test results changed. */
@@ -294,11 +293,11 @@ export function runGutter(ctx: EditorDocContext): Extension {
     // In the shared icon area, beside the inheritance icons and the rendered-doc toggle.
     iconAreaSource.of({
       order: 10,
-      markers: (view) => (runIconsShown() ? markers(view.state, path) : RangeSet.empty),
+      markers: (view) => (runIconsShown(view.state) ? markers(view.state, path) : RangeSet.empty),
       // One icon of width while the file has run targets, so icons don't shift the text as they load.
-      reserve: (state) => runIconsShown() && state.field(targetsField).length > 0,
+      reserve: (state) => runIconsShown(state) && state.field(targetsField).length > 0,
       mousedown: (view, block, event) => {
-        if (event.button !== 0 || !runIconsShown()) return false;
+        if (event.button !== 0 || !runIconsShown(view.state)) return false;
         const el = (event.target as HTMLElement).closest?.(`.${styles.runMarker}`) as HTMLElement | null;
         const target = el && view.state.field(targetsField).find((t) => t.pos === block.from);
         if (!el || !target) return false;

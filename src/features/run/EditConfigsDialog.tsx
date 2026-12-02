@@ -647,7 +647,7 @@ function EditConfigsDialog() {
                         onClick={() => setSelection({ type: "template", kind: t.id })}
                       >
                         <Icon name={t.icon} size={13} className={styles.chooserIcon} />
-                        <span className={styles.chooserName}>{t.label}</span>
+                        <span className={styles.chooserName}>{tx(t.label)}</span>
                       </button>
                     );
                   })}

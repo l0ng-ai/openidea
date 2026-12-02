@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Popup } from "./Popup";
-import { openLayer } from "./popupState";
+import { isPopupOpen, openLayer } from "./popupState";
 import { usePlatform } from "@/platform/platformInfo";
 import { Dialog, dialogPlatformOf, orderDialogButtons, type DialogButton, type DialogPlatform } from "./Dialog";
 
@@ -176,12 +176,142 @@ describe("Dialog chrome", () => {
       </Dialog>,
     );
     const dialog = screen.getByRole("dialog");
+    expect(dialog).not.toHaveAttribute("data-resized");
     expect(dialog.style.maxHeight).toBe("min(720px, 100%)");
     fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize" }), { button: 0, clientX: 0, clientY: 0 });
     fireEvent.pointerMove(window, { buttons: 1, clientX: 500, clientY: 800 });
     fireEvent.pointerUp(window);
+    expect(dialog).toHaveAttribute("data-resized");
     expect(dialog.style.maxHeight).toBe("");
     expect(dialog.style.height).not.toBe("");
+  });
+
+  it("resizes from the left edge without shifting the right edge or changing height", () => {
+    const onResized = vi.fn();
+    render(
+      <Dialog
+        open
+        onClose={() => {}}
+        position="top"
+        aria-label="Search Everywhere"
+        width={400}
+        resizable="both"
+        minWidth={200}
+        minHeight={100}
+        onResized={onResized}
+      >
+        <div>rows</div>
+      </Dialog>,
+    );
+    const dialog = screen.getByRole("dialog");
+    vi.spyOn(dialog, "getBoundingClientRect").mockReturnValue({
+      x: 200,
+      y: 50,
+      left: 200,
+      top: 50,
+      right: 600,
+      bottom: 350,
+      width: 400,
+      height: 300,
+      toJSON: () => ({}),
+    });
+    const west = dialog.querySelector('[data-resize="w"]') as HTMLElement;
+    fireEvent.pointerDown(west, { button: 0, clientX: 200, clientY: 150 });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 120, clientY: 150 });
+    fireEvent.pointerUp(window);
+    expect([dialog.style.width, dialog.style.height]).toEqual(["480px", "300px"]);
+    expect(dialog.style.translate).toBe("-40px 0px");
+    expect(onResized).toHaveBeenCalledExactlyOnceWith({ w: 480, h: 300 });
+  });
+
+  it("resizes from the top edge for both top popups and centered dialogs without dragging", () => {
+    const onResizedTop = vi.fn();
+    const { unmount } = render(
+      <Dialog
+        open
+        onClose={() => {}}
+        position="top"
+        aria-label="Top Popup"
+        width={400}
+        resizable="both"
+        minWidth={200}
+        minHeight={100}
+        onResized={onResizedTop}
+      >
+        <div data-dialog-drag="">header</div>
+      </Dialog>,
+    );
+    const topDialog = screen.getByRole("dialog");
+    vi.spyOn(topDialog, "getBoundingClientRect").mockReturnValue({
+      x: 200,
+      y: 120,
+      left: 200,
+      top: 120,
+      right: 600,
+      bottom: 420,
+      width: 400,
+      height: 300,
+      toJSON: () => ({}),
+    });
+    const topNorth = topDialog.querySelector('[data-resize="n"]') as HTMLElement;
+    fireEvent.pointerDown(topNorth, { button: 0, clientX: 300, clientY: 120 });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 350, clientY: 70 });
+    fireEvent.pointerUp(window);
+    expect([topDialog.style.width, topDialog.style.height]).toEqual(["400px", "350px"]);
+    expect(topDialog.style.translate).toBe("0px -50px");
+    expect(onResizedTop).toHaveBeenCalledExactlyOnceWith({ w: 400, h: 350 });
+    unmount();
+
+    const onResizedCenter = vi.fn();
+    render(
+      <Dialog
+        open
+        onClose={() => {}}
+        title="Centered"
+        width={400}
+        resizable="both"
+        minWidth={200}
+        minHeight={100}
+        onResized={onResizedCenter}
+      >
+        <div>body</div>
+      </Dialog>,
+    );
+    const centerDialog = screen.getByRole("dialog");
+    vi.spyOn(centerDialog, "getBoundingClientRect").mockReturnValue({
+      x: 200,
+      y: 150,
+      left: 200,
+      top: 150,
+      right: 600,
+      bottom: 450,
+      width: 400,
+      height: 300,
+      toJSON: () => ({}),
+    });
+    const centerNorth = centerDialog.querySelector('[data-resize="n"]') as HTMLElement;
+    fireEvent.pointerDown(centerNorth, { button: 0, clientX: 300, clientY: 150 });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 350, clientY: 90 });
+    fireEvent.pointerUp(window);
+    expect([centerDialog.style.width, centerDialog.style.height]).toEqual(["400px", "360px"]);
+    expect(centerDialog.style.translate).toBe("0px -30px");
+    expect(onResizedCenter).toHaveBeenCalledExactlyOnceWith({ w: 400, h: 360 });
+  });
+
+  it("marks data-resized when opened with initialSize", () => {
+    render(
+      <Dialog
+        open
+        onClose={() => {}}
+        position="top"
+        aria-label="Remembered"
+        resizable="both"
+        initialSize={{ w: 600, h: 400 }}
+      >
+        <div>rows</div>
+      </Dialog>,
+    );
+    expect(screen.getByRole("dialog")).toHaveAttribute("data-resized");
   });
 
   it("still drags a window dialog by its title bar", () => {
@@ -471,5 +601,103 @@ describe("Dialog over popups", () => {
     expect(screen.getByRole("dialog", { name: "Edit" })).toBeTruthy();
     expect(outer).not.toHaveBeenCalled();
     anchor.remove();
+  });
+});
+
+describe("Dialog that takes no focus", () => {
+  const teardown: (() => void)[] = [];
+  afterEach(() => {
+    for (const undo of teardown.splice(0)) undo();
+  });
+
+  function setup(extra?: ReactNode) {
+    const editor = document.createElement("input");
+    editor.setAttribute("aria-label", "Editor");
+    document.body.append(editor);
+    editor.focus();
+    const allow = vi.fn();
+    const deny = vi.fn();
+    const dialog = (open: boolean) => (
+      <>
+        {extra}
+        <Dialog
+          open={open}
+          takesFocus={false}
+          icon="warning"
+          title="test client wants to run Build"
+          onClose={deny}
+          buttons={[
+            { label: "Allow", onClick: allow },
+            { label: "Deny", role: "default", autoFocus: true, onClick: deny },
+          ]}
+        >
+          <p>Background project</p>
+        </Dialog>
+      </>
+    );
+    const view = render(dialog(true));
+    teardown.push(() => {
+      view.unmount();
+      editor.remove();
+    });
+    const close = () => view.rerender(dialog(false));
+    return { editor, allow, deny, close };
+  }
+
+  it("leaves the focus outside and answers no key typed there", () => {
+    const { editor, allow, deny } = setup();
+    expect(document.activeElement).toBe(editor);
+    expect(isPopupOpen()).toBe(false);
+    fireEvent.keyDown(editor, { key: "Enter" });
+    fireEvent.keyDown(editor, { key: "Escape" });
+    fireEvent.keyDown(document.body, { key: "Enter" });
+    expect(allow).not.toHaveBeenCalled();
+    expect(deny).not.toHaveBeenCalled();
+  });
+
+  it("leaves a popup open underneath with its keys", () => {
+    const closed = vi.fn();
+    const { editor, deny } = setup(
+      <Popup open anchor={{ x: 0, y: 0 }} onClose={closed} autoFocus={false} aria-label="Completion">
+        <span>item</span>
+      </Popup>,
+    );
+    expect(closed).not.toHaveBeenCalled();
+    fireEvent.keyDown(editor, { key: "Escape" });
+    expect(closed).toHaveBeenCalledExactlyOnceWith("escape");
+    expect(deny).not.toHaveBeenCalled();
+  });
+
+  it("answers a click on a button", () => {
+    const { allow } = setup();
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    expect(allow).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes the keyboard once clicked into: Enter runs the default button, Escape cancels", async () => {
+    const { editor, deny } = setup();
+    await userEvent.click(screen.getByText("Background project"));
+    expect(document.activeElement).not.toBe(editor);
+    expect(isPopupOpen()).toBe(true);
+    await userEvent.keyboard("{Enter}");
+    expect(deny).toHaveBeenCalledTimes(1);
+    await userEvent.keyboard("{Escape}");
+    expect(deny).toHaveBeenCalledTimes(2);
+    // Focus stays in the dialog once it has it.
+    editor.focus();
+    expect(document.activeElement).not.toBe(editor);
+  });
+
+  it("gives the focus back only when it took it", async () => {
+    const first = setup();
+    first.editor.blur();
+    first.close();
+    expect(document.activeElement).toBe(document.body);
+
+    const second = setup();
+    await userEvent.click(screen.getByText("Background project"));
+    second.close();
+    expect(document.activeElement).toBe(second.editor);
+    expect(isPopupOpen()).toBe(false);
   });
 });

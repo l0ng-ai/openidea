@@ -73,6 +73,7 @@ const APPEARANCE_OPTIONS: Array<[ToggleOption, string]> = [
   ["showMembers", "Show Members"],
   ["showScratches", "Show Scratches and Consoles"],
   ["showRootPaths", "Show Root Paths"],
+  ["showFileDetails", "File Details"],
   ["horizontalScroll", "Horizontal Scrolling"],
   ["compact", "Compact Middle Packages"],
 ];
@@ -99,9 +100,9 @@ export function ProjectHeaderActions() {
       {!alwaysSelect && (
         <IconButton
           icon="locate"
-          action="navigate.selectInProjectView"
+          action="project.selectOpenedFile"
           title="Select Opened File"
-          shortcut={shortcutLabel("navigate.selectInProjectView")}
+          shortcut={shortcutLabel("project.selectOpenedFile")}
           size="small"
         />
       )}

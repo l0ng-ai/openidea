@@ -16,6 +16,7 @@ import {
   imageInput,
   isImagePath,
   isMarkdownPath,
+  isMdxPath,
   isSvgPath,
   wantsHexView,
 } from "./fileKinds";
@@ -43,6 +44,9 @@ describe("file kinds", () => {
     expect(isImagePath("/p/.png")).toBe(false);
     expect(isSvgPath("/p/x.svg")).toBe(true);
     expect(isMarkdownPath("/p/README.md")).toBe(true);
+    expect(isMarkdownPath("/p/guide.mdx")).toBe(true);
+    expect(isMdxPath("/p/guide.mdx")).toBe(true);
+    expect(isMdxPath("/p/README.md")).toBe(false);
     expect(isMarkdownPath("/p/notes.txt")).toBe(false);
   });
 
@@ -113,6 +117,7 @@ describe("Markdown files follow File Types", () => {
     ["default .mkd", {}, "/p/a.mkd", true],
     ["default .mkdn", {}, "/p/a.mkdn", true],
     ["default .mdwn", {}, "/p/a.mdwn", true],
+    ["default .mdx", {}, "/p/a.mdx", true],
     ["upper-case default", {}, "/p/A.MD", true],
     ["no association", {}, "/p/a.mmd", false],
     ["added extension", toMmd, "/p/diagram.mmd", true],

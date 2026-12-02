@@ -16,6 +16,7 @@ import { labelMatches } from "../model/pages";
 export interface PageContextValue {
   pageId: string;
   scope: Scope;
+  searchQuery?: string;
 }
 
 export const PageContext = createContext<PageContextValue>({ pageId: "", scope: "global" });
@@ -79,7 +80,8 @@ function useExternalValue<T>(page: string, key: string, base: T, apply: (value: 
 }
 
 export function useSearchQuery(): string {
-  return useSettingsDialog((s) => s.query);
+  const { searchQuery } = usePageContext();
+  return useSettingsDialog((s) => searchQuery ?? s.query);
 }
 
 /** Whether `label` should be highlighted for the current search. */

@@ -18,7 +18,7 @@ import {
 import { gitPersonKey, readConfiguredGitIdentity } from "./gitIdentity";
 import { stagingAreaOn } from "./staging";
 import { currentPlan } from "./commitSelection";
-import { useVcs } from "./store";
+import { useVcs, vcsKindOf } from "./store";
 
 export type AmendPreview =
   | { root: string; status: "loading" }
@@ -635,7 +635,7 @@ function includedChangelist(checks = useCommit.getState().checks): string {
 /** Prefills and restores Git's messages around operations while preserving the draft. */
 export function installCommitMessages(): () => void {
   const repoFor = (s: ReturnType<typeof useVcs.getState>) =>
-    s.root ? (s.repo ?? s.roots[0] ?? (s.available ? s.root : null)) : null;
+    s.root ? (s.repo ?? s.roots[0] ?? (s.available && s.unavailableRoots.length === 0 ? s.root : null)) : null;
   let stopMessages: (() => void) | undefined;
   const syncAppliedCommit = () => {
     const { prepared, pendingApply } = latestMessages;
@@ -760,6 +760,11 @@ export function installCommitMessages(): () => void {
       return;
     }
     if (repoFor(s) !== repoFor(prev)) watchMessages(s);
+    // Amend is Git's: a root of another system selected turns it off, so a hidden checkbox
+    // cannot enable a commit with nothing chosen.
+    if ((s.repo !== prev.repo || s.kinds !== prev.kinds) && useCommit.getState().amend && vcsKindOf() !== "git") {
+      void setAmend(false);
+    }
     if (s.status !== prev.status) {
       syncAppliedCommit();
       syncChangelist();

@@ -50,6 +50,16 @@ export function cloneDirName(url: string): string {
   return name.replace(/[^\w.-]+/g, "-").replace(/^[.-]+/, "");
 }
 
+/** The directory a Subversion checkout of `url` gets: the project, not its `trunk`. */
+export function checkoutDirName(url: string): string {
+  const u = url
+    .trim()
+    .replace(/[?#].*$/, "")
+    .replace(/[/\\]+$/, "");
+  const project = u.replace(/\/(trunk|branches\/[^/]+|tags\/[^/]+)$/, "");
+  return cloneDirName(project);
+}
+
 /** Joins a parent directory and a child name with one separator. */
 export function joinPath(parent: string, name: string): string {
   if (!parent) return name;
@@ -249,6 +259,9 @@ export function CloneDialog({
   /** Directory edited by hand: stop deriving it from the URL. */
   const [customDir, setCustomDir] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** Version control of the Repository URL pane: `git clone`, or `svn checkout`. */
+  const [system, setSystem] = useState<"git" | "subversion">("git");
+  const svn = system === "subversion" && sourceId === "url";
   const [shallow, setShallow] = useState(false);
   const [depthInput, setDepthInput] = useState("1");
   const [progress, setProgress] = useState<{ line: string; fraction: number | null }>({ line: "", fraction: null });
@@ -280,9 +293,11 @@ export function CloneDialog({
     return () => observer.disconnect();
   }, []);
 
-  const dir = customDir ?? joinPath(parent, cloneDirName(url));
-  const depth = shallow ? parseCloneDepth(depthInput) : null;
-  const invalid = validateClone(url, dir) ?? (shallow && depth === null ? "Enter a positive number of commits" : null);
+  const dirName = svn ? checkoutDirName : cloneDirName;
+  const dir = customDir ?? joinPath(parent, dirName(url));
+  const depth = shallow && !svn ? parseCloneDepth(depthInput) : null;
+  const invalid =
+    validateClone(url, dir) ?? (shallow && !svn && depth === null ? "Enter a positive number of commits" : null);
 
   const showUrlHistory = () => {
     const rect = urlField.current?.getBoundingClientRect();
@@ -332,8 +347,8 @@ export function CloneDialog({
 
   const clone = async (picked?: string) => {
     const cloneUrl = picked ?? url;
-    const target = (customDir ?? joinPath(parent, cloneDirName(cloneUrl))).trim();
-    if (validateClone(cloneUrl, target) || (shallow && depth === null) || busy) return;
+    const target = (customDir ?? joinPath(parent, dirName(cloneUrl))).trim();
+    if (validateClone(cloneUrl, target) || (shallow && !svn && depth === null) || busy) return;
     setBusy(true);
     setError(null);
     const id = nextRequestId();
@@ -344,7 +359,10 @@ export function CloneDialog({
       if (text) setProgress({ line: text, fraction: progressFraction(text) });
     };
     try {
-      await callDesktop("vcs_clone", { request: id, url: cloneUrl.trim(), dest: target, depth, onOutput: channel });
+      if (svn)
+        await callDesktop("svn_checkout", { request: id, url: cloneUrl.trim(), dest: target, onOutput: channel });
+      else
+        await callDesktop("vcs_clone", { request: id, url: cloneUrl.trim(), dest: target, depth, onOutput: channel });
       writeParent(parentOf(target));
       rememberUrl(cloneUrl.trim());
       if (onCloned) {
@@ -364,7 +382,7 @@ export function CloneDialog({
   };
 
   const buttons: DialogButton[] = [
-    { label: "Clone", role: "default", disabled: !!invalid || busy, onClick: () => void clone() },
+    { label: svn ? "Checkout" : "Clone", role: "default", disabled: !!invalid || busy, onClick: () => void clone() },
     { label: "Cancel", role: "cancel", onClick: cancel },
   ];
   const sourceList = (
@@ -409,9 +427,12 @@ export function CloneDialog({
               id="vcs-clone-version"
               aria-label="Version control"
               className={styles.versionSelect}
-              value="git"
-              options={[{ value: "git", label: "Git" }]}
-              onChange={() => {}}
+              value={system}
+              options={[
+                { value: "git", label: "Git" },
+                { value: "subversion", label: "Subversion" },
+              ]}
+              onChange={(value) => setSystem(value === "subversion" ? "subversion" : "git")}
               disabled={busy}
             />
           </div>
@@ -428,7 +449,9 @@ export function CloneDialog({
                 className={styles.fieldInput}
                 value={url}
                 disabled={busy}
-                placeholder="https://github.com/user/repository.git"
+                placeholder={
+                  svn ? "https://svn.example.com/repos/project/trunk" : "https://github.com/user/repository.git"
+                }
                 onChange={(e) => setUrl(e.target.value)}
               />
               <IconButton
@@ -468,29 +491,31 @@ export function CloneDialog({
         </div>
       </div>
 
-      <div className={styles.shallowRow}>
-        <Checkbox
-          checked={shallow}
-          disabled={busy}
-          onChange={setShallow}
-          label={<T>Shallow clone with a history truncated to</T>}
-        />
-        <div className={styles.depthGroup}>
-          <Input
-            aria-label="Clone depth"
-            className={styles.depthInput}
-            type="number"
-            inputMode="numeric"
-            min={1}
-            step={1}
-            value={depthInput}
-            disabled={busy || !shallow}
-            invalid={shallow && depth === null}
-            onChange={(e) => setDepthInput(e.target.value)}
+      {!svn && (
+        <div className={styles.shallowRow}>
+          <Checkbox
+            checked={shallow}
+            disabled={busy}
+            onChange={setShallow}
+            label={<T>Shallow clone with a history truncated to</T>}
           />
-          <T>commits</T>
+          <div className={styles.depthGroup}>
+            <Input
+              aria-label="Clone depth"
+              className={styles.depthInput}
+              type="number"
+              inputMode="numeric"
+              min={1}
+              step={1}
+              value={depthInput}
+              disabled={busy || !shallow}
+              invalid={shallow && depth === null}
+              onChange={(e) => setDepthInput(e.target.value)}
+            />
+            <T>commits</T>
+          </div>
         </div>
-      </div>
+      )}
 
       <div className={styles.feedback}>
         {busy && (

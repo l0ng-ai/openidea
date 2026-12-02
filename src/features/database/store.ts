@@ -78,6 +78,8 @@ import type { TableSnapshot } from "./schemaCompare";
 import { resolutionScopeOf, resolutionScopesOf, type SqlResolutionScope } from "./resolutionScopes";
 import { databaseRequest, invalidateDatabaseRequests, projectRequest } from "./requests";
 import { tx } from "@/platform/i18n";
+import { vendorOf } from "./vendors";
+import { rememberRecentVendor } from "./recentVendors";
 import { revealDatabaseResults } from "./outputDestination";
 export { RESULTS_VIEW } from "./outputDestination";
 
@@ -235,6 +237,12 @@ interface DatabaseState {
   objects: Record<string, DbSchemaObjects>;
   /** Console / SQL file path → data source id. */
   consoles: Record<string, string>;
+  /**
+   * DDL file path → the table it was generated for, so the editor's Reload can regenerate it.
+   * The path itself is lossy (`openDdl` replaces characters outside `[\w.-]`), so the table is
+   * recorded rather than parsed back out of the name.
+   */
+  ddlFiles: Record<string, { id: string; schema: string; table: string; catalog?: string }>;
   /** Console path → its active schema (unqualified names resolve there; see `consoleSchema`). */
   consoleSchemas: Record<string, string>;
   separateProceduresAndFunctions: boolean;
@@ -261,6 +269,7 @@ interface DatabaseState {
   selectedNodes: DbNode[];
   /** The toolbar's New popup is open. */
   newMenuOpen: boolean;
+  workspaceSettingsRequest: string | null;
   /** Expanded nodes of the Database tree. */
   treeExpanded: Set<string>;
   /** A tree node to select and scroll to (Go to Declaration from a console). */
@@ -334,6 +343,7 @@ export const useDatabase = create<DatabaseState>(() => ({
   details: {},
   objects: {},
   consoles: readBindings(),
+  ddlFiles: {},
   consoleSchemas: readConsoleSchemas(),
   ...initialViewOptions,
   completion: {},
@@ -350,6 +360,7 @@ export const useDatabase = create<DatabaseState>(() => ({
   selectedNode: null,
   selectedNodes: [],
   newMenuOpen: false,
+  workspaceSettingsRequest: null,
   treeExpanded: new Set(),
   treeReveal: null,
   paramValues: {},
@@ -705,10 +716,12 @@ export async function saveSource(
   if (!preserve) forget(id);
   const current = sourceMutation(id);
   const sources = useDatabase.getState().sources;
+  const isNew = !sources.some((s) => s.id === source.id);
   const next = sources.some((s) => s.id === source.id)
     ? sources.map((s) => (s.id === source.id ? source : s))
     : [...sources, source];
   await call(commands.dbSaveSources(next));
+  if (isNew) rememberRecentVendor(vendorOf(source).id);
   if (!current()) return;
   // `undefined`: keep; `null`: forget; string: store.
   if (password !== undefined) await call(commands.dbSetPassword(id, password, !!source.savePassword));
@@ -2021,7 +2034,7 @@ export function readableDdl(text: string, driver: DbDriver | undefined): string 
 }
 
 /** Go to DDL: the definition of a table / view, in a SQL file next to the data source's console. */
-export async function openDdl(id: string, schema: string, name: string): Promise<void> {
+export async function openDdl(id: string, schema: string, name: string, catalog?: string): Promise<void> {
   try {
     const [text, console] = await Promise.all([
       withConnection(id, () => call(commands.dbDdl(id, schema, name))),
@@ -2031,9 +2044,29 @@ export async function openDdl(id: string, schema: string, name: string): Promise
     const path = console.replace(/[^\\/]*$/, `${safe(schema)}.${safe(name)}.sql`);
     await call(commands.dbExportFile(path, readableDdl(text, sourceById(id)?.driver)));
     bindConsole(path, id);
+    // Reload on the generated file needs the table it came from; the path cannot be parsed back
+    // into one (`safe` above is lossy).
+    useDatabase.setState((s) => ({ ddlFiles: { ...s.ddlFiles, [path]: { id, schema, table: name, catalog } } }));
     await editorService().openFile(path, { focus: true });
   } catch (e) {
     notifications().notify({ level: "error", title: `Cannot get the DDL of ${name}`, body: message(e) });
+  }
+}
+
+/**
+ * Re-reads the table's DDL into the file `openDdl` generated, replacing what it holds. Used by
+ * the Reload in the generated file's tab: the text there is a snapshot of the catalog at the
+ * time it was generated, so it goes stale as soon as anything changes on the server.
+ */
+export async function reloadDdl(path: string): Promise<void> {
+  const target = useDatabase.getState().ddlFiles[path];
+  if (!target) return;
+  try {
+    const text = await withConnection(target.id, () => call(commands.dbDdl(target.id, target.schema, target.table)));
+    await call(commands.dbExportFile(path, readableDdl(text, sourceById(target.id)?.driver)));
+    notifications().notify({ level: "info", title: `Reloaded the DDL of ${target.table}`, key: "db-ddl-reload" });
+  } catch (e) {
+    notifications().notify({ level: "error", title: `Cannot get the DDL of ${target.table}`, body: message(e) });
   }
 }
 

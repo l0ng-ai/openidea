@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { deleteCharBackward, indentLess, insertNewlineAndIndent } from "@codemirror/commands";
 import { codeFolding, foldEffect, foldService, foldedRanges, indentService, indentUnit } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import {
@@ -319,6 +320,61 @@ describe("paste reformatting", () => {
     paste(v, "a: 1\n      b: 2");
     expect(v.state.doc.toString()).toBe("outer:\n  key: 1\n\n  a: 1\n  b: 2\ntrailing: 2");
   });
+
+  it.each(["indentEachLine", "indentBlock"] as const)(
+    "keeps column 0 in YAML (%s) when the user deletes auto-inserted indentation before pasting",
+    (mode) => {
+      const block = "test:\n  test2:\n    test3: xxx";
+      const v = make(block + "|", [yaml, pasteReindentFilter(mode)]);
+      insertNewlineAndIndent(v);
+      while (v.state.doc.lineAt(v.state.selection.main.head).text.length > 0) deleteCharBackward(v);
+      paste(v, block);
+      expect(v.state.doc.toString()).toBe(`${block}\n${block}`);
+    },
+  );
+
+  it("keeps column 0 in YAML across an extra Enter after clearing indentation", () => {
+    const block = "test:\n  test2:\n    test3: xxx";
+    const v = make(block + "|", [yaml, pasteReindentFilter("indentEachLine")]);
+    insertNewlineAndIndent(v);
+    indentLess(v);
+    indentLess(v);
+    insertNewlineAndIndent(v);
+    paste(v, block);
+    expect(v.state.doc.toString()).toBe(`${block}\n\n${block}`);
+  });
+
+  it("clears the explicit column-0 override once the caret moves away and returns", () => {
+    const block = "test:\n  test2:\n    test3: xxx";
+    const v = make(block + "|", [yaml, pasteReindentFilter("indentEachLine")]);
+    insertNewlineAndIndent(v);
+    while (v.state.doc.lineAt(v.state.selection.main.head).text.length > 0) deleteCharBackward(v);
+    const blankPos = v.state.selection.main.head;
+    v.dispatch({ selection: { anchor: 0 } });
+    v.dispatch({ selection: { anchor: blankPos } });
+    paste(v, "sibling: yyy");
+    expect(v.state.doc.toString()).toBe(`${block}\n    sibling: yyy`);
+  });
+
+  it("keeps an explicit YAML indent when a root key follows below", () => {
+    const doc = "test:\n  test2:\n    test3: xxx\n  |\ntrailing: 1";
+    const v = make(doc, [yaml, pasteReindentFilter("indentEachLine")]);
+    paste(v, "sibling:\n  leaf: 2");
+    expect(v.state.doc.toString()).toBe("test:\n  test2:\n    test3: xxx\n  sibling:\n    leaf: 2\ntrailing: 1");
+  });
+
+  it("still indents onto the kept auto-indent in YAML for multi-line and single-line pastes", () => {
+    const block = "test:\n  test2:\n    test3: xxx";
+    const multi = make(block + "|", [yaml, pasteReindentFilter("indentEachLine")]);
+    insertNewlineAndIndent(multi);
+    paste(multi, block);
+    expect(multi.state.doc.toString()).toBe(`${block}\n    test:\n      test2:\n        test3: xxx`);
+
+    const single = make(block + "|", [yaml, pasteReindentFilter("indentEachLine")]);
+    insertNewlineAndIndent(single);
+    paste(single, "test4: yyy");
+    expect(single.state.doc.toString()).toBe(`${block}\n    test4: yyy`);
+  });
 });
 
 describe("closing quotes", () => {
@@ -456,6 +512,27 @@ describe("overwrite mode", () => {
         .some((h) => h(v, v.state.selection.main.from, v.state.selection.main.to, text, () => v.state.update({})));
     type("XYZ");
     expect(show(v)).toBe("abXYZ|\nx");
+  });
+
+  it("overwrites a whole surrogate pair after the caret", () => {
+    for (const [text, typed, after] of [
+      ["|😀b", "A", "A|b"],
+      ["|ab😀c", "XYZ", "XYZ|c"],
+      ["|是\u200D全角", "非", "非|\u200D全角"],
+      // A DOM change from 😀 to 🨀 arrives as the new high surrogate alone.
+      ["|😀b", "\ud83e", "\ud83e|\ude00b"],
+    ]) {
+      const v = make(text!, overwriteField);
+      toggleOverwrite(v);
+      v.state.facet(EditorView.inputHandler).some((h) => h(v, 0, 0, typed!, () => v.state.update({})));
+      expect(show(v)).toBe(after);
+    }
+    // A caret between the halves of a pair (Go to Line:Column can put it there) replaces nothing on its own.
+    const v = make("|😀b", overwriteField);
+    toggleOverwrite(v);
+    v.dispatch({ selection: { anchor: 1 } });
+    v.state.facet(EditorView.inputHandler).some((h) => h(v, 1, 1, "", () => v.state.update({})));
+    expect(v.state.doc.toString()).toBe("😀b");
   });
 });
 

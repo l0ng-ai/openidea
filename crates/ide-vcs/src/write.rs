@@ -287,6 +287,7 @@ fn uncommitted_lines(n: usize) -> Vec<BlameLine> {
             time_ms: now,
             summary: String::new(),
             origin_path: None,
+            origin_line: None,
         })
         .collect()
 }
@@ -361,6 +362,22 @@ pub(crate) fn unstage(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
     } else {
         run_paths(r, &["rm", "--cached", "-r", "-q", "--ignore-unmatch"], &rel)
     }
+}
+
+/// IDEA: a deleted file that was only added (not yet committed) also leaves the index, rather
+/// than staying staged as added while gone from disk (`AD`).
+pub(crate) fn forget_deleted_added(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
+    let rel = r.rel_paths(paths)?;
+    let args =
+        ["--literal-pathspecs", "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=A", "-z", "--"];
+    let out = cli::run_paths(r.root(), &args, &rel)?;
+    let added: Vec<String> = out
+        .stdout_str()
+        .split('\0')
+        .filter(|path| !path.is_empty() && std::fs::symlink_metadata(r.abs_path(path)).is_err())
+        .map(str::to_owned)
+        .collect();
+    run_paths(r, &["rm", "--cached", "-q", "--ignore-unmatch"], &added)
 }
 
 pub(crate) fn stage_patch(r: &Repo, patch: &str, encoding: &dyn Fn(&Path) -> IdeResult<TextEncoding>) -> IdeResult<()> {

@@ -2,9 +2,10 @@
 //! scanned so they can be listed and imported as tasks instead of re-explained (#312).
 //!
 //! Only the native providers keep transcripts on disk in a readable form: Claude Code
-//! (`<config>/projects/*/<id>.jsonl`, see `native::claude::history`) and Codex
+//! (`<config>/projects/*/<id>.jsonl`, see `native::claude::history`), Codex
 //! (`<home>/.codex/sessions/**`, rollout files with a `session_meta` line, named in
-//! `<home>/.codex/session_index.jsonl`).
+//! `<home>/.codex/session_index.jsonl`), and Copilot
+//! (`<config>/session-state/<id>/workspace.yaml` plus `events.jsonl`).
 
 use super::native::claude::history;
 use serde::Serialize;
@@ -17,7 +18,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalSession {
-    /// The [`crate::AgentProvider`] id that owns it (`claude`, `codex`).
+    /// The [`crate::AgentProvider`] id that owns it (`claude`, `codex`, `copilot`).
     pub provider: String,
     /// The id resuming it names (`--resume`, `thread/resume`).
     pub session_id: String,
@@ -26,6 +27,9 @@ pub struct ExternalSession {
     pub cwd: Option<String>,
     /// File modification time, ms since the epoch.
     pub updated_ms: f64,
+    /// Another live process (VS Code, a terminal Copilot CLI) has it open: importing would let two
+    /// apps write the same session, so forking a copy is the safe choice.
+    pub in_use: bool,
 }
 
 /// Modification time of `path` in ms, else 0.
@@ -123,6 +127,7 @@ pub fn claude_sessions(config_dir: &Path, root: &Path) -> Vec<ExternalSession> {
                 title,
                 cwd,
                 updated_ms: mtime(&path),
+                in_use: false,
             });
         }
     }
@@ -193,6 +198,7 @@ fn codex_file(path: &Path) -> Option<ExternalSession> {
         session_id,
         cwd,
         updated_ms: mtime(path),
+        in_use: false,
     })
 }
 
@@ -244,6 +250,289 @@ pub fn codex_sessions(codex_home: &Path, root: &Path) -> Vec<ExternalSession> {
         }
     }
     sessions
+}
+
+/// Whether `raw` is a YAML block-scalar header (`|`, `|-`, `|+`, `>`, `>-`, `>+`, with optional indent digit).
+fn is_yaml_block_header(raw: &str) -> bool {
+    let mut chars = raw.chars();
+    matches!(chars.next(), Some('|' | '>')) && chars.all(|c| matches!(c, '-' | '+') || c.is_ascii_digit())
+}
+
+/// Unquotes a single-line YAML scalar value from Copilot's `workspace.yaml`.
+fn parse_yaml_inline_value(raw: &str) -> String {
+    if raw.starts_with('"') {
+        serde_json::from_str(raw).unwrap_or_else(|_| raw.trim_matches('"').to_owned())
+    } else if raw.starts_with('\'') && raw.ends_with('\'') && raw.len() >= 2 {
+        raw[1..raw.len() - 1].replace("''", "'")
+    } else {
+        raw.to_owned()
+    }
+}
+
+/// Metadata for one Copilot session, read without opening its potentially multi-gigabyte event log.
+/// Supports both inline scalars (`name: "Fix\nbug"`) and block scalars (`name: |-\n  Fix\n  bug`).
+fn copilot_metadata(path: &Path) -> Option<HashMap<String, String>> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut lines = std::io::BufReader::new(file).lines().map_while(Result::ok).peekable();
+    let mut metadata = HashMap::new();
+    while let Some(line) = lines.next() {
+        if line.is_empty() || line.starts_with(char::is_whitespace) || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let Some((key, raw)) = line.split_once(':') else { continue };
+        let key = key.trim();
+        let raw = raw.trim();
+        if key.is_empty() {
+            continue;
+        }
+        if is_yaml_block_header(raw) {
+            let folded = raw.starts_with('>');
+            let mut block = Vec::new();
+            while let Some(next) = lines.peek() {
+                if next.is_empty() || next.starts_with(' ') || next.starts_with('\t') {
+                    block.push(lines.next().unwrap_or_default());
+                } else {
+                    break;
+                }
+            }
+            while block.last().is_some_and(|l| l.trim().is_empty()) {
+                block.pop();
+            }
+            let indent = block
+                .iter()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| l.bytes().take_while(|&b| b == b' ').count())
+                .min()
+                .unwrap_or(0);
+            let sep = if folded { " " } else { "\n" };
+            let joined = block
+                .iter()
+                .map(|l| if l.len() >= indent { &l[indent..] } else { l.trim_start() })
+                .collect::<Vec<_>>()
+                .join(sep);
+            if !joined.trim().is_empty() {
+                metadata.insert(key.to_owned(), joined);
+            }
+        } else if !raw.is_empty() {
+            metadata.insert(key.to_owned(), parse_yaml_inline_value(raw));
+        }
+    }
+    (!metadata.is_empty()).then_some(metadata)
+}
+
+/// The first real prompt in a Copilot event log, used when an old or unnamed session has no title.
+fn copilot_prompt(path: &Path) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    std::io::BufReader::new(file)
+        .lines()
+        .take(400)
+        .filter_map(|line| line.ok())
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
+        .find_map(|event| {
+            (event.get("type").and_then(serde_json::Value::as_str) == Some("user.message"))
+                .then(|| event.pointer("/data/content").and_then(serde_json::Value::as_str).map(str::trim))
+                .flatten()
+                .filter(|text| !text.is_empty())
+                .map(short)
+        })
+}
+
+/// Candidate VS Code Agent Host SQLite databases (`<user>/globalStorage/agent-host.db`),
+/// ordered oldest-first so a newer database wins when two editions share a session.
+fn vscode_agent_host_dbs(home: &Path) -> Vec<PathBuf> {
+    let mut bases = vec![home.join("Library/Application Support"), home.join(".config"), home.join("AppData/Roaming")];
+    let real_home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    if real_home.as_deref().is_some_and(|h| Path::new(h) == home) {
+        for var in ["XDG_CONFIG_HOME", "APPDATA"] {
+            if let Some(dir) = std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from)
+                && !bases.contains(&dir)
+            {
+                bases.push(dir);
+            }
+        }
+    }
+    let mut dbs = Vec::new();
+    for base in bases {
+        for app in ["Code", "Code - Insiders"] {
+            dbs.push(base.join(app).join("User/globalStorage/agent-host.db"));
+        }
+    }
+    for server in [".vscode-server", ".vscode-server-insiders"] {
+        dbs.push(home.join(server).join("data/User/globalStorage/agent-host.db"));
+    }
+    dbs.retain(|p| p.is_file());
+    dbs.sort_by(|a, b| mtime(a).total_cmp(&mtime(b)));
+    dbs
+}
+
+fn is_generic_vscode_placeholder(title: &str, source: Option<&str>) -> bool {
+    source != Some("user") && (title.eq_ignore_ascii_case("new session") || title.eq_ignore_ascii_case("new chat"))
+}
+
+fn pick_vscode_chat_title(
+    scs_title: Option<&str>,
+    scs_source: Option<&str>,
+    metadata_json: Option<&str>,
+    payload_json: Option<&str>,
+) -> Option<String> {
+    if let Some(t) = scs_title.map(str::trim).filter(|t| !t.is_empty())
+        && !is_generic_vscode_placeholder(t, scs_source)
+    {
+        return Some(t.to_owned());
+    }
+    for blob in [metadata_json, payload_json].into_iter().flatten() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(blob) else { continue };
+        let summary = v.pointer("/data/summary").and_then(serde_json::Value::as_str).map(str::trim);
+        let source = v.pointer("/data/titleSource").and_then(serde_json::Value::as_str);
+        if let Some(t) = summary.filter(|t| !t.is_empty())
+            && !is_generic_vscode_placeholder(t, source)
+        {
+            return Some(t.to_owned());
+        }
+    }
+    None
+}
+
+/// The rows of one `agent-host.db` that map a backing Copilot session (`sdkSessionId`) to its
+/// title. Read through a read-only connection that sets no `journal_mode` or other write pragma,
+/// so VS Code's database is never changed. An unknown schema (a newer VS Code) reads nothing.
+async fn read_vscode_chat_rows(path: &Path) -> Vec<[Option<String>; 5]> {
+    use sqlx::{Connection, Row};
+    const FULL_QUERY: &str = "\
+        SELECT c.provider_data, scs.title, scs.title_source, c.metadata, s.payload \
+        FROM chats_v2 c \
+        LEFT JOIN session_chat_state scs \
+          ON scs.session_uri = c.owner_session_uri AND scs.chat_uri = c.chat_uri \
+        LEFT JOIN sessions_v2 s \
+          ON s.session_uri = c.owner_session_uri \
+        WHERE c.tombstoned = 0 \
+        ORDER BY COALESCE(s.modified_time, 0) ASC, COALESCE(c.chat_order, 0) ASC";
+    const FALLBACK_QUERY: &str = "SELECT provider_data, NULL, NULL, metadata, NULL FROM chats_v2 WHERE tombstoned = 0";
+
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .create_if_missing(false)
+        .busy_timeout(std::time::Duration::from_millis(200));
+    let Ok(mut conn) = sqlx::SqliteConnection::connect_with(&options).await else { return Vec::new() };
+    let rows = match sqlx::query(FULL_QUERY).fetch_all(&mut conn).await {
+        Ok(rows) => rows,
+        Err(_) => sqlx::query(FALLBACK_QUERY).fetch_all(&mut conn).await.unwrap_or_default(),
+    };
+    let _ = conn.close().await;
+    rows.iter().map(|row| std::array::from_fn(|i| row.try_get::<Option<String>, _>(i).ok().flatten())).collect()
+}
+
+/// Session titles VS Code's Agent Host (`vscode-agent-host`) assigns to backing Copilot CLI
+/// sessions (`sdkSessionId` → summary or user rename). VS Code keeps these in its own
+/// `agent-host.db` rather than in Copilot's `workspace.yaml`, so without them a renamed chat
+/// would be listed under its first prompt. Best-effort: any failure leaves the CLI titles.
+fn vscode_copilot_titles(home: Option<&Path>) -> HashMap<String, String> {
+    let Some(home) = home else { return HashMap::new() };
+    let dbs = vscode_agent_host_dbs(home);
+    if dbs.is_empty() {
+        return HashMap::new();
+    }
+    // Callers are sync and may run on a runtime thread or none: a private runtime on its own
+    // thread works from either without blocking a runtime worker.
+    let rows: Vec<[Option<String>; 5]> = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+                    return Vec::new();
+                };
+                rt.block_on(async {
+                    let mut all = Vec::new();
+                    for path in &dbs {
+                        all.extend(read_vscode_chat_rows(path).await);
+                    }
+                    all
+                })
+            })
+            .join()
+            .unwrap_or_default()
+    });
+    let mut titles = HashMap::new();
+    for [pdata, scs_title, scs_source, metadata, payload] in rows {
+        let Some(pdata) = pdata else { continue };
+        let Ok(pv) = serde_json::from_str::<serde_json::Value>(&pdata) else { continue };
+        let Some(sdk_id) = pv.get("sdkSessionId").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if let Some(title) =
+            pick_vscode_chat_title(scs_title.as_deref(), scs_source.as_deref(), metadata.as_deref(), payload.as_deref())
+        {
+            titles.insert(sdk_id.to_owned(), title);
+        }
+    }
+    titles
+}
+
+/// Whether a live process holds the Copilot session in `dir`. Copilot writes `inuse.<pid>.lock`
+/// while a CLI or SDK host (such as VS Code) has the session open; a crash leaves a stale one,
+/// so only a lock whose process still runs counts.
+fn copilot_session_in_use(dir: &Path) -> bool {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|entry| {
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("inuse."))
+            .and_then(|n| n.strip_suffix(".lock"))
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            return false;
+        };
+        ide_core::process::process_alive(pid)
+    })
+}
+
+/// Copilot sessions of the project at `root`: `<config>/session-state/<id>`, titled by VS Code's
+/// Agent Host summary/rename (when started from VS Code), their recorded CLI name, or first prompt.
+/// Directories without an event log are unfinished sessions and are not listed.
+pub fn copilot_sessions(copilot_home: &Path, home: Option<&Path>, root: &Path) -> Vec<ExternalSession> {
+    let mut pending: Vec<(ExternalSession, bool)> = std::fs::read_dir(copilot_home.join("session-state"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let dir = entry.path();
+            let events = dir.join("events.jsonl");
+            if !events.is_file() {
+                return None;
+            }
+            let metadata = copilot_metadata(&dir.join("workspace.yaml"))?;
+            let session_id = metadata.get("id").cloned().or_else(|| entry.file_name().to_str().map(str::to_owned))?;
+            let cwd = metadata.get("cwd").cloned().or_else(|| metadata.get("git_root").cloned());
+            if !in_project(cwd.as_deref(), root) {
+                return None;
+            }
+            let raw_name = metadata.get("name").map(String::as_str).map(str::trim).filter(|name| !name.is_empty());
+            let cli_user_named = metadata.get("user_named").is_some_and(|v| v == "true")
+                && raw_name.is_some_and(|n| !n.eq_ignore_ascii_case("new session"));
+            let title = raw_name
+                .map(short)
+                .or_else(|| copilot_prompt(&events))
+                .unwrap_or_else(|| format!("Copilot session {}", &session_id[..session_id.len().min(8)]));
+            let session = ExternalSession {
+                provider: "copilot".to_owned(),
+                session_id,
+                title,
+                cwd,
+                updated_ms: mtime(&events),
+                in_use: copilot_session_in_use(&dir),
+            };
+            Some((session, cli_user_named))
+        })
+        .collect();
+    if !pending.is_empty() {
+        let vscode_titles = vscode_copilot_titles(home);
+        for (session, cli_user_named) in &mut pending {
+            if !*cli_user_named && let Some(title) = vscode_titles.get(&session.session_id) {
+                session.title = short(title);
+            }
+        }
+    }
+    pending.into_iter().map(|(s, _)| s).collect()
 }
 
 #[cfg(test)]
@@ -344,6 +633,111 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         assert!(claude_sessions(&tmp.path().join("nope"), Path::new("/work")).is_empty());
         assert!(codex_sessions(&tmp.path().join("nope"), Path::new("/work")).is_empty());
+        assert!(copilot_sessions(&tmp.path().join("nope"), None, Path::new("/work")).is_empty());
+    }
+
+    fn exec_sqlite(path: &Path, sql: &'static str) {
+        use sqlx::Connection;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path).create_if_missing(true);
+            let mut conn = sqlx::SqliteConnection::connect_with(&options).await.unwrap();
+            sqlx::raw_sql(sql).execute(&mut conn).await.unwrap();
+            conn.close().await.unwrap();
+        });
+    }
+
+    #[test]
+    fn lists_copilot_sessions_with_names_block_scalars_vscode_titles_and_prompt_fallbacks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let copilot_home = tmp.path().join(".copilot");
+        let session = copilot_home.join("session-state/copilot-1");
+        write(
+            &session.join("events.jsonl"),
+            &[
+                json!({"type": "session.start", "data": {}}),
+                json!({"type": "user.message", "data": {"content": "fix the parser"}}),
+            ],
+        );
+        std::fs::write(
+            session.join("workspace.yaml"),
+            "id: copilot-1\ncwd: /work/app/api\nname: \"Fix parser\\nand tests\"\n",
+        )
+        .unwrap();
+
+        let block_scalar = copilot_home.join("session-state/copilot-block");
+        write(&block_scalar.join("events.jsonl"), &[json!({"type": "session.start", "data": {}})]);
+        std::fs::write(
+            block_scalar.join("workspace.yaml"),
+            "id: copilot-block\ncwd: /work/app\nname: |-\n  check why excalidraw font\n  is not displayed\nuser_named: false\n",
+        )
+        .unwrap();
+
+        let vscode_renamed = copilot_home.join("session-state/copilot-vscode");
+        write(
+            &vscode_renamed.join("events.jsonl"),
+            &[json!({"type": "user.message", "data": {"content": "create a branch deng/session add Create Session"}})],
+        );
+        std::fs::write(
+            vscode_renamed.join("workspace.yaml"),
+            "id: copilot-vscode\ncwd: /work/app\nclient_name: vscode-agent-host\nname: create a branch deng/session add Create Session\nuser_named: false\n",
+        )
+        .unwrap();
+
+        let vscode_placeholder = copilot_home.join("session-state/copilot-placeholder");
+        write(&vscode_placeholder.join("events.jsonl"), &[json!({"type": "session.start", "data": {}})]);
+        std::fs::write(
+            vscode_placeholder.join("workspace.yaml"),
+            "id: copilot-placeholder\ncwd: /work/app\nname: Greeting exchange\nuser_named: false\n",
+        )
+        .unwrap();
+
+        let unnamed = copilot_home.join("session-state/copilot-2");
+        write(
+            &unnamed.join("events.jsonl"),
+            &[json!({"type": "user.message", "data": {"content": "add a regression test"}})],
+        );
+        std::fs::write(unnamed.join("workspace.yaml"), "id: copilot-2\ncwd: /work/app\n").unwrap();
+        // A live holder marks the session in use; a lock left by a process that exited does not.
+        std::fs::write(session.join(format!("inuse.{}.lock", std::process::id())), "").unwrap();
+        std::fs::write(unnamed.join("inuse.2147483646.lock"), "").unwrap();
+
+        let empty = copilot_home.join("session-state/copilot-empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::write(empty.join("workspace.yaml"), "id: copilot-empty\ncwd: /work/app\n").unwrap();
+
+        let other = copilot_home.join("session-state/copilot-other");
+        write(
+            &other.join("events.jsonl"),
+            &[json!({"type": "user.message", "data": {"content": "unrelated project"}})],
+        );
+        std::fs::write(other.join("workspace.yaml"), "id: copilot-other\ncwd: /other\n").unwrap();
+
+        exec_sqlite(
+            &tmp.path().join(".config/Code/User/globalStorage/agent-host.db"),
+            "CREATE TABLE sessions_v2 (session_uri TEXT PRIMARY KEY, payload TEXT, modified_time INTEGER);
+             CREATE TABLE session_chat_state (session_uri TEXT, chat_uri TEXT, title TEXT, title_source TEXT);
+             CREATE TABLE chats_v2 (chat_uri TEXT PRIMARY KEY, owner_session_uri TEXT, chat_order INTEGER, provider_data TEXT, metadata TEXT, tombstoned INTEGER);
+             INSERT INTO sessions_v2 VALUES ('copilotcli:/vs1', '{}', 100);
+             INSERT INTO chats_v2 VALUES ('chat:/vs1', 'copilotcli:/vs1', 0, '{\"sdkSessionId\":\"copilot-vscode\"}', '{\"data\":{\"summary\":\"Session\",\"titleSource\":\"user\"}}', 0);
+             INSERT INTO sessions_v2 VALUES ('copilotcli:/vs2', '{}', 100);
+             INSERT INTO chats_v2 VALUES ('chat:/vs2', 'copilotcli:/vs2', 0, '{\"sdkSessionId\":\"copilot-placeholder\"}', '{\"data\":{\"summary\":\"New session\",\"titleSource\":\"auto\"}}', 0);",
+        );
+
+        let sessions = copilot_sessions(&copilot_home, Some(tmp.path()), Path::new("/work"));
+        assert_eq!(sessions.len(), 5);
+        let mut by_id: HashMap<_, _> = sessions.into_iter().map(|s| (s.session_id.clone(), s)).collect();
+        let named = by_id.remove("copilot-1").unwrap();
+        assert_eq!((named.provider.as_str(), named.title.as_str()), ("copilot", "Fix parser and tests"));
+        assert_eq!(named.cwd.as_deref(), Some("/work/app/api"));
+        assert!(named.in_use);
+        assert_eq!(by_id.remove("copilot-block").unwrap().title, "check why excalidraw font is not displayed");
+        assert_eq!(by_id.remove("copilot-vscode").unwrap().title, "Session");
+        assert_eq!(by_id.remove("copilot-placeholder").unwrap().title, "Greeting exchange");
+        let unnamed = by_id.remove("copilot-2").unwrap();
+        assert_eq!(unnamed.title, "add a regression test");
+        assert!(!unnamed.in_use);
     }
 
     #[test]

@@ -458,10 +458,12 @@ fn track(window: &NSWindow, app: &tauri::AppHandle) -> Tracked {
 pub fn set_height(window: &tauri::WebviewWindow, height: f64) -> tauri::Result<()> {
     let label = window.label().to_owned();
     let app = window.app_handle().clone();
-    // with_webview runs on the AppKit thread.
-    window.with_webview(move |webview| unsafe {
+    let target = window.clone();
+    // The window's own handle works while a background tab's web view is detached.
+    window.run_on_main_thread(move || unsafe {
         let Some(mtm) = MainThreadMarker::new() else { return };
-        let native = &*webview.ns_window().cast::<NSWindow>();
+        let Ok(native) = target.ns_window() else { return };
+        let native = &*native.cast::<NSWindow>();
         let (state, buttons, strip) = WINDOWS.with_borrow_mut(|windows| {
             let tracked = windows.entry(label).or_insert_with(|| track(native, &app));
             tracked.height.set(height);

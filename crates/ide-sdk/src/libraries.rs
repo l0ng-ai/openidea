@@ -147,7 +147,7 @@ pub fn project_libraries_stream(
                 // `exclude`) without its own keeps none, as RustRover leaves crates it doesn't attach.
                 let locked = workspace.canonicalize().unwrap_or_else(|_| workspace.clone()) != project
                     && !workspace.join("Cargo.lock").is_file();
-                let batch = rust_groups(&workspace, &settings, locked, cancel);
+                let batch = rust_groups(&workspace, &project, &settings, locked, cancel);
                 if !cancel.is_cancelled() && !batch.is_empty() {
                     on_groups(batch.clone());
                     groups.extend(batch);
@@ -506,7 +506,8 @@ fn jdk_groups(root: &Path, _project: &Path, s: &Settings, cancel: &CancellationT
             let java = [".classpath", ".project"].iter().any(|f| root.join(f).is_file())
                 || idea_java_project(root)
                 || !s.languages.java.jdk.trim().is_empty()
-                || !s.project_structure.source_roots.is_empty();
+                || !s.project_structure.source_roots.is_empty()
+                || !s.project_structure.libraries.is_empty();
             if !java {
                 return Vec::new();
             }
@@ -521,11 +522,45 @@ fn jdk_groups(root: &Path, _project: &Path, s: &Settings, cancel: &CancellationT
     })
 }
 
+/// The class roots of Project Structure library entry `entry`: `dir/*.jar` and `dir/**/*.jar` list the
+/// folder's jars, a folder holding jars (e.g. `WEB-INF/lib`) lists them all, anything else is itself.
+pub fn library_class_paths(root: &Path, entry: &str) -> Vec<PathBuf> {
+    if let Some((base, recursive)) = ide_core::settings::split_jar_glob(entry) {
+        return crate::apply::setting_path(root, base)
+            .map(|dir| ide_core::settings::jar_files(&dir, recursive))
+            .unwrap_or_default();
+    }
+    let Some(path) = crate::apply::setting_path(root, entry.trim()) else { return Vec::new() };
+    if path.is_dir() {
+        let jars = ide_core::settings::jar_files(&path, true);
+        if !jars.is_empty() {
+            return jars;
+        }
+    }
+    vec![path]
+}
+
 fn project_structure_groups(root: &Path, s: &Settings) -> Vec<LibraryGroup> {
     let mut out = Vec::new();
+    let push_archive = |roots: &mut Vec<LibraryRoot>, path: &Path| {
+        let label =
+            path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+        roots.push(LibraryRoot { name: label, path: ide_vfs::archive_root(path).into() });
+    };
     for lib in &s.project_structure.libraries {
         let mut roots = Vec::new();
-        for entry in lib.classes.iter().chain(&lib.sources) {
+        for path in lib.classes.iter().flat_map(|entry| library_class_paths(root, entry)) {
+            if path.is_file() {
+                push_archive(&mut roots, &path);
+            } else if path.is_dir() {
+                let label = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                roots.push(LibraryRoot { name: label, path: path.into() });
+            }
+        }
+        for entry in &lib.sources {
             let Some(path) = crate::apply::setting_path(root, entry) else { continue };
             let label = path
                 .file_name()
@@ -832,7 +867,13 @@ pub(crate) fn package_dependencies(package_json: &str) -> Vec<String> {
 // ------------------------------------------------------------------ rust
 
 /// `locked`: `cargo metadata --locked`, which fails instead of writing a Cargo.lock.
-fn rust_groups(root: &Path, s: &Settings, locked: bool, cancel: &CancellationToken) -> Vec<LibraryGroup> {
+fn rust_groups(
+    root: &Path,
+    project: &Path,
+    s: &Settings,
+    locked: bool,
+    cancel: &CancellationToken,
+) -> Vec<LibraryGroup> {
     let Some(files) = manifests(root, CARGO_MANIFESTS) else { return Vec::new() };
     if !root.join("Cargo.toml").is_file() {
         return Vec::new();
@@ -862,7 +903,7 @@ fn rust_groups(root: &Path, s: &Settings, locked: bool, cancel: &CancellationTok
                 args.push("--locked");
             }
             let json = query_in_cancellable(&cargo, &args, root, &[], GRAPH_TIMEOUT, cancel)?;
-            let roots = parse_cargo_metadata(&json)?;
+            let roots = outside_project(parse_cargo_metadata(&json)?, project);
             Some(group("Cargo dependencies", "cargo", named_roots(roots)).into_iter().collect())
         });
         // An edited manifest that names crates not downloaded yet fails offline until the next
@@ -913,6 +954,13 @@ fn cargo_lock_roots(root: &Path, home: &Path) -> Vec<(String, PathBuf)> {
             Some((format!("{name} {version}"), path))
         })
         .collect()
+}
+
+/// Drops the path dependencies that lie inside the open project: a sibling crate of a separate
+/// workspace (`vpn-core = { path = ".." }`) is the project's own code, not an external library.
+/// A `vendor` copy stays a library, as for Go modules.
+pub(crate) fn outside_project(roots: Vec<(String, PathBuf)>, project: &Path) -> Vec<(String, PathBuf)> {
+    roots.into_iter().filter(|(_, dir)| !is_project_source(project, dir)).collect()
 }
 
 /// `(name version, source dir)` of the non-workspace packages in `cargo metadata` output, by name.
@@ -1296,7 +1344,9 @@ mod go_cache_tests {
         let mut settings = Settings::default();
         settings.languages.rust.toolchain = "tools".into();
         assert!(project_libraries(root, &settings, &[]).is_empty());
-        let source = root.join("local");
+        // Outside the project: a path dependency inside it is the project's own code.
+        let external = tempfile::tempdir().unwrap();
+        let source = external.path().join("local");
         std::fs::create_dir(&source).unwrap();
         let json = serde_json::json!({"packages": [{"id":"dep", "name":"dep", "version":"1.0.0", "source":null,
             "manifest_path":source.join("Cargo.toml")}], "workspace_members":[]});

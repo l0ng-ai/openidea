@@ -22,7 +22,7 @@ mod incremental;
 mod javac;
 mod model;
 
-pub use classfile::ClassFile;
+pub use classfile::{ClassFile, class_file_name};
 pub use javac::{JavacPool, Reply, ServerKey};
 
 use incremental::{ClassRecord, SetStamp, SetState};
@@ -702,7 +702,11 @@ impl JavaBuild<'_> {
         let step = match top {
             Reactor::Maven(top) => {
                 let selection = maven_project_selection(changed.iter().map(|(p, _, _)| *p));
-                let mut extra = vec!["-q".to_owned(), "-pl".to_owned(), selection];
+                // The resources plugin copies a file only when it is newer than the copy; content
+                // replaced without moving the mtime (a sync tool, PowerShell `Copy-Item`) would stay
+                // stale while its stamp is recorded as processed.
+                let mut extra =
+                    vec!["-q".to_owned(), "-pl".to_owned(), selection, "-Dmaven.resources.overwrite=true".to_owned()];
                 extra.push("resources:resources".into());
                 if changed.iter().any(|(_, test, _)| *test) {
                     extra.push("resources:testResources".into());

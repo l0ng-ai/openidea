@@ -26,7 +26,15 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import { highlightTree } from "@lezer/highlight";
-import { getIndentUnit, getIndentation, indentRange, indentString, indentUnit, syntaxTree } from "@codemirror/language";
+import {
+  getIndentUnit,
+  getIndentation,
+  indentRange,
+  indentString,
+  indentUnit,
+  language,
+  syntaxTree,
+} from "@codemirror/language";
 import {
   cursorLineStart,
   deleteCharBackwardStrict,
@@ -67,10 +75,21 @@ import { linkedTags } from "./linkedTags";
 import { textDrag } from "./textDrag";
 import { stringClipboard } from "./stringClipboard";
 import { filterCopiedText } from "./clipboard";
+import { clipboardHistoryExtension } from "../clipboardHistory";
 import { LINE_INSET } from "./lineInset";
 import { codeLensPositions } from "./codeLens";
 import { stickyMove } from "./stickySelection";
 import { wheelZoomStep } from "@/platform/wheelZoom";
+export {
+  gutterIconsOn,
+  localAppearanceField,
+  setLocalAppearance,
+  type EffectiveAppearance,
+  type LocalAppearanceKey,
+  type LocalAppearanceOverride,
+} from "./localAppearance";
+import { GUTTER_ICON_GROUPS, type EffectiveAppearance, type LocalAppearanceOverride } from "./localAppearance";
+import { shownLineNumbers } from "./lineNumberOptions";
 
 // --- soft wraps ---------------------------------------------------------------
 
@@ -244,6 +263,71 @@ function previousLineIndent(state: EditorState, line: number): number | null {
   return null;
 }
 
+/**
+ * 1-based line number whose column-0 position the user explicitly chose by removing
+ * leading indentation (or by pressing Enter from such a line). Cleared as soon as the
+ * caret leaves the line or the line stops being empty, so clicking onto a pre-existing
+ * blank line still inherits the previous line's indent (#4474) while clearing auto-indent
+ * before pasting keeps column 0 (#7388).
+ */
+const explicitZeroIndentLine = StateField.define<number | null>({
+  create: () => null,
+  update(value, tr) {
+    const sel = tr.state.selection;
+    if (sel.ranges.length !== 1 || !sel.main.empty) return null;
+    const line = tr.state.doc.lineAt(sel.main.head);
+    if (!tr.docChanged) {
+      return value !== null && line.number === value && line.text.length === 0 ? value : null;
+    }
+    if (line.text.length !== 0) return null;
+
+    if (tr.isUserEvent("delete")) {
+      let clearedIndent = false;
+      let valid = true;
+      tr.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+        if (inserted.length > 0) {
+          valid = false;
+          return;
+        }
+        const oldLine = tr.startState.doc.lineAt(fromA);
+        if (
+          toA <= oldLine.to &&
+          oldLine.text.length > 0 &&
+          /^[ \t]+$/.test(oldLine.text) &&
+          fromB === line.from &&
+          toB === line.from
+        ) {
+          clearedIndent = true;
+        } else {
+          valid = false;
+        }
+      });
+      return valid && clearedIndent ? line.number : null;
+    }
+
+    if (value !== null && tr.isUserEvent("input") && !tr.isUserEvent("input.paste")) {
+      const oldSel = tr.startState.selection;
+      if (oldSel.ranges.length === 1 && oldSel.main.empty) {
+        const oldLine = tr.startState.doc.lineAt(oldSel.main.head);
+        if (oldLine.number === value && oldLine.text.length === 0) {
+          let onlyNewline = false;
+          let valid = true;
+          tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+            if (fromA === oldLine.from && toA === oldLine.to && inserted.toString() === "\n") {
+              onlyNewline = true;
+            } else {
+              valid = false;
+            }
+          });
+          if (valid && onlyNewline) return line.number;
+        }
+      }
+    }
+
+    return null;
+  },
+});
+
 /** Reformat on paste › Indent Block: re-indents a pasted block to the caret's indentation. */
 export function indentPastedText(
   text: string,
@@ -280,59 +364,67 @@ export function indentPastedText(
  * language's indentation, where the language can compute one. A paste
  * after nothing but whitespace starts at the line's proper indentation.
  */
-export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine") {
-  return EditorState.transactionFilter.of((tr: Transaction) => {
-    if (!tr.isUserEvent("input.paste") || !tr.docChanged) return tr;
-    const start = tr.startState;
-    const changes: Array<{ from: number; to: number; text: string }> = [];
-    tr.changes.iterChanges((from, to, _fb, _tb, inserted) => changes.push({ from, to, text: inserted.toString() }));
-    if (changes.length !== 1) return tr;
-    let { from } = changes[0]!;
-    const { to, text } = changes[0]!;
-    if (!text.trim()) return tr;
-    const line = start.doc.lineAt(from);
-    const before = start.doc.sliceString(line.from, from);
-    const atIndent = /^\s*$/.test(before);
-    const tabSize = start.tabSize;
-    const unitCols = getIndentUnit(start) || tabSize;
-    const useTabs = start.facet(indentUnit)[0] === "\t";
-    let targetCol = leadingColumns(atIndent ? before : line.text, tabSize);
-    let prefix = "";
-    if (atIndent) {
-      let proper = getIndentation(start, line.from);
-      if (!targetCol && !proper) {
-        const above = previousLineIndent(start, line.number);
-        if (above) proper = above;
+export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Extension {
+  return [
+    explicitZeroIndentLine,
+    EditorState.transactionFilter.of((tr: Transaction) => {
+      if (!tr.isUserEvent("input.paste") || !tr.docChanged) return tr;
+      const start = tr.startState;
+      const changes: Array<{ from: number; to: number; text: string }> = [];
+      tr.changes.iterChanges((from, to, _fb, _tb, inserted) => changes.push({ from, to, text: inserted.toString() }));
+      if (changes.length !== 1) return tr;
+      let { from } = changes[0]!;
+      const { to, text } = changes[0]!;
+      if (!text.trim()) return tr;
+      const line = start.doc.lineAt(from);
+      const before = start.doc.sliceString(line.from, from);
+      const atIndent = /^\s*$/.test(before);
+      const tabSize = start.tabSize;
+      const unitCols = getIndentUnit(start) || tabSize;
+      const useTabs = start.facet(indentUnit)[0] === "\t";
+      let targetCol = leadingColumns(atIndent ? before : line.text, tabSize);
+      let prefix = "";
+      if (atIndent) {
+        let proper = getIndentation(start, line.from);
+        const clearedZero = start.field(explicitZeroIndentLine, false) === line.number;
+        if (!targetCol && !proper && !clearedZero) {
+          const above = previousLineIndent(start, line.number);
+          if (above) proper = above;
+        }
+        if (
+          proper !== null &&
+          proper !== targetCol &&
+          !(targetCol > 0 && proper === 0 && start.facet(language)?.name === "yaml")
+        ) {
+          targetCol = proper;
+          prefix = indentString(start, proper);
+          from = line.from;
+        }
       }
-      if (proper !== null && proper !== targetCol) {
-        targetCol = proper;
-        prefix = indentString(start, proper);
-        from = line.from;
-      }
-    }
-    const block = indentPastedText(text, targetCol, useTabs ? "\t" : " ", tabSize, unitCols);
-    const out = prefix + (prefix ? block.trimStart() : block);
-    const formatted = start.changes({ from, to, insert: out });
-    const first: TransactionSpec = {
-      changes: formatted,
-      // Keep line-wise paste carets on their original text after reformatting.
-      selection: tr.newSelection.map(tr.changes.invertedDesc, 1).map(formatted, 1),
-      userEvent: "input.paste",
-      scrollIntoView: true,
-    };
-    if (mode !== "indentEachLine") return out === text && from === changes[0]!.from ? tr : first;
-    // Lines whose start lies in the pasted text, plus the paste line when it was pasted at its indentation.
-    const pasted = start.update({ ...first, filter: false }).state;
-    const end = from + out.length;
-    const firstLine = pasted.doc.lineAt(from);
-    const lineStart = atIndent ? firstLine.from : firstLine.to + 1;
-    const lastLine = pasted.doc.lineAt(end);
-    const lineEnd = lastLine.from === end && end > from ? end - 1 : end;
-    if (lineStart > lineEnd) return first;
-    const reindent = indentRange(pasted, lineStart, lineEnd);
-    if (reindent.empty) return first;
-    return [first, { changes: reindent, selection: pasted.selection.map(reindent, 1), sequential: true }];
-  });
+      const block = indentPastedText(text, targetCol, useTabs ? "\t" : " ", tabSize, unitCols);
+      const out = prefix + (prefix ? block.trimStart() : block);
+      const formatted = start.changes({ from, to, insert: out });
+      const first: TransactionSpec = {
+        changes: formatted,
+        // Keep line-wise paste carets on their original text after reformatting.
+        selection: tr.newSelection.map(tr.changes.invertedDesc, 1).map(formatted, 1),
+        userEvent: "input.paste",
+        scrollIntoView: true,
+      };
+      if (mode !== "indentEachLine") return out === text && from === changes[0]!.from ? tr : first;
+      // Lines whose start lies in the pasted text, plus the paste line when it was pasted at its indentation.
+      const pasted = start.update({ ...first, filter: false }).state;
+      const end = from + out.length;
+      const firstLine = pasted.doc.lineAt(from);
+      const lineStart = atIndent ? firstLine.from : firstLine.to + 1;
+      const lastLine = pasted.doc.lineAt(end);
+      const lineEnd = lastLine.from === end && end > from ? end - 1 : end;
+      if (lineStart > lineEnd) return first;
+      const reindent = indentRange(pasted, lineStart, lineEnd);
+      if (reindent.empty) return first;
+      return [first, { changes: reindent, selection: pasted.selection.map(reindent, 1), sequential: true }];
+    }),
+  ];
 }
 
 // --- rich-text copy -----------------------------------------------------------
@@ -586,20 +678,6 @@ const noSurround = EditorView.inputHandler.of((view, from, to, text) => {
 });
 
 /**
- * Gutter icon groups of Settings › Editor › General › Gutter Icons. A hidden group sets
- * `cm-openidea-hideGutter-<id>` on the editor (the theme hides the bookmark, color and
- * script/compose run columns by it); the icon area's run and inheritance icons read the
- * setting themselves.
- */
-export const GUTTER_ICON_GROUPS = [
-  { id: "run" },
-  { id: "bookmarks" },
-  { id: "inheritors" },
-  { id: "supers" },
-  { id: "colors" },
-] as const;
-
-/**
  * Languages whose outer parser is `@lezer/html`, plus JSX / TSX, where
  * simultaneous `<tag></tag>` editing works from the syntax tree. Angular
  * templates carry the `html` backend id (the Angular mode is picked per
@@ -610,10 +688,25 @@ const LINKED_TAG_LANGUAGES = new Set([
   "vue",
   "jsp",
   "django-html",
+  "jinja-html",
   "astro",
   "typescriptreact",
   "javascriptreact",
 ]);
+
+/** Editor settings values after applying this editor's optional local overrides. */
+export function effectiveAppearance(
+  prefs: EditorExtras,
+  showWhitespace: boolean | undefined,
+  override?: LocalAppearanceOverride | null,
+): EffectiveAppearance {
+  return {
+    lineNumbers: override?.lineNumbers ?? shownLineNumbers(prefs.appearance).lineNumbers,
+    whitespaces: override?.whitespaces ?? !!showWhitespace,
+    gutterIcons: override?.gutterIcons ?? prefs.showGutterIcons,
+    indentGuides: override?.indentGuides ?? prefs.appearance.indentGuides,
+  };
+}
 
 export interface PrefsOptions {
   prefs: EditorExtras;
@@ -623,6 +716,8 @@ export interface PrefsOptions {
   wrapOverride?: boolean | null;
   /** Rendered doc comments toggled for the file, overriding `appearance.renderDocComments`. */
   renderedDocsOverride?: boolean | null;
+  /** Decoration switches toggled on this editor only; unset keys follow the global settings. */
+  appearanceOverride?: LocalAppearanceOverride | null;
   showWhitespace: boolean | undefined;
   /** Hard wrap column for this file's language. */
   hardWrapAt: number;
@@ -786,6 +881,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   const { prefs } = o;
   const g = prefs.general;
   const k = prefs.smartKeys;
+  const appearance = effectiveAppearance(prefs, o.showWhitespace, o.appearanceOverride);
   const out: Extension[] = [
     codeLensPositions.of({
       usages: prefs.inlay.codeVisionUsagesPosition,
@@ -796,7 +892,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
     out.push(markdownImages({ path: o.path, folder: g.markdownImageFolder, pattern: g.markdownImageNamePattern }));
   if (g.scrollPastEnd) out.push(scrollPastEnd());
   if ((o.wrapOverride ?? softWrapActive(o.softWrap, prefs, o.path)) && g.softWrapIndent) out.push(wrapIndent);
-  if (o.showWhitespace) {
+  if (appearance.whitespaces) {
     const a = prefs.appearance;
     out.push(
       whitespaceMarks({ leading: a.whitespaceLeading, inner: a.whitespaceInner, trailing: a.whitespaceTrailing }),
@@ -808,7 +904,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
     out.push(EditorView.editorAttributes.of({ class: "cm-openidea-methodSeparators" }));
   if (o.renderedDocsOverride ?? prefs.appearance.renderDocComments) out.push(renderDocComments.of(true));
   const hidden = GUTTER_ICON_GROUPS.filter(
-    (grp) => !prefs.showGutterIcons || prefs.gutterIconsDisabled.includes(grp.id),
+    (grp) => !appearance.gutterIcons || prefs.gutterIconsDisabled.includes(grp.id),
   );
   if (hidden.length)
     out.push(
@@ -817,6 +913,8 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (g.wheelZoom) out.push(wheelZoom);
   out.push(g.dragAndDrop ? textDrag : noTextDrag);
   if (g.caretScroll === "center") out.push(centerCaret);
+  // Before rich-text copy: record selections, but own no-selection line copies and cuts.
+  out.push(clipboardHistoryExtension(k));
   out.push(g.richTextCopy ? richCopyByDefault : plainCopyByDefault);
   if (!g.highlightModifiedLines || !g.highlightModifiedLinesInScrollbar)
     out.push(

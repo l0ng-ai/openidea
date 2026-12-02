@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { counterpartNames, headerSourceItems, rankCounterparts } from "./headerSource";
+import { counterpartNames, headerSourceItems, rankCounterparts, switchHeaderSource } from "./headerSource";
 
 describe("header / source counterparts", () => {
   it("names the other side by stem", () => {
@@ -27,5 +27,14 @@ describe("header / source counterparts", () => {
     const files: Record<string, string[]> = { "foo.h": ["/p/foo.h"], "foo.hpp": ["/q/foo.hpp"] };
     const items = await headerSourceItems("/p/foo.c", async (n) => files[n] ?? []);
     expect(items).toEqual([{ path: "/p/foo.h", group: "Header" }]);
+  });
+
+  it("switches to clangd's answer, else the file of the same name", async () => {
+    const files: Record<string, string[]> = { "Foo.m": ["/p/Foo.m"] };
+    const named = async (n: string) => files[n] ?? [];
+    expect(await switchHeaderSource("/p/Foo.h", async () => "/p/src/Foo.mm", named)).toBe("/p/src/Foo.mm");
+    expect(await switchHeaderSource("/p/Foo.h", async () => null, named)).toBe("/p/Foo.m");
+    expect(await switchHeaderSource("/p/Foo.h", () => Promise.reject(new Error("no clangd")), named)).toBe("/p/Foo.m");
+    expect(await switchHeaderSource("/p/Bar.h", async () => null, named)).toBeNull();
   });
 });

@@ -11,3 +11,10 @@ package(=ide-clipboard) & (
 )
 '''
 test-group = "windows-clipboard"
+
+# The Subversion tests run svn against throwaway servers: none should take minutes. A test
+# that hangs (a server left stopped) is ended after 5 minutes instead of waiting for svn's own
+# timeout.
+[[profile.default.overrides]]
+filter = 'package(=ide-svn) | (package(=ide-host) & (binary(=svn) | binary(=ij_svn_roots)))'
+slow-timeout = { period = "60s", terminate-after = 5 }

@@ -1,9 +1,13 @@
-//! Window-bound requests; missing windows, cancellation and timeout all fail closed.
+//! Window-bound requests; missing windows, cancellation and timeout all fail closed. A
+//! confirmation for a project served in the background shows in another project's window
+//! and moves to the next one when that window stops answering.
 use super::tool::Call;
+use crate::Host;
 use ide_core::{IdeError, IdeEvent, IdeResult, event::McpUiRequest};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use std::collections::{HashMap, HashSet};
-use tokio::sync::oneshot;
+use std::sync::Arc;
+use tokio::sync::{Notify, oneshot};
 
 #[derive(Default)]
 pub struct Requests(Mutex<State>);
@@ -13,8 +17,23 @@ struct State {
     pending: HashMap<u32, Pending>,
 }
 struct Pending {
-    window: String,
+    /// The window key of the call that asked.
+    owner: String,
+    /// The window that shows the request and may answer it.
+    shown_in: String,
+    /// Signalled when `shown_in` stops answering while `owner` still waits.
+    moved: Arc<Notify>,
     answer: oneshot::Sender<Result<bool, String>>,
+    value: oneshot::Sender<Option<String>>,
+}
+impl State {
+    /// `window` answers no more requests: the ones it shows for another window move on.
+    fn stop_showing(&mut self, window: &str) {
+        self.ready.remove(window);
+        for pending in self.pending.values().filter(|p| p.shown_in == window && p.owner != window) {
+            pending.moved.notify_one();
+        }
+    }
 }
 impl Requests {
     pub fn set_ready(&self, window: &str, ready: bool) {
@@ -24,17 +43,37 @@ impl Requests {
             self.forget_window(window);
         }
     }
+    /// `window` closed: its own requests fail, and the ones it shows for a project served in
+    /// the background move to another window.
     pub fn forget_window(&self, window: &str) {
         let mut state = self.0.lock();
-        state.ready.remove(window);
-        state.pending.retain(|_, p| p.window != window);
+        state.pending.retain(|_, p| p.owner != window);
+        state.stop_showing(window);
+    }
+    /// `window` lost its project's trust: the requests it shows for a project served in the
+    /// background move to another window; its own stay there and fail the trust check after
+    /// the answer.
+    pub(crate) fn withdraw(&self, window: &str) {
+        self.0.lock().stop_showing(window);
     }
     pub fn answer(&self, window: &str, id: u32, allow: bool, error: Option<String>) -> IdeResult<()> {
+        self.answer_with(window, id, allow, error, None)
+    }
+    /// A request can also answer with a value, e.g. the id of the debug session it started.
+    pub fn answer_with(
+        &self,
+        window: &str,
+        id: u32,
+        allow: bool,
+        error: Option<String>,
+        value: Option<String>,
+    ) -> IdeResult<()> {
         let mut state = self.0.lock();
-        if !state.pending.get(&id).is_some_and(|p| p.window == window) {
+        if !state.pending.get(&id).is_some_and(|p| p.shown_in == window) {
             return Err(IdeError::invalid("MCP request expired or belongs to another window"));
         }
-        let pending = state.pending.remove(&id).unwrap();
+        let pending = state.pending.remove(&id).expect("the request was just found");
+        let _ = pending.value.send(value);
         let _ = pending.answer.send(error.map_or(Ok(allow), Err));
         Ok(())
     }
@@ -44,33 +83,214 @@ impl Requests {
     }
 
     pub(super) async fn ask(&self, call: &Call, request: McpUiRequest) -> IdeResult<()> {
-        let id = super::tool::request_id().0;
-        let (tx, rx) = oneshot::channel();
-        {
-            let mut state = self.0.lock();
-            if !state.ready.contains(call.window()) {
-                return Err(IdeError::unavailable("MCP request denied: no project window is available"));
+        self.ask_inner(call, request).await.map(|_| ())
+    }
+
+    pub(super) async fn ask_value(&self, call: &Call, request: McpUiRequest) -> IdeResult<Option<String>> {
+        self.ask_inner(call, request).await
+    }
+
+    /// The window to show a background project's request in: the most recently focused ready
+    /// window whose project is trusted. Returns it with the state locked while it is still
+    /// ready, or `None` when there is none.
+    fn pick(&self, host: &Host) -> Option<(MutexGuard<'_, State>, String)> {
+        loop {
+            // Projects and focus are read without the lock, which is never held with theirs.
+            let mut windows: Vec<String> = self.0.lock().ready.iter().cloned().collect();
+            windows.retain(|w| host.project(w).is_ok_and(|p| p.is_trusted()));
+            host.mcp_reports.most_recently_focused_first(&mut windows);
+            let target = windows.into_iter().next()?;
+            let state = self.0.lock();
+            if state.ready.contains(&target) {
+                return Some((state, target));
             }
-            state.pending.insert(id, Pending { window: call.window.clone(), answer: tx });
         }
-        struct Close<'a>(&'a Requests, &'a Call, u32);
+    }
+
+    async fn ask_inner(&self, call: &Call, request: McpUiRequest) -> IdeResult<Option<String>> {
+        let id = super::tool::request_id().0;
+        let (tx, mut rx) = oneshot::channel();
+        let (value_tx, value_rx) = oneshot::channel();
+        let moved = Arc::new(Notify::new());
+        let background = matches!(request, McpUiRequest::Confirm { background: true, .. });
+        let shown_in = {
+            let own = self.0.lock();
+            let (mut state, shown_in) = if own.ready.contains(call.window()) {
+                (own, call.window.clone())
+            } else {
+                drop(own);
+                background
+                    .then(|| self.pick(&call.host))
+                    .flatten()
+                    .ok_or_else(|| IdeError::unavailable("MCP request denied: no project window is available"))?
+            };
+            let pending = Pending {
+                owner: call.window.clone(),
+                shown_in: shown_in.clone(),
+                moved: moved.clone(),
+                answer: tx,
+                value: value_tx,
+            };
+            state.pending.insert(id, pending);
+            shown_in
+        };
+        struct Close<'a> {
+            requests: &'a Requests,
+            call: &'a Call,
+            id: u32,
+            shown_in: String,
+        }
         impl Drop for Close<'_> {
             fn drop(&mut self) {
-                self.0.0.lock().pending.remove(&self.2);
-                self.1.project.sink.emit(IdeEvent::McpRequestClosed { id: self.2 });
+                self.requests.0.lock().pending.remove(&self.id);
+                self.call.host.window_sink(&self.shown_in).emit(IdeEvent::McpRequestClosed { id: self.id });
             }
         }
-        let _close = Close(self, call, id);
-        call.project.sink.emit(IdeEvent::McpRequest { id, request });
-        let result = tokio::select! {
-            result = rx => result.map_err(|_| IdeError::unavailable("MCP request denied: project window closed"))?,
-            _ = tokio::time::sleep(std::time::Duration::from_secs(180)) => return Err(IdeError::unavailable("MCP request denied: confirmation timed out")),
-            _ = call.cancel.cancelled() => return Err(IdeError::cancelled()),
+        let mut close = Close { requests: self, call, id, shown_in };
+        call.host.window_sink(&close.shown_in).emit(IdeEvent::McpRequest { id, request: request.clone() });
+        // One deadline however often the request moves.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(180);
+        let result = loop {
+            // An answer that arrives together with a move or a close still counts.
+            tokio::select! {
+                biased;
+                result = &mut rx => break result.map_err(|_| IdeError::unavailable("MCP request denied: project window closed"))?,
+                _ = call.cancel.cancelled() => return Err(IdeError::cancelled()),
+                // A project unloading after its window was forgotten must not reach another window.
+                _ = call.project.closed.cancelled() => return Err(IdeError::unavailable("MCP request denied: project closed")),
+                _ = tokio::time::sleep_until(deadline) => return Err(IdeError::unavailable("MCP request denied: confirmation timed out")),
+                _ = moved.notified() => {
+                    if self.window_ready(&close.shown_in) {
+                        // The window answers again after a reload, whose new page has not seen the
+                        // request: show it there again (the page drops a repeated id).
+                        call.host.window_sink(&close.shown_in).emit(IdeEvent::McpRequest { id, request: request.clone() });
+                        continue;
+                    }
+                    let target = {
+                        let (mut state, target) = self
+                            .pick(&call.host)
+                            .ok_or_else(|| IdeError::unavailable("MCP request denied: project window closed"))?;
+                        // Answered or dropped meanwhile: `rx` says which.
+                        let Some(pending) = state.pending.get_mut(&id) else { continue };
+                        pending.shown_in = target.clone();
+                        target
+                    };
+                    let left = std::mem::replace(&mut close.shown_in, target);
+                    call.host.window_sink(&left).emit(IdeEvent::McpRequestClosed { id });
+                    call.host.window_sink(&close.shown_in).emit(IdeEvent::McpRequest { id, request: request.clone() });
+                }
+            }
         };
         match result {
-            Ok(true) => Ok(()),
+            Ok(true) => Ok(value_rx.await.unwrap_or(None)),
             Ok(false) => Err(IdeError::invalid("MCP request denied by the user")),
             Err(message) => Err(IdeError::unavailable(message)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{HostConfig, mcp::BackgroundProjects};
+    use futures::FutureExt;
+    use ide_core::{CancellationToken, IdeEvent};
+    use std::path::PathBuf;
+
+    type Events = Arc<Mutex<Vec<(String, IdeEvent)>>>;
+
+    /// A trusted project open in the ready window `main`, and the folder `inventory` loaded in the
+    /// background next to it.
+    struct Fixture {
+        host: Arc<Host>,
+        inventory: PathBuf,
+        events: Events,
+        _temp: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        async fn new() -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            let base = dunce::canonicalize(temp.path()).unwrap();
+            let (root, inventory) = (base.join("project"), base.join("inventory"));
+            for dir in [&root, &inventory] {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            let events = Events::default();
+            let sink = events.clone();
+            let host = Arc::new(Host::new(HostConfig {
+                local_data_dir: base.join("local"),
+                sink_for: Box::new(move |window| {
+                    let (window, events) = (window.to_owned(), sink.clone());
+                    Arc::new(move |e| events.lock().push((window.clone(), e)))
+                }),
+                ..HostConfig::for_test(&base)
+            }));
+            host.open_project("main", &root).unwrap();
+            host.set_project_trust(&root, true, false).await.unwrap();
+            host.mcp_requests.set_ready("main", true);
+            Self { host, inventory, events, _temp: temp }
+        }
+
+        /// A call from the background project at `inventory`.
+        fn background_call(&self) -> Call {
+            let window = BackgroundProjects::key(&self.inventory);
+            Call {
+                client: "test-client".into(),
+                tool: "build_project".into(),
+                host: self.host.clone(),
+                project: self.host.open_project(&window, &self.inventory).unwrap(),
+                window,
+                args: serde_json::Value::Null,
+                cancel: CancellationToken::new(),
+            }
+        }
+
+        fn confirm(&self) -> McpUiRequest {
+            McpUiRequest::Confirm {
+                client: "test-client".into(),
+                tool: "build_project".into(),
+                subject: "build".into(),
+                project: self.inventory.to_string_lossy().into_owned(),
+                detail: None,
+                background: true,
+            }
+        }
+
+        /// The ids of the requests `main` was asked to show, in order.
+        fn shown_in_main(&self) -> Vec<u32> {
+            let events = self.events.lock();
+            let asked = events.iter().filter(|(window, _)| window == "main");
+            asked.filter_map(|(_, e)| if let IdeEvent::McpRequest { id, .. } = e { Some(*id) } else { None }).collect()
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_of_a_project_that_closed_fails_instead_of_moving() {
+        let f = Fixture::new().await;
+        let call = f.background_call();
+        // Unloading forgets the project's key before it cancels `closed`; a request registered in
+        // between belongs to nobody that will answer it.
+        call.project.closed.cancel();
+        let error = f.host.mcp_requests.ask(&call, f.confirm()).now_or_never().expect("fails at once").unwrap_err();
+        assert_eq!(error.message, "MCP request denied: project closed");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reloaded_window_shows_the_request_again() {
+        let f = Fixture::new().await;
+        let call = f.background_call();
+        let ask = f.host.mcp_requests.ask(&call, f.confirm());
+        tokio::pin!(ask);
+        assert!((&mut ask).now_or_never().is_none());
+        let [id] = f.shown_in_main()[..] else { panic!("{:?}", f.shown_in_main()) };
+        // A reload: the old page stops answering and drops the request, the new one is ready.
+        f.host.mcp_requests.set_ready("main", false);
+        f.host.mcp_requests.set_ready("main", true);
+        assert!((&mut ask).now_or_never().is_none());
+        assert_eq!(f.shown_in_main(), [id, id]);
+        f.host.mcp_requests.answer("main", id, false, None).unwrap();
+        let error = ask.await.unwrap_err();
+        assert_eq!(error.message, "MCP request denied by the user");
     }
 }

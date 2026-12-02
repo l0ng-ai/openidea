@@ -138,6 +138,8 @@
     "--bg-search-match": "#ba9752",
     "--bg-search-match-current": "#f2c55c",
     "--fg-search-match": "#14171c",
+    "--bg-list-match": "#ba9752",
+    "--fg-list-match": "#14171c",
     "--bg-dialog": "#14171c",
     "--bg-popup-inline": "#1f252e",
     "--bg-popup-advertiser": "#1f252e",

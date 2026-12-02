@@ -474,9 +474,9 @@ export class SeController {
     const request = this.track(id);
     const query: SearchQuery = {
       pattern: text,
-      isRegex: false,
-      caseSensitive: false,
-      wholeWord: false,
+      isRegex: req?.filter?.isRegex ?? false,
+      caseSensitive: req?.filter?.caseSensitive ?? false,
+      wholeWord: req?.filter?.wholeWord ?? false,
       include: req?.filter?.mask ? [req.filter.mask] : [],
       exclude: [],
       scope: req?.fileSet && req.fileSet !== "all" ? { kind: "fileSet", set: req.fileSet } : { kind: "project" },

@@ -33,6 +33,7 @@ pub fn detect(kind: SdkKind, root: Option<&Path>) -> Vec<Sdk> {
         SdkKind::Zig => zig(),
         SdkKind::Dotnet => dotnet(),
         SdkKind::Flutter => crate::flutter::detect(),
+        SdkKind::Xcode => xcode(),
     };
     if let Some(root) = root {
         pinned_first(&mut out, kind, root);
@@ -54,7 +55,8 @@ fn tool_of(kind: SdkKind) -> Option<Tool> {
         | SdkKind::Rust
         | SdkKind::TypeScript
         | SdkKind::Dotnet
-        | SdkKind::Flutter => None,
+        | SdkKind::Flutter
+        | SdkKind::Xcode => None,
     }
 }
 
@@ -285,6 +287,10 @@ fn conda_install_of(python: &Path) -> Option<PathBuf> {
 /// The conda to create an environment with when `base` is the interpreter picked for its
 /// Python version: the conda of `base`'s own installation, else [`conda_exe`].
 pub(crate) fn conda_exe_for(base: &Path) -> Option<PathBuf> {
+    // A bare version (`3.12`) names no installation.
+    if crate::python::bare_version(base).is_some() {
+        return conda_exe();
+    }
     conda_install_of(base).and_then(|root| conda_of_install(&root)).or_else(conda_exe)
 }
 
@@ -1213,6 +1219,56 @@ fn zig() -> Vec<Sdk> {
             extra: None,
         })
     })
+}
+
+/// Xcodes in `/Applications` and `~/Applications` (any name: `Xcode-beta.app`, `Xcode_16.4.app`),
+/// for `languages.swift.xcode`; `path` is the `.app`.
+fn xcode() -> Vec<Sdk> {
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    let dirs = [Some(PathBuf::from("/Applications")), home_dir().map(|h| h.join("Applications"))];
+    let mut apps: Vec<PathBuf> = dirs
+        .into_iter()
+        .flatten()
+        .flat_map(|d| subdirs(&d))
+        .filter(|app| app.extension() == Some(OsStr::new("app")))
+        .filter(|app| app.join("Contents/Developer/usr/bin/xcodebuild").is_file())
+        .collect();
+    apps.sort();
+    apps.into_iter()
+        .map(|app| {
+            let version = std::fs::read_to_string(app.join("Contents/version.plist"))
+                .ok()
+                .and_then(|plist| plist_string(&plist, "CFBundleShortVersionString"));
+            let stem = app.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            Sdk {
+                name: match &version {
+                    Some(v) => format!("{stem} {v}"),
+                    None => stem,
+                },
+                path: app.clone().into(),
+                version,
+                source: "system".to_owned(),
+                home: Some(app.join("Contents/Developer").into()),
+                extra: None,
+            }
+        })
+        .collect()
+}
+
+/// The `<string>` after `<key>key</key>` of an XML property list.
+fn plist_string(plist: &str, key: &str) -> Option<String> {
+    let rest = &plist[plist.find(&format!("<key>{key}</key>"))?..];
+    let value = &rest[rest.find("<string>")? + "<string>".len()..];
+    Some(value[..value.find("</string>")?].trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+#[test]
+fn reads_xcodes_version_plist() {
+    let plist = "<dict>\n\t<key>BuildVersion</key>\n\t<string>7</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>26.1</string>\n</dict>";
+    assert_eq!(plist_string(plist, "CFBundleShortVersionString").as_deref(), Some("26.1"));
+    assert_eq!(plist_string(plist, "CFBundleVersion"), None);
 }
 
 /// The SDKs `dotnet --list-sdks` reports, newest first: only the `dotnet` that runs
